@@ -9,6 +9,8 @@
     "check": "vue-tsc --noEmit"
   },
   "dependencies": {
+    "@fontsource-variable/geist": "^5.3.0",
+    "@fontsource-variable/geist-mono": "^5.3.0",
     "vue": "^3.5.13"
   },
   "devDependencies": {

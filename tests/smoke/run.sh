@@ -91,3 +91,51 @@ ws.onmessage = async (ev) => {
   }
 };
 ' "$HOST" "$WS_URL"
+
+echo "Verifying v0.2 interactive WebSocket Approval Gate (shell + bwrap)..."
+node -e '
+const host = process.argv[1];
+const wsUrl = process.argv[2];
+const ws = new WebSocket(wsUrl);
+let approvedId = null;
+
+const timer = setTimeout(() => {
+  console.error("Approval gate smoke timeout");
+  process.exit(1);
+}, 8000);
+
+ws.onmessage = async (ev) => {
+  const msg = JSON.parse(ev.data);
+  if (msg.type === "connected") {
+    const sRes = await fetch(host + "/api/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "Approval Test" }),
+    });
+    const sess = await sRes.json();
+    // Trigger /tool shell which hits policy=ask and pauses for approval
+    const turnPromise = fetch(host + "/api/sessions/" + sess.id + "/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "/tool shell echo hello-cathedral-v02", model: "codex-5.3" }),
+    }).then((r) => r.json());
+
+    const result = await turnPromise;
+    clearTimeout(timer);
+    if (!approvedId || !result.assistant_message.content.includes("hello-cathedral-v02")) {
+      console.error("Unexpected shell tool result", { approvedId, result });
+      process.exit(1);
+    }
+    console.log("Approval gate + shell/bwrap ok: approved " + approvedId + " -> " + result.assistant_message.content.trim());
+    ws.close();
+    process.exit(0);
+  } else if (msg.type === "approval_requested" && msg.approval) {
+    approvedId = msg.approval.id;
+    await fetch(host + "/api/approvals/" + msg.approval.id, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ allow: true }),
+    });
+  }
+};
+' "$HOST" "$WS_URL"

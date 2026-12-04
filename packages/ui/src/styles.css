@@ -10,7 +10,7 @@ html, body {
   padding: 0;
   height: 100%;
   overflow: hidden;
-  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  font-family: "Geist Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   font-size: 13px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
@@ -20,7 +20,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 
 .mono {
-  font-family: "JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums;
 }
 
@@ -28,6 +28,7 @@ button { cursor: pointer; }
 .ico-sm { width: 13px; height: 13px; flex: none; display: inline-block; }
 
 /* ---------- Default Theme: Blooming Dark (from foot.ini via palette.css) ---------- */
+:root,
 [data-theme="blooming-dark"] {
   --bg: #0a0b0b;
   --bg-elev: #1d2023;
@@ -537,6 +538,13 @@ button { cursor: pointer; }
   max-height: 140px;
   color: var(--text);
   line-height: 1.45;
+}
+
+.composer-input:focus,
+.composer-input:focus-visible,
+.term-input-row input:focus,
+.term-input-row input:focus-visible {
+  outline: none;
 }
 
 .composer-bottom {

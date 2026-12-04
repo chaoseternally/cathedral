@@ -1,0 +1,40 @@
+module PolicyTest
+
+import Cathedral.Contract as Contract
+import Cathedral.Core.Policy as Policy
+import Test exposing (expect, to)
+
+suite "Cathedral.Core.Policy" {
+  test "allows FsRead without prompting" {
+    let prompt = Layer.succeed Policy.PolicyPrompt { confirm = fun _ _ -> false }
+    let outcome = provide prompt {
+      result { Policy.enforce Contract.default_policy Contract.FsRead "flake.nix" }
+    }
+    expect outcome |> to.equal (Ok ())
+  }
+
+  test "denies Net by default without prompting" {
+    let prompt = Layer.succeed Policy.PolicyPrompt { confirm = fun _ _ -> true }
+    let outcome = provide prompt {
+      result { Policy.enforce Contract.default_policy Contract.Net "https://example.com" }
+    }
+    expect outcome
+    |> to.equal (Err (Policy.PermissionDenied "denied by policy: https://example.com"))
+  }
+
+  test "asks for Shell and succeeds when approved" {
+    let prompt = Layer.succeed Policy.PolicyPrompt { confirm = fun _ _ -> true }
+    let outcome = provide prompt {
+      result { Policy.enforce Contract.default_policy Contract.Shell "just check" }
+    }
+    expect outcome |> to.equal (Ok ())
+  }
+
+  test "asks for Shell and fails when rejected" {
+    let prompt = Layer.succeed Policy.PolicyPrompt { confirm = fun _ _ -> false }
+    let outcome = provide prompt {
+      result { Policy.enforce Contract.default_policy Contract.Shell "rm -rf /tmp/x" }
+    }
+    expect outcome |> to.equal (Err (Policy.PermissionDenied "user rejected: rm -rf /tmp/x"))
+  }
+}

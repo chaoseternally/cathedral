@@ -40,11 +40,71 @@ export interface GitChange {
   path: string;
 }
 
+export interface PendingApproval {
+  id: string;
+  session_id: string;
+  tool: string;
+  effect: string;
+  detail: string;
+  created_at: string;
+}
+
+export interface ContextInfo {
+  session_id: string;
+  active_head_id: string;
+  node_count: number;
+  system_tokens: number;
+  tools_tokens: number;
+  history_tokens: number;
+  total_tokens: number;
+  limit_tokens: number;
+}
+
+export interface SkillMeta {
+  name: string;
+  description: string;
+  path: string;
+}
+
+export interface McpServer {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  url: string;
+}
+
+export interface CronJob {
+  id: string;
+  name: string;
+  schedule: string;
+  prompt: string;
+  role_id: string;
+  enabled: boolean;
+  last_run_at: string;
+  created_at: string;
+}
+
+export interface BackgroundJob {
+  id: string;
+  kind: string;
+  title: string;
+  status: string;
+  session_id: string;
+  output: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface WsEvent {
-  type: 'connected' | 'token_delta' | 'turn_done';
+  type: 'connected' | 'token_delta' | 'turn_done' | 'approval_requested' | 'approval_resolved' | 'tool_started' | 'tool_finished' | 'job_updated';
   session_id?: string;
   message_id?: string;
   delta?: string;
   model?: string;
   message?: MessageNode;
+  approval?: PendingApproval;
+  id?: string;
+  allow?: boolean;
+  job?: BackgroundJob;
 }

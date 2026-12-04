@@ -2,12 +2,24 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { api, connectWS } from './api';
 import SplitPane, { type LayoutNode, type TabItem } from './SplitPane.vue';
-import type { GitChange, MessageNode, ProviderStatus, Role, Session } from './types';
+import type {
+  BackgroundJob,
+  ContextInfo,
+  CronJob,
+  GitChange,
+  McpServer,
+  MessageNode,
+  PendingApproval,
+  ProviderStatus,
+  Role,
+  Session,
+  SkillMeta,
+} from './types';
 
 let seq = 2;
 let termSeq = 1;
 
-const theme = ref<'fuji-morning' | 'fuji-dusk' | 'obsidian' | 'zen'>('fuji-morning');
+const theme = ref<'blooming-dark' | 'fuji-morning' | 'fuji-dusk' | 'obsidian' | 'zen'>('blooming-dark');
 const leftOpen = ref(true);
 const leftWidth = ref(245);
 const leftTab = ref<'chats' | 'files' | 'git' | 'jobs'>('chats');
@@ -21,6 +33,15 @@ const files = ref<string[]>([]);
 const gitChanges = ref<GitChange[]>([]);
 const messagesBySession = ref<Record<string, MessageNode[]>>({});
 const streamingBySession = ref<Record<string, string>>({});
+const contextBySession = ref<Record<string, ContextInfo>>({});
+const pendingApprovals = ref<PendingApproval[]>([]);
+const skills = ref<SkillMeta[]>([]);
+const mcpServers = ref<McpServer[]>([]);
+const crons = ref<CronJob[]>([]);
+const jobs = ref<BackgroundJob[]>([]);
+const branchNodes = ref<MessageNode[]>([]);
+const activeBranchHead = ref('');
+const activeBranchSessionId = ref('');
 const fileContents = ref<Record<string, string>>({});
 const fileDiffs = ref<Record<string, string>>({});
 const fullDiffText = ref('');
@@ -41,7 +62,7 @@ const layoutRoot = ref<LayoutNode>({
 
 // Settings & Branches modals
 const settingsOpen = ref(false);
-const settingsTab = ref<'sync' | 'providers' | 'roles' | 'theme'>('sync');
+const settingsTab = ref<'sync' | 'providers' | 'roles' | 'skills' | 'theme'>('sync');
 const branchesOpen = ref(false);
 const includeSecrets = ref(false);
 const syncBundle = ref('');
@@ -49,8 +70,16 @@ const syncStatus = ref('');
 const newRoleName = ref('');
 const newRoleProvider = ref('opencode-go');
 const newRoleModel = ref('');
+const opencodeKey = ref('');
+const codexToken = ref('');
+const providerStatusMsg = ref('');
+const newCronName = ref('');
+const newCronSched = ref('0 3 * * *');
+const newCronPrompt = ref('');
+const newSubagentPrompt = ref('');
 
 const themes = [
+  { id: 'blooming-dark' as const, name: 'Blooming Dark (Default)', swatches: ['#0a0b0b', '#1d2023', '#95bcb6', '#9fc08b', '#e8e6e3'] },
   { id: 'fuji-morning' as const, name: 'Fuji Morning (Light)', swatches: ['#F4EAE2', '#ECC8B8', '#C0B7BE', '#7989A7', '#3E5079'] },
   { id: 'fuji-dusk' as const, name: 'Fuji Dusk (Dark)', swatches: ['#171E2E', '#20293E', '#3E5079', '#7989A7', '#ECC8B8'] },
   { id: 'obsidian' as const, name: 'Obsidian', swatches: ['#0d1015', '#141923', '#58a6ff'] },
@@ -168,18 +197,28 @@ function onResizeSplit(splitId: string, ratio: number) {
 
 /* ---------- Data Actions ---------- */
 async function loadBootstrap() {
-  const [sRes, rRes, pRes, fRes, gRes] = await Promise.all([
+  const [sRes, rRes, pRes, fRes, gRes, skRes, mcpRes, crRes, jRes, apRes] = await Promise.all([
     api.listSessions(),
     api.listRoles(),
     api.providers(),
     api.workspaceFiles(),
     api.workspaceGit(),
+    api.listSkills(),
+    api.listMCP(),
+    api.listCrons(),
+    api.listSubagents(),
+    api.listApprovals(),
   ]);
   sessions.value = sRes.sessions;
   roles.value = rRes.roles;
   providers.value = pRes.providers;
   files.value = fRes.files;
   gitChanges.value = gRes.changes;
+  skills.value = skRes.skills;
+  mcpServers.value = mcpRes.servers;
+  crons.value = crRes.crons;
+  jobs.value = jRes.jobs;
+  pendingApprovals.value = apRes.approvals;
 
   if (sessions.value.length === 0) {
     const created = await api.createSession('Новая сессия');
@@ -190,8 +229,79 @@ async function loadBootstrap() {
 
 async function openChatTab(s: Session) {
   openTab({ id: 'chat:' + s.id, kind: 'chat', title: s.title, sessionId: s.id });
-  const res = await api.listMessages(s.id);
-  messagesBySession.value[s.id] = res.messages;
+  activeBranchSessionId.value = s.id;
+  const [mRes, cRes] = await Promise.all([api.listMessages(s.id), api.sessionContext(s.id)]);
+  messagesBySession.value[s.id] = mRes.messages;
+  contextBySession.value[s.id] = cRes;
+}
+
+async function openBranchesModal() {
+  const sid = activeBranchSessionId.value || sessions.value[0]?.id;
+  if (sid) {
+    const res = await api.sessionBranches(sid);
+    activeBranchSessionId.value = sid;
+    activeBranchHead.value = res.active_head_id;
+    branchNodes.value = res.nodes;
+  }
+  branchesOpen.value = true;
+}
+
+async function pickBranch(headId: string) {
+  if (!activeBranchSessionId.value) return;
+  await api.switchBranch(activeBranchSessionId.value, headId);
+  activeBranchHead.value = headId;
+  contextBySession.value[activeBranchSessionId.value] = await api.sessionContext(activeBranchSessionId.value);
+  branchesOpen.value = false;
+}
+
+async function openContextTab(sessionId: string) {
+  openTab({ id: 'ctx:' + sessionId, kind: 'context', title: 'Контекст', sessionId });
+  contextBySession.value[sessionId] = await api.sessionContext(sessionId);
+}
+
+async function compactSession(sessionId: string) {
+  await api.compactSession(sessionId);
+  const [mRes, cRes] = await Promise.all([api.listMessages(sessionId), api.sessionContext(sessionId)]);
+  messagesBySession.value[sessionId] = mRes.messages;
+  contextBySession.value[sessionId] = cRes;
+}
+
+async function resolveApproval(id: string, allow: boolean) {
+  await api.resolveApproval(id, allow);
+  pendingApprovals.value = pendingApprovals.value.filter((a) => a.id !== id);
+}
+
+async function saveProviderKeys() {
+  if (opencodeKey.value.trim()) {
+    await api.saveSetting('opencode_go_api_key', opencodeKey.value.trim());
+    opencodeKey.value = '';
+  }
+  if (codexToken.value.trim()) {
+    await api.saveSetting('codex_access_token', codexToken.value.trim());
+    codexToken.value = '';
+  }
+  providers.value = (await api.providers()).providers;
+  providerStatusMsg.value = 'Сохранено в SQLite';
+}
+
+async function addCron() {
+  if (!newCronName.value.trim() || !newCronSched.value.trim() || !newCronPrompt.value.trim()) return;
+  const c = await api.createCron({ name: newCronName.value.trim(), schedule: newCronSched.value.trim(), prompt: newCronPrompt.value.trim() });
+  crons.value.unshift(c);
+  newCronName.value = '';
+  newCronPrompt.value = '';
+}
+
+async function removeCron(id: string) {
+  await api.deleteCron(id);
+  crons.value = crons.value.filter((c) => c.id !== id);
+}
+
+async function spawnSubagent() {
+  if (!newSubagentPrompt.value.trim()) return;
+  const j = await api.spawnSubagent('subagent', newSubagentPrompt.value.trim());
+  jobs.value.unshift(j);
+  newSubagentPrompt.value = '';
 }
 
 async function createNewChat() {
@@ -206,6 +316,7 @@ async function sendMessage(sessionId: string, text: string) {
   streamingBySession.value[sessionId] = '';
   const list = messagesBySession.value[sessionId] || [];
   messagesBySession.value[sessionId] = [...list, res.user_message, res.assistant_message];
+  contextBySession.value[sessionId] = await api.sessionContext(sessionId);
 }
 
 async function openCodeTab(path: string) {
@@ -296,6 +407,14 @@ onMounted(() => {
   stopWS = connectWS((ev) => {
     if (ev.type === 'token_delta' && ev.session_id && ev.delta) {
       streamingBySession.value[ev.session_id] = (streamingBySession.value[ev.session_id] || '') + ev.delta;
+    } else if (ev.type === 'approval_requested' && ev.approval) {
+      pendingApprovals.value = [...pendingApprovals.value, ev.approval];
+    } else if (ev.type === 'approval_resolved' && ev.id) {
+      pendingApprovals.value = pendingApprovals.value.filter((a) => a.id !== ev.id);
+    } else if (ev.type === 'job_updated' && ev.job) {
+      const idx = jobs.value.findIndex((j) => j.id === ev.job!.id);
+      if (idx === -1) jobs.value.unshift(ev.job);
+      else jobs.value[idx] = ev.job;
     }
   });
 });
@@ -321,7 +440,7 @@ const gridCols = computed(() =>
       </div>
       <div class="tb-center" />
       <div class="tb-right">
-        <button type="button" class="btn" style="height:26px;font-size:11.5px" @click="branchesOpen = true">Ветки</button>
+        <button type="button" class="btn" style="height:26px;font-size:11.5px" @click="openBranchesModal">Ветки</button>
         <button type="button" class="btn" style="height:26px;font-size:11.5px" @click="openTermTab">Терминал</button>
       </div>
     </header>
@@ -378,7 +497,28 @@ const gridCols = computed(() =>
               </button>
             </template>
             <template v-else>
-              <div style="padding:8px;color:var(--text-muted);font-size:12px">Сабагенты и кроны появятся в v0.2.</div>
+              <div class="sec-row"><span>Сабагенты</span><span class="mono">{{ jobs.length }}</span></div>
+              <div style="display:flex;gap:4px;padding:0 4px 8px">
+                <input v-model="newSubagentPrompt" placeholder="Задача сабагенту..." class="model-select" style="flex:1;min-width:0" @keydown.enter="spawnSubagent" />
+                <button type="button" class="btn btn-primary" style="height:24px;padding:0 7px" @click="spawnSubagent">+</button>
+              </div>
+              <div v-for="j in jobs" :key="j.id" class="list-item">
+                <span class="item-left"><span class="dot" :class="{ warn: j.status === 'running' }" /><span class="item-label mono">{{ j.title }}</span></span>
+                <span class="item-meta mono">{{ j.status }}</span>
+              </div>
+              <div class="sec-row" style="margin-top:8px"><span>Кроны</span><span class="mono">{{ crons.length }}</span></div>
+              <div style="display:flex;flex-direction:column;gap:4px;padding:0 4px 8px">
+                <input v-model="newCronName" placeholder="Имя крона" class="model-select" />
+                <input v-model="newCronSched" placeholder="0 3 * * *" class="model-select mono" />
+                <div style="display:flex;gap:4px">
+                  <input v-model="newCronPrompt" placeholder="Промпт..." class="model-select" style="flex:1;min-width:0" />
+                  <button type="button" class="btn" style="height:24px;padding:0 7px" @click="addCron">+</button>
+                </div>
+              </div>
+              <div v-for="c in crons" :key="c.id" class="list-item">
+                <span class="item-left"><span class="item-label mono">{{ c.name }} ({{ c.schedule }})</span></span>
+                <button type="button" class="tab-close" @click="removeCron(c.id)">×</button>
+              </div>
             </template>
           </div>
         </aside>
@@ -392,6 +532,8 @@ const gridCols = computed(() =>
           :sessions="sessions"
           :messages-by-session="messagesBySession"
           :streaming-by-session="streamingBySession"
+          :context-by-session="contextBySession"
+          :pending-approvals="pendingApprovals"
           :file-contents="fileContents"
           :file-diffs="fileDiffs"
           :full-diff-text="fullDiffText"
@@ -407,10 +549,12 @@ const gridCols = computed(() =>
           @resize-split="onResizeSplit"
           @send-message="sendMessage"
           @update-model="(m) => (selectedModel = m)"
-          @open-context="(sid) => openTab({ id: 'ctx:' + sid, kind: 'context', title: 'Контекст', sessionId: sid })"
+          @open-context="openContextTab"
+          @compact-session="compactSession"
+          @resolve-approval="resolveApproval"
           @open-code="openCodeTab"
           @open-diff="openDiffTab"
-          @open-branches="branchesOpen = true"
+          @open-branches="openBranchesModal"
           @term-cmd="(c) => termLines.push('$ ' + c)"
         />
       </div>
@@ -424,6 +568,7 @@ const gridCols = computed(() =>
             <button type="button" class="tab-btn" :class="{ active: settingsTab === 'sync' }" @click="settingsTab = 'sync'; refreshExport()">Export / Import</button>
             <button type="button" class="tab-btn" :class="{ active: settingsTab === 'providers' }" @click="settingsTab = 'providers'">Провайдеры</button>
             <button type="button" class="tab-btn" :class="{ active: settingsTab === 'roles' }" @click="settingsTab = 'roles'">Роли</button>
+            <button type="button" class="tab-btn" :class="{ active: settingsTab === 'skills' }" @click="settingsTab = 'skills'">Skills &amp; MCP</button>
             <button type="button" class="tab-btn" :class="{ active: settingsTab === 'theme' }" @click="settingsTab = 'theme'">Палитра</button>
           </div>
           <button type="button" class="icon-btn" @click="settingsOpen = false">✕</button>
@@ -446,6 +591,26 @@ const gridCols = computed(() =>
                 <td>{{ p.name }}</td>
                 <td :style="{ color: p.configured ? 'var(--ok)' : 'var(--text-dim)' }">{{ p.configured ? 'ready' : 'not configured' }}</td>
               </tr>
+            </table>
+            <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px">
+              <input v-model="opencodeKey" type="password" placeholder="OpenCode Go API Key" class="model-select" />
+              <input v-model="codexToken" type="password" placeholder="OpenAI Codex OAuth Access Token" class="model-select" />
+              <div style="display:flex;align-items:center;gap:8px">
+                <button type="button" class="btn btn-primary" @click="saveProviderKeys">Сохранить ключи</button>
+                <span style="font-size:12px;color:var(--ok)">{{ providerStatusMsg }}</span>
+              </div>
+            </div>
+          </template>
+          <template v-else-if="settingsTab === 'skills'">
+            <div class="sec-row"><span>Найденные SKILL.md</span><span class="mono">{{ skills.length }}</span></div>
+            <div v-if="!skills.length" style="font-size:12px;color:var(--text-muted)">Положи скиллы в <code>.cathedral/skills/*/SKILL.md</code> или <code>~/.agents/skills/</code>.</div>
+            <table v-else class="kv mono">
+              <tr v-for="sk in skills" :key="sk.name"><td>{{ sk.name }}</td><td>{{ sk.description.slice(0, 42) }}</td></tr>
+            </table>
+            <div class="sec-row" style="margin-top:8px"><span>MCP-серверы</span><span class="mono">{{ mcpServers.length }}</span></div>
+            <div v-if="!mcpServers.length" style="font-size:12px;color:var(--text-muted)">MCP-серверы пока не добавлены.</div>
+            <table v-else class="kv mono">
+              <tr v-for="m in mcpServers" :key="m.id"><td>{{ m.name }}</td><td>{{ m.command || m.url }}</td></tr>
             </table>
           </template>
           <template v-else-if="settingsTab === 'roles'">
@@ -488,7 +653,20 @@ const gridCols = computed(() =>
           <button type="button" class="icon-btn" @click="branchesOpen = false">✕</button>
         </div>
         <div class="modal-body">
-          <div style="font-size:12px;color:var(--text-muted)">Дерево сообщений хранится в SQLite по <code>parent_id</code>. Полноценный выбор веток подключится в v0.2.</div>
+          <div v-if="!branchNodes.length" style="font-size:12px;color:var(--text-muted)">В этой сессии пока нет узлов.</div>
+          <div v-else style="max-height:320px;overflow-y:auto">
+            <button
+              v-for="n in branchNodes"
+              :key="n.id"
+              type="button"
+              class="branch-card"
+              :class="{ active: n.id === activeBranchHead, 'branch-child': Boolean(n.parent_id) }"
+              @click="pickBranch(n.id)"
+            >
+              <span>{{ n.author }}: {{ n.content.slice(0, 56) }}</span>
+              <span class="item-meta mono">{{ n.model || 'user' }}</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

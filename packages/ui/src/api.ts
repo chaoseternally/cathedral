@@ -1,4 +1,17 @@
-import type { GitChange, MessageNode, ProviderStatus, Role, Session, WsEvent } from './types';
+import type {
+  BackgroundJob,
+  ContextInfo,
+  CronJob,
+  GitChange,
+  McpServer,
+  MessageNode,
+  PendingApproval,
+  ProviderStatus,
+  Role,
+  Session,
+  SkillMeta,
+  WsEvent,
+} from './types';
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -16,6 +29,8 @@ export const api = {
   health: () => jsonFetch<{ status: string; version: string; fake_llm: boolean }>('/api/health'),
   providers: () => jsonFetch<{ fake_llm: boolean; providers: ProviderStatus[] }>('/api/providers'),
   codexOAuthStart: () => jsonFetch<{ auth_url: string }>('/api/providers/codex/oauth/start', { method: 'POST' }),
+  saveSetting: (key: string, value: string) =>
+    jsonFetch<{ saved: string }>('/api/settings', { method: 'POST', body: JSON.stringify({ key, value }) }),
 
   listRoles: () => jsonFetch<{ roles: Role[] }>('/api/roles'),
   createRole: (role: Omit<Role, 'id'>) => jsonFetch<Role>('/api/roles', { method: 'POST', body: JSON.stringify(role) }),
@@ -31,6 +46,44 @@ export const api = {
       `/api/sessions/${encodeURIComponent(sessionId)}/messages`,
       { method: 'POST', body: JSON.stringify({ content, model, provider }) },
     ),
+
+  sessionBranches: (sessionId: string) =>
+    jsonFetch<{ session_id: string; active_head_id: string; nodes: MessageNode[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/branches`,
+    ),
+  switchBranch: (sessionId: string, head_id: string) =>
+    jsonFetch<{ session_id: string; active_head_id: string }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/branch`,
+      { method: 'POST', body: JSON.stringify({ head_id }) },
+    ),
+  sessionContext: (sessionId: string) =>
+    jsonFetch<ContextInfo>(`/api/sessions/${encodeURIComponent(sessionId)}/context`),
+  compactSession: (sessionId: string) =>
+    jsonFetch<{ summary_message: MessageNode; compacted_count: number }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/compact`,
+      { method: 'POST' },
+    ),
+
+  listApprovals: () => jsonFetch<{ approvals: PendingApproval[] }>('/api/approvals'),
+  resolveApproval: (id: string, allow: boolean) =>
+    jsonFetch<{ id: string; allow: boolean }>(`/api/approvals/${encodeURIComponent(id)}`, {
+      method: 'POST',
+      body: JSON.stringify({ allow }),
+    }),
+
+  listSkills: () => jsonFetch<{ skills: SkillMeta[] }>('/api/skills'),
+  listMCP: () => jsonFetch<{ servers: McpServer[] }>('/api/mcp'),
+  addMCP: (srv: Omit<McpServer, 'id'>) => jsonFetch<McpServer>('/api/mcp', { method: 'POST', body: JSON.stringify(srv) }),
+  deleteMCP: (id: string) => jsonFetch<{ deleted: string }>(`/api/mcp/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  listCrons: () => jsonFetch<{ crons: CronJob[] }>('/api/crons'),
+  createCron: (c: { name: string; schedule: string; prompt: string; role_id?: string }) =>
+    jsonFetch<CronJob>('/api/crons', { method: 'POST', body: JSON.stringify(c) }),
+  deleteCron: (id: string) => jsonFetch<{ deleted: string }>(`/api/crons/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  listSubagents: () => jsonFetch<{ jobs: BackgroundJob[] }>('/api/subagents'),
+  spawnSubagent: (title: string, prompt: string, role_id = '') =>
+    jsonFetch<BackgroundJob>('/api/subagents', { method: 'POST', body: JSON.stringify({ title, prompt, role_id }) }),
 
   exportConfig: (includeSecrets: boolean) =>
     jsonFetch<{ bundle: string; roles_count: number }>(`/api/config/export?include_secrets=${includeSecrets ? '1' : '0'}`),

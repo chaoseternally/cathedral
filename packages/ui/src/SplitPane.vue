@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue';
-import type { MessageNode, Session } from './types';
+import type { ContextInfo, MessageNode, PendingApproval, Session } from './types';
 
 export interface TabItem {
   id: string;
@@ -19,6 +19,8 @@ const props = defineProps<{
   sessions: Session[];
   messagesBySession: Record<string, MessageNode[]>;
   streamingBySession: Record<string, string>;
+  contextBySession: Record<string, ContextInfo>;
+  pendingApprovals: PendingApproval[];
   fileContents: Record<string, string>;
   fileDiffs: Record<string, string>;
   fullDiffText: string;
@@ -38,6 +40,8 @@ const emit = defineEmits<{
   (e: 'send-message', sessionId: string, text: string): void;
   (e: 'update-model', model: string): void;
   (e: 'open-context', sessionId: string): void;
+  (e: 'compact-session', sessionId: string): void;
+  (e: 'resolve-approval', approvalId: string, allow: boolean): void;
   (e: 'open-code', path: string): void;
   (e: 'open-diff', path: string): void;
   (e: 'open-branches'): void;
@@ -50,7 +54,8 @@ const termDraft = ref('');
 const collapsedFiles = ref<Record<string, boolean>>({});
 const splitEl = ref<HTMLElement | null>(null);
 
-function activeTabOf(leaf: Extract<LayoutNode, { type: 'leaf' }>): TabItem | null {
+function activeTabOf(leaf: LayoutNode): TabItem | null {
+  if (leaf.type !== 'leaf') return null;
   return leaf.tabs.find((t) => t.id === leaf.activeTabId) || leaf.tabs[0] || null;
 }
 
@@ -149,6 +154,8 @@ const zoneLabel: Record<string, string> = {
         :sessions="sessions"
         :messages-by-session="messagesBySession"
         :streaming-by-session="streamingBySession"
+        :context-by-session="contextBySession"
+        :pending-approvals="pendingApprovals"
         :file-contents="fileContents"
         :file-diffs="fileDiffs"
         :full-diff-text="fullDiffText"
@@ -165,6 +172,8 @@ const zoneLabel: Record<string, string> = {
         @send-message="(s, txt) => emit('send-message', s, txt)"
         @update-model="(m) => emit('update-model', m)"
         @open-context="(s) => emit('open-context', s)"
+        @compact-session="(s) => emit('compact-session', s)"
+        @resolve-approval="(id, ok) => emit('resolve-approval', id, ok)"
         @open-code="(f) => emit('open-code', f)"
         @open-diff="(f) => emit('open-diff', f)"
         @open-branches="emit('open-branches')"
@@ -181,6 +190,8 @@ const zoneLabel: Record<string, string> = {
         :sessions="sessions"
         :messages-by-session="messagesBySession"
         :streaming-by-session="streamingBySession"
+        :context-by-session="contextBySession"
+        :pending-approvals="pendingApprovals"
         :file-contents="fileContents"
         :file-diffs="fileDiffs"
         :full-diff-text="fullDiffText"
@@ -197,6 +208,8 @@ const zoneLabel: Record<string, string> = {
         @send-message="(s, txt) => emit('send-message', s, txt)"
         @update-model="(m) => emit('update-model', m)"
         @open-context="(s) => emit('open-context', s)"
+        @compact-session="(s) => emit('compact-session', s)"
+        @resolve-approval="(id, ok) => emit('resolve-approval', id, ok)"
         @open-code="(f) => emit('open-code', f)"
         @open-diff="(f) => emit('open-diff', f)"
         @open-branches="emit('open-branches')"
@@ -251,6 +264,24 @@ const zoneLabel: Record<string, string> = {
             <div class="msg-meta"><strong>Cathedral · <span class="mono">streaming…</span></strong></div>
             <div class="msg-body" style="white-space:pre-wrap">{{ streamingBySession[activeTabOf(node)!.sessionId!] }}</div>
           </article>
+
+          <div
+            v-for="ap in pendingApprovals.filter((a) => !a.session_id || a.session_id === activeTabOf(node)!.sessionId)"
+            :key="ap.id"
+            class="msg"
+          >
+            <div class="approval">
+              <div class="tb-left" style="justify-content:space-between">
+                <strong>Запрос права: {{ ap.tool }} ({{ ap.effect }})</strong>
+                <span class="mono" style="color:var(--warn)">ask</span>
+              </div>
+              <div class="approval-cmd mono">{{ ap.detail }}</div>
+              <div class="tb-left">
+                <button type="button" class="btn btn-ok" @click="emit('resolve-approval', ap.id, true)">Разрешить</button>
+                <button type="button" class="btn btn-err" @click="emit('resolve-approval', ap.id, false)">Отклонить</button>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="composer-wrap">
@@ -270,7 +301,7 @@ const zoneLabel: Record<string, string> = {
                 <option v-for="m in models" :key="m" :value="m">{{ m }}</option>
               </select>
               <button type="button" class="ctx-btn mono" @click="emit('open-context', activeTabOf(node)!.sessionId!)">
-                {{ (messagesBySession[activeTabOf(node)!.sessionId!] || []).length }} msg · Контекст
+                {{ contextBySession[activeTabOf(node)!.sessionId!] ? contextBySession[activeTabOf(node)!.sessionId!].total_tokens + ' / 128k tok' : ((messagesBySession[activeTabOf(node)!.sessionId!] || []).length + ' msg · Контекст') }}
               </button>
             </div>
           </div>
@@ -281,14 +312,21 @@ const zoneLabel: Record<string, string> = {
       <div v-else-if="activeTabOf(node)!.kind === 'context'" class="pane-scroll" style="max-width:68ch;margin:0 auto;width:100%;padding:20px">
         <div class="sec-row">
           <strong style="color:var(--text);font-size:14px">Контекст: {{ getSession(activeTabOf(node)!.sessionId)?.title }}</strong>
-          <span class="mono">{{ (messagesBySession[activeTabOf(node)!.sessionId!] || []).length }} узлов</span>
+          <span class="mono">{{ contextBySession[activeTabOf(node)!.sessionId!]?.total_tokens || 0 }} / 128000 tok</span>
+        </div>
+        <div class="ctx-bar">
+          <div style="width:12%;background:var(--accent)" />
+          <div style="width:20%;background:var(--warn)" />
+          <div style="width:28%;background:var(--ok)" />
         </div>
         <table class="kv mono">
-          <tr><td>Сообщений в ветке</td><td>{{ (messagesBySession[activeTabOf(node)!.sessionId!] || []).length }}</td></tr>
+          <tr><td>System + SKILL.md</td><td>{{ contextBySession[activeTabOf(node)!.sessionId!]?.system_tokens || 120 }} tok</td></tr>
+          <tr><td>Tools + MCP schemas</td><td>{{ contextBySession[activeTabOf(node)!.sessionId!]?.tools_tokens || 480 }} tok</td></tr>
+          <tr><td>История активной ветки</td><td>{{ contextBySession[activeTabOf(node)!.sessionId!]?.history_tokens || 0 }} tok</td></tr>
           <tr><td>Снимок роли</td><td>{{ getSession(activeTabOf(node)!.sessionId)?.role_snapshot?.name || 'нет' }}</td></tr>
-          <tr><td>Активная модель</td><td>{{ selectedModel }}</td></tr>
         </table>
-        <div style="margin-top:14px">
+        <div style="margin-top:14px;display:flex;gap:8px">
+          <button type="button" class="btn btn-primary" @click="emit('compact-session', activeTabOf(node)!.sessionId!)">Сжать контекст</button>
           <button type="button" class="btn" @click="emit('open-branches')">Ветки диалога (Alt+B)</button>
         </div>
       </div>

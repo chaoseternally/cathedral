@@ -26,8 +26,10 @@ import (
 	"time"
 
 	"flick.app/flickrt"
+	"github.com/bmatcuk/doublestar/v4"
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
+	"github.com/robfig/cron/v3"
 	_ "modernc.org/sqlite"
 )
 
@@ -69,6 +71,69 @@ type exportPayload struct {
 	Roles        []roleRecord      `json:"roles"`
 	Settings     map[string]string `json:"settings,omitempty"`
 	Secrets      map[string]string `json:"secrets,omitempty"`
+}
+
+type policyProfile struct {
+	FsRead   string `json:"fs_read"`
+	FsWrite  string `json:"fs_write"`
+	Shell    string `json:"shell"`
+	Net      string `json:"net"`
+	Mcp      string `json:"mcp"`
+	Subagent string `json:"subagent"`
+	UseBwrap bool   `json:"use_bwrap"`
+}
+
+func defaultPolicyProfile() policyProfile {
+	return policyProfile{
+		FsRead: "allow", FsWrite: "ask", Shell: "ask",
+		Net: "deny", Mcp: "ask", Subagent: "allow", UseBwrap: true,
+	}
+}
+
+type cronRecord struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Schedule  string `json:"schedule"`
+	Prompt    string `json:"prompt"`
+	RoleID    string `json:"role_id"`
+	Enabled   bool   `json:"enabled"`
+	LastRunAt string `json:"last_run_at"`
+	CreatedAt string `json:"created_at"`
+}
+
+type jobRecord struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Title     string `json:"title"`
+	Status    string `json:"status"`
+	SessionID string `json:"session_id"`
+	Output    string `json:"output"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+type mcpRecord struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Command string   `json:"command"`
+	Args    []string `json:"args"`
+	URL     string   `json:"url"`
+}
+
+type skillMeta struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Path        string `json:"path"`
+}
+
+type pendingApproval struct {
+	ID        string    `json:"id"`
+	SessionID string    `json:"session_id"`
+	Tool      string    `json:"tool"`
+	Effect    string    `json:"effect"`
+	Detail    string    `json:"detail"`
+	CreatedAt string    `json:"created_at"`
+	ch        chan bool `json:"-"`
 }
 
 // ============================================================================
@@ -119,6 +184,44 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS crons (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  schedule TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  role_id TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_run_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS jobs (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL,
+  session_id TEXT NOT NULL DEFAULT '',
+  output TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mcp_servers (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  command TEXT NOT NULL DEFAULT '',
+  args_json TEXT NOT NULL DEFAULT '[]',
+  url TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tool_logs (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  tool_name TEXT NOT NULL,
+  effect_kind TEXT NOT NULL,
+  detail TEXT NOT NULL,
+  output TEXT NOT NULL,
+  status TEXT NOT NULL,
+  created_at TEXT NOT NULL
 );
 `
 	if _, err := db.Exec(schema); err != nil {
@@ -288,6 +391,115 @@ func (s *sqliteStore) setSetting(key, val string) error {
 	return err
 }
 
+func (s *sqliteStore) listCrons() ([]cronRecord, error) {
+	rows, err := s.db.Query("SELECT id, name, schedule, prompt, role_id, enabled, last_run_at, created_at FROM crons ORDER BY created_at DESC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []cronRecord{}
+	for rows.Next() {
+		var c cronRecord
+		var en int
+		if err := rows.Scan(&c.ID, &c.Name, &c.Schedule, &c.Prompt, &c.RoleID, &en, &c.LastRunAt, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		c.Enabled = en != 0
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *sqliteStore) upsertCron(c cronRecord) error {
+	en := 0
+	if c.Enabled {
+		en = 1
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO crons(id, name, schedule, prompt, role_id, enabled, last_run_at, created_at) VALUES(?,?,?,?,?,?,?,?)
+		 ON CONFLICT(id) DO UPDATE SET name=excluded.name, schedule=excluded.schedule, prompt=excluded.prompt, role_id=excluded.role_id, enabled=excluded.enabled`,
+		c.ID, c.Name, c.Schedule, c.Prompt, c.RoleID, en, c.LastRunAt, c.CreatedAt,
+	)
+	return err
+}
+
+func (s *sqliteStore) deleteCron(id string) error {
+	_, err := s.db.Exec("DELETE FROM crons WHERE id = ?", id)
+	return err
+}
+
+func (s *sqliteStore) listJobs() ([]jobRecord, error) {
+	rows, err := s.db.Query("SELECT id, kind, title, status, session_id, output, created_at, updated_at FROM jobs ORDER BY created_at DESC LIMIT 50")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []jobRecord{}
+	for rows.Next() {
+		var j jobRecord
+		if err := rows.Scan(&j.ID, &j.Kind, &j.Title, &j.Status, &j.SessionID, &j.Output, &j.CreatedAt, &j.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+func (s *sqliteStore) upsertJob(j jobRecord) error {
+	_, err := s.db.Exec(
+		`INSERT INTO jobs(id, kind, title, status, session_id, output, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)
+		 ON CONFLICT(id) DO UPDATE SET status=excluded.status, output=excluded.output, updated_at=excluded.updated_at`,
+		j.ID, j.Kind, j.Title, j.Status, j.SessionID, j.Output, j.CreatedAt, j.UpdatedAt,
+	)
+	return err
+}
+
+func (s *sqliteStore) listMCP() ([]mcpRecord, error) {
+	rows, err := s.db.Query("SELECT id, name, command, args_json, url FROM mcp_servers ORDER BY created_at ASC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []mcpRecord{}
+	for rows.Next() {
+		var m mcpRecord
+		var argsJSON string
+		if err := rows.Scan(&m.ID, &m.Name, &m.Command, &argsJSON, &m.URL); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(argsJSON), &m.Args)
+		if m.Args == nil {
+			m.Args = []string{}
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *sqliteStore) upsertMCP(m mcpRecord) error {
+	argsB, _ := json.Marshal(m.Args)
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err := s.db.Exec(
+		`INSERT INTO mcp_servers(id, name, command, args_json, url, created_at) VALUES(?,?,?,?,?,?)
+		 ON CONFLICT(id) DO UPDATE SET name=excluded.name, command=excluded.command, args_json=excluded.args_json, url=excluded.url`,
+		m.ID, m.Name, m.Command, string(argsB), m.URL, now,
+	)
+	return err
+}
+
+func (s *sqliteStore) deleteMCP(id string) error {
+	_, err := s.db.Exec("DELETE FROM mcp_servers WHERE id = ?", id)
+	return err
+}
+
+func (s *sqliteStore) logTool(sessionID, tool, effect, detail, output, status string) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, _ = s.db.Exec(
+		"INSERT INTO tool_logs(id, session_id, tool_name, effect_kind, detail, output, status, created_at) VALUES(?,?,?,?,?,?,?,?)",
+		newID("tlog"), sessionID, tool, effect, detail, output, status, now,
+	)
+}
+
 // ============================================================================
 // WebSocket Hub (github.com/coder/websocket)
 // ============================================================================
@@ -364,6 +576,11 @@ func (h *wsHub) handleWS(w http.ResponseWriter, r *http.Request) {
 type cathedralDaemon struct {
 	store        *sqliteStore
 	hub          *wsHub
+	cronSched    *cron.Cron
+	cronMu       sync.Mutex
+	cronEntries  map[string]cron.EntryID
+	approvalMu   sync.Mutex
+	approvals    map[string]*pendingApproval
 	staticDir    string
 	workspaceDir string
 	fakeLLM      bool
@@ -762,11 +979,32 @@ func (d *cathedralDaemon) handleSessions(w http.ResponseWriter, r *http.Request)
 func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/api/sessions/")
 	parts := strings.Split(rest, "/")
-	if len(parts) < 2 || parts[1] != "messages" {
+	if len(parts) < 2 {
 		http.NotFound(w, r)
 		return
 	}
 	sessionID := parts[0]
+	action := parts[1]
+
+	switch action {
+	case "branches":
+		d.handleSessionBranches(w, r, sessionID)
+		return
+	case "branch":
+		d.handleSessionSwitchBranch(w, r, sessionID)
+		return
+	case "context":
+		d.handleSessionContext(w, r, sessionID)
+		return
+	case "compact":
+		d.handleSessionCompact(w, r, sessionID)
+		return
+	case "messages":
+		// handled below
+	default:
+		http.NotFound(w, r)
+		return
+	}
 
 	switch r.Method {
 	case http.MethodGet:
@@ -825,19 +1063,36 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 			provider = "fake"
 		}
 
-		history, _ := d.store.listMessages(sessionID)
+		history := d.activeBranchMessages(sessionID, userMsg.ID)
 		assistantID := newID("msg")
-		replyText, streamErr := d.streamProvider(r.Context(), provider, model, sysPrompt, history, func(delta string) {
+		var replyText string
+		var streamErr error
+
+		// Agent tool loop: direct `/tool <name> <arg>` invocation runs through real PolicyLayer + Approval Gate
+		if strings.HasPrefix(strings.TrimSpace(req.Content), "/tool ") {
+			toolOut, tErr := d.runSlashTool(r.Context(), sessionID, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(req.Content), "/tool ")))
+			if tErr != nil {
+				replyText = "Ошибка инструмента: " + tErr.Error()
+			} else {
+				replyText = toolOut
+			}
 			d.hub.broadcast(map[string]any{
-				"type":       "token_delta",
-				"session_id": sessionID,
-				"message_id": assistantID,
-				"delta":      delta,
-				"model":      model,
+				"type": "token_delta", "session_id": sessionID,
+				"message_id": assistantID, "delta": replyText, "model": model,
 			})
-		})
-		if streamErr != nil {
-			replyText = "Ошибка провайдера (" + provider + "): " + streamErr.Error()
+		} else {
+			replyText, streamErr = d.streamProvider(r.Context(), provider, model, sysPrompt, history, func(delta string) {
+				d.hub.broadcast(map[string]any{
+					"type":       "token_delta",
+					"session_id": sessionID,
+					"message_id": assistantID,
+					"delta":      delta,
+					"model":      model,
+				})
+			})
+			if streamErr != nil {
+				replyText = "Ошибка провайдера (" + provider + "): " + streamErr.Error()
+			}
 		}
 
 		assistantMsg := messageRecord{
@@ -885,7 +1140,7 @@ func (d *cathedralDaemon) handleConfigExport(w http.ResponseWriter, r *http.Requ
 	payload := exportPayload{
 		Version:      1,
 		DefaultModel: firstNonEmpty(settings["default_model"], "codex-5.3"),
-		Theme:        firstNonEmpty(settings["theme"], "fuji-morning"),
+		Theme:        firstNonEmpty(settings["theme"], "blooming-dark"),
 		Roles:        roles,
 		Settings:     pubSettings,
 		Secrets:      secrets,
@@ -1071,20 +1326,35 @@ func serveDaemon(_ *flickrt.Fiber, portVal, dbVal, staticVal, wsVal, fakeVal fli
 	d := &cathedralDaemon{
 		store:        store,
 		hub:          newWSHub(),
+		cronSched:    cron.New(),
+		cronEntries:  map[string]cron.EntryID{},
+		approvals:    map[string]*pendingApproval{},
 		staticDir:    staticDir,
 		workspaceDir: absWS,
 		fakeLLM:      fakeLLM,
 	}
+	d.loadAndStartCrons()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", d.hub.handleWS)
 	mux.HandleFunc("/api/health", d.handleHealth)
+	mux.HandleFunc("/api/settings", d.handleSettings)
 	mux.HandleFunc("/api/providers", d.handleProviders)
 	mux.HandleFunc("/api/providers/codex/oauth/start", d.handleCodexOAuthStart)
 	mux.HandleFunc("/api/roles", d.handleRoles)
 	mux.HandleFunc("/api/roles/", d.handleRoleByID)
 	mux.HandleFunc("/api/sessions", d.handleSessions)
 	mux.HandleFunc("/api/sessions/", d.handleSessionSubroutes)
+	mux.HandleFunc("/api/tools/run", d.handleToolRun)
+	mux.HandleFunc("/api/approvals", d.handleApprovals)
+	mux.HandleFunc("/api/approvals/", d.handleApprovalResolve)
+	mux.HandleFunc("/api/skills", d.handleSkills)
+	mux.HandleFunc("/api/skills/", d.handleSkillByName)
+	mux.HandleFunc("/api/mcp", d.handleMCP)
+	mux.HandleFunc("/api/mcp/", d.handleMCPSubroutes)
+	mux.HandleFunc("/api/crons", d.handleCrons)
+	mux.HandleFunc("/api/crons/", d.handleCronByID)
+	mux.HandleFunc("/api/subagents", d.handleSubagents)
 	mux.HandleFunc("/api/config/export", d.handleConfigExport)
 	mux.HandleFunc("/api/config/import", d.handleConfigImport)
 	mux.HandleFunc("/api/workspace/files", d.handleWorkspaceFiles)
@@ -1117,4 +1387,773 @@ func serveDaemon(_ *flickrt.Fiber, portVal, dbVal, staticVal, wsVal, fakeVal fli
 		os.Exit(1)
 	}
 	return nil
+}
+
+// ============================================================================
+// v0.2: Built-in Tools, Policy Enforcement, Approval Gate & bwrap Sandbox
+// ============================================================================
+
+func (d *cathedralDaemon) resolveSafePath(rel string) (string, error) {
+	clean := filepath.Clean(rel)
+	if rel == "" || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
+		return "", errors.New("path escapes workspace")
+	}
+	return filepath.Join(d.workspaceDir, clean), nil
+}
+
+func (d *cathedralDaemon) enforcePolicy(ctx context.Context, sessionID, tool, effect, detail string) error {
+	pol := defaultPolicyProfile()
+	rule := "deny"
+	switch effect {
+	case "fs_read":
+		rule = pol.FsRead
+	case "fs_write":
+		rule = pol.FsWrite
+	case "shell":
+		rule = pol.Shell
+	case "net":
+		rule = pol.Net
+	case "mcp":
+		rule = pol.Mcp
+	case "subagent":
+		rule = pol.Subagent
+	}
+	if rule == "allow" {
+		return nil
+	}
+	if rule != "ask" {
+		d.store.logTool(sessionID, tool, effect, detail, "denied by policy", "denied")
+		return fmt.Errorf("denied by policy (%s): %s", effect, detail)
+	}
+
+	ap := &pendingApproval{
+		ID:        newID("apr"),
+		SessionID: sessionID,
+		Tool:      tool,
+		Effect:    effect,
+		Detail:    detail,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		ch:        make(chan bool, 1),
+	}
+	d.approvalMu.Lock()
+	d.approvals[ap.ID] = ap
+	d.approvalMu.Unlock()
+
+	defer func() {
+		d.approvalMu.Lock()
+		delete(d.approvals, ap.ID)
+		d.approvalMu.Unlock()
+	}()
+
+	d.hub.broadcast(map[string]any{
+		"type":     "approval_requested",
+		"approval": ap,
+	})
+
+	select {
+	case allowed := <-ap.ch:
+		if !allowed {
+			d.store.logTool(sessionID, tool, effect, detail, "rejected by user", "denied")
+			return fmt.Errorf("rejected by user: %s", detail)
+		}
+		return nil
+	case <-ctx.Done():
+		return errors.New("approval cancelled")
+	case <-time.After(5 * time.Minute):
+		return errors.New("approval timed out")
+	}
+}
+
+func (d *cathedralDaemon) executeTool(ctx context.Context, sessionID, name string, args map[string]string) (string, error) {
+	effect := "fs_read"
+	detail := ""
+	switch name {
+	case "read":
+		effect, detail = "fs_read", args["path"]
+	case "glob":
+		effect, detail = "fs_read", args["pattern"]
+	case "grep":
+		effect, detail = "fs_read", args["query"]
+	case "write", "edit":
+		effect, detail = "fs_write", args["path"]
+	case "shell":
+		effect, detail = "shell", args["command"]
+	case "web_fetch":
+		effect, detail = "net", args["url"]
+	default:
+		return "", fmt.Errorf("unknown tool: %s", name)
+	}
+
+	if err := d.enforcePolicy(ctx, sessionID, name, effect, detail); err != nil {
+		return "", err
+	}
+
+	d.hub.broadcast(map[string]any{
+		"type": "tool_started", "session_id": sessionID, "tool": name, "detail": detail,
+	})
+
+	var out string
+	var err error
+
+	switch name {
+	case "read":
+		p, pErr := d.resolveSafePath(args["path"])
+		if pErr != nil {
+			err = pErr
+		} else {
+			b, rErr := os.ReadFile(p)
+			if rErr != nil {
+				err = rErr
+			} else {
+				if len(b) > 32768 {
+					b = b[:32768]
+				}
+				out = string(b)
+			}
+		}
+
+	case "write":
+		p, pErr := d.resolveSafePath(args["path"])
+		if pErr != nil {
+			err = pErr
+		} else {
+			_ = os.MkdirAll(filepath.Dir(p), 0o755)
+			if wErr := os.WriteFile(p, []byte(args["content"]), 0o644); wErr != nil {
+				err = wErr
+			} else {
+				out = fmt.Sprintf("wrote %d bytes to %s", len(args["content"]), args["path"])
+			}
+		}
+
+	case "edit":
+		p, pErr := d.resolveSafePath(args["path"])
+		if pErr != nil {
+			err = pErr
+		} else {
+			b, rErr := os.ReadFile(p)
+			if rErr != nil {
+				err = rErr
+			} else if !strings.Contains(string(b), args["old"]) {
+				err = errors.New("target text not found in file")
+			} else {
+				updated := strings.Replace(string(b), args["old"], args["new"], 1)
+				if wErr := os.WriteFile(p, []byte(updated), 0o644); wErr != nil {
+					err = wErr
+				} else {
+					out = "edited " + args["path"]
+				}
+			}
+		}
+
+	case "glob":
+		pat := firstNonEmpty(args["pattern"], "**/*")
+		matches := []string{}
+		_ = filepath.WalkDir(d.workspaceDir, func(path string, entry os.DirEntry, wErr error) error {
+			if wErr != nil {
+				return nil
+			}
+			n := entry.Name()
+			if entry.IsDir() && (n == ".git" || n == "node_modules" || n == ".flick" || n == "dist") {
+				return filepath.SkipDir
+			}
+			if !entry.IsDir() {
+				rel, _ := filepath.Rel(d.workspaceDir, path)
+				if ok, _ := doublestar.PathMatch(pat, filepath.ToSlash(rel)); ok {
+					matches = append(matches, rel)
+					if len(matches) >= 200 {
+						return filepath.SkipAll
+					}
+				}
+			}
+			return nil
+		})
+		out = strings.Join(matches, "\n")
+
+	case "grep":
+		q := args["query"]
+		if q == "" {
+			err = errors.New("query is required")
+		} else {
+			hits := []string{}
+			_ = filepath.WalkDir(d.workspaceDir, func(path string, entry os.DirEntry, wErr error) error {
+				if wErr != nil {
+					return nil
+				}
+				n := entry.Name()
+				if entry.IsDir() && (n == ".git" || n == "node_modules" || n == ".flick" || n == "dist") {
+					return filepath.SkipDir
+				}
+				if !entry.IsDir() {
+					b, rErr := os.ReadFile(path)
+					if rErr == nil && len(b) < 256*1024 {
+						rel, _ := filepath.Rel(d.workspaceDir, path)
+						for idx, line := range strings.Split(string(b), "\n") {
+							if strings.Contains(line, q) {
+								hits = append(hits, fmt.Sprintf("%s:%d:%s", rel, idx+1, strings.TrimSpace(line)))
+								if len(hits) >= 100 {
+									return filepath.SkipAll
+								}
+							}
+						}
+					}
+				}
+				return nil
+			})
+			out = strings.Join(hits, "\n")
+		}
+
+	case "shell":
+		cmdStr := args["command"]
+		var cmd *exec.Cmd
+		if bwrapBin, bErr := exec.LookPath("bwrap"); bErr == nil && args["no_bwrap"] != "1" {
+			cmd = exec.CommandContext(ctx, bwrapBin,
+				"--ro-bind", "/", "/",
+				"--bind", d.workspaceDir, d.workspaceDir,
+				"--dev", "/dev",
+				"--tmpfs", "/tmp",
+				"--chdir", d.workspaceDir,
+				"bash", "-c", cmdStr,
+			)
+		} else {
+			cmd = exec.CommandContext(ctx, "bash", "-c", cmdStr)
+			cmd.Dir = d.workspaceDir
+		}
+		rawOut, cErr := cmd.CombinedOutput()
+		out = string(rawOut)
+		if cErr != nil {
+			err = fmt.Errorf("%w\n%s", cErr, out)
+		}
+
+	case "web_fetch":
+		req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, args["url"], nil)
+		if rErr != nil {
+			err = rErr
+		} else {
+			resp, dErr := http.DefaultClient.Do(req)
+			if dErr != nil {
+				err = dErr
+			} else {
+				defer resp.Body.Close()
+				b, _ := io.ReadAll(io.LimitReader(resp.Body, 32768))
+				out = string(b)
+			}
+		}
+	}
+
+	status := "ok"
+	if err != nil {
+		status = "error"
+		out = err.Error()
+	}
+	d.store.logTool(sessionID, name, effect, detail, out, status)
+	d.hub.broadcast(map[string]any{
+		"type": "tool_finished", "session_id": sessionID, "tool": name, "status": status, "output": out,
+	})
+	return out, err
+}
+
+func (d *cathedralDaemon) runSlashTool(ctx context.Context, sessionID, rest string) (string, error) {
+	parts := strings.SplitN(rest, " ", 2)
+	tool := parts[0]
+	arg := ""
+	if len(parts) > 1 {
+		arg = strings.TrimSpace(parts[1])
+	}
+	args := map[string]string{}
+	switch tool {
+	case "read":
+		args["path"] = arg
+	case "glob":
+		args["pattern"] = arg
+	case "grep":
+		args["query"] = arg
+	case "shell":
+		args["command"] = arg
+	case "web_fetch":
+		args["url"] = arg
+	default:
+		return "", fmt.Errorf("unsupported /tool %s", tool)
+	}
+	return d.executeTool(ctx, sessionID, tool, args)
+}
+
+func (d *cathedralDaemon) handleToolRun(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		SessionID string            `json:"session_id"`
+		Tool      string            `json:"tool"`
+		Args      map[string]string `json:"args"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	out, err := d.executeTool(r.Context(), req.SessionID, req.Tool, req.Args)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error(), "output": out})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tool": req.Tool, "output": out})
+}
+
+func (d *cathedralDaemon) handleApprovals(w http.ResponseWriter, r *http.Request) {
+	d.approvalMu.Lock()
+	list := make([]*pendingApproval, 0, len(d.approvals))
+	for _, ap := range d.approvals {
+		list = append(list, ap)
+	}
+	d.approvalMu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"approvals": list})
+}
+
+func (d *cathedralDaemon) handleApprovalResolve(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	id := strings.TrimPrefix(r.URL.Path, "/api/approvals/")
+	var req struct {
+		Allow bool `json:"allow"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	d.approvalMu.Lock()
+	ap, ok := d.approvals[id]
+	d.approvalMu.Unlock()
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "approval not found"})
+		return
+	}
+	select {
+	case ap.ch <- req.Allow:
+	default:
+	}
+	d.hub.broadcast(map[string]any{"type": "approval_resolved", "id": id, "allow": req.Allow})
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "allow": req.Allow})
+}
+
+// ============================================================================
+// v0.2: Branching, Context Inspector & Compaction
+// ============================================================================
+
+func (d *cathedralDaemon) activeBranchMessages(sessionID, headID string) []messageRecord {
+	all, err := d.store.listMessages(sessionID)
+	if err != nil || len(all) == 0 {
+		return []messageRecord{}
+	}
+	if headID == "" {
+		return all
+	}
+	byID := make(map[string]messageRecord, len(all))
+	for _, m := range all {
+		byID[m.ID] = m
+	}
+	chain := []messageRecord{}
+	cur := headID
+	seen := map[string]bool{}
+	for cur != "" && !seen[cur] {
+		m, ok := byID[cur]
+		if !ok {
+			break
+		}
+		seen[cur] = true
+		chain = append(chain, m)
+		cur = m.ParentID
+	}
+	for i, j := 0, len(chain)-1; i < j; i, j = i+1, j-1 {
+		chain[i], chain[j] = chain[j], chain[i]
+	}
+	return chain
+}
+
+func (d *cathedralDaemon) handleSessionBranches(w http.ResponseWriter, r *http.Request, sessionID string) {
+	sess, err := d.store.getSession(sessionID)
+	if err != nil || sess == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
+		return
+	}
+	all, _ := d.store.listMessages(sessionID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"session_id":     sessionID,
+		"active_head_id": sess.ActiveHeadID,
+		"nodes":          all,
+	})
+}
+
+func (d *cathedralDaemon) handleSessionSwitchBranch(w http.ResponseWriter, r *http.Request, sessionID string) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		HeadID string `json:"head_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if err := d.store.setSessionHead(sessionID, req.HeadID); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"session_id": sessionID, "active_head_id": req.HeadID})
+}
+
+func (d *cathedralDaemon) handleSessionContext(w http.ResponseWriter, r *http.Request, sessionID string) {
+	sess, err := d.store.getSession(sessionID)
+	if err != nil || sess == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
+		return
+	}
+	chain := d.activeBranchMessages(sessionID, sess.ActiveHeadID)
+	sysTok := 120
+	if sess.RoleSnapshot != nil && sess.RoleSnapshot.SystemPrompt != "" {
+		sysTok += len(sess.RoleSnapshot.SystemPrompt)/4 + 1
+	}
+	toolsTok := 480
+	histTok := 0
+	for _, m := range chain {
+		histTok += len(m.Content)/4 + 8
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"session_id":     sessionID,
+		"active_head_id": sess.ActiveHeadID,
+		"node_count":     len(chain),
+		"system_tokens":  sysTok,
+		"tools_tokens":   toolsTok,
+		"history_tokens": histTok,
+		"total_tokens":   sysTok + toolsTok + histTok,
+		"limit_tokens":   128000,
+	})
+}
+
+func (d *cathedralDaemon) handleSessionCompact(w http.ResponseWriter, r *http.Request, sessionID string) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	sess, err := d.store.getSession(sessionID)
+	if err != nil || sess == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
+		return
+	}
+	chain := d.activeBranchMessages(sessionID, sess.ActiveHeadID)
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("[Compacted summary of %d messages]\n", len(chain)))
+	for _, m := range chain {
+		preview := m.Content
+		if len(preview) > 90 {
+			preview = preview[:90] + "…"
+		}
+		b.WriteString(fmt.Sprintf("- %s: %s\n", m.Author, preview))
+	}
+	summaryMsg := messageRecord{
+		ID:        newID("msg"),
+		SessionID: sessionID,
+		ParentID:  "", // new compacted root in branch tree
+		Author:    "assistant",
+		Model:     "compactor",
+		Content:   b.String(),
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	_ = d.store.insertMessage(summaryMsg)
+	_ = d.store.setSessionHead(sessionID, summaryMsg.ID)
+	writeJSON(w, http.StatusOK, map[string]any{"summary_message": summaryMsg, "compacted_count": len(chain)})
+}
+
+// ============================================================================
+// v0.2: SKILL.md Loader, MCP Client, Subagents, Crons & Settings
+// ============================================================================
+
+func (d *cathedralDaemon) discoverSkills() []skillMeta {
+	roots := []string{filepath.Join(d.workspaceDir, ".cathedral", "skills")}
+	if home, err := os.UserHomeDir(); err == nil {
+		roots = append(roots, filepath.Join(home, ".agents", "skills"))
+	}
+	seen := map[string]bool{}
+	out := []skillMeta{}
+	for _, root := range roots {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			skillFile := filepath.Join(root, e.Name(), "SKILL.md")
+			b, err := os.ReadFile(skillFile)
+			if err != nil {
+				continue
+			}
+			name, desc := e.Name(), ""
+			for _, line := range strings.Split(string(b), "\n") {
+				if strings.HasPrefix(line, "name:") {
+					name = strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "name:")), `"'`)
+				} else if strings.HasPrefix(line, "description:") {
+					desc = strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "description:")), `"'`)
+				}
+			}
+			if !seen[name] {
+				seen[name] = true
+				out = append(out, skillMeta{Name: name, Description: desc, Path: skillFile})
+			}
+		}
+	}
+	return out
+}
+
+func (d *cathedralDaemon) handleSkills(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"skills": d.discoverSkills()})
+}
+
+func (d *cathedralDaemon) handleSkillByName(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimPrefix(r.URL.Path, "/api/skills/")
+	for _, s := range d.discoverSkills() {
+		if s.Name == name {
+			b, err := os.ReadFile(s.Path)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"name": s.Name, "description": s.Description, "content": string(b)})
+			return
+		}
+	}
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "skill not found"})
+}
+
+func (d *cathedralDaemon) handleMCP(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		list, err := d.store.listMCP()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"servers": list})
+	case http.MethodPost:
+		var m mcpRecord
+		if err := json.NewDecoder(r.Body).Decode(&m); err != nil || strings.TrimSpace(m.Name) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name is required"})
+			return
+		}
+		if m.ID == "" {
+			m.ID = newID("mcp")
+		}
+		if m.Args == nil {
+			m.Args = []string{}
+		}
+		if err := d.store.upsertMCP(m); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusCreated, m)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (d *cathedralDaemon) handleMCPSubroutes(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/api/mcp/")
+	parts := strings.Split(rest, "/")
+	id := parts[0]
+	if len(parts) == 1 && r.Method == http.MethodDelete {
+		_ = d.store.deleteMCP(id)
+		writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
+		return
+	}
+	if len(parts) == 2 && parts[1] == "tools" && r.Method == http.MethodPost {
+		list, _ := d.store.listMCP()
+		for _, srv := range list {
+			if srv.ID == id && srv.Command != "" {
+				cmd := exec.CommandContext(r.Context(), srv.Command, srv.Args...)
+				stdin, err := cmd.StdinPipe()
+				if err != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+					return
+				}
+				stdout, _ := cmd.StdoutPipe()
+				if err := cmd.Start(); err != nil {
+					writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+					return
+				}
+				_, _ = io.WriteString(stdin, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"cathedral","version":"0.2.0"}}}`+"\n")
+				_, _ = io.WriteString(stdin, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`+"\n")
+				_ = stdin.Close()
+				raw, _ := io.ReadAll(io.LimitReader(stdout, 128*1024))
+				_ = cmd.Wait()
+				writeJSON(w, http.StatusOK, map[string]any{"server": srv.Name, "raw": string(raw)})
+				return
+			}
+		}
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "mcp server not found"})
+		return
+	}
+	http.NotFound(w, r)
+}
+
+func (d *cathedralDaemon) loadAndStartCrons() {
+	crons, _ := d.store.listCrons()
+	for _, c := range crons {
+		if c.Enabled {
+			d.scheduleCron(c)
+		}
+	}
+	d.cronSched.Start()
+}
+
+func (d *cathedralDaemon) scheduleCron(c cronRecord) {
+	d.cronMu.Lock()
+	defer d.cronMu.Unlock()
+	if oldID, ok := d.cronEntries[c.ID]; ok {
+		d.cronSched.Remove(oldID)
+		delete(d.cronEntries, c.ID)
+	}
+	if !c.Enabled {
+		return
+	}
+	entryID, err := d.cronSched.AddFunc(c.Schedule, func() {
+		d.spawnBackgroundJob("cron", c.Name, c.Prompt, c.RoleID)
+	})
+	if err == nil {
+		d.cronEntries[c.ID] = entryID
+	}
+}
+
+func (d *cathedralDaemon) handleCrons(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		list, err := d.store.listCrons()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"crons": list})
+	case http.MethodPost:
+		var c cronRecord
+		if err := json.NewDecoder(r.Body).Decode(&c); err != nil || strings.TrimSpace(c.Name) == "" || strings.TrimSpace(c.Schedule) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name and schedule are required"})
+			return
+		}
+		if _, err := cron.ParseStandard(c.Schedule); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid cron schedule: " + err.Error()})
+			return
+		}
+		if c.ID == "" {
+			c.ID = newID("cron")
+		}
+		c.Enabled = true
+		c.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+		if err := d.store.upsertCron(c); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		d.scheduleCron(c)
+		writeJSON(w, http.StatusCreated, c)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (d *cathedralDaemon) handleCronByID(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimPrefix(r.URL.Path, "/api/crons/")
+	if r.Method == http.MethodDelete {
+		d.cronMu.Lock()
+		if eid, ok := d.cronEntries[id]; ok {
+			d.cronSched.Remove(eid)
+			delete(d.cronEntries, id)
+		}
+		d.cronMu.Unlock()
+		_ = d.store.deleteCron(id)
+		writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
+		return
+	}
+	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+}
+
+func (d *cathedralDaemon) spawnBackgroundJob(kind, title, prompt, roleID string) jobRecord {
+	now := time.Now().UTC().Format(time.RFC3339)
+	job := jobRecord{
+		ID:        newID("job"),
+		Kind:      kind,
+		Title:     title,
+		Status:    "running",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	_ = d.store.upsertJob(job)
+	d.hub.broadcast(map[string]any{"type": "job_updated", "job": job})
+
+	go func() {
+		provider, model, sys := "fake", "codex-5.3", ""
+		if roleID != "" {
+			if r, _ := d.store.getRole(roleID); r != nil {
+				provider, model, sys = r.Provider, r.Model, r.SystemPrompt
+			}
+		}
+		out, err := d.streamProvider(context.Background(), provider, model, sys, []messageRecord{{Author: "user", Content: prompt}}, func(string) {})
+		if err != nil {
+			job.Status = "failed"
+			job.Output = err.Error()
+		} else {
+			job.Status = "done"
+			job.Output = out
+		}
+		job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		_ = d.store.upsertJob(job)
+		d.hub.broadcast(map[string]any{"type": "job_updated", "job": job})
+	}()
+	return job
+}
+
+func (d *cathedralDaemon) handleSubagents(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		jobs, err := d.store.listJobs()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"jobs": jobs})
+	case http.MethodPost:
+		var req struct {
+			Title  string `json:"title"`
+			Prompt string `json:"prompt"`
+			RoleID string `json:"role_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Prompt) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "prompt is required"})
+			return
+		}
+		job := d.spawnBackgroundJob("subagent", firstNonEmpty(req.Title, "Subagent"), req.Prompt, req.RoleID)
+		writeJSON(w, http.StatusCreated, job)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (d *cathedralDaemon) handleSettings(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Key   string `json:"key"`
+		Value string `json:"value"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Key) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "key is required"})
+		return
+	}
+	if err := d.store.setSetting(req.Key, req.Value); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"saved": req.Key})
 }

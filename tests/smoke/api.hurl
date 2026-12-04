@@ -87,3 +87,81 @@ GET {{host}}/
 HTTP 200
 [Asserts]
 body contains "<!doctype html>"
+
+# 10. v0.2 Built-in tools: FsRead allowed (read & glob), Net denied by policy
+POST {{host}}/api/tools/run
+{
+  "session_id": "{{session_id}}",
+  "tool": "glob",
+  "args": { "pattern": "packages/**/*.fl" }
+}
+HTTP 200
+[Asserts]
+jsonpath "$.output" contains "Policy.fl"
+
+POST {{host}}/api/tools/run
+{
+  "session_id": "{{session_id}}",
+  "tool": "web_fetch",
+  "args": { "url": "https://example.com" }
+}
+HTTP 403
+[Asserts]
+jsonpath "$.error" contains "denied by policy"
+
+# 11. v0.2 Branching, Context Inspector & Compaction
+GET {{host}}/api/sessions/{{session_id}}/branches
+HTTP 200
+[Asserts]
+jsonpath "$.nodes" count == 2
+
+GET {{host}}/api/sessions/{{session_id}}/context
+HTTP 200
+[Asserts]
+jsonpath "$.total_tokens" > 0
+
+POST {{host}}/api/sessions/{{session_id}}/compact
+HTTP 200
+[Asserts]
+jsonpath "$.compacted_count" == 2
+
+# 12. v0.2 Skills, MCP, Crons & Subagents
+GET {{host}}/api/skills
+HTTP 200
+[Asserts]
+jsonpath "$.skills" isCollection
+
+POST {{host}}/api/mcp
+{
+  "name": "local-mcp",
+  "command": "echo",
+  "args": ["hello"]
+}
+HTTP 201
+[Captures]
+mcp_id: jsonpath "$.id"
+
+DELETE {{host}}/api/mcp/{{mcp_id}}
+HTTP 200
+
+POST {{host}}/api/crons
+{
+  "name": "nightly",
+  "schedule": "0 3 * * *",
+  "prompt": "check repo"
+}
+HTTP 201
+[Captures]
+cron_id: jsonpath "$.id"
+
+DELETE {{host}}/api/crons/{{cron_id}}
+HTTP 200
+
+POST {{host}}/api/subagents
+{
+  "title": "bg-worker",
+  "prompt": "audit flick modules"
+}
+HTTP 201
+[Asserts]
+jsonpath "$.kind" == "subagent"

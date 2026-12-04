@@ -1,0 +1,45 @@
+/// Flick Effect-based PolicyLayer: intercepts tool/effect execution and enforces
+/// allow / ask / deny rules from the active PolicyProfile.
+/// Tested deterministically via `Layer.succeed` without real OS calls.
+module Cathedral.Core.Policy exposing (..)
+
+import Cathedral.Contract as Contract
+
+type error PermissionDenied = PermissionDenied String
+  deriving Eq, Show
+
+/// Service used when a rule is `ask` — in production backed by WS approval UI,
+/// in tests mocked with `Layer.succeed`.
+service PolicyPrompt =
+  confirm : String -> String ->{} Bool
+
+/// Looks up the raw rule string ("allow" | "ask" | "deny") for an effect kind.
+rule_for : Contract.PolicyProfile -> Contract.EffectKind -> String
+let rule_for profile eff =
+  match eff with
+  | Contract.FsRead -> profile.fs_read
+  | Contract.FsWrite -> profile.fs_write
+  | Contract.Shell -> profile.shell
+  | Contract.Net -> profile.net
+  | Contract.Mcp -> profile.mcp
+  | Contract.Subagent -> profile.subagent
+
+/// Enforces `profile` for `(kind, detail)`.
+/// - "allow" -> succeeds immediately
+/// - "ask"   -> delegates to `PolicyPrompt.confirm`; fails with PermissionDenied if rejected
+/// - anything else ("deny") -> fails with PermissionDenied
+enforce :
+  Contract.PolicyProfile -> Contract.EffectKind -> String ->{PolicyPrompt; PermissionDenied} Unit
+let enforce profile eff detail =
+  let rule = rule_for profile eff
+  if rule == "allow" then
+    ()
+  else if rule == "ask" then
+    if PolicyPrompt.confirm (show eff) detail then
+      ()
+    else
+      let err : Result PermissionDenied Unit = Err (PermissionDenied "user rejected: \{detail}")
+      err?
+  else
+    let err : Result PermissionDenied Unit = Err (PermissionDenied "denied by policy: \{detail}")
+    err?
