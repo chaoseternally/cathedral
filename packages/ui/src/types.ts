@@ -35,6 +35,12 @@ export interface ProviderStatus {
   configured: boolean;
 }
 
+export interface ModelInfo {
+  id: string;
+  name: string;
+  provider: string;
+}
+
 export interface GitChange {
   status: string;
   path: string;

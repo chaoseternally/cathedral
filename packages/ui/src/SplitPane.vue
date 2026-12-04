@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue';
-import type { ContextInfo, MessageNode, PendingApproval, Session } from './types';
+import type { ContextInfo, MessageNode, ModelInfo, PendingApproval, Session } from './types';
 
 export interface TabItem {
   id: string;
@@ -24,8 +24,8 @@ const props = defineProps<{
   fileContents: Record<string, string>;
   fileDiffs: Record<string, string>;
   fullDiffText: string;
-  selectedModel: string;
-  models: string[];
+  selectedModelKey: string;
+  models: ModelInfo[];
   termLines: string[];
   dragTab: { tabId: string; fromPaneId: string } | null;
 }>();
@@ -159,7 +159,7 @@ const zoneLabel: Record<string, string> = {
         :file-contents="fileContents"
         :file-diffs="fileDiffs"
         :full-diff-text="fullDiffText"
-        :selected-model="selectedModel"
+        :selected-model-key="selectedModelKey"
         :models="models"
         :term-lines="termLines"
         :drag-tab="dragTab"
@@ -195,7 +195,7 @@ const zoneLabel: Record<string, string> = {
         :file-contents="fileContents"
         :file-diffs="fileDiffs"
         :full-diff-text="fullDiffText"
-        :selected-model="selectedModel"
+        :selected-model-key="selectedModelKey"
         :models="models"
         :term-lines="termLines"
         :drag-tab="dragTab"
@@ -297,8 +297,16 @@ const zoneLabel: Record<string, string> = {
               <button type="button" class="btn btn-primary" @click="submitChat(activeTabOf(node)!.sessionId!)">Отправить</button>
             </div>
             <div class="composer-bottom">
-              <select class="model-select mono" :value="selectedModel" @change="(e) => emit('update-model', (e.target as HTMLSelectElement).value)">
-                <option v-for="m in models" :key="m" :value="m">{{ m }}</option>
+              <select
+                class="model-select mono"
+                :value="selectedModelKey"
+                :disabled="!models.length"
+                @change="(e) => emit('update-model', (e.target as HTMLSelectElement).value)"
+              >
+                <option v-if="!models.length" value="">Нет моделей — подключи провайдер</option>
+                <option v-for="m in models" :key="m.provider + '::' + m.id" :value="m.provider + '::' + m.id">
+                  {{ m.name }} · {{ m.provider }}
+                </option>
               </select>
               <button type="button" class="ctx-btn mono" @click="emit('open-context', activeTabOf(node)!.sessionId!)">
                 {{ contextBySession[activeTabOf(node)!.sessionId!] ? contextBySession[activeTabOf(node)!.sessionId!].total_tokens + ' / 128k tok' : ((messagesBySession[activeTabOf(node)!.sessionId!] || []).length + ' msg · Контекст') }}

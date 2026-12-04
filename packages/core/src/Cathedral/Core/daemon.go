@@ -136,6 +136,12 @@ type pendingApproval struct {
 	ch        chan bool `json:"-"`
 }
 
+type modelInfo struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Provider string `json:"provider"`
+}
+
 // ============================================================================
 // SQLite Store (in-process modernc.org/sqlite + WAL mode + parameterized SQL)
 // ============================================================================
@@ -574,16 +580,20 @@ func (h *wsHub) handleWS(w http.ResponseWriter, r *http.Request) {
 // ============================================================================
 
 type cathedralDaemon struct {
-	store        *sqliteStore
-	hub          *wsHub
-	cronSched    *cron.Cron
-	cronMu       sync.Mutex
-	cronEntries  map[string]cron.EntryID
-	approvalMu   sync.Mutex
-	approvals    map[string]*pendingApproval
-	staticDir    string
-	workspaceDir string
-	fakeLLM      bool
+	store         *sqliteStore
+	hub           *wsHub
+	cronSched     *cron.Cron
+	cronMu        sync.Mutex
+	cronEntries   map[string]cron.EntryID
+	approvalMu    sync.Mutex
+	approvals     map[string]*pendingApproval
+	modelsMu      sync.Mutex
+	cachedModels  []modelInfo
+	cachedModErrs map[string]string
+	modelsFetched time.Time
+	staticDir     string
+	workspaceDir  string
+	fakeLLM       bool
 }
 
 func newID(prefix string) string {
@@ -617,7 +627,7 @@ func (d *cathedralDaemon) streamProvider(ctx context.Context, provider, model, s
 		return d.streamOpenAICompat(ctx, baseURL, token, model, systemPrompt, history, onDelta)
 
 	case "agy-acp":
-		return d.streamAgyACP(ctx, history, onDelta)
+		return d.streamAgyACP(ctx, model, history, onDelta)
 
 	default:
 		return d.streamFake(model, history, onDelta), nil
@@ -713,7 +723,7 @@ func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, baseURL, beare
 	return full.String(), scanner.Err()
 }
 
-func (d *cathedralDaemon) streamAgyACP(ctx context.Context, history []messageRecord, onDelta func(string)) (string, error) {
+func (d *cathedralDaemon) streamAgyACP(ctx context.Context, model string, history []messageRecord, onDelta func(string)) (string, error) {
 	agyBin, err := exec.LookPath("agy")
 	if err != nil {
 		return "", errors.New("agy CLI not found in PATH for agy-acp provider")
@@ -779,6 +789,12 @@ func (d *cathedralDaemon) streamAgyACP(ctx context.Context, history []messageRec
 					if s, ok := res["sessionId"].(string); ok {
 						sid = s
 					}
+				}
+				if model != "" {
+					_ = writeRPC(map[string]any{
+						"jsonrpc": "2.0", "id": 25, "method": "session/set_model",
+						"params": map[string]any{"sessionId": sid, "modelId": model},
+					})
 				}
 				_ = writeRPC(map[string]any{
 					"jsonrpc": "2.0", "id": 3, "method": "session/prompt",
@@ -1058,9 +1074,11 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 			}
 			sysPrompt = sess.RoleSnapshot.SystemPrompt
 		}
-		model = firstNonEmpty(model, "codex-5.3")
 		if d.fakeLLM && provider == "" {
 			provider = "fake"
+		}
+		if model == "" && provider == "fake" {
+			model = "fake-default"
 		}
 
 		history := d.activeBranchMessages(sessionID, userMsg.ID)
@@ -1139,7 +1157,7 @@ func (d *cathedralDaemon) handleConfigExport(w http.ResponseWriter, r *http.Requ
 	}
 	payload := exportPayload{
 		Version:      1,
-		DefaultModel: firstNonEmpty(settings["default_model"], "codex-5.3"),
+		DefaultModel: settings["default_model"],
 		Theme:        firstNonEmpty(settings["theme"], "blooming-dark"),
 		Roles:        roles,
 		Settings:     pubSettings,
@@ -1338,6 +1356,7 @@ func serveDaemon(_ *flickrt.Fiber, portVal, dbVal, staticVal, wsVal, fakeVal fli
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", d.hub.handleWS)
 	mux.HandleFunc("/api/health", d.handleHealth)
+	mux.HandleFunc("/api/models", d.handleModels)
 	mux.HandleFunc("/api/settings", d.handleSettings)
 	mux.HandleFunc("/api/providers", d.handleProviders)
 	mux.HandleFunc("/api/providers/codex/oauth/start", d.handleCodexOAuthStart)
@@ -2091,7 +2110,10 @@ func (d *cathedralDaemon) spawnBackgroundJob(kind, title, prompt, roleID string)
 	d.hub.broadcast(map[string]any{"type": "job_updated", "job": job})
 
 	go func() {
-		provider, model, sys := "fake", "codex-5.3", ""
+		provider, model, sys := "", "", ""
+		if d.fakeLLM {
+			provider, model = "fake", "fake-default"
+		}
 		if roleID != "" {
 			if r, _ := d.store.getRole(roleID); r != nil {
 				provider, model, sys = r.Provider, r.Model, r.SystemPrompt
@@ -2155,5 +2177,219 @@ func (d *cathedralDaemon) handleSettings(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	d.invalidateModelCache()
 	writeJSON(w, http.StatusOK, map[string]string{"saved": req.Key})
+}
+
+// ============================================================================
+// Dynamic Model Discovery across Connected Providers (GET /api/models)
+// ============================================================================
+
+func (d *cathedralDaemon) invalidateModelCache() {
+	d.modelsMu.Lock()
+	d.modelsFetched = time.Time{}
+	d.modelsMu.Unlock()
+}
+
+func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, provider, baseURL, bearer string) ([]modelInfo, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	endpoint := strings.TrimRight(baseURL, "/") + "/models"
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	var body struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	out := make([]modelInfo, 0, len(body.Data))
+	for _, m := range body.Data {
+		if m.ID != "" {
+			out = append(out, modelInfo{ID: m.ID, Name: m.ID, Provider: provider})
+		}
+	}
+	return out, nil
+}
+
+func (d *cathedralDaemon) fetchAgyACPModels(ctx context.Context) ([]modelInfo, error) {
+	agyBin, err := exec.LookPath("agy")
+	if err != nil {
+		return nil, nil
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(reqCtx, agyBin, "acp")
+	cmd.Dir = d.workspaceDir
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = stdin.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+
+	writeRPC := func(obj any) {
+		b, _ := json.Marshal(obj)
+		_, _ = stdin.Write(append(b, '\n'))
+	}
+	writeRPC(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "initialize",
+		"params": map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}},
+	})
+
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	sentNew := false
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var raw struct {
+			ID     float64         `json:"id"`
+			Result json.RawMessage `json:"result"`
+		}
+		if json.Unmarshal([]byte(line), &raw) != nil {
+			continue
+		}
+		if int(raw.ID) == 1 && !sentNew {
+			sentNew = true
+			writeRPC(map[string]any{
+				"jsonrpc": "2.0", "id": 2, "method": "session/new",
+				"params": map[string]any{"cwd": d.workspaceDir, "mcpServers": []any{}},
+			})
+		} else if int(raw.ID) == 2 {
+			var res struct {
+				Models struct {
+					AvailableModels []struct {
+						ModelID string `json:"modelId"`
+						Name    string `json:"name"`
+					} `json:"availableModels"`
+				} `json:"models"`
+			}
+			if err := json.Unmarshal(raw.Result, &res); err != nil {
+				return nil, err
+			}
+			out := make([]modelInfo, 0, len(res.Models.AvailableModels))
+			for _, m := range res.Models.AvailableModels {
+				if m.ModelID != "" {
+					name := firstNonEmpty(m.Name, m.ModelID)
+					out = append(out, modelInfo{ID: m.ModelID, Name: name, Provider: "agy-acp"})
+				}
+			}
+			return out, nil
+		}
+	}
+	return nil, errors.New("agy acp closed before returning models")
+}
+
+func (d *cathedralDaemon) handleModels(w http.ResponseWriter, r *http.Request) {
+	refresh := r.URL.Query().Get("refresh") == "1"
+	d.modelsMu.Lock()
+	if !refresh && !d.modelsFetched.IsZero() && time.Since(d.modelsFetched) < 60*time.Second {
+		cached := append([]modelInfo(nil), d.cachedModels...)
+		errs := map[string]string{}
+		for k, v := range d.cachedModErrs {
+			errs[k] = v
+		}
+		d.modelsMu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"models": cached, "errors": errs, "cached": true})
+		return
+	}
+	d.modelsMu.Unlock()
+
+	if d.fakeLLM && r.URL.Query().Get("include_live") != "1" {
+		fakeList := []modelInfo{{ID: "fake-default", Name: "Fake LLM", Provider: "fake"}}
+		writeJSON(w, http.StatusOK, map[string]any{"models": fakeList, "errors": map[string]string{}, "cached": false})
+		return
+	}
+
+	settings, _ := d.store.getSettings()
+	var (
+		wg     sync.WaitGroup
+		mu     sync.Mutex
+		models = []modelInfo{}
+		errs   = map[string]string{}
+	)
+
+	if key := firstNonEmpty(os.Getenv("OPENCODE_GO_API_KEY"), settings["opencode_go_api_key"]); key != "" {
+		baseURL := firstNonEmpty(os.Getenv("OPENCODE_GO_BASE_URL"), settings["opencode_go_base_url"], "https://api.opencode.ai/v1")
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			list, err := d.fetchOpenAICompatModels(r.Context(), "opencode-go", baseURL, key)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs["opencode-go"] = err.Error()
+			} else {
+				models = append(models, list...)
+			}
+		}()
+	}
+
+	if tok := firstNonEmpty(os.Getenv("OPENAI_CODEX_ACCESS_TOKEN"), settings["codex_access_token"]); tok != "" {
+		baseURL := firstNonEmpty(os.Getenv("OPENAI_CODEX_BASE_URL"), settings["codex_base_url"], "https://api.openai.com/v1")
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			list, err := d.fetchOpenAICompatModels(r.Context(), "openai-codex", baseURL, tok)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs["openai-codex"] = err.Error()
+			} else {
+				models = append(models, list...)
+			}
+		}()
+	}
+
+	if _, err := exec.LookPath("agy"); err == nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			list, err := d.fetchAgyACPModels(r.Context())
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs["agy-acp"] = err.Error()
+			} else {
+				models = append(models, list...)
+			}
+		}()
+	}
+
+	wg.Wait()
+
+	d.modelsMu.Lock()
+	d.cachedModels = models
+	d.cachedModErrs = errs
+	d.modelsFetched = time.Now()
+	d.modelsMu.Unlock()
+
+	writeJSON(w, http.StatusOK, map[string]any{"models": models, "errors": errs, "cached": false})
 }

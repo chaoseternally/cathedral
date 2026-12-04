@@ -5,6 +5,7 @@ import type {
   GitChange,
   McpServer,
   MessageNode,
+  ModelInfo,
   PendingApproval,
   ProviderStatus,
   Role,
@@ -27,6 +28,10 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => jsonFetch<{ status: string; version: string; fake_llm: boolean }>('/api/health'),
+  listModels: (refresh = false) =>
+    jsonFetch<{ models: ModelInfo[]; errors: Record<string, string>; cached: boolean }>(
+      `/api/models${refresh ? '?refresh=1' : ''}`,
+    ),
   providers: () => jsonFetch<{ fake_llm: boolean; providers: ProviderStatus[] }>('/api/providers'),
   codexOAuthStart: () => jsonFetch<{ auth_url: string }>('/api/providers/codex/oauth/start', { method: 'POST' }),
   saveSetting: (key: string, value: string) =>

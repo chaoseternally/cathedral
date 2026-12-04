@@ -6,11 +6,17 @@ jsonpath "$.status" == "ok"
 jsonpath "$.version" == "0.1.0"
 jsonpath "$.fake_llm" == true
 
-# 2. All 3 v0.1 providers + fake listed
+# 2. All 3 v0.1 providers + fake listed, and live /api/models endpoint works
 GET {{host}}/api/providers
 HTTP 200
 [Asserts]
 jsonpath "$.providers" count == 4
+
+GET {{host}}/api/models
+HTTP 200
+[Asserts]
+jsonpath "$.models" count >= 1
+jsonpath "$.models[0].provider" == "fake"
 
 # 3. Roles are empty by default (no hardcoded roles invariant)
 GET {{host}}/api/roles

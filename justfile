@@ -32,6 +32,18 @@ build:
     @if [ -f flick.toml ]; then flick build --package core; fi
     @if [ -f packages/ui/package.json ]; then pnpm --dir packages/ui build; fi
 
+# Обычный запуск Cathedral с реальными провайдерами (agy acp, OpenCode Go, Codex OAuth)
+run port="8787":
+    @if [ ! -x packages/core/dist/flick-main ]; then \
+        echo "Build core first: just build"; exit 1; \
+    fi
+    CATHEDRAL_DB=".cathedral/cathedral.db" \
+    CATHEDRAL_PORT="{{port}}" \
+    CATHEDRAL_FAKE_LLM=0 \
+    CATHEDRAL_STATIC_DIR="packages/ui/dist" \
+    CATHEDRAL_WORKSPACE="." \
+    packages/core/dist/flick-main
+
 # Слой 2: изолированный стенд с временной SQLite БД и fake-провайдером (для агента и ручной проверки)
 sandbox port="0":
     @if [ ! -x packages/core/dist/flick-main ]; then \

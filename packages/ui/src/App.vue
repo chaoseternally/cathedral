@@ -9,6 +9,7 @@ import type {
   GitChange,
   McpServer,
   MessageNode,
+  ModelInfo,
   PendingApproval,
   ProviderStatus,
   Role,
@@ -29,6 +30,10 @@ const dragTab = ref<{ tabId: string; fromPaneId: string } | null>(null);
 const sessions = ref<Session[]>([]);
 const roles = ref<Role[]>([]);
 const providers = ref<ProviderStatus[]>([]);
+const availableModels = ref<ModelInfo[]>([]);
+const modelErrors = ref<Record<string, string>>({});
+const modelsLoading = ref(false);
+const selectedModelKey = ref('');
 const files = ref<string[]>([]);
 const gitChanges = ref<GitChange[]>([]);
 const messagesBySession = ref<Record<string, MessageNode[]>>({});
@@ -47,11 +52,11 @@ const fileDiffs = ref<Record<string, string>>({});
 const fullDiffText = ref('');
 const termLines = ref<string[]>(['$ cathedral-daemon connected']);
 
-const models = computed(() => {
-  const fromRoles = roles.value.map((r) => r.model);
-  return Array.from(new Set([...fromRoles, 'codex-5.3', 'ds4.1-flash', 'gemini-3-pro']));
-});
-const selectedModel = ref('codex-5.3');
+function parseModelKey(key: string): { provider: string; model: string } {
+  const idx = key.indexOf('::');
+  if (idx === -1) return { provider: '', model: key };
+  return { provider: key.slice(0, idx), model: key.slice(idx + 2) };
+}
 
 const layoutRoot = ref<LayoutNode>({
   type: 'leaf',
@@ -196,6 +201,22 @@ function onResizeSplit(splitId: string, ratio: number) {
 }
 
 /* ---------- Data Actions ---------- */
+async function refreshModels(force = false) {
+  modelsLoading.value = true;
+  try {
+    const res = await api.listModels(force);
+    availableModels.value = res.models;
+    modelErrors.value = res.errors || {};
+    if (res.models.length > 0 && !res.models.some((m) => `${m.provider}::${m.id}` === selectedModelKey.value)) {
+      selectedModelKey.value = `${res.models[0].provider}::${res.models[0].id}`;
+    } else if (res.models.length === 0) {
+      selectedModelKey.value = '';
+    }
+  } finally {
+    modelsLoading.value = false;
+  }
+}
+
 async function loadBootstrap() {
   const [sRes, rRes, pRes, fRes, gRes, skRes, mcpRes, crRes, jRes, apRes] = await Promise.all([
     api.listSessions(),
@@ -225,6 +246,7 @@ async function loadBootstrap() {
     sessions.value = [created];
   }
   await openChatTab(sessions.value[0]);
+  refreshModels(false).catch(() => {});
 }
 
 async function openChatTab(s: Session) {
@@ -281,7 +303,8 @@ async function saveProviderKeys() {
     codexToken.value = '';
   }
   providers.value = (await api.providers()).providers;
-  providerStatusMsg.value = 'Сохранено в SQLite';
+  await refreshModels(true);
+  providerStatusMsg.value = `Сохранено · найдено моделей: ${availableModels.value.length}`;
 }
 
 async function addCron() {
@@ -312,7 +335,8 @@ async function createNewChat() {
 
 async function sendMessage(sessionId: string, text: string) {
   streamingBySession.value[sessionId] = '';
-  const res = await api.sendMessage(sessionId, text, selectedModel.value);
+  const { provider, model } = parseModelKey(selectedModelKey.value);
+  const res = await api.sendMessage(sessionId, text, model, provider);
   streamingBySession.value[sessionId] = '';
   const list = messagesBySession.value[sessionId] || [];
   messagesBySession.value[sessionId] = [...list, res.user_message, res.assistant_message];
@@ -537,8 +561,8 @@ const gridCols = computed(() =>
           :file-contents="fileContents"
           :file-diffs="fileDiffs"
           :full-diff-text="fullDiffText"
-          :selected-model="selectedModel"
-          :models="models"
+          :selected-model-key="selectedModelKey"
+          :models="availableModels"
           :term-lines="termLines"
           :drag-tab="dragTab"
           @select-tab="(p, t) => { const leaf = findLeaf(layoutRoot, p); if (leaf) { leaf.activeTabId = t; activePaneId = p; } }"
@@ -548,7 +572,7 @@ const gridCols = computed(() =>
           @drop-tab="onDropTab"
           @resize-split="onResizeSplit"
           @send-message="sendMessage"
-          @update-model="(m) => (selectedModel = m)"
+          @update-model="(k) => (selectedModelKey = k)"
           @open-context="openContextTab"
           @compact-session="compactSession"
           @resolve-approval="resolveApproval"
@@ -597,7 +621,13 @@ const gridCols = computed(() =>
               <input v-model="codexToken" type="password" placeholder="OpenAI Codex OAuth Access Token" class="model-select" />
               <div style="display:flex;align-items:center;gap:8px">
                 <button type="button" class="btn btn-primary" @click="saveProviderKeys">Сохранить ключи</button>
+                <button type="button" class="btn" :disabled="modelsLoading" @click="refreshModels(true)">
+                  {{ modelsLoading ? 'Загрузка…' : '↻ Обновить модели' }}
+                </button>
                 <span style="font-size:12px;color:var(--ok)">{{ providerStatusMsg }}</span>
+              </div>
+              <div v-if="Object.keys(modelErrors).length" class="mono" style="font-size:11px;color:var(--err)">
+                <div v-for="(err, prov) in modelErrors" :key="prov">{{ prov }}: {{ err }}</div>
               </div>
             </div>
           </template>
