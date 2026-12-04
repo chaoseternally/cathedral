@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -56,15 +57,25 @@ type sessionRecord struct {
 	CreatedAt    string      `json:"created_at"`
 }
 
+type toolCallLog struct {
+	CallID    string `json:"call_id"`
+	Tool      string `json:"tool"`
+	Detail    string `json:"detail"`
+	Arguments string `json:"arguments,omitempty"`
+	Status    string `json:"status"`
+	Output    string `json:"output"`
+}
+
 type messageRecord struct {
-	ID        string `json:"id"`
-	SessionID string `json:"session_id"`
-	ParentID  string `json:"parent_id"`
-	Author    string `json:"author"`
-	Model     string `json:"model"`
-	Thinking  string `json:"thinking"`
-	Content   string `json:"content"`
-	CreatedAt string `json:"created_at"`
+	ID        string        `json:"id"`
+	SessionID string        `json:"session_id"`
+	ParentID  string        `json:"parent_id"`
+	Author    string        `json:"author"`
+	Model     string        `json:"model"`
+	Thinking  string        `json:"thinking"`
+	Content   string        `json:"content"`
+	ToolCalls []toolCallLog `json:"tool_calls,omitempty"`
+	CreatedAt string        `json:"created_at"`
 }
 
 type exportPayload struct {
@@ -269,6 +280,7 @@ CREATE TABLE IF NOT EXISTS messages (
   model TEXT NOT NULL DEFAULT '',
   thinking TEXT NOT NULL DEFAULT '',
   content TEXT NOT NULL,
+  tool_calls_json TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
@@ -319,8 +331,9 @@ CREATE TABLE IF NOT EXISTS tool_logs (
 		_ = db.Close()
 		return nil, err
 	}
-	// Seamless migration for existing v0.1/v0.2 databases without `thinking` column
+	// Seamless migration for existing v0.1/v0.2 databases without `thinking` / `tool_calls_json` columns
 	_, _ = db.Exec("ALTER TABLE messages ADD COLUMN thinking TEXT NOT NULL DEFAULT ''")
+	_, _ = db.Exec("ALTER TABLE messages ADD COLUMN tool_calls_json TEXT NOT NULL DEFAULT ''")
 	_ = os.Chmod(dbPath, 0o600)
 	return &sqliteStore{db: db, masterKey: masterKey}, nil
 }
@@ -434,7 +447,7 @@ func (s *sqliteStore) setSessionHead(sessionID, headID string) error {
 
 func (s *sqliteStore) listMessages(sessionID string) ([]messageRecord, error) {
 	rows, err := s.db.Query(
-		"SELECT id, session_id, parent_id, author, model, thinking, content, created_at FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
+		"SELECT id, session_id, parent_id, author, model, thinking, content, tool_calls_json, created_at FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
 		sessionID,
 	)
 	if err != nil {
@@ -444,8 +457,15 @@ func (s *sqliteStore) listMessages(sessionID string) ([]messageRecord, error) {
 	out := []messageRecord{}
 	for rows.Next() {
 		var m messageRecord
-		if err := rows.Scan(&m.ID, &m.SessionID, &m.ParentID, &m.Author, &m.Model, &m.Thinking, &m.Content, &m.CreatedAt); err != nil {
+		var toolCallsJSON string
+		if err := rows.Scan(&m.ID, &m.SessionID, &m.ParentID, &m.Author, &m.Model, &m.Thinking, &m.Content, &toolCallsJSON, &m.CreatedAt); err != nil {
 			return nil, err
+		}
+		if toolCallsJSON != "" {
+			var logs []toolCallLog
+			if json.Unmarshal([]byte(toolCallsJSON), &logs) == nil && len(logs) > 0 {
+				m.ToolCalls = logs
+			}
 		}
 		out = append(out, m)
 	}
@@ -453,9 +473,15 @@ func (s *sqliteStore) listMessages(sessionID string) ([]messageRecord, error) {
 }
 
 func (s *sqliteStore) insertMessage(m messageRecord) error {
+	toolCallsJSON := ""
+	if len(m.ToolCalls) > 0 {
+		if b, err := json.Marshal(m.ToolCalls); err == nil {
+			toolCallsJSON = string(b)
+		}
+	}
 	_, err := s.db.Exec(
-		"INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, created_at) VALUES(?,?,?,?,?,?,?,?)",
-		m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, m.CreatedAt,
+		"INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+		m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, m.CreatedAt,
 	)
 	return err
 }
@@ -708,7 +734,7 @@ func newID(prefix string) string {
 	return prefix + "_" + id.String()
 }
 
-func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, provider, model, systemPrompt string, history []messageRecord, onThinking func(string), onDelta func(string)) (string, string, error) {
+func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, provider, model, systemPrompt string, history []messageRecord, onThinking func(string), onDelta func(string)) (string, string, []toolCallLog, error) {
 	if onThinking == nil {
 		onThinking = func(string) {}
 	}
@@ -717,7 +743,7 @@ func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, provide
 	}
 	if d.fakeLLM || provider == "fake" || provider == "" {
 		t, r := d.streamFake(model, history, onThinking, onDelta)
-		return t, r, nil
+		return t, r, nil, nil
 	}
 	settings, _ := d.store.getSettings()
 	switch provider {
@@ -728,7 +754,7 @@ func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, provide
 		}
 		apiKey := firstNonEmpty(os.Getenv("OPENCODE_GO_API_KEY"), settings["opencode_go_api_key"])
 		if apiKey == "" {
-			return "", "", errors.New("opencode-go API key not configured (set OPENCODE_GO_API_KEY or configure in Settings)")
+			return "", "", nil, errors.New("opencode-go API key not configured (set OPENCODE_GO_API_KEY or configure in Settings)")
 		}
 		return d.streamOpenAICompat(ctx, sessionID, provider, baseURL, apiKey, model, systemPrompt, history, onThinking, onDelta)
 
@@ -736,16 +762,17 @@ func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, provide
 		baseURL := firstNonEmpty(os.Getenv("OPENAI_CODEX_BASE_URL"), settings["codex_base_url"], "https://api.openai.com/v1")
 		token := firstNonEmpty(os.Getenv("OPENAI_CODEX_ACCESS_TOKEN"), settings["codex_access_token"])
 		if token == "" {
-			return "", "", errors.New("openai-codex OAuth token not configured (connect via Settings -> Providers)")
+			return "", "", nil, errors.New("openai-codex OAuth token not configured (connect via Settings -> Providers)")
 		}
 		return d.streamOpenAICompat(ctx, sessionID, provider, baseURL, token, model, systemPrompt, history, onThinking, onDelta)
 
 	case "agy-acp":
-		return d.streamAgyACP(ctx, model, history, onThinking, onDelta)
+		t, r, err := d.streamAgyACP(ctx, model, history, onThinking, onDelta)
+		return t, r, nil, err
 
 	default:
 		t, r := d.streamFake(model, history, onThinking, onDelta)
-		return t, r, nil
+		return t, r, nil, nil
 	}
 }
 
@@ -780,34 +807,180 @@ func (d *cathedralDaemon) streamFake(model string, history []messageRecord, onTh
 	return fullThought.String(), full.String()
 }
 
-func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, provider, baseURL, bearer, model, systemPrompt string, history []messageRecord, onThinking func(string), onDelta func(string)) (string, string, error) {
-	type chatMsg struct {
-		Role    string `json:"role"`
-		Content string `json:"content"`
+type openAIToolCallFn struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+type openAIToolCall struct {
+	ID       string           `json:"id"`
+	Type     string           `json:"type"`
+	Function openAIToolCallFn `json:"function"`
+}
+
+type openAIChatMsg struct {
+	Role       string           `json:"role"`
+	Content    any              `json:"content"`
+	ToolCalls  []openAIToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string           `json:"tool_call_id,omitempty"`
+	Name       string           `json:"name,omitempty"`
+}
+
+func builtInOpenAITools() []map[string]any {
+	return []map[string]any{
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "read",
+				"description": "Read a text file from the current workspace.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"path": map[string]any{"type": "string", "description": "Relative path to the file inside the workspace."},
+					},
+					"required": []string{"path"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "write",
+				"description": "Create or overwrite a file in the current workspace.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"path":    map[string]any{"type": "string", "description": "Relative path to write."},
+						"content": map[string]any{"type": "string", "description": "Full file contents."},
+					},
+					"required": []string{"path", "content"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "edit",
+				"description": "Replace the first occurrence of an exact text snippet in a workspace file.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"path": map[string]any{"type": "string", "description": "Relative path to the file."},
+						"old":  map[string]any{"type": "string", "description": "Exact existing text to replace."},
+						"new":  map[string]any{"type": "string", "description": "Replacement text."},
+					},
+					"required": []string{"path", "old", "new"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "glob",
+				"description": "Find workspace files matching a glob pattern (e.g. '**/*.fl' or 'packages/ui/**/*').",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"pattern": map[string]any{"type": "string", "description": "Glob pattern relative to workspace root."},
+					},
+					"required": []string{"pattern"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "grep",
+				"description": "Search for a literal substring across workspace text files.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"query": map[string]any{"type": "string", "description": "Substring to search for."},
+					},
+					"required": []string{"query"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "shell",
+				"description": "Run a shell command in the workspace (guarded by policy/approval and bwrap sandbox).",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"command": map[string]any{"type": "string", "description": "Bash command to execute."},
+					},
+					"required": []string{"command"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "web_fetch",
+				"description": "Fetch text content from an HTTP/HTTPS URL (guarded by net policy).",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"url": map[string]any{"type": "string", "description": "URL to fetch."},
+					},
+					"required": []string{"url"},
+				},
+			},
+		},
 	}
-	msgs := []chatMsg{}
-	if strings.TrimSpace(systemPrompt) != "" {
-		msgs = append(msgs, chatMsg{Role: "system", Content: systemPrompt})
+}
+
+func parseToolArgs(raw string) (map[string]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return map[string]string{}, nil
 	}
-	for _, m := range history {
-		if m.Author != "user" && m.Author != "assistant" {
-			continue
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(parsed))
+	for k, v := range parsed {
+		switch val := v.(type) {
+		case string:
+			out[k] = val
+		case nil:
+			out[k] = ""
+		default:
+			if b, err := json.Marshal(val); err == nil {
+				out[k] = string(b)
+			} else {
+				out[k] = fmt.Sprint(val)
+			}
 		}
-		role := "user"
-		if m.Author == "assistant" {
-			role = "assistant"
-		}
-		msgs = append(msgs, chatMsg{Role: role, Content: m.Content})
 	}
-	bodyBytes, _ := json.Marshal(map[string]any{
+	return out, nil
+}
+
+func (d *cathedralDaemon) streamOpenAICompatStep(
+	ctx context.Context,
+	sessionID, provider, baseURL, bearer, model string,
+	msgs []openAIChatMsg,
+	includeTools bool,
+	onThinking func(string),
+	onDelta func(string),
+) (string, string, []openAIToolCall, error) {
+	payload := map[string]any{
 		"model":    model,
 		"stream":   true,
 		"messages": msgs,
-	})
+	}
+	if includeTools {
+		payload["tools"] = builtInOpenAITools()
+		payload["tool_choice"] = "auto"
+	}
+	bodyBytes, _ := json.Marshal(payload)
 	endpoint := strings.TrimRight(baseURL, "/") + "/chat/completions"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+bearer)
@@ -819,18 +992,20 @@ func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, pro
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return "", "", fmt.Errorf("provider HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+		return "", "", nil, fmt.Errorf("provider HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
 	}
 
-	var fullThought strings.Builder
-	var full strings.Builder
+	var stepThought strings.Builder
+	var stepContent strings.Builder
+	toolCallsByIdx := map[int]*openAIToolCall{}
+
 	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if !strings.HasPrefix(line, "data:") {
@@ -847,6 +1022,15 @@ func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, pro
 					ReasoningContent string `json:"reasoning_content"`
 					Reasoning        string `json:"reasoning"`
 					Thinking         string `json:"thinking"`
+					ToolCalls        []struct {
+						Index    int    `json:"index"`
+						ID       string `json:"id"`
+						Type     string `json:"type"`
+						Function struct {
+							Name      string `json:"name"`
+							Arguments string `json:"arguments"`
+						} `json:"function"`
+					} `json:"tool_calls"`
 				} `json:"delta"`
 			} `json:"choices"`
 		}
@@ -854,16 +1038,207 @@ func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, pro
 			del := chunk.Choices[0].Delta
 			thoughtDelta := firstNonEmpty(del.ReasoningContent, del.Reasoning, del.Thinking)
 			if thoughtDelta != "" {
-				fullThought.WriteString(thoughtDelta)
+				stepThought.WriteString(thoughtDelta)
 				onThinking(thoughtDelta)
 			}
 			if del.Content != "" {
-				full.WriteString(del.Content)
+				stepContent.WriteString(del.Content)
 				onDelta(del.Content)
+			}
+			for _, tcDelta := range del.ToolCalls {
+				acc, ok := toolCallsByIdx[tcDelta.Index]
+				if !ok {
+					acc = &openAIToolCall{Type: "function"}
+					toolCallsByIdx[tcDelta.Index] = acc
+				}
+				if tcDelta.ID != "" {
+					acc.ID = tcDelta.ID
+				}
+				if tcDelta.Type != "" {
+					acc.Type = tcDelta.Type
+				}
+				if tcDelta.Function.Name != "" {
+					acc.Function.Name += tcDelta.Function.Name
+				}
+				if tcDelta.Function.Arguments != "" {
+					acc.Function.Arguments += tcDelta.Function.Arguments
+				}
 			}
 		}
 	}
-	return fullThought.String(), full.String(), scanner.Err()
+	if err := scanner.Err(); err != nil {
+		return stepThought.String(), stepContent.String(), nil, err
+	}
+
+	indices := make([]int, 0, len(toolCallsByIdx))
+	for idx := range toolCallsByIdx {
+		indices = append(indices, idx)
+	}
+	sort.Ints(indices)
+	toolCalls := make([]openAIToolCall, 0, len(indices))
+	for _, idx := range indices {
+		tc := toolCallsByIdx[idx]
+		if tc.Function.Name == "" {
+			continue
+		}
+		if tc.ID == "" {
+			tc.ID = newID("call")
+		}
+		if tc.Type == "" {
+			tc.Type = "function"
+		}
+		toolCalls = append(toolCalls, *tc)
+	}
+	return stepThought.String(), stepContent.String(), toolCalls, nil
+}
+
+func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, provider, baseURL, bearer, model, systemPrompt string, history []messageRecord, onThinking func(string), onDelta func(string)) (string, string, []toolCallLog, error) {
+	msgs := []openAIChatMsg{}
+	if strings.TrimSpace(systemPrompt) != "" {
+		msgs = append(msgs, openAIChatMsg{Role: "system", Content: systemPrompt})
+	}
+	for _, m := range history {
+		if m.Author != "user" && m.Author != "assistant" {
+			continue
+		}
+		role := "user"
+		if m.Author == "assistant" {
+			role = "assistant"
+		}
+		msgs = append(msgs, openAIChatMsg{Role: role, Content: m.Content})
+	}
+
+	const maxAgentSteps = 12
+	var fullThought strings.Builder
+	var fullContent strings.Builder
+	var toolLogs []toolCallLog
+
+	appendStepText := func(stepThought, stepContent string) {
+		if stepThought != "" {
+			if fullThought.Len() > 0 {
+				fullThought.WriteString("\n")
+			}
+			fullThought.WriteString(stepThought)
+		}
+		if stepContent != "" {
+			if fullContent.Len() > 0 {
+				fullContent.WriteString("\n")
+			}
+			fullContent.WriteString(stepContent)
+		}
+	}
+
+	for step := 0; step < maxAgentSteps; step++ {
+		needContentSep := fullContent.Len() > 0
+		needThoughtSep := fullThought.Len() > 0
+		stepThought, stepContent, toolCalls, err := d.streamOpenAICompatStep(
+			ctx, sessionID, provider, baseURL, bearer, model, msgs, true,
+			func(t string) {
+				if needThoughtSep {
+					onThinking("\n")
+					needThoughtSep = false
+				}
+				onThinking(t)
+			},
+			func(c string) {
+				if needContentSep {
+					onDelta("\n")
+					needContentSep = false
+				}
+				onDelta(c)
+			},
+		)
+		if err != nil {
+			return fullThought.String(), fullContent.String(), toolLogs, err
+		}
+		appendStepText(stepThought, stepContent)
+
+		if len(toolCalls) == 0 {
+			return fullThought.String(), fullContent.String(), toolLogs, nil
+		}
+
+		var assistantContent any = stepContent
+		if stepContent == "" {
+			assistantContent = nil
+		}
+		msgs = append(msgs, openAIChatMsg{
+			Role:      "assistant",
+			Content:   assistantContent,
+			ToolCalls: toolCalls,
+		})
+
+		for _, tc := range toolCalls {
+			args, parseErr := parseToolArgs(tc.Function.Arguments)
+			var out string
+			status := "ok"
+			detail := ""
+			if parseErr != nil {
+				status = "error"
+				detail = tc.Function.Arguments
+				out = "invalid tool arguments JSON: " + parseErr.Error()
+				d.hub.broadcast(map[string]any{
+					"type": "tool_started", "session_id": sessionID, "call_id": tc.ID, "tool": tc.Function.Name, "detail": detail,
+				})
+				d.hub.broadcast(map[string]any{
+					"type": "tool_finished", "session_id": sessionID, "call_id": tc.ID, "tool": tc.Function.Name, "detail": detail, "status": status, "output": out,
+				})
+			} else {
+				_, detail = toolEffectAndDetail(tc.Function.Name, args)
+				var tErr error
+				out, tErr = d.executeToolWithCallID(ctx, sessionID, tc.ID, tc.Function.Name, args)
+				if ctx.Err() != nil {
+					return fullThought.String(), fullContent.String(), toolLogs, ctx.Err()
+				}
+				if tErr != nil {
+					status = "error"
+					if out == "" {
+						out = tErr.Error()
+					}
+				}
+			}
+
+			if len(out) > 32768 {
+				out = out[:32768] + "\n...[truncated]"
+			}
+			toolLogs = append(toolLogs, toolCallLog{
+				CallID:    tc.ID,
+				Tool:      tc.Function.Name,
+				Detail:    detail,
+				Arguments: tc.Function.Arguments,
+				Status:    status,
+				Output:    out,
+			})
+			msgs = append(msgs, openAIChatMsg{
+				Role:       "tool",
+				ToolCallID: tc.ID,
+				Name:       tc.Function.Name,
+				Content:    out,
+			})
+		}
+	}
+
+	// Step limit reached: request one final summary response without tools.
+	needContentSep := fullContent.Len() > 0
+	needThoughtSep := fullThought.Len() > 0
+	stepThought, stepContent, _, err := d.streamOpenAICompatStep(
+		ctx, sessionID, provider, baseURL, bearer, model, msgs, false,
+		func(t string) {
+			if needThoughtSep {
+				onThinking("\n")
+				needThoughtSep = false
+			}
+			onThinking(t)
+		},
+		func(c string) {
+			if needContentSep {
+				onDelta("\n")
+				needContentSep = false
+			}
+			onDelta(c)
+		},
+	)
+	appendStepText(stepThought, stepContent)
+	return fullThought.String(), fullContent.String(), toolLogs, err
 }
 
 func (d *cathedralDaemon) streamAgyACP(ctx context.Context, model string, history []messageRecord, onThinking func(string), onDelta func(string)) (string, string, error) {
@@ -1300,6 +1675,7 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 		assistantID := newID("msg")
 		var thinkingText string
 		var replyText string
+		var toolLogs []toolCallLog
 		var streamErr error
 
 		// Agent tool loop: direct `/tool <name> <arg>` invocation runs through real PolicyLayer + Approval Gate
@@ -1315,7 +1691,7 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 				"message_id": assistantID, "delta": replyText, "model": model,
 			})
 		} else {
-			thinkingText, replyText, streamErr = d.streamProvider(
+			thinkingText, replyText, toolLogs, streamErr = d.streamProvider(
 				r.Context(), sessionID, provider, model, sysPrompt, history,
 				func(tDelta string) {
 					d.hub.broadcast(map[string]any{
@@ -1354,6 +1730,7 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 			Model:     model,
 			Thinking:  thinkingText,
 			Content:   replyText,
+			ToolCalls: toolLogs,
 			CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		}
 		_ = d.store.insertMessage(assistantMsg)
@@ -1728,32 +2105,44 @@ func (d *cathedralDaemon) enforcePolicy(ctx context.Context, sessionID, tool, ef
 	}
 }
 
-func (d *cathedralDaemon) executeTool(ctx context.Context, sessionID, name string, args map[string]string) (string, error) {
-	effect := "fs_read"
-	detail := ""
+func toolEffectAndDetail(name string, args map[string]string) (string, string) {
 	switch name {
 	case "read":
-		effect, detail = "fs_read", args["path"]
+		return "fs_read", args["path"]
 	case "glob":
-		effect, detail = "fs_read", args["pattern"]
+		return "fs_read", args["pattern"]
 	case "grep":
-		effect, detail = "fs_read", args["query"]
+		return "fs_read", args["query"]
 	case "write", "edit":
-		effect, detail = "fs_write", args["path"]
+		return "fs_write", args["path"]
 	case "shell":
-		effect, detail = "shell", args["command"]
+		return "shell", args["command"]
 	case "web_fetch":
-		effect, detail = "net", args["url"]
+		return "net", args["url"]
 	default:
+		return "", ""
+	}
+}
+
+func (d *cathedralDaemon) executeTool(ctx context.Context, sessionID, name string, args map[string]string) (string, error) {
+	return d.executeToolWithCallID(ctx, sessionID, "", name, args)
+}
+
+func (d *cathedralDaemon) executeToolWithCallID(ctx context.Context, sessionID, callID, name string, args map[string]string) (string, error) {
+	effect, detail := toolEffectAndDetail(name, args)
+	if effect == "" {
 		return "", fmt.Errorf("unknown tool: %s", name)
 	}
 
 	if err := d.enforcePolicy(ctx, sessionID, name, effect, detail); err != nil {
-		return "", err
+		d.hub.broadcast(map[string]any{
+			"type": "tool_finished", "session_id": sessionID, "call_id": callID, "tool": name, "detail": detail, "status": "error", "output": err.Error(),
+		})
+		return err.Error(), err
 	}
 
 	d.hub.broadcast(map[string]any{
-		"type": "tool_started", "session_id": sessionID, "tool": name, "detail": detail,
+		"type": "tool_started", "session_id": sessionID, "call_id": callID, "tool": name, "detail": detail,
 	})
 
 	var out string
@@ -1911,7 +2300,7 @@ func (d *cathedralDaemon) executeTool(ctx context.Context, sessionID, name strin
 	}
 	d.store.logTool(sessionID, name, effect, detail, out, status)
 	d.hub.broadcast(map[string]any{
-		"type": "tool_finished", "session_id": sessionID, "tool": name, "status": status, "output": out,
+		"type": "tool_finished", "session_id": sessionID, "call_id": callID, "tool": name, "detail": detail, "status": status, "output": out,
 	})
 	return out, err
 }
@@ -2367,7 +2756,7 @@ func (d *cathedralDaemon) spawnBackgroundJob(kind, title, prompt, roleID string)
 				provider, model, sys = r.Provider, r.Model, r.SystemPrompt
 			}
 		}
-		_, out, err := d.streamProvider(context.Background(), job.ID, provider, model, sys, []messageRecord{{Author: "user", Content: prompt}}, nil, nil)
+		_, out, _, err := d.streamProvider(context.Background(), job.ID, provider, model, sys, []messageRecord{{Author: "user", Content: prompt}}, nil, nil)
 		if err != nil {
 			job.Status = "failed"
 			job.Output = err.Error()

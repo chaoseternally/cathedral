@@ -78,6 +78,21 @@ type alias MessageNode = {
   created_at : String
 } deriving Schema
 
+/// Structured tool invocation emitted by an LLM during an agentic turn.
+type alias ToolCall = {
+  id : String
+  name : String
+  arguments : String
+} deriving Schema
+
+/// Structured tool execution result fed back to the LLM.
+type alias ToolResult = {
+  call_id : String
+  name : String
+  status : String
+  output : String
+} deriving Schema
+
 /// Health check response returned by GET /api/health.
 type alias HealthResponse = {
   status : String

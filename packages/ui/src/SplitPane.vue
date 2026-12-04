@@ -281,6 +281,13 @@ const zoneLabel: Record<string, string> = {
               </summary>
               <div class="thinking-body">{{ m.thinking }}</div>
             </details>
+            <details v-for="(tc, idx) in m.tool_calls || []" :key="tc.call_id || idx" class="thinking-block">
+              <summary>
+                <span class="mono">{{ tc.tool }}({{ tc.detail }})</span>
+                <span class="mono">{{ tc.status }}</span>
+              </summary>
+              <div v-if="tc.output" class="thinking-body mono">{{ tc.output }}</div>
+            </details>
             <div class="msg-body" style="white-space:pre-wrap">{{ m.content }}</div>
           </article>
 
@@ -302,6 +309,18 @@ const zoneLabel: Record<string, string> = {
                 <span class="mono">{{ streamingBySession[activeTabOf(node)!.sessionId!].content ? 'готово' : 'в процессе…' }}</span>
               </summary>
               <div class="thinking-body">{{ streamingBySession[activeTabOf(node)!.sessionId!].thinking }}</div>
+            </details>
+            <details
+              v-for="(tc, idx) in streamingBySession[activeTabOf(node)!.sessionId!].tools || []"
+              :key="tc.call_id || idx"
+              class="thinking-block"
+              :open="tc.status === 'running'"
+            >
+              <summary>
+                <span class="mono">{{ tc.tool }}({{ tc.detail }})</span>
+                <span class="mono">{{ tc.status === 'running' ? 'выполняется…' : tc.status }}</span>
+              </summary>
+              <div v-if="tc.output" class="thinking-body mono">{{ tc.output }}</div>
             </details>
             <div v-if="streamingBySession[activeTabOf(node)!.sessionId!].content" class="msg-body" style="white-space:pre-wrap">{{ streamingBySession[activeTabOf(node)!.sessionId!].content }}<span class="stream-cursor" /></div>
           </article>

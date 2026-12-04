@@ -19,6 +19,15 @@ export interface Session {
   created_at: string;
 }
 
+export interface ToolCallLog {
+  call_id?: string;
+  tool: string;
+  detail: string;
+  arguments?: string;
+  status: 'running' | 'ok' | 'error' | string;
+  output?: string;
+}
+
 export interface MessageNode {
   id: string;
   session_id: string;
@@ -27,6 +36,7 @@ export interface MessageNode {
   model: string;
   thinking?: string;
   content: string;
+  tool_calls?: ToolCallLog[];
   created_at: string;
 }
 
@@ -35,6 +45,7 @@ export interface StreamState {
   model: string;
   thinking: string;
   content: string;
+  tools?: ToolCallLog[];
 }
 
 export interface ProviderStatus {
@@ -125,4 +136,9 @@ export interface WsEvent {
   id?: string;
   allow?: boolean;
   job?: BackgroundJob;
+  call_id?: string;
+  tool?: string;
+  detail?: string;
+  status?: string;
+  output?: string;
 }

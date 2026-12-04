@@ -504,13 +504,38 @@ onMounted(() => {
         thinking: cur.thinking + ev.delta,
       };
     } else if (ev.type === 'token_delta' && ev.session_id && ev.delta) {
-      const cur = streamingBySession.value[ev.session_id] || { active: true, model: ev.model || '', thinking: '', content: '' };
+      const cur = streamingBySession.value[ev.session_id] || { active: true, model: ev.model || '', thinking: '', content: '', tools: [] };
       streamingBySession.value[ev.session_id] = {
         ...cur,
         active: true,
         model: ev.model || cur.model,
         content: cur.content + ev.delta,
       };
+    } else if (ev.type === 'tool_started' && ev.session_id && ev.tool) {
+      const cur = streamingBySession.value[ev.session_id] || { active: true, model: '', thinking: '', content: '', tools: [] };
+      const tools = [...(cur.tools || []), {
+        call_id: ev.call_id,
+        tool: ev.tool,
+        detail: ev.detail || '',
+        status: 'running',
+      }];
+      streamingBySession.value[ev.session_id] = { ...cur, active: true, tools };
+    } else if (ev.type === 'tool_finished' && ev.session_id && ev.tool) {
+      const cur = streamingBySession.value[ev.session_id] || { active: true, model: '', thinking: '', content: '', tools: [] };
+      const tools = [...(cur.tools || [])];
+      const matchIdx = tools.findIndex((t) =>
+        (ev.call_id && t.call_id === ev.call_id) || (!ev.call_id && t.tool === ev.tool && t.status === 'running'),
+      );
+      const finished = {
+        call_id: ev.call_id,
+        tool: ev.tool,
+        detail: ev.detail || (matchIdx >= 0 ? tools[matchIdx].detail : ''),
+        status: ev.status || 'ok',
+        output: ev.output || '',
+      };
+      if (matchIdx >= 0) tools[matchIdx] = finished;
+      else tools.push(finished);
+      streamingBySession.value[ev.session_id] = { ...cur, active: true, tools };
     } else if (ev.type === 'approval_requested' && ev.approval) {
       pendingApprovals.value = [...pendingApprovals.value, ev.approval];
     } else if (ev.type === 'approval_resolved' && ev.id) {
