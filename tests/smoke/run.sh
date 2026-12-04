@@ -337,3 +337,76 @@ mockServer.listen(0, "127.0.0.1", async () => {
   });
 });
 ' "$BIN"
+
+echo "Verifying on-the-fly turn cancel and steering..."
+node -e '
+const host = process.argv[1];
+const wsUrl = process.argv[2];
+const ws = new WebSocket(wsUrl);
+let phase = 0;
+let sessId = "";
+let gotTurnCancelled = false;
+let turn1Promise = null;
+let turn2Promise = null;
+let turn3Promise = null;
+
+const longPrompt = Array.from({ length: 40 }, (_, i) => "word" + i).join(" ");
+
+const timer = setTimeout(() => {
+  console.error("Cancel/steering smoke timeout", { phase, gotTurnCancelled });
+  process.exit(1);
+}, 8000);
+
+ws.onmessage = async (ev) => {
+  const msg = JSON.parse(ev.data);
+  if (msg.type === "connected" && phase === 0) {
+    phase = 1;
+    const sRes = await fetch(host + "/api/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "Cancel & Steer Test" }),
+    });
+    const sess = await sRes.json();
+    sessId = sess.id;
+    turn1Promise = fetch(host + "/api/sessions/" + sessId + "/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: longPrompt, model: "fake-default" }),
+    }).then((r) => r.json());
+  } else if (msg.type === "turn_cancelled" && msg.session_id === sessId) {
+    gotTurnCancelled = true;
+  } else if (msg.type === "thinking_delta" && msg.session_id === sessId && phase === 1) {
+    phase = 2;
+    const cRes = await fetch(host + "/api/sessions/" + sessId + "/cancel", { method: "POST" });
+    const cJson = await cRes.json();
+    const res1 = await turn1Promise;
+    if (!cJson.cancelled || !gotTurnCancelled || !res1.cancelled || !res1.assistant_message.content.includes("[остановлено")) {
+      console.error("Cancel assertions failed", { cJson, gotTurnCancelled, res1 });
+      process.exit(1);
+    }
+    // Phase 3: test steering (start slow turn2, then interrupt with turn3)
+    phase = 3;
+    turn2Promise = fetch(host + "/api/sessions/" + sessId + "/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: longPrompt, model: "fake-default" }),
+    }).then((r) => r.json());
+  } else if (msg.type === "thinking_delta" && msg.session_id === sessId && phase === 3) {
+    phase = 4;
+    turn3Promise = fetch(host + "/api/sessions/" + sessId + "/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "steer now", model: "fake-default" }),
+    }).then((r) => r.json());
+    const [res2, res3] = await Promise.all([turn2Promise, turn3Promise]);
+    clearTimeout(timer);
+    ws.close();
+    if (!res2.cancelled || res3.cancelled || !res3.assistant_message.content.includes("steer now")) {
+      console.error("Steering assertions failed", { res2, res3 });
+      process.exit(1);
+    }
+    console.log("Turn cancel + on-the-fly steering ok");
+    process.exit(0);
+  }
+};
+' "$HOST" "$WS_URL"

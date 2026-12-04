@@ -709,6 +709,12 @@ func (h *wsHub) handleWS(w http.ResponseWriter, r *http.Request) {
 // Providers: Fake, OpenCode Go (OpenAI-compat), OpenAI Codex (OAuth), agy ACP
 // ============================================================================
 
+type activeTurn struct {
+	id     string
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
 type cathedralDaemon struct {
 	store         *sqliteStore
 	hub           *wsHub
@@ -717,6 +723,8 @@ type cathedralDaemon struct {
 	cronEntries   map[string]cron.EntryID
 	approvalMu    sync.Mutex
 	approvals     map[string]*pendingApproval
+	turnsMu       sync.Mutex
+	activeTurns   map[string]*activeTurn
 	modelsMu      sync.Mutex
 	cachedModels  []modelInfo
 	cachedModErrs map[string]string
@@ -724,6 +732,22 @@ type cathedralDaemon struct {
 	staticDir     string
 	workspaceDir  string
 	fakeLLM       bool
+}
+
+func (d *cathedralDaemon) cancelActiveTurn(sessionID string) (*activeTurn, bool) {
+	d.turnsMu.Lock()
+	turn, ok := d.activeTurns[sessionID]
+	d.turnsMu.Unlock()
+	if !ok || turn == nil {
+		return nil, false
+	}
+	turn.cancel()
+	d.hub.broadcast(map[string]any{
+		"type":       "turn_cancelled",
+		"session_id": sessionID,
+		"message_id": turn.id,
+	})
+	return turn, true
 }
 
 func newID(prefix string) string {
@@ -742,8 +766,8 @@ func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, provide
 		onDelta = func(string) {}
 	}
 	if d.fakeLLM || provider == "fake" || provider == "" {
-		t, r := d.streamFake(model, history, onThinking, onDelta)
-		return t, r, nil, nil
+		t, r, err := d.streamFake(ctx, model, history, onThinking, onDelta)
+		return t, r, nil, err
 	}
 	settings, _ := d.store.getSettings()
 	switch provider {
@@ -771,12 +795,12 @@ func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, provide
 		return t, r, nil, err
 
 	default:
-		t, r := d.streamFake(model, history, onThinking, onDelta)
-		return t, r, nil, nil
+		t, r, err := d.streamFake(ctx, model, history, onThinking, onDelta)
+		return t, r, nil, err
 	}
 }
 
-func (d *cathedralDaemon) streamFake(model string, history []messageRecord, onThinking func(string), onDelta func(string)) (string, string) {
+func (d *cathedralDaemon) streamFake(ctx context.Context, model string, history []messageRecord, onThinking func(string), onDelta func(string)) (string, string, error) {
 	lastPrompt := ""
 	if len(history) > 0 {
 		lastPrompt = history[len(history)-1].Content
@@ -784,27 +808,41 @@ func (d *cathedralDaemon) streamFake(model string, history []messageRecord, onTh
 	thought := fmt.Sprintf("Анализирую запрос (%d символов) и формирую ответ для %s.", len(lastPrompt), model)
 	var fullThought strings.Builder
 	for i, w := range strings.Split(thought, " ") {
+		if ctx.Err() != nil {
+			return fullThought.String(), "", ctx.Err()
+		}
 		chunk := w
 		if i > 0 {
 			chunk = " " + w
 		}
 		fullThought.WriteString(chunk)
 		onThinking(chunk)
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return fullThought.String(), "", ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 
 	reply := fmt.Sprintf("[fake:%s] Получил запрос: %s", model, lastPrompt)
 	var full strings.Builder
 	for i, w := range strings.Split(reply, " ") {
+		if ctx.Err() != nil {
+			return fullThought.String(), full.String(), ctx.Err()
+		}
 		chunk := w
 		if i > 0 {
 			chunk = " " + w
 		}
 		full.WriteString(chunk)
 		onDelta(chunk)
-		time.Sleep(12 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return fullThought.String(), full.String(), ctx.Err()
+		case <-time.After(12 * time.Millisecond):
+		}
 	}
-	return fullThought.String(), full.String()
+	return fullThought.String(), full.String(), nil
 }
 
 type openAIToolCallFn struct {
@@ -1346,6 +1384,9 @@ func (d *cathedralDaemon) streamAgyACP(ctx context.Context, model string, histor
 			}
 		}
 	}
+	if ctx.Err() != nil {
+		return fullThought.String(), full.String(), ctx.Err()
+	}
 	return fullThought.String(), full.String(), nil
 }
 
@@ -1605,6 +1646,9 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 	case "compact":
 		d.handleSessionCompact(w, r, sessionID)
 		return
+	case "cancel":
+		d.handleSessionCancel(w, r, sessionID)
+		return
 	case "messages":
 		// handled below
 	default:
@@ -1632,6 +1676,17 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "content is required"})
 			return
 		}
+		// Steering: if a turn is already running in this session, cancel it first
+		// and wait briefly for it to persist partial output before starting the new turn.
+		if prevTurn, ok := d.cancelActiveTurn(sessionID); ok {
+			select {
+			case <-prevTurn.done:
+			case <-time.After(2 * time.Second):
+			case <-r.Context().Done():
+				return
+			}
+		}
+
 		sess, err := d.store.getSession(sessionID)
 		if err != nil || sess == nil {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
@@ -1673,6 +1728,21 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 
 		history := d.activeBranchMessages(sessionID, userMsg.ID)
 		assistantID := newID("msg")
+		turnCtx, turnCancel := context.WithCancel(r.Context())
+		turn := &activeTurn{id: assistantID, cancel: turnCancel, done: make(chan struct{})}
+		d.turnsMu.Lock()
+		d.activeTurns[sessionID] = turn
+		d.turnsMu.Unlock()
+		defer func() {
+			turnCancel()
+			d.turnsMu.Lock()
+			if d.activeTurns[sessionID] == turn {
+				delete(d.activeTurns, sessionID)
+			}
+			d.turnsMu.Unlock()
+			close(turn.done)
+		}()
+
 		var thinkingText string
 		var replyText string
 		var toolLogs []toolCallLog
@@ -1680,19 +1750,25 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 
 		// Agent tool loop: direct `/tool <name> <arg>` invocation runs through real PolicyLayer + Approval Gate
 		if strings.HasPrefix(strings.TrimSpace(req.Content), "/tool ") {
-			toolOut, tErr := d.runSlashTool(r.Context(), sessionID, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(req.Content), "/tool ")))
+			toolOut, tErr := d.runSlashTool(turnCtx, sessionID, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(req.Content), "/tool ")))
 			if tErr != nil {
-				replyText = "Ошибка инструмента: " + tErr.Error()
+				if errors.Is(tErr, context.Canceled) || turnCtx.Err() != nil {
+					streamErr = context.Canceled
+				} else {
+					replyText = "Ошибка инструмента: " + tErr.Error()
+				}
 			} else {
 				replyText = toolOut
 			}
-			d.hub.broadcast(map[string]any{
-				"type": "token_delta", "session_id": sessionID,
-				"message_id": assistantID, "delta": replyText, "model": model,
-			})
+			if replyText != "" {
+				d.hub.broadcast(map[string]any{
+					"type": "token_delta", "session_id": sessionID,
+					"message_id": assistantID, "delta": replyText, "model": model,
+				})
+			}
 		} else {
 			thinkingText, replyText, toolLogs, streamErr = d.streamProvider(
-				r.Context(), sessionID, provider, model, sysPrompt, history,
+				turnCtx, sessionID, provider, model, sysPrompt, history,
 				func(tDelta string) {
 					d.hub.broadcast(map[string]any{
 						"type":       "thinking_delta",
@@ -1712,14 +1788,19 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 					})
 				},
 			)
-			if streamErr != nil {
-				replyText = "Ошибка провайдера (" + provider + "): " + streamErr.Error()
-			}
 		}
 
+		cancelled := errors.Is(streamErr, context.Canceled) || turnCtx.Err() != nil
 		assistantAuthor := "assistant"
-		if streamErr != nil {
+		if cancelled {
+			if strings.TrimSpace(replyText) == "" {
+				replyText = "[остановлено пользователем]"
+			} else {
+				replyText = strings.TrimRight(replyText, "\n") + "\n\n[остановлено]"
+			}
+		} else if streamErr != nil {
 			assistantAuthor = "error"
+			replyText = "Ошибка провайдера (" + provider + "): " + streamErr.Error()
 		}
 
 		assistantMsg := messageRecord{
@@ -1740,16 +1821,30 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 		d.hub.broadcast(map[string]any{
 			"type":       "turn_done",
 			"session_id": sessionID,
+			"cancelled":  cancelled,
 			"message":    assistantMsg,
 		})
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"user_message":      userMsg,
 			"assistant_message": assistantMsg,
+			"cancelled":         cancelled,
 		})
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (d *cathedralDaemon) handleSessionCancel(w http.ResponseWriter, r *http.Request, sessionID string) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	_, cancelled := d.cancelActiveTurn(sessionID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"session_id": sessionID,
+		"cancelled":  cancelled,
+	})
 }
 
 func (d *cathedralDaemon) handleConfigExport(w http.ResponseWriter, r *http.Request) {
@@ -1969,6 +2064,7 @@ func serveDaemon(_ *flickrt.Fiber, portVal, dbVal, staticVal, wsVal, fakeVal fli
 		cronSched:    cron.New(),
 		cronEntries:  map[string]cron.EntryID{},
 		approvals:    map[string]*pendingApproval{},
+		activeTurns:  map[string]*activeTurn{},
 		staticDir:    staticDir,
 		workspaceDir: absWS,
 		fakeLLM:      fakeLLM,
@@ -2099,7 +2195,8 @@ func (d *cathedralDaemon) enforcePolicy(ctx context.Context, sessionID, tool, ef
 		}
 		return nil
 	case <-ctx.Done():
-		return errors.New("approval cancelled")
+		d.hub.broadcast(map[string]any{"type": "approval_resolved", "id": ap.ID, "allow": false})
+		return ctx.Err()
 	case <-time.After(5 * time.Minute):
 		return errors.New("approval timed out")
 	}

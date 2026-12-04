@@ -370,9 +370,22 @@ async function createNewChat() {
   await openChatTab(s);
 }
 
+const turnSeqBySession: Record<string, number> = {};
+
+async function cancelTurn(sessionId: string) {
+  try {
+    await api.cancelSession(sessionId);
+  } catch {
+    // ignore if already finished
+  }
+}
+
 async function sendMessage(sessionId: string, text: string) {
   const { provider, model } = parseModelKey(selectedModelKey.value);
-  const tmpId = 'tmp_' + Date.now();
+  const seq = (turnSeqBySession[sessionId] || 0) + 1;
+  turnSeqBySession[sessionId] = seq;
+
+  const tmpId = 'tmp_' + Date.now() + '_' + seq;
   const optimisticUser: MessageNode = {
     id: tmpId,
     session_id: sessionId,
@@ -383,16 +396,20 @@ async function sendMessage(sessionId: string, text: string) {
     created_at: new Date().toISOString(),
   };
   messagesBySession.value[sessionId] = [...(messagesBySession.value[sessionId] || []), optimisticUser];
-  streamingBySession.value[sessionId] = { active: true, model, thinking: '', content: '' };
+  streamingBySession.value[sessionId] = { active: true, model, thinking: '', content: '', tools: [] };
 
   try {
     const res = await api.sendMessage(sessionId, text, model, provider);
-    streamingBySession.value[sessionId] = { active: false, model: '', thinking: '', content: '' };
+    if (turnSeqBySession[sessionId] === seq) {
+      streamingBySession.value[sessionId] = { active: false, model: '', thinking: '', content: '', tools: [] };
+    }
     const list = (messagesBySession.value[sessionId] || []).filter((m) => m.id !== tmpId);
     messagesBySession.value[sessionId] = [...list, res.user_message, res.assistant_message];
     contextBySession.value[sessionId] = await api.sessionContext(sessionId);
   } catch (err) {
-    streamingBySession.value[sessionId] = { active: false, model: '', thinking: '', content: '' };
+    if (turnSeqBySession[sessionId] === seq) {
+      streamingBySession.value[sessionId] = { active: false, model: '', thinking: '', content: '', tools: [] };
+    }
     const list = messagesBySession.value[sessionId] || [];
     messagesBySession.value[sessionId] = [
       ...list,
@@ -677,6 +694,7 @@ const gridCols = computed(() =>
           @drop-tab="onDropTab"
           @resize-split="onResizeSplit"
           @send-message="sendMessage"
+          @cancel-turn="cancelTurn"
           @update-model="(k) => (selectedModelKey = k)"
           @open-context="openContextTab"
           @compact-session="compactSession"

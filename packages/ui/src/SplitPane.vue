@@ -38,6 +38,7 @@ const emit = defineEmits<{
   (e: 'drop-tab', targetPaneId: string, zone: 'left' | 'right' | 'top' | 'bottom' | 'center'): void;
   (e: 'resize-split', splitId: string, ratio: number): void;
   (e: 'send-message', sessionId: string, text: string): void;
+  (e: 'cancel-turn', sessionId: string): void;
   (e: 'update-model', model: string): void;
   (e: 'open-context', sessionId: string): void;
   (e: 'compact-session', sessionId: string): void;
@@ -183,6 +184,7 @@ const zoneLabel: Record<string, string> = {
         @drop-tab="(p, z) => emit('drop-tab', p, z)"
         @resize-split="(s, r) => emit('resize-split', s, r)"
         @send-message="(s, txt) => emit('send-message', s, txt)"
+        @cancel-turn="(s) => emit('cancel-turn', s)"
         @update-model="(m) => emit('update-model', m)"
         @open-context="(s) => emit('open-context', s)"
         @compact-session="(s) => emit('compact-session', s)"
@@ -219,6 +221,7 @@ const zoneLabel: Record<string, string> = {
         @drop-tab="(p, z) => emit('drop-tab', p, z)"
         @resize-split="(s, r) => emit('resize-split', s, r)"
         @send-message="(s, txt) => emit('send-message', s, txt)"
+        @cancel-turn="(s) => emit('cancel-turn', s)"
         @update-model="(m) => emit('update-model', m)"
         @open-context="(s) => emit('open-context', s)"
         @compact-session="(s) => emit('compact-session', s)"
@@ -351,10 +354,38 @@ const zoneLabel: Record<string, string> = {
                 v-model="drafts[activeTabOf(node)!.sessionId!]"
                 class="composer-input"
                 rows="2"
-                placeholder="Напиши задачу агенту (Enter — отправить, Shift+Enter — перенос)..."
+                :placeholder="streamingBySession[activeTabOf(node)!.sessionId!]?.active
+                  ? 'Уточни задачу на лету (Enter — направить, Esc — остановить)...'
+                  : 'Напиши задачу агенту (Enter — отправить, Shift+Enter — перенос)...'"
                 @keydown.enter.exact.prevent="submitChat(activeTabOf(node)!.sessionId!)"
+                @keydown.esc="streamingBySession[activeTabOf(node)!.sessionId!]?.active && emit('cancel-turn', activeTabOf(node)!.sessionId!)"
               />
-              <button type="button" class="btn btn-primary" @click="submitChat(activeTabOf(node)!.sessionId!)">Отправить</button>
+              <template v-if="streamingBySession[activeTabOf(node)!.sessionId!]?.active">
+                <button
+                  v-if="(drafts[activeTabOf(node)!.sessionId!] || '').trim()"
+                  type="button"
+                  class="btn btn-primary"
+                  @click="submitChat(activeTabOf(node)!.sessionId!)"
+                >
+                  Направить
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-err"
+                  title="Остановить активный ход (Esc)"
+                  @click="emit('cancel-turn', activeTabOf(node)!.sessionId!)"
+                >
+                  Стоп
+                </button>
+              </template>
+              <button
+                v-else
+                type="button"
+                class="btn btn-primary"
+                @click="submitChat(activeTabOf(node)!.sessionId!)"
+              >
+                Отправить
+              </button>
             </div>
             <div class="composer-bottom">
               <select

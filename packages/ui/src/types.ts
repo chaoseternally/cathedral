@@ -126,12 +126,13 @@ export interface BackgroundJob {
 }
 
 export interface WsEvent {
-  type: 'connected' | 'thinking_delta' | 'token_delta' | 'turn_done' | 'approval_requested' | 'approval_resolved' | 'tool_started' | 'tool_finished' | 'job_updated';
+  type: 'connected' | 'thinking_delta' | 'token_delta' | 'turn_done' | 'turn_cancelled' | 'approval_requested' | 'approval_resolved' | 'tool_started' | 'tool_finished' | 'job_updated';
   session_id?: string;
   message_id?: string;
   delta?: string;
   model?: string;
   message?: MessageNode;
+  cancelled?: boolean;
   approval?: PendingApproval;
   id?: string;
   allow?: boolean;

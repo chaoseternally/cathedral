@@ -49,9 +49,14 @@ export const api = {
   listMessages: (sessionId: string) =>
     jsonFetch<{ messages: MessageNode[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/messages`),
   sendMessage: (sessionId: string, content: string, model: string, provider = '') =>
-    jsonFetch<{ user_message: MessageNode; assistant_message: MessageNode }>(
+    jsonFetch<{ user_message: MessageNode; assistant_message: MessageNode; cancelled?: boolean }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/messages`,
       { method: 'POST', body: JSON.stringify({ content, model, provider }) },
+    ),
+  cancelSession: (sessionId: string) =>
+    jsonFetch<{ session_id: string; cancelled: boolean }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/cancel`,
+      { method: 'POST' },
     ),
 
   sessionBranches: (sessionId: string) =>
