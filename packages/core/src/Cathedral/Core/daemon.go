@@ -379,11 +379,29 @@ CREATE TABLE IF NOT EXISTS session_usage (
 		_ = db.Close()
 		return nil, err
 	}
-	// Seamless migration for existing v0.1/v0.2 databases without `thinking` / `tool_calls_json` columns
+	// Seamless migration for existing v0.1/v0.2 databases without `thinking` / `tool_calls_json` / `acp_session_id` columns
 	_, _ = db.Exec("ALTER TABLE messages ADD COLUMN thinking TEXT NOT NULL DEFAULT ''")
 	_, _ = db.Exec("ALTER TABLE messages ADD COLUMN tool_calls_json TEXT NOT NULL DEFAULT ''")
+	_, _ = db.Exec("ALTER TABLE sessions ADD COLUMN acp_session_id TEXT NOT NULL DEFAULT ''")
 	_ = os.Chmod(dbPath, 0o600)
 	return &sqliteStore{db: db, masterKey: masterKey}, nil
+}
+
+func (s *sqliteStore) getSessionACPID(sessionID string) string {
+	if s == nil || sessionID == "" {
+		return ""
+	}
+	var acpID string
+	_ = s.db.QueryRow("SELECT acp_session_id FROM sessions WHERE id = ?", sessionID).Scan(&acpID)
+	return strings.TrimSpace(acpID)
+}
+
+func (s *sqliteStore) setSessionACPID(sessionID, acpSessionID string) error {
+	if s == nil || sessionID == "" {
+		return nil
+	}
+	_, err := s.db.Exec("UPDATE sessions SET acp_session_id = ? WHERE id = ?", strings.TrimSpace(acpSessionID), sessionID)
+	return err
 }
 
 func (s *sqliteStore) listRoles() ([]roleRecord, error) {
@@ -925,6 +943,8 @@ type cathedralDaemon struct {
 	approvals        map[string]*pendingApproval
 	turnsMu          sync.Mutex
 	activeTurns      map[string]*activeTurn
+	acpMu            sync.Mutex
+	acpSessions      map[string]*agyACPSession
 	modelsMu         sync.Mutex
 	modelsFetchMu    sync.Mutex
 	cachedModels     []modelInfo
@@ -1001,7 +1021,7 @@ func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, provide
 		return d.streamOpenAICompat(ctx, sessionID, provider, baseURL, token, model, systemPrompt, history, onUsage, onThinking, onDelta)
 
 	case "agy-acp":
-		t, r, err := d.streamAgyACP(ctx, model, history, onThinking, onDelta)
+		t, r, err := d.streamAgyACP(ctx, sessionID, model, history, onUsage, onThinking, onDelta)
 		return t, r, nil, err
 
 	default:
@@ -1550,113 +1570,784 @@ func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, pro
 	return fullThought.String(), fullContent.String(), toolLogs, err
 }
 
-func (d *cathedralDaemon) streamAgyACP(ctx context.Context, model string, history []messageRecord, onThinking func(string), onDelta func(string)) (string, string, error) {
+func agyACPEnv() []string {
+	raw := os.Environ()
+	env := make([]string, 0, len(raw))
+	for _, kv := range raw {
+		if strings.HasPrefix(kv, "GEMINI_API_KEY=") || strings.HasPrefix(kv, "GOOGLE_API_KEY=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return env
+}
+
+type boundedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+	max int
+}
+
+func newBoundedBuffer(maxBytes int) *boundedBuffer {
+	return &boundedBuffer{max: maxBytes}
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.max <= 0 {
+		return len(p), nil
+	}
+	if len(p) >= b.max {
+		b.buf.Reset()
+		b.buf.Write(p[len(p)-b.max:])
+		return len(p), nil
+	}
+	if overflow := b.buf.Len() + len(p) - b.max; overflow > 0 {
+		b.buf.Next(overflow)
+	}
+	b.buf.Write(p)
+	return len(p), nil
+}
+
+func (b *boundedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.TrimSpace(b.buf.String())
+}
+
+func (b *boundedBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}
+
+type agyRPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
+}
+
+func (e *agyRPCError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Data != nil {
+		if b, err := json.Marshal(e.Data); err == nil && len(b) > 0 && string(b) != "null" {
+			return fmt.Sprintf("ACP RPC error %d: %s (%s)", e.Code, e.Message, string(b))
+		}
+	}
+	return fmt.Sprintf("ACP RPC error %d: %s", e.Code, e.Message)
+}
+
+type agyRPCMessage struct {
+	ID     any            `json:"id,omitempty"`
+	Method string         `json:"method,omitempty"`
+	Params map[string]any `json:"params,omitempty"`
+	Result map[string]any `json:"result,omitempty"`
+	Error  *agyRPCError   `json:"error,omitempty"`
+}
+
+func rpcIDMatches(id any, want int) bool {
+	switch v := id.(type) {
+	case float64:
+		return int(v) == want
+	case int:
+		return v == want
+	case int64:
+		return int(v) == want
+	case json.Number:
+		n, err := v.Int64()
+		return err == nil && int(n) == want
+	default:
+		return false
+	}
+}
+
+type agyACPSession struct {
+	mu           sync.Mutex
+	cmd          *exec.Cmd
+	stdin        io.WriteCloser
+	stderr       *boundedBuffer
+	msgCh        chan agyRPCMessage
+	doneCh       chan struct{}
+	closed       bool
+	nextID       int
+	acpSessionID string
+	currentModel string
+	canLoad      bool
+}
+
+func (s *agyACPSession) isAlive() bool {
+	if s == nil {
+		return false
+	}
+	select {
+	case <-s.doneCh:
+		return false
+	default:
+		return !s.closed
+	}
+}
+
+func (s *agyACPSession) allocID() int {
+	s.nextID++
+	return s.nextID
+}
+
+func (s *agyACPSession) writeRPC(obj any) error {
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return err
+	}
+	_, err = s.stdin.Write(append(b, '\n'))
+	return err
+}
+
+func (s *agyACPSession) formatError(prefix string, err error) error {
+	stderrText := ""
+	if s.stderr != nil {
+		stderrText = s.stderr.String()
+	}
+	msg := prefix
+	if err != nil {
+		if msg != "" {
+			msg = msg + ": " + err.Error()
+		} else {
+			msg = err.Error()
+		}
+	}
+	if stderrText != "" {
+		msg += " (stderr: " + truncateRunes(stderrText, 600) + ")"
+	}
+	return errors.New(msg)
+}
+
+func (s *agyACPSession) close() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	stdin := s.stdin
+	cmd := s.cmd
+	doneCh := s.doneCh
+	s.mu.Unlock()
+
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+	select {
+	case <-doneCh:
+		return
+	case <-time.After(1 * time.Second):
+	}
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+	}
+}
+
+func (s *agyACPSession) waitForResponse(
+	ctx context.Context,
+	reqID int,
+	onUpdate func(map[string]any),
+	onAgentReq func(context.Context, agyRPCMessage),
+) (map[string]any, error) {
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case msg, ok := <-s.msgCh:
+			if !ok {
+				return nil, s.formatError("agy acp exited unexpectedly", nil)
+			}
+			// Agent-to-client request: always reply so agy never hangs waiting for a response.
+			if msg.ID != nil && msg.Method != "" {
+				if onAgentReq != nil {
+					onAgentReq(ctx, msg)
+				} else {
+					_ = s.writeRPC(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      msg.ID,
+						"error":   map[string]any{"code": -32601, "message": "method not supported: " + msg.Method},
+					})
+				}
+				continue
+			}
+			if msg.ID != nil && rpcIDMatches(msg.ID, reqID) {
+				if msg.Error != nil {
+					return nil, s.formatError("", msg.Error)
+				}
+				return msg.Result, nil
+			}
+			if msg.Method == "session/update" && onUpdate != nil {
+				onUpdate(msg.Params)
+			}
+		}
+	}
+}
+
+func extractACPModelID(res map[string]any) string {
+	if res == nil {
+		return ""
+	}
+	if models, ok := res["models"].(map[string]any); ok {
+		if cur, ok := models["currentModelId"].(string); ok {
+			return strings.TrimSpace(cur)
+		}
+	}
+	return ""
+}
+
+func startAgyACPSession(ctx context.Context, workspaceDir, savedACPSessionID string) (*agyACPSession, error) {
 	agyBin, err := exec.LookPath("agy")
 	if err != nil {
-		return "", "", errors.New("agy CLI not found in PATH for agy-acp provider")
+		return nil, errors.New("agy CLI not found in PATH for agy-acp provider")
 	}
+	cmd := exec.Command(agyBin, "acp")
+	cmd.Dir = workspaceDir
+	cmd.Env = agyACPEnv()
+	stderrBuf := newBoundedBuffer(8192)
+	cmd.Stderr = stderrBuf
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+
+	s := &agyACPSession{
+		cmd:    cmd,
+		stdin:  stdin,
+		stderr: stderrBuf,
+		msgCh:  make(chan agyRPCMessage, 128),
+		doneCh: make(chan struct{}),
+	}
+
+	go func() {
+		defer close(s.msgCh)
+		scanner := bufio.NewScanner(stdout)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			var msg agyRPCMessage
+			if json.Unmarshal([]byte(line), &msg) != nil {
+				continue
+			}
+			s.msgCh <- msg
+		}
+	}()
+	go func() {
+		_ = cmd.Wait()
+		close(s.doneCh)
+	}()
+
+	initCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	initID := s.allocID()
+	if err := s.writeRPC(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      initID,
+		"method":  "initialize",
+		"params": map[string]any{
+			"protocolVersion":    1,
+			"clientInfo":         map[string]any{"name": "cathedral", "version": "0.2.0"},
+			"clientCapabilities": map[string]any{},
+		},
+	}); err != nil {
+		s.close()
+		return nil, s.formatError("agy acp initialize write failed", err)
+	}
+	initRes, err := s.waitForResponse(initCtx, initID, nil, nil)
+	if err != nil {
+		s.close()
+		return nil, err
+	}
+	if caps, ok := initRes["agentCapabilities"].(map[string]any); ok {
+		if loadCap, ok := caps["loadSession"].(bool); ok {
+			s.canLoad = loadCap
+		}
+	}
+
+	// If we have a persisted ACP session ID and the agent supports session/load,
+	// try restoring it first (ignoring historical session/update replay).
+	if savedACPSessionID != "" && s.canLoad {
+		loadID := s.allocID()
+		if err := s.writeRPC(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      loadID,
+			"method":  "session/load",
+			"params": map[string]any{
+				"sessionId":  savedACPSessionID,
+				"cwd":        workspaceDir,
+				"mcpServers": []any{},
+			},
+		}); err == nil {
+			if loadRes, lErr := s.waitForResponse(initCtx, loadID, nil, nil); lErr == nil {
+				s.acpSessionID = savedACPSessionID
+				s.currentModel = extractACPModelID(loadRes)
+			}
+		}
+		if !s.isAlive() {
+			s.close()
+			return nil, s.formatError("agy acp exited during session/load", nil)
+		}
+	}
+
+	if s.acpSessionID == "" {
+		newIDReq := s.allocID()
+		if err := s.writeRPC(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      newIDReq,
+			"method":  "session/new",
+			"params": map[string]any{
+				"cwd":        workspaceDir,
+				"mcpServers": []any{},
+			},
+		}); err != nil {
+			s.close()
+			return nil, s.formatError("agy acp session/new write failed", err)
+		}
+		newRes, err := s.waitForResponse(initCtx, newIDReq, nil, nil)
+		if err != nil {
+			s.close()
+			return nil, err
+		}
+		if sid, ok := newRes["sessionId"].(string); ok {
+			s.acpSessionID = strings.TrimSpace(sid)
+		}
+		if s.acpSessionID == "" {
+			s.close()
+			return nil, s.formatError("agy acp session/new returned empty sessionId", nil)
+		}
+		s.currentModel = extractACPModelID(newRes)
+	}
+
+	return s, nil
+}
+
+func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, sessionID string) (*agyACPSession, error) {
+	d.acpMu.Lock()
+	if existing, ok := d.acpSessions[sessionID]; ok {
+		if existing.isAlive() {
+			d.acpMu.Unlock()
+			return existing, nil
+		}
+		delete(d.acpSessions, sessionID)
+		go existing.close()
+	}
+	d.acpMu.Unlock()
+
+	savedACPID := d.store.getSessionACPID(sessionID)
+	s, err := startAgyACPSession(ctx, d.workspaceDir, savedACPID)
+	if err != nil {
+		return nil, err
+	}
+	_ = d.store.setSessionACPID(sessionID, s.acpSessionID)
+
+	d.acpMu.Lock()
+	if existing, ok := d.acpSessions[sessionID]; ok && existing.isAlive() {
+		d.acpMu.Unlock()
+		s.close()
+		return existing, nil
+	}
+	d.acpSessions[sessionID] = s
+	d.acpMu.Unlock()
+	return s, nil
+}
+
+func (d *cathedralDaemon) evictACPSession(sessionID string, target *agyACPSession) {
+	if sessionID == "" {
+		return
+	}
+	d.acpMu.Lock()
+	if cur, ok := d.acpSessions[sessionID]; ok && (target == nil || cur == target) {
+		delete(d.acpSessions, sessionID)
+	}
+	d.acpMu.Unlock()
+}
+
+func (d *cathedralDaemon) closeACPSession(sessionID string, clearPersisted bool) {
+	if sessionID == "" {
+		return
+	}
+	d.acpMu.Lock()
+	s := d.acpSessions[sessionID]
+	delete(d.acpSessions, sessionID)
+	d.acpMu.Unlock()
+	if s != nil {
+		s.close()
+	}
+	if clearPersisted {
+		_ = d.store.setSessionACPID(sessionID, "")
+	}
+}
+
+func (d *cathedralDaemon) closeAllACPSessions() {
+	d.acpMu.Lock()
+	all := make([]*agyACPSession, 0, len(d.acpSessions))
+	for id, s := range d.acpSessions {
+		all = append(all, s)
+		delete(d.acpSessions, id)
+	}
+	d.acpMu.Unlock()
+	for _, s := range all {
+		s.close()
+	}
+}
+
+func (d *cathedralDaemon) requestACPPermission(ctx context.Context, sessionID, tool, effect, detail string) (bool, error) {
+	ap := &pendingApproval{
+		ID:        newID("apr"),
+		SessionID: sessionID,
+		Tool:      tool,
+		Effect:    effect,
+		Detail:    detail,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		ch:        make(chan bool, 1),
+	}
+	d.approvalMu.Lock()
+	d.approvals[ap.ID] = ap
+	d.approvalMu.Unlock()
+
+	defer func() {
+		d.approvalMu.Lock()
+		delete(d.approvals, ap.ID)
+		d.approvalMu.Unlock()
+	}()
+
+	d.hub.broadcast(map[string]any{
+		"type":     "approval_requested",
+		"approval": ap,
+	})
+
+	select {
+	case allowed := <-ap.ch:
+		return allowed, nil
+	case <-ctx.Done():
+		d.hub.broadcast(map[string]any{"type": "approval_resolved", "id": ap.ID, "allow": false})
+		return false, ctx.Err()
+	case <-time.After(5 * time.Minute):
+		d.hub.broadcast(map[string]any{"type": "approval_resolved", "id": ap.ID, "allow": false})
+		return false, errors.New("approval timed out")
+	}
+}
+
+func pickACPPermissionOption(options []any, allowed bool) string {
+	preferred := []string{"reject_once", "reject_always"}
+	if allowed {
+		preferred = []string{"allow_once", "allow_always"}
+	}
+	for _, wantKind := range preferred {
+		for _, raw := range options {
+			if opt, ok := raw.(map[string]any); ok {
+				kind, _ := opt["kind"].(string)
+				optID, _ := opt["optionId"].(string)
+				if kind == wantKind && optID != "" {
+					return optID
+				}
+			}
+		}
+	}
+	if allowed {
+		for _, raw := range options {
+			if opt, ok := raw.(map[string]any); ok {
+				if optID, _ := opt["optionId"].(string); optID != "" {
+					return optID
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func (d *cathedralDaemon) handleACPAgentRequest(ctx context.Context, s *agyACPSession, sessionID string, msg agyRPCMessage) {
+	if msg.Method != "session/request_permission" {
+		_ = s.writeRPC(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      msg.ID,
+			"error":   map[string]any{"code": -32601, "message": "method not supported: " + msg.Method},
+		})
+		return
+	}
+
+	toolName := "acp_tool"
+	effect := "acp"
+	detail := "ACP permission request"
+	if tc, ok := msg.Params["toolCall"].(map[string]any); ok {
+		if title, ok := tc["title"].(string); ok && strings.TrimSpace(title) != "" {
+			detail = strings.TrimSpace(title)
+		}
+		if kind, ok := tc["kind"].(string); ok && strings.TrimSpace(kind) != "" {
+			toolName = strings.TrimSpace(kind)
+		}
+		if rawIn, ok := tc["rawInput"]; ok && rawIn != nil {
+			if b, err := json.Marshal(rawIn); err == nil && len(b) > 0 && string(b) != "{}" && string(b) != "null" {
+				detail = detail + " " + truncateRunes(string(b), 240)
+			}
+		}
+	}
+	options, _ := msg.Params["options"].([]any)
+
+	var outcome map[string]any
+	if sessionID == "" {
+		// Ephemeral calls (e.g. compaction) have no interactive UI session.
+		outcome = map[string]any{"outcome": "cancelled"}
+	} else {
+		allowed, err := d.requestACPPermission(ctx, sessionID, toolName, effect, detail)
+		if err != nil {
+			outcome = map[string]any{"outcome": "cancelled"}
+		} else if optID := pickACPPermissionOption(options, allowed); optID != "" {
+			outcome = map[string]any{"outcome": "selected", "optionId": optID}
+		} else {
+			outcome = map[string]any{"outcome": "cancelled"}
+		}
+	}
+
+	_ = s.writeRPC(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      msg.ID,
+		"result":  map[string]any{"outcome": outcome},
+	})
+}
+
+func extractACPUsage(m map[string]any) (providerUsage, bool) {
+	if m == nil {
+		return providerUsage{}, false
+	}
+	intFrom := func(obj map[string]any, keys ...string) int {
+		for _, k := range keys {
+			if v, ok := obj[k]; ok {
+				switch n := v.(type) {
+				case float64:
+					if int(n) > 0 {
+						return int(n)
+					}
+				case int:
+					if n > 0 {
+						return n
+					}
+				}
+			}
+		}
+		return 0
+	}
+	if uObj, ok := m["usage"].(map[string]any); ok {
+		in := intFrom(uObj, "inputTokens", "input_tokens", "promptTokens", "prompt_tokens")
+		out := intFrom(uObj, "outputTokens", "output_tokens", "completionTokens", "completion_tokens")
+		if in > 0 || out > 0 {
+			return providerUsage{InputTokens: in, OutputTokens: out}, true
+		}
+	}
+	in := intFrom(m, "inputTokens", "input_tokens", "used")
+	out := intFrom(m, "outputTokens", "output_tokens")
+	if in > 0 || out > 0 {
+		return providerUsage{InputTokens: in, OutputTokens: out}, true
+	}
+	return providerUsage{}, false
+}
+
+func (d *cathedralDaemon) streamAgyACP(
+	ctx context.Context,
+	sessionID, model string,
+	history []messageRecord,
+	onUsage func(providerUsage),
+	onThinking func(string),
+	onDelta func(string),
+) (string, string, error) {
+	if onUsage == nil {
+		onUsage = func(providerUsage) {}
+	}
+	if onThinking == nil {
+		onThinking = func(string) {}
+	}
+	if onDelta == nil {
+		onDelta = func(string) {}
+	}
+
 	prompt := ""
 	if len(history) > 0 {
 		prompt = history[len(history)-1].Content
 	}
-	cmd := exec.CommandContext(ctx, agyBin, "acp")
-	cmd.Dir = d.workspaceDir
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return "", "", err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return "", "", err
-	}
-	if err := cmd.Start(); err != nil {
-		return "", "", err
-	}
-	defer func() {
-		_ = stdin.Close()
-		_ = cmd.Wait()
-	}()
 
-	writeRPC := func(obj any) error {
-		b, _ := json.Marshal(obj)
-		_, err := stdin.Write(append(b, '\n'))
-		return err
+	persistent := sessionID != "" && strings.HasPrefix(sessionID, "ses_")
+	var s *agyACPSession
+	var err error
+	if persistent {
+		s, err = d.getOrCreateACPSession(ctx, sessionID)
+		if err != nil {
+			return "", "", err
+		}
+	} else {
+		s, err = startAgyACPSession(ctx, d.workspaceDir, "")
+		if err != nil {
+			return "", "", err
+		}
+		defer s.close()
 	}
-	_ = writeRPC(map[string]any{
-		"jsonrpc": "2.0", "id": 1, "method": "initialize",
-		"params": map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}},
-	})
 
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	s.mu.Lock()
+	if persistent && !s.isAlive() {
+		s.mu.Unlock()
+		d.evictACPSession(sessionID, s)
+		s.close()
+		s, err = d.getOrCreateACPSession(ctx, sessionID)
+		if err != nil {
+			return "", "", err
+		}
+		s.mu.Lock()
+	}
+	defer s.mu.Unlock()
+
+	if s.stderr != nil {
+		s.stderr.Reset()
+	}
+
+	handleAgentReq := func(rctx context.Context, msg agyRPCMessage) {
+		d.handleACPAgentRequest(rctx, s, sessionID, msg)
+	}
+
+	// Await session/set_model response before sending session/prompt.
+	if model != "" && model != s.currentModel {
+		setID := s.allocID()
+		if err := s.writeRPC(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      setID,
+			"method":  "session/set_model",
+			"params": map[string]any{
+				"sessionId": s.acpSessionID,
+				"modelId":   model,
+			},
+		}); err != nil {
+			if persistent {
+				d.evictACPSession(sessionID, s)
+				go s.close()
+			}
+			return "", "", s.formatError("agy acp session/set_model write failed", err)
+		}
+		if _, err := s.waitForResponse(ctx, setID, nil, handleAgentReq); err != nil {
+			if !s.isAlive() && persistent {
+				d.evictACPSession(sessionID, s)
+				go s.close()
+			}
+			return "", "", err
+		}
+		s.currentModel = model
+	}
+
 	var fullThought strings.Builder
 	var full strings.Builder
-	sessionSent := false
-	promptSent := false
-
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
+	onUpdate := func(params map[string]any) {
+		upd, ok := params["update"].(map[string]any)
+		if !ok {
+			return
 		}
-		var msg map[string]any
-		if json.Unmarshal([]byte(line), &msg) != nil {
-			continue
-		}
-		if idVal, ok := msg["id"].(float64); ok {
-			if int(idVal) == 1 && !sessionSent {
-				sessionSent = true
-				_ = writeRPC(map[string]any{
-					"jsonrpc": "2.0", "id": 2, "method": "session/new",
-					"params": map[string]any{"cwd": d.workspaceDir, "mcpServers": []any{}},
-				})
-			} else if int(idVal) == 2 && !promptSent {
-				promptSent = true
-				sid := ""
-				if res, ok := msg["result"].(map[string]any); ok {
-					if s, ok := res["sessionId"].(string); ok {
-						sid = s
-					}
+		updType, _ := upd["sessionUpdate"].(string)
+		switch updType {
+		case "agent_thought_chunk":
+			if content, ok := upd["content"].(map[string]any); ok {
+				if txt, ok := content["text"].(string); ok && txt != "" {
+					fullThought.WriteString(txt)
+					onThinking(txt)
 				}
-				if model != "" {
-					_ = writeRPC(map[string]any{
-						"jsonrpc": "2.0", "id": 25, "method": "session/set_model",
-						"params": map[string]any{"sessionId": sid, "modelId": model},
-					})
-				}
-				_ = writeRPC(map[string]any{
-					"jsonrpc": "2.0", "id": 3, "method": "session/prompt",
-					"params": map[string]any{
-						"sessionId": sid,
-						"prompt":    []map[string]any{{"type": "text", "text": prompt}},
-					},
-				})
-			} else if int(idVal) == 3 {
-				break
 			}
-		}
-		if method, _ := msg["method"].(string); method == "session/update" {
-			if params, ok := msg["params"].(map[string]any); ok {
-				if upd, ok := params["update"].(map[string]any); ok {
-					updType, _ := upd["sessionUpdate"].(string)
-					if content, ok := upd["content"].(map[string]any); ok {
-						if txt, ok := content["text"].(string); ok && txt != "" {
-							cType, _ := content["type"].(string)
-							if updType == "agent_thought_chunk" || cType == "thinking" {
-								fullThought.WriteString(txt)
-								onThinking(txt)
-							} else {
-								full.WriteString(txt)
-								onDelta(txt)
-							}
-						}
+		case "agent_message_chunk", "":
+			if content, ok := upd["content"].(map[string]any); ok {
+				if txt, ok := content["text"].(string); ok && txt != "" {
+					cType, _ := content["type"].(string)
+					if cType == "thinking" {
+						fullThought.WriteString(txt)
+						onThinking(txt)
+					} else {
+						full.WriteString(txt)
+						onDelta(txt)
 					}
 				}
+			}
+		case "usage_update":
+			if u, ok := extractACPUsage(upd); ok {
+				onUsage(u)
 			}
 		}
 	}
-	if ctx.Err() != nil {
-		return fullThought.String(), full.String(), ctx.Err()
+
+	promptID := s.allocID()
+	if err := s.writeRPC(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      promptID,
+		"method":  "session/prompt",
+		"params": map[string]any{
+			"sessionId": s.acpSessionID,
+			"prompt":    []map[string]any{{"type": "text", "text": prompt}},
+		},
+	}); err != nil {
+		if persistent {
+			d.evictACPSession(sessionID, s)
+			go s.close()
+		}
+		return "", "", s.formatError("agy acp session/prompt write failed", err)
+	}
+
+	promptRes, err := s.waitForResponse(ctx, promptID, onUpdate, handleAgentReq)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			// Notify agy acp to cancel the active turn and drain the prompt response so the session can stay alive.
+			_ = s.writeRPC(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/cancel",
+				"params":  map[string]any{"sessionId": s.acpSessionID},
+			})
+			drainCtx, drainCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			cancelReq := func(_ context.Context, msg agyRPCMessage) {
+				if msg.Method == "session/request_permission" {
+					_ = s.writeRPC(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      msg.ID,
+						"result":  map[string]any{"outcome": map[string]any{"outcome": "cancelled"}},
+					})
+					return
+				}
+				_ = s.writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      msg.ID,
+					"error":   map[string]any{"code": -32601, "message": "method not supported: " + msg.Method},
+				})
+			}
+			_, drainErr := s.waitForResponse(drainCtx, promptID, nil, cancelReq)
+			drainCancel()
+			if drainErr != nil && persistent {
+				d.evictACPSession(sessionID, s)
+				go s.close()
+			}
+			return fullThought.String(), full.String(), ctx.Err()
+		}
+		if !s.isAlive() && persistent {
+			d.evictACPSession(sessionID, s)
+			go s.close()
+		}
+		return fullThought.String(), full.String(), err
+	}
+
+	if u, ok := extractACPUsage(promptRes); ok {
+		onUsage(u)
 	}
 	return fullThought.String(), full.String(), nil
 }
@@ -1933,6 +2624,7 @@ func (d *cathedralDaemon) handleSessionByID(w http.ResponseWriter, r *http.Reque
 				return
 			}
 		}
+		d.closeACPSession(sessionID, false)
 		if err := d.store.deleteSession(sessionID); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
@@ -2452,10 +3144,12 @@ func serveDaemon(_ *flickrt.Fiber, portVal, dbVal, staticVal, wsVal, fakeVal fli
 		cronEntries:  map[string]cron.EntryID{},
 		approvals:    map[string]*pendingApproval{},
 		activeTurns:  map[string]*activeTurn{},
+		acpSessions:  map[string]*agyACPSession{},
 		staticDir:    staticDir,
 		workspaceDir: absWS,
 		fakeLLM:      fakeLLM,
 	}
+	defer d.closeAllACPSessions()
 	d.loadAndStartCrons()
 	if !fakeLLM {
 		go func() {
@@ -2949,6 +3643,7 @@ func (d *cathedralDaemon) handleSessionSwitchBranch(w http.ResponseWriter, r *ht
 		return
 	}
 	_ = d.store.clearSessionUsage(sessionID)
+	d.closeACPSession(sessionID, true)
 	writeJSON(w, http.StatusOK, map[string]any{"session_id": sessionID, "active_head_id": req.HeadID})
 }
 
@@ -3620,7 +4315,7 @@ func (d *cathedralDaemon) summarizeWithProvider(ctx context.Context, provider, m
 	if provider == "agy-acp" {
 		fullPrompt := compactionInstructions + "\n\n" + prompt
 		history := []messageRecord{{ID: "summary", Author: "user", Content: fullPrompt}}
-		_, reply, err := d.streamAgyACP(sumCtx, model, history, func(string) {}, func(string) {})
+		_, reply, err := d.streamAgyACP(sumCtx, "", model, history, nil, func(string) {}, func(string) {})
 		if err != nil {
 			return "", err
 		}
@@ -4168,6 +4863,9 @@ func (d *cathedralDaemon) fetchAgyACPModels(ctx context.Context) ([]modelInfo, e
 	defer cancel()
 	cmd := exec.CommandContext(reqCtx, agyBin, "acp")
 	cmd.Dir = d.workspaceDir
+	cmd.Env = agyACPEnv()
+	stderrBuf := newBoundedBuffer(4096)
+	cmd.Stderr = stderrBuf
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -4191,7 +4889,11 @@ func (d *cathedralDaemon) fetchAgyACPModels(ctx context.Context) ([]modelInfo, e
 	}
 	writeRPC(map[string]any{
 		"jsonrpc": "2.0", "id": 1, "method": "initialize",
-		"params": map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}},
+		"params": map[string]any{
+			"protocolVersion":    1,
+			"clientInfo":         map[string]any{"name": "cathedral", "version": "0.2.0"},
+			"clientCapabilities": map[string]any{},
+		},
 	})
 
 	scanner := bufio.NewScanner(stdout)
@@ -4205,17 +4907,32 @@ func (d *cathedralDaemon) fetchAgyACPModels(ctx context.Context) ([]modelInfo, e
 		var raw struct {
 			ID     float64         `json:"id"`
 			Result json.RawMessage `json:"result"`
+			Error  *agyRPCError    `json:"error"`
 		}
 		if json.Unmarshal([]byte(line), &raw) != nil {
 			continue
 		}
 		if int(raw.ID) == 1 && !sentNew {
+			if raw.Error != nil {
+				msg := raw.Error.Error()
+				if se := stderrBuf.String(); se != "" {
+					msg += " (stderr: " + truncateRunes(se, 400) + ")"
+				}
+				return nil, errors.New(msg)
+			}
 			sentNew = true
 			writeRPC(map[string]any{
 				"jsonrpc": "2.0", "id": 2, "method": "session/new",
 				"params": map[string]any{"cwd": d.workspaceDir, "mcpServers": []any{}},
 			})
 		} else if int(raw.ID) == 2 {
+			if raw.Error != nil {
+				msg := raw.Error.Error()
+				if se := stderrBuf.String(); se != "" {
+					msg += " (stderr: " + truncateRunes(se, 400) + ")"
+				}
+				return nil, errors.New(msg)
+			}
 			var res struct {
 				Models struct {
 					AvailableModels []struct {
@@ -4237,7 +4954,11 @@ func (d *cathedralDaemon) fetchAgyACPModels(ctx context.Context) ([]modelInfo, e
 			return out, nil
 		}
 	}
-	return nil, errors.New("agy acp closed before returning models")
+	msg := "agy acp closed before returning models"
+	if se := stderrBuf.String(); se != "" {
+		msg += " (stderr: " + truncateRunes(se, 400) + ")"
+	}
+	return nil, errors.New(msg)
 }
 
 // modelCatalogTTL bounds how long a discovered catalog is reused before a
