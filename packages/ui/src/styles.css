@@ -1387,6 +1387,8 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--text-muted) var(--bg-elev);
   padding: 16px 18px;
   display: flex;
   flex-direction: column;
