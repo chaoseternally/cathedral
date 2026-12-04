@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -148,11 +150,92 @@ type modelInfo struct {
 // ============================================================================
 
 type sqliteStore struct {
-	db *sql.DB
+	db        *sql.DB
+	masterKey []byte
+}
+
+func loadOrCreateMasterKey(dbPath string) ([]byte, error) {
+	keyPath := filepath.Join(filepath.Dir(dbPath), "master.key")
+	if b, err := os.ReadFile(keyPath); err == nil && len(b) == 32 {
+		_ = os.Chmod(keyPath, 0o600)
+		return b, nil
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
+func isSecretKey(k string) bool {
+	lk := strings.ToLower(k)
+	return strings.Contains(lk, "key") || strings.Contains(lk, "token") || strings.Contains(lk, "verifier") || strings.Contains(lk, "secret")
+}
+
+func (s *sqliteStore) encryptValue(plain string) (string, error) {
+	if plain == "" || len(s.masterKey) != 32 {
+		return plain, nil
+	}
+	block, err := aes.NewCipher(s.masterKey)
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	ct := gcm.Seal(nonce, nonce, []byte(plain), nil)
+	return "enc1:" + base64.RawStdEncoding.EncodeToString(ct), nil
+}
+
+func (s *sqliteStore) decryptValue(stored string) string {
+	if !strings.HasPrefix(stored, "enc1:") || len(s.masterKey) != 32 {
+		return stored
+	}
+	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(stored, "enc1:"))
+	if err != nil {
+		return ""
+	}
+	block, err := aes.NewCipher(s.masterKey)
+	if err != nil {
+		return ""
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil || len(raw) < gcm.NonceSize() {
+		return ""
+	}
+	nonce, ct := raw[:gcm.NonceSize()], raw[gcm.NonceSize():]
+	plain, err := gcm.Open(nil, nonce, ct, nil)
+	if err != nil {
+		return ""
+	}
+	return string(plain)
+}
+
+func maskSecret(val string) string {
+	v := strings.TrimSpace(val)
+	if v == "" {
+		return ""
+	}
+	if len(v) <= 6 {
+		return "••••"
+	}
+	return "••••" + v[len(v)-4:]
 }
 
 func newSQLiteStore(dbPath string) (*sqliteStore, error) {
-	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+		return nil, err
+	}
+	masterKey, err := loadOrCreateMasterKey(dbPath)
+	if err != nil {
 		return nil, err
 	}
 	dsn := dbPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"
@@ -238,7 +321,8 @@ CREATE TABLE IF NOT EXISTS tool_logs (
 	}
 	// Seamless migration for existing v0.1/v0.2 databases without `thinking` column
 	_, _ = db.Exec("ALTER TABLE messages ADD COLUMN thinking TEXT NOT NULL DEFAULT ''")
-	return &sqliteStore{db: db}, nil
+	_ = os.Chmod(dbPath, 0o600)
+	return &sqliteStore{db: db, masterKey: masterKey}, nil
 }
 
 func (s *sqliteStore) listRoles() ([]roleRecord, error) {
@@ -388,16 +472,32 @@ func (s *sqliteStore) getSettings() (map[string]string, error) {
 		if err := rows.Scan(&k, &v); err != nil {
 			return nil, err
 		}
+		if isSecretKey(k) {
+			v = s.decryptValue(v)
+		}
 		out[k] = v
 	}
 	return out, rows.Err()
 }
 
 func (s *sqliteStore) setSetting(key, val string) error {
+	stored := val
+	if isSecretKey(key) && val != "" {
+		enc, err := s.encryptValue(val)
+		if err != nil {
+			return err
+		}
+		stored = enc
+	}
 	_, err := s.db.Exec(
 		"INSERT INTO settings(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-		key, val,
+		key, stored,
 	)
+	return err
+}
+
+func (s *sqliteStore) deleteSetting(key string) error {
+	_, err := s.db.Exec("DELETE FROM settings WHERE key = ?", key)
 	return err
 }
 
@@ -608,7 +708,7 @@ func newID(prefix string) string {
 	return prefix + "_" + id.String()
 }
 
-func (d *cathedralDaemon) streamProvider(ctx context.Context, provider, model, systemPrompt string, history []messageRecord, onThinking func(string), onDelta func(string)) (string, string, error) {
+func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, provider, model, systemPrompt string, history []messageRecord, onThinking func(string), onDelta func(string)) (string, string, error) {
 	if onThinking == nil {
 		onThinking = func(string) {}
 	}
@@ -622,12 +722,15 @@ func (d *cathedralDaemon) streamProvider(ctx context.Context, provider, model, s
 	settings, _ := d.store.getSettings()
 	switch provider {
 	case "opencode-go":
-		baseURL := firstNonEmpty(os.Getenv("OPENCODE_GO_BASE_URL"), settings["opencode_go_base_url"], "https://api.opencode.ai/v1")
+		baseURL := firstNonEmpty(os.Getenv("OPENCODE_GO_BASE_URL"), settings["opencode_go_base_url"], "https://opencode.ai/zen/go/v1")
+		if baseURL == "https://api.opencode.ai/v1" {
+			baseURL = "https://opencode.ai/zen/go/v1"
+		}
 		apiKey := firstNonEmpty(os.Getenv("OPENCODE_GO_API_KEY"), settings["opencode_go_api_key"])
 		if apiKey == "" {
 			return "", "", errors.New("opencode-go API key not configured (set OPENCODE_GO_API_KEY or configure in Settings)")
 		}
-		return d.streamOpenAICompat(ctx, baseURL, apiKey, model, systemPrompt, history, onThinking, onDelta)
+		return d.streamOpenAICompat(ctx, sessionID, provider, baseURL, apiKey, model, systemPrompt, history, onThinking, onDelta)
 
 	case "openai-codex":
 		baseURL := firstNonEmpty(os.Getenv("OPENAI_CODEX_BASE_URL"), settings["codex_base_url"], "https://api.openai.com/v1")
@@ -635,7 +738,7 @@ func (d *cathedralDaemon) streamProvider(ctx context.Context, provider, model, s
 		if token == "" {
 			return "", "", errors.New("openai-codex OAuth token not configured (connect via Settings -> Providers)")
 		}
-		return d.streamOpenAICompat(ctx, baseURL, token, model, systemPrompt, history, onThinking, onDelta)
+		return d.streamOpenAICompat(ctx, sessionID, provider, baseURL, token, model, systemPrompt, history, onThinking, onDelta)
 
 	case "agy-acp":
 		return d.streamAgyACP(ctx, model, history, onThinking, onDelta)
@@ -677,7 +780,7 @@ func (d *cathedralDaemon) streamFake(model string, history []messageRecord, onTh
 	return fullThought.String(), full.String()
 }
 
-func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, baseURL, bearer, model, systemPrompt string, history []messageRecord, onThinking func(string), onDelta func(string)) (string, string, error) {
+func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, provider, baseURL, bearer, model, systemPrompt string, history []messageRecord, onThinking func(string), onDelta func(string)) (string, string, error) {
 	type chatMsg struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
@@ -687,6 +790,9 @@ func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, baseURL, beare
 		msgs = append(msgs, chatMsg{Role: "system", Content: systemPrompt})
 	}
 	for _, m := range history {
+		if m.Author != "user" && m.Author != "assistant" {
+			continue
+		}
 		role := "user"
 		if m.Author == "assistant" {
 			role = "assistant"
@@ -705,6 +811,11 @@ func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, baseURL, beare
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set("User-Agent", "cathedral/0.2.0")
+	if provider == "opencode-go" {
+		sid := firstNonEmpty(sessionID, newID("ses"))
+		req.Header.Set("x-opencode-session", sid)
+	}
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -893,31 +1004,95 @@ func (d *cathedralDaemon) handleHealth(w http.ResponseWriter, r *http.Request) {
 func (d *cathedralDaemon) handleProviders(w http.ResponseWriter, r *http.Request) {
 	settings, _ := d.store.getSettings()
 	_, agyErr := exec.LookPath("agy")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"fake_llm": d.fakeLLM,
-		"providers": []map[string]any{
-			{
-				"id":         "opencode-go",
-				"name":       "OpenCode Go (OpenAI-compat)",
-				"configured": firstNonEmpty(os.Getenv("OPENCODE_GO_API_KEY"), settings["opencode_go_api_key"]) != "",
-			},
-			{
-				"id":         "openai-codex",
-				"name":       "OpenAI Codex (OAuth)",
-				"configured": firstNonEmpty(os.Getenv("OPENAI_CODEX_ACCESS_TOKEN"), settings["codex_access_token"]) != "",
-			},
-			{
-				"id":         "agy-acp",
-				"name":       "Gemini via Antigravity CLI (agy acp)",
-				"configured": agyErr == nil,
-			},
-			{
-				"id":         "fake",
-				"name":       "Deterministic Fake LLM",
-				"configured": true,
-			},
+
+	ocEnv := strings.TrimSpace(os.Getenv("OPENCODE_GO_API_KEY"))
+	ocVault := strings.TrimSpace(settings["opencode_go_api_key"])
+	ocSource, ocHint := "none", ""
+	if ocEnv != "" {
+		ocSource, ocHint = "env", maskSecret(ocEnv)
+	} else if ocVault != "" {
+		ocSource, ocHint = "vault", maskSecret(ocVault)
+	}
+
+	cxEnv := strings.TrimSpace(os.Getenv("OPENAI_CODEX_ACCESS_TOKEN"))
+	cxVault := strings.TrimSpace(settings["codex_access_token"])
+	cxSource, cxHint := "none", ""
+	if cxEnv != "" {
+		cxSource, cxHint = "env", maskSecret(cxEnv)
+	} else if cxVault != "" {
+		cxSource, cxHint = "vault", maskSecret(cxVault)
+	}
+
+	providers := []map[string]any{
+		{
+			"id":          "opencode-go",
+			"name":        "OpenCode Go",
+			"subtitle":    "OpenAI-compatible API (ключ)",
+			"configured":  ocSource != "none",
+			"source":      ocSource,
+			"masked_hint": ocHint,
+			"base_url":    firstNonEmpty(os.Getenv("OPENCODE_GO_BASE_URL"), strings.ReplaceAll(settings["opencode_go_base_url"], "https://api.opencode.ai/v1", "https://opencode.ai/zen/go/v1"), "https://opencode.ai/zen/go/v1"),
 		},
+		{
+			"id":          "openai-codex",
+			"name":        "OpenAI Codex",
+			"subtitle":    "OAuth 2.0 / PKCE подписка",
+			"configured":  cxSource != "none",
+			"source":      cxSource,
+			"masked_hint": cxHint,
+			"base_url":    firstNonEmpty(os.Getenv("OPENAI_CODEX_BASE_URL"), settings["codex_base_url"], "https://api.openai.com/v1"),
+		},
+		{
+			"id":          "agy-acp",
+			"name":        "Antigravity CLI",
+			"subtitle":    "Gemini / Claude через локальный agy acp",
+			"configured":  agyErr == nil,
+			"source":      map[bool]string{true: "cli", false: "none"}[agyErr == nil],
+			"masked_hint": "",
+			"base_url":    "",
+		},
+	}
+	if d.fakeLLM {
+		providers = append(providers, map[string]any{
+			"id":          "fake",
+			"name":        "Deterministic Fake LLM",
+			"subtitle":    "Локальный sandbox-провайдер",
+			"configured":  true,
+			"source":      "sandbox",
+			"masked_hint": "",
+			"base_url":    "",
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"fake_llm":  d.fakeLLM,
+		"encrypted": true,
+		"providers": providers,
 	})
+}
+
+func (d *cathedralDaemon) handleProviderSubroutes(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/api/providers/")
+	if rest == "codex/oauth/start" && r.Method == http.MethodPost {
+		d.handleCodexOAuthStart(w, r)
+		return
+	}
+	parts := strings.Split(rest, "/")
+	if len(parts) == 2 && parts[1] == "secret" && r.Method == http.MethodDelete {
+		switch parts[0] {
+		case "opencode-go":
+			_ = d.store.deleteSetting("opencode_go_api_key")
+		case "openai-codex":
+			_ = d.store.deleteSetting("codex_access_token")
+			_ = d.store.deleteSetting("codex_refresh_token")
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown provider"})
+			return
+		}
+		d.invalidateModelCache()
+		writeJSON(w, http.StatusOK, map[string]string{"cleared": parts[0]})
+		return
+	}
+	http.NotFound(w, r)
 }
 
 func (d *cathedralDaemon) handleCodexOAuthStart(w http.ResponseWriter, r *http.Request) {
@@ -1141,7 +1316,7 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 			})
 		} else {
 			thinkingText, replyText, streamErr = d.streamProvider(
-				r.Context(), provider, model, sysPrompt, history,
+				r.Context(), sessionID, provider, model, sysPrompt, history,
 				func(tDelta string) {
 					d.hub.broadcast(map[string]any{
 						"type":       "thinking_delta",
@@ -1166,18 +1341,25 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 			}
 		}
 
+		assistantAuthor := "assistant"
+		if streamErr != nil {
+			assistantAuthor = "error"
+		}
+
 		assistantMsg := messageRecord{
 			ID:        assistantID,
 			SessionID: sessionID,
 			ParentID:  userMsg.ID,
-			Author:    "assistant",
+			Author:    assistantAuthor,
 			Model:     model,
 			Thinking:  thinkingText,
 			Content:   replyText,
 			CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		}
 		_ = d.store.insertMessage(assistantMsg)
-		_ = d.store.setSessionHead(sessionID, assistantMsg.ID)
+		if assistantAuthor == "assistant" {
+			_ = d.store.setSessionHead(sessionID, assistantMsg.ID)
+		}
 		d.hub.broadcast(map[string]any{
 			"type":       "turn_done",
 			"session_id": sessionID,
@@ -1362,7 +1544,16 @@ func (d *cathedralDaemon) staticHandler() http.Handler {
 
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
+		origin := r.Header.Get("Origin")
+		if origin != "" {
+			if u, err := url.Parse(origin); err == nil {
+				host := u.Hostname()
+				if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+					w.Header().Set("Access-Control-Allow-Origin", origin)
+					w.Header().Set("Vary", "Origin")
+				}
+			}
+		}
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		if r.Method == http.MethodOptions {
@@ -1413,7 +1604,7 @@ func serveDaemon(_ *flickrt.Fiber, portVal, dbVal, staticVal, wsVal, fakeVal fli
 	mux.HandleFunc("/api/models", d.handleModels)
 	mux.HandleFunc("/api/settings", d.handleSettings)
 	mux.HandleFunc("/api/providers", d.handleProviders)
-	mux.HandleFunc("/api/providers/codex/oauth/start", d.handleCodexOAuthStart)
+	mux.HandleFunc("/api/providers/", d.handleProviderSubroutes)
 	mux.HandleFunc("/api/roles", d.handleRoles)
 	mux.HandleFunc("/api/roles/", d.handleRoleByID)
 	mux.HandleFunc("/api/sessions", d.handleSessions)
@@ -1891,6 +2082,9 @@ func (d *cathedralDaemon) handleSessionContext(w http.ResponseWriter, r *http.Re
 	toolsTok := 480
 	histTok := 0
 	for _, m := range chain {
+		if m.Author == "error" {
+			continue
+		}
 		histTok += len(m.Content)/4 + 8
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -2173,7 +2367,7 @@ func (d *cathedralDaemon) spawnBackgroundJob(kind, title, prompt, roleID string)
 				provider, model, sys = r.Provider, r.Model, r.SystemPrompt
 			}
 		}
-		_, out, err := d.streamProvider(context.Background(), provider, model, sys, []messageRecord{{Author: "user", Content: prompt}}, nil, nil)
+		_, out, err := d.streamProvider(context.Background(), job.ID, provider, model, sys, []messageRecord{{Author: "user", Content: prompt}}, nil, nil)
 		if err != nil {
 			job.Status = "failed"
 			job.Output = err.Error()
@@ -2254,6 +2448,7 @@ func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, provider,
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set("User-Agent", "cathedral/0.2.0")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, err
@@ -2391,7 +2586,10 @@ func (d *cathedralDaemon) handleModels(w http.ResponseWriter, r *http.Request) {
 	)
 
 	if key := firstNonEmpty(os.Getenv("OPENCODE_GO_API_KEY"), settings["opencode_go_api_key"]); key != "" {
-		baseURL := firstNonEmpty(os.Getenv("OPENCODE_GO_BASE_URL"), settings["opencode_go_base_url"], "https://api.opencode.ai/v1")
+		baseURL := firstNonEmpty(os.Getenv("OPENCODE_GO_BASE_URL"), settings["opencode_go_base_url"], "https://opencode.ai/zen/go/v1")
+		if baseURL == "https://api.opencode.ai/v1" {
+			baseURL = "https://opencode.ai/zen/go/v1"
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

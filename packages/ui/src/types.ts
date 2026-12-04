@@ -40,7 +40,11 @@ export interface StreamState {
 export interface ProviderStatus {
   id: string;
   name: string;
+  subtitle?: string;
   configured: boolean;
+  source?: 'env' | 'vault' | 'cli' | 'sandbox' | 'none';
+  masked_hint?: string;
+  base_url?: string;
 }
 
 export interface ModelInfo {

@@ -32,7 +32,9 @@ export const api = {
     jsonFetch<{ models: ModelInfo[]; errors: Record<string, string>; cached: boolean }>(
       `/api/models${refresh ? '?refresh=1' : ''}`,
     ),
-  providers: () => jsonFetch<{ fake_llm: boolean; providers: ProviderStatus[] }>('/api/providers'),
+  providers: () => jsonFetch<{ fake_llm: boolean; encrypted: boolean; providers: ProviderStatus[] }>('/api/providers'),
+  clearProviderSecret: (providerId: string) =>
+    jsonFetch<{ cleared: string }>(`/api/providers/${encodeURIComponent(providerId)}/secret`, { method: 'DELETE' }),
   codexOAuthStart: () => jsonFetch<{ auth_url: string }>('/api/providers/codex/oauth/start', { method: 'POST' }),
   saveSetting: (key: string, value: string) =>
     jsonFetch<{ saved: string }>('/api/settings', { method: 'POST', body: JSON.stringify({ key, value }) }),

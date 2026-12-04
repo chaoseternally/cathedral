@@ -68,7 +68,7 @@ const layoutRoot = ref<LayoutNode>({
 
 // Settings & Branches modals
 const settingsOpen = ref(false);
-const settingsTab = ref<'sync' | 'providers' | 'roles' | 'skills' | 'theme'>('sync');
+const settingsTab = ref<'providers' | 'sync' | 'roles' | 'skills' | 'theme'>('providers');
 const branchesOpen = ref(false);
 const includeSecrets = ref(false);
 const syncBundle = ref('');
@@ -76,8 +76,11 @@ const syncStatus = ref('');
 const newRoleName = ref('');
 const newRoleProvider = ref('opencode-go');
 const newRoleModel = ref('');
+const opencodeBaseUrl = ref('');
 const opencodeKey = ref('');
+const showOpencodeKey = ref(false);
 const codexToken = ref('');
+const showCodexToken = ref(false);
 const providerStatusMsg = ref('');
 const newCronName = ref('');
 const newCronSched = ref('0 3 * * *');
@@ -234,6 +237,8 @@ async function loadBootstrap() {
   sessions.value = sRes.sessions;
   roles.value = rRes.roles;
   providers.value = pRes.providers;
+  const ocProv = pRes.providers.find((p) => p.id === 'opencode-go');
+  if (ocProv?.base_url) opencodeBaseUrl.value = ocProv.base_url;
   files.value = fRes.files;
   gitChanges.value = gRes.changes;
   skills.value = skRes.skills;
@@ -294,18 +299,49 @@ async function resolveApproval(id: string, allow: boolean) {
   pendingApprovals.value = pendingApprovals.value.filter((a) => a.id !== id);
 }
 
-async function saveProviderKeys() {
+async function saveOpenCode() {
+  if (opencodeBaseUrl.value.trim()) {
+    await api.saveSetting('opencode_go_base_url', opencodeBaseUrl.value.trim());
+  }
   if (opencodeKey.value.trim()) {
     await api.saveSetting('opencode_go_api_key', opencodeKey.value.trim());
     opencodeKey.value = '';
   }
+  providers.value = (await api.providers()).providers;
+  await refreshModels(true);
+  providerStatusMsg.value = `OpenCode Go сохранён (AES-256) · моделей: ${availableModels.value.length}`;
+}
+
+async function saveCodex() {
   if (codexToken.value.trim()) {
     await api.saveSetting('codex_access_token', codexToken.value.trim());
     codexToken.value = '';
   }
   providers.value = (await api.providers()).providers;
   await refreshModels(true);
-  providerStatusMsg.value = `Сохранено · найдено моделей: ${availableModels.value.length}`;
+  providerStatusMsg.value = `OpenAI Codex сохранён (AES-256) · моделей: ${availableModels.value.length}`;
+}
+
+async function disconnectProvider(id: string) {
+  await api.clearProviderSecret(id);
+  providers.value = (await api.providers()).providers;
+  await refreshModels(true);
+  providerStatusMsg.value = `Секрет ${id} удалён из хранилища`;
+}
+
+async function startCodexOAuth() {
+  const res = await api.codexOAuthStart();
+  window.open(res.auth_url, '_blank', 'noopener,noreferrer');
+  providerStatusMsg.value = 'Открыто окно OAuth (PKCE) — после входа вставь access token ниже';
+}
+
+async function copySyncBundle() {
+  try {
+    await navigator.clipboard.writeText(syncBundle.value);
+    syncStatus.value = 'Скопировано в буфер';
+  } catch {
+    syncStatus.value = 'Выдели и скопируй вручную';
+  }
 }
 
 async function addCron() {
@@ -628,93 +664,194 @@ const gridCols = computed(() =>
       </div>
     </div>
 
-    <!-- Settings Overlay -->
+    <!-- Redesigned 2-Column Settings Overlay -->
     <div v-if="settingsOpen" class="modal-backdrop" @click.self="settingsOpen = false">
-      <div class="modal" style="display:block">
+      <div class="settings-modal">
         <div class="modal-head">
-          <div class="tab-row">
-            <button type="button" class="tab-btn" :class="{ active: settingsTab === 'sync' }" @click="settingsTab = 'sync'; refreshExport()">Export / Import</button>
-            <button type="button" class="tab-btn" :class="{ active: settingsTab === 'providers' }" @click="settingsTab = 'providers'">Провайдеры</button>
-            <button type="button" class="tab-btn" :class="{ active: settingsTab === 'roles' }" @click="settingsTab = 'roles'">Роли</button>
-            <button type="button" class="tab-btn" :class="{ active: settingsTab === 'skills' }" @click="settingsTab = 'skills'">Skills &amp; MCP</button>
-            <button type="button" class="tab-btn" :class="{ active: settingsTab === 'theme' }" @click="settingsTab = 'theme'">Палитра</button>
-          </div>
-          <button type="button" class="icon-btn" @click="settingsOpen = false">✕</button>
+          <strong style="font-size:13.5px">Настройки</strong>
+          <button type="button" class="icon-btn" aria-label="Закрыть" @click="settingsOpen = false">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
         </div>
-        <div class="modal-body">
-          <template v-if="settingsTab === 'sync'">
-            <label style="display:flex;align-items:center;gap:8px;font-size:12px">
-              <input v-model="includeSecrets" type="checkbox" @change="refreshExport" />
-              <span>Включить API-ключи и OAuth-токены</span>
-            </label>
-            <textarea v-model="syncBundle" rows="4" spellcheck="false" />
-            <div style="display:flex;align-items:center;gap:8px">
-              <button type="button" class="btn btn-primary" @click="applyImport">Импортировать</button>
-              <span style="font-size:12px;color:var(--ok)">{{ syncStatus }}</span>
-            </div>
-          </template>
-          <template v-else-if="settingsTab === 'providers'">
-            <table class="kv mono">
-              <tr v-for="p in providers" :key="p.id">
-                <td>{{ p.name }}</td>
-                <td :style="{ color: p.configured ? 'var(--ok)' : 'var(--text-dim)' }">{{ p.configured ? 'ready' : 'not configured' }}</td>
-              </tr>
-            </table>
-            <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px">
-              <input v-model="opencodeKey" type="password" placeholder="OpenCode Go API Key" class="model-select" />
-              <input v-model="codexToken" type="password" placeholder="OpenAI Codex OAuth Access Token" class="model-select" />
-              <div style="display:flex;align-items:center;gap:8px">
-                <button type="button" class="btn btn-primary" @click="saveProviderKeys">Сохранить ключи</button>
+
+        <div class="settings-shell">
+          <nav class="settings-nav" aria-label="Разделы настроек">
+            <button type="button" class="snav-btn" :class="{ active: settingsTab === 'providers' }" @click="settingsTab = 'providers'">Провайдеры</button>
+            <button type="button" class="snav-btn" :class="{ active: settingsTab === 'sync' }" @click="settingsTab = 'sync'; refreshExport()">Export / Import</button>
+            <button type="button" class="snav-btn" :class="{ active: settingsTab === 'roles' }" @click="settingsTab = 'roles'">Роли</button>
+            <button type="button" class="snav-btn" :class="{ active: settingsTab === 'skills' }" @click="settingsTab = 'skills'">Skills &amp; MCP</button>
+            <button type="button" class="snav-btn" :class="{ active: settingsTab === 'theme' }" @click="settingsTab = 'theme'">Палитра</button>
+          </nav>
+
+          <div class="settings-content">
+            <!-- PROVIDERS TAB -->
+            <template v-if="settingsTab === 'providers'">
+              <div class="settings-section-head">
+                <div>
+                  <h3>Провайдеры моделей</h3>
+                  <p class="settings-sub">Ключи шифруются локально (AES-256-GCM, 0600) и никогда не отдаются обратно в браузер.</p>
+                </div>
                 <button type="button" class="btn" :disabled="modelsLoading" @click="refreshModels(true)">
-                  {{ modelsLoading ? 'Загрузка…' : '↻ Обновить модели' }}
+                  {{ modelsLoading ? 'Обновление…' : '↻ Обновить модели' }}
                 </button>
-                <span style="font-size:12px;color:var(--ok)">{{ providerStatusMsg }}</span>
               </div>
-              <div v-if="Object.keys(modelErrors).length" class="mono" style="font-size:11px;color:var(--err)">
-                <div v-for="(err, prov) in modelErrors" :key="prov">{{ prov }}: {{ err }}</div>
+
+              <div v-if="providerStatusMsg" class="sec-pill ok" style="align-self:flex-start">{{ providerStatusMsg }}</div>
+              <div v-if="Object.keys(modelErrors).length" class="provider-card" style="border-color:var(--err)">
+                <div v-for="(err, prov) in modelErrors" :key="prov" class="mono" style="font-size:11.5px;color:var(--err)">{{ prov }}: {{ err }}</div>
               </div>
-            </div>
-          </template>
-          <template v-else-if="settingsTab === 'skills'">
-            <div class="sec-row"><span>Найденные SKILL.md</span><span class="mono">{{ skills.length }}</span></div>
-            <div v-if="!skills.length" style="font-size:12px;color:var(--text-muted)">Положи скиллы в <code>.cathedral/skills/*/SKILL.md</code> или <code>~/.agents/skills/</code>.</div>
-            <table v-else class="kv mono">
-              <tr v-for="sk in skills" :key="sk.name"><td>{{ sk.name }}</td><td>{{ sk.description.slice(0, 42) }}</td></tr>
-            </table>
-            <div class="sec-row" style="margin-top:8px"><span>MCP-серверы</span><span class="mono">{{ mcpServers.length }}</span></div>
-            <div v-if="!mcpServers.length" style="font-size:12px;color:var(--text-muted)">MCP-серверы пока не добавлены.</div>
-            <table v-else class="kv mono">
-              <tr v-for="m in mcpServers" :key="m.id"><td>{{ m.name }}</td><td>{{ m.command || m.url }}</td></tr>
-            </table>
-          </template>
-          <template v-else-if="settingsTab === 'roles'">
-            <div style="display:flex;gap:6px">
-              <input v-model="newRoleName" placeholder="Имя роли (напр. smol)" class="model-select" style="flex:1" />
-              <select v-model="newRoleProvider" class="model-select">
-                <option value="opencode-go">opencode-go</option>
-                <option value="openai-codex">openai-codex</option>
-                <option value="agy-acp">agy-acp</option>
-                <option value="fake">fake</option>
-              </select>
-              <input v-model="newRoleModel" placeholder="Модель" class="model-select" style="flex:1" />
-              <button type="button" class="btn btn-primary" @click="addRole">+</button>
-            </div>
-            <div v-if="!roles.length" style="color:var(--text-muted);font-size:12px">Ролей пока нет (пусто по умолчанию).</div>
-            <table v-else class="kv mono">
-              <tr v-for="r in roles" :key="r.id">
-                <td>{{ r.name }} ({{ r.provider }} · {{ r.model }})</td>
-                <td><button type="button" class="btn" style="height:22px" @click="removeRole(r.id)">Удалить</button></td>
-              </tr>
-            </table>
-          </template>
-          <template v-else>
-            <div class="theme-grid">
-              <button v-for="t in themes" :key="t.id" type="button" class="theme-opt" :class="{ active: theme === t.id }" @click="applyTheme(t.id)">
-                <span>{{ t.name }}</span>
-                <span class="sw-dots"><span v-for="c in t.swatches" :key="c" class="sw-dot" :style="{ background: c }" /></span>
-              </button>
-            </div>
-          </template>
+
+              <div v-for="p in providers" :key="p.id" class="provider-card">
+                <div class="provider-card-head">
+                  <div>
+                    <div class="provider-title">{{ p.name }}</div>
+                    <div class="provider-sub">{{ p.subtitle }}</div>
+                  </div>
+                  <span class="sec-pill mono" :class="{ ok: p.configured }">
+                    {{ p.configured ? (p.source + (p.masked_hint ? ' · ' + p.masked_hint : '')) : 'не настроен' }}
+                  </span>
+                </div>
+
+                <!-- OpenCode Go -->
+                <div v-if="p.id === 'opencode-go'" class="field-grid">
+                  <label class="field-label">
+                    <span>Base URL</span>
+                    <input v-model="opencodeBaseUrl" class="cat-input mono" placeholder="https://opencode.ai/zen/go/v1" />
+                  </label>
+                  <label class="field-label">
+                    <span>API Key</span>
+                    <div class="input-secret">
+                      <input v-model="opencodeKey" :type="showOpencodeKey ? 'text' : 'password'" autocomplete="off" :placeholder="p.configured ? 'Ключ сохранён (' + p.masked_hint + ') — введи новый для замены' : 'Вставь OpenCode Go API key'" />
+                      <button type="button" class="icon-btn" :title="showOpencodeKey ? 'Скрыть' : 'Показать'" @click="showOpencodeKey = !showOpencodeKey">
+                        <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                      </button>
+                    </div>
+                  </label>
+                  <div class="card-actions">
+                    <button type="button" class="btn btn-primary" @click="saveOpenCode">Сохранить</button>
+                    <button v-if="p.source === 'vault'" type="button" class="btn btn-err" @click="disconnectProvider('opencode-go')">Отключить</button>
+                  </div>
+                </div>
+
+                <!-- OpenAI Codex -->
+                <div v-else-if="p.id === 'openai-codex'" class="field-grid">
+                  <label class="field-label">
+                    <span>OAuth Access Token</span>
+                    <div class="input-secret">
+                      <input v-model="codexToken" :type="showCodexToken ? 'text' : 'password'" autocomplete="off" :placeholder="p.configured ? 'Токен сохранён (' + p.masked_hint + ') — введи новый для замены' : 'Вставь OAuth access token'" />
+                      <button type="button" class="icon-btn" :title="showCodexToken ? 'Скрыть' : 'Показать'" @click="showCodexToken = !showCodexToken">
+                        <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                      </button>
+                    </div>
+                  </label>
+                  <div class="card-actions">
+                    <button type="button" class="btn" @click="startCodexOAuth">Войти через OAuth (PKCE)</button>
+                    <button type="button" class="btn btn-primary" @click="saveCodex">Сохранить токен</button>
+                    <button v-if="p.source === 'vault'" type="button" class="btn btn-err" @click="disconnectProvider('openai-codex')">Отключить</button>
+                  </div>
+                </div>
+
+                <!-- Antigravity CLI -->
+                <div v-else-if="p.id === 'agy-acp'" class="provider-sub mono">
+                  {{ p.configured ? `Подключён локально · найдено моделей: ${availableModels.filter((m) => m.provider === 'agy-acp').length}` : 'Установи agy CLI в PATH' }}
+                </div>
+              </div>
+            </template>
+
+            <!-- EXPORT / IMPORT TAB -->
+            <template v-else-if="settingsTab === 'sync'">
+              <div class="settings-section-head">
+                <div>
+                  <h3>Export / Import конфигурации</h3>
+                  <p class="settings-sub">Компактная строка для мгновенного переноса настроек и ролей на другую машину.</p>
+                </div>
+              </div>
+
+              <label class="switch-row">
+                <div>
+                  <div style="font-size:12.5px;font-weight:500">Включить API-ключи и OAuth-токены</div>
+                  <div class="provider-sub">Осторожно: строка будет содержать расшифрованные секреты</div>
+                </div>
+                <span class="cat-switch">
+                  <input v-model="includeSecrets" type="checkbox" @change="refreshExport" />
+                  <span class="cat-switch-track"><span class="cat-switch-thumb" /></span>
+                </span>
+              </label>
+
+              <textarea v-model="syncBundle" class="cat-textarea" rows="5" spellcheck="false" />
+
+              <div class="card-actions">
+                <button type="button" class="btn" @click="copySyncBundle">Скопировать строку</button>
+                <button type="button" class="btn btn-primary" @click="applyImport">Импортировать</button>
+                <span v-if="syncStatus" style="margin-left:auto;font-size:12px;color:var(--ok)">{{ syncStatus }}</span>
+              </div>
+            </template>
+
+            <!-- ROLES TAB -->
+            <template v-else-if="settingsTab === 'roles'">
+              <div class="settings-section-head">
+                <div>
+                  <h3>Пользовательские роли</h3>
+                  <p class="settings-sub">Пусто по умолчанию — создавай свои пресеты моделей под задачи.</p>
+                </div>
+              </div>
+              <div style="display:flex;gap:6px">
+                <input v-model="newRoleName" placeholder="Имя роли (напр. smol)" class="cat-input" style="flex:1" />
+                <select v-model="newRoleProvider" class="cat-select">
+                  <option value="opencode-go">opencode-go</option>
+                  <option value="openai-codex">openai-codex</option>
+                  <option value="agy-acp">agy-acp</option>
+                </select>
+                <input v-model="newRoleModel" placeholder="ID модели" class="cat-input mono" style="flex:1" />
+                <button type="button" class="btn btn-primary" @click="addRole">+</button>
+              </div>
+              <div v-if="!roles.length" class="provider-sub">Ролей пока нет.</div>
+              <div v-for="r in roles" :key="r.id" class="provider-card" style="flex-direction:row;align-items:center;justify-content:space-between">
+                <div class="mono" style="font-size:12px"><strong>{{ r.name }}</strong> · {{ r.provider }} / {{ r.model }}</div>
+                <button type="button" class="btn btn-err" style="height:24px" @click="removeRole(r.id)">Удалить</button>
+              </div>
+            </template>
+
+            <!-- SKILLS & MCP TAB -->
+            <template v-else-if="settingsTab === 'skills'">
+              <div class="settings-section-head">
+                <div>
+                  <h3>Skills &amp; MCP</h3>
+                  <p class="settings-sub">Скиллы читаются из <code>.cathedral/skills/*/SKILL.md</code> и <code>~/.agents/skills/</code>.</p>
+                </div>
+              </div>
+              <div class="sec-row"><span>Найденные SKILL.md</span><span class="mono">{{ skills.length }}</span></div>
+              <div v-if="!skills.length" class="provider-sub">Скиллы не найдены.</div>
+              <div v-else class="provider-card">
+                <table class="kv mono">
+                  <tr v-for="sk in skills" :key="sk.name"><td>{{ sk.name }}</td><td>{{ sk.description.slice(0, 46) }}</td></tr>
+                </table>
+              </div>
+              <div class="sec-row"><span>MCP-серверы</span><span class="mono">{{ mcpServers.length }}</span></div>
+              <div v-if="!mcpServers.length" class="provider-sub">MCP-серверы пока не добавлены.</div>
+              <div v-else class="provider-card">
+                <table class="kv mono">
+                  <tr v-for="m in mcpServers" :key="m.id"><td>{{ m.name }}</td><td>{{ m.command || m.url }}</td></tr>
+                </table>
+              </div>
+            </template>
+
+            <!-- THEME TAB -->
+            <template v-else>
+              <div class="settings-section-head">
+                <div>
+                  <h3>Палитра интерфейса</h3>
+                  <p class="settings-sub">Цветовые схемы оптимизированы под матовый экран ThinkPad T440.</p>
+                </div>
+              </div>
+              <div class="theme-grid">
+                <button v-for="t in themes" :key="t.id" type="button" class="theme-opt" :class="{ active: theme === t.id }" @click="applyTheme(t.id)">
+                  <span>{{ t.name }}</span>
+                  <span class="sw-dots"><span v-for="c in t.swatches" :key="c" class="sw-dot" :style="{ background: c }" /></span>
+                </button>
+              </div>
+            </template>
+          </div>
         </div>
       </div>
     </div>

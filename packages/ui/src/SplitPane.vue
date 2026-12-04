@@ -265,11 +265,14 @@ const zoneLabel: Record<string, string> = {
             v-for="m in messagesBySession[activeTabOf(node)!.sessionId!] || []"
             :key="m.id"
             class="msg"
-            :class="{ 'msg-user': m.author === 'user' }"
+            :class="{ 'msg-user': m.author === 'user', 'msg-error': m.author === 'error' }"
           >
             <div class="msg-meta">
-              <strong>{{ m.author === 'user' ? 'Ты' : 'Cathedral' }}<span v-if="m.model" class="mono"> · {{ m.model }}</span></strong>
-              <span class="mono">{{ m.created_at.slice(11, 16) }}</span>
+              <strong>
+                {{ m.author === 'user' ? 'Ты' : m.author === 'error' ? 'Ошибка' : 'Cathedral' }}
+                <span v-if="m.model" class="mono"> · {{ m.model }}</span>
+              </strong>
+              <span class="mono">{{ m.author === 'error' ? 'не в контексте · ' : '' }}{{ m.created_at.slice(11, 16) }}</span>
             </div>
             <details v-if="m.thinking" class="thinking-block">
               <summary>
