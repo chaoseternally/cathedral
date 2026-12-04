@@ -60,6 +60,7 @@ type messageRecord struct {
 	ParentID  string `json:"parent_id"`
 	Author    string `json:"author"`
 	Model     string `json:"model"`
+	Thinking  string `json:"thinking"`
 	Content   string `json:"content"`
 	CreatedAt string `json:"created_at"`
 }
@@ -183,6 +184,7 @@ CREATE TABLE IF NOT EXISTS messages (
   parent_id TEXT NOT NULL DEFAULT '',
   author TEXT NOT NULL,
   model TEXT NOT NULL DEFAULT '',
+  thinking TEXT NOT NULL DEFAULT '',
   content TEXT NOT NULL,
   created_at TEXT NOT NULL,
   FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
@@ -234,6 +236,8 @@ CREATE TABLE IF NOT EXISTS tool_logs (
 		_ = db.Close()
 		return nil, err
 	}
+	// Seamless migration for existing v0.1/v0.2 databases without `thinking` column
+	_, _ = db.Exec("ALTER TABLE messages ADD COLUMN thinking TEXT NOT NULL DEFAULT ''")
 	return &sqliteStore{db: db}, nil
 }
 
@@ -346,7 +350,7 @@ func (s *sqliteStore) setSessionHead(sessionID, headID string) error {
 
 func (s *sqliteStore) listMessages(sessionID string) ([]messageRecord, error) {
 	rows, err := s.db.Query(
-		"SELECT id, session_id, parent_id, author, model, content, created_at FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
+		"SELECT id, session_id, parent_id, author, model, thinking, content, created_at FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
 		sessionID,
 	)
 	if err != nil {
@@ -356,7 +360,7 @@ func (s *sqliteStore) listMessages(sessionID string) ([]messageRecord, error) {
 	out := []messageRecord{}
 	for rows.Next() {
 		var m messageRecord
-		if err := rows.Scan(&m.ID, &m.SessionID, &m.ParentID, &m.Author, &m.Model, &m.Content, &m.CreatedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.SessionID, &m.ParentID, &m.Author, &m.Model, &m.Thinking, &m.Content, &m.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -366,8 +370,8 @@ func (s *sqliteStore) listMessages(sessionID string) ([]messageRecord, error) {
 
 func (s *sqliteStore) insertMessage(m messageRecord) error {
 	_, err := s.db.Exec(
-		"INSERT INTO messages(id, session_id, parent_id, author, model, content, created_at) VALUES(?,?,?,?,?,?,?)",
-		m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Content, m.CreatedAt,
+		"INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, created_at) VALUES(?,?,?,?,?,?,?,?)",
+		m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, m.CreatedAt,
 	)
 	return err
 }
@@ -604,9 +608,16 @@ func newID(prefix string) string {
 	return prefix + "_" + id.String()
 }
 
-func (d *cathedralDaemon) streamProvider(ctx context.Context, provider, model, systemPrompt string, history []messageRecord, onDelta func(string)) (string, error) {
+func (d *cathedralDaemon) streamProvider(ctx context.Context, provider, model, systemPrompt string, history []messageRecord, onThinking func(string), onDelta func(string)) (string, string, error) {
+	if onThinking == nil {
+		onThinking = func(string) {}
+	}
+	if onDelta == nil {
+		onDelta = func(string) {}
+	}
 	if d.fakeLLM || provider == "fake" || provider == "" {
-		return d.streamFake(model, history, onDelta), nil
+		t, r := d.streamFake(model, history, onThinking, onDelta)
+		return t, r, nil
 	}
 	settings, _ := d.store.getSettings()
 	switch provider {
@@ -614,35 +625,47 @@ func (d *cathedralDaemon) streamProvider(ctx context.Context, provider, model, s
 		baseURL := firstNonEmpty(os.Getenv("OPENCODE_GO_BASE_URL"), settings["opencode_go_base_url"], "https://api.opencode.ai/v1")
 		apiKey := firstNonEmpty(os.Getenv("OPENCODE_GO_API_KEY"), settings["opencode_go_api_key"])
 		if apiKey == "" {
-			return "", errors.New("opencode-go API key not configured (set OPENCODE_GO_API_KEY or configure in Settings)")
+			return "", "", errors.New("opencode-go API key not configured (set OPENCODE_GO_API_KEY or configure in Settings)")
 		}
-		return d.streamOpenAICompat(ctx, baseURL, apiKey, model, systemPrompt, history, onDelta)
+		return d.streamOpenAICompat(ctx, baseURL, apiKey, model, systemPrompt, history, onThinking, onDelta)
 
 	case "openai-codex":
 		baseURL := firstNonEmpty(os.Getenv("OPENAI_CODEX_BASE_URL"), settings["codex_base_url"], "https://api.openai.com/v1")
 		token := firstNonEmpty(os.Getenv("OPENAI_CODEX_ACCESS_TOKEN"), settings["codex_access_token"])
 		if token == "" {
-			return "", errors.New("openai-codex OAuth token not configured (connect via Settings -> Providers)")
+			return "", "", errors.New("openai-codex OAuth token not configured (connect via Settings -> Providers)")
 		}
-		return d.streamOpenAICompat(ctx, baseURL, token, model, systemPrompt, history, onDelta)
+		return d.streamOpenAICompat(ctx, baseURL, token, model, systemPrompt, history, onThinking, onDelta)
 
 	case "agy-acp":
-		return d.streamAgyACP(ctx, model, history, onDelta)
+		return d.streamAgyACP(ctx, model, history, onThinking, onDelta)
 
 	default:
-		return d.streamFake(model, history, onDelta), nil
+		t, r := d.streamFake(model, history, onThinking, onDelta)
+		return t, r, nil
 	}
 }
 
-func (d *cathedralDaemon) streamFake(model string, history []messageRecord, onDelta func(string)) string {
+func (d *cathedralDaemon) streamFake(model string, history []messageRecord, onThinking func(string), onDelta func(string)) (string, string) {
 	lastPrompt := ""
 	if len(history) > 0 {
 		lastPrompt = history[len(history)-1].Content
 	}
+	thought := fmt.Sprintf("Анализирую запрос (%d символов) и формирую ответ для %s.", len(lastPrompt), model)
+	var fullThought strings.Builder
+	for i, w := range strings.Split(thought, " ") {
+		chunk := w
+		if i > 0 {
+			chunk = " " + w
+		}
+		fullThought.WriteString(chunk)
+		onThinking(chunk)
+		time.Sleep(10 * time.Millisecond)
+	}
+
 	reply := fmt.Sprintf("[fake:%s] Получил запрос: %s", model, lastPrompt)
-	words := strings.Split(reply, " ")
 	var full strings.Builder
-	for i, w := range words {
+	for i, w := range strings.Split(reply, " ") {
 		chunk := w
 		if i > 0 {
 			chunk = " " + w
@@ -651,10 +674,10 @@ func (d *cathedralDaemon) streamFake(model string, history []messageRecord, onDe
 		onDelta(chunk)
 		time.Sleep(12 * time.Millisecond)
 	}
-	return full.String()
+	return fullThought.String(), full.String()
 }
 
-func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, baseURL, bearer, model, systemPrompt string, history []messageRecord, onDelta func(string)) (string, error) {
+func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, baseURL, bearer, model, systemPrompt string, history []messageRecord, onThinking func(string), onDelta func(string)) (string, string, error) {
 	type chatMsg struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
@@ -678,21 +701,22 @@ func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, baseURL, beare
 	endpoint := strings.TrimRight(baseURL, "/") + "/chat/completions"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+bearer)
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return "", fmt.Errorf("provider HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+		return "", "", fmt.Errorf("provider HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
 	}
 
+	var fullThought strings.Builder
 	var full strings.Builder
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -708,25 +732,33 @@ func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, baseURL, beare
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
-					Content string `json:"content"`
+					Content          string `json:"content"`
+					ReasoningContent string `json:"reasoning_content"`
+					Reasoning        string `json:"reasoning"`
+					Thinking         string `json:"thinking"`
 				} `json:"delta"`
 			} `json:"choices"`
 		}
 		if json.Unmarshal([]byte(data), &chunk) == nil && len(chunk.Choices) > 0 {
-			delta := chunk.Choices[0].Delta.Content
-			if delta != "" {
-				full.WriteString(delta)
-				onDelta(delta)
+			del := chunk.Choices[0].Delta
+			thoughtDelta := firstNonEmpty(del.ReasoningContent, del.Reasoning, del.Thinking)
+			if thoughtDelta != "" {
+				fullThought.WriteString(thoughtDelta)
+				onThinking(thoughtDelta)
+			}
+			if del.Content != "" {
+				full.WriteString(del.Content)
+				onDelta(del.Content)
 			}
 		}
 	}
-	return full.String(), scanner.Err()
+	return fullThought.String(), full.String(), scanner.Err()
 }
 
-func (d *cathedralDaemon) streamAgyACP(ctx context.Context, model string, history []messageRecord, onDelta func(string)) (string, error) {
+func (d *cathedralDaemon) streamAgyACP(ctx context.Context, model string, history []messageRecord, onThinking func(string), onDelta func(string)) (string, string, error) {
 	agyBin, err := exec.LookPath("agy")
 	if err != nil {
-		return "", errors.New("agy CLI not found in PATH for agy-acp provider")
+		return "", "", errors.New("agy CLI not found in PATH for agy-acp provider")
 	}
 	prompt := ""
 	if len(history) > 0 {
@@ -736,14 +768,14 @@ func (d *cathedralDaemon) streamAgyACP(ctx context.Context, model string, histor
 	cmd.Dir = d.workspaceDir
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if err := cmd.Start(); err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer func() {
 		_ = stdin.Close()
@@ -762,6 +794,7 @@ func (d *cathedralDaemon) streamAgyACP(ctx context.Context, model string, histor
 
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	var fullThought strings.Builder
 	var full strings.Builder
 	sessionSent := false
 	promptSent := false
@@ -810,17 +843,24 @@ func (d *cathedralDaemon) streamAgyACP(ctx context.Context, model string, histor
 		if method, _ := msg["method"].(string); method == "session/update" {
 			if params, ok := msg["params"].(map[string]any); ok {
 				if upd, ok := params["update"].(map[string]any); ok {
+					updType, _ := upd["sessionUpdate"].(string)
 					if content, ok := upd["content"].(map[string]any); ok {
 						if txt, ok := content["text"].(string); ok && txt != "" {
-							full.WriteString(txt)
-							onDelta(txt)
+							cType, _ := content["type"].(string)
+							if updType == "agent_thought_chunk" || cType == "thinking" {
+								fullThought.WriteString(txt)
+								onThinking(txt)
+							} else {
+								full.WriteString(txt)
+								onDelta(txt)
+							}
 						}
 					}
 				}
 			}
 		}
 	}
-	return full.String(), nil
+	return fullThought.String(), full.String(), nil
 }
 
 // ============================================================================
@@ -1083,6 +1123,7 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 
 		history := d.activeBranchMessages(sessionID, userMsg.ID)
 		assistantID := newID("msg")
+		var thinkingText string
 		var replyText string
 		var streamErr error
 
@@ -1099,15 +1140,27 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 				"message_id": assistantID, "delta": replyText, "model": model,
 			})
 		} else {
-			replyText, streamErr = d.streamProvider(r.Context(), provider, model, sysPrompt, history, func(delta string) {
-				d.hub.broadcast(map[string]any{
-					"type":       "token_delta",
-					"session_id": sessionID,
-					"message_id": assistantID,
-					"delta":      delta,
-					"model":      model,
-				})
-			})
+			thinkingText, replyText, streamErr = d.streamProvider(
+				r.Context(), provider, model, sysPrompt, history,
+				func(tDelta string) {
+					d.hub.broadcast(map[string]any{
+						"type":       "thinking_delta",
+						"session_id": sessionID,
+						"message_id": assistantID,
+						"delta":      tDelta,
+						"model":      model,
+					})
+				},
+				func(delta string) {
+					d.hub.broadcast(map[string]any{
+						"type":       "token_delta",
+						"session_id": sessionID,
+						"message_id": assistantID,
+						"delta":      delta,
+						"model":      model,
+					})
+				},
+			)
 			if streamErr != nil {
 				replyText = "Ошибка провайдера (" + provider + "): " + streamErr.Error()
 			}
@@ -1119,6 +1172,7 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 			ParentID:  userMsg.ID,
 			Author:    "assistant",
 			Model:     model,
+			Thinking:  thinkingText,
 			Content:   replyText,
 			CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		}
@@ -2119,7 +2173,7 @@ func (d *cathedralDaemon) spawnBackgroundJob(kind, title, prompt, roleID string)
 				provider, model, sys = r.Provider, r.Model, r.SystemPrompt
 			}
 		}
-		out, err := d.streamProvider(context.Background(), provider, model, sys, []messageRecord{{Author: "user", Content: prompt}}, func(string) {})
+		_, out, err := d.streamProvider(context.Background(), provider, model, sys, []messageRecord{{Author: "user", Content: prompt}}, nil, nil)
 		if err != nil {
 			job.Status = "failed"
 			job.Output = err.Error()

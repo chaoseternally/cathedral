@@ -25,8 +25,16 @@ export interface MessageNode {
   parent_id: string;
   author: string;
   model: string;
+  thinking?: string;
   content: string;
   created_at: string;
+}
+
+export interface StreamState {
+  active: boolean;
+  model: string;
+  thinking: string;
+  content: string;
 }
 
 export interface ProviderStatus {
@@ -103,7 +111,7 @@ export interface BackgroundJob {
 }
 
 export interface WsEvent {
-  type: 'connected' | 'token_delta' | 'turn_done' | 'approval_requested' | 'approval_resolved' | 'tool_started' | 'tool_finished' | 'job_updated';
+  type: 'connected' | 'thinking_delta' | 'token_delta' | 'turn_done' | 'approval_requested' | 'approval_resolved' | 'tool_started' | 'tool_finished' | 'job_updated';
   session_id?: string;
   message_id?: string;
   delta?: string;

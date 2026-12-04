@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue';
-import type { ContextInfo, MessageNode, ModelInfo, PendingApproval, Session } from './types';
+import { nextTick, ref, watch } from 'vue';
+import type { ContextInfo, MessageNode, ModelInfo, PendingApproval, Session, StreamState } from './types';
 
 export interface TabItem {
   id: string;
@@ -18,7 +18,7 @@ const props = defineProps<{
   node: LayoutNode;
   sessions: Session[];
   messagesBySession: Record<string, MessageNode[]>;
-  streamingBySession: Record<string, string>;
+  streamingBySession: Record<string, StreamState>;
   contextBySession: Record<string, ContextInfo>;
   pendingApprovals: PendingApproval[];
   fileContents: Record<string, string>;
@@ -53,6 +53,19 @@ const drafts = ref<Record<string, string>>({});
 const termDraft = ref('');
 const collapsedFiles = ref<Record<string, boolean>>({});
 const splitEl = ref<HTMLElement | null>(null);
+const chatScrollEl = ref<HTMLElement | null>(null);
+
+watch(
+  () => [props.messagesBySession, props.streamingBySession],
+  async () => {
+    await nextTick();
+    const el = chatScrollEl.value;
+    if (!el) return;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (dist < 140) el.scrollTop = el.scrollHeight;
+  },
+  { deep: true },
+);
 
 function activeTabOf(leaf: LayoutNode): TabItem | null {
   if (leaf.type !== 'leaf') return null;
@@ -244,8 +257,8 @@ const zoneLabel: Record<string, string> = {
     <template v-if="activeTabOf(node)">
       <!-- CHAT TAB -->
       <template v-if="activeTabOf(node)!.kind === 'chat'">
-        <div class="chat-scroll">
-          <div v-if="!(messagesBySession[activeTabOf(node)!.sessionId!] || []).length" class="msg" style="margin-top:40px;text-align:center;color:var(--text-muted)">
+        <div ref="chatScrollEl" class="chat-scroll">
+          <div v-if="!(messagesBySession[activeTabOf(node)!.sessionId!] || []).length && !streamingBySession[activeTabOf(node)!.sessionId!]?.active" class="msg" style="margin-top:40px;text-align:center;color:var(--text-muted)">
             Новая сессия. Напиши задачу ниже.
           </div>
           <article
@@ -258,11 +271,36 @@ const zoneLabel: Record<string, string> = {
               <strong>{{ m.author === 'user' ? 'Ты' : 'Cathedral' }}<span v-if="m.model" class="mono"> · {{ m.model }}</span></strong>
               <span class="mono">{{ m.created_at.slice(11, 16) }}</span>
             </div>
+            <details v-if="m.thinking" class="thinking-block">
+              <summary>
+                <span>Рассуждение</span>
+                <span class="mono">{{ m.thinking.length }} симв.</span>
+              </summary>
+              <div class="thinking-body">{{ m.thinking }}</div>
+            </details>
             <div class="msg-body" style="white-space:pre-wrap">{{ m.content }}</div>
           </article>
-          <article v-if="streamingBySession[activeTabOf(node)!.sessionId!]" class="msg">
-            <div class="msg-meta"><strong>Cathedral · <span class="mono">streaming…</span></strong></div>
-            <div class="msg-body" style="white-space:pre-wrap">{{ streamingBySession[activeTabOf(node)!.sessionId!] }}</div>
+
+          <article v-if="streamingBySession[activeTabOf(node)!.sessionId!]?.active" class="msg">
+            <div class="msg-meta">
+              <strong>
+                Cathedral
+                <span v-if="streamingBySession[activeTabOf(node)!.sessionId!].model" class="mono">
+                  · {{ streamingBySession[activeTabOf(node)!.sessionId!].model }}
+                </span>
+              </strong>
+              <span class="mono">
+                {{ streamingBySession[activeTabOf(node)!.sessionId!].content ? 'печатает…' : (streamingBySession[activeTabOf(node)!.sessionId!].thinking ? 'думает…' : 'ожидание…') }}
+              </span>
+            </div>
+            <details v-if="streamingBySession[activeTabOf(node)!.sessionId!].thinking" class="thinking-block" open>
+              <summary>
+                <span>Рассуждение</span>
+                <span class="mono">{{ streamingBySession[activeTabOf(node)!.sessionId!].content ? 'готово' : 'в процессе…' }}</span>
+              </summary>
+              <div class="thinking-body">{{ streamingBySession[activeTabOf(node)!.sessionId!].thinking }}</div>
+            </details>
+            <div v-if="streamingBySession[activeTabOf(node)!.sessionId!].content" class="msg-body" style="white-space:pre-wrap">{{ streamingBySession[activeTabOf(node)!.sessionId!].content }}<span class="stream-cursor" /></div>
           </article>
 
           <div

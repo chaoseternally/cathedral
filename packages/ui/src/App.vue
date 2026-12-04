@@ -15,6 +15,7 @@ import type {
   Role,
   Session,
   SkillMeta,
+  StreamState,
 } from './types';
 
 let seq = 2;
@@ -37,7 +38,7 @@ const selectedModelKey = ref('');
 const files = ref<string[]>([]);
 const gitChanges = ref<GitChange[]>([]);
 const messagesBySession = ref<Record<string, MessageNode[]>>({});
-const streamingBySession = ref<Record<string, string>>({});
+const streamingBySession = ref<Record<string, StreamState>>({});
 const contextBySession = ref<Record<string, ContextInfo>>({});
 const pendingApprovals = ref<PendingApproval[]>([]);
 const skills = ref<SkillMeta[]>([]);
@@ -334,13 +335,42 @@ async function createNewChat() {
 }
 
 async function sendMessage(sessionId: string, text: string) {
-  streamingBySession.value[sessionId] = '';
   const { provider, model } = parseModelKey(selectedModelKey.value);
-  const res = await api.sendMessage(sessionId, text, model, provider);
-  streamingBySession.value[sessionId] = '';
-  const list = messagesBySession.value[sessionId] || [];
-  messagesBySession.value[sessionId] = [...list, res.user_message, res.assistant_message];
-  contextBySession.value[sessionId] = await api.sessionContext(sessionId);
+  const tmpId = 'tmp_' + Date.now();
+  const optimisticUser: MessageNode = {
+    id: tmpId,
+    session_id: sessionId,
+    parent_id: '',
+    author: 'user',
+    model: '',
+    content: text,
+    created_at: new Date().toISOString(),
+  };
+  messagesBySession.value[sessionId] = [...(messagesBySession.value[sessionId] || []), optimisticUser];
+  streamingBySession.value[sessionId] = { active: true, model, thinking: '', content: '' };
+
+  try {
+    const res = await api.sendMessage(sessionId, text, model, provider);
+    streamingBySession.value[sessionId] = { active: false, model: '', thinking: '', content: '' };
+    const list = (messagesBySession.value[sessionId] || []).filter((m) => m.id !== tmpId);
+    messagesBySession.value[sessionId] = [...list, res.user_message, res.assistant_message];
+    contextBySession.value[sessionId] = await api.sessionContext(sessionId);
+  } catch (err) {
+    streamingBySession.value[sessionId] = { active: false, model: '', thinking: '', content: '' };
+    const list = messagesBySession.value[sessionId] || [];
+    messagesBySession.value[sessionId] = [
+      ...list,
+      {
+        id: 'err_' + Date.now(),
+        session_id: sessionId,
+        parent_id: tmpId,
+        author: 'assistant',
+        model,
+        content: 'Ошибка отправки: ' + String(err),
+        created_at: new Date().toISOString(),
+      },
+    ];
+  }
 }
 
 async function openCodeTab(path: string) {
@@ -429,8 +459,22 @@ onMounted(() => {
   window.addEventListener('keydown', onKeydown);
   loadBootstrap().catch((err) => termLines.value.push('bootstrap error: ' + String(err)));
   stopWS = connectWS((ev) => {
-    if (ev.type === 'token_delta' && ev.session_id && ev.delta) {
-      streamingBySession.value[ev.session_id] = (streamingBySession.value[ev.session_id] || '') + ev.delta;
+    if (ev.type === 'thinking_delta' && ev.session_id && ev.delta) {
+      const cur = streamingBySession.value[ev.session_id] || { active: true, model: ev.model || '', thinking: '', content: '' };
+      streamingBySession.value[ev.session_id] = {
+        ...cur,
+        active: true,
+        model: ev.model || cur.model,
+        thinking: cur.thinking + ev.delta,
+      };
+    } else if (ev.type === 'token_delta' && ev.session_id && ev.delta) {
+      const cur = streamingBySession.value[ev.session_id] || { active: true, model: ev.model || '', thinking: '', content: '' };
+      streamingBySession.value[ev.session_id] = {
+        ...cur,
+        active: true,
+        model: ev.model || cur.model,
+        content: cur.content + ev.delta,
+      };
     } else if (ev.type === 'approval_requested' && ev.approval) {
       pendingApprovals.value = [...pendingApprovals.value, ev.approval];
     } else if (ev.type === 'approval_resolved' && ev.id) {

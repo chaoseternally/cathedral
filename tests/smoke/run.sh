@@ -53,11 +53,12 @@ const host = process.argv[1];
 const wsUrl = process.argv[2];
 const ws = new WebSocket(wsUrl);
 let gotConnected = false;
+let thinkingDeltas = 0;
 let deltas = 0;
 let gotDone = false;
 
 const timer = setTimeout(() => {
-  console.error("WS smoke timeout", { gotConnected, deltas, gotDone });
+  console.error("WS smoke timeout", { gotConnected, thinkingDeltas, deltas, gotDone });
   process.exit(1);
 }, 5000);
 
@@ -74,18 +75,20 @@ ws.onmessage = async (ev) => {
     await fetch(host + "/api/sessions/" + sess.id + "/messages", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: "stream check", model: "codex-5.3" }),
+      body: JSON.stringify({ content: "stream check", model: "fake-default" }),
     });
+  } else if (msg.type === "thinking_delta") {
+    thinkingDeltas++;
   } else if (msg.type === "token_delta") {
     deltas++;
   } else if (msg.type === "turn_done") {
     gotDone = true;
     clearTimeout(timer);
-    if (!gotConnected || deltas < 2) {
-      console.error("Expected streaming deltas", { gotConnected, deltas });
+    if (!gotConnected || thinkingDeltas < 2 || deltas < 2 || !msg.message?.thinking) {
+      console.error("Expected thinking + token streaming deltas", { gotConnected, thinkingDeltas, deltas, msg });
       process.exit(1);
     }
-    console.log("WS streaming ok: received " + deltas + " token_delta frames + turn_done");
+    console.log("WS streaming ok: received " + thinkingDeltas + " thinking_delta + " + deltas + " token_delta frames + persisted thinking");
     ws.close();
     process.exit(0);
   }
