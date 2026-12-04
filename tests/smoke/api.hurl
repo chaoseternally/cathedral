@@ -17,6 +17,8 @@ HTTP 200
 [Asserts]
 jsonpath "$.models" count >= 1
 jsonpath "$.models[0].provider" == "fake"
+jsonpath "$.models[0].context_limit" == 0
+jsonpath "$.models[0].output_limit" == 0
 
 # 3. Roles are empty by default (no hardcoded roles invariant)
 GET {{host}}/api/roles
@@ -127,6 +129,8 @@ HTTP 200
 jsonpath "$.total_tokens" > 0
 jsonpath "$.reserve_tokens" == 1024
 jsonpath "$.available_tokens" >= 0
+jsonpath "$.model_limit_tokens" == 0
+jsonpath "$.limit_source" == "settings"
 
 POST {{host}}/api/sessions/{{session_id}}/compact
 HTTP 200

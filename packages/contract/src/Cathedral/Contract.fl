@@ -107,6 +107,15 @@ type alias ExportBundle = {
   default_model : String
 } deriving Schema
 
+/// One entry of GET /api/models; the limits are 0 when the provider reports none.
+type alias ModelInfo = {
+  id : String
+  name : String
+  provider : String
+  context_limit : Int
+  output_limit : Int
+} deriving Schema
+
 /// Persisted auto-compaction settings returned by GET/POST /api/context/config.
 type alias CompactionConfig = {
   limit_tokens : Int
@@ -137,6 +146,9 @@ type alias ContextInfo = {
   reserve_tokens : Int
   total_tokens : Int
   limit_tokens : Int
+  limit_source : String
+  model_limit_tokens : Int
+  model : String
   available_tokens : Int
 } deriving Schema
 

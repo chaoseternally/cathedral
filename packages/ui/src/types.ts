@@ -62,6 +62,8 @@ export interface ModelInfo {
   id: string;
   name: string;
   provider: string;
+  context_limit: number;
+  output_limit: number;
 }
 
 export interface GitChange {
@@ -97,6 +99,9 @@ export interface ContextInfo {
   reserve_tokens: number;
   total_tokens: number;
   limit_tokens: number;
+  limit_source: 'model' | 'settings' | 'env' | string;
+  model_limit_tokens: number;
+  model: string;
   available_tokens: number;
 }
 

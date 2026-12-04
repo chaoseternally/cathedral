@@ -179,9 +179,11 @@ type pendingApproval struct {
 }
 
 type modelInfo struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Provider string `json:"provider"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Provider     string `json:"provider"`
+	ContextLimit int    `json:"context_limit"`
+	OutputLimit  int    `json:"output_limit"`
 }
 
 // ============================================================================
@@ -914,22 +916,24 @@ type activeTurn struct {
 }
 
 type cathedralDaemon struct {
-	store         *sqliteStore
-	hub           *wsHub
-	cronSched     *cron.Cron
-	cronMu        sync.Mutex
-	cronEntries   map[string]cron.EntryID
-	approvalMu    sync.Mutex
-	approvals     map[string]*pendingApproval
-	turnsMu       sync.Mutex
-	activeTurns   map[string]*activeTurn
-	modelsMu      sync.Mutex
-	cachedModels  []modelInfo
-	cachedModErrs map[string]string
-	modelsFetched time.Time
-	staticDir     string
-	workspaceDir  string
-	fakeLLM       bool
+	store            *sqliteStore
+	hub              *wsHub
+	cronSched        *cron.Cron
+	cronMu           sync.Mutex
+	cronEntries      map[string]cron.EntryID
+	approvalMu       sync.Mutex
+	approvals        map[string]*pendingApproval
+	turnsMu          sync.Mutex
+	activeTurns      map[string]*activeTurn
+	modelsMu         sync.Mutex
+	modelsFetchMu    sync.Mutex
+	cachedModels     []modelInfo
+	cachedModErrs    map[string]string
+	modelsFetched    time.Time
+	modelsGeneration uint64
+	staticDir        string
+	workspaceDir     string
+	fakeLLM          bool
 }
 
 func (d *cathedralDaemon) cancelActiveTurn(sessionID string) (*activeTurn, bool) {
@@ -2077,16 +2081,17 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 		// Auto-compaction folds the older part of the previous branch into a
 		// persisted summary. It never rewrites the message tree or the parent of
 		// this turn; explicit forks also keep their own history untouched.
-		if req.ParentID == "" {
+		if req.ParentID == "" && d.autoCompactEnabled() {
 			prevChain := d.activeBranchMessages(sessionID, sess.ActiveHeadID)
-			projected := d.estimateRequestTokens(sess, prevChain, req.Content)
-			keep := d.compactKeepMessages()
-			if d.autoCompactEnabled() && len(prevChain) > keep &&
-				shouldAutoCompact(projected, d.contextLimit(), d.autoCompactRatio(), len(prevChain)) {
-				_, _, _ = d.compactSessionBranch(turnCtx, sess, provider, model, true)
-				if turnCtx.Err() != nil {
-					writeJSON(w, http.StatusOK, map[string]any{"session_id": sessionID, "cancelled": true})
-					return
+			if len(prevChain) > d.compactKeepMessages() {
+				projected := d.estimateRequestTokens(sess, prevChain, req.Content)
+				limit, _ := d.effectiveContextLimit(turnCtx, provider, model)
+				if shouldAutoCompact(projected, limit, d.autoCompactRatio(), len(prevChain)) {
+					_, _, _ = d.compactSessionBranch(turnCtx, sess, provider, model, true)
+					if turnCtx.Err() != nil {
+						writeJSON(w, http.StatusOK, map[string]any{"session_id": sessionID, "cancelled": true})
+						return
+					}
 				}
 			}
 		}
@@ -2452,6 +2457,15 @@ func serveDaemon(_ *flickrt.Fiber, portVal, dbVal, staticVal, wsVal, fakeVal fli
 		fakeLLM:      fakeLLM,
 	}
 	d.loadAndStartCrons()
+	if !fakeLLM {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			d.modelsFetchMu.Lock()
+			_, _ = d.refreshModelCatalog(ctx)
+			d.modelsFetchMu.Unlock()
+		}()
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", d.hub.handleWS)
@@ -3135,25 +3149,28 @@ func shouldAutoCompact(totalTokens, limitTokens int, ratio float64, messageCount
 }
 
 type sessionContextInfo struct {
-	SessionID       string `json:"session_id"`
-	ActiveHeadID    string `json:"active_head_id"`
-	NodeCount       int    `json:"node_count"`
-	BranchMessages  int    `json:"branch_messages"`
-	SystemTokens    int    `json:"system_tokens"`
-	ToolsTokens     int    `json:"tools_tokens"`
-	SummaryTokens   int    `json:"summary_tokens"`
-	HistoryTokens   int    `json:"history_tokens"`
-	EstimatedTokens int    `json:"estimated_tokens"`
-	MeasuredTokens  int    `json:"measured_tokens"`
-	MeasuredInput   int    `json:"measured_input_tokens"`
-	MeasuredOutput  int    `json:"measured_output_tokens"`
-	MeasuredAt      string `json:"measured_at,omitempty"`
-	CompactedCount  int    `json:"compacted_count"`
-	Summary         string `json:"summary,omitempty"`
-	ReserveTokens   int    `json:"reserve_tokens"`
-	TotalTokens     int    `json:"total_tokens"`
-	LimitTokens     int    `json:"limit_tokens"`
-	AvailableTokens int    `json:"available_tokens"`
+	SessionID        string `json:"session_id"`
+	ActiveHeadID     string `json:"active_head_id"`
+	NodeCount        int    `json:"node_count"`
+	BranchMessages   int    `json:"branch_messages"`
+	SystemTokens     int    `json:"system_tokens"`
+	ToolsTokens      int    `json:"tools_tokens"`
+	SummaryTokens    int    `json:"summary_tokens"`
+	HistoryTokens    int    `json:"history_tokens"`
+	EstimatedTokens  int    `json:"estimated_tokens"`
+	MeasuredTokens   int    `json:"measured_tokens"`
+	MeasuredInput    int    `json:"measured_input_tokens"`
+	MeasuredOutput   int    `json:"measured_output_tokens"`
+	MeasuredAt       string `json:"measured_at,omitempty"`
+	CompactedCount   int    `json:"compacted_count"`
+	Summary          string `json:"summary,omitempty"`
+	ReserveTokens    int    `json:"reserve_tokens"`
+	TotalTokens      int    `json:"total_tokens"`
+	LimitTokens      int    `json:"limit_tokens"`
+	LimitSource      string `json:"limit_source"`
+	ModelLimitTokens int    `json:"model_limit_tokens"`
+	Model            string `json:"model"`
+	AvailableTokens  int    `json:"available_tokens"`
 }
 
 // latestCompactionForChain returns the newest persisted summary whose coverage
@@ -3220,10 +3237,29 @@ func (d *cathedralDaemon) estimateRequestTokens(sess *sessionRecord, chain []mes
 		d.compactReserveTokens()
 }
 
+// sessionModelTarget returns the provider/model whose window bounds a session:
+// the role snapshot, then the model recorded on the newest branch message.
+func sessionModelTarget(sess *sessionRecord, chain []messageRecord) (string, string) {
+	provider, model := "", ""
+	if sess.RoleSnapshot != nil {
+		provider, model = sess.RoleSnapshot.Provider, sess.RoleSnapshot.Model
+	}
+	if model == "" {
+		for i := len(chain) - 1; i >= 0; i-- {
+			if chain[i].Model != "" {
+				model = chain[i].Model
+				break
+			}
+		}
+	}
+	return provider, model
+}
+
 // computeSessionContext is the single source of truth for the Context
 // Inspector. Measured usage wins for the meter when the provider reported it;
-// the estimate is always exposed separately.
-func (d *cathedralDaemon) computeSessionContext(sess *sessionRecord, chain []messageRecord) sessionContextInfo {
+// the estimate is always exposed separately. The limit comes from the model
+// catalog when the provider publishes a window, else from the settings.
+func (d *cathedralDaemon) computeSessionContext(ctx context.Context, sess *sessionRecord, chain []messageRecord, provider, model string) sessionContextInfo {
 	rec, tail := d.compactionView(sess.ID, chain)
 	sysTok := d.systemTokens(sess)
 	summaryTok := estimateTextTokens(summarySystemSection(rec.Summary))
@@ -3248,31 +3284,34 @@ func (d *cathedralDaemon) computeSessionContext(sess *sessionRecord, chain []mes
 	if strings.TrimSpace(rec.Summary) != "" {
 		nodeCount++
 	}
-	limit := d.contextLimit()
+	limit, limitSource, modelLimit := d.resolveContextLimit(ctx, provider, model)
 	available := limit - total
 	if available < 0 {
 		available = 0
 	}
 	return sessionContextInfo{
-		SessionID:       sess.ID,
-		ActiveHeadID:    sess.ActiveHeadID,
-		NodeCount:       nodeCount,
-		BranchMessages:  len(chain),
-		SystemTokens:    sysTok,
-		ToolsTokens:     480,
-		SummaryTokens:   summaryTok,
-		HistoryTokens:   histTok,
-		EstimatedTokens: estimated,
-		MeasuredTokens:  measured,
-		MeasuredInput:   measuredInput,
-		MeasuredOutput:  measuredOutput,
-		MeasuredAt:      measuredAt,
-		CompactedCount:  len(chain) - len(tail),
-		Summary:         rec.Summary,
-		ReserveTokens:   d.compactReserveTokens(),
-		TotalTokens:     total,
-		LimitTokens:     limit,
-		AvailableTokens: available,
+		SessionID:        sess.ID,
+		ActiveHeadID:     sess.ActiveHeadID,
+		NodeCount:        nodeCount,
+		BranchMessages:   len(chain),
+		SystemTokens:     sysTok,
+		ToolsTokens:      480,
+		SummaryTokens:    summaryTok,
+		HistoryTokens:    histTok,
+		EstimatedTokens:  estimated,
+		MeasuredTokens:   measured,
+		MeasuredInput:    measuredInput,
+		MeasuredOutput:   measuredOutput,
+		MeasuredAt:       measuredAt,
+		CompactedCount:   len(chain) - len(tail),
+		Summary:          rec.Summary,
+		ReserveTokens:    d.compactReserveTokens(),
+		TotalTokens:      total,
+		LimitTokens:      limit,
+		LimitSource:      limitSource,
+		ModelLimitTokens: modelLimit,
+		Model:            model,
+		AvailableTokens:  available,
 	}
 }
 
@@ -3361,7 +3400,12 @@ func (d *cathedralDaemon) handleSessionContext(w http.ResponseWriter, r *http.Re
 		return
 	}
 	chain := d.activeBranchMessages(sessionID, sess.ActiveHeadID)
-	writeJSON(w, http.StatusOK, d.computeSessionContext(sess, chain))
+	provider := strings.TrimSpace(r.URL.Query().Get("provider"))
+	model := strings.TrimSpace(r.URL.Query().Get("model"))
+	if model == "" {
+		provider, model = sessionModelTarget(sess, chain)
+	}
+	writeJSON(w, http.StatusOK, d.computeSessionContext(r.Context(), sess, chain, provider, model))
 }
 
 const compactionInstructions = `Ты сжимаешь начало разговора пользователя с ИИ-агентом, чтобы агент продолжил работу без потери важного.
@@ -4060,6 +4104,7 @@ func (d *cathedralDaemon) handleSettings(w http.ResponseWriter, r *http.Request)
 
 func (d *cathedralDaemon) invalidateModelCache() {
 	d.modelsMu.Lock()
+	d.modelsGeneration++
 	d.modelsFetched = time.Time{}
 	d.modelsMu.Unlock()
 }
@@ -4085,7 +4130,13 @@ func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, provider,
 	}
 	var body struct {
 		Data []struct {
-			ID string `json:"id"`
+			ID    string `json:"id"`
+			Name  string `json:"name"`
+			Limit *struct {
+				Context int `json:"context"`
+				Input   int `json:"input"`
+				Output  int `json:"output"`
+			} `json:"limit"`
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
@@ -4093,9 +4144,17 @@ func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, provider,
 	}
 	out := make([]modelInfo, 0, len(body.Data))
 	for _, m := range body.Data {
-		if m.ID != "" {
-			out = append(out, modelInfo{ID: m.ID, Name: m.ID, Provider: provider})
+		if m.ID == "" {
+			continue
 		}
+		info := modelInfo{ID: m.ID, Name: firstNonEmpty(m.Name, m.ID), Provider: provider}
+		if m.Limit != nil {
+			// `context` is the window; `input` is the narrower per-request cap
+			// when a model publishes one.
+			info.ContextLimit = firstNonZero(m.Limit.Context, m.Limit.Input)
+			info.OutputLimit = m.Limit.Output
+		}
+		out = append(out, info)
 	}
 	return out, nil
 }
@@ -4181,26 +4240,16 @@ func (d *cathedralDaemon) fetchAgyACPModels(ctx context.Context) ([]modelInfo, e
 	return nil, errors.New("agy acp closed before returning models")
 }
 
-func (d *cathedralDaemon) handleModels(w http.ResponseWriter, r *http.Request) {
-	refresh := r.URL.Query().Get("refresh") == "1"
-	d.modelsMu.Lock()
-	if !refresh && !d.modelsFetched.IsZero() && time.Since(d.modelsFetched) < 60*time.Second {
-		cached := append([]modelInfo(nil), d.cachedModels...)
-		errs := map[string]string{}
-		for k, v := range d.cachedModErrs {
-			errs[k] = v
-		}
-		d.modelsMu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]any{"models": cached, "errors": errs, "cached": true})
-		return
-	}
-	d.modelsMu.Unlock()
+// modelCatalogTTL bounds how long a discovered catalog is reused before a
+// refresh; the window of a model changes rarely, an API key or provider may.
+const modelCatalogTTL = 60 * time.Second
 
-	if d.fakeLLM && r.URL.Query().Get("include_live") != "1" {
-		fakeList := []modelInfo{{ID: "fake-default", Name: "Fake LLM", Provider: "fake"}}
-		writeJSON(w, http.StatusOK, map[string]any{"models": fakeList, "errors": map[string]string{}, "cached": false})
-		return
-	}
+// refreshModelCatalog queries every configured provider and replaces the cache.
+// The caller serializes concurrent refreshes with modelsFetchMu.
+func (d *cathedralDaemon) refreshModelCatalog(ctx context.Context) ([]modelInfo, map[string]string) {
+	d.modelsMu.Lock()
+	generation := d.modelsGeneration
+	d.modelsMu.Unlock()
 
 	settings, _ := d.store.getSettings()
 	var (
@@ -4218,7 +4267,7 @@ func (d *cathedralDaemon) handleModels(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			list, err := d.fetchOpenAICompatModels(r.Context(), "opencode-go", baseURL, key)
+			list, err := d.fetchOpenAICompatModels(ctx, "opencode-go", baseURL, key)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -4234,7 +4283,7 @@ func (d *cathedralDaemon) handleModels(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			list, err := d.fetchOpenAICompatModels(r.Context(), "openai-codex", baseURL, tok)
+			list, err := d.fetchOpenAICompatModels(ctx, "openai-codex", baseURL, tok)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -4249,7 +4298,7 @@ func (d *cathedralDaemon) handleModels(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			list, err := d.fetchAgyACPModels(r.Context())
+			list, err := d.fetchAgyACPModels(ctx)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -4263,10 +4312,138 @@ func (d *cathedralDaemon) handleModels(w http.ResponseWriter, r *http.Request) {
 	wg.Wait()
 
 	d.modelsMu.Lock()
-	d.cachedModels = models
-	d.cachedModErrs = errs
-	d.modelsFetched = time.Now()
+	// Settings may have changed while the provider requests were in flight.
+	if generation == d.modelsGeneration {
+		d.cachedModels = models
+		d.cachedModErrs = errs
+		d.modelsFetched = time.Now()
+	}
+	d.modelsMu.Unlock()
+	return models, errs
+}
+
+// ensureModelCatalog refreshes the catalog at most once per TTL.
+func (d *cathedralDaemon) ensureModelCatalog(ctx context.Context) {
+	d.modelsFetchMu.Lock()
+	defer d.modelsFetchMu.Unlock()
+	d.modelsMu.Lock()
+	fresh := d.modelCatalogFreshLocked()
+	d.modelsMu.Unlock()
+	if fresh {
+		return
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	_, _ = d.refreshModelCatalog(reqCtx)
+}
+
+func (d *cathedralDaemon) modelCatalogFreshLocked() bool {
+	return !d.modelsFetched.IsZero() && time.Since(d.modelsFetched) < modelCatalogTTL
+}
+
+// A fresh catalog can have no window for the requested model.
+func (d *cathedralDaemon) cachedModelLimit(provider, model string) (limit int, fresh bool) {
+	d.modelsMu.Lock()
+	defer d.modelsMu.Unlock()
+	if !d.modelCatalogFreshLocked() {
+		return 0, false
+	}
+	for _, m := range d.cachedModels {
+		if m.ID == model && (provider == "" || m.Provider == provider) {
+			return m.ContextLimit, true
+		}
+	}
+	return 0, true
+}
+
+func (d *cathedralDaemon) providerConfigured(provider string) bool {
+	settings, _ := d.store.getSettings()
+	switch provider {
+	case "opencode-go":
+		return firstNonEmpty(os.Getenv("OPENCODE_GO_API_KEY"), settings["opencode_go_api_key"]) != ""
+	case "openai-codex":
+		return firstNonEmpty(os.Getenv("OPENAI_CODEX_ACCESS_TOKEN"), settings["codex_access_token"]) != ""
+	case "agy-acp":
+		_, err := exec.LookPath("agy")
+		return err == nil
+	}
+	return false
+}
+
+// modelContextLimit looks up a fresh provider-reported window, or returns 0
+// when the model has no known window.
+func (d *cathedralDaemon) modelContextLimit(ctx context.Context, provider, model string) int {
+	if model == "" || provider == "fake" || d.fakeLLM {
+		return 0
+	}
+	if limit, fresh := d.cachedModelLimit(provider, model); fresh {
+		return limit
+	}
+	if provider != "" && !d.providerConfigured(provider) {
+		return 0
+	}
+	d.ensureModelCatalog(ctx)
+	limit, _ := d.cachedModelLimit(provider, model)
+	return limit
+}
+
+// envContextLimit is the explicit test/debug override of the request budget.
+func envContextLimit() (int, bool) {
+	raw := strings.TrimSpace(os.Getenv("CATHEDRAL_CONTEXT_LIMIT"))
+	if raw == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// resolveContextLimit resolves one request: the explicit env override wins,
+// then the catalog window of the model, then the stored setting. It returns the
+// catalog window separately, so callers can show the model window even when a
+// narrower or wider effective budget applies.
+func (d *cathedralDaemon) resolveContextLimit(ctx context.Context, provider, model string) (int, string, int) {
+	modelLimit := d.modelContextLimit(ctx, provider, model)
+	if n, ok := envContextLimit(); ok {
+		return n, "env", modelLimit
+	}
+	if modelLimit > 0 {
+		return modelLimit, "model", modelLimit
+	}
+	return d.contextLimit(), "settings", modelLimit
+}
+
+// effectiveContextLimit is the budget auto-compaction measures against.
+func (d *cathedralDaemon) effectiveContextLimit(ctx context.Context, provider, model string) (int, string) {
+	limit, source, _ := d.resolveContextLimit(ctx, provider, model)
+	return limit, source
+}
+
+func (d *cathedralDaemon) handleModels(w http.ResponseWriter, r *http.Request) {
+	refresh := r.URL.Query().Get("refresh") == "1"
+	d.modelsMu.Lock()
+	if !refresh && d.modelCatalogFreshLocked() {
+		cached := append([]modelInfo(nil), d.cachedModels...)
+		errs := map[string]string{}
+		for k, v := range d.cachedModErrs {
+			errs[k] = v
+		}
+		d.modelsMu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"models": cached, "errors": errs, "cached": true})
+		return
+	}
 	d.modelsMu.Unlock()
 
+	if d.fakeLLM && r.URL.Query().Get("include_live") != "1" {
+		fakeList := []modelInfo{{ID: "fake-default", Name: "Fake LLM", Provider: "fake"}}
+		writeJSON(w, http.StatusOK, map[string]any{"models": fakeList, "errors": map[string]string{}, "cached": false})
+		return
+	}
+
+	d.modelsFetchMu.Lock()
+	models, errs := d.refreshModelCatalog(r.Context())
+	d.modelsFetchMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"models": models, "errors": errs, "cached": false})
 }

@@ -27,4 +27,12 @@ suite "Cathedral.Core.Context" {
   test "estimates empty text as zero tokens" {
     expect (Context.estimate_text_tokens "") |> to.equal 0
   }
+
+  test "uses the model window when the catalog reports one" {
+    expect (Context.resolve_context_limit 1000000 128000) |> to.equal 1000000
+  }
+
+  test "falls back to the configured limit for unknown models" {
+    expect (Context.resolve_context_limit 0 128000) |> to.equal 128000
+  }
 }

@@ -165,6 +165,14 @@ function writeSSE(res, obj) {
 }
 
 const mockServer = http.createServer((req, res) => {
+  if (req.method === "GET" && req.url === "/v1/models") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({
+      object: "list",
+      data: [{ id: "test-model", object: "model", limit: { context: 9000, output: 2000 } }],
+    }));
+    return;
+  }
   if (req.method === "POST" && req.url === "/v1/chat/completions") {
     let body = "";
     req.on("data", (c) => (body += c));
@@ -225,6 +233,12 @@ const mockServer = http.createServer((req, res) => {
         }
         writeSSE(res, { choices: [{ delta: { content: "History tool pairs ok" } }] });
         writeSSE(res, { choices: [], usage: { prompt_tokens: 1300, completion_tokens: 60 } });
+        res.end("data: [DONE]\n\n");
+        return;
+      }
+      const hasToolHistory = msgs.some((m) => m.role === "tool");
+      if (!hasToolHistory) {
+        writeSSE(res, { choices: [{ delta: { content: "ok" } }], usage: { prompt_tokens: 40, completion_tokens: 2 } });
         res.end("data: [DONE]\n\n");
         return;
       }
@@ -310,6 +324,16 @@ mockServer.listen(0, "127.0.0.1", async () => {
             body: JSON.stringify({ title: "OpenAI Tool Loop" }),
           });
           const sess = await sRes.json();
+          const catalog = await (await fetch(host + "/api/models?refresh=1")).json();
+          const catalogModel = (catalog.models || []).find((m) => m.id === "test-model");
+          const emptySess = await (await fetch(host + "/api/sessions", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ title: "Window Target" }),
+          })).json();
+          const emptyCtx = await (await fetch(
+            host + "/api/sessions/" + emptySess.id + "/context?provider=opencode-go&model=test-model",
+          )).json();
           const tRes = await fetch(host + "/api/sessions/" + sess.id + "/messages", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -343,7 +367,18 @@ mockServer.listen(0, "127.0.0.1", async () => {
             context.measured_tokens === 1290 &&
             context.measured_input_tokens === 1234 &&
             context.measured_output_tokens === 56 &&
-            context.total_tokens === 1290;
+            context.total_tokens === 1290 &&
+            catalogModel?.context_limit === 9000 &&
+            catalogModel?.output_limit === 2000 &&
+            context.limit_tokens === 9000 &&
+            context.limit_source === "model" &&
+            context.model_limit_tokens === 9000 &&
+            context.model === "test-model" &&
+            emptyCtx.limit_tokens === 9000 &&
+            emptyCtx.model_limit_tokens === 9000 &&
+            emptyCtx.limit_source === "model" &&
+            emptyCtx.model === "test-model" &&
+            context.available_tokens === 9000 - 1290;
 
           if (!ok) {
             console.error("OpenAI-compat tool loop assertions failed", { stepCount, approved, started, finished, turn, savedAssistant, context });
@@ -365,7 +400,44 @@ mockServer.listen(0, "127.0.0.1", async () => {
             cleanup();
             process.exit(1);
           }
+          const cfg = await (await fetch(host + "/api/context/config", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              limit_tokens: 128000,
+              autocompact_ratio: 0.01,
+              autocompact_enabled: true,
+              keep_recent_messages: 2,
+              reserve_tokens: 0,
+            }),
+          })).json();
+          for (const text of ["one", "two", "three", "four", "five"]) {
+            const r = await fetch(host + "/api/sessions/" + sess.id + "/messages", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ content: text, provider: "opencode-go", model: "test-model" }),
+            });
+            if (!r.ok) {
+              console.error("Model-limited turn failed", text, await r.text());
+              cleanup();
+              process.exit(1);
+            }
+          }
+          let compactCtx = null;
+          for (let i = 0; i < 40; i++) {
+            compactCtx = await (await fetch(host + "/api/sessions/" + sess.id + "/context")).json();
+            if (compactCtx.compacted_count > 0) break;
+            await new Promise((r) => setTimeout(r, 50));
+          }
+          if (!(cfg.limit_tokens === 128000) || compactCtx?.compacted_count <= 0 ||
+              compactCtx.limit_tokens !== 9000 || compactCtx.limit_source !== "model" ||
+              compactCtx.model_limit_tokens !== 9000) {
+            console.error("Model context limit assertions failed", { cfg, compactCtx, context });
+            cleanup();
+            process.exit(1);
+          }
           console.log("OpenAI-compat SSE tool_call <-> tool_result loop ok (2 steps, 2 tools, approval gate, persisted tool_calls, history pairs across turns)");
+          console.log("Model catalog limit ok: window 9000 from /v1/models fills /context and drives auto-compaction, settings stay a fallback");
           cleanup();
           process.exit(0);
         }

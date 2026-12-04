@@ -112,9 +112,19 @@ function contextUsed(ctx: ContextInfo): number {
   return ctx.measured_tokens > 0 ? ctx.measured_tokens : ctx.estimated_tokens;
 }
 
+function modelWindow(ctx: ContextInfo | undefined): number {
+  return ctx && ctx.model_limit_tokens > 0 ? ctx.model_limit_tokens : 0;
+}
+
+function meterLimit(ctx: ContextInfo | undefined): number {
+  const window = modelWindow(ctx);
+  return window > 0 ? window : ctx?.limit_tokens || 0;
+}
+
 function contextPercent(ctx: ContextInfo | undefined): number {
-  if (!ctx || ctx.limit_tokens <= 0) return 0;
-  return (contextUsed(ctx) / ctx.limit_tokens) * 100;
+  const limit = meterLimit(ctx);
+  if (!ctx || limit <= 0) return 0;
+  return (contextUsed(ctx) / limit) * 100;
 }
 
 function contextPercentLabel(ctx: ContextInfo | undefined): string {
@@ -128,7 +138,9 @@ function contextHeader(sessionId: string): string {
   const ctx = ctxOf(sessionId);
   if (!ctx) return (props.messagesBySession[sessionId] || []).length + ' msg · Контекст';
   const prefix = ctx.measured_tokens > 0 ? '' : '~';
-  return prefix + fmtTokens(contextUsed(ctx)) + ' / ' + fmtTokens(ctx.limit_tokens) + ' tok';
+  const window = modelWindow(ctx);
+  if (window > 0) return prefix + fmtTokens(contextUsed(ctx)) + ' / ' + fmtTokens(window) + ' tok';
+  return prefix + fmtTokens(contextUsed(ctx)) + ' tok';
 }
 
 function contextBarStyle(ctx: ContextInfo | undefined): Record<string, string> {
@@ -157,7 +169,22 @@ function contextLabel(sessionId: string): string {
   const ctx = ctxOf(sessionId);
   if (!ctx) return (props.messagesBySession[sessionId] || []).length + ' msg · Контекст';
   const prefix = ctx.measured_tokens > 0 ? '' : '~';
-  return prefix + fmtTokens(contextUsed(ctx)) + ' / ' + Math.round(ctx.limit_tokens / 1000) + 'k tok';
+  const window = modelWindow(ctx);
+  if (window > 0) return prefix + fmtTokens(contextUsed(ctx)) + ' / ' + Math.round(window / 1000) + 'k tok';
+  return prefix + fmtTokens(contextUsed(ctx)) + ' tok';
+}
+
+function limitLabel(ctx: ContextInfo | undefined): string {
+  if (!ctx) return 'Бюджет компактинга';
+  if (ctx.limit_source === 'model') return 'Бюджет компактинга (окно модели)';
+  if (ctx.limit_source === 'env') return 'Бюджет компактинга (env)';
+  return 'Бюджет компактинга (настройка)';
+}
+
+function modelWindowLabel(ctx: ContextInfo | undefined): string {
+  if (!ctx) return '—';
+  if (ctx.model_limit_tokens > 0) return fmtTokens(ctx.model_limit_tokens) + ' tok · ' + (ctx.model || 'модель');
+  return 'провайдер не сообщил';
 }
 
 function parseFullDiff(raw: string): Array<{ path: string; lines: string[] }> {
@@ -530,13 +557,14 @@ const zoneLabel: Record<string, string> = {
           <tr><td>История в модели (хвост)</td><td>{{ fmtTokens(ctxOf(activeSessionId(node))?.history_tokens) }} tok</td></tr>
           <tr><td>Сводка компактинга</td><td>{{ compactedLabel(ctxOf(activeSessionId(node))) }}</td></tr>
           <tr><td>Резерв на ответ</td><td>{{ fmtTokens(ctxOf(activeSessionId(node))?.reserve_tokens) }} tok</td></tr>
-          <tr><td>Лимит контекста (настройка)</td><td>{{ fmtTokens(ctxOf(activeSessionId(node))?.limit_tokens) }} tok</td></tr>
-          <tr><td>Свободно до лимита</td><td>{{ fmtTokens(ctxOf(activeSessionId(node))?.available_tokens) }} tok</td></tr>
+          <tr><td>Окно контекста модели</td><td>{{ modelWindowLabel(ctxOf(activeSessionId(node))) }}</td></tr>
+          <tr><td>{{ limitLabel(ctxOf(activeSessionId(node))) }}</td><td>{{ fmtTokens(ctxOf(activeSessionId(node))?.limit_tokens) }} tok</td></tr>
+          <tr><td>Свободно до бюджета</td><td>{{ fmtTokens(ctxOf(activeSessionId(node))?.available_tokens) }} tok</td></tr>
           <tr><td>Снимок роли</td><td>{{ getSession(activeSessionId(node))?.role_snapshot?.name || 'не задан' }}</td></tr>
         </table>
         <p class="ctx-note">
-          Оценка = System + Tools + История + Сводка + Резерв на ответ. Лимит задаётся в
-          Настройки → Контекст и не определяется автоматически по модели.
+          Счётчик и шкала показывают окно контекста выбранной модели из каталога провайдера. Бюджет
+          компактинга — порог авто-сжатия: окно модели, иначе запасная настройка.
         </p>
         <details v-if="ctxOf(activeSessionId(node))?.summary" class="thinking-block" style="margin-top:12px">
           <summary>

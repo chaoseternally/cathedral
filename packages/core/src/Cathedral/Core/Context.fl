@@ -22,3 +22,9 @@ let estimate_text_tokens content =
 /// Token estimate for a single message: text tokens + 8 framing tokens.
 estimate_message_tokens : String -> Int
 let estimate_message_tokens content = estimate_text_tokens content + 8
+
+/// Picks the request budget: the provider-reported window of the model wins,
+/// the configured fallback applies only when the catalog has no window.
+resolve_context_limit : Int -> Int -> Int
+let resolve_context_limit model_limit fallback_limit =
+  if model_limit > 0 then model_limit else fallback_limit

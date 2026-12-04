@@ -83,8 +83,12 @@ export const api = {
       `/api/sessions/${encodeURIComponent(sessionId)}/fork`,
       { method: 'POST', body: JSON.stringify({ message_id: messageId }) },
     ),
-  sessionContext: (sessionId: string) =>
-    jsonFetch<ContextInfo>(`/api/sessions/${encodeURIComponent(sessionId)}/context`),
+  sessionContext: (sessionId: string, provider = '', model = '') => {
+    const query = model
+      ? `?provider=${encodeURIComponent(provider)}&model=${encodeURIComponent(model)}`
+      : '';
+    return jsonFetch<ContextInfo>(`/api/sessions/${encodeURIComponent(sessionId)}/context${query}`);
+  },
   compactionConfig: () => jsonFetch<CompactionConfig>('/api/context/config'),
   saveCompactionConfig: (cfg: {
     limit_tokens: number;

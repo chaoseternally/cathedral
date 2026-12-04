@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { api, connectWS } from './api';
 import SplitPane, { type LayoutNode, type TabItem } from './SplitPane.vue';
 import type {
@@ -41,6 +41,7 @@ const gitChanges = ref<GitChange[]>([]);
 const messagesBySession = ref<Record<string, MessageNode[]>>({});
 const streamingBySession = ref<Record<string, StreamState>>({});
 const contextBySession = ref<Record<string, ContextInfo>>({});
+const contextRequests = new Map<string, symbol>();
 const pendingApprovals = ref<PendingApproval[]>([]);
 const skills = ref<SkillMeta[]>([]);
 const mcpServers = ref<McpServer[]>([]);
@@ -61,6 +62,21 @@ function parseModelKey(key: string): { provider: string; model: string } {
   const idx = key.indexOf('::');
   if (idx === -1) return { provider: '', model: key };
   return { provider: key.slice(0, idx), model: key.slice(idx + 2) };
+}
+
+async function refreshSessionContext(sessionId: string) {
+  const key = selectedModelKey.value;
+  const { provider, model } = parseModelKey(key);
+  const request = Symbol();
+  contextRequests.set(sessionId, request);
+  try {
+    const ctx = await api.sessionContext(sessionId, provider, model);
+    if (contextRequests.get(sessionId) === request && selectedModelKey.value === key) {
+      contextBySession.value[sessionId] = ctx;
+    }
+  } finally {
+    if (contextRequests.get(sessionId) === request) contextRequests.delete(sessionId);
+  }
 }
 
 function applyCompactionConfig(cfg: CompactionConfig) {
@@ -93,9 +109,7 @@ async function saveCompaction() {
     applyCompactionConfig(cfg);
     compactStatus.value = 'Сохранено — применяется к новым ходам';
     for (const sid of Object.keys(contextBySession.value)) {
-      api.sessionContext(sid)
-        .then((ctx) => { contextBySession.value[sid] = ctx; })
-        .catch(() => {});
+      refreshSessionContext(sid).catch(() => {});
     }
   } catch (err) {
     compactStatus.value = 'Ошибка сохранения: ' + (err instanceof Error ? err.message : String(err));
@@ -143,6 +157,26 @@ const compactEnabled = ref(true);
 const compactKeep = ref(6);
 const compactReserve = ref(1024);
 const compactStatus = ref('');
+
+const selectedModelLimit = computed(() => {
+  const { provider, model } = parseModelKey(selectedModelKey.value);
+  const hit = availableModels.value.find((m) => m.provider === provider && m.id === model);
+  return hit?.context_limit || 0;
+});
+
+watch([selectedModelKey, selectedModelLimit], () => {
+  const sessionIds = new Set<string>();
+  for (const pane of collectLeaves(layoutRoot.value)) {
+    for (const tab of pane.tabs) {
+      if (tab.sessionId) sessionIds.add(tab.sessionId);
+    }
+  }
+  for (const sessionId of sessionIds) refreshSessionContext(sessionId).catch(() => {});
+});
+
+function fmtTokenCount(n: number | undefined): string {
+  return Math.round(n || 0).toLocaleString('ru-RU');
+}
 
 const themes = [
   { id: 'blooming-dark' as const, name: 'Blooming Dark (Default)', swatches: ['#0a0b0b', '#1d2023', '#95bcb6', '#9fc08b', '#e8e6e3'] },
@@ -317,9 +351,8 @@ async function loadBootstrap() {
 async function openChatTab(s: Session) {
   openTab({ id: 'chat:' + s.id, kind: 'chat', title: s.title, sessionId: s.id });
   activeBranchSessionId.value = s.id;
-  const [mRes, cRes] = await Promise.all([api.listMessages(s.id), api.sessionContext(s.id)]);
+  const [mRes] = await Promise.all([api.listMessages(s.id), refreshSessionContext(s.id)]);
   messagesBySession.value[s.id] = mRes.messages;
-  contextBySession.value[s.id] = cRes;
 }
 
 async function openBranchesModal() {
@@ -338,9 +371,8 @@ async function pickBranch(headId: string) {
   const sessionId = activeBranchSessionId.value;
   await api.switchBranch(sessionId, headId);
   activeBranchHead.value = headId;
-  const [mRes, cRes] = await Promise.all([api.listMessages(sessionId), api.sessionContext(sessionId)]);
+  const [mRes] = await Promise.all([api.listMessages(sessionId), refreshSessionContext(sessionId)]);
   messagesBySession.value[sessionId] = mRes.messages;
-  contextBySession.value[sessionId] = cRes;
 }
 
 function updateChatTabTitle(sessionId: string, title: string) {
@@ -396,6 +428,7 @@ async function removeSession(s: Session) {
   sessions.value = sessions.value.filter((x) => x.id !== s.id);
   delete messagesBySession.value[s.id];
   delete contextBySession.value[s.id];
+  contextRequests.delete(s.id);
   delete streamingBySession.value[s.id];
   closeTabsForSession(s.id);
   if (sessions.value.length === 0) {
@@ -415,15 +448,14 @@ async function forkMessage(sessionId: string, messageId: string) {
 
 async function openContextTab(sessionId: string) {
   openTab({ id: 'ctx:' + sessionId, kind: 'context', title: 'Контекст', sessionId });
-  contextBySession.value[sessionId] = await api.sessionContext(sessionId);
+  await refreshSessionContext(sessionId);
 }
 
 async function compactSession(sessionId: string) {
   const { provider, model } = parseModelKey(selectedModelKey.value);
   await api.compactSession(sessionId, provider, model);
-  const [mRes, cRes] = await Promise.all([api.listMessages(sessionId), api.sessionContext(sessionId)]);
+  const [mRes] = await Promise.all([api.listMessages(sessionId), refreshSessionContext(sessionId)]);
   messagesBySession.value[sessionId] = mRes.messages;
-  contextBySession.value[sessionId] = cRes;
 }
 
 async function resolveApproval(id: string, allow: boolean) {
@@ -535,9 +567,8 @@ async function sendMessage(sessionId: string, text: string) {
     if (turnSeqBySession[sessionId] === seq) {
       streamingBySession.value[sessionId] = { active: false, model: '', thinking: '', content: '', tools: [] };
     }
-    const [mRes, cRes] = await Promise.all([api.listMessages(sessionId), api.sessionContext(sessionId)]);
+    const [mRes] = await Promise.all([api.listMessages(sessionId), refreshSessionContext(sessionId)]);
     messagesBySession.value[sessionId] = mRes.messages;
-    contextBySession.value[sessionId] = cRes;
   } catch (err) {
     if (turnSeqBySession[sessionId] === seq) {
       streamingBySession.value[sessionId] = { active: false, model: '', thinking: '', content: '', tools: [] };
@@ -698,9 +729,7 @@ onMounted(() => {
       api.listMessages(sessionId)
         .then((res) => { messagesBySession.value[sessionId] = res.messages; })
         .catch(() => {});
-      api.sessionContext(sessionId)
-        .then((ctx) => { contextBySession.value[sessionId] = ctx; })
-        .catch(() => {});
+      refreshSessionContext(sessionId).catch(() => {});
     }
   });
 });
@@ -1057,6 +1086,12 @@ const gridCols = computed(() =>
               <div v-if="compactionConfig.env_override" class="sec-pill warn" style="align-self:flex-start">
                 Активны env-override: CATHEDRAL_CONTEXT_LIMIT / CATHEDRAL_AUTOCOMPACT_RATIO / CATHEDRAL_AUTOCOMPACT_ENABLED / CATHEDRAL_COMPACT_KEEP_MESSAGES / CATHEDRAL_COMPACTION_RESERVE
               </div>
+              <div v-if="selectedModelLimit > 0" class="sec-pill" style="align-self:flex-start">
+                Окно контекста выбранной модели: {{ fmtTokenCount(selectedModelLimit) }} токенов — показывается в счётчике чата
+              </div>
+              <div v-else-if="selectedModelKey" class="sec-pill" style="align-self:flex-start">
+                Провайдер не сообщил окно модели — счётчик покажет только расход
+              </div>
 
               <label class="switch-row">
                 <div>
@@ -1071,7 +1106,7 @@ const gridCols = computed(() =>
 
               <div class="field-grid">
                 <label class="field-label">
-                  <span>Лимит контекста (токенов)</span>
+                  <span>Запасной лимит контекста (токенов)</span>
                   <input
                     v-model.number="compactLimit"
                     type="number"
@@ -1122,7 +1157,7 @@ const gridCols = computed(() =>
               </div>
 
               <p class="settings-sub">
-                Эффективно: {{ Math.round(compactionConfig.limit_tokens / 1000) }}k токенов ·
+                Бюджет компактинга: {{ selectedModelLimit > 0 ? fmtTokenCount(selectedModelLimit) + ' (окно модели)' : Math.round(compactionConfig.limit_tokens / 1000) + 'k (настройка)' }} токенов ·
                 порог {{ Math.round(compactionConfig.autocompact_ratio * 100) }}% ·
                 хвост {{ compactionConfig.keep_recent_messages }} сообщ. ·
                 резерв {{ compactionConfig.reserve_tokens }} ток. ·
