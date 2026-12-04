@@ -1,0 +1,24 @@
+/// Pure Flick context-budget helpers shared with auto-compaction.
+/// The Go daemon mirrors `should_auto_compact` in `daemon.go`; these tests pin
+/// the threshold semantics without any network or SQLite dependency.
+module Cathedral.Core.Context exposing (..)
+
+/// Returns True when the active branch is large enough to compact:
+/// at least 4 messages and total tokens >= limit * ratio_percent / 100.
+should_auto_compact : Int -> Int -> Int -> Int -> Bool
+let should_auto_compact total_tokens limit_tokens ratio_percent message_count =
+  if limit_tokens <= 0 then
+    false
+  else if message_count < 4 then
+    false
+  else
+    total_tokens * 100 >= limit_tokens * ratio_percent
+
+/// Token estimate for a text fragment: 0 for empty, otherwise 4 chars/token + 1.
+estimate_text_tokens : String -> Int
+let estimate_text_tokens content =
+  if String.length content == 0 then 0 else String.length content / 4 + 1
+
+/// Token estimate for a single message: text tokens + 8 framing tokens.
+estimate_message_tokens : String -> Int
+let estimate_message_tokens content = estimate_text_tokens content + 8

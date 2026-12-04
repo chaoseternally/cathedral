@@ -10,13 +10,19 @@ fi
 TMPDB="$(mktemp -t cathedral-smoke-XXXXXX.db)"
 LOGFILE="$(mktemp -t cathedral-smoke-XXXXXX.log)"
 SERVER_PID=""
+AUTO_PID=""
+AUTO_TMPDB=""
+AUTO_LOGFILE=""
 
 cleanup() {
-  if [ -n "$SERVER_PID" ]; then
-    kill "$SERVER_PID" 2>/dev/null || true
-    wait "$SERVER_PID" 2>/dev/null || true
-  fi
+  for pid in "$SERVER_PID" "$AUTO_PID"; do
+    if [ -n "$pid" ]; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
+  done
   rm -f "$TMPDB" "$TMPDB-wal" "$TMPDB-shm" "$LOGFILE"
+  rm -f "$AUTO_TMPDB" "$AUTO_TMPDB-wal" "$AUTO_TMPDB-shm" "$AUTO_LOGFILE"
 }
 trap cleanup EXIT
 
@@ -207,6 +213,21 @@ const mockServer = http.createServer((req, res) => {
       }
 
       const msgs = payload.messages || [];
+      const lastMessage = msgs[msgs.length - 1];
+      if (lastMessage?.role === "user" && String(lastMessage.content || "").includes("second turn")) {
+        const priorAssistant = msgs.find((m) => m.role === "assistant" && Array.isArray(m.tool_calls) && m.tool_calls.length === 2);
+        const priorRead = msgs.find((m) => m.role === "tool" && m.tool_call_id === "call_read_1" && String(m.content || "").includes("check-flick"));
+        const priorShell = msgs.find((m) => m.role === "tool" && m.tool_call_id === "call_sh_2" && String(m.content || "").includes("agent-loop-ok"));
+        if (!priorAssistant || !priorRead || !priorShell) {
+          writeSSE(res, { choices: [{ delta: { content: "BAD_PRIOR_TOOL_PAIRS:" + JSON.stringify(msgs) } }] });
+          res.end("data: [DONE]\n\n");
+          return;
+        }
+        writeSSE(res, { choices: [{ delta: { content: "History tool pairs ok" } }] });
+        writeSSE(res, { choices: [], usage: { prompt_tokens: 1300, completion_tokens: 60 } });
+        res.end("data: [DONE]\n\n");
+        return;
+      }
       const assistantWithTools = msgs.find((m) => m.role === "assistant" && Array.isArray(m.tool_calls) && m.tool_calls.length === 2);
       const readRes = msgs.find((m) => m.role === "tool" && m.tool_call_id === "call_read_1");
       const shRes = msgs.find((m) => m.role === "tool" && m.tool_call_id === "call_sh_2");
@@ -217,6 +238,7 @@ const mockServer = http.createServer((req, res) => {
       }
       writeSSE(res, { choices: [{ delta: { content: "Verified justfile " } }] });
       writeSSE(res, { choices: [{ delta: { content: "and shell: agent-loop-ok" } }] });
+      writeSSE(res, { choices: [], usage: { prompt_tokens: 1234, completion_tokens: 56 } });
       res.end("data: [DONE]\n\n");
     });
     return;
@@ -301,6 +323,7 @@ mockServer.listen(0, "127.0.0.1", async () => {
           const listRes = await fetch(host + "/api/sessions/" + sess.id + "/messages");
           const list = await listRes.json();
           const savedAssistant = (list.messages || []).find((x) => x.id === turn.assistant_message.id);
+          const context = await (await fetch(host + "/api/sessions/" + sess.id + "/context")).json();
 
           clearTimeout(timer);
           ws.close();
@@ -316,14 +339,33 @@ mockServer.listen(0, "127.0.0.1", async () => {
             turn.assistant_message.thinking.includes("Inspecting workspace via tools.") &&
             Array.isArray(savedAssistant?.tool_calls) &&
             savedAssistant.tool_calls.length === 2 &&
-            savedAssistant.tool_calls.every((t) => t.status === "ok");
+            savedAssistant.tool_calls.every((t) => t.status === "ok") &&
+            context.measured_tokens === 1290 &&
+            context.measured_input_tokens === 1234 &&
+            context.measured_output_tokens === 56 &&
+            context.total_tokens === 1290;
 
           if (!ok) {
-            console.error("OpenAI-compat tool loop assertions failed", { stepCount, approved, started, finished, turn, savedAssistant });
+            console.error("OpenAI-compat tool loop assertions failed", { stepCount, approved, started, finished, turn, savedAssistant, context });
             cleanup();
             process.exit(1);
           }
-          console.log("OpenAI-compat SSE tool_call <-> tool_result loop ok (2 steps, 2 tools, approval gate, persisted tool_calls)");
+          const secondRes = await fetch(host + "/api/sessions/" + sess.id + "/messages", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              content: "second turn: confirm previous tool pairs",
+              provider: "opencode-go",
+              model: "test-model",
+            }),
+          });
+          const secondTurn = await secondRes.json();
+          if (!secondRes.ok || !secondTurn.assistant_message?.content?.includes("History tool pairs ok")) {
+            console.error("Second-turn tool-pair history failed", secondTurn);
+            cleanup();
+            process.exit(1);
+          }
+          console.log("OpenAI-compat SSE tool_call <-> tool_result loop ok (2 steps, 2 tools, approval gate, persisted tool_calls, history pairs across turns)");
           cleanup();
           process.exit(0);
         }
@@ -410,3 +452,302 @@ ws.onmessage = async (ev) => {
   }
 };
 ' "$HOST" "$WS_URL"
+
+echo "Verifying auto-compaction threshold + context_compacted WS event..."
+AUTO_TMPDB="$(mktemp -t cathedral-autocompact-XXXXXX.db)"
+AUTO_LOGFILE="$(mktemp -t cathedral-autocompact-XXXXXX.log)"
+CATHEDRAL_DB="$AUTO_TMPDB" \
+CATHEDRAL_PORT="0" \
+CATHEDRAL_FAKE_LLM="1" \
+CATHEDRAL_CONTEXT_LIMIT="1000" \
+CATHEDRAL_AUTOCOMPACT_RATIO="0.5" \
+CATHEDRAL_COMPACT_KEEP_MESSAGES="2" \
+CATHEDRAL_COMPACTION_RESERVE="256" \
+CATHEDRAL_STATIC_DIR="packages/ui/dist" \
+CATHEDRAL_WORKSPACE="." \
+  "$BIN" >"$AUTO_LOGFILE" 2>&1 &
+AUTO_PID=$!
+
+AUTO_HOST=""
+for _ in $(seq 1 50); do
+  if grep -q "^CATHEDRAL_LISTEN=" "$AUTO_LOGFILE" 2>/dev/null; then
+    AUTO_HOST="$(grep "^CATHEDRAL_LISTEN=" "$AUTO_LOGFILE" | head -n1 | cut -d= -f2)"
+    break
+  fi
+  sleep 0.1
+done
+
+if [ -z "$AUTO_HOST" ]; then
+  echo "Auto-compaction daemon failed to start:" >&2
+  cat "$AUTO_LOGFILE" >&2
+  exit 1
+fi
+
+node -e '
+const host = process.argv[1];
+const ws = new WebSocket(host.replace("http:", "ws:") + "/ws");
+let compacted = null;
+let started = false;
+
+const timer = setTimeout(() => {
+  console.error("Auto-compaction smoke timeout", { compacted, started });
+  process.exit(1);
+}, 8000);
+
+async function post(path, body) {
+  const res = await fetch(host + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(path + " -> " + res.status + " " + (await res.text()));
+  return res.json();
+}
+
+ws.onmessage = async (ev) => {
+  const msg = JSON.parse(ev.data);
+  if (msg.type === "context_compacted") {
+    compacted = msg;
+    return;
+  }
+  if (msg.type !== "connected" || started) return;
+  started = true;
+  try {
+    const sess = await post("/api/sessions", { title: "Auto Compact" });
+    for (let i = 1; i <= 3; i++) {
+      await post("/api/sessions/" + sess.id + "/messages", {
+        content: "auto compact message number " + i,
+        model: "fake-default",
+      });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const ctx = await (await fetch(host + "/api/sessions/" + sess.id + "/context")).json();
+    const list = await (await fetch(host + "/api/sessions/" + sess.id + "/messages")).json();
+    const summaryInFeed = (list.messages || []).find((m) => (m.model || "").startsWith("compactor"));
+    const ok =
+      compacted &&
+      compacted.auto === true &&
+      compacted.compacted_count === 2 &&
+      (compacted.summary || "").includes("Сжатие") &&
+      !summaryInFeed &&
+      (list.messages || []).length === 6 &&
+      ctx.node_count === 5 &&
+      ctx.branch_messages === 6 &&
+      ctx.compacted_count === 2 &&
+      ctx.summary_tokens > 0 &&
+      ctx.measured_tokens > 0 &&
+      ctx.limit_tokens === 1000;
+    if (!ok) {
+      console.error("Auto-compaction assertions failed", { compacted, ctx, messages: list.messages });
+      process.exit(1);
+    }
+    clearTimeout(timer);
+    ws.close();
+    console.log("Auto-compaction ok: compacted " + compacted.compacted_count + " prefix messages, feed intact, context nodes=" + ctx.node_count + ", measured=" + ctx.measured_tokens);
+    process.exit(0);
+  } catch (err) {
+    console.error("Auto-compaction smoke error", err);
+    process.exit(1);
+  }
+};
+' "$AUTO_HOST"
+
+kill "$AUTO_PID" 2>/dev/null || true
+wait "$AUTO_PID" 2>/dev/null || true
+AUTO_PID=""
+
+echo "Verifying incremental compaction continuation and feed preservation..."
+node -e '
+const { spawn } = require("child_process");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+const bin = process.argv[1];
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cathedral-continuation-"));
+
+function start() {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, [], {
+      env: {
+        ...process.env,
+        CATHEDRAL_DB: path.join(dir, "test.db"),
+        CATHEDRAL_PORT: "0",
+        CATHEDRAL_FAKE_LLM: "1",
+        CATHEDRAL_AUTOCOMPACT_ENABLED: "0",
+        CATHEDRAL_COMPACT_KEEP_MESSAGES: "2",
+        CATHEDRAL_STATIC_DIR: "packages/ui/dist",
+        CATHEDRAL_WORKSPACE: ".",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let buf = "";
+    const timer = setTimeout(() => {
+      child.kill("SIGTERM");
+      reject(new Error("daemon start timeout: " + buf));
+    }, 8000);
+    child.stdout.on("data", (chunk) => {
+      buf += chunk.toString();
+      const m = buf.match(/^CATHEDRAL_LISTEN=(http:\/\/[^\s]+)/m);
+      if (m) {
+        clearTimeout(timer);
+        resolve({ child, host: m[1] });
+      }
+    });
+    child.stderr.on("data", (chunk) => { buf += chunk.toString(); });
+  });
+}
+
+function stop(child) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => { if (!done) { done = true; resolve(); } };
+    child.on("exit", finish);
+    child.kill("SIGTERM");
+    setTimeout(() => { try { child.kill("SIGKILL"); } catch {} finish(); }, 3000);
+  });
+}
+
+(async () => {
+  let daemon = null;
+  try {
+    daemon = await start();
+    const post = async (p, body) => {
+      const res = await fetch(daemon.host + p, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw new Error(p + " -> " + res.status + " " + (await res.text()));
+      return res.json();
+    };
+    const get = async (p) => {
+      const res = await fetch(daemon.host + p);
+      if (!res.ok) throw new Error(p + " -> " + res.status);
+      return res.json();
+    };
+    const sess = await post("/api/sessions", { title: "Incremental Compaction" });
+    const longText = (i) => "turn " + i + " " + "длинный текст для сжатия ".repeat(160);
+    for (let i = 1; i <= 4; i++) {
+      await post("/api/sessions/" + sess.id + "/messages", { content: longText(i), model: "fake-default" });
+    }
+    const first = await post("/api/sessions/" + sess.id + "/compact", {});
+    const ctx1 = await get("/api/sessions/" + sess.id + "/context");
+    if (first.compacted_count !== 6 || ctx1.branch_messages !== 8 || ctx1.compacted_count !== 6 || ctx1.node_count !== 3) {
+      throw new Error("first compaction failed: " + JSON.stringify({ first, ctx1 }));
+    }
+    for (let i = 5; i <= 6; i++) {
+      await post("/api/sessions/" + sess.id + "/messages", { content: longText(i), model: "fake-default" });
+    }
+    const second = await post("/api/sessions/" + sess.id + "/compact", {});
+    const list = await get("/api/sessions/" + sess.id + "/messages");
+    const ctx2 = await get("/api/sessions/" + sess.id + "/context");
+    const ok =
+      second.compacted_count === 10 &&
+      second.summary.includes("Прежняя сводка") &&
+      list.messages.length === 12 &&
+      !list.messages.some((m) => (m.model || "").startsWith("compactor")) &&
+      ctx2.branch_messages === 12 &&
+      ctx2.compacted_count === 10 &&
+      ctx2.node_count === 3 &&
+      ctx2.summary_tokens > 0;
+    if (!ok) {
+      throw new Error("continuation failed: " + JSON.stringify({ second, count: list.messages.length, ctx2 }));
+    }
+    console.log("Incremental compaction ok: first covers 6, second continues to 10, 12 feed messages intact");
+    await stop(daemon.child);
+    daemon = null;
+    process.exit(0);
+  } catch (err) {
+    if (daemon) await stop(daemon.child);
+    console.error("Incremental compaction error", err);
+    process.exit(1);
+  } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+})();
+' "$BIN"
+
+echo "Verifying compaction settings persist across daemon restart..."
+node -e '
+const { spawn } = require("child_process");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+const bin = process.argv[1];
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cathedral-persist-"));
+const db = path.join(dir, "test.db");
+
+function start() {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, [], {
+      env: {
+        ...process.env,
+        CATHEDRAL_DB: db,
+        CATHEDRAL_PORT: "0",
+        CATHEDRAL_FAKE_LLM: "1",
+        CATHEDRAL_STATIC_DIR: "packages/ui/dist",
+        CATHEDRAL_WORKSPACE: ".",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let buf = "";
+    const timer = setTimeout(() => {
+      child.kill("SIGTERM");
+      reject(new Error("daemon start timeout: " + buf));
+    }, 8000);
+    child.stdout.on("data", (chunk) => {
+      buf += chunk.toString();
+      const m = buf.match(/^CATHEDRAL_LISTEN=(http:\/\/[^\s]+)/m);
+      if (m) {
+        clearTimeout(timer);
+        resolve({ child, host: m[1] });
+      }
+    });
+    child.stderr.on("data", (chunk) => { buf += chunk.toString(); });
+  });
+}
+
+function stop(child) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => { if (!done) { done = true; resolve(); } };
+    child.on("exit", finish);
+    child.kill("SIGTERM");
+    setTimeout(() => {
+      try { child.kill("SIGKILL"); } catch {}
+      finish();
+    }, 3000);
+  });
+}
+
+(async () => {
+  try {
+    const a = await start();
+    const saved = await (await fetch(a.host + "/api/context/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ limit_tokens: 32000, autocompact_ratio: 0.55, autocompact_enabled: false, keep_recent_messages: 4, reserve_tokens: 512 }),
+    })).json();
+    if (saved.limit_tokens !== 32000 || Math.abs(saved.autocompact_ratio - 0.55) > 1e-9 || saved.autocompact_enabled !== false || saved.keep_recent_messages !== 4 || saved.reserve_tokens !== 512) {
+      throw new Error("save failed: " + JSON.stringify(saved));
+    }
+    await stop(a.child);
+
+    const b = await start();
+    const got = await (await fetch(b.host + "/api/context/config")).json();
+    await stop(b.child);
+    if (got.limit_tokens !== 32000 || Math.abs(got.autocompact_ratio - 0.55) > 1e-9 || got.autocompact_enabled !== false || got.keep_recent_messages !== 4 || got.reserve_tokens !== 512) {
+      throw new Error("persistence failed: " + JSON.stringify(got));
+    }
+    console.log("Compaction settings persisted across restart ok:", JSON.stringify(got));
+    process.exit(0);
+  } catch (err) {
+    console.error("Compaction settings persistence error", err);
+    process.exit(1);
+  } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+})();
+' "$BIN"

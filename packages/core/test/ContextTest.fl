@@ -1,0 +1,30 @@
+module ContextTest
+
+import Cathedral.Core.Context as Context
+import Test exposing (expect, to)
+
+suite "Cathedral.Core.Context" {
+  test "does not compact below four messages" {
+    expect (Context.should_auto_compact 900 1000 80 3) |> to.equal false
+  }
+
+  test "compacts at exactly the 80% threshold" {
+    expect (Context.should_auto_compact 800 1000 80 4) |> to.equal true
+  }
+
+  test "does not compact below the threshold" {
+    expect (Context.should_auto_compact 799 1000 80 10) |> to.equal false
+  }
+
+  test "ignores sessions without a token limit" {
+    expect (Context.should_auto_compact 10 0 80 10) |> to.equal false
+  }
+
+  test "estimates message tokens deterministically" {
+    expect (Context.estimate_message_tokens "12345678") |> to.equal 11
+  }
+
+  test "estimates empty text as zero tokens" {
+    expect (Context.estimate_text_tokens "") |> to.equal 0
+  }
+}

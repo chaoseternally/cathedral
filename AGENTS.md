@@ -10,6 +10,8 @@
 nix develop
 ```
 
+При работе с `flick` обращаться к [flick-llms-txt](https://flick-lang.dev/llms.txt)
+
 ## Инварианты проекта
 
 1. **Ядро на Flick (`flick/go`)** — бизнес-логика, эффекты, политики прав и контракты пишутся на Flick; Go используется только как таргет компиляции и тонкий FFI-слой (SQLite, HTTP/WS, PTY, OAuth/HTTP-клиент, `agy acp`).

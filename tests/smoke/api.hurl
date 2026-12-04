@@ -125,11 +125,23 @@ GET {{host}}/api/sessions/{{session_id}}/context
 HTTP 200
 [Asserts]
 jsonpath "$.total_tokens" > 0
+jsonpath "$.reserve_tokens" == 1024
+jsonpath "$.available_tokens" >= 0
 
 POST {{host}}/api/sessions/{{session_id}}/compact
 HTTP 200
 [Asserts]
 jsonpath "$.compacted_count" == 2
+jsonpath "$.summary" contains "Сжатие"
+jsonpath "$.covered_through_id" matches "msg_"
+
+GET {{host}}/api/sessions/{{session_id}}/context
+HTTP 200
+[Asserts]
+jsonpath "$.node_count" == 1
+jsonpath "$.compacted_count" == 2
+jsonpath "$.summary_tokens" > 0
+jsonpath "$.limit_tokens" == 128000
 
 # 12. v0.2 Skills, MCP, Crons & Subagents
 GET {{host}}/api/skills
@@ -193,3 +205,176 @@ DELETE {{host}}/api/providers/opencode-go/secret
 HTTP 200
 [Asserts]
 jsonpath "$.cleared" == "opencode-go"
+
+# 14. v0.3 Session rename (PATCH) and delete (DELETE + 404 afterwards)
+PATCH {{host}}/api/sessions/{{session_id}}
+{
+  "title": "Renamed Smoke Session"
+}
+HTTP 200
+[Asserts]
+jsonpath "$.id" == "{{session_id}}"
+jsonpath "$.title" == "Renamed Smoke Session"
+
+GET {{host}}/api/sessions
+HTTP 200
+[Asserts]
+body contains "Renamed Smoke Session"
+
+PATCH {{host}}/api/sessions/{{session_id}}
+{
+  "title": "   "
+}
+HTTP 400
+
+DELETE {{host}}/api/sessions/{{session_id}}
+HTTP 200
+[Asserts]
+jsonpath "$.deleted" == "{{session_id}}"
+
+GET {{host}}/api/sessions/{{session_id}}/messages
+HTTP 404
+
+# 15. Branch switching: active-branch feed isolation
+POST {{host}}/api/sessions
+{
+  "title": "Fork Test"
+}
+HTTP 201
+[Captures]
+fork_session: jsonpath "$.id"
+
+POST {{host}}/api/sessions/{{fork_session}}/messages
+{
+  "content": "root question"
+}
+HTTP 201
+[Captures]
+fork_root_user: jsonpath "$.user_message.id"
+fork_root_assistant: jsonpath "$.assistant_message.id"
+
+POST {{host}}/api/sessions/{{fork_session}}/messages
+{
+  "content": "branch A answer"
+}
+HTTP 201
+
+GET {{host}}/api/sessions/{{fork_session}}/messages
+HTTP 200
+[Asserts]
+jsonpath "$.messages" count == 4
+body contains "branch A answer"
+
+POST {{host}}/api/sessions/{{fork_session}}/branch
+{
+  "head_id": "{{fork_root_user}}"
+}
+HTTP 200
+[Asserts]
+jsonpath "$.active_head_id" == "{{fork_root_user}}"
+
+GET {{host}}/api/sessions/{{fork_session}}/messages
+HTTP 200
+[Asserts]
+jsonpath "$.messages" count == 1
+jsonpath "$.messages[0].content" == "root question"
+
+POST {{host}}/api/sessions/{{fork_session}}/messages
+{
+  "content": "branch B answer",
+  "parent_id": "{{fork_root_user}}"
+}
+HTTP 201
+[Asserts]
+jsonpath "$.user_message.parent_id" == "{{fork_root_user}}"
+
+GET {{host}}/api/sessions/{{fork_session}}/messages
+HTTP 200
+[Asserts]
+jsonpath "$.messages" count == 3
+jsonpath "$.messages[1].content" == "branch B answer"
+body not contains "branch A answer"
+
+GET {{host}}/api/sessions/{{fork_session}}/messages?all=1
+HTTP 200
+[Asserts]
+jsonpath "$.messages" count == 6
+
+GET {{host}}/api/sessions/{{fork_session}}/branches
+HTTP 200
+[Asserts]
+jsonpath "$.nodes" count == 6
+
+# 16. Fork creates a NEW session containing root..selected message inclusive
+POST {{host}}/api/sessions/{{fork_session}}/fork
+{
+  "message_id": "{{fork_root_user}}"
+}
+HTTP 201
+[Captures]
+forked_session: jsonpath "$.session.id"
+[Asserts]
+jsonpath "$.session.title" contains "fork"
+jsonpath "$.messages" count == 1
+jsonpath "$.messages[0].content" == "root question"
+jsonpath "$.session.active_head_id" != ""
+
+GET {{host}}/api/sessions/{{forked_session}}/messages
+HTTP 200
+[Asserts]
+jsonpath "$.messages" count == 1
+jsonpath "$.messages[0].content" == "root question"
+
+POST {{host}}/api/sessions/{{fork_session}}/fork
+{
+  "message_id": "{{fork_root_assistant}}"
+}
+HTTP 201
+[Asserts]
+jsonpath "$.messages" count == 2
+jsonpath "$.messages[1].author" == "assistant"
+
+GET {{host}}/api/sessions/{{fork_session}}/branches
+HTTP 200
+[Asserts]
+jsonpath "$.nodes" count == 6
+
+POST {{host}}/api/sessions/{{fork_session}}/fork
+{
+  "message_id": "msg_does_not_exist"
+}
+HTTP 400
+
+# 17. Compaction settings API: defaults, validation and live effect
+GET {{host}}/api/context/config
+HTTP 200
+[Asserts]
+jsonpath "$.limit_tokens" == 128000
+jsonpath "$.autocompact_ratio" == 0.8
+jsonpath "$.autocompact_enabled" == true
+jsonpath "$.env_override" == false
+
+POST {{host}}/api/context/config
+{
+  "limit_tokens": 64000,
+  "autocompact_ratio": 0.65,
+  "autocompact_enabled": false
+}
+HTTP 200
+[Asserts]
+jsonpath "$.limit_tokens" == 64000
+jsonpath "$.autocompact_ratio" == 0.65
+jsonpath "$.autocompact_enabled" == false
+
+GET {{host}}/api/sessions/{{fork_session}}/context
+HTTP 200
+[Asserts]
+jsonpath "$.limit_tokens" == 64000
+
+POST {{host}}/api/context/config
+{
+  "limit_tokens": 64000,
+  "autocompact_ratio": 1.5,
+  "autocompact_enabled": true
+}
+HTTP 400

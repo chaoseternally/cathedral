@@ -82,11 +82,31 @@ export interface ContextInfo {
   session_id: string;
   active_head_id: string;
   node_count: number;
+  branch_messages: number;
   system_tokens: number;
   tools_tokens: number;
+  summary_tokens: number;
   history_tokens: number;
+  estimated_tokens: number;
+  measured_tokens: number;
+  measured_input_tokens: number;
+  measured_output_tokens: number;
+  measured_at?: string;
+  compacted_count: number;
+  summary?: string;
+  reserve_tokens: number;
   total_tokens: number;
   limit_tokens: number;
+  available_tokens: number;
+}
+
+export interface CompactionConfig {
+  limit_tokens: number;
+  autocompact_ratio: number;
+  autocompact_enabled: boolean;
+  keep_recent_messages: number;
+  reserve_tokens: number;
+  env_override: boolean;
 }
 
 export interface SkillMeta {
@@ -126,12 +146,16 @@ export interface BackgroundJob {
 }
 
 export interface WsEvent {
-  type: 'connected' | 'thinking_delta' | 'token_delta' | 'turn_done' | 'turn_cancelled' | 'approval_requested' | 'approval_resolved' | 'tool_started' | 'tool_finished' | 'job_updated';
+  type: 'connected' | 'thinking_delta' | 'token_delta' | 'turn_done' | 'turn_cancelled' | 'approval_requested' | 'approval_resolved' | 'tool_started' | 'tool_finished' | 'job_updated' | 'context_compacted';
   session_id?: string;
   message_id?: string;
   delta?: string;
   model?: string;
   message?: MessageNode;
+  summary?: string;
+  covered_through_id?: string;
+  compacted_count?: number;
+  auto?: boolean;
   cancelled?: boolean;
   approval?: PendingApproval;
   id?: string;

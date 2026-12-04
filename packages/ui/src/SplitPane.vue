@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue';
+import { renderMarkdown } from './markdown';
 import type { ContextInfo, MessageNode, ModelInfo, PendingApproval, Session, StreamState } from './types';
 
 export interface TabItem {
@@ -47,6 +48,7 @@ const emit = defineEmits<{
   (e: 'open-diff', path: string): void;
   (e: 'open-branches'): void;
   (e: 'term-cmd', cmd: string): void;
+  (e: 'fork-message', sessionId: string, messageId: string): void;
 }>();
 
 const dropZone = ref<'left' | 'right' | 'top' | 'bottom' | 'center' | null>(null);
@@ -68,13 +70,94 @@ watch(
   { deep: true },
 );
 
+async function onChatClick(event: MouseEvent) {
+  const target = event.target as HTMLElement | null;
+  const button = target?.closest<HTMLButtonElement>('button.md-copy');
+  if (!button) return;
+  const host = button.closest('.md-code');
+  const code = host?.querySelector('pre code')?.textContent ?? '';
+  try {
+    await navigator.clipboard.writeText(code);
+    button.textContent = 'Скопировано';
+  } catch {
+    button.textContent = 'Не удалось';
+  }
+  window.setTimeout(() => {
+    button.textContent = 'Copy';
+  }, 1200);
+}
+
 function activeTabOf(leaf: LayoutNode): TabItem | null {
   if (leaf.type !== 'leaf') return null;
   return leaf.tabs.find((t) => t.id === leaf.activeTabId) || leaf.tabs[0] || null;
 }
 
+function activeSessionId(node: LayoutNode): string {
+  return activeTabOf(node)?.sessionId || '';
+}
+
 function getSession(id?: string): Session | undefined {
   return props.sessions.find((s) => s.id === id);
+}
+
+function ctxOf(sessionId: string): ContextInfo | undefined {
+  return props.contextBySession[sessionId];
+}
+
+function fmtTokens(n: number | undefined): string {
+  return Math.round(n || 0).toLocaleString('ru-RU');
+}
+
+function contextUsed(ctx: ContextInfo): number {
+  return ctx.measured_tokens > 0 ? ctx.measured_tokens : ctx.estimated_tokens;
+}
+
+function contextPercent(ctx: ContextInfo | undefined): number {
+  if (!ctx || ctx.limit_tokens <= 0) return 0;
+  return (contextUsed(ctx) / ctx.limit_tokens) * 100;
+}
+
+function contextPercentLabel(ctx: ContextInfo | undefined): string {
+  const pct = contextPercent(ctx);
+  if (pct <= 0) return '0%';
+  if (pct < 0.1) return '<0,1%';
+  return pct.toLocaleString('ru-RU', { maximumFractionDigits: pct < 10 ? 1 : 0 }) + '%';
+}
+
+function contextHeader(sessionId: string): string {
+  const ctx = ctxOf(sessionId);
+  if (!ctx) return (props.messagesBySession[sessionId] || []).length + ' msg · Контекст';
+  const prefix = ctx.measured_tokens > 0 ? '' : '~';
+  return prefix + fmtTokens(contextUsed(ctx)) + ' / ' + fmtTokens(ctx.limit_tokens) + ' tok';
+}
+
+function contextBarStyle(ctx: ContextInfo | undefined): Record<string, string> {
+  const pct = contextPercent(ctx);
+  const width = pct <= 0 ? '0%' : Math.max(0.6, Math.min(100, pct)) + '%';
+  const background = pct >= 90 ? 'var(--err)' : pct >= 70 ? 'var(--warn)' : 'var(--ok)';
+  return { width, background };
+}
+
+function measuredLabel(sessionId: string): string {
+  const ctx = ctxOf(sessionId);
+  if (!ctx) return '—';
+  if (ctx.measured_tokens > 0) {
+    return fmtTokens(ctx.measured_tokens) + ' tok (' + fmtTokens(ctx.measured_input_tokens) + ' in + ' + fmtTokens(ctx.measured_output_tokens) + ' out)';
+  }
+  if (ctx.branch_messages <= 0) return 'запросов ещё не было';
+  return 'провайдер не отдал usage';
+}
+
+function compactedLabel(ctx: ContextInfo | undefined): string {
+  if (!ctx || ctx.compacted_count <= 0) return 'нет';
+  return fmtTokens(ctx.summary_tokens) + ' tok · сжато ' + ctx.compacted_count + ' из ' + ctx.branch_messages;
+}
+
+function contextLabel(sessionId: string): string {
+  const ctx = ctxOf(sessionId);
+  if (!ctx) return (props.messagesBySession[sessionId] || []).length + ' msg · Контекст';
+  const prefix = ctx.measured_tokens > 0 ? '' : '~';
+  return prefix + fmtTokens(contextUsed(ctx)) + ' / ' + Math.round(ctx.limit_tokens / 1000) + 'k tok';
 }
 
 function parseFullDiff(raw: string): Array<{ path: string; lines: string[] }> {
@@ -193,6 +276,7 @@ const zoneLabel: Record<string, string> = {
         @open-diff="(f) => emit('open-diff', f)"
         @open-branches="emit('open-branches')"
         @term-cmd="(c) => emit('term-cmd', c)"
+        @fork-message="(s, m) => emit('fork-message', s, m)"
       />
     </div>
     <div
@@ -230,6 +314,7 @@ const zoneLabel: Record<string, string> = {
         @open-diff="(f) => emit('open-diff', f)"
         @open-branches="emit('open-branches')"
         @term-cmd="(c) => emit('term-cmd', c)"
+        @fork-message="(s, m) => emit('fork-message', s, m)"
       />
     </div>
   </div>
@@ -275,7 +360,16 @@ const zoneLabel: Record<string, string> = {
                 {{ m.author === 'user' ? 'Ты' : m.author === 'error' ? 'Ошибка' : 'Cathedral' }}
                 <span v-if="m.model" class="mono"> · {{ m.model }}</span>
               </strong>
-              <span class="mono">{{ m.author === 'error' ? 'не в контексте · ' : '' }}{{ m.created_at.slice(11, 16) }}</span>
+              <span class="msg-meta-right">
+                <span class="mono">{{ m.author === 'error' ? 'не в контексте · ' : '' }}{{ m.created_at.slice(11, 16) }}</span>
+                <button
+                  v-if="m.author !== 'error'"
+                  type="button"
+                  class="msg-fork"
+                  title="Ответвить диалог от этого сообщения"
+                  @click.stop="emit('fork-message', activeTabOf(node)!.sessionId!, m.id)"
+                >Fork</button>
+              </span>
             </div>
             <details v-if="m.thinking" class="thinking-block">
               <summary>
@@ -291,7 +385,13 @@ const zoneLabel: Record<string, string> = {
               </summary>
               <div v-if="tc.output" class="thinking-body mono">{{ tc.output }}</div>
             </details>
-            <div class="msg-body" style="white-space:pre-wrap">{{ m.content }}</div>
+            <div
+              v-if="m.author === 'assistant'"
+              class="msg-body md-body"
+              @click="onChatClick"
+              v-html="renderMarkdown(m.content)"
+            />
+            <div v-else class="msg-body" style="white-space:pre-wrap">{{ m.content }}</div>
           </article>
 
           <article v-if="streamingBySession[activeTabOf(node)!.sessionId!]?.active" class="msg">
@@ -325,7 +425,11 @@ const zoneLabel: Record<string, string> = {
               </summary>
               <div v-if="tc.output" class="thinking-body mono">{{ tc.output }}</div>
             </details>
-            <div v-if="streamingBySession[activeTabOf(node)!.sessionId!].content" class="msg-body" style="white-space:pre-wrap">{{ streamingBySession[activeTabOf(node)!.sessionId!].content }}<span class="stream-cursor" /></div>
+            <div
+              v-if="streamingBySession[activeTabOf(node)!.sessionId!].content"
+              class="msg-body md-body"
+              @click="onChatClick"
+            ><div v-html="renderMarkdown(streamingBySession[activeTabOf(node)!.sessionId!].content)" /><span class="stream-cursor" /></div>
           </article>
 
           <div
@@ -400,7 +504,7 @@ const zoneLabel: Record<string, string> = {
                 </option>
               </select>
               <button type="button" class="ctx-btn mono" @click="emit('open-context', activeTabOf(node)!.sessionId!)">
-                {{ contextBySession[activeTabOf(node)!.sessionId!] ? contextBySession[activeTabOf(node)!.sessionId!].total_tokens + ' / 128k tok' : ((messagesBySession[activeTabOf(node)!.sessionId!] || []).length + ' msg · Контекст') }}
+                {{ contextLabel(activeTabOf(node)!.sessionId!) }}
               </button>
             </div>
           </div>
@@ -410,22 +514,39 @@ const zoneLabel: Record<string, string> = {
       <!-- CONTEXT TAB -->
       <div v-else-if="activeTabOf(node)!.kind === 'context'" class="pane-scroll" style="max-width:68ch;margin:0 auto;width:100%;padding:20px">
         <div class="sec-row">
-          <strong style="color:var(--text);font-size:14px">Контекст: {{ getSession(activeTabOf(node)!.sessionId)?.title }}</strong>
-          <span class="mono">{{ contextBySession[activeTabOf(node)!.sessionId!]?.total_tokens || 0 }} / 128000 tok</span>
+          <strong style="color:var(--text);font-size:14px">Контекст: {{ getSession(activeSessionId(node))?.title }}</strong>
+          <span class="mono" :title="ctxOf(activeSessionId(node))?.measured_tokens ? 'Замер последнего запроса провайдера' : 'Прогноз следующего запроса, а не замер'">
+            {{ contextHeader(activeSessionId(node)) }} · {{ contextPercentLabel(ctxOf(activeSessionId(node))) }}
+          </span>
         </div>
         <div class="ctx-bar">
-          <div style="width:12%;background:var(--accent)" />
-          <div style="width:20%;background:var(--warn)" />
-          <div style="width:28%;background:var(--ok)" />
+          <div :style="contextBarStyle(ctxOf(activeSessionId(node)))" />
         </div>
         <table class="kv mono">
-          <tr><td>System + SKILL.md</td><td>{{ contextBySession[activeTabOf(node)!.sessionId!]?.system_tokens || 120 }} tok</td></tr>
-          <tr><td>Tools + MCP schemas</td><td>{{ contextBySession[activeTabOf(node)!.sessionId!]?.tools_tokens || 480 }} tok</td></tr>
-          <tr><td>История активной ветки</td><td>{{ contextBySession[activeTabOf(node)!.sessionId!]?.history_tokens || 0 }} tok</td></tr>
-          <tr><td>Снимок роли</td><td>{{ getSession(activeTabOf(node)!.sessionId)?.role_snapshot?.name || 'нет' }}</td></tr>
+          <tr><td>Замер последнего запроса</td><td>{{ measuredLabel(activeSessionId(node)) }}</td></tr>
+          <tr><td>Оценка следующего запроса</td><td>~{{ fmtTokens(ctxOf(activeSessionId(node))?.estimated_tokens) }} tok</td></tr>
+          <tr><td>System + SKILL.md</td><td>{{ fmtTokens(ctxOf(activeSessionId(node))?.system_tokens) }} tok</td></tr>
+          <tr><td>Tools + MCP schemas</td><td>{{ fmtTokens(ctxOf(activeSessionId(node))?.tools_tokens) }} tok</td></tr>
+          <tr><td>История в модели (хвост)</td><td>{{ fmtTokens(ctxOf(activeSessionId(node))?.history_tokens) }} tok</td></tr>
+          <tr><td>Сводка компактинга</td><td>{{ compactedLabel(ctxOf(activeSessionId(node))) }}</td></tr>
+          <tr><td>Резерв на ответ</td><td>{{ fmtTokens(ctxOf(activeSessionId(node))?.reserve_tokens) }} tok</td></tr>
+          <tr><td>Лимит контекста (настройка)</td><td>{{ fmtTokens(ctxOf(activeSessionId(node))?.limit_tokens) }} tok</td></tr>
+          <tr><td>Свободно до лимита</td><td>{{ fmtTokens(ctxOf(activeSessionId(node))?.available_tokens) }} tok</td></tr>
+          <tr><td>Снимок роли</td><td>{{ getSession(activeSessionId(node))?.role_snapshot?.name || 'не задан' }}</td></tr>
         </table>
+        <p class="ctx-note">
+          Оценка = System + Tools + История + Сводка + Резерв на ответ. Лимит задаётся в
+          Настройки → Контекст и не определяется автоматически по модели.
+        </p>
+        <details v-if="ctxOf(activeSessionId(node))?.summary" class="thinking-block" style="margin-top:12px">
+          <summary>
+            <span>Сводка сжатого контекста</span>
+            <span class="mono">{{ ctxOf(activeSessionId(node))?.summary!.length }} симв.</span>
+          </summary>
+          <div class="thinking-body">{{ ctxOf(activeSessionId(node))?.summary }}</div>
+        </details>
         <div style="margin-top:14px;display:flex;gap:8px">
-          <button type="button" class="btn btn-primary" @click="emit('compact-session', activeTabOf(node)!.sessionId!)">Сжать контекст</button>
+          <button type="button" class="btn btn-primary" @click="emit('compact-session', activeSessionId(node))">Сжать контекст</button>
           <button type="button" class="btn" @click="emit('open-branches')">Ветки диалога (Alt+B)</button>
         </div>
       </div>

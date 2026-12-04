@@ -1,5 +1,6 @@
 import type {
   BackgroundJob,
+  CompactionConfig,
   ContextInfo,
   CronJob,
   GitChange,
@@ -46,12 +47,21 @@ export const api = {
   listSessions: () => jsonFetch<{ sessions: Session[] }>('/api/sessions'),
   createSession: (title: string, role_id = '') =>
     jsonFetch<Session>('/api/sessions', { method: 'POST', body: JSON.stringify({ title, role_id }) }),
-  listMessages: (sessionId: string) =>
-    jsonFetch<{ messages: MessageNode[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/messages`),
-  sendMessage: (sessionId: string, content: string, model: string, provider = '') =>
+  renameSession: (id: string, title: string) =>
+    jsonFetch<Session>(`/api/sessions/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    }),
+  deleteSession: (id: string) =>
+    jsonFetch<{ deleted: string }>(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  listMessages: (sessionId: string, all = false) =>
+    jsonFetch<{ messages: MessageNode[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/messages${all ? '?all=1' : ''}`,
+    ),
+  sendMessage: (sessionId: string, content: string, model: string, provider = '', parentId = '') =>
     jsonFetch<{ user_message: MessageNode; assistant_message: MessageNode; cancelled?: boolean }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/messages`,
-      { method: 'POST', body: JSON.stringify({ content, model, provider }) },
+      { method: 'POST', body: JSON.stringify({ content, model, provider, parent_id: parentId }) },
     ),
   cancelSession: (sessionId: string) =>
     jsonFetch<{ session_id: string; cancelled: boolean }>(
@@ -68,12 +78,26 @@ export const api = {
       `/api/sessions/${encodeURIComponent(sessionId)}/branch`,
       { method: 'POST', body: JSON.stringify({ head_id }) },
     ),
+  forkSession: (sessionId: string, messageId: string) =>
+    jsonFetch<{ session: Session; messages: MessageNode[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/fork`,
+      { method: 'POST', body: JSON.stringify({ message_id: messageId }) },
+    ),
   sessionContext: (sessionId: string) =>
     jsonFetch<ContextInfo>(`/api/sessions/${encodeURIComponent(sessionId)}/context`),
-  compactSession: (sessionId: string) =>
-    jsonFetch<{ summary_message: MessageNode; compacted_count: number }>(
+  compactionConfig: () => jsonFetch<CompactionConfig>('/api/context/config'),
+  saveCompactionConfig: (cfg: {
+    limit_tokens: number;
+    autocompact_ratio: number;
+    autocompact_enabled: boolean;
+    keep_recent_messages: number;
+    reserve_tokens: number;
+  }) =>
+    jsonFetch<CompactionConfig>('/api/context/config', { method: 'POST', body: JSON.stringify(cfg) }),
+  compactSession: (sessionId: string, provider = '', model = '') =>
+    jsonFetch<{ session_id: string; summary: string; covered_through_id: string; compacted_count: number }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/compact`,
-      { method: 'POST' },
+      { method: 'POST', body: JSON.stringify({ provider, model }) },
     ),
 
   listApprovals: () => jsonFetch<{ approvals: PendingApproval[] }>('/api/approvals'),

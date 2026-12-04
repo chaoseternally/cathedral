@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import { api, connectWS } from './api';
 import SplitPane, { type LayoutNode, type TabItem } from './SplitPane.vue';
 import type {
   BackgroundJob,
+  CompactionConfig,
   ContextInfo,
   CronJob,
   GitChange,
@@ -52,11 +53,53 @@ const fileContents = ref<Record<string, string>>({});
 const fileDiffs = ref<Record<string, string>>({});
 const fullDiffText = ref('');
 const termLines = ref<string[]>(['$ cathedral-daemon connected']);
+const renamingId = ref('');
+const renameDraft = ref('');
+const renameInput = ref<HTMLInputElement | HTMLInputElement[] | null>(null);
 
 function parseModelKey(key: string): { provider: string; model: string } {
   const idx = key.indexOf('::');
   if (idx === -1) return { provider: '', model: key };
   return { provider: key.slice(0, idx), model: key.slice(idx + 2) };
+}
+
+function applyCompactionConfig(cfg: CompactionConfig) {
+  compactionConfig.value = cfg;
+  compactLimit.value = cfg.limit_tokens;
+  compactPercent.value = Math.round(cfg.autocompact_ratio * 100);
+  compactEnabled.value = cfg.autocompact_enabled;
+  compactKeep.value = cfg.keep_recent_messages;
+  compactReserve.value = cfg.reserve_tokens;
+}
+
+async function saveCompaction() {
+  const rawLimit = Number(compactLimit.value);
+  const rawPercent = Number(compactPercent.value);
+  const rawKeep = Number(compactKeep.value);
+  const rawReserve = Number(compactReserve.value);
+  const limit = Math.max(1000, Math.min(2000000, Math.round(Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 128000)));
+  const percent = Math.max(1, Math.min(100, Math.round(Number.isFinite(rawPercent) && rawPercent > 0 ? rawPercent : 80)));
+  const keep = Math.max(2, Math.min(40, Math.round(Number.isFinite(rawKeep) && rawKeep > 0 ? rawKeep : 6)));
+  const reserve = Math.max(0, Math.min(1000000, Math.round(Number.isFinite(rawReserve) && rawReserve >= 0 ? rawReserve : 1024)));
+  compactStatus.value = '';
+  try {
+    const cfg = await api.saveCompactionConfig({
+      limit_tokens: limit,
+      autocompact_ratio: percent / 100,
+      autocompact_enabled: compactEnabled.value,
+      keep_recent_messages: keep,
+      reserve_tokens: reserve,
+    });
+    applyCompactionConfig(cfg);
+    compactStatus.value = 'Сохранено — применяется к новым ходам';
+    for (const sid of Object.keys(contextBySession.value)) {
+      api.sessionContext(sid)
+        .then((ctx) => { contextBySession.value[sid] = ctx; })
+        .catch(() => {});
+    }
+  } catch (err) {
+    compactStatus.value = 'Ошибка сохранения: ' + (err instanceof Error ? err.message : String(err));
+  }
 }
 
 const layoutRoot = ref<LayoutNode>({
@@ -68,7 +111,7 @@ const layoutRoot = ref<LayoutNode>({
 
 // Settings & Branches modals
 const settingsOpen = ref(false);
-const settingsTab = ref<'providers' | 'sync' | 'roles' | 'skills' | 'theme'>('providers');
+const settingsTab = ref<'providers' | 'sync' | 'roles' | 'skills' | 'context' | 'theme'>('providers');
 const branchesOpen = ref(false);
 const includeSecrets = ref(false);
 const syncBundle = ref('');
@@ -86,6 +129,20 @@ const newCronName = ref('');
 const newCronSched = ref('0 3 * * *');
 const newCronPrompt = ref('');
 const newSubagentPrompt = ref('');
+const compactionConfig = ref<CompactionConfig>({
+  limit_tokens: 128000,
+  autocompact_ratio: 0.8,
+  autocompact_enabled: true,
+  keep_recent_messages: 6,
+  reserve_tokens: 1024,
+  env_override: false,
+});
+const compactLimit = ref(128000);
+const compactPercent = ref(80);
+const compactEnabled = ref(true);
+const compactKeep = ref(6);
+const compactReserve = ref(1024);
+const compactStatus = ref('');
 
 const themes = [
   { id: 'blooming-dark' as const, name: 'Blooming Dark (Default)', swatches: ['#0a0b0b', '#1d2023', '#95bcb6', '#9fc08b', '#e8e6e3'] },
@@ -222,7 +279,7 @@ async function refreshModels(force = false) {
 }
 
 async function loadBootstrap() {
-  const [sRes, rRes, pRes, fRes, gRes, skRes, mcpRes, crRes, jRes, apRes] = await Promise.all([
+  const [sRes, rRes, pRes, fRes, gRes, skRes, mcpRes, crRes, jRes, apRes, cCfg] = await Promise.all([
     api.listSessions(),
     api.listRoles(),
     api.providers(),
@@ -233,7 +290,9 @@ async function loadBootstrap() {
     api.listCrons(),
     api.listSubagents(),
     api.listApprovals(),
+    api.compactionConfig(),
   ]);
+  applyCompactionConfig(cCfg);
   sessions.value = sRes.sessions;
   roles.value = rRes.roles;
   providers.value = pRes.providers;
@@ -276,10 +335,82 @@ async function openBranchesModal() {
 
 async function pickBranch(headId: string) {
   if (!activeBranchSessionId.value) return;
-  await api.switchBranch(activeBranchSessionId.value, headId);
+  const sessionId = activeBranchSessionId.value;
+  await api.switchBranch(sessionId, headId);
   activeBranchHead.value = headId;
-  contextBySession.value[activeBranchSessionId.value] = await api.sessionContext(activeBranchSessionId.value);
-  branchesOpen.value = false;
+  const [mRes, cRes] = await Promise.all([api.listMessages(sessionId), api.sessionContext(sessionId)]);
+  messagesBySession.value[sessionId] = mRes.messages;
+  contextBySession.value[sessionId] = cRes;
+}
+
+function updateChatTabTitle(sessionId: string, title: string) {
+  for (const leaf of collectLeaves(layoutRoot.value)) {
+    const tab = leaf.tabs.find((t) => t.id === 'chat:' + sessionId);
+    if (tab) tab.title = title;
+  }
+}
+
+function startRename(s: Session) {
+  renamingId.value = s.id;
+  renameDraft.value = s.title;
+  nextTick(() => {
+    const el = Array.isArray(renameInput.value) ? renameInput.value[0] : renameInput.value;
+    el?.focus();
+    el?.select();
+  });
+}
+
+function cancelRename() {
+  renamingId.value = '';
+  renameDraft.value = '';
+}
+
+async function commitRename(s: Session) {
+  const title = renameDraft.value.trim();
+  if (!title) {
+    cancelRename();
+    return;
+  }
+  try {
+    const updated = await api.renameSession(s.id, title);
+    const idx = sessions.value.findIndex((x) => x.id === s.id);
+    if (idx >= 0) sessions.value[idx] = updated;
+    updateChatTabTitle(s.id, updated.title);
+  } finally {
+    cancelRename();
+  }
+}
+
+function closeTabsForSession(sessionId: string) {
+  const tabIds = new Set(['chat:' + sessionId, 'ctx:' + sessionId]);
+  for (const leaf of collectLeaves(layoutRoot.value)) {
+    for (const t of [...leaf.tabs]) {
+      if (tabIds.has(t.id)) closeTab(leaf.id, t.id);
+    }
+  }
+}
+
+async function removeSession(s: Session) {
+  if (!window.confirm(`Удалить сессию «${s.title}»? Это действие необратимо.`)) return;
+  await api.deleteSession(s.id);
+  sessions.value = sessions.value.filter((x) => x.id !== s.id);
+  delete messagesBySession.value[s.id];
+  delete contextBySession.value[s.id];
+  delete streamingBySession.value[s.id];
+  closeTabsForSession(s.id);
+  if (sessions.value.length === 0) {
+    const created = await api.createSession('Новая сессия');
+    sessions.value = [created];
+  }
+  const hasChat = collectLeaves(layoutRoot.value).some((leaf) => leaf.tabs.some((t) => t.kind === 'chat'));
+  if (!hasChat) await openChatTab(sessions.value[0]);
+}
+
+async function forkMessage(sessionId: string, messageId: string) {
+  const res = await api.forkSession(sessionId, messageId);
+  sessions.value.unshift(res.session);
+  await openChatTab(res.session);
+  activeBranchHead.value = res.session.active_head_id;
 }
 
 async function openContextTab(sessionId: string) {
@@ -288,7 +419,8 @@ async function openContextTab(sessionId: string) {
 }
 
 async function compactSession(sessionId: string) {
-  await api.compactSession(sessionId);
+  const { provider, model } = parseModelKey(selectedModelKey.value);
+  await api.compactSession(sessionId, provider, model);
   const [mRes, cRes] = await Promise.all([api.listMessages(sessionId), api.sessionContext(sessionId)]);
   messagesBySession.value[sessionId] = mRes.messages;
   contextBySession.value[sessionId] = cRes;
@@ -399,13 +531,13 @@ async function sendMessage(sessionId: string, text: string) {
   streamingBySession.value[sessionId] = { active: true, model, thinking: '', content: '', tools: [] };
 
   try {
-    const res = await api.sendMessage(sessionId, text, model, provider);
+    await api.sendMessage(sessionId, text, model, provider);
     if (turnSeqBySession[sessionId] === seq) {
       streamingBySession.value[sessionId] = { active: false, model: '', thinking: '', content: '', tools: [] };
     }
-    const list = (messagesBySession.value[sessionId] || []).filter((m) => m.id !== tmpId);
-    messagesBySession.value[sessionId] = [...list, res.user_message, res.assistant_message];
-    contextBySession.value[sessionId] = await api.sessionContext(sessionId);
+    const [mRes, cRes] = await Promise.all([api.listMessages(sessionId), api.sessionContext(sessionId)]);
+    messagesBySession.value[sessionId] = mRes.messages;
+    contextBySession.value[sessionId] = cRes;
   } catch (err) {
     if (turnSeqBySession[sessionId] === seq) {
       streamingBySession.value[sessionId] = { active: false, model: '', thinking: '', content: '', tools: [] };
@@ -561,6 +693,14 @@ onMounted(() => {
       const idx = jobs.value.findIndex((j) => j.id === ev.job!.id);
       if (idx === -1) jobs.value.unshift(ev.job);
       else jobs.value[idx] = ev.job;
+    } else if (ev.type === 'context_compacted' && ev.session_id) {
+      const sessionId = ev.session_id;
+      api.listMessages(sessionId)
+        .then((res) => { messagesBySession.value[sessionId] = res.messages; })
+        .catch(() => {});
+      api.sessionContext(sessionId)
+        .then((ctx) => { contextBySession.value[sessionId] = ctx; })
+        .catch(() => {});
     }
   });
 });
@@ -625,9 +765,33 @@ const gridCols = computed(() =>
           </div>
           <div class="pane-scroll">
             <template v-if="leftTab === 'chats'">
-              <button v-for="s in sessions" :key="s.id" type="button" class="list-item" @click="openChatTab(s)">
-                <span class="item-left"><span class="dot accent" /><span class="item-label">{{ s.title }}</span></span>
-              </button>
+              <div
+                v-for="s in sessions"
+                :key="s.id"
+                class="list-item chat-item"
+                :class="{ active: s.id === activeBranchSessionId }"
+              >
+                <template v-if="renamingId === s.id">
+                  <input
+                    ref="renameInput"
+                    v-model="renameDraft"
+                    class="rename-input"
+                    @click.stop
+                    @keydown.enter.prevent="commitRename(s)"
+                    @keydown.esc.prevent="cancelRename"
+                    @blur="cancelRename"
+                  />
+                </template>
+                <template v-else>
+                  <span class="item-left" role="button" tabindex="0" @click="openChatTab(s)" @keydown.enter="openChatTab(s)">
+                    <span class="dot accent" /><span class="item-label">{{ s.title }}</span>
+                  </span>
+                  <span class="item-actions">
+                    <button type="button" class="item-action" title="Переименовать" @click.stop="startRename(s)">✎</button>
+                    <button type="button" class="item-action danger" title="Удалить сессию" @click.stop="removeSession(s)">×</button>
+                  </span>
+                </template>
+              </div>
             </template>
             <template v-else-if="leftTab === 'files'">
               <button v-for="f in files" :key="f" type="button" class="list-item" @click="openCodeTab(f)">
@@ -703,6 +867,7 @@ const gridCols = computed(() =>
           @open-diff="openDiffTab"
           @open-branches="openBranchesModal"
           @term-cmd="(c) => termLines.push('$ ' + c)"
+          @fork-message="forkMessage"
         />
       </div>
     </div>
@@ -723,6 +888,7 @@ const gridCols = computed(() =>
             <button type="button" class="snav-btn" :class="{ active: settingsTab === 'sync' }" @click="settingsTab = 'sync'; refreshExport()">Export / Import</button>
             <button type="button" class="snav-btn" :class="{ active: settingsTab === 'roles' }" @click="settingsTab = 'roles'">Роли</button>
             <button type="button" class="snav-btn" :class="{ active: settingsTab === 'skills' }" @click="settingsTab = 'skills'">Skills &amp; MCP</button>
+            <button type="button" class="snav-btn" :class="{ active: settingsTab === 'context' }" @click="settingsTab = 'context'">Контекст</button>
             <button type="button" class="snav-btn" :class="{ active: settingsTab === 'theme' }" @click="settingsTab = 'theme'">Палитра</button>
           </nav>
 
@@ -877,6 +1043,91 @@ const gridCols = computed(() =>
                   <tr v-for="m in mcpServers" :key="m.id"><td>{{ m.name }}</td><td>{{ m.command || m.url }}</td></tr>
                 </table>
               </div>
+            </template>
+
+            <!-- CONTEXT / COMPACTION TAB -->
+            <template v-else-if="settingsTab === 'context'">
+              <div class="settings-section-head">
+                <div>
+                  <h3>Контекст и компактинг</h3>
+                  <p class="settings-sub">Лимит токенов и порог авто-сжатия хранятся в SQLite и переживают перезапуск демона.</p>
+                </div>
+              </div>
+
+              <div v-if="compactionConfig.env_override" class="sec-pill warn" style="align-self:flex-start">
+                Активны env-override: CATHEDRAL_CONTEXT_LIMIT / CATHEDRAL_AUTOCOMPACT_RATIO / CATHEDRAL_AUTOCOMPACT_ENABLED / CATHEDRAL_COMPACT_KEEP_MESSAGES / CATHEDRAL_COMPACTION_RESERVE
+              </div>
+
+              <label class="switch-row">
+                <div>
+                  <div style="font-size:12.5px;font-weight:500">Авто-компактинг</div>
+                  <div class="provider-sub">Сжимать активную ветку при достижении порога, если в ней ≥ 4 сообщений</div>
+                </div>
+                <span class="cat-switch">
+                  <input v-model="compactEnabled" type="checkbox" />
+                  <span class="cat-switch-track"><span class="cat-switch-thumb" /></span>
+                </span>
+              </label>
+
+              <div class="field-grid">
+                <label class="field-label">
+                  <span>Лимит контекста (токенов)</span>
+                  <input
+                    v-model.number="compactLimit"
+                    type="number"
+                    min="1000"
+                    max="2000000"
+                    step="1000"
+                    class="cat-input mono"
+                  />
+                </label>
+                <label class="field-label">
+                  <span>Порог авто-компактинга (%)</span>
+                  <input
+                    v-model.number="compactPercent"
+                    type="number"
+                    min="1"
+                    max="100"
+                    step="5"
+                    class="cat-input mono"
+                  />
+                </label>
+                <label class="field-label">
+                  <span>Свежих сообщений дословно</span>
+                  <input
+                    v-model.number="compactKeep"
+                    type="number"
+                    min="2"
+                    max="40"
+                    step="1"
+                    class="cat-input mono"
+                  />
+                </label>
+                <label class="field-label">
+                  <span>Резерв на ответ (токенов)</span>
+                  <input
+                    v-model.number="compactReserve"
+                    type="number"
+                    min="0"
+                    max="1000000"
+                    step="256"
+                    class="cat-input mono"
+                  />
+                </label>
+              </div>
+
+              <div class="card-actions">
+                <button type="button" class="btn btn-primary" @click="saveCompaction">Сохранить</button>
+                <span v-if="compactStatus" style="margin-left:auto;font-size:12px;color:var(--ok)">{{ compactStatus }}</span>
+              </div>
+
+              <p class="settings-sub">
+                Эффективно: {{ Math.round(compactionConfig.limit_tokens / 1000) }}k токенов ·
+                порог {{ Math.round(compactionConfig.autocompact_ratio * 100) }}% ·
+                хвост {{ compactionConfig.keep_recent_messages }} сообщ. ·
+                резерв {{ compactionConfig.reserve_tokens }} ток. ·
+                {{ compactionConfig.autocompact_enabled ? 'включён' : 'выключен' }}
+              </p>
             </template>
 
             <!-- THEME TAB -->

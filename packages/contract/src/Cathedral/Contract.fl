@@ -107,6 +107,39 @@ type alias ExportBundle = {
   default_model : String
 } deriving Schema
 
+/// Persisted auto-compaction settings returned by GET/POST /api/context/config.
+type alias CompactionConfig = {
+  limit_tokens : Int
+  autocompact_ratio : Float
+  autocompact_enabled : Bool
+  keep_recent_messages : Int
+  reserve_tokens : Int
+  env_override : Bool
+} deriving Schema
+
+/// Context budget breakdown returned by GET /api/sessions/:id/context.
+type alias ContextInfo = {
+  session_id : String
+  active_head_id : String
+  node_count : Int
+  branch_messages : Int
+  system_tokens : Int
+  tools_tokens : Int
+  summary_tokens : Int
+  history_tokens : Int
+  estimated_tokens : Int
+  measured_tokens : Int
+  measured_input_tokens : Int
+  measured_output_tokens : Int
+  measured_at : Option String
+  compacted_count : Int
+  summary : Option String
+  reserve_tokens : Int
+  total_tokens : Int
+  limit_tokens : Int
+  available_tokens : Int
+} deriving Schema
+
 /// Pure helper: validates that a role has a non-empty name and model.
 validate_role : Role -> Result String Role
 let validate_role role =
