@@ -1,0 +1,12 @@
+schema-version = 1
+
+[project]
+kind = "lib"
+source-dir = "src"
+test-dir = "test"
+
+[build]
+target = "go"
+
+[tools]
+"flick/go" = ["go"]

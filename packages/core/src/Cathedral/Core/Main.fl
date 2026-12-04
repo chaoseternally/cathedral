@@ -1,0 +1,23 @@
+/// Cathedral daemon entry point (Flick -> Go native executable).
+/// Reads environment configuration and starts the Go HTTP/WS + SQLite daemon.
+module Cathedral.Core.Main exposing (main)
+
+import Host
+
+serve_daemon : String -> String -> String -> String -> Bool ->{Host.Console} Unit
+foreign effect serve_daemon from "./daemon.go" "serveDaemon"
+
+read_env : String -> String ->{Host.Environment} String
+let read_env key fallback =
+  match Host.Environment.env key with
+  | Some v -> if String.length (String.trim v) > 0 then v else fallback
+  | None -> fallback
+
+main : Unit ->{Host.Environment, Host.Console; AppError} Unit
+let main () =
+  let port = read_env "CATHEDRAL_PORT" "8787"
+  let db_path = read_env "CATHEDRAL_DB" ".cathedral/cathedral.db"
+  let static_dir = read_env "CATHEDRAL_STATIC_DIR" "packages/ui/dist"
+  let workspace = read_env "CATHEDRAL_WORKSPACE" "."
+  let fake_llm = read_env "CATHEDRAL_FAKE_LLM" "0" == "1"
+  serve_daemon port db_path static_dir workspace fake_llm

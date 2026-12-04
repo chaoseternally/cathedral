@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cathedral — Split-Tab ADE Prototype</title>
+  <link rel="stylesheet" href="palette.css" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app" class="app" data-theme="blooming-dark"></div>
+
+  <!-- Settings Dialog -->
+  <dialog class="modal" id="settingsModal">
+    <div class="modal-head">
+      <div class="tab-row" id="settingsTabs">
+        <button type="button" class="tab-btn active" data-stab="sync">Export / Import</button>
+        <button type="button" class="tab-btn" data-stab="providers">Провайдеры</button>
+        <button type="button" class="tab-btn" data-stab="theme">Палитра</button>
+      </div>
+      <button type="button" class="icon-btn" id="btnCloseSettings" aria-label="Закрыть">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="modal-body" id="settingsBody"></div>
+  </dialog>
+
+  <!-- Branches Modal (Alt+B) -->
+  <dialog class="modal" id="branchesModal">
+    <div class="modal-head">
+      <div class="tb-left">
+        <strong>Ветки диалога</strong>
+        <span class="mono" style="font-size:11px;color:#8e9cb0;">Alt+B</span>
+      </div>
+      <button type="button" class="icon-btn" id="btnCloseBranches" aria-label="Закрыть">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="modal-body" id="branchesBody"></div>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,55 @@
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+default:
+    @just --list
+
+# Форматирование Flick и Nix
+fmt:
+    @if [ -f flick.toml ]; then flick fmt; fi
+    @if command -v nixfmt >/dev/null 2>&1; then nixfmt flake.nix; fi
+
+# Слой 1: вся детерминированная валидация (Flick + контракт + Vue UI)
+check: check-flick check-ui
+
+check-flick:
+    @if [ -f flick.toml ]; then \
+        flick fmt --check && \
+        flick check --warnings-as-errors --diagnostics json && \
+        flick test; \
+    else \
+        echo "flick.toml not yet scaffolded (skipping check-flick)"; \
+    fi
+
+check-ui:
+    @if [ -f packages/ui/package.json ]; then \
+        pnpm --dir packages/ui check; \
+    else \
+        echo "packages/ui not yet scaffolded (skipping check-ui)"; \
+    fi
+
+# Сборка ядра (Flick -> Go) и Vue SPA
+build:
+    @if [ -f flick.toml ]; then flick build --package core; fi
+    @if [ -f packages/ui/package.json ]; then pnpm --dir packages/ui build; fi
+
+# Слой 2: изолированный стенд с временной SQLite БД и fake-провайдером (для агента и ручной проверки)
+sandbox port="0":
+    @if [ ! -x packages/core/dist/flick-main ]; then \
+        echo "Build core first: just build"; exit 1; \
+    fi
+    @tmpdb="$(mktemp -t cathedral-sandbox-XXXXXX.db)"; \
+    trap 'rm -f "$tmpdb" "$tmpdb-wal" "$tmpdb-shm"' EXIT; \
+    echo "Starting Cathedral sandbox (db=$tmpdb, fake LLM enabled)..."; \
+    CATHEDRAL_DB="$tmpdb" \
+    CATHEDRAL_PORT="{{port}}" \
+    CATHEDRAL_FAKE_LLM=1 \
+    CATHEDRAL_STATIC_DIR="packages/ui/dist" \
+    packages/core/dist/flick-main
+
+# Слой 2: сквозные HTTP/WS smoke-тесты против изолированного демона
+smoke:
+    @if [ ! -d tests/smoke ]; then \
+        echo "tests/smoke not yet created (will be added in v0.1)"; \
+    else \
+        bash tests/smoke/run.sh; \
+    fi

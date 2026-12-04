@@ -1,0 +1,74 @@
+/// Shared wire contract between Cathedral's Flick/Go core and Vue 3 UI.
+/// Every HTTP DTO, WebSocket event, role snapshot, and Export/Import bundle
+/// is defined once here.
+module Cathedral.Contract exposing (..)
+
+/// Supported v0.1 LLM / Agent provider kinds.
+untagged type ProviderKind =
+  | OpenCodeGo = "opencode-go"
+  | OpenAiCodex = "openai-codex"
+  | AgyAcp = "agy-acp"
+  | Fake = "fake"
+  deriving Eq, Ord, Show
+
+/// User-defined role (list is empty by default; never hardcoded).
+type alias Role = {
+  id : String
+  name : String
+  provider : String
+  model : String
+  system_prompt : String
+} deriving Schema
+
+/// Session metadata stored in SQLite; keeps a role snapshot from creation time.
+type alias Session = {
+  id : String
+  workspace : String
+  title : String
+  role_snapshot : Option Role
+  active_head_id : Option String
+  created_at : String
+} deriving Schema
+
+/// Tree node of a conversation (branching via parent_id).
+type alias MessageNode = {
+  id : String
+  session_id : String
+  parent_id : Option String
+  author : String
+  model : String
+  content : String
+  created_at : String
+} deriving Schema
+
+/// Health check response returned by GET /api/health.
+type alias HealthResponse = {
+  status : String
+  version : String
+  fake_llm : Bool
+} deriving Schema
+
+/// Export / Import bundle serialized to compact base64url string.
+type alias ExportBundle = {
+  version : Int
+  roles : List Role
+  default_model : String
+} deriving Schema
+
+/// Pure helper: validates that a role has a non-empty name and model.
+validate_role : Role -> Result String Role
+let validate_role role =
+  if String.length (String.trim role.name) == 0 then
+    Err "role name cannot be empty"
+  else if String.length (String.trim role.model) == 0 then
+    Err "role model cannot be empty"
+  else
+    Ok role
+
+/// Pure helper: resolves which provider/model to use from an optional role
+/// or fallback model name.
+resolve_target : Option Role -> String -> (String, String)
+let resolve_target role fallback_model =
+  match role with
+  | Some r -> (r.provider, r.model)
+  | None -> ("fake", fallback_model)

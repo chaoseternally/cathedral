@@ -1,0 +1,42 @@
+module ContractTest
+
+import Cathedral.Contract as Contract
+import Test exposing (expect, to)
+
+suite "Cathedral.Contract" {
+  test "validates a complete role" {
+    let role : Contract.Role = {
+      id = "r1"
+      name = "smol"
+      provider = "opencode-go"
+      model = "ds4.1-flash"
+      system_prompt = ""
+    }
+    expect (Contract.validate_role role) |> to.equal (Ok role)
+  }
+
+  test "rejects empty role name" {
+    let role : Contract.Role = {
+      id = "r2"
+      name = "   "
+      provider = "opencode-go"
+      model = "ds4.1-flash"
+      system_prompt = ""
+    }
+    expect (Contract.validate_role role) |> to.equal (Err "role name cannot be empty")
+  }
+
+  test "resolves target from role or fallback" {
+    let role : Contract.Role = {
+      id = "r1"
+      name = "code"
+      provider = "openai-codex"
+      model = "codex-5.3"
+      system_prompt = ""
+    }
+    expect (Contract.resolve_target (Some role) "ds4.1-flash")
+    |> to.equal ("openai-codex", "codex-5.3")
+    expect (Contract.resolve_target None "ds4.1-flash")
+    |> to.equal ("fake", "ds4.1-flash")
+  }
+}

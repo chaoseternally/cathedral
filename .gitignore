@@ -1,0 +1,29 @@
+# Nix / direnv
+.direnv/
+result
+result-*
+
+# Flick & Go build artifacts
+.flick/
+dist/
+
+# Node / pnpm
+node_modules/
+.vite/
+
+# Local Cathedral runtime state & SQLite databases
+.cathedral/
+*.db
+*.db-wal
+*.db-shm
+
+# Secrets & local overrides
+.env
+.env.local
+.env.*.local
+
+# OS & editor noise
+.DS_Store
+*.swp
+*.swo
+*~

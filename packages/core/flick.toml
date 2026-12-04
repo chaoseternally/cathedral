@@ -1,0 +1,22 @@
+schema-version = 1
+
+[project]
+kind = "app"
+entries = { main = "Cathedral.Core.Main" }
+source-dir = "src"
+test-dir = "test"
+
+[dependencies]
+contract = { path = "../contract" }
+
+[build]
+out-dir = "dist"
+target = "go"
+
+[tools]
+"flick/go" = ["go"]
+
+[target.go.dependencies]
+"modernc.org/sqlite" = "v1.34.5"
+"github.com/coder/websocket" = "v1.8.13"
+"github.com/google/uuid" = "v1.6.0"

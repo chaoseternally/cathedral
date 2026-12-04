@@ -1,0 +1,35 @@
+/// Pure Flick domain logic for role routing and deterministic turn execution.
+/// Tested cleanly via `Layer.succeed` without real network or SQLite.
+module Cathedral.Core.Router exposing (..)
+
+import Cathedral.Contract as Contract
+
+type error RoleNotFound = RoleNotFound String
+  deriving Eq, Show
+
+service RoleStore =
+  find : String ->{} Option Contract.Role
+
+service LlmProvider =
+  complete : String -> String -> String ->{} String
+
+/// Executes a single turn by resolving an optional role snapshot and calling
+/// the configured provider service.
+run_turn :
+  Option String ->
+  String ->
+  String ->{RoleStore, LlmProvider; RoleNotFound}
+  (String, String, String)
+let run_turn role_id fallback_model prompt =
+  let resolved_role =
+    match role_id with
+    | None -> None
+    | Some id ->
+      match RoleStore.find id with
+      | Some r -> Some r
+      | None ->
+        let err : Result RoleNotFound (Option Contract.Role) = Err (RoleNotFound id)
+        err?
+  let (provider, model) = Contract.resolve_target resolved_role fallback_model
+  let answer = LlmProvider.complete provider model prompt
+  (provider, model, answer)

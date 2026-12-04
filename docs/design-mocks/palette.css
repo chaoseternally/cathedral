@@ -1,0 +1,20 @@
+:root {
+  --bg: #0a0b0b;
+  --fg: #e8e6e3;
+  --black: #1d2023;
+  --bright-black: #6f757e;
+  --red: #d68c8c;
+  --bright-red: #e2a8a6;
+  --green: #9fc08b;
+  --bright-green: #b6d3a3;
+  --yellow: #b3a17c;
+  --bright-yellow: #c6b78e;
+  --blue: #8ba3b8;
+  --bright-blue: #9db9d1;
+  --magenta: #a78fa5;
+  --bright-magenta: #bca6bb;
+  --cyan: #82a8a3;
+  --bright-cyan: #95bcb6;
+  --white: #a8adb3;
+  --bright-white: #e8e6e3;
+}
