@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue';
+import { defineAsyncComponent, nextTick, ref, watch } from 'vue';
 import { renderMarkdown } from './markdown';
-import TerminalPane from './TerminalPane.vue';
 import type { ContextInfo, MessageNode, ModelInfo, PendingApproval, Session, StreamState } from './types';
+
+const TerminalPane = defineAsyncComponent(() => import('./TerminalPane.vue'));
 
 export interface TabItem {
   id: string;

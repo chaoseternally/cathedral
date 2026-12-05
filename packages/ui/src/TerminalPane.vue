@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue';
-import type { FitAddon, Terminal } from 'ghostty-web';
+import { FitAddon } from '@xterm/addon-fit';
+import { Terminal } from '@xterm/xterm';
+import '@xterm/xterm/css/xterm.css';
 import { api } from './api';
 import type { TerminalExit, TerminalReady, TerminalResize } from './types';
 
@@ -17,6 +19,7 @@ const RETRY_WINDOW_MS = 60_000;
 let term: Terminal | undefined;
 let fitAddon: FitAddon | undefined;
 let observer: ResizeObserver | undefined;
+let fitSuspended = false;
 let socket: WebSocket | undefined;
 let disposed = false;
 let retryTimer: number | undefined;
@@ -37,9 +40,7 @@ function palette(el: HTMLElement) {
 }
 
 function fitToPane() {
-  const size = fitAddon?.proposeDimensions();
-  if (!term || !size) return;
-  if (term.cols !== size.cols || term.rows !== size.rows) term.resize(size.cols, size.rows);
+  if (!fitSuspended) fitAddon?.fit();
 }
 
 function sendResize() {
@@ -83,6 +84,7 @@ function connect() {
       if (msg.type === 'ready') {
         // Replay at the old PTY size, then fit to this pane and send its size.
         replaying = true;
+        fitSuspended = true;
         term.reset();
         term.resize(msg.cols, msg.rows);
       } else if (msg.type === 'exit') {
@@ -91,25 +93,35 @@ function connect() {
       }
       return;
     }
-    term.write(new Uint8Array(event.data as ArrayBuffer));
-    if (replaying) {
-      replaying = false;
+    const data = new Uint8Array(event.data as ArrayBuffer);
+    if (!replaying) {
+      term.write(data);
+      return;
+    }
+    replaying = false;
+    // xterm parses writes asynchronously, so keep the replay grid until it
+    // has applied the snapshot. Later live writes are already queued behind it.
+    term.write(data, () => {
+      if (socket !== ws) return;
       window.clearTimeout(connectTimer);
+      fitSuspended = false;
+      fitToPane();
+      if (status.value === 'exited') return;
       retryAttempt = 0;
       retryDeadline = 0;
-      // Don't rely on onResize: the fitted dimensions may not have changed.
-      fitToPane();
       sendResize();
       status.value = 'open';
       notice.value = '';
-    }
+    });
   };
 
   ws.onclose = async () => {
     if (socket !== ws) return;
     window.clearTimeout(connectTimer);
-    socket = undefined;
     if (disposed || status.value === 'exited') return;
+    socket = undefined;
+    fitSuspended = false;
+    fitToPane();
     retryDeadline ||= performance.now() + RETRY_WINDOW_MS;
     status.value = 'reconnecting';
     // An unsuccessful upgrade is opaque in browsers. Check if the daemon
@@ -132,29 +144,33 @@ function manualReconnect() {
   connect();
 }
 
-onMounted(async () => {
+onMounted(() => {
   if (!props.terminalId) {
     status.value = 'missing';
     notice.value = 'Терминал не привязан к проекту.';
     return;
   }
   try {
-    const mod = await import('ghostty-web');
-    await mod.init();
     const host = hostEl.value;
-    if (disposed || !host) return;
-    term = new mod.Terminal({
+    if (!host) return;
+    term = new Terminal({
       fontSize: 12.5,
       fontFamily: '"Geist Mono Variable", "Geist Mono", ui-monospace, monospace',
       cursorBlink: true,
+      cursorInactiveStyle: 'none',
       scrollback: 2000,
       theme: palette(host),
     });
-    fitAddon = new mod.FitAddon();
+    fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
     term.open(host);
     term.onData((data) => {
       if (status.value === 'open' && socket?.readyState === WebSocket.OPEN) socket.send(encoder.encode(data));
+    });
+    term.onBinary((data) => {
+      if (status.value === 'open' && socket?.readyState === WebSocket.OPEN) {
+        socket.send(Uint8Array.from(data, (byte) => byte.charCodeAt(0)));
+      }
     });
     term.onResize(() => {
       if (status.value === 'open') sendResize();
@@ -165,7 +181,7 @@ onMounted(async () => {
     connect();
   } catch (err) {
     status.value = 'failed';
-    notice.value = 'Не удалось загрузить ghostty-web: ' + (err instanceof Error ? err.message : String(err));
+    notice.value = 'Не удалось открыть xterm.js: ' + (err instanceof Error ? err.message : String(err));
   }
 });
 

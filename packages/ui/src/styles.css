@@ -1828,13 +1828,14 @@ button.tree-row:hover {
 
 .git-empty .mono { color: var(--text-dim); font-size: 10.5px; word-break: break-all; }
 
-/* ---------- PTY terminal (ghostty-web, lazy loaded) ---------- */
+/* ---------- PTY terminal ---------- */
 .terminal-pane {
   position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
   display: flex;
+  padding: 4px 0 0 6px;
   background: var(--bg-panel);
 }
 
@@ -1842,12 +1843,11 @@ button.tree-row:hover {
   flex: 1;
   min-width: 0;
   min-height: 0;
-  padding: 4px 0 0 6px;
   overflow: hidden;
 }
 
-.terminal-host canvas {
-  outline: none;
+.terminal-host .xterm-helper-textarea {
+  caret-color: transparent;
 }
 
 .terminal-state {
