@@ -8,7 +8,7 @@ import { parseTerminalConfig, terminalAppearanceKey } from './terminalConfig';
 import type { ITerminalOptions } from 'ghostty-web';
 import { loadTreeIcons, treeIconUrl, type PreparedManifest } from './treeIcons';
 import { nextLayoutSeq, parseWorkspaceLayout, serializeWorkspaceLayout } from './projectLayout';
-import { buildModelOptions } from './modelCatalog';
+import { buildModelOptions, formatContextTokens } from './modelCatalog';
 import { terminalFocusKey, type TerminalFocusRequest } from './terminalFocus';
 import { sidebarResizingKey } from './sidebarResize';
 import { terminalSlotsKey } from './terminalSlots';
@@ -383,6 +383,59 @@ const defaultModelOptions = computed<SelectOption[]>(() => [
   ...buildModelOptions(availableModels.value, providers.value),
 ]);
 
+const roleProviderOptions = computed<SelectOption[]>(() =>
+  providers.value.map((p) => ({ value: p.id, label: p.name, hint: p.configured ? undefined : 'не настроен' })),
+);
+
+const roleModelOptions = computed<SelectOption[]>(() =>
+  availableModels.value
+    .filter((model) => model.provider === newRoleProvider.value && model.context_limit > 0)
+    .map((model) => ({
+      value: model.id,
+      label: model.name || model.id,
+      hint: formatContextTokens(model.context_limit),
+    })),
+);
+
+const roleThinkingOptions = computed<SelectOption[]>(() => {
+  const model = availableModels.value.find(
+    (item) => item.provider === newRoleProvider.value && item.id === newRoleModel.value,
+  );
+  return [
+    { value: '', label: 'Без thinking' },
+    ...(model?.thinking_modes ?? []).map((mode) => ({ value: mode, label: mode })),
+  ];
+});
+
+function providerName(id: string): string {
+  return providers.value.find((p) => p.id === id)?.name || id;
+}
+
+function modelName(provider: string, id: string): string {
+  return availableModels.value.find((m) => m.provider === provider && m.id === id)?.name || id;
+}
+
+watch(newRoleProvider, () => {
+  if (!roleModelOptions.value.some((option) => option.value === newRoleModel.value)) newRoleModel.value = '';
+});
+
+watch(newRoleModel, () => {
+  if (!roleThinkingOptions.value.some((option) => option.value === newRoleThinking.value)) newRoleThinking.value = '';
+});
+
+// The first configured provider may expose no models; once the catalog is
+// loaded, start role creation on a provider that actually has one.
+let roleDefaultsApplied = false;
+watch([providers, availableModels], () => {
+  if (roleDefaultsApplied || !providers.value.length || !availableModels.value.length) return;
+  roleDefaultsApplied = true;
+  if (roleModelOptions.value.length > 0 || newRoleModel.value) return;
+  const provider = providers.value.find((p) =>
+    availableModels.value.some((model) => model.provider === p.id && model.context_limit > 0),
+  );
+  if (provider) newRoleProvider.value = provider.id;
+});
+
 const selectedModelLimit = computed(() => {
   const { provider, model } = parseModelKey(selectedModelKey.value);
   const hit = availableModels.value.find((m) => m.provider === provider && m.id === model);
@@ -597,6 +650,10 @@ async function loadBootstrap() {
   sessions.value = sRes.sessions.map(normalizeSession);
   roles.value = rRes.roles;
   providers.value = pRes.providers;
+  const roleProvider = pRes.providers.find((p) => p.id === newRoleProvider.value);
+  if (!roleProvider || !roleProvider.configured) {
+    newRoleProvider.value = (pRes.providers.find((p) => p.configured) || pRes.providers[0])?.id || '';
+  }
   const ocProv = pRes.providers.find((p) => p.id === 'opencode-go');
   if (ocProv?.base_url) opencodeBaseUrl.value = ocProv.base_url;
   skills.value = skRes.skills;
@@ -1627,7 +1684,7 @@ async function saveDefaultModel() {
 }
 
 async function addRole() {
-  if (!newRoleName.value.trim() || !newRoleModel.value.trim()) return;
+  if (!newRoleName.value.trim() || !newRoleProvider.value || !newRoleModel.value.trim()) return;
   const created = await api.createRole({
     name: newRoleName.value.trim(),
     provider: newRoleProvider.value,
@@ -2306,19 +2363,46 @@ const gridCols = computed(() =>
                 </div>
               </div>
               <div class="role-add-row">
-                <input v-model="newRoleName" placeholder="Имя роли (напр. smol)" class="cat-input" style="flex:1;min-width:110px" />
-                <select v-model="newRoleProvider" class="cat-select">
-                  <option value="opencode-go">opencode-go</option>
-                  <option value="openai-codex">openai-codex</option>
-                  <option value="agy-acp">agy-acp</option>
-                </select>
-                <input v-model="newRoleModel" placeholder="ID модели" class="cat-input mono" style="flex:1;min-width:110px" />
-                <input v-model="newRoleThinking" placeholder="thinking (опц.)" class="cat-input mono" style="width:100px" />
-                <button type="button" class="btn btn-primary" @click="addRole">+</button>
+                <input v-model="newRoleName" placeholder="Имя роли (напр. smol)" class="cat-input role-name" />
+                <SelectMenu
+                  class="role-provider"
+                  :model-value="newRoleProvider"
+                  :options="roleProviderOptions"
+                  placeholder="Провайдер"
+                  :title="newRoleProvider ? providerName(newRoleProvider) : 'Провайдер роли'"
+                  @update:model-value="(value) => (newRoleProvider = value)"
+                />
+                <SelectMenu
+                  class="role-model"
+                  :model-value="newRoleModel"
+                  :options="roleModelOptions"
+                  :disabled="!roleModelOptions.length"
+                  placeholder="Модель"
+                  :title="newRoleModel ? modelName(newRoleProvider, newRoleModel) : 'Модель роли'"
+                  search-placeholder="Поиск по модели…"
+                  @update:model-value="(value) => (newRoleModel = value)"
+                />
+                <SelectMenu
+                  class="role-thinking"
+                  :model-value="newRoleThinking"
+                  :options="roleThinkingOptions"
+                  placeholder="thinking"
+                  title="Режим thinking роли"
+                  @update:model-value="(value) => (newRoleThinking = value)"
+                />
+                <button
+                  type="button"
+                  class="btn btn-primary"
+                  :disabled="!newRoleName.trim() || !newRoleProvider || !newRoleModel"
+                  title="Создать роль"
+                  @click="addRole"
+                >
+                  +
+                </button>
               </div>
               <div v-if="!roles.length" class="provider-sub">Ролей пока нет.</div>
               <div v-for="r in roles" :key="r.id" class="provider-card" style="flex-direction:row;align-items:center;justify-content:space-between">
-                <div class="mono" style="font-size:12px"><strong>{{ r.name }}</strong> · {{ r.provider }} / {{ r.model }}<template v-if="r.thinking"> · thinking={{ r.thinking }}</template></div>
+                <div class="mono" style="font-size:12px"><strong>{{ r.name }}</strong> · {{ providerName(r.provider) }} / {{ modelName(r.provider, r.model) }}<template v-if="r.thinking"> · thinking={{ r.thinking }}</template></div>
                 <button type="button" class="btn btn-err" style="height:24px" @click="removeRole(r.id)">Удалить</button>
               </div>
             </template>

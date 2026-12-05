@@ -1484,6 +1484,13 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
   min-width: 0;
 }
 
+.role-add-row .cm-trigger { height: 32px; font-size: 12.5px; }
+.role-name { flex: 1 1 85px; min-width: 70px; }
+.role-provider { flex: 0 1 162px; min-width: 100px; }
+.role-model { flex: 1 1 125px; min-width: 110px; }
+.role-thinking { flex: 0 1 100px; min-width: 80px; }
+.role-add-row .btn { flex: 0 0 auto; height: 32px; }
+
 .provider-title {
   font-weight: 600;
   font-size: 13px;
