@@ -332,3 +332,20 @@ let resolve_target role fallback_model =
   match role with
   | Some r -> (r.provider, r.model)
   | None -> ("fake", fallback_model)
+
+/// One HTTP request handed to the Flick router. The transport reads it from
+/// net/http; the body is capped by the transport before this point.
+type alias HttpRequest = {
+  method : String
+  path : String
+  query : String
+  body : String
+}
+
+/// One HTTP response produced by the Flick router. `None` from the router
+/// falls back to the legacy Go handler while a domain is being migrated.
+type alias HttpResponse = {
+  status : Int
+  content_type : String
+  body : String
+}

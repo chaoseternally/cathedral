@@ -36,4 +36,138 @@ suite "Cathedral.Core.Router" {
     }
     expect outcome |> to.equal (Err (Router.RoleNotFound "ghost"))
   }
+  test "validate_model rejects an unselected model" {
+    let check : Router.ModelCheck = { provider = ""; model = ""; found = false; context_limit = 0 }
+    expect (Router.validate_model check) |> to.equal "model is not selected"
+  }
+
+  test "validate_model rejects a model missing from the catalog" {
+    let check : Router.ModelCheck = {
+      provider = "opencode-go"
+      model = "ghost"
+      found = false
+      context_limit = 0
+    }
+    expect (Router.validate_model check) |> to.equal "model opencode-go/ghost is not available"
+  }
+
+  test "validate_model rejects a model without a context window" {
+    let check : Router.ModelCheck = {
+      provider = "opencode-go"
+      model = "ds4.1"
+      found = true
+      context_limit = 0
+    }
+    expect (Router.validate_model check)
+    |> to.equal "model opencode-go/ds4.1 has no known context window"
+  }
+
+  test "validate_model accepts a known model with a window" {
+    let check : Router.ModelCheck = {
+      provider = "opencode-go"
+      model = "ds4.1"
+      found = true
+      context_limit = 128000
+    }
+    expect (Router.validate_model check) |> to.equal ""
+  }
+
+  test "choose_thinking keeps a supported remembered mode" {
+    let choice : Router.ThinkingChoice = {
+      requested = "high"
+      supported = ["low", "high"]
+      default = "low"
+      found = true
+    }
+    expect (Router.choose_thinking choice) |> to.equal "high"
+  }
+
+  test "choose_thinking falls back to the model default" {
+    let choice : Router.ThinkingChoice = {
+      requested = "ultra"
+      supported = ["low", "high"]
+      default = "high"
+      found = true
+    }
+    expect (Router.choose_thinking choice) |> to.equal "high"
+  }
+
+  test "choose_thinking falls back to the first supported mode" {
+    let choice : Router.ThinkingChoice = {
+      requested = "ultra"
+      supported = ["low", "high"]
+      default = "ultra"
+      found = true
+    }
+    expect (Router.choose_thinking choice) |> to.equal "low"
+  }
+
+  test "choose_thinking returns empty for an unknown model" {
+    let choice : Router.ThinkingChoice = {
+      requested = "high"
+      supported = []
+      default = "low"
+      found = false
+    }
+    expect (Router.choose_thinking choice) |> to.equal ""
+  }
+
+  test "role_thinking rejects an unsupported request" {
+    let query : Router.RoleThinking = {
+      provider = "p"
+      model = "m"
+      requested = "ultra"
+      supported = ["low"]
+      default = "low"
+      found = true
+    }
+    let outcome = Router.role_thinking query
+    expect (outcome.ok, outcome.mode, outcome.message)
+    |> to.equal (false, "", "thinking mode \"ultra\" is not supported by p/m")
+  }
+
+  test "role_thinking uses the default when nothing is requested" {
+    let query : Router.RoleThinking = {
+      provider = "p"
+      model = "m"
+      requested = ""
+      supported = ["low", "high"]
+      default = "high"
+      found = true
+    }
+    let outcome = Router.role_thinking query
+    expect (outcome.ok, outcome.mode) |> to.equal (true, "high")
+  }
+
+  test "role_thinking reports a missing model" {
+    let query : Router.RoleThinking = {
+      provider = "p"
+      model = "m"
+      requested = ""
+      supported = []
+      default = ""
+      found = false
+    }
+    let outcome = Router.role_thinking query
+    expect (outcome.ok, outcome.message) |> to.equal (false, "model p/m is not available")
+  }
+
+  test "normalize_default_model rejects a model without a provider" {
+    let query : Router.DefaultModel = { provider = " "; model = "ds4.1" }
+    let outcome = Router.normalize_default_model query
+    expect (outcome.ok, outcome.message)
+    |> to.equal (false, "provider is required when model is set")
+  }
+
+  test "normalize_default_model clears the provider with an empty model" {
+    let query : Router.DefaultModel = { provider = "opencode-go"; model = "" }
+    let outcome = Router.normalize_default_model query
+    expect (outcome.ok, outcome.provider, outcome.model) |> to.equal (true, "", "")
+  }
+
+  test "normalize_default_model trims a valid pair" {
+    let query : Router.DefaultModel = { provider = " opencode-go "; model = " ds4.1 " }
+    let outcome = Router.normalize_default_model query
+    expect (outcome.ok, outcome.provider, outcome.model) |> to.equal (true, "opencode-go", "ds4.1")
+  }
 }

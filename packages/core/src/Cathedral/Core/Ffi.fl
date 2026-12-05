@@ -1,0 +1,42 @@
+/// The Flick side of the Go FFI boundary.
+///
+/// Every binding here is used by `Main.fl`; the Go file named on the right is
+/// copied into the compiled module by `flick build`. Go owns only the
+/// primitives behind these handles — SQLite, HTTP/WS, PTY, process transport —
+/// while Flick owns startup order, teardown and, in later stages, domain rules.
+module Cathedral.Core.Ffi exposing (..)
+
+import Cathedral.Contract as Contract
+
+/// Open SQLite store, including schema migrations and secret encryption.
+/// A handle is an opaque string; Go owns the object behind it.
+opaque type alias Store = String
+
+/// The in-memory daemon: store, hub, sessions, terminals and transports.
+opaque type alias Daemon = String
+
+open_store : String ->{} Store
+foreign effect open_store from "./ffi_sqlite.go" "ffiOpenStore"
+
+create_daemon : Store -> String -> String -> Bool ->{} Daemon
+foreign effect create_daemon from "./ffi_daemon.go" "ffiCreateDaemon"
+
+load_crons : Daemon ->{} Unit
+foreign effect load_crons from "./ffi_sys.go" "ffiLoadCrons"
+
+warm_models : Daemon ->{} Unit
+foreign effect warm_models from "./ffi_llm.go" "ffiWarmModels"
+
+is_fake : Daemon -> Bool
+foreign effect is_fake from "./ffi_daemon.go" "ffiIsFake"
+
+/// One entry point: the router returns `Some` for a migrated route and
+/// `None` to fall back to the legacy Go handler.
+serve : Daemon -> String -> (Contract.HttpRequest -> Option Contract.HttpResponse) ->{} Unit
+foreign effect serve from "./ffi_http_ws.go" "ffiServe"
+
+close_acp : Daemon ->{} Unit
+foreign effect close_acp from "./ffi_acp.go" "ffiCloseACP"
+
+stop_terminals : Daemon ->{} Unit
+foreign effect stop_terminals from "./ffi_pty.go" "ffiStopTerminals"

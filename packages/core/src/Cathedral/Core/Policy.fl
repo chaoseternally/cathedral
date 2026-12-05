@@ -13,16 +13,85 @@ type error PermissionDenied = PermissionDenied String
 service PolicyPrompt =
   confirm : String -> String ->{} Bool
 
+/// One question the Go transport asks the Flick policy before running a tool.
+/// `override` is the subagent role's explicit level for `effect`, when set.
+type alias Query = {
+  effect : String
+  override : Option String
+  is_subagent : Bool
+}
+
+/// Wire name of an effect kind, as used by tools, sessions and the UI.
+effect_name : Contract.EffectKind -> String
+let effect_name eff =
+  match eff with
+  | Contract.FsRead -> "fs_read"
+  | Contract.FsWrite -> "fs_write"
+  | Contract.Shell -> "shell"
+  | Contract.Net -> "net"
+  | Contract.Mcp -> "mcp"
+  | Contract.Subagent -> "subagent"
+
+/// Looks up the raw rule string ("allow" | "ask" | "deny") by wire name.
+/// An unknown effect is denied, never silently allowed.
+rule_for_name : Contract.PolicyProfile -> String -> String
+let rule_for_name profile name =
+  if name == "fs_read" then
+    profile.fs_read
+  else if name == "fs_write" then
+    profile.fs_write
+  else if name == "shell" then
+    profile.shell
+  else if name == "net" then
+    profile.net
+  else if name == "mcp" then
+    profile.mcp
+  else if name == "subagent" then
+    profile.subagent
+  else
+    "deny"
+
 /// Looks up the raw rule string ("allow" | "ask" | "deny") for an effect kind.
 rule_for : Contract.PolicyProfile -> Contract.EffectKind -> String
-let rule_for profile eff =
-  match eff with
-  | Contract.FsRead -> profile.fs_read
-  | Contract.FsWrite -> profile.fs_write
-  | Contract.Shell -> profile.shell
-  | Contract.Net -> profile.net
-  | Contract.Mcp -> profile.mcp
-  | Contract.Subagent -> profile.subagent
+let rule_for profile eff = rule_for_name profile (effect_name eff)
+
+/// The single tool -> effect table: the Go transport never decides it.
+tool_effects : List (String, String)
+let tool_effects = [
+  ("read", "fs_read"),
+  ("glob", "fs_read"),
+  ("grep", "fs_read"),
+  ("write", "fs_write"),
+  ("edit", "fs_write"),
+  ("shell", "shell"),
+  ("web_fetch", "net"),
+  ("subagent_spawn", "subagent"),
+  ("subagent_wait", "subagent"),
+  ("subagent_status", "subagent"),
+  ("subagent_cancel", "subagent"),
+]
+
+/// Maps a built-in tool name to its wire effect name, or "" when unknown.
+tool_effect : String -> String
+let tool_effect name =
+  match List.find (fun (tool, _) -> tool == name) tool_effects with
+  | Some (_, effect) -> effect
+  | None -> ""
+
+/// The runtime decision used by the Go transport: default profile, optional
+/// role override, and the subagent rules (ask -> deny, no nested subagents).
+decide : Query -> String
+let decide query =
+  let rule =
+    match query.override with
+    | Some level -> level
+    | None -> rule_for_name Contract.default_policy query.effect
+  if query.is_subagent && query.effect == "subagent" then
+    "deny"
+  else if query.is_subagent && rule == "ask" then
+    "deny"
+  else
+    rule
 
 /// Enforces `profile` for `(kind, detail)`.
 /// - "allow" -> succeeds immediately

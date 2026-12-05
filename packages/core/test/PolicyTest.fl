@@ -84,4 +84,68 @@ suite "Cathedral.Core.Policy" {
       | Err _ -> false
     expect ok |> to.be_true
   }
+  test "decide allows the default read rule" {
+    let query : Policy.Query = { effect = "fs_read"; override = None; is_subagent = false }
+    expect (Policy.decide query) |> to.equal "allow"
+  }
+
+  test "decide denies net by default" {
+    let query : Policy.Query = { effect = "net"; override = None; is_subagent = false }
+    expect (Policy.decide query) |> to.equal "deny"
+  }
+
+  test "decide prefers a role override" {
+    let query : Policy.Query = { effect = "net"; override = Some "allow"; is_subagent = false }
+    expect (Policy.decide query) |> to.equal "allow"
+  }
+
+  test "decide turns ask into deny for a subagent" {
+    let query : Policy.Query = { effect = "shell"; override = None; is_subagent = true }
+    expect (Policy.decide query) |> to.equal "deny"
+  }
+
+  test "decide forbids nested subagents even with an allow override" {
+    let query : Policy.Query = { effect = "subagent"; override = Some "allow"; is_subagent = true }
+    expect (Policy.decide query) |> to.equal "deny"
+  }
+
+  test "decide denies an unknown effect instead of allowing it" {
+    let query : Policy.Query = { effect = "telepathy"; override = None; is_subagent = false }
+    expect (Policy.decide query) |> to.equal "deny"
+  }
+
+  test "tool_effect maps every built-in tool" {
+    let effects =
+      List.map Policy.tool_effect [
+        "read",
+        "glob",
+        "grep",
+        "write",
+        "edit",
+        "shell",
+        "web_fetch",
+        "subagent_spawn",
+        "subagent_wait",
+        "subagent_status",
+        "subagent_cancel",
+      ]
+    expect effects
+    |> to.equal [
+      "fs_read",
+      "fs_read",
+      "fs_read",
+      "fs_write",
+      "fs_write",
+      "shell",
+      "net",
+      "subagent",
+      "subagent",
+      "subagent",
+      "subagent",
+    ]
+  }
+
+  test "tool_effect rejects an unknown tool" {
+    expect (Policy.tool_effect "telepathy") |> to.equal ""
+  }
 }

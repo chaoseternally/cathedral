@@ -1,0 +1,21 @@
+/// The single HTTP entry point: the Go transport calls `handle_http` for every
+/// request. A `Some` response is final; `None` means the route is not migrated
+/// yet and the transport falls back to its legacy handler (strangler-fig).
+module Cathedral.Core.Server exposing (handle_http)
+
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+
+bool_text : Bool -> String
+let bool_text value = if value then "true" else "false"
+
+health_json : Bool -> String
+let health_json fake = "{\"status\":\"ok\",\"version\":\"0.1.0\",\"fake_llm\":\{bool_text fake}}"
+
+handle_http : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle_http daemon request =
+  if request.method == "GET" && request.path == "/api/health" then
+    Some
+      ({ status = 200; content_type = "application/json"; body = health_json (Ffi.is_fake daemon) })
+  else
+    None
