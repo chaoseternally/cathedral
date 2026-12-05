@@ -48,13 +48,21 @@ let default_policy = {
   use_bwrap = true
 }
 
-/// User-defined role (list is empty by default; never hardcoded).
+/// One permission override on top of the default policy.
+type alias RolePolicyOverride = {
+  effect : String
+  level : String
+} deriving Schema
+
+/// User-defined role for subagents (list is empty by default; never hardcoded).
+/// Global/project instructions, MCP and skills live outside the role.
 type alias Role = {
   id : String
   name : String
   provider : String
   model : String
-  system_prompt : String
+  thinking : Option String
+  policy_overrides : List RolePolicyOverride
 } deriving Schema
 
 /// One remembered thinking mode for a model (HashMap is not Schema-derivable,
@@ -285,6 +293,26 @@ type alias GitDiffResponse = {
 type alias CommitResult = {
   commit : String
   output : String
+} deriving Schema
+
+untagged type SubagentStatus =
+  | SubagentRunning = "running"
+  | SubagentDone = "done"
+  | SubagentFailed = "failed"
+  | SubagentCancelled = "cancelled"
+  deriving Eq, Ord, Show, Schema
+
+/// One delegated subagent run, owned by the originating chat session.
+type alias SubagentTask = {
+  id : String
+  session_id : String
+  role_snapshot : Role
+  prompt : String
+  status : SubagentStatus
+  result_text : String
+  error_text : String
+  created_at : String
+  finished_at : String
 } deriving Schema
 
 /// Pure helper: validates that a role has a non-empty name and model.

@@ -59,6 +59,9 @@ node tests/smoke/chat-model.mjs "$HOST" "$BIN"
 echo "Verifying ACP context switching, compaction and forks..."
 node tests/smoke/acp.mjs "$BIN"
 
+echo "Verifying subagent delegation lifecycle..."
+node tests/smoke/subagents.mjs "$BIN"
+
 echo "Verifying project registry and project-scoped workspace..."
 node -e '
 const host = process.argv[1];

@@ -10,7 +10,8 @@ suite "Cathedral.Contract" {
       name = "smol"
       provider = "opencode-go"
       model = "ds4.1-flash"
-      system_prompt = ""
+      thinking = None
+      policy_overrides = []
     }
     expect (Contract.validate_role role) |> to.equal (Ok role)
   }
@@ -21,7 +22,8 @@ suite "Cathedral.Contract" {
       name = "   "
       provider = "opencode-go"
       model = "ds4.1-flash"
-      system_prompt = ""
+      thinking = None
+      policy_overrides = []
     }
     expect (Contract.validate_role role) |> to.equal (Err "role name cannot be empty")
   }
@@ -32,7 +34,8 @@ suite "Cathedral.Contract" {
       name = "code"
       provider = "openai-codex"
       model = "codex-5.3"
-      system_prompt = ""
+      thinking = None
+      policy_overrides = []
     }
     expect (Contract.resolve_target (Some role) "ds4.1-flash")
     |> to.equal ("openai-codex", "codex-5.3")

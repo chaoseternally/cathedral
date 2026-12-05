@@ -5,7 +5,7 @@ import DiffReview from './DiffReview.vue';
 import SelectMenu, { type SelectOption } from './SelectMenu.vue';
 import { renderMarkdown } from './markdown';
 import { terminalSlotsKey } from './terminalSlots';
-import type { ContextInfo, DiffComment, DiffFile, FileView, MessageNode, ModelInfo, PendingApproval, Session, StreamState } from './types';
+import type { ContextInfo, DiffComment, DiffFile, FileView, MessageNode, ModelInfo, PendingApproval, Session, StreamState, SubagentTask } from './types';
 
 export interface TabItem {
   id: string;
@@ -40,6 +40,7 @@ const props = defineProps<{
   fullDiffError: string;
   fullDiffTruncated: boolean;
   diffComments: DiffComment[];
+  subagentTasks: SubagentTask[];
   projectId: string;
   defaultChatSessionId: string;
   drafts: Record<string, string>;
@@ -68,6 +69,7 @@ const emit = defineEmits<{
   (e: 'update-diff-comment', id: string, text: string): void;
   (e: 'delete-diff-comment', id: string): void;
   (e: 'send-diff-comments', payload: { sessionId: string; text: string; commentIds: string[] }): void;
+  (e: 'cancel-subagent', id: string): void;
   (e: 'open-branches'): void;
   (e: 'fork-message', sessionId: string, messageId: string): void;
 }>();
@@ -147,6 +149,18 @@ function getSession(id?: string): Session | undefined {
 
 function ctxOf(sessionId: string): ContextInfo | undefined {
   return props.contextBySession[sessionId];
+}
+
+function sessionSubagents(sessionId: string): SubagentTask[] {
+  return props.subagentTasks
+    .filter((task) => task.session_id === sessionId)
+    .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
+    .slice(0, 6);
+}
+
+function subagentResultPreview(task: SubagentTask): string {
+  const text = (task.result_text || task.error_text || task.prompt || '').replace(/\s+/g, ' ').trim();
+  return text.length > 90 ? text.slice(0, 90) + '…' : text;
 }
 
 function fmtTokens(n: number | undefined): string {
@@ -415,6 +429,7 @@ const zoneLabel: Record<string, string> = {
         :full-diff-error="fullDiffError"
         :full-diff-truncated="fullDiffTruncated"
         :diff-comments="diffComments"
+        :subagent-tasks="subagentTasks"
         :project-id="projectId"
         :default-chat-session-id="defaultChatSessionId"
         :drafts="drafts"
@@ -440,6 +455,7 @@ const zoneLabel: Record<string, string> = {
         @update-diff-comment="(id, text) => emit('update-diff-comment', id, text)"
         @delete-diff-comment="(id) => emit('delete-diff-comment', id)"
         @send-diff-comments="(payload) => emit('send-diff-comments', payload)"
+        @cancel-subagent="(id) => emit('cancel-subagent', id)"
         @open-branches="emit('open-branches')"
         @fork-message="(s, m) => emit('fork-message', s, m)"
       />
@@ -468,6 +484,7 @@ const zoneLabel: Record<string, string> = {
         :full-diff-error="fullDiffError"
         :full-diff-truncated="fullDiffTruncated"
         :diff-comments="diffComments"
+        :subagent-tasks="subagentTasks"
         :project-id="projectId"
         :default-chat-session-id="defaultChatSessionId"
         :drafts="drafts"
@@ -493,6 +510,7 @@ const zoneLabel: Record<string, string> = {
         @update-diff-comment="(id, text) => emit('update-diff-comment', id, text)"
         @delete-diff-comment="(id) => emit('delete-diff-comment', id)"
         @send-diff-comments="(payload) => emit('send-diff-comments', payload)"
+        @cancel-subagent="(id) => emit('cancel-subagent', id)"
         @open-branches="emit('open-branches')"
         @fork-message="(s, m) => emit('fork-message', s, m)"
       />
@@ -722,6 +740,28 @@ const zoneLabel: Record<string, string> = {
                 {{ contextLabel(activeTabOf(node)!.sessionId!) }}
               </button>
             </div>
+          </div>
+        </div>
+        <div v-if="sessionSubagents(activeSessionId(node)).length" class="subagent-widget">
+          <div class="subagent-widget-head">
+            <strong>Сабагенты</strong>
+            <span class="mono">{{ sessionSubagents(activeSessionId(node)).filter((t) => t.status === 'running').length }} активных</span>
+          </div>
+          <div v-for="task in sessionSubagents(activeSessionId(node))" :key="task.id" class="subagent-widget-row">
+            <span class="dot" :class="{ warn: task.status === 'running', err: task.status === 'failed' }" />
+            <div class="subagent-widget-info">
+              <span class="mono subagent-widget-title">{{ task.role_snapshot?.name || 'role' }} · {{ task.status }}</span>
+              <span class="subagent-widget-text">{{ subagentResultPreview(task) }}</span>
+            </div>
+            <button
+              v-if="task.status === 'running'"
+              type="button"
+              class="git-action"
+              title="Остановить сабагента, не прерывая основной ход"
+              @click="emit('cancel-subagent', task.id)"
+            >
+              Стоп
+            </button>
           </div>
         </div>
       </template>

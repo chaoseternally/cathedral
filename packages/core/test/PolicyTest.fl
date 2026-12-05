@@ -37,4 +37,51 @@ suite "Cathedral.Core.Policy" {
     }
     expect outcome |> to.equal (Err (Policy.PermissionDenied "user rejected: rm -rf /tmp/x"))
   }
+
+  test "subagent turns ask into deny without an approval prompt" {
+    let outcome = result {
+      Policy.enforce_subagent Contract.default_policy Contract.Shell "rm -rf /tmp/x"
+    }
+    let message =
+      match outcome with
+      | Err (Policy.PermissionDenied text) -> text
+      | Ok _ -> ""
+    expect message |> to.equal "denied for subagent: rm -rf /tmp/x"
+  }
+
+  test "subagent cannot spawn a nested subagent even when allowed" {
+    let profile : Contract.PolicyProfile = {
+      fs_read = "allow"
+      fs_write = "ask"
+      shell = "ask"
+      net = "deny"
+      mcp = "ask"
+      subagent = "allow"
+      use_bwrap = true
+    }
+    let outcome = result { Policy.enforce_subagent profile Contract.Subagent "role=smol" }
+    let message =
+      match outcome with
+      | Err (Policy.PermissionDenied text) -> text
+      | Ok _ -> ""
+    expect message |> to.equal "subagents cannot spawn subagents: role=smol"
+  }
+
+  test "subagent allows explicit allow rules" {
+    let profile : Contract.PolicyProfile = {
+      fs_read = "allow"
+      fs_write = "ask"
+      shell = "ask"
+      net = "deny"
+      mcp = "ask"
+      subagent = "allow"
+      use_bwrap = true
+    }
+    let outcome = result { Policy.enforce_subagent profile Contract.FsRead "flake.nix" }
+    let ok =
+      match outcome with
+      | Ok _ -> true
+      | Err _ -> false
+    expect ok |> to.be_true
+  }
 }

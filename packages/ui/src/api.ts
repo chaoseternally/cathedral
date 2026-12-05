@@ -17,6 +17,7 @@ import type {
   Role,
   Session,
   SkillMeta,
+  SubagentTask,
   TerminalInfo,
   TerminalList,
   TreeNode,
@@ -154,9 +155,15 @@ export const api = {
     jsonFetch<CronJob>('/api/crons', { method: 'POST', body: JSON.stringify(c) }),
   deleteCron: (id: string) => jsonFetch<{ deleted: string }>(`/api/crons/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  listSubagents: () => jsonFetch<{ jobs: BackgroundJob[] }>('/api/subagents'),
-  spawnSubagent: (title: string, prompt: string, role_id = '') =>
-    jsonFetch<BackgroundJob>('/api/subagents', { method: 'POST', body: JSON.stringify({ title, prompt, role_id }) }),
+  listSubagents: (sessionId = '') =>
+    jsonFetch<{ tasks: SubagentTask[] }>(
+      `/api/subagents${sessionId ? '?session_id=' + encodeURIComponent(sessionId) : ''}`,
+    ),
+  cancelSubagent: (id: string) =>
+    jsonFetch<{ cancelled: string; status: string }>(
+      `/api/subagents/${encodeURIComponent(id)}/cancel`,
+      { method: 'POST' },
+    ),
 
   exportConfig: (includeSecrets: boolean) =>
     jsonFetch<{ bundle: string; roles_count: number }>(`/api/config/export?include_secrets=${includeSecrets ? '1' : '0'}`),

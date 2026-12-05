@@ -11,7 +11,8 @@ suite "Cathedral.Core.Router" {
       name = "plan"
       provider = "opencode-go"
       model = "ds4.1-flash"
-      system_prompt = "plan carefully"
+      thinking = Some "high"
+      policy_overrides = []
     }
     let store =
       Layer.succeed Router.RoleStore {

@@ -33,15 +33,19 @@ jsonpath "$.roles" count == 0
 POST {{host}}/api/roles
 {
   "name": "smol",
-  "provider": "opencode-go",
-  "model": "ds4.1-flash",
-  "system_prompt": "Be concise."
+  "provider": "fake",
+  "model": "fake-default",
+  "thinking": "high",
+  "policy_overrides": [{ "effect": "shell", "level": "deny" }]
 }
 HTTP 201
 [Captures]
 role_id: jsonpath "$.id"
 [Asserts]
 jsonpath "$.name" == "smol"
+jsonpath "$.thinking" == "high"
+jsonpath "$.policy_overrides[0].effect" == "shell"
+jsonpath "$.policy_overrides[0].level" == "deny"
 
 # 5. A chat starts without a model when no default is configured
 POST {{host}}/api/sessions
@@ -290,12 +294,15 @@ HTTP 200
 
 POST {{host}}/api/subagents
 {
-  "title": "bg-worker",
+  "session_id": "{{session_id}}",
+  "role_id": "{{role_id}}",
   "prompt": "audit flick modules"
 }
 HTTP 201
 [Asserts]
-jsonpath "$.kind" == "subagent"
+jsonpath "$.session_id" == "{{session_id}}"
+jsonpath "$.role_snapshot.name" == "smol"
+jsonpath "$.role_snapshot.thinking" == "high"
 
 # 13. Secret vault security: save encrypted key, verify masked hint only, then clear
 POST {{host}}/api/settings

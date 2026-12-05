@@ -2,12 +2,32 @@
 
 export type ProviderKind = 'opencode-go' | 'openai-codex' | 'agy-acp' | 'fake';
 
+export interface RoleOverride {
+  effect: string;
+  level: string;
+}
+
 export interface Role {
   id: string;
   name: string;
   provider: string;
   model: string;
-  system_prompt: string;
+  thinking?: string;
+  policy_overrides: RoleOverride[];
+}
+
+export type SubagentStatus = 'running' | 'done' | 'failed' | 'cancelled';
+
+export interface SubagentTask {
+  id: string;
+  session_id: string;
+  role_snapshot: Role;
+  prompt: string;
+  status: SubagentStatus;
+  result_text: string;
+  error_text: string;
+  created_at: string;
+  finished_at: string;
 }
 
 export interface ThinkingChoice {
@@ -233,7 +253,7 @@ export interface BackgroundJob {
 }
 
 export interface WsEvent {
-  type: 'connected' | 'thinking_delta' | 'token_delta' | 'turn_done' | 'turn_cancelled' | 'approval_requested' | 'approval_resolved' | 'tool_started' | 'tool_finished' | 'job_updated' | 'context_compacted';
+  type: 'connected' | 'thinking_delta' | 'token_delta' | 'turn_done' | 'turn_cancelled' | 'approval_requested' | 'approval_resolved' | 'tool_started' | 'tool_finished' | 'job_updated' | 'context_compacted' | 'subagent_started' | 'subagent_updated' | 'subagent_finished';
   session_id?: string;
   message_id?: string;
   delta?: string;
@@ -248,6 +268,7 @@ export interface WsEvent {
   id?: string;
   allow?: boolean;
   job?: BackgroundJob;
+  task?: SubagentTask;
   call_id?: string;
   tool?: string;
   detail?: string;

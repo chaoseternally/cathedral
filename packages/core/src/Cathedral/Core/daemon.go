@@ -45,12 +45,19 @@ import (
 // Data Models (aligned with packages/contract/src/Cathedral/Contract.fl)
 // ============================================================================
 
+type roleOverride struct {
+	Effect string `json:"effect"`
+	Level  string `json:"level"`
+}
+
 type roleRecord struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Provider     string `json:"provider"`
-	Model        string `json:"model"`
-	SystemPrompt string `json:"system_prompt"`
+	ID              string         `json:"id"`
+	Name            string         `json:"name"`
+	Provider        string         `json:"provider"`
+	Model           string         `json:"model"`
+	Thinking        string         `json:"thinking"`
+	PolicyOverrides []roleOverride `json:"policy_overrides"`
+	CreatedAt       string         `json:"created_at"`
 }
 
 type thinkingChoice struct {
@@ -154,6 +161,20 @@ type cronRecord struct {
 	Enabled   bool   `json:"enabled"`
 	LastRunAt string `json:"last_run_at"`
 	CreatedAt string `json:"created_at"`
+}
+
+type subagentTaskRecord struct {
+	ID                  string     `json:"id"`
+	SessionID           string     `json:"session_id"`
+	RoleSnapshot        roleRecord `json:"role_snapshot"`
+	Prompt              string     `json:"prompt"`
+	Status              string     `json:"status"`
+	ResultText          string     `json:"result_text"`
+	ErrorText           string     `json:"error_text"`
+	CreatedAt           string     `json:"created_at"`
+	FinishedAt          string     `json:"finished_at"`
+	Delivered           bool       `json:"-"`
+	NotificationPending bool       `json:"-"`
 }
 
 type jobRecord struct {
@@ -339,6 +360,8 @@ CREATE TABLE IF NOT EXISTS roles (
   provider TEXT NOT NULL,
   model TEXT NOT NULL,
   system_prompt TEXT NOT NULL DEFAULT '',
+  thinking TEXT NOT NULL DEFAULT '',
+  policy_overrides_json TEXT NOT NULL DEFAULT '[]',
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sessions (
@@ -385,6 +408,20 @@ CREATE TABLE IF NOT EXISTS jobs (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS subagent_tasks (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  role_snapshot_json TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  status TEXT NOT NULL,
+  result_text TEXT NOT NULL DEFAULT '',
+  error_text TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  finished_at TEXT NOT NULL DEFAULT '',
+  delivered INTEGER NOT NULL DEFAULT 0,
+  notification_pending INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_subagent_session ON subagent_tasks(session_id, created_at);
 CREATE TABLE IF NOT EXISTS mcp_servers (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -442,6 +479,8 @@ CREATE INDEX IF NOT EXISTS idx_projects_last_opened ON projects(last_opened_at D
 	_, _ = db.Exec("ALTER TABLE sessions ADD COLUMN model TEXT NOT NULL DEFAULT ''")
 	_, _ = db.Exec("ALTER TABLE sessions ADD COLUMN thinking_by_model_json TEXT NOT NULL DEFAULT '{}'")
 	_, _ = db.Exec("ALTER TABLE sessions ADD COLUMN acp_synced_head_id TEXT NOT NULL DEFAULT ''")
+	_, _ = db.Exec("ALTER TABLE roles ADD COLUMN thinking TEXT NOT NULL DEFAULT ''")
+	_, _ = db.Exec("ALTER TABLE roles ADD COLUMN policy_overrides_json TEXT NOT NULL DEFAULT '[]'")
 	_ = os.Chmod(dbPath, 0o600)
 	return &sqliteStore{db: db, masterKey: masterKey}, nil
 }
@@ -463,8 +502,17 @@ func (s *sqliteStore) setSessionACPID(sessionID, acpSessionID string) error {
 	return err
 }
 
+func decodeRoleOverrides(raw string) []roleOverride {
+	out := []roleOverride{}
+	raw = strings.TrimSpace(raw)
+	if raw != "" {
+		_ = json.Unmarshal([]byte(raw), &out)
+	}
+	return out
+}
+
 func (s *sqliteStore) listRoles() ([]roleRecord, error) {
-	rows, err := s.db.Query("SELECT id, name, provider, model, system_prompt FROM roles ORDER BY created_at ASC")
+	rows, err := s.db.Query("SELECT id, name, provider, model, thinking, policy_overrides_json FROM roles ORDER BY created_at ASC")
 	if err != nil {
 		return nil, err
 	}
@@ -472,9 +520,11 @@ func (s *sqliteStore) listRoles() ([]roleRecord, error) {
 	out := []roleRecord{}
 	for rows.Next() {
 		var r roleRecord
-		if err := rows.Scan(&r.ID, &r.Name, &r.Provider, &r.Model, &r.SystemPrompt); err != nil {
+		var overridesJSON string
+		if err := rows.Scan(&r.ID, &r.Name, &r.Provider, &r.Model, &r.Thinking, &overridesJSON); err != nil {
 			return nil, err
 		}
+		r.PolicyOverrides = decodeRoleOverrides(overridesJSON)
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -482,23 +532,29 @@ func (s *sqliteStore) listRoles() ([]roleRecord, error) {
 
 func (s *sqliteStore) getRole(id string) (*roleRecord, error) {
 	var r roleRecord
-	err := s.db.QueryRow("SELECT id, name, provider, model, system_prompt FROM roles WHERE id = ?", id).
-		Scan(&r.ID, &r.Name, &r.Provider, &r.Model, &r.SystemPrompt)
+	var overridesJSON string
+	err := s.db.QueryRow("SELECT id, name, provider, model, thinking, policy_overrides_json FROM roles WHERE id = ?", id).
+		Scan(&r.ID, &r.Name, &r.Provider, &r.Model, &r.Thinking, &overridesJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	r.PolicyOverrides = decodeRoleOverrides(overridesJSON)
 	return &r, nil
 }
 
 func (s *sqliteStore) upsertRole(r roleRecord) error {
 	now := time.Now().UTC().Format(time.RFC3339)
+	if r.PolicyOverrides == nil {
+		r.PolicyOverrides = []roleOverride{}
+	}
+	overrides, _ := json.Marshal(r.PolicyOverrides)
 	_, err := s.db.Exec(
-		`INSERT INTO roles(id, name, provider, model, system_prompt, created_at) VALUES(?,?,?,?,?,?)
-		 ON CONFLICT(id) DO UPDATE SET name=excluded.name, provider=excluded.provider, model=excluded.model, system_prompt=excluded.system_prompt`,
-		r.ID, r.Name, r.Provider, r.Model, r.SystemPrompt, now,
+		`INSERT INTO roles(id, name, provider, model, thinking, policy_overrides_json, created_at) VALUES(?,?,?,?,?,?,?)
+		 ON CONFLICT(id) DO UPDATE SET name=excluded.name, provider=excluded.provider, model=excluded.model, thinking=excluded.thinking, policy_overrides_json=excluded.policy_overrides_json`,
+		r.ID, r.Name, r.Provider, r.Model, r.Thinking, string(overrides), now,
 	)
 	return err
 }
@@ -928,6 +984,136 @@ func (s *sqliteStore) upsertJob(j jobRecord) error {
 	return err
 }
 
+func (s *sqliteStore) createSubagentTask(task subagentTaskRecord) error {
+	snapshot, _ := json.Marshal(task.RoleSnapshot)
+	_, err := s.db.Exec(
+		`INSERT INTO subagent_tasks(id, session_id, role_snapshot_json, prompt, status, result_text, error_text, created_at, finished_at, delivered, notification_pending)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		task.ID, task.SessionID, string(snapshot), task.Prompt, task.Status, task.ResultText, task.ErrorText, task.CreatedAt, task.FinishedAt, boolInt(task.Delivered), boolInt(task.NotificationPending),
+	)
+	return err
+}
+
+func boolInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+func (s *sqliteStore) updateSubagentTask(task subagentTaskRecord) error {
+	_, err := s.db.Exec(
+		`UPDATE subagent_tasks SET status = ?, result_text = ?, error_text = ?, finished_at = ?, delivered = ?, notification_pending = ? WHERE id = ?`,
+		task.Status, task.ResultText, task.ErrorText, task.FinishedAt, boolInt(task.Delivered), boolInt(task.NotificationPending), task.ID,
+	)
+	return err
+}
+
+func scanSubagentTask(scan func(dest ...any) error) (subagentTaskRecord, error) {
+	var task subagentTaskRecord
+	var snapshotJSON string
+	var delivered, pending int
+	err := scan(&task.ID, &task.SessionID, &snapshotJSON, &task.Prompt, &task.Status, &task.ResultText, &task.ErrorText, &task.CreatedAt, &task.FinishedAt, &delivered, &pending)
+	if err != nil {
+		return task, err
+	}
+	_ = json.Unmarshal([]byte(snapshotJSON), &task.RoleSnapshot)
+	if task.RoleSnapshot.PolicyOverrides == nil {
+		task.RoleSnapshot.PolicyOverrides = []roleOverride{}
+	}
+	task.Delivered = delivered != 0
+	task.NotificationPending = pending != 0
+	return task, nil
+}
+
+const subagentTaskColumns = "id, session_id, role_snapshot_json, prompt, status, result_text, error_text, created_at, finished_at, delivered, notification_pending"
+
+func (s *sqliteStore) getSubagentTask(id string) (*subagentTaskRecord, error) {
+	task, err := scanSubagentTask(func(dest ...any) error {
+		return s.db.QueryRow("SELECT "+subagentTaskColumns+" FROM subagent_tasks WHERE id = ?", id).Scan(dest...)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &task, nil
+}
+
+func (s *sqliteStore) listSubagentTasks(sessionID string) ([]subagentTaskRecord, error) {
+	rows, err := s.db.Query("SELECT "+subagentTaskColumns+" FROM subagent_tasks WHERE session_id = ? ORDER BY created_at ASC", sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []subagentTaskRecord{}
+	for rows.Next() {
+		task, err := scanSubagentTask(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, task)
+	}
+	return out, rows.Err()
+}
+
+func (s *sqliteStore) listAllSubagentTasks(limit int) ([]subagentTaskRecord, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := s.db.Query("SELECT "+subagentTaskColumns+" FROM subagent_tasks ORDER BY created_at DESC LIMIT ?", limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []subagentTaskRecord{}
+	for rows.Next() {
+		task, err := scanSubagentTask(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, task)
+	}
+	return out, rows.Err()
+}
+
+func (s *sqliteStore) listPendingSubagentTasks(sessionID string) ([]subagentTaskRecord, error) {
+	rows, err := s.db.Query("SELECT "+subagentTaskColumns+" FROM subagent_tasks WHERE session_id = ? AND notification_pending = 1 AND delivered = 0 ORDER BY created_at ASC", sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []subagentTaskRecord{}
+	for rows.Next() {
+		task, err := scanSubagentTask(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, task)
+	}
+	return out, rows.Err()
+}
+
+func (s *sqliteStore) markSubagentDelivered(id string) error {
+	_, err := s.db.Exec("UPDATE subagent_tasks SET delivered = 1, notification_pending = 0 WHERE id = ?", id)
+	return err
+}
+
+func (s *sqliteStore) failRunningSubagents(reason string) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err := s.db.Exec(
+		"UPDATE subagent_tasks SET status = 'failed', error_text = ?, finished_at = ?, notification_pending = 0 WHERE status = 'running'",
+		reason, now,
+	)
+	return err
+}
+
+func (s *sqliteStore) deleteSubagentTasks(sessionID string) error {
+	_, err := s.db.Exec("DELETE FROM subagent_tasks WHERE session_id = ?", sessionID)
+	return err
+}
+
 func (s *sqliteStore) listMCP() ([]mcpRecord, error) {
 	rows, err := s.db.Query("SELECT id, name, command, args_json, url FROM mcp_servers ORDER BY created_at ASC")
 	if err != nil {
@@ -1053,6 +1239,38 @@ type activeTurn struct {
 	done   chan struct{}
 }
 
+type subagentContextKey struct{}
+
+type subagentRuntime struct {
+	taskID    string
+	overrides map[string]string
+}
+
+func subagentRuntimeOf(ctx context.Context) *subagentRuntime {
+	if ctx == nil {
+		return nil
+	}
+	runtime, _ := ctx.Value(subagentContextKey{}).(*subagentRuntime)
+	return runtime
+}
+
+func setPolicyRule(pol *policyProfile, effect, level string) {
+	switch effect {
+	case "fs_read":
+		pol.FsRead = level
+	case "fs_write":
+		pol.FsWrite = level
+	case "shell":
+		pol.Shell = level
+	case "net":
+		pol.Net = level
+	case "mcp":
+		pol.Mcp = level
+	case "subagent":
+		pol.Subagent = level
+	}
+}
+
 type cathedralDaemon struct {
 	store            *sqliteStore
 	hub              *wsHub
@@ -1077,6 +1295,10 @@ type cathedralDaemon struct {
 	terminalsMu      sync.Mutex
 	terminals        map[string]*ptyTerminal
 	terminalsClosed  bool
+	subagentMu       sync.Mutex
+	subagentCancels  map[string]context.CancelFunc
+	notifyMu         sync.Mutex
+	subagentWaits    map[string]int
 }
 
 func (d *cathedralDaemon) cancelActiveTurn(sessionID string) (*activeTurn, bool) {
@@ -1327,7 +1549,79 @@ func builtInOpenAITools() []map[string]any {
 				},
 			},
 		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "subagent_spawn",
+				"description": "Start a background subagent with an existing role. Returns immediately; use subagent_wait to collect its result.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"role":   map[string]any{"type": "string", "description": "Existing role id or name."},
+						"prompt": map[string]any{"type": "string", "description": "Self-contained assignment and facts for the subagent."},
+					},
+					"required": []string{"role", "prompt"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "subagent_wait",
+				"description": "Wait for subagent tasks in this chat and return their status and last message.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"task_ids": map[string]any{"type": "string", "description": "Comma-separated task ids; empty waits for all."},
+					},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "subagent_cancel",
+				"description": "Cancel a running subagent task.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"task_id": map[string]any{"type": "string", "description": "Task id to stop."},
+					},
+					"required": []string{"task_id"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "subagent_status",
+				"description": "List recent subagent tasks of this chat with status and results.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"task_ids": map[string]any{"type": "string", "description": "Comma-separated task ids; empty lists all."},
+					},
+				},
+			},
+		},
 	}
+}
+
+func builtInOpenAIToolsFor(ctx context.Context) []map[string]any {
+	tools := builtInOpenAITools()
+	if subagentRuntimeOf(ctx) == nil {
+		return tools
+	}
+	filtered := make([]map[string]any, 0, len(tools))
+	for _, tool := range tools {
+		fn, _ := tool["function"].(map[string]any)
+		name, _ := fn["name"].(string)
+		if strings.HasPrefix(name, "subagent_") {
+			continue
+		}
+		filtered = append(filtered, tool)
+	}
+	return filtered
 }
 
 func parseToolArgs(raw string) (map[string]string, error) {
@@ -1373,7 +1667,7 @@ func (d *cathedralDaemon) streamOpenAICompatStep(
 		"messages":       msgs,
 	}
 	if includeTools {
-		payload["tools"] = builtInOpenAITools()
+		payload["tools"] = builtInOpenAIToolsFor(ctx)
 		payload["tool_choice"] = "auto"
 	}
 	if thinking != "" {
@@ -3080,6 +3374,7 @@ func (d *cathedralDaemon) handleSessionByID(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusOK, sess)
 
 	case http.MethodDelete:
+		d.cancelSubagentsForSession(sessionID)
 		if turn, ok := d.cancelActiveTurn(sessionID); ok && turn != nil {
 			select {
 			case <-turn.done:
@@ -3088,6 +3383,7 @@ func (d *cathedralDaemon) handleSessionByID(w http.ResponseWriter, r *http.Reque
 				return
 			}
 		}
+		_ = d.store.deleteSubagentTasks(sessionID)
 		d.closeACPSession(sessionID, false)
 		if err := d.store.deleteSession(sessionID); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -3210,6 +3506,7 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 		}
 		settings, _ := d.store.getSettings()
 		sysPrompt := firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"])
+		sysPrompt += d.subagentRolesSection()
 		thinkingMode := d.sessionThinking(r.Context(), sess, provider, model)
 
 		assistantID := newID("msg")
@@ -3229,6 +3526,9 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 		}()
 
 		parentID := firstNonEmpty(req.ParentID, sess.ActiveHeadID)
+		defer func() {
+			time.AfterFunc(250*time.Millisecond, func() { d.maybeDeliverSubagentResults(sessionID) })
+		}()
 		prevChain := d.activeBranchMessages(sessionID, sess.ActiveHeadID)
 		limit, limitSource := d.effectiveContextLimit(turnCtx, provider, model)
 		projected := d.estimateRequestTokens(sess, prevChain, req.Content)
@@ -5303,19 +5603,22 @@ func serveDaemon(_ *flickrt.Fiber, portVal, dbVal, staticVal, wsVal, fakeVal fli
 		fmt.Fprintf(os.Stderr, "cathedral sqlite init failed: %v\n", err)
 		os.Exit(1)
 	}
+	_ = store.failRunningSubagents("daemon restarted")
 
 	d := &cathedralDaemon{
-		store:        store,
-		hub:          newWSHub(),
-		cronSched:    cron.New(),
-		cronEntries:  map[string]cron.EntryID{},
-		approvals:    map[string]*pendingApproval{},
-		activeTurns:  map[string]*activeTurn{},
-		acpSessions:  map[string]*agyACPSession{},
-		terminals:    map[string]*ptyTerminal{},
-		staticDir:    staticDir,
-		workspaceDir: absWS,
-		fakeLLM:      fakeLLM,
+		store:           store,
+		hub:             newWSHub(),
+		cronSched:       cron.New(),
+		cronEntries:     map[string]cron.EntryID{},
+		approvals:       map[string]*pendingApproval{},
+		activeTurns:     map[string]*activeTurn{},
+		acpSessions:     map[string]*agyACPSession{},
+		terminals:       map[string]*ptyTerminal{},
+		subagentCancels: map[string]context.CancelFunc{},
+		subagentWaits:   map[string]int{},
+		staticDir:       staticDir,
+		workspaceDir:    absWS,
+		fakeLLM:         fakeLLM,
 	}
 	defer d.closeAllACPSessions()
 	d.loadAndStartCrons()
@@ -5353,6 +5656,7 @@ func serveDaemon(_ *flickrt.Fiber, portVal, dbVal, staticVal, wsVal, fakeVal fli
 	mux.HandleFunc("/api/crons", d.handleCrons)
 	mux.HandleFunc("/api/crons/", d.handleCronByID)
 	mux.HandleFunc("/api/subagents", d.handleSubagents)
+	mux.HandleFunc("/api/subagents/", d.handleSubagentByID)
 	mux.HandleFunc("/api/config/export", d.handleConfigExport)
 	mux.HandleFunc("/api/config/import", d.handleConfigImport)
 	mux.HandleFunc("/api/projects", d.handleProjects)
@@ -5435,6 +5739,17 @@ func (d *cathedralDaemon) enforcePolicy(ctx context.Context, sessionID, tool, ef
 	case "subagent":
 		rule = pol.Subagent
 	}
+	if runtime := subagentRuntimeOf(ctx); runtime != nil {
+		if level, ok := runtime.overrides[effect]; ok {
+			rule = level
+		}
+		if effect == "subagent" {
+			rule = "deny"
+		}
+		if rule == "ask" {
+			rule = "deny"
+		}
+	}
 	if rule == "allow" {
 		return nil
 	}
@@ -5496,6 +5811,12 @@ func toolEffectAndDetail(name string, args map[string]string) (string, string) {
 		return "shell", args["command"]
 	case "web_fetch":
 		return "net", args["url"]
+	case "subagent_spawn":
+		return "subagent", args["role"]
+	case "subagent_wait", "subagent_status":
+		return "subagent", args["task_ids"]
+	case "subagent_cancel":
+		return "subagent", args["task_id"]
 	default:
 		return "", ""
 	}
@@ -5509,6 +5830,13 @@ func (d *cathedralDaemon) executeToolWithCallID(ctx context.Context, sessionID, 
 	effect, detail := toolEffectAndDetail(name, args)
 	if effect == "" {
 		return "", fmt.Errorf("unknown tool: %s", name)
+	}
+	if subagentRuntimeOf(ctx) != nil && strings.HasPrefix(name, "subagent_") {
+		out := "subagents cannot spawn or control other subagents"
+		d.hub.broadcast(map[string]any{
+			"type": "tool_finished", "session_id": sessionID, "call_id": callID, "tool": name, "detail": detail, "status": "error", "output": out,
+		})
+		return out, errors.New(out)
 	}
 
 	if err := d.enforcePolicy(ctx, sessionID, name, effect, detail); err != nil {
@@ -5668,6 +5996,28 @@ func (d *cathedralDaemon) executeToolWithCallID(ctx context.Context, sessionID, 
 				out = string(b)
 			}
 		}
+
+	case "subagent_spawn":
+		task, sErr := d.spawnSubagentFromTool(ctx, sessionID, args["role"], args["prompt"])
+		if sErr != nil {
+			err = sErr
+		} else {
+			payload, _ := json.Marshal(map[string]any{
+				"task_id": task.ID,
+				"status":  task.Status,
+				"role":    task.RoleSnapshot.Name,
+			})
+			out = string(payload)
+		}
+
+	case "subagent_wait":
+		out, err = d.waitSubagentTasks(ctx, sessionID, splitCSV(args["task_ids"]), 10*time.Minute)
+
+	case "subagent_cancel":
+		out, err = d.cancelSubagentByID(ctx, sessionID, args["task_id"])
+
+	case "subagent_status":
+		out, err = d.subagentStatus(sessionID, splitCSV(args["task_ids"]))
 	}
 
 	status := "ok"
@@ -6904,6 +7254,403 @@ func (d *cathedralDaemon) handleCronByID(w http.ResponseWriter, r *http.Request)
 	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 }
 
+func splitCSV(raw string) []string {
+	out := []string{}
+	for _, part := range strings.Split(raw, ",") {
+		if text := strings.TrimSpace(part); text != "" {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
+func (d *cathedralDaemon) findRoleByIDOrName(key string) (*roleRecord, error) {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return nil, errors.New("role is required for a subagent")
+	}
+	roles, err := d.store.listRoles()
+	if err != nil {
+		return nil, err
+	}
+	for i := range roles {
+		if roles[i].ID == key {
+			return &roles[i], nil
+		}
+	}
+	for i := range roles {
+		if strings.EqualFold(roles[i].Name, key) {
+			return &roles[i], nil
+		}
+	}
+	return nil, fmt.Errorf("role not found: %s", key)
+}
+
+func (d *cathedralDaemon) resolvedRoleThinking(ctx context.Context, role roleRecord) (string, error) {
+	info, ok := d.findCatalogModel(ctx, role.Provider, role.Model)
+	if !ok {
+		return "", fmt.Errorf("model %s/%s is not available", role.Provider, role.Model)
+	}
+	mode := strings.TrimSpace(role.Thinking)
+	if mode != "" {
+		if !containsString(info.ThinkingModes, mode) {
+			return "", fmt.Errorf("thinking mode %q is not supported by %s/%s", mode, role.Provider, role.Model)
+		}
+		return mode, nil
+	}
+	if info.DefaultThinking != "" && containsString(info.ThinkingModes, info.DefaultThinking) {
+		return info.DefaultThinking, nil
+	}
+	if len(info.ThinkingModes) > 0 {
+		return info.ThinkingModes[0], nil
+	}
+	return "", nil
+}
+
+func (d *cathedralDaemon) spawnSubagentFromTool(ctx context.Context, sessionID, roleKey, prompt string) (subagentTaskRecord, error) {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return subagentTaskRecord{}, errors.New("subagent prompt is required")
+	}
+	role, err := d.findRoleByIDOrName(roleKey)
+	if err != nil {
+		return subagentTaskRecord{}, err
+	}
+	if err := d.validateSessionModel(ctx, role.Provider, role.Model); err != nil {
+		return subagentTaskRecord{}, fmt.Errorf("role %q has an invalid model: %v", role.Name, err)
+	}
+	thinking, err := d.resolvedRoleThinking(ctx, *role)
+	if err != nil {
+		return subagentTaskRecord{}, err
+	}
+	snapshot := *role
+	snapshot.Thinking = thinking
+	if snapshot.PolicyOverrides == nil {
+		snapshot.PolicyOverrides = []roleOverride{}
+	}
+	task := subagentTaskRecord{
+		ID:           newID("sub"),
+		SessionID:    sessionID,
+		RoleSnapshot: snapshot,
+		Prompt:       prompt,
+		Status:       "running",
+		ResultText:   "",
+		ErrorText:    "",
+		CreatedAt:    time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := d.store.createSubagentTask(task); err != nil {
+		return task, err
+	}
+	ctxRun, cancel := context.WithCancel(context.Background())
+	overrides := map[string]string{}
+	for _, override := range snapshot.PolicyOverrides {
+		if override.Effect != "" {
+			overrides[override.Effect] = override.Level
+		}
+	}
+	ctxRun = context.WithValue(ctxRun, subagentContextKey{}, &subagentRuntime{taskID: task.ID, overrides: overrides})
+	d.subagentMu.Lock()
+	d.subagentCancels[task.ID] = cancel
+	d.subagentMu.Unlock()
+	d.hub.broadcast(map[string]any{"type": "subagent_started", "task": task})
+	go d.runSubagentTask(ctxRun, cancel, task)
+	return task, nil
+}
+
+func (d *cathedralDaemon) runSubagentTask(ctx context.Context, cancel context.CancelFunc, task subagentTaskRecord) {
+	defer cancel()
+	settings, _ := d.store.getSettings()
+	sysPrompt := firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"])
+	role := task.RoleSnapshot
+	_, reply, _, streamErr := d.streamProvider(
+		ctx, task.ID, role.Provider, role.Model, role.Thinking, sysPrompt,
+		[]messageRecord{{Author: "user", Content: task.Prompt}},
+		nil, nil, nil,
+	)
+	now := time.Now().UTC().Format(time.RFC3339)
+	status := "done"
+	errorText := ""
+	result := reply
+	if streamErr != nil {
+		if errors.Is(streamErr, context.Canceled) || ctx.Err() != nil {
+			status = "cancelled"
+			errorText = "cancelled by user"
+		} else {
+			status = "failed"
+			errorText = streamErr.Error()
+		}
+	} else if strings.TrimSpace(result) == "" {
+		result = "(сабагент завершился без текстового ответа)"
+	}
+	task.Status = status
+	task.ResultText = result
+	task.ErrorText = errorText
+	task.FinishedAt = now
+	task.NotificationPending = !task.Delivered
+	_ = d.store.updateSubagentTask(task)
+	d.subagentMu.Lock()
+	delete(d.subagentCancels, task.ID)
+	d.subagentMu.Unlock()
+	d.hub.broadcast(map[string]any{"type": "subagent_updated", "task": task})
+	d.hub.broadcast(map[string]any{"type": "subagent_finished", "task": task})
+	d.maybeDeliverSubagentResults(task.SessionID)
+}
+
+func subagentTaskSummary(task subagentTaskRecord) string {
+	var b strings.Builder
+	b.WriteString("subagent " + task.ID + " [" + task.Status + "] role=" + task.RoleSnapshot.Name)
+	if task.ResultText != "" {
+		b.WriteString("\nresult: " + truncateRunes(task.ResultText, 8000))
+	}
+	if task.ErrorText != "" {
+		b.WriteString("\nerror: " + task.ErrorText)
+	}
+	return b.String()
+}
+
+func (d *cathedralDaemon) waitSubagentTasks(ctx context.Context, sessionID string, ids []string, timeout time.Duration) (string, error) {
+	d.notifyMu.Lock()
+	d.subagentWaits[sessionID]++
+	d.notifyMu.Unlock()
+	defer func() {
+		d.notifyMu.Lock()
+		if d.subagentWaits[sessionID] > 0 {
+			d.subagentWaits[sessionID]--
+		}
+		d.notifyMu.Unlock()
+	}()
+	deadline := time.Now().Add(timeout)
+	for {
+		tasks, err := d.store.listSubagentTasks(sessionID)
+		if err != nil {
+			return "", err
+		}
+		selected := []subagentTaskRecord{}
+		wanted := map[string]bool{}
+		for _, id := range ids {
+			wanted[id] = true
+		}
+		for _, task := range tasks {
+			if len(ids) > 0 {
+				if wanted[task.ID] {
+					selected = append(selected, task)
+				}
+				continue
+			}
+			if task.Status == "running" || task.NotificationPending {
+				selected = append(selected, task)
+			}
+		}
+		allDone := len(selected) > 0
+		for _, task := range selected {
+			if task.Status == "running" {
+				allDone = false
+				break
+			}
+		}
+		if allDone {
+			parts := []string{}
+			for _, task := range selected {
+				parts = append(parts, subagentTaskSummary(task))
+				if task.Status != "running" {
+					_ = d.store.markSubagentDelivered(task.ID)
+				}
+			}
+			return strings.Join(parts, "\n\n"), nil
+		}
+		if len(selected) == 0 {
+			return "no pending subagent tasks", nil
+		}
+		if time.Now().After(deadline) {
+			return "", errors.New("timed out waiting for subagent tasks")
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+}
+
+func (d *cathedralDaemon) subagentStatus(sessionID string, ids []string) (string, error) {
+	tasks, err := d.store.listSubagentTasks(sessionID)
+	if err != nil {
+		return "", err
+	}
+	wanted := map[string]bool{}
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	parts := []string{}
+	for _, task := range tasks {
+		if len(ids) > 0 && !wanted[task.ID] {
+			continue
+		}
+		parts = append(parts, subagentTaskSummary(task))
+		if task.Status != "running" {
+			_ = d.store.markSubagentDelivered(task.ID)
+		}
+	}
+	if len(parts) == 0 {
+		return "no subagent tasks", nil
+	}
+	return strings.Join(parts, "\n\n"), nil
+}
+
+func (d *cathedralDaemon) cancelSubagentByID(ctx context.Context, sessionID, taskID string) (string, error) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return "", errors.New("task_id is required")
+	}
+	task, err := d.store.getSubagentTask(taskID)
+	if err != nil || task == nil || task.SessionID != sessionID {
+		return "", fmt.Errorf("subagent task not found: %s", taskID)
+	}
+	if task.Status != "running" {
+		return "subagent " + task.ID + " is already " + task.Status, nil
+	}
+	d.subagentMu.Lock()
+	cancel := d.subagentCancels[taskID]
+	d.subagentMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return "cancel requested for subagent " + taskID, nil
+}
+
+// maybeDeliverSubagentResults opens one combined turn with every pending
+// result, but only when the chat has no active turn. A wait/status call already
+// marks results delivered, so no duplicate turn is started for them.
+func (d *cathedralDaemon) maybeDeliverSubagentResults(sessionID string) {
+	d.notifyMu.Lock()
+	defer d.notifyMu.Unlock()
+	if d.subagentWaits[sessionID] > 0 {
+		return
+	}
+	d.turnsMu.Lock()
+	_, active := d.activeTurns[sessionID]
+	d.turnsMu.Unlock()
+	if active {
+		return
+	}
+	tasks, err := d.store.listPendingSubagentTasks(sessionID)
+	if err != nil || len(tasks) == 0 {
+		return
+	}
+	turnCtx, cancel := context.WithCancel(context.Background())
+	turn := &activeTurn{id: newID("msg"), cancel: cancel, done: make(chan struct{})}
+	d.turnsMu.Lock()
+	if _, active := d.activeTurns[sessionID]; active {
+		d.turnsMu.Unlock()
+		cancel()
+		return
+	}
+	d.activeTurns[sessionID] = turn
+	d.turnsMu.Unlock()
+	for _, task := range tasks {
+		_ = d.store.markSubagentDelivered(task.ID)
+		task.Delivered = true
+		task.NotificationPending = false
+	}
+	go d.runSubagentNotificationTurn(turnCtx, turn, sessionID, tasks)
+}
+
+func (d *cathedralDaemon) runSubagentNotificationTurn(ctx context.Context, turn *activeTurn, sessionID string, tasks []subagentTaskRecord) {
+	defer func() {
+		turn.cancel()
+		d.turnsMu.Lock()
+		if d.activeTurns[sessionID] == turn {
+			delete(d.activeTurns, sessionID)
+		}
+		d.turnsMu.Unlock()
+		close(turn.done)
+	}()
+	sess, err := d.store.getSession(sessionID)
+	if err != nil || sess == nil {
+		return
+	}
+	if err := d.validateSessionModel(ctx, sess.Provider, sess.Model); err != nil {
+		_ = d.store.insertMessage(messageRecord{
+			ID: newID("msg"), SessionID: sessionID, ParentID: sess.ActiveHeadID,
+			Author: "error", Content: "Не удалось доставить результаты сабагентов: " + err.Error(),
+			CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		})
+		return
+	}
+	var content strings.Builder
+	content.WriteString("Результаты сабагентов (забери их и продолжи работу):\n")
+	for _, task := range tasks {
+		content.WriteString("\n— " + subagentTaskSummary(task) + "\n")
+	}
+	settings, _ := d.store.getSettings()
+	sysPrompt := firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"])
+	thinking := d.sessionThinking(ctx, sess, sess.Provider, sess.Model)
+	parentID := sess.ActiveHeadID
+	userMsg := messageRecord{
+		ID: newID("msg"), SessionID: sessionID, ParentID: parentID,
+		Author: "user", Content: content.String(), CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := d.store.insertMessage(userMsg); err != nil {
+		return
+	}
+	chain := d.activeBranchMessages(sessionID, userMsg.ID)
+	compaction, history := d.compactionView(sessionID, chain)
+	sysPrompt = systemPromptWithSummary(sysPrompt, compaction.Summary)
+	_, reply, _, streamErr := d.streamProvider(
+		ctx, sessionID, sess.Provider, sess.Model, thinking, sysPrompt, history,
+		nil,
+		func(delta string) {
+			d.hub.broadcast(map[string]any{"type": "thinking_delta", "session_id": sessionID, "message_id": turn.id, "delta": delta})
+		},
+		func(delta string) {
+			d.hub.broadcast(map[string]any{"type": "token_delta", "session_id": sessionID, "message_id": turn.id, "delta": delta})
+		},
+	)
+	author := "assistant"
+	text := reply
+	if streamErr != nil {
+		author = "error"
+		text = "Ошибка доставки результатов сабагентов: " + streamErr.Error()
+	}
+	assistant := messageRecord{
+		ID: turn.id, SessionID: sessionID, ParentID: userMsg.ID, Author: author,
+		Model: sess.Model, Content: text, CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	_ = d.store.insertMessage(assistant)
+	if author == "assistant" {
+		_ = d.store.setSessionHead(sessionID, assistant.ID)
+	}
+	d.hub.broadcast(map[string]any{"type": "turn_done", "session_id": sessionID, "cancelled": false, "message": assistant})
+}
+
+func (d *cathedralDaemon) cancelSubagentsForSession(sessionID string) {
+	tasks, _ := d.store.listSubagentTasks(sessionID)
+	for _, task := range tasks {
+		if task.Status != "running" {
+			continue
+		}
+		d.subagentMu.Lock()
+		cancel := d.subagentCancels[task.ID]
+		d.subagentMu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+	}
+}
+
+func (d *cathedralDaemon) subagentRolesSection() string {
+	roles, _ := d.store.listRoles()
+	if len(roles) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\nДоступные роли сабагентов (используй subagent_spawn с существующей ролью):")
+	for _, role := range roles {
+		b.WriteString("\n- id=" + role.ID + " name=" + role.Name + " provider=" + role.Provider + " model=" + role.Model)
+	}
+	return b.String()
+}
+
 func (d *cathedralDaemon) spawnBackgroundJob(kind, title, prompt, roleID string) jobRecord {
 	now := time.Now().UTC().Format(time.RFC3339)
 	job := jobRecord{
@@ -6918,16 +7665,15 @@ func (d *cathedralDaemon) spawnBackgroundJob(kind, title, prompt, roleID string)
 	d.hub.broadcast(map[string]any{"type": "job_updated", "job": job})
 
 	go func() {
-		provider, model, sys := "", "", ""
-		if d.fakeLLM {
-			provider, model = "fake", "fake-default"
-		}
+		provider, model, thinking := "fake", "fake-default", ""
+		settings, _ := d.store.getSettings()
+		sys := firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"])
 		if roleID != "" {
 			if r, _ := d.store.getRole(roleID); r != nil {
-				provider, model, sys = r.Provider, r.Model, r.SystemPrompt
+				provider, model, thinking = r.Provider, r.Model, r.Thinking
 			}
 		}
-		_, out, _, err := d.streamProvider(context.Background(), job.ID, provider, model, "", sys, []messageRecord{{Author: "user", Content: prompt}}, nil, nil, nil)
+		_, out, _, err := d.streamProvider(context.Background(), job.ID, provider, model, thinking, sys, []messageRecord{{Author: "user", Content: prompt}}, nil, nil, nil)
 		if err != nil {
 			job.Status = "failed"
 			job.Output = err.Error()
@@ -6945,27 +7691,82 @@ func (d *cathedralDaemon) spawnBackgroundJob(kind, title, prompt, roleID string)
 func (d *cathedralDaemon) handleSubagents(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		jobs, err := d.store.listJobs()
+		sessionID := strings.TrimSpace(r.URL.Query().Get("session_id"))
+		var (
+			tasks []subagentTaskRecord
+			err   error
+		)
+		if sessionID != "" {
+			tasks, err = d.store.listSubagentTasks(sessionID)
+		} else {
+			tasks, err = d.store.listAllSubagentTasks(200)
+		}
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"jobs": jobs})
+		writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
 	case http.MethodPost:
 		var req struct {
-			Title  string `json:"title"`
-			Prompt string `json:"prompt"`
-			RoleID string `json:"role_id"`
+			SessionID string `json:"session_id"`
+			Prompt    string `json:"prompt"`
+			RoleID    string `json:"role_id"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Prompt) == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "prompt is required"})
 			return
 		}
-		job := d.spawnBackgroundJob("subagent", firstNonEmpty(req.Title, "Subagent"), req.Prompt, req.RoleID)
-		writeJSON(w, http.StatusCreated, job)
+		if strings.TrimSpace(req.SessionID) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "session_id is required"})
+			return
+		}
+		task, err := d.spawnSubagentFromTool(r.Context(), req.SessionID, req.RoleID, req.Prompt)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusCreated, task)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (d *cathedralDaemon) handleSubagentByID(w http.ResponseWriter, r *http.Request) {
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/subagents/"), "/")
+	parts := strings.Split(rest, "/")
+	id := parts[0]
+	if id == "" {
+		http.NotFound(w, r)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "cancel" {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		task, err := d.store.getSubagentTask(id)
+		if err != nil || task == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "task not found"})
+			return
+		}
+		out, cErr := d.cancelSubagentByID(r.Context(), task.SessionID, id)
+		if cErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": cErr.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"cancelled": id, "status": out})
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	task, err := d.store.getSubagentTask(id)
+	if err != nil || task == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "task not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, task)
 }
 
 func (d *cathedralDaemon) handleSettings(w http.ResponseWriter, r *http.Request) {

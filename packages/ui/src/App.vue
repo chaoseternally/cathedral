@@ -31,6 +31,7 @@ import type {
   Session,
   SkillMeta,
   StreamState,
+  SubagentTask,
   TreeNode,
 } from './types';
 
@@ -138,6 +139,7 @@ const skills = ref<SkillMeta[]>([]);
 const mcpServers = ref<McpServer[]>([]);
 const crons = ref<CronJob[]>([]);
 const jobs = ref<BackgroundJob[]>([]);
+const subagentTasks = ref<SubagentTask[]>([]);
 const branchNodes = ref<MessageNode[]>([]);
 const activeBranchHead = ref('');
 const activeBranchSessionId = ref('');
@@ -359,7 +361,7 @@ const providerStatusMsg = ref('');
 const newCronName = ref('');
 const newCronSched = ref('0 3 * * *');
 const newCronPrompt = ref('');
-const newSubagentPrompt = ref('');
+const newRoleThinking = ref('');
 const compactionConfig = ref<CompactionConfig>({
   limit_tokens: 128000,
   autocompact_ratio: 0.8,
@@ -605,7 +607,7 @@ async function loadBootstrap() {
   skills.value = skRes.skills;
   mcpServers.value = mcpRes.servers;
   crons.value = crRes.crons;
-  jobs.value = jRes.jobs;
+  subagentTasks.value = jRes.tasks || [];
   pendingApprovals.value = apRes.approvals;
   projects.value = prRes.projects;
 
@@ -982,6 +984,7 @@ watch(
 async function openChatTab(s: Session) {
   openTab({ id: 'chat:' + s.id, kind: 'chat', title: s.title, sessionId: s.id });
   activeBranchSessionId.value = s.id;
+  void refreshSubagentTasks(s.id);
   const [mRes] = await Promise.all([api.listMessages(s.id), refreshSessionContext(s.id)]);
   messagesBySession.value[s.id] = mRes.messages;
 }
@@ -1061,6 +1064,7 @@ async function removeSession(s: Session) {
   delete contextBySession.value[s.id];
   contextRequests.delete(s.id);
   delete streamingBySession.value[s.id];
+  subagentTasks.value = subagentTasks.value.filter((task) => task.session_id !== s.id);
   closeTabsForSession(s.id);
   if (sessions.value.length === 0) {
     const created = await api.createSession('Новая сессия');
@@ -1152,11 +1156,30 @@ async function removeCron(id: string) {
   crons.value = crons.value.filter((c) => c.id !== id);
 }
 
-async function spawnSubagent() {
-  if (!newSubagentPrompt.value.trim()) return;
-  const j = await api.spawnSubagent('subagent', newSubagentPrompt.value.trim());
-  jobs.value.unshift(j);
-  newSubagentPrompt.value = '';
+async function refreshSubagentTasks(sessionId = '') {
+  try {
+    const res = await api.listSubagents(sessionId);
+    subagentTasks.value = sessionId
+      ? [...res.tasks, ...subagentTasks.value.filter((task) => task.session_id !== sessionId)]
+      : res.tasks;
+  } catch {
+    // task list is best-effort; WS events keep it fresh
+  }
+}
+
+function applySubagentTask(task: SubagentTask) {
+  const index = subagentTasks.value.findIndex((item) => item.id === task.id);
+  if (index === -1) subagentTasks.value = [task, ...subagentTasks.value];
+  else subagentTasks.value[index] = task;
+}
+
+async function cancelSubagentTask(id: string) {
+  try {
+    await api.cancelSubagent(id);
+    showNotice('Остановка сабагента запрошена');
+  } catch (err) {
+    showNotice('Не удалось остановить сабагента: ' + errorMessage(err));
+  }
 }
 
 async function createNewChat() {
@@ -1614,11 +1637,13 @@ async function addRole() {
     name: newRoleName.value.trim(),
     provider: newRoleProvider.value,
     model: newRoleModel.value.trim(),
-    system_prompt: '',
+    thinking: newRoleThinking.value.trim() || undefined,
+    policy_overrides: [],
   });
   roles.value.push(created);
   newRoleName.value = '';
   newRoleModel.value = '';
+  newRoleThinking.value = '';
 }
 
 async function removeRole(id: string) {
@@ -1731,6 +1756,11 @@ onMounted(() => {
       const idx = jobs.value.findIndex((j) => j.id === ev.job!.id);
       if (idx === -1) jobs.value.unshift(ev.job);
       else jobs.value[idx] = ev.job;
+    } else if (
+      (ev.type === 'subagent_started' || ev.type === 'subagent_updated' || ev.type === 'subagent_finished') &&
+      ev.task
+    ) {
+      applySubagentTask(ev.task);
     } else if (ev.type === 'context_compacted' && ev.session_id) {
       const sessionId = ev.session_id;
       api.listMessages(sessionId)
@@ -2025,14 +2055,14 @@ const gridCols = computed(() =>
               </template>
             </template>
             <template v-else>
-              <div class="sec-row"><span>Сабагенты</span><span class="mono">{{ jobs.length }}</span></div>
-              <div style="display:flex;gap:4px;padding:0 4px 8px">
-                <input v-model="newSubagentPrompt" placeholder="Задача сабагенту..." class="model-select" style="flex:1;min-width:0" @keydown.enter="spawnSubagent" />
-                <button type="button" class="btn btn-primary" style="height:24px;padding:0 7px" @click="spawnSubagent">+</button>
-              </div>
-              <div v-for="j in jobs" :key="j.id" class="list-item">
-                <span class="item-left"><span class="dot" :class="{ warn: j.status === 'running' }" /><span class="item-label mono">{{ j.title }}</span></span>
-                <span class="item-meta mono">{{ j.status }}</span>
+              <div class="sec-row"><span>Сабагенты</span><span class="mono">{{ subagentTasks.length }}</span></div>
+              <div v-if="!subagentTasks.length" class="git-empty-note">Запускаются основным агентом через role-based tool.</div>
+              <div v-for="task in subagentTasks" :key="task.id" class="list-item">
+                <span class="item-left">
+                  <span class="dot" :class="{ warn: task.status === 'running', err: task.status === 'failed' }" />
+                  <span class="item-label mono">{{ task.role_snapshot?.name || 'role' }} · {{ task.status }}</span>
+                </span>
+                <button v-if="task.status === 'running'" type="button" class="git-action" title="Остановить сабагента" @click="cancelSubagentTask(task.id)">Стоп</button>
               </div>
               <div class="sec-row" style="margin-top:8px"><span>Кроны</span><span class="mono">{{ crons.length }}</span></div>
               <div style="display:flex;flex-direction:column;gap:4px;padding:0 4px 8px">
@@ -2074,6 +2104,7 @@ const gridCols = computed(() =>
           :full-diff-error="fullDiffError"
           :full-diff-truncated="fullDiffTruncated"
           :diff-comments="diffComments"
+          :subagent-tasks="subagentTasks"
           :project-id="activeProject?.id || ''"
           :default-chat-session-id="defaultChatSessionId"
           :drafts="draftsBySession"
@@ -2099,6 +2130,7 @@ const gridCols = computed(() =>
           @update-diff-comment="updateDiffComment"
           @delete-diff-comment="deleteDiffComment"
           @send-diff-comments="sendDiffComments"
+          @cancel-subagent="cancelSubagentTask"
           @open-branches="openBranchesModal"
           @fork-message="forkMessage"
         />
@@ -2285,11 +2317,12 @@ const gridCols = computed(() =>
                   <option value="agy-acp">agy-acp</option>
                 </select>
                 <input v-model="newRoleModel" placeholder="ID модели" class="cat-input mono" style="flex:1;min-width:110px" />
+                <input v-model="newRoleThinking" placeholder="thinking (опц.)" class="cat-input mono" style="width:100px" />
                 <button type="button" class="btn btn-primary" @click="addRole">+</button>
               </div>
               <div v-if="!roles.length" class="provider-sub">Ролей пока нет.</div>
               <div v-for="r in roles" :key="r.id" class="provider-card" style="flex-direction:row;align-items:center;justify-content:space-between">
-                <div class="mono" style="font-size:12px"><strong>{{ r.name }}</strong> · {{ r.provider }} / {{ r.model }}</div>
+                <div class="mono" style="font-size:12px"><strong>{{ r.name }}</strong> · {{ r.provider }} / {{ r.model }}<template v-if="r.thinking"> · thinking={{ r.thinking }}</template></div>
                 <button type="button" class="btn btn-err" style="height:24px" @click="removeRole(r.id)">Удалить</button>
               </div>
             </template>

@@ -43,3 +43,19 @@ let enforce profile eff detail =
   else
     let err : Result PermissionDenied Unit = Err (PermissionDenied "denied by policy: \{detail}")
     err?
+
+/// Enforces a policy for a subagent: only explicit `allow` rules apply.
+/// `ask` is treated as `deny` (no interactive approvals) and nested subagents
+/// are always forbidden, even if the profile says allow.
+enforce_subagent :
+  Contract.PolicyProfile -> Contract.EffectKind -> String ->{; PermissionDenied} Unit
+let enforce_subagent profile eff detail =
+  if eff == Contract.Subagent then
+    let err : Result PermissionDenied Unit =
+      Err (PermissionDenied "subagents cannot spawn subagents: \{detail}")
+    err?
+  else if rule_for profile eff == "allow" then
+    ()
+  else
+    let err : Result PermissionDenied Unit = Err (PermissionDenied "denied for subagent: \{detail}")
+    err?
