@@ -4,6 +4,7 @@
 module Cathedral.Core.Context exposing (..)
 
 import Bytes
+import Cathedral.Core.Chain as Chain
 
 /// Returns True when the active branch is large enough to compact:
 /// at least 4 messages and total tokens >= limit * ratio_percent / 100.
@@ -310,23 +311,11 @@ type alias SessionContextData = {
   usage : ContextUsage
 }
 
-chain_step : List ContextMessage -> String -> List ContextMessage -> List ContextMessage
-let rec chain_step all current acc =
-  if current == "" then
-    acc
-  else
-    match List.find (_.message_id == current) all with
-    | None -> acc
-    | Some message ->
-      if List.any (_.message_id == message.message_id) acc then
-        acc
-      else
-        chain_step all message.parent_id (List.append [message] acc)
-
 /// The messages the model receives for this head, root first. An empty head
 /// means the session has no tree yet and every stored message is active.
 active_chain : String -> List ContextMessage -> List ContextMessage
-let active_chain head_id all = if head_id == "" then all else chain_step all head_id []
+let active_chain head_id all =
+  if head_id == "" then all else Chain.chain .message_id .parent_id all head_id
 
 type alias CompactionView = { summary : String; count : Int }
 

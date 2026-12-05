@@ -1,0 +1,21 @@
+/// Walks parent links from one node to the root of a tree-shaped list.
+/// Shared by SessionTree (message rows) and Context (context messages).
+module Cathedral.Core.Chain exposing (chain)
+
+chain_step : (a -> String) -> (a -> String) -> List a -> String -> List a -> List a
+let rec chain_step id_of parent_of all current acc =
+  if current == "" then
+    acc
+  else
+    match List.find (fun node -> id_of node == current) all with
+    | None -> acc
+    | Some node ->
+      if List.any (fun seen -> id_of seen == current) acc then
+        acc
+      else
+        chain_step id_of parent_of all (parent_of node) (List.append [node] acc)
+
+/// The nodes from the root to `target`, using the given id and parent
+/// accessors. An empty target, a missing node and a repeated id end the walk.
+chain : (a -> String) -> (a -> String) -> List a -> String -> List a
+let chain id_of parent_of all target = chain_step id_of parent_of all target []

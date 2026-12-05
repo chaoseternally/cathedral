@@ -15,6 +15,7 @@ module Cathedral.Core.Http exposing (
   with_cache_control,
   method_not_allowed,
   valid,
+  require_json_fields,
   pairs,
   flatten_pairs,
   param,
@@ -28,6 +29,7 @@ import Codec
 import Json
 import Schema
 import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
 
 encode : Schema a -> a -> String
 let encode schema value =
@@ -142,18 +144,21 @@ let decode schema raw =
   |> Result.bind (Codec.decode_result (Codec.json schema))
   |> Result.to_option
 
-/// The flat `[key, value, key, value, …]` list from `Ffi.json_object`.
-pairs_from : Int -> List String -> List (String, String)
-let rec pairs_from index flat =
-  match List.get index flat with
-  | None -> []
-  | Some key ->
-    match List.get (index + 1) flat with
-    | None -> []
-    | Some value -> List.append [(key, value)] (pairs_from (index + 2) flat)
-
+/// The flat `[key, value, key, value, …]` list from `Ffi.json_object`, in one
+/// linear pass over the raw object.
 pairs : List String -> List (String, String)
-let pairs flat = pairs_from 0 flat
+let pairs flat =
+  List.range 0 (List.length flat / 2)
+  |> List.filter_map (fun index ->
+    match (List.get (index * 2) flat, List.get (index * 2 + 1) flat) with
+    | (Some key, Some value) -> Some (key, value)
+    | _ -> None
+  )
+
+/// The fields of a request body, or `Err` when the body is not a JSON object.
+require_json_fields : Contract.HttpRequest -> Result String (List (String, String))
+let require_json_fields request =
+  if valid request.body then Ok (pairs (Ffi.json_object request.body)) else Err "invalid json"
 
 /// The inverse of `pairs`: the flat `[key, value, key, value, …]` list that
 /// the FFI transports expect.

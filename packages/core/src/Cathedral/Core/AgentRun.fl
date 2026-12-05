@@ -1,8 +1,19 @@
 /// Executable agentic turn: one provider step at a time, Policy decisions and
 /// tool execution between steps, bounded step count. Streaming and transport
 /// live in Ffi; everything that decides what happens next lives here.
-module Cathedral.Core.AgentRun exposing (RunInput, TurnRun, run, run_one, slash, thinking_for)
+module Cathedral.Core.AgentRun exposing (
+  Acc,
+  RunInput,
+  TurnOutcome(..),
+  TurnRun,
+  run,
+  run_one,
+  slash,
+  thinking_for,
+)
 
+import Cathedral.Contract as Contract
+import Cathedral.Core.AgentLoop as AgentLoop
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Policy as Policy
@@ -20,15 +31,7 @@ type alias RunInput = {
   max_steps : Int
 }
 
-type alias TurnRun = {
-  thinking : String
-  content : String
-  logs : List Ffi.ToolCallData
-  cancelled : Bool
-  message : String
-  input_tokens : Int
-  output_tokens : Int
-}
+type alias TurnRun = { outcome : TurnOutcome }
 
 type alias Acc = {
   thinking : String
@@ -38,11 +41,8 @@ type alias Acc = {
   output_tokens : Int
 }
 
-type alias Done = {
-  acc : Acc
-  cancelled : Bool
-  message : String
-}
+/// How a turn ended; the payload is always the work done up to that point.
+type TurnOutcome = Completed Acc | Cancelled Acc | Failed Acc String
 
 type alias Slash = { tool : String; args : List (String, String) }
 
@@ -71,7 +71,6 @@ let truncate_output output =
 
 run_one : RunInput -> String -> String -> String -> List (String, String) -> Ffi.ToolCallData
 let run_one input call_id tool arguments args =
-  let effect = Policy.tool_effect tool
   let detail = Policy.tool_detail tool args
   let finish status output =
     ({
@@ -79,10 +78,10 @@ let run_one input call_id tool arguments args =
       tool = tool
       detail = detail
       arguments = arguments
-      status = status
+      status = Contract.ToolStatus.value status
       output = truncate_output output
     })
-  let run_tool () =
+  let run_tool effect =
     let result =
       Ffi.execute_tool
         input.daemon
@@ -90,76 +89,79 @@ let run_one input call_id tool arguments args =
         call_id
         tool
         (Http.flatten_pairs args)
-        effect
+        (Policy.effect_name effect)
         detail
     finish
-      (if result.ok then "ok" else "error")
+      (if result.ok then Contract.ToolOk else Contract.ToolError)
       (if result.ok then result.output else result.message)
-  let deny output =
-    let _ = Ffi.log_tool input.daemon input.session_id tool effect detail output "denied"
+  let deny effect output =
+    let _ =
+      Ffi.log_tool
+        input.daemon
+        input.session_id
+        tool
+        (Policy.effect_name effect)
+        detail
+        output
+        (Contract.ToolStatus.value Contract.ToolDenied)
     let _ = Ffi.broadcast_tool_error input.daemon input.session_id call_id tool detail output
-    finish "error" output
-  let approve () =
-    match Ffi.request_approval input.daemon input.session_id tool effect detail with
-    | Ok true -> run_tool ()
-    | Ok false -> deny "rejected by user: \{detail}"
+    finish Contract.ToolError output
+  let approve effect =
+    let wire = Policy.effect_name effect
+    match Ffi.request_approval input.daemon input.session_id tool wire detail with
+    | Ok true -> run_tool effect
+    | Ok false -> deny effect "rejected by user: \{detail}"
     | Err message ->
       let _ = Ffi.broadcast_tool_error input.daemon input.session_id call_id tool detail message
-      finish "error" message
-  match effect with
-  | "" ->
+      finish Contract.ToolError message
+  match Policy.tool_effect tool with
+  | None ->
     let output = "unknown tool: \{tool}"
     let _ = Ffi.broadcast_tool_error input.daemon input.session_id call_id tool detail output
-    finish "error" output
-  | _ ->
+    finish Contract.ToolError output
+  | Some effect ->
     match Policy.decide_tool ({ effect = effect; override = None; is_subagent = false }) with
-    | Policy.Allowed -> run_tool ()
-    | Policy.Asked -> approve ()
-    | Policy.Denied -> deny "denied by policy (\{effect}): \{detail}"
+    | Policy.Allowed -> run_tool effect
+    | Policy.Asked -> approve effect
+    | Policy.Denied -> deny effect "denied by policy (\{Policy.effect_name effect}): \{detail}"
 
 type alias CallsState = { logs : List Ffi.ToolCallData; cancelled : Bool }
 
-run_calls : RunInput -> List Ffi.LlmToolCall -> CallsState
+run_call : RunInput -> Ffi.LlmToolCall ->{} Option Ffi.ToolCallData
+let run_call input call =
+  if Ffi.turn_cancelled input.daemon input.session_id then
+    None
+  else
+    match Ffi.parse_tool_args call.arguments with
+    | Err message ->
+      let output = "invalid tool arguments JSON: \{message}"
+      let _ =
+        Ffi.broadcast_tool_error
+          input.daemon
+          input.session_id
+          call.id
+          call.name
+          call.arguments
+          output
+      Some
+        ({
+          call_id = call.id
+          tool = call.name
+          detail = call.arguments
+          arguments = call.arguments
+          status = Contract.ToolStatus.value Contract.ToolError
+          output = truncate_output output
+        })
+    | Ok flat -> Some (run_one input call.id call.name call.arguments (Http.pairs flat))
+
+/// Every call runs until the turn is cancelled, so the log list is built in
+/// one traversal instead of re-appending to it after each call.
+run_calls : RunInput -> List Ffi.LlmToolCall ->{} CallsState
 let run_calls input calls =
-  List.fold_left
-    (fun state call ->
-      if state.cancelled then
-        state
-      else
-        match Ffi.parse_tool_args call.arguments with
-        | Err message ->
-          let output = "invalid tool arguments JSON: \{message}"
-          let _ =
-            Ffi.broadcast_tool_error
-              input.daemon
-              input.session_id
-              call.id
-              call.name
-              call.arguments
-              output
-          ({
-            logs =
-              List.append state.logs [
-                ({
-                  call_id = call.id
-                  tool = call.name
-                  detail = call.arguments
-                  arguments = call.arguments
-                  status = "error"
-                  output = truncate_output output
-                }),
-              ]
-            cancelled = Ffi.turn_cancelled input.daemon input.session_id
-          })
-        | Ok flat ->
-          let log = run_one input call.id call.name call.arguments (Http.pairs flat)
-          ({
-            logs = List.append state.logs [log]
-            cancelled = Ffi.turn_cancelled input.daemon input.session_id
-          })
-    )
-    ({ logs = []; cancelled = false })
-    calls
+  ({
+    logs = List.get_somes (List.map_effect (run_call input) calls)
+    cancelled = Ffi.turn_cancelled input.daemon input.session_id
+  })
 
 step_message : RunInput -> Ffi.LlmStepResult -> List Ffi.ToolCallData -> Ffi.MessageData
 let step_message input step logs =
@@ -175,8 +177,10 @@ let step_message input step logs =
     created_at = ""
   })
 
-loop : RunInput -> List Ffi.MessageData -> Int -> Acc -> Done
-let rec loop input transcript step_index acc =
+type alias LoopState = { transcript : List Ffi.MessageData; acc : Acc }
+
+loop_step : RunInput -> Int -> LoopState ->{} AgentLoop.LoopStep LoopState TurnOutcome
+let loop_step input step_index state =
   let with_tools = step_index < input.max_steps
   let step =
     Ffi.llm_step
@@ -188,14 +192,14 @@ let rec loop input transcript step_index acc =
       input.thinking
       input.system_prompt
       with_tools
-      transcript
-  let next = accumulate acc step
+      state.transcript
+  let next = accumulate state.acc step
   if step.cancelled then
-    ({ acc = next; cancelled = true; message = step.message })
+    AgentLoop.Done (Cancelled next)
   else if step.message != "" then
-    ({ acc = next; cancelled = false; message = step.message })
+    AgentLoop.Done (Failed next step.message)
   else if List.is_empty step.tool_calls || not with_tools then
-    ({ acc = next; cancelled = false; message = "" })
+    AgentLoop.Done (Completed next)
   else
     let calls = run_calls input step.tool_calls
     let next_acc =
@@ -207,30 +211,25 @@ let rec loop input transcript step_index acc =
         output_tokens = next.output_tokens
       })
     if calls.cancelled then
-      ({ acc = next_acc; cancelled = true; message = "" })
+      AgentLoop.Done (Cancelled next_acc)
     else
-      loop
-        input
-        (List.append transcript [step_message input step calls.logs])
-        (step_index + 1)
-        next_acc
+      AgentLoop.Continue
+        ({
+          transcript = List.append state.transcript [step_message input step calls.logs]
+          acc = next_acc
+        })
 
-run : RunInput -> TurnRun
+run : RunInput ->{} TurnRun
 let run input =
-  let done =
-    loop
-      input
-      input.history
-      0
-      ({ thinking = ""; content = ""; logs = []; input_tokens = 0; output_tokens = 0 })
+  let initial = {
+    thinking = ""
+    content = ""
+    logs = []
+    input_tokens = 0
+    output_tokens = 0
+  }
   ({
-    thinking = done.acc.thinking
-    content = done.acc.content
-    logs = done.acc.logs
-    cancelled = done.cancelled
-    message = done.message
-    input_tokens = done.acc.input_tokens
-    output_tokens = done.acc.output_tokens
+    outcome = AgentLoop.drive 0 (loop_step input) ({ transcript = input.history; acc = initial })
   })
 
 thinking_for : Ffi.SessionData -> Ffi.ModelInfo -> String

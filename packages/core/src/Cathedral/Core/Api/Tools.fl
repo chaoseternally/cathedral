@@ -83,19 +83,19 @@ let handle daemon request =
       match decode_args raw_args with
       | Err message -> Http.error_response 400 message
       | Ok args ->
-        if effect == "" then
-          Http.error_with_output 403 "unknown tool: \{tool}" ""
-        else
+        match effect with
+        | None -> Http.error_with_output 403 "unknown tool: \{tool}" ""
+        | Some chosen ->
           let call =
             ({
               daemon = daemon
               session_id = session_id
               tool = tool
               args = args
-              effect = effect
+              effect = Policy.effect_name chosen
               detail = Policy.tool_detail tool args
             })
           dispatch_rule
             call
-            (Policy.decide_tool ({ effect = effect; override = None; is_subagent = false }))
+            (Policy.decide_tool { effect = chosen; override = None; is_subagent = false })
   | _ -> Http.method_not_allowed

@@ -12,6 +12,19 @@ type StepOutcome = FinalResponse String | ToolCalls (List Contract.ToolCall)
 type error MaxStepsExceeded = MaxStepsExceeded Int
   deriving Eq, Show
 
+/// What one turn of a loop does: keep going with the next state, or finish
+/// with a result of its own type.
+type LoopStep state result = Continue state | Done result
+  deriving Eq, Show
+
+/// The one loop both the production turn and the deterministic tests run:
+/// number the iterations until the step function says `Done`.
+drive : Int -> (Int -> state ->{r; e} LoopStep state result) -> state ->{r; e} result
+let rec drive index step state =
+  match step index state with
+  | Done result -> result
+  | Continue next -> drive (index + 1) step next
+
 /// LLM step service: given step index and accumulated tool results, returns
 /// either a final response or one or more tool calls to execute.
 service AgentLlm =
@@ -33,8 +46,8 @@ let effect_for_tool name =
   | _ -> Contract.FsRead
 
 /// Executes a single tool call guarded by `Policy.enforce`.
-/// Policy denials and tool errors are captured as `status = "error"` ToolResults
-/// so the LLM can observe the failure and recover on the next step.
+/// Policy denials and tool errors are captured as `ToolError` results so the
+/// LLM can observe the failure and recover on the next step.
 execute_guarded :
   Contract.PolicyProfile ->
   Contract.ToolCall ->{Policy.PolicyPrompt, ToolRunner}
@@ -46,7 +59,7 @@ let execute_guarded profile tc =
   | Err (Policy.PermissionDenied msg) -> {
     call_id = tc.id
     name = tc.name
-    status = "error"
+    status = Contract.ToolStatus.value Contract.ToolError
     output = msg
   }
   | Ok () ->
@@ -54,13 +67,13 @@ let execute_guarded profile tc =
     | Ok out -> {
       call_id = tc.id
       name = tc.name
-      status = "ok"
+      status = Contract.ToolStatus.value Contract.ToolOk
       output = out
     }
     | Err msg -> {
       call_id = tc.id
       name = tc.name
-      status = "error"
+      status = Contract.ToolStatus.value Contract.ToolError
       output = msg
     }
 
@@ -75,23 +88,20 @@ loop_step :
   Int ->
   Int ->
   List Contract.ToolResult ->{AgentLlm, Policy.PolicyPrompt, ToolRunner; MaxStepsExceeded}
-  (String, List Contract.ToolResult)
-let rec loop_step profile max_steps step_idx history =
+  LoopStep (List Contract.ToolResult) (String, List Contract.ToolResult)
+let loop_step profile max_steps step_idx history =
   if step_idx >= max_steps then
     let err : Result MaxStepsExceeded (String, List Contract.ToolResult) =
       Err (MaxStepsExceeded max_steps)
-    err?
+    Done (err?)
   else
     match AgentLlm.step step_idx history with
-    | FinalResponse text -> (text, history)
-    | ToolCalls calls ->
-      let results = execute_all profile calls
-      let next_history = List.append history results
-      loop_step profile max_steps (step_idx + 1) next_history
+    | FinalResponse text -> Done (text, history)
+    | ToolCalls calls -> Continue (List.append history (execute_all profile calls))
 
 /// Runs the agentic tool_call <-> tool_result loop up to `max_steps` iterations.
 run_loop :
   Contract.PolicyProfile ->
   Int ->{AgentLlm, Policy.PolicyPrompt, ToolRunner; MaxStepsExceeded}
   (String, List Contract.ToolResult)
-let run_loop profile max_steps = loop_step profile max_steps 0 []
+let run_loop profile max_steps = drive 0 (loop_step profile max_steps) []

@@ -116,6 +116,6 @@ let project_git_action daemon request project_id action =
   | "status" -> ProjectGitApi.handle_status daemon request project_id
   | "diff" -> ProjectGitApi.handle_diff daemon request project_id
   | "commit" -> ProjectGitApi.handle_commit daemon request project_id
-  | "stage" -> ProjectGitApi.handle_index daemon request project_id "stage"
-  | "unstage" -> ProjectGitApi.handle_index daemon request project_id "unstage"
+  | "stage" -> ProjectGitApi.handle_index daemon request project_id ProjectGitApi.Stage
+  | "unstage" -> ProjectGitApi.handle_index daemon request project_id ProjectGitApi.Unstage
   | _ -> None

@@ -157,6 +157,15 @@ let too_large_response message forecast limit source =
         "{\"error\":\{Http.json_string message},\"forecast_tokens\":\{forecast},\"limit_tokens\":\{limit},\"limit_source\":\{Http.json_string source}}"
     })
 
+slash_acc : String -> AgentRun.Acc
+let slash_acc text = {
+  thinking = ""
+  content = text
+  logs = []
+  input_tokens = 0
+  output_tokens = 0
+}
+
 finish_slash :
   TurnEnv ->
   String ->
@@ -166,7 +175,6 @@ finish_slash :
   Option Contract.HttpResponse
 let finish_slash env assistant_id user history content =
   let parsed = AgentRun.slash content |> Option.with_default ({ tool = ""; args = [] })
-  let effect = Policy.tool_effect parsed.tool
   let input =
     ({
       daemon = env.daemon
@@ -179,52 +187,48 @@ let finish_slash env assistant_id user history content =
       history = history
       max_steps = 12
     })
-  let (reply, cancelled) =
-    if effect == "" then
-      ("Ошибка инструмента: unsupported /tool \{parsed.tool}", false)
-    else
-      let log = AgentRun.run_one input "" parsed.tool "" parsed.args
-      let stopped = Ffi.turn_cancelled env.daemon env.session.id
-      if stopped then
-        ("", true)
-      else if log.status == "ok" then
-        (log.output, false)
+  let reply text =
+    let _ =
+      if text == "" then
+        ()
       else
-        ("Ошибка инструмента: \{log.output}", false)
-  let _ =
-    if reply == "" then
-      ()
-    else
-      Ffi.broadcast_token env.daemon env.session.id assistant_id reply env.model
-  finish_turn
-    env
-    assistant_id
-    user
-    ({
-      thinking = ""
-      content = reply
-      logs = []
-      cancelled = cancelled
-      message = ""
-      input_tokens = 0
-      output_tokens = 0
-    })
+        Ffi.broadcast_token env.daemon env.session.id assistant_id text env.model
+    AgentRun.Completed (slash_acc text)
+  let outcome =
+    match Policy.tool_effect parsed.tool with
+    | None -> reply "Ошибка инструмента: unsupported /tool \{parsed.tool}"
+    | Some _ ->
+      let log = AgentRun.run_one input "" parsed.tool "" parsed.args
+      if Ffi.turn_cancelled env.daemon env.session.id then
+        AgentRun.Cancelled (slash_acc "")
+      else if log.status == Contract.ToolStatus.value Contract.ToolOk then
+        reply log.output
+      else
+        reply "Ошибка инструмента: \{log.output}"
+  finish_turn env assistant_id user ({ outcome = outcome })
 
 finish_turn :
   TurnEnv -> String -> Ffi.MessageData -> AgentRun.TurnRun -> Option Contract.HttpResponse
 let finish_turn env assistant_id user run =
-  let (author, content) =
-    if run.cancelled then
-      (
-        "assistant",
-        if String.trim run.content == "" then
-          "[остановлено пользователем]"
-        else "\{run.content}\n\n[остановлено]",
-      )
-    else if run.message != "" then
-      ("error", "Ошибка провайдера (\{env.provider}): \{run.message}")
-    else
-      ("assistant", run.content)
+  let (author, content, acc) =
+    match run.outcome with
+    | AgentRun.Completed acc -> ("assistant", acc.content, acc)
+    | AgentRun.Cancelled acc -> (
+      "assistant",
+      if String.trim acc.content == "" then
+        "[остановлено пользователем]"
+      else "\{acc.content}\n\n[остановлено]",
+      acc,
+    )
+    | AgentRun.Failed acc message -> (
+      "error",
+      "Ошибка провайдера (\{env.provider}): \{message}",
+      acc,
+    )
+  let cancelled =
+    match run.outcome with
+    | AgentRun.Cancelled _ -> true
+    | _ -> false
   let assistant =
     ({
       id = assistant_id
@@ -232,15 +236,15 @@ let finish_turn env assistant_id user run =
       parent_id = user.id
       author = author
       model = env.model
-      thinking = run.thinking
+      thinking = acc.thinking
       content = content
-      tool_calls = run.logs
+      tool_calls = acc.logs
       created_at = Ffi.now_rfc3339 ""
     })
   let _ = Ffi.insert_message env.daemon assistant
   let _ =
-    if run.input_tokens > 0 || run.output_tokens > 0 then
-      Ffi.save_usage env.daemon env.session.id env.model run.input_tokens run.output_tokens
+    if acc.input_tokens > 0 || acc.output_tokens > 0 then
+      Ffi.save_usage env.daemon env.session.id env.model acc.input_tokens acc.output_tokens
     else
       Ok ()
   let _ =
@@ -252,14 +256,14 @@ let finish_turn env assistant_id user run =
         Ok ()
     else
       Ok ()
-  let _ = Ffi.broadcast_turn_done env.daemon env.session.id run.cancelled assistant
+  let _ = Ffi.broadcast_turn_done env.daemon env.session.id cancelled assistant
   let _ = Ffi.end_turn env.daemon env.session.id assistant_id
   Http.json_response
     201
     TurnBody.schema
-    ({ user_message = user; assistant_message = assistant; cancelled = run.cancelled })
+    ({ user_message = user; assistant_message = assistant; cancelled = cancelled })
 
-run_turn : RunInput -> Option Contract.HttpResponse
+run_turn : RunInput ->{} Option Contract.HttpResponse
 let run_turn input =
   match AgentRun.slash input.content with
   | Some _ -> finish_slash input.env input.assistant_id input.user input.history input.content
@@ -293,7 +297,7 @@ let drop_compacted daemon session_id history =
         })
     List.drop pick.count history
 
-insert_and_run : StartInput -> Option Contract.HttpResponse
+insert_and_run : StartInput ->{} Option Contract.HttpResponse
 let insert_and_run input =
   let parent = if input.parent_id == "" then input.env.session.active_head_id else input.parent_id
   let user =

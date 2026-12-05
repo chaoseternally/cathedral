@@ -16,7 +16,7 @@ service PolicyPrompt =
 /// One question the Go transport asks the Flick policy before running a tool.
 /// `override` is the subagent role's explicit level for `effect`, when set.
 type alias Query = {
-  effect : String
+  effect : Contract.EffectKind
   override : Option String
   is_subagent : Bool
 }
@@ -66,12 +66,11 @@ let tool_effects = [
   ("subagent_cancel", Contract.Subagent),
 ]
 
-/// Maps a built-in tool name to its wire effect name, or "" when unknown.
-tool_effect : String -> String
+/// Maps a built-in tool name to its effect kind, or `None` when unknown.
+tool_effect : String -> Option Contract.EffectKind
 let tool_effect name =
   List.find (fun (tool, _) -> tool == name) tool_effects
-  |> Option.map (fun (_, effect) -> effect_name effect)
-  |> Option.with_default ""
+  |> Option.map (fun (_, effect) -> effect)
 
 /// The effective permission level: the default profile, an optional role
 /// override, and the subagent rules (ask -> deny, no nested subagents).
@@ -80,10 +79,10 @@ let decide_level query =
   let level =
     match query.override with
     | Some raw -> Contract.PermissionLevel.parse raw |> Result.with_default Contract.Deny
-    | None -> rule_for_name Contract.default_policy query.effect
+    | None -> rule_for Contract.default_policy query.effect
   if query.is_subagent then
-    match effect_of_name query.effect with
-    | Some Contract.Subagent -> Contract.Deny
+    match query.effect with
+    | Contract.Subagent -> Contract.Deny
     | _ -> if level == Contract.Ask then Contract.Deny else level
   else
     level

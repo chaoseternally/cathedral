@@ -38,16 +38,22 @@ save : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let save daemon request =
   if Http.byte_length request.body > max_body_bytes then
     no_store (Http.error_response 413 "request body too large")
-  else if Http.valid request.body |> not then
-    no_store (Http.error_response 400 "invalid json")
   else
-    let fields = Http.pairs (Ffi.json_object request.body)
-    match Http.field Schema.string "config" fields with
-    | None -> no_store (Http.error_response 400 "config must be a string")
-    | Some config ->
-      if Http.byte_length config > max_config_bytes then
-        no_store (Http.error_response 413 "config exceeds 64 KiB")
-      else
-        match Ffi.set_setting daemon config_key config with
-        | Err message -> no_store (Http.error_response 500 message)
-        | Ok _ -> no_store (Http.json_response 200 ConfigBody.schema ({ config = config }))
+    let payload =
+      Http.require_json_fields request
+      |> Result.map_err (400, _)
+      |> Result.bind (fun fields ->
+        match Http.field Schema.string "config" fields with
+        | None -> Err (400, "config must be a string")
+        | Some config ->
+          if Http.byte_length config > max_config_bytes then
+            Err (413, "config exceeds 64 KiB")
+          else
+            Ok config
+      )
+    match payload with
+    | Err (status, message) -> no_store (Http.error_response status message)
+    | Ok config ->
+      match Ffi.set_setting daemon config_key config with
+      | Err message -> no_store (Http.error_response 500 message)
+      | Ok _ -> no_store (Http.json_response 200 ConfigBody.schema ({ config = config }))

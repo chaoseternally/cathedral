@@ -2,27 +2,15 @@
 /// The transport only supplies rows; ids and parent links are decided here.
 module Cathedral.Core.SessionTree exposing (MessageData, active_branch, chain_to, clone_messages)
 
+import Cathedral.Core.Chain as Chain
 import Cathedral.Core.Ffi as Ffi
 
 /// The row shape as exposed by the FFI, re-exported so callers depend on the
 /// tree module rather than on the transport bindings.
 type alias MessageData = Ffi.MessageData
 
-chain_step : List Ffi.MessageData -> String -> List Ffi.MessageData -> List Ffi.MessageData
-let rec chain_step all current acc =
-  if current == "" then
-    acc
-  else
-    match List.find (_.id == current) all with
-    | None -> acc
-    | Some message ->
-      if List.any (_.id == message.id) acc then
-        acc
-      else
-        chain_step all message.parent_id (List.append [message] acc)
-
 chain_to : List Ffi.MessageData -> String -> List Ffi.MessageData
-let chain_to all target = chain_step all target []
+let chain_to all target = Chain.chain .id .parent_id all target
 
 active_branch : List Ffi.MessageData -> String -> List Ffi.MessageData
 let active_branch all head = if head == "" then all else chain_to all head

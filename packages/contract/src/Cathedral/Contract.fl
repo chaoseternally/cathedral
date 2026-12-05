@@ -140,6 +140,10 @@ type alias ToolCall = {
   arguments : String
 } deriving Schema
 
+/// Wire status of one executed tool call.
+untagged type ToolStatus = ToolOk = "ok" | ToolError = "error" | ToolDenied = "denied"
+  deriving Eq, Ord, Show
+
 /// Structured tool execution result fed back to the LLM.
 type alias ToolResult = {
   call_id : String

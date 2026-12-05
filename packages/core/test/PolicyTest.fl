@@ -85,32 +85,35 @@ suite "Cathedral.Core.Policy" {
     expect ok |> to.be_true
   }
   test "decide allows the default read rule" {
-    let query : Policy.Query = { effect = "fs_read"; override = None; is_subagent = false }
+    let query : Policy.Query = { effect = Contract.FsRead; override = None; is_subagent = false }
     expect (Policy.decide query) |> to.equal "allow"
   }
 
   test "decide denies net by default" {
-    let query : Policy.Query = { effect = "net"; override = None; is_subagent = false }
+    let query : Policy.Query = { effect = Contract.Net; override = None; is_subagent = false }
     expect (Policy.decide query) |> to.equal "deny"
   }
 
   test "decide prefers a role override" {
-    let query : Policy.Query = { effect = "net"; override = Some "allow"; is_subagent = false }
+    let query : Policy.Query = {
+      effect = Contract.Net
+      override = Some "allow"
+      is_subagent = false
+    }
     expect (Policy.decide query) |> to.equal "allow"
   }
 
   test "decide turns ask into deny for a subagent" {
-    let query : Policy.Query = { effect = "shell"; override = None; is_subagent = true }
+    let query : Policy.Query = { effect = Contract.Shell; override = None; is_subagent = true }
     expect (Policy.decide query) |> to.equal "deny"
   }
 
   test "decide forbids nested subagents even with an allow override" {
-    let query : Policy.Query = { effect = "subagent"; override = Some "allow"; is_subagent = true }
-    expect (Policy.decide query) |> to.equal "deny"
-  }
-
-  test "decide denies an unknown effect instead of allowing it" {
-    let query : Policy.Query = { effect = "telepathy"; override = None; is_subagent = false }
+    let query : Policy.Query = {
+      effect = Contract.Subagent
+      override = Some "allow"
+      is_subagent = true
+    }
     expect (Policy.decide query) |> to.equal "deny"
   }
 
@@ -131,22 +134,22 @@ suite "Cathedral.Core.Policy" {
       ]
     expect effects
     |> to.equal [
-      "fs_read",
-      "fs_read",
-      "fs_read",
-      "fs_write",
-      "fs_write",
-      "shell",
-      "net",
-      "subagent",
-      "subagent",
-      "subagent",
-      "subagent",
+      Some Contract.FsRead,
+      Some Contract.FsRead,
+      Some Contract.FsRead,
+      Some Contract.FsWrite,
+      Some Contract.FsWrite,
+      Some Contract.Shell,
+      Some Contract.Net,
+      Some Contract.Subagent,
+      Some Contract.Subagent,
+      Some Contract.Subagent,
+      Some Contract.Subagent,
     ]
   }
 
   test "tool_effect rejects an unknown tool" {
-    expect (Policy.tool_effect "telepathy") |> to.equal ""
+    expect (Policy.tool_effect "telepathy") |> to.equal None
   }
 
   test "tool_detail reads the argument the approval shows" {
@@ -156,13 +159,14 @@ suite "Cathedral.Core.Policy" {
   }
 
   test "decide applies a role override and subagent rules" {
-    expect (Policy.decide ({ effect = "net"; override = Some "allow"; is_subagent = false }))
+    expect (Policy.decide ({ effect = Contract.Net; override = Some "allow"; is_subagent = false }))
     |> to.equal "allow"
-    expect (Policy.decide ({ effect = "net"; override = None; is_subagent = false }))
+    expect (Policy.decide ({ effect = Contract.Net; override = None; is_subagent = false }))
     |> to.equal "deny"
-    expect (Policy.decide ({ effect = "shell"; override = Some "ask"; is_subagent = true }))
+    expect (Policy.decide ({ effect = Contract.Shell; override = Some "ask"; is_subagent = true }))
     |> to.equal "deny"
-    expect (Policy.decide ({ effect = "subagent"; override = Some "allow"; is_subagent = true }))
+    expect
+      (Policy.decide ({ effect = Contract.Subagent; override = Some "allow"; is_subagent = true }))
     |> to.equal "deny"
   }
 }
