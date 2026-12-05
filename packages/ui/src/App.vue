@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, provide, ref, shallowRef, watch } from 'vue';
 import { api, connectWS } from './api';
 import SplitPane, { type LayoutNode, type TabItem } from './SplitPane.vue';
 import { loadTreeIcons, treeIconUrl, type PreparedManifest } from './treeIcons';
 import { parseWorkspaceLayout, serializeWorkspaceLayout } from './projectLayout';
+import { terminalFocusKey, type TerminalFocusRequest } from './terminalFocus';
 import type {
   BackgroundJob,
   CompactionConfig,
@@ -70,6 +71,8 @@ const fsError = ref('');
 let layoutTimer: number | undefined;
 let lastSavedLayout = '';
 let layoutReady = false;
+const terminalFocus = shallowRef<TerminalFocusRequest>();
+provide(terminalFocusKey, terminalFocus);
 const PROJECT_STORAGE_KEY = 'cathedral.project';
 const messagesBySession = ref<Record<string, MessageNode[]>>({});
 const streamingBySession = ref<Record<string, StreamState>>({});
@@ -265,6 +268,15 @@ function removeLeaf(root: LayoutNode, leafId: string): LayoutNode {
   if (root.a.type === 'leaf' && root.a.id === leafId) return root.b;
   if (root.b.type === 'leaf' && root.b.id === leafId) return root.a;
   return { ...root, a: removeLeaf(root.a, leafId), b: removeLeaf(root.b, leafId) };
+}
+
+function selectTab(paneId: string, tabId: string) {
+  const pane = findLeaf(layoutRoot.value, paneId);
+  const tab = pane?.tabs.find((t) => t.id === tabId);
+  if (!pane || !tab) return;
+  pane.activeTabId = tab.id;
+  activePaneId.value = pane.id;
+  terminalFocus.value = tab.terminalId ? { terminalId: tab.terminalId, origin: document.activeElement } : undefined;
 }
 
 function openTab(spec: TabItem) {
@@ -524,6 +536,7 @@ async function activateProject(project: Project, opts: { updateUrl?: boolean } =
   window.clearTimeout(layoutTimer);
   if (layoutReady) void persistLayout();
   const activation = ++projectActivation;
+  terminalFocus.value = undefined;
   layoutReady = false;
   activeProject.value = project;
   lastSavedLayout = project.layout_json;
@@ -1154,9 +1167,13 @@ async function openTermTab() {
     openProjectPicker();
     return;
   }
+  const origin = document.activeElement;
   try {
     const term = await api.createTerminal(project.id);
-    if (activeProject.value?.id === project.id) openTab(terminalTab(term.terminal_id));
+    if (activeProject.value?.id === project.id) {
+      terminalFocus.value = { terminalId: term.terminal_id, origin };
+      openTab(terminalTab(term.terminal_id));
+    }
   } catch (err) {
     showNotice('Не удалось запустить терминал: ' + errorMessage(err));
   }
@@ -1603,7 +1620,7 @@ const gridCols = computed(() =>
           :selected-model-key="selectedModelKey"
           :models="availableModels"
           :drag-tab="dragTab"
-          @select-tab="(p, t) => { const leaf = findLeaf(layoutRoot, p); if (leaf) { leaf.activeTabId = t; activePaneId = p; } }"
+          @select-tab="selectTab"
           @close-tab="closeTab"
           @drag-start="(p, t) => (dragTab = { fromPaneId: p, tabId: t })"
           @drag-end="dragTab = null"

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue';
+import { inject, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { api } from './api';
+import { terminalFocusKey } from './terminalFocus';
 import type { TerminalExit, TerminalReady, TerminalResize } from './types';
 
 const props = defineProps<{ terminalId: string }>();
@@ -142,6 +143,17 @@ function manualReconnect() {
   retryDeadline = 0;
   status.value = 'reconnecting';
   connect();
+}
+
+const terminalFocus = inject(terminalFocusKey);
+if (terminalFocus) {
+  watch([terminalFocus, status], ([request, state]) => {
+    if (!request || request.terminalId !== props.terminalId || state !== 'open') return;
+    terminalFocus.value = undefined;
+    // Loading the emulator and attaching to the PTY are asynchronous; don't
+    // take focus back if the user has since moved to another control.
+    if (document.activeElement === request.origin) term?.focus();
+  }, { flush: 'post' });
 }
 
 onMounted(() => {
