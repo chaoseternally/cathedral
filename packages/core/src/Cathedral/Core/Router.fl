@@ -117,6 +117,7 @@ let role_thinking query =
 /// The chat's default provider/model pair: a model without a provider is
 /// rejected, and an empty model clears the provider.
 type alias DefaultModel = { provider : String; model : String }
+  deriving Schema
 
 type alias DefaultModelResult = {
   ok : Bool

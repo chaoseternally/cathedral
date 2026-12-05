@@ -1,0 +1,90 @@
+/// /api/settings/default-model: HTTP shape only; the rule lives in Cathedral.Core.Router.
+module Cathedral.Core.Api.Settings exposing (handle)
+
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Router as Router
+
+first_non_empty : List (Option String) -> String
+let first_non_empty values =
+  List.fold_left
+    (fun acc value ->
+      if acc != "" then
+        acc
+      else
+        match value with
+        | Some text -> String.trim text
+        | None -> ""
+    )
+    ""
+    values
+
+read_current : Ffi.Daemon -> Router.DefaultModel
+let read_current daemon =
+  ({
+    provider =
+      first_non_empty [
+        Ffi.get_setting daemon "default_chat_provider",
+        Ffi.get_setting daemon "default_provider",
+      ]
+    model =
+      first_non_empty [
+        Ffi.get_setting daemon "default_chat_model",
+        Ffi.get_setting daemon "default_model",
+      ]
+  })
+
+decode_request : String -> Option Router.DefaultModel
+let decode_request body =
+  if Http.valid body |> not then
+    None
+  else
+    let fields = Http.pairs (Ffi.json_object body)
+    Some
+      ({
+        provider = Option.with_default "" (Http.field Schema.string "provider" fields)
+        model = Option.with_default "" (Http.field Schema.string "model" fields)
+      })
+
+save : Ffi.Daemon -> Router.DefaultModel -> Result String Unit
+let save daemon value =
+  let settings = [
+    ("default_chat_provider", value.provider),
+    ("default_chat_model", value.model),
+    ("default_provider", value.provider),
+    ("default_model", value.model),
+  ]
+  List.fold_left
+    (fun acc setting ->
+      match acc with
+      | Err message -> Err message
+      | Ok _ ->
+        match setting with
+        | (key, text) -> Ffi.set_setting daemon key text
+    )
+    (Ok ())
+    settings
+
+handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle daemon request =
+  if request.method == "GET" then
+    Http.json_response 200 Router.DefaultModel.schema (read_current daemon)
+  else if request.method == "POST" then
+    match decode_request request.body with
+    | None -> Http.error_response 400 "invalid json"
+    | Some decoded ->
+      let normalized = Router.normalize_default_model decoded
+      if normalized.ok |> not then
+        Http.error_response 400 normalized.message
+      else
+        let chosen : Router.DefaultModel = {
+          provider = normalized.provider
+          model = normalized.model
+        }
+        match save daemon chosen with
+        | Err message -> Http.error_response 500 message
+        | Ok _ -> Http.json_response 200 Router.DefaultModel.schema chosen
+  else
+    Http.method_not_allowed

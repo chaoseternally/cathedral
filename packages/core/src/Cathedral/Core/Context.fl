@@ -149,7 +149,7 @@ type alias ContextConfig = {
   keep : Int
   reserve : Int
   env_override : Bool
-}
+} deriving Schema
 
 default_limit : Int
 let default_limit = 128000

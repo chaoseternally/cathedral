@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -313,58 +314,21 @@ func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) fl
 	return flickrt.Unit
 }
 
-// ffiJSONIntField reads one optional integer from a JSON object body.
-func ffiJSONIntField(_ *flickrt.Fiber, bodyVal, keyVal flickrt.Value) flickrt.Value {
-	var body map[string]any
-	if err := json.Unmarshal([]byte(flickrt.AsString(bodyVal)), &body); err != nil {
-		return flickrt.None
+// ffiJSONObject flattens a JSON object to [key, rawJson, …], sorted by key.
+// It is the one generic parse: field typing and defaults stay in Flick.
+func ffiJSONObject(_ *flickrt.Fiber, bodyVal flickrt.Value) flickrt.Value {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(flickrt.AsString(bodyVal)), &object); err != nil {
+		return []string{}
 	}
-	raw, ok := body[flickrt.AsString(keyVal)]
-	if !ok {
-		return flickrt.None
+	keys := make([]string, 0, len(object))
+	for key := range object {
+		keys = append(keys, key)
 	}
-	number, ok := raw.(float64)
-	if !ok {
-		return flickrt.None
+	sort.Strings(keys)
+	out := make([]flickrt.Value, 0, len(keys)*2)
+	for _, key := range keys {
+		out = append(out, key, string(object[key]))
 	}
-	return flickrt.Some(int32(number))
-}
-
-func jsonField(bodyVal, keyVal flickrt.Value) (any, bool) {
-	var body map[string]any
-	if err := json.Unmarshal([]byte(flickrt.AsString(bodyVal)), &body); err != nil {
-		return nil, false
-	}
-	value, ok := body[flickrt.AsString(keyVal)]
-	return value, ok
-}
-
-// ffiJSONFloatField reads one optional float from a JSON object body.
-func ffiJSONFloatField(_ *flickrt.Fiber, bodyVal, keyVal flickrt.Value) flickrt.Value {
-	value, ok := jsonField(bodyVal, keyVal)
-	number, isNumber := value.(float64)
-	if !ok || !isNumber {
-		return flickrt.None
-	}
-	return flickrt.Some(number)
-}
-
-// ffiJSONBoolField reads one optional boolean from a JSON object body.
-func ffiJSONBoolField(_ *flickrt.Fiber, bodyVal, keyVal flickrt.Value) flickrt.Value {
-	value, ok := jsonField(bodyVal, keyVal)
-	flag, isBool := value.(bool)
-	if !ok || !isBool {
-		return flickrt.None
-	}
-	return flickrt.Some(flag)
-}
-
-// ffiJSONStringField reads one optional string from a JSON object body.
-func ffiJSONStringField(_ *flickrt.Fiber, bodyVal, keyVal flickrt.Value) flickrt.Value {
-	value, ok := jsonField(bodyVal, keyVal)
-	text, isString := value.(string)
-	if !ok || !isString {
-		return flickrt.None
-	}
-	return flickrt.Some(text)
+	return out
 }

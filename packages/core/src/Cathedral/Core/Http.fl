@@ -1,0 +1,82 @@
+/// HTTP serialization helpers shared by the API modules. Values are encoded by
+/// the standard Schema/Codec, never by hand; only the fixed `{"error": …}`
+/// wrapper is literal, with the message escaped by the string codec.
+module Cathedral.Core.Http exposing (
+  json_response,
+  error_response,
+  method_not_allowed,
+  valid,
+  pairs,
+  field,
+  decode,
+)
+
+import Codec
+import Json
+import Schema
+import Cathedral.Contract as Contract
+
+encode : Schema a -> a -> String
+let encode schema value =
+  match Codec.encode_result (Codec.json schema) value with
+  | Ok json -> Json.stringify json
+  | Err _ -> "null"
+
+json_response : Int -> Schema a -> a -> Option Contract.HttpResponse
+let json_response status schema value =
+  Some
+    ({
+      status = status
+      content_type = "application/json; charset=utf-8"
+      body = encode schema value
+    })
+
+json_string : String -> String
+let json_string text =
+  match Codec.encode_result (Codec.json Schema.string) text with
+  | Ok json -> Json.stringify json
+  | Err _ -> "\"\""
+
+error_response : Int -> String -> Option Contract.HttpResponse
+let error_response status message =
+  Some
+    ({
+      status = status
+      content_type = "application/json; charset=utf-8"
+      body = "{\"error\":\{json_string message}}"
+    })
+
+method_not_allowed : Option Contract.HttpResponse
+let method_not_allowed =
+  Some ({ status = 405; content_type = "text/plain; charset=utf-8"; body = "method not allowed\n" })
+
+valid : String -> Bool
+let valid body =
+  match Json.parse body with
+  | Ok _ -> true
+  | Err _ -> false
+
+decode : Schema a -> String -> Option a
+let decode schema raw =
+  match Json.parse raw with
+  | Err _ -> None
+  | Ok unknown -> Result.to_option (Codec.decode_result (Codec.json schema) unknown)
+
+/// The flat `[key, value, key, value, …]` list from `Ffi.json_object`.
+pairs_from : Int -> List String -> List (String, String)
+let rec pairs_from index flat =
+  match List.get index flat with
+  | None -> []
+  | Some key ->
+    match List.get (index + 1) flat with
+    | None -> []
+    | Some value -> List.append [(key, value)] (pairs_from (index + 2) flat)
+
+pairs : List String -> List (String, String)
+let pairs flat = pairs_from 0 flat
+
+field : Schema a -> String -> List (String, String) -> Option a
+let field schema key fields =
+  match List.find (fun (name, _) -> name == key) fields with
+  | Some (_, raw) -> decode schema raw
+  | None -> None

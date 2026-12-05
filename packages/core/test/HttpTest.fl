@@ -1,0 +1,30 @@
+module HttpTest
+
+import Schema
+import Cathedral.Core.Http as Http
+import Test exposing (expect, to)
+
+suite "Cathedral.Core.Http" {
+  test "error bodies escape quotes and newlines through the string codec" {
+    match Http.error_response 400 "say \"hi\"\nthere" with
+    | Some response ->
+      expect (response.body)
+      |> to.equal "{\"error\":\"say \\\"hi\\\"\\nthere\"}"
+    | None -> expect false |> to.be_true
+  }
+
+  test "decodes an int field from flat pairs" {
+    let fields = Http.pairs ["limit_tokens", "64000", "autocompact_ratio", "0.65"]
+    expect (Http.field Schema.int "limit_tokens" fields) |> to.equal (Some 64000)
+  }
+
+  test "decodes a float field and ignores unknown keys" {
+    let fields = Http.pairs ["foo", "1", "autocompact_ratio", "0.65"]
+    expect (Http.field Schema.number "autocompact_ratio" fields) |> to.equal (Some 0.65)
+  }
+
+  test "a missing field is None, not an error" {
+    let fields = Http.pairs ["limit_tokens", "64000"]
+    expect (Http.field Schema.int "reserve_tokens" fields) |> to.equal None
+  }
+}

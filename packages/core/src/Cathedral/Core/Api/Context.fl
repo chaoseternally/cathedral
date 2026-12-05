@@ -1,0 +1,94 @@
+/// /api/context/config: HTTP shape only; the rules live in Cathedral.Core.Context.
+module Cathedral.Core.Api.Context exposing (handle)
+
+import Host
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Context as Context
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+
+/// The wire shape of the config response; the domain record keeps its own
+/// labels, so JSON keys stay stable regardless of internal naming.
+type alias ConfigBody = {
+  limit_tokens : Int
+  autocompact_ratio : Float
+  autocompact_enabled : Bool
+  keep_recent_messages : Int
+  reserve_tokens : Int
+  env_override : Bool
+} deriving Schema
+
+to_body : Context.ContextConfig -> ConfigBody
+let to_body config =
+  ({
+    limit_tokens = config.limit
+    autocompact_ratio = config.ratio
+    autocompact_enabled = config.enabled
+    keep_recent_messages = config.keep
+    reserve_tokens = config.reserve
+    env_override = config.env_override
+  })
+
+read_config : Ffi.Daemon ->{Host.Environment} Context.ContextConfig
+let read_config daemon =
+  Context.context_config
+    ({
+      setting_limit = Ffi.get_setting daemon "context_limit_tokens"
+      setting_ratio = Ffi.get_setting daemon "autocompact_ratio"
+      setting_enabled = Ffi.get_setting daemon "autocompact_enabled"
+      setting_keep = Ffi.get_setting daemon "compaction_keep_messages"
+      setting_reserve = Ffi.get_setting daemon "compaction_reserve_tokens"
+      env_limit = Host.Environment.env "CATHEDRAL_CONTEXT_LIMIT"
+      env_ratio = Host.Environment.env "CATHEDRAL_AUTOCOMPACT_RATIO"
+      env_enabled = Host.Environment.env "CATHEDRAL_AUTOCOMPACT_ENABLED"
+      env_keep = Host.Environment.env "CATHEDRAL_COMPACT_KEEP_MESSAGES"
+      env_reserve = Host.Environment.env "CATHEDRAL_COMPACTION_RESERVE"
+    })
+
+decode_request : String -> Option Context.ContextConfigRequest
+let decode_request body =
+  if Http.valid body |> not then
+    None
+  else
+    let fields = Http.pairs (Ffi.json_object body)
+    Some
+      ({
+        limit_tokens = Option.with_default 0 (Http.field Schema.int "limit_tokens" fields)
+        autocompact_ratio =
+          Option.with_default 0.0 (Http.field Schema.number "autocompact_ratio" fields)
+        autocompact_enabled =
+          Option.with_default false (Http.field Schema.bool "autocompact_enabled" fields)
+        keep_recent_messages = Http.field Schema.int "keep_recent_messages" fields
+        reserve_tokens = Http.field Schema.int "reserve_tokens" fields
+      })
+
+save_settings : Ffi.Daemon -> List (String, String) -> Result String Unit
+let save_settings daemon settings =
+  List.fold_left
+    (fun acc setting ->
+      match acc with
+      | Err message -> Err message
+      | Ok _ ->
+        match setting with
+        | (key, value) -> Ffi.set_setting daemon key value
+    )
+    (Ok ())
+    settings
+
+handle : Ffi.Daemon -> Contract.HttpRequest ->{Host.Environment} Option Contract.HttpResponse
+let handle daemon request =
+  if request.method == "GET" then
+    Http.json_response 200 ConfigBody.schema (to_body (read_config daemon))
+  else if request.method == "POST" || request.method == "PATCH" || request.method == "PUT" then
+    match decode_request request.body with
+    | None -> Http.error_response 400 "invalid json"
+    | Some decoded ->
+      match Context.validate_context_request decoded with
+      | Err message -> Http.error_response 400 message
+      | Ok _ ->
+        match save_settings daemon (Context.context_config_settings decoded) with
+        | Err message -> Http.error_response 500 message
+        | Ok _ -> Http.json_response 200 ConfigBody.schema (to_body (read_config daemon))
+  else
+    Http.method_not_allowed
