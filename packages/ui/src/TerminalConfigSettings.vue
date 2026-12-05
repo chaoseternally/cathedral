@@ -8,6 +8,7 @@ import {
   type TerminalConfigIssue,
 } from './terminalConfig';
 import type { ITheme } from 'ghostty-web';
+import { mutedTerminalTheme } from './terminalPalette';
 
 const props = defineProps<{
   saved: string;
@@ -32,7 +33,7 @@ foreground = #e8e6e3
 cursor-color = #95bcb6
 
 # палитра ANSI
-palette = 1=#e06c75
+palette = 1=#d68c8c
 palette = 2=#9fc08b`;
 
 const draft = ref(props.saved);
@@ -109,34 +110,9 @@ async function apply() {
   }
 }
 
-// Unconfigured core colors follow the app palette (same CSS vars the terminal
-// host reads); ANSI entries mirror ghostty-web 0.4 renderer defaults.
-const FALLBACK_THEME: ITheme = {
-  background: 'var(--bg-panel)',
-  foreground: 'var(--text)',
-  cursor: 'var(--accent)',
-  cursorAccent: 'var(--accent-fg)',
-  selectionBackground: 'var(--bg-active)',
-  selectionForeground: 'var(--text)',
-  black: '#000000',
-  red: '#cd3131',
-  green: '#0dbc79',
-  yellow: '#e5e510',
-  blue: '#2472c8',
-  magenta: '#bc3fbc',
-  cyan: '#11a8cd',
-  white: '#e5e5e5',
-  brightBlack: '#666666',
-  brightRed: '#f14c4c',
-  brightGreen: '#23d18b',
-  brightYellow: '#f5f543',
-  brightBlue: '#3b8eea',
-  brightMagenta: '#d670d6',
-  brightCyan: '#29b8db',
-  brightWhite: '#ffffff',
-};
-
-const previewTheme = computed<ITheme>(() => ({ ...FALLBACK_THEME, ...(previewOptions.value.theme || {}) }));
+// Unconfigured entries fall back to the terminal's own muted palette, so the
+// preview matches what a new terminal actually renders.
+const previewTheme = computed<ITheme>(() => ({ ...mutedTerminalTheme, ...(previewOptions.value.theme || {}) }));
 const previewFontSize = computed(() => previewOptions.value.fontSize || 12.5);
 const previewFontFamily = computed(
   () => previewOptions.value.fontFamily || '"Geist Mono Variable", "Geist Mono", ui-monospace, monospace',

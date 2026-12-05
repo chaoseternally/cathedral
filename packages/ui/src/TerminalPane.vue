@@ -5,6 +5,7 @@ import { api } from './api';
 import { terminalFocusKey } from './terminalFocus';
 import { sidebarResizingKey } from './sidebarResize';
 import { terminalAppearanceKey } from './terminalConfig';
+import { mutedTerminalTheme } from './terminalPalette';
 import type { ITerminalOptions } from 'ghostty-web';
 import type { TerminalExit, TerminalReady, TerminalResize } from './types';
 
@@ -28,18 +29,6 @@ let retryTimer: number | undefined;
 let connectTimer: number | undefined;
 let retryDeadline = 0;
 let retryAttempt = 0;
-
-function palette(el: HTMLElement) {
-  const style = getComputedStyle(el);
-  const read = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
-  return {
-    background: read('--bg-panel', '#0a0b0b'),
-    foreground: read('--text', '#e8e6e3'),
-    cursor: read('--accent', '#95bcb6'),
-    cursorAccent: read('--accent-fg', '#0a0b0b'),
-    selectionBackground: read('--bg-active', '#22282a'),
-  };
-}
 
 function fitToPane() {
   // Keep the existing canvas while the sidebar moves: resizing the Ghostty
@@ -175,8 +164,8 @@ onMounted(async () => {
     // Snapshot the provided profile: running shells keep their appearance even
     // if the user saves a new config (a new tab/view picks up the new options).
     const overrides: ITerminalOptions = appearance ? { ...appearance.value } : {};
-    const theme = { ...palette(host), ...(overrides.theme || {}) };
-    if (theme.background) host.style.backgroundColor = theme.background;
+    const theme = { ...mutedTerminalTheme, ...(overrides.theme || {}) };
+    host.style.backgroundColor = theme.background ?? mutedTerminalTheme.background!;
     term = new Terminal({
       fontSize: 12.5,
       fontFamily: '"Geist Mono Variable", "Geist Mono", ui-monospace, monospace',
