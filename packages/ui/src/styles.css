@@ -1850,6 +1850,8 @@ button.tree-row:hover {
   outline: none;
 }
 
+/* Ghostty also focuses its contenteditable host; only the canvas draws a cursor. */
+.terminal-host,
 .terminal-host > textarea {
   caret-color: transparent;
 }
