@@ -4,6 +4,7 @@ module Cathedral.Core.Api.Projects exposing (handle, handle_open, handle_subrout
 
 import Schema
 import Cathedral.Contract as Contract
+import Cathedral.Core.Api.ProjectGit as ProjectGit
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 
@@ -70,10 +71,30 @@ let parts_of path =
     (!= "")
     (String.split "/" (String.slice (String.length "/api/projects/") (String.length path) path))
 
+git_route : Ffi.Daemon -> Contract.HttpRequest -> String -> String -> Option Contract.HttpResponse
+let git_route daemon request id action =
+  if action == "status" then
+    ProjectGit.handle_status daemon request id
+  else if action == "diff" then
+    ProjectGit.handle_diff daemon request id
+  else if action == "commit" then
+    ProjectGit.handle_commit daemon request id
+  else if action == "stage" || action == "unstage" then
+    ProjectGit.handle_index daemon request id action
+  else
+    None
+
 handle_subroute : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle_subroute daemon request =
   match parts_of request.path with
-  | [id, action] -> if action == "layout" then handle_layout daemon request id else None
+  | [id, action] ->
+    if action == "layout" then
+      handle_layout daemon request id
+    else if action == "file" then
+      ProjectGit.handle_file daemon request id
+    else
+      None
+  | [id, "git", action] -> git_route daemon request id action
   | [id] ->
     if request.method == "DELETE" then
       match Ffi.delete_project daemon id with

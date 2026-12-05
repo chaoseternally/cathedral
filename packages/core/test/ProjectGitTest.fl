@@ -1,0 +1,25 @@
+module ProjectGitTest
+
+import Cathedral.Contract as Contract
+import Cathedral.Core.Api.ProjectGit as ProjectGit
+import Test exposing (expect, to)
+
+request : List String -> Contract.HttpRequest
+let request query_pairs =
+  ({ method = "GET"; path = "/"; query = ""; query_pairs = query_pairs; body = "" })
+
+suite "Cathedral.Core.Api.ProjectGit" {
+  test "an omitted scope means unstaged" {
+    expect (ProjectGit.diff_scope (request [])) |> to.equal (Ok "unstaged")
+  }
+
+  test "staged and all are accepted" {
+    expect (ProjectGit.diff_scope (request ["scope", "staged"])) |> to.equal (Ok "staged")
+    expect (ProjectGit.diff_scope (request ["scope", "all"])) |> to.equal (Ok "all")
+  }
+
+  test "an unknown scope is rejected" {
+    expect (ProjectGit.diff_scope (request ["scope", "oops"]))
+      |> to.equal (Err "scope must be staged, unstaged or all")
+  }
+}
