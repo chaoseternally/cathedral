@@ -1326,9 +1326,14 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 }
 
 /* ---------- 2-Column Redesigned Settings Modal ---------- */
+/* Fixed frame: section switches never resize the window; the viewport resize
+   shrinks it via min() so the window always stays fully on screen. */
 .settings-modal {
-  width: min(720px, calc(100vw - 32px));
-  max-height: min(580px, calc(100vh - 48px));
+  width: min(760px, calc(100vw - 32px));
+  height: min(600px, calc(100vh - 48px));
+  max-width: 100%;
+  max-height: 100%;
+  min-height: 220px;
   display: flex;
   flex-direction: column;
   border-radius: 10px;
@@ -1343,7 +1348,7 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 176px 1fr;
+  grid-template-columns: 176px minmax(0, 1fr);
   overflow: hidden;
 }
 
@@ -1352,9 +1357,17 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
   flex-direction: column;
   gap: 2px;
   padding: 10px 8px;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
   background: var(--bg-panel);
   border-right: 1px solid var(--border);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) var(--bg-panel);
 }
+
+.settings-nav::-webkit-scrollbar { width: 7px; }
+.settings-nav::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
 
 .snav-btn {
   display: flex;
@@ -1362,12 +1375,17 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
   gap: 8px;
   height: 32px;
   padding: 0 10px;
+  flex: none;
+  min-width: 0;
   border-radius: var(--radius);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-muted);
   font-size: 12.5px;
   text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transition: background 120ms ease, color 120ms ease;
 }
 
@@ -1386,19 +1404,34 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 .settings-content {
   flex: 1;
   min-height: 0;
+  min-width: 0;
   overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--text-muted) var(--bg-elev);
+  overflow-x: hidden;
   padding: 16px 18px;
   display: flex;
   flex-direction: column;
   gap: 14px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) var(--bg-elev);
 }
+
+/* Cathedral-theme scrollbar for the scrolling section content */
+.settings-content::-webkit-scrollbar { width: 8px; height: 8px; }
+.settings-content::-webkit-scrollbar-track { background: var(--bg-elev); }
+.settings-content::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 4px;
+}
+.settings-content::-webkit-scrollbar-thumb:hover { background: var(--text-dim); }
+
+/* Content children never force horizontal scroll: fields wrap instead */
+.settings-content > * { min-width: 0; max-width: 100%; }
 
 .settings-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
 }
 
@@ -1413,6 +1446,34 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
   margin: 2px 0 0;
   font-size: 12px;
   color: var(--text-dim);
+}
+
+/* Narrow viewport: navigation moves above the scrolling content */
+@media (max-width: 719px) {
+  .settings-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .settings-nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 8px;
+    overflow-x: hidden;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .snav-btn {
+    flex: 0 1 auto;
+    height: 28px;
+    font-size: 12px;
+  }
+
+  .settings-content {
+    padding: 12px 14px;
+  }
 }
 
 .sec-pill {
@@ -1447,13 +1508,24 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
 }
 
 .provider-card-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
+  min-width: 0;
+}
+
+.role-add-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
 }
 
 .provider-title {

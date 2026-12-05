@@ -3166,6 +3166,7 @@ func serveDaemon(_ *flickrt.Fiber, portVal, dbVal, staticVal, wsVal, fakeVal fli
 	mux.HandleFunc("/api/health", d.handleHealth)
 	mux.HandleFunc("/api/models", d.handleModels)
 	mux.HandleFunc("/api/settings", d.handleSettings)
+	mux.HandleFunc("/api/settings/default-model", d.handleDefaultModel)
 	mux.HandleFunc("/api/providers", d.handleProviders)
 	mux.HandleFunc("/api/providers/", d.handleProviderSubroutes)
 	mux.HandleFunc("/api/roles", d.handleRoles)
@@ -4791,6 +4792,51 @@ func (d *cathedralDaemon) handleSettings(w http.ResponseWriter, r *http.Request)
 	}
 	d.invalidateModelCache()
 	writeJSON(w, http.StatusOK, map[string]string{"saved": req.Key})
+}
+
+// handleDefaultModel reads and stores the model applied to newly created chats.
+// The value lives in the settings table (default_provider / default_model) so it
+// survives restarts and travels with the Export / Import bundle.
+func (d *cathedralDaemon) handleDefaultModel(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		settings, _ := d.store.getSettings()
+		writeJSON(w, http.StatusOK, map[string]string{
+			"provider": settings["default_provider"],
+			"model":    settings["default_model"],
+		})
+
+	case http.MethodPost:
+		var req struct {
+			Provider string `json:"provider"`
+			Model    string `json:"model"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+			return
+		}
+		provider := strings.TrimSpace(req.Provider)
+		model := strings.TrimSpace(req.Model)
+		if model != "" && provider == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "provider is required when model is set"})
+			return
+		}
+		if model == "" {
+			provider = ""
+		}
+		if err := d.store.setSetting("default_provider", provider); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := d.store.setSetting("default_model", model); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"provider": provider, "model": model})
+
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 // ============================================================================

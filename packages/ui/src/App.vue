@@ -125,7 +125,10 @@ const layoutRoot = ref<LayoutNode>({
 
 // Settings & Branches modals
 const settingsOpen = ref(false);
-const settingsTab = ref<'providers' | 'sync' | 'roles' | 'skills' | 'context' | 'theme'>('providers');
+const settingsTab = ref<'providers' | 'chat' | 'roles' | 'context' | 'sync' | 'skills' | 'theme'>('providers');
+const defaultModelKey = ref('');
+const defaultSaving = ref(false);
+const defaultStatus = ref('');
 const branchesOpen = ref(false);
 const includeSecrets = ref(false);
 const syncBundle = ref('');
@@ -345,6 +348,13 @@ async function loadBootstrap() {
     sessions.value = [created];
   }
   await openChatTab(sessions.value[0]);
+  try {
+    const dm = await api.defaultModel();
+    defaultModelKey.value = dm.model ? `${dm.provider}::${dm.model}` : '';
+    if (defaultModelKey.value) selectedModelKey.value = defaultModelKey.value;
+  } catch {
+    // Default model is optional; the composer stays without a model.
+  }
   refreshModels(false).catch(() => {});
 }
 
@@ -627,6 +637,22 @@ async function applyImport() {
   }
 }
 
+async function saveDefaultModel() {
+  defaultSaving.value = true;
+  defaultStatus.value = '';
+  try {
+    const { provider, model } = parseModelKey(defaultModelKey.value);
+    await api.saveDefaultModel(provider, model);
+    defaultStatus.value = model
+      ? 'Сохранено — применяется к новым чатам; открытые чаты не меняются'
+      : 'Модель по умолчанию сброшена — новый чат ждёт выбора модели';
+  } catch (err) {
+    defaultStatus.value = 'Ошибка сохранения: ' + (err instanceof Error ? err.message : String(err));
+  } finally {
+    defaultSaving.value = false;
+  }
+}
+
 async function addRole() {
   if (!newRoleName.value.trim() || !newRoleModel.value.trim()) return;
   const created = await api.createRole({
@@ -664,6 +690,11 @@ function startLeftResize(e: PointerEvent) {
 
 let stopWS: (() => void) | null = null;
 const onKeydown = (e: KeyboardEvent) => {
+  if (e.key === 'Escape' && settingsOpen.value) {
+    e.preventDefault();
+    settingsOpen.value = false;
+    return;
+  }
   if (e.altKey && e.key.toLowerCase() === 'b') {
     e.preventDefault();
     branchesOpen.value = !branchesOpen.value;
@@ -914,10 +945,11 @@ const gridCols = computed(() =>
         <div class="settings-shell">
           <nav class="settings-nav" aria-label="Разделы настроек">
             <button type="button" class="snav-btn" :class="{ active: settingsTab === 'providers' }" @click="settingsTab = 'providers'">Провайдеры</button>
-            <button type="button" class="snav-btn" :class="{ active: settingsTab === 'sync' }" @click="settingsTab = 'sync'; refreshExport()">Export / Import</button>
-            <button type="button" class="snav-btn" :class="{ active: settingsTab === 'roles' }" @click="settingsTab = 'roles'">Роли</button>
-            <button type="button" class="snav-btn" :class="{ active: settingsTab === 'skills' }" @click="settingsTab = 'skills'">Skills &amp; MCP</button>
+            <button type="button" class="snav-btn" :class="{ active: settingsTab === 'chat' }" @click="settingsTab = 'chat'">Чат</button>
+            <button type="button" class="snav-btn" :class="{ active: settingsTab === 'roles' }" @click="settingsTab = 'roles'">Роли сабагентов</button>
             <button type="button" class="snav-btn" :class="{ active: settingsTab === 'context' }" @click="settingsTab = 'context'">Контекст</button>
+            <button type="button" class="snav-btn" :class="{ active: settingsTab === 'sync' }" @click="settingsTab = 'sync'; refreshExport()">Export / Import</button>
+            <button type="button" class="snav-btn" :class="{ active: settingsTab === 'skills' }" @click="settingsTab = 'skills'">Skills &amp; MCP</button>
             <button type="button" class="snav-btn" :class="{ active: settingsTab === 'theme' }" @click="settingsTab = 'theme'">Палитра</button>
           </nav>
 
@@ -996,6 +1028,36 @@ const gridCols = computed(() =>
               </div>
             </template>
 
+            <!-- CHAT TAB (default model for new chats) -->
+            <template v-else-if="settingsTab === 'chat'">
+              <div class="settings-section-head">
+                <div>
+                  <h3>Чат</h3>
+                  <p class="settings-sub">Модель по умолчанию для новых чатов. Существующие чаты не затрагиваются.</p>
+                </div>
+              </div>
+
+              <label class="field-label">
+                <span>Модель по умолчанию для новых чатов</span>
+                <select v-model="defaultModelKey" class="cat-select">
+                  <option value="">Не задана — новый чат ждёт выбора модели</option>
+                  <option v-for="m in availableModels" :key="m.provider + '::' + m.id" :value="m.provider + '::' + m.id">
+                    {{ m.provider }} · {{ m.name || m.id }}
+                  </option>
+                </select>
+              </label>
+
+              <div class="card-actions">
+                <button type="button" class="btn btn-primary" :disabled="defaultSaving" @click="saveDefaultModel">Сохранить</button>
+                <span v-if="defaultStatus" style="margin-left:auto;font-size:12px;color:var(--ok)">{{ defaultStatus }}</span>
+              </div>
+
+              <p class="settings-sub">
+                Список моделей берётся из подключённых провайдеров ({{ availableModels.length }}).
+                Если модель не задана, композер нового чата остаётся пустым до первого выбора.
+              </p>
+            </template>
+
             <!-- EXPORT / IMPORT TAB -->
             <template v-else-if="settingsTab === 'sync'">
               <div class="settings-section-head">
@@ -1029,18 +1091,18 @@ const gridCols = computed(() =>
             <template v-else-if="settingsTab === 'roles'">
               <div class="settings-section-head">
                 <div>
-                  <h3>Пользовательские роли</h3>
-                  <p class="settings-sub">Пусто по умолчанию — создавай свои пресеты моделей под задачи.</p>
+                  <h3>Роли сабагентов</h3>
+                  <p class="settings-sub">Провайдер и модель для делегирования задач. Пусто по умолчанию.</p>
                 </div>
               </div>
-              <div style="display:flex;gap:6px">
-                <input v-model="newRoleName" placeholder="Имя роли (напр. smol)" class="cat-input" style="flex:1" />
+              <div class="role-add-row">
+                <input v-model="newRoleName" placeholder="Имя роли (напр. smol)" class="cat-input" style="flex:1;min-width:110px" />
                 <select v-model="newRoleProvider" class="cat-select">
                   <option value="opencode-go">opencode-go</option>
                   <option value="openai-codex">openai-codex</option>
                   <option value="agy-acp">agy-acp</option>
                 </select>
-                <input v-model="newRoleModel" placeholder="ID модели" class="cat-input mono" style="flex:1" />
+                <input v-model="newRoleModel" placeholder="ID модели" class="cat-input mono" style="flex:1;min-width:110px" />
                 <button type="button" class="btn btn-primary" @click="addRole">+</button>
               </div>
               <div v-if="!roles.length" class="provider-sub">Ролей пока нет.</div>
@@ -1221,6 +1283,7 @@ const gridCols = computed(() =>
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 16px;
   z-index: 50;
 }
 </style>

@@ -39,6 +39,12 @@ export const api = {
   codexOAuthStart: () => jsonFetch<{ auth_url: string }>('/api/providers/codex/oauth/start', { method: 'POST' }),
   saveSetting: (key: string, value: string) =>
     jsonFetch<{ saved: string }>('/api/settings', { method: 'POST', body: JSON.stringify({ key, value }) }),
+  defaultModel: () => jsonFetch<{ provider: string; model: string }>('/api/settings/default-model'),
+  saveDefaultModel: (provider: string, model: string) =>
+    jsonFetch<{ provider: string; model: string }>('/api/settings/default-model', {
+      method: 'POST',
+      body: JSON.stringify({ provider, model }),
+    }),
 
   listRoles: () => jsonFetch<{ roles: Role[] }>('/api/roles'),
   createRole: (role: Omit<Role, 'id'>) => jsonFetch<Role>('/api/roles', { method: 'POST', body: JSON.stringify(role) }),

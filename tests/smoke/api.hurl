@@ -382,3 +382,48 @@ POST {{host}}/api/context/config
   "autocompact_enabled": true
 }
 HTTP 400
+
+# 18. Default chat model settings endpoint (empty -> set -> read -> reset)
+GET {{host}}/api/settings/default-model
+HTTP 200
+[Asserts]
+jsonpath "$.provider" == ""
+jsonpath "$.model" == ""
+
+POST {{host}}/api/settings/default-model
+{
+  "model": "test-model"
+}
+HTTP 400
+
+POST {{host}}/api/settings/default-model
+{
+  "provider": "fake",
+  "model": "fake-small"
+}
+HTTP 200
+[Asserts]
+jsonpath "$.provider" == "fake"
+jsonpath "$.model" == "fake-small"
+
+GET {{host}}/api/settings/default-model
+HTTP 200
+[Asserts]
+jsonpath "$.provider" == "fake"
+jsonpath "$.model" == "fake-small"
+
+POST {{host}}/api/settings/default-model
+{
+  "provider": "",
+  "model": ""
+}
+HTTP 200
+[Asserts]
+jsonpath "$.provider" == ""
+jsonpath "$.model" == ""
+
+GET {{host}}/api/settings/default-model
+HTTP 200
+[Asserts]
+jsonpath "$.provider" == ""
+jsonpath "$.model" == ""
