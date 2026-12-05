@@ -5,6 +5,7 @@ import SplitPane, { type LayoutNode, type TabItem } from './SplitPane.vue';
 import { loadTreeIcons, treeIconUrl, type PreparedManifest } from './treeIcons';
 import { parseWorkspaceLayout, serializeWorkspaceLayout } from './projectLayout';
 import { terminalFocusKey, type TerminalFocusRequest } from './terminalFocus';
+import { sidebarResizingKey } from './sidebarResize';
 import type {
   BackgroundJob,
   CompactionConfig,
@@ -32,6 +33,8 @@ let projectActivation = 0;
 const theme = ref<'blooming-dark' | 'fuji-morning' | 'fuji-dusk' | 'obsidian' | 'zen'>('blooming-dark');
 const leftOpen = ref(true);
 const leftWidth = ref(245);
+const sidebarResizing = ref(false);
+provide(sidebarResizingKey, sidebarResizing);
 const leftTab = ref<'chats' | 'files' | 'git' | 'jobs'>('chats');
 const activePaneId = ref('p1');
 const dragTab = ref<{ tabId: string; fromPaneId: string } | null>(null);
@@ -1228,21 +1231,34 @@ async function removeRole(id: string) {
   roles.value = roles.value.filter((r) => r.id !== id);
 }
 
+let finishLeftResize: (() => void) | undefined;
+
 function startLeftResize(e: PointerEvent) {
+  if (e.button !== 0 || finishLeftResize) return;
   e.preventDefault();
   const startX = e.clientX;
   const startW = leftWidth.value;
+  const drag = new AbortController();
+  const options = { signal: drag.signal };
+  sidebarResizing.value = true;
   document.body.classList.add('resizing-x');
   const onMove = (ev: PointerEvent) => {
+    if (ev.pointerId !== e.pointerId) return;
     leftWidth.value = Math.max(150, Math.min(520, startW + (ev.clientX - startX)));
   };
-  const onUp = () => {
+  finishLeftResize = () => {
+    drag.abort();
+    finishLeftResize = undefined;
+    sidebarResizing.value = false;
     document.body.classList.remove('resizing-x');
-    window.removeEventListener('pointermove', onMove);
-    window.removeEventListener('pointerup', onUp);
   };
-  window.addEventListener('pointermove', onMove);
-  window.addEventListener('pointerup', onUp);
+  const onEnd = (ev: PointerEvent) => {
+    if (ev.pointerId === e.pointerId) finishLeftResize?.();
+  };
+  window.addEventListener('pointermove', onMove, options);
+  window.addEventListener('pointerup', onEnd, options);
+  window.addEventListener('pointercancel', onEnd, options);
+  window.addEventListener('blur', finishLeftResize, options);
 }
 
 let stopWS: (() => void) | null = null;
@@ -1331,6 +1347,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  finishLeftResize?.();
   window.removeEventListener('keydown', onKeydown);
   window.removeEventListener('click', closeTreeMenu);
   window.clearTimeout(noticeTimer);

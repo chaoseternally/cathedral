@@ -3,6 +3,7 @@ import { inject, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { FitAddon, Terminal, init } from 'ghostty-web';
 import { api } from './api';
 import { terminalFocusKey } from './terminalFocus';
+import { sidebarResizingKey } from './sidebarResize';
 import type { TerminalExit, TerminalReady, TerminalResize } from './types';
 
 const props = defineProps<{ terminalId: string }>();
@@ -13,6 +14,7 @@ const hostEl = ref<HTMLDivElement | null>(null);
 const status = ref<Status>('connecting');
 const exitCode = ref<number | null>(null);
 const notice = ref('');
+const sidebarResizing = inject(sidebarResizingKey);
 const encoder = new TextEncoder();
 const RETRY_WINDOW_MS = 60_000;
 let term: Terminal | undefined;
@@ -38,13 +40,22 @@ function palette(el: HTMLElement) {
 }
 
 function fitToPane() {
+  // Keep the existing canvas while the sidebar moves: resizing the Ghostty
+  // grid recreates the canvas backing store and repaints the terminal.
+  if (sidebarResizing?.value) return;
   const size = fitAddon?.proposeDimensions();
   if (!term || !size) return;
   if (term.cols !== size.cols || term.rows !== size.rows) term.resize(size.cols, size.rows);
 }
 
+if (sidebarResizing) {
+  watch(sidebarResizing, (resizing) => {
+    if (!resizing) fitToPane();
+  }, { flush: 'post' });
+}
+
 function sendResize() {
-  if (!term || socket?.readyState !== WebSocket.OPEN) return;
+  if (sidebarResizing?.value || !term || socket?.readyState !== WebSocket.OPEN) return;
   const frame: TerminalResize = { type: 'resize', cols: term.cols, rows: term.rows };
   socket.send(JSON.stringify(frame));
 }
