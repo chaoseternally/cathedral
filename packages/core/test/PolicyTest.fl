@@ -148,4 +148,21 @@ suite "Cathedral.Core.Policy" {
   test "tool_effect rejects an unknown tool" {
     expect (Policy.tool_effect "telepathy") |> to.equal ""
   }
+
+  test "tool_detail reads the argument the approval shows" {
+    expect (Policy.tool_detail "shell" [("command", "ls -la")]) |> to.equal "ls -la"
+    expect (Policy.tool_detail "read" [("path", "a.fl")]) |> to.equal "a.fl"
+    expect (Policy.tool_detail "telepathy" [("path", "x")]) |> to.equal ""
+  }
+
+  test "decide applies a role override and subagent rules" {
+    expect (Policy.decide ({ effect = "net"; override = Some "allow"; is_subagent = false }))
+    |> to.equal "allow"
+    expect (Policy.decide ({ effect = "net"; override = None; is_subagent = false }))
+    |> to.equal "deny"
+    expect (Policy.decide ({ effect = "shell"; override = Some "ask"; is_subagent = true }))
+    |> to.equal "deny"
+    expect (Policy.decide ({ effect = "subagent"; override = Some "allow"; is_subagent = true }))
+    |> to.equal "deny"
+  }
 }

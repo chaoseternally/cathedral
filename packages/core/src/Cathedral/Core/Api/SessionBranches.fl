@@ -1,0 +1,76 @@
+/// /api/sessions/:id/branches, /branch and /cancel. Tree selection is
+/// SessionTree; SQLite and the ACP transport are primitives.
+module Cathedral.Core.Api.SessionBranches exposing (handle)
+
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+
+type alias BranchesBody = {
+  session_id : String
+  active_head_id : String
+  nodes : List Ffi.MessageData
+} deriving Schema
+
+type alias BranchBody = { session_id : String; active_head_id : String }
+  deriving Schema
+
+type alias CancelBody = { session_id : String; cancelled : Bool }
+  deriving Schema
+
+branches : Ffi.Daemon -> String -> Option Contract.HttpResponse
+let branches daemon session_id =
+  match Ffi.get_session daemon session_id with
+  | Err _ -> Http.error_response 404 "session not found"
+  | Ok session ->
+    let nodes =
+      match Ffi.session_messages daemon session_id with
+      | Ok messages -> messages
+      | Err _ -> []
+    ({
+      session_id = session_id
+      active_head_id = session.active_head_id
+      nodes = nodes
+    })
+    |> Http.json_response 200 BranchesBody.schema
+
+switch_branch : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let switch_branch daemon request session_id =
+  if request.method != "POST" then
+    Http.method_not_allowed
+  else if Http.valid request.body |> not then
+    Http.error_response 400 "invalid json"
+  else
+    let fields = Http.pairs (Ffi.json_object request.body)
+    let head_id = Option.with_default "" (Http.field Schema.string "head_id" fields)
+    match Ffi.set_session_head daemon session_id head_id with
+    | Err message -> Http.error_response 500 message
+    | Ok _ ->
+      let _ = Ffi.clear_session_usage daemon session_id
+      let _ = Ffi.close_acp_session daemon session_id true
+      Http.json_response
+        200
+        BranchBody.schema
+        ({ session_id = session_id; active_head_id = head_id })
+
+cancel : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let cancel daemon request session_id =
+  if request.method != "POST" then
+    Http.method_not_allowed
+  else
+    Http.json_response
+      200
+      CancelBody.schema
+      ({ session_id = session_id; cancelled = Ffi.cancel_turn daemon session_id false })
+
+handle : Ffi.Daemon -> Contract.HttpRequest -> String -> String -> Option Contract.HttpResponse
+let handle daemon request session_id action =
+  if action == "branches" then
+    branches daemon session_id
+  else if action == "branch" then
+    switch_branch daemon request session_id
+  else if action == "cancel" then
+    cancel daemon request session_id
+  else
+    None

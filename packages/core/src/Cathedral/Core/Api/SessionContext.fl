@@ -2,7 +2,7 @@
 /// request parsing live here; the Context Inspector arithmetic is in
 /// Cathedral.Core.Context, and compaction runs on a Go goroutine so this
 /// handler returns without occupying the HTTP worker.
-module Cathedral.Core.Api.Session exposing (handle)
+module Cathedral.Core.Api.SessionContext exposing (handle)
 
 import Host
 import Schema

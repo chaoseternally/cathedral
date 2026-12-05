@@ -260,6 +260,142 @@ foreign effect model_context_limit from "./ffi_daemon.go" "ffiModelContextLimit"
 start_compaction : Daemon -> String -> String -> String -> Result String Unit
 foreign effect start_compaction from "./ffi_daemon.go" "ffiStartCompaction"
 
+/// Sessions: rows carry provider/model per chat; the fork and branch rules
+/// are Flick functions over these lists.
+type alias ThinkingChoice = { model : String; mode : String }
+  deriving Schema
+
+type alias SessionData = {
+  id : String
+  workspace : String
+  title : String
+  provider : String
+  model : String
+  thinking_by_model : List ThinkingChoice
+  active_head_id : String
+  created_at : String
+} deriving Schema
+
+type alias ToolCallData = {
+  call_id : String
+  tool : String
+  detail : String
+  arguments : String
+  status : String
+  output : String
+} deriving Schema
+
+type alias MessageData = {
+  id : String
+  session_id : String
+  parent_id : String
+  author : String
+  model : String
+  thinking : String
+  content : String
+  tool_calls : List ToolCallData
+  created_at : String
+} deriving Schema
+
+type alias CompactionData = {
+  id : String
+  session_id : String
+  covered_through_id : String
+  summary : String
+  created_at : String
+} deriving Schema
+
+type alias ApprovalData = {
+  id : String
+  session_id : String
+  tool : String
+  effect : String
+  detail : String
+  created_at : String
+} deriving Schema
+
+type alias ModelInfo = {
+  found : Bool
+  context_limit : Int
+  thinking_modes : List String
+  default_thinking : String
+}
+
+type alias ToolRunResult = { ok : Bool; output : String; message : String }
+
+list_sessions : Daemon -> Result String (List SessionData)
+foreign effect list_sessions from "./ffi_sessions.go" "ffiListSessions"
+
+get_session : Daemon -> String -> Result String SessionData
+foreign effect get_session from "./ffi_sessions.go" "ffiGetSession"
+
+create_session : Daemon -> SessionData -> Result String Unit
+foreign effect create_session from "./ffi_sessions.go" "ffiCreateSession"
+
+rename_session : Daemon -> String -> String -> Result String Unit
+foreign effect rename_session from "./ffi_sessions.go" "ffiRenameSession"
+
+update_session_model : Daemon -> String -> String -> String -> Result String Unit
+foreign effect update_session_model from "./ffi_sessions.go" "ffiUpdateSessionModel"
+
+set_session_thinking : Daemon -> String -> String -> String -> Result String Unit
+foreign effect set_session_thinking from "./ffi_sessions.go" "ffiSetSessionThinking"
+
+delete_session : Daemon -> String -> Result String Unit
+foreign effect delete_session from "./ffi_sessions.go" "ffiDeleteSession"
+
+session_messages : Daemon -> String -> Result String (List MessageData)
+foreign effect session_messages from "./ffi_sessions.go" "ffiSessionMessages"
+
+session_compactions : Daemon -> String -> Result String (List CompactionData)
+foreign effect session_compactions from "./ffi_sessions.go" "ffiSessionCompactions"
+
+set_session_head : Daemon -> String -> String -> Result String Unit
+foreign effect set_session_head from "./ffi_sessions.go" "ffiSetSessionHead"
+
+clear_session_usage : Daemon -> String -> Result String Unit
+foreign effect clear_session_usage from "./ffi_sessions.go" "ffiClearSessionUsage"
+
+close_acp_session : Daemon -> String -> Bool -> Result String Unit
+foreign effect close_acp_session from "./ffi_sessions.go" "ffiCloseACPSession"
+
+delete_subagent_tasks : Daemon -> String -> Result String Unit
+foreign effect delete_subagent_tasks from "./ffi_sessions.go" "ffiDeleteSubagentTasks"
+
+cancel_subagents : Daemon -> String -> Result String Unit
+foreign effect cancel_subagents from "./ffi_sessions.go" "ffiCancelSubagents"
+
+cancel_turn : Daemon -> String -> Bool -> Bool
+foreign effect cancel_turn from "./ffi_sessions.go" "ffiCancelTurn"
+
+insert_fork :
+  Daemon -> SessionData -> List MessageData -> Option CompactionData -> Result String Unit
+foreign effect insert_fork from "./ffi_sessions.go" "ffiInsertFork"
+
+now_rfc3339 : String -> String
+foreign effect now_rfc3339 from "./ffi_sessions.go" "ffiNowRFC3339"
+
+workspace_name : Daemon -> String
+foreign effect workspace_name from "./ffi_sessions.go" "ffiWorkspaceName"
+
+catalog_model_info : Daemon -> String -> String -> ModelInfo
+foreign effect catalog_model_info from "./ffi_sessions.go" "ffiCatalogModelInfo"
+
+list_approvals : Daemon -> List ApprovalData
+foreign effect list_approvals from "./ffi_sessions.go" "ffiListApprovals"
+
+resolve_approval : Daemon -> String -> Bool -> Result String Bool
+foreign effect resolve_approval from "./ffi_sessions.go" "ffiResolveApproval"
+
+request_approval : Daemon -> String -> String -> String -> String -> Result String Bool
+foreign effect request_approval from "./ffi_sessions.go" "ffiRequestApproval"
+
+log_tool : Daemon -> String -> String -> String -> String -> String -> String -> Result String Unit
+foreign effect log_tool from "./ffi_sessions.go" "ffiLogTool"
+
+execute_tool : Daemon -> String -> String -> List String -> String -> String -> ToolRunResult
+foreign effect execute_tool from "./ffi_sessions.go" "ffiExecuteTool"
+
 /// One entry point: the router returns `Some` for a migrated route and
 /// `None` to fall back to the legacy Go handler.
 serve :

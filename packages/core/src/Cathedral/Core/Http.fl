@@ -7,6 +7,7 @@ module Cathedral.Core.Http exposing (
   raw_field,
   json_response,
   error_response,
+  error_with_output,
   method_not_allowed,
   valid,
   pairs,
@@ -49,6 +50,15 @@ let error_response status message =
       status = status
       content_type = "application/json; charset=utf-8"
       body = "{\"error\":\{json_string message}}"
+    })
+
+error_with_output : Int -> String -> String -> Option Contract.HttpResponse
+let error_with_output status message output =
+  Some
+    ({
+      status = status
+      content_type = "application/json; charset=utf-8"
+      body = "{\"error\":\{json_string message},\"output\":\{json_string output}}"
     })
 
 method_not_allowed : Option Contract.HttpResponse

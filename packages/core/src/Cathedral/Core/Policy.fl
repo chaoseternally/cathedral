@@ -128,3 +128,31 @@ let enforce_subagent profile eff detail =
   else
     let err : Result PermissionDenied Unit = Err (PermissionDenied "denied for subagent: \{detail}")
     err?
+
+/// Extra argument shown in approval and tool logs for a built-in tool.
+arg_value : String -> List (String, String) -> String
+let arg_value key args =
+  match List.find (fun (name, _) -> name == key) args with
+  | Some (_, value) -> value
+  | None -> ""
+
+tool_detail_keys : List (String, String)
+let tool_detail_keys = [
+  ("read", "path"),
+  ("glob", "pattern"),
+  ("grep", "query"),
+  ("write", "path"),
+  ("edit", "path"),
+  ("shell", "command"),
+  ("web_fetch", "url"),
+  ("subagent_spawn", "role"),
+  ("subagent_wait", "task_ids"),
+  ("subagent_status", "task_ids"),
+  ("subagent_cancel", "task_id"),
+]
+
+tool_detail : String -> List (String, String) -> String
+let tool_detail name args =
+  match List.find (fun (tool, _) -> tool == name) tool_detail_keys with
+  | Some (_, key) -> arg_value key args
+  | None -> ""

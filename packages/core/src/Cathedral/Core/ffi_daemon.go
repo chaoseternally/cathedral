@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -51,23 +50,6 @@ func subagentRuntimeOf(ctx context.Context) *subagentRuntime {
 	}
 	runtime, _ := ctx.Value(subagentContextKey{}).(*subagentRuntime)
 	return runtime
-}
-
-func setPolicyRule(pol *policyProfile, effect, level string) {
-	switch effect {
-	case "fs_read":
-		pol.FsRead = level
-	case "fs_write":
-		pol.FsWrite = level
-	case "shell":
-		pol.Shell = level
-	case "net":
-		pol.Net = level
-	case "mcp":
-		pol.Mcp = level
-	case "subagent":
-		pol.Subagent = level
-	}
 }
 
 type cathedralDaemon struct {
@@ -255,480 +237,249 @@ func (d *cathedralDaemon) handleCodexOAuthStart(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, map[string]any{"auth_url": authURL})
 }
 
-func (d *cathedralDaemon) handleSessions(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		sessions, err := d.store.listSessions()
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"sessions": sessions})
-
-	case http.MethodPost:
-		var req struct {
-			Workspace string `json:"workspace"`
-			Title     string `json:"title"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
-			return
-		}
-		settings, _ := d.store.getSettings()
-		provider := firstNonEmpty(settings["default_chat_provider"], settings["default_provider"])
-		model := firstNonEmpty(settings["default_chat_model"], settings["default_model"])
-		if model == "" {
-			provider = ""
-		}
-		sess := sessionRecord{
-			ID:              newID("ses"),
-			Workspace:       firstNonEmpty(req.Workspace, filepath.Base(d.workspaceDir)),
-			Title:           firstNonEmpty(req.Title, "Новая сессия"),
-			Provider:        provider,
-			Model:           model,
-			ThinkingByModel: []thinkingChoice{},
-			CreatedAt:       time.Now().UTC().Format(time.RFC3339),
-		}
-		if err := d.store.createSession(sess); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusCreated, sess)
-
-	default:
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-	}
-}
-
-func (d *cathedralDaemon) handleSessionByID(w http.ResponseWriter, r *http.Request, sessionID string) {
-	switch r.Method {
-	case http.MethodGet:
-		sess, err := d.store.getSession(sessionID)
-		if err != nil || sess == nil {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
-			return
-		}
-		writeJSON(w, http.StatusOK, sess)
-
-	case http.MethodPatch:
-		var req struct {
-			Title    *string `json:"title"`
-			Provider *string `json:"provider"`
-			Model    *string `json:"model"`
-			Thinking *string `json:"thinking"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
-			return
-		}
-		sess, err := d.store.getSession(sessionID)
-		if err != nil || sess == nil {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
-			return
-		}
-		if req.Title != nil {
-			title := strings.TrimSpace(*req.Title)
-			if title == "" {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "title is required"})
-				return
-			}
-			if err := d.store.renameSession(sessionID, title); err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-				return
-			}
-		}
-		if req.Provider != nil || req.Model != nil {
-			provider := sess.Provider
-			model := sess.Model
-			if req.Provider != nil {
-				provider = strings.TrimSpace(*req.Provider)
-			}
-			if req.Model != nil {
-				model = strings.TrimSpace(*req.Model)
-			}
-			if model == "" {
-				provider = ""
-			}
-			if model != "" {
-				if err := d.validateSessionModel(r.Context(), provider, model); err != nil {
-					writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-					return
-				}
-			}
-			if err := d.store.updateSessionModel(sessionID, provider, model); err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-				return
-			}
-			sess.Provider = provider
-			sess.Model = model
-		}
-		if req.Thinking != nil && sess.Model != "" {
-			mode := strings.TrimSpace(*req.Thinking)
-			if mode != "" {
-				info, ok := d.findCatalogModel(r.Context(), sess.Provider, sess.Model)
-				if !ok {
-					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "model is not available"})
-					return
-				}
-				supported := false
-				for _, candidate := range info.ThinkingModes {
-					if candidate == mode {
-						supported = true
-						break
-					}
-				}
-				if !supported {
-					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "thinking mode is not supported by this model"})
-					return
-				}
-			}
-			if err := d.store.setSessionThinking(sessionID, sess.Model, mode); err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-				return
-			}
-		}
-		sess, err = d.store.getSession(sessionID)
-		if err != nil || sess == nil {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
-			return
-		}
-		writeJSON(w, http.StatusOK, sess)
-
-	case http.MethodDelete:
-		d.cancelSubagentsForSession(sessionID)
-		if turn, ok := d.cancelActiveTurn(sessionID); ok && turn != nil {
-			select {
-			case <-turn.done:
-			case <-time.After(2 * time.Second):
-			case <-r.Context().Done():
-				return
-			}
-		}
-		_ = d.store.deleteSubagentTasks(sessionID)
-		d.closeACPSession(sessionID, false)
-		if err := d.store.deleteSession(sessionID); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
-				return
-			}
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"deleted": sessionID})
-
-	default:
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-	}
-}
-
 func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/api/sessions/")
-	if strings.TrimSpace(rest) == "" {
-		http.NotFound(w, r)
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) == 2 && parts[0] != "" && parts[1] == "messages" && r.Method == http.MethodPost {
+		d.handleSessionTurn(w, r, parts[0])
 		return
 	}
-	parts := strings.Split(rest, "/")
-	sessionID := parts[0]
-	if len(parts) == 1 {
-		d.handleSessionByID(w, r, sessionID)
-		return
-	}
-	if parts[1] == "" {
-		http.NotFound(w, r)
-		return
-	}
-	action := parts[1]
-
-	switch action {
-	case "branches":
-		d.handleSessionBranches(w, r, sessionID)
-		return
-	case "branch":
-		d.handleSessionSwitchBranch(w, r, sessionID)
-		return
-	case "fork":
-		d.handleSessionFork(w, r, sessionID)
-		return
-	case "cancel":
-		d.handleSessionCancel(w, r, sessionID)
-		return
-	case "messages":
-		// handled below
-	default:
-		http.NotFound(w, r)
-		return
-	}
-
-	switch r.Method {
-	case http.MethodGet:
-		sess, err := d.store.getSession(sessionID)
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		if sess == nil {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
-			return
-		}
-		var msgs []messageRecord
-		if r.URL.Query().Get("all") == "1" || sess.ActiveHeadID == "" {
-			msgs, err = d.store.listMessages(sessionID)
-		} else {
-			msgs = d.activeBranchMessages(sessionID, sess.ActiveHeadID)
-		}
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"messages": msgs})
-
-	case http.MethodPost:
-		var req struct {
-			Content  string `json:"content"`
-			ParentID string `json:"parent_id"`
-			Provider string `json:"provider"`
-			Model    string `json:"model"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Content) == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "content is required"})
-			return
-		}
-		// Steering: if a turn is already running in this session, cancel it first
-		// and wait briefly for it to persist partial output before starting the new turn.
-		if prevTurn, ok := d.cancelActiveTurn(sessionID); ok {
-			select {
-			case <-prevTurn.done:
-			case <-time.After(2 * time.Second):
-			case <-r.Context().Done():
-				return
-			}
-		}
-
-		sess, err := d.store.getSession(sessionID)
-		if err != nil || sess == nil {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
-			return
-		}
-		provider := sess.Provider
-		model := sess.Model
-		if strings.TrimSpace(model) == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Сначала выберите модель для этого чата."})
-			return
-		}
-		if err := d.validateSessionModel(r.Context(), provider, model); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Модель недоступна: " + err.Error()})
-			return
-		}
-		settings, _ := d.store.getSettings()
-		sysPrompt := firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"])
-		sysPrompt += d.subagentRolesSection()
-		thinkingMode := d.sessionThinking(r.Context(), sess, provider, model)
-
-		assistantID := newID("msg")
-		turnCtx, turnCancel := context.WithCancel(r.Context())
-		turn := &activeTurn{id: assistantID, cancel: turnCancel, done: make(chan struct{})}
-		d.turnsMu.Lock()
-		d.activeTurns[sessionID] = turn
-		d.turnsMu.Unlock()
-		defer func() {
-			turnCancel()
-			d.turnsMu.Lock()
-			if d.activeTurns[sessionID] == turn {
-				delete(d.activeTurns, sessionID)
-			}
-			d.turnsMu.Unlock()
-			close(turn.done)
-		}()
-
-		parentID := firstNonEmpty(req.ParentID, sess.ActiveHeadID)
-		defer func() {
-			time.AfterFunc(250*time.Millisecond, func() { d.maybeDeliverSubagentResults(sessionID) })
-		}()
-		prevChain := d.activeBranchMessages(sessionID, sess.ActiveHeadID)
-		limit, limitSource := d.effectiveContextLimit(turnCtx, provider, model)
-		projected := d.estimateRequestTokens(sess, prevChain, req.Content)
-		// Cathedral owns the context for API providers: overflow triggers a
-		// compaction BEFORE the user message is persisted, and a failed or
-		// insufficient compaction sends nothing (the draft stays in the UI).
-		// ACP owns its context, so only the UI warns and sending is allowed.
-		if provider != "agy-acp" && limit > 0 && projected > limit {
-			if _, _, cErr := d.compactSessionBranch(turnCtx, sess, provider, model, false); cErr != nil {
-				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
-					"error":           "context is over limit and compaction failed: " + cErr.Error(),
-					"forecast_tokens": projected,
-					"limit_tokens":    limit,
-					"limit_source":    limitSource,
-				})
-				return
-			}
-			if turnCtx.Err() != nil {
-				writeJSON(w, http.StatusOK, map[string]any{"session_id": sessionID, "cancelled": true})
-				return
-			}
-			prevChain = d.activeBranchMessages(sessionID, sess.ActiveHeadID)
-			projected = d.estimateRequestTokens(sess, prevChain, req.Content)
-			if projected > limit {
-				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
-					"error":           "context is still over limit after compaction",
-					"forecast_tokens": projected,
-					"limit_tokens":    limit,
-					"limit_source":    limitSource,
-				})
-				return
-			}
-		}
-		// Ordinary threshold auto-compaction stays enabled for managed context.
-		// It never rewrites the message tree or the parent of this turn.
-		if provider != "agy-acp" && req.ParentID == "" && d.autoCompactEnabled() {
-			if len(prevChain) > d.compactKeepMessages() {
-				if shouldAutoCompact(projected, limit, d.autoCompactRatio(), len(prevChain)) {
-					_, _, _ = d.compactSessionBranch(turnCtx, sess, provider, model, true)
-					if turnCtx.Err() != nil {
-						writeJSON(w, http.StatusOK, map[string]any{"session_id": sessionID, "cancelled": true})
-						return
-					}
-				}
-			}
-		}
-		now := time.Now().UTC().Format(time.RFC3339)
-		userMsg := messageRecord{
-			ID:        newID("msg"),
-			SessionID: sessionID,
-			ParentID:  parentID,
-			Author:    "user",
-			Content:   req.Content,
-			CreatedAt: now,
-		}
-		if err := d.store.insertMessage(userMsg); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-
-		chain := d.activeBranchMessages(sessionID, userMsg.ID)
-		compaction, history := d.compactionView(sessionID, chain)
-		sysPrompt = systemPromptWithSummary(sysPrompt, compaction.Summary)
-
-		var thinkingText string
-		var replyText string
-		var toolLogs []toolCallLog
-		var streamErr error
-		var usage providerUsage
-		usageSeen := false
-
-		// Agent tool loop: direct `/tool <name> <arg>` invocation runs through real PolicyLayer + Approval Gate
-		if strings.HasPrefix(strings.TrimSpace(req.Content), "/tool ") {
-			toolOut, tErr := d.runSlashTool(turnCtx, sessionID, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(req.Content), "/tool ")))
-			if tErr != nil {
-				if errors.Is(tErr, context.Canceled) || turnCtx.Err() != nil {
-					streamErr = context.Canceled
-				} else {
-					replyText = "Ошибка инструмента: " + tErr.Error()
-				}
-			} else {
-				replyText = toolOut
-			}
-			if replyText != "" {
-				d.hub.broadcast(map[string]any{
-					"type": "token_delta", "session_id": sessionID,
-					"message_id": assistantID, "delta": replyText, "model": model,
-				})
-			}
-		} else {
-			thinkingText, replyText, toolLogs, streamErr = d.streamProvider(
-				turnCtx, sessionID, provider, model, thinkingMode, sysPrompt, history,
-				func(u providerUsage) {
-					if u.InputTokens > 0 || u.OutputTokens > 0 {
-						usage = u
-						usageSeen = true
-					}
-				},
-				func(tDelta string) {
-					d.hub.broadcast(map[string]any{
-						"type":       "thinking_delta",
-						"session_id": sessionID,
-						"message_id": assistantID,
-						"delta":      tDelta,
-						"model":      model,
-					})
-				},
-				func(delta string) {
-					d.hub.broadcast(map[string]any{
-						"type":       "token_delta",
-						"session_id": sessionID,
-						"message_id": assistantID,
-						"delta":      delta,
-						"model":      model,
-					})
-				},
-			)
-		}
-
-		cancelled := errors.Is(streamErr, context.Canceled) || turnCtx.Err() != nil
-		assistantAuthor := "assistant"
-		if cancelled {
-			if strings.TrimSpace(replyText) == "" {
-				replyText = "[остановлено пользователем]"
-			} else {
-				replyText = strings.TrimRight(replyText, "\n") + "\n\n[остановлено]"
-			}
-		} else if streamErr != nil {
-			assistantAuthor = "error"
-			replyText = "Ошибка провайдера (" + provider + "): " + streamErr.Error()
-		}
-
-		assistantMsg := messageRecord{
-			ID:        assistantID,
-			SessionID: sessionID,
-			ParentID:  userMsg.ID,
-			Author:    assistantAuthor,
-			Model:     model,
-			Thinking:  thinkingText,
-			Content:   replyText,
-			ToolCalls: toolLogs,
-			CreatedAt: time.Now().UTC().Format(time.RFC3339),
-		}
-		_ = d.store.insertMessage(assistantMsg)
-		if usageSeen {
-			_ = d.store.saveSessionUsage(sessionUsage{
-				SessionID:    sessionID,
-				InputTokens:  usage.InputTokens,
-				OutputTokens: usage.OutputTokens,
-				Model:        model,
-				MeasuredAt:   time.Now().UTC().Format(time.RFC3339),
-			})
-		}
-		if assistantAuthor == "assistant" {
-			_ = d.store.setSessionHead(sessionID, assistantMsg.ID)
-			if provider == "agy-acp" {
-				_ = d.store.setSessionACPSyncedHead(sessionID, assistantMsg.ID)
-			}
-		}
-		d.hub.broadcast(map[string]any{
-			"type":       "turn_done",
-			"session_id": sessionID,
-			"cancelled":  cancelled,
-			"message":    assistantMsg,
-		})
-		writeJSON(w, http.StatusCreated, map[string]any{
-			"user_message":      userMsg,
-			"assistant_message": assistantMsg,
-			"cancelled":         cancelled,
-		})
-
-	default:
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-	}
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 }
 
-func (d *cathedralDaemon) handleSessionCancel(w http.ResponseWriter, r *http.Request, sessionID string) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+// handleSessionTurn is the remaining agent-turn fallback: AgentLoop moves it
+// into Flick in the orchestration stage.
+func (d *cathedralDaemon) handleSessionTurn(w http.ResponseWriter, r *http.Request, sessionID string) {
+	var req struct {
+		Content  string `json:"content"`
+		ParentID string `json:"parent_id"`
+		Provider string `json:"provider"`
+		Model    string `json:"model"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Content) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "content is required"})
 		return
 	}
-	_, cancelled := d.cancelActiveTurn(sessionID)
-	writeJSON(w, http.StatusOK, map[string]any{
+	// Steering: if a turn is already running in this session, cancel it first
+	// and wait briefly for it to persist partial output before starting the new turn.
+	if prevTurn, ok := d.cancelActiveTurn(sessionID); ok {
+		select {
+		case <-prevTurn.done:
+		case <-time.After(2 * time.Second):
+		case <-r.Context().Done():
+			return
+		}
+	}
+
+	sess, err := d.store.getSession(sessionID)
+	if err != nil || sess == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
+		return
+	}
+	provider := sess.Provider
+	model := sess.Model
+	if strings.TrimSpace(model) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Сначала выберите модель для этого чата."})
+		return
+	}
+	if err := d.validateSessionModel(r.Context(), provider, model); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Модель недоступна: " + err.Error()})
+		return
+	}
+	settings, _ := d.store.getSettings()
+	sysPrompt := firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"])
+	sysPrompt += d.subagentRolesSection()
+	thinkingMode := d.sessionThinking(r.Context(), sess, provider, model)
+
+	assistantID := newID("msg")
+	turnCtx, turnCancel := context.WithCancel(r.Context())
+	turn := &activeTurn{id: assistantID, cancel: turnCancel, done: make(chan struct{})}
+	d.turnsMu.Lock()
+	d.activeTurns[sessionID] = turn
+	d.turnsMu.Unlock()
+	defer func() {
+		turnCancel()
+		d.turnsMu.Lock()
+		if d.activeTurns[sessionID] == turn {
+			delete(d.activeTurns, sessionID)
+		}
+		d.turnsMu.Unlock()
+		close(turn.done)
+	}()
+
+	parentID := firstNonEmpty(req.ParentID, sess.ActiveHeadID)
+	defer func() {
+		time.AfterFunc(250*time.Millisecond, func() { d.maybeDeliverSubagentResults(sessionID) })
+	}()
+	prevChain := d.activeBranchMessages(sessionID, sess.ActiveHeadID)
+	limit, limitSource := d.effectiveContextLimit(turnCtx, provider, model)
+	projected := d.estimateRequestTokens(sess, prevChain, req.Content)
+	// Cathedral owns the context for API providers: overflow triggers a
+	// compaction BEFORE the user message is persisted, and a failed or
+	// insufficient compaction sends nothing (the draft stays in the UI).
+	// ACP owns its context, so only the UI warns and sending is allowed.
+	if provider != "agy-acp" && limit > 0 && projected > limit {
+		if _, _, cErr := d.compactSessionBranch(turnCtx, sess, provider, model, false); cErr != nil {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
+				"error":           "context is over limit and compaction failed: " + cErr.Error(),
+				"forecast_tokens": projected,
+				"limit_tokens":    limit,
+				"limit_source":    limitSource,
+			})
+			return
+		}
+		if turnCtx.Err() != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"session_id": sessionID, "cancelled": true})
+			return
+		}
+		prevChain = d.activeBranchMessages(sessionID, sess.ActiveHeadID)
+		projected = d.estimateRequestTokens(sess, prevChain, req.Content)
+		if projected > limit {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
+				"error":           "context is still over limit after compaction",
+				"forecast_tokens": projected,
+				"limit_tokens":    limit,
+				"limit_source":    limitSource,
+			})
+			return
+		}
+	}
+	// Ordinary threshold auto-compaction stays enabled for managed context.
+	// It never rewrites the message tree or the parent of this turn.
+	if provider != "agy-acp" && req.ParentID == "" && d.autoCompactEnabled() {
+		if len(prevChain) > d.compactKeepMessages() {
+			if shouldAutoCompact(projected, limit, d.autoCompactRatio(), len(prevChain)) {
+				_, _, _ = d.compactSessionBranch(turnCtx, sess, provider, model, true)
+				if turnCtx.Err() != nil {
+					writeJSON(w, http.StatusOK, map[string]any{"session_id": sessionID, "cancelled": true})
+					return
+				}
+			}
+		}
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	userMsg := messageRecord{
+		ID:        newID("msg"),
+		SessionID: sessionID,
+		ParentID:  parentID,
+		Author:    "user",
+		Content:   req.Content,
+		CreatedAt: now,
+	}
+	if err := d.store.insertMessage(userMsg); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+
+	chain := d.activeBranchMessages(sessionID, userMsg.ID)
+	compaction, history := d.compactionView(sessionID, chain)
+	sysPrompt = systemPromptWithSummary(sysPrompt, compaction.Summary)
+
+	var thinkingText string
+	var replyText string
+	var toolLogs []toolCallLog
+	var streamErr error
+	var usage providerUsage
+	usageSeen := false
+
+	// Agent tool loop: direct `/tool <name> <arg>` invocation runs through real PolicyLayer + Approval Gate
+	if strings.HasPrefix(strings.TrimSpace(req.Content), "/tool ") {
+		toolOut, tErr := d.runSlashTool(turnCtx, sessionID, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(req.Content), "/tool ")))
+		if tErr != nil {
+			if errors.Is(tErr, context.Canceled) || turnCtx.Err() != nil {
+				streamErr = context.Canceled
+			} else {
+				replyText = "Ошибка инструмента: " + tErr.Error()
+			}
+		} else {
+			replyText = toolOut
+		}
+		if replyText != "" {
+			d.hub.broadcast(map[string]any{
+				"type": "token_delta", "session_id": sessionID,
+				"message_id": assistantID, "delta": replyText, "model": model,
+			})
+		}
+	} else {
+		thinkingText, replyText, toolLogs, streamErr = d.streamProvider(
+			turnCtx, sessionID, provider, model, thinkingMode, sysPrompt, history,
+			func(u providerUsage) {
+				if u.InputTokens > 0 || u.OutputTokens > 0 {
+					usage = u
+					usageSeen = true
+				}
+			},
+			func(tDelta string) {
+				d.hub.broadcast(map[string]any{
+					"type":       "thinking_delta",
+					"session_id": sessionID,
+					"message_id": assistantID,
+					"delta":      tDelta,
+					"model":      model,
+				})
+			},
+			func(delta string) {
+				d.hub.broadcast(map[string]any{
+					"type":       "token_delta",
+					"session_id": sessionID,
+					"message_id": assistantID,
+					"delta":      delta,
+					"model":      model,
+				})
+			},
+		)
+	}
+
+	cancelled := errors.Is(streamErr, context.Canceled) || turnCtx.Err() != nil
+	assistantAuthor := "assistant"
+	if cancelled {
+		if strings.TrimSpace(replyText) == "" {
+			replyText = "[остановлено пользователем]"
+		} else {
+			replyText = strings.TrimRight(replyText, "\n") + "\n\n[остановлено]"
+		}
+	} else if streamErr != nil {
+		assistantAuthor = "error"
+		replyText = "Ошибка провайдера (" + provider + "): " + streamErr.Error()
+	}
+
+	assistantMsg := messageRecord{
+		ID:        assistantID,
+		SessionID: sessionID,
+		ParentID:  userMsg.ID,
+		Author:    assistantAuthor,
+		Model:     model,
+		Thinking:  thinkingText,
+		Content:   replyText,
+		ToolCalls: toolLogs,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	_ = d.store.insertMessage(assistantMsg)
+	if usageSeen {
+		_ = d.store.saveSessionUsage(sessionUsage{
+			SessionID:    sessionID,
+			InputTokens:  usage.InputTokens,
+			OutputTokens: usage.OutputTokens,
+			Model:        model,
+			MeasuredAt:   time.Now().UTC().Format(time.RFC3339),
+		})
+	}
+	if assistantAuthor == "assistant" {
+		_ = d.store.setSessionHead(sessionID, assistantMsg.ID)
+		if provider == "agy-acp" {
+			_ = d.store.setSessionACPSyncedHead(sessionID, assistantMsg.ID)
+		}
+	}
+	d.hub.broadcast(map[string]any{
+		"type":       "turn_done",
 		"session_id": sessionID,
 		"cancelled":  cancelled,
+		"message":    assistantMsg,
+	})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"user_message":      userMsg,
+		"assistant_message": assistantMsg,
+		"cancelled":         cancelled,
 	})
 }
 
@@ -874,6 +625,10 @@ func (d *cathedralDaemon) executeToolWithCallID(ctx context.Context, sessionID, 
 		return err.Error(), err
 	}
 
+	return d.executeToolRaw(ctx, sessionID, callID, name, args, effect, detail)
+}
+
+func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID, name string, args map[string]string, effect, detail string) (string, error) {
 	d.hub.broadcast(map[string]any{
 		"type": "tool_started", "session_id": sessionID, "call_id": callID, "tool": name, "detail": detail,
 	})
@@ -1085,66 +840,6 @@ func (d *cathedralDaemon) runSlashTool(ctx context.Context, sessionID, rest stri
 	return d.executeTool(ctx, sessionID, tool, args)
 }
 
-func (d *cathedralDaemon) handleToolRun(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	var req struct {
-		SessionID string            `json:"session_id"`
-		Tool      string            `json:"tool"`
-		Args      map[string]string `json:"args"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
-		return
-	}
-	out, err := d.executeTool(r.Context(), req.SessionID, req.Tool, req.Args)
-	if err != nil {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error(), "output": out})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"tool": req.Tool, "output": out})
-}
-
-func (d *cathedralDaemon) handleApprovals(w http.ResponseWriter, r *http.Request) {
-	d.approvalMu.Lock()
-	list := make([]*pendingApproval, 0, len(d.approvals))
-	for _, ap := range d.approvals {
-		list = append(list, ap)
-	}
-	d.approvalMu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"approvals": list})
-}
-
-func (d *cathedralDaemon) handleApprovalResolve(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	id := strings.TrimPrefix(r.URL.Path, "/api/approvals/")
-	var req struct {
-		Allow bool `json:"allow"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
-		return
-	}
-	d.approvalMu.Lock()
-	ap, ok := d.approvals[id]
-	d.approvalMu.Unlock()
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "approval not found"})
-		return
-	}
-	select {
-	case ap.ch <- req.Allow:
-	default:
-	}
-	d.hub.broadcast(map[string]any{"type": "approval_resolved", "id": id, "allow": req.Allow})
-	writeJSON(w, http.StatusOK, map[string]any{"id": id, "allow": req.Allow})
-}
-
 // ============================================================================
 // v0.2: Branching, Context Inspector & Compaction
 // ============================================================================
@@ -1177,41 +872,6 @@ func (d *cathedralDaemon) activeBranchMessages(sessionID, headID string) []messa
 		chain[i], chain[j] = chain[j], chain[i]
 	}
 	return chain
-}
-
-func (d *cathedralDaemon) handleSessionBranches(w http.ResponseWriter, r *http.Request, sessionID string) {
-	sess, err := d.store.getSession(sessionID)
-	if err != nil || sess == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
-		return
-	}
-	all, _ := d.store.listMessages(sessionID)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"session_id":     sessionID,
-		"active_head_id": sess.ActiveHeadID,
-		"nodes":          all,
-	})
-}
-
-func (d *cathedralDaemon) handleSessionSwitchBranch(w http.ResponseWriter, r *http.Request, sessionID string) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	var req struct {
-		HeadID string `json:"head_id"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
-		return
-	}
-	if err := d.store.setSessionHead(sessionID, req.HeadID); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	_ = d.store.clearSessionUsage(sessionID)
-	d.closeACPSession(sessionID, true)
-	writeJSON(w, http.StatusOK, map[string]any{"session_id": sessionID, "active_head_id": req.HeadID})
 }
 
 const (
@@ -1409,86 +1069,6 @@ func (d *cathedralDaemon) estimateRequestTokens(sess *sessionRecord, chain []mes
 	return sysTok + 480 + summaryTok + estimateHistoryTokens(tail) +
 		estimateTextTokens(truncateForModel(extraPrompt, modelMessageLimit)) +
 		d.compactReserveTokens()
-}
-
-func (d *cathedralDaemon) handleSessionFork(w http.ResponseWriter, r *http.Request, sessionID string) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	var req struct {
-		MessageID string `json:"message_id"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
-		return
-	}
-	messageID := strings.TrimSpace(req.MessageID)
-	if messageID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "message_id is required"})
-		return
-	}
-	sess, err := d.store.getSession(sessionID)
-	if err != nil || sess == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
-		return
-	}
-	// The chain walks parent links, so it works for any message in the tree and
-	// yields exactly root..selected message (everything after it is dropped).
-	chain := d.activeBranchMessages(sessionID, messageID)
-	if len(chain) == 0 || chain[len(chain)-1].ID != messageID {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "message not found in session"})
-		return
-	}
-
-	now := time.Now().UTC().Format(time.RFC3339)
-	forked := sessionRecord{
-		ID:              newID("ses"),
-		Workspace:       sess.Workspace,
-		Title:           sess.Title + " · fork",
-		Provider:        sess.Provider,
-		Model:           sess.Model,
-		ThinkingByModel: append([]thinkingChoice(nil), sess.ThinkingByModel...),
-		CreatedAt:       now,
-	}
-
-	idMap := make(map[string]string, len(chain))
-	cloned := make([]messageRecord, 0, len(chain))
-	for _, m := range chain {
-		clonedMsg := m
-		clonedMsg.ID = newID("msg")
-		clonedMsg.SessionID = forked.ID
-		if m.ParentID != "" {
-			clonedMsg.ParentID = idMap[m.ParentID]
-		}
-		idMap[m.ID] = clonedMsg.ID
-		cloned = append(cloned, clonedMsg)
-	}
-	if len(cloned) > 0 {
-		forked.ActiveHeadID = cloned[len(cloned)-1].ID
-	}
-
-	var forkedCompaction *compactionRecord
-	if prevComp, count := d.latestCompactionForChain(sessionID, chain); count > 0 {
-		if coveredID, ok := idMap[prevComp.CoveredThroughID]; ok {
-			forkedCompaction = &compactionRecord{
-				ID:               newID("cmp"),
-				SessionID:        forked.ID,
-				CoveredThroughID: coveredID,
-				Summary:          prevComp.Summary,
-				CreatedAt:        now,
-			}
-		}
-	}
-
-	if err := d.store.insertForkedSession(forked, cloned, forkedCompaction); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"session":  forked,
-		"messages": cloned,
-	})
 }
 
 const compactionInstructions = `Ты сжимаешь начало разговора пользователя с ИИ-агентом, чтобы агент продолжил работу без потери важного.

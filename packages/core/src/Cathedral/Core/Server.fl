@@ -11,7 +11,9 @@ import Cathedral.Core.Api.Fs as FsApi
 import Cathedral.Core.Api.Health as HealthApi
 import Cathedral.Core.Api.Projects as ProjectsApi
 import Cathedral.Core.Api.Roles as RolesApi
-import Cathedral.Core.Api.Session as SessionApi
+import Cathedral.Core.Api.Approvals as ApprovalsApi
+import Cathedral.Core.Api.Sessions as SessionsApi
+import Cathedral.Core.Api.Tools as ToolsApi
 import Cathedral.Core.Api.Settings as SettingsApi
 import Cathedral.Core.Api.Workspace as WorkspaceApi
 import Cathedral.Core.Ffi as Ffi
@@ -27,6 +29,8 @@ let exact_routes = [
   ("/api/config/export", ConfigApi.handle_export),
   ("/api/config/import", ConfigApi.handle_import),
   ("/api/projects", ProjectsApi.handle),
+  ("/api/approvals", ApprovalsApi.handle_list),
+  ("/api/tools/run", ToolsApi.handle),
   ("/api/projects/open", ProjectsApi.handle_open),
   ("/api/fs/dirs", FsApi.handle),
   ("/api/workspace/files", WorkspaceApi.handle_files),
@@ -38,6 +42,7 @@ let exact_routes = [
 
 prefix_routes : List (String, Handler)
 let prefix_routes = [
+  ("/api/approvals/", ApprovalsApi.handle_resolve),
   ("/api/projects/", ProjectsApi.handle_subroute),
   ("/api/roles/", RolesApi.handle_by_id),
 ]
@@ -46,8 +51,10 @@ handle_http : Ffi.Daemon -> Contract.HttpRequest ->{Host.Environment} Option Con
 let handle_http daemon request =
   if request.path == "/api/context/config" then
     ContextApi.handle daemon request
+  else if request.path == "/api/sessions" then
+    SessionsApi.handle_collection daemon request
   else if String.starts_with "/api/sessions/" request.path then
-    SessionApi.handle daemon request
+    SessionsApi.handle daemon request
   else
     match List.find (fun (path, _) -> path == request.path) exact_routes with
     | Some (_, handler) -> handler daemon request

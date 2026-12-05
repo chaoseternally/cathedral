@@ -212,11 +212,6 @@ func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) fl
 	fallback.HandleFunc("/api/settings/terminal-config", d.handleTerminalConfig)
 	fallback.HandleFunc("/api/providers", d.handleProviders)
 	fallback.HandleFunc("/api/providers/", d.handleProviderSubroutes)
-	fallback.HandleFunc("/api/sessions", d.handleSessions)
-	fallback.HandleFunc("/api/sessions/", d.handleSessionSubroutes)
-	fallback.HandleFunc("/api/tools/run", d.handleToolRun)
-	fallback.HandleFunc("/api/approvals", d.handleApprovals)
-	fallback.HandleFunc("/api/approvals/", d.handleApprovalResolve)
 	fallback.HandleFunc("/api/skills", d.handleSkills)
 	fallback.HandleFunc("/api/skills/", d.handleSkillByName)
 	fallback.HandleFunc("/api/mcp", d.handleMCP)
@@ -225,18 +220,16 @@ func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) fl
 	fallback.HandleFunc("/api/crons/", d.handleCronByID)
 	fallback.HandleFunc("/api/subagents", d.handleSubagents)
 	fallback.HandleFunc("/api/subagents/", d.handleSubagentByID)
+	fallback.HandleFunc("/api/sessions/", d.handleSessionSubroutes)
 	fallback.HandleFunc("/api/projects/", d.handleProjectSubroutes)
 	fallback.HandleFunc("/api/terminals/", d.handleTerminalSubroutes)
 	fallback.HandleFunc("/ws/terminals/", d.handleTerminalWS)
 	fallback.Handle("/", d.staticHandler())
 
-	// One worker owns the daemon fiber; HTTP goroutines only enqueue.
-	jobs := make(chan httpDomainCall, 64)
-	go func() {
-		for job := range jobs {
-			job.reply <- applyFlick(fb, routerVal, job.request)
-		}
-	}()
+	// Flick handlers run concurrently against the shared daemon fiber: a long
+	// tool run or approval wait must not stall the transport. Primitives touch
+	// no fiber-local state, and the store serializes on one connection.
+	slots := make(chan struct{}, 16)
 
 	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/ws" || strings.HasPrefix(r.URL.Path, "/ws/") {
@@ -260,7 +253,11 @@ func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) fl
 			[]flickrt.Value{r.Method, r.URL.Path, r.URL.RawQuery, queryPairs, string(body)},
 		)
 		reply := make(chan flickrt.Value, 1)
-		jobs <- httpDomainCall{request: request, reply: reply}
+		slots <- struct{}{}
+		go func(request flickrt.Value) {
+			defer func() { <-slots }()
+			reply <- applyFlick(fb, routerVal, request)
+		}(request)
 		response := <-reply
 		payloadValue, some := optionPayload(response)
 		if !some {
