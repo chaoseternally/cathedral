@@ -48,10 +48,13 @@ let root_of daemon id handler =
 file_error : String -> Option Contract.HttpResponse
 let file_error message =
   let prefix = "not_found:"
-  if String.starts_with prefix message then
-    Http.error_response 404 (String.slice (String.length prefix) (String.length message) message)
-  else
-    Http.error_response 400 message
+  match Http.classify_error message with
+  | Http.Not_found ->
+    if String.starts_with prefix message then
+      Http.error_response 404 (String.slice (String.length prefix) (String.length message) message)
+    else
+      Http.error_response 400 message
+  | Http.Internal -> Http.error_response 400 message
 
 handle_file : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
 let handle_file daemon request id =
@@ -95,14 +98,19 @@ let handle_status daemon request id =
     )
   | _ -> Http.method_not_allowed
 
+/// The three wire scopes accepted by GET /git/diff.
+untagged type DiffScope = Staged = "staged" | Unstaged = "unstaged" | All = "all"
+  deriving Eq, Show
+
 diff_scope : Contract.HttpRequest -> Result String String
 let diff_scope request =
-  match String.trim (Http.query_param "scope" request) with
-  | "" -> Ok "unstaged"
-  | "unstaged" -> Ok "unstaged"
-  | "staged" -> Ok "staged"
-  | "all" -> Ok "all"
-  | _ -> Err "scope must be staged, unstaged or all"
+  let raw = String.trim (Http.query_param "scope" request)
+  if raw == "" then
+    Ok (DiffScope.value Unstaged)
+  else
+    match DiffScope.parse raw with
+    | Ok chosen -> Ok (DiffScope.value chosen)
+    | Err _ -> Err "scope must be staged, unstaged or all"
 
 diff_path : String -> Contract.HttpRequest -> Result String String
 let diff_path root request =

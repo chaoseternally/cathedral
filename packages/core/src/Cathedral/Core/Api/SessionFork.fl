@@ -59,10 +59,7 @@ let persist_fork daemon session session_id chain =
   let forked_id = Ffi.new_id "ses"
   let now = Ffi.now_rfc3339 ""
   let (cloned, ids) = SessionTree.clone_messages Ffi.new_id forked_id chain
-  let active_head_id =
-    match List.get (List.length cloned - 1) cloned with
-    | Some message -> message.id
-    | None -> ""
+  let active_head_id = cloned |> List.last |> Option.map .id |> Option.with_default ""
   let forked =
     ({
       id = forked_id
@@ -88,10 +85,7 @@ let create_fork daemon session_id session message_id =
   | Err message -> Http.error_response 500 message
   | Ok all ->
     let chain = SessionTree.chain_to all message_id
-    let last =
-      match List.get (List.length chain - 1) chain with
-      | Some message -> message.id
-      | None -> ""
+    let last = chain |> List.last |> Option.map .id |> Option.with_default ""
     if last != message_id then
       Http.error_response 400 "message not found in session"
     else

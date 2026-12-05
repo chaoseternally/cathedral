@@ -165,10 +165,7 @@ finish_slash :
   String ->
   Option Contract.HttpResponse
 let finish_slash env assistant_id user history content =
-  let parsed =
-    match AgentRun.slash content with
-    | Some value -> value
-    | None -> ({ tool = ""; args = [] })
+  let parsed = AgentRun.slash content |> Option.with_default ({ tool = ""; args = [] })
   let effect = Policy.tool_effect parsed.tool
   let input =
     ({

@@ -27,7 +27,9 @@ let handle_resolve daemon request id =
       let fields = Http.pairs (Ffi.json_object request.body)
       let allow = Option.with_default false (Http.field Schema.bool "allow" fields)
       match Ffi.resolve_approval daemon id allow with
-      | Err "approval not found" -> Http.error_response 404 "approval not found"
-      | Err message -> Http.error_response 500 message
+      | Err message ->
+        match Http.classify_error message with
+        | Http.Not_found -> Http.error_response 404 "approval not found"
+        | Http.Internal -> Http.error_response 500 message
       | Ok resolved -> Http.json_response 200 ResolvedBody.schema ({ id = id; allow = resolved })
   | _ -> Http.method_not_allowed

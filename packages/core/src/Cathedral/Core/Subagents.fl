@@ -13,13 +13,12 @@ let find_role roles key =
   if wanted == "" then
     Err "role is required for a subagent"
   else
-    match List.find (_.id == wanted) roles with
+    let found =
+      List.find (_.id == wanted) roles
+      |> Option.or_else (List.find (String.to_lower _.name == String.to_lower wanted) roles)
+    match found with
     | Some role -> Ok role
-    | None ->
-      let lowered = String.to_lower wanted
-      match List.find (String.to_lower _.name == lowered) roles with
-      | Some role -> Ok role
-      | None -> Err "role not found: \{wanted}"
+    | None -> Err "role not found: \{wanted}"
 
 /// The system-prompt block listing roles available to subagent_spawn.
 roles_section : List RoleData -> String

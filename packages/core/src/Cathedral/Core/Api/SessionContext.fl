@@ -14,7 +14,11 @@ type alias CompactStartBody = { status : String; session_id : String }
   deriving Schema
 
 last_model : List Context.ContextMessage -> String
-let last_model = List.fold_left (if _2.model != "" then _2.model else _1) "" _
+let last_model messages =
+  messages
+  |> List.find_last (_.model != "")
+  |> Option.map .model
+  |> Option.with_default ""
 
 target : Context.SessionContextData -> String -> String -> (String, String)
 let target data provider model =
@@ -25,15 +29,15 @@ let target data provider model =
 
 session_status : String -> Int
 let session_status message =
-  match message with
-  | "session not found" -> 404
-  | _ -> 500
+  match Http.classify_error message with
+  | Http.Not_found -> 404
+  | Http.Internal -> 500
 
 compact_status : String -> Int
 let compact_status message =
-  match message with
-  | "session not found" -> 404
-  | _ -> 409
+  match Http.classify_error message with
+  | Http.Not_found -> 404
+  | Http.Internal -> 409
 
 handle_context :
   Ffi.Daemon -> Contract.HttpRequest -> String ->{Host.Environment} Option Contract.HttpResponse

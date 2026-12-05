@@ -54,7 +54,7 @@ let validate_model check =
   let model = String.trim check.model
   if provider == "" || model == "" then
     "model is not selected"
-  else if check.found |> not then
+  else if not check.found then
     "model \{provider}/\{model} is not available"
   else if check.context_limit <= 0 then
     "model \{provider}/\{model} has no known context window"
@@ -73,12 +73,12 @@ choose_thinking : ThinkingChoice -> String
 let choose_thinking choice =
   if List.contains choice.requested choice.supported then
     choice.requested
-  else if choice.found && List.contains choice.default choice.supported then
-    choice.default
-  else if choice.found then
-    Option.with_default "" (List.head choice.supported)
-  else
+  else if not choice.found then
     ""
+  else if List.contains choice.default choice.supported then
+    choice.default
+  else
+    Option.with_default "" (List.head choice.supported)
 
 type alias RoleThinking = {
   provider : String
@@ -99,7 +99,7 @@ type alias ThinkingResult = {
 /// otherwise the model default, otherwise the first supported mode.
 role_thinking : RoleThinking -> ThinkingResult
 let role_thinking query =
-  if query.found |> not then
+  if not query.found then
     ({ ok = false; mode = ""; message = "model \{query.provider}/\{query.model} is not available" })
   else if String.trim query.requested != "" then
     if List.contains query.requested query.supported then

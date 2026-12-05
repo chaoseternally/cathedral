@@ -318,9 +318,9 @@ type alias SubagentTask = {
 /// Pure helper: validates that a role has a non-empty name and model.
 validate_role : Role -> Result String Role
 let validate_role role =
-  if String.length (String.trim role.name) == 0 then
+  if String.is_empty (String.trim role.name) then
     Err "role name cannot be empty"
-  else if String.length (String.trim role.model) == 0 then
+  else if String.is_empty (String.trim role.model) then
     Err "role model cannot be empty"
   else
     Ok role
@@ -329,9 +329,9 @@ let validate_role role =
 /// or fallback model name.
 resolve_target : Option Role -> String -> (String, String)
 let resolve_target role fallback_model =
-  match role with
-  | Some r -> (r.provider, r.model)
-  | None -> ("fake", fallback_model)
+  role
+  |> Option.map (_1.provider, _1.model)
+  |> Option.with_default ("fake", fallback_model)
 
 /// One HTTP request handed to the Flick router. The transport reads it from
 /// net/http; the body is capped by the transport before this point.

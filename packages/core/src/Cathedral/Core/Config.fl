@@ -31,10 +31,7 @@ let is_secret_key key =
 
 first_setting : String -> String -> List (String, String) -> String
 let first_setting primary fallback settings =
-  let find key =
-    match List.find (fun (name, _) -> name == key) settings with
-    | Some (_, value) -> String.trim value
-    | None -> ""
+  let find key = Http.param key settings |> Option.map String.trim |> Option.with_default ""
   let value = find primary
   if value != "" then value else find fallback
 

@@ -8,6 +8,7 @@ module Cathedral.Core.Api.Workspace exposing (
   handle_diff,
 )
 
+import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http

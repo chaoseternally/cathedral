@@ -8,6 +8,8 @@ module Cathedral.Core.Http exposing (
   json_response,
   error_response,
   error_with_output,
+  ErrorKind(..),
+  classify_error,
   raw_json_response,
   response,
   with_cache_control,
@@ -29,9 +31,9 @@ import Cathedral.Contract as Contract
 
 encode : Schema a -> a -> String
 let encode schema value =
-  match Codec.encode_result (Codec.json schema) value with
-  | Ok json -> Json.stringify json
-  | Err _ -> "null"
+  Codec.encode_result (Codec.json schema) value
+  |> Result.map Json.stringify
+  |> Result.with_default "null"
 
 json_response : Int -> Schema a -> a -> Option Contract.HttpResponse
 let json_response status schema value =
@@ -58,6 +60,19 @@ let error_response status message =
       cache_control = ""
       body = "{\"error\":\{json_string message}}"
     })
+
+/// Classes of primitive failures at the FFI boundary. Domain code matches on
+/// this sum instead of repeating the transport's literal messages.
+type ErrorKind = Not_found | Internal
+
+classify_error : String -> ErrorKind
+let classify_error message =
+  if message == "session not found" || message == "project not found" then
+    Not_found
+  else if message == "approval not found" || String.starts_with "not_found:" message then
+    Not_found
+  else
+    Internal
 
 response : Int -> String -> String -> String -> Option Contract.HttpResponse
 let response status content_type cache_control body =
@@ -119,16 +134,13 @@ raw_field : String -> List (String, String) -> Option String
 let raw_field = param
 
 valid : String -> Bool
-let valid body =
-  match Json.parse body with
-  | Ok _ -> true
-  | Err _ -> false
+let valid body = Json.parse body |> Result.is_ok
 
 decode : Schema a -> String -> Option a
 let decode schema raw =
-  match Json.parse raw with
-  | Err _ -> None
-  | Ok unknown -> Result.to_option (Codec.decode_result (Codec.json schema) unknown)
+  Json.parse raw
+  |> Result.bind (Codec.decode_result (Codec.json schema))
+  |> Result.to_option
 
 /// The flat `[key, value, key, value, …]` list from `Ffi.json_object`.
 pairs_from : Int -> List String -> List (String, String)
@@ -146,8 +158,7 @@ let pairs flat = pairs_from 0 flat
 /// The inverse of `pairs`: the flat `[key, value, key, value, …]` list that
 /// the FFI transports expect.
 flatten_pairs : List (String, String) -> List String
-let flatten_pairs pairs =
-  List.fold_left (fun flat (key, value) -> List.append flat [key, value]) [] pairs
+let flatten_pairs pairs = List.flat_map (fun (key, value) -> [key, value]) pairs
 
 param : String -> List (String, String) -> Option String
 let param key fields =

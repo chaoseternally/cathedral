@@ -23,83 +23,74 @@ type alias Query = {
 
 /// Wire name of an effect kind, as used by tools, sessions and the UI.
 effect_name : Contract.EffectKind -> String
-let effect_name eff =
-  match eff with
-  | Contract.FsRead -> "fs_read"
-  | Contract.FsWrite -> "fs_write"
-  | Contract.Shell -> "shell"
-  | Contract.Net -> "net"
-  | Contract.Mcp -> "mcp"
-  | Contract.Subagent -> "subagent"
+let effect_name eff = Contract.EffectKind.value eff
 
 /// The effect kind behind a wire name, or `None` for an unknown string.
 effect_of_name : String -> Option Contract.EffectKind
-let effect_of_name name =
-  match name with
-  | "fs_read" -> Some Contract.FsRead
-  | "fs_write" -> Some Contract.FsWrite
-  | "shell" -> Some Contract.Shell
-  | "net" -> Some Contract.Net
-  | "mcp" -> Some Contract.Mcp
-  | "subagent" -> Some Contract.Subagent
-  | _ -> None
+let effect_of_name name = Contract.EffectKind.parse name |> Result.to_option
 
-/// Looks up the raw rule string ("allow" | "ask" | "deny") by wire name.
-/// An unknown effect is denied, never silently allowed.
-rule_for_name : Contract.PolicyProfile -> String -> String
+/// Looks up the permission level for an effect kind. An unknown rule string
+/// is denied, never silently allowed.
+rule_for : Contract.PolicyProfile -> Contract.EffectKind -> Contract.PermissionLevel
+let rule_for profile effect =
+  let raw =
+    match effect with
+    | Contract.FsRead -> profile.fs_read
+    | Contract.FsWrite -> profile.fs_write
+    | Contract.Shell -> profile.shell
+    | Contract.Net -> profile.net
+    | Contract.Mcp -> profile.mcp
+    | Contract.Subagent -> profile.subagent
+  Contract.PermissionLevel.parse raw |> Result.with_default Contract.Deny
+
+/// Looks up the permission level by wire name; unknown effects are denied.
+rule_for_name : Contract.PolicyProfile -> String -> Contract.PermissionLevel
 let rule_for_name profile name =
   match effect_of_name name with
   | Some effect -> rule_for profile effect
-  | None -> "deny"
-
-/// Looks up the raw rule string ("allow" | "ask" | "deny") for an effect kind.
-rule_for : Contract.PolicyProfile -> Contract.EffectKind -> String
-let rule_for profile effect =
-  match effect with
-  | Contract.FsRead -> profile.fs_read
-  | Contract.FsWrite -> profile.fs_write
-  | Contract.Shell -> profile.shell
-  | Contract.Net -> profile.net
-  | Contract.Mcp -> profile.mcp
-  | Contract.Subagent -> profile.subagent
+  | None -> Contract.Deny
 
 /// The single tool -> effect table: the Go transport never decides it.
-tool_effects : List (String, String)
+tool_effects : List (String, Contract.EffectKind)
 let tool_effects = [
-  ("read", "fs_read"),
-  ("glob", "fs_read"),
-  ("grep", "fs_read"),
-  ("write", "fs_write"),
-  ("edit", "fs_write"),
-  ("shell", "shell"),
-  ("web_fetch", "net"),
-  ("subagent_spawn", "subagent"),
-  ("subagent_wait", "subagent"),
-  ("subagent_status", "subagent"),
-  ("subagent_cancel", "subagent"),
+  ("read", Contract.FsRead),
+  ("glob", Contract.FsRead),
+  ("grep", Contract.FsRead),
+  ("write", Contract.FsWrite),
+  ("edit", Contract.FsWrite),
+  ("shell", Contract.Shell),
+  ("web_fetch", Contract.Net),
+  ("subagent_spawn", Contract.Subagent),
+  ("subagent_wait", Contract.Subagent),
+  ("subagent_status", Contract.Subagent),
+  ("subagent_cancel", Contract.Subagent),
 ]
 
 /// Maps a built-in tool name to its wire effect name, or "" when unknown.
 tool_effect : String -> String
 let tool_effect name =
-  match List.find (fun (tool, _) -> tool == name) tool_effects with
-  | Some (_, effect) -> effect
-  | None -> ""
+  List.find (fun (tool, _) -> tool == name) tool_effects
+  |> Option.map (fun (_, effect) -> effect_name effect)
+  |> Option.with_default ""
 
-/// The runtime decision used by the Go transport: default profile, optional
-/// role override, and the subagent rules (ask -> deny, no nested subagents).
-decide : Query -> String
-let decide query =
-  let rule =
+/// The effective permission level: the default profile, an optional role
+/// override, and the subagent rules (ask -> deny, no nested subagents).
+decide_level : Query -> Contract.PermissionLevel
+let decide_level query =
+  let level =
     match query.override with
-    | Some level -> level
+    | Some raw -> Contract.PermissionLevel.parse raw |> Result.with_default Contract.Deny
     | None -> rule_for_name Contract.default_policy query.effect
   if query.is_subagent then
     match effect_of_name query.effect with
-    | Some Contract.Subagent -> "deny"
-    | _ -> if rule == "ask" then "deny" else rule
+    | Some Contract.Subagent -> Contract.Deny
+    | _ -> if level == Contract.Ask then Contract.Deny else level
   else
-    rule
+    level
+
+/// The runtime decision used by the Go transport as a wire string.
+decide : Query -> String
+let decide query = Contract.PermissionLevel.value (decide_level query)
 
 /// The same verdict as a sum, so callers never compare rule strings.
 type Decision = Allowed | Asked | Denied
@@ -107,27 +98,27 @@ type Decision = Allowed | Asked | Denied
 
 decide_tool : Query -> Decision
 let decide_tool query =
-  match decide query with
-  | "allow" -> Allowed
-  | "ask" -> Asked
-  | _ -> Denied
+  match decide_level query with
+  | Contract.Allow -> Allowed
+  | Contract.Ask -> Asked
+  | Contract.Deny -> Denied
 
 /// Enforces `profile` for `(kind, detail)`.
-/// - "allow" -> succeeds immediately
-/// - "ask"   -> delegates to `PolicyPrompt.confirm`; fails with PermissionDenied if rejected
-/// - anything else ("deny") -> fails with PermissionDenied
+/// - `Allow` -> succeeds immediately
+/// - `Ask`   -> delegates to `PolicyPrompt.confirm`; fails with PermissionDenied if rejected
+/// - `Deny`  -> fails with PermissionDenied
 enforce :
   Contract.PolicyProfile -> Contract.EffectKind -> String ->{PolicyPrompt; PermissionDenied} Unit
 let enforce profile eff detail =
   match rule_for profile eff with
-  | "allow" -> ()
-  | "ask" ->
+  | Contract.Allow -> ()
+  | Contract.Ask ->
     if PolicyPrompt.confirm (show eff) detail then
       ()
     else
       let err : Result PermissionDenied Unit = Err (PermissionDenied "user rejected: \{detail}")
       err?
-  | _ ->
+  | Contract.Deny ->
     let err : Result PermissionDenied Unit = Err (PermissionDenied "denied by policy: \{detail}")
     err?
 
@@ -144,7 +135,7 @@ let enforce_subagent profile eff detail =
     err?
   | _ ->
     match rule_for profile eff with
-    | "allow" -> ()
+    | Contract.Allow -> ()
     | _ ->
       let err : Result PermissionDenied Unit =
         Err (PermissionDenied "denied for subagent: \{detail}")
@@ -172,8 +163,14 @@ let tool_detail_keys = [
   ("subagent_cancel", "task_id"),
 ]
 
+/// The argument key a built-in tool's approval/log detail reads.
+tool_detail_key : String -> Option String
+let tool_detail_key name =
+  List.find (fun (tool, _) -> tool == name) tool_detail_keys
+  |> Option.map (fun (_, key) -> key)
+
 tool_detail : String -> List (String, String) -> String
 let tool_detail name args =
-  match List.find (fun (tool, _) -> tool == name) tool_detail_keys with
-  | Some (_, key) -> arg_value key args
-  | None -> ""
+  tool_detail_key name
+  |> Option.map (arg_value _ args)
+  |> Option.with_default ""

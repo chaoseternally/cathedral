@@ -23,9 +23,9 @@ type alias DeletedBody = { deleted : String }
 
 session_error : String -> Option Contract.HttpResponse
 let session_error message =
-  match message with
-  | "session not found" -> Http.error_response 404 message
-  | _ -> Http.error_response 500 message
+  match Http.classify_error message with
+  | Http.Not_found -> Http.error_response 404 message
+  | Http.Internal -> Http.error_response 500 message
 
 with_title : Ffi.SessionData -> String -> Ffi.SessionData
 let with_title session title =
@@ -137,7 +137,7 @@ patch_model :
 let patch_model daemon session_id fields session =
   let provider_field = Http.field Schema.string "provider" fields
   let model_field = Http.field Schema.string "model" fields
-  if provider_field == None && model_field == None then
+  if Option.is_none provider_field && Option.is_none model_field then
     Ok session
   else
     let provider = String.trim (Option.with_default session.provider provider_field)

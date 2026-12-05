@@ -19,7 +19,7 @@ let should_auto_compact total_tokens limit_tokens ratio_percent message_count =
 /// Token estimate for a text fragment: 0 for empty, otherwise 4 chars/token + 1.
 estimate_text_tokens : String -> Int
 let estimate_text_tokens content =
-  if content == "" then 0 else Bytes.length (Bytes.encode_utf8 content) / 4 + 1
+  if String.is_empty content then 0 else Bytes.length (Bytes.encode_utf8 content) / 4 + 1
 
 /// Token estimate for a single message: text tokens + 8 framing tokens.
 estimate_message_tokens : String -> Int
@@ -78,19 +78,13 @@ type alias CompactionPick = { index : Int; count : Int }
 
 latest_compaction_pick : CompactionQuery -> CompactionPick
 let latest_compaction_pick query =
-  let indexed = List.map_indexed (fun idx covered -> (idx, covered)) query.covered
-  List.fold_left
-    (fun best entry ->
-      match entry with
-      | (idx, covered) ->
-        match List.find_index (== covered) query.chain with
-        | None -> best
-        | Some found ->
-          let count = found + 1
-          if count >= best.count then ({ index = idx; count = count }) else best
+  let candidates =
+    List.map_indexed (fun idx covered -> (idx, covered)) query.covered
+    |> List.filter_map (fun (idx, covered) ->
+      List.find_index (== covered) query.chain
+      |> Option.map ({ index = idx; count = _ + 1 })
     )
-    ({ index = -1; count = 0 })
-    indexed
+  List.fold_left (if _2.count >= _1.count then _2 else _1) ({ index = -1; count = 0 }) candidates
 
 /// The summary block appended after the system prompt.
 summary_system_section : String -> String
@@ -103,10 +97,13 @@ let summary_system_section summary =
 system_prompt_with_summary : String -> String -> String
 let system_prompt_with_summary base summary = "\{String.trim base}\{summary_system_section summary}"
 
-/// How an ACP turn transfers history: `bare` (system prompt only), `new`
-/// (a fresh ACP session gets the prior context) or `delta` (only messages
+/// How an ACP turn transfers history: `Bare` (system prompt only), `New`
+/// (a fresh ACP session gets the prior context) or `Delta` (only messages
 /// after the watermark). `start`/`end` are a half-open slice of the history.
-type alias WatermarkPlan = { mode : String; start : Int; end : Int }
+untagged type WatermarkMode = Bare = "bare" | New = "new" | Delta = "delta" | No_delta = "none"
+  deriving Eq, Show
+
+type alias WatermarkPlan = { mode : WatermarkMode; start : Int; end : Int }
 
 plan_acp_watermark : List String -> String -> WatermarkPlan
 let plan_acp_watermark ids watermark =
@@ -115,14 +112,14 @@ let plan_acp_watermark ids watermark =
     match List.find_index (== watermark) ids with
     | Some index ->
       if index + 1 >= last then
-        ({ mode = "none"; start = 0; end = 0 })
+        ({ mode = No_delta; start = 0; end = 0 })
       else
-        ({ mode = "delta"; start = index + 1; end = last })
-    | None -> ({ mode = "new"; start = 0; end = last })
+        ({ mode = Delta; start = index + 1; end = last })
+    | None -> ({ mode = New; start = 0; end = last })
   else if last < 1 then
-    ({ mode = "bare"; start = 0; end = 0 })
+    ({ mode = Bare; start = 0; end = 0 })
   else
-    ({ mode = "new"; start = 0; end = last })
+    ({ mode = New; start = 0; end = last })
 
 /// Whether a candidate summary is worth storing: non-blank and smaller than
 /// the tokens it replaces.
@@ -174,15 +171,14 @@ let parse_float raw = raw |> Option.map String.trim |> Option.bind Float.parse
 
 parse_bool : Option String -> Option Bool
 let parse_bool raw =
-  match raw with
-  | None -> None
-  | Some text ->
-    match String.to_lower (String.trim text) with
-    | "1" -> Some true
-    | "true" -> Some true
-    | "0" -> Some false
-    | "false" -> Some false
+  raw
+  |> Option.map (fun text -> String.to_lower (String.trim text))
+  |> Option.bind (fun text ->
+    match text with
+    | "1" | "true" -> Some true
+    | "0" | "false" -> Some false
     | _ -> None
+  )
 
 env_present : Option String -> Bool
 let env_present raw = Option.exists (fun text -> String.trim text != "") raw
@@ -190,25 +186,25 @@ let env_present raw = Option.exists (fun text -> String.trim text != "") raw
 env_positive : Option String -> Option Int
 let env_positive raw = parse_int raw |> Option.filter (> 0)
 
+/// A valid parsed value, or the fallback when absent or out of range.
+pick_int : (Int -> Bool) -> Int -> Option String -> Int
+let pick_int valid fallback raw =
+  parse_int raw |> Option.filter valid |> Option.with_default fallback
+
+pick_float : (Float -> Bool) -> Float -> Option String -> Float
+let pick_float valid fallback raw =
+  parse_float raw |> Option.filter valid |> Option.with_default fallback
+
 limit_of : Option String -> Option String -> Int
 let limit_of setting env =
-  let base =
-    match parse_int setting with
-    | Some n -> if n > 0 then n else default_limit
-    | None -> default_limit
-  match parse_int env with
-  | Some n -> if n > 0 then n else base
-  | None -> base
+  let base = pick_int (> 0) default_limit setting
+  pick_int (> 0) base env
 
 ratio_of : Option String -> Option String -> Float
 let ratio_of setting env =
-  let base =
-    match parse_float setting with
-    | Some f -> if f > 0.0 && f <= 1.0 then f else default_ratio
-    | None -> default_ratio
-  match parse_float env with
-  | Some f -> if f > 0.0 && f <= 1.0 then f else base
-  | None -> base
+  let valid value = value > 0.0 && value <= 1.0
+  let base = pick_float valid default_ratio setting
+  pick_float valid base env
 
 enabled_of : Option String -> Option String -> Bool
 let enabled_of setting env =
@@ -218,22 +214,15 @@ let enabled_of setting env =
 
 keep_of : Option String -> Option String -> Int
 let keep_of setting env =
-  let base =
-    match parse_int setting with
-    | Some n -> if n >= 2 && n <= 40 then n else default_keep
-    | None -> default_keep
+  let base = pick_int (_1 >= 2 && _1 <= 40) default_keep setting
   let value = Option.with_default base (parse_int env)
-  if value < 2 then 2 else if value > 40 then 40 else value
+  Int.min 40 (Int.max 2 value)
 
 reserve_of : Option String -> Option String -> Int
 let reserve_of setting env =
-  let base =
-    match parse_int setting with
-    | Some n -> if n >= 0 && n <= 1000000 then n else default_reserve
-    | None -> default_reserve
-  match parse_int env with
-  | Some n -> if n >= 0 && n <= 1000000 then n else base
-  | None -> base
+  let valid n = n >= 0 && n <= 1000000
+  let base = pick_int valid default_reserve setting
+  pick_int valid base env
 
 context_config : ContextConfigInput -> ContextConfig
 let context_config input =
@@ -352,9 +341,9 @@ let compaction_view chain compactions =
   if pick.index < 0 then
     ({ summary = ""; count = 0 })
   else
-    match List.get pick.index compactions with
-    | Some record -> ({ summary = record.summary; count = pick.count })
-    | None -> ({ summary = ""; count = 0 })
+    List.get pick.index compactions
+    |> Option.map (fun record -> ({ summary = record.summary; count = pick.count }))
+    |> Option.with_default ({ summary = ""; count = 0 })
 
 model_message_limit : Int
 let model_message_limit = 16000

@@ -194,7 +194,7 @@ let rec loop input transcript step_index acc =
     ({ acc = next; cancelled = true; message = step.message })
   else if step.message != "" then
     ({ acc = next; cancelled = false; message = step.message })
-  else if List.is_empty step.tool_calls || with_tools == false then
+  else if List.is_empty step.tool_calls || not with_tools then
     ({ acc = next; cancelled = false; message = "" })
   else
     let calls = run_calls input step.tool_calls
@@ -248,14 +248,7 @@ let thinking_for session info =
     })
 
 arg_key : String -> String
-let arg_key tool =
-  match tool with
-  | "read" -> "path"
-  | "glob" -> "pattern"
-  | "grep" -> "query"
-  | "shell" -> "command"
-  | "web_fetch" -> "url"
-  | _ -> ""
+let arg_key tool = Policy.tool_detail_key tool |> Option.with_default ""
 
 slash : String -> Option Slash
 let slash content =

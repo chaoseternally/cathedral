@@ -83,13 +83,17 @@ let scan_root found root =
 roots : Ffi.Daemon -> List String
 let roots daemon =
   let workspace =
-    match Ffi.workspace_root daemon "" with
-    | Ok path -> ["\{path}/.cathedral/skills"]
-    | Err _ -> []
+    Ffi.workspace_root daemon ""
+    |> Result.to_option
+    |> Option.map (["\{_}/.cathedral/skills"])
+    |> Option.with_default []
   let home =
-    match Ffi.fs_dirs "" with
-    | Ok dirs -> if dirs.home == "" then [] else ["\{dirs.home}/.agents/skills"]
-    | Err _ -> []
+    Ffi.fs_dirs ""
+    |> Result.to_option
+    |> Option.map .home
+    |> Option.filter (!= "")
+    |> Option.map (["\{_}/.agents/skills"])
+    |> Option.with_default []
   List.append workspace home
 
 discover : Ffi.Daemon -> List SkillData
