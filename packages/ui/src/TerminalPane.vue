@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import { inject, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { FitAddon } from '@xterm/addon-fit';
-import { Terminal } from '@xterm/xterm';
-import '@xterm/xterm/css/xterm.css';
+import { FitAddon, Terminal, init } from 'ghostty-web';
 import { api } from './api';
 import { terminalFocusKey } from './terminalFocus';
 import type { TerminalExit, TerminalReady, TerminalResize } from './types';
@@ -20,7 +18,6 @@ const RETRY_WINDOW_MS = 60_000;
 let term: Terminal | undefined;
 let fitAddon: FitAddon | undefined;
 let observer: ResizeObserver | undefined;
-let fitSuspended = false;
 let socket: WebSocket | undefined;
 let disposed = false;
 let retryTimer: number | undefined;
@@ -41,7 +38,9 @@ function palette(el: HTMLElement) {
 }
 
 function fitToPane() {
-  if (!fitSuspended) fitAddon?.fit();
+  const size = fitAddon?.proposeDimensions();
+  if (!term || !size) return;
+  if (term.cols !== size.cols || term.rows !== size.rows) term.resize(size.cols, size.rows);
 }
 
 function sendResize() {
@@ -76,18 +75,14 @@ function connect() {
   ws.binaryType = 'arraybuffer';
   socket = ws;
   connectTimer = window.setTimeout(() => ws.close(), timeout);
-  let replaying = false;
+  let replaySize: TerminalReady | undefined;
 
   ws.onmessage = (event) => {
     if (socket !== ws || !term) return;
     if (typeof event.data === 'string') {
       const msg = JSON.parse(event.data) as TerminalReady | TerminalExit;
       if (msg.type === 'ready') {
-        // Replay at the old PTY size, then fit to this pane and send its size.
-        replaying = true;
-        fitSuspended = true;
-        term.reset();
-        term.resize(msg.cols, msg.rows);
+        replaySize = msg;
       } else if (msg.type === 'exit') {
         exitCode.value = msg.code;
         status.value = 'exited';
@@ -95,34 +90,31 @@ function connect() {
       return;
     }
     const data = new Uint8Array(event.data as ArrayBuffer);
-    if (!replaying) {
+    if (!replaySize) {
       term.write(data);
-      return;
-    }
-    replaying = false;
-    // xterm parses writes asynchronously, so keep the replay grid until it
-    // has applied the snapshot. Later live writes are already queued behind it.
-    term.write(data, () => {
-      if (socket !== ws) return;
+    } else {
+      // Apply the old grid and the snapshot together so a ResizeObserver
+      // callback cannot fit the pane between the ready and snapshot frames.
+      term.reset();
+      term.resize(replaySize.cols, replaySize.rows);
+      term.write(data);
+      replaySize = undefined;
       window.clearTimeout(connectTimer);
-      fitSuspended = false;
-      fitToPane();
-      if (status.value === 'exited') return;
       retryAttempt = 0;
       retryDeadline = 0;
+      // Don't rely on onResize: the fitted dimensions may not have changed.
+      fitToPane();
       sendResize();
       status.value = 'open';
       notice.value = '';
-    });
+    }
   };
 
   ws.onclose = async () => {
     if (socket !== ws) return;
     window.clearTimeout(connectTimer);
-    if (disposed || status.value === 'exited') return;
     socket = undefined;
-    fitSuspended = false;
-    fitToPane();
+    if (disposed || status.value === 'exited') return;
     retryDeadline ||= performance.now() + RETRY_WINDOW_MS;
     status.value = 'reconnecting';
     // An unsuccessful upgrade is opaque in browsers. Check if the daemon
@@ -156,20 +148,20 @@ if (terminalFocus) {
   }, { flush: 'post' });
 }
 
-onMounted(() => {
+onMounted(async () => {
   if (!props.terminalId) {
     status.value = 'missing';
     notice.value = 'Терминал не привязан к проекту.';
     return;
   }
   try {
+    await init();
     const host = hostEl.value;
-    if (!host) return;
+    if (disposed || !host) return;
     term = new Terminal({
       fontSize: 12.5,
       fontFamily: '"Geist Mono Variable", "Geist Mono", ui-monospace, monospace',
       cursorBlink: true,
-      cursorInactiveStyle: 'none',
       scrollback: 2000,
       theme: palette(host),
     });
@@ -178,11 +170,6 @@ onMounted(() => {
     term.open(host);
     term.onData((data) => {
       if (status.value === 'open' && socket?.readyState === WebSocket.OPEN) socket.send(encoder.encode(data));
-    });
-    term.onBinary((data) => {
-      if (status.value === 'open' && socket?.readyState === WebSocket.OPEN) {
-        socket.send(Uint8Array.from(data, (byte) => byte.charCodeAt(0)));
-      }
     });
     term.onResize(() => {
       if (status.value === 'open') sendResize();
@@ -193,7 +180,7 @@ onMounted(() => {
     connect();
   } catch (err) {
     status.value = 'failed';
-    notice.value = 'Не удалось открыть xterm.js: ' + (err instanceof Error ? err.message : String(err));
+    notice.value = 'Не удалось загрузить ghostty-web: ' + (err instanceof Error ? err.message : String(err));
   }
 });
 
