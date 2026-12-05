@@ -138,7 +138,7 @@ onBeforeUnmount(() => {
         <div
           v-for="n in range.end - range.start"
           :key="range.start + n"
-          class="cv-row"
+          class="cv-row mono"
           :style="{ top: (range.start + n - 1) * ROW_HEIGHT + 'px' }"
         >
           <span class="cv-ln">{{ range.start + n }}</span>
