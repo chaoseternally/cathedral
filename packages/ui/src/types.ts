@@ -71,6 +71,14 @@ export interface GitChange {
   path: string;
 }
 
+export interface TreeNode {
+  name: string;
+  path: string;
+  kind: 'dir' | 'file' | 'symlink';
+  ignored: boolean;
+  has_children: boolean;
+}
+
 export interface PendingApproval {
   id: string;
   session_id: string;

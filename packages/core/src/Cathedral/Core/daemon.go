@@ -3028,6 +3028,123 @@ func (d *cathedralDaemon) handleWorkspaceFiles(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, map[string]any{"files": files})
 }
 
+// treeNode is one lazily-loaded entry of the workspace file tree.
+// Paths are slash-separated and always relative to the workspace root.
+type treeNode struct {
+	Name        string `json:"name"`
+	Path        string `json:"path"`
+	Kind        string `json:"kind"` // dir | file | symlink
+	Ignored     bool   `json:"ignored"`
+	HasChildren bool   `json:"has_children"`
+}
+
+// handleWorkspaceTree lists one directory level of the workspace:
+// GET /api/workspace/tree?path=<rel> (rel omitted or "." -> workspace root).
+// Hidden entries are shown; symlinks are never followed, so directory
+// cycles cannot make the tree descend forever.
+func (d *cathedralDaemon) handleWorkspaceTree(w http.ResponseWriter, r *http.Request) {
+	rel := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(r.URL.Query().Get("path"))), "./")
+	if rel == "." {
+		rel = ""
+	}
+	if rel != "" {
+		if _, err := d.resolveSafePath(rel); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path escapes workspace"})
+			return
+		}
+	}
+	abs := d.workspaceDir
+	if rel != "" {
+		info, err := os.Stat(filepath.Join(d.workspaceDir, filepath.FromSlash(rel)))
+		if err != nil || !info.IsDir() {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "not a directory"})
+			return
+		}
+		abs = filepath.Join(d.workspaceDir, filepath.FromSlash(rel))
+	}
+
+	entries, err := os.ReadDir(abs)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
+		return
+	}
+
+	rels := make([]string, 0, len(entries))
+	for _, e := range entries {
+		childRel := e.Name()
+		if rel != "" {
+			childRel = rel + "/" + e.Name()
+		}
+		rels = append(rels, childRel)
+	}
+	ignored := d.gitIgnored(rels)
+
+	dirs := []treeNode{}
+	rest := []treeNode{}
+	for i, e := range entries {
+		node := treeNode{Name: e.Name(), Path: rels[i]}
+		switch {
+		case e.Type()&os.ModeSymlink != 0:
+			node.Kind = "symlink"
+		case e.IsDir():
+			node.Kind = "dir"
+			if sub, err := os.ReadDir(filepath.Join(abs, e.Name())); err == nil && len(sub) > 0 {
+				node.HasChildren = true
+			}
+		default:
+			node.Kind = "file"
+		}
+		if node.Kind == "dir" && (e.Name() == ".git" || ignored[rels[i]]) {
+			node.Ignored = true
+		} else if node.Kind != "dir" {
+			node.Ignored = ignored[rels[i]]
+		}
+		if node.Kind == "dir" {
+			dirs = append(dirs, node)
+		} else {
+			rest = append(rest, node)
+		}
+	}
+	sortDirsByName(dirs)
+	sortDirsByName(rest)
+	nodes := append(dirs, rest...)
+	writeJSON(w, http.StatusOK, map[string]any{"path": rel, "nodes": nodes})
+}
+
+func sortDirsByName(nodes []treeNode) {
+	sort.Slice(nodes, func(i, j int) bool {
+		return strings.ToLower(nodes[i].Name) < strings.ToLower(nodes[j].Name)
+	})
+}
+
+// gitIgnored asks git which of the given workspace-relative paths are
+// excluded by .gitignore. Outside a git repository nothing is ignored.
+func (d *cathedralDaemon) gitIgnored(rels []string) map[string]bool {
+	out := map[string]bool{}
+	if len(rels) == 0 {
+		return out
+	}
+	stdout := &bytes.Buffer{}
+	cmd := exec.Command("git", "-C", d.workspaceDir, "check-ignore", "--stdin")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return out
+	}
+	cmd.Stdout = stdout
+	if err := cmd.Start(); err != nil {
+		return out
+	}
+	_, _ = io.WriteString(stdin, strings.Join(rels, "\n"))
+	_ = stdin.Close()
+	_ = cmd.Wait()
+	for _, line := range strings.Split(strings.TrimRight(stdout.String(), "\n"), "\n") {
+		if line != "" {
+			out[line] = true
+		}
+	}
+	return out
+}
+
 func (d *cathedralDaemon) handleWorkspaceFile(w http.ResponseWriter, r *http.Request) {
 	rel := r.URL.Query().Get("path")
 	clean := filepath.Clean(rel)
@@ -3187,6 +3304,7 @@ func serveDaemon(_ *flickrt.Fiber, portVal, dbVal, staticVal, wsVal, fakeVal fli
 	mux.HandleFunc("/api/config/export", d.handleConfigExport)
 	mux.HandleFunc("/api/config/import", d.handleConfigImport)
 	mux.HandleFunc("/api/workspace/files", d.handleWorkspaceFiles)
+	mux.HandleFunc("/api/workspace/tree", d.handleWorkspaceTree)
 	mux.HandleFunc("/api/workspace/file", d.handleWorkspaceFile)
 	mux.HandleFunc("/api/workspace/git", d.handleWorkspaceGit)
 	mux.HandleFunc("/api/workspace/diff", d.handleWorkspaceDiff)

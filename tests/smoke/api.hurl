@@ -427,3 +427,49 @@ HTTP 200
 [Asserts]
 jsonpath "$.provider" == ""
 jsonpath "$.model" == ""
+
+# 19. Workspace file tree: lazy directory listing, dirs-first sort, ignored flag, traversal guard
+GET {{host}}/api/workspace/tree
+HTTP 200
+[Asserts]
+jsonpath "$.nodes" count > 0
+jsonpath "$.nodes[0].kind" == "dir"
+jsonpath "$.nodes[0].name" == ".cathedral"
+jsonpath "$.nodes[0].has_children" == true
+jsonpath "$.nodes[0].ignored" == true
+
+GET {{host}}/api/workspace/tree?path=packages/ui
+HTTP 200
+[Asserts]
+jsonpath "$.nodes" count > 0
+jsonpath "$.nodes[?(@.name == 'node_modules')].kind" == "dir"
+jsonpath "$.nodes[?(@.name == 'node_modules')].ignored" == true
+jsonpath "$.nodes[?(@.name == 'node_modules')].has_children" == true
+
+GET {{host}}/api/workspace/tree?path=packages/core
+HTTP 200
+[Asserts]
+jsonpath "$.nodes" count > 0
+jsonpath "$.nodes[?(@.name == 'src')].kind" == "dir"
+jsonpath "$.nodes[?(@.name == 'src')].ignored" == false
+jsonpath "$.nodes[?(@.name == 'src')].has_children" == true
+
+GET {{host}}/api/workspace/tree?path=packages/core/src
+HTTP 200
+[Asserts]
+jsonpath "$.nodes[?(@.name == 'Cathedral')].kind" == "dir"
+
+GET {{host}}/api/workspace/tree?path=../
+HTTP 400
+[Asserts]
+jsonpath "$.error" == "path escapes workspace"
+
+GET {{host}}/api/workspace/tree?path=%2Fetc
+HTTP 400
+[Asserts]
+jsonpath "$.error" == "path escapes workspace"
+
+GET {{host}}/api/workspace/tree?path=flick.toml
+HTTP 400
+[Asserts]
+jsonpath "$.error" == "not a directory"

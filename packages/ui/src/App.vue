@@ -17,6 +17,7 @@ import type {
   Session,
   SkillMeta,
   StreamState,
+  TreeNode,
 } from './types';
 
 let seq = 2;
@@ -36,7 +37,13 @@ const availableModels = ref<ModelInfo[]>([]);
 const modelErrors = ref<Record<string, string>>({});
 const modelsLoading = ref(false);
 const selectedModelKey = ref('');
-const files = ref<string[]>([]);
+const treeChildren = ref<Record<string, TreeNode[]>>({});
+const treeLoading = ref<Record<string, boolean>>({});
+const treeError = ref<Record<string, string>>({});
+const expandedDirs = ref<Set<string>>(new Set());
+const treeStatus = ref('');
+const ctxMenu = ref<{ x: number; y: number; target: { kind: 'panel' | 'dir' | 'file'; path: string } | null } | null>(null);
+const EXPAND_ALL_LIMIT = 2000;
 const gitChanges = ref<GitChange[]>([]);
 const messagesBySession = ref<Record<string, MessageNode[]>>({});
 const streamingBySession = ref<Record<string, StreamState>>({});
@@ -316,11 +323,10 @@ async function refreshModels(force = false) {
 }
 
 async function loadBootstrap() {
-  const [sRes, rRes, pRes, fRes, gRes, skRes, mcpRes, crRes, jRes, apRes, cCfg] = await Promise.all([
+  const [sRes, rRes, pRes, gRes, skRes, mcpRes, crRes, jRes, apRes, cCfg] = await Promise.all([
     api.listSessions(),
     api.listRoles(),
     api.providers(),
-    api.workspaceFiles(),
     api.workspaceGit(),
     api.listSkills(),
     api.listMCP(),
@@ -335,7 +341,6 @@ async function loadBootstrap() {
   providers.value = pRes.providers;
   const ocProv = pRes.providers.find((p) => p.id === 'opencode-go');
   if (ocProv?.base_url) opencodeBaseUrl.value = ocProv.base_url;
-  files.value = fRes.files;
   gitChanges.value = gRes.changes;
   skills.value = skRes.skills;
   mcpServers.value = mcpRes.servers;
@@ -599,6 +604,136 @@ async function sendMessage(sessionId: string, text: string) {
   }
 }
 
+/* ---------- Workspace File Tree (lazy, per spec FILE-TREE-SPEC) ---------- */
+async function loadTreeDir(dirPath = '', force = false) {
+  const key = dirPath || '';
+  if (!force && (treeChildren.value[key] || treeLoading.value[key])) return;
+  treeLoading.value[key] = true;
+  delete treeError.value[key];
+  try {
+    const res = await api.workspaceTree(key);
+    treeChildren.value[key] = res.nodes;
+  } catch (err) {
+    treeError.value[key] = err instanceof Error ? err.message : String(err);
+  } finally {
+    delete treeLoading.value[key];
+  }
+}
+
+function toggleDir(node: TreeNode) {
+  if (expandedDirs.value.has(node.path)) {
+    expandedDirs.value.delete(node.path);
+  } else {
+    expandedDirs.value.add(node.path);
+    loadTreeDir(node.path);
+  }
+}
+
+type TreeViewRow =
+  | { type: 'node'; node: TreeNode; depth: number }
+  | { type: 'loading' | 'empty' | 'error'; depth: number; dirPath: string; message?: string };
+
+const treeView = computed<TreeViewRow[]>(() => {
+  const rows: TreeViewRow[] = [];
+  const walk = (dirKey: string, depth: number) => {
+    const cached = treeChildren.value[dirKey];
+    if (!Array.isArray(cached)) {
+      if (treeLoading.value[dirKey]) rows.push({ type: 'loading', depth, dirPath: dirKey });
+      else if (treeError.value[dirKey]) rows.push({ type: 'error', depth, dirPath: dirKey, message: treeError.value[dirKey] });
+      return;
+    }
+    if (cached.length === 0) {
+      rows.push({ type: 'empty', depth, dirPath: dirKey });
+      return;
+    }
+    for (const n of cached) {
+      rows.push({ type: 'node', node: n, depth });
+      if (n.kind === 'dir' && expandedDirs.value.has(n.path)) walk(n.path, depth + 1);
+    }
+  };
+  walk('', 0);
+  return rows;
+});
+
+function descendantExpandedDirs(rootPath: string): string[] {
+  const out: string[] = [];
+  const stack = [rootPath];
+  while (stack.length) {
+    const dir = stack.pop() as string;
+    for (const n of treeChildren.value[dir] || []) {
+      if (n.kind !== 'dir') continue;
+      if (expandedDirs.value.has(n.path)) out.push(n.path);
+      stack.push(n.path);
+    }
+  }
+  return out;
+}
+
+function collapseAll(rootPath = '') {
+  if (!rootPath) {
+    expandedDirs.value = new Set();
+  } else {
+    for (const p of [rootPath, ...descendantExpandedDirs(rootPath)]) expandedDirs.value.delete(p);
+  }
+  treeStatus.value = '';
+}
+
+async function expandAll(rootPath = '') {
+  treeStatus.value = '';
+  if (rootPath) expandedDirs.value.add(rootPath);
+  if (!Array.isArray(treeChildren.value[rootPath])) {
+    await loadTreeDir(rootPath);
+    if (treeError.value[rootPath]) {
+      treeStatus.value = 'Ошибка доступа: ' + treeError.value[rootPath];
+      return;
+    }
+  }
+  let loaded = (treeChildren.value[rootPath] || []).length;
+  const queue: string[] = [rootPath];
+  while (queue.length) {
+    const dir = queue.shift() as string;
+    for (const n of treeChildren.value[dir] || []) {
+      if (n.kind !== 'dir' || expandedDirs.value.has(n.path)) continue;
+      if (n.ignored) continue; // .git / gitignored are only expanded manually
+      if (loaded >= EXPAND_ALL_LIMIT) {
+        treeStatus.value = `Раскрытие остановлено предохранителем: загружено ${loaded} узлов (лимит ${EXPAND_ALL_LIMIT})`;
+        return;
+      }
+      expandedDirs.value.add(n.path);
+      await loadTreeDir(n.path);
+      if (treeError.value[n.path]) continue; // access error stays local, tree keeps going
+      const childCount = (treeChildren.value[n.path] || []).length;
+      loaded += childCount;
+      queue.push(n.path);
+    }
+  }
+}
+
+function openTreeMenu(e: MouseEvent, target: { kind: 'panel' | 'dir' | 'file'; path: string } | null) {
+  e.preventDefault();
+  e.stopPropagation();
+  const x = Math.min(e.clientX, window.innerWidth - 170);
+  const y = Math.min(e.clientY, window.innerHeight - 90);
+  ctxMenu.value = { x, y, target };
+}
+
+function closeTreeMenu() {
+  ctxMenu.value = null;
+}
+
+async function copyTreePath(path: string) {
+  try {
+    await navigator.clipboard.writeText(path);
+    treeStatus.value = 'Скопировано: ' + path;
+  } catch {
+    treeStatus.value = path;
+  }
+}
+
+watch(leftTab, (t) => {
+  if (t === 'files') loadTreeDir();
+});
+
 async function openCodeTab(path: string) {
   openTab({ id: 'code:' + path, kind: 'code', title: path.split('/').pop() || path, filePath: path });
   const res = await api.workspaceFile(path);
@@ -690,6 +825,9 @@ function startLeftResize(e: PointerEvent) {
 
 let stopWS: (() => void) | null = null;
 const onKeydown = (e: KeyboardEvent) => {
+  if (e.key === 'Escape' && ctxMenu.value) {
+    ctxMenu.value = null;
+  }
   if (e.key === 'Escape' && settingsOpen.value) {
     e.preventDefault();
     settingsOpen.value = false;
@@ -704,6 +842,7 @@ const onKeydown = (e: KeyboardEvent) => {
 onMounted(() => {
   applyTheme(theme.value);
   window.addEventListener('keydown', onKeydown);
+  window.addEventListener('click', closeTreeMenu);
   loadBootstrap().catch((err) => termLines.value.push('bootstrap error: ' + String(err)));
   stopWS = connectWS((ev) => {
     if (ev.type === 'thinking_delta' && ev.session_id && ev.delta) {
@@ -767,6 +906,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown);
+  window.removeEventListener('click', closeTreeMenu);
   stopWS?.();
 });
 
@@ -854,9 +994,55 @@ const gridCols = computed(() =>
               </div>
             </template>
             <template v-else-if="leftTab === 'files'">
-              <button v-for="f in files" :key="f" type="button" class="list-item" @click="openCodeTab(f)">
-                <span class="item-left"><span class="item-label mono">{{ f }}</span></span>
-              </button>
+              <div class="tree" @contextmenu="openTreeMenu($event, null)">
+                <div v-if="treeStatus" class="tree-status mono">{{ treeStatus }}</div>
+                <template v-if="treeView.length === 0 && !treeLoading['']">
+                  <div v-if="treeError['']" class="tree-row tree-state tree-err" @click="loadTreeDir('', true)">
+                    Ошибка: {{ treeError[''] }} — повторить
+                  </div>
+                  <div v-else class="tree-row tree-state">Пусто</div>
+                </template>
+                <template v-for="(row, i) in treeView" :key="row.type + ':' + (row.type === 'node' ? row.node.path : row.dirPath) + ':' + i">
+                  <button
+                    v-if="row.type === 'node'"
+                    type="button"
+                    class="list-item tree-row"
+                    :class="{ 'tree-ignored': row.node.ignored }"
+                    :style="{ paddingLeft: 8 + row.depth * 14 + 'px' }"
+                    @click="row.node.kind === 'dir' ? toggleDir(row.node) : openCodeTab(row.node.path)"
+                    @contextmenu="openTreeMenu($event, { kind: row.node.kind === 'dir' ? 'dir' : 'file', path: row.node.path })"
+                  >
+                    <span class="item-left">
+                      <span class="tree-caret mono">{{ row.node.kind === 'dir' ? (expandedDirs.has(row.node.path) ? '▾' : '▸') : row.node.kind === 'symlink' ? '↝' : '·' }}</span>
+                      <span class="item-label mono" :class="{ 'tree-dir': row.node.kind === 'dir' }">{{ row.node.name }}</span>
+                    </span>
+                  </button>
+                  <div v-else-if="row.type === 'loading'" class="tree-row tree-state" :style="{ paddingLeft: 8 + row.depth * 14 + 'px' }">Загрузка…</div>
+                  <div
+                    v-else-if="row.type === 'error'"
+                    class="tree-row tree-state tree-err"
+                    :style="{ paddingLeft: 8 + row.depth * 14 + 'px' }"
+                    @click="loadTreeDir(row.dirPath, true)"
+                  >
+                    Ошибка: {{ row.message }} — повторить
+                  </div>
+                  <div v-else class="tree-row tree-state" :style="{ paddingLeft: 8 + row.depth * 14 + 'px' }">Пусто</div>
+                </template>
+              </div>
+              <div v-if="ctxMenu" class="ctx-menu" :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }">
+                <template v-if="!ctxMenu.target || ctxMenu.target.kind === 'panel'">
+                  <button type="button" class="ctx-item" @click="collapseAll(); closeTreeMenu()">Свернуть всё</button>
+                  <button type="button" class="ctx-item" @click="expandAll(); closeTreeMenu()">Развернуть всё</button>
+                </template>
+                <template v-else-if="ctxMenu.target.kind === 'dir'">
+                  <button type="button" class="ctx-item" @click="collapseAll(ctxMenu.target.path); closeTreeMenu()">Свернуть всё</button>
+                  <button type="button" class="ctx-item" @click="expandAll(ctxMenu.target.path); closeTreeMenu()">Развернуть всё</button>
+                </template>
+                <template v-else>
+                  <button type="button" class="ctx-item" @click="openCodeTab(ctxMenu.target.path); closeTreeMenu()">Открыть</button>
+                  <button type="button" class="ctx-item" @click="copyTreePath(ctxMenu.target.path); closeTreeMenu()">Скопировать путь</button>
+                </template>
+              </div>
             </template>
             <template v-else-if="leftTab === 'git'">
               <div style="padding:2px 2px 10px">

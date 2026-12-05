@@ -12,6 +12,7 @@ import type {
   Role,
   Session,
   SkillMeta,
+  TreeNode,
   WsEvent,
 } from './types';
 
@@ -137,6 +138,10 @@ export const api = {
     jsonFetch<{ imported_roles: number; theme: string }>('/api/config/import', { method: 'POST', body: JSON.stringify({ bundle }) }),
 
   workspaceFiles: () => jsonFetch<{ files: string[] }>('/api/workspace/files'),
+  workspaceTree: (path = '') =>
+    jsonFetch<{ path: string; nodes: TreeNode[] }>(
+      `/api/workspace/tree${path ? '?path=' + encodeURIComponent(path) : ''}`,
+    ),
   workspaceFile: (path: string) => jsonFetch<{ path: string; content: string }>(`/api/workspace/file?path=${encodeURIComponent(path)}`),
   workspaceGit: () => jsonFetch<{ changes: GitChange[] }>('/api/workspace/git'),
   workspaceDiff: (path = '') =>
