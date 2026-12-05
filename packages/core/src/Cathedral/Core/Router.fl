@@ -13,6 +13,15 @@ service RoleStore =
 service LlmProvider =
   complete : String -> String -> String ->{} String
 
+/// Resolves a role id, failing with `RoleNotFound` when the store has no match.
+find_role : String ->{RoleStore; RoleNotFound} Contract.Role
+let find_role id =
+  match RoleStore.find id with
+  | Some role -> role
+  | None ->
+    let err : Result RoleNotFound Contract.Role = Err (RoleNotFound id)
+    err?
+
 /// Executes a single turn by resolving an optional role snapshot and calling
 /// the configured provider service.
 run_turn :
@@ -24,12 +33,7 @@ let run_turn role_id fallback_model prompt =
   let resolved_role =
     match role_id with
     | None -> None
-    | Some id ->
-      match RoleStore.find id with
-      | Some r -> Some r
-      | None ->
-        let err : Result RoleNotFound (Option Contract.Role) = Err (RoleNotFound id)
-        err?
+    | Some id -> Some (find_role id)
   let (provider, model) = Contract.resolve_target resolved_role fallback_model
   let answer = LlmProvider.complete provider model prompt
   (provider, model, answer)

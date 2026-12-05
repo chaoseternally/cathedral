@@ -20,23 +20,19 @@ type alias ToolCall = {
   detail : String
 }
 
-flatten : List (String, String) -> List String
-let flatten = List.fold_left (fun flat (key, value) -> List.append flat [key, value]) [] _
-
 decode_args : String -> Result String (List (String, String))
 let decode_args raw =
   let fields = Http.pairs (Ffi.json_object raw)
-  List.fold_left
-    (fun acc (key, _) ->
-      match acc with
-      | Err message -> Err message
-      | Ok decoded ->
-        match Http.field Schema.string key fields with
-        | Some text -> Ok (List.append decoded [(key, text)])
-        | None -> Err "invalid json"
-    )
-    (Ok [])
+  let decoded =
     fields
+    |> List.map (fun (key, _) ->
+      Http.field Schema.string key fields
+      |> Option.map (key, _)
+    )
+    |> Option.all
+  match decoded with
+  | Some pairs -> Ok pairs
+  | None -> Err "invalid json"
 
 execute : ToolCall -> Option Contract.HttpResponse
 let execute call =
@@ -46,7 +42,7 @@ let execute call =
       call.session_id
       ""
       call.tool
-      (flatten call.args)
+      (Http.flatten_pairs call.args)
       call.effect
       call.detail
   if result.ok then
@@ -61,45 +57,45 @@ let deny call reason =
     Ffi.log_tool call.daemon call.session_id call.tool call.effect call.detail message "denied"
   Http.error_with_output 403 message ""
 
-dispatch_rule : ToolCall -> String -> Option Contract.HttpResponse
-let dispatch_rule call rule =
-  if rule == "allow" then
-    execute call
-  else if rule == "ask" then
+dispatch_rule : ToolCall -> Policy.Decision -> Option Contract.HttpResponse
+let dispatch_rule call decision =
+  match decision with
+  | Policy.Allowed -> execute call
+  | Policy.Asked ->
     match Ffi.request_approval call.daemon call.session_id call.tool call.effect call.detail with
     | Ok true -> execute call
     | Ok false -> deny call "rejected by user"
     | Err message -> Http.error_with_output 403 message ""
-  else
-    deny call "denied by policy (\{call.effect})"
+  | Policy.Denied -> deny call "denied by policy (\{call.effect})"
 
 handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle daemon request =
-  if request.method != "POST" then
-    Http.method_not_allowed
-  else if Http.valid request.body |> not then
-    Http.error_response 400 "invalid json"
-  else
-    let fields = Http.pairs (Ffi.json_object request.body)
-    let session_id = Option.with_default "" (Http.field Schema.string "session_id" fields)
-    let tool = Option.with_default "" (Http.field Schema.string "tool" fields)
-    let raw_args = Option.with_default "{}" (Http.raw_field "args" fields)
-    let effect = Policy.tool_effect tool
-    match decode_args raw_args with
-    | Err message -> Http.error_response 400 message
-    | Ok args ->
-      if effect == "" then
-        Http.error_with_output 403 "unknown tool: \{tool}" ""
-      else
-        let call =
-          ({
-            daemon = daemon
-            session_id = session_id
-            tool = tool
-            args = args
-            effect = effect
-            detail = Policy.tool_detail tool args
-          })
-        dispatch_rule
-          call
-          (Policy.decide ({ effect = effect; override = None; is_subagent = false }))
+  match request.method with
+  | "POST" ->
+    if Http.valid request.body |> not then
+      Http.error_response 400 "invalid json"
+    else
+      let fields = Http.pairs (Ffi.json_object request.body)
+      let session_id = Option.with_default "" (Http.field Schema.string "session_id" fields)
+      let tool = Option.with_default "" (Http.field Schema.string "tool" fields)
+      let raw_args = Option.with_default "{}" (Http.raw_field "args" fields)
+      let effect = Policy.tool_effect tool
+      match decode_args raw_args with
+      | Err message -> Http.error_response 400 message
+      | Ok args ->
+        if effect == "" then
+          Http.error_with_output 403 "unknown tool: \{tool}" ""
+        else
+          let call =
+            ({
+              daemon = daemon
+              session_id = session_id
+              tool = tool
+              args = args
+              effect = effect
+              detail = Policy.tool_detail tool args
+            })
+          dispatch_rule
+            call
+            (Policy.decide_tool ({ effect = effect; override = None; is_subagent = false }))
+  | _ -> Http.method_not_allowed

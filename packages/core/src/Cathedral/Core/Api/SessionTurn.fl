@@ -7,6 +7,7 @@ import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.AgentRun as AgentRun
 import Cathedral.Core.Api.Context as ContextApi
+import Cathedral.Core.Config as Config
 import Cathedral.Core.Context as Context
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -62,20 +63,6 @@ type alias StartInput = {
   content : String
   parent_id : String
 }
-
-first_non_empty : List (Option String) -> String
-let first_non_empty values =
-  List.fold_left
-    (fun acc value ->
-      if acc != "" then
-        acc
-      else
-        match value with
-        | Some text -> String.trim text
-        | None -> ""
-    )
-    ""
-    values
 
 snapshot_of : PrepInput -> String -> Result String Context.ContextSnapshot
 let snapshot_of input draft =
@@ -356,7 +343,7 @@ start :
   Option Contract.HttpResponse
 let start daemon session info content parent_id =
   let system_prompt =
-    first_non_empty [
+    Config.first_non_empty [
       Ffi.get_setting daemon "system_prompt",
       Ffi.get_setting daemon "default_system_prompt",
     ]
@@ -397,21 +384,22 @@ let start daemon session info content parent_id =
 handle :
   Ffi.Daemon -> Contract.HttpRequest -> String ->{Host.Environment} Option Contract.HttpResponse
 let handle daemon request session_id =
-  if request.method != "POST" then
-    Http.method_not_allowed
-  else if Http.valid request.body |> not then
-    Http.error_response 400 "content is required"
-  else
-    let fields = Http.pairs (Ffi.json_object request.body)
-    let content = Option.with_default "" (Http.field Schema.string "content" fields)
-    let parent_id = Option.with_default "" (Http.field Schema.string "parent_id" fields)
-    if String.trim content == "" then
+  match request.method with
+  | "POST" ->
+    if Http.valid request.body |> not then
       Http.error_response 400 "content is required"
     else
-      let _ = Ffi.cancel_turn daemon session_id true
-      match Ffi.get_session daemon session_id with
-      | Err _ -> Http.error_response 404 "session not found"
-      | Ok session -> with_session daemon session content parent_id
+      let fields = Http.pairs (Ffi.json_object request.body)
+      let content = Option.with_default "" (Http.field Schema.string "content" fields)
+      let parent_id = Option.with_default "" (Http.field Schema.string "parent_id" fields)
+      if String.trim content == "" then
+        Http.error_response 400 "content is required"
+      else
+        let _ = Ffi.cancel_turn daemon session_id true
+        match Ffi.get_session daemon session_id with
+        | Err _ -> Http.error_response 404 "session not found"
+        | Ok session -> with_session daemon session content parent_id
+  | _ -> Http.method_not_allowed
 
 with_session :
   Ffi.Daemon ->

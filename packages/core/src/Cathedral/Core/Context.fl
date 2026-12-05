@@ -167,41 +167,28 @@ default_reserve : Int
 let default_reserve = 1024
 
 parse_int : Option String -> Option Int
-let parse_int raw =
-  match raw with
-  | None -> None
-  | Some text -> Int.parse (String.trim text)
+let parse_int raw = raw |> Option.map String.trim |> Option.bind Int.parse
 
 parse_float : Option String -> Option Float
-let parse_float raw =
-  match raw with
-  | None -> None
-  | Some text -> Float.parse (String.trim text)
+let parse_float raw = raw |> Option.map String.trim |> Option.bind Float.parse
 
 parse_bool : Option String -> Option Bool
 let parse_bool raw =
   match raw with
   | None -> None
   | Some text ->
-    let value = String.to_lower (String.trim text)
-    if value == "1" || value == "true" then
-      Some true
-    else if value == "0" || value == "false" then
-      Some false
-    else
-      None
+    match String.to_lower (String.trim text) with
+    | "1" -> Some true
+    | "true" -> Some true
+    | "0" -> Some false
+    | "false" -> Some false
+    | _ -> None
 
 env_present : Option String -> Bool
-let env_present raw =
-  match raw with
-  | None -> false
-  | Some text -> String.trim text != ""
+let env_present raw = Option.exists (fun text -> String.trim text != "") raw
 
 env_positive : Option String -> Option Int
-let env_positive raw =
-  match parse_int raw with
-  | Some value -> if value > 0 then Some value else None
-  | None -> None
+let env_positive raw = parse_int raw |> Option.filter (> 0)
 
 limit_of : Option String -> Option String -> Int
 let limit_of setting env =
@@ -379,26 +366,22 @@ truncate_for_model : Int -> String -> String
 let truncate_for_model limit text =
   if String.length text <= limit then text else "\{String.slice 0 limit text}\n...[truncated]"
 
+tool_call_tokens : ContextToolCall -> Int
+let tool_call_tokens call =
+  estimate_text_tokens call.arguments
+    + estimate_text_tokens (truncate_for_model model_tool_output_limit call.output)
+    + 8
+
 message_tokens : ContextMessage -> Int
 let message_tokens message =
   if message.author == "error" then
     0
   else
-    let calls =
-      List.fold_left
-        (fun total call ->
-          total
-            + estimate_text_tokens call.arguments
-            + estimate_text_tokens (truncate_for_model model_tool_output_limit call.output)
-            + 8
-        )
-        0
-        message.tool_calls
+    let calls = List.sum (List.map tool_call_tokens message.tool_calls)
     estimate_text_tokens (truncate_for_model model_message_limit message.content) + 8 + calls
 
 history_tokens : List ContextMessage -> Int
-let history_tokens history =
-  List.fold_left (fun total message -> total + message_tokens message) 0 history
+let history_tokens history = List.sum (List.map message_tokens history)
 
 type alias SnapshotInput = {
   data : SessionContextData

@@ -6,9 +6,21 @@ module Cathedral.Core.Config exposing (
   export_theme,
   split_settings,
   flatten,
+  first_non_empty,
 )
 
+import Cathedral.Core.Http as Http
+
 type alias SplitSettings = { public : List (String, String); secrets : List (String, String) }
+
+/// The first trimmed, non-empty `Some` of a candidate list; `""` otherwise.
+/// Settings always carry a chat-prefixed key plus its legacy alias.
+first_non_empty : List (Option String) -> String
+let first_non_empty values =
+  values
+  |> List.filter_map (Option.map String.trim)
+  |> List.find (!= "")
+  |> Option.with_default ""
 
 is_secret_key : String -> Bool
 let is_secret_key key =
@@ -42,4 +54,4 @@ let split_settings settings =
   })
 
 flatten : List (String, String) -> List String
-let flatten pairs = List.fold_left (fun flat (key, value) -> List.append flat [key, value]) [] pairs
+let flatten = Http.flatten_pairs

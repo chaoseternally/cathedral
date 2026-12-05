@@ -24,16 +24,13 @@ service ToolRunner =
 /// Maps a built-in tool name to its Flick EffectKind for PolicyLayer checks.
 effect_for_tool : String -> Contract.EffectKind
 let effect_for_tool name =
-  if name == "write" || name == "edit" then
-    Contract.FsWrite
-  else if name == "shell" then
-    Contract.Shell
-  else if name == "web_fetch" then
-    Contract.Net
-  else if name == "subagent" then
-    Contract.Subagent
-  else
-    Contract.FsRead
+  match name with
+  | "write" -> Contract.FsWrite
+  | "edit" -> Contract.FsWrite
+  | "shell" -> Contract.Shell
+  | "web_fetch" -> Contract.Net
+  | "subagent" -> Contract.Subagent
+  | _ -> Contract.FsRead
 
 /// Executes a single tool call guarded by `Policy.enforce`.
 /// Policy denials and tool errors are captured as `status = "error"` ToolResults
@@ -67,23 +64,11 @@ let execute_guarded profile tc =
       output = msg
     }
 
-execute_at :
-  Contract.PolicyProfile ->
-  List Contract.ToolCall ->
-  Int ->{Policy.PolicyPrompt, ToolRunner}
-  List Contract.ToolResult
-let rec execute_at profile calls idx =
-  match List.get idx calls with
-  | None -> []
-  | Some tc ->
-    let res = execute_guarded profile tc
-    List.append [res] (execute_at profile calls (idx + 1))
-
 execute_all :
   Contract.PolicyProfile ->
   List Contract.ToolCall ->{Policy.PolicyPrompt, ToolRunner}
   List Contract.ToolResult
-let execute_all profile calls = execute_at profile calls 0
+let execute_all profile calls = List.map_effect (execute_guarded profile) calls
 
 loop_step :
   Contract.PolicyProfile ->

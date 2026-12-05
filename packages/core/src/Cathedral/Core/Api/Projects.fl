@@ -1,10 +1,14 @@
 /// /api/projects and /api/projects/:id/layout. Path canonicalization and
-/// SQLite stay primitives; JSON/layout validation and routing live here.
-module Cathedral.Core.Api.Projects exposing (handle, handle_open, handle_subroute)
+/// SQLite stay primitives; JSON/layout validation lives here.
+module Cathedral.Core.Api.Projects exposing (
+  handle,
+  handle_open,
+  handle_by_id,
+  handle_layout,
+)
 
 import Schema
 import Cathedral.Contract as Contract
-import Cathedral.Core.Api.ProjectGit as ProjectGit
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 
@@ -19,25 +23,26 @@ type alias LayoutBody = { saved : String; size : Int }
 
 handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle daemon request =
-  if request.method != "GET" then
-    Http.method_not_allowed
-  else
+  match request.method with
+  | "GET" ->
     match Ffi.list_projects daemon with
     | Err message -> Http.error_response 500 message
     | Ok projects -> Http.json_response 200 ProjectsBody.schema ({ projects = projects })
+  | _ -> Http.method_not_allowed
 
 handle_open : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle_open daemon request =
-  if request.method != "POST" then
-    Http.method_not_allowed
-  else if Http.valid request.body |> not then
-    Http.error_response 400 "invalid json body"
-  else
-    let fields = Http.pairs (Ffi.json_object request.body)
-    let path = Option.with_default "" (Http.field Schema.string "path" fields)
-    match Ffi.open_project daemon path with
-    | Err message -> Http.error_response 400 message
-    | Ok project -> Http.json_response 200 Ffi.ProjectData.schema project
+  match request.method with
+  | "POST" ->
+    if Http.valid request.body |> not then
+      Http.error_response 400 "invalid json body"
+    else
+      let fields = Http.pairs (Ffi.json_object request.body)
+      let path = Option.with_default "" (Http.field Schema.string "path" fields)
+      match Ffi.open_project daemon path with
+      | Err message -> Http.error_response 400 message
+      | Ok project -> Http.json_response 200 Ffi.ProjectData.schema project
+  | _ -> Http.method_not_allowed
 
 save_layout : Ffi.Daemon -> String -> String -> Option Contract.HttpResponse
 let save_layout daemon id raw =
@@ -53,54 +58,25 @@ let save_layout daemon id raw =
 
 handle_layout : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
 let handle_layout daemon request id =
-  if request.method != "PUT" then
-    Http.method_not_allowed
-  else if Http.valid request.body |> not then
-    Http.error_response 400 "invalid json body"
-  else
-    let fields = Http.pairs (Ffi.json_object request.body)
-    let provided =
-      String.trim (Option.with_default "" (Http.field Schema.string "layout_json" fields))
-    let raw =
-      if provided != "" then provided else Option.with_default "" (Http.raw_field "layout" fields)
-    save_layout daemon id raw
-
-parts_of : String -> List String
-let parts_of path =
-  List.filter
-    (!= "")
-    (String.split "/" (String.slice (String.length "/api/projects/") (String.length path) path))
-
-git_route : Ffi.Daemon -> Contract.HttpRequest -> String -> String -> Option Contract.HttpResponse
-let git_route daemon request id action =
-  if action == "status" then
-    ProjectGit.handle_status daemon request id
-  else if action == "diff" then
-    ProjectGit.handle_diff daemon request id
-  else if action == "commit" then
-    ProjectGit.handle_commit daemon request id
-  else if action == "stage" || action == "unstage" then
-    ProjectGit.handle_index daemon request id action
-  else
-    None
-
-handle_subroute : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
-let handle_subroute daemon request =
-  match parts_of request.path with
-  | [id, action] ->
-    if action == "layout" then
-      handle_layout daemon request id
-    else if action == "file" then
-      ProjectGit.handle_file daemon request id
+  match request.method with
+  | "PUT" ->
+    if Http.valid request.body |> not then
+      Http.error_response 400 "invalid json body"
     else
-      None
-  | [id, "git", action] -> git_route daemon request id action
-  | [id] ->
-    if request.method == "DELETE" then
-      match Ffi.delete_project daemon id with
-      | Err "project not found" -> Http.error_response 404 "project not found"
-      | Err message -> Http.error_response 500 message
-      | Ok _ -> Http.json_response 200 DeletedBody.schema ({ deleted = id })
-    else
-      None
+      let fields = Http.pairs (Ffi.json_object request.body)
+      let provided =
+        String.trim (Option.with_default "" (Http.field Schema.string "layout_json" fields))
+      let raw =
+        if provided != "" then provided else Option.with_default "" (Http.raw_field "layout" fields)
+      save_layout daemon id raw
+  | _ -> Http.method_not_allowed
+
+handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_by_id daemon request id =
+  match request.method with
+  | "DELETE" ->
+    match Ffi.delete_project daemon id with
+    | Err "project not found" -> Http.error_response 404 "project not found"
+    | Err message -> Http.error_response 500 message
+    | Ok _ -> Http.json_response 200 DeletedBody.schema ({ deleted = id })
   | _ -> None

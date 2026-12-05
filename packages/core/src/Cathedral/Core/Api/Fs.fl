@@ -7,10 +7,10 @@ import Cathedral.Core.Http as Http
 
 handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle _daemon request =
-  if request.method != "GET" then
-    Http.method_not_allowed
-  else
+  match request.method with
+  | "GET" ->
     let raw = Option.with_default "" (Http.param "path" (Http.pairs request.query_pairs))
     match Ffi.fs_dirs raw with
     | Err message -> Http.error_response 400 message
     | Ok dirs -> Http.json_response 200 Ffi.FsDirs.schema dirs
+  | _ -> Http.method_not_allowed

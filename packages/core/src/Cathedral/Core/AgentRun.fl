@@ -4,6 +4,7 @@
 module Cathedral.Core.AgentRun exposing (RunInput, TurnRun, run, run_one, slash, thinking_for)
 
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
 import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Router as Router
 
@@ -68,21 +69,6 @@ truncate_output : String -> String
 let truncate_output output =
   if String.length output > 32768 then "\{String.slice 0 32768 output}\n...[truncated]" else output
 
-parse_step : List String -> Int -> List (String, String) -> List (String, String)
-let rec parse_step flat index acc =
-  match List.get index flat with
-  | None -> acc
-  | Some key ->
-    match List.get (index + 1) flat with
-    | None -> acc
-    | Some value -> parse_step flat (index + 2) (List.append acc [(key, value)])
-
-parse_pairs : List String -> List (String, String)
-let parse_pairs = parse_step _ 0 []
-
-flatten : List (String, String) -> List String
-let flatten = List.fold_left (fun flat (key, value) -> List.append flat [key, value]) [] _
-
 run_one : RunInput -> String -> String -> String -> List (String, String) -> Ffi.ToolCallData
 let run_one input call_id tool arguments args =
   let effect = Policy.tool_effect tool
@@ -96,39 +82,40 @@ let run_one input call_id tool arguments args =
       status = status
       output = truncate_output output
     })
-  if effect == "" then
+  let run_tool () =
+    let result =
+      Ffi.execute_tool
+        input.daemon
+        input.session_id
+        call_id
+        tool
+        (Http.flatten_pairs args)
+        effect
+        detail
+    finish
+      (if result.ok then "ok" else "error")
+      (if result.ok then result.output else result.message)
+  let deny output =
+    let _ = Ffi.log_tool input.daemon input.session_id tool effect detail output "denied"
+    let _ = Ffi.broadcast_tool_error input.daemon input.session_id call_id tool detail output
+    finish "error" output
+  let approve () =
+    match Ffi.request_approval input.daemon input.session_id tool effect detail with
+    | Ok true -> run_tool ()
+    | Ok false -> deny "rejected by user: \{detail}"
+    | Err message ->
+      let _ = Ffi.broadcast_tool_error input.daemon input.session_id call_id tool detail message
+      finish "error" message
+  match effect with
+  | "" ->
     let output = "unknown tool: \{tool}"
     let _ = Ffi.broadcast_tool_error input.daemon input.session_id call_id tool detail output
     finish "error" output
-  else
-    let rule = Policy.decide ({ effect = effect; override = None; is_subagent = false })
-    if rule == "allow" then
-      let result =
-        Ffi.execute_tool input.daemon input.session_id call_id tool (flatten args) effect detail
-      finish
-        (if result.ok then "ok" else "error")
-        (if result.ok then result.output else result.message)
-    else if rule == "ask" then
-      match Ffi.request_approval input.daemon input.session_id tool effect detail with
-      | Ok true ->
-        let result =
-          Ffi.execute_tool input.daemon input.session_id call_id tool (flatten args) effect detail
-        finish
-          (if result.ok then "ok" else "error")
-          (if result.ok then result.output else result.message)
-      | Ok false ->
-        let output = "rejected by user: \{detail}"
-        let _ = Ffi.log_tool input.daemon input.session_id tool effect detail output "denied"
-        let _ = Ffi.broadcast_tool_error input.daemon input.session_id call_id tool detail output
-        finish "error" output
-      | Err message ->
-        let _ = Ffi.broadcast_tool_error input.daemon input.session_id call_id tool detail message
-        finish "error" message
-    else
-      let output = "denied by policy (\{effect}): \{detail}"
-      let _ = Ffi.log_tool input.daemon input.session_id tool effect detail output "denied"
-      let _ = Ffi.broadcast_tool_error input.daemon input.session_id call_id tool detail output
-      finish "error" output
+  | _ ->
+    match Policy.decide_tool ({ effect = effect; override = None; is_subagent = false }) with
+    | Policy.Allowed -> run_tool ()
+    | Policy.Asked -> approve ()
+    | Policy.Denied -> deny "denied by policy (\{effect}): \{detail}"
 
 type alias CallsState = { logs : List Ffi.ToolCallData; cancelled : Bool }
 
@@ -165,7 +152,7 @@ let run_calls input calls =
             cancelled = Ffi.turn_cancelled input.daemon input.session_id
           })
         | Ok flat ->
-          let log = run_one input call.id call.name call.arguments (parse_pairs flat)
+          let log = run_one input call.id call.name call.arguments (Http.pairs flat)
           ({
             logs = List.append state.logs [log]
             cancelled = Ffi.turn_cancelled input.daemon input.session_id
@@ -262,18 +249,13 @@ let thinking_for session info =
 
 arg_key : String -> String
 let arg_key tool =
-  if tool == "read" then
-    "path"
-  else if tool == "glob" then
-    "pattern"
-  else if tool == "grep" then
-    "query"
-  else if tool == "shell" then
-    "command"
-  else if tool == "web_fetch" then
-    "url"
-  else
-    ""
+  match tool with
+  | "read" -> "path"
+  | "glob" -> "pattern"
+  | "grep" -> "query"
+  | "shell" -> "command"
+  | "web_fetch" -> "url"
+  | _ -> ""
 
 slash : String -> Option Slash
 let slash content =

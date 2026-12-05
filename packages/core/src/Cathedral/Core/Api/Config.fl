@@ -33,69 +33,55 @@ let encode_bundle roles settings include_secrets =
 
 handle_export : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle_export daemon request =
-  if request.method != "GET" then
-    Http.method_not_allowed
-  else
+  match request.method with
+  | "GET" ->
     let params = Http.pairs request.query_pairs
     let include_secrets = Option.with_default "0" (Http.param "include_secrets" params) == "1"
-    match Ffi.list_roles daemon with
+    let loaded =
+      Ffi.list_roles daemon
+      |> Result.bind (fun roles -> Ffi.list_settings daemon |> Result.map (roles, _))
+    match loaded with
     | Err message -> Http.error_response 500 message
-    | Ok roles ->
-      match Ffi.list_settings daemon with
-      | Err message -> Http.error_response 500 message
-      | Ok flat -> encode_bundle roles (Http.pairs flat) include_secrets
+    | Ok (roles, flat) -> encode_bundle roles (Http.pairs flat) include_secrets
+  | _ -> Http.method_not_allowed
+
+optional_setting : Ffi.Daemon -> String -> String -> List (Result String Unit)
+let optional_setting daemon key value =
+  if value == "" then [] else [Ffi.set_setting daemon key value]
 
 apply_import : Ffi.Daemon -> Ffi.ImportedConfig -> Unit
 let apply_import daemon config =
-  let _ =
-    List.fold_left
-      (fun acc role ->
-        match acc with
-        | Err _ -> acc
-        | Ok _ -> Ffi.upsert_role daemon role
-      )
-      (Ok ())
-      config.roles
-  let _ =
-    if config.default_model != "" then
-      Ffi.set_setting daemon "default_chat_model" config.default_model
-    else
-      Ok ()
-  let _ =
-    if config.default_model != "" then
-      Ffi.set_setting daemon "default_model" config.default_model
-    else
-      Ok ()
-  let _ = if config.theme != "" then Ffi.set_setting daemon "theme" config.theme else Ok ()
-  let settings = List.append (Http.pairs config.settings) (Http.pairs config.secrets)
-  let _ =
-    List.fold_left
-      (fun acc (key, value) ->
-        match acc with
-        | Err _ -> acc
-        | Ok _ -> if key == "terminal_config" then Ok () else Ffi.set_setting daemon key value
-      )
-      (Ok ())
-      settings
+  let roles = List.map (Ffi.upsert_role daemon) config.roles
+  let model =
+    List.append
+      (optional_setting daemon "default_chat_model" config.default_model)
+      (optional_setting daemon "default_model" config.default_model)
+  let theme = optional_setting daemon "theme" config.theme
+  let settings =
+    List.append (Http.pairs config.settings) (Http.pairs config.secrets)
+    |> List.filter (fun (key, _) -> key != "terminal_config")
+    |> List.map (fun (key, value) -> Ffi.set_setting daemon key value)
+  let _ = Result.all (List.concat [roles, model, theme, settings])
   ()
 
 handle_import : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle_import daemon request =
-  if request.method != "POST" then
-    Http.method_not_allowed
-  else if Http.valid request.body |> not then
-    Http.error_response 400 "invalid json"
-  else
-    let fields = Http.pairs (Ffi.json_object request.body)
-    let bundle = String.trim (Option.with_default "" (Http.field Schema.string "bundle" fields))
-    if String.starts_with "cath1_" bundle |> not then
-      Http.error_response 400 "bundle must start with cath1_"
+  match request.method with
+  | "POST" ->
+    if Http.valid request.body |> not then
+      Http.error_response 400 "invalid json"
     else
-      match Ffi.decode_import_bundle bundle with
-      | Err message -> Http.error_response 400 message
-      | Ok config ->
-        let _ = apply_import daemon config
-        Http.json_response
-          200
-          ImportBody.schema
-          ({ imported_roles = List.length config.roles; theme = config.theme })
+      let fields = Http.pairs (Ffi.json_object request.body)
+      let bundle = String.trim (Option.with_default "" (Http.field Schema.string "bundle" fields))
+      if String.starts_with "cath1_" bundle |> not then
+        Http.error_response 400 "bundle must start with cath1_"
+      else
+        match Ffi.decode_import_bundle bundle with
+        | Err message -> Http.error_response 400 message
+        | Ok config ->
+          let _ = apply_import daemon config
+          Http.json_response
+            200
+            ImportBody.schema
+            ({ imported_roles = List.length config.roles; theme = config.theme })
+  | _ -> Http.method_not_allowed

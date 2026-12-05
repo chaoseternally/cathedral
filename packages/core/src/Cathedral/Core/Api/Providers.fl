@@ -1,10 +1,11 @@
 /// /api/providers: status, secret removal and the Codex OAuth start. Env/vault
 /// precedence and masking are Flick; crypto and PATH checks are primitives.
-module Cathedral.Core.Api.Providers exposing (handle, handle_subroute)
+module Cathedral.Core.Api.Providers exposing (handle, handle_codex_oauth_start, handle_secret)
 
 import Host
 import Schema
 import Cathedral.Contract as Contract
+import Cathedral.Core.Config as Config
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Providers as Providers
@@ -31,20 +32,6 @@ type alias ClearedBody = { cleared : String }
 type alias AuthBody = { auth_url : String }
   deriving Schema
 
-first_non_empty : List (Option String) -> String
-let first_non_empty values =
-  List.fold_left
-    (fun acc value ->
-      if acc != "" then
-        acc
-      else
-        match value with
-        | Some text -> String.trim text
-        | None -> ""
-    )
-    ""
-    values
-
 provider_rows : Ffi.Daemon ->{Host.Environment} List ProviderData
 let provider_rows daemon =
   let (oc_source, oc_hint) =
@@ -56,7 +43,7 @@ let provider_rows daemon =
       (Host.Environment.env "OPENAI_CODEX_ACCESS_TOKEN")
       (Ffi.get_setting daemon "codex_access_token")
   let opencode_base =
-    first_non_empty [
+    Config.first_non_empty [
       Host.Environment.env "OPENCODE_GO_BASE_URL",
       Some
         (String.replace_all
@@ -66,7 +53,7 @@ let provider_rows daemon =
       Some "https://opencode.ai/zen/go/v1",
     ]
   let codex_base =
-    first_non_empty [
+    Config.first_non_empty [
       Host.Environment.env "OPENAI_CODEX_BASE_URL",
       Ffi.get_setting daemon "codex_base_url",
       Some "https://api.openai.com/v1",
@@ -124,32 +111,29 @@ let handle daemon _ =
     ProvidersBody.schema
     ({ fake_llm = fake; encrypted = true; providers = all })
 
-handle_subroute :
+handle_codex_oauth_start :
   Ffi.Daemon -> Contract.HttpRequest ->{Host.Environment} Option Contract.HttpResponse
-let handle_subroute daemon request =
-  let prefix = "/api/providers/"
-  let rest = String.slice (String.length prefix) (String.length request.path) request.path
-  if rest == "codex/oauth/start" then
-    if request.method != "POST" then
-      Http.method_not_allowed
-    else
-      Http.json_response 200 AuthBody.schema ({ auth_url = Ffi.codex_oauth_start daemon })
-  else
-    match String.split "/" rest with
-    | [id, "secret"] ->
-      if request.method != "DELETE" then Http.method_not_allowed else clear_secret daemon id
-    | _ -> None
+let handle_codex_oauth_start daemon request =
+  match request.method with
+  | "POST" -> Http.json_response 200 AuthBody.schema ({ auth_url = Ffi.codex_oauth_start daemon })
+  | _ -> Http.method_not_allowed
+
+handle_secret : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_secret daemon request id =
+  match request.method with
+  | "DELETE" -> clear_secret daemon id
+  | _ -> Http.method_not_allowed
 
 clear_secret : Ffi.Daemon -> String -> Option Contract.HttpResponse
 let clear_secret daemon id =
-  if id == "opencode-go" then
+  match id with
+  | "opencode-go" ->
     let _ = Ffi.delete_setting daemon "opencode_go_api_key"
     let _ = Ffi.invalidate_model_cache daemon
     Http.json_response 200 ClearedBody.schema ({ cleared = id })
-  else if id == "openai-codex" then
+  | "openai-codex" ->
     let _ = Ffi.delete_setting daemon "codex_access_token"
     let _ = Ffi.delete_setting daemon "codex_refresh_token"
     let _ = Ffi.invalidate_model_cache daemon
     Http.json_response 200 ClearedBody.schema ({ cleared = id })
-  else
-    Http.error_response 400 "unknown provider"
+  | _ -> Http.error_response 400 "unknown provider"

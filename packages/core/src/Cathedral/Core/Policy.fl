@@ -32,28 +32,36 @@ let effect_name eff =
   | Contract.Mcp -> "mcp"
   | Contract.Subagent -> "subagent"
 
+/// The effect kind behind a wire name, or `None` for an unknown string.
+effect_of_name : String -> Option Contract.EffectKind
+let effect_of_name name =
+  match name with
+  | "fs_read" -> Some Contract.FsRead
+  | "fs_write" -> Some Contract.FsWrite
+  | "shell" -> Some Contract.Shell
+  | "net" -> Some Contract.Net
+  | "mcp" -> Some Contract.Mcp
+  | "subagent" -> Some Contract.Subagent
+  | _ -> None
+
 /// Looks up the raw rule string ("allow" | "ask" | "deny") by wire name.
 /// An unknown effect is denied, never silently allowed.
 rule_for_name : Contract.PolicyProfile -> String -> String
 let rule_for_name profile name =
-  if name == "fs_read" then
-    profile.fs_read
-  else if name == "fs_write" then
-    profile.fs_write
-  else if name == "shell" then
-    profile.shell
-  else if name == "net" then
-    profile.net
-  else if name == "mcp" then
-    profile.mcp
-  else if name == "subagent" then
-    profile.subagent
-  else
-    "deny"
+  match effect_of_name name with
+  | Some effect -> rule_for profile effect
+  | None -> "deny"
 
 /// Looks up the raw rule string ("allow" | "ask" | "deny") for an effect kind.
 rule_for : Contract.PolicyProfile -> Contract.EffectKind -> String
-let rule_for profile eff = rule_for_name profile (effect_name eff)
+let rule_for profile effect =
+  match effect with
+  | Contract.FsRead -> profile.fs_read
+  | Contract.FsWrite -> profile.fs_write
+  | Contract.Shell -> profile.shell
+  | Contract.Net -> profile.net
+  | Contract.Mcp -> profile.mcp
+  | Contract.Subagent -> profile.subagent
 
 /// The single tool -> effect table: the Go transport never decides it.
 tool_effects : List (String, String)
@@ -86,12 +94,23 @@ let decide query =
     match query.override with
     | Some level -> level
     | None -> rule_for_name Contract.default_policy query.effect
-  if query.is_subagent && query.effect == "subagent" then
-    "deny"
-  else if query.is_subagent && rule == "ask" then
-    "deny"
+  if query.is_subagent then
+    match effect_of_name query.effect with
+    | Some Contract.Subagent -> "deny"
+    | _ -> if rule == "ask" then "deny" else rule
   else
     rule
+
+/// The same verdict as a sum, so callers never compare rule strings.
+type Decision = Allowed | Asked | Denied
+  deriving Eq, Show
+
+decide_tool : Query -> Decision
+let decide_tool query =
+  match decide query with
+  | "allow" -> Allowed
+  | "ask" -> Asked
+  | _ -> Denied
 
 /// Enforces `profile` for `(kind, detail)`.
 /// - "allow" -> succeeds immediately
@@ -100,16 +119,15 @@ let decide query =
 enforce :
   Contract.PolicyProfile -> Contract.EffectKind -> String ->{PolicyPrompt; PermissionDenied} Unit
 let enforce profile eff detail =
-  let rule = rule_for profile eff
-  if rule == "allow" then
-    ()
-  else if rule == "ask" then
+  match rule_for profile eff with
+  | "allow" -> ()
+  | "ask" ->
     if PolicyPrompt.confirm (show eff) detail then
       ()
     else
       let err : Result PermissionDenied Unit = Err (PermissionDenied "user rejected: \{detail}")
       err?
-  else
+  | _ ->
     let err : Result PermissionDenied Unit = Err (PermissionDenied "denied by policy: \{detail}")
     err?
 
@@ -119,15 +137,18 @@ let enforce profile eff detail =
 enforce_subagent :
   Contract.PolicyProfile -> Contract.EffectKind -> String ->{; PermissionDenied} Unit
 let enforce_subagent profile eff detail =
-  if eff == Contract.Subagent then
+  match eff with
+  | Contract.Subagent ->
     let err : Result PermissionDenied Unit =
       Err (PermissionDenied "subagents cannot spawn subagents: \{detail}")
     err?
-  else if rule_for profile eff == "allow" then
-    ()
-  else
-    let err : Result PermissionDenied Unit = Err (PermissionDenied "denied for subagent: \{detail}")
-    err?
+  | _ ->
+    match rule_for profile eff with
+    | "allow" -> ()
+    | _ ->
+      let err : Result PermissionDenied Unit =
+        Err (PermissionDenied "denied for subagent: \{detail}")
+      err?
 
 /// Extra argument shown in approval and tool logs for a built-in tool.
 arg_value : String -> List (String, String) -> String

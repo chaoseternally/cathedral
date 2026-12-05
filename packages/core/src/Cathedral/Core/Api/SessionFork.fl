@@ -99,17 +99,18 @@ let create_fork daemon session_id session message_id =
 
 handle : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
 let handle daemon request session_id =
-  if request.method != "POST" then
-    Http.method_not_allowed
-  else if Http.valid request.body |> not then
-    Http.error_response 400 "invalid json"
-  else
-    let fields = Http.pairs (Ffi.json_object request.body)
-    let message_id =
-      String.trim (Option.with_default "" (Http.field Schema.string "message_id" fields))
-    if message_id == "" then
-      Http.error_response 400 "message_id is required"
+  match request.method with
+  | "POST" ->
+    if Http.valid request.body |> not then
+      Http.error_response 400 "invalid json"
     else
-      match Ffi.get_session daemon session_id with
-      | Err _ -> Http.error_response 404 "session not found"
-      | Ok session -> create_fork daemon session_id session message_id
+      let fields = Http.pairs (Ffi.json_object request.body)
+      let message_id =
+        String.trim (Option.with_default "" (Http.field Schema.string "message_id" fields))
+      if message_id == "" then
+        Http.error_response 400 "message_id is required"
+      else
+        match Ffi.get_session daemon session_id with
+        | Err _ -> Http.error_response 404 "session not found"
+        | Ok session -> create_fork daemon session_id session message_id
+  | _ -> Http.method_not_allowed

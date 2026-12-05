@@ -25,30 +25,26 @@ type alias GitBody = { root : String; is_git : Bool; changes : List Ffi.GitChang
 type alias DiffBody = { path : String; diff : String }
   deriving Schema
 
-query_param : String -> Contract.HttpRequest -> String
-let query_param key request =
-  Option.with_default "" (Http.param key (Http.pairs request.query_pairs))
-
 with_root :
   Ffi.Daemon ->
   Contract.HttpRequest ->
   (String -> Option Contract.HttpResponse) ->
   Option Contract.HttpResponse
 let with_root daemon request handler =
-  match Ffi.workspace_root daemon (query_param "project" request) with
+  match Ffi.workspace_root daemon (Http.query_param "project" request) with
   | Err message -> Http.error_response 404 message
   | Ok root -> handler root
 
 handle_files : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle_files daemon request =
-  if request.method != "GET" then
-    Http.method_not_allowed
-  else
+  match request.method with
+  | "GET" ->
     with_root daemon request (fun root ->
       match Ffi.walk_files root Workspace.ignore_dirs 300 with
       | Err message -> Http.error_response 500 message
       | Ok files -> Http.json_response 200 FilesBody.schema ({ files = files })
     )
+  | _ -> Http.method_not_allowed
 
 resolve_dir : String -> String -> Result String String
 let resolve_dir = (if _2 == "" then Ok _1 else Ffi.resolve_workspace_path _1 _2)
@@ -93,14 +89,14 @@ let tree_of root rel =
 
 handle_tree : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle_tree daemon request =
-  if request.method != "GET" then
-    Http.method_not_allowed
-  else
+  match request.method with
+  | "GET" ->
     with_root daemon request (fun root ->
-      let normalized = Ffi.normalize_path (query_param "path" request)
+      let normalized = Ffi.normalize_path (Http.query_param "path" request)
       let rel = if normalized == "." then "" else normalized
       tree_of root rel
     )
+  | _ -> Http.method_not_allowed
 
 file_response : String -> String -> Option Contract.HttpResponse
 let file_response root rel =
@@ -114,19 +110,18 @@ let file_response root rel =
 
 handle_file : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle_file daemon request =
-  if request.method != "GET" then
-    Http.method_not_allowed
-  else
+  match request.method with
+  | "GET" ->
     with_root daemon request (fun root ->
-      let rel = query_param "path" request
+      let rel = Http.query_param "path" request
       if rel == "" then Http.error_response 400 "invalid path" else file_response root rel
     )
+  | _ -> Http.method_not_allowed
 
 handle_git : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle_git daemon request =
-  if request.method != "GET" then
-    Http.method_not_allowed
-  else
+  match request.method with
+  | "GET" ->
     with_root daemon request (fun root ->
       let raw =
         match Ffi.git_porcelain root with
@@ -137,15 +132,16 @@ let handle_git daemon request =
         GitBody.schema
         ({ root = root; is_git = Ffi.is_git_repo root; changes = Workspace.parse_porcelain raw })
     )
+  | _ -> Http.method_not_allowed
 
 handle_diff : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle_diff daemon request =
-  if request.method != "GET" then
-    Http.method_not_allowed
-  else
+  match request.method with
+  | "GET" ->
     with_root daemon request (fun root ->
-      let rel = query_param "path" request
+      let rel = Http.query_param "path" request
       match Ffi.git_diff root rel with
       | Err message -> Http.error_response 500 message
       | Ok diff -> Http.json_response 200 DiffBody.schema ({ path = rel; diff = diff })
     )
+  | _ -> Http.method_not_allowed

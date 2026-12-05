@@ -14,7 +14,9 @@ module Cathedral.Core.Http exposing (
   method_not_allowed,
   valid,
   pairs,
+  flatten_pairs,
   param,
+  query_param,
   field,
   decode,
 )
@@ -114,10 +116,7 @@ byte_length : String -> Int
 let byte_length text = Bytes.length (Bytes.encode_utf8 text)
 
 raw_field : String -> List (String, String) -> Option String
-let raw_field key fields =
-  match List.find (fun (name, _) -> name == key) fields with
-  | Some (_, raw) -> Some raw
-  | None -> None
+let raw_field = param
 
 valid : String -> Bool
 let valid body =
@@ -144,14 +143,24 @@ let rec pairs_from index flat =
 pairs : List String -> List (String, String)
 let pairs flat = pairs_from 0 flat
 
+/// The inverse of `pairs`: the flat `[key, value, key, value, …]` list that
+/// the FFI transports expect.
+flatten_pairs : List (String, String) -> List String
+let flatten_pairs pairs =
+  List.fold_left (fun flat (key, value) -> List.append flat [key, value]) [] pairs
+
 param : String -> List (String, String) -> Option String
 let param key fields =
   match List.find (fun (name, _) -> name == key) fields with
   | Some (_, value) -> Some value
   | None -> None
 
+/// A decoded query value, or `""` when the parameter is absent.
+query_param : String -> Contract.HttpRequest -> String
+let query_param key request = Option.with_default "" (param key (pairs request.query_pairs))
+
 field : Schema a -> String -> List (String, String) -> Option a
 let field schema key fields =
-  match List.find (fun (name, _) -> name == key) fields with
-  | Some (_, raw) -> decode schema raw
+  match param key fields with
+  | Some raw -> decode schema raw
   | None -> None

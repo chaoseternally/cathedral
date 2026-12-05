@@ -10,10 +10,10 @@ type alias HealthBody = { status : String; version : String; fake_llm : Bool }
 
 handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle daemon request =
-  if request.method == "GET" then
+  match request.method with
+  | "GET" ->
     Http.json_response
       200
       HealthBody.schema
       ({ status = "ok"; version = "0.1.0"; fake_llm = Ffi.is_fake daemon })
-  else
-    Http.method_not_allowed
+  | _ -> Http.method_not_allowed

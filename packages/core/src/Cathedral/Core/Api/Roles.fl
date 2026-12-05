@@ -50,21 +50,19 @@ let create_role daemon request =
 
 handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle daemon request =
-  if request.method == "GET" then
-    list_roles daemon
-  else if request.method == "POST" then
-    create_role daemon request
-  else
-    Http.method_not_allowed
+  match request.method with
+  | "GET" -> list_roles daemon
+  | "POST" -> create_role daemon request
+  | _ -> Http.method_not_allowed
 
-handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
-let handle_by_id daemon request =
-  let id = String.slice (String.length "/api/roles/") (String.length request.path) request.path
-  if id == "" then
-    Http.error_response 404 "not found"
-  else if request.method != "DELETE" then
-    Http.method_not_allowed
-  else
-    match Ffi.delete_role daemon id with
-    | Err message -> Http.error_response 500 message
-    | Ok _ -> Http.json_response 200 DeletedBody.schema ({ deleted = id })
+handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_by_id daemon request id =
+  match request.method with
+  | "DELETE" ->
+    if id == "" then
+      Http.error_response 404 "not found"
+    else
+      match Ffi.delete_role daemon id with
+      | Err message -> Http.error_response 500 message
+      | Ok _ -> Http.json_response 200 DeletedBody.schema ({ deleted = id })
+  | _ -> Http.method_not_allowed

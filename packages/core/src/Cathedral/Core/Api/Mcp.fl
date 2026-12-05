@@ -1,5 +1,5 @@
 /// /api/mcp: MCP server rows. The tools/list probe stays a transport fallback.
-module Cathedral.Core.Api.Mcp exposing (handle, handle_by_id)
+module Cathedral.Core.Api.Mcp exposing (handle, handle_by_id, handle_tools)
 
 import Schema
 import Cathedral.Contract as Contract
@@ -17,14 +17,13 @@ type alias ProbeBody = { server : String; raw : String }
 
 handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle daemon request =
-  if request.method == "GET" then
+  match request.method with
+  | "GET" ->
     match Ffi.list_mcp daemon with
     | Err message -> Http.error_response 500 message
     | Ok servers -> Http.json_response 200 McpBody.schema ({ servers = servers })
-  else if request.method == "POST" then
-    create daemon request
-  else
-    Http.method_not_allowed
+  | "POST" -> create daemon request
+  | _ -> Http.method_not_allowed
 
 create : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let create daemon request =
@@ -53,20 +52,20 @@ let create daemon request =
     | Err message -> Http.error_response 500 message
     | Ok _ -> Http.json_response 201 Ffi.McpData.schema record
 
-handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
-let handle_by_id daemon request =
-  let prefix = "/api/mcp/"
-  let rest = String.slice (String.length prefix) (String.length request.path) request.path
-  match String.split "/" (String.trim rest) with
-  | [id] ->
-    if request.method != "DELETE" then
-      Http.method_not_allowed
-    else
-      match Ffi.delete_mcp daemon id with
-      | Err message -> Http.error_response 500 message
-      | Ok _ -> Http.json_response 200 DeletedBody.schema ({ deleted = id })
-  | [id, "tools"] -> if request.method != "POST" then Http.method_not_allowed else probe daemon id
-  | _ -> None
+handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_by_id daemon request id =
+  match request.method with
+  | "DELETE" ->
+    match Ffi.delete_mcp daemon id with
+    | Err message -> Http.error_response 500 message
+    | Ok _ -> Http.json_response 200 DeletedBody.schema ({ deleted = id })
+  | _ -> Http.method_not_allowed
+
+handle_tools : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_tools daemon request id =
+  match request.method with
+  | "POST" -> probe daemon id
+  | _ -> Http.method_not_allowed
 
 probe : Ffi.Daemon -> String -> Option Contract.HttpResponse
 let probe daemon id =

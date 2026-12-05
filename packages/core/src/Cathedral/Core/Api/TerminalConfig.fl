@@ -26,12 +26,17 @@ handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle daemon request =
   if Ffi.terminal_request_allowed request.host request.origin request.tls |> not then
     Http.response 403 "text/plain; charset=utf-8" "" "forbidden terminal origin\n"
-  else if request.method == "GET" then
-    let config = Option.with_default "" (Ffi.get_setting daemon config_key)
-    no_store (Http.json_response 200 ConfigBody.schema ({ config = config }))
-  else if request.method != "POST" then
-    no_store (Http.error_response 405 "method not allowed")
-  else if Http.byte_length request.body > max_body_bytes then
+  else
+    match request.method with
+    | "GET" ->
+      let config = Option.with_default "" (Ffi.get_setting daemon config_key)
+      no_store (Http.json_response 200 ConfigBody.schema ({ config = config }))
+    | "POST" -> save daemon request
+    | _ -> no_store (Http.error_response 405 "method not allowed")
+
+save : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let save daemon request =
+  if Http.byte_length request.body > max_body_bytes then
     no_store (Http.error_response 413 "request body too large")
   else if Http.valid request.body |> not then
     no_store (Http.error_response 400 "invalid json")

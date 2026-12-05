@@ -43,14 +43,11 @@ let tree_entries rel entries ignored_paths =
 
 parse_porcelain : String -> List Ffi.GitChange
 let parse_porcelain raw =
-  List.fold_left
-    (fun changes line ->
-      if String.length line < 4 then
-        changes
-      else
-        let status = String.trim (String.slice 0 2 line)
-        let path = String.trim (String.slice 3 (String.length line) line)
-        List.append changes [{ status = status; path = path }]
-    )
-    []
-    (String.split "\n" raw)
+  String.split "\n" raw
+  |> List.filter (fun line -> String.length line >= 4)
+  |> List.map (fun line ->
+    ({
+      status = String.trim (String.slice 0 2 line)
+      path = String.trim (String.slice 3 (String.length line) line)
+    })
+  )

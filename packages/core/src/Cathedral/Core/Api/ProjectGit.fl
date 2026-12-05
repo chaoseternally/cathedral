@@ -38,10 +38,6 @@ type alias IndexBody = {
   unstaged : List Ffi.GitFileChange
 } deriving Schema
 
-query_param : String -> Contract.HttpRequest -> String
-let query_param key request =
-  Option.with_default "" (Http.param key (Http.pairs request.query_pairs))
-
 root_of :
   Ffi.Daemon -> String -> (String -> Option Contract.HttpResponse) -> Option Contract.HttpResponse
 let root_of daemon id handler =
@@ -59,14 +55,14 @@ let file_error message =
 
 handle_file : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
 let handle_file daemon request id =
-  if request.method != "GET" then
-    Http.method_not_allowed
-  else
+  match request.method with
+  | "GET" ->
     root_of daemon id (fun root ->
-      match Ffi.read_project_file root (query_param "path" request) with
+      match Ffi.read_project_file root (Http.query_param "path" request) with
       | Err message -> file_error message
       | Ok view -> Http.json_response 200 Ffi.ProjectFileView.schema view
     )
+  | _ -> Http.method_not_allowed
 
 empty_status : String -> Option Contract.HttpResponse
 let empty_status root =
@@ -77,9 +73,8 @@ let empty_status root =
 
 handle_status : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
 let handle_status daemon request id =
-  if request.method != "GET" then
-    Http.method_not_allowed
-  else
+  match request.method with
+  | "GET" ->
     root_of daemon id (fun root ->
       if Ffi.is_git_repo root |> not then
         empty_status root
@@ -98,20 +93,20 @@ let handle_status daemon request id =
               unstaged = status.unstaged
             })
     )
+  | _ -> Http.method_not_allowed
 
 diff_scope : Contract.HttpRequest -> Result String String
 let diff_scope request =
-  let raw = String.trim (query_param "scope" request)
-  if raw == "" || raw == "unstaged" then
-    Ok "unstaged"
-  else if raw == "staged" || raw == "all" then
-    Ok raw
-  else
-    Err "scope must be staged, unstaged or all"
+  match String.trim (Http.query_param "scope" request) with
+  | "" -> Ok "unstaged"
+  | "unstaged" -> Ok "unstaged"
+  | "staged" -> Ok "staged"
+  | "all" -> Ok "all"
+  | _ -> Err "scope must be staged, unstaged or all"
 
 diff_path : String -> Contract.HttpRequest -> Result String String
 let diff_path root request =
-  let clean = Ffi.normalize_path (String.trim (query_param "path" request))
+  let clean = Ffi.normalize_path (String.trim (Http.query_param "path" request))
   let rel = if clean == "." then "" else clean
   if rel == "" then
     Ok ""
@@ -148,9 +143,8 @@ let diff_response root mode rel =
 
 handle_diff : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
 let handle_diff daemon request id =
-  if request.method != "GET" then
-    Http.method_not_allowed
-  else
+  match request.method with
+  | "GET" ->
     root_of daemon id (fun root ->
       match diff_scope request with
       | Err message -> Http.error_response 400 message
@@ -159,6 +153,7 @@ let handle_diff daemon request id =
         | Err message -> Http.error_response 400 message
         | Ok rel -> diff_response root mode rel
     )
+  | _ -> Http.method_not_allowed
 
 index_path : String -> Contract.HttpRequest -> Result String String
 let index_path root request =
@@ -194,9 +189,8 @@ let index_response root action rel =
 handle_index :
   Ffi.Daemon -> Contract.HttpRequest -> String -> String -> Option Contract.HttpResponse
 let handle_index daemon request id action =
-  if request.method != "POST" then
-    Http.method_not_allowed
-  else
+  match request.method with
+  | "POST" ->
     root_of daemon id (fun root ->
       if Ffi.is_git_repo root |> not then
         Http.error_response 400 "project is not a git repository"
@@ -207,6 +201,7 @@ let handle_index daemon request id action =
         | Err message -> Http.error_response 400 message
         | Ok rel -> index_response root action rel
     )
+  | _ -> Http.method_not_allowed
 
 commit_after : String -> String -> Option Contract.HttpResponse
 let commit_after root message =
@@ -222,9 +217,8 @@ let commit_after root message =
 
 handle_commit : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
 let handle_commit daemon request id =
-  if request.method != "POST" then
-    Http.method_not_allowed
-  else
+  match request.method with
+  | "POST" ->
     root_of daemon id (fun root ->
       if Ffi.is_git_repo root |> not then
         Http.error_response 400 "project is not a git repository"
@@ -238,3 +232,4 @@ let handle_commit daemon request id =
         else
           commit_after root message
     )
+  | _ -> Http.method_not_allowed
