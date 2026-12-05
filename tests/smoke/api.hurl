@@ -509,3 +509,36 @@ GET {{host}}/api/projects
 HTTP 200
 [Asserts]
 jsonpath "$.projects" count == 0
+
+# 22. Terminal profile: empty by default, stored verbatim, generic settings write refused
+GET {{host}}/api/settings/terminal-config
+HTTP 200
+[Asserts]
+header "Cache-Control" == "no-store"
+jsonpath "$.config" == ""
+
+POST {{host}}/api/settings/terminal-config
+{
+  "config": "  font-size   =   13  "
+}
+HTTP 200
+[Asserts]
+jsonpath "$.config" == "  font-size   =   13  "
+
+GET {{host}}/api/settings/terminal-config
+HTTP 200
+[Asserts]
+jsonpath "$.config" == "  font-size   =   13  "
+
+POST {{host}}/api/settings/terminal-config
+{
+  "config": 42
+}
+HTTP 400
+
+POST {{host}}/api/settings
+{
+  "key": "terminal_config",
+  "value": "font-size = 99"
+}
+HTTP 400

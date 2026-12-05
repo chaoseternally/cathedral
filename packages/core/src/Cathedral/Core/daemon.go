@@ -215,7 +215,9 @@ func loadOrCreateMasterKey(dbPath string) ([]byte, error) {
 
 func isSecretKey(k string) bool {
 	lk := strings.ToLower(k)
-	return strings.Contains(lk, "key") || strings.Contains(lk, "token") || strings.Contains(lk, "verifier") || strings.Contains(lk, "secret")
+	// The terminal profile is opaque pasted text that may embed credentials,
+	// so it rides the same encrypted-at-rest path as provider keys.
+	return lk == terminalConfigKey || strings.Contains(lk, "key") || strings.Contains(lk, "token") || strings.Contains(lk, "verifier") || strings.Contains(lk, "secret")
 }
 
 func (s *sqliteStore) encryptValue(plain string) (string, error) {
@@ -700,7 +702,9 @@ func (s *sqliteStore) insertMessage(m messageRecord) error {
 }
 
 func (s *sqliteStore) getSettings() (map[string]string, error) {
-	rows, err := s.db.Query("SELECT key, value FROM settings")
+	// The opaque terminal profile (up to 64 KiB) is only read by its dedicated
+	// endpoint, so bulk settings consumers never pay to decrypt it.
+	rows, err := s.db.Query("SELECT key, value FROM settings WHERE key <> ?", terminalConfigKey)
 	if err != nil {
 		return nil, err
 	}
@@ -3011,9 +3015,15 @@ func (d *cathedralDaemon) handleConfigImport(w http.ResponseWriter, r *http.Requ
 		_ = d.store.setSetting("theme", payload.Theme)
 	}
 	for k, v := range payload.Settings {
+		if k == terminalConfigKey {
+			continue
+		}
 		_ = d.store.setSetting(k, v)
 	}
 	for k, v := range payload.Secrets {
+		if k == terminalConfigKey {
+			continue
+		}
 		_ = d.store.setSetting(k, v)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"imported_roles": len(payload.Roles), "theme": payload.Theme})
@@ -3663,6 +3673,74 @@ func terminalLocalRequest(r *http.Request) bool {
 	return err == nil && u.Scheme == scheme && strings.EqualFold(u.Host, r.Host)
 }
 
+const (
+	terminalConfigKey      = "terminal_config"
+	terminalConfigMaxBytes = 64 << 10
+	// JSON envelope + escaping overhead for 64 KiB of pasted text.
+	terminalConfigMaxBody = 6*terminalConfigMaxBytes + 1024
+)
+
+// handleTerminalConfig stores and returns the pasted terminal profile as an
+// opaque string. It deliberately performs no parsing or evaluation: the value
+// is preserved byte-for-byte (whitespace, comments and unknown lines included)
+// so the UI alone decides what is supported.
+func (d *cathedralDaemon) handleTerminalConfig(w http.ResponseWriter, r *http.Request) {
+	if !terminalLocalRequest(r) {
+		http.Error(w, "forbidden terminal origin", http.StatusForbidden)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodGet {
+		config, _, err := d.store.getSetting(terminalConfigKey)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"config": config})
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "GET, POST")
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Config *string `json:"config"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, terminalConfigMaxBody))
+	if err := dec.Decode(&req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if req.Config == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "config must be a string"})
+		return
+	}
+	if len(*req.Config) > terminalConfigMaxBytes {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "config exceeds 64 KiB"})
+		return
+	}
+	if err := d.store.setSetting(terminalConfigKey, *req.Config); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"config": *req.Config})
+}
+
 func (d *cathedralDaemon) handleProjectTerminals(w http.ResponseWriter, r *http.Request, projectID string) {
 	if !terminalLocalRequest(r) {
 		http.Error(w, "forbidden terminal origin", http.StatusForbidden)
@@ -4117,6 +4195,7 @@ func serveDaemon(_ *flickrt.Fiber, portVal, dbVal, staticVal, wsVal, fakeVal fli
 	mux.HandleFunc("/api/models", d.handleModels)
 	mux.HandleFunc("/api/settings", d.handleSettings)
 	mux.HandleFunc("/api/settings/default-model", d.handleDefaultModel)
+	mux.HandleFunc("/api/settings/terminal-config", d.handleTerminalConfig)
 	mux.HandleFunc("/api/providers", d.handleProviders)
 	mux.HandleFunc("/api/providers/", d.handleProviderSubroutes)
 	mux.HandleFunc("/api/roles", d.handleRoles)
@@ -5753,6 +5832,10 @@ func (d *cathedralDaemon) handleSettings(w http.ResponseWriter, r *http.Request)
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Key) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "key is required"})
+		return
+	}
+	if req.Key == terminalConfigKey {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "use /api/settings/terminal-config for this key"})
 		return
 	}
 	if err := d.store.setSetting(req.Key, req.Value); err != nil {

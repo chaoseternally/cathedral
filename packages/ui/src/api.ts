@@ -19,6 +19,7 @@ import type {
   TreeNode,
   WsEvent,
 } from './types';
+import type { TerminalConfigPayload } from '../.flick/contract/Cathedral/Contract.js';
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -49,6 +50,12 @@ export const api = {
     jsonFetch<{ provider: string; model: string }>('/api/settings/default-model', {
       method: 'POST',
       body: JSON.stringify({ provider, model }),
+    }),
+  terminalConfig: () => jsonFetch<TerminalConfigPayload>('/api/settings/terminal-config'),
+  saveTerminalConfig: (config: string) =>
+    jsonFetch<TerminalConfigPayload>('/api/settings/terminal-config', {
+      method: 'POST',
+      body: JSON.stringify({ config }),
     }),
 
   listRoles: () => jsonFetch<{ roles: Role[] }>('/api/roles'),

@@ -97,6 +97,11 @@ type alias TerminalInfo = {
 type alias TerminalList = { terminals : List TerminalInfo }
   deriving Schema
 
+/// Opaque terminal profile text (a pasted Ghostty config) exchanged with
+/// GET/POST /api/settings/terminal-config. The daemon never parses it.
+type alias TerminalConfigPayload = { config : String }
+  deriving Schema
+
 untagged type TerminalReadyTag = ReadyFrame = "ready"
   deriving Eq, Ord, Show
 untagged type TerminalResizeTag = ResizeFrame = "resize"

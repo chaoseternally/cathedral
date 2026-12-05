@@ -4,6 +4,8 @@ import { FitAddon, Terminal, init } from 'ghostty-web';
 import { api } from './api';
 import { terminalFocusKey } from './terminalFocus';
 import { sidebarResizingKey } from './sidebarResize';
+import { terminalAppearanceKey } from './terminalConfig';
+import type { ITerminalOptions } from 'ghostty-web';
 import type { TerminalExit, TerminalReady, TerminalResize } from './types';
 
 const props = defineProps<{ terminalId: string }>();
@@ -149,6 +151,7 @@ function manualReconnect() {
 }
 
 const terminalFocus = inject(terminalFocusKey);
+const appearance = inject(terminalAppearanceKey);
 if (terminalFocus) {
   watch([terminalFocus, status], ([request, state]) => {
     if (!request || request.terminalId !== props.terminalId || state !== 'open') return;
@@ -169,12 +172,18 @@ onMounted(async () => {
     await init();
     const host = hostEl.value;
     if (disposed || !host) return;
+    // Snapshot the provided profile: running shells keep their appearance even
+    // if the user saves a new config (a new tab/view picks up the new options).
+    const overrides: ITerminalOptions = appearance ? { ...appearance.value } : {};
+    const theme = { ...palette(host), ...(overrides.theme || {}) };
+    if (theme.background) host.style.backgroundColor = theme.background;
     term = new Terminal({
       fontSize: 12.5,
       fontFamily: '"Geist Mono Variable", "Geist Mono", ui-monospace, monospace',
       cursorBlink: true,
       scrollback: 2000,
-      theme: palette(host),
+      ...overrides,
+      theme,
     });
     fitAddon = new FitAddon();
     term.loadAddon(fitAddon);

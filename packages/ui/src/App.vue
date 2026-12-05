@@ -2,6 +2,9 @@
 import { computed, nextTick, onMounted, onUnmounted, provide, ref, shallowRef, watch } from 'vue';
 import { api, connectWS } from './api';
 import SplitPane, { type LayoutNode, type TabItem } from './SplitPane.vue';
+import TerminalConfigSettings from './TerminalConfigSettings.vue';
+import { parseTerminalConfig, terminalAppearanceKey } from './terminalConfig';
+import type { ITerminalOptions } from 'ghostty-web';
 import { loadTreeIcons, treeIconUrl, type PreparedManifest } from './treeIcons';
 import { parseWorkspaceLayout, serializeWorkspaceLayout } from './projectLayout';
 import { terminalFocusKey, type TerminalFocusRequest } from './terminalFocus';
@@ -173,7 +176,36 @@ const layoutRoot = ref<LayoutNode>({
 
 // Settings & Branches modals
 const settingsOpen = ref(false);
-const settingsTab = ref<'providers' | 'chat' | 'roles' | 'context' | 'sync' | 'skills' | 'theme'>('providers');
+const settingsTab = ref<'providers' | 'chat' | 'roles' | 'context' | 'sync' | 'skills' | 'theme' | 'terminal'>('providers');
+const terminalConfigRaw = ref('');
+const terminalConfigLoading = ref(false);
+const terminalConfigError = ref('');
+
+// Appearance is derived from the saved profile only; a corrupted saved config
+// (e.g. edited outside the UI) falls back to the terminal defaults.
+const terminalConfigOptions = computed<ITerminalOptions>(() => {
+  const result = parseTerminalConfig(terminalConfigRaw.value);
+  return result.issues.some((i) => i.severity === 'error') ? {} : result.options;
+});
+provide(terminalAppearanceKey, terminalConfigOptions);
+
+async function loadTerminalConfig(): Promise<void> {
+  terminalConfigLoading.value = true;
+  terminalConfigError.value = '';
+  try {
+    const res = await api.terminalConfig();
+    terminalConfigRaw.value = res.config;
+  } catch (err) {
+    terminalConfigError.value = 'Не удалось загрузить конфиг терминала: ' + errorMessage(err);
+  } finally {
+    terminalConfigLoading.value = false;
+  }
+}
+
+function onTerminalConfigApplied(config: string) {
+  terminalConfigRaw.value = config;
+  terminalConfigError.value = '';
+}
 const defaultModelKey = ref('');
 const defaultSaving = ref(false);
 const defaultStatus = ref('');
@@ -397,6 +429,9 @@ async function refreshModels(force = false) {
 }
 
 async function loadBootstrap() {
+  // Optional terminal profile: fetched together with bootstrap, but its failure
+  // never breaks the app and it must resolve before tabs are restored.
+  const terminalConfigPromise = loadTerminalConfig();
   const [sRes, rRes, pRes, skRes, mcpRes, crRes, jRes, apRes, cCfg, prRes] = await Promise.all([
     api.listSessions(),
     api.listRoles(),
@@ -422,6 +457,7 @@ async function loadBootstrap() {
   pendingApprovals.value = apRes.approvals;
   projects.value = prRes.projects;
 
+  await terminalConfigPromise;
   const restored = await restoreProject();
   if (!activeProject.value) {
     await refreshWorkspaceData();
@@ -1676,6 +1712,7 @@ const gridCols = computed(() =>
             <button type="button" class="snav-btn" :class="{ active: settingsTab === 'sync' }" @click="settingsTab = 'sync'; refreshExport()">Export / Import</button>
             <button type="button" class="snav-btn" :class="{ active: settingsTab === 'skills' }" @click="settingsTab = 'skills'">Skills &amp; MCP</button>
             <button type="button" class="snav-btn" :class="{ active: settingsTab === 'theme' }" @click="settingsTab = 'theme'">Палитра</button>
+            <button type="button" class="snav-btn" :class="{ active: settingsTab === 'terminal' }" @click="settingsTab = 'terminal'">Терминал</button>
           </nav>
 
           <div class="settings-content">
@@ -1952,8 +1989,19 @@ const gridCols = computed(() =>
               </p>
             </template>
 
+            <!-- TERMINAL TAB -->
+            <template v-else-if="settingsTab === 'terminal'">
+              <TerminalConfigSettings
+                :saved="terminalConfigRaw"
+                :loading="terminalConfigLoading"
+                :load-error="terminalConfigError"
+                @applied="onTerminalConfigApplied"
+                @retry="loadTerminalConfig"
+              />
+            </template>
+
             <!-- THEME TAB -->
-            <template v-else>
+            <template v-else-if="settingsTab === 'theme'">
               <div class="settings-section-head">
                 <div>
                   <h3>Палитра интерфейса</h3>
