@@ -1,0 +1,412 @@
+import { onBeforeUnmount, ref, shallowRef } from 'vue';
+import { api } from '../api';
+import { errorMessage } from '../lib/errors';
+import type { TabItem } from '../layout';
+import type {
+  ContextInfo,
+  MessageNode,
+  PendingApproval,
+  Session,
+  StreamState,
+  SubagentTask,
+} from '../types';
+
+export interface SessionsDeps {
+  showNotice(text: string): void;
+  openTab(tab: TabItem): void;
+  closeTabsForSession(sessionId: string): void;
+  updateTabTitle(sessionId: string, title: string): void;
+  hasChatTab(): boolean;
+}
+
+/** Immutable stream/turn state keyed by session; replaced wholesale on change. */
+export function emptyStream(): StreamState {
+  return { active: false, model: '', thinking: '', content: '', tools: [] };
+}
+
+export function useSessions(deps: SessionsDeps) {
+  const sessions = shallowRef<Session[]>([]);
+  const messagesBySession = shallowRef<Record<string, MessageNode[]>>({});
+  const drafts = ref<Record<string, string>>({});
+  const streamingBySession = shallowRef<Record<string, StreamState>>({});
+  const contextBySession = shallowRef<Record<string, ContextInfo>>({});
+  const pendingApprovals = shallowRef<PendingApproval[]>([]);
+  const subagentTasks = shallowRef<SubagentTask[]>([]);
+  const branchesOpen = ref(false);
+  const branchNodes = shallowRef<MessageNode[]>([]);
+  const activeBranchHead = ref('');
+  const activeBranchSessionId = ref('');
+  const renamingId = ref('');
+  const renameDraft = ref('');
+
+  const contextRequests = new Map<string, symbol>();
+  const forecastTimers = new Map<string, number>();
+  const turnSeqBySession: Record<string, number> = {};
+  let flushLiveDeltas = () => {};
+
+  function bindFlushDeltas(flush: () => void) {
+    flushLiveDeltas = flush;
+  }
+
+  function setMessages(sessionId: string, messages: MessageNode[]) {
+    messagesBySession.value = { ...messagesBySession.value, [sessionId]: messages };
+  }
+
+  function setStream(sessionId: string, state: StreamState) {
+    streamingBySession.value = { ...streamingBySession.value, [sessionId]: state };
+  }
+
+  function dropSessionData(sessionId: string) {
+    const messages = { ...messagesBySession.value };
+    const streams = { ...streamingBySession.value };
+    const contexts = { ...contextBySession.value };
+    const draftsNext = { ...drafts.value };
+    delete messages[sessionId];
+    delete streams[sessionId];
+    delete contexts[sessionId];
+    delete draftsNext[sessionId];
+    messagesBySession.value = messages;
+    streamingBySession.value = streams;
+    contextBySession.value = contexts;
+    drafts.value = draftsNext;
+    contextRequests.delete(sessionId);
+    window.clearTimeout(forecastTimers.get(sessionId));
+    forecastTimers.delete(sessionId);
+  }
+
+  function normalizeSession(session: Session): Session {
+    return {
+      ...session,
+      thinking_by_model: Array.isArray(session.thinking_by_model) ? session.thinking_by_model : [],
+    };
+  }
+
+  function setSessions(list: Session[]) {
+    sessions.value = list.map(normalizeSession);
+  }
+
+  function addSession(session: Session, position: 'start' | 'end' = 'start') {
+    const normalized = normalizeSession(session);
+    sessions.value = position === 'start' ? [normalized, ...sessions.value] : [...sessions.value, normalized];
+  }
+
+  function patchSession(sessionId: string, updated: Session) {
+    sessions.value = sessions.value.map((session) => (session.id === sessionId ? updated : session));
+  }
+
+  function sessionModelOf(sessionId: string): { provider: string; model: string } {
+    const session = sessions.value.find((item) => item.id === sessionId);
+    return { provider: session?.provider || '', model: session?.model || '' };
+  }
+
+  async function refreshSessionContext(sessionId: string) {
+    if (!sessions.value.some((item) => item.id === sessionId)) return;
+    const { provider, model } = sessionModelOf(sessionId);
+    const draft = drafts.value[sessionId] || '';
+    const request = Symbol();
+    contextRequests.set(sessionId, request);
+    try {
+      const ctx = await api.sessionContext(sessionId, provider, model, draft);
+      if (contextRequests.get(sessionId) === request) {
+        contextBySession.value = { ...contextBySession.value, [sessionId]: ctx };
+      }
+    } finally {
+      if (contextRequests.get(sessionId) === request) contextRequests.delete(sessionId);
+    }
+  }
+
+  function scheduleForecast(sessionId: string) {
+    window.clearTimeout(forecastTimers.get(sessionId));
+    forecastTimers.set(
+      sessionId,
+      window.setTimeout(() => {
+        forecastTimers.delete(sessionId);
+        refreshSessionContext(sessionId).catch(() => {});
+      }, 300),
+    );
+  }
+
+  function updateDraft(sessionId: string, text: string) {
+    drafts.value = { ...drafts.value, [sessionId]: text };
+    // Only the edited session's forecast is stale; no deep watcher needed.
+    scheduleForecast(sessionId);
+  }
+
+  async function refreshContextsForLoaded() {
+    await Promise.all(Object.keys(contextBySession.value).map((id) => refreshSessionContext(id).catch(() => {})));
+  }
+
+  async function updateSessionModel(sessionId: string, provider: string, model: string) {
+    try {
+      const updated = normalizeSession(await api.updateSession(sessionId, { provider, model }));
+      patchSession(sessionId, updated);
+      await refreshSessionContext(sessionId);
+    } catch (err) {
+      deps.showNotice('Модель недоступна: ' + errorMessage(err));
+      await refreshSessionContext(sessionId);
+    }
+  }
+
+  async function updateSessionThinking(sessionId: string, thinking: string) {
+    try {
+      const updated = normalizeSession(await api.updateSession(sessionId, { thinking }));
+      patchSession(sessionId, updated);
+    } catch (err) {
+      deps.showNotice('Режим thinking недоступен: ' + errorMessage(err));
+    }
+  }
+
+  async function sendMessage(sessionId: string, text: string): Promise<boolean> {
+    const session = sessions.value.find((item) => item.id === sessionId);
+    const provider = session?.provider || '';
+    const model = session?.model || '';
+    if (!model) {
+      deps.showNotice('Сначала выберите модель для этого чата.');
+      return false;
+    }
+    const seq = (turnSeqBySession[sessionId] || 0) + 1;
+    turnSeqBySession[sessionId] = seq;
+
+    const tmpId = 'tmp_' + Date.now() + '_' + seq;
+    const optimisticUser: MessageNode = {
+      id: tmpId,
+      session_id: sessionId,
+      parent_id: '',
+      author: 'user',
+      model: '',
+      content: text,
+      created_at: new Date().toISOString(),
+    };
+    setMessages(sessionId, [...(messagesBySession.value[sessionId] || []), optimisticUser]);
+    setStream(sessionId, { active: true, model, thinking: '', content: '', tools: [] });
+
+    try {
+      await api.sendMessage(sessionId, text, model, provider);
+      flushLiveDeltas();
+      if (turnSeqBySession[sessionId] === seq) setStream(sessionId, emptyStream());
+      const res = await api.listMessages(sessionId);
+      setMessages(sessionId, res.messages);
+      await refreshSessionContext(sessionId);
+      return true;
+    } catch (err) {
+      flushLiveDeltas();
+      if (turnSeqBySession[sessionId] === seq) setStream(sessionId, emptyStream());
+      // Sending was refused before the backend persisted anything: drop the
+      // optimistic bubble and keep the draft so the user can retry.
+      setMessages(
+        sessionId,
+        (messagesBySession.value[sessionId] || []).filter((message) => message.id !== tmpId),
+      );
+      deps.showNotice('Не отправлено: ' + errorMessage(err));
+      refreshSessionContext(sessionId).catch(() => {});
+      return false;
+    }
+  }
+
+  async function sendChatMessage(sessionId: string, text: string) {
+    const sent = await sendMessage(sessionId, text);
+    if (sent && drafts.value[sessionId] === text) {
+      const next = { ...drafts.value };
+      delete next[sessionId];
+      drafts.value = next;
+      refreshSessionContext(sessionId).catch(() => {});
+    }
+  }
+
+  async function cancelTurn(sessionId: string) {
+    try {
+      await api.cancelSession(sessionId);
+    } catch {
+      // ignore if already finished
+    }
+  }
+
+  async function openChatTab(session: Session) {
+    deps.openTab({ id: 'chat:' + session.id, kind: 'chat', title: session.title, sessionId: session.id });
+    activeBranchSessionId.value = session.id;
+    void refreshSubagentTasks(session.id);
+    const res = await api.listMessages(session.id);
+    setMessages(session.id, res.messages);
+    await refreshSessionContext(session.id);
+  }
+
+  async function createNewChat() {
+    const session = await api.createSession('Сессия #' + (sessions.value.length + 1));
+    addSession(session);
+    await openChatTab(session);
+  }
+
+  async function removeSession(session: Session) {
+    if (!window.confirm(`Удалить сессию «${session.title}»? Это действие необратимо.`)) return;
+    await api.deleteSession(session.id);
+    sessions.value = sessions.value.filter((item) => item.id !== session.id);
+    subagentTasks.value = subagentTasks.value.filter((task) => task.session_id !== session.id);
+    dropSessionData(session.id);
+    deps.closeTabsForSession(session.id);
+    if (sessions.value.length === 0) {
+      const created = await api.createSession('Новая сессия');
+      addSession(created);
+    }
+    if (!deps.hasChatTab()) await openChatTab(sessions.value[0]);
+  }
+
+  async function forkMessage(sessionId: string, messageId: string) {
+    const res = await api.forkSession(sessionId, messageId);
+    addSession(res.session);
+    await openChatTab(res.session);
+    activeBranchHead.value = res.session.active_head_id;
+  }
+
+  function startRename(session: Session) {
+    renamingId.value = session.id;
+    renameDraft.value = session.title;
+  }
+
+  function cancelRename() {
+    renamingId.value = '';
+    renameDraft.value = '';
+  }
+
+  async function commitRename(session: Session) {
+    const title = renameDraft.value.trim();
+    if (!title) {
+      cancelRename();
+      return;
+    }
+    try {
+      const updated = await api.renameSession(session.id, title);
+      patchSession(session.id, updated);
+      deps.updateTabTitle(session.id, updated.title);
+    } finally {
+      cancelRename();
+    }
+  }
+
+  async function openContextTab(sessionId: string) {
+    deps.openTab({ id: 'ctx:' + sessionId, kind: 'context', title: 'Контекст', sessionId });
+    await refreshSessionContext(sessionId);
+  }
+
+  async function compactSession(sessionId: string) {
+    const { provider, model } = sessionModelOf(sessionId);
+    try {
+      await api.compactSession(sessionId, provider, model);
+      deps.showNotice('Сжатие запущено — контекст обновится по завершении');
+    } catch (err) {
+      deps.showNotice('Сжатие не запустилось: ' + errorMessage(err));
+    }
+  }
+
+  async function resolveApproval(id: string, allow: boolean) {
+    await api.resolveApproval(id, allow);
+    pendingApprovals.value = pendingApprovals.value.filter((approval) => approval.id !== id);
+  }
+
+  async function openBranchesModal() {
+    const sessionId = activeBranchSessionId.value || sessions.value[0]?.id;
+    if (sessionId) {
+      const res = await api.sessionBranches(sessionId);
+      activeBranchSessionId.value = sessionId;
+      activeBranchHead.value = res.active_head_id;
+      branchNodes.value = res.nodes;
+    }
+    branchesOpen.value = true;
+  }
+
+  async function pickBranch(headId: string) {
+    if (!activeBranchSessionId.value) return;
+    const sessionId = activeBranchSessionId.value;
+    await api.switchBranch(sessionId, headId);
+    activeBranchHead.value = headId;
+    const res = await api.listMessages(sessionId);
+    setMessages(sessionId, res.messages);
+    await refreshSessionContext(sessionId);
+  }
+
+  async function refreshSubagentTasks(sessionId = '') {
+    try {
+      const res = await api.listSubagents(sessionId);
+      subagentTasks.value = sessionId
+        ? [...res.tasks, ...subagentTasks.value.filter((task) => task.session_id !== sessionId)]
+        : res.tasks;
+    } catch {
+      // task list is best-effort; WS events keep it fresh
+    }
+  }
+
+  function applySubagentTask(task: SubagentTask) {
+    const index = subagentTasks.value.findIndex((item) => item.id === task.id);
+    if (index === -1) subagentTasks.value = [task, ...subagentTasks.value];
+    else {
+      const next = [...subagentTasks.value];
+      next[index] = task;
+      subagentTasks.value = next;
+    }
+  }
+
+  async function cancelSubagentTask(id: string) {
+    try {
+      await api.cancelSubagent(id);
+      deps.showNotice('Остановка сабагента запрошена');
+    } catch (err) {
+      deps.showNotice('Не удалось остановить сабагента: ' + errorMessage(err));
+    }
+  }
+
+  function dispose() {
+    for (const timer of forecastTimers.values()) window.clearTimeout(timer);
+    forecastTimers.clear();
+  }
+
+  onBeforeUnmount(dispose);
+
+  return {
+    sessions,
+    messagesBySession,
+    drafts,
+    streamingBySession,
+    contextBySession,
+    pendingApprovals,
+    subagentTasks,
+    branchesOpen,
+    branchNodes,
+    activeBranchHead,
+    activeBranchSessionId,
+    renamingId,
+    renameDraft,
+    setSessions,
+    addSession,
+    patchSession,
+    normalizeSession,
+    sessionModelOf,
+    setMessages,
+    setStream,
+    dropSessionData,
+    refreshSessionContext,
+    scheduleForecast,
+    refreshContextsForLoaded,
+    updateDraft,
+    updateSessionModel,
+    updateSessionThinking,
+    sendMessage,
+    sendChatMessage,
+    cancelTurn,
+    openChatTab,
+    createNewChat,
+    removeSession,
+    forkMessage,
+    startRename,
+    cancelRename,
+    commitRename,
+    openContextTab,
+    compactSession,
+    resolveApproval,
+    openBranchesModal,
+    pickBranch,
+    refreshSubagentTasks,
+    applySubagentTask,
+    cancelSubagentTask,
+    bindFlushDeltas,
+    dispose,
+  };
+}

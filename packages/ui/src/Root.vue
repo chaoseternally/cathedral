@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue';
-import App from './App.vue';
 
+const App = defineAsyncComponent(() => import('./App.vue'));
 const DesignSystemPage = defineAsyncComponent(() => import('./design-system/DesignSystemPage.vue'));
 
 function isDesignSystemRoute(): boolean {

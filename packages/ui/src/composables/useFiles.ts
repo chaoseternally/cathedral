@@ -1,0 +1,395 @@
+import { computed, ref, shallowRef } from 'vue';
+import { api } from '../api';
+import { errorMessage } from '../lib/errors';
+import type { TabItem } from '../layout';
+import { loadTreeIcons, treeIconUrl, type PreparedManifest } from '../treeIcons';
+import type { DiffComment, DiffFile, FileView, TreeNode } from '../types';
+
+export type TreeViewRow =
+  | { type: 'node'; node: TreeNode; depth: number; key: string; icon: string; caret: string; expanded: boolean }
+  | { type: 'loading' | 'empty' | 'error'; depth: number; dirPath: string; message?: string; key: string };
+
+export interface FilesDeps {
+  showNotice(text: string): void;
+  openProjectPicker(): void;
+  openTab(tab: TabItem): void;
+  activeProjectId(): string;
+  sendMessage(sessionId: string, text: string): Promise<boolean>;
+}
+
+const EXPAND_ALL_LIMIT = 2000;
+
+/** File tree, code viewer data and git diff data for the active project. */
+export function useFiles(deps: FilesDeps) {
+  const treeChildren = shallowRef<Record<string, TreeNode[]>>({});
+  const treeLoading = ref<Record<string, boolean>>({});
+  const treeError = ref<Record<string, string>>({});
+  const expandedDirs = shallowRef<Set<string>>(new Set());
+  const treeStatus = ref('');
+  const ctxMenu = shallowRef<{
+    x: number;
+    y: number;
+    target: { kind: 'panel' | 'dir' | 'file'; path: string } | null;
+  } | null>(null);
+  const iconManifest = shallowRef<PreparedManifest | null>(null);
+  const iconCache = new Map<string, string>();
+  let iconsRequested = false;
+
+  const fileViews = shallowRef<Record<string, FileView>>({});
+  const fileLoading = ref<Record<string, boolean>>({});
+  const fileErrors = ref<Record<string, string>>({});
+  const diffFiles = shallowRef<Record<string, DiffFile[]>>({});
+  const diffLoading = ref<Record<string, boolean>>({});
+  const diffErrors = ref<Record<string, string>>({});
+  const diffTruncated = ref<Record<string, boolean>>({});
+  const fullDiffFiles = shallowRef<DiffFile[]>([]);
+  const fullDiffLoading = ref(false);
+  const fullDiffError = ref('');
+  const fullDiffTruncated = ref(false);
+  const diffComments = ref<DiffComment[]>([]);
+
+  function ensureTreeIcons() {
+    if (iconsRequested) return;
+    iconsRequested = true;
+    loadTreeIcons().then((manifest) => {
+      if (!manifest) return;
+      iconManifest.value = manifest;
+      iconCache.clear();
+    });
+  }
+
+  function treeIcon(node: TreeNode): string {
+    const expanded = node.kind === 'dir' && expandedDirs.value.has(node.path);
+    const key = node.kind + '|' + node.name + '|' + (expanded ? '1' : '0');
+    let url = iconCache.get(key);
+    if (url === undefined) {
+      url = treeIconUrl(node, expanded, iconManifest.value);
+      iconCache.set(key, url);
+    }
+    return url;
+  }
+
+  async function loadTreeDir(dirPath = '', force = false) {
+    const key = dirPath || '';
+    if (!force && (treeChildren.value[key] || treeLoading.value[key])) return;
+    treeLoading.value = { ...treeLoading.value, [key]: true };
+    const nextErrors = { ...treeError.value };
+    delete nextErrors[key];
+    treeError.value = nextErrors;
+    try {
+      const res = await api.workspaceTree(key, deps.activeProjectId());
+      treeChildren.value = { ...treeChildren.value, [key]: res.nodes };
+    } catch (err) {
+      treeError.value = { ...treeError.value, [key]: errorMessage(err) };
+    } finally {
+      const nextLoading = { ...treeLoading.value };
+      delete nextLoading[key];
+      treeLoading.value = nextLoading;
+    }
+  }
+
+  function setExpanded(path: string, expanded: boolean) {
+    const next = new Set(expandedDirs.value);
+    if (expanded) next.add(path);
+    else next.delete(path);
+    expandedDirs.value = next;
+  }
+
+  function toggleDir(node: TreeNode) {
+    if (expandedDirs.value.has(node.path)) {
+      setExpanded(node.path, false);
+    } else {
+      setExpanded(node.path, true);
+      void loadTreeDir(node.path);
+    }
+  }
+
+  const treeView = computed<TreeViewRow[]>(() => {
+    const rows: TreeViewRow[] = [];
+    const walk = (dirKey: string, depth: number) => {
+      const cached = treeChildren.value[dirKey];
+      if (!Array.isArray(cached)) {
+        if (treeLoading.value[dirKey]) {
+          rows.push({ type: 'loading', depth, dirPath: dirKey, key: 'loading:' + dirKey });
+        } else if (treeError.value[dirKey]) {
+          rows.push({
+            type: 'error',
+            depth,
+            dirPath: dirKey,
+            message: treeError.value[dirKey],
+            key: 'error:' + dirKey,
+          });
+        }
+        return;
+      }
+      if (cached.length === 0) {
+        rows.push({ type: 'empty', depth, dirPath: dirKey, key: 'empty:' + dirKey });
+        return;
+      }
+      for (const node of cached) {
+        const expanded = node.kind === 'dir' && expandedDirs.value.has(node.path);
+        rows.push({
+          type: 'node',
+          node,
+          depth,
+          key: 'node:' + node.path,
+          icon: treeIcon(node),
+          expanded,
+          caret: node.kind === 'dir' ? (expanded ? '▾' : '▸') : node.kind === 'symlink' ? '↝' : '',
+        });
+        if (expanded) walk(node.path, depth + 1);
+      }
+    };
+    walk('', 0);
+    return rows;
+  });
+
+  function descendantExpandedDirs(rootPath: string): string[] {
+    const out: string[] = [];
+    const stack = [rootPath];
+    while (stack.length) {
+      const dir = stack.pop() as string;
+      for (const node of treeChildren.value[dir] || []) {
+        if (node.kind !== 'dir') continue;
+        if (expandedDirs.value.has(node.path)) out.push(node.path);
+        stack.push(node.path);
+      }
+    }
+    return out;
+  }
+
+  function collapseAll(rootPath = '') {
+    const next = new Set(expandedDirs.value);
+    if (!rootPath) next.clear();
+    else for (const path of [rootPath, ...descendantExpandedDirs(rootPath)]) next.delete(path);
+    expandedDirs.value = next;
+    treeStatus.value = '';
+  }
+
+  async function expandAll(rootPath = '') {
+    treeStatus.value = '';
+    if (rootPath) setExpanded(rootPath, true);
+    if (!Array.isArray(treeChildren.value[rootPath])) {
+      await loadTreeDir(rootPath);
+      if (treeError.value[rootPath]) {
+        treeStatus.value = 'Ошибка доступа: ' + treeError.value[rootPath];
+        return;
+      }
+    }
+    let loaded = (treeChildren.value[rootPath] || []).length;
+    const queue: string[] = [rootPath];
+    while (queue.length) {
+      const dir = queue.shift() as string;
+      for (const node of treeChildren.value[dir] || []) {
+        if (node.kind !== 'dir' || expandedDirs.value.has(node.path)) continue;
+        if (node.ignored) continue; // .git / gitignored are only expanded manually
+        if (loaded >= EXPAND_ALL_LIMIT) {
+          treeStatus.value = `Раскрытие остановлено предохранителем: загружено ${loaded} узлов (лимит ${EXPAND_ALL_LIMIT})`;
+          return;
+        }
+        setExpanded(node.path, true);
+        await loadTreeDir(node.path);
+        if (treeError.value[node.path]) continue;
+        loaded += (treeChildren.value[node.path] || []).length;
+        queue.push(node.path);
+      }
+    }
+  }
+
+  function openTreeMenu(
+    e: MouseEvent,
+    target: { kind: 'panel' | 'dir' | 'file'; path: string } | null,
+  ) {
+    e.preventDefault();
+    e.stopPropagation();
+    const x = Math.min(e.clientX, window.innerWidth - 170);
+    const y = Math.min(e.clientY, window.innerHeight - 90);
+    ctxMenu.value = { x, y, target };
+  }
+
+  function closeTreeMenu() {
+    ctxMenu.value = null;
+  }
+
+  async function copyTreePath(path: string) {
+    try {
+      await navigator.clipboard.writeText(path);
+      treeStatus.value = 'Скопировано: ' + path;
+    } catch {
+      treeStatus.value = path;
+    }
+  }
+
+  function requireProject(action: string): string | null {
+    const projectId = deps.activeProjectId();
+    if (!projectId) {
+      deps.showNotice(`Открой проект, чтобы ${action}.`);
+      deps.openProjectPicker();
+      return null;
+    }
+    return projectId;
+  }
+
+  async function fetchCode(projectId: string, path: string) {
+    fileLoading.value = { ...fileLoading.value, [path]: true };
+    fileErrors.value = { ...fileErrors.value, [path]: '' };
+    try {
+      const res = await api.projectFile(projectId, path);
+      if (deps.activeProjectId() !== projectId) return;
+      fileViews.value = { ...fileViews.value, [path]: res };
+    } catch (err) {
+      fileErrors.value = { ...fileErrors.value, [path]: errorMessage(err) };
+    } finally {
+      const next = { ...fileLoading.value };
+      delete next[path];
+      fileLoading.value = next;
+    }
+  }
+
+  async function openCodeTab(path: string) {
+    const projectId = requireProject('смотреть файлы');
+    if (!projectId) return;
+    deps.openTab({
+      id: 'code:' + path,
+      kind: 'code',
+      title: path.split('/').pop() || path,
+      filePath: path,
+    });
+    await fetchCode(projectId, path);
+  }
+
+  async function loadDiff(projectId: string, scope: string, path: string) {
+    const key = scope + ':' + path;
+    diffLoading.value = { ...diffLoading.value, [key]: true };
+    diffErrors.value = { ...diffErrors.value, [key]: '' };
+    try {
+      const res = await api.projectGitDiff(projectId, scope, path);
+      if (deps.activeProjectId() !== projectId) return;
+      diffFiles.value = { ...diffFiles.value, [key]: res.files };
+      diffTruncated.value = { ...diffTruncated.value, [key]: res.truncated };
+    } catch (err) {
+      diffErrors.value = { ...diffErrors.value, [key]: errorMessage(err) };
+    } finally {
+      const next = { ...diffLoading.value };
+      delete next[key];
+      diffLoading.value = next;
+    }
+  }
+
+  async function openDiffTab(path: string, scope = 'unstaged') {
+    const projectId = requireProject('смотреть diff');
+    if (!projectId) return;
+    const label = scope === 'staged' ? 'Staged' : 'Diff';
+    deps.openTab({
+      id: 'diff:' + scope + ':' + path,
+      kind: 'diff',
+      title: label + ' · ' + (path.split('/').pop() || path),
+      filePath: path,
+      scope,
+    });
+    await loadDiff(projectId, scope, path);
+  }
+
+  async function loadFullDiff() {
+    const projectId = deps.activeProjectId();
+    if (!projectId) return;
+    fullDiffLoading.value = true;
+    fullDiffError.value = '';
+    try {
+      const res = await api.projectGitDiff(projectId, 'all');
+      if (deps.activeProjectId() !== projectId) return;
+      fullDiffFiles.value = res.files;
+      fullDiffTruncated.value = res.truncated;
+    } catch (err) {
+      fullDiffError.value = errorMessage(err);
+    } finally {
+      fullDiffLoading.value = false;
+    }
+  }
+
+  async function openFullDiffTab() {
+    if (!requireProject('смотреть diff')) return;
+    deps.openTab({ id: 'full-diff', kind: 'full-diff', title: 'Full Diff' });
+    await loadFullDiff();
+  }
+
+  function saveDiffComment(comment: DiffComment) {
+    diffComments.value = [...diffComments.value.filter((item) => item.id !== comment.id), comment];
+  }
+
+  function updateDiffComment(id: string, text: string) {
+    diffComments.value = diffComments.value.map((item) => (item.id === id ? { ...item, text } : item));
+  }
+
+  function deleteDiffComment(id: string) {
+    diffComments.value = diffComments.value.filter((item) => item.id !== id);
+  }
+
+  async function sendDiffComments(payload: { sessionId: string; text: string; commentIds: string[] }) {
+    const sent = await deps.sendMessage(payload.sessionId, payload.text);
+    if (!sent) return;
+    diffComments.value = diffComments.value.filter((comment) => !payload.commentIds.includes(comment.id));
+    deps.showNotice('Комментарии к diff отправлены в чат');
+  }
+
+  function resetCaches() {
+    treeChildren.value = {};
+    treeLoading.value = {};
+    treeError.value = {};
+    expandedDirs.value = new Set();
+    treeStatus.value = '';
+    fileViews.value = {};
+    fileLoading.value = {};
+    fileErrors.value = {};
+    diffFiles.value = {};
+    diffLoading.value = {};
+    diffErrors.value = {};
+    diffTruncated.value = {};
+    fullDiffFiles.value = [];
+    fullDiffError.value = '';
+    fullDiffTruncated.value = false;
+    diffComments.value = [];
+  }
+
+  return {
+    treeChildren,
+    treeLoading,
+    treeError,
+    expandedDirs,
+    treeStatus,
+    ctxMenu,
+    treeView,
+    fileViews,
+    fileLoading,
+    fileErrors,
+    diffFiles,
+    diffLoading,
+    diffErrors,
+    diffTruncated,
+    fullDiffFiles,
+    fullDiffLoading,
+    fullDiffError,
+    fullDiffTruncated,
+    diffComments,
+    ensureTreeIcons,
+    treeIcon,
+    loadTreeDir,
+    toggleDir,
+    collapseAll,
+    expandAll,
+    openTreeMenu,
+    closeTreeMenu,
+    copyTreePath,
+    openCodeTab,
+    fetchCode,
+    loadDiff,
+    openDiffTab,
+    loadFullDiff,
+    openFullDiffTab,
+    saveDiffComment,
+    updateDiffComment,
+    deleteDiffComment,
+    sendDiffComments,
+    resetCaches,
+  };
+}

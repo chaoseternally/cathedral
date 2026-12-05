@@ -1,0 +1,40 @@
+<script setup lang="ts">
+import { watch } from 'vue';
+import { useWorkspace } from '../../context';
+import { CatButton, CatIcon, CatSwitch, CatTextarea } from '../../ui';
+
+const workspace = useWorkspace();
+const { includeSecrets, syncBundle, syncStatus, refreshExport, copySyncBundle, applyImport } = workspace;
+
+// This tab only mounts on the sync section, so the export request happens on
+// first visit instead of on every settings-icon click.
+watch(includeSecrets, () => {
+  void refreshExport();
+});
+</script>
+
+<template>
+  <div class="settings-section-head">
+    <div>
+      <h3>Export / Import конфигурации</h3>
+      <p class="settings-sub">Компактная строка для мгновенного переноса настроек и ролей на другую машину.</p>
+    </div>
+  </div>
+
+  <CatSwitch
+    v-model="includeSecrets"
+    label="Включить API-ключи и OAuth-токены"
+    description="Осторожно: строка будет содержать расшифрованные секреты"
+  />
+
+  <CatTextarea v-model="syncBundle" :rows="5" mono />
+
+  <div class="card-actions">
+    <CatButton variant="secondary" size="sm" @click="copySyncBundle">
+      <CatIcon name="copy" :size="13" />
+      Скопировать строку
+    </CatButton>
+    <CatButton variant="primary" size="sm" @click="applyImport">Импортировать</CatButton>
+    <span v-if="syncStatus" style="margin-left: auto; font-size: 12px; color: var(--ok)">{{ syncStatus }}</span>
+  </div>
+</template>

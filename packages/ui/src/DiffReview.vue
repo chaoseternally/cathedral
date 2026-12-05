@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import { api } from './api';
 import {
   FILE_HEADER_HEIGHT,
@@ -42,10 +42,10 @@ const emit = defineEmits<{
 
 const OVERSCAN_PX = 240;
 const collapsedFiles = ref<Record<string, boolean>>({});
-const scrollEl = ref<HTMLElement | null>(null);
+const scrollEl = useTemplateRef<HTMLElement>('scrollEl');
 const scrollTop = ref(0);
 const viewport = ref(600);
-const highlighter = ref<{ languageForPath(path: string): string; highlightLine(line: string, lang: string): Token[] } | null>(null);
+const highlighter = shallowRef<{ languageForPath(path: string): string; highlightLine(line: string, lang: string): Token[] } | null>(null);
 const compose = ref<{ file: DiffFile; hunk: DiffHunk; text: string } | null>(null);
 const targetSessionId = ref(props.defaultSessionId || props.sessions[0]?.id || '');
 const sending = ref(false);
@@ -225,7 +225,7 @@ onMounted(async () => {
   observer = new ResizeObserver(measure);
   attachScroll();
   const mod = await import('./highlight');
-  highlighter.value = mod.highlighter;
+  highlighter.value = markRaw(mod.highlighter);
 });
 
 onBeforeUnmount(() => {

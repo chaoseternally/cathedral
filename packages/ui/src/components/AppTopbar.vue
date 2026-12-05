@@ -1,0 +1,47 @@
+<script setup lang="ts">
+import { useWorkspace } from '../context';
+import { CatButton, CatIcon } from '../ui';
+
+const workspace = useWorkspace();
+const { leftOpen, activeProject, uiNotice, openProjectPicker, openBranchesModal, openTermTab } = workspace;
+</script>
+
+<template>
+  <header class="topbar">
+    <div class="tb-left">
+      <CatButton
+        variant="ghost"
+        size="sm"
+        icon-only
+        :active="leftOpen"
+        title="Левая панель"
+        aria-label="Левая панель"
+        @click="leftOpen = !leftOpen"
+      >
+        <CatIcon name="split" :size="15" />
+      </CatButton>
+      <span class="branch-pill mono"><strong>cathedral</strong></span>
+      <button
+        type="button"
+        class="branch-pill project-pill mono"
+        :title="activeProject ? activeProject.root_path : 'Выбрать проект'"
+        @click="openProjectPicker"
+      >
+        {{ activeProject ? activeProject.name : 'Выбрать проект' }}
+      </button>
+    </div>
+    <div class="tb-center">
+      <span v-if="uiNotice" class="tb-notice">{{ uiNotice }}</span>
+    </div>
+    <div class="tb-right">
+      <CatButton variant="secondary" size="xs" @click="openBranchesModal">
+        <CatIcon name="branch" :size="13" />
+        Ветки
+      </CatButton>
+      <CatButton variant="secondary" size="xs" @click="openTermTab">
+        <CatIcon name="terminal" :size="13" />
+        Терминал
+      </CatButton>
+    </div>
+  </header>
+</template>

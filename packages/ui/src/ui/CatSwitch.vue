@@ -1,7 +1,6 @@
 <script setup lang="ts">
 const props = withDefaults(
   defineProps<{
-    modelValue: boolean;
     label?: string;
     description?: string;
     disabled?: boolean;
@@ -13,13 +12,11 @@ const props = withDefaults(
   },
 );
 
-const emit = defineEmits<{
-  (e: 'update:modelValue', value: boolean): void;
-}>();
+const model = defineModel<boolean>({ required: true });
 
 function toggle() {
   if (props.disabled) return;
-  emit('update:modelValue', !props.modelValue);
+  model.value = !model.value;
 }
 </script>
 
@@ -28,8 +25,8 @@ function toggle() {
     type="button"
     role="switch"
     class="cat-switch-row"
-    :class="{ 'is-checked': modelValue, 'is-disabled': disabled, 'is-bare': !label && !description }"
-    :aria-checked="modelValue"
+    :class="{ 'is-checked': model, 'is-disabled': disabled, 'is-bare': !label && !description }"
+    :aria-checked="model"
     :disabled="disabled"
     @click="toggle"
   >

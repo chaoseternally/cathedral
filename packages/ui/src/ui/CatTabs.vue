@@ -11,7 +11,6 @@ export interface CatTabItem {
 
 const props = withDefaults(
   defineProps<{
-    modelValue: string;
     items: CatTabItem[];
     variant?: 'underline' | 'segmented' | 'pane';
   }>(),
@@ -20,9 +19,7 @@ const props = withDefaults(
   },
 );
 
-const emit = defineEmits<{
-  (e: 'update:modelValue', id: string): void;
-}>();
+const model = defineModel<string>({ required: true });
 
 function onKeydown(event: KeyboardEvent, index: number) {
   const enabled = props.items.filter((i) => !i.disabled);
@@ -34,7 +31,7 @@ function onKeydown(event: KeyboardEvent, index: number) {
   while (props.items[next]?.disabled) {
     next = (next + delta + props.items.length) % props.items.length;
   }
-  emit('update:modelValue', props.items[next].id);
+  model.value = props.items[next].id;
 }
 </script>
 
@@ -46,10 +43,10 @@ function onKeydown(event: KeyboardEvent, index: number) {
       type="button"
       role="tab"
       class="cat-tab"
-      :class="{ 'is-active': item.id === modelValue }"
-      :aria-selected="item.id === modelValue"
+      :class="{ 'is-active': item.id === model }"
+      :aria-selected="item.id === model"
       :disabled="item.disabled"
-      @click="emit('update:modelValue', item.id)"
+      @click="model = item.id"
       @keydown="onKeydown($event, idx)"
     >
       <CatIcon v-if="item.icon" :name="item.icon" :size="13" />

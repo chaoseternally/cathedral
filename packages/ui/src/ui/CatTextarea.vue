@@ -3,7 +3,6 @@ import { computed, useId } from 'vue';
 
 const props = withDefaults(
   defineProps<{
-    modelValue: string;
     label?: string;
     placeholder?: string;
     hint?: string;
@@ -29,9 +28,7 @@ const props = withDefaults(
   },
 );
 
-const emit = defineEmits<{
-  (e: 'update:modelValue', value: string): void;
-}>();
+const model = defineModel<string>({ required: true });
 
 const fallbackId = useId();
 const id = computed(() => props.inputId || fallbackId);
@@ -51,7 +48,7 @@ const describedBy = computed(() => {
       class="cat-textarea"
       :class="{ 'ds-mono': mono }"
       :rows="rows"
-      :value="modelValue"
+      :value="model"
       :placeholder="placeholder"
       :disabled="disabled"
       :aria-invalid="!!error || undefined"
@@ -59,7 +56,7 @@ const describedBy = computed(() => {
       :spellcheck="spellcheck"
       autocomplete="off"
       autocapitalize="off"
-      @input="emit('update:modelValue', ($event.target as HTMLTextAreaElement).value)"
+      @input="model = ($event.target as HTMLTextAreaElement).value"
     />
     <p v-if="error" :id="`${id}-msg`" class="cat-field__error">{{ error }}</p>
     <p v-else-if="hint" :id="`${id}-msg`" class="cat-field__hint">{{ hint }}</p>

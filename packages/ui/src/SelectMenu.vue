@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue';
 import { filterSelectOptions, nextActiveIndex } from './selectMenu';
 
 export interface SelectOption {
@@ -12,7 +12,6 @@ export interface SelectOption {
 
 const props = withDefaults(
   defineProps<{
-    modelValue: string;
     options: SelectOption[];
     placeholder?: string;
     disabled?: boolean;
@@ -31,23 +30,21 @@ const props = withDefaults(
   },
 );
 
-const emit = defineEmits<{
-  (e: 'update:modelValue', value: string): void;
-}>();
+const model = defineModel<string>({ required: true });
 
 const open = ref(false);
 const query = ref('');
 const active = ref(0);
-const rootEl = ref<HTMLElement | null>(null);
-const panelEl = ref<HTMLElement | null>(null);
-const searchEl = ref<HTMLInputElement | null>(null);
-const listEl = ref<HTMLElement | null>(null);
+const rootEl = useTemplateRef<HTMLElement>('rootEl');
+const panelEl = useTemplateRef<HTMLElement>('panelEl');
+const searchEl = useTemplateRef<HTMLInputElement>('searchEl');
+const listEl = useTemplateRef<HTMLElement>('listEl');
 const panelStyle = ref<Record<string, string>>({});
 const listMaxHeight = ref(260);
 let outsideHandler: ((event: PointerEvent) => void) | null = null;
 
 const showSearch = computed(() => props.searchable || props.options.length > 8);
-const selected = computed(() => props.options.find((option) => option.value === props.modelValue) || null);
+const selected = computed(() => props.options.find((option) => option.value === model.value) || null);
 const filtered = computed(() => filterSelectOptions(props.options, query.value));
 
 interface OptionGroup {
@@ -112,7 +109,7 @@ function openPanel() {
   if (props.disabled) return;
   open.value = true;
   query.value = '';
-  const index = Math.max(0, filtered.value.findIndex((option) => option.value === props.modelValue));
+  const index = Math.max(0, filtered.value.findIndex((option) => option.value === model.value));
   active.value = index;
   addOutside();
   nextTick(() => {
@@ -134,7 +131,7 @@ function toggle() {
 }
 
 function choose(option: SelectOption) {
-  emit('update:modelValue', option.value);
+  model.value = option.value;
   close();
 }
 
@@ -253,9 +250,9 @@ onBeforeUnmount(removeOutside);
               type="button"
               class="cm-option"
               :data-index="index"
-              :class="{ active: index === active, selected: option.value === modelValue }"
+              :class="{ active: index === active, selected: option.value === model }"
               role="option"
-              :aria-selected="option.value === modelValue"
+              :aria-selected="option.value === model"
               @mouseenter="active = index"
               @click="choose(option)"
             >

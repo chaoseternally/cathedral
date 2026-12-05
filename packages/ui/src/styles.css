@@ -2266,3 +2266,15 @@ body { --cm-z: 60; }
 .subagent-widget-title { font-size: 10.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .subagent-widget-text { font-size: 10px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dot.err { background: var(--err); }
+
+/* Fixed overlay used by the settings, branches and project-picker dialogs. */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--ds-backdrop);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 50;
+}

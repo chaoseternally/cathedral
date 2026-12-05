@@ -1,6 +1,6 @@
 // Per-project workspace layout: pane tree + open tabs, persisted through
 // PUT /api/projects/:id/layout and restored on project switch or reload.
-import type { LayoutNode, TabItem } from './SplitPane.vue';
+import type { LayoutNode, TabItem } from './layout';
 
 export interface WorkspaceLayout {
   version: 1;

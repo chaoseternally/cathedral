@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { inject, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { inject, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { FitAddon, Ghostty, Terminal } from 'ghostty-web';
 import { api } from './api';
 import { terminalFocusKey } from './terminalFocus';
@@ -13,7 +13,7 @@ const props = withDefaults(defineProps<{ terminalId: string; visible?: boolean }
 
 type Status = 'connecting' | 'open' | 'reconnecting' | 'exited' | 'lost' | 'missing' | 'failed';
 
-const hostEl = ref<HTMLDivElement | null>(null);
+const hostEl = useTemplateRef<HTMLDivElement>('hostEl');
 const status = ref<Status>('connecting');
 const exitCode = ref<number | null>(null);
 const notice = ref('');

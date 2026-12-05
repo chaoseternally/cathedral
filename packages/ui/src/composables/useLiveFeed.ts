@@ -1,0 +1,155 @@
+import { shallowRef, type ShallowRef } from 'vue';
+import { api, connectWS } from '../api';
+import type { BackgroundJob, MessageNode, PendingApproval, StreamState, SubagentTask, WsEvent } from '../types';
+import { emptyStream } from './useSessions';
+
+export interface LiveFeedDeps {
+  showNotice(text: string): void;
+  streamingBySession: ShallowRef<Record<string, StreamState>>;
+  pendingApprovals: ShallowRef<PendingApproval[]>;
+  applySubagentTask(task: SubagentTask): void;
+  setMessages(sessionId: string, messages: MessageNode[]): void;
+  refreshSessionContext(sessionId: string): Promise<void>;
+}
+
+interface DeltaBuffer {
+  model: string;
+  thinking: string;
+  content: string;
+}
+
+/**
+ * WebSocket event pump. Token/thinking deltas are coalesced into one reactive
+ * update per animation frame so a fast stream cannot trigger dozens of
+ * Markdown reparses per second.
+ */
+export function useLiveFeed(deps: LiveFeedDeps) {
+  const jobs = shallowRef<BackgroundJob[]>([]);
+  const pending = new Map<string, DeltaBuffer>();
+  let raf = 0;
+  let stopWS: (() => void) | null = null;
+
+  function flushStreams() {
+    raf = 0;
+    if (!pending.size) return;
+    const next = { ...deps.streamingBySession.value };
+    for (const [sessionId, buffer] of pending) {
+      const current = next[sessionId] || emptyStream();
+      next[sessionId] = {
+        ...current,
+        active: true,
+        model: buffer.model || current.model,
+        thinking: current.thinking + buffer.thinking,
+        content: current.content + buffer.content,
+      };
+    }
+    pending.clear();
+    deps.streamingBySession.value = next;
+  }
+
+  function scheduleFlush() {
+    if (!raf) raf = requestAnimationFrame(flushStreams);
+  }
+
+  function enqueue(sessionId: string, delta: string, model: string, kind: 'thinking' | 'content') {
+    const buffer = pending.get(sessionId) || { model: '', thinking: '', content: '' };
+    buffer.model = model || buffer.model;
+    buffer[kind] += delta;
+    pending.set(sessionId, buffer);
+    scheduleFlush();
+  }
+
+  function updateStream(sessionId: string, update: (current: StreamState) => StreamState) {
+    const current = deps.streamingBySession.value[sessionId] || emptyStream();
+    deps.streamingBySession.value = {
+      ...deps.streamingBySession.value,
+      [sessionId]: update(current),
+    };
+  }
+
+  function onToolStarted(ev: WsEvent) {
+    if (!ev.session_id || !ev.tool) return;
+    updateStream(ev.session_id, (current) => ({
+      ...current,
+      active: true,
+      tools: [
+        ...(current.tools || []),
+        { call_id: ev.call_id, tool: ev.tool!, detail: ev.detail || '', status: 'running' },
+      ],
+    }));
+  }
+
+  function onToolFinished(ev: WsEvent) {
+    if (!ev.session_id || !ev.tool) return;
+    updateStream(ev.session_id, (current) => {
+      const tools = [...(current.tools || [])];
+      const matchIdx = tools.findIndex(
+        (tool) =>
+          (ev.call_id && tool.call_id === ev.call_id) ||
+          (!ev.call_id && tool.tool === ev.tool && tool.status === 'running'),
+      );
+      const finished = {
+        call_id: ev.call_id,
+        tool: ev.tool!,
+        detail: ev.detail || (matchIdx >= 0 ? tools[matchIdx].detail : ''),
+        status: ev.status || 'ok',
+        output: ev.output || '',
+      };
+      if (matchIdx >= 0) tools[matchIdx] = finished;
+      else tools.push(finished);
+      return { ...current, active: true, tools };
+    });
+  }
+
+  function handle(ev: WsEvent) {
+    if (ev.type === 'thinking_delta' && ev.session_id && ev.delta) {
+      enqueue(ev.session_id, ev.delta, ev.model || '', 'thinking');
+    } else if (ev.type === 'token_delta' && ev.session_id && ev.delta) {
+      enqueue(ev.session_id, ev.delta, ev.model || '', 'content');
+    } else if (ev.type === 'tool_started') {
+      onToolStarted(ev);
+    } else if (ev.type === 'tool_finished') {
+      onToolFinished(ev);
+    } else if (ev.type === 'approval_requested' && ev.approval) {
+      deps.pendingApprovals.value = [...deps.pendingApprovals.value, ev.approval];
+    } else if (ev.type === 'approval_resolved' && ev.id) {
+      deps.pendingApprovals.value = deps.pendingApprovals.value.filter((approval) => approval.id !== ev.id);
+    } else if (ev.type === 'job_updated' && ev.job) {
+      const index = jobs.value.findIndex((job) => job.id === ev.job!.id);
+      if (index === -1) jobs.value = [ev.job, ...jobs.value];
+      else {
+        const next = [...jobs.value];
+        next[index] = ev.job;
+        jobs.value = next;
+      }
+    } else if (
+      (ev.type === 'subagent_started' || ev.type === 'subagent_updated' || ev.type === 'subagent_finished') &&
+      ev.task
+    ) {
+      deps.applySubagentTask(ev.task);
+    } else if (ev.type === 'context_compact_failed' && ev.session_id) {
+      deps.showNotice('Сжатие не удалось: ' + (ev.error || 'неизвестная ошибка'));
+    } else if (ev.type === 'context_compacted' && ev.session_id) {
+      const sessionId = ev.session_id;
+      api
+        .listMessages(sessionId)
+        .then((res) => deps.setMessages(sessionId, res.messages))
+        .catch(() => {});
+      deps.refreshSessionContext(sessionId).catch(() => {});
+    }
+  }
+
+  function start() {
+    stopWS = connectWS(handle);
+  }
+
+  function stop() {
+    stopWS?.();
+    stopWS = null;
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    pending.clear();
+  }
+
+  return { jobs, start, stop, flushStreams };
+}

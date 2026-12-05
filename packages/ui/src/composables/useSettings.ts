@@ -1,0 +1,467 @@
+import { computed, ref, shallowRef, watch } from 'vue';
+import { api } from '../api';
+import { errorMessage } from '../lib/errors';
+import { parseModelKey } from '../lib/modelKey';
+import { buildModelOptions, formatContextTokens } from '../modelCatalog';
+import type { SelectOption } from '../SelectMenu.vue';
+import type {
+  CompactionConfig,
+  CronJob,
+  McpServer,
+  ModelInfo,
+  ProviderStatus,
+  Role,
+  SkillMeta,
+} from '../types';
+
+export type SettingsTab =
+  | 'providers'
+  | 'chat'
+  | 'roles'
+  | 'context'
+  | 'sync'
+  | 'skills'
+  | 'theme'
+  | 'terminal';
+
+export interface SettingsDeps {
+  showNotice(text: string): void;
+  refreshContextsForLoaded(): Promise<void>;
+  loadTerminalConfig(): Promise<void>;
+}
+
+/** Settings state with lazily loaded tabs; nothing tab-only is fetched at boot. */
+export function useSettings(deps: SettingsDeps) {
+  const providers = shallowRef<ProviderStatus[]>([]);
+  const availableModels = shallowRef<ModelInfo[]>([]);
+  const modelErrors = ref<Record<string, string>>({});
+  const modelsLoading = ref(false);
+  const selectedModelKey = ref('');
+
+  const roles = shallowRef<Role[]>([]);
+  const skills = shallowRef<SkillMeta[]>([]);
+  const mcpServers = shallowRef<McpServer[]>([]);
+  const crons = shallowRef<CronJob[]>([]);
+
+  const settingsOpen = ref(false);
+  const settingsTab = ref<SettingsTab>('providers');
+  const defaultModelKey = ref('');
+  const defaultSaving = ref(false);
+  const defaultStatus = ref('');
+  const includeSecrets = ref(false);
+  const syncBundle = ref('');
+  const syncStatus = ref('');
+  const newRoleName = ref('');
+  const newRoleProvider = ref('opencode-go');
+  const newRoleModel = ref('');
+  const newRoleThinking = ref('');
+  const opencodeBaseUrl = ref('');
+  const opencodeKey = ref('');
+  const codexToken = ref('');
+  const providerStatusMsg = ref('');
+  const newCronName = ref('');
+  const newCronSched = ref('0 3 * * *');
+  const newCronPrompt = ref('');
+
+  const compactionConfig = ref<CompactionConfig>({
+    limit_tokens: 128000,
+    autocompact_ratio: 0.8,
+    autocompact_enabled: true,
+    keep_recent_messages: 6,
+    reserve_tokens: 1024,
+    env_override: false,
+  });
+  const compactLimit = ref<number | string>(128000);
+  const compactPercent = ref<number | string>(80);
+  const compactEnabled = ref(true);
+  const compactKeep = ref<number | string>(6);
+  const compactReserve = ref<number | string>(1024);
+  const compactStatus = ref('');
+
+  let rolesLoaded = false;
+  let skillsLoaded = false;
+  let compactionLoaded = false;
+  let cronsLoaded = false;
+  let roleDefaultsApplied = false;
+
+  function applyProviders(list: ProviderStatus[]) {
+    providers.value = list;
+    const current = list.find((provider) => provider.id === newRoleProvider.value);
+    if (!current || !current.configured) {
+      newRoleProvider.value = (list.find((provider) => provider.configured) || list[0])?.id || '';
+    }
+    const opencode = list.find((provider) => provider.id === 'opencode-go');
+    if (opencode?.base_url) opencodeBaseUrl.value = opencode.base_url;
+  }
+
+  async function refreshModels(force = false) {
+    modelsLoading.value = true;
+    try {
+      const res = await api.listModels(force);
+      availableModels.value = res.models.map((model) => ({
+        ...model,
+        thinking_modes: Array.isArray(model.thinking_modes) ? model.thinking_modes : [],
+      }));
+      modelErrors.value = res.errors || {};
+      if (res.models.length > 0 && !res.models.some((m) => `${m.provider}::${m.id}` === selectedModelKey.value)) {
+        selectedModelKey.value = `${res.models[0].provider}::${res.models[0].id}`;
+      } else if (res.models.length === 0) {
+        selectedModelKey.value = '';
+      }
+    } finally {
+      modelsLoading.value = false;
+    }
+  }
+
+  async function loadRoles(force = false) {
+    if (rolesLoaded && !force) return;
+    try {
+      roles.value = (await api.listRoles()).roles;
+      rolesLoaded = true;
+    } catch (err) {
+      deps.showNotice('Не удалось загрузить роли: ' + errorMessage(err));
+    }
+  }
+
+  async function loadSkills(force = false) {
+    if (skillsLoaded && !force) return;
+    try {
+      const [skillsRes, mcpRes] = await Promise.all([api.listSkills(), api.listMCP()]);
+      skills.value = skillsRes.skills;
+      mcpServers.value = mcpRes.servers;
+      skillsLoaded = true;
+    } catch (err) {
+      deps.showNotice('Не удалось загрузить Skills & MCP: ' + errorMessage(err));
+    }
+  }
+
+  async function loadCompaction(force = false) {
+    if (compactionLoaded && !force) return;
+    try {
+      applyCompactionConfig(await api.compactionConfig());
+      compactionLoaded = true;
+    } catch (err) {
+      deps.showNotice('Не удалось загрузить настройки контекста: ' + errorMessage(err));
+    }
+  }
+
+  async function loadCrons(force = false) {
+    if (cronsLoaded && !force) return;
+    try {
+      crons.value = (await api.listCrons()).crons;
+      cronsLoaded = true;
+    } catch (err) {
+      deps.showNotice('Не удалось загрузить кроны: ' + errorMessage(err));
+    }
+  }
+
+  function ensureSettingsTab(tab: SettingsTab) {
+    settingsTab.value = tab;
+    if (tab === 'roles') void loadRoles();
+    else if (tab === 'skills') void loadSkills();
+    else if (tab === 'context') void loadCompaction();
+    else if (tab === 'sync') void refreshExport();
+    else if (tab === 'terminal') void deps.loadTerminalConfig();
+    else if (tab === 'providers' && !availableModels.value.length && !modelsLoading.value) void refreshModels(false);
+  }
+
+  function openSettings(tab?: SettingsTab) {
+    settingsOpen.value = true;
+    ensureSettingsTab(tab || settingsTab.value);
+  }
+
+  function closeSettings() {
+    settingsOpen.value = false;
+  }
+
+  function applyCompactionConfig(cfg: CompactionConfig) {
+    compactionConfig.value = cfg;
+    compactLimit.value = cfg.limit_tokens;
+    compactPercent.value = Math.round(cfg.autocompact_ratio * 100);
+    compactEnabled.value = cfg.autocompact_enabled;
+    compactKeep.value = cfg.keep_recent_messages;
+    compactReserve.value = cfg.reserve_tokens;
+  }
+
+  async function saveCompaction() {
+    const rawLimit = Number(compactLimit.value);
+    const rawPercent = Number(compactPercent.value);
+    const rawKeep = Number(compactKeep.value);
+    const rawReserve = Number(compactReserve.value);
+    const limit = Math.max(1000, Math.min(2000000, Math.round(Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 128000)));
+    const percent = Math.max(1, Math.min(100, Math.round(Number.isFinite(rawPercent) && rawPercent > 0 ? rawPercent : 80)));
+    const keep = Math.max(2, Math.min(40, Math.round(Number.isFinite(rawKeep) && rawKeep > 0 ? rawKeep : 6)));
+    const reserve = Math.max(0, Math.min(1000000, Math.round(Number.isFinite(rawReserve) && rawReserve >= 0 ? rawReserve : 1024)));
+    compactStatus.value = '';
+    try {
+      const cfg = await api.saveCompactionConfig({
+        limit_tokens: limit,
+        autocompact_ratio: percent / 100,
+        autocompact_enabled: compactEnabled.value,
+        keep_recent_messages: keep,
+        reserve_tokens: reserve,
+      });
+      applyCompactionConfig(cfg);
+      compactStatus.value = 'Сохранено — применяется к новым ходам';
+      await deps.refreshContextsForLoaded();
+    } catch (err) {
+      compactStatus.value = 'Ошибка сохранения: ' + errorMessage(err);
+    }
+  }
+
+  const defaultModelOptions = computed<SelectOption[]>(() => [
+    { value: '', label: 'Не задана — новый чат ждёт выбора модели' },
+    ...buildModelOptions(availableModels.value, providers.value),
+  ]);
+
+  const roleProviderOptions = computed<SelectOption[]>(() =>
+    providers.value.map((provider) => ({
+      value: provider.id,
+      label: provider.name,
+      hint: provider.configured ? undefined : 'не настроен',
+    })),
+  );
+
+  const roleModelOptions = computed<SelectOption[]>(() =>
+    availableModels.value
+      .filter((model) => model.provider === newRoleProvider.value && model.context_limit > 0)
+      .map((model) => ({
+        value: model.id,
+        label: model.name || model.id,
+        hint: formatContextTokens(model.context_limit),
+      })),
+  );
+
+  const roleThinkingOptions = computed<SelectOption[]>(() => {
+    const model = availableModels.value.find(
+      (item) => item.provider === newRoleProvider.value && item.id === newRoleModel.value,
+    );
+    return [
+      { value: '', label: 'Без thinking' },
+      ...(model?.thinking_modes ?? []).map((mode) => ({ value: mode, label: mode })),
+    ];
+  });
+
+  const selectedModelLimit = computed(() => {
+    const { provider, model } = parseModelKey(selectedModelKey.value);
+    return availableModels.value.find((m) => m.provider === provider && m.id === model)?.context_limit || 0;
+  });
+
+  function providerName(id: string): string {
+    return providers.value.find((provider) => provider.id === id)?.name || id;
+  }
+
+  function modelName(provider: string, id: string): string {
+    return availableModels.value.find((model) => model.provider === provider && model.id === id)?.name || id;
+  }
+
+  function fmtTokenCount(n: number | undefined): string {
+    return Math.round(n || 0).toLocaleString('ru-RU');
+  }
+
+  watch(newRoleProvider, () => {
+    if (!roleModelOptions.value.some((option) => option.value === newRoleModel.value)) newRoleModel.value = '';
+  });
+
+  watch(newRoleModel, () => {
+    if (!roleThinkingOptions.value.some((option) => option.value === newRoleThinking.value)) newRoleThinking.value = '';
+  });
+
+  // The first configured provider may expose no models; start role creation on
+  // a provider that actually has one.
+  watch([providers, availableModels], () => {
+    if (roleDefaultsApplied || !providers.value.length || !availableModels.value.length) return;
+    roleDefaultsApplied = true;
+    if (roleModelOptions.value.length > 0 || newRoleModel.value) return;
+    const provider = providers.value.find((candidate) =>
+      availableModels.value.some((model) => model.provider === candidate.id && model.context_limit > 0),
+    );
+    if (provider) newRoleProvider.value = provider.id;
+  });
+
+  async function saveOpenCode() {
+    if (opencodeBaseUrl.value.trim()) {
+      await api.saveSetting('opencode_go_base_url', opencodeBaseUrl.value.trim());
+    }
+    if (opencodeKey.value.trim()) {
+      await api.saveSetting('opencode_go_api_key', opencodeKey.value.trim());
+      opencodeKey.value = '';
+    }
+    applyProviders((await api.providers()).providers);
+    await refreshModels(true);
+    providerStatusMsg.value = `OpenCode Go сохранён (AES-256) · моделей: ${availableModels.value.length}`;
+  }
+
+  async function saveCodex() {
+    if (codexToken.value.trim()) {
+      await api.saveSetting('codex_access_token', codexToken.value.trim());
+      codexToken.value = '';
+    }
+    applyProviders((await api.providers()).providers);
+    await refreshModels(true);
+    providerStatusMsg.value = `OpenAI Codex сохранён (AES-256) · моделей: ${availableModels.value.length}`;
+  }
+
+  async function disconnectProvider(id: string) {
+    await api.clearProviderSecret(id);
+    applyProviders((await api.providers()).providers);
+    await refreshModels(true);
+    providerStatusMsg.value = `Секрет ${id} удалён из хранилища`;
+  }
+
+  async function startCodexOAuth() {
+    const res = await api.codexOAuthStart();
+    window.open(res.auth_url, '_blank', 'noopener,noreferrer');
+    providerStatusMsg.value = 'Открыто окно OAuth (PKCE) — после входа вставь access token ниже';
+  }
+
+  async function saveDefaultModel() {
+    defaultSaving.value = true;
+    defaultStatus.value = '';
+    try {
+      const { provider, model } = parseModelKey(defaultModelKey.value);
+      await api.saveDefaultModel(provider, model);
+      selectedModelKey.value = model ? defaultModelKey.value : '';
+      defaultStatus.value = model
+        ? 'Сохранено — применяется к новым чатам; открытые чаты не меняются'
+        : 'Модель по умолчанию сброшена — новый чат ждёт выбора модели';
+    } catch (err) {
+      defaultStatus.value = 'Ошибка сохранения: ' + errorMessage(err);
+    } finally {
+      defaultSaving.value = false;
+    }
+  }
+
+  async function addRole() {
+    if (!newRoleName.value.trim() || !newRoleProvider.value || !newRoleModel.value.trim()) return;
+    const created = await api.createRole({
+      name: newRoleName.value.trim(),
+      provider: newRoleProvider.value,
+      model: newRoleModel.value.trim(),
+      thinking: newRoleThinking.value.trim() || undefined,
+      policy_overrides: [],
+    });
+    roles.value = [...roles.value, created];
+    newRoleName.value = '';
+    newRoleModel.value = '';
+    newRoleThinking.value = '';
+  }
+
+  async function removeRole(id: string) {
+    await api.deleteRole(id);
+    roles.value = roles.value.filter((role) => role.id !== id);
+  }
+
+  async function addCron() {
+    if (!newCronName.value.trim() || !newCronSched.value.trim() || !newCronPrompt.value.trim()) return;
+    const cron = await api.createCron({
+      name: newCronName.value.trim(),
+      schedule: newCronSched.value.trim(),
+      prompt: newCronPrompt.value.trim(),
+    });
+    crons.value = [cron, ...crons.value];
+    newCronName.value = '';
+    newCronPrompt.value = '';
+  }
+
+  async function removeCron(id: string) {
+    await api.deleteCron(id);
+    crons.value = crons.value.filter((cron) => cron.id !== id);
+  }
+
+  async function refreshExport() {
+    try {
+      syncBundle.value = (await api.exportConfig(includeSecrets.value)).bundle;
+    } catch (err) {
+      syncStatus.value = errorMessage(err);
+    }
+  }
+
+  async function applyImport() {
+    try {
+      const res = await api.importConfig(syncBundle.value);
+      syncStatus.value = `Импортировано ролей: ${res.imported_roles}`;
+      await loadRoles(true);
+    } catch (err) {
+      syncStatus.value = errorMessage(err);
+    }
+  }
+
+  async function copySyncBundle() {
+    try {
+      await navigator.clipboard.writeText(syncBundle.value);
+      syncStatus.value = 'Скопировано в буфер';
+    } catch {
+      syncStatus.value = 'Выдели и скопируй вручную';
+    }
+  }
+
+  return {
+    providers,
+    availableModels,
+    modelErrors,
+    modelsLoading,
+    selectedModelKey,
+    roles,
+    skills,
+    mcpServers,
+    crons,
+    settingsOpen,
+    settingsTab,
+    defaultModelKey,
+    defaultSaving,
+    defaultStatus,
+    includeSecrets,
+    syncBundle,
+    syncStatus,
+    newRoleName,
+    newRoleProvider,
+    newRoleModel,
+    newRoleThinking,
+    opencodeBaseUrl,
+    opencodeKey,
+    codexToken,
+    providerStatusMsg,
+    newCronName,
+    newCronSched,
+    newCronPrompt,
+    compactionConfig,
+    compactLimit,
+    compactPercent,
+    compactEnabled,
+    compactKeep,
+    compactReserve,
+    compactStatus,
+    defaultModelOptions,
+    roleProviderOptions,
+    roleModelOptions,
+    roleThinkingOptions,
+    selectedModelLimit,
+    applyProviders,
+    refreshModels,
+    loadRoles,
+    loadSkills,
+    loadCompaction,
+    loadCrons,
+    ensureSettingsTab,
+    openSettings,
+    closeSettings,
+    applyCompactionConfig,
+    saveCompaction,
+    providerName,
+    modelName,
+    fmtTokenCount,
+    saveOpenCode,
+    saveCodex,
+    disconnectProvider,
+    startCodexOAuth,
+    saveDefaultModel,
+    addRole,
+    removeRole,
+    addCron,
+    removeCron,
+    refreshExport,
+    applyImport,
+    copySyncBundle,
+  };
+}

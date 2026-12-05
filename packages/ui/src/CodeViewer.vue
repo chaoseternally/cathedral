@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import type { FileView } from './types';
 import { ROW_HEIGHT, formatBytes } from './diffReview';
 import type { Token } from './highlight';
@@ -18,10 +18,10 @@ const emit = defineEmits<{
 const MAX_LINE_CHARS = 2000;
 const OVERSCAN = 12;
 
-const scrollEl = ref<HTMLElement | null>(null);
+const scrollEl = useTemplateRef<HTMLElement>('scrollEl');
 const scrollTop = ref(0);
 const viewport = ref(600);
-const highlighter = ref<{ languageForPath(path: string): string; highlightLine(line: string, lang: string): Token[] } | null>(null);
+const highlighter = shallowRef<{ languageForPath(path: string): string; highlightLine(line: string, lang: string): Token[] } | null>(null);
 let raf = 0;
 let observer: ResizeObserver | null = null;
 let tokenCache = new Map<string, Token[]>();
@@ -99,7 +99,7 @@ watch(
     attachScroll();
     if (!highlighter.value) {
       const mod = await import('./highlight');
-      highlighter.value = mod.highlighter;
+      highlighter.value = markRaw(mod.highlighter);
     }
     language.value = highlighter.value?.languageForPath(props.path) || 'plain';
   },

@@ -4,7 +4,6 @@ import CatIcon from './CatIcon.vue';
 
 const props = withDefaults(
   defineProps<{
-    modelValue: string | number;
     type?: 'text' | 'password' | 'search' | 'email' | 'url' | 'number';
     label?: string;
     placeholder?: string;
@@ -36,10 +35,7 @@ const props = withDefaults(
   },
 );
 
-const emit = defineEmits<{
-  (e: 'update:modelValue', value: string): void;
-}>();
-
+const model = defineModel<string | number>({ required: true });
 const id = useId();
 const revealed = ref(false);
 const resolvedType = computed(() => {
@@ -60,7 +56,7 @@ const resolvedType = computed(() => {
         class="cat-input-el"
         :class="{ 'ds-mono': mono }"
         :type="resolvedType"
-        :value="modelValue"
+        :value="model"
         :placeholder="placeholder"
         :disabled="disabled"
         :autocomplete="autocomplete"
@@ -70,14 +66,14 @@ const resolvedType = computed(() => {
         :aria-invalid="!!error || undefined"
         :aria-describedby="error || hint ? `${id}-msg` : undefined"
         spellcheck="false"
-        @input="emit('update:modelValue', ($event.target as HTMLInputElement).value)"
+        @input="model = ($event.target as HTMLInputElement).value"
       />
       <button
-        v-if="clearable && modelValue !== '' && !disabled"
+        v-if="clearable && model !== '' && !disabled"
         type="button"
         class="cat-input-shell__btn"
         aria-label="Очистить"
-        @click="emit('update:modelValue', '')"
+        @click="model = ''"
       >
         <CatIcon name="close" :size="13" />
       </button>

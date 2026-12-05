@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef, watch } from 'vue';
 import CatIcon from './CatIcon.vue';
 
 export interface CatSelectOption {
@@ -11,7 +11,6 @@ export interface CatSelectOption {
 
 const props = withDefaults(
   defineProps<{
-    modelValue: string;
     options: CatSelectOption[];
     label?: string;
     placeholder?: string;
@@ -34,23 +33,20 @@ const props = withDefaults(
   },
 );
 
-const emit = defineEmits<{
-  (e: 'update:modelValue', value: string): void;
-}>();
-
+const model = defineModel<string>({ required: true });
 const id = useId();
 const open = ref(false);
 const query = ref('');
 const activeIndex = ref(0);
-const rootEl = ref<HTMLElement | null>(null);
-const panelEl = ref<HTMLElement | null>(null);
-const searchEl = ref<HTMLInputElement | null>(null);
+const rootEl = useTemplateRef<HTMLElement>('rootEl');
+const panelEl = useTemplateRef<HTMLElement>('panelEl');
+const searchEl = useTemplateRef<HTMLInputElement>('searchEl');
 const panelStyle = ref<Record<string, string>>({});
 const inheritedTheme = ref<string>('blooming-dark');
 let outsideHandler: ((event: PointerEvent) => void) | null = null;
 
 const showSearch = computed(() => props.searchable || props.options.length > 7);
-const selected = computed(() => props.options.find((opt) => opt.value === props.modelValue) || null);
+const selected = computed(() => props.options.find((opt) => opt.value === model.value) || null);
 
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase();
@@ -116,7 +112,7 @@ function openPanel() {
   detectTheme();
   open.value = true;
   query.value = '';
-  activeIndex.value = Math.max(0, props.options.findIndex((o) => o.value === props.modelValue));
+  activeIndex.value = Math.max(0, props.options.findIndex((o) => o.value === model.value));
   cleanupListeners();
   outsideHandler = (event: PointerEvent) => {
     const target = event.target as Node;
@@ -138,7 +134,7 @@ function toggle() {
 }
 
 function choose(opt: CatSelectOption) {
-  emit('update:modelValue', opt.value);
+  model.value = opt.value;
   close();
 }
 
@@ -223,14 +219,14 @@ onBeforeUnmount(cleanupListeners);
               type="button"
               role="option"
               class="cat-select__opt"
-              :class="{ 'is-active': index === activeIndex, 'is-selected': option.value === modelValue }"
-              :aria-selected="option.value === modelValue"
+              :class="{ 'is-active': index === activeIndex, 'is-selected': option.value === model }"
+              :aria-selected="option.value === model"
               @mouseenter="activeIndex = index"
               @click="choose(option)"
             >
               <span class="cat-select__opt-label">{{ option.label }}</span>
               <span v-if="option.hint" class="cat-select__opt-hint ds-mono">{{ option.hint }}</span>
-              <CatIcon v-if="option.value === modelValue" name="check" :size="13" class="cat-select__opt-check" />
+              <CatIcon v-if="option.value === model" name="check" :size="13" class="cat-select__opt-check" />
             </button>
           </template>
           <div v-if="filtered.length === 0" class="cat-select__empty">Ничего не найдено</div>

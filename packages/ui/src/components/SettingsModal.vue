@@ -1,0 +1,83 @@
+<script setup lang="ts">
+import { useWorkspace } from '../context';
+import { CatButton, CatIcon } from '../ui';
+import SettingsChatTab from './settings/SettingsChatTab.vue';
+import SettingsContextTab from './settings/SettingsContextTab.vue';
+import SettingsProvidersTab from './settings/SettingsProvidersTab.vue';
+import SettingsRolesTab from './settings/SettingsRolesTab.vue';
+import SettingsSkillsTab from './settings/SettingsSkillsTab.vue';
+import SettingsSyncTab from './settings/SettingsSyncTab.vue';
+import SettingsTerminalTab from './settings/SettingsTerminalTab.vue';
+import SettingsThemeTab from './settings/SettingsThemeTab.vue';
+
+const workspace = useWorkspace();
+const { settingsOpen, settingsTab, ensureSettingsTab, closeSettings } = workspace;
+</script>
+
+<template>
+  <div v-if="settingsOpen" class="modal-backdrop" @click.self="closeSettings">
+    <div class="settings-modal">
+      <div class="modal-head">
+        <strong style="font-size: 13.5px">Настройки</strong>
+        <CatButton variant="ghost" size="xs" icon-only aria-label="Закрыть" @click="closeSettings">
+          <CatIcon name="close" :size="14" />
+        </CatButton>
+      </div>
+
+      <div class="settings-shell">
+        <nav class="settings-nav" aria-label="Разделы настроек">
+          <button
+            type="button"
+            class="snav-btn"
+            :class="{ active: settingsTab === 'providers' }"
+            @click="ensureSettingsTab('providers')"
+          >
+            Провайдеры
+          </button>
+          <button type="button" class="snav-btn" :class="{ active: settingsTab === 'chat' }" @click="ensureSettingsTab('chat')">
+            Чат
+          </button>
+          <button type="button" class="snav-btn" :class="{ active: settingsTab === 'roles' }" @click="ensureSettingsTab('roles')">
+            Роли сабагентов
+          </button>
+          <button
+            type="button"
+            class="snav-btn"
+            :class="{ active: settingsTab === 'context' }"
+            @click="ensureSettingsTab('context')"
+          >
+            Контекст
+          </button>
+          <button type="button" class="snav-btn" :class="{ active: settingsTab === 'sync' }" @click="ensureSettingsTab('sync')">
+            Export / Import
+          </button>
+          <button type="button" class="snav-btn" :class="{ active: settingsTab === 'skills' }" @click="ensureSettingsTab('skills')">
+            Skills &amp; MCP
+          </button>
+          <button type="button" class="snav-btn" :class="{ active: settingsTab === 'theme' }" @click="ensureSettingsTab('theme')">
+            Палитра
+          </button>
+          <button
+            type="button"
+            class="snav-btn"
+            :class="{ active: settingsTab === 'terminal' }"
+            @click="ensureSettingsTab('terminal')"
+          >
+            Терминал
+          </button>
+        </nav>
+
+        <div class="settings-content">
+          <SettingsProvidersTab v-if="settingsTab === 'providers'" />
+          <SettingsChatTab v-else-if="settingsTab === 'chat'" />
+          <SettingsRolesTab v-else-if="settingsTab === 'roles'" />
+          <SettingsContextTab v-else-if="settingsTab === 'context'" />
+          <SettingsSyncTab v-else-if="settingsTab === 'sync'" />
+          <SettingsSkillsTab v-else-if="settingsTab === 'skills'" />
+          <SettingsThemeTab v-else-if="settingsTab === 'theme'" />
+          <SettingsTerminalTab v-else-if="settingsTab === 'terminal'" />
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
