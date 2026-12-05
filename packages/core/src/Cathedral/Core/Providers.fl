@@ -1,0 +1,24 @@
+/// Pure provider status rules: env beats vault, and hints never expose a key.
+module Cathedral.Core.Providers exposing (mask_secret, secret_source)
+
+mask_secret : String -> String
+let mask_secret raw =
+  let value = String.trim raw
+  let size = String.length value
+  if value == "" then
+    ""
+  else if size <= 6 then
+    "••••"
+  else
+    "••••\{String.slice (size - 4) size value}"
+
+secret_source : Option String -> Option String -> (String, String)
+let secret_source from_env from_vault =
+  let env_value = String.trim (Option.with_default "" from_env)
+  let vault_value = String.trim (Option.with_default "" from_vault)
+  if env_value != "" then
+    ("env", mask_secret env_value)
+  else if vault_value != "" then
+    ("vault", mask_secret vault_value)
+  else
+    ("none", "")

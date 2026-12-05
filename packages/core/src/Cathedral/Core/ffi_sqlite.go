@@ -1,0 +1,1112 @@
+package main
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"flick.app/flickrt"
+	"fmt"
+	_ "modernc.org/sqlite"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// ============================================================================
+// Data Models (aligned with packages/contract/src/Cathedral/Contract.fl)
+// ============================================================================
+
+type roleOverride struct {
+	Effect string `json:"effect"`
+	Level  string `json:"level"`
+}
+
+type roleRecord struct {
+	ID              string         `json:"id"`
+	Name            string         `json:"name"`
+	Provider        string         `json:"provider"`
+	Model           string         `json:"model"`
+	Thinking        string         `json:"thinking"`
+	PolicyOverrides []roleOverride `json:"policy_overrides"`
+	CreatedAt       string         `json:"created_at"`
+}
+
+type thinkingChoice struct {
+	Model string `json:"model"`
+	Mode  string `json:"mode"`
+}
+
+type sessionRecord struct {
+	ID              string           `json:"id"`
+	Workspace       string           `json:"workspace"`
+	Title           string           `json:"title"`
+	Provider        string           `json:"provider"`
+	Model           string           `json:"model"`
+	ThinkingByModel []thinkingChoice `json:"thinking_by_model"`
+	ActiveHeadID    string           `json:"active_head_id"`
+	CreatedAt       string           `json:"created_at"`
+	// ACP bookkeeping stays server-side; the UI never needs the opaque ids.
+	ACPSessionID  string      `json:"-"`
+	ACPSyncedHead string      `json:"-"`
+	RoleSnapshot  *roleRecord `json:"-"`
+}
+
+type toolCallLog struct {
+	CallID    string `json:"call_id"`
+	Tool      string `json:"tool"`
+	Detail    string `json:"detail"`
+	Arguments string `json:"arguments,omitempty"`
+	Status    string `json:"status"`
+	Output    string `json:"output"`
+}
+
+type messageRecord struct {
+	ID        string        `json:"id"`
+	SessionID string        `json:"session_id"`
+	ParentID  string        `json:"parent_id"`
+	Author    string        `json:"author"`
+	Model     string        `json:"model"`
+	Thinking  string        `json:"thinking"`
+	Content   string        `json:"content"`
+	ToolCalls []toolCallLog `json:"tool_calls,omitempty"`
+	CreatedAt string        `json:"created_at"`
+}
+
+// compactionRecord is a persisted summary of a prefix of one session branch.
+// It never changes the message tree: the live feed and fork points stay intact.
+type compactionRecord struct {
+	ID               string `json:"id"`
+	SessionID        string `json:"session_id"`
+	CoveredThroughID string `json:"covered_through_id"`
+	Summary          string `json:"summary"`
+	CreatedAt        string `json:"created_at"`
+}
+
+// sessionUsage is the provider-reported usage of the last model request.
+type sessionUsage struct {
+	SessionID    string `json:"session_id"`
+	InputTokens  int    `json:"input_tokens"`
+	OutputTokens int    `json:"output_tokens"`
+	Model        string `json:"model"`
+	MeasuredAt   string `json:"measured_at"`
+}
+
+// providerUsage is one model request as the provider reported it.
+type providerUsage struct {
+	InputTokens  int
+	OutputTokens int
+}
+
+type policyProfile struct {
+	FsRead   string `json:"fs_read"`
+	FsWrite  string `json:"fs_write"`
+	Shell    string `json:"shell"`
+	Net      string `json:"net"`
+	Mcp      string `json:"mcp"`
+	Subagent string `json:"subagent"`
+	UseBwrap bool   `json:"use_bwrap"`
+}
+
+func defaultPolicyProfile() policyProfile {
+	return policyProfile{
+		FsRead: "allow", FsWrite: "ask", Shell: "ask",
+		Net: "deny", Mcp: "ask", Subagent: "allow", UseBwrap: true,
+	}
+}
+
+type cronRecord struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Schedule  string `json:"schedule"`
+	Prompt    string `json:"prompt"`
+	RoleID    string `json:"role_id"`
+	Enabled   bool   `json:"enabled"`
+	LastRunAt string `json:"last_run_at"`
+	CreatedAt string `json:"created_at"`
+}
+
+type subagentTaskRecord struct {
+	ID                  string     `json:"id"`
+	SessionID           string     `json:"session_id"`
+	RoleSnapshot        roleRecord `json:"role_snapshot"`
+	Prompt              string     `json:"prompt"`
+	Status              string     `json:"status"`
+	ResultText          string     `json:"result_text"`
+	ErrorText           string     `json:"error_text"`
+	CreatedAt           string     `json:"created_at"`
+	FinishedAt          string     `json:"finished_at"`
+	Delivered           bool       `json:"-"`
+	NotificationPending bool       `json:"-"`
+}
+
+type jobRecord struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Title     string `json:"title"`
+	Status    string `json:"status"`
+	SessionID string `json:"session_id"`
+	Output    string `json:"output"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+type mcpRecord struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Command string   `json:"command"`
+	Args    []string `json:"args"`
+	URL     string   `json:"url"`
+}
+
+type pendingApproval struct {
+	ID        string    `json:"id"`
+	SessionID string    `json:"session_id"`
+	Tool      string    `json:"tool"`
+	Effect    string    `json:"effect"`
+	Detail    string    `json:"detail"`
+	CreatedAt string    `json:"created_at"`
+	ch        chan bool `json:"-"`
+}
+
+type modelInfo struct {
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Provider        string   `json:"provider"`
+	ContextLimit    int      `json:"context_limit"`
+	OutputLimit     int      `json:"output_limit"`
+	ThinkingModes   []string `json:"thinking_modes"`
+	DefaultThinking string   `json:"default_thinking,omitempty"`
+}
+
+// ============================================================================
+// SQLite Store (in-process modernc.org/sqlite + WAL mode + parameterized SQL)
+// ============================================================================
+
+type sqliteStore struct {
+	db        *sql.DB
+	masterKey []byte
+}
+
+func loadOrCreateMasterKey(dbPath string) ([]byte, error) {
+	keyPath := filepath.Join(filepath.Dir(dbPath), "master.key")
+	if b, err := os.ReadFile(keyPath); err == nil && len(b) == 32 {
+		_ = os.Chmod(keyPath, 0o600)
+		return b, nil
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
+const terminalConfigKey = "terminal_config"
+
+func isSecretKey(k string) bool {
+	lk := strings.ToLower(k)
+	// The terminal profile is opaque pasted text that may embed credentials,
+	// so it rides the same encrypted-at-rest path as provider keys.
+	return lk == terminalConfigKey || strings.Contains(lk, "key") || strings.Contains(lk, "token") || strings.Contains(lk, "verifier") || strings.Contains(lk, "secret")
+}
+
+func (s *sqliteStore) encryptValue(plain string) (string, error) {
+	if plain == "" || len(s.masterKey) != 32 {
+		return plain, nil
+	}
+	block, err := aes.NewCipher(s.masterKey)
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	ct := gcm.Seal(nonce, nonce, []byte(plain), nil)
+	return "enc1:" + base64.RawStdEncoding.EncodeToString(ct), nil
+}
+
+func (s *sqliteStore) decryptValue(stored string) string {
+	if !strings.HasPrefix(stored, "enc1:") || len(s.masterKey) != 32 {
+		return stored
+	}
+	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(stored, "enc1:"))
+	if err != nil {
+		return ""
+	}
+	block, err := aes.NewCipher(s.masterKey)
+	if err != nil {
+		return ""
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil || len(raw) < gcm.NonceSize() {
+		return ""
+	}
+	nonce, ct := raw[:gcm.NonceSize()], raw[gcm.NonceSize():]
+	plain, err := gcm.Open(nil, nonce, ct, nil)
+	if err != nil {
+		return ""
+	}
+	return string(plain)
+}
+
+func newSQLiteStore(dbPath string) (*sqliteStore, error) {
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+		return nil, err
+	}
+	masterKey, err := loadOrCreateMasterKey(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	dsn := dbPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	schema := `
+CREATE TABLE IF NOT EXISTS roles (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  model TEXT NOT NULL,
+  system_prompt TEXT NOT NULL DEFAULT '',
+  thinking TEXT NOT NULL DEFAULT '',
+  policy_overrides_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  workspace TEXT NOT NULL,
+  title TEXT NOT NULL,
+  role_snapshot_json TEXT NOT NULL DEFAULT '',
+  active_head_id TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  parent_id TEXT NOT NULL DEFAULT '',
+  author TEXT NOT NULL,
+  model TEXT NOT NULL DEFAULT '',
+  thinking TEXT NOT NULL DEFAULT '',
+  content TEXT NOT NULL,
+  tool_calls_json TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS crons (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  schedule TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  role_id TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_run_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS jobs (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL,
+  session_id TEXT NOT NULL DEFAULT '',
+  output TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS subagent_tasks (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  role_snapshot_json TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  status TEXT NOT NULL,
+  result_text TEXT NOT NULL DEFAULT '',
+  error_text TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  finished_at TEXT NOT NULL DEFAULT '',
+  delivered INTEGER NOT NULL DEFAULT 0,
+  notification_pending INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_subagent_session ON subagent_tasks(session_id, created_at);
+CREATE TABLE IF NOT EXISTS mcp_servers (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  command TEXT NOT NULL DEFAULT '',
+  args_json TEXT NOT NULL DEFAULT '[]',
+  url TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tool_logs (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  tool_name TEXT NOT NULL,
+  effect_kind TEXT NOT NULL,
+  detail TEXT NOT NULL,
+  output TEXT NOT NULL,
+  status TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS session_compactions (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  covered_through_id TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_session_compactions_session
+  ON session_compactions(session_id, created_at);
+CREATE TABLE IF NOT EXISTS session_usage (
+  session_id TEXT PRIMARY KEY,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  model TEXT NOT NULL DEFAULT '',
+  measured_at TEXT NOT NULL DEFAULT '',
+  FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  root_path TEXT NOT NULL UNIQUE,
+  layout_json TEXT NOT NULL DEFAULT '',
+  last_opened_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_projects_last_opened ON projects(last_opened_at DESC);
+`
+	if _, err := db.Exec(schema); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	// Seamless migration for existing v0.1/v0.2 databases without `thinking` / `tool_calls_json` / `acp_session_id` columns
+	_, _ = db.Exec("ALTER TABLE messages ADD COLUMN thinking TEXT NOT NULL DEFAULT ''")
+	_, _ = db.Exec("ALTER TABLE messages ADD COLUMN tool_calls_json TEXT NOT NULL DEFAULT ''")
+	_, _ = db.Exec("ALTER TABLE sessions ADD COLUMN acp_session_id TEXT NOT NULL DEFAULT ''")
+	_, _ = db.Exec("ALTER TABLE sessions ADD COLUMN provider TEXT NOT NULL DEFAULT ''")
+	_, _ = db.Exec("ALTER TABLE sessions ADD COLUMN model TEXT NOT NULL DEFAULT ''")
+	_, _ = db.Exec("ALTER TABLE sessions ADD COLUMN thinking_by_model_json TEXT NOT NULL DEFAULT '{}'")
+	_, _ = db.Exec("ALTER TABLE sessions ADD COLUMN acp_synced_head_id TEXT NOT NULL DEFAULT ''")
+	_, _ = db.Exec("ALTER TABLE roles ADD COLUMN thinking TEXT NOT NULL DEFAULT ''")
+	_, _ = db.Exec("ALTER TABLE roles ADD COLUMN policy_overrides_json TEXT NOT NULL DEFAULT '[]'")
+	_ = os.Chmod(dbPath, 0o600)
+	return &sqliteStore{db: db, masterKey: masterKey}, nil
+}
+
+func (s *sqliteStore) getSessionACPID(sessionID string) string {
+	if s == nil || sessionID == "" {
+		return ""
+	}
+	var acpID string
+	_ = s.db.QueryRow("SELECT acp_session_id FROM sessions WHERE id = ?", sessionID).Scan(&acpID)
+	return strings.TrimSpace(acpID)
+}
+
+func (s *sqliteStore) setSessionACPID(sessionID, acpSessionID string) error {
+	if s == nil || sessionID == "" {
+		return nil
+	}
+	_, err := s.db.Exec("UPDATE sessions SET acp_session_id = ? WHERE id = ?", strings.TrimSpace(acpSessionID), sessionID)
+	return err
+}
+
+func decodeRoleOverrides(raw string) []roleOverride {
+	out := []roleOverride{}
+	raw = strings.TrimSpace(raw)
+	if raw != "" {
+		_ = json.Unmarshal([]byte(raw), &out)
+	}
+	return out
+}
+
+func (s *sqliteStore) listRoles() ([]roleRecord, error) {
+	rows, err := s.db.Query("SELECT id, name, provider, model, thinking, policy_overrides_json FROM roles ORDER BY created_at ASC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []roleRecord{}
+	for rows.Next() {
+		var r roleRecord
+		var overridesJSON string
+		if err := rows.Scan(&r.ID, &r.Name, &r.Provider, &r.Model, &r.Thinking, &overridesJSON); err != nil {
+			return nil, err
+		}
+		r.PolicyOverrides = decodeRoleOverrides(overridesJSON)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *sqliteStore) getRole(id string) (*roleRecord, error) {
+	var r roleRecord
+	var overridesJSON string
+	err := s.db.QueryRow("SELECT id, name, provider, model, thinking, policy_overrides_json FROM roles WHERE id = ?", id).
+		Scan(&r.ID, &r.Name, &r.Provider, &r.Model, &r.Thinking, &overridesJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.PolicyOverrides = decodeRoleOverrides(overridesJSON)
+	return &r, nil
+}
+
+func (s *sqliteStore) upsertRole(r roleRecord) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+	if r.PolicyOverrides == nil {
+		r.PolicyOverrides = []roleOverride{}
+	}
+	overrides, _ := json.Marshal(r.PolicyOverrides)
+	_, err := s.db.Exec(
+		`INSERT INTO roles(id, name, provider, model, thinking, policy_overrides_json, created_at) VALUES(?,?,?,?,?,?,?)
+		 ON CONFLICT(id) DO UPDATE SET name=excluded.name, provider=excluded.provider, model=excluded.model, thinking=excluded.thinking, policy_overrides_json=excluded.policy_overrides_json`,
+		r.ID, r.Name, r.Provider, r.Model, r.Thinking, string(overrides), now,
+	)
+	return err
+}
+
+func (s *sqliteStore) deleteRole(id string) error {
+	_, err := s.db.Exec("DELETE FROM roles WHERE id = ?", id)
+	return err
+}
+
+// decodeThinkingMap reads the persisted per-model thinking choices. The raw
+// text may predate this column, so malformed/empty JSON means "no choices".
+func decodeThinkingMap(raw string) map[string]string {
+	out := map[string]string{}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return out
+	}
+	_ = json.Unmarshal([]byte(raw), &out)
+	return out
+}
+
+func encodeThinkingMap(choices map[string]string) string {
+	if len(choices) == 0 {
+		return "{}"
+	}
+	b, _ := json.Marshal(choices)
+	return string(b)
+}
+
+func thinkingChoices(choices map[string]string) []thinkingChoice {
+	out := make([]thinkingChoice, 0, len(choices))
+	models := make([]string, 0, len(choices))
+	for model := range choices {
+		models = append(models, model)
+	}
+	sort.Strings(models)
+	for _, model := range models {
+		out = append(out, thinkingChoice{Model: model, Mode: choices[model]})
+	}
+	return out
+}
+
+func (s *sqliteStore) listSessions() ([]sessionRecord, error) {
+	rows, err := s.db.Query("SELECT id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at FROM sessions ORDER BY created_at DESC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	res := []sessionRecord{}
+	for rows.Next() {
+		var sRec sessionRecord
+		var thinkingJSON string
+		if err := rows.Scan(&sRec.ID, &sRec.Workspace, &sRec.Title, &sRec.Provider, &sRec.Model, &thinkingJSON, &sRec.ActiveHeadID, &sRec.CreatedAt); err != nil {
+			return nil, err
+		}
+		sRec.ThinkingByModel = thinkingChoices(decodeThinkingMap(thinkingJSON))
+		res = append(res, sRec)
+	}
+	return res, rows.Err()
+}
+
+func (s *sqliteStore) getSession(id string) (*sessionRecord, error) {
+	var sRec sessionRecord
+	var thinkingJSON string
+	err := s.db.QueryRow(
+		"SELECT id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at, acp_session_id, acp_synced_head_id FROM sessions WHERE id = ?", id,
+	).Scan(&sRec.ID, &sRec.Workspace, &sRec.Title, &sRec.Provider, &sRec.Model, &thinkingJSON, &sRec.ActiveHeadID, &sRec.CreatedAt, &sRec.ACPSessionID, &sRec.ACPSyncedHead)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	sRec.ThinkingByModel = thinkingChoices(decodeThinkingMap(thinkingJSON))
+	return &sRec, nil
+}
+
+func thinkingMapOf(choices []thinkingChoice) map[string]string {
+	out := map[string]string{}
+	for _, choice := range choices {
+		if choice.Model != "" && choice.Mode != "" {
+			out[choice.Model] = choice.Mode
+		}
+	}
+	return out
+}
+
+func (s *sqliteStore) createSession(sess sessionRecord) error {
+	_, err := s.db.Exec(
+		"INSERT INTO sessions(id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at) VALUES(?,?,?,?,?,?,?,?)",
+		sess.ID, sess.Workspace, sess.Title, sess.Provider, sess.Model, encodeThinkingMap(thinkingMapOf(sess.ThinkingByModel)), sess.ActiveHeadID, sess.CreatedAt,
+	)
+	return err
+}
+
+func (s *sqliteStore) updateSessionModel(id, provider, model string) error {
+	_, err := s.db.Exec("UPDATE sessions SET provider = ?, model = ? WHERE id = ?", provider, model, id)
+	return err
+}
+
+func (s *sqliteStore) setSessionThinking(id, model, mode string) error {
+	var raw string
+	if err := s.db.QueryRow("SELECT thinking_by_model_json FROM sessions WHERE id = ?", id).Scan(&raw); err != nil {
+		return err
+	}
+	choices := decodeThinkingMap(raw)
+	if mode == "" {
+		delete(choices, model)
+	} else {
+		choices[model] = mode
+	}
+	_, err := s.db.Exec("UPDATE sessions SET thinking_by_model_json = ? WHERE id = ?", encodeThinkingMap(choices), id)
+	return err
+}
+
+func (s *sqliteStore) resetSessionACP(id string) error {
+	_, err := s.db.Exec("UPDATE sessions SET acp_session_id = '', acp_synced_head_id = '' WHERE id = ?", id)
+	return err
+}
+
+func (s *sqliteStore) setSessionACPSyncedHead(id, head string) error {
+	_, err := s.db.Exec("UPDATE sessions SET acp_synced_head_id = ? WHERE id = ?", strings.TrimSpace(head), id)
+	return err
+}
+
+func (s *sqliteStore) getSessionACPState(id string) (acpID, syncedHead string) {
+	_ = s.db.QueryRow("SELECT acp_session_id, acp_synced_head_id FROM sessions WHERE id = ?", id).Scan(&acpID, &syncedHead)
+	return strings.TrimSpace(acpID), strings.TrimSpace(syncedHead)
+}
+
+func (s *sqliteStore) setSessionHead(sessionID, headID string) error {
+	_, err := s.db.Exec("UPDATE sessions SET active_head_id = ? WHERE id = ?", headID, sessionID)
+	return err
+}
+
+func (s *sqliteStore) insertCompaction(rec compactionRecord) error {
+	_, err := s.db.Exec(
+		"INSERT INTO session_compactions(id, session_id, covered_through_id, summary, created_at) VALUES(?,?,?,?,?)",
+		rec.ID, rec.SessionID, rec.CoveredThroughID, rec.Summary, rec.CreatedAt,
+	)
+	return err
+}
+
+func (s *sqliteStore) listCompactions(sessionID string) ([]compactionRecord, error) {
+	rows, err := s.db.Query(
+		"SELECT id, session_id, covered_through_id, summary, created_at FROM session_compactions WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
+		sessionID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []compactionRecord{}
+	for rows.Next() {
+		var rec compactionRecord
+		if err := rows.Scan(&rec.ID, &rec.SessionID, &rec.CoveredThroughID, &rec.Summary, &rec.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (s *sqliteStore) saveSessionUsage(u sessionUsage) error {
+	_, err := s.db.Exec(
+		`INSERT INTO session_usage(session_id, input_tokens, output_tokens, model, measured_at)
+		 VALUES(?,?,?,?,?)
+		 ON CONFLICT(session_id) DO UPDATE SET
+		   input_tokens = excluded.input_tokens,
+		   output_tokens = excluded.output_tokens,
+		   model = excluded.model,
+		   measured_at = excluded.measured_at`,
+		u.SessionID, u.InputTokens, u.OutputTokens, u.Model, u.MeasuredAt,
+	)
+	return err
+}
+
+func (s *sqliteStore) getSessionUsage(sessionID string) (sessionUsage, bool, error) {
+	var u sessionUsage
+	err := s.db.QueryRow(
+		"SELECT session_id, input_tokens, output_tokens, model, measured_at FROM session_usage WHERE session_id = ?",
+		sessionID,
+	).Scan(&u.SessionID, &u.InputTokens, &u.OutputTokens, &u.Model, &u.MeasuredAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return sessionUsage{}, false, nil
+	}
+	if err != nil {
+		return sessionUsage{}, false, err
+	}
+	return u, true, nil
+}
+
+func (s *sqliteStore) clearSessionUsage(sessionID string) error {
+	_, err := s.db.Exec("DELETE FROM session_usage WHERE session_id = ?", sessionID)
+	return err
+}
+
+func (s *sqliteStore) renameSession(id, title string) error {
+	res, err := s.db.Exec("UPDATE sessions SET title = ? WHERE id = ?", title, id)
+	if err != nil {
+		return err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *sqliteStore) deleteSession(id string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec("DELETE FROM tool_logs WHERE session_id = ?", id); err != nil {
+		return err
+	}
+	res, err := tx.Exec("DELETE FROM sessions WHERE id = ?", id)
+	if err != nil {
+		return err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return sql.ErrNoRows
+	}
+	return tx.Commit()
+}
+
+func (s *sqliteStore) insertForkedSession(sess sessionRecord, msgs []messageRecord, compaction *compactionRecord) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(
+		"INSERT INTO sessions(id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at) VALUES(?,?,?,?,?,?,?,?)",
+		sess.ID, sess.Workspace, sess.Title, sess.Provider, sess.Model, encodeThinkingMap(thinkingMapOf(sess.ThinkingByModel)), sess.ActiveHeadID, sess.CreatedAt,
+	); err != nil {
+		return err
+	}
+	for _, m := range msgs {
+		toolCallsJSON := ""
+		if len(m.ToolCalls) > 0 {
+			if b, err := json.Marshal(m.ToolCalls); err == nil {
+				toolCallsJSON = string(b)
+			}
+		}
+		if _, err := tx.Exec(
+			"INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+			m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, m.CreatedAt,
+		); err != nil {
+			return err
+		}
+	}
+	if compaction != nil {
+		if _, err := tx.Exec(
+			"INSERT INTO session_compactions(id, session_id, covered_through_id, summary, created_at) VALUES(?,?,?,?,?)",
+			compaction.ID, compaction.SessionID, compaction.CoveredThroughID, compaction.Summary, compaction.CreatedAt,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *sqliteStore) listMessages(sessionID string) ([]messageRecord, error) {
+	rows, err := s.db.Query(
+		"SELECT id, session_id, parent_id, author, model, thinking, content, tool_calls_json, created_at FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
+		sessionID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []messageRecord{}
+	for rows.Next() {
+		var m messageRecord
+		var toolCallsJSON string
+		if err := rows.Scan(&m.ID, &m.SessionID, &m.ParentID, &m.Author, &m.Model, &m.Thinking, &m.Content, &toolCallsJSON, &m.CreatedAt); err != nil {
+			return nil, err
+		}
+		if toolCallsJSON != "" {
+			var logs []toolCallLog
+			if json.Unmarshal([]byte(toolCallsJSON), &logs) == nil && len(logs) > 0 {
+				m.ToolCalls = logs
+			}
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *sqliteStore) insertMessage(m messageRecord) error {
+	toolCallsJSON := ""
+	if len(m.ToolCalls) > 0 {
+		if b, err := json.Marshal(m.ToolCalls); err == nil {
+			toolCallsJSON = string(b)
+		}
+	}
+	_, err := s.db.Exec(
+		"INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+		m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, m.CreatedAt,
+	)
+	return err
+}
+
+func (s *sqliteStore) getSettings() (map[string]string, error) {
+	// The opaque terminal profile (up to 64 KiB) is only read by its dedicated
+	// endpoint, so bulk settings consumers never pay to decrypt it.
+	rows, err := s.db.Query("SELECT key, value FROM settings WHERE key <> ?", terminalConfigKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		if isSecretKey(k) {
+			v = s.decryptValue(v)
+		}
+		out[k] = v
+	}
+	return out, rows.Err()
+}
+
+func (s *sqliteStore) getSetting(key string) (string, bool, error) {
+	var val string
+	err := s.db.QueryRow("SELECT value FROM settings WHERE key = ?", key).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if isSecretKey(key) {
+		val = s.decryptValue(val)
+	}
+	return val, true, nil
+}
+
+func (s *sqliteStore) setSetting(key, val string) error {
+	stored := val
+	if isSecretKey(key) && val != "" {
+		enc, err := s.encryptValue(val)
+		if err != nil {
+			return err
+		}
+		stored = enc
+	}
+	_, err := s.db.Exec(
+		"INSERT INTO settings(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+		key, stored,
+	)
+	return err
+}
+
+func (s *sqliteStore) deleteSetting(key string) error {
+	_, err := s.db.Exec("DELETE FROM settings WHERE key = ?", key)
+	return err
+}
+
+func (s *sqliteStore) listCrons() ([]cronRecord, error) {
+	rows, err := s.db.Query("SELECT id, name, schedule, prompt, role_id, enabled, last_run_at, created_at FROM crons ORDER BY created_at DESC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []cronRecord{}
+	for rows.Next() {
+		var c cronRecord
+		var en int
+		if err := rows.Scan(&c.ID, &c.Name, &c.Schedule, &c.Prompt, &c.RoleID, &en, &c.LastRunAt, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		c.Enabled = en != 0
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *sqliteStore) upsertCron(c cronRecord) error {
+	en := 0
+	if c.Enabled {
+		en = 1
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO crons(id, name, schedule, prompt, role_id, enabled, last_run_at, created_at) VALUES(?,?,?,?,?,?,?,?)
+		 ON CONFLICT(id) DO UPDATE SET name=excluded.name, schedule=excluded.schedule, prompt=excluded.prompt, role_id=excluded.role_id, enabled=excluded.enabled`,
+		c.ID, c.Name, c.Schedule, c.Prompt, c.RoleID, en, c.LastRunAt, c.CreatedAt,
+	)
+	return err
+}
+
+func (s *sqliteStore) deleteCron(id string) error {
+	_, err := s.db.Exec("DELETE FROM crons WHERE id = ?", id)
+	return err
+}
+
+func (s *sqliteStore) listJobs() ([]jobRecord, error) {
+	rows, err := s.db.Query("SELECT id, kind, title, status, session_id, output, created_at, updated_at FROM jobs ORDER BY created_at DESC LIMIT 50")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []jobRecord{}
+	for rows.Next() {
+		var j jobRecord
+		if err := rows.Scan(&j.ID, &j.Kind, &j.Title, &j.Status, &j.SessionID, &j.Output, &j.CreatedAt, &j.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+func (s *sqliteStore) upsertJob(j jobRecord) error {
+	_, err := s.db.Exec(
+		`INSERT INTO jobs(id, kind, title, status, session_id, output, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)
+		 ON CONFLICT(id) DO UPDATE SET status=excluded.status, output=excluded.output, updated_at=excluded.updated_at`,
+		j.ID, j.Kind, j.Title, j.Status, j.SessionID, j.Output, j.CreatedAt, j.UpdatedAt,
+	)
+	return err
+}
+
+func (s *sqliteStore) createSubagentTask(task subagentTaskRecord) error {
+	snapshot, _ := json.Marshal(task.RoleSnapshot)
+	_, err := s.db.Exec(
+		`INSERT INTO subagent_tasks(id, session_id, role_snapshot_json, prompt, status, result_text, error_text, created_at, finished_at, delivered, notification_pending)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		task.ID, task.SessionID, string(snapshot), task.Prompt, task.Status, task.ResultText, task.ErrorText, task.CreatedAt, task.FinishedAt, boolInt(task.Delivered), boolInt(task.NotificationPending),
+	)
+	return err
+}
+
+func boolInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+func (s *sqliteStore) updateSubagentTask(task subagentTaskRecord) error {
+	_, err := s.db.Exec(
+		`UPDATE subagent_tasks SET status = ?, result_text = ?, error_text = ?, finished_at = ?, delivered = ?, notification_pending = ? WHERE id = ?`,
+		task.Status, task.ResultText, task.ErrorText, task.FinishedAt, boolInt(task.Delivered), boolInt(task.NotificationPending), task.ID,
+	)
+	return err
+}
+
+func scanSubagentTask(scan func(dest ...any) error) (subagentTaskRecord, error) {
+	var task subagentTaskRecord
+	var snapshotJSON string
+	var delivered, pending int
+	err := scan(&task.ID, &task.SessionID, &snapshotJSON, &task.Prompt, &task.Status, &task.ResultText, &task.ErrorText, &task.CreatedAt, &task.FinishedAt, &delivered, &pending)
+	if err != nil {
+		return task, err
+	}
+	_ = json.Unmarshal([]byte(snapshotJSON), &task.RoleSnapshot)
+	if task.RoleSnapshot.PolicyOverrides == nil {
+		task.RoleSnapshot.PolicyOverrides = []roleOverride{}
+	}
+	task.Delivered = delivered != 0
+	task.NotificationPending = pending != 0
+	return task, nil
+}
+
+const subagentTaskColumns = "id, session_id, role_snapshot_json, prompt, status, result_text, error_text, created_at, finished_at, delivered, notification_pending"
+
+func (s *sqliteStore) getSubagentTask(id string) (*subagentTaskRecord, error) {
+	task, err := scanSubagentTask(func(dest ...any) error {
+		return s.db.QueryRow("SELECT "+subagentTaskColumns+" FROM subagent_tasks WHERE id = ?", id).Scan(dest...)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &task, nil
+}
+
+func (s *sqliteStore) listSubagentTasks(sessionID string) ([]subagentTaskRecord, error) {
+	rows, err := s.db.Query("SELECT "+subagentTaskColumns+" FROM subagent_tasks WHERE session_id = ? ORDER BY created_at ASC", sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []subagentTaskRecord{}
+	for rows.Next() {
+		task, err := scanSubagentTask(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, task)
+	}
+	return out, rows.Err()
+}
+
+func (s *sqliteStore) listAllSubagentTasks(limit int) ([]subagentTaskRecord, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := s.db.Query("SELECT "+subagentTaskColumns+" FROM subagent_tasks ORDER BY created_at DESC LIMIT ?", limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []subagentTaskRecord{}
+	for rows.Next() {
+		task, err := scanSubagentTask(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, task)
+	}
+	return out, rows.Err()
+}
+
+func (s *sqliteStore) listPendingSubagentTasks(sessionID string) ([]subagentTaskRecord, error) {
+	rows, err := s.db.Query("SELECT "+subagentTaskColumns+" FROM subagent_tasks WHERE session_id = ? AND notification_pending = 1 AND delivered = 0 ORDER BY created_at ASC", sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []subagentTaskRecord{}
+	for rows.Next() {
+		task, err := scanSubagentTask(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, task)
+	}
+	return out, rows.Err()
+}
+
+func (s *sqliteStore) markSubagentDelivered(id string) error {
+	_, err := s.db.Exec("UPDATE subagent_tasks SET delivered = 1, notification_pending = 0 WHERE id = ?", id)
+	return err
+}
+
+func (s *sqliteStore) failRunningSubagents(reason string) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err := s.db.Exec(
+		"UPDATE subagent_tasks SET status = 'failed', error_text = ?, finished_at = ?, notification_pending = 0 WHERE status = 'running'",
+		reason, now,
+	)
+	return err
+}
+
+func (s *sqliteStore) deleteSubagentTasks(sessionID string) error {
+	_, err := s.db.Exec("DELETE FROM subagent_tasks WHERE session_id = ?", sessionID)
+	return err
+}
+
+func (s *sqliteStore) listMCP() ([]mcpRecord, error) {
+	rows, err := s.db.Query("SELECT id, name, command, args_json, url FROM mcp_servers ORDER BY created_at ASC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []mcpRecord{}
+	for rows.Next() {
+		var m mcpRecord
+		var argsJSON string
+		if err := rows.Scan(&m.ID, &m.Name, &m.Command, &argsJSON, &m.URL); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(argsJSON), &m.Args)
+		if m.Args == nil {
+			m.Args = []string{}
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *sqliteStore) upsertMCP(m mcpRecord) error {
+	argsB, _ := json.Marshal(m.Args)
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err := s.db.Exec(
+		`INSERT INTO mcp_servers(id, name, command, args_json, url, created_at) VALUES(?,?,?,?,?,?)
+		 ON CONFLICT(id) DO UPDATE SET name=excluded.name, command=excluded.command, args_json=excluded.args_json, url=excluded.url`,
+		m.ID, m.Name, m.Command, string(argsB), m.URL, now,
+	)
+	return err
+}
+
+func (s *sqliteStore) deleteMCP(id string) error {
+	_, err := s.db.Exec("DELETE FROM mcp_servers WHERE id = ?", id)
+	return err
+}
+
+func (s *sqliteStore) logTool(sessionID, tool, effect, detail, output, status string) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, _ = s.db.Exec(
+		"INSERT INTO tool_logs(id, session_id, tool_name, effect_kind, detail, output, status, created_at) VALUES(?,?,?,?,?,?,?,?)",
+		newID("tlog"), sessionID, tool, effect, detail, output, status, now,
+	)
+}
+
+// ffiOpenStore is the FFI entry point: it opens (and migrates) the SQLite
+// store and hands the opaque handle back to Flick.
+func ffiOpenStore(_ *flickrt.Fiber, dbPath flickrt.Value) flickrt.Value {
+	store, err := newSQLiteStore(flickrt.AsString(dbPath))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cathedral sqlite init failed: %v\n", err)
+		os.Exit(1)
+	}
+	return putHandle(store)
+}
+
+// ffiGetSetting is the thin settings read: host rows in, Option out.
+func ffiGetSetting(_ *flickrt.Fiber, daemonVal, keyVal flickrt.Value) flickrt.Value {
+	value, ok, err := takeDaemon(daemonVal).store.getSetting(flickrt.AsString(keyVal))
+	if err != nil || !ok {
+		return flickrt.None
+	}
+	return flickrt.Some(value)
+}
+
+// ffiSetSetting is the thin settings write: the domain decided the value.
+func ffiSetSetting(_ *flickrt.Fiber, daemonVal, keyVal, valueVal flickrt.Value) flickrt.Value {
+	if err := takeDaemon(daemonVal).store.setSetting(flickrt.AsString(keyVal), flickrt.AsString(valueVal)); err != nil {
+		return flickrt.Err(err.Error())
+	}
+	return flickrt.Ok(flickrt.Unit)
+}

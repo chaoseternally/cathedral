@@ -1,0 +1,53 @@
+/// Pure workspace rules: ignore set, tree ordering and porcelain parsing.
+/// Filesystem and git access stay behind the FFI primitives.
+module Cathedral.Core.Workspace exposing (TreeEntry, ignore_dirs, tree_entries, parse_porcelain)
+
+import Cathedral.Core.Ffi as Ffi
+
+type alias TreeEntry = {
+  name : String
+  path : String
+  entry_kind : String
+  ignored : Bool
+  has_children : Bool
+}
+
+ignore_dirs : List String
+let ignore_dirs = [".git", "node_modules", "dist", ".flick", ".cathedral"]
+
+tree_entries : String -> List Ffi.DirEntry -> List String -> List TreeEntry
+let tree_entries rel entries ignored_paths =
+  let nodes =
+    List.map
+      (fun entry ->
+        let path = if rel == "" then entry.name else "\{rel}/\{entry.name}"
+        let ignored =
+          if entry.entry_kind == "dir" then
+            entry.name == ".git" || List.any (== path) ignored_paths
+          else
+            List.any (== path) ignored_paths
+        ({
+          name = entry.name
+          path = path
+          entry_kind = entry.entry_kind
+          ignored = ignored
+          has_children = entry.has_children
+        })
+      )
+      entries
+  let dirs = List.filter (_.entry_kind == "dir") nodes
+  let rest = List.filter (_.entry_kind != "dir") nodes
+  List.append
+    (List.sort_with (String.to_lower _.name) dirs)
+    (List.sort_with (String.to_lower _.name) rest)
+
+parse_porcelain : String -> List Ffi.GitChange
+let parse_porcelain raw =
+  String.split "\n" raw
+  |> List.filter (fun line -> String.length line >= 4)
+  |> List.map (fun line ->
+    ({
+      status = String.trim (String.slice 0 2 line)
+      path = String.trim (String.slice 3 (String.length line) line)
+    })
+  )

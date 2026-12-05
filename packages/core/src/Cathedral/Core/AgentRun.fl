@@ -1,0 +1,264 @@
+/// Executable agentic turn: one provider step at a time, Policy decisions and
+/// tool execution between steps, bounded step count. Streaming and transport
+/// live in Ffi; everything that decides what happens next lives here.
+module Cathedral.Core.AgentRun exposing (
+  Acc,
+  RunInput,
+  TurnOutcome(..),
+  TurnRun,
+  run,
+  run_one,
+  slash,
+  thinking_for,
+)
+
+import Cathedral.Contract as Contract
+import Cathedral.Core.AgentLoop as AgentLoop
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Policy as Policy
+import Cathedral.Core.Router as Router
+
+type alias RunInput = {
+  daemon : Ffi.Daemon
+  session_id : String
+  assistant_id : String
+  provider : String
+  model : String
+  thinking : String
+  system_prompt : String
+  history : List Ffi.MessageData
+  max_steps : Int
+}
+
+type alias TurnRun = { outcome : TurnOutcome }
+
+type alias Acc = {
+  thinking : String
+  content : String
+  logs : List Ffi.ToolCallData
+  input_tokens : Int
+  output_tokens : Int
+}
+
+/// How a turn ended; the payload is always the work done up to that point.
+type TurnOutcome = Completed Acc | Cancelled Acc | Failed Acc String
+
+type alias Slash = { tool : String; args : List (String, String) }
+
+append_text : String -> String -> String
+let append_text current next =
+  if String.trim next == "" then
+    current
+  else if String.trim current == "" then
+    next
+  else
+    "\{current}\n\{next}"
+
+accumulate : Acc -> Ffi.LlmStepResult -> Acc
+let accumulate acc step =
+  ({
+    thinking = append_text acc.thinking step.thinking
+    content = append_text acc.content step.content
+    logs = acc.logs
+    input_tokens = if step.input_tokens > 0 then step.input_tokens else acc.input_tokens
+    output_tokens = if step.output_tokens > 0 then step.output_tokens else acc.output_tokens
+  })
+
+truncate_output : String -> String
+let truncate_output output =
+  if String.length output > 32768 then "\{String.slice 0 32768 output}\n...[truncated]" else output
+
+run_one : RunInput -> String -> String -> String -> List (String, String) -> Ffi.ToolCallData
+let run_one input call_id tool arguments args =
+  let detail = Policy.tool_detail tool args
+  let finish status output =
+    ({
+      call_id = call_id
+      tool = tool
+      detail = detail
+      arguments = arguments
+      status = Contract.ToolStatus.value status
+      output = truncate_output output
+    })
+  let run_tool effect =
+    let result =
+      Ffi.execute_tool
+        input.daemon
+        input.session_id
+        call_id
+        tool
+        (Http.flatten_pairs args)
+        (Policy.effect_name effect)
+        detail
+    finish
+      (if result.ok then Contract.ToolOk else Contract.ToolError)
+      (if result.ok then result.output else result.message)
+  let deny effect output =
+    let _ =
+      Ffi.log_tool
+        input.daemon
+        input.session_id
+        tool
+        (Policy.effect_name effect)
+        detail
+        output
+        (Contract.ToolStatus.value Contract.ToolDenied)
+    let _ = Ffi.broadcast_tool_error input.daemon input.session_id call_id tool detail output
+    finish Contract.ToolError output
+  let approve effect =
+    let wire = Policy.effect_name effect
+    match Ffi.request_approval input.daemon input.session_id tool wire detail with
+    | Ok true -> run_tool effect
+    | Ok false -> deny effect "rejected by user: \{detail}"
+    | Err message ->
+      let _ = Ffi.broadcast_tool_error input.daemon input.session_id call_id tool detail message
+      finish Contract.ToolError message
+  match Policy.tool_effect tool with
+  | None ->
+    let output = "unknown tool: \{tool}"
+    let _ = Ffi.broadcast_tool_error input.daemon input.session_id call_id tool detail output
+    finish Contract.ToolError output
+  | Some effect ->
+    match Policy.decide_tool ({ effect = effect; override = None; is_subagent = false }) with
+    | Policy.Allowed -> run_tool effect
+    | Policy.Asked -> approve effect
+    | Policy.Denied -> deny effect "denied by policy (\{Policy.effect_name effect}): \{detail}"
+
+type alias CallsState = { logs : List Ffi.ToolCallData; cancelled : Bool }
+
+run_call : RunInput -> Ffi.LlmToolCall ->{} Option Ffi.ToolCallData
+let run_call input call =
+  if Ffi.turn_cancelled input.daemon input.session_id then
+    None
+  else
+    match Ffi.parse_tool_args call.arguments with
+    | Err message ->
+      let output = "invalid tool arguments JSON: \{message}"
+      let _ =
+        Ffi.broadcast_tool_error
+          input.daemon
+          input.session_id
+          call.id
+          call.name
+          call.arguments
+          output
+      Some
+        ({
+          call_id = call.id
+          tool = call.name
+          detail = call.arguments
+          arguments = call.arguments
+          status = Contract.ToolStatus.value Contract.ToolError
+          output = truncate_output output
+        })
+    | Ok flat -> Some (run_one input call.id call.name call.arguments (Http.pairs flat))
+
+/// Every call runs until the turn is cancelled, so the log list is built in
+/// one traversal instead of re-appending to it after each call.
+run_calls : RunInput -> List Ffi.LlmToolCall ->{} CallsState
+let run_calls input calls =
+  ({
+    logs = List.get_somes (List.map_effect (run_call input) calls)
+    cancelled = Ffi.turn_cancelled input.daemon input.session_id
+  })
+
+step_message : RunInput -> Ffi.LlmStepResult -> List Ffi.ToolCallData -> Ffi.MessageData
+let step_message input step logs =
+  ({
+    id = Ffi.new_id "step"
+    session_id = input.session_id
+    parent_id = ""
+    author = "assistant"
+    model = input.model
+    thinking = step.thinking
+    content = step.content
+    tool_calls = logs
+    created_at = ""
+  })
+
+type alias LoopState = { transcript : List Ffi.MessageData; acc : Acc }
+
+loop_step : RunInput -> Int -> LoopState ->{} AgentLoop.LoopStep LoopState TurnOutcome
+let loop_step input step_index state =
+  let with_tools = step_index < input.max_steps
+  let step =
+    Ffi.llm_step
+      input.daemon
+      input.session_id
+      input.assistant_id
+      input.provider
+      input.model
+      input.thinking
+      input.system_prompt
+      with_tools
+      state.transcript
+  let next = accumulate state.acc step
+  if step.cancelled then
+    AgentLoop.Done (Cancelled next)
+  else if step.message != "" then
+    AgentLoop.Done (Failed next step.message)
+  else if List.is_empty step.tool_calls || not with_tools then
+    AgentLoop.Done (Completed next)
+  else
+    let calls = run_calls input step.tool_calls
+    let next_acc =
+      ({
+        thinking = next.thinking
+        content = next.content
+        logs = List.append next.logs calls.logs
+        input_tokens = next.input_tokens
+        output_tokens = next.output_tokens
+      })
+    if calls.cancelled then
+      AgentLoop.Done (Cancelled next_acc)
+    else
+      AgentLoop.Continue
+        ({
+          transcript = List.append state.transcript [step_message input step calls.logs]
+          acc = next_acc
+        })
+
+run : RunInput ->{} TurnRun
+let run input =
+  let initial = {
+    thinking = ""
+    content = ""
+    logs = []
+    input_tokens = 0
+    output_tokens = 0
+  }
+  ({
+    outcome = AgentLoop.drive 0 (loop_step input) ({ transcript = input.history; acc = initial })
+  })
+
+thinking_for : Ffi.SessionData -> Ffi.ModelInfo -> String
+let thinking_for session info =
+  let requested =
+    match List.find (_.model == session.model) session.thinking_by_model with
+    | Some choice -> choice.mode
+    | None -> ""
+  Router.choose_thinking
+    ({
+      requested = requested
+      supported = info.thinking_modes
+      default = info.default_thinking
+      found = info.found
+    })
+
+arg_key : String -> String
+let arg_key tool = Policy.tool_detail_key tool |> Option.with_default ""
+
+slash : String -> Option Slash
+let slash content =
+  let text = String.trim content
+  let prefix = "/tool "
+  if String.starts_with prefix text then
+    let rest = String.trim (String.slice (String.length prefix) (String.length text) text)
+    let parts = String.split " " rest
+    let tool = Option.with_default "" (List.head parts)
+    let arg = String.trim (String.join " " (List.drop 1 parts))
+    let key = arg_key tool
+    Some ({ tool = tool; args = if key == "" then [] else [(key, arg)] })
+  else
+    None

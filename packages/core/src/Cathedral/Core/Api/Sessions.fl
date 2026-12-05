@@ -1,0 +1,264 @@
+/// /api/sessions: list, create, read, patch and delete. The router extracts
+/// `session_id`; model validation is Router, branch/fork rules are SessionTree.
+module Cathedral.Core.Api.Sessions exposing (handle_collection, handle_by_id, handle_messages)
+
+import Host
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Api.SessionTurn as TurnApi
+import Cathedral.Core.Config as Config
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Router as Router
+import Cathedral.Core.SessionTree as SessionTree
+
+type alias SessionsBody = { sessions : List Ffi.SessionData }
+  deriving Schema
+
+type alias MessagesBody = { messages : List Ffi.MessageData }
+  deriving Schema
+
+type alias DeletedBody = { deleted : String }
+  deriving Schema
+
+session_error : String -> Option Contract.HttpResponse
+let session_error message =
+  match Http.classify_error message with
+  | Http.Not_found -> Http.error_response 404 message
+  | Http.Internal -> Http.error_response 500 message
+
+with_title : Ffi.SessionData -> String -> Ffi.SessionData
+let with_title session title =
+  ({
+    id = session.id
+    workspace = session.workspace
+    title = title
+    provider = session.provider
+    model = session.model
+    thinking_by_model = session.thinking_by_model
+    active_head_id = session.active_head_id
+    created_at = session.created_at
+  })
+
+with_model : Ffi.SessionData -> String -> String -> Ffi.SessionData
+let with_model session provider model =
+  ({
+    id = session.id
+    workspace = session.workspace
+    title = session.title
+    provider = provider
+    model = model
+    thinking_by_model = session.thinking_by_model
+    active_head_id = session.active_head_id
+    created_at = session.created_at
+  })
+
+create_session : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let create_session daemon request =
+  if Http.valid request.body |> not then
+    Http.error_response 400 "invalid json"
+  else
+    let fields = Http.pairs (Ffi.json_object request.body)
+    let workspace =
+      String.trim (Option.with_default "" (Http.field Schema.string "workspace" fields))
+    let title = String.trim (Option.with_default "" (Http.field Schema.string "title" fields))
+    let provider =
+      Config.first_non_empty [
+        Ffi.get_setting daemon "default_chat_provider",
+        Ffi.get_setting daemon "default_provider",
+      ]
+    let model =
+      Config.first_non_empty [
+        Ffi.get_setting daemon "default_chat_model",
+        Ffi.get_setting daemon "default_model",
+      ]
+    let (provider, model) = if model == "" then ("", "") else (provider, model)
+    let session =
+      ({
+        id = Ffi.new_id "ses"
+        workspace = if workspace == "" then Ffi.workspace_name daemon else workspace
+        title = if title == "" then "Новая сессия" else title
+        provider = provider
+        model = model
+        thinking_by_model = []
+        active_head_id = ""
+        created_at = Ffi.now_rfc3339 ""
+      })
+    match Ffi.create_session daemon session with
+    | Err message -> Http.error_response 500 message
+    | Ok _ -> Http.json_response 201 Ffi.SessionData.schema session
+
+handle_collection : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle_collection daemon request =
+  match request.method with
+  | "GET" ->
+    match Ffi.list_sessions daemon with
+    | Err message -> Http.error_response 500 message
+    | Ok sessions -> Http.json_response 200 SessionsBody.schema ({ sessions = sessions })
+  | "POST" -> create_session daemon request
+  | _ -> Http.method_not_allowed
+
+patch_title :
+  Ffi.Daemon ->
+  String ->
+  List (String, String) ->
+  Ffi.SessionData ->
+  Result (Option Contract.HttpResponse) Ffi.SessionData
+let patch_title daemon session_id fields session =
+  match Http.field Schema.string "title" fields with
+  | None -> Ok session
+  | Some raw ->
+    let title = String.trim raw
+    if title == "" then
+      Err (Http.error_response 400 "title is required")
+    else
+      match Ffi.rename_session daemon session_id title with
+      | Err message -> Err (session_error message)
+      | Ok _ -> Ok (with_title session title)
+
+validate_target : Ffi.Daemon -> String -> String -> Result (Option Contract.HttpResponse) Unit
+let validate_target daemon provider model =
+  let info = Ffi.catalog_model_info daemon provider model
+  let check : Router.ModelCheck = {
+    provider = provider
+    model = model
+    found = info.found
+    context_limit = info.context_limit
+  }
+  let problem = Router.validate_model check
+  if problem != "" then Err (Http.error_response 400 problem) else Ok ()
+
+patch_model :
+  Ffi.Daemon ->
+  String ->
+  List (String, String) ->
+  Ffi.SessionData ->
+  Result (Option Contract.HttpResponse) Ffi.SessionData
+let patch_model daemon session_id fields session =
+  let provider_field = Http.field Schema.string "provider" fields
+  let model_field = Http.field Schema.string "model" fields
+  if Option.is_none provider_field && Option.is_none model_field then
+    Ok session
+  else
+    let provider = String.trim (Option.with_default session.provider provider_field)
+    let model = String.trim (Option.with_default session.model model_field)
+    let (provider, model) = if model == "" then ("", "") else (provider, model)
+    let validate = if model == "" then Ok () else validate_target daemon provider model
+    match validate with
+    | Err response -> Err response
+    | Ok _ ->
+      match Ffi.update_session_model daemon session_id provider model with
+      | Err message -> Err (session_error message)
+      | Ok _ -> Ok (with_model session provider model)
+
+set_thinking :
+  Ffi.Daemon ->
+  String ->
+  Ffi.SessionData ->
+  String ->
+  Result (Option Contract.HttpResponse) Ffi.SessionData
+let set_thinking daemon session_id session mode =
+  match Ffi.set_session_thinking daemon session_id session.model mode with
+  | Err message -> Err (session_error message)
+  | Ok _ -> Ok session
+
+patch_thinking :
+  Ffi.Daemon ->
+  String ->
+  List (String, String) ->
+  Ffi.SessionData ->
+  Result (Option Contract.HttpResponse) Ffi.SessionData
+let patch_thinking daemon session_id fields session =
+  match Http.field Schema.string "thinking" fields with
+  | None -> Ok session
+  | Some raw ->
+    if session.model == "" then
+      Ok session
+    else
+      let mode = String.trim raw
+      if mode == "" then
+        set_thinking daemon session_id session mode
+      else
+        let info = Ffi.catalog_model_info daemon session.provider session.model
+        if info.found |> not then
+          Err (Http.error_response 400 "model is not available")
+        else if List.contains mode info.thinking_modes |> not then
+          Err (Http.error_response 400 "thinking mode is not supported by this model")
+        else
+          set_thinking daemon session_id session mode
+
+reload :
+  Ffi.Daemon -> String -> Ffi.SessionData -> Result (Option Contract.HttpResponse) Ffi.SessionData
+let reload daemon session_id _ =
+  match Ffi.get_session daemon session_id with
+  | Err message -> Err (Http.error_response 404 message)
+  | Ok session -> Ok session
+
+apply_patches :
+  Ffi.Daemon -> String -> List (String, String) -> Ffi.SessionData -> Option Contract.HttpResponse
+let apply_patches daemon session_id fields session =
+  let patched =
+    Ok session
+    |> Result.bind (patch_title daemon session_id fields)
+    |> Result.bind (patch_model daemon session_id fields)
+    |> Result.bind (patch_thinking daemon session_id fields)
+    |> Result.bind (reload daemon session_id)
+  match patched with
+  | Err response -> response
+  | Ok updated -> Http.json_response 200 Ffi.SessionData.schema updated
+
+patch_session : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let patch_session daemon request session_id =
+  if Http.valid request.body |> not then
+    Http.error_response 400 "invalid json"
+  else
+    let fields = Http.pairs (Ffi.json_object request.body)
+    match Ffi.get_session daemon session_id with
+    | Err _ -> Http.error_response 404 "session not found"
+    | Ok session -> apply_patches daemon session_id fields session
+
+remove_session : Ffi.Daemon -> String -> Option Contract.HttpResponse
+let remove_session daemon session_id =
+  let _ = Ffi.cancel_subagents daemon session_id
+  let _ = Ffi.cancel_turn daemon session_id true
+  let _ = Ffi.delete_subagent_tasks daemon session_id
+  let _ = Ffi.close_acp_session daemon session_id false
+  match Ffi.delete_session daemon session_id with
+  | Err message -> session_error message
+  | Ok _ -> Http.json_response 200 DeletedBody.schema ({ deleted = session_id })
+
+handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_by_id daemon request session_id =
+  match request.method with
+  | "GET" ->
+    match Ffi.get_session daemon session_id with
+    | Err message -> session_error message
+    | Ok session -> Http.json_response 200 Ffi.SessionData.schema session
+  | "PATCH" -> patch_session daemon request session_id
+  | "DELETE" -> remove_session daemon session_id
+  | _ -> Http.method_not_allowed
+
+messages_body :
+  Ffi.Daemon -> Contract.HttpRequest -> Ffi.SessionData -> Option Contract.HttpResponse
+let messages_body daemon request session =
+  match Ffi.session_messages daemon session.id with
+  | Err message -> Http.error_response 500 message
+  | Ok all ->
+    let all_flag = Option.with_default "" (Http.param "all" (Http.pairs request.query_pairs))
+    let messages =
+      if all_flag == "1" || session.active_head_id == "" then
+        all
+      else
+        SessionTree.active_branch all session.active_head_id
+    Http.json_response 200 MessagesBody.schema ({ messages = messages })
+
+handle_messages :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{Host.Environment} Option Contract.HttpResponse
+let handle_messages daemon request session_id =
+  match request.method with
+  | "POST" -> TurnApi.handle daemon request session_id
+  | "GET" ->
+    match Ffi.get_session daemon session_id with
+    | Err message -> session_error message
+    | Ok session -> messages_body daemon request session
+  | _ -> Http.method_not_allowed

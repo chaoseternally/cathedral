@@ -1,0 +1,49 @@
+module SessionTreeTest
+
+import Cathedral.Core.SessionTree as SessionTree
+import Test exposing (expect, to)
+
+message : String -> String -> String -> SessionTree.MessageData
+let message id parent author =
+  ({
+    id = id
+    session_id = "ses_1"
+    parent_id = parent
+    author = author
+    model = ""
+    thinking = ""
+    content = id
+    tool_calls = []
+    created_at = "2026-01-01T00:00:00Z"
+  })
+
+all : List SessionTree.MessageData
+let all = [
+  message "a" "" "user",
+  message "b" "a" "assistant",
+  message "c" "b" "user",
+]
+
+suite "Cathedral.Core.SessionTree" {
+  test "a chain is root first" {
+    expect (List.map .id (SessionTree.chain_to all "c")) |> to.equal ["a", "b", "c"]
+  }
+
+  test "an empty head selects every message" {
+    expect (List.map .id (SessionTree.active_branch all "")) |> to.equal ["a", "b", "c"]
+  }
+
+  test "an unknown node yields no chain" {
+    expect (SessionTree.chain_to all "ghost") |> to.equal []
+  }
+
+  test "cloning remaps parents into the new session" {
+    let (cloned, ids) =
+      SessionTree.clone_messages (fun _ -> "fresh") "ses_fork" (SessionTree.chain_to all "c")
+    expect (List.length cloned) |> to.equal 3
+    expect (List.length ids) |> to.equal 3
+    expect (List.map .parent_id (List.drop 1 cloned)) |> to.equal ["fresh", "fresh"]
+    expect (List.all (_.session_id == "ses_fork") cloned) |> to.equal true
+    expect (List.map .content cloned) |> to.equal ["a", "b", "c"]
+  }
+}

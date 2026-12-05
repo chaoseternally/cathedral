@@ -1,0 +1,20 @@
+/// User-defined role rules: validation, generated id and the provider default.
+/// Persistence stays behind the FFI; this module is pure and tested directly.
+module Cathedral.Core.Roles exposing (prepare)
+
+import Cathedral.Core.Ffi as Ffi
+
+prepare : String -> Ffi.RoleData -> Result String Ffi.RoleData
+let prepare generated_id role =
+  if String.trim role.name == "" || String.trim role.model == "" then
+    Err "name and model are required"
+  else
+    Ok
+      ({
+        id = if role.id == "" then generated_id else role.id
+        name = role.name
+        provider = if role.provider == "" then "opencode-go" else role.provider
+        model = role.model
+        thinking = role.thinking
+        policy_overrides = role.policy_overrides
+      })

@@ -1,0 +1,68 @@
+/// /api/roles: list, create and delete user-defined roles. Ids, defaults and
+/// validation are Flick rules; SQLite persistence stays a primitive.
+module Cathedral.Core.Api.Roles exposing (handle, handle_by_id)
+
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Roles as Roles
+
+type alias RolesBody = { roles : List Ffi.RoleData }
+  deriving Schema
+
+type alias DeletedBody = { deleted : String }
+  deriving Schema
+
+decode_role : String -> Ffi.RoleData
+let decode_role body =
+  let fields = Http.pairs (Ffi.json_object body)
+  let overrides =
+    Option.with_default
+      []
+      (Http.field (Schema.list Ffi.RolePolicyOverride.schema) "policy_overrides" fields)
+  ({
+    id = Option.with_default "" (Http.field Schema.string "id" fields)
+    name = Option.with_default "" (Http.field Schema.string "name" fields)
+    provider = Option.with_default "" (Http.field Schema.string "provider" fields)
+    model = Option.with_default "" (Http.field Schema.string "model" fields)
+    thinking = Option.with_default "" (Http.field Schema.string "thinking" fields)
+    policy_overrides = overrides
+  })
+
+list_roles : Ffi.Daemon -> Option Contract.HttpResponse
+let list_roles daemon =
+  match Ffi.list_roles daemon with
+  | Err message -> Http.error_response 500 message
+  | Ok roles -> Http.json_response 200 RolesBody.schema ({ roles = roles })
+
+create_role : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let create_role daemon request =
+  if Http.valid request.body |> not then
+    Http.error_response 400 "invalid json"
+  else
+    match Roles.prepare (Ffi.new_id "role") (decode_role request.body) with
+    | Err message -> Http.error_response 400 message
+    | Ok role ->
+      match Ffi.upsert_role daemon role with
+      | Err message -> Http.error_response 500 message
+      | Ok _ -> Http.json_response 201 Ffi.RoleData.schema role
+
+handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle daemon request =
+  match request.method with
+  | "GET" -> list_roles daemon
+  | "POST" -> create_role daemon request
+  | _ -> Http.method_not_allowed
+
+handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_by_id daemon request id =
+  match request.method with
+  | "DELETE" ->
+    if id == "" then
+      Http.error_response 404 "not found"
+    else
+      match Ffi.delete_role daemon id with
+      | Err message -> Http.error_response 500 message
+      | Ok _ -> Http.json_response 200 DeletedBody.schema ({ deleted = id })
+  | _ -> Http.method_not_allowed

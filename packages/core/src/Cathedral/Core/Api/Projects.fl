@@ -1,0 +1,86 @@
+/// /api/projects and /api/projects/:id/layout. Path canonicalization and
+/// SQLite stay primitives; JSON/layout validation lives here.
+module Cathedral.Core.Api.Projects exposing (
+  handle,
+  handle_open,
+  handle_by_id,
+  handle_layout,
+)
+
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+
+type alias ProjectsBody = { projects : List Ffi.ProjectData }
+  deriving Schema
+
+type alias DeletedBody = { deleted : String }
+  deriving Schema
+
+type alias LayoutBody = { saved : String; size : Int }
+  deriving Schema
+
+handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle daemon request =
+  match request.method with
+  | "GET" ->
+    match Ffi.list_projects daemon with
+    | Err message -> Http.error_response 500 message
+    | Ok projects -> Http.json_response 200 ProjectsBody.schema ({ projects = projects })
+  | _ -> Http.method_not_allowed
+
+handle_open : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle_open daemon request =
+  match request.method with
+  | "POST" ->
+    if Http.valid request.body |> not then
+      Http.error_response 400 "invalid json body"
+    else
+      let fields = Http.pairs (Ffi.json_object request.body)
+      let path = Option.with_default "" (Http.field Schema.string "path" fields)
+      match Ffi.open_project daemon path with
+      | Err message -> Http.error_response 400 message
+      | Ok project -> Http.json_response 200 Ffi.ProjectData.schema project
+  | _ -> Http.method_not_allowed
+
+save_layout : Ffi.Daemon -> String -> String -> Option Contract.HttpResponse
+let save_layout daemon id raw =
+  if raw != "" && Http.valid raw |> not then
+    Http.error_response 400 "layout must be valid JSON"
+  else if Http.byte_length raw > 512 * 1024 then
+    Http.error_response 400 "layout is too large"
+  else
+    match Ffi.save_project_layout daemon id raw with
+    | Err message ->
+      match Http.classify_error message with
+      | Http.Not_found -> Http.error_response 404 "project not found"
+      | Http.Internal -> Http.error_response 500 message
+    | Ok _ -> Http.json_response 200 LayoutBody.schema ({ saved = id; size = Http.byte_length raw })
+
+handle_layout : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_layout daemon request id =
+  match request.method with
+  | "PUT" ->
+    if Http.valid request.body |> not then
+      Http.error_response 400 "invalid json body"
+    else
+      let fields = Http.pairs (Ffi.json_object request.body)
+      let provided =
+        String.trim (Option.with_default "" (Http.field Schema.string "layout_json" fields))
+      let raw =
+        if provided != "" then provided else Option.with_default "" (Http.raw_field "layout" fields)
+      save_layout daemon id raw
+  | _ -> Http.method_not_allowed
+
+handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_by_id daemon request id =
+  match request.method with
+  | "DELETE" ->
+    match Ffi.delete_project daemon id with
+    | Err message ->
+      match Http.classify_error message with
+      | Http.Not_found -> Http.error_response 404 "project not found"
+      | Http.Internal -> Http.error_response 500 message
+    | Ok _ -> Http.json_response 200 DeletedBody.schema ({ deleted = id })
+  | _ -> None

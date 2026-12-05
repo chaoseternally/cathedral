@@ -1,0 +1,84 @@
+/// /api/sessions/:id/context and /compact. The router supplies the session
+/// id; the Context Inspector arithmetic is Cathedral.Core.Context.
+module Cathedral.Core.Api.SessionContext exposing (handle_context, handle_compact)
+
+import Host
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Api.Context as ContextApi
+import Cathedral.Core.Context as Context
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+
+type alias CompactStartBody = { status : String; session_id : String }
+  deriving Schema
+
+last_model : List Context.ContextMessage -> String
+let last_model messages =
+  messages
+  |> List.find_last (_.model != "")
+  |> Option.map .model
+  |> Option.with_default ""
+
+target : Context.SessionContextData -> String -> String -> (String, String)
+let target data provider model =
+  if String.trim model != "" then
+    (provider, model)
+  else
+    (data.provider, if data.model != "" then data.model else last_model data.messages)
+
+session_status : String -> Int
+let session_status message =
+  match Http.classify_error message with
+  | Http.Not_found -> 404
+  | Http.Internal -> 500
+
+compact_status : String -> Int
+let compact_status message =
+  match Http.classify_error message with
+  | Http.Not_found -> 404
+  | Http.Internal -> 409
+
+handle_context :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{Host.Environment} Option Contract.HttpResponse
+let handle_context daemon request session_id =
+  match request.method with
+  | "GET" ->
+    match Ffi.session_context_data daemon session_id with
+    | Err message -> Http.error_response (session_status message) message
+    | Ok data ->
+      let params = Http.pairs request.query_pairs
+      let provider = String.trim (Option.with_default "" (Http.param "provider" params))
+      let model = String.trim (Option.with_default "" (Http.param "model" params))
+      let draft = Option.with_default "" (Http.param "draft" params)
+      let (target_provider, target_model) = target data provider model
+      let config = ContextApi.load_config daemon
+      let model_limit = Ffi.model_context_limit daemon target_provider target_model
+      let snapshot =
+        Context.snapshot
+          ({
+            data = data
+            config = config
+            model_limit = model_limit
+            provider = target_provider
+            model = target_model
+            draft = draft
+          })
+      Http.json_response 200 Context.ContextSnapshot.schema snapshot
+  | _ -> Http.method_not_allowed
+
+handle_compact : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_compact daemon request session_id =
+  match request.method with
+  | "POST" ->
+    let fields = Http.pairs (Ffi.json_object request.body)
+    let provider = Option.with_default "" (Http.field Schema.string "provider" fields)
+    let model = Option.with_default "" (Http.field Schema.string "model" fields)
+    match Ffi.start_compaction daemon session_id provider model with
+    | Ok _ ->
+      Http.json_response
+        202
+        CompactStartBody.schema
+        ({ status = "started"; session_id = session_id })
+    | Err message -> Http.error_response (compact_status message) message
+  | _ -> Http.method_not_allowed

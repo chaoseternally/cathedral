@@ -1,0 +1,121 @@
+/// The single HTTP entry point: the Go transport calls `handle_http` for every
+/// request. This module is the route table: it splits the path once and hands
+/// each `Cathedral.Core.Api.*` module the parameters extracted in the pattern.
+module Cathedral.Core.Server exposing (handle_http)
+
+import Host
+import Cathedral.Contract as Contract
+import Cathedral.Core.Api.Approvals as ApprovalsApi
+import Cathedral.Core.Api.Config as ConfigApi
+import Cathedral.Core.Api.Context as ContextApi
+import Cathedral.Core.Api.Crons as CronsApi
+import Cathedral.Core.Api.Fs as FsApi
+import Cathedral.Core.Api.Health as HealthApi
+import Cathedral.Core.Api.Mcp as McpApi
+import Cathedral.Core.Api.Models as ModelsApi
+import Cathedral.Core.Api.ProjectGit as ProjectGitApi
+import Cathedral.Core.Api.Projects as ProjectsApi
+import Cathedral.Core.Api.Providers as ProvidersApi
+import Cathedral.Core.Api.Roles as RolesApi
+import Cathedral.Core.Api.SessionBranches as SessionBranchesApi
+import Cathedral.Core.Api.SessionContext as SessionContextApi
+import Cathedral.Core.Api.SessionFork as SessionForkApi
+import Cathedral.Core.Api.Sessions as SessionsApi
+import Cathedral.Core.Api.Settings as SettingsApi
+import Cathedral.Core.Api.Skills as SkillsApi
+import Cathedral.Core.Api.Subagents as SubagentsApi
+import Cathedral.Core.Api.TerminalConfig as TerminalConfigApi
+import Cathedral.Core.Api.Tools as ToolsApi
+import Cathedral.Core.Api.Workspace as WorkspaceApi
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+
+handle_http : Ffi.Daemon -> Contract.HttpRequest ->{Host.Environment} Option Contract.HttpResponse
+let handle_http daemon request =
+  match String.split "/" request.path with
+  | ["", "api", "sessions"] -> SessionsApi.handle_collection daemon request
+  | ["", "api", "sessions", ""] -> Http.error_response 404 "not found"
+  | ["", "api", "sessions", session_id] -> SessionsApi.handle_by_id daemon request session_id
+  | ["", "api", "sessions", session_id, action] -> sessions_action daemon request session_id action
+  | segments -> route_api daemon request segments
+
+sessions_action :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->
+  String ->{Host.Environment}
+  Option Contract.HttpResponse
+let sessions_action daemon request session_id action =
+  match action with
+  | "messages" -> SessionsApi.handle_messages daemon request session_id
+  | "context" -> SessionContextApi.handle_context daemon request session_id
+  | "compact" -> SessionContextApi.handle_compact daemon request session_id
+  | "branches" -> SessionBranchesApi.handle_branches daemon request session_id
+  | "branch" -> SessionBranchesApi.handle_branch daemon request session_id
+  | "cancel" -> SessionBranchesApi.handle_cancel daemon request session_id
+  | "fork" -> SessionForkApi.handle daemon request session_id
+  | _ -> None
+
+/// Every non-session route, matched on the segments after the leading slash.
+route_api :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  List String ->{Host.Environment}
+  Option Contract.HttpResponse
+let route_api daemon request segments =
+  match segments with
+  | ["", "api", "health"] -> HealthApi.handle daemon request
+  | ["", "api", "models"] -> ModelsApi.handle daemon request
+  | ["", "api", "settings"] -> SettingsApi.handle_setting daemon request
+  | ["", "api", "settings", "default-model"] -> SettingsApi.handle daemon request
+  | ["", "api", "settings", "terminal-config"] -> TerminalConfigApi.handle daemon request
+  | ["", "api", "roles"] -> RolesApi.handle daemon request
+  | ["", "api", "roles", role_id] -> RolesApi.handle_by_id daemon request role_id
+  | ["", "api", "config", "export"] -> ConfigApi.handle_export daemon request
+  | ["", "api", "config", "import"] -> ConfigApi.handle_import daemon request
+  | ["", "api", "context", "config"] -> ContextApi.handle daemon request
+  | ["", "api", "projects"] -> ProjectsApi.handle daemon request
+  | ["", "api", "projects", "open"] -> ProjectsApi.handle_open daemon request
+  | ["", "api", "projects", project_id] -> ProjectsApi.handle_by_id daemon request project_id
+  | ["", "api", "projects", project_id, "layout"] ->
+    ProjectsApi.handle_layout daemon request project_id
+  | ["", "api", "projects", project_id, "file"] ->
+    ProjectGitApi.handle_file daemon request project_id
+  | ["", "api", "projects", project_id, "git", action] ->
+    project_git_action daemon request project_id action
+  | ["", "api", "approvals"] -> ApprovalsApi.handle_list daemon request
+  | ["", "api", "approvals", approval_id] -> ApprovalsApi.handle_resolve daemon request approval_id
+  | ["", "api", "tools", "run"] -> ToolsApi.handle daemon request
+  | ["", "api", "subagents"] -> SubagentsApi.handle_collection daemon request
+  | ["", "api", "subagents", task_id] -> SubagentsApi.handle_task daemon request task_id
+  | ["", "api", "subagents", task_id, "cancel"] -> SubagentsApi.handle_cancel daemon request task_id
+  | ["", "api", "skills"] -> SkillsApi.handle_collection daemon request
+  | ["", "api", "skills", skill_name] -> SkillsApi.handle_by_name daemon request skill_name
+  | ["", "api", "mcp"] -> McpApi.handle daemon request
+  | ["", "api", "mcp", server_id] -> McpApi.handle_by_id daemon request server_id
+  | ["", "api", "mcp", server_id, "tools"] -> McpApi.handle_tools daemon request server_id
+  | ["", "api", "crons"] -> CronsApi.handle daemon request
+  | ["", "api", "crons", cron_id] -> CronsApi.handle_by_id daemon request cron_id
+  | ["", "api", "fs", "dirs"] -> FsApi.handle daemon request
+  | ["", "api", "workspace", "files"] -> WorkspaceApi.handle_files daemon request
+  | ["", "api", "workspace", "tree"] -> WorkspaceApi.handle_tree daemon request
+  | ["", "api", "workspace", "file"] -> WorkspaceApi.handle_file daemon request
+  | ["", "api", "workspace", "git"] -> WorkspaceApi.handle_git daemon request
+  | ["", "api", "workspace", "diff"] -> WorkspaceApi.handle_diff daemon request
+  | ["", "api", "providers"] -> ProvidersApi.handle daemon request
+  | ["", "api", "providers", "codex", "oauth", "start"] ->
+    ProvidersApi.handle_codex_oauth_start daemon request
+  | ["", "api", "providers", provider_id, "secret"] ->
+    ProvidersApi.handle_secret daemon request provider_id
+  | _ -> None
+
+project_git_action :
+  Ffi.Daemon -> Contract.HttpRequest -> String -> String -> Option Contract.HttpResponse
+let project_git_action daemon request project_id action =
+  match action with
+  | "status" -> ProjectGitApi.handle_status daemon request project_id
+  | "diff" -> ProjectGitApi.handle_diff daemon request project_id
+  | "commit" -> ProjectGitApi.handle_commit daemon request project_id
+  | "stage" -> ProjectGitApi.handle_index daemon request project_id ProjectGitApi.Stage
+  | "unstage" -> ProjectGitApi.handle_index daemon request project_id ProjectGitApi.Unstage
+  | _ -> None

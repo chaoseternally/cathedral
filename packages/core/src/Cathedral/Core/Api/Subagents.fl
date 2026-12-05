@@ -1,0 +1,122 @@
+/// /api/subagents: list, spawn, read and cancel. Role lookup and model
+/// validation happen here; the primitive persists and launches the run.
+module Cathedral.Core.Api.Subagents exposing (handle_collection, handle_task, handle_cancel)
+
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Router as Router
+import Cathedral.Core.Subagents as Subagents
+
+type alias TasksBody = { tasks : List Ffi.SubagentTaskData }
+  deriving Schema
+
+type alias CancelBody = { cancelled : String; status : String }
+  deriving Schema
+
+handle_collection : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle_collection daemon request =
+  match request.method with
+  | "GET" ->
+    let session_id =
+      Option.with_default "" (Http.param "session_id" (Http.pairs request.query_pairs))
+    match Ffi.list_subagent_tasks daemon session_id 200 with
+    | Err message -> Http.error_response 500 message
+    | Ok tasks -> Http.json_response 200 TasksBody.schema ({ tasks = tasks })
+  | "POST" -> spawn daemon request
+  | _ -> Http.method_not_allowed
+
+spawn : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let spawn daemon request =
+  let fields = Http.pairs (Ffi.json_object request.body)
+  let prompt = String.trim (Option.with_default "" (Http.field Schema.string "prompt" fields))
+  let session_id =
+    String.trim (Option.with_default "" (Http.field Schema.string "session_id" fields))
+  let role_key = String.trim (Option.with_default "" (Http.field Schema.string "role_id" fields))
+  if prompt == "" then
+    Http.error_response 400 "prompt is required"
+  else if session_id == "" then
+    Http.error_response 400 "session_id is required"
+  else
+    match Ffi.list_roles daemon with
+    | Err message -> Http.error_response 400 message
+    | Ok roles ->
+      match Subagents.find_role roles role_key with
+      | Err message -> Http.error_response 400 message
+      | Ok role -> start daemon session_id prompt role
+
+start : Ffi.Daemon -> String -> String -> Subagents.RoleData -> Option Contract.HttpResponse
+let start daemon session_id prompt role =
+  let info = Ffi.catalog_model_info daemon role.provider role.model
+  let check : Router.ModelCheck = {
+    provider = role.provider
+    model = role.model
+    found = info.found
+    context_limit = info.context_limit
+  }
+  let problem = Router.validate_model check
+  if problem != "" then
+    Http.error_response 400 "role \"\{role.name}\" has an invalid model: \{problem}"
+  else
+    let thinking =
+      Router.role_thinking
+        ({
+          provider = role.provider
+          model = role.model
+          requested = role.thinking
+          supported = info.thinking_modes
+          default = info.default_thinking
+          found = info.found
+        })
+    if thinking.ok |> not then
+      Http.error_response 400 thinking.message
+    else
+      let snapshot =
+        ({
+          id = role.id
+          name = role.name
+          provider = role.provider
+          model = role.model
+          thinking = thinking.mode
+          policy_overrides = role.policy_overrides
+        })
+      let record =
+        ({
+          id = Ffi.new_id "sub"
+          session_id = session_id
+          role_snapshot = snapshot
+          prompt = prompt
+          status = "running"
+          result_text = ""
+          error_text = ""
+          created_at = Ffi.now_rfc3339 ""
+          finished_at = ""
+        })
+      match Ffi.launch_subagent daemon record with
+      | Err message -> Http.error_response 400 message
+      | Ok created -> Http.json_response 201 Ffi.SubagentTaskData.schema created
+
+handle_task : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_task daemon request id =
+  match request.method with
+  | "GET" ->
+    match Ffi.get_subagent_task daemon id with
+    | Err _ -> Http.error_response 404 "task not found"
+    | Ok record -> Http.json_response 200 Ffi.SubagentTaskData.schema record
+  | _ -> Http.method_not_allowed
+
+handle_cancel : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_cancel daemon request id =
+  match request.method with
+  | "POST" -> cancel daemon id
+  | _ -> Http.method_not_allowed
+
+cancel : Ffi.Daemon -> String -> Option Contract.HttpResponse
+let cancel daemon id =
+  match Ffi.get_subagent_task daemon id with
+  | Err _ -> Http.error_response 404 "task not found"
+  | Ok record ->
+    match Ffi.cancel_subagent daemon record.session_id id with
+    | Err message -> Http.error_response 400 message
+    | Ok status -> Http.json_response 200 CancelBody.schema ({ cancelled = id; status = status })

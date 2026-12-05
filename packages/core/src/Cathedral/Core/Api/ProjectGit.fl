@@ -1,0 +1,261 @@
+/// /api/projects/:id/{file,git/*}: path, scope and commit rules live here.
+/// File reading, porcelain parsing and the unified diff stay primitives.
+module Cathedral.Core.Api.ProjectGit exposing (
+  IndexAction(..),
+  diff_scope,
+  handle_file,
+  handle_status,
+  handle_diff,
+  handle_index,
+  handle_commit,
+)
+
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+
+type alias StatusBody = {
+  root : String
+  is_git : Bool
+  head : String
+  staged : List Ffi.GitFileChange
+  unstaged : List Ffi.GitFileChange
+} deriving Schema
+
+type alias DiffBody = {
+  root : String
+  is_git : Bool
+  diff_scope : String
+  truncated : Bool
+  files : List Ffi.DiffFile
+} deriving Schema
+
+type alias IndexBody = {
+  path : String
+  action : String
+  head : String
+  staged : List Ffi.GitFileChange
+  unstaged : List Ffi.GitFileChange
+} deriving Schema
+
+/// The two index operations exposed by POST /git/{stage,unstage}.
+type IndexAction = Stage | Unstage
+
+index_action_name : IndexAction -> String
+let index_action_name action =
+  match action with
+  | Stage -> "stage"
+  | Unstage -> "unstage"
+
+root_of :
+  Ffi.Daemon -> String -> (String -> Option Contract.HttpResponse) -> Option Contract.HttpResponse
+let root_of daemon id handler =
+  match Ffi.project_root daemon id with
+  | Err message -> Http.error_response 404 message
+  | Ok root -> handler root
+
+file_error : String -> Option Contract.HttpResponse
+let file_error message =
+  let prefix = "not_found:"
+  match Http.classify_error message with
+  | Http.Not_found ->
+    if String.starts_with prefix message then
+      Http.error_response 404 (String.slice (String.length prefix) (String.length message) message)
+    else
+      Http.error_response 400 message
+  | Http.Internal -> Http.error_response 400 message
+
+handle_file : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_file daemon request id =
+  match request.method with
+  | "GET" ->
+    root_of daemon id (fun root ->
+      match Ffi.read_project_file root (Http.query_param "path" request) with
+      | Err message -> file_error message
+      | Ok view -> Http.json_response 200 Ffi.ProjectFileView.schema view
+    )
+  | _ -> Http.method_not_allowed
+
+empty_status : String -> Option Contract.HttpResponse
+let empty_status root =
+  Http.json_response
+    200
+    StatusBody.schema
+    ({ root = root; is_git = false; head = ""; staged = []; unstaged = [] })
+
+handle_status : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_status daemon request id =
+  match request.method with
+  | "GET" ->
+    root_of daemon id (fun root ->
+      if Ffi.is_git_repo root |> not then
+        empty_status root
+      else
+        match Ffi.git_status root with
+        | Err message -> Http.error_response 500 message
+        | Ok status ->
+          Http.json_response
+            200
+            StatusBody.schema
+            ({
+              root = root
+              is_git = true
+              head = status.head
+              staged = status.staged
+              unstaged = status.unstaged
+            })
+    )
+  | _ -> Http.method_not_allowed
+
+/// The three wire scopes accepted by GET /git/diff.
+untagged type DiffScope = Staged = "staged" | Unstaged = "unstaged" | All = "all"
+  deriving Eq, Show
+
+diff_scope : Contract.HttpRequest -> Result String String
+let diff_scope request =
+  let raw = String.trim (Http.query_param "scope" request)
+  if raw == "" then
+    Ok (DiffScope.value Unstaged)
+  else
+    match DiffScope.parse raw with
+    | Ok chosen -> Ok (DiffScope.value chosen)
+    | Err _ -> Err "scope must be staged, unstaged or all"
+
+diff_path : String -> Contract.HttpRequest -> Result String String
+let diff_path root request =
+  let clean = Ffi.normalize_path (String.trim (Http.query_param "path" request))
+  let rel = if clean == "." then "" else clean
+  if rel == "" then
+    Ok ""
+  else
+    match Ffi.resolve_workspace_path root rel with
+    | Ok _ -> Ok rel
+    | Err _ -> Err "path escapes workspace"
+
+empty_diff : String -> String -> Option Contract.HttpResponse
+let empty_diff root mode =
+  Http.json_response
+    200
+    DiffBody.schema
+    ({ root = root; is_git = false; diff_scope = mode; truncated = false; files = [] })
+
+diff_response : String -> String -> String -> Option Contract.HttpResponse
+let diff_response root mode rel =
+  if Ffi.is_git_repo root |> not then
+    empty_diff root mode
+  else
+    match Ffi.project_diff root mode rel with
+    | Err message -> Http.error_response 500 message
+    | Ok result ->
+      Http.json_response
+        200
+        DiffBody.schema
+        ({
+          root = root
+          is_git = true
+          diff_scope = mode
+          truncated = result.truncated
+          files = result.files
+        })
+
+handle_diff : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_diff daemon request id =
+  match request.method with
+  | "GET" ->
+    root_of daemon id (fun root ->
+      match diff_scope request with
+      | Err message -> Http.error_response 400 message
+      | Ok mode ->
+        match diff_path root request with
+        | Err message -> Http.error_response 400 message
+        | Ok rel -> diff_response root mode rel
+    )
+  | _ -> Http.method_not_allowed
+
+index_path : String -> List (String, String) -> Result String String
+let index_path root fields =
+  let raw = String.trim (Option.with_default "" (Http.field Schema.string "path" fields))
+  let rel = Ffi.normalize_path raw
+  if rel == "" || rel == "." then
+    Err "path is required"
+  else
+    match Ffi.resolve_workspace_path root rel with
+    | Ok _ -> Ok rel
+    | Err _ -> Err "path escapes workspace"
+
+index_response : String -> IndexAction -> String -> Option Contract.HttpResponse
+let index_response root action rel =
+  match Ffi.git_index root (index_action_name action) rel with
+  | Err message -> Http.error_response 400 message
+  | Ok _ ->
+    match Ffi.git_status root with
+    | Err message -> Http.error_response 500 message
+    | Ok status ->
+      Http.json_response
+        200
+        IndexBody.schema
+        ({
+          path = rel
+          action = index_action_name action
+          head = status.head
+          staged = status.staged
+          unstaged = status.unstaged
+        })
+
+index_at_root : String -> Contract.HttpRequest -> IndexAction -> Option Contract.HttpResponse
+let index_at_root root request action =
+  if Ffi.is_git_repo root |> not then
+    Http.error_response 400 "project is not a git repository"
+  else
+    match Http.require_json_fields request |> Result.map_err (fun _ -> "invalid json body") with
+    | Err message -> Http.error_response 400 message
+    | Ok fields ->
+      match index_path root fields with
+      | Err message -> Http.error_response 400 message
+      | Ok rel -> index_response root action rel
+
+handle_index :
+  Ffi.Daemon -> Contract.HttpRequest -> String -> IndexAction -> Option Contract.HttpResponse
+let handle_index daemon request id action =
+  match request.method with
+  | "POST" -> root_of daemon id (index_at_root _ request action)
+  | _ -> Http.method_not_allowed
+
+commit_message : Contract.HttpRequest -> Result String String
+let commit_message request =
+  Http.require_json_fields request
+  |> Result.map_err (fun _ -> "invalid json body")
+  |> Result.bind (fun fields ->
+    match Http.field Schema.string "message" fields with
+    | Some message ->
+      if String.trim message == "" then Err "commit message is required" else Ok message
+    | None -> Err "commit message is required"
+  )
+
+commit_after : String -> String -> Option Contract.HttpResponse
+let commit_after root message =
+  match Ffi.git_status root with
+  | Err message -> Http.error_response 500 message
+  | Ok status ->
+    if List.is_empty status.staged then
+      Http.error_response 400 "nothing staged"
+    else
+      match Ffi.git_commit root message with
+      | Err message -> Http.error_response 400 message
+      | Ok result -> Http.json_response 200 Ffi.CommitResult.schema result
+
+commit_at_root : String -> Contract.HttpRequest -> Option Contract.HttpResponse
+let commit_at_root root request =
+  if Ffi.is_git_repo root |> not then
+    Http.error_response 400 "project is not a git repository"
+  else
+    match commit_message request with
+    | Err message -> Http.error_response 400 message
+    | Ok message -> commit_after root message
+
+handle_commit : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_commit daemon request id =
+  match request.method with
+  | "POST" -> root_of daemon id (commit_at_root _ request)
+  | _ -> Http.method_not_allowed

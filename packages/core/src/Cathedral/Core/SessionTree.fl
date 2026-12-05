@@ -1,0 +1,56 @@
+/// Pure session-tree rules: active branch, fork chain and message cloning.
+/// The transport only supplies rows; ids and parent links are decided here.
+module Cathedral.Core.SessionTree exposing (MessageData, active_branch, chain_to, clone_messages)
+
+import Cathedral.Core.Chain as Chain
+import Cathedral.Core.Ffi as Ffi
+
+/// The row shape as exposed by the FFI, re-exported so callers depend on the
+/// tree module rather than on the transport bindings.
+type alias MessageData = Ffi.MessageData
+
+chain_to : List Ffi.MessageData -> String -> List Ffi.MessageData
+let chain_to all target = Chain.chain .id .parent_id all target
+
+active_branch : List Ffi.MessageData -> String -> List Ffi.MessageData
+let active_branch all head = if head == "" then all else chain_to all head
+
+type alias CloneState = { messages : List Ffi.MessageData; ids : List (String, String) }
+
+clone_one : (String -> String) -> String -> CloneState -> Ffi.MessageData -> CloneState
+let clone_one next_id forked_id state old =
+  let new_id = next_id "msg"
+  let parent =
+    if old.parent_id == "" then
+      ""
+    else
+      match List.find (fun (old_id, _) -> old_id == old.parent_id) state.ids with
+      | Some (_, mapped) -> mapped
+      | None -> ""
+  ({
+    messages =
+      List.append state.messages [
+        ({
+          id = new_id
+          session_id = forked_id
+          parent_id = parent
+          author = old.author
+          model = old.model
+          thinking = old.thinking
+          content = old.content
+          tool_calls = old.tool_calls
+          created_at = old.created_at
+        }),
+      ]
+    ids = List.append state.ids [(old.id, new_id)]
+  })
+
+/// Clones a root..head chain: fresh ids, remapped parents, same content.
+clone_messages :
+  (String -> String) ->
+  String ->
+  List Ffi.MessageData ->
+  (List Ffi.MessageData, List (String, String))
+let clone_messages next_id forked_id chain =
+  let state = List.fold_left (clone_one next_id forked_id) ({ messages = []; ids = [] }) chain
+  (state.messages, state.ids)

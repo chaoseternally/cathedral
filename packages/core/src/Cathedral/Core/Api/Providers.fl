@@ -1,0 +1,139 @@
+/// /api/providers: status, secret removal and the Codex OAuth start. Env/vault
+/// precedence and masking are Flick; crypto and PATH checks are primitives.
+module Cathedral.Core.Api.Providers exposing (handle, handle_codex_oauth_start, handle_secret)
+
+import Host
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Config as Config
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Providers as Providers
+
+type alias ProviderData = {
+  id : String
+  name : String
+  subtitle : String
+  configured : Bool
+  source : String
+  masked_hint : String
+  base_url : String
+} deriving Schema
+
+type alias ProvidersBody = {
+  fake_llm : Bool
+  encrypted : Bool
+  providers : List ProviderData
+} deriving Schema
+
+type alias ClearedBody = { cleared : String }
+  deriving Schema
+
+type alias AuthBody = { auth_url : String }
+  deriving Schema
+
+provider_rows : Ffi.Daemon ->{Host.Environment} List ProviderData
+let provider_rows daemon =
+  let (oc_source, oc_hint) =
+    Providers.secret_source
+      (Host.Environment.env "OPENCODE_GO_API_KEY")
+      (Ffi.get_setting daemon "opencode_go_api_key")
+  let (cx_source, cx_hint) =
+    Providers.secret_source
+      (Host.Environment.env "OPENAI_CODEX_ACCESS_TOKEN")
+      (Ffi.get_setting daemon "codex_access_token")
+  let opencode_base =
+    Config.first_non_empty [
+      Host.Environment.env "OPENCODE_GO_BASE_URL",
+      Some
+        (String.replace_all
+          "https://api.opencode.ai/v1"
+          "https://opencode.ai/zen/go/v1"
+          (Option.with_default "" (Ffi.get_setting daemon "opencode_go_base_url"))),
+      Some "https://opencode.ai/zen/go/v1",
+    ]
+  let codex_base =
+    Config.first_non_empty [
+      Host.Environment.env "OPENAI_CODEX_BASE_URL",
+      Ffi.get_setting daemon "codex_base_url",
+      Some "https://api.openai.com/v1",
+    ]
+  let agy = Ffi.command_available "agy"
+  [
+    ({
+      id = "opencode-go"
+      name = "OpenCode Go"
+      subtitle = "OpenAI-compatible API (ключ)"
+      configured = oc_source != "none"
+      source = oc_source
+      masked_hint = oc_hint
+      base_url = opencode_base
+    }),
+    ({
+      id = "openai-codex"
+      name = "OpenAI Codex"
+      subtitle = "OAuth 2.0 / PKCE подписка"
+      configured = cx_source != "none"
+      source = cx_source
+      masked_hint = cx_hint
+      base_url = codex_base
+    }),
+    ({
+      id = "agy-acp"
+      name = "Antigravity CLI"
+      subtitle = "Gemini / Claude через локальный agy acp"
+      configured = agy
+      source = if agy then "cli" else "none"
+      masked_hint = ""
+      base_url = ""
+    }),
+  ]
+
+fake_provider : ProviderData
+let fake_provider =
+  ({
+    id = "fake"
+    name = "Deterministic Fake LLM"
+    subtitle = "Локальный sandbox-провайдер"
+    configured = true
+    source = "sandbox"
+    masked_hint = ""
+    base_url = ""
+  })
+
+handle : Ffi.Daemon -> Contract.HttpRequest ->{Host.Environment} Option Contract.HttpResponse
+let handle daemon _ =
+  let fake = Ffi.is_fake daemon
+  let rows = provider_rows daemon
+  let all = if fake then List.append rows [fake_provider] else rows
+  Http.json_response
+    200
+    ProvidersBody.schema
+    ({ fake_llm = fake; encrypted = true; providers = all })
+
+handle_codex_oauth_start :
+  Ffi.Daemon -> Contract.HttpRequest ->{Host.Environment} Option Contract.HttpResponse
+let handle_codex_oauth_start daemon request =
+  match request.method with
+  | "POST" -> Http.json_response 200 AuthBody.schema ({ auth_url = Ffi.codex_oauth_start daemon })
+  | _ -> Http.method_not_allowed
+
+handle_secret : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_secret daemon request id =
+  match request.method with
+  | "DELETE" -> clear_secret daemon id
+  | _ -> Http.method_not_allowed
+
+clear_secret : Ffi.Daemon -> String -> Option Contract.HttpResponse
+let clear_secret daemon id =
+  match id with
+  | "opencode-go" ->
+    let _ = Ffi.delete_setting daemon "opencode_go_api_key"
+    let _ = Ffi.invalidate_model_cache daemon
+    Http.json_response 200 ClearedBody.schema ({ cleared = id })
+  | "openai-codex" ->
+    let _ = Ffi.delete_setting daemon "codex_access_token"
+    let _ = Ffi.delete_setting daemon "codex_refresh_token"
+    let _ = Ffi.invalidate_model_cache daemon
+    Http.json_response 200 ClearedBody.schema ({ cleared = id })
+  | _ -> Http.error_response 400 "unknown provider"

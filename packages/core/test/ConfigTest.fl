@@ -1,0 +1,38 @@
+module ConfigTest
+
+import Cathedral.Core.Config as Config
+import Test exposing (expect, to)
+
+suite "Cathedral.Core.Config" {
+  test "classifies vault keys as secrets" {
+    expect (Config.is_secret_key "opencode_go_api_key") |> to.be_true
+    expect (Config.is_secret_key "client_secret") |> to.be_true
+    expect (Config.is_secret_key "codex_pkce_verifier") |> to.be_true
+    expect (Config.is_secret_key "theme") |> to.equal false
+  }
+
+  test "splits public settings from secrets" {
+    let split = Config.split_settings [("theme", "muted"), ("opencode_go_api_key", "x")]
+    expect (List.length split.public) |> to.equal 1
+    expect (List.length split.secrets) |> to.equal 1
+    expect (List.head split.secrets) |> to.equal (Some ("opencode_go_api_key", "x"))
+  }
+
+  test "the chat default wins over the legacy default" {
+    let settings = [("default_model", "legacy"), ("default_chat_model", "chat")]
+    expect (Config.export_default_model settings) |> to.equal "chat"
+  }
+
+  test "the legacy default is the fallback" {
+    expect (Config.export_default_model [("default_model", "legacy")]) |> to.equal "legacy"
+  }
+
+  test "theme defaults to blooming-dark" {
+    expect (Config.export_theme []) |> to.equal "blooming-dark"
+    expect (Config.export_theme [("theme", "muted")]) |> to.equal "muted"
+  }
+
+  test "flatten keeps insertion order" {
+    expect (Config.flatten [("a", "1"), ("b", "2")]) |> to.equal ["a", "1", "b", "2"]
+  }
+}

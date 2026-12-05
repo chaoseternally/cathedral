@@ -1,0 +1,35 @@
+/// /api/approvals: the pending queue and the user's decision. The queue is
+/// daemon memory; this module only shapes it for the UI.
+module Cathedral.Core.Api.Approvals exposing (handle_list, handle_resolve)
+
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+
+type alias ApprovalsBody = { approvals : List Ffi.ApprovalData }
+  deriving Schema
+
+type alias ResolvedBody = { id : String; allow : Bool }
+  deriving Schema
+
+handle_list : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle_list daemon _ =
+  Http.json_response 200 ApprovalsBody.schema ({ approvals = Ffi.list_approvals daemon })
+
+handle_resolve : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_resolve daemon request id =
+  match request.method with
+  | "POST" ->
+    if Http.valid request.body |> not then
+      Http.error_response 400 "invalid json"
+    else
+      let fields = Http.pairs (Ffi.json_object request.body)
+      let allow = Option.with_default false (Http.field Schema.bool "allow" fields)
+      match Ffi.resolve_approval daemon id allow with
+      | Err message ->
+        match Http.classify_error message with
+        | Http.Not_found -> Http.error_response 404 "approval not found"
+        | Http.Internal -> Http.error_response 500 message
+      | Ok resolved -> Http.json_response 200 ResolvedBody.schema ({ id = id; allow = resolved })
+  | _ -> Http.method_not_allowed

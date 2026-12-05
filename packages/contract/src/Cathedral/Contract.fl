@@ -140,6 +140,10 @@ type alias ToolCall = {
   arguments : String
 } deriving Schema
 
+/// Wire status of one executed tool call.
+untagged type ToolStatus = ToolOk = "ok" | ToolError = "error" | ToolDenied = "denied"
+  deriving Eq, Ord, Show
+
 /// Structured tool execution result fed back to the LLM.
 type alias ToolResult = {
   call_id : String
@@ -318,9 +322,9 @@ type alias SubagentTask = {
 /// Pure helper: validates that a role has a non-empty name and model.
 validate_role : Role -> Result String Role
 let validate_role role =
-  if String.length (String.trim role.name) == 0 then
+  if String.is_empty (String.trim role.name) then
     Err "role name cannot be empty"
-  else if String.length (String.trim role.model) == 0 then
+  else if String.is_empty (String.trim role.model) then
     Err "role model cannot be empty"
   else
     Ok role
@@ -329,6 +333,30 @@ let validate_role role =
 /// or fallback model name.
 resolve_target : Option Role -> String -> (String, String)
 let resolve_target role fallback_model =
-  match role with
-  | Some r -> (r.provider, r.model)
-  | None -> ("fake", fallback_model)
+  role
+  |> Option.map (_1.provider, _1.model)
+  |> Option.with_default ("fake", fallback_model)
+
+/// One HTTP request handed to the Flick router. The transport reads it from
+/// net/http; the body is capped by the transport before this point.
+type alias HttpRequest = {
+  method : String
+  path : String
+  host : String
+  origin : String
+  tls : Bool
+  query : String
+  /// Decoded query parameters as flat [key, value, …]; the transport owns
+  /// percent-decoding so domain code never parses a raw query string.
+  query_pairs : List String
+  body : String
+}
+
+/// One HTTP response produced by the Flick router. `None` from the router
+/// falls back to the legacy Go handler while a domain is being migrated.
+type alias HttpResponse = {
+  status : Int
+  content_type : String
+  cache_control : String
+  body : String
+}

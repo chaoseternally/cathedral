@@ -36,11 +36,16 @@ const read = (rel) => fs.readFileSync(path.join(repo, rel), 'utf8');
 
 try {
   git('init', '-q');
+  // Keep the test hermetic: never depend on the machine's git identity or
+  // GPG signing agent, both of which can be unset or locked.
+  git('config', 'user.name', 'Cathedral Smoke');
+  git('config', 'user.email', 'smoke@cathedral.local');
+  git('config', 'commit.gpgsign', 'false');
   write('both.txt', 'one\n');
   write('move.txt', 'move\n');
   write('src/app.ts', 'export const a = 1;\n');
   git('add', '-A');
-  // Uses the machine's existing git identity, as a normal user commit would.
+  // A real commit through git, with the hermetic identity configured above.
   git('commit', '-q', '-m', 'init');
 
   write('both.txt', 'two\n');

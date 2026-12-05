@@ -1,0 +1,1285 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flick.app/flickrt"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// The fake provider is deterministic on purpose: every test can rely on a
+// known window and on thinking modes being offered.
+const (
+	fakeContextLimit = 128000
+	fakeOutputLimit  = 8192
+)
+
+// fakeModels is a deterministic catalog for tests: a normal model, a second
+// model with a different thinking set, and one with no known window.
+func fakeModels() []modelInfo {
+	return []modelInfo{
+		{
+			ID: "fake-default", Name: "Fake LLM", Provider: "fake",
+			ContextLimit: fakeContextLimit, OutputLimit: fakeOutputLimit,
+			ThinkingModes: []string{"low", "high"}, DefaultThinking: "low",
+		},
+		{
+			ID: "fake-alt", Name: "Fake Alt", Provider: "fake",
+			ContextLimit: 16384, OutputLimit: 4096,
+			ThinkingModes: []string{"medium"}, DefaultThinking: "medium",
+		},
+		{
+			ID: "fake-no-window", Name: "Fake No Window", Provider: "fake",
+			ContextLimit: 0, OutputLimit: 0,
+		},
+	}
+}
+
+func fakeModelInfo() modelInfo { return fakeModels()[0] }
+
+func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, provider, model, thinking, systemPrompt string, history []messageRecord, onUsage func(providerUsage), onThinking func(string), onDelta func(string)) (string, string, []toolCallLog, error) {
+	if onThinking == nil {
+		onThinking = func(string) {}
+	}
+	if onDelta == nil {
+		onDelta = func(string) {}
+	}
+	if onUsage == nil {
+		onUsage = func(providerUsage) {}
+	}
+	if d.fakeLLM || provider == "fake" || provider == "" {
+		t, r, err := d.streamFake(ctx, model, thinking, history, onThinking, onDelta)
+		if err == nil {
+			// The fake provider is deterministic: report the same accounting shape
+			// the real providers return so the measured/estimated split is testable.
+			onUsage(providerUsage{InputTokens: estimateHistoryTokens(history), OutputTokens: estimateTextTokens(r)})
+		}
+		return t, r, nil, err
+	}
+	settings, _ := d.store.getSettings()
+	switch provider {
+	case "opencode-go":
+		baseURL := firstNonEmpty(os.Getenv("OPENCODE_GO_BASE_URL"), settings["opencode_go_base_url"], "https://opencode.ai/zen/go/v1")
+		if baseURL == "https://api.opencode.ai/v1" {
+			baseURL = "https://opencode.ai/zen/go/v1"
+		}
+		apiKey := firstNonEmpty(os.Getenv("OPENCODE_GO_API_KEY"), settings["opencode_go_api_key"])
+		if apiKey == "" {
+			return "", "", nil, errors.New("opencode-go API key not configured (set OPENCODE_GO_API_KEY or configure in Settings)")
+		}
+		return d.streamOpenAICompat(ctx, sessionID, provider, baseURL, apiKey, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
+
+	case "openai-codex":
+		baseURL := firstNonEmpty(os.Getenv("OPENAI_CODEX_BASE_URL"), settings["codex_base_url"], "https://api.openai.com/v1")
+		token := firstNonEmpty(os.Getenv("OPENAI_CODEX_ACCESS_TOKEN"), settings["codex_access_token"])
+		if token == "" {
+			return "", "", nil, errors.New("openai-codex OAuth token not configured (connect via Settings -> Providers)")
+		}
+		return d.streamOpenAICompat(ctx, sessionID, provider, baseURL, token, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
+
+	case "agy-acp":
+		t, r, err := d.streamAgyACP(ctx, sessionID, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
+		return t, r, nil, err
+
+	default:
+		t, r, err := d.streamFake(ctx, model, thinking, history, onThinking, onDelta)
+		if err == nil {
+			onUsage(providerUsage{InputTokens: estimateHistoryTokens(history), OutputTokens: estimateTextTokens(r)})
+		}
+		return t, r, nil, err
+	}
+}
+
+func (d *cathedralDaemon) streamFake(ctx context.Context, model, thinking string, history []messageRecord, onThinking func(string), onDelta func(string)) (string, string, error) {
+	lastPrompt := ""
+	if len(history) > 0 {
+		lastPrompt = history[len(history)-1].Content
+	}
+	thinkingLabel := ""
+	if thinking != "" {
+		thinkingLabel = " thinking=" + thinking
+	}
+	thought := fmt.Sprintf("Анализирую запрос (%d символов) и формирую ответ для %s%s.", len(lastPrompt), model, thinkingLabel)
+	var fullThought strings.Builder
+	for i, w := range strings.Split(thought, " ") {
+		if ctx.Err() != nil {
+			return fullThought.String(), "", ctx.Err()
+		}
+		chunk := w
+		if i > 0 {
+			chunk = " " + w
+		}
+		fullThought.WriteString(chunk)
+		onThinking(chunk)
+		select {
+		case <-ctx.Done():
+			return fullThought.String(), "", ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+
+	reply := fmt.Sprintf("[fake:%s] Получил запрос: %s", model, lastPrompt)
+	var full strings.Builder
+	for i, w := range strings.Split(reply, " ") {
+		if ctx.Err() != nil {
+			return fullThought.String(), full.String(), ctx.Err()
+		}
+		chunk := w
+		if i > 0 {
+			chunk = " " + w
+		}
+		full.WriteString(chunk)
+		onDelta(chunk)
+		select {
+		case <-ctx.Done():
+			return fullThought.String(), full.String(), ctx.Err()
+		case <-time.After(12 * time.Millisecond):
+		}
+	}
+	return fullThought.String(), full.String(), nil
+}
+
+type openAIToolCallFn struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+type openAIToolCall struct {
+	ID       string           `json:"id"`
+	Type     string           `json:"type"`
+	Function openAIToolCallFn `json:"function"`
+}
+
+type openAIChatMsg struct {
+	Role       string           `json:"role"`
+	Content    any              `json:"content"`
+	ToolCalls  []openAIToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string           `json:"tool_call_id,omitempty"`
+	Name       string           `json:"name,omitempty"`
+}
+
+func builtInOpenAITools() []map[string]any {
+	return []map[string]any{
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "read",
+				"description": "Read a text file from the current workspace.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"path": map[string]any{"type": "string", "description": "Relative path to the file inside the workspace."},
+					},
+					"required": []string{"path"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "write",
+				"description": "Create or overwrite a file in the current workspace.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"path":    map[string]any{"type": "string", "description": "Relative path to write."},
+						"content": map[string]any{"type": "string", "description": "Full file contents."},
+					},
+					"required": []string{"path", "content"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "edit",
+				"description": "Replace the first occurrence of an exact text snippet in a workspace file.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"path": map[string]any{"type": "string", "description": "Relative path to the file."},
+						"old":  map[string]any{"type": "string", "description": "Exact existing text to replace."},
+						"new":  map[string]any{"type": "string", "description": "Replacement text."},
+					},
+					"required": []string{"path", "old", "new"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "glob",
+				"description": "Find workspace files matching a glob pattern (e.g. '**/*.fl' or 'packages/ui/**/*').",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"pattern": map[string]any{"type": "string", "description": "Glob pattern relative to workspace root."},
+					},
+					"required": []string{"pattern"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "grep",
+				"description": "Search for a literal substring across workspace text files.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"query": map[string]any{"type": "string", "description": "Substring to search for."},
+					},
+					"required": []string{"query"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "shell",
+				"description": "Run a shell command in the workspace (guarded by policy/approval and bwrap sandbox).",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"command": map[string]any{"type": "string", "description": "Bash command to execute."},
+					},
+					"required": []string{"command"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "web_fetch",
+				"description": "Fetch text content from an HTTP/HTTPS URL (guarded by net policy).",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"url": map[string]any{"type": "string", "description": "URL to fetch."},
+					},
+					"required": []string{"url"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "subagent_spawn",
+				"description": "Start a background subagent with an existing role. Returns immediately; use subagent_wait to collect its result.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"role":   map[string]any{"type": "string", "description": "Existing role id or name."},
+						"prompt": map[string]any{"type": "string", "description": "Self-contained assignment and facts for the subagent."},
+					},
+					"required": []string{"role", "prompt"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "subagent_wait",
+				"description": "Wait for subagent tasks in this chat and return their status and last message.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"task_ids": map[string]any{"type": "string", "description": "Comma-separated task ids; empty waits for all."},
+					},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "subagent_cancel",
+				"description": "Cancel a running subagent task.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"task_id": map[string]any{"type": "string", "description": "Task id to stop."},
+					},
+					"required": []string{"task_id"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "subagent_status",
+				"description": "List recent subagent tasks of this chat with status and results.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"task_ids": map[string]any{"type": "string", "description": "Comma-separated task ids; empty lists all."},
+					},
+				},
+			},
+		},
+	}
+}
+
+func builtInOpenAIToolsFor(ctx context.Context) []map[string]any {
+	tools := builtInOpenAITools()
+	if subagentRuntimeOf(ctx) == nil {
+		return tools
+	}
+	filtered := make([]map[string]any, 0, len(tools))
+	for _, tool := range tools {
+		fn, _ := tool["function"].(map[string]any)
+		name, _ := fn["name"].(string)
+		if strings.HasPrefix(name, "subagent_") {
+			continue
+		}
+		filtered = append(filtered, tool)
+	}
+	return filtered
+}
+
+func parseToolArgs(raw string) (map[string]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return map[string]string{}, nil
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(parsed))
+	for k, v := range parsed {
+		switch val := v.(type) {
+		case string:
+			out[k] = val
+		case nil:
+			out[k] = ""
+		default:
+			if b, err := json.Marshal(val); err == nil {
+				out[k] = string(b)
+			} else {
+				out[k] = fmt.Sprint(val)
+			}
+		}
+	}
+	return out, nil
+}
+
+func (d *cathedralDaemon) streamOpenAICompatStep(
+	ctx context.Context,
+	sessionID, provider, baseURL, bearer, model, thinking string,
+	msgs []openAIChatMsg,
+	includeTools bool,
+	onUsage func(providerUsage),
+	onThinking func(string),
+	onDelta func(string),
+) (string, string, []openAIToolCall, error) {
+	payload := map[string]any{
+		"model":          model,
+		"stream":         true,
+		"stream_options": map[string]any{"include_usage": true},
+		"messages":       msgs,
+	}
+	if includeTools {
+		payload["tools"] = builtInOpenAIToolsFor(ctx)
+		payload["tool_choice"] = "auto"
+	}
+	if thinking != "" {
+		payload["reasoning_effort"] = thinking
+	}
+	bodyBytes, _ := json.Marshal(payload)
+	endpoint := strings.TrimRight(baseURL, "/") + "/chat/completions"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return "", "", nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set("User-Agent", "cathedral/0.2.0")
+	if provider == "opencode-go" {
+		sid := firstNonEmpty(sessionID, newID("ses"))
+		req.Header.Set("x-opencode-session", sid)
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", "", nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return "", "", nil, fmt.Errorf("provider HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+	}
+
+	var stepThought strings.Builder
+	var stepContent strings.Builder
+	toolCallsByIdx := map[int]*openAIToolCall{}
+
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "[DONE]" {
+			break
+		}
+		var chunk struct {
+			Usage *struct {
+				PromptTokens     int `json:"prompt_tokens"`
+				CompletionTokens int `json:"completion_tokens"`
+				InputTokens      int `json:"input_tokens"`
+				OutputTokens     int `json:"output_tokens"`
+			} `json:"usage"`
+			Choices []struct {
+				Delta struct {
+					Content          string `json:"content"`
+					ReasoningContent string `json:"reasoning_content"`
+					Reasoning        string `json:"reasoning"`
+					Thinking         string `json:"thinking"`
+					ToolCalls        []struct {
+						Index    int    `json:"index"`
+						ID       string `json:"id"`
+						Type     string `json:"type"`
+						Function struct {
+							Name      string `json:"name"`
+							Arguments string `json:"arguments"`
+						} `json:"function"`
+					} `json:"tool_calls"`
+				} `json:"delta"`
+			} `json:"choices"`
+		}
+		if json.Unmarshal([]byte(data), &chunk) == nil {
+			if chunk.Usage != nil {
+				input := firstNonZero(chunk.Usage.PromptTokens, chunk.Usage.InputTokens)
+				output := firstNonZero(chunk.Usage.CompletionTokens, chunk.Usage.OutputTokens)
+				if input > 0 || output > 0 {
+					onUsage(providerUsage{InputTokens: input, OutputTokens: output})
+				}
+			}
+			if len(chunk.Choices) > 0 {
+				del := chunk.Choices[0].Delta
+				thoughtDelta := firstNonEmpty(del.ReasoningContent, del.Reasoning, del.Thinking)
+				if thoughtDelta != "" {
+					stepThought.WriteString(thoughtDelta)
+					onThinking(thoughtDelta)
+				}
+				if del.Content != "" {
+					stepContent.WriteString(del.Content)
+					onDelta(del.Content)
+				}
+				for _, tcDelta := range del.ToolCalls {
+					acc, ok := toolCallsByIdx[tcDelta.Index]
+					if !ok {
+						acc = &openAIToolCall{Type: "function"}
+						toolCallsByIdx[tcDelta.Index] = acc
+					}
+					if tcDelta.ID != "" {
+						acc.ID = tcDelta.ID
+					}
+					if tcDelta.Type != "" {
+						acc.Type = tcDelta.Type
+					}
+					if tcDelta.Function.Name != "" {
+						acc.Function.Name += tcDelta.Function.Name
+					}
+					if tcDelta.Function.Arguments != "" {
+						acc.Function.Arguments += tcDelta.Function.Arguments
+					}
+				}
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return stepThought.String(), stepContent.String(), nil, err
+	}
+
+	indices := make([]int, 0, len(toolCallsByIdx))
+	for idx := range toolCallsByIdx {
+		indices = append(indices, idx)
+	}
+	sort.Ints(indices)
+	toolCalls := make([]openAIToolCall, 0, len(indices))
+	for _, idx := range indices {
+		tc := toolCallsByIdx[idx]
+		if tc.Function.Name == "" {
+			continue
+		}
+		if tc.ID == "" {
+			tc.ID = newID("call")
+		}
+		if tc.Type == "" {
+			tc.Type = "function"
+		}
+		toolCalls = append(toolCalls, *tc)
+	}
+	return stepThought.String(), stepContent.String(), toolCalls, nil
+}
+
+func buildOpenAIMessages(systemPrompt string, history []messageRecord) []openAIChatMsg {
+	msgs := []openAIChatMsg{}
+	if strings.TrimSpace(systemPrompt) != "" {
+		msgs = append(msgs, openAIChatMsg{Role: "system", Content: systemPrompt})
+	}
+	for _, m := range history {
+		switch m.Author {
+		case "user":
+			msgs = append(msgs, openAIChatMsg{
+				Role:    "user",
+				Content: truncateForModel(m.Content, modelMessageLimit),
+			})
+		case "assistant":
+			logged := map[string]bool{}
+			calls := make([]openAIToolCall, 0, len(m.ToolCalls))
+			kept := make([]toolCallLog, 0, len(m.ToolCalls))
+			for _, tc := range m.ToolCalls {
+				if tc.CallID == "" || logged[tc.CallID] {
+					continue
+				}
+				arguments := tc.Arguments
+				if strings.TrimSpace(arguments) == "" {
+					arguments = "{}"
+				}
+				calls = append(calls, openAIToolCall{
+					ID:   tc.CallID,
+					Type: "function",
+					Function: openAIToolCallFn{
+						Name:      tc.Tool,
+						Arguments: arguments,
+					},
+				})
+				logged[tc.CallID] = true
+				kept = append(kept, tc)
+			}
+			content := strings.TrimSpace(m.Content)
+			if len(calls) > 0 {
+				msgs = append(msgs, openAIChatMsg{Role: "assistant", Content: nil, ToolCalls: calls})
+				for _, tc := range kept {
+					msgs = append(msgs, openAIChatMsg{
+						Role:       "tool",
+						ToolCallID: tc.CallID,
+						Name:       tc.Tool,
+						Content:    truncateForModel(tc.Output, modelToolOutputLimit),
+					})
+				}
+				if content != "" {
+					msgs = append(msgs, openAIChatMsg{Role: "assistant", Content: truncateForModel(content, modelMessageLimit)})
+				}
+			} else if content != "" {
+				msgs = append(msgs, openAIChatMsg{Role: "assistant", Content: truncateForModel(content, modelMessageLimit)})
+			}
+		}
+	}
+	return msgs
+}
+
+func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, provider, baseURL, bearer, model, thinking, systemPrompt string, history []messageRecord, onUsage func(providerUsage), onThinking func(string), onDelta func(string)) (string, string, []toolCallLog, error) {
+	msgs := buildOpenAIMessages(systemPrompt, history)
+
+	const maxAgentSteps = 12
+	var fullThought strings.Builder
+	var fullContent strings.Builder
+	var toolLogs []toolCallLog
+
+	appendStepText := func(stepThought, stepContent string) {
+		if stepThought != "" {
+			if fullThought.Len() > 0 {
+				fullThought.WriteString("\n")
+			}
+			fullThought.WriteString(stepThought)
+		}
+		if stepContent != "" {
+			if fullContent.Len() > 0 {
+				fullContent.WriteString("\n")
+			}
+			fullContent.WriteString(stepContent)
+		}
+	}
+
+	for step := 0; step < maxAgentSteps; step++ {
+		needContentSep := fullContent.Len() > 0
+		needThoughtSep := fullThought.Len() > 0
+		stepThought, stepContent, toolCalls, err := d.streamOpenAICompatStep(
+			ctx, sessionID, provider, baseURL, bearer, model, thinking, msgs, true,
+			onUsage,
+			func(t string) {
+				if needThoughtSep {
+					onThinking("\n")
+					needThoughtSep = false
+				}
+				onThinking(t)
+			},
+			func(c string) {
+				if needContentSep {
+					onDelta("\n")
+					needContentSep = false
+				}
+				onDelta(c)
+			},
+		)
+		if err != nil {
+			return fullThought.String(), fullContent.String(), toolLogs, err
+		}
+		appendStepText(stepThought, stepContent)
+
+		if len(toolCalls) == 0 {
+			return fullThought.String(), fullContent.String(), toolLogs, nil
+		}
+
+		var assistantContent any = stepContent
+		if stepContent == "" {
+			assistantContent = nil
+		}
+		msgs = append(msgs, openAIChatMsg{
+			Role:      "assistant",
+			Content:   assistantContent,
+			ToolCalls: toolCalls,
+		})
+
+		for _, tc := range toolCalls {
+			args, parseErr := parseToolArgs(tc.Function.Arguments)
+			var out string
+			status := "ok"
+			detail := ""
+			if parseErr != nil {
+				status = "error"
+				detail = tc.Function.Arguments
+				out = "invalid tool arguments JSON: " + parseErr.Error()
+				d.hub.broadcast(map[string]any{
+					"type": "tool_started", "session_id": sessionID, "call_id": tc.ID, "tool": tc.Function.Name, "detail": detail,
+				})
+				d.hub.broadcast(map[string]any{
+					"type": "tool_finished", "session_id": sessionID, "call_id": tc.ID, "tool": tc.Function.Name, "detail": detail, "status": status, "output": out,
+				})
+			} else {
+				_, detail = toolEffectAndDetail(tc.Function.Name, args)
+				var tErr error
+				out, tErr = d.executeToolWithCallID(ctx, sessionID, tc.ID, tc.Function.Name, args)
+				if ctx.Err() != nil {
+					return fullThought.String(), fullContent.String(), toolLogs, ctx.Err()
+				}
+				if tErr != nil {
+					status = "error"
+					if out == "" {
+						out = tErr.Error()
+					}
+				}
+			}
+
+			if len(out) > 32768 {
+				out = out[:32768] + "\n...[truncated]"
+			}
+			toolLogs = append(toolLogs, toolCallLog{
+				CallID:    tc.ID,
+				Tool:      tc.Function.Name,
+				Detail:    detail,
+				Arguments: tc.Function.Arguments,
+				Status:    status,
+				Output:    out,
+			})
+			msgs = append(msgs, openAIChatMsg{
+				Role:       "tool",
+				ToolCallID: tc.ID,
+				Name:       tc.Function.Name,
+				Content:    out,
+			})
+		}
+	}
+
+	// Step limit reached: request one final summary response without tools.
+	needContentSep := fullContent.Len() > 0
+	needThoughtSep := fullThought.Len() > 0
+	stepThought, stepContent, _, err := d.streamOpenAICompatStep(
+		ctx, sessionID, provider, baseURL, bearer, model, thinking, msgs, false,
+		onUsage,
+		func(t string) {
+			if needThoughtSep {
+				onThinking("\n")
+				needThoughtSep = false
+			}
+			onThinking(t)
+		},
+		func(c string) {
+			if needContentSep {
+				onDelta("\n")
+				needContentSep = false
+			}
+			onDelta(c)
+		},
+	)
+	appendStepText(stepThought, stepContent)
+	return fullThought.String(), fullContent.String(), toolLogs, err
+}
+
+// ============================================================================
+// Dynamic Model Discovery across Connected Providers (GET /api/models)
+// ============================================================================
+
+func (d *cathedralDaemon) invalidateModelCache() {
+	d.modelsMu.Lock()
+	d.modelsGeneration++
+	d.modelsFetched = time.Time{}
+	d.modelsMu.Unlock()
+}
+
+// stringListFromAny accepts the shapes providers use for mode names: plain
+// strings or objects with id/name/mode/value.
+func stringListFromAny(value any) []string {
+	out := []string{}
+	appendValue := func(item any) {
+		switch v := item.(type) {
+		case string:
+			if strings.TrimSpace(v) != "" {
+				out = append(out, strings.TrimSpace(v))
+			}
+		case map[string]any:
+			for _, key := range []string{"id", "name", "mode", "value", "effort"} {
+				if text, ok := v[key].(string); ok && strings.TrimSpace(text) != "" {
+					out = append(out, strings.TrimSpace(text))
+					break
+				}
+			}
+		}
+	}
+	switch v := value.(type) {
+	case []any:
+		for _, item := range v {
+			appendValue(item)
+		}
+	case string:
+		appendValue(v)
+	case map[string]any:
+		appendValue(v)
+	}
+	return out
+}
+
+// extractThinkingMeta reads provider metadata tolerantly because the catalog
+// shape differs between OpenAI-compatible gateways and ACP agents.
+func extractThinkingMeta(meta map[string]any) ([]string, string) {
+	modes := []string{}
+	defaultMode := ""
+	collect := func(value any) {
+		for _, mode := range stringListFromAny(value) {
+			if !containsString(modes, mode) {
+				modes = append(modes, mode)
+			}
+		}
+	}
+	for _, key := range []string{"thinking_modes", "thinkingModes", "reasoning_modes", "reasoningModes", "thinking_efforts", "reasoning_efforts"} {
+		if value, ok := meta[key]; ok {
+			collect(value)
+		}
+	}
+	// Some providers nest the effort list under reasoning/thinking.
+	for _, key := range []string{"reasoning", "thinking"} {
+		if nested, ok := meta[key].(map[string]any); ok {
+			for _, nestedKey := range []string{"modes", "efforts", "thinking_modes", "thinkingModes"} {
+				if value, ok := nested[nestedKey]; ok {
+					collect(value)
+				}
+			}
+		}
+	}
+	// models.dev / OpenCode catalog shape:
+	// capabilities.reasoning.effort = ["low", "medium", ...]
+	if caps, ok := meta["capabilities"].(map[string]any); ok {
+		if reasoning, ok := caps["reasoning"].(map[string]any); ok {
+			for _, key := range []string{"effort", "efforts", "modes"} {
+				if value, ok := reasoning[key]; ok {
+					collect(value)
+				}
+			}
+		}
+	}
+	// OpenRouter-style supported_parameters tells us reasoning exists but not
+	// its levels; only use it when no explicit levels were reported.
+	if len(modes) == 0 {
+		if params, ok := meta["supported_parameters"].([]any); ok {
+			for _, param := range params {
+				if text, ok := param.(string); ok && (text == "reasoning" || text == "reasoning_effort") {
+					for _, mode := range []string{"low", "medium", "high"} {
+						if !containsString(modes, mode) {
+							modes = append(modes, mode)
+						}
+					}
+					break
+				}
+			}
+		}
+	}
+	for _, key := range []string{"default_thinking", "defaultThinking", "default_mode", "defaultMode", "default_effort"} {
+		if text, ok := meta[key].(string); ok && strings.TrimSpace(text) != "" {
+			defaultMode = strings.TrimSpace(text)
+			break
+		}
+	}
+	if defaultMode == "" && len(modes) > 0 {
+		defaultMode = modes[0]
+	}
+	return modes, defaultMode
+}
+
+func containsString(list []string, want string) bool {
+	for _, item := range list {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, provider, baseURL, bearer string) ([]modelInfo, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	endpoint := strings.TrimRight(baseURL, "/") + "/models"
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set("User-Agent", "cathedral/0.2.0")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	var body struct {
+		Data []json.RawMessage `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	out := make([]modelInfo, 0, len(body.Data))
+	for _, raw := range body.Data {
+		var m struct {
+			ID    string `json:"id"`
+			Name  string `json:"name"`
+			Limit *struct {
+				Context int `json:"context"`
+				Input   int `json:"input"`
+				Output  int `json:"output"`
+			} `json:"limit"`
+			ContextWindow int `json:"context_window"`
+			MaxInput      int `json:"max_input_tokens"`
+			MaxOutput     int `json:"max_output_tokens"`
+		}
+		if err := json.Unmarshal(raw, &m); err != nil || m.ID == "" {
+			continue
+		}
+		var meta map[string]any
+		_ = json.Unmarshal(raw, &meta)
+		modes, defaultMode := extractThinkingMeta(meta)
+		info := modelInfo{
+			ID:              m.ID,
+			Name:            firstNonEmpty(m.Name, m.ID),
+			Provider:        provider,
+			ThinkingModes:   modes,
+			DefaultThinking: defaultMode,
+		}
+		if m.Limit != nil {
+			// `context` is the window; `input` is the narrower per-request cap
+			// when a model publishes one.
+			info.ContextLimit = firstNonZero(m.Limit.Context, m.Limit.Input, m.ContextWindow, m.MaxInput)
+			info.OutputLimit = firstNonZero(m.Limit.Output, m.MaxOutput)
+		}
+		out = append(out, info)
+	}
+	return out, nil
+}
+
+func (d *cathedralDaemon) fetchAgyACPModels(ctx context.Context) ([]modelInfo, error) {
+	agyBin, err := exec.LookPath("agy")
+	if err != nil {
+		return nil, nil
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(reqCtx, agyBin, "acp")
+	cmd.Dir = d.workspaceDir
+	cmd.Env = agyACPEnv()
+	stderrBuf := newBoundedBuffer(4096)
+	cmd.Stderr = stderrBuf
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = stdin.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+
+	writeRPC := func(obj any) {
+		b, _ := json.Marshal(obj)
+		_, _ = stdin.Write(append(b, '\n'))
+	}
+	writeRPC(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "initialize",
+		"params": map[string]any{
+			"protocolVersion":    1,
+			"clientInfo":         map[string]any{"name": "cathedral", "version": "0.2.0"},
+			"clientCapabilities": map[string]any{},
+		},
+	})
+
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	sentNew := false
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var raw struct {
+			ID     float64         `json:"id"`
+			Result json.RawMessage `json:"result"`
+			Error  *agyRPCError    `json:"error"`
+		}
+		if json.Unmarshal([]byte(line), &raw) != nil {
+			continue
+		}
+		if int(raw.ID) == 1 && !sentNew {
+			if raw.Error != nil {
+				msg := raw.Error.Error()
+				if se := stderrBuf.String(); se != "" {
+					msg += " (stderr: " + truncateRunes(se, 400) + ")"
+				}
+				return nil, errors.New(msg)
+			}
+			sentNew = true
+			writeRPC(map[string]any{
+				"jsonrpc": "2.0", "id": 2, "method": "session/new",
+				"params": map[string]any{"cwd": d.workspaceDir, "mcpServers": []any{}},
+			})
+		} else if int(raw.ID) == 2 {
+			if raw.Error != nil {
+				msg := raw.Error.Error()
+				if se := stderrBuf.String(); se != "" {
+					msg += " (stderr: " + truncateRunes(se, 400) + ")"
+				}
+				return nil, errors.New(msg)
+			}
+			out, err := parseACPCatalogModels(raw.Result)
+			if err != nil {
+				return nil, err
+			}
+			return out, nil
+		}
+	}
+	msg := "agy acp closed before returning models"
+	if se := stderrBuf.String(); se != "" {
+		msg += " (stderr: " + truncateRunes(se, 400) + ")"
+	}
+	return nil, errors.New(msg)
+}
+
+// modelCatalogTTL bounds how long a discovered catalog is reused before a
+// refresh; the window of a model changes rarely, an API key or provider may.
+const modelCatalogTTL = 60 * time.Second
+
+// refreshModelCatalog queries every configured provider and replaces the cache.
+// The caller serializes concurrent refreshes with modelsFetchMu.
+func (d *cathedralDaemon) refreshModelCatalog(ctx context.Context) ([]modelInfo, map[string]string) {
+	d.modelsMu.Lock()
+	generation := d.modelsGeneration
+	d.modelsMu.Unlock()
+
+	settings, _ := d.store.getSettings()
+	var (
+		wg     sync.WaitGroup
+		mu     sync.Mutex
+		models = []modelInfo{}
+		errs   = map[string]string{}
+	)
+
+	if key := firstNonEmpty(os.Getenv("OPENCODE_GO_API_KEY"), settings["opencode_go_api_key"]); key != "" {
+		baseURL := firstNonEmpty(os.Getenv("OPENCODE_GO_BASE_URL"), settings["opencode_go_base_url"], "https://opencode.ai/zen/go/v1")
+		if baseURL == "https://api.opencode.ai/v1" {
+			baseURL = "https://opencode.ai/zen/go/v1"
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			list, err := d.fetchOpenAICompatModels(ctx, "opencode-go", baseURL, key)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs["opencode-go"] = err.Error()
+			} else {
+				models = append(models, list...)
+			}
+		}()
+	}
+
+	if tok := firstNonEmpty(os.Getenv("OPENAI_CODEX_ACCESS_TOKEN"), settings["codex_access_token"]); tok != "" {
+		baseURL := firstNonEmpty(os.Getenv("OPENAI_CODEX_BASE_URL"), settings["codex_base_url"], "https://api.openai.com/v1")
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			list, err := d.fetchOpenAICompatModels(ctx, "openai-codex", baseURL, tok)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs["openai-codex"] = err.Error()
+			} else {
+				models = append(models, list...)
+			}
+		}()
+	}
+
+	if _, err := exec.LookPath("agy"); err == nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			list, err := d.fetchAgyACPModels(ctx)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs["agy-acp"] = err.Error()
+			} else {
+				models = append(models, list...)
+			}
+		}()
+	}
+
+	wg.Wait()
+
+	d.modelsMu.Lock()
+	// Settings may have changed while the provider requests were in flight.
+	if generation == d.modelsGeneration {
+		d.cachedModels = models
+		d.cachedModErrs = errs
+		d.modelsFetched = time.Now()
+	}
+	d.modelsMu.Unlock()
+	return models, errs
+}
+
+// ensureModelCatalog refreshes the catalog at most once per TTL.
+func (d *cathedralDaemon) ensureModelCatalog(ctx context.Context) {
+	d.modelsFetchMu.Lock()
+	defer d.modelsFetchMu.Unlock()
+	d.modelsMu.Lock()
+	fresh := d.modelCatalogFreshLocked()
+	d.modelsMu.Unlock()
+	if fresh {
+		return
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	_, _ = d.refreshModelCatalog(reqCtx)
+}
+
+func (d *cathedralDaemon) modelCatalogFreshLocked() bool {
+	return !d.modelsFetched.IsZero() && time.Since(d.modelsFetched) < modelCatalogTTL
+}
+
+// A fresh catalog can have no window for the requested model.
+func (d *cathedralDaemon) cachedModelLimit(provider, model string) (limit int, fresh bool) {
+	d.modelsMu.Lock()
+	defer d.modelsMu.Unlock()
+	if !d.modelCatalogFreshLocked() {
+		return 0, false
+	}
+	for _, m := range d.cachedModels {
+		if m.ID == model && (provider == "" || m.Provider == provider) {
+			return m.ContextLimit, true
+		}
+	}
+	return 0, true
+}
+
+// findCatalogModel resolves an exact provider/model pair from the fresh
+// catalog. The fake provider is always available in test/sandbox mode.
+func (d *cathedralDaemon) findCatalogModel(ctx context.Context, provider, model string) (modelInfo, bool) {
+	provider = strings.TrimSpace(provider)
+	model = strings.TrimSpace(model)
+	if provider == "" || model == "" {
+		return modelInfo{}, false
+	}
+	if provider == "fake" {
+		for _, m := range fakeModels() {
+			if m.ID == model {
+				return m, true
+			}
+		}
+		return modelInfo{}, false
+	}
+	d.ensureModelCatalog(ctx)
+	d.modelsMu.Lock()
+	defer d.modelsMu.Unlock()
+	if !d.modelCatalogFreshLocked() {
+		return modelInfo{}, false
+	}
+	for _, m := range d.cachedModels {
+		if m.ID == model && m.Provider == provider {
+			return m, true
+		}
+	}
+	return modelInfo{}, false
+}
+
+// validateSessionModel rejects a missing, unknown or windowless model. There is
+// deliberately no fallback: the UI must ask the user to pick a usable model.
+func (d *cathedralDaemon) validateSessionModel(ctx context.Context, provider, model string) error {
+	provider = strings.TrimSpace(provider)
+	model = strings.TrimSpace(model)
+	if provider == "" || model == "" {
+		return errors.New("model is not selected")
+	}
+	info, ok := d.findCatalogModel(ctx, provider, model)
+	if !ok {
+		return fmt.Errorf("model %s/%s is not available", provider, model)
+	}
+	if info.ContextLimit <= 0 {
+		return fmt.Errorf("model %s/%s has no known context window", provider, model)
+	}
+	return nil
+}
+
+func thinkingChoicesMap(choices []thinkingChoice) map[string]string {
+	out := map[string]string{}
+	for _, choice := range choices {
+		if choice.Model != "" && choice.Mode != "" {
+			out[choice.Model] = choice.Mode
+		}
+	}
+	return out
+}
+
+// sessionThinking resolves the remembered mode for a model, falling back to the
+// provider's default only when the remembered mode is gone.
+func (d *cathedralDaemon) sessionThinking(ctx context.Context, sess *sessionRecord, provider, model string) string {
+	info, ok := d.findCatalogModel(ctx, provider, model)
+	mode := thinkingChoicesMap(sess.ThinkingByModel)[model]
+	if mode != "" {
+		for _, supported := range info.ThinkingModes {
+			if supported == mode {
+				return mode
+			}
+		}
+	}
+	if ok && info.DefaultThinking != "" {
+		for _, supported := range info.ThinkingModes {
+			if supported == info.DefaultThinking {
+				return info.DefaultThinking
+			}
+		}
+	}
+	if ok && len(info.ThinkingModes) > 0 {
+		return info.ThinkingModes[0]
+	}
+	return ""
+}
+
+func (d *cathedralDaemon) providerConfigured(provider string) bool {
+	settings, _ := d.store.getSettings()
+	switch provider {
+	case "opencode-go":
+		return firstNonEmpty(os.Getenv("OPENCODE_GO_API_KEY"), settings["opencode_go_api_key"]) != ""
+	case "openai-codex":
+		return firstNonEmpty(os.Getenv("OPENAI_CODEX_ACCESS_TOKEN"), settings["codex_access_token"]) != ""
+	case "agy-acp":
+		_, err := exec.LookPath("agy")
+		return err == nil
+	}
+	return false
+}
+
+// modelContextLimit looks up a fresh provider-reported window, or returns 0
+// when the model has no known window.
+func (d *cathedralDaemon) modelContextLimit(ctx context.Context, provider, model string) int {
+	if model == "" {
+		return 0
+	}
+	if provider == "fake" {
+		if info, ok := d.findCatalogModel(ctx, provider, model); ok {
+			return info.ContextLimit
+		}
+		return 0
+	}
+	if limit, fresh := d.cachedModelLimit(provider, model); fresh {
+		return limit
+	}
+	if provider != "" && !d.providerConfigured(provider) {
+		return 0
+	}
+	d.ensureModelCatalog(ctx)
+	limit, _ := d.cachedModelLimit(provider, model)
+	return limit
+}
+
+// envContextLimit is the explicit test/debug override of the request budget.
+func envContextLimit() (int, bool) {
+	raw := strings.TrimSpace(os.Getenv("CATHEDRAL_CONTEXT_LIMIT"))
+	if raw == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// resolveContextLimit resolves one request: the explicit env override wins,
+// then the catalog window of the model, then the stored setting. It returns the
+// catalog window separately, so callers can show the model window even when a
+// narrower or wider effective budget applies.
+func (d *cathedralDaemon) resolveContextLimit(ctx context.Context, provider, model string) (int, string, int) {
+	modelLimit := d.modelContextLimit(ctx, provider, model)
+	if n, ok := envContextLimit(); ok {
+		return n, "env", modelLimit
+	}
+	if modelLimit > 0 {
+		return modelLimit, "model", modelLimit
+	}
+	return d.contextLimit(), "settings", modelLimit
+}
+
+// effectiveContextLimit is the budget auto-compaction measures against.
+func (d *cathedralDaemon) effectiveContextLimit(ctx context.Context, provider, model string) (int, string) {
+	limit, source, _ := d.resolveContextLimit(ctx, provider, model)
+	return limit, source
+}
+
+// ffiWarmModels is the FFI entry point: it starts the non-blocking model
+// catalog refresh the daemon used to start itself.
+func ffiWarmModels(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	if d.fakeLLM {
+		return flickrt.Unit
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		d.modelsFetchMu.Lock()
+		_, _ = d.refreshModelCatalog(ctx)
+		d.modelsFetchMu.Unlock()
+	}()
+	return flickrt.Unit
+}

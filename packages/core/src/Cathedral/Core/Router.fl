@@ -13,6 +13,15 @@ service RoleStore =
 service LlmProvider =
   complete : String -> String -> String ->{} String
 
+/// Resolves a role id, failing with `RoleNotFound` when the store has no match.
+find_role : String ->{RoleStore; RoleNotFound} Contract.Role
+let find_role id =
+  match RoleStore.find id with
+  | Some role -> role
+  | None ->
+    let err : Result RoleNotFound Contract.Role = Err (RoleNotFound id)
+    err?
+
 /// Executes a single turn by resolving an optional role snapshot and calling
 /// the configured provider service.
 run_turn :
@@ -24,12 +33,110 @@ let run_turn role_id fallback_model prompt =
   let resolved_role =
     match role_id with
     | None -> None
-    | Some id ->
-      match RoleStore.find id with
-      | Some r -> Some r
-      | None ->
-        let err : Result RoleNotFound (Option Contract.Role) = Err (RoleNotFound id)
-        err?
+    | Some id -> Some (find_role id)
   let (provider, model) = Contract.resolve_target resolved_role fallback_model
   let answer = LlmProvider.complete provider model prompt
   (provider, model, answer)
+
+/// A catalog lookup result the transport hands to the router: Go finds the
+/// model, Flick decides whether it may be used.
+type alias ModelCheck = {
+  provider : String
+  model : String
+  found : Bool
+  context_limit : Int
+}
+
+/// "" when the model is usable, otherwise the exact user-facing error.
+validate_model : ModelCheck -> String
+let validate_model check =
+  let provider = String.trim check.provider
+  let model = String.trim check.model
+  if provider == "" || model == "" then
+    "model is not selected"
+  else if not check.found then
+    "model \{provider}/\{model} is not available"
+  else if check.context_limit <= 0 then
+    "model \{provider}/\{model} has no known context window"
+  else
+    ""
+
+/// One chat's remembered thinking mode against a model's supported modes.
+type alias ThinkingChoice = {
+  requested : String
+  supported : List String
+  default : String
+  found : Bool
+}
+
+choose_thinking : ThinkingChoice -> String
+let choose_thinking choice =
+  if List.contains choice.requested choice.supported then
+    choice.requested
+  else if not choice.found then
+    ""
+  else if List.contains choice.default choice.supported then
+    choice.default
+  else
+    Option.with_default "" (List.head choice.supported)
+
+type alias RoleThinking = {
+  provider : String
+  model : String
+  requested : String
+  supported : List String
+  default : String
+  found : Bool
+}
+
+type alias ThinkingResult = {
+  ok : Bool
+  mode : String
+  message : String
+}
+
+/// Resolves a role's thinking mode: an explicit request must be supported,
+/// otherwise the model default, otherwise the first supported mode.
+role_thinking : RoleThinking -> ThinkingResult
+let role_thinking query =
+  if not query.found then
+    ({ ok = false; mode = ""; message = "model \{query.provider}/\{query.model} is not available" })
+  else if String.trim query.requested != "" then
+    if List.contains query.requested query.supported then
+      ({ ok = true; mode = query.requested; message = "" })
+    else
+      ({
+        ok = false
+        mode = ""
+        message =
+          "thinking mode \"\{query.requested}\" is not supported by \{query.provider}/\{query.model}"
+      })
+  else if query.default != "" && List.contains query.default query.supported then
+    ({ ok = true; mode = query.default; message = "" })
+  else
+    match List.head query.supported with
+    | Some mode -> ({ ok = true; mode = mode; message = "" })
+    | None -> ({ ok = true; mode = ""; message = "" })
+
+/// The chat's default provider/model pair: a model without a provider is
+/// rejected, and an empty model clears the provider.
+type alias DefaultModel = { provider : String; model : String }
+  deriving Schema
+
+type alias DefaultModelResult = {
+  ok : Bool
+  provider : String
+  model : String
+  message : String
+}
+
+normalize_default_model : DefaultModel -> DefaultModelResult
+let normalize_default_model query =
+  let provider = String.trim query.provider
+  let model = String.trim query.model
+  if model != "" && provider == "" then
+    ({ ok = false; provider = ""; model = ""; message = "provider is required when model is set" })
+  else if model == "" then
+    ({ ok = true; provider = ""; model = ""; message = "" })
+  else
+    ({ ok = true; provider = provider; model = model; message = "" })

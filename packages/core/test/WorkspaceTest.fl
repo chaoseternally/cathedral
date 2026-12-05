@@ -1,0 +1,52 @@
+module WorkspaceTest
+
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Workspace as Workspace
+import Test exposing (expect, to)
+
+entry : String -> String -> Bool -> Ffi.DirEntry
+let entry name entry_kind has_children =
+  ({ name = name; entry_kind = entry_kind; has_children = has_children })
+
+suite "Cathedral.Core.Workspace" {
+  test "the ignore set covers build and vcs folders" {
+    expect (List.any ((==) ".git") Workspace.ignore_dirs) |> to.be_true
+    expect (List.any ((==) "node_modules") Workspace.ignore_dirs) |> to.be_true
+  }
+
+  test "tree entries put dirs first and sort case-insensitively" {
+    let nodes =
+      Workspace.tree_entries
+        "src"
+        [
+          entry "b" "dir" true,
+          entry "A" "dir" false,
+          entry "z" "file" false,
+          entry "s" "symlink" false,
+        ]
+        []
+    expect (List.map .name nodes) |> to.equal ["A", "b", "s", "z"]
+    expect (Option.map .path (List.head nodes)) |> to.equal (Some "src/A")
+    expect (Option.map .has_children (List.head nodes)) |> to.equal (Some false)
+  }
+
+  test "gitignored paths mark dirs and files" {
+    let nodes =
+      Workspace.tree_entries "src" [entry "ignored" "dir" true, entry "kept" "file" false] [
+        "src/ignored",
+        "src/kept",
+      ]
+    expect (List.filter .ignored nodes |> List.length) |> to.equal 2
+  }
+
+  test "a .git directory is always ignored" {
+    let nodes = Workspace.tree_entries "" [entry ".git" "dir" true] []
+    expect (Option.map .ignored (List.head nodes)) |> to.equal (Some true)
+  }
+
+  test "porcelain lines become status/path pairs" {
+    let changes = Workspace.parse_porcelain " M file.go\n?? new.txt\n\nabc\n"
+    expect (List.map (_1.status, _1.path) changes)
+    |> to.equal [("M", "file.go"), ("??", "new.txt")]
+  }
+}

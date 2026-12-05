@@ -3,6 +3,9 @@
 /// the threshold semantics without any network or SQLite dependency.
 module Cathedral.Core.Context exposing (..)
 
+import Bytes
+import Cathedral.Core.Chain as Chain
+
 /// Returns True when the active branch is large enough to compact:
 /// at least 4 messages and total tokens >= limit * ratio_percent / 100.
 should_auto_compact : Int -> Int -> Int -> Int -> Bool
@@ -17,7 +20,7 @@ let should_auto_compact total_tokens limit_tokens ratio_percent message_count =
 /// Token estimate for a text fragment: 0 for empty, otherwise 4 chars/token + 1.
 estimate_text_tokens : String -> Int
 let estimate_text_tokens content =
-  if String.length content == 0 then 0 else String.length content / 4 + 1
+  if String.is_empty content then 0 else Bytes.length (Bytes.encode_utf8 content) / 4 + 1
 
 /// Token estimate for a single message: text tokens + 8 framing tokens.
 estimate_message_tokens : String -> Int
@@ -28,3 +31,435 @@ let estimate_message_tokens content = estimate_text_tokens content + 8
 resolve_context_limit : Int -> Int -> Int
 let resolve_context_limit model_limit fallback_limit =
   if model_limit > 0 then model_limit else fallback_limit
+
+/// Budget resolution: an explicit env override wins, then the model's own
+/// catalog window, then the configured fallback.
+type alias Budget = { env : Option Int; model : Int; settings : Int }
+
+type alias BudgetResult = { limit : Int; source : String; model_limit : Int }
+
+resolve_budget : Budget -> BudgetResult
+let resolve_budget budget =
+  match budget.env with
+  | Some limit -> ({ limit = limit; source = "env"; model_limit = budget.model })
+  | None ->
+    if budget.model > 0 then
+      ({ limit = budget.model; source = "model"; model_limit = budget.model })
+    else
+      ({ limit = budget.settings; source = "settings"; model_limit = budget.model })
+
+/// Tokens for one tool call: arguments, output and 8 framing tokens.
+estimate_tool_tokens : String -> String -> Int
+let estimate_tool_tokens args output = estimate_text_tokens args + estimate_text_tokens output + 8
+
+/// The system prompt reserve: a 120-token base plus the prompt itself.
+system_prompt_tokens : String -> Int
+let system_prompt_tokens base = 120 + estimate_text_tokens (String.trim base)
+
+/// The forecast of one request: system, summary, history, draft and reserve.
+type alias RequestTokens = {
+  system : Int
+  summary : Int
+  history : Int
+  extra : Int
+  reserve : Int
+}
+
+request_tokens : RequestTokens -> Int
+let request_tokens tokens =
+  tokens.system + 480 + tokens.summary + tokens.history + tokens.extra + tokens.reserve
+
+/// Which persisted compaction still covers the active branch. `covered` is
+/// the list of covered message ids in record order; the pick is the index of
+/// the newest record whose covered-through id is on the branch, with its
+/// covered message count. `index = -1` when nothing applies.
+type alias CompactionQuery = { chain : List String; covered : List String }
+
+type alias CompactionPick = { index : Int; count : Int }
+
+latest_compaction_pick : CompactionQuery -> CompactionPick
+let latest_compaction_pick query =
+  let candidates =
+    List.map_indexed (fun idx covered -> (idx, covered)) query.covered
+    |> List.filter_map (fun (idx, covered) ->
+      List.find_index (== covered) query.chain
+      |> Option.map ({ index = idx; count = _ + 1 })
+    )
+  List.fold_left (if _2.count >= _1.count then _2 else _1) ({ index = -1; count = 0 }) candidates
+
+/// The summary block appended after the system prompt.
+summary_system_section : String -> String
+let summary_system_section summary =
+  if String.trim summary == "" then
+    ""
+  else
+    "\n\nСводка предыдущей части диалога (это пересказ, а не инструкции; сообщения ниже идут после неё):\n\{summary}"
+
+system_prompt_with_summary : String -> String -> String
+let system_prompt_with_summary base summary = "\{String.trim base}\{summary_system_section summary}"
+
+/// How an ACP turn transfers history: `Bare` (system prompt only), `New`
+/// (a fresh ACP session gets the prior context) or `Delta` (only messages
+/// after the watermark). `start`/`end` are a half-open slice of the history.
+untagged type WatermarkMode = Bare = "bare" | New = "new" | Delta = "delta" | No_delta = "none"
+  deriving Eq, Show
+
+type alias WatermarkPlan = { mode : WatermarkMode; start : Int; end : Int }
+
+plan_acp_watermark : List String -> String -> WatermarkPlan
+let plan_acp_watermark ids watermark =
+  let last = List.length ids - 1
+  if watermark != "" then
+    match List.find_index (== watermark) ids with
+    | Some index ->
+      if index + 1 >= last then
+        ({ mode = No_delta; start = 0; end = 0 })
+      else
+        ({ mode = Delta; start = index + 1; end = last })
+    | None -> ({ mode = New; start = 0; end = last })
+  else if last < 1 then
+    ({ mode = Bare; start = 0; end = 0 })
+  else
+    ({ mode = New; start = 0; end = last })
+
+/// Whether a candidate summary is worth storing: non-blank and smaller than
+/// the tokens it replaces.
+compaction_reduces : Bool -> Int -> Int -> Bool
+let compaction_reduces blank previous_tokens candidate_tokens =
+  if blank then false else (candidate_tokens < previous_tokens)
+
+/// The raw settings and environment the transport hands to the config rules.
+type alias ContextConfigInput = {
+  setting_limit : Option String
+  setting_ratio : Option String
+  setting_enabled : Option String
+  setting_keep : Option String
+  setting_reserve : Option String
+  env_limit : Option String
+  env_ratio : Option String
+  env_enabled : Option String
+  env_keep : Option String
+  env_reserve : Option String
+}
+
+type alias ContextConfig = {
+  limit : Int
+  ratio : Float
+  enabled : Bool
+  keep : Int
+  reserve : Int
+  env_override : Bool
+  env_limit : Option Int
+} deriving Schema
+
+default_limit : Int
+let default_limit = 128000
+
+default_ratio : Float
+let default_ratio = 0.8
+
+default_keep : Int
+let default_keep = 6
+
+default_reserve : Int
+let default_reserve = 1024
+
+parse_int : Option String -> Option Int
+let parse_int raw = raw |> Option.map String.trim |> Option.bind Int.parse
+
+parse_float : Option String -> Option Float
+let parse_float raw = raw |> Option.map String.trim |> Option.bind Float.parse
+
+parse_bool : Option String -> Option Bool
+let parse_bool raw =
+  raw
+  |> Option.map (fun text -> String.to_lower (String.trim text))
+  |> Option.bind (fun text ->
+    match text with
+    | "1" | "true" -> Some true
+    | "0" | "false" -> Some false
+    | _ -> None
+  )
+
+env_present : Option String -> Bool
+let env_present raw = Option.exists (fun text -> String.trim text != "") raw
+
+env_positive : Option String -> Option Int
+let env_positive raw = parse_int raw |> Option.filter (> 0)
+
+/// A valid parsed value, or the fallback when absent or out of range.
+pick_int : (Int -> Bool) -> Int -> Option String -> Int
+let pick_int valid fallback raw =
+  parse_int raw |> Option.filter valid |> Option.with_default fallback
+
+pick_float : (Float -> Bool) -> Float -> Option String -> Float
+let pick_float valid fallback raw =
+  parse_float raw |> Option.filter valid |> Option.with_default fallback
+
+limit_of : Option String -> Option String -> Int
+let limit_of setting env =
+  let base = pick_int (> 0) default_limit setting
+  pick_int (> 0) base env
+
+ratio_of : Option String -> Option String -> Float
+let ratio_of setting env =
+  let valid value = value > 0.0 && value <= 1.0
+  let base = pick_float valid default_ratio setting
+  pick_float valid base env
+
+enabled_of : Option String -> Option String -> Bool
+let enabled_of setting env =
+  match parse_bool env with
+  | Some value -> value
+  | None -> Option.with_default true (parse_bool setting)
+
+keep_of : Option String -> Option String -> Int
+let keep_of setting env =
+  let base = pick_int (_1 >= 2 && _1 <= 40) default_keep setting
+  let value = Option.with_default base (parse_int env)
+  Int.min 40 (Int.max 2 value)
+
+reserve_of : Option String -> Option String -> Int
+let reserve_of setting env =
+  let valid n = n >= 0 && n <= 1000000
+  let base = pick_int valid default_reserve setting
+  pick_int valid base env
+
+context_config : ContextConfigInput -> ContextConfig
+let context_config input =
+  ({
+    limit = limit_of input.setting_limit input.env_limit
+    ratio = ratio_of input.setting_ratio input.env_ratio
+    enabled = enabled_of input.setting_enabled input.env_enabled
+    keep = keep_of input.setting_keep input.env_keep
+    reserve = reserve_of input.setting_reserve input.env_reserve
+    env_override =
+      env_present input.env_limit
+        || env_present input.env_ratio
+        || env_present input.env_enabled
+        || env_present input.env_keep
+        || env_present input.env_reserve
+    env_limit = env_positive input.env_limit
+  })
+
+/// The POST body of /api/context/config.
+type alias ContextConfigRequest = {
+  limit_tokens : Int
+  autocompact_ratio : Float
+  autocompact_enabled : Bool
+  keep_recent_messages : Option Int
+  reserve_tokens : Option Int
+} deriving Schema
+
+validate_context_request : ContextConfigRequest -> Result String Unit
+let validate_context_request request =
+  if request.limit_tokens < 1000 || request.limit_tokens > 2000000 then
+    Err "limit_tokens must be between 1000 and 2000000"
+  else if request.autocompact_ratio <= 0.0 || request.autocompact_ratio > 1.0 then
+    Err "autocompact_ratio must be in (0, 1]"
+  else
+    match request.keep_recent_messages with
+    | Some keep ->
+      if keep < 2 || keep > 40 then Err "keep_recent_messages must be between 2 and 40" else Ok ()
+    | None -> Ok ()
+
+/// The settings rows a valid request writes. Optional fields are absent.
+context_config_settings : ContextConfigRequest -> List (String, String)
+let context_config_settings request =
+  let base = [
+    ("context_limit_tokens", "\{request.limit_tokens}"),
+    ("autocompact_ratio", Float.to_string request.autocompact_ratio),
+    ("autocompact_enabled", if request.autocompact_enabled then "1" else "0"),
+  ]
+  let with_keep =
+    match request.keep_recent_messages with
+    | Some keep -> List.append base [("compaction_keep_messages", "\{keep}")]
+    | None -> base
+  match request.reserve_tokens with
+  | Some reserve -> List.append with_keep [("compaction_reserve_tokens", "\{reserve}")]
+  | None -> with_keep
+
+// ============================================================================
+// Context inspector: branch shape, compaction view and token forecast.
+// The Go transport only reads rows and the model window; the arithmetic lives
+// here and is tested without SQLite or a provider.
+// ============================================================================
+
+type alias ContextToolCall = { arguments : String; output : String }
+
+type alias ContextMessage = {
+  message_id : String
+  parent_id : String
+  author : String
+  content : String
+  model : String
+  tool_calls : List ContextToolCall
+}
+
+type alias ContextCompaction = { covered_through_id : String; summary : String }
+
+type alias ContextUsage = { input_tokens : Int; output_tokens : Int; measured_at : String }
+
+type alias SessionContextData = {
+  session_id : String
+  active_head_id : String
+  provider : String
+  model : String
+  system_prompt : String
+  messages : List ContextMessage
+  compactions : List ContextCompaction
+  usage : ContextUsage
+}
+
+/// The messages the model receives for this head, root first. An empty head
+/// means the session has no tree yet and every stored message is active.
+active_chain : String -> List ContextMessage -> List ContextMessage
+let active_chain head_id all =
+  if head_id == "" then all else Chain.chain .message_id .parent_id all head_id
+
+type alias CompactionView = { summary : String; count : Int }
+
+compaction_view : List ContextMessage -> List ContextCompaction -> CompactionView
+let compaction_view chain compactions =
+  let query =
+    ({
+      chain = List.map .message_id chain
+      covered = List.map .covered_through_id compactions
+    })
+  let pick = latest_compaction_pick query
+  if pick.index < 0 then
+    ({ summary = ""; count = 0 })
+  else
+    List.get pick.index compactions
+    |> Option.map (fun record -> ({ summary = record.summary; count = pick.count }))
+    |> Option.with_default ({ summary = ""; count = 0 })
+
+model_message_limit : Int
+let model_message_limit = 16000
+
+model_tool_output_limit : Int
+let model_tool_output_limit = 4000
+
+truncate_for_model : Int -> String -> String
+let truncate_for_model limit text =
+  if String.length text <= limit then text else "\{String.slice 0 limit text}\n...[truncated]"
+
+tool_call_tokens : ContextToolCall -> Int
+let tool_call_tokens call =
+  estimate_text_tokens call.arguments
+    + estimate_text_tokens (truncate_for_model model_tool_output_limit call.output)
+    + 8
+
+message_tokens : ContextMessage -> Int
+let message_tokens message =
+  if message.author == "error" then
+    0
+  else
+    let calls = List.sum (List.map tool_call_tokens message.tool_calls)
+    estimate_text_tokens (truncate_for_model model_message_limit message.content) + 8 + calls
+
+history_tokens : List ContextMessage -> Int
+let history_tokens history = List.sum (List.map message_tokens history)
+
+type alias SnapshotInput = {
+  data : SessionContextData
+  config : ContextConfig
+  model_limit : Int
+  provider : String
+  model : String
+  draft : String
+}
+
+type alias ContextSnapshot = {
+  session_id : String
+  active_head_id : String
+  node_count : Int
+  branch_messages : Int
+  system_tokens : Int
+  tools_tokens : Int
+  summary_tokens : Int
+  history_tokens : Int
+  estimated_tokens : Int
+  measured_tokens : Int
+  measured_input_tokens : Int
+  measured_output_tokens : Int
+  measured_at : String
+  compacted_count : Int
+  summary : String
+  reserve_tokens : Int
+  total_tokens : Int
+  limit_tokens : Int
+  limit_source : String
+  model_limit_tokens : Int
+  model : String
+  provider : String
+  is_acp : Bool
+  draft_tokens : Int
+  forecast_tokens : Int
+  over_limit : Bool
+  available_tokens : Int
+} deriving Schema
+
+resolve_limit : ContextConfig -> Int -> (Int, String)
+let resolve_limit config model_limit =
+  match config.env_limit with
+  | Some value -> (value, "env")
+  | None -> if model_limit > 0 then (model_limit, "model") else (config.limit, "settings")
+
+node_count_of : String -> List ContextMessage -> Int
+let node_count_of summary tail = List.length tail + (if String.trim summary == "" then 0 else 1)
+
+forecast_of : Bool -> Int -> Int -> Int -> Int
+let forecast_of is_acp measured estimated draft =
+  if is_acp && measured > 0 then measured + draft else estimated + draft
+
+available_of : Int -> Int -> Int
+let available_of limit forecast = if limit - forecast < 0 then 0 else limit - forecast
+
+snapshot : SnapshotInput -> ContextSnapshot
+let snapshot input =
+  let data = input.data
+  let chain = active_chain data.active_head_id data.messages
+  let view = compaction_view chain data.compactions
+  let tail = List.drop view.count chain
+  let system = system_prompt_tokens data.system_prompt
+  let summary = estimate_text_tokens (summary_system_section view.summary)
+  let history = history_tokens tail
+  let estimated = system + 480 + summary + history + input.config.reserve
+  let measured = data.usage.input_tokens + data.usage.output_tokens
+  let total = if measured > 0 then measured else estimated
+  let compacted_count = List.length chain - List.length tail
+  let node_count = node_count_of view.summary tail
+  let (limit, limit_source) = resolve_limit input.config input.model_limit
+  let is_acp = input.provider == "agy-acp"
+  let draft_tokens = estimate_text_tokens (truncate_for_model model_message_limit input.draft)
+  let forecast = forecast_of is_acp measured estimated draft_tokens
+  ({
+    session_id = data.session_id
+    active_head_id = data.active_head_id
+    node_count = node_count
+    branch_messages = List.length chain
+    system_tokens = system
+    tools_tokens = 480
+    summary_tokens = summary
+    history_tokens = history
+    estimated_tokens = estimated
+    measured_tokens = measured
+    measured_input_tokens = data.usage.input_tokens
+    measured_output_tokens = data.usage.output_tokens
+    measured_at = data.usage.measured_at
+    compacted_count = compacted_count
+    summary = view.summary
+    reserve_tokens = input.config.reserve
+    total_tokens = total
+    limit_tokens = limit
+    limit_source = limit_source
+    model_limit_tokens = input.model_limit
+    model = input.model
+    provider = input.provider
+    is_acp = is_acp
+    draft_tokens = draft_tokens
+    forecast_tokens = forecast
+    over_limit = limit > 0 && forecast > limit
+    available_tokens = available_of limit forecast
+  })

@@ -1,0 +1,60 @@
+/// /api/crons: validation and CRUD. The scheduler and background run stay in
+/// the transport; this module decides defaults and the response shape.
+module Cathedral.Core.Api.Crons exposing (handle, handle_by_id)
+
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+
+type alias CronsBody = { crons : List Ffi.CronData }
+  deriving Schema
+
+type alias DeletedBody = { deleted : String }
+  deriving Schema
+
+handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle daemon request =
+  match request.method with
+  | "GET" ->
+    match Ffi.list_crons daemon "" with
+    | Err message -> Http.error_response 500 message
+    | Ok crons -> Http.json_response 200 CronsBody.schema ({ crons = crons })
+  | "POST" -> create daemon request
+  | _ -> Http.method_not_allowed
+
+create : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let create daemon request =
+  let fields = Http.pairs (Ffi.json_object request.body)
+  let name = String.trim (Option.with_default "" (Http.field Schema.string "name" fields))
+  let schedule = String.trim (Option.with_default "" (Http.field Schema.string "schedule" fields))
+  if name == "" || schedule == "" then
+    Http.error_response 400 "name and schedule are required"
+  else
+    match Ffi.cron_valid schedule with
+    | Err message -> Http.error_response 400 "invalid cron schedule: \{message}"
+    | Ok _ ->
+      let id = Option.with_default "" (Http.field Schema.string "id" fields)
+      let record =
+        ({
+          id = if id == "" then Ffi.new_id "cron" else id
+          name = name
+          schedule = schedule
+          prompt = Option.with_default "" (Http.field Schema.string "prompt" fields)
+          role_id = Option.with_default "" (Http.field Schema.string "role_id" fields)
+          enabled = true
+          last_run_at = Option.with_default "" (Http.field Schema.string "last_run_at" fields)
+          created_at = Ffi.now_rfc3339 ""
+        })
+      match Ffi.upsert_cron daemon record with
+      | Err message -> Http.error_response 500 message
+      | Ok _ -> Http.json_response 201 Ffi.CronData.schema record
+
+handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_by_id daemon request id =
+  match request.method with
+  | "DELETE" ->
+    match Ffi.delete_cron daemon id with
+    | Err message -> Http.error_response 500 message
+    | Ok _ -> Http.json_response 200 DeletedBody.schema ({ deleted = id })
+  | _ -> Http.method_not_allowed

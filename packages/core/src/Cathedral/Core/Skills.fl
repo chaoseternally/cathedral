@@ -1,0 +1,101 @@
+/// Skill discovery rules: the two roots, SKILL.md front matter and the
+/// first-name-wins dedupe. Filesystem reads are Ffi primitives.
+module Cathedral.Core.Skills exposing (SkillData, discover, parse_frontmatter, strip_quotes)
+
+import Cathedral.Core.Ffi as Ffi
+
+type alias SkillData = Ffi.SkillData
+
+type alias Frontmatter = { name : String; description : String }
+
+strip_quotes : String -> String
+let strip_quotes raw =
+  let text = String.trim raw
+  let length = String.length text
+  if length >= 2 then
+    if (String.starts_with "\"" text && String.ends_with "\"" text)
+      || (String.starts_with "'" text && String.ends_with "'" text) then
+      String.slice 1 (length - 1) text
+    else
+      text
+  else
+    text
+
+parse_frontmatter : String -> String -> Frontmatter
+let parse_frontmatter fallback_name content =
+  List.fold_left
+    (fun meta line ->
+      if String.starts_with "name:" line then
+        ({
+          name = strip_quotes (String.slice (String.length "name:") (String.length line) line)
+          description = meta.description
+        })
+      else if String.starts_with "description:" line then
+        ({
+          name = meta.name
+          description =
+            strip_quotes (String.slice (String.length "description:") (String.length line) line)
+        })
+      else
+        meta
+    )
+    ({ name = fallback_name; description = "" })
+    (String.split "\n" content)
+
+type alias Found = { skills : List SkillData; seen : List String }
+
+skill_at : String -> String -> Option SkillData
+let skill_at root dir_name =
+  let path = "\{root}/\{dir_name}/SKILL.md"
+  match Ffi.read_text_file path with
+  | Err _ -> None
+  | Ok content ->
+    let meta = parse_frontmatter dir_name content
+    Some ({ name = meta.name; description = meta.description; path = path })
+
+add_skill : Found -> SkillData -> Found
+let add_skill found skill =
+  if List.contains skill.name found.seen then
+    found
+  else
+    ({
+      skills = List.append found.skills [skill]
+      seen = List.append found.seen [skill.name]
+    })
+
+scan_root : Found -> String -> Found
+let scan_root found root =
+  match Ffi.read_dir root with
+  | Err _ -> found
+  | Ok entries ->
+    List.fold_left
+      (fun acc entry ->
+        if entry.entry_kind != "dir" then
+          acc
+        else
+          match skill_at root entry.name with
+          | Some skill -> add_skill acc skill
+          | None -> acc
+      )
+      found
+      entries
+
+roots : Ffi.Daemon -> List String
+let roots daemon =
+  let workspace =
+    Ffi.workspace_root daemon ""
+    |> Result.to_option
+    |> Option.map (["\{_}/.cathedral/skills"])
+    |> Option.with_default []
+  let home =
+    Ffi.fs_dirs ""
+    |> Result.to_option
+    |> Option.map .home
+    |> Option.filter (!= "")
+    |> Option.map (["\{_}/.agents/skills"])
+    |> Option.with_default []
+  List.append workspace home
+
+discover : Ffi.Daemon -> List SkillData
+let discover daemon =
+  List.fold_left scan_root ({ skills = []; seen = [] }) (roots daemon) |> .skills

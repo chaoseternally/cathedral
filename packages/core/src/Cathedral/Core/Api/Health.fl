@@ -1,0 +1,19 @@
+/// GET /api/health.
+module Cathedral.Core.Api.Health exposing (handle)
+
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+
+type alias HealthBody = { status : String; version : String; fake_llm : Bool }
+  deriving Schema
+
+handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle daemon request =
+  match request.method with
+  | "GET" ->
+    Http.json_response
+      200
+      HealthBody.schema
+      ({ status = "ok"; version = "0.1.0"; fake_llm = Ffi.is_fake daemon })
+  | _ -> Http.method_not_allowed

@@ -1,0 +1,37 @@
+module SubagentsTest
+
+import Cathedral.Core.Subagents as Subagents
+import Test exposing (expect, to)
+
+role : String -> String -> Subagents.RoleData
+let role id name =
+  ({
+    id = id
+    name = name
+    provider = "fake"
+    model = "fake-default"
+    thinking = ""
+    policy_overrides = []
+  })
+
+roles : List Subagents.RoleData
+let roles = [role "role_1" "Plan", role "role_2" "Audit"]
+
+suite "Cathedral.Core.Subagents" {
+  test "finds a role by exact id" {
+    expect (Result.map .name (Subagents.find_role roles "role_2")) |> to.equal (Ok "Audit")
+  }
+
+  test "finds a role by case-insensitive name" {
+    expect (Result.map .id (Subagents.find_role roles "plan")) |> to.equal (Ok "role_1")
+  }
+
+  test "an empty key needs a role" {
+    expect (Subagents.find_role roles "  ")
+      |> to.equal (Err "role is required for a subagent")
+  }
+
+  test "an unknown key names the missing role" {
+    expect (Subagents.find_role roles "ghost") |> to.equal (Err "role not found: ghost")
+  }
+}

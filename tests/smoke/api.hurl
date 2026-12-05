@@ -243,11 +243,19 @@ jsonpath "$.is_acp" == false
 jsonpath "$.forecast_tokens" > 0
 
 POST {{host}}/api/sessions/{{session_id}}/compact
+HTTP 202
+[Asserts]
+jsonpath "$.status" == "started"
+
+# Compaction runs on a goroutine; poll the inspector until it lands.
+GET {{host}}/api/sessions/{{session_id}}/context
+[Options]
+retry: 100
+retry-interval: 50
 HTTP 200
 [Asserts]
 jsonpath "$.compacted_count" == 2
 jsonpath "$.summary" contains "Сжатие"
-jsonpath "$.covered_through_id" matches "msg_"
 
 GET {{host}}/api/sessions/{{session_id}}/context?draft=1234567890
 HTTP 200
@@ -319,6 +327,12 @@ jsonpath "$.encrypted" == true
 jsonpath "$.providers[0].configured" == true
 jsonpath "$.providers[0].source" == "vault"
 jsonpath "$.providers[0].masked_hint" == "••••9999"
+body not contains "ocg_secret_test_key_9999"
+
+# A default export must not leak vault values.
+GET {{host}}/api/config/export?include_secrets=0
+HTTP 200
+[Asserts]
 body not contains "ocg_secret_test_key_9999"
 
 DELETE {{host}}/api/providers/opencode-go/secret

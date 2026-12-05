@@ -1,0 +1,59 @@
+/// /api/settings/terminal-config: the opaque pasted profile. The origin guard
+/// and body limits are transport primitives; this module owns the envelope.
+module Cathedral.Core.Api.TerminalConfig exposing (handle)
+
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+
+type alias ConfigBody = { config : String }
+  deriving Schema
+
+config_key : String
+let config_key = "terminal_config"
+
+max_config_bytes : Int
+let max_config_bytes = 64 * 1024
+
+max_body_bytes : Int
+let max_body_bytes = 6 * max_config_bytes + 1024
+
+no_store : Option Contract.HttpResponse -> Option Contract.HttpResponse
+let no_store = Http.with_cache_control "no-store"
+
+handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle daemon request =
+  if Ffi.terminal_request_allowed request.host request.origin request.tls |> not then
+    Http.response 403 "text/plain; charset=utf-8" "" "forbidden terminal origin\n"
+  else
+    match request.method with
+    | "GET" ->
+      let config = Option.with_default "" (Ffi.get_setting daemon config_key)
+      no_store (Http.json_response 200 ConfigBody.schema ({ config = config }))
+    | "POST" -> save daemon request
+    | _ -> no_store (Http.error_response 405 "method not allowed")
+
+save : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let save daemon request =
+  if Http.byte_length request.body > max_body_bytes then
+    no_store (Http.error_response 413 "request body too large")
+  else
+    let payload =
+      Http.require_json_fields request
+      |> Result.map_err (400, _)
+      |> Result.bind (fun fields ->
+        match Http.field Schema.string "config" fields with
+        | None -> Err (400, "config must be a string")
+        | Some config ->
+          if Http.byte_length config > max_config_bytes then
+            Err (413, "config exceeds 64 KiB")
+          else
+            Ok config
+      )
+    match payload with
+    | Err (status, message) -> no_store (Http.error_response status message)
+    | Ok config ->
+      match Ffi.set_setting daemon config_key config with
+      | Err message -> no_store (Http.error_response 500 message)
+      | Ok _ -> no_store (Http.json_response 200 ConfigBody.schema ({ config = config }))
