@@ -2272,6 +2272,18 @@ button.tree-row:hover {
 }
 .cm-list::-webkit-scrollbar { width: 8px; }
 .cm-list::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
+.cm-group {
+  flex: 0 0 auto;
+  padding: 6px 7px 2px;
+  color: var(--text-dim);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  position: sticky;
+  top: 0;
+  background: var(--bg-elev);
+}
 .cm-option {
   flex: 0 0 auto;
   display: flex;

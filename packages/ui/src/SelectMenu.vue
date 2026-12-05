@@ -6,6 +6,8 @@ export interface SelectOption {
   value: string;
   label: string;
   hint?: string;
+  /** Options sharing a group are rendered under one category header. */
+  group?: string;
 }
 
 const props = withDefaults(
@@ -47,6 +49,23 @@ let outsideHandler: ((event: PointerEvent) => void) | null = null;
 const showSearch = computed(() => props.searchable || props.options.length > 8);
 const selected = computed(() => props.options.find((option) => option.value === props.modelValue) || null);
 const filtered = computed(() => filterSelectOptions(props.options, query.value));
+
+interface OptionGroup {
+  name: string | null;
+  items: { option: SelectOption; index: number }[];
+}
+
+/** Options grouped by category, keeping the flat index for keyboard navigation. */
+const grouped = computed<OptionGroup[]>(() => {
+  const groups: OptionGroup[] = [];
+  filtered.value.forEach((option, index) => {
+    const name = option.group || null;
+    const last = groups[groups.length - 1];
+    if (!last || last.name !== name) groups.push({ name, items: [] });
+    groups[groups.length - 1].items.push({ option, index });
+  });
+  return groups;
+});
 
 function removeOutside() {
   if (outsideHandler) {
@@ -132,7 +151,7 @@ function move(delta: number) {
 function scrollActiveIntoView() {
   const host = listEl.value;
   if (!host) return;
-  const node = host.querySelector<HTMLElement>('.cm-option.active');
+  const node = host.querySelector<HTMLElement>(`.cm-option[data-index="${active.value}"]`);
   node?.scrollIntoView({ block: 'nearest' });
 }
 
@@ -226,20 +245,24 @@ onBeforeUnmount(removeOutside);
           @keydown="onSearchKey"
         />
         <div ref="listEl" class="cm-list" :style="{ maxHeight: listMaxHeight + 'px' }" role="listbox">
-          <button
-            v-for="(option, index) in filtered"
-            :key="option.value"
-            type="button"
-            class="cm-option"
-            :class="{ active: index === active, selected: option.value === modelValue }"
-            role="option"
-            :aria-selected="option.value === modelValue"
-            @mouseenter="active = index"
-            @click="choose(option)"
-          >
-            <span class="cm-option-label">{{ option.label }}</span>
-            <span v-if="option.hint" class="cm-option-hint">{{ option.hint }}</span>
-          </button>
+          <template v-for="(group, groupIndex) in grouped" :key="group.name ?? groupIndex">
+            <div v-if="group.name" class="cm-group" role="presentation">{{ group.name }}</div>
+            <button
+              v-for="{ option, index } in group.items"
+              :key="option.value"
+              type="button"
+              class="cm-option"
+              :data-index="index"
+              :class="{ active: index === active, selected: option.value === modelValue }"
+              role="option"
+              :aria-selected="option.value === modelValue"
+              @mouseenter="active = index"
+              @click="choose(option)"
+            >
+              <span class="cm-option-label">{{ option.label }}</span>
+              <span v-if="option.hint" class="cm-option-hint">{{ option.hint }}</span>
+            </button>
+          </template>
           <div v-if="filtered.length === 0" class="cm-empty">Ничего не найдено</div>
         </div>
       </div>

@@ -4,8 +4,9 @@ import CodeViewer from './CodeViewer.vue';
 import DiffReview from './DiffReview.vue';
 import SelectMenu, { type SelectOption } from './SelectMenu.vue';
 import { renderMarkdown } from './markdown';
+import { buildModelOptions } from './modelCatalog';
 import { terminalSlotsKey } from './terminalSlots';
-import type { ContextInfo, DiffComment, DiffFile, FileView, MessageNode, ModelInfo, PendingApproval, Session, StreamState, SubagentTask } from './types';
+import type { ContextInfo, DiffComment, DiffFile, FileView, MessageNode, ModelInfo, PendingApproval, ProviderStatus, Session, StreamState, SubagentTask } from './types';
 
 export interface TabItem {
   id: string;
@@ -45,6 +46,7 @@ const props = defineProps<{
   defaultChatSessionId: string;
   drafts: Record<string, string>;
   models: ModelInfo[];
+  providers: ProviderStatus[];
   dragTab: { tabId: string; fromPaneId: string } | null;
 }>();
 
@@ -330,13 +332,7 @@ function sessionModelValue(sessionId: string): string {
 }
 
 function modelOptions(): SelectOption[] {
-  return props.models
-    .filter((model) => model.context_limit > 0)
-    .map((model) => ({
-      value: model.provider + '::' + model.id,
-      label: model.name,
-      hint: Math.round(model.context_limit / 1000) + 'k',
-    }));
+  return buildModelOptions(props.models, props.providers);
 }
 
 function pickModel(sessionId: string, key: string) {
@@ -434,6 +430,7 @@ const zoneLabel: Record<string, string> = {
         :default-chat-session-id="defaultChatSessionId"
         :drafts="drafts"
         :models="models"
+        :providers="providers"
         :drag-tab="dragTab"
         @select-tab="(p, t) => emit('select-tab', p, t)"
         @close-tab="(p, t) => emit('close-tab', p, t)"
@@ -489,6 +486,7 @@ const zoneLabel: Record<string, string> = {
         :default-chat-session-id="defaultChatSessionId"
         :drafts="drafts"
         :models="models"
+        :providers="providers"
         :drag-tab="dragTab"
         @select-tab="(p, t) => emit('select-tab', p, t)"
         @close-tab="(p, t) => emit('close-tab', p, t)"

@@ -8,6 +8,7 @@ import { parseTerminalConfig, terminalAppearanceKey } from './terminalConfig';
 import type { ITerminalOptions } from 'ghostty-web';
 import { loadTreeIcons, treeIconUrl, type PreparedManifest } from './treeIcons';
 import { nextLayoutSeq, parseWorkspaceLayout, serializeWorkspaceLayout } from './projectLayout';
+import { buildModelOptions } from './modelCatalog';
 import { terminalFocusKey, type TerminalFocusRequest } from './terminalFocus';
 import { sidebarResizingKey } from './sidebarResize';
 import { terminalSlotsKey } from './terminalSlots';
@@ -379,13 +380,7 @@ const compactStatus = ref('');
 
 const defaultModelOptions = computed<SelectOption[]>(() => [
   { value: '', label: 'Не задана — новый чат ждёт выбора модели' },
-  ...availableModels.value
-    .filter((model) => model.context_limit > 0)
-    .map((model) => ({
-      value: model.provider + '::' + model.id,
-      label: model.name || model.id,
-      hint: Math.round(model.context_limit / 1000) + 'k',
-    })),
+  ...buildModelOptions(availableModels.value, providers.value),
 ]);
 
 const selectedModelLimit = computed(() => {
@@ -2109,6 +2104,7 @@ const gridCols = computed(() =>
           :default-chat-session-id="defaultChatSessionId"
           :drafts="draftsBySession"
           :models="availableModels"
+          :providers="providers"
           :drag-tab="dragTab"
           @select-tab="selectTab"
           @close-tab="closeTab"
