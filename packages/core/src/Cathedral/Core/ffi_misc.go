@@ -1,9 +1,15 @@
 package main
 
 import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"flick.app/flickrt"
 	"github.com/robfig/cron/v3"
+	"net/url"
+	"os/exec"
 	"strings"
 )
 
@@ -143,4 +149,78 @@ func ffiCronValid(_ *flickrt.Fiber, scheduleVal flickrt.Value) flickrt.Value {
 		return flickrt.Err(err.Error())
 	}
 	return flickrt.Ok(flickrt.Unit)
+}
+
+// ffiCommandAvailable reports whether a CLI is on PATH.
+func ffiCommandAvailable(_ *flickrt.Fiber, nameVal flickrt.Value) flickrt.Value {
+	_, err := exec.LookPath(flickrt.AsString(nameVal))
+	return err == nil
+}
+
+// ffiCodexOAuthStart creates and stores the PKCE verifier, returning the URL.
+func ffiCodexOAuthStart(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	raw := make([]byte, 32)
+	_, _ = rand.Read(raw)
+	verifier := base64.RawURLEncoding.EncodeToString(raw)
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+	_ = d.store.setSetting("codex_pkce_verifier", verifier)
+	return "https://auth.openai.com/oauth/authorize?" + url.Values{
+		"response_type":         {"code"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"scope":                 {"openid profile email offline_access"},
+	}.Encode()
+}
+
+func ffiDeleteSetting(_ *flickrt.Fiber, daemonVal, keyVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	if err := d.store.deleteSetting(flickrt.AsString(keyVal)); err != nil {
+		return flickrt.Err(err.Error())
+	}
+	return flickrt.Ok(flickrt.Unit)
+}
+
+// ffiModelCatalogJSON returns the catalog pieces as JSON text: `errors` is a
+// provider map, which Schema cannot represent, so the route assembles the body.
+func ffiModelCatalogJSON(_ *flickrt.Fiber, daemonVal, refreshVal, includeLiveVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	refresh := flickrt.AsBool(refreshVal)
+	includeLive := flickrt.AsBool(includeLiveVal)
+	modelsJSON := "[]"
+	errorsJSON := "{}"
+	cached := false
+	if d.fakeLLM && !includeLive {
+		models, _ := json.Marshal(fakeModels())
+		modelsJSON = string(models)
+	} else {
+		d.modelsMu.Lock()
+		if !refresh && d.modelCatalogFreshLocked() {
+			cachedModels := append([]modelInfo(nil), d.cachedModels...)
+			errs := map[string]string{}
+			for key, value := range d.cachedModErrs {
+				errs[key] = value
+			}
+			d.modelsMu.Unlock()
+			models, _ := json.Marshal(cachedModels)
+			errsJSON, _ := json.Marshal(errs)
+			return flatRecord(
+				[]string{"models_json", "errors_json", "cached"},
+				[]flickrt.Value{string(models), string(errsJSON), true},
+			)
+		}
+		d.modelsMu.Unlock()
+		d.modelsFetchMu.Lock()
+		models, errs := d.refreshModelCatalog(context.Background())
+		d.modelsFetchMu.Unlock()
+		modelsJSONBytes, _ := json.Marshal(models)
+		errsJSONBytes, _ := json.Marshal(errs)
+		modelsJSON = string(modelsJSONBytes)
+		errorsJSON = string(errsJSONBytes)
+	}
+	return flatRecord(
+		[]string{"models_json", "errors_json", "cached"},
+		[]flickrt.Value{modelsJSON, errorsJSON, cached},
+	)
 }

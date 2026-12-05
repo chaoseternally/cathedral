@@ -208,10 +208,7 @@ func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) fl
 
 	fallback := http.NewServeMux()
 	fallback.HandleFunc("/ws", d.hub.handleWS)
-	fallback.HandleFunc("/api/models", d.handleModels)
 	fallback.HandleFunc("/api/settings/terminal-config", d.handleTerminalConfig)
-	fallback.HandleFunc("/api/providers", d.handleProviders)
-	fallback.HandleFunc("/api/providers/", d.handleProviderSubroutes)
 	fallback.HandleFunc("/api/mcp/", d.handleMCPSubroutes)
 	fallback.HandleFunc("/api/projects/", d.handleProjectSubroutes)
 	fallback.HandleFunc("/api/terminals/", d.handleTerminalSubroutes)

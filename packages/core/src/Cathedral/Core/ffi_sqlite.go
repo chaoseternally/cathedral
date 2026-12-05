@@ -260,17 +260,6 @@ func (s *sqliteStore) decryptValue(stored string) string {
 	return string(plain)
 }
 
-func maskSecret(val string) string {
-	v := strings.TrimSpace(val)
-	if v == "" {
-		return ""
-	}
-	if len(v) <= 6 {
-		return "••••"
-	}
-	return "••••" + v[len(v)-4:]
-}
-
 func newSQLiteStore(dbPath string) (*sqliteStore, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return nil, err

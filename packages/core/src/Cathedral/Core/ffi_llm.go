@@ -1267,36 +1267,6 @@ func (d *cathedralDaemon) effectiveContextLimit(ctx context.Context, provider, m
 	return limit, source
 }
 
-func (d *cathedralDaemon) handleModels(w http.ResponseWriter, r *http.Request) {
-	refresh := r.URL.Query().Get("refresh") == "1"
-	if d.fakeLLM && r.URL.Query().Get("include_live") != "1" {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"models": fakeModels(),
-			"errors": map[string]string{},
-			"cached": false,
-		})
-		return
-	}
-	d.modelsMu.Lock()
-	if !refresh && d.modelCatalogFreshLocked() {
-		cached := append([]modelInfo(nil), d.cachedModels...)
-		errs := map[string]string{}
-
-		for k, v := range d.cachedModErrs {
-			errs[k] = v
-		}
-		d.modelsMu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]any{"models": cached, "errors": errs, "cached": true})
-		return
-	}
-	d.modelsMu.Unlock()
-
-	d.modelsFetchMu.Lock()
-	models, errs := d.refreshModelCatalog(r.Context())
-	d.modelsFetchMu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"models": models, "errors": errs, "cached": false})
-}
-
 // ffiWarmModels is the FFI entry point: it starts the non-blocking model
 // catalog refresh the daemon used to start itself.
 func ffiWarmModels(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {

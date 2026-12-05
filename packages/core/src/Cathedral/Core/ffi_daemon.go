@@ -3,9 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flick.app/flickrt"
@@ -16,7 +13,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -127,116 +123,6 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
-}
-
-func (d *cathedralDaemon) handleProviders(w http.ResponseWriter, r *http.Request) {
-	settings, _ := d.store.getSettings()
-	_, agyErr := exec.LookPath("agy")
-
-	ocEnv := strings.TrimSpace(os.Getenv("OPENCODE_GO_API_KEY"))
-	ocVault := strings.TrimSpace(settings["opencode_go_api_key"])
-	ocSource, ocHint := "none", ""
-	if ocEnv != "" {
-		ocSource, ocHint = "env", maskSecret(ocEnv)
-	} else if ocVault != "" {
-		ocSource, ocHint = "vault", maskSecret(ocVault)
-	}
-
-	cxEnv := strings.TrimSpace(os.Getenv("OPENAI_CODEX_ACCESS_TOKEN"))
-	cxVault := strings.TrimSpace(settings["codex_access_token"])
-	cxSource, cxHint := "none", ""
-	if cxEnv != "" {
-		cxSource, cxHint = "env", maskSecret(cxEnv)
-	} else if cxVault != "" {
-		cxSource, cxHint = "vault", maskSecret(cxVault)
-	}
-
-	providers := []map[string]any{
-		{
-			"id":          "opencode-go",
-			"name":        "OpenCode Go",
-			"subtitle":    "OpenAI-compatible API (ключ)",
-			"configured":  ocSource != "none",
-			"source":      ocSource,
-			"masked_hint": ocHint,
-			"base_url":    firstNonEmpty(os.Getenv("OPENCODE_GO_BASE_URL"), strings.ReplaceAll(settings["opencode_go_base_url"], "https://api.opencode.ai/v1", "https://opencode.ai/zen/go/v1"), "https://opencode.ai/zen/go/v1"),
-		},
-		{
-			"id":          "openai-codex",
-			"name":        "OpenAI Codex",
-			"subtitle":    "OAuth 2.0 / PKCE подписка",
-			"configured":  cxSource != "none",
-			"source":      cxSource,
-			"masked_hint": cxHint,
-			"base_url":    firstNonEmpty(os.Getenv("OPENAI_CODEX_BASE_URL"), settings["codex_base_url"], "https://api.openai.com/v1"),
-		},
-		{
-			"id":          "agy-acp",
-			"name":        "Antigravity CLI",
-			"subtitle":    "Gemini / Claude через локальный agy acp",
-			"configured":  agyErr == nil,
-			"source":      map[bool]string{true: "cli", false: "none"}[agyErr == nil],
-			"masked_hint": "",
-			"base_url":    "",
-		},
-	}
-	if d.fakeLLM {
-		providers = append(providers, map[string]any{
-			"id":          "fake",
-			"name":        "Deterministic Fake LLM",
-			"subtitle":    "Локальный sandbox-провайдер",
-			"configured":  true,
-			"source":      "sandbox",
-			"masked_hint": "",
-			"base_url":    "",
-		})
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"fake_llm":  d.fakeLLM,
-		"encrypted": true,
-		"providers": providers,
-	})
-}
-
-func (d *cathedralDaemon) handleProviderSubroutes(w http.ResponseWriter, r *http.Request) {
-	rest := strings.TrimPrefix(r.URL.Path, "/api/providers/")
-	if rest == "codex/oauth/start" && r.Method == http.MethodPost {
-		d.handleCodexOAuthStart(w, r)
-		return
-	}
-	parts := strings.Split(rest, "/")
-	if len(parts) == 2 && parts[1] == "secret" && r.Method == http.MethodDelete {
-		switch parts[0] {
-		case "opencode-go":
-			_ = d.store.deleteSetting("opencode_go_api_key")
-		case "openai-codex":
-			_ = d.store.deleteSetting("codex_access_token")
-			_ = d.store.deleteSetting("codex_refresh_token")
-		default:
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown provider"})
-			return
-		}
-		d.invalidateModelCache()
-		writeJSON(w, http.StatusOK, map[string]string{"cleared": parts[0]})
-		return
-	}
-	http.NotFound(w, r)
-}
-
-func (d *cathedralDaemon) handleCodexOAuthStart(w http.ResponseWriter, r *http.Request) {
-	raw := make([]byte, 32)
-	_, _ = rand.Read(raw)
-	verifier := base64.RawURLEncoding.EncodeToString(raw)
-	sum := sha256.Sum256([]byte(verifier))
-	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
-	_ = d.store.setSetting("codex_pkce_verifier", verifier)
-	authURL := "https://auth.openai.com/oauth/authorize?" + url.Values{
-		"response_type":         {"code"},
-		"code_challenge":        {challenge},
-		"code_challenge_method": {"S256"},
-		"scope":                 {"openid profile email offline_access"},
-	}.Encode()
-	writeJSON(w, http.StatusOK, map[string]any{"auth_url": authURL})
 }
 
 // ============================================================================

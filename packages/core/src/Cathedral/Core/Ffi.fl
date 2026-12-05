@@ -535,6 +535,20 @@ foreign effect delete_cron from "./ffi_misc.go" "ffiDeleteCron"
 cron_valid : String -> Result String Unit
 foreign effect cron_valid from "./ffi_misc.go" "ffiCronValid"
 
+type alias ModelCatalogJson = { models_json : String; errors_json : String; cached : Bool }
+
+command_available : String -> Bool
+foreign effect command_available from "./ffi_misc.go" "ffiCommandAvailable"
+
+codex_oauth_start : Daemon -> String
+foreign effect codex_oauth_start from "./ffi_misc.go" "ffiCodexOAuthStart"
+
+delete_setting : Daemon -> String -> Result String Unit
+foreign effect delete_setting from "./ffi_misc.go" "ffiDeleteSetting"
+
+model_catalog_json : Daemon -> Bool -> Bool -> ModelCatalogJson
+foreign effect model_catalog_json from "./ffi_misc.go" "ffiModelCatalogJSON"
+
 /// One entry point: the router returns `Some` for a migrated route and
 /// `None` to fall back to the legacy Go handler.
 serve :

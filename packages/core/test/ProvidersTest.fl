@@ -1,0 +1,23 @@
+module ProvidersTest
+
+import Cathedral.Core.Providers as Providers
+import Test exposing (expect, to)
+
+suite "Cathedral.Core.Providers" {
+  test "a long secret shows only its last four characters" {
+    expect (Providers.mask_secret "ocg_secret_9999") |> to.equal "••••9999"
+  }
+
+  test "a short secret is fully hidden" {
+    expect (Providers.mask_secret "abc123") |> to.equal "••••"
+    expect (Providers.mask_secret "") |> to.equal ""
+  }
+
+  test "env wins over the vault and blank values mean none" {
+    expect (Providers.secret_source (Some "env-key-1234") (Some "vault-key-5678"))
+    |> to.equal ("env", "••••1234")
+    expect (Providers.secret_source None (Some "vault-key-5678"))
+    |> to.equal ("vault", "••••5678")
+    expect (Providers.secret_source (Some "   ") None) |> to.equal ("none", "")
+  }
+}

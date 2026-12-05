@@ -11,7 +11,9 @@ import Cathedral.Core.Api.Context as ContextApi
 import Cathedral.Core.Api.Fs as FsApi
 import Cathedral.Core.Api.Health as HealthApi
 import Cathedral.Core.Api.Mcp as McpApi
+import Cathedral.Core.Api.Models as ModelsApi
 import Cathedral.Core.Api.Projects as ProjectsApi
+import Cathedral.Core.Api.Providers as ProvidersApi
 import Cathedral.Core.Api.Roles as RolesApi
 import Cathedral.Core.Api.Approvals as ApprovalsApi
 import Cathedral.Core.Api.Sessions as SessionsApi
@@ -27,6 +29,7 @@ type alias Handler = Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpR
 exact_routes : List (String, Handler)
 let exact_routes = [
   ("/api/health", HealthApi.handle),
+  ("/api/models", ModelsApi.handle),
   ("/api/settings", SettingsApi.handle_setting),
   ("/api/settings/default-model", SettingsApi.handle),
   ("/api/roles", RolesApi.handle),
@@ -67,6 +70,10 @@ let handle_http daemon request =
     SessionsApi.handle_collection daemon request
   else if String.starts_with "/api/sessions/" request.path then
     SessionsApi.handle daemon request
+  else if request.path == "/api/providers" then
+    ProvidersApi.handle daemon request
+  else if String.starts_with "/api/providers/" request.path then
+    ProvidersApi.handle_subroute daemon request
   else
     match List.find (fun (path, _) -> path == request.path) exact_routes with
     | Some (_, handler) -> handler daemon request
