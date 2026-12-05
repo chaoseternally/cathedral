@@ -152,6 +152,9 @@ function fail(msg, extra) {
 });
 ' "$HOST"
 
+echo "Verifying project file and Git endpoints..."
+node tests/smoke/git.mjs "$HOST"
+
 echo "Verifying PTY terminal lifecycle..."
 node tests/smoke/terminal.mjs "$HOST"
 

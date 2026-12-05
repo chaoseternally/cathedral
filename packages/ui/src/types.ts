@@ -69,6 +69,65 @@ export interface ModelInfo {
 export interface GitChange {
   status: string;
   path: string;
+  old_path?: string;
+  untracked?: boolean;
+}
+
+export interface GitStatus {
+  root: string;
+  is_git: boolean;
+  head: string;
+  staged: GitFileChange[];
+  unstaged: GitFileChange[];
+}
+
+export type GitFileChange = GitChange;
+
+export interface FileView {
+  path: string;
+  content: string;
+  is_binary: boolean;
+  size: number;
+  truncated: boolean;
+}
+
+export interface DiffHunk {
+  index: number;
+  header: string;
+  hunk_hash: string;
+  lines: string[];
+}
+
+export interface DiffFile {
+  path: string;
+  old_path?: string;
+  diff_scope: 'staged' | 'unstaged' | string;
+  is_binary: boolean;
+  size: number;
+  truncated: boolean;
+  preamble: string[];
+  hunks: DiffHunk[];
+}
+
+export interface GitDiffResponse {
+  root: string;
+  is_git: boolean;
+  diff_scope: string;
+  truncated: boolean;
+  files: DiffFile[];
+}
+
+export interface DiffComment {
+  id: string;
+  path: string;
+  old_path?: string;
+  scope: string;
+  hunk_index: number;
+  hunk_hash: string;
+  hunk_header: string;
+  snippet: string;
+  text: string;
+  created_at: number;
 }
 
 export interface TreeNode {

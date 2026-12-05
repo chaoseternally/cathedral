@@ -1,0 +1,388 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { api } from './api';
+import {
+  FILE_HEADER_HEIGHT,
+  buildDiffCommentMessage,
+  buildDiffLayout,
+  commentCount,
+  fileDiffKey,
+  isCommentStale,
+  formatBytes,
+  hunkSnippet,
+  makeDiffComment,
+  rowsInWindow,
+  sectionsInWindow,
+  type DiffRow,
+  type DiffSection,
+} from './diffReview';
+import type { DiffComment, DiffFile, DiffHunk, Session } from './types';
+import type { Token } from './highlight';
+
+const props = defineProps<{
+  files: DiffFile[];
+  loading: boolean;
+  error: string;
+  truncated: boolean;
+  projectId: string;
+  comments: DiffComment[];
+  sessions: Session[];
+  defaultSessionId: string;
+  variant: 'single' | 'full';
+}>();
+
+const emit = defineEmits<{
+  (e: 'open-code', path: string): void;
+  (e: 'open-diff', path: string, scope: string): void;
+  (e: 'save-comment', comment: DiffComment): void;
+  (e: 'update-comment', id: string, text: string): void;
+  (e: 'delete-comment', id: string): void;
+  (e: 'send-comments', payload: { sessionId: string; text: string; commentIds: string[] }): void;
+}>();
+
+const OVERSCAN_PX = 240;
+const collapsedFiles = ref<Record<string, boolean>>({});
+const scrollEl = ref<HTMLElement | null>(null);
+const scrollTop = ref(0);
+const viewport = ref(600);
+const highlighter = ref<{ languageForPath(path: string): string; highlightLine(line: string, lang: string): Token[] } | null>(null);
+const compose = ref<{ file: DiffFile; hunk: DiffHunk; text: string } | null>(null);
+const targetSessionId = ref(props.defaultSessionId || props.sessions[0]?.id || '');
+const sending = ref(false);
+const sendError = ref('');
+const staleIds = ref<Record<string, boolean>>({});
+let raf = 0;
+let observer: ResizeObserver | null = null;
+let tokenCache = new Map<string, Token[]>();
+
+const layout = computed(() => buildDiffLayout(props.files, collapsedFiles.value));
+const visibleSections = computed(() =>
+  sectionsInWindow(layout.value.sections, scrollTop.value, viewport.value, OVERSCAN_PX),
+);
+const staleCount = computed(() => Object.keys(staleIds.value).length);
+
+watch(
+  () => props.defaultSessionId,
+  (value) => {
+    if (!targetSessionId.value) targetSessionId.value = value;
+  },
+);
+watch(
+  () => props.sessions,
+  (list) => {
+    if (!targetSessionId.value && list.length > 0) targetSessionId.value = list[0].id;
+  },
+);
+
+function attachScroll() {
+  const el = scrollEl.value;
+  observer?.disconnect();
+  if (!el) return;
+  observer?.observe(el);
+  viewport.value = Math.max(160, el.clientHeight);
+  scrollTop.value = el.scrollTop;
+}
+
+function measure() {
+  const el = scrollEl.value;
+  if (el) viewport.value = Math.max(160, el.clientHeight);
+}
+
+function onScroll() {
+  if (raf) return;
+  raf = requestAnimationFrame(() => {
+    raf = 0;
+    const el = scrollEl.value;
+    if (el) {
+      scrollTop.value = el.scrollTop;
+      viewport.value = Math.max(160, el.clientHeight);
+    }
+  });
+}
+
+function toggleFile(file: DiffFile) {
+  const key = fileDiffKey(file.path, file.diff_scope);
+  collapsedFiles.value[key] = !collapsedFiles.value[key];
+  nextTick(measure);
+}
+
+function visibleRows(section: DiffSection): DiffRow[] {
+  const top = scrollTop.value - section.bodyTop;
+  const bottom = scrollTop.value + viewport.value - section.bodyTop;
+  return rowsInWindow(section.rows, top, bottom, 10);
+}
+
+function bodyWidth(section: DiffSection): number {
+  return Math.max(720, section.maxLineLength * 6.9 + 96);
+}
+
+function langFor(path: string): string {
+  return highlighter.value?.languageForPath(path) || 'plain';
+}
+
+function tokensFor(text: string, lang: string): Token[] {
+  if (!highlighter.value || lang === 'plain') return [{ text, kind: 'plain' }];
+  const key = lang + '\u0000' + text;
+  const cached = tokenCache.get(key);
+  if (cached) return cached;
+  const tokens = highlighter.value.highlightLine(text, lang);
+  if (tokenCache.size > 6000) tokenCache = new Map();
+  tokenCache.set(key, tokens);
+  return tokens;
+}
+
+function hunkComments(file: DiffFile, hunk: DiffHunk): DiffComment[] {
+  return props.comments.filter(
+    (comment) => comment.path === file.path && comment.scope === file.diff_scope && comment.hunk_index === hunk.index,
+  );
+}
+
+function startCompose(file: DiffFile, hunk: DiffHunk) {
+  compose.value = { file, hunk, text: '' };
+  nextTick(() => {
+    const textarea = document.querySelector<HTMLTextAreaElement>('.diff-compose textarea');
+    textarea?.focus();
+  });
+}
+
+function addComment() {
+  const draft = compose.value;
+  if (!draft || !draft.text.trim()) return;
+  emit(
+    'save-comment',
+    makeDiffComment({
+      path: draft.file.path,
+      old_path: draft.file.old_path,
+      scope: draft.file.diff_scope,
+      hunk: draft.hunk,
+      text: draft.text,
+    }),
+  );
+  compose.value = null;
+}
+
+function editComment(comment: DiffComment, event: Event) {
+  const value = (event.target as HTMLTextAreaElement).value;
+  emit('update-comment', comment.id, value);
+}
+
+function rowKey(section: DiffSection, row: DiffRow, index: number): string {
+  return section.fileIndex + ':' + row.kind + ':' + row.hunkIndex + ':' + index;
+}
+
+async function sendComments(forceWithStale: boolean) {
+  if (sending.value || !targetSessionId.value || props.comments.length === 0) return;
+  sending.value = true;
+  sendError.value = '';
+  const current = new Map<string, DiffFile[]>();
+  try {
+    for (const comment of props.comments) {
+      const key = fileDiffKey(comment.path, comment.scope);
+      if (current.has(key)) continue;
+      const res = await api.projectGitDiff(props.projectId, comment.scope, comment.path);
+      current.set(key, res.files);
+    }
+  } catch (err) {
+    sending.value = false;
+    sendError.value = 'Не удалось проверить актуальность diff: ' + (err instanceof Error ? err.message : String(err));
+    return;
+  }
+  const stale: Record<string, boolean> = {};
+  for (const comment of props.comments) {
+    if (isCommentStale(comment, current.get(fileDiffKey(comment.path, comment.scope)) || [])) {
+      stale[comment.id] = true;
+    }
+  }
+  staleIds.value = stale;
+  if (Object.keys(stale).length > 0 && !forceWithStale) {
+    sending.value = false;
+    return;
+  }
+  const text = buildDiffCommentMessage(
+    props.comments.map((comment) => ({ comment, stale: Boolean(stale[comment.id]) })),
+  );
+  emit('send-comments', {
+    sessionId: targetSessionId.value,
+    text,
+    commentIds: props.comments.map((comment) => comment.id),
+  });
+  sending.value = false;
+  staleIds.value = {};
+  compose.value = null;
+}
+
+watch(
+  () => [props.loading, props.files],
+  async () => {
+    // The scroll container mounts only once loading ends, so measure after the
+    // DOM swap instead of on the loading placeholder.
+    await nextTick();
+    attachScroll();
+  },
+);
+
+onMounted(async () => {
+  observer = new ResizeObserver(measure);
+  attachScroll();
+  const mod = await import('./highlight');
+  highlighter.value = mod.highlighter;
+});
+
+onBeforeUnmount(() => {
+  if (raf) cancelAnimationFrame(raf);
+  observer?.disconnect();
+});
+</script>
+
+<template>
+  <div class="diff-pane">
+    <div class="file-banner">
+      <span class="mono">
+        {{ variant === 'full' ? 'Full Diff' : files[0]?.path || 'Diff' }}
+        <template v-if="files.length > 1"> · файлов: {{ files.length }}</template>
+      </span>
+      <span class="tb-left">
+        <button v-if="files.some((f) => collapsedFiles[fileDiffKey(f.path, f.diff_scope)])" type="button" class="btn" style="height:22px;font-size:11px" @click="collapsedFiles = {}">Развернуть все</button>
+        <span v-if="truncated" class="file-meta warn">diff усечён</span>
+      </span>
+    </div>
+
+    <div v-if="loading" class="code-empty">Загрузка diff…</div>
+    <div v-else-if="error" class="code-empty err">{{ error }}</div>
+    <div v-else-if="files.length === 0" class="code-empty">Нет изменений в этой группе.</div>
+    <div v-else ref="scrollEl" class="vd-scroll" @scroll.passive="onScroll">
+      <div class="vd-content" :style="{ height: layout.totalHeight + 'px' }">
+        <div
+          v-for="section in visibleSections"
+          :key="fileDiffKey(section.file.path, section.file.diff_scope)"
+          class="vd-section"
+          :style="{ top: section.top + 'px', height: section.height + 'px' }"
+        >
+          <div class="vd-head" :style="{ height: FILE_HEADER_HEIGHT + 'px' }">
+            <button
+              type="button"
+              class="vd-caret"
+              :title="collapsedFiles[fileDiffKey(section.file.path, section.file.diff_scope)] ? 'Развернуть файл' : 'Свернуть файл'"
+              @click="toggleFile(section.file)"
+            >
+              {{ collapsedFiles[fileDiffKey(section.file.path, section.file.diff_scope)] ? '▸' : '▾' }}
+            </button>
+            <span class="vd-path mono" :title="section.file.path">{{ section.file.path }}</span>
+            <span v-if="section.file.old_path" class="vd-rename mono" :title="section.file.old_path">← {{ section.file.old_path }}</span>
+            <span class="vd-scope mono">{{ section.file.diff_scope === 'staged' ? 'Staged' : 'Unstaged' }}</span>
+            <span v-if="section.file.is_binary" class="vd-badge">binary</span>
+            <span v-if="section.file.size" class="vd-meta mono">{{ formatBytes(section.file.size) }}</span>
+            <span class="vd-spacer" />
+            <span v-if="commentCount(comments, section.file.path, section.file.diff_scope)" class="vd-count">
+              комментариев: {{ commentCount(comments, section.file.path, section.file.diff_scope) }}
+            </span>
+            <button
+              v-if="variant === 'full'"
+              type="button"
+              class="btn"
+              style="height:22px;font-size:11px"
+              @click="emit('open-diff', section.file.path, section.file.diff_scope)"
+            >
+              Diff
+            </button>
+            <button type="button" class="btn" style="height:22px;font-size:11px" @click="emit('open-code', section.file.path)">Оригинал</button>
+          </div>
+
+          <div
+            v-if="section.bodyHeight > 0"
+            class="vd-body"
+            :style="{ height: section.bodyHeight + 'px' }"
+          >
+            <div
+              v-for="(row, index) in visibleRows(section)"
+              :key="rowKey(section, row, index)"
+              class="vd-row"
+              :class="['kind-' + row.kind, row.lineKind ? 'ln-' + row.lineKind : '']"
+              :style="{ top: row.top + 'px', height: row.height + 'px', minWidth: bodyWidth(section) + 'px' }"
+            >
+              <template v-if="row.kind === 'line'">
+                <span class="vd-old mono">{{ row.oldNo ?? '' }}</span>
+                <span class="vd-new mono">{{ row.newNo ?? '' }}</span>
+                <span class="vd-text mono"><span v-for="(tok, i) in tokensFor(row.text, langFor(section.file.path))" :key="i" :class="'tok-' + tok.kind">{{ tok.text }}</span></span>
+              </template>
+              <template v-else-if="row.kind === 'hunk'">
+                <span class="vd-hunk-head mono">{{ row.text }}</span>
+                <button
+                  type="button"
+                  class="vd-comment-btn"
+                  :title="hunkComments(section.file, section.file.hunks[row.hunkIndex || 0]).length ? 'Комментарии к блоку' : 'Комментировать блок'"
+                  @click="startCompose(section.file, section.file.hunks[row.hunkIndex || 0])"
+                >
+                  {{ hunkComments(section.file, section.file.hunks[row.hunkIndex || 0]).length ? 'комм. ' + hunkComments(section.file, section.file.hunks[row.hunkIndex || 0]).length : '+ комментарий' }}
+                </button>
+              </template>
+              <template v-else>
+                <span class="vd-text mono">{{ row.text }}</span>
+              </template>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="compose" class="diff-compose">
+      <div class="diff-compose-head mono">
+        <span>{{ compose.file.path }} · hunk {{ compose.hunk.index + 1 }}</span>
+        <button type="button" class="tab-close" @click="compose = null">×</button>
+      </div>
+      <pre class="compose-snippet mono">{{ hunkSnippet(compose.hunk, 6) }}</pre>
+      <textarea v-model="compose.text" class="diff-textarea mono" placeholder="Комментарий к блоку diff…" rows="3" />
+      <div class="diff-compose-actions">
+        <button type="button" class="btn btn-primary" :disabled="!compose.text.trim()" @click="addComment">Добавить комментарий</button>
+      </div>
+    </div>
+
+    <div v-if="comments.length" class="comment-tray">
+      <div class="tray-head">
+        <strong>Комментарии к diff ({{ comments.length }})</strong>
+        <label class="tray-target">
+          <span>Чат назначения</span>
+          <select v-model="targetSessionId" class="model-select">
+            <option v-if="!sessions.length" value="" disabled>Нет чатов</option>
+            <option v-for="session in sessions" :key="session.id" :value="session.id">{{ session.title || session.id }}</option>
+          </select>
+        </label>
+      </div>
+      <div class="tray-list">
+        <div v-for="comment in comments" :key="comment.id" class="tray-item">
+          <div class="tray-meta mono">
+            <span>{{ comment.path }} · {{ comment.scope }} · hunk {{ comment.hunk_index + 1 }}</span>
+            <span v-if="staleIds[comment.id]" class="stale-badge">блок изменился</span>
+          </div>
+          <textarea :value="comment.text" class="diff-textarea mono" rows="2" @change="editComment(comment, $event)" />
+          <div class="tray-item-actions">
+            <button type="button" class="tab-close" title="Удалить комментарий" @click="emit('delete-comment', comment.id)">×</button>
+          </div>
+        </div>
+      </div>
+      <div class="tray-actions">
+        <span v-if="sendError" class="err">{{ sendError }}</span>
+        <span v-else-if="staleCount" class="stale-hint">
+          Изменились блоки: {{ staleCount }}. Отправка возможна только с исходным фрагментом после подтверждения.
+        </span>
+        <button
+          type="button"
+          class="btn btn-primary"
+          :disabled="sending || !targetSessionId"
+          @click="sendComments(false)"
+        >
+          {{ sending ? 'Проверка…' : 'Отправить агенту' }}
+        </button>
+        <button
+          v-if="staleCount"
+          type="button"
+          class="btn"
+          :disabled="sending || !targetSessionId"
+          @click="sendComments(true)"
+        >
+          Отправить с исходным фрагментом
+        </button>
+      </div>
+    </div>
+  </div>
+</template>

@@ -208,6 +208,68 @@ type alias ContextInfo = {
   available_tokens : Int
 } deriving Schema
 
+/// Read view of one project file; binary files carry no text content and
+/// `truncated` marks a file larger than the daemon's safe read limit.
+type alias FileView = {
+  path : String
+  content : String
+  is_binary : Bool
+  size : Int
+  truncated : Bool
+} deriving Schema
+
+/// One file in a git status group. `old_path` is set for renames/copies.
+type alias GitFileChange = {
+  status : String
+  path : String
+  old_path : Option String
+  untracked : Bool
+} deriving Schema
+
+/// Split git status: files staged in the index and files changed in the worktree.
+type alias GitStatus = {
+  root : String
+  is_git : Bool
+  head : String
+  staged : List GitFileChange
+  unstaged : List GitFileChange
+} deriving Schema
+
+/// One diff hunk with a precomputed content hash used for comment staleness.
+type alias DiffHunk = {
+  index : Int
+  header : String
+  hunk_hash : String
+  lines : List String
+} deriving Schema
+
+/// One file of a unified diff, rendered without a second vertical scroll.
+type alias DiffFile = {
+  path : String
+  old_path : Option String
+  diff_scope : String
+  is_binary : Bool
+  size : Int
+  truncated : Bool
+  preamble : List String
+  hunks : List DiffHunk
+} deriving Schema
+
+/// Response of GET /api/projects/:id/git/diff (scope staged|unstaged|all).
+type alias GitDiffResponse = {
+  root : String
+  is_git : Bool
+  diff_scope : String
+  truncated : Bool
+  files : List DiffFile
+} deriving Schema
+
+/// Result of POST /api/projects/:id/git/commit.
+type alias CommitResult = {
+  commit : String
+  output : String
+} deriving Schema
+
 /// Pure helper: validates that a role has a non-empty name and model.
 validate_role : Role -> Result String Role
 let validate_role role =

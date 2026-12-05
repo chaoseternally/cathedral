@@ -15,7 +15,10 @@ import type {
   CompactionConfig,
   ContextInfo,
   CronJob,
-  GitChange,
+  DiffComment,
+  DiffFile,
+  FileView,
+  GitStatus,
   McpServer,
   MessageNode,
   FsDir,
@@ -60,8 +63,28 @@ const EXPAND_ALL_LIMIT = 2000;
 const iconManifest = shallowRef<PreparedManifest | null>(null);
 const iconCache = new Map<string, string>();
 let iconsRequested = false;
-const gitChanges = ref<GitChange[]>([]);
+const gitStatus = ref<GitStatus | null>(null);
 const isGitRepo = ref(true);
+const gitCommitMessage = ref('');
+const gitError = ref('');
+const gitBusy = ref(false);
+const gitHead = ref('');
+const stagedFiles = computed(() => gitStatus.value?.staged || []);
+const unstagedFiles = computed(() => gitStatus.value?.unstaged || []);
+const gitChangeCount = computed(() => stagedFiles.value.length + unstagedFiles.value.length);
+const canCommit = computed(
+  () => stagedFiles.value.length > 0 && gitCommitMessage.value.trim().length > 0 && !gitBusy.value,
+);
+const defaultChatSessionId = computed(() => {
+  const pane = findLeaf(layoutRoot.value, activePaneId.value);
+  const active = pane?.tabs.find((tab) => tab.kind === 'chat' && tab.sessionId);
+  if (active?.sessionId) return active.sessionId;
+  for (const leaf of collectLeaves(layoutRoot.value)) {
+    const chat = leaf.tabs.find((tab) => tab.kind === 'chat' && tab.sessionId);
+    if (chat?.sessionId) return chat.sessionId;
+  }
+  return sessions.value[0]?.id || '';
+});
 const projects = ref<Project[]>([]);
 const activeProject = ref<Project | null>(null);
 const pickerOpen = ref(false);
@@ -116,9 +139,18 @@ const jobs = ref<BackgroundJob[]>([]);
 const branchNodes = ref<MessageNode[]>([]);
 const activeBranchHead = ref('');
 const activeBranchSessionId = ref('');
-const fileContents = ref<Record<string, string>>({});
-const fileDiffs = ref<Record<string, string>>({});
-const fullDiffText = ref('');
+const fileViews = ref<Record<string, FileView>>({});
+const fileLoading = ref<Record<string, boolean>>({});
+const fileErrors = ref<Record<string, string>>({});
+const diffFiles = ref<Record<string, DiffFile[]>>({});
+const diffLoading = ref<Record<string, boolean>>({});
+const diffErrors = ref<Record<string, string>>({});
+const diffTruncated = ref<Record<string, boolean>>({});
+const fullDiffFiles = ref<DiffFile[]>([]);
+const fullDiffLoading = ref(false);
+const fullDiffError = ref('');
+const fullDiffTruncated = ref(false);
+const diffComments = ref<DiffComment[]>([]);
 const uiNotice = ref('');
 let noticeTimer: number | undefined;
 
@@ -561,23 +593,42 @@ function resetWorkspaceCaches() {
   treeError.value = {};
   expandedDirs.value = new Set();
   treeStatus.value = '';
-  gitChanges.value = [];
+  gitStatus.value = null;
   isGitRepo.value = true;
-  fileContents.value = {};
-  fileDiffs.value = {};
-  fullDiffText.value = '';
+  gitError.value = '';
+  gitCommitMessage.value = '';
+  gitHead.value = '';
+  fileViews.value = {};
+  fileLoading.value = {};
+  fileErrors.value = {};
+  diffFiles.value = {};
+  diffLoading.value = {};
+  diffErrors.value = {};
+  diffTruncated.value = {};
+  fullDiffFiles.value = [];
+  fullDiffError.value = '';
+  fullDiffTruncated.value = false;
+  diffComments.value = [];
 }
 
 async function refreshWorkspaceData() {
-  const projectId = activeProject.value?.id || '';
-  try {
-    const res = await api.workspaceGit(projectId);
-    gitChanges.value = res.changes;
-    isGitRepo.value = res.is_git;
-  } catch (err) {
-    gitChanges.value = [];
-    isGitRepo.value = false;
-    showNotice('Ошибка рабочей области: ' + errorMessage(err));
+  const project = activeProject.value;
+  if (!project) {
+    gitStatus.value = null;
+    isGitRepo.value = true;
+  } else {
+    try {
+      const res = await api.projectGitStatus(project.id);
+      if (activeProject.value?.id !== project.id) return;
+      gitStatus.value = res;
+      gitHead.value = res.head;
+      isGitRepo.value = res.is_git;
+      gitError.value = '';
+    } catch (err) {
+      gitStatus.value = null;
+      isGitRepo.value = false;
+      showNotice('Ошибка Git: ' + errorMessage(err));
+    }
   }
   if (leftTab.value === 'files') {
     ensureTreeIcons();
@@ -603,6 +654,44 @@ async function loadSessionsForLayout() {
       }
     }),
   );
+}
+
+// Restored code/diff/full-diff tabs carry no cached payload after a reload,
+// so fetch each of them again once the project is activated.
+async function loadWorkspaceTabsForLayout() {
+  const project = activeProject.value;
+  if (!project) return;
+  const seen = new Set<string>();
+  for (const leaf of collectLeaves(layoutRoot.value)) {
+    for (const tab of leaf.tabs) {
+      if (tab.kind === 'code' && tab.filePath) {
+        const key = 'code:' + tab.filePath;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        fileLoading.value[tab.filePath] = true;
+        fileErrors.value[tab.filePath] = '';
+        api
+          .projectFile(project.id, tab.filePath)
+          .then((res) => {
+            if (activeProject.value?.id === project.id) fileViews.value[tab.filePath!] = res;
+          })
+          .catch((err) => {
+            fileErrors.value[tab.filePath!] = errorMessage(err);
+          })
+          .finally(() => {
+            fileLoading.value[tab.filePath!] = false;
+          });
+      } else if (tab.kind === 'diff' && tab.filePath) {
+        const key = 'diff:' + (tab.scope || 'unstaged') + ':' + tab.filePath;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        void loadDiff(project.id, tab.scope || 'unstaged', tab.filePath);
+      } else if (tab.kind === 'full-diff' && !seen.has('full-diff')) {
+        seen.add('full-diff');
+        void loadFullDiff();
+      }
+    }
+  }
 }
 
 async function activateProject(project: Project, opts: { updateUrl?: boolean } = {}) {
@@ -640,6 +729,7 @@ async function activateProject(project: Project, opts: { updateUrl?: boolean } =
   void restoreRunningTerminals(project.id, activation).catch(() => {});
   await refreshWorkspaceData();
   await loadSessionsForLayout();
+  void loadWorkspaceTabsForLayout();
   return Boolean(parsed);
 }
 
@@ -1003,7 +1093,7 @@ async function cancelTurn(sessionId: string) {
   }
 }
 
-async function sendMessage(sessionId: string, text: string) {
+async function sendMessage(sessionId: string, text: string): Promise<boolean> {
   const { provider, model } = parseModelKey(selectedModelKey.value);
   const seq = (turnSeqBySession[sessionId] || 0) + 1;
   turnSeqBySession[sessionId] = seq;
@@ -1028,6 +1118,7 @@ async function sendMessage(sessionId: string, text: string) {
     }
     const [mRes] = await Promise.all([api.listMessages(sessionId), refreshSessionContext(sessionId)]);
     messagesBySession.value[sessionId] = mRes.messages;
+    return true;
   } catch (err) {
     if (turnSeqBySession[sessionId] === seq) {
       streamingBySession.value[sessionId] = { active: false, model: '', thinking: '', content: '', tools: [] };
@@ -1045,6 +1136,7 @@ async function sendMessage(sessionId: string, text: string) {
         created_at: new Date().toISOString(),
       },
     ];
+    return false;
   }
 }
 
@@ -1203,21 +1295,165 @@ watch(leftTab, (t) => {
 });
 
 async function openCodeTab(path: string) {
+  const project = activeProject.value;
+  if (!project) {
+    showNotice('Открой проект, чтобы смотреть файлы.');
+    openProjectPicker();
+    return;
+  }
   openTab({ id: 'code:' + path, kind: 'code', title: path.split('/').pop() || path, filePath: path });
-  const res = await api.workspaceFile(path, activeProject.value?.id || '');
-  fileContents.value[path] = res.content;
+  fileLoading.value[path] = true;
+  fileErrors.value[path] = '';
+  try {
+    const res = await api.projectFile(project.id, path);
+    if (activeProject.value?.id !== project.id) return;
+    fileViews.value[path] = res;
+  } catch (err) {
+    fileErrors.value[path] = errorMessage(err);
+  } finally {
+    fileLoading.value[path] = false;
+  }
 }
 
-async function openDiffTab(path: string) {
-  openTab({ id: 'diff:' + path, kind: 'diff', title: 'Diff · ' + (path.split('/').pop() || path), filePath: path });
-  const res = await api.workspaceDiff(path, activeProject.value?.id || '');
-  fileDiffs.value[path] = res.diff;
+async function loadDiff(projectId: string, scope: string, path: string) {
+  const key = scope + ':' + path;
+  diffLoading.value[key] = true;
+  diffErrors.value[key] = '';
+  try {
+    const res = await api.projectGitDiff(projectId, scope, path);
+    if (activeProject.value?.id !== projectId) return;
+    diffFiles.value[key] = res.files;
+    diffTruncated.value[key] = res.truncated;
+  } catch (err) {
+    diffErrors.value[key] = errorMessage(err);
+  } finally {
+    diffLoading.value[key] = false;
+  }
+}
+
+async function openDiffTab(path: string, scope = 'unstaged') {
+  const project = activeProject.value;
+  if (!project) {
+    showNotice('Открой проект, чтобы смотреть diff.');
+    openProjectPicker();
+    return;
+  }
+  const label = scope === 'staged' ? 'Staged' : 'Diff';
+  openTab({
+    id: 'diff:' + scope + ':' + path,
+    kind: 'diff',
+    title: label + ' · ' + (path.split('/').pop() || path),
+    filePath: path,
+    scope,
+  });
+  await loadDiff(project.id, scope, path);
+}
+
+async function loadFullDiff() {
+  const project = activeProject.value;
+  if (!project) return;
+  fullDiffLoading.value = true;
+  fullDiffError.value = '';
+  try {
+    const res = await api.projectGitDiff(project.id, 'all');
+    if (activeProject.value?.id !== project.id) return;
+    fullDiffFiles.value = res.files;
+    fullDiffTruncated.value = res.truncated;
+  } catch (err) {
+    fullDiffError.value = errorMessage(err);
+  } finally {
+    fullDiffLoading.value = false;
+  }
 }
 
 async function openFullDiffTab() {
+  if (!activeProject.value) {
+    showNotice('Открой проект, чтобы смотреть diff.');
+    openProjectPicker();
+    return;
+  }
   openTab({ id: 'full-diff', kind: 'full-diff', title: 'Full Diff' });
-  const res = await api.workspaceDiff('', activeProject.value?.id || '');
-  fullDiffText.value = res.diff;
+  await loadFullDiff();
+}
+
+function applyGitAction(head: string, staged: GitStatus['staged'], unstaged: GitStatus['unstaged']) {
+  gitStatus.value = {
+    root: gitStatus.value?.root || activeProject.value?.root_path || '',
+    is_git: true,
+    head,
+    staged,
+    unstaged,
+  };
+  gitHead.value = head;
+}
+
+async function stageFile(path: string) {
+  const project = activeProject.value;
+  if (!project || gitBusy.value) return;
+  gitBusy.value = true;
+  gitError.value = '';
+  try {
+    const res = await api.projectStage(project.id, path);
+    applyGitAction(res.head, res.staged, res.unstaged);
+  } catch (err) {
+    gitError.value = errorMessage(err);
+  } finally {
+    gitBusy.value = false;
+  }
+}
+
+async function unstageFile(path: string) {
+  const project = activeProject.value;
+  if (!project || gitBusy.value) return;
+  gitBusy.value = true;
+  gitError.value = '';
+  try {
+    const res = await api.projectUnstage(project.id, path);
+    applyGitAction(res.head, res.staged, res.unstaged);
+  } catch (err) {
+    gitError.value = errorMessage(err);
+  } finally {
+    gitBusy.value = false;
+  }
+}
+
+async function commitStaged() {
+  const project = activeProject.value;
+  if (!project || !canCommit.value) return;
+  gitBusy.value = true;
+  gitError.value = '';
+  const message = gitCommitMessage.value;
+  try {
+    await api.projectCommit(project.id, message);
+    gitCommitMessage.value = '';
+    await refreshWorkspaceData();
+    showNotice('Коммит создан');
+  } catch (err) {
+    // Keep the message so a failed hook never costs the typed text.
+    gitCommitMessage.value = message;
+    gitError.value = errorMessage(err);
+  } finally {
+    gitBusy.value = false;
+  }
+}
+
+function saveDiffComment(comment: DiffComment) {
+  diffComments.value = [...diffComments.value.filter((item) => item.id !== comment.id), comment];
+}
+
+function updateDiffComment(id: string, text: string) {
+  diffComments.value = diffComments.value.map((item) => (item.id === id ? { ...item, text } : item));
+}
+
+function deleteDiffComment(id: string) {
+  diffComments.value = diffComments.value.filter((item) => item.id !== id);
+}
+
+async function sendDiffComments(payload: { sessionId: string; text: string; commentIds: string[] }) {
+  const sent = await sendMessage(payload.sessionId, payload.text);
+  if (!sent) return;
+  diffComments.value = diffComments.value.filter((comment) => !payload.commentIds.includes(comment.id));
+  showNotice('Комментарии к diff отправлены в чат');
 }
 
 function terminalTab(terminalId: string): TabItem {
@@ -1543,7 +1779,7 @@ const gridCols = computed(() =>
           </button>
           <button type="button" class="act-btn" :class="{ active: leftOpen && leftTab === 'git' }" title="Git" @click="leftOpen && leftTab === 'git' ? (leftOpen = false) : ((leftTab = 'git'), (leftOpen = true))">
             <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
-            <span v-if="gitChanges.length" class="act-badge mono">{{ gitChanges.length }}</span>
+            <span v-if="gitChangeCount" class="act-badge mono">{{ gitChangeCount }}</span>
           </button>
           <button type="button" class="act-btn" :class="{ active: leftOpen && leftTab === 'jobs' }" title="Задачи" @click="leftOpen && leftTab === 'jobs' ? (leftOpen = false) : ((leftTab = 'jobs'), (leftOpen = true))">
             <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
@@ -1655,17 +1891,53 @@ const gridCols = computed(() =>
               </div>
             </template>
             <template v-else-if="leftTab === 'git'">
-              <div v-if="!isGitRepo" class="git-empty">
+              <div v-if="!activeProject" class="git-empty">
+                <strong>Git — в проекте</strong>
+                <span class="mono">Открой папку проекта, чтобы видеть index и рабочую копию.</span>
+              </div>
+              <div v-else-if="!isGitRepo" class="git-empty">
                 <strong>Репозиторий не найден</strong>
-                <span class="mono">{{ activeProject?.root_path || 'текущая папка' }}</span>
+                <span class="mono">{{ activeProject.root_path }}</span>
               </div>
               <template v-else>
                 <div style="padding:2px 2px 10px">
-                  <button type="button" class="btn btn-primary" style="width:100%;justify-content:center" @click="openFullDiffTab">View Full Diff ({{ gitChanges.length }})</button>
+                  <button type="button" class="btn btn-primary" style="width:100%;justify-content:center" @click="openFullDiffTab">View Full Diff ({{ gitChangeCount }})</button>
                 </div>
-                <button v-for="c in gitChanges" :key="c.path" type="button" class="list-item" @click="openDiffTab(c.path)">
-                  <span class="item-left"><span class="mono git-m">{{ c.status }}</span><span class="item-label mono">{{ c.path }}</span></span>
-                </button>
+
+                <div class="git-group">
+                  <div class="git-group-head"><span>Staged</span><span class="mono">{{ stagedFiles.length }}</span></div>
+                  <div v-if="!stagedFiles.length" class="git-empty-note">Пусто — stage добавляет файл в индекс.</div>
+                  <div v-for="c in stagedFiles" :key="'staged:' + c.path + ':' + (c.old_path || '')" class="git-file-row">
+                    <button type="button" class="git-file-main" :title="c.old_path ? c.old_path + ' → ' + c.path : c.path" @click="openDiffTab(c.path, 'staged')">
+                      <span class="mono git-a">{{ c.status }}</span>
+                      <span class="git-file-path mono">{{ c.path }}</span>
+                      <span v-if="c.old_path" class="git-file-old mono">← {{ c.old_path }}</span>
+                    </button>
+                    <button type="button" class="git-action" title="Убрать из индекса" @click="unstageFile(c.path)">−</button>
+                  </div>
+                </div>
+
+                <div class="git-group">
+                  <div class="git-group-head"><span>Unstaged</span><span class="mono">{{ unstagedFiles.length }}</span></div>
+                  <div v-if="!unstagedFiles.length" class="git-empty-note">Нет изменений в рабочей копии.</div>
+                  <div v-for="c in unstagedFiles" :key="'unstaged:' + c.path + ':' + (c.old_path || '')" class="git-file-row">
+                    <button type="button" class="git-file-main" :title="c.old_path ? c.old_path + ' → ' + c.path : c.path" @click="openDiffTab(c.path, 'unstaged')">
+                      <span class="mono git-m">{{ c.status }}</span>
+                      <span class="git-file-path mono">{{ c.path }}</span>
+                      <span v-if="c.old_path" class="git-file-old mono">← {{ c.old_path }}</span>
+                    </button>
+                    <button type="button" class="git-action" title="Stage целиком" @click="stageFile(c.path)">+</button>
+                  </div>
+                </div>
+
+                <div class="commit-box">
+                  <textarea v-model="gitCommitMessage" class="mono" placeholder="Сообщение коммита" @keydown.ctrl.enter.prevent="commitStaged" />
+                  <button type="button" class="btn btn-primary" :disabled="!canCommit" @click="commitStaged">
+                    Commit staged ({{ stagedFiles.length }})
+                  </button>
+                  <div v-if="gitError" class="git-error mono">{{ gitError }}</div>
+                  <div v-if="gitHead" class="git-empty-note mono">HEAD {{ gitHead }}</div>
+                </div>
               </template>
             </template>
             <template v-else>
@@ -1706,9 +1978,20 @@ const gridCols = computed(() =>
           :streaming-by-session="streamingBySession"
           :context-by-session="contextBySession"
           :pending-approvals="pendingApprovals"
-          :file-contents="fileContents"
-          :file-diffs="fileDiffs"
-          :full-diff-text="fullDiffText"
+          :file-views="fileViews"
+          :file-loading="fileLoading"
+          :file-errors="fileErrors"
+          :diff-files="diffFiles"
+          :diff-loading="diffLoading"
+          :diff-errors="diffErrors"
+          :diff-truncated="diffTruncated"
+          :full-diff-files="fullDiffFiles"
+          :full-diff-loading="fullDiffLoading"
+          :full-diff-error="fullDiffError"
+          :full-diff-truncated="fullDiffTruncated"
+          :diff-comments="diffComments"
+          :project-id="activeProject?.id || ''"
+          :default-chat-session-id="defaultChatSessionId"
           :selected-model-key="selectedModelKey"
           :models="availableModels"
           :drag-tab="dragTab"
@@ -1726,6 +2009,10 @@ const gridCols = computed(() =>
           @resolve-approval="resolveApproval"
           @open-code="openCodeTab"
           @open-diff="openDiffTab"
+          @save-diff-comment="saveDiffComment"
+          @update-diff-comment="updateDiffComment"
+          @delete-diff-comment="deleteDiffComment"
+          @send-diff-comments="sendDiffComments"
           @open-branches="openBranchesModal"
           @fork-message="forkMessage"
         />

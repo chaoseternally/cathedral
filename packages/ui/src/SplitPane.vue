@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { inject, nextTick, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from 'vue';
+import CodeViewer from './CodeViewer.vue';
+import DiffReview from './DiffReview.vue';
 import { renderMarkdown } from './markdown';
 import { terminalSlotsKey } from './terminalSlots';
-import type { ContextInfo, MessageNode, ModelInfo, PendingApproval, Session, StreamState } from './types';
+import type { ContextInfo, DiffComment, DiffFile, FileView, MessageNode, ModelInfo, PendingApproval, Session, StreamState } from './types';
 
 export interface TabItem {
   id: string;
@@ -10,6 +12,7 @@ export interface TabItem {
   title: string;
   sessionId?: string;
   filePath?: string;
+  scope?: string;
   terminalId?: string;
 }
 
@@ -24,9 +27,20 @@ const props = defineProps<{
   streamingBySession: Record<string, StreamState>;
   contextBySession: Record<string, ContextInfo>;
   pendingApprovals: PendingApproval[];
-  fileContents: Record<string, string>;
-  fileDiffs: Record<string, string>;
-  fullDiffText: string;
+  fileViews: Record<string, FileView>;
+  fileLoading: Record<string, boolean>;
+  fileErrors: Record<string, string>;
+  diffFiles: Record<string, DiffFile[]>;
+  diffLoading: Record<string, boolean>;
+  diffErrors: Record<string, string>;
+  diffTruncated: Record<string, boolean>;
+  fullDiffFiles: DiffFile[];
+  fullDiffLoading: boolean;
+  fullDiffError: string;
+  fullDiffTruncated: boolean;
+  diffComments: DiffComment[];
+  projectId: string;
+  defaultChatSessionId: string;
   selectedModelKey: string;
   models: ModelInfo[];
   dragTab: { tabId: string; fromPaneId: string } | null;
@@ -46,14 +60,17 @@ const emit = defineEmits<{
   (e: 'compact-session', sessionId: string): void;
   (e: 'resolve-approval', approvalId: string, allow: boolean): void;
   (e: 'open-code', path: string): void;
-  (e: 'open-diff', path: string): void;
+  (e: 'open-diff', path: string, scope: string): void;
+  (e: 'save-diff-comment', comment: DiffComment): void;
+  (e: 'update-diff-comment', id: string, text: string): void;
+  (e: 'delete-diff-comment', id: string): void;
+  (e: 'send-diff-comments', payload: { sessionId: string; text: string; commentIds: string[] }): void;
   (e: 'open-branches'): void;
   (e: 'fork-message', sessionId: string, messageId: string): void;
 }>();
 
 const dropZone = ref<'left' | 'right' | 'top' | 'bottom' | 'center' | null>(null);
 const drafts = ref<Record<string, string>>({});
-const collapsedFiles = ref<Record<string, boolean>>({});
 const splitEl = ref<HTMLElement | null>(null);
 const chatScrollEl = ref<HTMLElement | null>(null);
 const terminalSlots = inject(terminalSlotsKey, null);
@@ -213,14 +230,8 @@ function modelWindowLabel(ctx: ContextInfo | undefined): string {
   return 'провайдер не сообщил';
 }
 
-function parseFullDiff(raw: string): Array<{ path: string; lines: string[] }> {
-  if (!raw.trim()) return [];
-  const chunks = raw.split(/^diff --git /m).filter(Boolean);
-  return chunks.map((chunk) => {
-    const lines = ('diff --git ' + chunk).split('\n');
-    const m = lines[0].match(/b\/(.+)$/);
-    return { path: m ? m[1] : 'diff', lines };
-  });
+function diffCacheKey(tab: TabItem): string {
+  return (tab.scope || 'unstaged') + ':' + (tab.filePath || '');
 }
 
 function calcZone(e: DragEvent): 'left' | 'right' | 'top' | 'bottom' | 'center' {
@@ -317,9 +328,20 @@ const zoneLabel: Record<string, string> = {
         :streaming-by-session="streamingBySession"
         :context-by-session="contextBySession"
         :pending-approvals="pendingApprovals"
-        :file-contents="fileContents"
-        :file-diffs="fileDiffs"
-        :full-diff-text="fullDiffText"
+        :file-views="fileViews"
+        :file-loading="fileLoading"
+        :file-errors="fileErrors"
+        :diff-files="diffFiles"
+        :diff-loading="diffLoading"
+        :diff-errors="diffErrors"
+        :diff-truncated="diffTruncated"
+        :full-diff-files="fullDiffFiles"
+        :full-diff-loading="fullDiffLoading"
+        :full-diff-error="fullDiffError"
+        :full-diff-truncated="fullDiffTruncated"
+        :diff-comments="diffComments"
+        :project-id="projectId"
+        :default-chat-session-id="defaultChatSessionId"
         :selected-model-key="selectedModelKey"
         :models="models"
         :drag-tab="dragTab"
@@ -336,7 +358,11 @@ const zoneLabel: Record<string, string> = {
         @compact-session="(s) => emit('compact-session', s)"
         @resolve-approval="(id, ok) => emit('resolve-approval', id, ok)"
         @open-code="(f) => emit('open-code', f)"
-        @open-diff="(f) => emit('open-diff', f)"
+        @open-diff="(f, s) => emit('open-diff', f, s)"
+        @save-diff-comment="(c) => emit('save-diff-comment', c)"
+        @update-diff-comment="(id, text) => emit('update-diff-comment', id, text)"
+        @delete-diff-comment="(id) => emit('delete-diff-comment', id)"
+        @send-diff-comments="(payload) => emit('send-diff-comments', payload)"
         @open-branches="emit('open-branches')"
         @fork-message="(s, m) => emit('fork-message', s, m)"
       />
@@ -353,9 +379,20 @@ const zoneLabel: Record<string, string> = {
         :streaming-by-session="streamingBySession"
         :context-by-session="contextBySession"
         :pending-approvals="pendingApprovals"
-        :file-contents="fileContents"
-        :file-diffs="fileDiffs"
-        :full-diff-text="fullDiffText"
+        :file-views="fileViews"
+        :file-loading="fileLoading"
+        :file-errors="fileErrors"
+        :diff-files="diffFiles"
+        :diff-loading="diffLoading"
+        :diff-errors="diffErrors"
+        :diff-truncated="diffTruncated"
+        :full-diff-files="fullDiffFiles"
+        :full-diff-loading="fullDiffLoading"
+        :full-diff-error="fullDiffError"
+        :full-diff-truncated="fullDiffTruncated"
+        :diff-comments="diffComments"
+        :project-id="projectId"
+        :default-chat-session-id="defaultChatSessionId"
         :selected-model-key="selectedModelKey"
         :models="models"
         :drag-tab="dragTab"
@@ -372,7 +409,11 @@ const zoneLabel: Record<string, string> = {
         @compact-session="(s) => emit('compact-session', s)"
         @resolve-approval="(id, ok) => emit('resolve-approval', id, ok)"
         @open-code="(f) => emit('open-code', f)"
-        @open-diff="(f) => emit('open-diff', f)"
+        @open-diff="(f, s) => emit('open-diff', f, s)"
+        @save-diff-comment="(c) => emit('save-diff-comment', c)"
+        @update-diff-comment="(id, text) => emit('update-diff-comment', id, text)"
+        @delete-diff-comment="(id) => emit('delete-diff-comment', id)"
+        @send-diff-comments="(payload) => emit('send-diff-comments', payload)"
         @open-branches="emit('open-branches')"
         @fork-message="(s, m) => emit('fork-message', s, m)"
       />
@@ -614,65 +655,55 @@ const zoneLabel: Record<string, string> = {
 
       <!-- SINGLE FILE DIFF TAB -->
       <template v-else-if="activeTabOf(node)!.kind === 'diff'">
-        <div class="file-banner mono">
-          <span>{{ activeTabOf(node)!.filePath }}</span>
-          <button type="button" class="btn" style="height:24px;font-size:11.5px" @click="emit('open-code', activeTabOf(node)!.filePath!)">Открыть оригинал</button>
-        </div>
-        <div class="code-view mono">
-          <div
-            v-for="(line, i) in (fileDiffs[activeTabOf(node)!.filePath!] || 'Нет локальных diff-изменений').split('\n')"
-            :key="i"
-            class="diff-row"
-            :class="{ add: line.startsWith('+') && !line.startsWith('+++'), del: line.startsWith('-') && !line.startsWith('---') }"
-          >
-            <span class="diff-ln">{{ i + 1 }}</span><span></span><span>{{ line }}</span>
-          </div>
-        </div>
+        <DiffReview
+          :files="diffFiles[diffCacheKey(activeTabOf(node)!)] || []"
+          :loading="Boolean(diffLoading[diffCacheKey(activeTabOf(node)!)])"
+          :error="diffErrors[diffCacheKey(activeTabOf(node)!)] || ''"
+          :truncated="Boolean(diffTruncated[diffCacheKey(activeTabOf(node)!)])"
+          :project-id="projectId"
+          :comments="diffComments"
+          :sessions="sessions"
+          :default-session-id="defaultChatSessionId"
+          variant="single"
+          @open-code="(f) => emit('open-code', f)"
+          @open-diff="(f, s) => emit('open-diff', f, s)"
+          @save-comment="(c) => emit('save-diff-comment', c)"
+          @update-comment="(id, text) => emit('update-diff-comment', id, text)"
+          @delete-comment="(id) => emit('delete-diff-comment', id)"
+          @send-comments="(payload) => emit('send-diff-comments', payload)"
+        />
       </template>
 
       <!-- VIEW FULL DIFF TAB -->
       <template v-else-if="activeTabOf(node)!.kind === 'full-diff'">
-        <div class="file-banner">
-          <strong>Full Diff</strong>
-          <div class="tb-left">
-            <button type="button" class="btn" style="height:24px;font-size:11.5px" @click="collapsedFiles = {}">Развернуть все</button>
-          </div>
-        </div>
-        <div class="full-diff-scroll">
-          <div v-if="!parseFullDiff(fullDiffText).length" style="color:var(--text-muted);padding:16px">Нет незакоммиченных изменений (git diff пуст).</div>
-          <div v-for="blk in parseFullDiff(fullDiffText)" :key="blk.path" class="diff-acc">
-            <div class="diff-acc-head" @click="collapsedFiles[blk.path] = !collapsedFiles[blk.path]">
-              <span class="tb-left mono">
-                <span>{{ collapsedFiles[blk.path] ? '▸' : '▾' }}</span>
-                <span>{{ blk.path }}</span>
-              </span>
-              <button type="button" class="btn" style="height:22px;padding:0 8px;font-size:11px" @click.stop="emit('open-code', blk.path)">Оригинал</button>
-            </div>
-            <div v-if="!collapsedFiles[blk.path]" class="diff-acc-body mono">
-              <div
-                v-for="(line, i) in blk.lines"
-                :key="i"
-                class="diff-row"
-                :class="{ add: line.startsWith('+') && !line.startsWith('+++'), del: line.startsWith('-') && !line.startsWith('---') }"
-              >
-                <span class="diff-ln">{{ i + 1 }}</span><span></span><span>{{ line }}</span>
-              </div>
-            </div>
-          </div>
-        </div>
+        <DiffReview
+          :files="fullDiffFiles"
+          :loading="fullDiffLoading"
+          :error="fullDiffError"
+          :truncated="fullDiffTruncated"
+          :project-id="projectId"
+          :comments="diffComments"
+          :sessions="sessions"
+          :default-session-id="defaultChatSessionId"
+          variant="full"
+          @open-code="(f) => emit('open-code', f)"
+          @open-diff="(f, s) => emit('open-diff', f, s)"
+          @save-comment="(c) => emit('save-diff-comment', c)"
+          @update-comment="(id, text) => emit('update-diff-comment', id, text)"
+          @delete-comment="(id) => emit('delete-diff-comment', id)"
+          @send-comments="(payload) => emit('send-diff-comments', payload)"
+        />
       </template>
 
       <!-- FILE CODE TAB -->
       <template v-else-if="activeTabOf(node)!.kind === 'code'">
-        <div class="file-banner mono">
-          <span>{{ activeTabOf(node)!.filePath }}</span>
-          <button type="button" class="btn" style="height:24px;font-size:11.5px" @click="emit('open-diff', activeTabOf(node)!.filePath!)">Открыть Diff</button>
-        </div>
-        <div class="code-view mono">
-          <div v-for="(line, i) in (fileContents[activeTabOf(node)!.filePath!] || '').split('\n')" :key="i" class="diff-row">
-            <span class="diff-ln">{{ i + 1 }}</span><span></span><span>{{ line }}</span>
-          </div>
-        </div>
+        <CodeViewer
+          :path="activeTabOf(node)!.filePath!"
+          :view="fileViews[activeTabOf(node)!.filePath!] || null"
+          :loading="Boolean(fileLoading[activeTabOf(node)!.filePath!])"
+          :error="fileErrors[activeTabOf(node)!.filePath!] || ''"
+          @open-diff="(p) => emit('open-diff', p, 'unstaged')"
+        />
       </template>
 
       <!-- TERMINAL TAB -->

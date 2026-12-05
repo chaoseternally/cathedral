@@ -3,8 +3,11 @@ import type {
   CompactionConfig,
   ContextInfo,
   CronJob,
+  FileView,
   FsDirListing,
   GitChange,
+  GitDiffResponse,
+  GitStatus,
   McpServer,
   MessageNode,
   ModelInfo,
@@ -163,6 +166,32 @@ export const api = {
   workspaceDiff: (path = '', project = '') =>
     jsonFetch<{ path: string; diff: string }>(
       `/api/workspace/diff${projectQuery(project, path ? 'path=' + encodeURIComponent(path) : '')}`,
+    ),
+
+  projectFile: (projectId: string, path: string) =>
+    jsonFetch<FileView>(
+      `/api/projects/${encodeURIComponent(projectId)}/file?path=${encodeURIComponent(path)}`,
+    ),
+  projectGitStatus: (projectId: string) =>
+    jsonFetch<GitStatus>(`/api/projects/${encodeURIComponent(projectId)}/git/status`),
+  projectGitDiff: (projectId: string, scope: string, path = '') => {
+    const query = `scope=${encodeURIComponent(scope)}${path ? '&path=' + encodeURIComponent(path) : ''}`;
+    return jsonFetch<GitDiffResponse>(`/api/projects/${encodeURIComponent(projectId)}/git/diff?${query}`);
+  },
+  projectStage: (projectId: string, path: string) =>
+    jsonFetch<{ head: string; staged: GitStatus['staged']; unstaged: GitStatus['unstaged']; path: string; action: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/git/stage`,
+      { method: 'POST', body: JSON.stringify({ path }) },
+    ),
+  projectUnstage: (projectId: string, path: string) =>
+    jsonFetch<{ head: string; staged: GitStatus['staged']; unstaged: GitStatus['unstaged']; path: string; action: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/git/unstage`,
+      { method: 'POST', body: JSON.stringify({ path }) },
+    ),
+  projectCommit: (projectId: string, message: string) =>
+    jsonFetch<{ commit: string; output: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/git/commit`,
+      { method: 'POST', body: JSON.stringify({ message }) },
     ),
 
   listProjects: () => jsonFetch<{ projects: Project[] }>('/api/projects'),
