@@ -1,0 +1,245 @@
+/* ==========================================================================
+   Cathedral Design System — Tokens & Themes
+   Two signature themes: Blooming Dark & Blooming Light.
+   Built for ThinkPad T440: zero backdrop-blur, crisp 1px borders, instant states.
+   ========================================================================== */
+
+:root,
+[data-ds-theme="blooming-dark"],
+[data-theme="blooming-dark"] {
+  color-scheme: dark;
+
+  /* Surfaces (4-step neutral ladder) */
+  --ds-bg: #0a0b0b;
+  --ds-bg-panel: #111315;
+  --ds-bg-elev: #181b1e;
+  --ds-bg-hover: #202429;
+  --ds-bg-active: #272c32;
+  --ds-bg-inset: #070809;
+
+  /* Borders */
+  --ds-border-subtle: #1a1e22;
+  --ds-border: #252a30;
+  --ds-border-strong: #3c434c;
+  --ds-border-focus: #95bcb6;
+
+  /* Ink (WCAG AA+ on all surface steps) */
+  --ds-text: #ebeae6;
+  --ds-text-muted: #a4abb3;
+  --ds-text-dim: #79828c;
+  --ds-text-inverse: #091110;
+
+  /* Signature Accent — Blooming Celadon */
+  --ds-accent: #95bcb6;
+  --ds-accent-hover: #a9ccc6;
+  --ds-accent-active: #82aba4;
+  --ds-accent-fg: #091110;
+  --ds-accent-soft: rgba(149, 188, 182, 0.14);
+  --ds-accent-border: rgba(149, 188, 182, 0.38);
+
+  /* Semantic Roles */
+  --ds-ok: #8fc185;
+  --ds-ok-fg: #081408;
+  --ds-ok-soft: rgba(143, 193, 133, 0.14);
+  --ds-ok-border: rgba(143, 193, 133, 0.38);
+
+  --ds-warn: #d4b475;
+  --ds-warn-fg: #181205;
+  --ds-warn-soft: rgba(212, 180, 117, 0.14);
+  --ds-warn-border: rgba(212, 180, 117, 0.38);
+
+  --ds-err: #e08686;
+  --ds-err-fg: #1a0808;
+  --ds-err-soft: rgba(224, 134, 134, 0.14);
+  --ds-err-border: rgba(224, 134, 134, 0.40);
+
+  --ds-info: #89aac4;
+  --ds-info-fg: #081118;
+  --ds-info-soft: rgba(137, 170, 196, 0.14);
+  --ds-info-border: rgba(137, 170, 196, 0.38);
+
+  --ds-branch: #b597b3;
+  --ds-branch-soft: rgba(181, 151, 179, 0.15);
+  --ds-branch-border: rgba(181, 151, 179, 0.38);
+
+  /* Diff & Code */
+  --ds-diff-add: rgba(143, 193, 133, 0.14);
+  --ds-diff-del: rgba(224, 134, 134, 0.15);
+  --ds-hunk: #82a8a3;
+
+  /* Floating Elevation (offset + soft blur, never zero-offset glow) */
+  --ds-shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.32);
+  --ds-shadow-dialog: 0 20px 56px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.36);
+  --ds-backdrop: rgba(6, 7, 8, 0.68);
+}
+
+[data-ds-theme="blooming-light"],
+[data-theme="blooming-light"] {
+  color-scheme: light;
+
+  /* Surfaces (Warm Stone Paper — low glare for long coding sessions) */
+  --ds-bg: #f6f5f1;
+  --ds-bg-panel: #eeece6;
+  --ds-bg-elev: #ffffff;
+  --ds-bg-hover: #e6e3db;
+  --ds-bg-active: #dcd8ce;
+  --ds-bg-inset: #e9e7e0;
+
+  /* Borders */
+  --ds-border-subtle: #e5e2d9;
+  --ds-border: #d5d1c7;
+  --ds-border-strong: #b2ada1;
+  --ds-border-focus: #2d6a63;
+
+  /* Ink (WCAG AA+ on all surface steps) */
+  --ds-text: #16191b;
+  --ds-text-muted: #495158;
+  --ds-text-dim: #616971;
+  --ds-text-inverse: #f7faf9;
+
+  /* Signature Accent — Deepened Blooming Pine-Sage */
+  --ds-accent: #2d6a63;
+  --ds-accent-hover: #245751;
+  --ds-accent-active: #1c4641;
+  --ds-accent-fg: #f7faf9;
+  --ds-accent-soft: rgba(45, 106, 99, 0.11);
+  --ds-accent-border: rgba(45, 106, 99, 0.36);
+
+  /* Semantic Roles */
+  --ds-ok: #2c6b46;
+  --ds-ok-fg: #ffffff;
+  --ds-ok-soft: rgba(44, 107, 70, 0.11);
+  --ds-ok-border: rgba(44, 107, 70, 0.34);
+
+  --ds-warn: #8f5f16;
+  --ds-warn-fg: #ffffff;
+  --ds-warn-soft: rgba(143, 95, 22, 0.12);
+  --ds-warn-border: rgba(143, 95, 22, 0.36);
+
+  --ds-err: #b33b42;
+  --ds-err-fg: #ffffff;
+  --ds-err-soft: rgba(179, 59, 66, 0.11);
+  --ds-err-border: rgba(179, 59, 66, 0.36);
+
+  --ds-info: #2d5d85;
+  --ds-info-fg: #ffffff;
+  --ds-info-soft: rgba(45, 93, 133, 0.11);
+  --ds-info-border: rgba(45, 93, 133, 0.34);
+
+  --ds-branch: #734b71;
+  --ds-branch-soft: rgba(115, 75, 113, 0.12);
+  --ds-branch-border: rgba(115, 75, 113, 0.34);
+
+  /* Diff & Code */
+  --ds-diff-add: rgba(44, 107, 70, 0.11);
+  --ds-diff-del: rgba(179, 59, 66, 0.11);
+  --ds-hunk: #2d6a63;
+
+  /* Floating Elevation */
+  --ds-shadow-popover: 0 10px 26px rgba(22, 25, 27, 0.12), 0 2px 6px rgba(22, 25, 27, 0.06);
+  --ds-shadow-dialog: 0 20px 52px rgba(22, 25, 27, 0.18), 0 4px 12px rgba(22, 25, 27, 0.08);
+  --ds-backdrop: rgba(22, 25, 27, 0.38);
+}
+
+/* ---------- Typography, Scale, Radius & Motion (Theme-Invariant) ---------- */
+:root {
+  --ds-font-sans: "Geist Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --ds-font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Tight Operate Type Scale */
+  --ds-text-xs: 11px;
+  --ds-text-sm: 12px;
+  --ds-text-base: 13px;
+  --ds-text-md: 14px;
+  --ds-text-lg: 16px;
+  --ds-text-xl: 20px;
+  --ds-text-2xl: 26px;
+
+  --ds-leading-tight: 1.25;
+  --ds-leading-normal: 1.45;
+  --ds-leading-relaxed: 1.6;
+
+  /* Spacing Scale (4px base) */
+  --ds-space-1: 4px;
+  --ds-space-2: 8px;
+  --ds-space-3: 12px;
+  --ds-space-4: 16px;
+  --ds-space-5: 20px;
+  --ds-space-6: 24px;
+  --ds-space-8: 32px;
+
+  /* Control Heights (overridable by density) */
+  --ds-ctrl-xs: 24px;
+  --ds-ctrl-sm: 28px;
+  --ds-ctrl-md: 34px;
+
+  /* Radii */
+  --ds-radius-xs: 3px;
+  --ds-radius-sm: 4px;
+  --ds-radius-md: 6px;
+  --ds-radius-lg: 8px;
+  --ds-radius-xl: 12px;
+  --ds-radius-pill: 999px;
+
+  /* Motion (instant, tactile, state-only) */
+  --ds-dur-fast: 110ms;
+  --ds-dur-base: 160ms;
+  --ds-ease: cubic-bezier(0.2, 0, 0, 1);
+}
+
+[data-ds-density="compact"] {
+  --ds-ctrl-xs: 22px;
+  --ds-ctrl-sm: 25px;
+  --ds-ctrl-md: 30px;
+}
+
+/* ---------- Browser Surface Discipline ---------- */
+.ds-scope {
+  font-family: var(--ds-font-sans);
+  font-size: var(--ds-text-base);
+  line-height: var(--ds-leading-normal);
+  color: var(--ds-text);
+  background: var(--ds-bg);
+  caret-color: var(--ds-accent);
+  -webkit-font-smoothing: antialiased;
+}
+
+.ds-scope ::selection {
+  background: var(--ds-accent-soft);
+  color: var(--ds-text);
+}
+
+.ds-scope :focus-visible {
+  outline: 2px solid var(--ds-border-focus);
+  outline-offset: 1px;
+}
+
+.ds-scope ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.ds-scope ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.ds-scope ::-webkit-scrollbar-thumb {
+  background: var(--ds-border-strong);
+  border-radius: 4px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.ds-scope ::-webkit-scrollbar-thumb:hover {
+  background: var(--ds-text-dim);
+  background-clip: content-box;
+}
+
+.ds-mono {
+  font-family: var(--ds-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.ds-tnum {
+  font-variant-numeric: tabular-nums;
+}

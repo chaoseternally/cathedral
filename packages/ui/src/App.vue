@@ -12,6 +12,7 @@ import { buildModelOptions, formatContextTokens } from './modelCatalog';
 import { terminalFocusKey, type TerminalFocusRequest } from './terminalFocus';
 import { sidebarResizingKey } from './sidebarResize';
 import { terminalSlotsKey } from './terminalSlots';
+import { CatBadge, CatButton, CatEmptyState, CatIcon, CatInput, CatSwitch, CatTextarea } from './ui';
 import type {
   BackgroundJob,
   CompactionConfig,
@@ -40,7 +41,20 @@ let seq = 2;
 let termSeq = 1;
 let projectActivation = 0;
 
-const theme = ref<'blooming-dark' | 'fuji-morning' | 'fuji-dusk' | 'obsidian' | 'zen'>('blooming-dark');
+type AppTheme = 'blooming-dark' | 'blooming-light';
+const THEME_STORAGE_KEY = 'cathedral.theme';
+
+function loadStoredTheme(): AppTheme {
+  try {
+    const raw = localStorage.getItem(THEME_STORAGE_KEY);
+    if (raw === 'blooming-light' || raw === 'fuji-morning') return 'blooming-light';
+  } catch {
+    // ignore storage errors
+  }
+  return 'blooming-dark';
+}
+
+const theme = ref<AppTheme>(loadStoredTheme());
 const leftOpen = ref(true);
 const leftWidth = ref(245);
 const sidebarResizing = ref(false);
@@ -355,9 +369,7 @@ const newRoleProvider = ref('opencode-go');
 const newRoleModel = ref('');
 const opencodeBaseUrl = ref('');
 const opencodeKey = ref('');
-const showOpencodeKey = ref(false);
 const codexToken = ref('');
-const showCodexToken = ref(false);
 const providerStatusMsg = ref('');
 const newCronName = ref('');
 const newCronSched = ref('0 3 * * *');
@@ -371,11 +383,11 @@ const compactionConfig = ref<CompactionConfig>({
   reserve_tokens: 1024,
   env_override: false,
 });
-const compactLimit = ref(128000);
-const compactPercent = ref(80);
+const compactLimit = ref<number | string>(128000);
+const compactPercent = ref<number | string>(80);
 const compactEnabled = ref(true);
-const compactKeep = ref(6);
-const compactReserve = ref(1024);
+const compactKeep = ref<number | string>(6);
+const compactReserve = ref<number | string>(1024);
 const compactStatus = ref('');
 
 const defaultModelOptions = computed<SelectOption[]>(() => [
@@ -446,17 +458,24 @@ function fmtTokenCount(n: number | undefined): string {
   return Math.round(n || 0).toLocaleString('ru-RU');
 }
 
-const themes = [
-  { id: 'blooming-dark' as const, name: 'Blooming Dark (Default)', swatches: ['#0a0b0b', '#1d2023', '#95bcb6', '#9fc08b', '#e8e6e3'] },
-  { id: 'fuji-morning' as const, name: 'Fuji Morning (Light)', swatches: ['#F4EAE2', '#ECC8B8', '#C0B7BE', '#7989A7', '#3E5079'] },
-  { id: 'fuji-dusk' as const, name: 'Fuji Dusk (Dark)', swatches: ['#171E2E', '#20293E', '#3E5079', '#7989A7', '#ECC8B8'] },
-  { id: 'obsidian' as const, name: 'Obsidian', swatches: ['#0d1015', '#141923', '#58a6ff'] },
-  { id: 'zen' as const, name: 'Zen Matte', swatches: ['#0a0a0b', '#131316', '#4ade80'] },
+const themes: { id: AppTheme; name: string; swatches: string[] }[] = [
+  { id: 'blooming-dark', name: 'Blooming Dark', swatches: ['#0a0b0b', '#181b1e', '#95bcb6', '#8fc185', '#ebeae6'] },
+  { id: 'blooming-light', name: 'Blooming Light', swatches: ['#f6f5f1', '#ffffff', '#2d6a63', '#2c6b46', '#16191b'] },
 ];
 
-function applyTheme(t: typeof theme.value) {
+function applyTheme(t: AppTheme) {
   theme.value = t;
   document.documentElement.dataset.theme = t;
+  document.documentElement.dataset.dsTheme = t;
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, t);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function openDesignSystem() {
+  window.open('?design-system', '_blank', 'noopener,noreferrer');
 }
 
 /* ---------- Split Tree Helpers ---------- */
@@ -1843,12 +1862,14 @@ const gridCols = computed(() =>
 </script>
 
 <template>
-  <div class="app" :data-theme="theme">
+  <div class="app ds-scope" :data-theme="theme" :data-ds-theme="theme">
     <div v-if="pickerOpen" class="picker-backdrop" @mousedown.self="closeProjectPicker">
       <section class="project-picker" role="dialog" aria-label="Выбор проекта">
         <header class="picker-head">
           <strong>Проект</strong>
-          <button type="button" class="icon-btn" title="Закрыть" @click="closeProjectPicker">×</button>
+          <CatButton variant="ghost" size="xs" icon-only aria-label="Закрыть" title="Закрыть" @click="closeProjectPicker">
+            <CatIcon name="close" :size="14" />
+          </CatButton>
         </header>
         <input
           v-model="pickerFilter"
@@ -1873,9 +1894,9 @@ const gridCols = computed(() =>
               <span class="picker-path mono">{{ p.root_path }}</span>
             </span>
             <span class="picker-side">
-              <span v-if="p.is_git" class="picker-badge">git</span>
-              <span v-if="!p.exists" class="picker-badge picker-badge-err">недоступен</span>
-              <button v-if="!p.exists" type="button" class="btn picker-forget" @click.stop="forgetProject(p)">Удалить из недавних</button>
+              <CatBadge v-if="p.is_git" tone="neutral" mono>git</CatBadge>
+              <CatBadge v-if="!p.exists" tone="err">недоступен</CatBadge>
+              <CatButton v-if="!p.exists" variant="danger" size="xs" @click.stop="forgetProject(p)">Удалить из недавних</CatButton>
             </span>
           </div>
         </div>
@@ -1886,13 +1907,13 @@ const gridCols = computed(() =>
             placeholder="Путь к папке (например /home/me/work)"
             @keydown.enter.stop.prevent="openProjectPath(pickerPath)"
           />
-          <button type="button" class="btn btn-primary" :disabled="pickerBusy || !pickerPath.trim()" @click="openProjectPath(pickerPath)">Открыть</button>
+          <CatButton variant="primary" size="sm" :disabled="pickerBusy || !pickerPath.trim()" @click="openProjectPath(pickerPath)">Открыть</CatButton>
         </div>
         <div class="picker-browse">
           <div class="picker-browse-head">
-            <button type="button" class="btn" :disabled="!fsParent" title="Наверх" @click="browseDirs(fsParent)">..</button>
+            <CatButton variant="secondary" size="sm" :disabled="!fsParent" title="Наверх" @click="browseDirs(fsParent)">..</CatButton>
             <span class="picker-path mono grow">{{ fsPath }}</span>
-            <button type="button" class="btn btn-primary" :disabled="!fsPath" @click="openProjectPath(fsPath)">Выбрать эту папку</button>
+            <CatButton variant="primary" size="sm" :disabled="!fsPath" @click="openProjectPath(fsPath)">Выбрать эту папку</CatButton>
           </div>
           <div v-if="fsLoading" class="picker-empty">Загрузка…</div>
           <div v-else-if="fsError" class="picker-empty picker-error-text">{{ fsError }}</div>
@@ -1906,7 +1927,7 @@ const gridCols = computed(() =>
               @click="browseDirs(d.path)"
             >
               <span>{{ d.name }}</span>
-              <span v-if="d.is_git" class="picker-badge">git</span>
+              <CatBadge v-if="d.is_git" tone="neutral" mono>git</CatBadge>
             </button>
             <p v-if="!fsDirs.length" class="picker-empty">Нет подпапок</p>
           </div>
@@ -1916,9 +1937,9 @@ const gridCols = computed(() =>
     </div>
     <header class="topbar">
       <div class="tb-left">
-        <button type="button" class="icon-btn" :class="{ active: leftOpen }" title="Левая панель" @click="leftOpen = !leftOpen">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
-        </button>
+        <CatButton variant="ghost" size="sm" icon-only :active="leftOpen" title="Левая панель" aria-label="Левая панель" @click="leftOpen = !leftOpen">
+          <CatIcon name="split" :size="15" />
+        </CatButton>
         <span class="branch-pill mono"><strong>cathedral</strong></span>
         <button
           type="button"
@@ -1933,8 +1954,14 @@ const gridCols = computed(() =>
         <span v-if="uiNotice" class="tb-notice">{{ uiNotice }}</span>
       </div>
       <div class="tb-right">
-        <button type="button" class="btn" style="height:26px;font-size:11.5px" @click="openBranchesModal">Ветки</button>
-        <button type="button" class="btn" style="height:26px;font-size:11.5px" @click="openTermTab">Терминал</button>
+        <CatButton variant="secondary" size="xs" @click="openBranchesModal">
+          <CatIcon name="branch" :size="13" />
+          Ветки
+        </CatButton>
+        <CatButton variant="secondary" size="xs" @click="openTermTab">
+          <CatIcon name="terminal" :size="13" />
+          Терминал
+        </CatButton>
       </div>
     </header>
 
@@ -1968,7 +1995,10 @@ const gridCols = computed(() =>
         <aside class="pane b-r">
           <div class="pane-head">
             <strong style="color:var(--text)">{{ leftTab === 'chats' ? 'Чаты' : leftTab === 'files' ? 'Файлы' : leftTab === 'git' ? 'Git' : 'Задачи' }}</strong>
-            <button v-if="leftTab === 'chats'" type="button" class="btn" style="height:22px;padding:0 7px;font-size:11px" @click="createNewChat">+ Новый</button>
+            <CatButton v-if="leftTab === 'chats'" variant="secondary" size="xs" @click="createNewChat">
+              <CatIcon name="plus" :size="12" />
+              Новый
+            </CatButton>
           </div>
           <div class="pane-scroll">
             <template v-if="leftTab === 'chats'">
@@ -2072,7 +2102,7 @@ const gridCols = computed(() =>
               </div>
               <template v-else>
                 <div style="padding:2px 2px 10px">
-                  <button type="button" class="btn btn-primary" style="width:100%;justify-content:center" @click="openFullDiffTab">View Full Diff ({{ gitChangeCount }})</button>
+                  <CatButton variant="primary" size="sm" block @click="openFullDiffTab">View Full Diff ({{ gitChangeCount }})</CatButton>
                 </div>
 
                 <div class="git-group">
@@ -2103,9 +2133,9 @@ const gridCols = computed(() =>
 
                 <div class="commit-box">
                   <textarea v-model="gitCommitMessage" class="mono" placeholder="Сообщение коммита" @keydown.ctrl.enter.prevent="commitStaged" />
-                  <button type="button" class="btn btn-primary" :disabled="!canCommit" @click="commitStaged">
+                  <CatButton variant="primary" size="sm" block :disabled="!canCommit" @click="commitStaged">
                     Commit staged ({{ stagedFiles.length }})
-                  </button>
+                  </CatButton>
                   <div v-if="gitError" class="git-error mono">{{ gitError }}</div>
                   <div v-if="gitHead" class="git-empty-note mono">HEAD {{ gitHead }}</div>
                 </div>
@@ -2127,7 +2157,9 @@ const gridCols = computed(() =>
                 <input v-model="newCronSched" placeholder="0 3 * * *" class="model-select mono" />
                 <div style="display:flex;gap:4px">
                   <input v-model="newCronPrompt" placeholder="Промпт..." class="model-select" style="flex:1;min-width:0" />
-                  <button type="button" class="btn" style="height:24px;padding:0 7px" @click="addCron">+</button>
+                  <CatButton variant="secondary" size="xs" icon-only aria-label="Добавить крон" title="Добавить крон" @click="addCron">
+                    <CatIcon name="plus" :size="13" />
+                  </CatButton>
                 </div>
               </div>
               <div v-for="c in crons" :key="c.id" class="list-item">
@@ -2207,9 +2239,9 @@ const gridCols = computed(() =>
       <div class="settings-modal">
         <div class="modal-head">
           <strong style="font-size:13.5px">Настройки</strong>
-          <button type="button" class="icon-btn" aria-label="Закрыть" @click="settingsOpen = false">
-            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M18 6L6 18M6 6l12 12"/></svg>
-          </button>
+          <CatButton variant="ghost" size="xs" icon-only aria-label="Закрыть" @click="settingsOpen = false">
+            <CatIcon name="close" :size="14" />
+          </CatButton>
         </div>
 
         <div class="settings-shell">
@@ -2232,12 +2264,13 @@ const gridCols = computed(() =>
                   <h3>Провайдеры моделей</h3>
                   <p class="settings-sub">Ключи шифруются локально (AES-256-GCM, 0600) и никогда не отдаются обратно в браузер.</p>
                 </div>
-                <button type="button" class="btn" :disabled="modelsLoading" @click="refreshModels(true)">
-                  {{ modelsLoading ? 'Обновление…' : '↻ Обновить модели' }}
-                </button>
+                <CatButton variant="secondary" size="sm" :loading="modelsLoading" @click="refreshModels(true)">
+                  <CatIcon v-if="!modelsLoading" name="refresh" :size="13" />
+                  {{ modelsLoading ? 'Обновление…' : 'Обновить модели' }}
+                </CatButton>
               </div>
 
-              <div v-if="providerStatusMsg" class="sec-pill ok" style="align-self:flex-start">{{ providerStatusMsg }}</div>
+              <CatBadge v-if="providerStatusMsg" tone="ok" size="md" style="align-self:flex-start">{{ providerStatusMsg }}</CatBadge>
               <div v-if="Object.keys(modelErrors).length" class="provider-card" style="border-color:var(--err)">
                 <div v-for="(err, prov) in modelErrors" :key="prov" class="mono" style="font-size:11.5px;color:var(--err)">{{ prov }}: {{ err }}</div>
               </div>
@@ -2248,47 +2281,46 @@ const gridCols = computed(() =>
                     <div class="provider-title">{{ p.name }}</div>
                     <div class="provider-sub">{{ p.subtitle }}</div>
                   </div>
-                  <span class="sec-pill mono" :class="{ ok: p.configured }">
+                  <CatBadge :tone="p.configured ? 'ok' : 'neutral'" mono :dot="p.configured">
                     {{ p.configured ? (p.source + (p.masked_hint ? ' · ' + p.masked_hint : '')) : 'не настроен' }}
-                  </span>
+                  </CatBadge>
                 </div>
 
                 <!-- OpenCode Go -->
                 <div v-if="p.id === 'opencode-go'" class="field-grid">
-                  <label class="field-label">
-                    <span>Base URL</span>
-                    <input v-model="opencodeBaseUrl" class="cat-input mono" placeholder="https://opencode.ai/zen/go/v1" />
-                  </label>
-                  <label class="field-label">
-                    <span>API Key</span>
-                    <div class="input-secret">
-                      <input v-model="opencodeKey" :type="showOpencodeKey ? 'text' : 'password'" autocomplete="off" :placeholder="p.configured ? 'Ключ сохранён (' + p.masked_hint + ') — введи новый для замены' : 'Вставь OpenCode Go API key'" />
-                      <button type="button" class="icon-btn" :title="showOpencodeKey ? 'Скрыть' : 'Показать'" @click="showOpencodeKey = !showOpencodeKey">
-                        <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-                      </button>
-                    </div>
-                  </label>
+                  <CatInput
+                    v-model="opencodeBaseUrl"
+                    label="Base URL"
+                    size="sm"
+                    mono
+                    placeholder="https://opencode.ai/zen/go/v1"
+                  />
+                  <CatInput
+                    v-model="opencodeKey"
+                    type="password"
+                    label="API Key"
+                    size="sm"
+                    :placeholder="p.configured ? 'Ключ сохранён (' + p.masked_hint + ') — введи новый для замены' : 'Вставь OpenCode Go API key'"
+                  />
                   <div class="card-actions">
-                    <button type="button" class="btn btn-primary" @click="saveOpenCode">Сохранить</button>
-                    <button v-if="p.source === 'vault'" type="button" class="btn btn-err" @click="disconnectProvider('opencode-go')">Отключить</button>
+                    <CatButton variant="primary" size="sm" @click="saveOpenCode">Сохранить</CatButton>
+                    <CatButton v-if="p.source === 'vault'" variant="danger" size="sm" @click="disconnectProvider('opencode-go')">Отключить</CatButton>
                   </div>
                 </div>
 
                 <!-- OpenAI Codex -->
                 <div v-else-if="p.id === 'openai-codex'" class="field-grid">
-                  <label class="field-label">
-                    <span>OAuth Access Token</span>
-                    <div class="input-secret">
-                      <input v-model="codexToken" :type="showCodexToken ? 'text' : 'password'" autocomplete="off" :placeholder="p.configured ? 'Токен сохранён (' + p.masked_hint + ') — введи новый для замены' : 'Вставь OAuth access token'" />
-                      <button type="button" class="icon-btn" :title="showCodexToken ? 'Скрыть' : 'Показать'" @click="showCodexToken = !showCodexToken">
-                        <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-                      </button>
-                    </div>
-                  </label>
+                  <CatInput
+                    v-model="codexToken"
+                    type="password"
+                    label="OAuth Access Token"
+                    size="sm"
+                    :placeholder="p.configured ? 'Токен сохранён (' + p.masked_hint + ') — введи новый для замены' : 'Вставь OAuth access token'"
+                  />
                   <div class="card-actions">
-                    <button type="button" class="btn" @click="startCodexOAuth">Войти через OAuth (PKCE)</button>
-                    <button type="button" class="btn btn-primary" @click="saveCodex">Сохранить токен</button>
-                    <button v-if="p.source === 'vault'" type="button" class="btn btn-err" @click="disconnectProvider('openai-codex')">Отключить</button>
+                    <CatButton variant="secondary" size="sm" @click="startCodexOAuth">Войти через OAuth (PKCE)</CatButton>
+                    <CatButton variant="primary" size="sm" @click="saveCodex">Сохранить токен</CatButton>
+                    <CatButton v-if="p.source === 'vault'" variant="danger" size="sm" @click="disconnectProvider('openai-codex')">Отключить</CatButton>
                   </div>
                 </div>
 
@@ -2320,7 +2352,7 @@ const gridCols = computed(() =>
               </label>
 
               <div class="card-actions">
-                <button type="button" class="btn btn-primary" :disabled="defaultSaving" @click="saveDefaultModel">Сохранить</button>
+                <CatButton variant="primary" size="sm" :loading="defaultSaving" @click="saveDefaultModel">Сохранить</CatButton>
                 <span v-if="defaultStatus" style="margin-left:auto;font-size:12px;color:var(--ok)">{{ defaultStatus }}</span>
               </div>
 
@@ -2339,22 +2371,21 @@ const gridCols = computed(() =>
                 </div>
               </div>
 
-              <label class="switch-row">
-                <div>
-                  <div style="font-size:12.5px;font-weight:500">Включить API-ключи и OAuth-токены</div>
-                  <div class="provider-sub">Осторожно: строка будет содержать расшифрованные секреты</div>
-                </div>
-                <span class="cat-switch">
-                  <input v-model="includeSecrets" type="checkbox" @change="refreshExport" />
-                  <span class="cat-switch-track"><span class="cat-switch-thumb" /></span>
-                </span>
-              </label>
+              <CatSwitch
+                :model-value="includeSecrets"
+                label="Включить API-ключи и OAuth-токены"
+                description="Осторожно: строка будет содержать расшифрованные секреты"
+                @update:model-value="(value) => { includeSecrets = value; refreshExport(); }"
+              />
 
-              <textarea v-model="syncBundle" class="cat-textarea" rows="5" spellcheck="false" />
+              <CatTextarea v-model="syncBundle" :rows="5" mono />
 
               <div class="card-actions">
-                <button type="button" class="btn" @click="copySyncBundle">Скопировать строку</button>
-                <button type="button" class="btn btn-primary" @click="applyImport">Импортировать</button>
+                <CatButton variant="secondary" size="sm" @click="copySyncBundle">
+                  <CatIcon name="copy" :size="13" />
+                  Скопировать строку
+                </CatButton>
+                <CatButton variant="primary" size="sm" @click="applyImport">Импортировать</CatButton>
                 <span v-if="syncStatus" style="margin-left:auto;font-size:12px;color:var(--ok)">{{ syncStatus }}</span>
               </div>
             </template>
@@ -2368,7 +2399,7 @@ const gridCols = computed(() =>
                 </div>
               </div>
               <div class="role-add-row">
-                <input v-model="newRoleName" placeholder="Имя роли (напр. smol)" class="cat-input role-name" />
+                <CatInput v-model="newRoleName" size="sm" placeholder="Имя роли (напр. smol)" class="role-name" />
                 <SelectMenu
                   class="role-provider"
                   :model-value="newRoleProvider"
@@ -2395,20 +2426,27 @@ const gridCols = computed(() =>
                   title="Режим thinking роли"
                   @update:model-value="(value) => (newRoleThinking = value)"
                 />
-                <button
-                  type="button"
-                  class="btn btn-primary"
+                <CatButton
+                  variant="primary"
+                  size="sm"
+                  icon-only
                   :disabled="!newRoleName.trim() || !newRoleProvider || !newRoleModel"
                   title="Создать роль"
+                  aria-label="Создать роль"
                   @click="addRole"
                 >
-                  +
-                </button>
+                  <CatIcon name="plus" :size="14" />
+                </CatButton>
               </div>
-              <div v-if="!roles.length" class="provider-sub">Ролей пока нет.</div>
+              <CatEmptyState
+                v-if="!roles.length"
+                icon="sparkles"
+                title="Ролей пока нет"
+                description="Добавьте роль выше, чтобы делегировать задачи сабагентам с нужным провайдером и моделью."
+              />
               <div v-for="r in roles" :key="r.id" class="provider-card" style="flex-direction:row;align-items:center;justify-content:space-between">
                 <div class="mono" style="font-size:12px"><strong>{{ r.name }}</strong> · {{ providerName(r.provider) }} / {{ modelName(r.provider, r.model) }}<template v-if="r.thinking"> · thinking={{ r.thinking }}</template></div>
-                <button type="button" class="btn btn-err" style="height:24px" @click="removeRole(r.id)">Удалить</button>
+                <CatButton variant="danger" size="xs" @click="removeRole(r.id)">Удалить</CatButton>
               </div>
             </template>
 
@@ -2421,14 +2459,24 @@ const gridCols = computed(() =>
                 </div>
               </div>
               <div class="sec-row"><span>Найденные SKILL.md</span><span class="mono">{{ skills.length }}</span></div>
-              <div v-if="!skills.length" class="provider-sub">Скиллы не найдены.</div>
+              <CatEmptyState
+                v-if="!skills.length"
+                icon="layers"
+                title="Скиллы не найдены"
+                description="Поместите инструкции в .cathedral/skills/*/SKILL.md или ~/.agents/skills/, чтобы они появились здесь."
+              />
               <div v-else class="provider-card">
                 <table class="kv mono">
                   <tr v-for="sk in skills" :key="sk.name"><td>{{ sk.name }}</td><td>{{ sk.description.slice(0, 46) }}</td></tr>
                 </table>
               </div>
               <div class="sec-row"><span>MCP-серверы</span><span class="mono">{{ mcpServers.length }}</span></div>
-              <div v-if="!mcpServers.length" class="provider-sub">MCP-серверы пока не добавлены.</div>
+              <CatEmptyState
+                v-if="!mcpServers.length"
+                icon="sliders"
+                title="MCP-серверы пока не добавлены"
+                description="Подключите локальные или удалённые MCP-серверы для расширения инструментов агента."
+              />
               <div v-else class="provider-card">
                 <table class="kv mono">
                   <tr v-for="m in mcpServers" :key="m.id"><td>{{ m.name }}</td><td>{{ m.command || m.url }}</td></tr>
@@ -2445,76 +2493,71 @@ const gridCols = computed(() =>
                 </div>
               </div>
 
-              <div v-if="compactionConfig.env_override" class="sec-pill warn" style="align-self:flex-start">
+              <CatBadge v-if="compactionConfig.env_override" tone="warn" size="md" style="align-self:flex-start;white-space:normal;height:auto;padding:4px 9px">
                 Активны env-override: CATHEDRAL_CONTEXT_LIMIT / CATHEDRAL_AUTOCOMPACT_RATIO / CATHEDRAL_AUTOCOMPACT_ENABLED / CATHEDRAL_COMPACT_KEEP_MESSAGES / CATHEDRAL_COMPACTION_RESERVE
-              </div>
-              <div v-if="selectedModelLimit > 0" class="sec-pill" style="align-self:flex-start">
+              </CatBadge>
+              <CatBadge v-if="selectedModelLimit > 0" tone="neutral" size="md" style="align-self:flex-start">
                 Окно контекста выбранной модели: {{ fmtTokenCount(selectedModelLimit) }} токенов — показывается в счётчике чата
-              </div>
-              <div v-else-if="selectedModelKey" class="sec-pill" style="align-self:flex-start">
+              </CatBadge>
+              <CatBadge v-else-if="selectedModelKey" tone="neutral" size="md" style="align-self:flex-start">
                 Провайдер не сообщил окно модели — счётчик покажет только расход
-              </div>
+              </CatBadge>
 
-              <label class="switch-row">
-                <div>
-                  <div style="font-size:12.5px;font-weight:500">Авто-компактинг</div>
-                  <div class="provider-sub">Сжимать активную ветку при достижении порога, если в ней ≥ 4 сообщений</div>
-                </div>
-                <span class="cat-switch">
-                  <input v-model="compactEnabled" type="checkbox" />
-                  <span class="cat-switch-track"><span class="cat-switch-thumb" /></span>
-                </span>
-              </label>
+              <CatSwitch
+                v-model="compactEnabled"
+                label="Авто-компактинг"
+                description="Сжимать активную ветку при достижении порога, если в ней ≥ 4 сообщений"
+              />
 
               <div class="field-grid">
-                <label class="field-label">
-                  <span>Запасной лимит контекста (токенов)</span>
-                  <input
-                    v-model.number="compactLimit"
-                    type="number"
-                    min="1000"
-                    max="2000000"
-                    step="1000"
-                    class="cat-input mono"
-                  />
-                </label>
-                <label class="field-label">
-                  <span>Порог авто-компактинга (%)</span>
-                  <input
-                    v-model.number="compactPercent"
-                    type="number"
-                    min="1"
-                    max="100"
-                    step="5"
-                    class="cat-input mono"
-                  />
-                </label>
-                <label class="field-label">
-                  <span>Свежих сообщений дословно</span>
-                  <input
-                    v-model.number="compactKeep"
-                    type="number"
-                    min="2"
-                    max="40"
-                    step="1"
-                    class="cat-input mono"
-                  />
-                </label>
-                <label class="field-label">
-                  <span>Резерв на ответ (токенов)</span>
-                  <input
-                    v-model.number="compactReserve"
-                    type="number"
-                    min="0"
-                    max="1000000"
-                    step="256"
-                    class="cat-input mono"
-                  />
-                </label>
+                <CatInput
+                  :model-value="compactLimit"
+                  type="number"
+                  size="sm"
+                  mono
+                  label="Запасной лимит контекста (токенов)"
+                  :min="1000"
+                  :max="2000000"
+                  :step="1000"
+                  @update:model-value="(v) => (compactLimit = Number(v))"
+                />
+                <CatInput
+                  :model-value="compactPercent"
+                  type="number"
+                  size="sm"
+                  mono
+                  label="Порог авто-компактинга (%)"
+                  :min="1"
+                  :max="100"
+                  :step="5"
+                  @update:model-value="(v) => (compactPercent = Number(v))"
+                />
+                <CatInput
+                  :model-value="compactKeep"
+                  type="number"
+                  size="sm"
+                  mono
+                  label="Свежих сообщений дословно"
+                  :min="2"
+                  :max="40"
+                  :step="1"
+                  @update:model-value="(v) => (compactKeep = Number(v))"
+                />
+                <CatInput
+                  :model-value="compactReserve"
+                  type="number"
+                  size="sm"
+                  mono
+                  label="Резерв на ответ (токенов)"
+                  :min="0"
+                  :max="1000000"
+                  :step="256"
+                  @update:model-value="(v) => (compactReserve = Number(v))"
+                />
               </div>
 
               <div class="card-actions">
-                <button type="button" class="btn btn-primary" @click="saveCompaction">Сохранить</button>
+                <CatButton variant="primary" size="sm" @click="saveCompaction">Сохранить</CatButton>
                 <span v-if="compactStatus" style="margin-left:auto;font-size:12px;color:var(--ok)">{{ compactStatus }}</span>
               </div>
 
@@ -2543,8 +2586,12 @@ const gridCols = computed(() =>
               <div class="settings-section-head">
                 <div>
                   <h3>Палитра интерфейса</h3>
-                  <p class="settings-sub">Цветовые схемы оптимизированы под матовый экран ThinkPad T440.</p>
+                  <p class="settings-sub">Две фирменные темы Cathedral, оптимизированные под матовый экран ThinkPad T440.</p>
                 </div>
+                <CatButton variant="secondary" size="sm" @click="openDesignSystem">
+                  <CatIcon name="layers" :size="13" />
+                  Открыть Design System
+                </CatButton>
               </div>
               <div class="theme-grid">
                 <button v-for="t in themes" :key="t.id" type="button" class="theme-opt" :class="{ active: theme === t.id }" @click="applyTheme(t.id)">
@@ -2563,10 +2610,17 @@ const gridCols = computed(() =>
       <div class="modal" style="display:block">
         <div class="modal-head">
           <strong>Ветки диалога (Alt+B)</strong>
-          <button type="button" class="icon-btn" @click="branchesOpen = false">✕</button>
+          <CatButton variant="ghost" size="xs" icon-only aria-label="Закрыть" @click="branchesOpen = false">
+            <CatIcon name="close" :size="14" />
+          </CatButton>
         </div>
         <div class="modal-body">
-          <div v-if="!branchNodes.length" style="font-size:12px;color:var(--text-muted)">В этой сессии пока нет узлов.</div>
+          <CatEmptyState
+            v-if="!branchNodes.length"
+            icon="branch"
+            title="Узлов пока нет"
+            description="Отправьте первое сообщение в чате, чтобы появилось дерево веток."
+          />
           <div v-else style="max-height:320px;overflow-y:auto">
             <button
               v-for="n in branchNodes"
@@ -2590,7 +2644,7 @@ const gridCols = computed(() =>
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(15, 20, 32, 0.55);
+  background: var(--ds-backdrop);
   display: flex;
   align-items: center;
   justify-content: center;

@@ -6,6 +6,7 @@ import SelectMenu, { type SelectOption } from './SelectMenu.vue';
 import { renderMarkdown } from './markdown';
 import { buildModelOptions } from './modelCatalog';
 import { terminalSlotsKey } from './terminalSlots';
+import { CatBadge, CatButton, CatIcon } from './ui';
 import type { ContextInfo, DiffComment, DiffFile, FileView, MessageNode, ModelInfo, PendingApproval, ProviderStatus, Session, StreamState, SubagentTask } from './types';
 
 export interface TabItem {
@@ -636,12 +637,18 @@ const zoneLabel: Record<string, string> = {
             <div class="approval">
               <div class="tb-left" style="justify-content:space-between">
                 <strong>Запрос права: {{ ap.tool }} ({{ ap.effect }})</strong>
-                <span class="mono" style="color:var(--warn)">ask</span>
+                <CatBadge tone="warn" mono>ask</CatBadge>
               </div>
               <div class="approval-cmd mono">{{ ap.detail }}</div>
               <div class="tb-left">
-                <button type="button" class="btn btn-ok" @click="emit('resolve-approval', ap.id, true)">Разрешить</button>
-                <button type="button" class="btn btn-err" @click="emit('resolve-approval', ap.id, false)">Отклонить</button>
+                <CatButton variant="ok" size="sm" @click="emit('resolve-approval', ap.id, true)">
+                  <CatIcon name="check" :size="13" />
+                  Разрешить
+                </CatButton>
+                <CatButton variant="danger" size="sm" @click="emit('resolve-approval', ap.id, false)">
+                  <CatIcon name="close" :size="13" />
+                  Отклонить
+                </CatButton>
               </div>
             </div>
           </div>
@@ -662,35 +669,36 @@ const zoneLabel: Record<string, string> = {
                 @keydown.esc="streamingBySession[activeTabOf(node)!.sessionId!]?.active && emit('cancel-turn', activeTabOf(node)!.sessionId!)"
               />
               <template v-if="streamingBySession[activeTabOf(node)!.sessionId!]?.active">
-                <button
+                <CatButton
                   v-if="(drafts[activeTabOf(node)!.sessionId!] || '').trim()"
-                  type="button"
-                  class="btn btn-primary"
+                  variant="primary"
+                  size="sm"
                   :disabled="!canSend(activeTabOf(node)!.sessionId!)"
                   :title="sendBlockReason(activeTabOf(node)!.sessionId!)"
                   @click="submitChat(activeTabOf(node)!.sessionId!)"
                 >
                   Направить
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-err"
+                </CatButton>
+                <CatButton
+                  variant="danger"
+                  size="sm"
                   title="Остановить активный ход (Esc)"
                   @click="emit('cancel-turn', activeTabOf(node)!.sessionId!)"
                 >
+                  <CatIcon name="stop" :size="13" />
                   Стоп
-                </button>
+                </CatButton>
               </template>
-              <button
+              <CatButton
                 v-else
-                type="button"
-                class="btn btn-primary"
+                variant="primary"
+                size="sm"
                 :disabled="!canSend(activeTabOf(node)!.sessionId!)"
                 :title="sendBlockReason(activeTabOf(node)!.sessionId!)"
                 @click="submitChat(activeTabOf(node)!.sessionId!)"
               >
                 Отправить
-              </button>
+              </CatButton>
             </div>
             <div class="composer-bottom">
               <SelectMenu
@@ -717,15 +725,16 @@ const zoneLabel: Record<string, string> = {
                 {{ sendBlockReason(activeTabOf(node)!.sessionId!) }}
               </span>
               <span class="composer-spacer" />
-              <button
+              <CatButton
                 v-if="forecastOverLimit(activeTabOf(node)!.sessionId!) && !ctxOf(activeTabOf(node)!.sessionId!)?.is_acp"
-                type="button"
-                class="btn btn-compact"
+                variant="secondary"
+                size="xs"
+                class="btn-compact"
                 title="Сжать контекст перед следующей отправкой"
                 @click="emit('compact-session', activeTabOf(node)!.sessionId!)"
               >
                 Compact
-              </button>
+              </CatButton>
               <button
                 type="button"
                 class="ctx-btn mono"
@@ -802,8 +811,11 @@ const zoneLabel: Record<string, string> = {
           <div class="thinking-body">{{ ctxOf(activeSessionId(node))?.summary }}</div>
         </details>
         <div style="margin-top:14px;display:flex;gap:8px">
-          <button type="button" class="btn btn-primary" @click="emit('compact-session', activeSessionId(node))">Сжать контекст</button>
-          <button type="button" class="btn" @click="emit('open-branches')">Ветки диалога (Alt+B)</button>
+          <CatButton variant="primary" size="sm" @click="emit('compact-session', activeSessionId(node))">Сжать контекст</CatButton>
+          <CatButton variant="secondary" size="sm" @click="emit('open-branches')">
+            <CatIcon name="branch" :size="13" />
+            Ветки диалога (Alt+B)
+          </CatButton>
         </div>
       </div>
 

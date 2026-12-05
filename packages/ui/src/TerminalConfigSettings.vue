@@ -9,6 +9,7 @@ import {
 } from './terminalConfig';
 import type { ITheme } from 'ghostty-web';
 import { mutedTerminalTheme } from './terminalPalette';
+import { CatButton, CatTextarea } from './ui';
 
 const props = defineProps<{
   saved: string;
@@ -165,20 +166,17 @@ function segmentStyle(segment: PreviewSegment) {
     <div v-if="loading" class="tcs-state">Загрузка конфига…</div>
     <div v-else-if="loadError" class="tcs-state tcs-state-error">
       <span>{{ loadError }}</span>
-      <button type="button" class="btn" @click="emit('retry')">Повторить</button>
+      <CatButton variant="secondary" size="sm" @click="emit('retry')">Повторить</CatButton>
     </div>
 
     <template v-else>
-      <label class="tcs-label" for="tcs-config-input">Конфиг Ghostty</label>
-      <textarea
-        id="tcs-config-input"
+      <CatTextarea
         v-model="draft"
-        class="cat-textarea tcs-input"
-        rows="10"
-        spellcheck="false"
-        autocomplete="off"
-        autocapitalize="off"
-        aria-label="Конфиг Ghostty"
+        input-id="tcs-config-input"
+        label="Конфиг Ghostty"
+        class="tcs-input-wrap"
+        :rows="10"
+        mono
         aria-describedby="tcs-issues tcs-meta"
         :placeholder="EXAMPLE"
         :disabled="saving"
@@ -203,9 +201,9 @@ function segmentStyle(segment: PreviewSegment) {
       </ul>
 
       <div class="card-actions">
-        <button type="button" class="btn btn-primary" :disabled="!canApply" @click="apply">
+        <CatButton variant="primary" size="sm" :disabled="!canApply" :loading="saving" @click="apply">
           {{ saving ? 'Применение…' : 'Применить' }}
-        </button>
+        </CatButton>
         <span v-if="status" class="tcs-status" role="status">{{ status }}</span>
         <span v-if="saveError" class="tcs-status tcs-status-error" role="alert">{{ saveError }}</span>
       </div>
@@ -250,13 +248,7 @@ function segmentStyle(segment: PreviewSegment) {
   min-width: 0;
 }
 
-.tcs-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-muted);
-}
-
-.tcs-input {
+.tcs-input-wrap :deep(.cat-textarea) {
   min-height: 150px;
   max-height: 40vh;
   resize: vertical;
