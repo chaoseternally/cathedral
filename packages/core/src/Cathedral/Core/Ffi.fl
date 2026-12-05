@@ -537,6 +537,12 @@ foreign effect cron_valid from "./ffi_misc.go" "ffiCronValid"
 
 type alias ModelCatalogJson = { models_json : String; errors_json : String; cached : Bool }
 
+terminal_request_allowed : String -> String -> Bool -> Bool
+foreign effect terminal_request_allowed from "./ffi_misc.go" "ffiTerminalRequestAllowed"
+
+mcp_tools_probe : String -> List String -> Result String String
+foreign effect mcp_tools_probe from "./ffi_misc.go" "ffiMCPToolsProbe"
+
 command_available : String -> Bool
 foreign effect command_available from "./ffi_misc.go" "ffiCommandAvailable"
 

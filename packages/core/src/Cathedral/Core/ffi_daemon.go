@@ -1048,41 +1048,6 @@ func compactionReduces(previous string, chunk []messageRecord, candidate string)
 // v0.2: SKILL.md Loader, MCP Client, Subagents, Crons & Settings
 // ============================================================================
 
-// handleMCPSubroutes keeps the tools/list probe, which needs a child process.
-func (d *cathedralDaemon) handleMCPSubroutes(w http.ResponseWriter, r *http.Request) {
-	rest := strings.TrimPrefix(r.URL.Path, "/api/mcp/")
-	parts := strings.Split(rest, "/")
-	if len(parts) != 2 || parts[1] != "tools" || r.Method != http.MethodPost {
-		http.NotFound(w, r)
-		return
-	}
-	id := parts[0]
-	list, _ := d.store.listMCP()
-	for _, srv := range list {
-		if srv.ID == id && srv.Command != "" {
-			cmd := exec.CommandContext(r.Context(), srv.Command, srv.Args...)
-			stdin, err := cmd.StdinPipe()
-			if err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-				return
-			}
-			stdout, _ := cmd.StdoutPipe()
-			if err := cmd.Start(); err != nil {
-				writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
-				return
-			}
-			_, _ = io.WriteString(stdin, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"cathedral","version":"0.2.0"}}}`+"\n")
-			_, _ = io.WriteString(stdin, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`+"\n")
-			_ = stdin.Close()
-			raw, _ := io.ReadAll(io.LimitReader(stdout, 128*1024))
-			_ = cmd.Wait()
-			writeJSON(w, http.StatusOK, map[string]any{"server": srv.Name, "raw": string(raw)})
-			return
-		}
-	}
-	writeJSON(w, http.StatusNotFound, map[string]string{"error": "mcp server not found"})
-}
-
 func (d *cathedralDaemon) loadAndStartCrons() {
 	crons, _ := d.store.listCrons()
 	for _, c := range crons {

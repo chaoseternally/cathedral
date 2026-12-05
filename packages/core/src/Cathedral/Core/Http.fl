@@ -9,6 +9,8 @@ module Cathedral.Core.Http exposing (
   error_response,
   error_with_output,
   raw_json_response,
+  response,
+  with_cache_control,
   method_not_allowed,
   valid,
   pairs,
@@ -35,6 +37,7 @@ let json_response status schema value =
     ({
       status = status
       content_type = "application/json; charset=utf-8"
+      cache_control = ""
       body = encode schema value
     })
 
@@ -50,8 +53,32 @@ let error_response status message =
     ({
       status = status
       content_type = "application/json; charset=utf-8"
+      cache_control = ""
       body = "{\"error\":\{json_string message}}"
     })
+
+response : Int -> String -> String -> String -> Option Contract.HttpResponse
+let response status content_type cache_control body =
+  Some
+    ({
+      status = status
+      content_type = content_type
+      cache_control = cache_control
+      body = body
+    })
+
+with_cache_control : String -> Option Contract.HttpResponse -> Option Contract.HttpResponse
+let with_cache_control value response =
+  match response with
+  | None -> None
+  | Some record ->
+    Some
+      ({
+        status = record.status
+        content_type = record.content_type
+        cache_control = value
+        body = record.body
+      })
 
 raw_json_response : Int -> String -> Option Contract.HttpResponse
 let raw_json_response status body =
@@ -59,6 +86,7 @@ let raw_json_response status body =
     ({
       status = status
       content_type = "application/json; charset=utf-8"
+      cache_control = ""
       body = body
     })
 
@@ -68,12 +96,19 @@ let error_with_output status message output =
     ({
       status = status
       content_type = "application/json; charset=utf-8"
+      cache_control = ""
       body = "{\"error\":\{json_string message},\"output\":\{json_string output}}"
     })
 
 method_not_allowed : Option Contract.HttpResponse
 let method_not_allowed =
-  Some ({ status = 405; content_type = "text/plain; charset=utf-8"; body = "method not allowed\n" })
+  Some
+    ({
+      status = 405
+      content_type = "text/plain; charset=utf-8"
+      cache_control = ""
+      body = "method not allowed\n"
+    })
 
 byte_length : String -> Int
 let byte_length text = Bytes.length (Bytes.encode_utf8 text)

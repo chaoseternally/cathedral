@@ -11,7 +11,6 @@ import (
 	"github.com/coder/websocket"
 	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -361,74 +360,6 @@ func terminalLocalRequest(r *http.Request) bool {
 		scheme = "https"
 	}
 	return err == nil && u.Scheme == scheme && strings.EqualFold(u.Host, r.Host)
-}
-
-const (
-	terminalConfigKey      = "terminal_config"
-	terminalConfigMaxBytes = 64 << 10
-	// JSON envelope + escaping overhead for 64 KiB of pasted text.
-	terminalConfigMaxBody = 6*terminalConfigMaxBytes + 1024
-)
-
-// handleTerminalConfig stores and returns the pasted terminal profile as an
-// opaque string. It deliberately performs no parsing or evaluation: the value
-// is preserved byte-for-byte (whitespace, comments and unknown lines included)
-// so the UI alone decides what is supported.
-func (d *cathedralDaemon) handleTerminalConfig(w http.ResponseWriter, r *http.Request) {
-	if !terminalLocalRequest(r) {
-		http.Error(w, "forbidden terminal origin", http.StatusForbidden)
-		return
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	if r.Method == http.MethodGet {
-		config, _, err := d.store.getSetting(terminalConfigKey)
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"config": config})
-		return
-	}
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", "GET, POST")
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-		return
-	}
-	var req struct {
-		Config *string `json:"config"`
-	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, terminalConfigMaxBody))
-	if err := dec.Decode(&req); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
-			return
-		}
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
-		return
-	}
-	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
-			return
-		}
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
-		return
-	}
-	if req.Config == nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "config must be a string"})
-		return
-	}
-	if len(*req.Config) > terminalConfigMaxBytes {
-		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "config exceeds 64 KiB"})
-		return
-	}
-	if err := d.store.setSetting(terminalConfigKey, *req.Config); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"config": *req.Config})
 }
 
 func (d *cathedralDaemon) handleProjectTerminals(w http.ResponseWriter, r *http.Request, projectID string) {

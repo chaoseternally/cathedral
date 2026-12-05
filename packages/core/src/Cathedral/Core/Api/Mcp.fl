@@ -12,6 +12,9 @@ type alias McpBody = { servers : List Ffi.McpData }
 type alias DeletedBody = { deleted : String }
   deriving Schema
 
+type alias ProbeBody = { server : String; raw : String }
+  deriving Schema
+
 handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle daemon request =
   if request.method == "GET" then
@@ -62,5 +65,17 @@ let handle_by_id daemon request =
       match Ffi.delete_mcp daemon id with
       | Err message -> Http.error_response 500 message
       | Ok _ -> Http.json_response 200 DeletedBody.schema ({ deleted = id })
-  | [_id, "tools"] -> None
+  | [id, "tools"] -> if request.method != "POST" then Http.method_not_allowed else probe daemon id
   | _ -> None
+
+probe : Ffi.Daemon -> String -> Option Contract.HttpResponse
+let probe daemon id =
+  match Ffi.list_mcp daemon with
+  | Err message -> Http.error_response 500 message
+  | Ok servers ->
+    match List.find (_1.id == id && _1.command != "") servers with
+    | None -> Http.error_response 404 "mcp server not found"
+    | Some server ->
+      match Ffi.mcp_tools_probe server.command server.args with
+      | Err message -> Http.error_response 502 message
+      | Ok raw -> Http.json_response 200 ProbeBody.schema ({ server = server.name; raw = raw })

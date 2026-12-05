@@ -165,6 +165,7 @@ let too_large_response message forecast limit source =
     ({
       status = 413
       content_type = "application/json; charset=utf-8"
+      cache_control = ""
       body =
         "{\"error\":\{Http.json_string message},\"forecast_tokens\":\{forecast},\"limit_tokens\":\{limit},\"limit_source\":\{Http.json_string source}}"
     })

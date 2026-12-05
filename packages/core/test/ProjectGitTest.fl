@@ -6,7 +6,16 @@ import Test exposing (expect, to)
 
 request : List String -> Contract.HttpRequest
 let request query_pairs =
-  ({ method = "GET"; path = "/"; query = ""; query_pairs = query_pairs; body = "" })
+  ({
+    method = "GET"
+    path = "/"
+    host = ""
+    origin = ""
+    tls = false
+    query = ""
+    query_pairs = query_pairs
+    body = ""
+  })
 
 suite "Cathedral.Core.Api.ProjectGit" {
   test "an omitted scope means unstaged" {

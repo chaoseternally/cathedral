@@ -21,6 +21,15 @@ suite "Cathedral.Core.Http" {
     | None -> expect false |> to.be_true
   }
 
+  test "cache control can be attached without rewriting the body" {
+    match Http.with_cache_control "no-store" (Http.error_response 403 "forbidden") with
+    | Some response ->
+      expect (response.cache_control) |> to.equal "no-store"
+      expect (response.status) |> to.equal 403
+      expect (response.body) |> to.equal "{\"error\":\"forbidden\"}"
+    | None -> expect false |> to.be_true
+  }
+
   test "decodes an int field from flat pairs" {
     let fields = Http.pairs ["limit_tokens", "64000", "autocompact_ratio", "0.65"]
     expect (Http.field Schema.int "limit_tokens" fields) |> to.equal (Some 64000)

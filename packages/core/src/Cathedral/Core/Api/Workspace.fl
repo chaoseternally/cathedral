@@ -75,6 +75,7 @@ let tree_response root rel entries =
     ({
       status = 200
       content_type = "application/json; charset=utf-8"
+      cache_control = ""
       body = tree_json rel (Workspace.tree_entries rel entries ignored)
     })
 

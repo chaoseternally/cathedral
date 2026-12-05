@@ -208,8 +208,6 @@ func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) fl
 
 	fallback := http.NewServeMux()
 	fallback.HandleFunc("/ws", d.hub.handleWS)
-	fallback.HandleFunc("/api/settings/terminal-config", d.handleTerminalConfig)
-	fallback.HandleFunc("/api/mcp/", d.handleMCPSubroutes)
 	fallback.HandleFunc("/api/projects/", d.handleProjectSubroutes)
 	fallback.HandleFunc("/api/terminals/", d.handleTerminalSubroutes)
 	fallback.HandleFunc("/ws/terminals/", d.handleTerminalWS)
@@ -238,8 +236,8 @@ func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) fl
 			queryPairs = append(queryPairs, key, query.Get(key))
 		}
 		request := flatRecord(
-			[]string{"method", "path", "query", "query_pairs", "body"},
-			[]flickrt.Value{r.Method, r.URL.Path, r.URL.RawQuery, queryPairs, string(body)},
+			[]string{"method", "path", "host", "origin", "tls", "query", "query_pairs", "body"},
+			[]flickrt.Value{r.Method, r.URL.Path, r.Host, r.Header.Get("Origin"), r.TLS != nil, r.URL.RawQuery, queryPairs, string(body)},
 		)
 		reply := make(chan flickrt.Value, 1)
 		slots <- struct{}{}
@@ -262,6 +260,9 @@ func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) fl
 			contentType = "application/json; charset=utf-8"
 		}
 		w.Header().Set("Content-Type", contentType)
+		if cacheControl := flickrt.FieldString(payload.Get("cache_control")); cacheControl != "" {
+			w.Header().Set("Cache-Control", cacheControl)
+		}
 		w.WriteHeader(int(status))
 		_, _ = w.Write([]byte(flickrt.FieldString(payload.Get("body"))))
 	})

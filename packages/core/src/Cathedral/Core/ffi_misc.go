@@ -8,9 +8,12 @@ import (
 	"encoding/json"
 	"flick.app/flickrt"
 	"github.com/robfig/cron/v3"
+	"io"
+	"net"
 	"net/url"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 func mcpValue(record mcpRecord) flickrt.Value {
@@ -223,4 +226,53 @@ func ffiModelCatalogJSON(_ *flickrt.Fiber, daemonVal, refreshVal, includeLiveVal
 		[]string{"models_json", "errors_json", "cached"},
 		[]flickrt.Value{modelsJSON, errorsJSON, cached},
 	)
+}
+
+// ffiTerminalRequestAllowed is the terminal origin guard: loopback host only,
+// and a browser Origin must match the request host.
+func ffiTerminalRequestAllowed(_ *flickrt.Fiber, hostVal, originVal, tlsVal flickrt.Value) flickrt.Value {
+	host := flickrt.AsString(hostVal)
+	origin := flickrt.AsString(originVal)
+	hostOnly, _, err := net.SplitHostPort(host)
+	if err != nil {
+		hostOnly = strings.Trim(host, "[]")
+	}
+	ip := net.ParseIP(hostOnly)
+	if !strings.EqualFold(hostOnly, "localhost") && !ip.IsLoopback() {
+		return false
+	}
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	scheme := "http"
+	if flickrt.AsBool(tlsVal) {
+		scheme = "https"
+	}
+	return err == nil && u.Scheme == scheme && strings.EqualFold(u.Host, host)
+}
+
+// ffiMCPToolsProbe runs the initialize + tools/list exchange for one server.
+func ffiMCPToolsProbe(_ *flickrt.Fiber, commandVal, argsVal flickrt.Value) flickrt.Value {
+	args := []string{}
+	for _, item := range valuesFromList(argsVal) {
+		args = append(args, flickrt.AsString(item))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, flickrt.AsString(commandVal), args...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return flickrt.Err(err.Error())
+	}
+	stdout, _ := cmd.StdoutPipe()
+	if err := cmd.Start(); err != nil {
+		return flickrt.Err(err.Error())
+	}
+	_, _ = io.WriteString(stdin, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"cathedral","version":"0.2.0"}}}`+"\n")
+	_, _ = io.WriteString(stdin, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`+"\n")
+	_ = stdin.Close()
+	raw, _ := io.ReadAll(io.LimitReader(stdout, 128*1024))
+	_ = cmd.Wait()
+	return flickrt.Ok(string(raw))
 }

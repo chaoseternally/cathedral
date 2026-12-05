@@ -209,6 +209,8 @@ func loadOrCreateMasterKey(dbPath string) ([]byte, error) {
 	return key, nil
 }
 
+const terminalConfigKey = "terminal_config"
+
 func isSecretKey(k string) bool {
 	lk := strings.ToLower(k)
 	// The terminal profile is opaque pasted text that may embed credentials,
