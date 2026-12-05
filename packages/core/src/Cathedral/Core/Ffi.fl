@@ -7,6 +7,7 @@
 module Cathedral.Core.Ffi exposing (..)
 
 import Host
+import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Context as Context
 
@@ -43,6 +44,64 @@ foreign effect set_setting from "./ffi_sqlite.go" "ffiSetSetting"
 /// generic parse for the tolerant request shape; typing stays in Flick.
 json_object : String -> List String
 foreign effect json_object from "./ffi_http_ws.go" "ffiJSONObject"
+
+/// User-defined roles (empty by default). The API prepares ids, defaults and
+/// validation in Flick; these primitives only persist.
+type alias RolePolicyOverride = { effect : String; level : String }
+  deriving Schema
+
+type alias RoleData = {
+  id : String
+  name : String
+  provider : String
+  model : String
+  thinking : String
+  policy_overrides : List RolePolicyOverride
+} deriving Schema
+
+new_id : String -> String
+foreign effect new_id from "./ffi_config.go" "ffiNewID"
+
+list_roles : Daemon -> Result String (List RoleData)
+foreign effect list_roles from "./ffi_config.go" "ffiListRoles"
+
+upsert_role : Daemon -> RoleData -> Result String Unit
+foreign effect upsert_role from "./ffi_config.go" "ffiUpsertRole"
+
+delete_role : Daemon -> String -> Result String Unit
+foreign effect delete_role from "./ffi_config.go" "ffiDeleteRole"
+
+/// Flat [key, value, …] of every setting except the terminal profile, with
+/// secret values decrypted for export/import.
+list_settings : Daemon -> Result String (List String)
+foreign effect list_settings from "./ffi_config.go" "ffiListSettings"
+
+invalidate_model_cache : Daemon -> Unit
+foreign effect invalidate_model_cache from "./ffi_config.go" "ffiInvalidateModelCache"
+
+type alias ExportPayload = {
+  version : Int
+  default_model : String
+  theme : String
+  roles : List RoleData
+  settings : List String
+  secrets : List String
+}
+
+encode_export_bundle : ExportPayload -> Result String String
+foreign effect encode_export_bundle from "./ffi_config.go" "ffiEncodeExportBundle"
+
+type alias ImportedConfig = {
+  version : Int
+  default_model : String
+  theme : String
+  roles : List RoleData
+  settings : List String
+  secrets : List String
+}
+
+decode_import_bundle : String -> Result String ImportedConfig
+foreign effect decode_import_bundle from "./ffi_config.go" "ffiDecodeImportBundle"
 
 /// Raw rows and catalog windows for the Context Inspector; the arithmetic is
 /// pure Flick (`Cathedral.Core.Context.snapshot`).

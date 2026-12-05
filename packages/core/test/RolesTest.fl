@@ -1,0 +1,40 @@
+module RolesTest
+
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Roles as Roles
+import Test exposing (expect, to)
+
+role_data : String -> String -> String -> String -> Ffi.RoleData
+let role_data id provider name model =
+  ({
+    id = id
+    name = name
+    provider = provider
+    model = model
+    thinking = ""
+    policy_overrides = []
+  })
+
+suite "Cathedral.Core.Roles" {
+  test "fills the generated id and the provider default" {
+    match Roles.prepare "role_x" (role_data "" "" "smol" "fake-default") with
+    | Ok prepared ->
+      expect prepared.id |> to.equal "role_x"
+      expect prepared.provider |> to.equal "opencode-go"
+    | Err _ -> expect false |> to.be_true
+  }
+
+  test "keeps an explicit id and provider" {
+    match Roles.prepare "role_x" (role_data "role_own" "fake" "smol" "fake-default") with
+    | Ok prepared ->
+      expect prepared.id |> to.equal "role_own"
+      expect prepared.provider |> to.equal "fake"
+    | Err _ -> expect false |> to.be_true
+  }
+
+  test "requires a name and a model" {
+    match Roles.prepare "role_x" (role_data "" "" "  " "fake-default") with
+    | Ok _ -> expect false |> to.be_true
+    | Err message -> expect message |> to.equal "name and model are required"
+  }
+}

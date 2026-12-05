@@ -103,15 +103,6 @@ type providerUsage struct {
 	OutputTokens int
 }
 
-type exportPayload struct {
-	Version      int               `json:"version"`
-	DefaultModel string            `json:"default_model"`
-	Theme        string            `json:"theme"`
-	Roles        []roleRecord      `json:"roles"`
-	Settings     map[string]string `json:"settings,omitempty"`
-	Secrets      map[string]string `json:"secrets,omitempty"`
-}
-
 type policyProfile struct {
 	FsRead   string `json:"fs_read"`
 	FsWrite  string `json:"fs_write"`

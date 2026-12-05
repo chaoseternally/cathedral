@@ -1,11 +1,14 @@
 /// /api/settings/default-model: HTTP shape only; the rule lives in Cathedral.Core.Router.
-module Cathedral.Core.Api.Settings exposing (handle)
+module Cathedral.Core.Api.Settings exposing (handle, handle_setting)
 
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Router as Router
+
+type alias SavedBody = { saved : String }
+  deriving Schema
 
 first_non_empty : List (Option String) -> String
 let first_non_empty values =
@@ -88,3 +91,22 @@ let handle daemon request =
         | Ok _ -> Http.json_response 200 Router.DefaultModel.schema chosen
   else
     Http.method_not_allowed
+
+handle_setting : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle_setting daemon request =
+  if request.method != "POST" then
+    Http.method_not_allowed
+  else
+    let fields = Http.pairs (Ffi.json_object request.body)
+    let key = String.trim (Option.with_default "" (Http.field Schema.string "key" fields))
+    if key == "" then
+      Http.error_response 400 "key is required"
+    else if key == "terminal_config" then
+      Http.error_response 400 "use /api/settings/terminal-config for this key"
+    else
+      let value = Option.with_default "" (Http.field Schema.string "value" fields)
+      match Ffi.set_setting daemon key value with
+      | Err message -> Http.error_response 500 message
+      | Ok _ ->
+        let _ = Ffi.invalidate_model_cache daemon
+        Http.json_response 200 SavedBody.schema ({ saved = key })

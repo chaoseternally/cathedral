@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -254,60 +253,6 @@ func (d *cathedralDaemon) handleCodexOAuthStart(w http.ResponseWriter, r *http.R
 		"scope":                 {"openid profile email offline_access"},
 	}.Encode()
 	writeJSON(w, http.StatusOK, map[string]any{"auth_url": authURL})
-}
-
-func (d *cathedralDaemon) handleRoles(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		roles, err := d.store.listRoles()
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"roles": roles})
-
-	case http.MethodPost:
-		var req roleRecord
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
-			return
-		}
-		if strings.TrimSpace(req.Name) == "" || strings.TrimSpace(req.Model) == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name and model are required"})
-			return
-		}
-		if req.ID == "" {
-			req.ID = newID("role")
-		}
-		if req.Provider == "" {
-			req.Provider = "opencode-go"
-		}
-		if err := d.store.upsertRole(req); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusCreated, req)
-
-	default:
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-	}
-}
-
-func (d *cathedralDaemon) handleRoleByID(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimPrefix(r.URL.Path, "/api/roles/")
-	if id == "" {
-		http.NotFound(w, r)
-		return
-	}
-	if r.Method == http.MethodDelete {
-		if err := d.store.deleteRole(id); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
-		return
-	}
-	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 }
 
 func (d *cathedralDaemon) handleSessions(w http.ResponseWriter, r *http.Request) {
@@ -785,93 +730,6 @@ func (d *cathedralDaemon) handleSessionCancel(w http.ResponseWriter, r *http.Req
 		"session_id": sessionID,
 		"cancelled":  cancelled,
 	})
-}
-
-func (d *cathedralDaemon) handleConfigExport(w http.ResponseWriter, r *http.Request) {
-	includeSecrets := r.URL.Query().Get("include_secrets") == "1"
-	roles, _ := d.store.listRoles()
-	settings, _ := d.store.getSettings()
-
-	pubSettings := map[string]string{}
-	secrets := map[string]string{}
-	for k, v := range settings {
-		if strings.Contains(k, "key") || strings.Contains(k, "token") || strings.Contains(k, "verifier") {
-			if includeSecrets {
-				secrets[k] = v
-			}
-		} else {
-			pubSettings[k] = v
-		}
-	}
-	payload := exportPayload{
-		Version:      1,
-		DefaultModel: firstNonEmpty(settings["default_chat_model"], settings["default_model"]),
-		Theme:        firstNonEmpty(settings["theme"], "blooming-dark"),
-		Roles:        roles,
-		Settings:     pubSettings,
-		Secrets:      secrets,
-	}
-	rawJSON, _ := json.Marshal(payload)
-	var gzBuf bytes.Buffer
-	gw := gzip.NewWriter(&gzBuf)
-	_, _ = gw.Write(rawJSON)
-	_ = gw.Close()
-	encoded := "cath1_" + base64.RawURLEncoding.EncodeToString(gzBuf.Bytes())
-	writeJSON(w, http.StatusOK, map[string]any{"bundle": encoded, "roles_count": len(roles)})
-}
-
-func (d *cathedralDaemon) handleConfigImport(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Bundle string `json:"bundle"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
-		return
-	}
-	rawStr := strings.TrimSpace(req.Bundle)
-	if !strings.HasPrefix(rawStr, "cath1_") {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bundle must start with cath1_"})
-		return
-	}
-	compressed, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(rawStr, "cath1_"))
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid base64url"})
-		return
-	}
-	gr, err := gzip.NewReader(bytes.NewReader(compressed))
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid gzip stream"})
-		return
-	}
-	defer gr.Close()
-	var payload exportPayload
-	if err := json.NewDecoder(gr).Decode(&payload); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid bundle json"})
-		return
-	}
-	for _, role := range payload.Roles {
-		_ = d.store.upsertRole(role)
-	}
-	if payload.DefaultModel != "" {
-		_ = d.store.setSetting("default_chat_model", payload.DefaultModel)
-		_ = d.store.setSetting("default_model", payload.DefaultModel)
-	}
-	if payload.Theme != "" {
-		_ = d.store.setSetting("theme", payload.Theme)
-	}
-	for k, v := range payload.Settings {
-		if k == terminalConfigKey {
-			continue
-		}
-		_ = d.store.setSetting(k, v)
-	}
-	for k, v := range payload.Secrets {
-		if k == terminalConfigKey {
-			continue
-		}
-		_ = d.store.setSetting(k, v)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"imported_roles": len(payload.Roles), "theme": payload.Theme})
 }
 
 // ============================================================================
@@ -2713,31 +2571,6 @@ func (d *cathedralDaemon) handleSubagentByID(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeJSON(w, http.StatusOK, task)
-}
-
-func (d *cathedralDaemon) handleSettings(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	var req struct {
-		Key   string `json:"key"`
-		Value string `json:"value"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Key) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "key is required"})
-		return
-	}
-	if req.Key == terminalConfigKey {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "use /api/settings/terminal-config for this key"})
-		return
-	}
-	if err := d.store.setSetting(req.Key, req.Value); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	d.invalidateModelCache()
-	writeJSON(w, http.StatusOK, map[string]string{"saved": req.Key})
 }
 
 // ffiCreateDaemon is the FFI entry point: it builds the in-memory daemon

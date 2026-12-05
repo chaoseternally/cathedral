@@ -329,6 +329,12 @@ jsonpath "$.providers[0].source" == "vault"
 jsonpath "$.providers[0].masked_hint" == "••••9999"
 body not contains "ocg_secret_test_key_9999"
 
+# A default export must not leak vault values.
+GET {{host}}/api/config/export?include_secrets=0
+HTTP 200
+[Asserts]
+body not contains "ocg_secret_test_key_9999"
+
 DELETE {{host}}/api/providers/opencode-go/secret
 HTTP 200
 [Asserts]

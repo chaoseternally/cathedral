@@ -1,0 +1,45 @@
+/// Export/import rules: secret classification and the compact bundle defaults.
+/// Serialization (JSON + gzip + base64url) stays a thin Go primitive.
+module Cathedral.Core.Config exposing (
+  is_secret_key,
+  export_default_model,
+  export_theme,
+  split_settings,
+  flatten,
+)
+
+type alias SplitSettings = { public : List (String, String); secrets : List (String, String) }
+
+is_secret_key : String -> Bool
+let is_secret_key key =
+  String.contains "key" key
+    || String.contains "token" key
+    || String.contains "verifier" key
+    || String.contains "secret" key
+
+first_setting : String -> String -> List (String, String) -> String
+let first_setting primary fallback settings =
+  let find key =
+    match List.find (fun (name, _) -> name == key) settings with
+    | Some (_, value) -> String.trim value
+    | None -> ""
+  let value = find primary
+  if value != "" then value else find fallback
+
+export_default_model : List (String, String) -> String
+let export_default_model = first_setting "default_chat_model" "default_model"
+
+export_theme : List (String, String) -> String
+let export_theme settings =
+  let theme = first_setting "theme" "" settings
+  if theme != "" then theme else "blooming-dark"
+
+split_settings : List (String, String) -> SplitSettings
+let split_settings settings =
+  ({
+    public = List.filter (fun (key, _) -> is_secret_key key |> not) settings
+    secrets = List.filter (fun (key, _) -> is_secret_key key) settings
+  })
+
+flatten : List (String, String) -> List String
+let flatten pairs = List.fold_left (fun flat (key, value) -> List.append flat [key, value]) [] pairs
