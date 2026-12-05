@@ -15,10 +15,13 @@ jsonpath "$.providers" count == 4
 GET {{host}}/api/models
 HTTP 200
 [Asserts]
-jsonpath "$.models" count >= 1
+jsonpath "$.models" count >= 3
 jsonpath "$.models[0].provider" == "fake"
-jsonpath "$.models[0].context_limit" == 0
-jsonpath "$.models[0].output_limit" == 0
+jsonpath "$.models[0].context_limit" == 128000
+jsonpath "$.models[0].output_limit" == 8192
+jsonpath "$.models[0].thinking_modes" count == 2
+jsonpath "$.models[0].default_thinking" == "low"
+jsonpath "$.models[?(@.id == 'fake-no-window')].context_limit" == 0
 
 # 3. Roles are empty by default (no hardcoded roles invariant)
 GET {{host}}/api/roles
@@ -40,19 +43,117 @@ role_id: jsonpath "$.id"
 [Asserts]
 jsonpath "$.name" == "smol"
 
-# 5. Create session capturing role snapshot
+# 5. A chat starts without a model when no default is configured
 POST {{host}}/api/sessions
 {
-  "title": "Smoke Session",
-  "role_id": "{{role_id}}"
+  "title": "Smoke Session"
 }
 HTTP 201
 [Captures]
 session_id: jsonpath "$.id"
 [Asserts]
-jsonpath "$.role_snapshot.name" == "smol"
+jsonpath "$.provider" == ""
+jsonpath "$.model" == ""
+jsonpath "$.thinking_by_model" count == 0
 
-# 6. Send message and verify deterministic fake reply
+# 5a. Sending before choosing a model is refused and persists nothing
+POST {{host}}/api/sessions/{{session_id}}/messages
+{
+  "content": "ping cathedral"
+}
+HTTP 400
+[Asserts]
+jsonpath "$.error" contains "выберите модель"
+
+GET {{host}}/api/sessions/{{session_id}}/messages
+HTTP 200
+[Asserts]
+jsonpath "$.messages" count == 0
+
+# 5b. A model with no known context window is rejected; no auto-substitution
+PATCH {{host}}/api/sessions/{{session_id}}
+{
+  "provider": "fake",
+  "model": "fake-no-window"
+}
+HTTP 400
+[Asserts]
+jsonpath "$.error" contains "context window"
+
+PATCH {{host}}/api/sessions/{{session_id}}
+{
+  "provider": "fake",
+  "model": "missing-model"
+}
+HTTP 400
+
+# 5c. Choose a valid model and remember a thinking mode for it
+PATCH {{host}}/api/sessions/{{session_id}}
+{
+  "provider": "fake",
+  "model": "fake-default",
+  "thinking": "high"
+}
+HTTP 200
+[Asserts]
+jsonpath "$.provider" == "fake"
+jsonpath "$.model" == "fake-default"
+jsonpath "$.thinking_by_model[?(@.model == 'fake-default')].mode" == "high"
+
+# 5d. Default model for NEW chats only (existing session keeps its model)
+POST {{host}}/api/settings/default-model
+{
+  "provider": "fake",
+  "model": "fake-alt"
+}
+HTTP 200
+
+POST {{host}}/api/sessions
+{
+  "title": "Default Model Session"
+}
+HTTP 201
+[Captures]
+default_session: jsonpath "$.id"
+[Asserts]
+jsonpath "$.provider" == "fake"
+jsonpath "$.model" == "fake-alt"
+
+GET {{host}}/api/sessions/{{session_id}}
+HTTP 200
+[Asserts]
+jsonpath "$.model" == "fake-default"
+
+DELETE {{host}}/api/sessions/{{default_session}}
+HTTP 200
+
+# Restore fake-default as the default for the sessions created below.
+POST {{host}}/api/settings/default-model
+{
+  "provider": "fake",
+  "model": "fake-default"
+}
+HTTP 200
+
+# 5e. Switching back to a model restores its remembered thinking mode
+PATCH {{host}}/api/sessions/{{session_id}}
+{
+  "provider": "fake",
+  "model": "fake-alt",
+  "thinking": "medium"
+}
+HTTP 200
+PATCH {{host}}/api/sessions/{{session_id}}
+{
+  "provider": "fake",
+  "model": "fake-default"
+}
+HTTP 200
+[Asserts]
+jsonpath "$.thinking_by_model[?(@.model == 'fake-default')].mode" == "high"
+jsonpath "$.thinking_by_model[?(@.model == 'fake-alt')].mode" == "medium"
+
+# 6. Send message and verify deterministic fake reply uses the session model/thinking
 POST {{host}}/api/sessions/{{session_id}}/messages
 {
   "content": "ping cathedral"
@@ -60,7 +161,9 @@ POST {{host}}/api/sessions/{{session_id}}/messages
 HTTP 201
 [Asserts]
 jsonpath "$.user_message.content" == "ping cathedral"
-jsonpath "$.assistant_message.content" contains "[fake:ds4.1-flash]"
+jsonpath "$.assistant_message.model" == "fake-default"
+jsonpath "$.assistant_message.content" contains "[fake:fake-default]"
+jsonpath "$.assistant_message.thinking" contains "thinking=high"
 
 # 7. Persisted in SQLite
 GET {{host}}/api/sessions/{{session_id}}/messages
@@ -129,8 +232,11 @@ HTTP 200
 jsonpath "$.total_tokens" > 0
 jsonpath "$.reserve_tokens" == 1024
 jsonpath "$.available_tokens" >= 0
-jsonpath "$.model_limit_tokens" == 0
-jsonpath "$.limit_source" == "settings"
+jsonpath "$.model_limit_tokens" == 128000
+jsonpath "$.limit_source" == "model"
+jsonpath "$.provider" == "fake"
+jsonpath "$.is_acp" == false
+jsonpath "$.forecast_tokens" > 0
 
 POST {{host}}/api/sessions/{{session_id}}/compact
 HTTP 200
@@ -139,13 +245,16 @@ jsonpath "$.compacted_count" == 2
 jsonpath "$.summary" contains "Сжатие"
 jsonpath "$.covered_through_id" matches "msg_"
 
-GET {{host}}/api/sessions/{{session_id}}/context
+GET {{host}}/api/sessions/{{session_id}}/context?draft=1234567890
 HTTP 200
 [Asserts]
 jsonpath "$.node_count" == 1
 jsonpath "$.compacted_count" == 2
 jsonpath "$.summary_tokens" > 0
 jsonpath "$.limit_tokens" == 128000
+jsonpath "$.draft_tokens" == 3
+jsonpath "$.forecast_tokens" > 0
+jsonpath "$.over_limit" == false
 
 # 12. v0.2 Skills, MCP, Crons & Subagents
 GET {{host}}/api/skills
@@ -373,7 +482,14 @@ jsonpath "$.autocompact_enabled" == false
 GET {{host}}/api/sessions/{{fork_session}}/context
 HTTP 200
 [Asserts]
+jsonpath "$.limit_tokens" == 128000
+jsonpath "$.limit_source" == "model"
+
+GET {{host}}/api/sessions/{{fork_session}}/context?provider=none&model=none
+HTTP 200
+[Asserts]
 jsonpath "$.limit_tokens" == 64000
+jsonpath "$.limit_source" == "settings"
 
 POST {{host}}/api/context/config
 {
@@ -383,12 +499,12 @@ POST {{host}}/api/context/config
 }
 HTTP 400
 
-# 18. Default chat model settings endpoint (empty -> set -> read -> reset)
+# 18. Default chat model settings endpoint (set -> read -> reset)
 GET {{host}}/api/settings/default-model
 HTTP 200
 [Asserts]
-jsonpath "$.provider" == ""
-jsonpath "$.model" == ""
+jsonpath "$.provider" == "fake"
+jsonpath "$.model" == "fake-default"
 
 POST {{host}}/api/settings/default-model
 {
@@ -427,6 +543,14 @@ HTTP 200
 [Asserts]
 jsonpath "$.provider" == ""
 jsonpath "$.model" == ""
+
+# Restore the deterministic fake model for the remaining smoke flows.
+POST {{host}}/api/settings/default-model
+{
+  "provider": "fake",
+  "model": "fake-default"
+}
+HTTP 200
 
 # 19. Workspace file tree: lazy directory listing, dirs-first sort, ignored flag, traversal guard
 GET {{host}}/api/workspace/tree

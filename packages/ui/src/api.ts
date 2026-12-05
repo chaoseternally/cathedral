@@ -66,8 +66,16 @@ export const api = {
   deleteRole: (id: string) => jsonFetch<{ deleted: string }>(`/api/roles/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   listSessions: () => jsonFetch<{ sessions: Session[] }>('/api/sessions'),
-  createSession: (title: string, role_id = '') =>
-    jsonFetch<Session>('/api/sessions', { method: 'POST', body: JSON.stringify({ title, role_id }) }),
+  createSession: (title: string) =>
+    jsonFetch<Session>('/api/sessions', { method: 'POST', body: JSON.stringify({ title }) }),
+  updateSession: (
+    id: string,
+    patch: { title?: string; provider?: string; model?: string; thinking?: string },
+  ) =>
+    jsonFetch<Session>(`/api/sessions/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
   renameSession: (id: string, title: string) =>
     jsonFetch<Session>(`/api/sessions/${encodeURIComponent(id)}`, {
       method: 'PATCH',
@@ -104,11 +112,15 @@ export const api = {
       `/api/sessions/${encodeURIComponent(sessionId)}/fork`,
       { method: 'POST', body: JSON.stringify({ message_id: messageId }) },
     ),
-  sessionContext: (sessionId: string, provider = '', model = '') => {
-    const query = model
-      ? `?provider=${encodeURIComponent(provider)}&model=${encodeURIComponent(model)}`
-      : '';
-    return jsonFetch<ContextInfo>(`/api/sessions/${encodeURIComponent(sessionId)}/context${query}`);
+  sessionContext: (sessionId: string, provider = '', model = '', draft = '') => {
+    const query = new URLSearchParams();
+    if (model) {
+      query.set('provider', provider);
+      query.set('model', model);
+    }
+    if (draft) query.set('draft', draft);
+    const suffix = query.toString() ? '?' + query.toString() : '';
+    return jsonFetch<ContextInfo>(`/api/sessions/${encodeURIComponent(sessionId)}/context${suffix}`);
   },
   compactionConfig: () => jsonFetch<CompactionConfig>('/api/context/config'),
   saveCompactionConfig: (cfg: {

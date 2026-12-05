@@ -21,8 +21,8 @@ cleanup() {
       wait "$pid" 2>/dev/null || true
     fi
   done
-  rm -f "$TMPDB" "$TMPDB-wal" "$TMPDB-shm" "$LOGFILE"
-  rm -f "$AUTO_TMPDB" "$AUTO_TMPDB-wal" "$AUTO_TMPDB-shm" "$AUTO_LOGFILE"
+  rm -f -- "$TMPDB" "$TMPDB-wal" "$TMPDB-shm" "$LOGFILE"
+  rm -f -- "$AUTO_TMPDB" "$AUTO_TMPDB-wal" "$AUTO_TMPDB-shm" "$AUTO_LOGFILE"
 }
 trap cleanup EXIT
 
@@ -52,6 +52,12 @@ fi
 
 echo "Smoke testing Cathedral at $HOST..."
 hurl --test --variable host="$HOST" tests/smoke/api.hurl
+
+echo "Verifying chat model selection, thinking and context forecast..."
+node tests/smoke/chat-model.mjs "$HOST" "$BIN"
+
+echo "Verifying ACP context switching, compaction and forks..."
+node tests/smoke/acp.mjs "$BIN"
 
 echo "Verifying project registry and project-scoped workspace..."
 node -e '
@@ -265,6 +271,7 @@ const path = require("path");
 
 const bin = process.argv[1];
 let stepCount = 0;
+let lastPayload = null;
 
 function writeSSE(res, obj) {
   res.write("data: " + JSON.stringify(obj) + "\n\n");
@@ -275,7 +282,12 @@ const mockServer = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({
       object: "list",
-      data: [{ id: "test-model", object: "model", limit: { context: 9000, output: 2000 } }],
+      data: [{
+        id: "test-model",
+        object: "model",
+        limit: { context: 9000, output: 2000 },
+        capabilities: { reasoning: { supported: true, effort: ["low", "high"] } },
+      }],
     }));
     return;
   }
@@ -284,6 +296,7 @@ const mockServer = http.createServer((req, res) => {
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       const payload = JSON.parse(body);
+      lastPayload = payload;
       stepCount++;
       res.writeHead(200, { "Content-Type": "text/event-stream" });
 
@@ -430,6 +443,11 @@ mockServer.listen(0, "127.0.0.1", async () => {
             body: JSON.stringify({ title: "OpenAI Tool Loop" }),
           });
           const sess = await sRes.json();
+          await fetch(host + "/api/sessions/" + sess.id, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ provider: "opencode-go", model: "test-model", thinking: "high" }),
+          });
           const catalog = await (await fetch(host + "/api/models?refresh=1")).json();
           const catalogModel = (catalog.models || []).find((m) => m.id === "test-model");
           const emptySess = await (await fetch(host + "/api/sessions", {
@@ -476,6 +494,9 @@ mockServer.listen(0, "127.0.0.1", async () => {
             context.total_tokens === 1290 &&
             catalogModel?.context_limit === 9000 &&
             catalogModel?.output_limit === 2000 &&
+            Array.isArray(catalogModel?.thinking_modes) && catalogModel.thinking_modes.join(",") === "low,high" &&
+            catalogModel?.default_thinking === "low" &&
+            lastPayload?.reasoning_effort === "high" &&
             context.limit_tokens === 9000 &&
             context.limit_source === "model" &&
             context.model_limit_tokens === 9000 &&
@@ -484,7 +505,7 @@ mockServer.listen(0, "127.0.0.1", async () => {
             emptyCtx.model_limit_tokens === 9000 &&
             emptyCtx.limit_source === "model" &&
             emptyCtx.model === "test-model" &&
-            context.available_tokens === 9000 - 1290;
+            context.available_tokens === 9000 - context.forecast_tokens;
 
           if (!ok) {
             console.error("OpenAI-compat tool loop assertions failed", { stepCount, approved, started, finished, turn, savedAssistant, context });
@@ -691,6 +712,7 @@ ws.onmessage = async (ev) => {
   if (msg.type !== "connected" || started) return;
   started = true;
   try {
+    await post("/api/settings/default-model", { provider: "fake", model: "fake-default" });
     const sess = await post("/api/sessions", { title: "Auto Compact" });
     for (let i = 1; i <= 3; i++) {
       await post("/api/sessions/" + sess.id + "/messages", {
@@ -804,8 +826,9 @@ function stop(child) {
       if (!res.ok) throw new Error(p + " -> " + res.status);
       return res.json();
     };
+    await post("/api/settings/default-model", { provider: "fake", model: "fake-default" });
     const sess = await post("/api/sessions", { title: "Incremental Compaction" });
-    const longText = (i) => "turn " + i + " " + "длинный текст для сжатия ".repeat(160);
+    const longText = (i) => "turn " + i + " " + "длинный текст для сжатия ".repeat(12);
     for (let i = 1; i <= 4; i++) {
       await post("/api/sessions/" + sess.id + "/messages", { content: longText(i), model: "fake-default" });
     }

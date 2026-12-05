@@ -1,0 +1,106 @@
+#!/usr/bin/env node
+// Minimal ACP agent used by smoke tests. It records every prompt and answers
+// enough of the protocol for Cathedral's agy-acp provider to work.
+import fs from 'node:fs';
+import readline from 'node:readline';
+
+const logPath = process.env.MOCK_ACP_LOG || '';
+let counter = 0;
+let currentSession = '';
+let currentModel = 'test-model';
+let currentThought = 'high';
+
+function send(payload) {
+  process.stdout.write(JSON.stringify(payload) + '\n');
+}
+
+function respond(id, result) {
+  send({ jsonrpc: '2.0', id, result });
+}
+
+function logPrompt(prompt) {
+  if (!logPath) return;
+  fs.appendFileSync(
+    logPath,
+    JSON.stringify({ pid: process.pid, sessionId: currentSession, model: currentModel, thought: currentThought, prompt }) + '\n',
+  );
+}
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+for await (const raw of rl) {
+  const line = raw.trim();
+  if (!line) continue;
+  let msg;
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    continue;
+  }
+  const method = msg.method || '';
+  if (method === 'initialize') {
+    respond(msg.id, {
+      protocolVersion: 1,
+      agentCapabilities: { loadSession: false },
+      authMethods: [],
+    });
+  } else if (method === 'session/new') {
+    currentSession = `acp-${process.pid}-${++counter}`;
+    currentModel = 'test-model';
+    respond(msg.id, {
+      sessionId: currentSession,
+      models: {
+        currentModelId: currentModel,
+        availableModels: [
+          {
+            modelId: 'test-model',
+            name: 'Test ACP',
+            contextWindow: 100000,
+            thinkingModes: ['low', 'high'],
+            defaultThinking: 'high',
+          },
+        ],
+      },
+      configOptions: [
+        {
+          id: 'thought_level',
+          name: 'Thinking Level',
+          category: 'thought_level',
+          type: 'select',
+          currentValue: currentThought,
+          options: [
+            { value: 'low', name: 'Low' },
+            { value: 'high', name: 'High' },
+          ],
+        },
+      ],
+    });
+  } else if (method === 'session/set_model') {
+    currentModel = msg.params?.modelId || currentModel;
+    respond(msg.id, { models: { currentModelId: currentModel } });
+  } else if (method === 'session/set_config_option') {
+    if (msg.params?.configId === 'thought_level') currentThought = msg.params?.value || currentThought;
+    respond(msg.id, { configOptions: [] });
+  } else if (method === 'session/prompt') {
+    const prompt = msg.params?.prompt?.[0]?.text || '';
+    logPrompt(prompt);
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: currentSession,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'ACP response' },
+        },
+      },
+    });
+    respond(msg.id, {
+      stopReason: 'end_turn',
+      usage: { inputTokens: Math.max(1, Math.ceil(prompt.length / 4)), outputTokens: 3 },
+    });
+  } else if (method === 'session/cancel') {
+    respond(msg.id, {});
+  } else if (msg.id !== undefined && msg.id !== null) {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'method not supported: ' + method } });
+  }
+}

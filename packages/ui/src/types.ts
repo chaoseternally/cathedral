@@ -10,13 +10,21 @@ export interface Role {
   system_prompt: string;
 }
 
+export interface ThinkingChoice {
+  model: string;
+  mode: string;
+}
+
 export interface Session {
   id: string;
   workspace: string;
   title: string;
-  role_snapshot: Role | null;
+  provider: string;
+  model: string;
+  thinking_by_model: ThinkingChoice[];
   active_head_id: string;
   created_at: string;
+  role_snapshot?: Role | null;
 }
 
 export interface ToolCallLog {
@@ -64,6 +72,8 @@ export interface ModelInfo {
   provider: string;
   context_limit: number;
   output_limit: number;
+  thinking_modes: string[];
+  default_thinking?: string;
 }
 
 export interface GitChange {
@@ -169,6 +179,11 @@ export interface ContextInfo {
   limit_source: 'model' | 'settings' | 'env' | string;
   model_limit_tokens: number;
   model: string;
+  provider: string;
+  is_acp: boolean;
+  draft_tokens: number;
+  forecast_tokens: number;
+  over_limit: boolean;
   available_tokens: number;
 }
 

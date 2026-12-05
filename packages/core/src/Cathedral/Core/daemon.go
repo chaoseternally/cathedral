@@ -53,13 +53,24 @@ type roleRecord struct {
 	SystemPrompt string `json:"system_prompt"`
 }
 
+type thinkingChoice struct {
+	Model string `json:"model"`
+	Mode  string `json:"mode"`
+}
+
 type sessionRecord struct {
-	ID           string      `json:"id"`
-	Workspace    string      `json:"workspace"`
-	Title        string      `json:"title"`
-	RoleSnapshot *roleRecord `json:"role_snapshot"`
-	ActiveHeadID string      `json:"active_head_id"`
-	CreatedAt    string      `json:"created_at"`
+	ID              string           `json:"id"`
+	Workspace       string           `json:"workspace"`
+	Title           string           `json:"title"`
+	Provider        string           `json:"provider"`
+	Model           string           `json:"model"`
+	ThinkingByModel []thinkingChoice `json:"thinking_by_model"`
+	ActiveHeadID    string           `json:"active_head_id"`
+	CreatedAt       string           `json:"created_at"`
+	// ACP bookkeeping stays server-side; the UI never needs the opaque ids.
+	ACPSessionID  string      `json:"-"`
+	ACPSyncedHead string      `json:"-"`
+	RoleSnapshot  *roleRecord `json:"-"`
 }
 
 type toolCallLog struct {
@@ -181,12 +192,44 @@ type pendingApproval struct {
 }
 
 type modelInfo struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Provider     string `json:"provider"`
-	ContextLimit int    `json:"context_limit"`
-	OutputLimit  int    `json:"output_limit"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Provider        string   `json:"provider"`
+	ContextLimit    int      `json:"context_limit"`
+	OutputLimit     int      `json:"output_limit"`
+	ThinkingModes   []string `json:"thinking_modes"`
+	DefaultThinking string   `json:"default_thinking,omitempty"`
 }
+
+// The fake provider is deterministic on purpose: every test can rely on a
+// known window and on thinking modes being offered.
+const (
+	fakeContextLimit = 128000
+	fakeOutputLimit  = 8192
+)
+
+// fakeModels is a deterministic catalog for tests: a normal model, a second
+// model with a different thinking set, and one with no known window.
+func fakeModels() []modelInfo {
+	return []modelInfo{
+		{
+			ID: "fake-default", Name: "Fake LLM", Provider: "fake",
+			ContextLimit: fakeContextLimit, OutputLimit: fakeOutputLimit,
+			ThinkingModes: []string{"low", "high"}, DefaultThinking: "low",
+		},
+		{
+			ID: "fake-alt", Name: "Fake Alt", Provider: "fake",
+			ContextLimit: 16384, OutputLimit: 4096,
+			ThinkingModes: []string{"medium"}, DefaultThinking: "medium",
+		},
+		{
+			ID: "fake-no-window", Name: "Fake No Window", Provider: "fake",
+			ContextLimit: 0, OutputLimit: 0,
+		},
+	}
+}
+
+func fakeModelInfo() modelInfo { return fakeModels()[0] }
 
 // ============================================================================
 // SQLite Store (in-process modernc.org/sqlite + WAL mode + parameterized SQL)
@@ -395,6 +438,10 @@ CREATE INDEX IF NOT EXISTS idx_projects_last_opened ON projects(last_opened_at D
 	_, _ = db.Exec("ALTER TABLE messages ADD COLUMN thinking TEXT NOT NULL DEFAULT ''")
 	_, _ = db.Exec("ALTER TABLE messages ADD COLUMN tool_calls_json TEXT NOT NULL DEFAULT ''")
 	_, _ = db.Exec("ALTER TABLE sessions ADD COLUMN acp_session_id TEXT NOT NULL DEFAULT ''")
+	_, _ = db.Exec("ALTER TABLE sessions ADD COLUMN provider TEXT NOT NULL DEFAULT ''")
+	_, _ = db.Exec("ALTER TABLE sessions ADD COLUMN model TEXT NOT NULL DEFAULT ''")
+	_, _ = db.Exec("ALTER TABLE sessions ADD COLUMN thinking_by_model_json TEXT NOT NULL DEFAULT '{}'")
+	_, _ = db.Exec("ALTER TABLE sessions ADD COLUMN acp_synced_head_id TEXT NOT NULL DEFAULT ''")
 	_ = os.Chmod(dbPath, 0o600)
 	return &sqliteStore{db: db, masterKey: masterKey}, nil
 }
@@ -461,8 +508,41 @@ func (s *sqliteStore) deleteRole(id string) error {
 	return err
 }
 
+// decodeThinkingMap reads the persisted per-model thinking choices. The raw
+// text may predate this column, so malformed/empty JSON means "no choices".
+func decodeThinkingMap(raw string) map[string]string {
+	out := map[string]string{}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return out
+	}
+	_ = json.Unmarshal([]byte(raw), &out)
+	return out
+}
+
+func encodeThinkingMap(choices map[string]string) string {
+	if len(choices) == 0 {
+		return "{}"
+	}
+	b, _ := json.Marshal(choices)
+	return string(b)
+}
+
+func thinkingChoices(choices map[string]string) []thinkingChoice {
+	out := make([]thinkingChoice, 0, len(choices))
+	models := make([]string, 0, len(choices))
+	for model := range choices {
+		models = append(models, model)
+	}
+	sort.Strings(models)
+	for _, model := range models {
+		out = append(out, thinkingChoice{Model: model, Mode: choices[model]})
+	}
+	return out
+}
+
 func (s *sqliteStore) listSessions() ([]sessionRecord, error) {
-	rows, err := s.db.Query("SELECT id, workspace, title, role_snapshot_json, active_head_id, created_at FROM sessions ORDER BY created_at DESC")
+	rows, err := s.db.Query("SELECT id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at FROM sessions ORDER BY created_at DESC")
 	if err != nil {
 		return nil, err
 	}
@@ -470,16 +550,11 @@ func (s *sqliteStore) listSessions() ([]sessionRecord, error) {
 	res := []sessionRecord{}
 	for rows.Next() {
 		var sRec sessionRecord
-		var snapJSON string
-		if err := rows.Scan(&sRec.ID, &sRec.Workspace, &sRec.Title, &snapJSON, &sRec.ActiveHeadID, &sRec.CreatedAt); err != nil {
+		var thinkingJSON string
+		if err := rows.Scan(&sRec.ID, &sRec.Workspace, &sRec.Title, &sRec.Provider, &sRec.Model, &thinkingJSON, &sRec.ActiveHeadID, &sRec.CreatedAt); err != nil {
 			return nil, err
 		}
-		if snapJSON != "" {
-			var rr roleRecord
-			if json.Unmarshal([]byte(snapJSON), &rr) == nil {
-				sRec.RoleSnapshot = &rr
-			}
-		}
+		sRec.ThinkingByModel = thinkingChoices(decodeThinkingMap(thinkingJSON))
 		res = append(res, sRec)
 	}
 	return res, rows.Err()
@@ -487,35 +562,71 @@ func (s *sqliteStore) listSessions() ([]sessionRecord, error) {
 
 func (s *sqliteStore) getSession(id string) (*sessionRecord, error) {
 	var sRec sessionRecord
-	var snapJSON string
-	err := s.db.QueryRow("SELECT id, workspace, title, role_snapshot_json, active_head_id, created_at FROM sessions WHERE id = ?", id).
-		Scan(&sRec.ID, &sRec.Workspace, &sRec.Title, &snapJSON, &sRec.ActiveHeadID, &sRec.CreatedAt)
+	var thinkingJSON string
+	err := s.db.QueryRow(
+		"SELECT id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at, acp_session_id, acp_synced_head_id FROM sessions WHERE id = ?", id,
+	).Scan(&sRec.ID, &sRec.Workspace, &sRec.Title, &sRec.Provider, &sRec.Model, &thinkingJSON, &sRec.ActiveHeadID, &sRec.CreatedAt, &sRec.ACPSessionID, &sRec.ACPSyncedHead)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if snapJSON != "" {
-		var rr roleRecord
-		if json.Unmarshal([]byte(snapJSON), &rr) == nil {
-			sRec.RoleSnapshot = &rr
-		}
-	}
+	sRec.ThinkingByModel = thinkingChoices(decodeThinkingMap(thinkingJSON))
 	return &sRec, nil
 }
 
-func (s *sqliteStore) createSession(sess sessionRecord) error {
-	snapJSON := ""
-	if sess.RoleSnapshot != nil {
-		b, _ := json.Marshal(sess.RoleSnapshot)
-		snapJSON = string(b)
+func thinkingMapOf(choices []thinkingChoice) map[string]string {
+	out := map[string]string{}
+	for _, choice := range choices {
+		if choice.Model != "" && choice.Mode != "" {
+			out[choice.Model] = choice.Mode
+		}
 	}
+	return out
+}
+
+func (s *sqliteStore) createSession(sess sessionRecord) error {
 	_, err := s.db.Exec(
-		"INSERT INTO sessions(id, workspace, title, role_snapshot_json, active_head_id, created_at) VALUES(?,?,?,?,?,?)",
-		sess.ID, sess.Workspace, sess.Title, snapJSON, sess.ActiveHeadID, sess.CreatedAt,
+		"INSERT INTO sessions(id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at) VALUES(?,?,?,?,?,?,?,?)",
+		sess.ID, sess.Workspace, sess.Title, sess.Provider, sess.Model, encodeThinkingMap(thinkingMapOf(sess.ThinkingByModel)), sess.ActiveHeadID, sess.CreatedAt,
 	)
 	return err
+}
+
+func (s *sqliteStore) updateSessionModel(id, provider, model string) error {
+	_, err := s.db.Exec("UPDATE sessions SET provider = ?, model = ? WHERE id = ?", provider, model, id)
+	return err
+}
+
+func (s *sqliteStore) setSessionThinking(id, model, mode string) error {
+	var raw string
+	if err := s.db.QueryRow("SELECT thinking_by_model_json FROM sessions WHERE id = ?", id).Scan(&raw); err != nil {
+		return err
+	}
+	choices := decodeThinkingMap(raw)
+	if mode == "" {
+		delete(choices, model)
+	} else {
+		choices[model] = mode
+	}
+	_, err := s.db.Exec("UPDATE sessions SET thinking_by_model_json = ? WHERE id = ?", encodeThinkingMap(choices), id)
+	return err
+}
+
+func (s *sqliteStore) resetSessionACP(id string) error {
+	_, err := s.db.Exec("UPDATE sessions SET acp_session_id = '', acp_synced_head_id = '' WHERE id = ?", id)
+	return err
+}
+
+func (s *sqliteStore) setSessionACPSyncedHead(id, head string) error {
+	_, err := s.db.Exec("UPDATE sessions SET acp_synced_head_id = ? WHERE id = ?", strings.TrimSpace(head), id)
+	return err
+}
+
+func (s *sqliteStore) getSessionACPState(id string) (acpID, syncedHead string) {
+	_ = s.db.QueryRow("SELECT acp_session_id, acp_synced_head_id FROM sessions WHERE id = ?", id).Scan(&acpID, &syncedHead)
+	return strings.TrimSpace(acpID), strings.TrimSpace(syncedHead)
 }
 
 func (s *sqliteStore) setSessionHead(sessionID, headID string) error {
@@ -624,14 +735,9 @@ func (s *sqliteStore) insertForkedSession(sess sessionRecord, msgs []messageReco
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	snapJSON := ""
-	if sess.RoleSnapshot != nil {
-		b, _ := json.Marshal(sess.RoleSnapshot)
-		snapJSON = string(b)
-	}
 	if _, err := tx.Exec(
-		"INSERT INTO sessions(id, workspace, title, role_snapshot_json, active_head_id, created_at) VALUES(?,?,?,?,?,?)",
-		sess.ID, sess.Workspace, sess.Title, snapJSON, sess.ActiveHeadID, sess.CreatedAt,
+		"INSERT INTO sessions(id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at) VALUES(?,?,?,?,?,?,?,?)",
+		sess.ID, sess.Workspace, sess.Title, sess.Provider, sess.Model, encodeThinkingMap(thinkingMapOf(sess.ThinkingByModel)), sess.ActiveHeadID, sess.CreatedAt,
 	); err != nil {
 		return err
 	}
@@ -997,7 +1103,7 @@ func newID(prefix string) string {
 	return prefix + "_" + id.String()
 }
 
-func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, provider, model, systemPrompt string, history []messageRecord, onUsage func(providerUsage), onThinking func(string), onDelta func(string)) (string, string, []toolCallLog, error) {
+func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, provider, model, thinking, systemPrompt string, history []messageRecord, onUsage func(providerUsage), onThinking func(string), onDelta func(string)) (string, string, []toolCallLog, error) {
 	if onThinking == nil {
 		onThinking = func(string) {}
 	}
@@ -1008,7 +1114,7 @@ func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, provide
 		onUsage = func(providerUsage) {}
 	}
 	if d.fakeLLM || provider == "fake" || provider == "" {
-		t, r, err := d.streamFake(ctx, model, history, onThinking, onDelta)
+		t, r, err := d.streamFake(ctx, model, thinking, history, onThinking, onDelta)
 		if err == nil {
 			// The fake provider is deterministic: report the same accounting shape
 			// the real providers return so the measured/estimated split is testable.
@@ -1027,7 +1133,7 @@ func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, provide
 		if apiKey == "" {
 			return "", "", nil, errors.New("opencode-go API key not configured (set OPENCODE_GO_API_KEY or configure in Settings)")
 		}
-		return d.streamOpenAICompat(ctx, sessionID, provider, baseURL, apiKey, model, systemPrompt, history, onUsage, onThinking, onDelta)
+		return d.streamOpenAICompat(ctx, sessionID, provider, baseURL, apiKey, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
 
 	case "openai-codex":
 		baseURL := firstNonEmpty(os.Getenv("OPENAI_CODEX_BASE_URL"), settings["codex_base_url"], "https://api.openai.com/v1")
@@ -1035,14 +1141,14 @@ func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, provide
 		if token == "" {
 			return "", "", nil, errors.New("openai-codex OAuth token not configured (connect via Settings -> Providers)")
 		}
-		return d.streamOpenAICompat(ctx, sessionID, provider, baseURL, token, model, systemPrompt, history, onUsage, onThinking, onDelta)
+		return d.streamOpenAICompat(ctx, sessionID, provider, baseURL, token, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
 
 	case "agy-acp":
-		t, r, err := d.streamAgyACP(ctx, sessionID, model, history, onUsage, onThinking, onDelta)
+		t, r, err := d.streamAgyACP(ctx, sessionID, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
 		return t, r, nil, err
 
 	default:
-		t, r, err := d.streamFake(ctx, model, history, onThinking, onDelta)
+		t, r, err := d.streamFake(ctx, model, thinking, history, onThinking, onDelta)
 		if err == nil {
 			onUsage(providerUsage{InputTokens: estimateHistoryTokens(history), OutputTokens: estimateTextTokens(r)})
 		}
@@ -1050,12 +1156,16 @@ func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, provide
 	}
 }
 
-func (d *cathedralDaemon) streamFake(ctx context.Context, model string, history []messageRecord, onThinking func(string), onDelta func(string)) (string, string, error) {
+func (d *cathedralDaemon) streamFake(ctx context.Context, model, thinking string, history []messageRecord, onThinking func(string), onDelta func(string)) (string, string, error) {
 	lastPrompt := ""
 	if len(history) > 0 {
 		lastPrompt = history[len(history)-1].Content
 	}
-	thought := fmt.Sprintf("Анализирую запрос (%d символов) и формирую ответ для %s.", len(lastPrompt), model)
+	thinkingLabel := ""
+	if thinking != "" {
+		thinkingLabel = " thinking=" + thinking
+	}
+	thought := fmt.Sprintf("Анализирую запрос (%d символов) и формирую ответ для %s%s.", len(lastPrompt), model, thinkingLabel)
 	var fullThought strings.Builder
 	for i, w := range strings.Split(thought, " ") {
 		if ctx.Err() != nil {
@@ -1249,7 +1359,7 @@ func parseToolArgs(raw string) (map[string]string, error) {
 
 func (d *cathedralDaemon) streamOpenAICompatStep(
 	ctx context.Context,
-	sessionID, provider, baseURL, bearer, model string,
+	sessionID, provider, baseURL, bearer, model, thinking string,
 	msgs []openAIChatMsg,
 	includeTools bool,
 	onUsage func(providerUsage),
@@ -1265,6 +1375,9 @@ func (d *cathedralDaemon) streamOpenAICompatStep(
 	if includeTools {
 		payload["tools"] = builtInOpenAITools()
 		payload["tool_choice"] = "auto"
+	}
+	if thinking != "" {
+		payload["reasoning_effort"] = thinking
 	}
 	bodyBytes, _ := json.Marshal(payload)
 	endpoint := strings.TrimRight(baseURL, "/") + "/chat/completions"
@@ -1397,7 +1510,7 @@ func (d *cathedralDaemon) streamOpenAICompatStep(
 	return stepThought.String(), stepContent.String(), toolCalls, nil
 }
 
-func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, provider, baseURL, bearer, model, systemPrompt string, history []messageRecord, onUsage func(providerUsage), onThinking func(string), onDelta func(string)) (string, string, []toolCallLog, error) {
+func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, provider, baseURL, bearer, model, thinking, systemPrompt string, history []messageRecord, onUsage func(providerUsage), onThinking func(string), onDelta func(string)) (string, string, []toolCallLog, error) {
 	msgs := []openAIChatMsg{}
 	if strings.TrimSpace(systemPrompt) != "" {
 		msgs = append(msgs, openAIChatMsg{Role: "system", Content: systemPrompt})
@@ -1476,7 +1589,7 @@ func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, pro
 		needContentSep := fullContent.Len() > 0
 		needThoughtSep := fullThought.Len() > 0
 		stepThought, stepContent, toolCalls, err := d.streamOpenAICompatStep(
-			ctx, sessionID, provider, baseURL, bearer, model, msgs, true,
+			ctx, sessionID, provider, baseURL, bearer, model, thinking, msgs, true,
 			onUsage,
 			func(t string) {
 				if needThoughtSep {
@@ -1566,7 +1679,7 @@ func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, pro
 	needContentSep := fullContent.Len() > 0
 	needThoughtSep := fullThought.Len() > 0
 	stepThought, stepContent, _, err := d.streamOpenAICompatStep(
-		ctx, sessionID, provider, baseURL, bearer, model, msgs, false,
+		ctx, sessionID, provider, baseURL, bearer, model, thinking, msgs, false,
 		onUsage,
 		func(t string) {
 			if needThoughtSep {
@@ -1682,17 +1795,19 @@ func rpcIDMatches(id any, want int) bool {
 }
 
 type agyACPSession struct {
-	mu           sync.Mutex
-	cmd          *exec.Cmd
-	stdin        io.WriteCloser
-	stderr       *boundedBuffer
-	msgCh        chan agyRPCMessage
-	doneCh       chan struct{}
-	closed       bool
-	nextID       int
-	acpSessionID string
-	currentModel string
-	canLoad      bool
+	mu              sync.Mutex
+	cmd             *exec.Cmd
+	stdin           io.WriteCloser
+	stderr          *boundedBuffer
+	msgCh           chan agyRPCMessage
+	doneCh          chan struct{}
+	closed          bool
+	nextID          int
+	acpSessionID    string
+	currentModel    string
+	currentThought  string
+	thoughtConfigID string
+	canLoad         bool
 }
 
 func (s *agyACPSession) isAlive() bool {
@@ -1812,6 +1927,146 @@ func (s *agyACPSession) waitForResponse(
 	}
 }
 
+// ACP agents such as agy do not publish a numeric window for every model in
+// the catalog; without a fallback every ACP model would be unusable. The value
+// is conservative and can be overridden for diagnostics.
+const acpFallbackContextLimit = 200000
+
+type acpConfigEntry struct {
+	Value   string           `json:"value"`
+	Name    string           `json:"name"`
+	Group   string           `json:"group"`
+	Options []acpConfigEntry `json:"options"`
+}
+
+type acpConfigOption struct {
+	ID           string           `json:"id"`
+	Name         string           `json:"name"`
+	Category     string           `json:"category"`
+	Type         string           `json:"type"`
+	CurrentValue any              `json:"currentValue"`
+	Options      []acpConfigEntry `json:"options"`
+}
+
+type acpSessionSetup struct {
+	SessionID string `json:"sessionId"`
+	Models    struct {
+		CurrentModelID  string            `json:"currentModelId"`
+		AvailableModels []json.RawMessage `json:"availableModels"`
+	} `json:"models"`
+	ConfigOptions []acpConfigOption `json:"configOptions"`
+}
+
+func flattenACPOptions(entries []acpConfigEntry) []acpConfigEntry {
+	out := []acpConfigEntry{}
+	for _, entry := range entries {
+		if len(entry.Options) > 0 {
+			out = append(out, flattenACPOptions(entry.Options)...)
+			continue
+		}
+		if entry.Value != "" {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+func (s *agyACPSession) applySetup(setup acpSessionSetup) {
+	if setup.Models.CurrentModelID != "" {
+		s.currentModel = strings.TrimSpace(setup.Models.CurrentModelID)
+	}
+	for _, option := range setup.ConfigOptions {
+		if option.Category == "thought_level" || option.ID == "thought_level" {
+			s.thoughtConfigID = option.ID
+			if text, ok := option.CurrentValue.(string); ok {
+				s.currentThought = strings.TrimSpace(text)
+			}
+		}
+	}
+}
+
+func parseACPCatalogModels(result json.RawMessage) ([]modelInfo, error) {
+	var setup acpSessionSetup
+	if err := json.Unmarshal(result, &setup); err != nil {
+		return nil, err
+	}
+	modes := []string{}
+	defaultMode := ""
+	var modelOptions []acpConfigEntry
+	for _, option := range setup.ConfigOptions {
+		switch {
+		case option.Category == "thought_level" || option.ID == "thought_level":
+			for _, entry := range flattenACPOptions(option.Options) {
+				if !containsString(modes, entry.Value) {
+					modes = append(modes, entry.Value)
+				}
+			}
+			if text, ok := option.CurrentValue.(string); ok {
+				defaultMode = strings.TrimSpace(text)
+			}
+		case option.Category == "model" || option.ID == "model":
+			modelOptions = flattenACPOptions(option.Options)
+		}
+	}
+	if defaultMode == "" && len(modes) > 0 {
+		defaultMode = modes[0]
+	}
+	if len(modelOptions) > 0 {
+		out := make([]modelInfo, 0, len(modelOptions))
+		for _, entry := range modelOptions {
+			out = append(out, modelInfo{
+				ID:              entry.Value,
+				Name:            firstNonEmpty(entry.Name, entry.Value),
+				Provider:        "agy-acp",
+				ContextLimit:    acpFallbackContextLimit,
+				ThinkingModes:   append([]string(nil), modes...),
+				DefaultThinking: defaultMode,
+			})
+		}
+		return out, nil
+	}
+	out := make([]modelInfo, 0, len(setup.Models.AvailableModels))
+	for _, raw := range setup.Models.AvailableModels {
+		var m struct {
+			ModelID       string `json:"modelId"`
+			Name          string `json:"name"`
+			ContextWindow int    `json:"contextWindow"`
+			ContextLimit  int    `json:"contextLimit"`
+			Limit         *struct {
+				Context int `json:"context"`
+			} `json:"limit"`
+		}
+		if err := json.Unmarshal(raw, &m); err != nil || m.ModelID == "" {
+			continue
+		}
+		var meta map[string]any
+		_ = json.Unmarshal(raw, &meta)
+		modelModes, modelDefault := extractThinkingMeta(meta)
+		if len(modelModes) == 0 {
+			modelModes = modes
+		}
+		if modelDefault == "" {
+			modelDefault = defaultMode
+		}
+		limit := firstNonZero(m.ContextWindow, m.ContextLimit)
+		if limit == 0 && m.Limit != nil {
+			limit = m.Limit.Context
+		}
+		if limit == 0 {
+			limit = acpFallbackContextLimit
+		}
+		out = append(out, modelInfo{
+			ID:              m.ModelID,
+			Name:            firstNonEmpty(m.Name, m.ModelID),
+			Provider:        "agy-acp",
+			ContextLimit:    limit,
+			ThinkingModes:   modelModes,
+			DefaultThinking: modelDefault,
+		})
+	}
+	return out, nil
+}
+
 func extractACPModelID(res map[string]any) string {
 	if res == nil {
 		return ""
@@ -1920,7 +2175,15 @@ func startAgyACPSession(ctx context.Context, workspaceDir, savedACPSessionID str
 		}); err == nil {
 			if loadRes, lErr := s.waitForResponse(initCtx, loadID, nil, nil); lErr == nil {
 				s.acpSessionID = savedACPSessionID
-				s.currentModel = extractACPModelID(loadRes)
+				if b, mErr := json.Marshal(loadRes); mErr == nil {
+					var setup acpSessionSetup
+					if json.Unmarshal(b, &setup) == nil {
+						s.applySetup(setup)
+					}
+				}
+				if s.currentModel == "" {
+					s.currentModel = extractACPModelID(loadRes)
+				}
 			}
 		}
 		if !s.isAlive() {
@@ -1948,8 +2211,14 @@ func startAgyACPSession(ctx context.Context, workspaceDir, savedACPSessionID str
 			s.close()
 			return nil, err
 		}
-		if sid, ok := newRes["sessionId"].(string); ok {
-			s.acpSessionID = strings.TrimSpace(sid)
+		if b, mErr := json.Marshal(newRes); mErr == nil {
+			var setup acpSessionSetup
+			if json.Unmarshal(b, &setup) == nil {
+				s.applySetup(setup)
+				if s.acpSessionID == "" {
+					s.acpSessionID = strings.TrimSpace(setup.SessionID)
+				}
+			}
 		}
 		if s.acpSessionID == "" {
 			s.close()
@@ -1961,10 +2230,10 @@ func startAgyACPSession(ctx context.Context, workspaceDir, savedACPSessionID str
 	return s, nil
 }
 
-func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, sessionID string) (*agyACPSession, error) {
+func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, sessionID string, forceNew bool) (*agyACPSession, error) {
 	d.acpMu.Lock()
 	if existing, ok := d.acpSessions[sessionID]; ok {
-		if existing.isAlive() {
+		if !forceNew && existing.isAlive() {
 			d.acpMu.Unlock()
 			return existing, nil
 		}
@@ -1973,7 +2242,12 @@ func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, sessionID s
 	}
 	d.acpMu.Unlock()
 
-	savedACPID := d.store.getSessionACPID(sessionID)
+	savedACPID := ""
+	if !forceNew {
+		savedACPID = d.store.getSessionACPID(sessionID)
+	} else {
+		_ = d.store.resetSessionACP(sessionID)
+	}
 	s, err := startAgyACPSession(ctx, d.workspaceDir, savedACPID)
 	if err != nil {
 		return nil, err
@@ -2182,9 +2456,82 @@ func extractACPUsage(m map[string]any) (providerUsage, bool) {
 	return providerUsage{}, false
 }
 
+// formatACPHistory renders Cathedral messages as plain text context for ACP,
+// which otherwise only receives the current prompt.
+func formatACPHistory(history []messageRecord) string {
+	var b strings.Builder
+	for _, m := range history {
+		if m.Author == "error" {
+			continue
+		}
+		role := m.Author
+		if role == "user" {
+			role = "Пользователь"
+		} else if role == "assistant" {
+			role = "Ассистент"
+		}
+		content := strings.TrimSpace(m.Content)
+		if content == "" {
+			continue
+		}
+		b.WriteString("[" + role + "]\n")
+		b.WriteString(truncateRunes(content, 6000))
+		b.WriteString("\n\n")
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// buildACPContextPrompt decides how much history to transfer to ACP. With a
+// watermark in the current branch only the delta is sent; a missing or
+// compacted-away watermark opens a fresh ACP session with the active context
+// (including the Cathedral summary carried by systemPrompt).
+func buildACPContextPrompt(systemPrompt string, history []messageRecord, watermark string) (string, bool) {
+	prior := history
+	if len(prior) > 0 {
+		prior = prior[:len(prior)-1]
+	}
+	if watermark != "" {
+		index := -1
+		for i, m := range history {
+			if m.ID == watermark {
+				index = i
+				break
+			}
+		}
+		if index >= 0 {
+			delta := history[index+1:]
+			if len(delta) > 0 {
+				delta = delta[:len(delta)-1]
+			}
+			if len(delta) == 0 {
+				return "", false
+			}
+			prefix := "=== Контекст Cathedral с прошлой синхронизации ACP ===\n" + formatACPHistory(delta)
+			return truncateRunes(prefix, 60000), false
+		}
+		return truncateRunes(newACPContextPrefix(systemPrompt, prior), 60000), true
+	}
+	if len(prior) == 0 {
+		return strings.TrimSpace(systemPrompt), false
+	}
+	return truncateRunes(newACPContextPrefix(systemPrompt, prior), 60000), true
+}
+
+func newACPContextPrefix(systemPrompt string, prior []messageRecord) string {
+	var b strings.Builder
+	if strings.TrimSpace(systemPrompt) != "" {
+		b.WriteString("=== Системные инструкции Cathedral ===\n")
+		b.WriteString(strings.TrimSpace(systemPrompt))
+		b.WriteString("\n\n")
+	}
+	b.WriteString("=== Активный контекст Cathedral (передача в новую ACP-сессию) ===\n")
+	b.WriteString(formatACPHistory(prior))
+	return strings.TrimSpace(b.String())
+}
+
 func (d *cathedralDaemon) streamAgyACP(
 	ctx context.Context,
-	sessionID, model string,
+	sessionID, model, thinking, systemPrompt string,
 	history []messageRecord,
 	onUsage func(providerUsage),
 	onThinking func(string),
@@ -2206,10 +2553,20 @@ func (d *cathedralDaemon) streamAgyACP(
 	}
 
 	persistent := sessionID != "" && strings.HasPrefix(sessionID, "ses_")
+	watermark := ""
+	if persistent {
+		_, watermark = d.store.getSessionACPState(sessionID)
+	}
+	contextPrefix, forceNew := buildACPContextPrompt(systemPrompt, history, watermark)
+	fullPrompt := prompt
+	if strings.TrimSpace(contextPrefix) != "" {
+		fullPrompt = contextPrefix + "\n\n=== Текущий запрос ===\n" + prompt
+	}
+
 	var s *agyACPSession
 	var err error
 	if persistent {
-		s, err = d.getOrCreateACPSession(ctx, sessionID)
+		s, err = d.getOrCreateACPSession(ctx, sessionID, forceNew)
 		if err != nil {
 			return "", "", err
 		}
@@ -2226,7 +2583,7 @@ func (d *cathedralDaemon) streamAgyACP(
 		s.mu.Unlock()
 		d.evictACPSession(sessionID, s)
 		s.close()
-		s, err = d.getOrCreateACPSession(ctx, sessionID)
+		s, err = d.getOrCreateACPSession(ctx, sessionID, forceNew)
 		if err != nil {
 			return "", "", err
 		}
@@ -2268,6 +2625,29 @@ func (d *cathedralDaemon) streamAgyACP(
 			return "", "", err
 		}
 		s.currentModel = model
+	}
+
+	// Thinking is an ACP config option (category thought_level), not a model ID.
+	if thinking != "" && s.thoughtConfigID != "" && thinking != s.currentThought {
+		configID := s.allocID()
+		if err := s.writeRPC(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      configID,
+			"method":  "session/set_config_option",
+			"params": map[string]any{
+				"sessionId": s.acpSessionID,
+				"configId":  s.thoughtConfigID,
+				"value":     thinking,
+			},
+		}); err == nil {
+			if _, cErr := s.waitForResponse(ctx, configID, nil, handleAgentReq); cErr == nil {
+				s.currentThought = thinking
+			} else if !s.isAlive() && persistent {
+				d.evictACPSession(sessionID, s)
+				go s.close()
+				return "", "", cErr
+			}
+		}
 	}
 
 	var fullThought strings.Builder
@@ -2313,7 +2693,7 @@ func (d *cathedralDaemon) streamAgyACP(
 		"method":  "session/prompt",
 		"params": map[string]any{
 			"sessionId": s.acpSessionID,
-			"prompt":    []map[string]any{{"type": "text", "text": prompt}},
+			"prompt":    []map[string]any{{"type": "text", "text": fullPrompt}},
 		},
 	}); err != nil {
 		if persistent {
@@ -2574,22 +2954,25 @@ func (d *cathedralDaemon) handleSessions(w http.ResponseWriter, r *http.Request)
 		var req struct {
 			Workspace string `json:"workspace"`
 			Title     string `json:"title"`
-			RoleID    string `json:"role_id"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 			return
 		}
-		var snap *roleRecord
-		if req.RoleID != "" {
-			snap, _ = d.store.getRole(req.RoleID)
+		settings, _ := d.store.getSettings()
+		provider := firstNonEmpty(settings["default_chat_provider"], settings["default_provider"])
+		model := firstNonEmpty(settings["default_chat_model"], settings["default_model"])
+		if model == "" {
+			provider = ""
 		}
 		sess := sessionRecord{
-			ID:           newID("ses"),
-			Workspace:    firstNonEmpty(req.Workspace, filepath.Base(d.workspaceDir)),
-			Title:        firstNonEmpty(req.Title, "Новая сессия"),
-			RoleSnapshot: snap,
-			CreatedAt:    time.Now().UTC().Format(time.RFC3339),
+			ID:              newID("ses"),
+			Workspace:       firstNonEmpty(req.Workspace, filepath.Base(d.workspaceDir)),
+			Title:           firstNonEmpty(req.Title, "Новая сессия"),
+			Provider:        provider,
+			Model:           model,
+			ThinkingByModel: []thinkingChoice{},
+			CreatedAt:       time.Now().UTC().Format(time.RFC3339),
 		}
 		if err := d.store.createSession(sess); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -2604,28 +2987,92 @@ func (d *cathedralDaemon) handleSessions(w http.ResponseWriter, r *http.Request)
 
 func (d *cathedralDaemon) handleSessionByID(w http.ResponseWriter, r *http.Request, sessionID string) {
 	switch r.Method {
+	case http.MethodGet:
+		sess, err := d.store.getSession(sessionID)
+		if err != nil || sess == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, sess)
+
 	case http.MethodPatch:
 		var req struct {
-			Title string `json:"title"`
+			Title    *string `json:"title"`
+			Provider *string `json:"provider"`
+			Model    *string `json:"model"`
+			Thinking *string `json:"thinking"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 			return
 		}
-		title := strings.TrimSpace(req.Title)
-		if title == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "title is required"})
+		sess, err := d.store.getSession(sessionID)
+		if err != nil || sess == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
 			return
 		}
-		if err := d.store.renameSession(sessionID, title); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
+		if req.Title != nil {
+			title := strings.TrimSpace(*req.Title)
+			if title == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "title is required"})
 				return
 			}
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
+			if err := d.store.renameSession(sessionID, title); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
 		}
-		sess, err := d.store.getSession(sessionID)
+		if req.Provider != nil || req.Model != nil {
+			provider := sess.Provider
+			model := sess.Model
+			if req.Provider != nil {
+				provider = strings.TrimSpace(*req.Provider)
+			}
+			if req.Model != nil {
+				model = strings.TrimSpace(*req.Model)
+			}
+			if model == "" {
+				provider = ""
+			}
+			if model != "" {
+				if err := d.validateSessionModel(r.Context(), provider, model); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+					return
+				}
+			}
+			if err := d.store.updateSessionModel(sessionID, provider, model); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+			sess.Provider = provider
+			sess.Model = model
+		}
+		if req.Thinking != nil && sess.Model != "" {
+			mode := strings.TrimSpace(*req.Thinking)
+			if mode != "" {
+				info, ok := d.findCatalogModel(r.Context(), sess.Provider, sess.Model)
+				if !ok {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "model is not available"})
+					return
+				}
+				supported := false
+				for _, candidate := range info.ThinkingModes {
+					if candidate == mode {
+						supported = true
+						break
+					}
+				}
+				if !supported {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "thinking mode is not supported by this model"})
+					return
+				}
+			}
+			if err := d.store.setSessionThinking(sessionID, sess.Model, mode); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+		}
+		sess, err = d.store.getSession(sessionID)
 		if err != nil || sess == nil {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
 			return
@@ -2751,24 +3198,19 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
 			return
 		}
-		provider := req.Provider
-		model := req.Model
-		sysPrompt := ""
-		if sess.RoleSnapshot != nil {
-			if provider == "" {
-				provider = sess.RoleSnapshot.Provider
-			}
-			if model == "" {
-				model = sess.RoleSnapshot.Model
-			}
-			sysPrompt = sess.RoleSnapshot.SystemPrompt
+		provider := sess.Provider
+		model := sess.Model
+		if strings.TrimSpace(model) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Сначала выберите модель для этого чата."})
+			return
 		}
-		if d.fakeLLM && provider == "" {
-			provider = "fake"
+		if err := d.validateSessionModel(r.Context(), provider, model); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Модель недоступна: " + err.Error()})
+			return
 		}
-		if model == "" && provider == "fake" {
-			model = "fake-default"
-		}
+		settings, _ := d.store.getSettings()
+		sysPrompt := firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"])
+		thinkingMode := d.sessionThinking(r.Context(), sess, provider, model)
 
 		assistantID := newID("msg")
 		turnCtx, turnCancel := context.WithCancel(r.Context())
@@ -2787,14 +3229,43 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 		}()
 
 		parentID := firstNonEmpty(req.ParentID, sess.ActiveHeadID)
-		// Auto-compaction folds the older part of the previous branch into a
-		// persisted summary. It never rewrites the message tree or the parent of
-		// this turn; explicit forks also keep their own history untouched.
-		if req.ParentID == "" && d.autoCompactEnabled() {
-			prevChain := d.activeBranchMessages(sessionID, sess.ActiveHeadID)
+		prevChain := d.activeBranchMessages(sessionID, sess.ActiveHeadID)
+		limit, limitSource := d.effectiveContextLimit(turnCtx, provider, model)
+		projected := d.estimateRequestTokens(sess, prevChain, req.Content)
+		// Cathedral owns the context for API providers: overflow triggers a
+		// compaction BEFORE the user message is persisted, and a failed or
+		// insufficient compaction sends nothing (the draft stays in the UI).
+		// ACP owns its context, so only the UI warns and sending is allowed.
+		if provider != "agy-acp" && limit > 0 && projected > limit {
+			if _, _, cErr := d.compactSessionBranch(turnCtx, sess, provider, model, false); cErr != nil {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
+					"error":           "context is over limit and compaction failed: " + cErr.Error(),
+					"forecast_tokens": projected,
+					"limit_tokens":    limit,
+					"limit_source":    limitSource,
+				})
+				return
+			}
+			if turnCtx.Err() != nil {
+				writeJSON(w, http.StatusOK, map[string]any{"session_id": sessionID, "cancelled": true})
+				return
+			}
+			prevChain = d.activeBranchMessages(sessionID, sess.ActiveHeadID)
+			projected = d.estimateRequestTokens(sess, prevChain, req.Content)
+			if projected > limit {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
+					"error":           "context is still over limit after compaction",
+					"forecast_tokens": projected,
+					"limit_tokens":    limit,
+					"limit_source":    limitSource,
+				})
+				return
+			}
+		}
+		// Ordinary threshold auto-compaction stays enabled for managed context.
+		// It never rewrites the message tree or the parent of this turn.
+		if provider != "agy-acp" && req.ParentID == "" && d.autoCompactEnabled() {
 			if len(prevChain) > d.compactKeepMessages() {
-				projected := d.estimateRequestTokens(sess, prevChain, req.Content)
-				limit, _ := d.effectiveContextLimit(turnCtx, provider, model)
 				if shouldAutoCompact(projected, limit, d.autoCompactRatio(), len(prevChain)) {
 					_, _, _ = d.compactSessionBranch(turnCtx, sess, provider, model, true)
 					if turnCtx.Err() != nil {
@@ -2849,7 +3320,7 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 			}
 		} else {
 			thinkingText, replyText, toolLogs, streamErr = d.streamProvider(
-				turnCtx, sessionID, provider, model, sysPrompt, history,
+				turnCtx, sessionID, provider, model, thinkingMode, sysPrompt, history,
 				func(u providerUsage) {
 					if u.InputTokens > 0 || u.OutputTokens > 0 {
 						usage = u
@@ -2913,6 +3384,9 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 		}
 		if assistantAuthor == "assistant" {
 			_ = d.store.setSessionHead(sessionID, assistantMsg.ID)
+			if provider == "agy-acp" {
+				_ = d.store.setSessionACPSyncedHead(sessionID, assistantMsg.ID)
+			}
 		}
 		d.hub.broadcast(map[string]any{
 			"type":       "turn_done",
@@ -2961,7 +3435,7 @@ func (d *cathedralDaemon) handleConfigExport(w http.ResponseWriter, r *http.Requ
 	}
 	payload := exportPayload{
 		Version:      1,
-		DefaultModel: settings["default_model"],
+		DefaultModel: firstNonEmpty(settings["default_chat_model"], settings["default_model"]),
 		Theme:        firstNonEmpty(settings["theme"], "blooming-dark"),
 		Roles:        roles,
 		Settings:     pubSettings,
@@ -3009,6 +3483,7 @@ func (d *cathedralDaemon) handleConfigImport(w http.ResponseWriter, r *http.Requ
 		_ = d.store.upsertRole(role)
 	}
 	if payload.DefaultModel != "" {
+		_ = d.store.setSetting("default_chat_model", payload.DefaultModel)
 		_ = d.store.setSetting("default_model", payload.DefaultModel)
 	}
 	if payload.Theme != "" {
@@ -5579,6 +6054,11 @@ type sessionContextInfo struct {
 	LimitSource      string `json:"limit_source"`
 	ModelLimitTokens int    `json:"model_limit_tokens"`
 	Model            string `json:"model"`
+	Provider         string `json:"provider"`
+	IsACP            bool   `json:"is_acp"`
+	DraftTokens      int    `json:"draft_tokens"`
+	ForecastTokens   int    `json:"forecast_tokens"`
+	OverLimit        bool   `json:"over_limit"`
 	AvailableTokens  int    `json:"available_tokens"`
 }
 
@@ -5626,11 +6106,9 @@ func systemPromptWithSummary(base, summary string) string {
 	return strings.TrimSpace(base) + summarySystemSection(summary)
 }
 
-func (d *cathedralDaemon) systemTokens(sess *sessionRecord) int {
-	base := ""
-	if sess.RoleSnapshot != nil {
-		base = sess.RoleSnapshot.SystemPrompt
-	}
+func (d *cathedralDaemon) systemTokens() int {
+	settings, _ := d.store.getSettings()
+	base := firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"])
 	return 120 + estimateTextTokens(strings.TrimSpace(base))
 }
 
@@ -5639,7 +6117,7 @@ func (d *cathedralDaemon) systemTokens(sess *sessionRecord) int {
 // auto-compaction decision uses, never the last measured usage.
 func (d *cathedralDaemon) estimateRequestTokens(sess *sessionRecord, chain []messageRecord, extraPrompt string) int {
 	rec, tail := d.compactionView(sess.ID, chain)
-	sysTok := d.systemTokens(sess)
+	sysTok := d.systemTokens()
 	summaryTok := estimateTextTokens(summarySystemSection(rec.Summary))
 	return sysTok + 480 + summaryTok + estimateHistoryTokens(tail) +
 		estimateTextTokens(truncateForModel(extraPrompt, modelMessageLimit)) +
@@ -5649,10 +6127,7 @@ func (d *cathedralDaemon) estimateRequestTokens(sess *sessionRecord, chain []mes
 // sessionModelTarget returns the provider/model whose window bounds a session:
 // the role snapshot, then the model recorded on the newest branch message.
 func sessionModelTarget(sess *sessionRecord, chain []messageRecord) (string, string) {
-	provider, model := "", ""
-	if sess.RoleSnapshot != nil {
-		provider, model = sess.RoleSnapshot.Provider, sess.RoleSnapshot.Model
-	}
+	provider, model := sess.Provider, sess.Model
 	if model == "" {
 		for i := len(chain) - 1; i >= 0; i-- {
 			if chain[i].Model != "" {
@@ -5668,9 +6143,9 @@ func sessionModelTarget(sess *sessionRecord, chain []messageRecord) (string, str
 // Inspector. Measured usage wins for the meter when the provider reported it;
 // the estimate is always exposed separately. The limit comes from the model
 // catalog when the provider publishes a window, else from the settings.
-func (d *cathedralDaemon) computeSessionContext(ctx context.Context, sess *sessionRecord, chain []messageRecord, provider, model string) sessionContextInfo {
+func (d *cathedralDaemon) computeSessionContext(ctx context.Context, sess *sessionRecord, chain []messageRecord, provider, model, draft string) sessionContextInfo {
 	rec, tail := d.compactionView(sess.ID, chain)
-	sysTok := d.systemTokens(sess)
+	sysTok := d.systemTokens()
 	summaryTok := estimateTextTokens(summarySystemSection(rec.Summary))
 	histTok := estimateHistoryTokens(tail)
 	estimated := sysTok + 480 + summaryTok + histTok + d.compactReserveTokens()
@@ -5694,7 +6169,14 @@ func (d *cathedralDaemon) computeSessionContext(ctx context.Context, sess *sessi
 		nodeCount++
 	}
 	limit, limitSource, modelLimit := d.resolveContextLimit(ctx, provider, model)
-	available := limit - total
+	isACP := provider == "agy-acp"
+	draftTokens := estimateTextTokens(truncateForModel(draft, modelMessageLimit))
+	forecast := estimated + draftTokens
+	if isACP && measured > 0 {
+		forecast = measured + draftTokens
+	}
+	overLimit := limit > 0 && forecast > limit
+	available := limit - forecast
 	if available < 0 {
 		available = 0
 	}
@@ -5720,6 +6202,11 @@ func (d *cathedralDaemon) computeSessionContext(ctx context.Context, sess *sessi
 		LimitSource:      limitSource,
 		ModelLimitTokens: modelLimit,
 		Model:            model,
+		Provider:         provider,
+		IsACP:            isACP,
+		DraftTokens:      draftTokens,
+		ForecastTokens:   forecast,
+		OverLimit:        overLimit,
 		AvailableTokens:  available,
 	}
 }
@@ -5756,11 +6243,13 @@ func (d *cathedralDaemon) handleSessionFork(w http.ResponseWriter, r *http.Reque
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	forked := sessionRecord{
-		ID:           newID("ses"),
-		Workspace:    sess.Workspace,
-		Title:        sess.Title + " · fork",
-		RoleSnapshot: sess.RoleSnapshot,
-		CreatedAt:    now,
+		ID:              newID("ses"),
+		Workspace:       sess.Workspace,
+		Title:           sess.Title + " · fork",
+		Provider:        sess.Provider,
+		Model:           sess.Model,
+		ThinkingByModel: append([]thinkingChoice(nil), sess.ThinkingByModel...),
+		CreatedAt:       now,
 	}
 
 	idMap := make(map[string]string, len(chain))
@@ -5814,7 +6303,8 @@ func (d *cathedralDaemon) handleSessionContext(w http.ResponseWriter, r *http.Re
 	if model == "" {
 		provider, model = sessionModelTarget(sess, chain)
 	}
-	writeJSON(w, http.StatusOK, d.computeSessionContext(r.Context(), sess, chain, provider, model))
+	draft := r.URL.Query().Get("draft")
+	writeJSON(w, http.StatusOK, d.computeSessionContext(r.Context(), sess, chain, provider, model, draft))
 }
 
 const compactionInstructions = `Ты сжимаешь начало разговора пользователя с ИИ-агентом, чтобы агент продолжил работу без потери важного.
@@ -6029,7 +6519,7 @@ func (d *cathedralDaemon) summarizeWithProvider(ctx context.Context, provider, m
 	if provider == "agy-acp" {
 		fullPrompt := compactionInstructions + "\n\n" + prompt
 		history := []messageRecord{{ID: "summary", Author: "user", Content: fullPrompt}}
-		_, reply, err := d.streamAgyACP(sumCtx, "", model, history, nil, func(string) {}, func(string) {})
+		_, reply, err := d.streamAgyACP(sumCtx, "", model, "", "", history, nil, func(string) {}, func(string) {})
 		if err != nil {
 			return "", err
 		}
@@ -6188,16 +6678,8 @@ func (d *cathedralDaemon) handleSessionCompact(w http.ResponseWriter, r *http.Re
 		Model    string `json:"model"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	provider := req.Provider
-	model := req.Model
-	if sess.RoleSnapshot != nil {
-		if provider == "" {
-			provider = sess.RoleSnapshot.Provider
-		}
-		if model == "" {
-			model = sess.RoleSnapshot.Model
-		}
-	}
+	provider := firstNonEmpty(req.Provider, sess.Provider)
+	model := firstNonEmpty(req.Model, sess.Model)
 	rec, count, err := d.compactSessionBranch(r.Context(), sess, provider, model, false)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -6445,7 +6927,7 @@ func (d *cathedralDaemon) spawnBackgroundJob(kind, title, prompt, roleID string)
 				provider, model, sys = r.Provider, r.Model, r.SystemPrompt
 			}
 		}
-		_, out, _, err := d.streamProvider(context.Background(), job.ID, provider, model, sys, []messageRecord{{Author: "user", Content: prompt}}, nil, nil, nil)
+		_, out, _, err := d.streamProvider(context.Background(), job.ID, provider, model, "", sys, []messageRecord{{Author: "user", Content: prompt}}, nil, nil, nil)
 		if err != nil {
 			job.Status = "failed"
 			job.Output = err.Error()
@@ -6512,15 +6994,15 @@ func (d *cathedralDaemon) handleSettings(w http.ResponseWriter, r *http.Request)
 }
 
 // handleDefaultModel reads and stores the model applied to newly created chats.
-// The value lives in the settings table (default_provider / default_model) so it
+// The value lives in the settings table (default_chat_provider / default_chat_model) so it
 // survives restarts and travels with the Export / Import bundle.
 func (d *cathedralDaemon) handleDefaultModel(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		settings, _ := d.store.getSettings()
 		writeJSON(w, http.StatusOK, map[string]string{
-			"provider": settings["default_provider"],
-			"model":    settings["default_model"],
+			"provider": firstNonEmpty(settings["default_chat_provider"], settings["default_provider"]),
+			"model":    firstNonEmpty(settings["default_chat_model"], settings["default_model"]),
 		})
 
 	case http.MethodPost:
@@ -6541,14 +7023,17 @@ func (d *cathedralDaemon) handleDefaultModel(w http.ResponseWriter, r *http.Requ
 		if model == "" {
 			provider = ""
 		}
-		if err := d.store.setSetting("default_provider", provider); err != nil {
+		if err := d.store.setSetting("default_chat_provider", provider); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		if err := d.store.setSetting("default_model", model); err != nil {
+		if err := d.store.setSetting("default_chat_model", model); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
+		// Keep the pre-spec keys in sync for older clients and exported bundles.
+		_ = d.store.setSetting("default_provider", provider)
+		_ = d.store.setSetting("default_model", model)
 		writeJSON(w, http.StatusOK, map[string]string{"provider": provider, "model": model})
 
 	default:
@@ -6565,6 +7050,113 @@ func (d *cathedralDaemon) invalidateModelCache() {
 	d.modelsGeneration++
 	d.modelsFetched = time.Time{}
 	d.modelsMu.Unlock()
+}
+
+// stringListFromAny accepts the shapes providers use for mode names: plain
+// strings or objects with id/name/mode/value.
+func stringListFromAny(value any) []string {
+	out := []string{}
+	appendValue := func(item any) {
+		switch v := item.(type) {
+		case string:
+			if strings.TrimSpace(v) != "" {
+				out = append(out, strings.TrimSpace(v))
+			}
+		case map[string]any:
+			for _, key := range []string{"id", "name", "mode", "value", "effort"} {
+				if text, ok := v[key].(string); ok && strings.TrimSpace(text) != "" {
+					out = append(out, strings.TrimSpace(text))
+					break
+				}
+			}
+		}
+	}
+	switch v := value.(type) {
+	case []any:
+		for _, item := range v {
+			appendValue(item)
+		}
+	case string:
+		appendValue(v)
+	case map[string]any:
+		appendValue(v)
+	}
+	return out
+}
+
+// extractThinkingMeta reads provider metadata tolerantly because the catalog
+// shape differs between OpenAI-compatible gateways and ACP agents.
+func extractThinkingMeta(meta map[string]any) ([]string, string) {
+	modes := []string{}
+	defaultMode := ""
+	collect := func(value any) {
+		for _, mode := range stringListFromAny(value) {
+			if !containsString(modes, mode) {
+				modes = append(modes, mode)
+			}
+		}
+	}
+	for _, key := range []string{"thinking_modes", "thinkingModes", "reasoning_modes", "reasoningModes", "thinking_efforts", "reasoning_efforts"} {
+		if value, ok := meta[key]; ok {
+			collect(value)
+		}
+	}
+	// Some providers nest the effort list under reasoning/thinking.
+	for _, key := range []string{"reasoning", "thinking"} {
+		if nested, ok := meta[key].(map[string]any); ok {
+			for _, nestedKey := range []string{"modes", "efforts", "thinking_modes", "thinkingModes"} {
+				if value, ok := nested[nestedKey]; ok {
+					collect(value)
+				}
+			}
+		}
+	}
+	// models.dev / OpenCode catalog shape:
+	// capabilities.reasoning.effort = ["low", "medium", ...]
+	if caps, ok := meta["capabilities"].(map[string]any); ok {
+		if reasoning, ok := caps["reasoning"].(map[string]any); ok {
+			for _, key := range []string{"effort", "efforts", "modes"} {
+				if value, ok := reasoning[key]; ok {
+					collect(value)
+				}
+			}
+		}
+	}
+	// OpenRouter-style supported_parameters tells us reasoning exists but not
+	// its levels; only use it when no explicit levels were reported.
+	if len(modes) == 0 {
+		if params, ok := meta["supported_parameters"].([]any); ok {
+			for _, param := range params {
+				if text, ok := param.(string); ok && (text == "reasoning" || text == "reasoning_effort") {
+					for _, mode := range []string{"low", "medium", "high"} {
+						if !containsString(modes, mode) {
+							modes = append(modes, mode)
+						}
+					}
+					break
+				}
+			}
+		}
+	}
+	for _, key := range []string{"default_thinking", "defaultThinking", "default_mode", "defaultMode", "default_effort"} {
+		if text, ok := meta[key].(string); ok && strings.TrimSpace(text) != "" {
+			defaultMode = strings.TrimSpace(text)
+			break
+		}
+	}
+	if defaultMode == "" && len(modes) > 0 {
+		defaultMode = modes[0]
+	}
+	return modes, defaultMode
+}
+
+func containsString(list []string, want string) bool {
+	for _, item := range list {
+		if item == want {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, provider, baseURL, bearer string) ([]modelInfo, error) {
@@ -6587,7 +7179,14 @@ func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, provider,
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
 	var body struct {
-		Data []struct {
+		Data []json.RawMessage `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	out := make([]modelInfo, 0, len(body.Data))
+	for _, raw := range body.Data {
+		var m struct {
 			ID    string `json:"id"`
 			Name  string `json:"name"`
 			Limit *struct {
@@ -6595,22 +7194,28 @@ func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, provider,
 				Input   int `json:"input"`
 				Output  int `json:"output"`
 			} `json:"limit"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return nil, err
-	}
-	out := make([]modelInfo, 0, len(body.Data))
-	for _, m := range body.Data {
-		if m.ID == "" {
+			ContextWindow int `json:"context_window"`
+			MaxInput      int `json:"max_input_tokens"`
+			MaxOutput     int `json:"max_output_tokens"`
+		}
+		if err := json.Unmarshal(raw, &m); err != nil || m.ID == "" {
 			continue
 		}
-		info := modelInfo{ID: m.ID, Name: firstNonEmpty(m.Name, m.ID), Provider: provider}
+		var meta map[string]any
+		_ = json.Unmarshal(raw, &meta)
+		modes, defaultMode := extractThinkingMeta(meta)
+		info := modelInfo{
+			ID:              m.ID,
+			Name:            firstNonEmpty(m.Name, m.ID),
+			Provider:        provider,
+			ThinkingModes:   modes,
+			DefaultThinking: defaultMode,
+		}
 		if m.Limit != nil {
 			// `context` is the window; `input` is the narrower per-request cap
 			// when a model publishes one.
-			info.ContextLimit = firstNonZero(m.Limit.Context, m.Limit.Input)
-			info.OutputLimit = m.Limit.Output
+			info.ContextLimit = firstNonZero(m.Limit.Context, m.Limit.Input, m.ContextWindow, m.MaxInput)
+			info.OutputLimit = firstNonZero(m.Limit.Output, m.MaxOutput)
 		}
 		out = append(out, info)
 	}
@@ -6696,23 +7301,9 @@ func (d *cathedralDaemon) fetchAgyACPModels(ctx context.Context) ([]modelInfo, e
 				}
 				return nil, errors.New(msg)
 			}
-			var res struct {
-				Models struct {
-					AvailableModels []struct {
-						ModelID string `json:"modelId"`
-						Name    string `json:"name"`
-					} `json:"availableModels"`
-				} `json:"models"`
-			}
-			if err := json.Unmarshal(raw.Result, &res); err != nil {
+			out, err := parseACPCatalogModels(raw.Result)
+			if err != nil {
 				return nil, err
-			}
-			out := make([]modelInfo, 0, len(res.Models.AvailableModels))
-			for _, m := range res.Models.AvailableModels {
-				if m.ModelID != "" {
-					name := firstNonEmpty(m.Name, m.ModelID)
-					out = append(out, modelInfo{ID: m.ModelID, Name: name, Provider: "agy-acp"})
-				}
 			}
 			return out, nil
 		}
@@ -6840,6 +7431,89 @@ func (d *cathedralDaemon) cachedModelLimit(provider, model string) (limit int, f
 	return 0, true
 }
 
+// findCatalogModel resolves an exact provider/model pair from the fresh
+// catalog. The fake provider is always available in test/sandbox mode.
+func (d *cathedralDaemon) findCatalogModel(ctx context.Context, provider, model string) (modelInfo, bool) {
+	provider = strings.TrimSpace(provider)
+	model = strings.TrimSpace(model)
+	if provider == "" || model == "" {
+		return modelInfo{}, false
+	}
+	if provider == "fake" {
+		for _, m := range fakeModels() {
+			if m.ID == model {
+				return m, true
+			}
+		}
+		return modelInfo{}, false
+	}
+	d.ensureModelCatalog(ctx)
+	d.modelsMu.Lock()
+	defer d.modelsMu.Unlock()
+	if !d.modelCatalogFreshLocked() {
+		return modelInfo{}, false
+	}
+	for _, m := range d.cachedModels {
+		if m.ID == model && m.Provider == provider {
+			return m, true
+		}
+	}
+	return modelInfo{}, false
+}
+
+// validateSessionModel rejects a missing, unknown or windowless model. There is
+// deliberately no fallback: the UI must ask the user to pick a usable model.
+func (d *cathedralDaemon) validateSessionModel(ctx context.Context, provider, model string) error {
+	provider = strings.TrimSpace(provider)
+	model = strings.TrimSpace(model)
+	if provider == "" || model == "" {
+		return errors.New("model is not selected")
+	}
+	info, ok := d.findCatalogModel(ctx, provider, model)
+	if !ok {
+		return fmt.Errorf("model %s/%s is not available", provider, model)
+	}
+	if info.ContextLimit <= 0 {
+		return fmt.Errorf("model %s/%s has no known context window", provider, model)
+	}
+	return nil
+}
+
+func thinkingChoicesMap(choices []thinkingChoice) map[string]string {
+	out := map[string]string{}
+	for _, choice := range choices {
+		if choice.Model != "" && choice.Mode != "" {
+			out[choice.Model] = choice.Mode
+		}
+	}
+	return out
+}
+
+// sessionThinking resolves the remembered mode for a model, falling back to the
+// provider's default only when the remembered mode is gone.
+func (d *cathedralDaemon) sessionThinking(ctx context.Context, sess *sessionRecord, provider, model string) string {
+	info, ok := d.findCatalogModel(ctx, provider, model)
+	mode := thinkingChoicesMap(sess.ThinkingByModel)[model]
+	if mode != "" {
+		for _, supported := range info.ThinkingModes {
+			if supported == mode {
+				return mode
+			}
+		}
+	}
+	if ok && info.DefaultThinking != "" {
+		for _, supported := range info.ThinkingModes {
+			if supported == info.DefaultThinking {
+				return info.DefaultThinking
+			}
+		}
+	}
+	if ok && len(info.ThinkingModes) > 0 {
+		return info.ThinkingModes[0]
+	}
+	return ""
+}
+
 func (d *cathedralDaemon) providerConfigured(provider string) bool {
 	settings, _ := d.store.getSettings()
 	switch provider {
@@ -6857,7 +7531,13 @@ func (d *cathedralDaemon) providerConfigured(provider string) bool {
 // modelContextLimit looks up a fresh provider-reported window, or returns 0
 // when the model has no known window.
 func (d *cathedralDaemon) modelContextLimit(ctx context.Context, provider, model string) int {
-	if model == "" || provider == "fake" || d.fakeLLM {
+	if model == "" {
+		return 0
+	}
+	if provider == "fake" {
+		if info, ok := d.findCatalogModel(ctx, provider, model); ok {
+			return info.ContextLimit
+		}
 		return 0
 	}
 	if limit, fresh := d.cachedModelLimit(provider, model); fresh {
@@ -6907,6 +7587,14 @@ func (d *cathedralDaemon) effectiveContextLimit(ctx context.Context, provider, m
 
 func (d *cathedralDaemon) handleModels(w http.ResponseWriter, r *http.Request) {
 	refresh := r.URL.Query().Get("refresh") == "1"
+	if d.fakeLLM && r.URL.Query().Get("include_live") != "1" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"models": fakeModels(),
+			"errors": map[string]string{},
+			"cached": false,
+		})
+		return
+	}
 	d.modelsMu.Lock()
 	if !refresh && d.modelCatalogFreshLocked() {
 		cached := append([]modelInfo(nil), d.cachedModels...)
@@ -6919,12 +7607,6 @@ func (d *cathedralDaemon) handleModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.modelsMu.Unlock()
-
-	if d.fakeLLM && r.URL.Query().Get("include_live") != "1" {
-		fakeList := []modelInfo{{ID: "fake-default", Name: "Fake LLM", Provider: "fake"}}
-		writeJSON(w, http.StatusOK, map[string]any{"models": fakeList, "errors": map[string]string{}, "cached": false})
-		return
-	}
 
 	d.modelsFetchMu.Lock()
 	models, errs := d.refreshModelCatalog(r.Context())

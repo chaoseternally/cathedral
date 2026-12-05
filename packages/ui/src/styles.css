@@ -2210,3 +2210,91 @@ button.tree-row:hover {
   border-radius: var(--radius);
   padding: 6px;
 }
+
+/* ---------- Custom Cathedral dropdown (model/thinking) ---------- */
+.cm-select { position: relative; min-width: 0; }
+.cm-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11.5px;
+  text-align: left;
+}
+.cm-trigger:hover:not(:disabled) { border-color: var(--accent); }
+.cm-trigger:disabled { opacity: 0.6; cursor: default; }
+.cm-select.open .cm-trigger { border-color: var(--accent); }
+.cm-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-hint { flex: none; color: var(--text-dim); font-size: 10px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-caret { flex: none; color: var(--text-dim); font-size: 9px; }
+.cm-panel {
+  position: fixed;
+  z-index: 1000;
+  min-width: 240px;
+  max-width: min(420px, calc(100vw - 16px));
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.cm-panel-floating { position: fixed; }
+.cm-search {
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+  padding: 0 6px;
+  font-size: 11.5px;
+}
+.cm-search:focus { outline: none; border-color: var(--accent); }
+.cm-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+.cm-list::-webkit-scrollbar { width: 8px; }
+.cm-list::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
+.cm-option {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  padding: 5px 7px;
+  font-size: 11.5px;
+  text-align: left;
+}
+.cm-option.active { background: var(--bg-hover); }
+.cm-option.selected { color: var(--accent); }
+.cm-option-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-option-hint { flex: none; color: var(--text-dim); font-size: 10px; }
+.cm-empty { padding: 8px; color: var(--text-dim); font-size: 11px; }
+
+.composer-model { width: 170px; max-width: 240px; }
+.composer-thinking { width: 104px; flex: none; }
+.composer-spacer { flex: 1; }
+.composer-error { color: var(--err); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.btn-compact { height: 24px; padding: 0 8px; font-size: 10.5px; color: var(--warn); border-color: var(--warn); }
+.ctx-btn.danger { color: var(--err); font-weight: 600; }
+body { --cm-z: 60; }

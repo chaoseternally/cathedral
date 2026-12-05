@@ -2,6 +2,7 @@
 import { inject, nextTick, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from 'vue';
 import CodeViewer from './CodeViewer.vue';
 import DiffReview from './DiffReview.vue';
+import SelectMenu, { type SelectOption } from './SelectMenu.vue';
 import { renderMarkdown } from './markdown';
 import { terminalSlotsKey } from './terminalSlots';
 import type { ContextInfo, DiffComment, DiffFile, FileView, MessageNode, ModelInfo, PendingApproval, Session, StreamState } from './types';
@@ -41,7 +42,7 @@ const props = defineProps<{
   diffComments: DiffComment[];
   projectId: string;
   defaultChatSessionId: string;
-  selectedModelKey: string;
+  drafts: Record<string, string>;
   models: ModelInfo[];
   dragTab: { tabId: string; fromPaneId: string } | null;
 }>();
@@ -54,8 +55,10 @@ const emit = defineEmits<{
   (e: 'drop-tab', targetPaneId: string, zone: 'left' | 'right' | 'top' | 'bottom' | 'center'): void;
   (e: 'resize-split', splitId: string, ratio: number): void;
   (e: 'send-message', sessionId: string, text: string): void;
+  (e: 'update-draft', sessionId: string, text: string): void;
+  (e: 'update-session-model', sessionId: string, provider: string, model: string): void;
+  (e: 'update-session-thinking', sessionId: string, thinking: string): void;
   (e: 'cancel-turn', sessionId: string): void;
-  (e: 'update-model', model: string): void;
   (e: 'open-context', sessionId: string): void;
   (e: 'compact-session', sessionId: string): void;
   (e: 'resolve-approval', approvalId: string, allow: boolean): void;
@@ -70,7 +73,6 @@ const emit = defineEmits<{
 }>();
 
 const dropZone = ref<'left' | 'right' | 'top' | 'bottom' | 'center' | null>(null);
-const drafts = ref<Record<string, string>>({});
 const splitEl = ref<HTMLElement | null>(null);
 const chatScrollEl = ref<HTMLElement | null>(null);
 const terminalSlots = inject(terminalSlotsKey, null);
@@ -152,7 +154,7 @@ function fmtTokens(n: number | undefined): string {
 }
 
 function contextUsed(ctx: ContextInfo): number {
-  return ctx.measured_tokens > 0 ? ctx.measured_tokens : ctx.estimated_tokens;
+  return ctx.forecast_tokens > 0 ? ctx.forecast_tokens : ctx.measured_tokens > 0 ? ctx.measured_tokens : ctx.estimated_tokens;
 }
 
 function modelWindow(ctx: ContextInfo | undefined): number {
@@ -180,10 +182,10 @@ function contextPercentLabel(ctx: ContextInfo | undefined): string {
 function contextHeader(sessionId: string): string {
   const ctx = ctxOf(sessionId);
   if (!ctx) return (props.messagesBySession[sessionId] || []).length + ' msg · Контекст';
-  const prefix = ctx.measured_tokens > 0 ? '' : '~';
-  const window = modelWindow(ctx);
-  if (window > 0) return prefix + fmtTokens(contextUsed(ctx)) + ' / ' + fmtTokens(window) + ' tok';
-  return prefix + fmtTokens(contextUsed(ctx)) + ' tok';
+  const forecast = contextForecast(ctx);
+  const limit = meterLimit(ctx);
+  if (limit > 0) return fmtTokens(forecast) + ' / ' + fmtTokens(limit) + ' tok';
+  return '~' + fmtTokens(forecast) + ' tok';
 }
 
 function contextBarStyle(ctx: ContextInfo | undefined): Record<string, string> {
@@ -211,10 +213,10 @@ function compactedLabel(ctx: ContextInfo | undefined): string {
 function contextLabel(sessionId: string): string {
   const ctx = ctxOf(sessionId);
   if (!ctx) return (props.messagesBySession[sessionId] || []).length + ' msg · Контекст';
-  const prefix = ctx.measured_tokens > 0 ? '' : '~';
-  const window = modelWindow(ctx);
-  if (window > 0) return prefix + fmtTokens(contextUsed(ctx)) + ' / ' + Math.round(window / 1000) + 'k tok';
-  return prefix + fmtTokens(contextUsed(ctx)) + ' tok';
+  const forecast = contextForecast(ctx);
+  const limit = meterLimit(ctx);
+  if (limit > 0) return fmtTokens(forecast) + ' / ' + Math.round(limit / 1000) + 'k tok';
+  return '~' + fmtTokens(forecast) + ' tok';
 }
 
 function limitLabel(ctx: ContextInfo | undefined): string {
@@ -302,11 +304,84 @@ function startSplitResize(e: PointerEvent, split: LayoutNode) {
   window.addEventListener('pointerup', onUp);
 }
 
+function sessionModel(sessionId: string): ModelInfo | undefined {
+  const session = getSession(sessionId);
+  if (!session?.model) return undefined;
+  return props.models.find((model) => model.provider === session.provider && model.id === session.model);
+}
+
+function sessionModelValue(sessionId: string): string {
+  const session = getSession(sessionId);
+  return session?.model ? session.provider + '::' + session.model : '';
+}
+
+function modelOptions(): SelectOption[] {
+  return props.models
+    .filter((model) => model.context_limit > 0)
+    .map((model) => ({
+      value: model.provider + '::' + model.id,
+      label: model.name,
+      hint: model.provider + ' · ' + Math.round(model.context_limit / 1000) + 'k',
+    }));
+}
+
+function pickModel(sessionId: string, key: string) {
+  const index = key.indexOf('::');
+  if (index < 0) return;
+  emit('update-session-model', sessionId, key.slice(0, index), key.slice(index + 2));
+}
+
+function modelThinkingModes(model: ModelInfo | undefined): string[] {
+  return Array.isArray(model?.thinking_modes) ? model.thinking_modes : [];
+}
+
+function thinkingOptions(sessionId: string): SelectOption[] {
+  const modes = modelThinkingModes(sessionModel(sessionId));
+  return modes.map((mode) => ({ value: mode, label: mode }));
+}
+
+function sessionThinking(sessionId: string): string {
+  const session = getSession(sessionId);
+  const model = sessionModel(sessionId);
+  if (!session || !model) return '';
+  const modes = modelThinkingModes(model);
+  const chosen = (Array.isArray(session.thinking_by_model) ? session.thinking_by_model : []).find(
+    (choice) => choice.model === model.id,
+  )?.mode;
+  if (chosen && modes.includes(chosen)) return chosen;
+  if (model.default_thinking && modes.includes(model.default_thinking)) {
+    return model.default_thinking;
+  }
+  return modes[0] || '';
+}
+
+function sendBlockReason(sessionId: string): string {
+  const session = getSession(sessionId);
+  if (!session) return 'Чат не найден';
+  if (!session.model) return 'Выберите модель перед отправкой';
+  const model = sessionModel(sessionId);
+  if (!model || model.context_limit <= 0) return 'Сохранённая модель недоступна — выберите другую';
+  return '';
+}
+
+function canSend(sessionId: string): boolean {
+  return (props.drafts[sessionId] || '').trim().length > 0 && !sendBlockReason(sessionId);
+}
+
 function submitChat(sessionId: string) {
-  const val = (drafts.value[sessionId] || '').trim();
-  if (!val) return;
-  drafts.value[sessionId] = '';
+  const val = (props.drafts[sessionId] || '').trim();
+  if (!val || sendBlockReason(sessionId)) return;
   emit('send-message', sessionId, val);
+}
+
+function contextForecast(ctx: ContextInfo | undefined): number {
+  if (!ctx) return 0;
+  return ctx.forecast_tokens > 0 ? ctx.forecast_tokens : contextUsed(ctx);
+}
+
+function forecastOverLimit(sessionId: string): boolean {
+  const ctx = ctxOf(sessionId);
+  return Boolean(ctx?.over_limit);
 }
 
 const zoneLabel: Record<string, string> = {
@@ -342,7 +417,7 @@ const zoneLabel: Record<string, string> = {
         :diff-comments="diffComments"
         :project-id="projectId"
         :default-chat-session-id="defaultChatSessionId"
-        :selected-model-key="selectedModelKey"
+        :drafts="drafts"
         :models="models"
         :drag-tab="dragTab"
         @select-tab="(p, t) => emit('select-tab', p, t)"
@@ -352,8 +427,10 @@ const zoneLabel: Record<string, string> = {
         @drop-tab="(p, z) => emit('drop-tab', p, z)"
         @resize-split="(s, r) => emit('resize-split', s, r)"
         @send-message="(s, txt) => emit('send-message', s, txt)"
+        @update-draft="(s, text) => emit('update-draft', s, text)"
+        @update-session-model="(s, p, m) => emit('update-session-model', s, p, m)"
+        @update-session-thinking="(s, mode) => emit('update-session-thinking', s, mode)"
         @cancel-turn="(s) => emit('cancel-turn', s)"
-        @update-model="(m) => emit('update-model', m)"
         @open-context="(s) => emit('open-context', s)"
         @compact-session="(s) => emit('compact-session', s)"
         @resolve-approval="(id, ok) => emit('resolve-approval', id, ok)"
@@ -393,7 +470,7 @@ const zoneLabel: Record<string, string> = {
         :diff-comments="diffComments"
         :project-id="projectId"
         :default-chat-session-id="defaultChatSessionId"
-        :selected-model-key="selectedModelKey"
+        :drafts="drafts"
         :models="models"
         :drag-tab="dragTab"
         @select-tab="(p, t) => emit('select-tab', p, t)"
@@ -403,8 +480,10 @@ const zoneLabel: Record<string, string> = {
         @drop-tab="(p, z) => emit('drop-tab', p, z)"
         @resize-split="(s, r) => emit('resize-split', s, r)"
         @send-message="(s, txt) => emit('send-message', s, txt)"
+        @update-draft="(s, text) => emit('update-draft', s, text)"
+        @update-session-model="(s, p, m) => emit('update-session-model', s, p, m)"
+        @update-session-thinking="(s, mode) => emit('update-session-thinking', s, mode)"
         @cancel-turn="(s) => emit('cancel-turn', s)"
-        @update-model="(m) => emit('update-model', m)"
         @open-context="(s) => emit('open-context', s)"
         @compact-session="(s) => emit('compact-session', s)"
         @resolve-approval="(id, ok) => emit('resolve-approval', id, ok)"
@@ -556,12 +635,13 @@ const zoneLabel: Record<string, string> = {
           <div class="composer-box">
             <div class="composer-top">
               <textarea
-                v-model="drafts[activeTabOf(node)!.sessionId!]"
+                :value="drafts[activeTabOf(node)!.sessionId!] || ''"
                 class="composer-input"
                 rows="2"
                 :placeholder="streamingBySession[activeTabOf(node)!.sessionId!]?.active
                   ? 'Уточни задачу на лету (Enter — направить, Esc — остановить)...'
                   : 'Напиши задачу агенту (Enter — отправить, Shift+Enter — перенос)...'"
+                @input="emit('update-draft', activeTabOf(node)!.sessionId!, ($event.target as HTMLTextAreaElement).value)"
                 @keydown.enter.exact.prevent="submitChat(activeTabOf(node)!.sessionId!)"
                 @keydown.esc="streamingBySession[activeTabOf(node)!.sessionId!]?.active && emit('cancel-turn', activeTabOf(node)!.sessionId!)"
               />
@@ -570,6 +650,8 @@ const zoneLabel: Record<string, string> = {
                   v-if="(drafts[activeTabOf(node)!.sessionId!] || '').trim()"
                   type="button"
                   class="btn btn-primary"
+                  :disabled="!canSend(activeTabOf(node)!.sessionId!)"
+                  :title="sendBlockReason(activeTabOf(node)!.sessionId!)"
                   @click="submitChat(activeTabOf(node)!.sessionId!)"
                 >
                   Направить
@@ -587,24 +669,56 @@ const zoneLabel: Record<string, string> = {
                 v-else
                 type="button"
                 class="btn btn-primary"
+                :disabled="!canSend(activeTabOf(node)!.sessionId!)"
+                :title="sendBlockReason(activeTabOf(node)!.sessionId!)"
                 @click="submitChat(activeTabOf(node)!.sessionId!)"
               >
                 Отправить
               </button>
             </div>
             <div class="composer-bottom">
-              <select
-                class="model-select mono"
-                :value="selectedModelKey"
-                :disabled="!models.length"
-                @change="(e) => emit('update-model', (e.target as HTMLSelectElement).value)"
+              <SelectMenu
+                class="composer-model"
+                :model-value="sessionModelValue(activeTabOf(node)!.sessionId!)"
+                :options="modelOptions()"
+                :disabled="!modelOptions().length"
+                placeholder="Выберите модель"
+                title="Модель чата"
+                search-placeholder="Поиск по модели или провайдеру…"
+                @update:model-value="(key) => pickModel(activeTabOf(node)!.sessionId!, key)"
+              />
+              <SelectMenu
+                v-if="thinkingOptions(activeTabOf(node)!.sessionId!).length"
+                class="composer-thinking"
+                compact
+                :model-value="sessionThinking(activeTabOf(node)!.sessionId!)"
+                :options="thinkingOptions(activeTabOf(node)!.sessionId!)"
+                placeholder="thinking"
+                title="Режим thinking"
+                @update:model-value="(mode) => emit('update-session-thinking', activeTabOf(node)!.sessionId!, mode)"
+              />
+              <span v-if="sendBlockReason(activeTabOf(node)!.sessionId!)" class="composer-error mono">
+                {{ sendBlockReason(activeTabOf(node)!.sessionId!) }}
+              </span>
+              <span class="composer-spacer" />
+              <button
+                v-if="forecastOverLimit(activeTabOf(node)!.sessionId!) && !ctxOf(activeTabOf(node)!.sessionId!)?.is_acp"
+                type="button"
+                class="btn btn-compact"
+                title="Сжать контекст перед следующей отправкой"
+                @click="emit('compact-session', activeTabOf(node)!.sessionId!)"
               >
-                <option v-if="!models.length" value="">Нет моделей — подключи провайдер</option>
-                <option v-for="m in models" :key="m.provider + '::' + m.id" :value="m.provider + '::' + m.id">
-                  {{ m.name }} · {{ m.provider }}
-                </option>
-              </select>
-              <button type="button" class="ctx-btn mono" @click="emit('open-context', activeTabOf(node)!.sessionId!)">
+                Compact
+              </button>
+              <button
+                type="button"
+                class="ctx-btn mono"
+                :class="{ danger: forecastOverLimit(activeTabOf(node)!.sessionId!) }"
+                :title="ctxOf(activeTabOf(node)!.sessionId!)?.is_acp
+                  ? 'ACP управляет контекстом: превышение только предупреждает'
+                  : 'Прогноз следующей отправки с учётом черновика'"
+                @click="emit('open-context', activeTabOf(node)!.sessionId!)"
+              >
                 {{ contextLabel(activeTabOf(node)!.sessionId!) }}
               </button>
             </div>
@@ -624,8 +738,9 @@ const zoneLabel: Record<string, string> = {
           <div :style="contextBarStyle(ctxOf(activeSessionId(node)))" />
         </div>
         <table class="kv mono">
-          <tr><td>Замер последнего запроса</td><td>{{ measuredLabel(activeSessionId(node)) }}</td></tr>
-          <tr><td>Оценка следующего запроса</td><td>~{{ fmtTokens(ctxOf(activeSessionId(node))?.estimated_tokens) }} tok</td></tr>
+          <tr><td>Замер последнего запроса (факт)</td><td>{{ measuredLabel(activeSessionId(node)) }}</td></tr>
+          <tr><td>Прогноз следующей отправки + черновик</td><td>~{{ fmtTokens(ctxOf(activeSessionId(node))?.forecast_tokens) }} tok</td></tr>
+          <tr><td>Оценка истории и резерва</td><td>~{{ fmtTokens(ctxOf(activeSessionId(node))?.estimated_tokens) }} tok</td></tr>
           <tr><td>System + SKILL.md</td><td>{{ fmtTokens(ctxOf(activeSessionId(node))?.system_tokens) }} tok</td></tr>
           <tr><td>Tools + MCP schemas</td><td>{{ fmtTokens(ctxOf(activeSessionId(node))?.tools_tokens) }} tok</td></tr>
           <tr><td>История в модели (хвост)</td><td>{{ fmtTokens(ctxOf(activeSessionId(node))?.history_tokens) }} tok</td></tr>
@@ -634,7 +749,8 @@ const zoneLabel: Record<string, string> = {
           <tr><td>Окно контекста модели</td><td>{{ modelWindowLabel(ctxOf(activeSessionId(node))) }}</td></tr>
           <tr><td>{{ limitLabel(ctxOf(activeSessionId(node))) }}</td><td>{{ fmtTokens(ctxOf(activeSessionId(node))?.limit_tokens) }} tok</td></tr>
           <tr><td>Свободно до бюджета</td><td>{{ fmtTokens(ctxOf(activeSessionId(node))?.available_tokens) }} tok</td></tr>
-          <tr><td>Снимок роли</td><td>{{ getSession(activeSessionId(node))?.role_snapshot?.name || 'не задан' }}</td></tr>
+          <tr><td>Модель чата</td><td>{{ getSession(activeSessionId(node))?.model || 'не выбрана' }} · {{ getSession(activeSessionId(node))?.provider || '—' }}</td></tr>
+          <tr><td>Thinking</td><td>{{ sessionThinking(activeSessionId(node)) || 'не поддерживается' }}</td></tr>
         </table>
         <p class="ctx-note">
           Счётчик и шкала показывают окно контекста выбранной модели из каталога провайдера. Бюджет

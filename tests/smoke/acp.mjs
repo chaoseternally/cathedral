@@ -1,0 +1,176 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+
+const bin = process.argv[2];
+if (!bin) {
+  console.error('usage: node acp.mjs <core-binary>');
+  process.exit(1);
+}
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cathedral-acp-'));
+const binDir = path.join(dir, 'bin');
+const logPath = path.join(dir, 'acp.log');
+fs.mkdirSync(binDir, { recursive: true });
+const mockSource = new URL('./mock-agy.mjs', import.meta.url);
+fs.copyFileSync(mockSource, path.join(binDir, 'agy'));
+fs.chmodSync(path.join(binDir, 'agy'), 0o755);
+fs.writeFileSync(logPath, '');
+
+function fail(message, extra) {
+  console.error('ACP FAIL:', message, extra === undefined ? '' : JSON.stringify(extra));
+  process.exit(1);
+}
+function expect(value, message, extra) {
+  if (!value) fail(message, extra);
+}
+
+const child = spawn(bin, [], {
+  env: {
+    ...process.env,
+    PATH: binDir + ':' + (process.env.PATH || ''),
+    MOCK_ACP_LOG: logPath,
+    CATHEDRAL_DB: path.join(dir, 'test.db'),
+    CATHEDRAL_PORT: '0',
+    CATHEDRAL_FAKE_LLM: '0',
+    CATHEDRAL_STATIC_DIR: 'packages/ui/dist',
+    CATHEDRAL_WORKSPACE: '.',
+  },
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+
+try {
+  let buf = '';
+  const host = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('daemon start timeout: ' + buf)), 10000);
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString();
+      const m = buf.match(/^CATHEDRAL_LISTEN=(http:\/\/[^\s]+)/m);
+      if (m) {
+        clearTimeout(timer);
+        resolve(m[1]);
+      }
+    });
+    child.stderr.on('data', (chunk) => { buf += chunk.toString(); });
+  });
+
+  async function j(url, init) {
+    const res = await fetch(host + url, init);
+    const body = await res.json().catch(() => ({}));
+    return { status: res.status, body };
+  }
+  const post = (url, payload) => j(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  const patch = (url, payload) => j(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  const get = (url) => j(url);
+
+  function prompts() {
+    return fs
+      .readFileSync(logPath, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+  }
+
+  const catalog = await get('/api/models?refresh=1');
+  const acpModel = (catalog.body.models || []).find((m) => m.provider === 'agy-acp' && m.id === 'test-model');
+  expect(acpModel?.context_limit === 100000, 'ACP model reports its window', catalog.body.models);
+  expect(Array.isArray(acpModel?.thinking_modes) && acpModel.thinking_modes.join(',') === 'low,high', 'ACP thinking modes parsed', acpModel);
+  expect(acpModel?.default_thinking === 'high', 'ACP default thinking parsed', acpModel);
+
+  await post('/api/settings/default-model', { provider: 'agy-acp', model: 'test-model' });
+  const sessRes = await post('/api/sessions', { title: 'ACP switching' });
+  expect(sessRes.status === 201 && sessRes.body.provider === 'agy-acp', 'session gets ACP model', sessRes);
+  const sessionId = sessRes.body.id;
+
+  const t1 = await post('/api/sessions/' + sessionId + '/messages', { content: 'first acp message' });
+  expect(t1.status === 201 && t1.body.assistant_message.content.includes('ACP response'), 'first ACP turn', t1);
+  const p1 = prompts().find((p) => p.prompt.includes('first acp message'));
+  expect(p1 && p1.prompt === 'first acp message', 'first ACP prompt has no duplicated context', p1);
+  expect(p1.thought === 'high', 'ACP provider default thinking', p1);
+
+  // Thinking is applied through session/set_config_option before the next turn.
+  const low = await patch('/api/sessions/' + sessionId, { thinking: 'low' });
+  expect(low.status === 200, 'set ACP thinking low', low);
+  const tThink = await post('/api/sessions/' + sessionId + '/messages', { content: 'acp low thinking' });
+  expect(tThink.status === 201, 'ACP turn with new thinking', tThink);
+  const pThink = prompts().find((p) => p.prompt.includes('acp low thinking'));
+  expect(pThink?.thought === 'low', 'ACP thinking applied to the next turn', pThink);
+  await patch('/api/sessions/' + sessionId, { thinking: 'high' });
+
+  // Another provider handles the middle of the conversation.
+  const toFake = await patch('/api/sessions/' + sessionId, { provider: 'fake', model: 'fake-default' });
+  expect(toFake.status === 200, 'switch to managed provider', toFake);
+  const t2 = await post('/api/sessions/' + sessionId + '/messages', { content: 'second acp message' });
+  expect(t2.status === 201 && t2.body.assistant_message.content.includes('[fake:fake-default]'), 'managed middle turn', t2);
+
+  // Returning to ACP must send only the delta, not the whole history.
+  await patch('/api/sessions/' + sessionId, { provider: 'agy-acp', model: 'test-model' });
+  const t3 = await post('/api/sessions/' + sessionId + '/messages', { content: 'third acp message' });
+  expect(t3.status === 201, 'third ACP turn', t3);
+  const p3 = prompts().find((p) => p.prompt.includes('third acp message'));
+  expect(p3, 'third ACP prompt logged', prompts());
+  expect(p3.sessionId === p1.sessionId, 'returning to ACP reuses the session', { first: p1.sessionId, third: p3.sessionId });
+  expect(p3.prompt.includes('second acp message'), 'delta contains the missing user message', p3.prompt.slice(0, 300));
+  expect(p3.prompt.includes('[fake:fake-default]'), 'delta contains the missing assistant reply', p3.prompt.slice(0, 300));
+  expect(!p3.prompt.includes('first acp message'), 'delta excludes already synced history', p3.prompt.slice(0, 300));
+
+  // A compaction on another provider invalidates the watermark: a fresh ACP
+  // session receives the summary and the live tail.
+  await patch('/api/sessions/' + sessionId, { provider: 'fake', model: 'fake-default' });
+  const between = await post('/api/sessions/' + sessionId + '/messages', { content: 'managed turn between acp' });
+  expect(between.status === 201, 'managed turn before compaction', between);
+  const cfg = await post('/api/context/config', {
+    limit_tokens: 128000,
+    autocompact_ratio: 0.8,
+    autocompact_enabled: false,
+    keep_recent_messages: 2,
+    reserve_tokens: 1024,
+  });
+  expect(cfg.status === 200, 'context config for compaction', cfg);
+  const comp = await post('/api/sessions/' + sessionId + '/compact', {});
+  expect(comp.status === 200 && comp.body.compacted_count > 0, 'compaction while on managed provider', comp);
+
+  await patch('/api/sessions/' + sessionId, { provider: 'agy-acp', model: 'test-model' });
+  const t4 = await post('/api/sessions/' + sessionId + '/messages', { content: 'fourth acp message' });
+  expect(t4.status === 201, 'fourth ACP turn', t4);
+  const p4 = prompts().find((p) => p.prompt.includes('fourth acp message'));
+  expect(p4, 'fourth prompt logged', prompts());
+  expect(p4.sessionId !== p1.sessionId, 'compacted watermark opens a new ACP session', { old: p1.sessionId, next: p4.sessionId });
+  expect(/Активный контекст Cathedral/.test(p4.prompt), 'new ACP session receives active context', p4.prompt.slice(0, 300));
+  expect(/Сводка/.test(p4.prompt), 'new ACP session receives the Cathedral summary', p4.prompt.slice(0, 600));
+
+  // A fork gets its own ACP session while the original branch keeps its own.
+  const messages = (await get('/api/sessions/' + sessionId + '/messages')).body.messages;
+  const headId = messages[messages.length - 1].id;
+  const forked = await post('/api/sessions/' + sessionId + '/fork', { message_id: headId });
+  expect(forked.status === 201 && forked.body.session.provider === 'agy-acp', 'fork inherits ACP model', forked.body.session);
+  const forkId = forked.body.session.id;
+  const f1 = await post('/api/sessions/' + forkId + '/messages', { content: 'fork acp message' });
+  expect(f1.status === 201, 'fork ACP turn', f1);
+  const pf = prompts().find((p) => p.prompt.includes('fork acp message'));
+  expect(pf && pf.sessionId !== p4.sessionId, 'fork uses a separate ACP session', { parent: p4.sessionId, fork: pf?.sessionId });
+  expect(/Активный контекст Cathedral/.test(pf.prompt), 'fork ACP session receives inherited context', pf.prompt.slice(0, 300));
+
+  const o1 = await post('/api/sessions/' + sessionId + '/messages', { content: 'original acp message' });
+  expect(o1.status === 201, 'original branch still sends', o1);
+  const po = prompts().find((p) => p.prompt.includes('original acp message'));
+  expect(po && po.sessionId === p4.sessionId, 'original branch keeps its ACP session', { expected: p4.sessionId, got: po?.sessionId });
+
+  console.log('ACP switching ok: first context, delta on return, new session after compaction with summary, fork gets its own ACP session, original branch keeps its own');
+} finally {
+  child.kill('SIGTERM');
+  await new Promise((resolve) => {
+    const timer = setTimeout(resolve, 2500);
+    child.on('exit', () => { clearTimeout(timer); resolve(); });
+    try { child.kill('SIGKILL'); } catch {}
+  });
+  fs.rmSync(dir, { recursive: true, force: true });
+}

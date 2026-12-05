@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, provide, reactive, ref, shallowRef, watch } from 'vue';
 import { api, connectWS } from './api';
+import SelectMenu, { type SelectOption } from './SelectMenu.vue';
 import SplitPane, { type LayoutNode, type TabItem } from './SplitPane.vue';
 import TerminalConfigSettings from './TerminalConfigSettings.vue';
 import { parseTerminalConfig, terminalAppearanceKey } from './terminalConfig';
@@ -128,6 +129,7 @@ const openTerminalTabs = computed(() => {
 });
 const PROJECT_STORAGE_KEY = 'cathedral.project';
 const messagesBySession = ref<Record<string, MessageNode[]>>({});
+const draftsBySession = ref<Record<string, string>>({});
 const streamingBySession = ref<Record<string, StreamState>>({});
 const contextBySession = ref<Record<string, ContextInfo>>({});
 const contextRequests = new Map<string, symbol>();
@@ -171,18 +173,94 @@ function parseModelKey(key: string): { provider: string; model: string } {
   return { provider: key.slice(0, idx), model: key.slice(idx + 2) };
 }
 
+function sessionModelOf(sessionId: string): { provider: string; model: string } {
+  const session = sessions.value.find((item) => item.id === sessionId);
+  return { provider: session?.provider || '', model: session?.model || '' };
+}
+
 async function refreshSessionContext(sessionId: string) {
-  const key = selectedModelKey.value;
-  const { provider, model } = parseModelKey(key);
+  const { provider, model } = sessionModelOf(sessionId);
+  const draft = draftsBySession.value[sessionId] || '';
   const request = Symbol();
   contextRequests.set(sessionId, request);
   try {
-    const ctx = await api.sessionContext(sessionId, provider, model);
-    if (contextRequests.get(sessionId) === request && selectedModelKey.value === key) {
+    const ctx = await api.sessionContext(sessionId, provider, model, draft);
+    if (contextRequests.get(sessionId) === request) {
       contextBySession.value[sessionId] = ctx;
     }
   } finally {
     if (contextRequests.get(sessionId) === request) contextRequests.delete(sessionId);
+  }
+}
+
+const forecastTimers = new Map<string, number>();
+function scheduleForecast(sessionId: string) {
+  window.clearTimeout(forecastTimers.get(sessionId));
+  forecastTimers.set(
+    sessionId,
+    window.setTimeout(() => {
+      forecastTimers.delete(sessionId);
+      refreshSessionContext(sessionId).catch(() => {});
+    }, 300),
+  );
+}
+
+watch(
+  draftsBySession,
+  (drafts) => {
+    for (const sessionId of Object.keys(drafts)) scheduleForecast(sessionId);
+  },
+  { deep: true },
+);
+
+watch(
+  sessions,
+  () => {
+    for (const session of sessions.value) {
+      if (draftsBySession.value[session.id] !== undefined) scheduleForecast(session.id);
+    }
+  },
+  { deep: true },
+);
+
+function updateDraft(sessionId: string, text: string) {
+  draftsBySession.value = { ...draftsBySession.value, [sessionId]: text };
+}
+
+function normalizeSession(session: Session): Session {
+  return {
+    ...session,
+    thinking_by_model: Array.isArray(session.thinking_by_model) ? session.thinking_by_model : [],
+  };
+}
+
+async function updateSessionModel(sessionId: string, provider: string, model: string) {
+  try {
+    const updated = normalizeSession(await api.updateSession(sessionId, { provider, model }));
+    sessions.value = sessions.value.map((session) => (session.id === sessionId ? updated : session));
+    await refreshSessionContext(sessionId);
+  } catch (err) {
+    showNotice('Модель недоступна: ' + errorMessage(err));
+    await refreshSessionContext(sessionId);
+  }
+}
+
+async function updateSessionThinking(sessionId: string, thinking: string) {
+  try {
+    const updated = normalizeSession(await api.updateSession(sessionId, { thinking }));
+    sessions.value = sessions.value.map((session) => (session.id === sessionId ? updated : session));
+  } catch (err) {
+    showNotice('Режим thinking недоступен: ' + errorMessage(err));
+  }
+}
+
+async function sendChatMessage(sessionId: string, text: string) {
+  const sent = await sendMessage(sessionId, text);
+  if (sent && draftsBySession.value[sessionId] === text) {
+    const next = { ...draftsBySession.value };
+    delete next[sessionId];
+    draftsBySession.value = next;
+    refreshSessionContext(sessionId).catch(() => {});
   }
 }
 
@@ -297,20 +375,21 @@ const compactKeep = ref(6);
 const compactReserve = ref(1024);
 const compactStatus = ref('');
 
+const defaultModelOptions = computed<SelectOption[]>(() => [
+  { value: '', label: 'Не задана — новый чат ждёт выбора модели' },
+  ...availableModels.value
+    .filter((model) => model.context_limit > 0)
+    .map((model) => ({
+      value: model.provider + '::' + model.id,
+      label: model.name || model.id,
+      hint: model.provider + ' · ' + Math.round(model.context_limit / 1000) + 'k',
+    })),
+]);
+
 const selectedModelLimit = computed(() => {
   const { provider, model } = parseModelKey(selectedModelKey.value);
   const hit = availableModels.value.find((m) => m.provider === provider && m.id === model);
   return hit?.context_limit || 0;
-});
-
-watch([selectedModelKey, selectedModelLimit], () => {
-  const sessionIds = new Set<string>();
-  for (const pane of collectLeaves(layoutRoot.value)) {
-    for (const tab of pane.tabs) {
-      if (tab.sessionId) sessionIds.add(tab.sessionId);
-    }
-  }
-  for (const sessionId of sessionIds) refreshSessionContext(sessionId).catch(() => {});
 });
 
 function fmtTokenCount(n: number | undefined): string {
@@ -486,7 +565,10 @@ async function refreshModels(force = false) {
   modelsLoading.value = true;
   try {
     const res = await api.listModels(force);
-    availableModels.value = res.models;
+    availableModels.value = res.models.map((model) => ({
+      ...model,
+      thinking_modes: Array.isArray(model.thinking_modes) ? model.thinking_modes : [],
+    }));
     modelErrors.value = res.errors || {};
     if (res.models.length > 0 && !res.models.some((m) => `${m.provider}::${m.id}` === selectedModelKey.value)) {
       selectedModelKey.value = `${res.models[0].provider}::${res.models[0].id}`;
@@ -515,7 +597,7 @@ async function loadBootstrap() {
     api.listProjects(),
   ]);
   applyCompactionConfig(cCfg);
-  sessions.value = sRes.sessions;
+  sessions.value = sRes.sessions.map(normalizeSession);
   roles.value = rRes.roles;
   providers.value = pRes.providers;
   const ocProv = pRes.providers.find((p) => p.id === 'opencode-go');
@@ -1001,7 +1083,7 @@ async function openContextTab(sessionId: string) {
 }
 
 async function compactSession(sessionId: string) {
-  const { provider, model } = parseModelKey(selectedModelKey.value);
+  const { provider, model } = sessionModelOf(sessionId);
   await api.compactSession(sessionId, provider, model);
   const [mRes] = await Promise.all([api.listMessages(sessionId), refreshSessionContext(sessionId)]);
   messagesBySession.value[sessionId] = mRes.messages;
@@ -1094,7 +1176,13 @@ async function cancelTurn(sessionId: string) {
 }
 
 async function sendMessage(sessionId: string, text: string): Promise<boolean> {
-  const { provider, model } = parseModelKey(selectedModelKey.value);
+  const session = sessions.value.find((item) => item.id === sessionId);
+  const provider = session?.provider || '';
+  const model = session?.model || '';
+  if (!model) {
+    showNotice('Сначала выберите модель для этого чата.');
+    return false;
+  }
   const seq = (turnSeqBySession[sessionId] || 0) + 1;
   turnSeqBySession[sessionId] = seq;
 
@@ -1123,19 +1211,14 @@ async function sendMessage(sessionId: string, text: string): Promise<boolean> {
     if (turnSeqBySession[sessionId] === seq) {
       streamingBySession.value[sessionId] = { active: false, model: '', thinking: '', content: '', tools: [] };
     }
-    const list = messagesBySession.value[sessionId] || [];
-    messagesBySession.value[sessionId] = [
-      ...list,
-      {
-        id: 'err_' + Date.now(),
-        session_id: sessionId,
-        parent_id: tmpId,
-        author: 'assistant',
-        model,
-        content: 'Ошибка отправки: ' + String(err),
-        created_at: new Date().toISOString(),
-      },
-    ];
+    // Sending was refused before the backend persisted anything (for example a
+    // context overflow or an unavailable model): drop the optimistic bubble and
+    // keep the draft so the user can fix the cause and retry.
+    messagesBySession.value[sessionId] = (messagesBySession.value[sessionId] || []).filter(
+      (message) => message.id !== tmpId,
+    );
+    showNotice('Не отправлено: ' + errorMessage(err));
+    refreshSessionContext(sessionId).catch(() => {});
     return false;
   }
 }
@@ -1514,6 +1597,7 @@ async function saveDefaultModel() {
   try {
     const { provider, model } = parseModelKey(defaultModelKey.value);
     await api.saveDefaultModel(provider, model);
+    selectedModelKey.value = model ? defaultModelKey.value : '';
     defaultStatus.value = model
       ? 'Сохранено — применяется к новым чатам; открытые чаты не меняются'
       : 'Модель по умолчанию сброшена — новый чат ждёт выбора модели';
@@ -1992,7 +2076,7 @@ const gridCols = computed(() =>
           :diff-comments="diffComments"
           :project-id="activeProject?.id || ''"
           :default-chat-session-id="defaultChatSessionId"
-          :selected-model-key="selectedModelKey"
+          :drafts="draftsBySession"
           :models="availableModels"
           :drag-tab="dragTab"
           @select-tab="selectTab"
@@ -2001,9 +2085,11 @@ const gridCols = computed(() =>
           @drag-end="dragTab = null"
           @drop-tab="onDropTab"
           @resize-split="onResizeSplit"
-          @send-message="sendMessage"
+          @send-message="sendChatMessage"
+          @update-draft="updateDraft"
+          @update-session-model="updateSessionModel"
+          @update-session-thinking="updateSessionThinking"
           @cancel-turn="cancelTurn"
-          @update-model="(k) => (selectedModelKey = k)"
           @open-context="openContextTab"
           @compact-session="compactSession"
           @resolve-approval="resolveApproval"
@@ -2134,12 +2220,13 @@ const gridCols = computed(() =>
 
               <label class="field-label">
                 <span>Модель по умолчанию для новых чатов</span>
-                <select v-model="defaultModelKey" class="cat-select">
-                  <option value="">Не задана — новый чат ждёт выбора модели</option>
-                  <option v-for="m in availableModels" :key="m.provider + '::' + m.id" :value="m.provider + '::' + m.id">
-                    {{ m.provider }} · {{ m.name || m.id }}
-                  </option>
-                </select>
+                <SelectMenu
+                  v-model="defaultModelKey"
+                  :options="defaultModelOptions"
+                  placeholder="Не задана — новый чат ждёт выбора модели"
+                  search-placeholder="Поиск по модели или провайдеру…"
+                  title="Модель по умолчанию для новых чатов"
+                />
               </label>
 
               <div class="card-actions">

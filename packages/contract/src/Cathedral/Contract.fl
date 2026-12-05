@@ -57,12 +57,22 @@ type alias Role = {
   system_prompt : String
 } deriving Schema
 
-/// Session metadata stored in SQLite; keeps a role snapshot from creation time.
+/// One remembered thinking mode for a model (HashMap is not Schema-derivable,
+/// so the contract carries sorted pairs; the wire form is the same list).
+type alias ThinkingChoice = {
+  model : String
+  mode : String
+} deriving Schema
+
+/// Session metadata stored in SQLite. Provider and model belong to the chat,
+/// not to a role; roles are for subagents only.
 type alias Session = {
   id : String
   workspace : String
   title : String
-  role_snapshot : Option Role
+  provider : Option String
+  model : Option String
+  thinking_by_model : List ThinkingChoice
   active_head_id : Option String
   created_at : String
 } deriving Schema
@@ -170,6 +180,8 @@ type alias ModelInfo = {
   provider : String
   context_limit : Int
   output_limit : Int
+  thinking_modes : List String
+  default_thinking : Option String
 } deriving Schema
 
 /// Persisted auto-compaction settings returned by GET/POST /api/context/config.
@@ -205,6 +217,11 @@ type alias ContextInfo = {
   limit_source : String
   model_limit_tokens : Int
   model : String
+  provider : String
+  is_acp : Bool
+  draft_tokens : Int
+  forecast_tokens : Int
+  over_limit : Bool
   available_tokens : Int
 } deriving Schema
 
