@@ -384,7 +384,7 @@ const defaultModelOptions = computed<SelectOption[]>(() => [
     .map((model) => ({
       value: model.provider + '::' + model.id,
       label: model.name || model.id,
-      hint: model.provider + ' · ' + Math.round(model.context_limit / 1000) + 'k',
+      hint: Math.round(model.context_limit / 1000) + 'k',
     })),
 ]);
 

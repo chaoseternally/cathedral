@@ -2291,7 +2291,7 @@ button.tree-row:hover {
 .cm-option-hint { flex: none; color: var(--text-dim); font-size: 10px; }
 .cm-empty { padding: 8px; color: var(--text-dim); font-size: 11px; }
 
-.composer-model { width: 170px; max-width: 240px; }
+.composer-model { width: auto; min-width: 150px; max-width: 250px; flex: 0 1 auto; }
 .composer-thinking { width: 104px; flex: none; }
 .composer-spacer { flex: 1; }
 .composer-error { color: var(--err); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -335,7 +335,7 @@ function modelOptions(): SelectOption[] {
     .map((model) => ({
       value: model.provider + '::' + model.id,
       label: model.name,
-      hint: model.provider + ' · ' + Math.round(model.context_limit / 1000) + 'k',
+      hint: Math.round(model.context_limit / 1000) + 'k',
     }));
 }
 
