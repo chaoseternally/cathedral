@@ -27,3 +27,6 @@ node_modules/
 *.swp
 *.swo
 *~
+
+# Generated material-icon-theme assets (packages/ui/scripts/sync-material-icons.mjs)
+packages/ui/public/material-icons/

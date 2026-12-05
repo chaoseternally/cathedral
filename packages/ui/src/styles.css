@@ -1633,7 +1633,7 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   padding: 4px 8px 4px 8px;
   border-radius: var(--radius);
   border: 0;
@@ -1654,6 +1654,15 @@ button.tree-row:hover {
   text-align: center;
   color: var(--text-dim);
   font-size: 11px;
+}
+
+/* 16px material-icon-theme assets, loaded lazily from /material-icons/*.svg */
+.tree-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  display: block;
+  object-fit: contain;
 }
 
 .tree-dir { color: var(--dir-color); }

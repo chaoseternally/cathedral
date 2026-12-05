@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { api, connectWS } from './api';
 import SplitPane, { type LayoutNode, type TabItem } from './SplitPane.vue';
+import { loadTreeIcons, treeIconUrl, type PreparedManifest } from './treeIcons';
 import type {
   BackgroundJob,
   CompactionConfig,
@@ -44,6 +45,9 @@ const expandedDirs = ref<Set<string>>(new Set());
 const treeStatus = ref('');
 const ctxMenu = ref<{ x: number; y: number; target: { kind: 'panel' | 'dir' | 'file'; path: string } | null } | null>(null);
 const EXPAND_ALL_LIMIT = 2000;
+const iconManifest = shallowRef<PreparedManifest | null>(null);
+const iconCache = new Map<string, string>();
+let iconsRequested = false;
 const gitChanges = ref<GitChange[]>([]);
 const messagesBySession = ref<Record<string, MessageNode[]>>({});
 const streamingBySession = ref<Record<string, StreamState>>({});
@@ -605,6 +609,27 @@ async function sendMessage(sessionId: string, text: string) {
 }
 
 /* ---------- Workspace File Tree (lazy, per spec FILE-TREE-SPEC) ---------- */
+function ensureTreeIcons() {
+  if (iconsRequested) return;
+  iconsRequested = true;
+  loadTreeIcons().then((manifest) => {
+    if (!manifest) return;
+    iconManifest.value = manifest;
+    iconCache.clear();
+  });
+}
+
+function treeIcon(node: TreeNode): string {
+  const expanded = node.kind === 'dir' && expandedDirs.value.has(node.path);
+  const key = node.kind + '|' + node.name + '|' + (expanded ? '1' : '0');
+  let url = iconCache.get(key);
+  if (url === undefined) {
+    url = treeIconUrl(node, expanded, iconManifest.value);
+    iconCache.set(key, url);
+  }
+  return url;
+}
+
 async function loadTreeDir(dirPath = '', force = false) {
   const key = dirPath || '';
   if (!force && (treeChildren.value[key] || treeLoading.value[key])) return;
@@ -731,7 +756,10 @@ async function copyTreePath(path: string) {
 }
 
 watch(leftTab, (t) => {
-  if (t === 'files') loadTreeDir();
+  if (t === 'files') {
+    ensureTreeIcons();
+    loadTreeDir();
+  }
 });
 
 async function openCodeTab(path: string) {
@@ -1013,7 +1041,17 @@ const gridCols = computed(() =>
                     @contextmenu="openTreeMenu($event, { kind: row.node.kind === 'dir' ? 'dir' : 'file', path: row.node.path })"
                   >
                     <span class="item-left">
-                      <span class="tree-caret mono">{{ row.node.kind === 'dir' ? (expandedDirs.has(row.node.path) ? '▾' : '▸') : row.node.kind === 'symlink' ? '↝' : '·' }}</span>
+                      <span class="tree-caret mono">{{ row.node.kind === 'dir' ? (expandedDirs.has(row.node.path) ? '▾' : '▸') : row.node.kind === 'symlink' ? '↝' : '' }}</span>
+                      <img
+                        class="tree-icon"
+                        :src="treeIcon(row.node)"
+                        width="16"
+                        height="16"
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        draggable="false"
+                      />
                       <span class="item-label mono" :class="{ 'tree-dir': row.node.kind === 'dir' }">{{ row.node.name }}</span>
                     </span>
                   </button>

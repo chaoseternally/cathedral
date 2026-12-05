@@ -473,3 +473,33 @@ GET {{host}}/api/workspace/tree?path=flick.toml
 HTTP 400
 [Asserts]
 jsonpath "$.error" == "not a directory"
+
+# 20. Material icon assets: static manifest + individual SVGs, not part of the JS bundle
+GET {{host}}/material-icons/manifest.json
+HTTP 200
+[Asserts]
+header "Content-Type" contains "application/json"
+jsonpath "$.file" == "file.svg"
+jsonpath "$.folder" == "folder.svg"
+jsonpath "$.folderExpanded" == "folder-open.svg"
+jsonpath "$.fileNames.justfile" == "just.svg"
+jsonpath "$.fileNames[\"go.mod\"]" == "go-mod.svg"
+jsonpath "$.fileNames[\"package.json\"]" == "nodejs.svg"
+jsonpath "$.fileNames[\".gitignore\"]" == "git.svg"
+jsonpath "$.fileNames.dockerfile" == "docker.svg"
+jsonpath "$.fileExtensions.nix" == "nix.svg"
+jsonpath "$.fileExtensions.ts" == "typescript.svg"
+jsonpath "$.folderNames.src" == "folder-src.svg"
+jsonpath "$.folderNamesExpanded.src" == "folder-src-open.svg"
+jsonpath "$.folderNames.node_modules" == "folder-node.svg"
+
+GET {{host}}/material-icons/typescript.svg
+HTTP 200
+[Asserts]
+header "Content-Type" contains "image/svg+xml"
+body contains "<svg"
+
+GET {{host}}/material-icons/folder-open.svg
+HTTP 200
+[Asserts]
+header "Content-Type" contains "image/svg+xml"
