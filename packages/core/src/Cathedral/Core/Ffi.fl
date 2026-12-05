@@ -103,6 +103,82 @@ type alias ImportedConfig = {
 decode_import_bundle : String -> Result String ImportedConfig
 foreign effect decode_import_bundle from "./ffi_config.go" "ffiDecodeImportBundle"
 
+/// Project registry rows. Existence and .git are resolved by the primitive.
+type alias ProjectData = {
+  id : String
+  name : String
+  root_path : String
+  layout_json : String
+  last_opened_at : String
+  exists : Bool
+  is_git : Bool
+} deriving Schema
+
+type alias FsDir = { name : String; path : String; is_git : Bool }
+  deriving Schema
+
+type alias FsDirs = {
+  path : String
+  parent : String
+  home : String
+  dirs : List FsDir
+} deriving Schema
+
+/// One directory entry as the OS reports it; tree paths and ignored flags are
+/// assembled in Flick.
+type alias DirEntry = { name : String; entry_kind : String; has_children : Bool }
+
+type alias GitChange = { status : String; path : String }
+  deriving Schema
+
+list_projects : Daemon -> Result String (List ProjectData)
+foreign effect list_projects from "./ffi_workspace.go" "ffiListProjects"
+
+open_project : Daemon -> String -> Result String ProjectData
+foreign effect open_project from "./ffi_workspace.go" "ffiOpenProject"
+
+delete_project : Daemon -> String -> Result String Unit
+foreign effect delete_project from "./ffi_workspace.go" "ffiDeleteProject"
+
+save_project_layout : Daemon -> String -> String -> Result String Unit
+foreign effect save_project_layout from "./ffi_workspace.go" "ffiSaveProjectLayout"
+
+normalize_path : String -> String
+foreign effect normalize_path from "./ffi_workspace.go" "ffiNormalizePath"
+
+fs_dirs : String -> Result String FsDirs
+foreign effect fs_dirs from "./ffi_workspace.go" "ffiFSDirs"
+
+workspace_root : Daemon -> String -> Result String String
+foreign effect workspace_root from "./ffi_workspace.go" "ffiWorkspaceRoot"
+
+read_dir : String -> Result String (List DirEntry)
+foreign effect read_dir from "./ffi_workspace.go" "ffiReadDir"
+
+git_ignored : String -> List String -> Result String (List String)
+foreign effect git_ignored from "./ffi_workspace.go" "ffiGitIgnored"
+
+walk_files : String -> List String -> Int -> Result String (List String)
+foreign effect walk_files from "./ffi_workspace.go" "ffiWalkFiles"
+
+resolve_workspace_path : String -> String -> Result String String
+foreign effect resolve_workspace_path from "./ffi_workspace.go" "ffiResolveWorkspacePath"
+
+path_is_dir : String -> Bool
+foreign effect path_is_dir from "./ffi_workspace.go" "ffiPathIsDir"
+
+read_text_file : String -> Result String String
+foreign effect read_text_file from "./ffi_workspace.go" "ffiReadTextFile"
+
+is_git_repo : String -> Bool
+foreign effect is_git_repo from "./ffi_workspace.go" "ffiIsGitRepo"
+
+git_porcelain : String -> Result String String
+foreign effect git_porcelain from "./ffi_workspace.go" "ffiGitPorcelain"
+
+git_diff : String -> String -> Result String String
+foreign effect git_diff from "./ffi_workspace.go" "ffiGitDiff"
+
 /// Raw rows and catalog windows for the Context Inspector; the arithmetic is
 /// pure Flick (`Cathedral.Core.Context.snapshot`).
 session_context_data : Daemon -> String -> Result String Context.SessionContextData

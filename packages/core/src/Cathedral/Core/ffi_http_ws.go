@@ -225,17 +225,9 @@ func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) fl
 	fallback.HandleFunc("/api/crons/", d.handleCronByID)
 	fallback.HandleFunc("/api/subagents", d.handleSubagents)
 	fallback.HandleFunc("/api/subagents/", d.handleSubagentByID)
-	fallback.HandleFunc("/api/projects", d.handleProjects)
-	fallback.HandleFunc("/api/projects/open", d.handleProjectOpen)
 	fallback.HandleFunc("/api/projects/", d.handleProjectSubroutes)
-	fallback.HandleFunc("/api/fs/dirs", d.handleFSDirs)
 	fallback.HandleFunc("/api/terminals/", d.handleTerminalSubroutes)
 	fallback.HandleFunc("/ws/terminals/", d.handleTerminalWS)
-	fallback.HandleFunc("/api/workspace/files", d.handleWorkspaceFiles)
-	fallback.HandleFunc("/api/workspace/tree", d.handleWorkspaceTree)
-	fallback.HandleFunc("/api/workspace/file", d.handleWorkspaceFile)
-	fallback.HandleFunc("/api/workspace/git", d.handleWorkspaceGit)
-	fallback.HandleFunc("/api/workspace/diff", d.handleWorkspaceDiff)
 	fallback.Handle("/", d.staticHandler())
 
 	// One worker owns the daemon fiber; HTTP goroutines only enqueue.

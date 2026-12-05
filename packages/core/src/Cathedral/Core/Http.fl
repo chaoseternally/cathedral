@@ -2,6 +2,9 @@
 /// the standard Schema/Codec, never by hand; only the fixed `{"error": …}`
 /// wrapper is literal, with the message escaped by the string codec.
 module Cathedral.Core.Http exposing (
+  json_string,
+  byte_length,
+  raw_field,
   json_response,
   error_response,
   method_not_allowed,
@@ -12,6 +15,7 @@ module Cathedral.Core.Http exposing (
   decode,
 )
 
+import Bytes
 import Codec
 import Json
 import Schema
@@ -50,6 +54,15 @@ let error_response status message =
 method_not_allowed : Option Contract.HttpResponse
 let method_not_allowed =
   Some ({ status = 405; content_type = "text/plain; charset=utf-8"; body = "method not allowed\n" })
+
+byte_length : String -> Int
+let byte_length text = Bytes.length (Bytes.encode_utf8 text)
+
+raw_field : String -> List (String, String) -> Option String
+let raw_field key fields =
+  match List.find (fun (name, _) -> name == key) fields with
+  | Some (_, raw) -> Some raw
+  | None -> None
 
 valid : String -> Bool
 let valid body =

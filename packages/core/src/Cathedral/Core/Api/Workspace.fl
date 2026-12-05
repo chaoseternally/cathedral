@@ -1,0 +1,150 @@
+/// /api/workspace/*: path rules, tree ordering and porcelain parsing in Flick;
+/// filesystem traversal and git process calls stay primitives.
+module Cathedral.Core.Api.Workspace exposing (
+  handle_files,
+  handle_tree,
+  handle_file,
+  handle_git,
+  handle_diff,
+)
+
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Workspace as Workspace
+
+type alias FilesBody = { files : List String }
+  deriving Schema
+
+type alias FileBody = { path : String; content : String }
+  deriving Schema
+
+type alias GitBody = { root : String; is_git : Bool; changes : List Ffi.GitChange }
+  deriving Schema
+
+type alias DiffBody = { path : String; diff : String }
+  deriving Schema
+
+query_param : String -> Contract.HttpRequest -> String
+let query_param key request =
+  Option.with_default "" (Http.param key (Http.pairs request.query_pairs))
+
+with_root :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  (String -> Option Contract.HttpResponse) ->
+  Option Contract.HttpResponse
+let with_root daemon request handler =
+  match Ffi.workspace_root daemon (query_param "project" request) with
+  | Err message -> Http.error_response 404 message
+  | Ok root -> handler root
+
+handle_files : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle_files daemon request =
+  if request.method != "GET" then
+    Http.method_not_allowed
+  else
+    with_root daemon request (fun root ->
+      match Ffi.walk_files root Workspace.ignore_dirs 300 with
+      | Err message -> Http.error_response 500 message
+      | Ok files -> Http.json_response 200 FilesBody.schema ({ files = files })
+    )
+
+resolve_dir : String -> String -> Result String String
+let resolve_dir = (if _2 == "" then Ok _1 else Ffi.resolve_workspace_path _1 _2)
+
+tree_node_json : Workspace.TreeEntry -> String
+let tree_node_json entry =
+  let kind_json = Http.json_string entry.entry_kind
+  let ignored = if entry.ignored then "true" else "false"
+  let children = if entry.has_children then "true" else "false"
+  "{\"name\":\{Http.json_string entry.name},\"path\":\{Http.json_string entry.path},\"kind\":\{kind_json},\"ignored\":\{ignored},\"has_children\":\{children}}"
+
+tree_json : String -> List Workspace.TreeEntry -> String
+let tree_json rel entries =
+  "{\"path\":\{Http.json_string rel},\"nodes\":[\{String.join "," (List.map tree_node_json entries)}]}"
+
+tree_response : String -> String -> List Ffi.DirEntry -> Option Contract.HttpResponse
+let tree_response root rel entries =
+  let rels = List.map (if rel == "" then _1.name else "\{rel}/\{_1.name}") entries
+  let ignored =
+    match Ffi.git_ignored root rels with
+    | Ok paths -> paths
+    | Err _ -> []
+  Some
+    ({
+      status = 200
+      content_type = "application/json; charset=utf-8"
+      body = tree_json rel (Workspace.tree_entries rel entries ignored)
+    })
+
+tree_of : String -> String -> Option Contract.HttpResponse
+let tree_of root rel =
+  match resolve_dir root rel with
+  | Err _ -> Http.error_response 400 "path escapes workspace"
+  | Ok abs ->
+    if Ffi.path_is_dir abs |> not then
+      Http.error_response 400 "not a directory"
+    else
+      match Ffi.read_dir abs with
+      | Err message -> Http.error_response 403 message
+      | Ok entries -> tree_response root rel entries
+
+handle_tree : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle_tree daemon request =
+  if request.method != "GET" then
+    Http.method_not_allowed
+  else
+    with_root daemon request (fun root ->
+      let normalized = Ffi.normalize_path (query_param "path" request)
+      let rel = if normalized == "." then "" else normalized
+      tree_of root rel
+    )
+
+file_response : String -> String -> Option Contract.HttpResponse
+let file_response root rel =
+  let clean = Ffi.normalize_path rel
+  match Ffi.resolve_workspace_path root clean with
+  | Err _ -> Http.error_response 400 "invalid path"
+  | Ok abs ->
+    match Ffi.read_text_file abs with
+    | Err message -> Http.error_response 404 message
+    | Ok content -> Http.json_response 200 FileBody.schema ({ path = clean; content = content })
+
+handle_file : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle_file daemon request =
+  if request.method != "GET" then
+    Http.method_not_allowed
+  else
+    with_root daemon request (fun root ->
+      let rel = query_param "path" request
+      if rel == "" then Http.error_response 400 "invalid path" else file_response root rel
+    )
+
+handle_git : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle_git daemon request =
+  if request.method != "GET" then
+    Http.method_not_allowed
+  else
+    with_root daemon request (fun root ->
+      let raw =
+        match Ffi.git_porcelain root with
+        | Ok text -> text
+        | Err _ -> ""
+      Http.json_response
+        200
+        GitBody.schema
+        ({ root = root; is_git = Ffi.is_git_repo root; changes = Workspace.parse_porcelain raw })
+    )
+
+handle_diff : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle_diff daemon request =
+  if request.method != "GET" then
+    Http.method_not_allowed
+  else
+    with_root daemon request (fun root ->
+      let rel = query_param "path" request
+      match Ffi.git_diff root rel with
+      | Err message -> Http.error_response 500 message
+      | Ok diff -> Http.json_response 200 DiffBody.schema ({ path = rel; diff = diff })
+    )
