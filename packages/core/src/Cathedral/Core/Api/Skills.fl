@@ -1,0 +1,34 @@
+/// /api/skills: discovery and one skill's content. Roots and parsing are
+/// Cathedral.Core.Skills; this module only shapes the HTTP route.
+module Cathedral.Core.Api.Skills exposing (handle_by_name, handle_collection)
+
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Skills as Skills
+
+type alias SkillsBody = { skills : List Ffi.SkillData }
+  deriving Schema
+
+type alias SkillBody = { name : String; description : String; content : String }
+  deriving Schema
+
+handle_collection : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle_collection daemon _ =
+  Http.json_response 200 SkillsBody.schema ({ skills = Skills.discover daemon })
+
+handle_by_name : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle_by_name daemon request =
+  let prefix = "/api/skills/"
+  let name = String.slice (String.length prefix) (String.length request.path) request.path
+  match List.find (_.name == name) (Skills.discover daemon) with
+  | None -> Http.error_response 404 "skill not found"
+  | Some skill ->
+    match Ffi.read_text_file skill.path with
+    | Err message -> Http.error_response 500 message
+    | Ok content ->
+      Http.json_response
+        200
+        SkillBody.schema
+        ({ name = skill.name; description = skill.description; content = content })

@@ -1162,132 +1162,39 @@ func compactionReduces(previous string, chunk []messageRecord, candidate string)
 // v0.2: SKILL.md Loader, MCP Client, Subagents, Crons & Settings
 // ============================================================================
 
-func (d *cathedralDaemon) discoverSkills() []skillMeta {
-	roots := []string{filepath.Join(d.workspaceDir, ".cathedral", "skills")}
-	if home, err := os.UserHomeDir(); err == nil {
-		roots = append(roots, filepath.Join(home, ".agents", "skills"))
+// handleMCPSubroutes keeps the tools/list probe, which needs a child process.
+func (d *cathedralDaemon) handleMCPSubroutes(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/api/mcp/")
+	parts := strings.Split(rest, "/")
+	if len(parts) != 2 || parts[1] != "tools" || r.Method != http.MethodPost {
+		http.NotFound(w, r)
+		return
 	}
-	seen := map[string]bool{}
-	out := []skillMeta{}
-	for _, root := range roots {
-		entries, err := os.ReadDir(root)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			if !e.IsDir() {
-				continue
-			}
-			skillFile := filepath.Join(root, e.Name(), "SKILL.md")
-			b, err := os.ReadFile(skillFile)
-			if err != nil {
-				continue
-			}
-			name, desc := e.Name(), ""
-			for _, line := range strings.Split(string(b), "\n") {
-				if strings.HasPrefix(line, "name:") {
-					name = strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "name:")), `"'`)
-				} else if strings.HasPrefix(line, "description:") {
-					desc = strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "description:")), `"'`)
-				}
-			}
-			if !seen[name] {
-				seen[name] = true
-				out = append(out, skillMeta{Name: name, Description: desc, Path: skillFile})
-			}
-		}
-	}
-	return out
-}
-
-func (d *cathedralDaemon) handleSkills(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"skills": d.discoverSkills()})
-}
-
-func (d *cathedralDaemon) handleSkillByName(w http.ResponseWriter, r *http.Request) {
-	name := strings.TrimPrefix(r.URL.Path, "/api/skills/")
-	for _, s := range d.discoverSkills() {
-		if s.Name == name {
-			b, err := os.ReadFile(s.Path)
+	id := parts[0]
+	list, _ := d.store.listMCP()
+	for _, srv := range list {
+		if srv.ID == id && srv.Command != "" {
+			cmd := exec.CommandContext(r.Context(), srv.Command, srv.Args...)
+			stdin, err := cmd.StdinPipe()
 			if err != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"name": s.Name, "description": s.Description, "content": string(b)})
-			return
-		}
-	}
-	writeJSON(w, http.StatusNotFound, map[string]string{"error": "skill not found"})
-}
-
-func (d *cathedralDaemon) handleMCP(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		list, err := d.store.listMCP()
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"servers": list})
-	case http.MethodPost:
-		var m mcpRecord
-		if err := json.NewDecoder(r.Body).Decode(&m); err != nil || strings.TrimSpace(m.Name) == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name is required"})
-			return
-		}
-		if m.ID == "" {
-			m.ID = newID("mcp")
-		}
-		if m.Args == nil {
-			m.Args = []string{}
-		}
-		if err := d.store.upsertMCP(m); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusCreated, m)
-	default:
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-	}
-}
-
-func (d *cathedralDaemon) handleMCPSubroutes(w http.ResponseWriter, r *http.Request) {
-	rest := strings.TrimPrefix(r.URL.Path, "/api/mcp/")
-	parts := strings.Split(rest, "/")
-	id := parts[0]
-	if len(parts) == 1 && r.Method == http.MethodDelete {
-		_ = d.store.deleteMCP(id)
-		writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
-		return
-	}
-	if len(parts) == 2 && parts[1] == "tools" && r.Method == http.MethodPost {
-		list, _ := d.store.listMCP()
-		for _, srv := range list {
-			if srv.ID == id && srv.Command != "" {
-				cmd := exec.CommandContext(r.Context(), srv.Command, srv.Args...)
-				stdin, err := cmd.StdinPipe()
-				if err != nil {
-					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-					return
-				}
-				stdout, _ := cmd.StdoutPipe()
-				if err := cmd.Start(); err != nil {
-					writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
-					return
-				}
-				_, _ = io.WriteString(stdin, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"cathedral","version":"0.2.0"}}}`+"\n")
-				_, _ = io.WriteString(stdin, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`+"\n")
-				_ = stdin.Close()
-				raw, _ := io.ReadAll(io.LimitReader(stdout, 128*1024))
-				_ = cmd.Wait()
-				writeJSON(w, http.StatusOK, map[string]any{"server": srv.Name, "raw": string(raw)})
+			stdout, _ := cmd.StdoutPipe()
+			if err := cmd.Start(); err != nil {
+				writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 				return
 			}
+			_, _ = io.WriteString(stdin, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"cathedral","version":"0.2.0"}}}`+"\n")
+			_, _ = io.WriteString(stdin, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`+"\n")
+			_ = stdin.Close()
+			raw, _ := io.ReadAll(io.LimitReader(stdout, 128*1024))
+			_ = cmd.Wait()
+			writeJSON(w, http.StatusOK, map[string]any{"server": srv.Name, "raw": string(raw)})
+			return
 		}
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "mcp server not found"})
-		return
 	}
-	http.NotFound(w, r)
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "mcp server not found"})
 }
 
 func (d *cathedralDaemon) loadAndStartCrons() {
@@ -1316,57 +1223,6 @@ func (d *cathedralDaemon) scheduleCron(c cronRecord) {
 	if err == nil {
 		d.cronEntries[c.ID] = entryID
 	}
-}
-
-func (d *cathedralDaemon) handleCrons(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		list, err := d.store.listCrons()
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"crons": list})
-	case http.MethodPost:
-		var c cronRecord
-		if err := json.NewDecoder(r.Body).Decode(&c); err != nil || strings.TrimSpace(c.Name) == "" || strings.TrimSpace(c.Schedule) == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name and schedule are required"})
-			return
-		}
-		if _, err := cron.ParseStandard(c.Schedule); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid cron schedule: " + err.Error()})
-			return
-		}
-		if c.ID == "" {
-			c.ID = newID("cron")
-		}
-		c.Enabled = true
-		c.CreatedAt = time.Now().UTC().Format(time.RFC3339)
-		if err := d.store.upsertCron(c); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		d.scheduleCron(c)
-		writeJSON(w, http.StatusCreated, c)
-	default:
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-	}
-}
-
-func (d *cathedralDaemon) handleCronByID(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimPrefix(r.URL.Path, "/api/crons/")
-	if r.Method == http.MethodDelete {
-		d.cronMu.Lock()
-		if eid, ok := d.cronEntries[id]; ok {
-			d.cronSched.Remove(eid)
-			delete(d.cronEntries, id)
-		}
-		d.cronMu.Unlock()
-		_ = d.store.deleteCron(id)
-		writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
-		return
-	}
-	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 }
 
 func splitCSV(raw string) []string {

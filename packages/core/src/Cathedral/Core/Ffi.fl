@@ -487,6 +487,54 @@ foreign effect broadcast_tool_error from "./ffi_agent.go" "ffiBroadcastToolError
 compact_once : Daemon -> String -> String -> String -> Bool -> Result String Unit
 foreign effect compact_once from "./ffi_agent.go" "ffiCompactOnce"
 
+/// Skills, MCP servers and crons: rows are plumbed by primitives; discovery,
+/// validation and response shaping live in Flick.
+type alias SkillData = { name : String; description : String; path : String }
+  deriving Schema
+
+type alias McpData = {
+  id : String
+  name : String
+  command : String
+  args : List String
+  url : String
+} deriving Schema
+
+type alias CronData = {
+  id : String
+  name : String
+  schedule : String
+  prompt : String
+  role_id : String
+  enabled : Bool
+  last_run_at : String
+  created_at : String
+} deriving Schema
+
+list_mcp : Daemon -> Result String (List McpData)
+foreign effect list_mcp from "./ffi_misc.go" "ffiListMCP"
+
+upsert_mcp : Daemon -> McpData -> Result String Unit
+foreign effect upsert_mcp from "./ffi_misc.go" "ffiUpsertMCP"
+
+delete_mcp : Daemon -> String -> Result String Unit
+foreign effect delete_mcp from "./ffi_misc.go" "ffiDeleteMCP"
+
+json_string_list : String -> Result String (List String)
+foreign effect json_string_list from "./ffi_misc.go" "ffiJSONStringList"
+
+list_crons : Daemon -> String -> Result String (List CronData)
+foreign effect list_crons from "./ffi_misc.go" "ffiListCrons"
+
+upsert_cron : Daemon -> CronData -> Result String Unit
+foreign effect upsert_cron from "./ffi_misc.go" "ffiUpsertCron"
+
+delete_cron : Daemon -> String -> Result String Unit
+foreign effect delete_cron from "./ffi_misc.go" "ffiDeleteCron"
+
+cron_valid : String -> Result String Unit
+foreign effect cron_valid from "./ffi_misc.go" "ffiCronValid"
+
 /// One entry point: the router returns `Some` for a migrated route and
 /// `None` to fall back to the legacy Go handler.
 serve :

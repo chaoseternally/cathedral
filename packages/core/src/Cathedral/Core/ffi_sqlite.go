@@ -164,12 +164,6 @@ type mcpRecord struct {
 	URL     string   `json:"url"`
 }
 
-type skillMeta struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Path        string `json:"path"`
-}
-
 type pendingApproval struct {
 	ID        string    `json:"id"`
 	SessionID string    `json:"session_id"`

@@ -1,0 +1,66 @@
+/// /api/mcp: MCP server rows. The tools/list probe stays a transport fallback.
+module Cathedral.Core.Api.Mcp exposing (handle, handle_by_id)
+
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+
+type alias McpBody = { servers : List Ffi.McpData }
+  deriving Schema
+
+type alias DeletedBody = { deleted : String }
+  deriving Schema
+
+handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle daemon request =
+  if request.method == "GET" then
+    match Ffi.list_mcp daemon with
+    | Err message -> Http.error_response 500 message
+    | Ok servers -> Http.json_response 200 McpBody.schema ({ servers = servers })
+  else if request.method == "POST" then
+    create daemon request
+  else
+    Http.method_not_allowed
+
+create : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let create daemon request =
+  let fields = Http.pairs (Ffi.json_object request.body)
+  let name = String.trim (Option.with_default "" (Http.field Schema.string "name" fields))
+  if name == "" then
+    Http.error_response 400 "name is required"
+  else
+    let id = Option.with_default "" (Http.field Schema.string "id" fields)
+    let args =
+      match Http.raw_field "args" fields with
+      | None -> []
+      | Some raw ->
+        match Ffi.json_string_list raw with
+        | Ok items -> items
+        | Err _ -> []
+    let record =
+      ({
+        id = if id == "" then Ffi.new_id "mcp" else id
+        name = name
+        command = Option.with_default "" (Http.field Schema.string "command" fields)
+        args = args
+        url = Option.with_default "" (Http.field Schema.string "url" fields)
+      })
+    match Ffi.upsert_mcp daemon record with
+    | Err message -> Http.error_response 500 message
+    | Ok _ -> Http.json_response 201 Ffi.McpData.schema record
+
+handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle_by_id daemon request =
+  let prefix = "/api/mcp/"
+  let rest = String.slice (String.length prefix) (String.length request.path) request.path
+  match String.split "/" (String.trim rest) with
+  | [id] ->
+    if request.method != "DELETE" then
+      Http.method_not_allowed
+    else
+      match Ffi.delete_mcp daemon id with
+      | Err message -> Http.error_response 500 message
+      | Ok _ -> Http.json_response 200 DeletedBody.schema ({ deleted = id })
+  | [_id, "tools"] -> None
+  | _ -> None

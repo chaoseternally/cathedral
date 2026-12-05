@@ -6,15 +6,18 @@ module Cathedral.Core.Server exposing (handle_http)
 import Host
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.Config as ConfigApi
+import Cathedral.Core.Api.Crons as CronsApi
 import Cathedral.Core.Api.Context as ContextApi
 import Cathedral.Core.Api.Fs as FsApi
 import Cathedral.Core.Api.Health as HealthApi
+import Cathedral.Core.Api.Mcp as McpApi
 import Cathedral.Core.Api.Projects as ProjectsApi
 import Cathedral.Core.Api.Roles as RolesApi
 import Cathedral.Core.Api.Approvals as ApprovalsApi
 import Cathedral.Core.Api.Sessions as SessionsApi
 import Cathedral.Core.Api.Tools as ToolsApi
 import Cathedral.Core.Api.Settings as SettingsApi
+import Cathedral.Core.Api.Skills as SkillsApi
 import Cathedral.Core.Api.Subagents as SubagentsApi
 import Cathedral.Core.Api.Workspace as WorkspaceApi
 import Cathedral.Core.Ffi as Ffi
@@ -33,6 +36,9 @@ let exact_routes = [
   ("/api/approvals", ApprovalsApi.handle_list),
   ("/api/tools/run", ToolsApi.handle),
   ("/api/subagents", SubagentsApi.handle_collection),
+  ("/api/skills", SkillsApi.handle_collection),
+  ("/api/mcp", McpApi.handle),
+  ("/api/crons", CronsApi.handle),
   ("/api/projects/open", ProjectsApi.handle_open),
   ("/api/fs/dirs", FsApi.handle),
   ("/api/workspace/files", WorkspaceApi.handle_files),
@@ -46,6 +52,9 @@ prefix_routes : List (String, Handler)
 let prefix_routes = [
   ("/api/approvals/", ApprovalsApi.handle_resolve),
   ("/api/subagents/", SubagentsApi.handle_by_id),
+  ("/api/skills/", SkillsApi.handle_by_name),
+  ("/api/mcp/", McpApi.handle_by_id),
+  ("/api/crons/", CronsApi.handle_by_id),
   ("/api/projects/", ProjectsApi.handle_subroute),
   ("/api/roles/", RolesApi.handle_by_id),
 ]

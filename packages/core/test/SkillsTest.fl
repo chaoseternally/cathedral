@@ -1,0 +1,25 @@
+module SkillsTest
+
+import Cathedral.Core.Skills as Skills
+import Test exposing (expect, to)
+
+suite "Cathedral.Core.Skills" {
+  test "front matter overrides the directory name and strips quotes" {
+    let meta =
+      Skills.parse_frontmatter "fallback" "---\nname: \"Plan\"\ndescription: 'Writes plans'\n---\n"
+    expect (meta.name) |> to.equal "Plan"
+    expect (meta.description) |> to.equal "Writes plans"
+  }
+
+  test "a missing name falls back to the directory" {
+    let meta = Skills.parse_frontmatter "audit" "description: Checks code"
+    expect (meta.name) |> to.equal "audit"
+    expect (meta.description) |> to.equal "Checks code"
+  }
+
+  test "quotes are stripped only when they wrap the whole value" {
+    expect (Skills.strip_quotes "\"a b\"") |> to.equal "a b"
+    expect (Skills.strip_quotes "a\"b") |> to.equal "a\"b"
+    expect (Skills.strip_quotes "  'x'  ") |> to.equal "x"
+  }
+}
