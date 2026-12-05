@@ -52,6 +52,105 @@ fi
 echo "Smoke testing Cathedral at $HOST..."
 hurl --test --variable host="$HOST" tests/smoke/api.hurl
 
+echo "Verifying project registry and project-scoped workspace..."
+node -e '
+const host = process.argv[1];
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
+
+async function j(url, init) {
+  const res = await fetch(host + url, init);
+  const body = await res.json().catch(() => ({}));
+  return { status: res.status, body };
+}
+const post = (url, payload) => j(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+const put = (url, payload) => j(url, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+function fail(msg, extra) {
+  console.error("PROJECTS FAIL:", msg, extra === undefined ? "" : JSON.stringify(extra));
+  process.exit(1);
+}
+
+(async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "cath-projects-"));
+  const repo = path.join(base, "repo");
+  const plain = path.join(base, "plain");
+  fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "a.txt"), "a");
+  execFileSync("git", ["init", "-q", repo]);
+  fs.mkdirSync(path.join(plain, "nested"), { recursive: true });
+
+  const empty = await j("/api/projects");
+  if (empty.status !== 200 || empty.body.projects.length !== 0) fail("expected empty project list", empty);
+
+  const opened = await post("/api/projects/open", { path: repo + "/" });
+  if (opened.status !== 200 || !opened.body.is_git || opened.body.root_path !== fs.realpathSync(repo)) fail("open git repo", opened);
+  const plainOpened = await post("/api/projects/open", { path: plain });
+  if (plainOpened.status !== 200 || plainOpened.body.is_git !== false) fail("open non-git folder", plainOpened);
+
+  const dup = await post("/api/projects/open", { path: repo + "/./src/.." });
+  if (dup.body.id !== opened.body.id) fail("non-canonical path created a new project", dup);
+  const list = await j("/api/projects");
+  if (list.body.projects.length !== 2) fail("duplicate project stored", list.body);
+  if (list.body.projects[0].id !== dup.body.id) fail("re-opened project was not lifted to the top", list.body.projects);
+  const rePlain = await post("/api/projects/open", { path: plain });
+  const listAfter = await j("/api/projects");
+  if (listAfter.body.projects[0].id !== rePlain.body.id || listAfter.body.projects.length !== 2) fail("recent order not refreshed", listAfter.body.projects);
+
+  const missing = await post("/api/projects/open", { path: path.join(base, "nope") });
+  if (missing.status !== 400 || !/directory not found/.test(missing.body.error || "")) fail("missing path accepted", missing);
+  const notDir = await post("/api/projects/open", { path: path.join(repo, "a.txt") });
+  if (notDir.status !== 400 || !/not a directory/.test(notDir.body.error || "")) fail("file path accepted", notDir);
+
+  const dirs = await j("/api/fs/dirs?path=" + encodeURIComponent(base));
+  const names = dirs.body.dirs || [];
+  if (dirs.status !== 200 || !names.some((d) => d.name === "repo" && d.is_git) || !names.some((d) => d.name === "plain" && !d.is_git)) fail("folder browser listing", dirs);
+  const noDir = await j("/api/fs/dirs?path=" + encodeURIComponent(path.join(base, "nope")));
+  if (noDir.status !== 400) fail("folder browser accepted a missing path", noDir);
+
+  const layout = JSON.stringify({ type: "leaf", id: "p1", tabs: [], activeTabId: null });
+  const saved = await put("/api/projects/" + plainOpened.body.id + "/layout", { layout_json: layout });
+  if (saved.status !== 200) fail("save layout", saved);
+  const afterSave = await j("/api/projects");
+  const plainRec = afterSave.body.projects.find((p) => p.id === plainOpened.body.id);
+  if (!plainRec || plainRec.layout_json !== layout) fail("layout round-trip", plainRec);
+  const badLayout = await put("/api/projects/" + plainOpened.body.id + "/layout", { layout_json: "{oops" });
+  if (badLayout.status !== 400) fail("invalid layout accepted", badLayout);
+  const missingProjectLayout = await put("/api/projects/prj_missing/layout", { layout_json: "{}" });
+  if (missingProjectLayout.status !== 404) fail("layout saved for unknown project", missingProjectLayout);
+
+  const repoTpl = await j("/api/workspace/tree?project=" + opened.body.id);
+  if (!(repoTpl.body.nodes || []).some((n) => n.name === "src")) fail("project tree not scoped", repoTpl);
+  const plainTpl = await j("/api/workspace/tree?project=" + plainOpened.body.id);
+  if (!(plainTpl.body.nodes || []).some((n) => n.name === "nested") || (plainTpl.body.nodes || []).some((n) => n.name === "src")) fail("plain tree not scoped", plainTpl);
+  const plainGit = await j("/api/workspace/git?project=" + plainOpened.body.id);
+  if (plainGit.status !== 200 || plainGit.body.is_git !== false || plainGit.body.changes.length !== 0) fail("non-git workspace reports changes", plainGit);
+  const repoGit = await j("/api/workspace/git?project=" + opened.body.id);
+  if (repoGit.body.is_git !== true) fail("git workspace not detected", repoGit);
+  const unknown = await j("/api/workspace/tree?project=prj_missing");
+  if (unknown.status !== 404) fail("unknown project tree", unknown);
+
+  fs.rmSync(repo, { recursive: true, force: true });
+  const gone = await j("/api/projects");
+  const goneRec = gone.body.projects.find((p) => p.id === opened.body.id);
+  if (!goneRec || goneRec.exists !== false || goneRec.is_git !== false) fail("removed folder must be unavailable", goneRec);
+  const goneTree = await j("/api/workspace/tree?project=" + opened.body.id);
+  if (goneTree.status !== 404) fail("unavailable project tree", goneTree);
+
+  const deleted = await j("/api/projects/" + opened.body.id, { method: "DELETE" });
+  if (deleted.status !== 200) fail("delete project", deleted);
+  const after = await j("/api/projects");
+  if (after.body.projects.some((p) => p.id === opened.body.id)) fail("deleted project still listed", after.body);
+  if (!fs.existsSync(plain)) fail("delete removed the project folder from disk");
+  fs.rmSync(base, { recursive: true, force: true });
+  console.log("Project registry ok: git/non-git open, canonical dedupe + recency, unavailable after rm, layout round-trip, workspace scoping, delete keeps disk");
+})().catch((err) => {
+  console.error("PROJECTS FAIL:", err);
+  process.exit(1);
+});
+' "$HOST"
+
 echo "Verifying WebSocket token streaming..."
 WS_URL="${HOST/http:/ws:}/ws"
 node -e '

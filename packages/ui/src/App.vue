@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } fr
 import { api, connectWS } from './api';
 import SplitPane, { type LayoutNode, type TabItem } from './SplitPane.vue';
 import { loadTreeIcons, treeIconUrl, type PreparedManifest } from './treeIcons';
+import { parseWorkspaceLayout, serializeWorkspaceLayout } from './projectLayout';
 import type {
   BackgroundJob,
   CompactionConfig,
@@ -11,8 +12,10 @@ import type {
   GitChange,
   McpServer,
   MessageNode,
+  FsDir,
   ModelInfo,
   PendingApproval,
+  Project,
   ProviderStatus,
   Role,
   Session,
@@ -49,6 +52,24 @@ const iconManifest = shallowRef<PreparedManifest | null>(null);
 const iconCache = new Map<string, string>();
 let iconsRequested = false;
 const gitChanges = ref<GitChange[]>([]);
+const isGitRepo = ref(true);
+const projects = ref<Project[]>([]);
+const activeProject = ref<Project | null>(null);
+const pickerOpen = ref(false);
+const pickerFilter = ref('');
+const pickerIndex = ref(0);
+const pickerError = ref('');
+const pickerPath = ref('');
+const pickerBusy = ref(false);
+const fsPath = ref('');
+const fsParent = ref('');
+const fsDirs = ref<FsDir[]>([]);
+const fsLoading = ref(false);
+const fsError = ref('');
+let layoutTimer: number | undefined;
+let lastSavedLayout = '';
+let layoutReady = false;
+const PROJECT_STORAGE_KEY = 'cathedral.project';
 const messagesBySession = ref<Record<string, MessageNode[]>>({});
 const streamingBySession = ref<Record<string, StreamState>>({});
 const contextBySession = ref<Record<string, ContextInfo>>({});
@@ -327,17 +348,17 @@ async function refreshModels(force = false) {
 }
 
 async function loadBootstrap() {
-  const [sRes, rRes, pRes, gRes, skRes, mcpRes, crRes, jRes, apRes, cCfg] = await Promise.all([
+  const [sRes, rRes, pRes, skRes, mcpRes, crRes, jRes, apRes, cCfg, prRes] = await Promise.all([
     api.listSessions(),
     api.listRoles(),
     api.providers(),
-    api.workspaceGit(),
     api.listSkills(),
     api.listMCP(),
     api.listCrons(),
     api.listSubagents(),
     api.listApprovals(),
     api.compactionConfig(),
+    api.listProjects(),
   ]);
   applyCompactionConfig(cCfg);
   sessions.value = sRes.sessions;
@@ -345,18 +366,24 @@ async function loadBootstrap() {
   providers.value = pRes.providers;
   const ocProv = pRes.providers.find((p) => p.id === 'opencode-go');
   if (ocProv?.base_url) opencodeBaseUrl.value = ocProv.base_url;
-  gitChanges.value = gRes.changes;
   skills.value = skRes.skills;
   mcpServers.value = mcpRes.servers;
   crons.value = crRes.crons;
   jobs.value = jRes.jobs;
   pendingApprovals.value = apRes.approvals;
+  projects.value = prRes.projects;
 
+  const restored = await restoreProject();
+  if (!activeProject.value) {
+    await refreshWorkspaceData();
+  }
   if (sessions.value.length === 0) {
     const created = await api.createSession('Новая сессия');
     sessions.value = [created];
   }
-  await openChatTab(sessions.value[0]);
+  if (!restored) {
+    await openChatTab(sessions.value[0]);
+  }
   try {
     const dm = await api.defaultModel();
     defaultModelKey.value = dm.model ? `${dm.provider}::${dm.model}` : '';
@@ -366,6 +393,285 @@ async function loadBootstrap() {
   }
   refreshModels(false).catch(() => {});
 }
+
+// ---------------------------------------------------------------------------
+// Projects: URL/sessionStorage selection, picker, per-project layout
+// ---------------------------------------------------------------------------
+
+function projectIdFromUrl(): string {
+  const queryId = new URLSearchParams(location.search).get('project');
+  if (queryId) return queryId;
+  const match = location.pathname.match(/^\/p\/([^/]+)\/?$/);
+  return match ? decodeURIComponent(match[1]) : '';
+}
+
+function setProjectInUrl(id: string) {
+  const url = new URL(location.href);
+  url.pathname = '/';
+  if (id) {
+    url.searchParams.set('project', id);
+    sessionStorage.setItem(PROJECT_STORAGE_KEY, id);
+  } else {
+    url.searchParams.delete('project');
+    sessionStorage.removeItem(PROJECT_STORAGE_KEY);
+  }
+  history.replaceState(null, '', url.toString());
+}
+
+function errorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const brace = raw.indexOf('{');
+  if (brace >= 0) {
+    try {
+      const parsed = JSON.parse(raw.slice(brace)) as { error?: unknown };
+      if (typeof parsed.error === 'string') return parsed.error;
+    } catch {
+      // not a JSON error envelope; show the raw message
+    }
+  }
+  return raw;
+}
+
+function resetWorkspaceCaches() {
+  treeChildren.value = {};
+  treeLoading.value = {};
+  treeError.value = {};
+  expandedDirs.value = new Set();
+  treeStatus.value = '';
+  gitChanges.value = [];
+  isGitRepo.value = true;
+  fileContents.value = {};
+  fileDiffs.value = {};
+  fullDiffText.value = '';
+}
+
+async function refreshWorkspaceData() {
+  const projectId = activeProject.value?.id || '';
+  try {
+    const res = await api.workspaceGit(projectId);
+    gitChanges.value = res.changes;
+    isGitRepo.value = res.is_git;
+  } catch (err) {
+    gitChanges.value = [];
+    isGitRepo.value = false;
+    termLines.value.push('workspace error: ' + errorMessage(err));
+  }
+  if (leftTab.value === 'files') {
+    ensureTreeIcons();
+    loadTreeDir();
+  }
+}
+
+async function loadSessionsForLayout() {
+  const sessionIds = new Set<string>();
+  for (const leaf of collectLeaves(layoutRoot.value)) {
+    for (const tab of leaf.tabs) {
+      if (tab.kind === 'chat' && tab.sessionId) sessionIds.add(tab.sessionId);
+    }
+  }
+  await Promise.all(
+    [...sessionIds].map(async (sessionId) => {
+      try {
+        const res = await api.listMessages(sessionId);
+        messagesBySession.value[sessionId] = res.messages;
+        refreshSessionContext(sessionId).catch(() => {});
+      } catch {
+        // a tab may reference a deleted session; leave it empty
+      }
+    }),
+  );
+}
+
+async function activateProject(project: Project, opts: { updateUrl?: boolean } = {}) {
+  layoutReady = false;
+  activeProject.value = project;
+  lastSavedLayout = project.layout_json;
+  if (opts.updateUrl !== false) setProjectInUrl(project.id);
+  const parsed = parseWorkspaceLayout(project.layout_json);
+  if (parsed) {
+    layoutRoot.value = parsed.layout;
+    activePaneId.value = parsed.activePaneId;
+    leftOpen.value = parsed.leftOpen;
+    leftWidth.value = parsed.leftWidth;
+    leftTab.value = parsed.leftTab;
+  } else {
+    layoutRoot.value = { type: 'leaf', id: 'p1', activeTabId: null, tabs: [] };
+    activePaneId.value = 'p1';
+    lastSavedLayout = '';
+  }
+  resetWorkspaceCaches();
+  pickerOpen.value = false;
+  pickerError.value = '';
+  await nextTick();
+  layoutReady = true;
+  await refreshWorkspaceData();
+  await loadSessionsForLayout();
+  return Boolean(parsed);
+}
+
+async function restoreProject(): Promise<boolean> {
+  const urlId = projectIdFromUrl();
+  const storedId = sessionStorage.getItem(PROJECT_STORAGE_KEY) || '';
+  const candidate =
+    projects.value.find((p) => p.id === urlId) || projects.value.find((p) => p.id === storedId) || null;
+  if (!candidate) {
+    openProjectPicker();
+    return false;
+  }
+  if (!candidate.exists) {
+    activeProject.value = candidate;
+    pickerError.value = 'Папка проекта недоступна: ' + candidate.root_path;
+    openProjectPicker();
+    return false;
+  }
+  return activateProject(candidate);
+}
+
+function scheduleLayoutSave() {
+  if (!layoutReady || !activeProject.value) return;
+  window.clearTimeout(layoutTimer);
+  layoutTimer = window.setTimeout(() => {
+    void persistLayout();
+  }, 500);
+}
+
+async function persistLayout() {
+  const project = activeProject.value;
+  if (!project) return;
+  const raw = serializeWorkspaceLayout({
+    layout: layoutRoot.value,
+    activePaneId: activePaneId.value,
+    leftOpen: leftOpen.value,
+    leftWidth: leftWidth.value,
+    leftTab: leftTab.value,
+  });
+  if (raw === lastSavedLayout) return;
+  try {
+    await api.saveProjectLayout(project.id, raw);
+    lastSavedLayout = raw;
+    project.layout_json = raw;
+  } catch {
+    // saving layout is best-effort; the next change retries
+  }
+}
+
+const filteredProjects = computed(() => {
+  const query = pickerFilter.value.trim().toLowerCase();
+  if (!query) return projects.value;
+  return projects.value.filter(
+    (p) => p.name.toLowerCase().includes(query) || p.root_path.toLowerCase().includes(query),
+  );
+});
+
+async function refreshProjects() {
+  try {
+    const res = await api.listProjects();
+    projects.value = res.projects;
+  } catch {
+    // keep the last known list; the picker still works offline
+  }
+}
+
+function openProjectPicker() {
+  pickerOpen.value = true;
+  pickerFilter.value = '';
+  pickerIndex.value = 0;
+  pickerPath.value = '';
+  void refreshProjects();
+  if (!fsPath.value) browseDirs('').catch(() => {});
+}
+
+function closeProjectPicker() {
+  pickerOpen.value = false;
+  pickerError.value = '';
+}
+
+async function chooseProject(project: Project) {
+  if (!project.exists) {
+    pickerError.value = 'Папка недоступна: ' + project.root_path;
+    return;
+  }
+  try {
+    await activateProject(project);
+  } catch (err) {
+    pickerError.value = errorMessage(err);
+  }
+}
+
+async function openProjectPath(raw: string) {
+  const path = raw.trim();
+  if (!path) return;
+  pickerBusy.value = true;
+  pickerError.value = '';
+  try {
+    const project = await api.openProject(path);
+    const list = await api.listProjects();
+    projects.value = list.projects;
+    await activateProject(project);
+  } catch (err) {
+    pickerError.value = errorMessage(err);
+  } finally {
+    pickerBusy.value = false;
+  }
+}
+
+async function forgetProject(project: Project) {
+  try {
+    await api.deleteProject(project.id);
+    projects.value = projects.value.filter((p) => p.id !== project.id);
+    if (activeProject.value?.id === project.id) {
+      activeProject.value = null;
+      setProjectInUrl('');
+      resetWorkspaceCaches();
+    }
+  } catch (err) {
+    pickerError.value = errorMessage(err);
+  }
+}
+
+async function browseDirs(path: string) {
+  fsLoading.value = true;
+  fsError.value = '';
+  try {
+    const res = await api.fsDirs(path);
+    fsPath.value = res.path;
+    fsParent.value = res.parent;
+    fsDirs.value = res.dirs;
+  } catch (err) {
+    fsError.value = errorMessage(err);
+  } finally {
+    fsLoading.value = false;
+  }
+}
+
+function onPickerKey(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeProjectPicker();
+    return;
+  }
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    pickerIndex.value = Math.min(pickerIndex.value + 1, Math.max(filteredProjects.value.length - 1, 0));
+    return;
+  }
+  if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    pickerIndex.value = Math.max(pickerIndex.value - 1, 0);
+    return;
+  }
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    const project = filteredProjects.value[pickerIndex.value] || filteredProjects.value[0];
+    if (project) void chooseProject(project);
+  }
+}
+
+watch(
+  [layoutRoot, activePaneId, leftOpen, leftWidth, leftTab],
+  () => scheduleLayoutSave(),
+  { deep: true },
+);
 
 async function openChatTab(s: Session) {
   openTab({ id: 'chat:' + s.id, kind: 'chat', title: s.title, sessionId: s.id });
@@ -636,7 +942,7 @@ async function loadTreeDir(dirPath = '', force = false) {
   treeLoading.value[key] = true;
   delete treeError.value[key];
   try {
-    const res = await api.workspaceTree(key);
+    const res = await api.workspaceTree(key, activeProject.value?.id || '');
     treeChildren.value[key] = res.nodes;
   } catch (err) {
     treeError.value[key] = err instanceof Error ? err.message : String(err);
@@ -764,19 +1070,19 @@ watch(leftTab, (t) => {
 
 async function openCodeTab(path: string) {
   openTab({ id: 'code:' + path, kind: 'code', title: path.split('/').pop() || path, filePath: path });
-  const res = await api.workspaceFile(path);
+  const res = await api.workspaceFile(path, activeProject.value?.id || '');
   fileContents.value[path] = res.content;
 }
 
 async function openDiffTab(path: string) {
   openTab({ id: 'diff:' + path, kind: 'diff', title: 'Diff · ' + (path.split('/').pop() || path), filePath: path });
-  const res = await api.workspaceDiff(path);
+  const res = await api.workspaceDiff(path, activeProject.value?.id || '');
   fileDiffs.value[path] = res.diff;
 }
 
 async function openFullDiffTab() {
   openTab({ id: 'full-diff', kind: 'full-diff', title: 'Full Diff' });
-  const res = await api.workspaceDiff();
+  const res = await api.workspaceDiff('', activeProject.value?.id || '');
   fullDiffText.value = res.diff;
 }
 
@@ -853,6 +1159,10 @@ function startLeftResize(e: PointerEvent) {
 
 let stopWS: (() => void) | null = null;
 const onKeydown = (e: KeyboardEvent) => {
+  if (pickerOpen.value) {
+    onPickerKey(e);
+    return;
+  }
   if (e.key === 'Escape' && ctxMenu.value) {
     ctxMenu.value = null;
   }
@@ -945,12 +1255,90 @@ const gridCols = computed(() =>
 
 <template>
   <div class="app" :data-theme="theme">
+    <div v-if="pickerOpen" class="picker-backdrop" @mousedown.self="closeProjectPicker">
+      <section class="project-picker" role="dialog" aria-label="Выбор проекта">
+        <header class="picker-head">
+          <strong>Проект</strong>
+          <button type="button" class="icon-btn" title="Закрыть" @click="closeProjectPicker">×</button>
+        </header>
+        <input
+          v-model="pickerFilter"
+          class="model-select picker-filter"
+          placeholder="Фильтр по имени или пути"
+          autofocus
+          @input="pickerIndex = 0"
+        />
+        <div class="picker-list">
+          <p v-if="!filteredProjects.length" class="picker-empty">Нет недавних проектов</p>
+          <div
+            v-for="(p, i) in filteredProjects"
+            :key="p.id"
+            class="picker-row"
+            :class="{ active: i === pickerIndex, unavailable: !p.exists }"
+            :title="p.root_path"
+            @click="chooseProject(p)"
+            @mousemove="pickerIndex = i"
+          >
+            <span class="item-left">
+              <span class="picker-name">{{ p.name }}</span>
+              <span class="picker-path mono">{{ p.root_path }}</span>
+            </span>
+            <span class="picker-side">
+              <span v-if="p.is_git" class="picker-badge">git</span>
+              <span v-if="!p.exists" class="picker-badge picker-badge-err">недоступен</span>
+              <button v-if="!p.exists" type="button" class="btn picker-forget" @click.stop="forgetProject(p)">Удалить из недавних</button>
+            </span>
+          </div>
+        </div>
+        <div class="picker-open">
+          <input
+            v-model="pickerPath"
+            class="model-select mono picker-filter"
+            placeholder="Путь к папке (например /home/me/work)"
+            @keydown.enter.stop.prevent="openProjectPath(pickerPath)"
+          />
+          <button type="button" class="btn btn-primary" :disabled="pickerBusy || !pickerPath.trim()" @click="openProjectPath(pickerPath)">Открыть</button>
+        </div>
+        <div class="picker-browse">
+          <div class="picker-browse-head">
+            <button type="button" class="btn" :disabled="!fsParent" title="Наверх" @click="browseDirs(fsParent)">..</button>
+            <span class="picker-path mono grow">{{ fsPath }}</span>
+            <button type="button" class="btn btn-primary" :disabled="!fsPath" @click="openProjectPath(fsPath)">Выбрать эту папку</button>
+          </div>
+          <div v-if="fsLoading" class="picker-empty">Загрузка…</div>
+          <div v-else-if="fsError" class="picker-empty picker-error-text">{{ fsError }}</div>
+          <div v-else class="picker-dirs">
+            <button
+              v-for="d in fsDirs"
+              :key="d.path"
+              type="button"
+              class="picker-dir mono"
+              :title="d.path"
+              @click="browseDirs(d.path)"
+            >
+              <span>{{ d.name }}</span>
+              <span v-if="d.is_git" class="picker-badge">git</span>
+            </button>
+            <p v-if="!fsDirs.length" class="picker-empty">Нет подпапок</p>
+          </div>
+        </div>
+        <p v-if="pickerError" class="picker-error">{{ pickerError }}</p>
+      </section>
+    </div>
     <header class="topbar">
       <div class="tb-left">
         <button type="button" class="icon-btn" :class="{ active: leftOpen }" title="Левая панель" @click="leftOpen = !leftOpen">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
         </button>
         <span class="branch-pill mono"><strong>cathedral</strong></span>
+        <button
+          type="button"
+          class="branch-pill project-pill mono"
+          :title="activeProject ? activeProject.root_path : 'Выбрать проект'"
+          @click="openProjectPicker"
+        >
+          {{ activeProject ? activeProject.name : 'Выбрать проект' }}
+        </button>
       </div>
       <div class="tb-center" />
       <div class="tb-right">
@@ -1083,12 +1471,18 @@ const gridCols = computed(() =>
               </div>
             </template>
             <template v-else-if="leftTab === 'git'">
-              <div style="padding:2px 2px 10px">
-                <button type="button" class="btn btn-primary" style="width:100%;justify-content:center" @click="openFullDiffTab">View Full Diff ({{ gitChanges.length }})</button>
+              <div v-if="!isGitRepo" class="git-empty">
+                <strong>Репозиторий не найден</strong>
+                <span class="mono">{{ activeProject?.root_path || 'текущая папка' }}</span>
               </div>
-              <button v-for="c in gitChanges" :key="c.path" type="button" class="list-item" @click="openDiffTab(c.path)">
-                <span class="item-left"><span class="mono git-m">{{ c.status }}</span><span class="item-label mono">{{ c.path }}</span></span>
-              </button>
+              <template v-else>
+                <div style="padding:2px 2px 10px">
+                  <button type="button" class="btn btn-primary" style="width:100%;justify-content:center" @click="openFullDiffTab">View Full Diff ({{ gitChanges.length }})</button>
+                </div>
+                <button v-for="c in gitChanges" :key="c.path" type="button" class="list-item" @click="openDiffTab(c.path)">
+                  <span class="item-left"><span class="mono git-m">{{ c.status }}</span><span class="item-label mono">{{ c.path }}</span></span>
+                </button>
+              </template>
             </template>
             <template v-else>
               <div class="sec-row"><span>Сабагенты</span><span class="mono">{{ jobs.length }}</span></div>

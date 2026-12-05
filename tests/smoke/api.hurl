@@ -503,3 +503,9 @@ GET {{host}}/material-icons/folder-open.svg
 HTTP 200
 [Asserts]
 header "Content-Type" contains "image/svg+xml"
+
+# 21. Project registry is empty on a fresh database
+GET {{host}}/api/projects
+HTTP 200
+[Asserts]
+jsonpath "$.projects" count == 0

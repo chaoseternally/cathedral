@@ -3,11 +3,13 @@ import type {
   CompactionConfig,
   ContextInfo,
   CronJob,
+  FsDirListing,
   GitChange,
   McpServer,
   MessageNode,
   ModelInfo,
   PendingApproval,
+  Project,
   ProviderStatus,
   Role,
   Session,
@@ -137,16 +139,44 @@ export const api = {
   importConfig: (bundle: string) =>
     jsonFetch<{ imported_roles: number; theme: string }>('/api/config/import', { method: 'POST', body: JSON.stringify({ bundle }) }),
 
-  workspaceFiles: () => jsonFetch<{ files: string[] }>('/api/workspace/files'),
-  workspaceTree: (path = '') =>
+  workspaceFiles: (project = '') =>
+    jsonFetch<{ files: string[] }>(`/api/workspace/files${projectQuery(project)}`),
+  workspaceTree: (path = '', project = '') =>
     jsonFetch<{ path: string; nodes: TreeNode[] }>(
-      `/api/workspace/tree${path ? '?path=' + encodeURIComponent(path) : ''}`,
+      `/api/workspace/tree${projectQuery(project, path ? 'path=' + encodeURIComponent(path) : '')}`,
     ),
-  workspaceFile: (path: string) => jsonFetch<{ path: string; content: string }>(`/api/workspace/file?path=${encodeURIComponent(path)}`),
-  workspaceGit: () => jsonFetch<{ changes: GitChange[] }>('/api/workspace/git'),
-  workspaceDiff: (path = '') =>
-    jsonFetch<{ path: string; diff: string }>(`/api/workspace/diff${path ? '?path=' + encodeURIComponent(path) : ''}`),
+  workspaceFile: (path: string, project = '') =>
+    jsonFetch<{ path: string; content: string }>(
+      `/api/workspace/file${projectQuery(project, 'path=' + encodeURIComponent(path))}`,
+    ),
+  workspaceGit: (project = '') =>
+    jsonFetch<{ root: string; is_git: boolean; changes: GitChange[] }>(`/api/workspace/git${projectQuery(project)}`),
+  workspaceDiff: (path = '', project = '') =>
+    jsonFetch<{ path: string; diff: string }>(
+      `/api/workspace/diff${projectQuery(project, path ? 'path=' + encodeURIComponent(path) : '')}`,
+    ),
+
+  listProjects: () => jsonFetch<{ projects: Project[] }>('/api/projects'),
+  openProject: (path: string) =>
+    jsonFetch<Project>('/api/projects/open', { method: 'POST', body: JSON.stringify({ path }) }),
+  deleteProject: (id: string) =>
+    jsonFetch<{ deleted: string }>(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  saveProjectLayout: (id: string, layoutJson: string) =>
+    jsonFetch<{ saved: string; size: number }>(`/api/projects/${encodeURIComponent(id)}/layout`, {
+      method: 'PUT',
+      body: JSON.stringify({ layout_json: layoutJson }),
+    }),
+  fsDirs: (path = '') =>
+    jsonFetch<FsDirListing>(`/api/fs/dirs${path ? '?path=' + encodeURIComponent(path) : ''}`),
 };
+
+/** Builds `?project=<id>&<extra>` for project-scoped workspace endpoints. */
+function projectQuery(project: string, extra = ''): string {
+  const parts: string[] = [];
+  if (project) parts.push('project=' + encodeURIComponent(project));
+  if (extra) parts.push(extra);
+  return parts.length ? '?' + parts.join('&') : '';
+}
 
 export function connectWS(onEvent: (ev: WsEvent) => void): () => void {
   let closed = false;

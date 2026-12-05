@@ -107,6 +107,25 @@ type alias ExportBundle = {
   default_model : String
 } deriving Schema
 
+/// Recent project registry entry returned by GET /api/projects.
+/// `root_path` is canonical (absolute, symlinks resolved) and unique.
+type alias Project = {
+  id : String
+  name : String
+  root_path : String
+  layout_json : String
+  last_opened_at : String
+  exists : Bool
+  is_git : Bool
+} deriving Schema
+
+/// One subdirectory offered by GET /api/fs/dirs for the project picker.
+type alias FsDir = {
+  name : String
+  path : String
+  is_git : Bool
+} deriving Schema
+
 /// One entry of GET /api/models; the limits are 0 when the provider reports none.
 type alias ModelInfo = {
   id : String

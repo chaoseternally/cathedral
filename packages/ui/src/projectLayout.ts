@@ -1,0 +1,89 @@
+// Per-project workspace layout: pane tree + open tabs, persisted through
+// PUT /api/projects/:id/layout and restored on project switch or reload.
+import type { LayoutNode, TabItem } from './SplitPane.vue';
+
+export interface WorkspaceLayout {
+  version: 1;
+  layout: LayoutNode;
+  activePaneId: string;
+  leftOpen: boolean;
+  leftWidth: number;
+  leftTab: 'chats' | 'files' | 'git' | 'jobs';
+}
+
+const TAB_KINDS: Record<string, true> = {
+  chat: true,
+  context: true,
+  diff: true,
+  'full-diff': true,
+  code: true,
+  terminal: true,
+};
+const LEFT_TABS: Record<string, true> = { chats: true, files: true, git: true, jobs: true };
+const MAX_DEPTH = 12;
+
+function isValidTab(value: unknown): value is TabItem {
+  if (!value || typeof value !== 'object') return false;
+  const tab = value as Partial<TabItem>;
+  return (
+    typeof tab.id === 'string' &&
+    tab.id.length > 0 &&
+    typeof tab.title === 'string' &&
+    typeof tab.kind === 'string' &&
+    TAB_KINDS[tab.kind] === true
+  );
+}
+
+function isValidLeaf(value: Record<string, unknown>): boolean {
+  if (!Array.isArray(value.tabs) || value.tabs.length > 50 || !value.tabs.every(isValidTab)) return false;
+  return typeof value.id === 'string' && (value.activeTabId === null || typeof value.activeTabId === 'string');
+}
+
+function isValidNode(value: unknown, depth: number): boolean {
+  if (!value || typeof value !== 'object' || depth > MAX_DEPTH) return false;
+  const node = value as Record<string, unknown>;
+  if (node.type === 'leaf') return isValidLeaf(node);
+  if (node.type === 'split') {
+    return (
+      typeof node.id === 'string' &&
+      (node.dir === 'row' || node.dir === 'col') &&
+      typeof node.ratio === 'number' &&
+      Number.isFinite(node.ratio) &&
+      isValidNode(node.a, depth + 1) &&
+      isValidNode(node.b, depth + 1)
+    );
+  }
+  return false;
+}
+
+/** Parses a stored layout, returning null when it is absent or malformed. */
+export function parseWorkspaceLayout(raw: string): WorkspaceLayout | null {
+  if (!raw.trim()) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+  const state = parsed as Partial<WorkspaceLayout>;
+  if (!isValidNode(state.layout, 0)) return null;
+  const leftTab =
+    typeof state.leftTab === 'string' && LEFT_TABS[state.leftTab] === true
+      ? (state.leftTab as WorkspaceLayout['leftTab'])
+      : 'chats';
+  const leftWidth = typeof state.leftWidth === 'number' && state.leftWidth >= 160 && state.leftWidth <= 800 ? Math.round(state.leftWidth) : 245;
+  return {
+    version: 1,
+    layout: state.layout as LayoutNode,
+    activePaneId: typeof state.activePaneId === 'string' ? state.activePaneId : 'p1',
+    leftOpen: typeof state.leftOpen === 'boolean' ? state.leftOpen : true,
+    leftWidth,
+    leftTab,
+  };
+}
+
+/** Serializes the current workspace state for PUT /api/projects/:id/layout. */
+export function serializeWorkspaceLayout(state: Omit<WorkspaceLayout, 'version'>): string {
+  return JSON.stringify({ version: 1, ...state });
+}

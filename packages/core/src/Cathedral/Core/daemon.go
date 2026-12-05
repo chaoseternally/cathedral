@@ -374,6 +374,14 @@ CREATE TABLE IF NOT EXISTS session_usage (
   measured_at TEXT NOT NULL DEFAULT '',
   FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  root_path TEXT NOT NULL UNIQUE,
+  layout_json TEXT NOT NULL DEFAULT '',
+  last_opened_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_projects_last_opened ON projects(last_opened_at DESC);
 `
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()
@@ -3006,9 +3014,316 @@ func (d *cathedralDaemon) handleConfigImport(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{"imported_roles": len(payload.Roles), "theme": payload.Theme})
 }
 
+// ============================================================================
+// Projects: recent project registry, folder browser, per-project layout
+// ============================================================================
+
+// projectRecord is one entry of GET /api/projects. root_path is canonical
+// (absolute, symlinks resolved) and unique, so opening the same folder twice
+// never duplicates the recent list.
+type projectRecord struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	RootPath     string `json:"root_path"`
+	LayoutJSON   string `json:"layout_json"`
+	LastOpenedAt string `json:"last_opened_at"`
+	Exists       bool   `json:"exists"`
+	IsGit        bool   `json:"is_git"`
+}
+
+// canonicalProjectDir normalizes a user-supplied folder path and rejects
+// anything that is not an existing directory, with an error suitable to show.
+func canonicalProjectDir(raw string) (string, error) {
+	path := strings.TrimSpace(raw)
+	if path == "" {
+		return "", errors.New("path is required")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("invalid path %q", path)
+	}
+	clean := filepath.Clean(abs)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		clean = resolved
+	}
+	info, err := os.Stat(clean)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("directory not found: %s", clean)
+		}
+		return "", fmt.Errorf("cannot access %s: %v", clean, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("not a directory: %s", clean)
+	}
+	return clean, nil
+}
+
+func isGitRepo(path string) bool {
+	info, err := os.Stat(filepath.Join(path, ".git"))
+	return err == nil && (info.IsDir() || info.Mode().IsRegular())
+}
+
+func (d *cathedralDaemon) projectRecord(id string) (projectRecord, error) {
+	rec := projectRecord{ID: id}
+	err := d.store.db.QueryRow(
+		"SELECT name, root_path, layout_json, last_opened_at FROM projects WHERE id = ?", id,
+	).Scan(&rec.Name, &rec.RootPath, &rec.LayoutJSON, &rec.LastOpenedAt)
+	if err != nil {
+		return rec, err
+	}
+	if info, statErr := os.Stat(rec.RootPath); statErr == nil && info.IsDir() {
+		rec.Exists = true
+	}
+	rec.IsGit = rec.Exists && isGitRepo(rec.RootPath)
+	return rec, nil
+}
+
+// handleProjects serves GET /api/projects: recent projects, newest first.
+func (d *cathedralDaemon) handleProjects(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	rows, err := d.store.db.Query(
+		"SELECT id, name, root_path, layout_json, last_opened_at FROM projects ORDER BY last_opened_at DESC",
+	)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	defer rows.Close()
+	projects := []projectRecord{}
+	for rows.Next() {
+		rec := projectRecord{}
+		if err := rows.Scan(&rec.ID, &rec.Name, &rec.RootPath, &rec.LayoutJSON, &rec.LastOpenedAt); err != nil {
+			continue
+		}
+		if info, statErr := os.Stat(rec.RootPath); statErr == nil && info.IsDir() {
+			rec.Exists = true
+		}
+		rec.IsGit = rec.Exists && isGitRepo(rec.RootPath)
+		projects = append(projects, rec)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"projects": projects})
+}
+
+// handleProjectOpen serves POST /api/projects/open {path}: registers the folder
+// in the recent list (or refreshes an existing entry) and returns it.
+func (d *cathedralDaemon) handleProjectOpen(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json body"})
+		return
+	}
+	root, err := canonicalProjectDir(req.Path)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	var id string
+	err = d.store.db.QueryRow("SELECT id FROM projects WHERE root_path = ?", root).Scan(&id)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		id = newID("prj")
+		if _, err := d.store.db.Exec(
+			"INSERT INTO projects (id, name, root_path, layout_json, last_opened_at) VALUES (?, ?, ?, '', ?)",
+			id, filepath.Base(root), root, now,
+		); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+	case err != nil:
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	default:
+		if _, err := d.store.db.Exec(
+			"UPDATE projects SET name = ?, last_opened_at = ? WHERE id = ?",
+			filepath.Base(root), now, id,
+		); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	rec, err := d.projectRecord(id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, rec)
+}
+
+// handleProjectSubroutes serves DELETE /api/projects/:id and
+// PUT /api/projects/:id/layout. Nothing is deleted from disk.
+func (d *cathedralDaemon) handleProjectSubroutes(w http.ResponseWriter, r *http.Request) {
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/projects/"), "/")
+	parts := strings.SplitN(rest, "/", 2)
+	id := parts[0]
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "project id is required"})
+		return
+	}
+	isLayout := len(parts) == 2 && parts[1] == "layout"
+	switch {
+	case isLayout && r.Method == http.MethodPut:
+		d.saveProjectLayout(w, r, id)
+	case !isLayout && r.Method == http.MethodDelete:
+		res, err := d.store.db.Exec("DELETE FROM projects WHERE id = ?", id)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		affected, _ := res.RowsAffected()
+		if affected == 0 {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "project not found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+	}
+}
+
+// saveProjectLayout stores the pane layout and open tabs of one project.
+func (d *cathedralDaemon) saveProjectLayout(w http.ResponseWriter, r *http.Request, id string) {
+	var req struct {
+		LayoutJSON string          `json:"layout_json"`
+		Layout     json.RawMessage `json:"layout"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json body"})
+		return
+	}
+	raw := strings.TrimSpace(req.LayoutJSON)
+	if raw == "" && len(req.Layout) > 0 {
+		raw = string(req.Layout)
+	}
+	if raw != "" && !json.Valid([]byte(raw)) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "layout must be valid JSON"})
+		return
+	}
+	if len(raw) > 512*1024 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "layout is too large"})
+		return
+	}
+	res, err := d.store.db.Exec("UPDATE projects SET layout_json = ? WHERE id = ?", raw, id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if affected, _ := res.RowsAffected(); affected == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "project not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"saved": id, "size": len(raw)})
+}
+
+// fsDir is one subdirectory offered by the folder picker.
+type fsDir struct {
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	IsGit bool   `json:"is_git"`
+}
+
+// handleFSDirs serves GET /api/fs/dirs?path=<dir> for the project picker:
+// one level of subdirectories, ".." via parent, home as the default root.
+func (d *cathedralDaemon) handleFSDirs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	raw := strings.TrimSpace(r.URL.Query().Get("path"))
+	home, _ := os.UserHomeDir()
+	if raw == "" {
+		raw = home
+	}
+	if raw == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path is required"})
+		return
+	}
+	abs, err := filepath.Abs(raw)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid path"})
+		return
+	}
+	clean := filepath.Clean(abs)
+	info, err := os.Stat(clean)
+	if err != nil {
+		msg := "cannot access " + clean
+		if os.IsNotExist(err) {
+			msg = "directory not found: " + clean
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
+		return
+	}
+	if !info.IsDir() {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "not a directory: " + clean})
+		return
+	}
+	entries, err := os.ReadDir(clean)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
+		return
+	}
+	dirs := []fsDir{}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		full := filepath.Join(clean, entry.Name())
+		dirs = append(dirs, fsDir{Name: entry.Name(), Path: full, IsGit: isGitRepo(full)})
+	}
+	sort.Slice(dirs, func(i, j int) bool {
+		return strings.ToLower(dirs[i].Name) < strings.ToLower(dirs[j].Name)
+	})
+	parent := filepath.Dir(clean)
+	if parent == clean {
+		parent = ""
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":   clean,
+		"parent": parent,
+		"home":   home,
+		"dirs":   dirs,
+	})
+}
+
+// workspaceRoot resolves the workspace of a request: ?project=<id> from the
+// projects table, falling back to the daemon's default workspace.
+func (d *cathedralDaemon) workspaceRoot(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id := strings.TrimSpace(r.URL.Query().Get("project"))
+	if id == "" {
+		return d.workspaceDir, true
+	}
+	var root string
+	if err := d.store.db.QueryRow("SELECT root_path FROM projects WHERE id = ?", id).Scan(&root); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown project: " + id})
+		return "", false
+	}
+	if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "project folder is unavailable: " + root})
+		return "", false
+	}
+	return root, true
+}
+
 func (d *cathedralDaemon) handleWorkspaceFiles(w http.ResponseWriter, r *http.Request) {
+	root, ok := d.workspaceRoot(w, r)
+	if !ok {
+		return
+	}
 	files := []string{}
-	_ = filepath.WalkDir(d.workspaceDir, func(path string, entry os.DirEntry, err error) error {
+	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
@@ -3017,7 +3332,7 @@ func (d *cathedralDaemon) handleWorkspaceFiles(w http.ResponseWriter, r *http.Re
 			return filepath.SkipDir
 		}
 		if !entry.IsDir() {
-			rel, _ := filepath.Rel(d.workspaceDir, path)
+			rel, _ := filepath.Rel(root, path)
 			files = append(files, rel)
 			if len(files) >= 300 {
 				return filepath.SkipAll
@@ -3043,24 +3358,28 @@ type treeNode struct {
 // Hidden entries are shown; symlinks are never followed, so directory
 // cycles cannot make the tree descend forever.
 func (d *cathedralDaemon) handleWorkspaceTree(w http.ResponseWriter, r *http.Request) {
+	root, ok := d.workspaceRoot(w, r)
+	if !ok {
+		return
+	}
 	rel := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(r.URL.Query().Get("path"))), "./")
 	if rel == "." {
 		rel = ""
 	}
 	if rel != "" {
-		if _, err := d.resolveSafePath(rel); err != nil {
+		if _, err := resolveSafePathIn(root, rel); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path escapes workspace"})
 			return
 		}
 	}
-	abs := d.workspaceDir
+	abs := root
 	if rel != "" {
-		info, err := os.Stat(filepath.Join(d.workspaceDir, filepath.FromSlash(rel)))
+		info, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel)))
 		if err != nil || !info.IsDir() {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "not a directory"})
 			return
 		}
-		abs = filepath.Join(d.workspaceDir, filepath.FromSlash(rel))
+		abs = filepath.Join(root, filepath.FromSlash(rel))
 	}
 
 	entries, err := os.ReadDir(abs)
@@ -3077,7 +3396,7 @@ func (d *cathedralDaemon) handleWorkspaceTree(w http.ResponseWriter, r *http.Req
 		}
 		rels = append(rels, childRel)
 	}
-	ignored := d.gitIgnored(rels)
+	ignored := gitIgnored(root, rels)
 
 	dirs := []treeNode{}
 	rest := []treeNode{}
@@ -3119,13 +3438,13 @@ func sortDirsByName(nodes []treeNode) {
 
 // gitIgnored asks git which of the given workspace-relative paths are
 // excluded by .gitignore. Outside a git repository nothing is ignored.
-func (d *cathedralDaemon) gitIgnored(rels []string) map[string]bool {
+func gitIgnored(root string, rels []string) map[string]bool {
 	out := map[string]bool{}
 	if len(rels) == 0 {
 		return out
 	}
 	stdout := &bytes.Buffer{}
-	cmd := exec.Command("git", "-C", d.workspaceDir, "check-ignore", "--stdin")
+	cmd := exec.Command("git", "-C", root, "check-ignore", "--stdin")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return out
@@ -3146,13 +3465,17 @@ func (d *cathedralDaemon) gitIgnored(rels []string) map[string]bool {
 }
 
 func (d *cathedralDaemon) handleWorkspaceFile(w http.ResponseWriter, r *http.Request) {
+	root, ok := d.workspaceRoot(w, r)
+	if !ok {
+		return
+	}
 	rel := r.URL.Query().Get("path")
 	clean := filepath.Clean(rel)
 	if rel == "" || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid path"})
 		return
 	}
-	b, err := os.ReadFile(filepath.Join(d.workspaceDir, clean))
+	b, err := os.ReadFile(filepath.Join(root, clean))
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
@@ -3161,7 +3484,12 @@ func (d *cathedralDaemon) handleWorkspaceFile(w http.ResponseWriter, r *http.Req
 }
 
 func (d *cathedralDaemon) handleWorkspaceGit(w http.ResponseWriter, r *http.Request) {
-	cmd := exec.Command("git", "-C", d.workspaceDir, "status", "--porcelain")
+	root, ok := d.workspaceRoot(w, r)
+	if !ok {
+		return
+	}
+	isGit := isGitRepo(root)
+	cmd := exec.Command("git", "-C", root, "status", "--porcelain")
 	out, _ := cmd.Output()
 	type gitFile struct {
 		Status string `json:"status"`
@@ -3176,12 +3504,16 @@ func (d *cathedralDaemon) handleWorkspaceGit(w http.ResponseWriter, r *http.Requ
 		p := strings.TrimSpace(line[3:])
 		items = append(items, gitFile{Status: st, Path: p})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"changes": items})
+	writeJSON(w, http.StatusOK, map[string]any{"root": root, "is_git": isGit, "changes": items})
 }
 
 func (d *cathedralDaemon) handleWorkspaceDiff(w http.ResponseWriter, r *http.Request) {
+	root, ok := d.workspaceRoot(w, r)
+	if !ok {
+		return
+	}
 	rel := r.URL.Query().Get("path")
-	args := []string{"-C", d.workspaceDir, "diff"}
+	args := []string{"-C", root, "diff"}
 	if rel != "" {
 		args = append(args, "--", filepath.Clean(rel))
 	}
@@ -3303,6 +3635,10 @@ func serveDaemon(_ *flickrt.Fiber, portVal, dbVal, staticVal, wsVal, fakeVal fli
 	mux.HandleFunc("/api/subagents", d.handleSubagents)
 	mux.HandleFunc("/api/config/export", d.handleConfigExport)
 	mux.HandleFunc("/api/config/import", d.handleConfigImport)
+	mux.HandleFunc("/api/projects", d.handleProjects)
+	mux.HandleFunc("/api/projects/open", d.handleProjectOpen)
+	mux.HandleFunc("/api/projects/", d.handleProjectSubroutes)
+	mux.HandleFunc("/api/fs/dirs", d.handleFSDirs)
 	mux.HandleFunc("/api/workspace/files", d.handleWorkspaceFiles)
 	mux.HandleFunc("/api/workspace/tree", d.handleWorkspaceTree)
 	mux.HandleFunc("/api/workspace/file", d.handleWorkspaceFile)
@@ -3341,11 +3677,17 @@ func serveDaemon(_ *flickrt.Fiber, portVal, dbVal, staticVal, wsVal, fakeVal fli
 // ============================================================================
 
 func (d *cathedralDaemon) resolveSafePath(rel string) (string, error) {
+	return resolveSafePathIn(d.workspaceDir, rel)
+}
+
+// resolveSafePathIn joins a workspace-relative path onto an explicit root and
+// rejects traversal outside it.
+func resolveSafePathIn(root, rel string) (string, error) {
 	clean := filepath.Clean(rel)
 	if rel == "" || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
 		return "", errors.New("path escapes workspace")
 	}
-	return filepath.Join(d.workspaceDir, clean), nil
+	return filepath.Join(root, clean), nil
 }
 
 func (d *cathedralDaemon) enforcePolicy(ctx context.Context, sessionID, tool, effect, detail string) error {

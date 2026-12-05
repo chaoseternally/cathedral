@@ -180,3 +180,26 @@ export interface WsEvent {
   status?: string;
   output?: string;
 }
+
+export interface Project {
+  id: string;
+  name: string;
+  root_path: string;
+  layout_json: string;
+  last_opened_at: string;
+  exists: boolean;
+  is_git: boolean;
+}
+
+export interface FsDir {
+  name: string;
+  path: string;
+  is_git: boolean;
+}
+
+export interface FsDirListing {
+  path: string;
+  parent: string;
+  home: string;
+  dirs: FsDir[];
+}
