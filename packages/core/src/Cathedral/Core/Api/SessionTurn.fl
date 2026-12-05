@@ -1,0 +1,436 @@
+/// POST /api/sessions/:id/messages: the turn shell. Context preparation,
+/// compaction, the agent loop and persistence are Flick; Go provides transport.
+module Cathedral.Core.Api.SessionTurn exposing (handle)
+
+import Host
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.AgentRun as AgentRun
+import Cathedral.Core.Api.Context as ContextApi
+import Cathedral.Core.Context as Context
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Policy as Policy
+import Cathedral.Core.Router as Router
+import Cathedral.Core.SessionTree as SessionTree
+import Cathedral.Core.Subagents as Subagents
+
+type alias TurnBody = {
+  user_message : Ffi.MessageData
+  assistant_message : Ffi.MessageData
+  cancelled : Bool
+} deriving Schema
+
+type alias AbortedBody = { session_id : String; cancelled : Bool }
+  deriving Schema
+
+type Prep = Ready Context.ContextSnapshot | TooLarge String Int Int String | Aborted | Failed String
+
+type alias PrepInput = {
+  daemon : Ffi.Daemon
+  session_id : String
+  provider : String
+  model : String
+  content : String
+  parent_id : String
+  config : Context.ContextConfig
+}
+
+type alias TurnEnv = {
+  daemon : Ffi.Daemon
+  session : Ffi.SessionData
+  provider : String
+  model : String
+}
+
+type alias RunInput = {
+  env : TurnEnv
+  assistant_id : String
+  thinking : String
+  system_prompt : String
+  snapshot : Context.ContextSnapshot
+  content : String
+  user : Ffi.MessageData
+  history : List Ffi.MessageData
+}
+
+type alias StartInput = {
+  env : TurnEnv
+  thinking : String
+  system_prompt : String
+  snapshot : Context.ContextSnapshot
+  content : String
+  parent_id : String
+}
+
+first_non_empty : List (Option String) -> String
+let first_non_empty values =
+  List.fold_left
+    (fun acc value ->
+      if acc != "" then
+        acc
+      else
+        match value with
+        | Some text -> String.trim text
+        | None -> ""
+    )
+    ""
+    values
+
+snapshot_of : PrepInput -> String -> Result String Context.ContextSnapshot
+let snapshot_of input draft =
+  match Ffi.session_context_data input.daemon input.session_id with
+  | Err message -> Err message
+  | Ok data ->
+    Ok
+      (Context.snapshot
+        ({
+          data = data
+          config = input.config
+          model_limit = Ffi.model_context_limit input.daemon input.provider input.model
+          provider = input.provider
+          model = input.model
+          draft = draft
+        }))
+
+over_limit : Context.ContextSnapshot -> Bool
+let over_limit snapshot =
+  snapshot.limit_tokens > 0 && snapshot.forecast_tokens > snapshot.limit_tokens
+
+compact_auto : PrepInput -> Context.ContextSnapshot -> Prep
+let compact_auto input snapshot =
+  let enabled =
+    input.provider != "agy-acp"
+      && input.parent_id == ""
+      && input.config.enabled
+      && snapshot.branch_messages > input.config.keep
+      && Context.should_auto_compact
+        snapshot.forecast_tokens
+        snapshot.limit_tokens
+        (Int.truncate (input.config.ratio * 100.0))
+        snapshot.branch_messages
+  if enabled then
+    match Ffi.compact_once input.daemon input.session_id input.provider input.model true with
+    | Err _ -> Ready snapshot
+    | Ok _ ->
+      if Ffi.turn_cancelled input.daemon input.session_id then
+        Aborted
+      else
+        match snapshot_of input input.content with
+        | Err _ -> Ready snapshot
+        | Ok fresh -> Ready fresh
+  else
+    Ready snapshot
+
+after_over_compaction : PrepInput -> Context.ContextSnapshot -> Prep
+let after_over_compaction input _snapshot =
+  if Ffi.turn_cancelled input.daemon input.session_id then
+    Aborted
+  else
+    match snapshot_of input input.content with
+    | Err message -> Failed message
+    | Ok fresh ->
+      if over_limit fresh then
+        TooLarge
+          "context is still over limit after compaction"
+          fresh.forecast_tokens
+          fresh.limit_tokens
+          fresh.limit_source
+      else
+        compact_auto input fresh
+
+compact_over : PrepInput -> Context.ContextSnapshot -> Prep
+let compact_over input snapshot =
+  if input.provider == "agy-acp" || (over_limit snapshot == false) then
+    compact_auto input snapshot
+  else
+    match Ffi.compact_once input.daemon input.session_id input.provider input.model false with
+    | Err message ->
+      TooLarge
+        ("context is over limit and compaction failed: \{message}")
+        snapshot.forecast_tokens
+        snapshot.limit_tokens
+        snapshot.limit_source
+    | Ok _ -> after_over_compaction input snapshot
+
+prepare : PrepInput -> Prep
+let prepare input =
+  match snapshot_of input input.content with
+  | Err message -> Failed message
+  | Ok snapshot -> compact_over input snapshot
+
+too_large_response : String -> Int -> Int -> String -> Option Contract.HttpResponse
+let too_large_response message forecast limit source =
+  Some
+    ({
+      status = 413
+      content_type = "application/json; charset=utf-8"
+      body =
+        "{\"error\":\{Http.json_string message},\"forecast_tokens\":\{forecast},\"limit_tokens\":\{limit},\"limit_source\":\{Http.json_string source}}"
+    })
+
+finish_slash :
+  TurnEnv ->
+  String ->
+  Ffi.MessageData ->
+  List Ffi.MessageData ->
+  String ->
+  Option Contract.HttpResponse
+let finish_slash env assistant_id user history content =
+  let parsed =
+    match AgentRun.slash content with
+    | Some value -> value
+    | None -> ({ tool = ""; args = [] })
+  let effect = Policy.tool_effect parsed.tool
+  let input =
+    ({
+      daemon = env.daemon
+      session_id = env.session.id
+      assistant_id = assistant_id
+      provider = env.provider
+      model = env.model
+      thinking = ""
+      system_prompt = ""
+      history = history
+      max_steps = 12
+    })
+  let (reply, cancelled) =
+    if effect == "" then
+      ("Ошибка инструмента: unsupported /tool \{parsed.tool}", false)
+    else
+      let log = AgentRun.run_one input "" parsed.tool "" parsed.args
+      let stopped = Ffi.turn_cancelled env.daemon env.session.id
+      if stopped then
+        ("", true)
+      else if log.status == "ok" then
+        (log.output, false)
+      else
+        ("Ошибка инструмента: \{log.output}", false)
+  let _ =
+    if reply == "" then
+      ()
+    else
+      Ffi.broadcast_token env.daemon env.session.id assistant_id reply env.model
+  finish_turn
+    env
+    assistant_id
+    user
+    ({
+      thinking = ""
+      content = reply
+      logs = []
+      cancelled = cancelled
+      message = ""
+      input_tokens = 0
+      output_tokens = 0
+    })
+
+finish_turn :
+  TurnEnv -> String -> Ffi.MessageData -> AgentRun.TurnRun -> Option Contract.HttpResponse
+let finish_turn env assistant_id user run =
+  let (author, content) =
+    if run.cancelled then
+      (
+        "assistant",
+        if String.trim run.content == "" then
+          "[остановлено пользователем]"
+        else "\{run.content}\n\n[остановлено]",
+      )
+    else if run.message != "" then
+      ("error", "Ошибка провайдера (\{env.provider}): \{run.message}")
+    else
+      ("assistant", run.content)
+  let assistant =
+    ({
+      id = assistant_id
+      session_id = env.session.id
+      parent_id = user.id
+      author = author
+      model = env.model
+      thinking = run.thinking
+      content = content
+      tool_calls = run.logs
+      created_at = Ffi.now_rfc3339 ""
+    })
+  let _ = Ffi.insert_message env.daemon assistant
+  let _ =
+    if run.input_tokens > 0 || run.output_tokens > 0 then
+      Ffi.save_usage env.daemon env.session.id env.model run.input_tokens run.output_tokens
+    else
+      Ok ()
+  let _ =
+    if author == "assistant" then
+      let _ = Ffi.set_session_head env.daemon env.session.id assistant.id
+      if env.provider == "agy-acp" then
+        Ffi.set_acp_synced_head env.daemon env.session.id assistant.id
+      else
+        Ok ()
+    else
+      Ok ()
+  let _ = Ffi.broadcast_turn_done env.daemon env.session.id run.cancelled assistant
+  let _ = Ffi.end_turn env.daemon env.session.id assistant_id
+  Http.json_response
+    201
+    TurnBody.schema
+    ({ user_message = user; assistant_message = assistant; cancelled = run.cancelled })
+
+run_turn : RunInput -> Option Contract.HttpResponse
+let run_turn input =
+  match AgentRun.slash input.content with
+  | Some _ -> finish_slash input.env input.assistant_id input.user input.history input.content
+  | None ->
+    let run =
+      AgentRun.run
+        ({
+          daemon = input.env.daemon
+          session_id = input.env.session.id
+          assistant_id = input.assistant_id
+          provider = input.env.provider
+          model = input.env.model
+          thinking = input.thinking
+          system_prompt =
+            Context.system_prompt_with_summary input.system_prompt input.snapshot.summary
+          history = input.history
+          max_steps = 12
+        })
+    finish_turn input.env input.assistant_id input.user run
+
+drop_compacted : Ffi.Daemon -> String -> List Ffi.MessageData -> List Ffi.MessageData
+let drop_compacted daemon session_id history =
+  match Ffi.session_compactions daemon session_id with
+  | Err _ -> history
+  | Ok compactions ->
+    let pick =
+      Context.latest_compaction_pick
+        ({
+          chain = List.map .id history
+          covered = List.map .covered_through_id compactions
+        })
+    List.drop pick.count history
+
+insert_and_run : StartInput -> Option Contract.HttpResponse
+let insert_and_run input =
+  let parent = if input.parent_id == "" then input.env.session.active_head_id else input.parent_id
+  let user =
+    ({
+      id = Ffi.new_id "msg"
+      session_id = input.env.session.id
+      parent_id = parent
+      author = "user"
+      model = ""
+      thinking = ""
+      content = input.content
+      tool_calls = []
+      created_at = Ffi.now_rfc3339 ""
+    })
+  match Ffi.insert_message input.env.daemon user with
+  | Err message -> Http.error_response 500 message
+  | Ok _ ->
+    match Ffi.session_messages input.env.daemon input.env.session.id with
+    | Err message -> Http.error_response 500 message
+    | Ok all ->
+      let history =
+        drop_compacted input.env.daemon input.env.session.id (SessionTree.active_branch all user.id)
+      let assistant_id = Ffi.new_id "msg"
+      let _ = Ffi.begin_turn input.env.daemon input.env.session.id assistant_id
+      let _ = Ffi.schedule_subagent_delivery input.env.daemon input.env.session.id
+      run_turn
+        ({
+          env = input.env
+          assistant_id = assistant_id
+          thinking = input.thinking
+          system_prompt = input.system_prompt
+          snapshot = input.snapshot
+          content = input.content
+          user = user
+          history = history
+        })
+
+start :
+  Ffi.Daemon ->
+  Ffi.SessionData ->
+  Ffi.ModelInfo ->
+  String ->
+  String ->{Host.Environment}
+  Option Contract.HttpResponse
+let start daemon session info content parent_id =
+  let system_prompt =
+    first_non_empty [
+      Ffi.get_setting daemon "system_prompt",
+      Ffi.get_setting daemon "default_system_prompt",
+    ]
+  let roles =
+    match Ffi.list_roles daemon with
+    | Ok roles -> roles
+    | Err _ -> []
+  let system_prompt = "\{system_prompt}\{Subagents.roles_section roles}"
+  let env =
+    ({ daemon = daemon; session = session; provider = session.provider; model = session.model })
+  let prep_input =
+    ({
+      daemon = daemon
+      session_id = session.id
+      provider = session.provider
+      model = session.model
+      content = content
+      parent_id = parent_id
+      config = ContextApi.load_config daemon
+    })
+  let thinking = AgentRun.thinking_for session info
+  match prepare prep_input with
+  | Failed message -> Http.error_response 500 message
+  | Aborted ->
+    Http.json_response 200 AbortedBody.schema ({ session_id = session.id; cancelled = true })
+  | TooLarge message forecast limit source -> too_large_response message forecast limit source
+  | Ready snapshot ->
+    insert_and_run
+      ({
+        env = env
+        thinking = thinking
+        system_prompt = system_prompt
+        snapshot = snapshot
+        content = content
+        parent_id = parent_id
+      })
+
+handle :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{Host.Environment} Option Contract.HttpResponse
+let handle daemon request session_id =
+  if request.method != "POST" then
+    Http.method_not_allowed
+  else if Http.valid request.body |> not then
+    Http.error_response 400 "content is required"
+  else
+    let fields = Http.pairs (Ffi.json_object request.body)
+    let content = Option.with_default "" (Http.field Schema.string "content" fields)
+    let parent_id = Option.with_default "" (Http.field Schema.string "parent_id" fields)
+    if String.trim content == "" then
+      Http.error_response 400 "content is required"
+    else
+      let _ = Ffi.cancel_turn daemon session_id true
+      match Ffi.get_session daemon session_id with
+      | Err _ -> Http.error_response 404 "session not found"
+      | Ok session -> with_session daemon session content parent_id
+
+with_session :
+  Ffi.Daemon ->
+  Ffi.SessionData ->
+  String ->
+  String ->{Host.Environment}
+  Option Contract.HttpResponse
+let with_session daemon session content parent_id =
+  if String.trim session.model == "" then
+    Http.error_response 400 "Сначала выберите модель для этого чата."
+  else
+    let info = Ffi.catalog_model_info daemon session.provider session.model
+    let check : Router.ModelCheck = {
+      provider = session.provider
+      model = session.model
+      found = info.found
+      context_limit = info.context_limit
+    }
+    let problem = Router.validate_model check
+    if problem != "" then
+      Http.error_response 400 "Модель недоступна: \{problem}"
+    else
+      start daemon session info content parent_id

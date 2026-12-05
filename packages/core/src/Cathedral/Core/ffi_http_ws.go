@@ -218,7 +218,6 @@ func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) fl
 	fallback.HandleFunc("/api/mcp/", d.handleMCPSubroutes)
 	fallback.HandleFunc("/api/crons", d.handleCrons)
 	fallback.HandleFunc("/api/crons/", d.handleCronByID)
-	fallback.HandleFunc("/api/sessions/", d.handleSessionSubroutes)
 	fallback.HandleFunc("/api/projects/", d.handleProjectSubroutes)
 	fallback.HandleFunc("/api/terminals/", d.handleTerminalSubroutes)
 	fallback.HandleFunc("/ws/terminals/", d.handleTerminalWS)

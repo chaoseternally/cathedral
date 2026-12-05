@@ -396,13 +396,14 @@ func argsFromFlat(value flickrt.Value) map[string]string {
 
 // ffiExecuteTool is the execution primitive: policy was already decided in
 // Flick, so this only runs the tool, logs it and emits WS events.
-func ffiExecuteTool(_ *flickrt.Fiber, daemonVal, sessionVal, nameVal, argsVal, effectVal, detailVal flickrt.Value) flickrt.Value {
+func ffiExecuteTool(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, nameVal, argsVal, effectVal, detailVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	sessionID := flickrt.AsString(sessionVal)
+	callID := flickrt.AsString(callVal)
 	name := flickrt.AsString(nameVal)
 	effect := flickrt.AsString(effectVal)
 	detail := flickrt.AsString(detailVal)
-	out, err := d.executeToolRaw(context.Background(), sessionID, "", name, argsFromFlat(argsVal), effect, detail)
+	out, err := d.executeToolRaw(context.Background(), sessionID, callID, name, argsFromFlat(argsVal), effect, detail)
 	value := flatRecord(
 		[]string{"ok", "output", "error"},
 		[]flickrt.Value{err == nil, out, ""},

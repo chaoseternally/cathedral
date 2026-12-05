@@ -1,0 +1,280 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flick.app/flickrt"
+	"os"
+	"sort"
+	"time"
+)
+
+// openAICompatCredentials resolves the provider endpoint and bearer token.
+func (d *cathedralDaemon) openAICompatCredentials(provider string) (string, string, error) {
+	settings, _ := d.store.getSettings()
+	switch provider {
+	case "opencode-go":
+		baseURL := firstNonEmpty(os.Getenv("OPENCODE_GO_BASE_URL"), settings["opencode_go_base_url"], "https://opencode.ai/zen/go/v1")
+		if baseURL == "https://api.opencode.ai/v1" {
+			baseURL = "https://opencode.ai/zen/go/v1"
+		}
+		apiKey := firstNonEmpty(os.Getenv("OPENCODE_GO_API_KEY"), settings["opencode_go_api_key"])
+		if apiKey == "" {
+			return "", "", errors.New("opencode-go API key not configured (set OPENCODE_GO_API_KEY or configure in Settings)")
+		}
+		return baseURL, apiKey, nil
+	case "openai-codex":
+		baseURL := firstNonEmpty(os.Getenv("OPENAI_CODEX_BASE_URL"), settings["codex_base_url"], "https://api.openai.com/v1")
+		token := firstNonEmpty(os.Getenv("OPENAI_CODEX_ACCESS_TOKEN"), settings["codex_access_token"])
+		if token == "" {
+			return "", "", errors.New("openai-codex OAuth token not configured (connect via Settings -> Providers)")
+		}
+		return baseURL, token, nil
+	}
+	return "", "", errors.New("unsupported provider: " + provider)
+}
+
+type llmStepData struct {
+	Thinking     string
+	Content      string
+	Calls        []openAIToolCall
+	Usage        providerUsage
+	UsageSeen    bool
+	Cancelled    bool
+	ErrorMessage string
+}
+
+// llmStep performs exactly one provider step and streams its deltas to WS.
+func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, provider, model, thinking, systemPrompt string, withTools bool, history []messageRecord) llmStepData {
+	var out llmStepData
+	onThinking := func(delta string) {
+		d.hub.broadcast(map[string]any{
+			"type": "thinking_delta", "session_id": sessionID, "message_id": assistantID, "delta": delta, "model": model,
+		})
+	}
+	onDelta := func(delta string) {
+		d.hub.broadcast(map[string]any{
+			"type": "token_delta", "session_id": sessionID, "message_id": assistantID, "delta": delta, "model": model,
+		})
+	}
+	onUsage := func(usage providerUsage) {
+		if usage.InputTokens > 0 || usage.OutputTokens > 0 {
+			out.Usage = usage
+			out.UsageSeen = true
+		}
+	}
+	var err error
+	if d.fakeLLM || provider == "fake" || provider == "" {
+		out.Thinking, out.Content, err = d.streamFake(ctx, model, thinking, history, onThinking, onDelta)
+		onUsage(providerUsage{InputTokens: estimateHistoryTokens(history), OutputTokens: estimateTextTokens(out.Content)})
+	} else if provider == "agy-acp" {
+		out.Thinking, out.Content, err = d.streamAgyACP(ctx, sessionID, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
+	} else {
+		baseURL, bearer, credErr := d.openAICompatCredentials(provider)
+		if credErr != nil {
+			out.ErrorMessage = credErr.Error()
+			return out
+		}
+		msgs := buildOpenAIMessages(systemPrompt, history)
+		out.Thinking, out.Content, out.Calls, err = d.streamOpenAICompatStep(
+			ctx, sessionID, provider, baseURL, bearer, model, thinking, msgs, withTools,
+			onUsage, onThinking, onDelta,
+		)
+	}
+	if err != nil {
+		out.ErrorMessage = err.Error()
+	}
+	if ctx.Err() != nil {
+		out.Cancelled = true
+	}
+	return out
+}
+
+func ffiBeginTurn(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	sessionID := flickrt.AsString(sessionVal)
+	ctx, cancel := context.WithCancel(context.Background())
+	turn := &activeTurn{id: flickrt.AsString(messageVal), ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	d.turnsMu.Lock()
+	d.activeTurns[sessionID] = turn
+	d.activeTurnsByID[turn.id] = turn
+	d.turnsMu.Unlock()
+	return flickrt.Unit
+}
+
+func ffiEndTurn(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	sessionID := flickrt.AsString(sessionVal)
+	messageID := flickrt.AsString(messageVal)
+	d.turnsMu.Lock()
+	turn := d.activeTurnsByID[messageID]
+	if turn != nil {
+		delete(d.activeTurnsByID, messageID)
+	}
+	if current := d.activeTurns[sessionID]; current != nil && current.id == messageID {
+		delete(d.activeTurns, sessionID)
+	}
+	d.turnsMu.Unlock()
+	if turn != nil {
+		turn.cancel()
+		close(turn.done)
+	}
+	return flickrt.Unit
+}
+
+func ffiTurnCancelled(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	d.turnsMu.Lock()
+	turn := d.activeTurns[flickrt.AsString(sessionVal)]
+	d.turnsMu.Unlock()
+	return turn != nil && turn.ctx != nil && turn.ctx.Err() != nil
+}
+
+func ffiLLMStep(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal, providerVal, modelVal, thinkingVal, systemVal, toolsVal, historyVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	sessionID := flickrt.AsString(sessionVal)
+	messageID := flickrt.AsString(messageVal)
+	history := []messageRecord{}
+	for _, item := range valuesFromList(historyVal) {
+		history = append(history, messageFromValue(item))
+	}
+	ctx := context.Background()
+	d.turnsMu.Lock()
+	if turn := d.activeTurns[sessionID]; turn != nil && turn.id == messageID && turn.ctx != nil {
+		ctx = turn.ctx
+	}
+	d.turnsMu.Unlock()
+	step := d.llmStep(
+		ctx, sessionID, messageID,
+		flickrt.AsString(providerVal), flickrt.AsString(modelVal), flickrt.AsString(thinkingVal),
+		flickrt.AsString(systemVal), flickrt.AsBool(toolsVal), history,
+	)
+	calls := make([]flickrt.Value, 0, len(step.Calls))
+	for _, call := range step.Calls {
+		calls = append(calls, flatRecord(
+			[]string{"id", "name", "arguments"},
+			[]flickrt.Value{call.ID, call.Function.Name, call.Function.Arguments},
+		))
+	}
+	message := step.ErrorMessage
+	if step.Cancelled && message == "" {
+		message = "context canceled"
+	}
+	return flatRecord(
+		[]string{"thinking", "content", "tool_calls", "input_tokens", "output_tokens", "cancelled", "message"},
+		[]flickrt.Value{step.Thinking, step.Content, calls, int32(step.Usage.InputTokens), int32(step.Usage.OutputTokens), step.Cancelled, message},
+	)
+}
+
+func ffiParseToolArgs(_ *flickrt.Fiber, rawVal flickrt.Value) flickrt.Value {
+	args, err := parseToolArgs(flickrt.AsString(rawVal))
+	if err != nil {
+		return flickrt.Err(err.Error())
+	}
+	keys := make([]string, 0, len(args))
+	for key := range args {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := make([]flickrt.Value, 0, len(keys)*2)
+	for _, key := range keys {
+		out = append(out, key, args[key])
+	}
+	return flickrt.Ok(out)
+}
+
+func ffiInsertMessage(_ *flickrt.Fiber, daemonVal, messageVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	if err := d.store.insertMessage(messageFromValue(messageVal)); err != nil {
+		return flickrt.Err(err.Error())
+	}
+	return flickrt.Ok(flickrt.Unit)
+}
+
+func ffiSaveUsage(_ *flickrt.Fiber, daemonVal, sessionVal, modelVal, inputVal, outputVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	err := d.store.saveSessionUsage(sessionUsage{
+		SessionID:    flickrt.AsString(sessionVal),
+		InputTokens:  int(flickrt.AsInt(inputVal)),
+		OutputTokens: int(flickrt.AsInt(outputVal)),
+		Model:        flickrt.AsString(modelVal),
+		MeasuredAt:   time.Now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		return flickrt.Err(err.Error())
+	}
+	return flickrt.Ok(flickrt.Unit)
+}
+
+func ffiSetACPSyncedHead(_ *flickrt.Fiber, daemonVal, sessionVal, headVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	if err := d.store.setSessionACPSyncedHead(flickrt.AsString(sessionVal), flickrt.AsString(headVal)); err != nil {
+		return flickrt.Err(err.Error())
+	}
+	return flickrt.Ok(flickrt.Unit)
+}
+
+func ffiBroadcastTurnDone(_ *flickrt.Fiber, daemonVal, sessionVal, cancelledVal, messageVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	d.hub.broadcast(map[string]any{
+		"type":       "turn_done",
+		"session_id": flickrt.AsString(sessionVal),
+		"cancelled":  flickrt.AsBool(cancelledVal),
+		"message":    messageFromValue(messageVal),
+	})
+	return flickrt.Unit
+}
+
+func ffiBroadcastToken(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal, deltaVal, modelVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	d.hub.broadcast(map[string]any{
+		"type":       "token_delta",
+		"session_id": flickrt.AsString(sessionVal),
+		"message_id": flickrt.AsString(messageVal),
+		"delta":      flickrt.AsString(deltaVal),
+		"model":      flickrt.AsString(modelVal),
+	})
+	return flickrt.Unit
+}
+
+func ffiScheduleSubagentDelivery(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	sessionID := flickrt.AsString(sessionVal)
+	time.AfterFunc(250*time.Millisecond, func() { d.maybeDeliverSubagentResults(sessionID) })
+	return flickrt.Unit
+}
+
+func ffiBroadcastToolError(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, toolVal, detailVal, outputVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	sessionID := flickrt.AsString(sessionVal)
+	callID := flickrt.AsString(callVal)
+	tool := flickrt.AsString(toolVal)
+	detail := flickrt.AsString(detailVal)
+	output := flickrt.AsString(outputVal)
+	d.hub.broadcast(map[string]any{
+		"type": "tool_started", "session_id": sessionID, "call_id": callID, "tool": tool, "detail": detail,
+	})
+	d.hub.broadcast(map[string]any{
+		"type": "tool_finished", "session_id": sessionID, "call_id": callID, "tool": tool, "detail": detail, "status": "error", "output": output,
+	})
+	return flickrt.Unit
+}
+
+func ffiCompactOnce(_ *flickrt.Fiber, daemonVal, sessionVal, providerVal, modelVal, autoVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	sessionID := flickrt.AsString(sessionVal)
+	sess, err := d.store.getSession(sessionID)
+	if err != nil {
+		return flickrt.Err(err.Error())
+	}
+	if sess == nil {
+		return flickrt.Err("session not found")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	_, _, err = d.compactSessionBranch(ctx, sess, flickrt.AsString(providerVal), flickrt.AsString(modelVal), flickrt.AsBool(autoVal))
+	if err != nil {
+		return flickrt.Err(err.Error())
+	}
+	return flickrt.Ok(flickrt.Unit)
+}

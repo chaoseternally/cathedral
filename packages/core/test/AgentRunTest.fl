@@ -1,0 +1,25 @@
+module AgentRunTest
+
+import Cathedral.Core.AgentRun as AgentRun
+import Test exposing (expect, to)
+
+suite "Cathedral.Core.AgentRun" {
+  test "a slash tool keeps the rest of the line as one argument" {
+    expect (AgentRun.slash "/tool shell echo agent-loop-ok")
+      |> to.equal (Some ({ tool = "shell"; args = [("command", "echo agent-loop-ok")] }))
+  }
+
+  test "a path tool uses its own argument key" {
+    expect (AgentRun.slash "  /tool read justfile  ")
+      |> to.equal (Some ({ tool = "read"; args = [("path", "justfile")] }))
+  }
+
+  test "an unknown slash tool carries no typed argument" {
+    expect (AgentRun.slash "/tool telepathy hello")
+      |> to.equal (Some ({ tool = "telepathy"; args = [] }))
+  }
+
+  test "ordinary text is not a slash tool" {
+    expect (AgentRun.slash "hello") |> to.equal None
+  }
+}

@@ -33,6 +33,7 @@ import (
 
 type activeTurn struct {
 	id     string
+	ctx    context.Context
 	cancel context.CancelFunc
 	done   chan struct{}
 }
@@ -62,6 +63,7 @@ type cathedralDaemon struct {
 	approvals        map[string]*pendingApproval
 	turnsMu          sync.Mutex
 	activeTurns      map[string]*activeTurn
+	activeTurnsByID  map[string]*activeTurn
 	acpMu            sync.Mutex
 	acpSessions      map[string]*agyACPSession
 	modelsMu         sync.Mutex
@@ -235,252 +237,6 @@ func (d *cathedralDaemon) handleCodexOAuthStart(w http.ResponseWriter, r *http.R
 		"scope":                 {"openid profile email offline_access"},
 	}.Encode()
 	writeJSON(w, http.StatusOK, map[string]any{"auth_url": authURL})
-}
-
-func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) {
-	rest := strings.TrimPrefix(r.URL.Path, "/api/sessions/")
-	parts := strings.Split(strings.Trim(rest, "/"), "/")
-	if len(parts) == 2 && parts[0] != "" && parts[1] == "messages" && r.Method == http.MethodPost {
-		d.handleSessionTurn(w, r, parts[0])
-		return
-	}
-	writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
-}
-
-// handleSessionTurn is the remaining agent-turn fallback: AgentLoop moves it
-// into Flick in the orchestration stage.
-func (d *cathedralDaemon) handleSessionTurn(w http.ResponseWriter, r *http.Request, sessionID string) {
-	var req struct {
-		Content  string `json:"content"`
-		ParentID string `json:"parent_id"`
-		Provider string `json:"provider"`
-		Model    string `json:"model"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Content) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "content is required"})
-		return
-	}
-	// Steering: if a turn is already running in this session, cancel it first
-	// and wait briefly for it to persist partial output before starting the new turn.
-	if prevTurn, ok := d.cancelActiveTurn(sessionID); ok {
-		select {
-		case <-prevTurn.done:
-		case <-time.After(2 * time.Second):
-		case <-r.Context().Done():
-			return
-		}
-	}
-
-	sess, err := d.store.getSession(sessionID)
-	if err != nil || sess == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
-		return
-	}
-	provider := sess.Provider
-	model := sess.Model
-	if strings.TrimSpace(model) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Сначала выберите модель для этого чата."})
-		return
-	}
-	if err := d.validateSessionModel(r.Context(), provider, model); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Модель недоступна: " + err.Error()})
-		return
-	}
-	settings, _ := d.store.getSettings()
-	sysPrompt := firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"])
-	sysPrompt += d.subagentRolesSection()
-	thinkingMode := d.sessionThinking(r.Context(), sess, provider, model)
-
-	assistantID := newID("msg")
-	turnCtx, turnCancel := context.WithCancel(r.Context())
-	turn := &activeTurn{id: assistantID, cancel: turnCancel, done: make(chan struct{})}
-	d.turnsMu.Lock()
-	d.activeTurns[sessionID] = turn
-	d.turnsMu.Unlock()
-	defer func() {
-		turnCancel()
-		d.turnsMu.Lock()
-		if d.activeTurns[sessionID] == turn {
-			delete(d.activeTurns, sessionID)
-		}
-		d.turnsMu.Unlock()
-		close(turn.done)
-	}()
-
-	parentID := firstNonEmpty(req.ParentID, sess.ActiveHeadID)
-	defer func() {
-		time.AfterFunc(250*time.Millisecond, func() { d.maybeDeliverSubagentResults(sessionID) })
-	}()
-	prevChain := d.activeBranchMessages(sessionID, sess.ActiveHeadID)
-	limit, limitSource := d.effectiveContextLimit(turnCtx, provider, model)
-	projected := d.estimateRequestTokens(sess, prevChain, req.Content)
-	// Cathedral owns the context for API providers: overflow triggers a
-	// compaction BEFORE the user message is persisted, and a failed or
-	// insufficient compaction sends nothing (the draft stays in the UI).
-	// ACP owns its context, so only the UI warns and sending is allowed.
-	if provider != "agy-acp" && limit > 0 && projected > limit {
-		if _, _, cErr := d.compactSessionBranch(turnCtx, sess, provider, model, false); cErr != nil {
-			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
-				"error":           "context is over limit and compaction failed: " + cErr.Error(),
-				"forecast_tokens": projected,
-				"limit_tokens":    limit,
-				"limit_source":    limitSource,
-			})
-			return
-		}
-		if turnCtx.Err() != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"session_id": sessionID, "cancelled": true})
-			return
-		}
-		prevChain = d.activeBranchMessages(sessionID, sess.ActiveHeadID)
-		projected = d.estimateRequestTokens(sess, prevChain, req.Content)
-		if projected > limit {
-			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
-				"error":           "context is still over limit after compaction",
-				"forecast_tokens": projected,
-				"limit_tokens":    limit,
-				"limit_source":    limitSource,
-			})
-			return
-		}
-	}
-	// Ordinary threshold auto-compaction stays enabled for managed context.
-	// It never rewrites the message tree or the parent of this turn.
-	if provider != "agy-acp" && req.ParentID == "" && d.autoCompactEnabled() {
-		if len(prevChain) > d.compactKeepMessages() {
-			if shouldAutoCompact(projected, limit, d.autoCompactRatio(), len(prevChain)) {
-				_, _, _ = d.compactSessionBranch(turnCtx, sess, provider, model, true)
-				if turnCtx.Err() != nil {
-					writeJSON(w, http.StatusOK, map[string]any{"session_id": sessionID, "cancelled": true})
-					return
-				}
-			}
-		}
-	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	userMsg := messageRecord{
-		ID:        newID("msg"),
-		SessionID: sessionID,
-		ParentID:  parentID,
-		Author:    "user",
-		Content:   req.Content,
-		CreatedAt: now,
-	}
-	if err := d.store.insertMessage(userMsg); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-
-	chain := d.activeBranchMessages(sessionID, userMsg.ID)
-	compaction, history := d.compactionView(sessionID, chain)
-	sysPrompt = systemPromptWithSummary(sysPrompt, compaction.Summary)
-
-	var thinkingText string
-	var replyText string
-	var toolLogs []toolCallLog
-	var streamErr error
-	var usage providerUsage
-	usageSeen := false
-
-	// Agent tool loop: direct `/tool <name> <arg>` invocation runs through real PolicyLayer + Approval Gate
-	if strings.HasPrefix(strings.TrimSpace(req.Content), "/tool ") {
-		toolOut, tErr := d.runSlashTool(turnCtx, sessionID, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(req.Content), "/tool ")))
-		if tErr != nil {
-			if errors.Is(tErr, context.Canceled) || turnCtx.Err() != nil {
-				streamErr = context.Canceled
-			} else {
-				replyText = "Ошибка инструмента: " + tErr.Error()
-			}
-		} else {
-			replyText = toolOut
-		}
-		if replyText != "" {
-			d.hub.broadcast(map[string]any{
-				"type": "token_delta", "session_id": sessionID,
-				"message_id": assistantID, "delta": replyText, "model": model,
-			})
-		}
-	} else {
-		thinkingText, replyText, toolLogs, streamErr = d.streamProvider(
-			turnCtx, sessionID, provider, model, thinkingMode, sysPrompt, history,
-			func(u providerUsage) {
-				if u.InputTokens > 0 || u.OutputTokens > 0 {
-					usage = u
-					usageSeen = true
-				}
-			},
-			func(tDelta string) {
-				d.hub.broadcast(map[string]any{
-					"type":       "thinking_delta",
-					"session_id": sessionID,
-					"message_id": assistantID,
-					"delta":      tDelta,
-					"model":      model,
-				})
-			},
-			func(delta string) {
-				d.hub.broadcast(map[string]any{
-					"type":       "token_delta",
-					"session_id": sessionID,
-					"message_id": assistantID,
-					"delta":      delta,
-					"model":      model,
-				})
-			},
-		)
-	}
-
-	cancelled := errors.Is(streamErr, context.Canceled) || turnCtx.Err() != nil
-	assistantAuthor := "assistant"
-	if cancelled {
-		if strings.TrimSpace(replyText) == "" {
-			replyText = "[остановлено пользователем]"
-		} else {
-			replyText = strings.TrimRight(replyText, "\n") + "\n\n[остановлено]"
-		}
-	} else if streamErr != nil {
-		assistantAuthor = "error"
-		replyText = "Ошибка провайдера (" + provider + "): " + streamErr.Error()
-	}
-
-	assistantMsg := messageRecord{
-		ID:        assistantID,
-		SessionID: sessionID,
-		ParentID:  userMsg.ID,
-		Author:    assistantAuthor,
-		Model:     model,
-		Thinking:  thinkingText,
-		Content:   replyText,
-		ToolCalls: toolLogs,
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-	}
-	_ = d.store.insertMessage(assistantMsg)
-	if usageSeen {
-		_ = d.store.saveSessionUsage(sessionUsage{
-			SessionID:    sessionID,
-			InputTokens:  usage.InputTokens,
-			OutputTokens: usage.OutputTokens,
-			Model:        model,
-			MeasuredAt:   time.Now().UTC().Format(time.RFC3339),
-		})
-	}
-	if assistantAuthor == "assistant" {
-		_ = d.store.setSessionHead(sessionID, assistantMsg.ID)
-		if provider == "agy-acp" {
-			_ = d.store.setSessionACPSyncedHead(sessionID, assistantMsg.ID)
-		}
-	}
-	d.hub.broadcast(map[string]any{
-		"type":       "turn_done",
-		"session_id": sessionID,
-		"cancelled":  cancelled,
-		"message":    assistantMsg,
-	})
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"user_message":      userMsg,
-		"assistant_message": assistantMsg,
-		"cancelled":         cancelled,
-	})
 }
 
 // ============================================================================
@@ -813,31 +569,6 @@ func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID,
 		"type": "tool_finished", "session_id": sessionID, "call_id": callID, "tool": name, "detail": detail, "status": status, "output": out,
 	})
 	return out, err
-}
-
-func (d *cathedralDaemon) runSlashTool(ctx context.Context, sessionID, rest string) (string, error) {
-	parts := strings.SplitN(rest, " ", 2)
-	tool := parts[0]
-	arg := ""
-	if len(parts) > 1 {
-		arg = strings.TrimSpace(parts[1])
-	}
-	args := map[string]string{}
-	switch tool {
-	case "read":
-		args["path"] = arg
-	case "glob":
-		args["pattern"] = arg
-	case "grep":
-		args["query"] = arg
-	case "shell":
-		args["command"] = arg
-	case "web_fetch":
-		args["url"] = arg
-	default:
-		return "", fmt.Errorf("unsupported /tool %s", tool)
-	}
-	return d.executeTool(ctx, sessionID, tool, args)
 }
 
 // ============================================================================
@@ -2009,19 +1740,6 @@ func (d *cathedralDaemon) cancelSubagentsForSession(sessionID string) {
 	}
 }
 
-func (d *cathedralDaemon) subagentRolesSection() string {
-	roles, _ := d.store.listRoles()
-	if len(roles) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString("\n\nДоступные роли сабагентов (используй subagent_spawn с существующей ролью):")
-	for _, role := range roles {
-		b.WriteString("\n- id=" + role.ID + " name=" + role.Name + " provider=" + role.Provider + " model=" + role.Model)
-	}
-	return b.String()
-}
-
 func (d *cathedralDaemon) spawnBackgroundJob(kind, title, prompt, roleID string) jobRecord {
 	now := time.Now().UTC().Format(time.RFC3339)
 	job := jobRecord{
@@ -2077,6 +1795,7 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 		cronEntries:     map[string]cron.EntryID{},
 		approvals:       map[string]*pendingApproval{},
 		activeTurns:     map[string]*activeTurn{},
+		activeTurnsByID: map[string]*activeTurn{},
 		acpSessions:     map[string]*agyACPSession{},
 		terminals:       map[string]*ptyTerminal{},
 		subagentCancels: map[string]context.CancelFunc{},

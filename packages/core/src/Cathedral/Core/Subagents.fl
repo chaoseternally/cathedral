@@ -1,5 +1,5 @@
 /// Pure subagent rules: role lookup and the provider/model validation order.
-module Cathedral.Core.Subagents exposing (RoleData, find_role)
+module Cathedral.Core.Subagents exposing (RoleData, find_role, roles_section)
 
 import Cathedral.Core.Ffi as Ffi
 
@@ -20,3 +20,17 @@ let find_role roles key =
       match List.find (String.to_lower _.name == lowered) roles with
       | Some role -> Ok role
       | None -> Err "role not found: \{wanted}"
+
+/// The system-prompt block listing roles available to subagent_spawn.
+roles_section : List RoleData -> String
+let roles_section roles =
+  if List.is_empty roles then
+    ""
+  else
+    let lines =
+      List.map ("\n- id=\{_1.id} name=\{_1.name} provider=\{_1.provider} model=\{_1.model}") roles
+    String.join
+      ""
+      (List.append
+        ["\n\nДоступные роли сабагентов (используй subagent_spawn с существующей ролью):"]
+        lines)

@@ -528,7 +528,7 @@ func (d *cathedralDaemon) streamOpenAICompatStep(
 	return stepThought.String(), stepContent.String(), toolCalls, nil
 }
 
-func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, provider, baseURL, bearer, model, thinking, systemPrompt string, history []messageRecord, onUsage func(providerUsage), onThinking func(string), onDelta func(string)) (string, string, []toolCallLog, error) {
+func buildOpenAIMessages(systemPrompt string, history []messageRecord) []openAIChatMsg {
 	msgs := []openAIChatMsg{}
 	if strings.TrimSpace(systemPrompt) != "" {
 		msgs = append(msgs, openAIChatMsg{Role: "system", Content: systemPrompt})
@@ -582,6 +582,11 @@ func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, pro
 			}
 		}
 	}
+	return msgs
+}
+
+func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, provider, baseURL, bearer, model, thinking, systemPrompt string, history []messageRecord, onUsage func(providerUsage), onThinking func(string), onDelta func(string)) (string, string, []toolCallLog, error) {
+	msgs := buildOpenAIMessages(systemPrompt, history)
 
 	const maxAgentSteps = 12
 	var fullThought strings.Builder

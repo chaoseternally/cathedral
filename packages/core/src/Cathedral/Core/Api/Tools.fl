@@ -44,6 +44,7 @@ let execute call =
     Ffi.execute_tool
       call.daemon
       call.session_id
+      ""
       call.tool
       (flatten call.args)
       call.effect

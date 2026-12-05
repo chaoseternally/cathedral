@@ -393,7 +393,8 @@ foreign effect request_approval from "./ffi_sessions.go" "ffiRequestApproval"
 log_tool : Daemon -> String -> String -> String -> String -> String -> String -> Result String Unit
 foreign effect log_tool from "./ffi_sessions.go" "ffiLogTool"
 
-execute_tool : Daemon -> String -> String -> List String -> String -> String -> ToolRunResult
+execute_tool :
+  Daemon -> String -> String -> String -> List String -> String -> String -> ToolRunResult
 foreign effect execute_tool from "./ffi_sessions.go" "ffiExecuteTool"
 
 /// Subagent rows: validation and task shape are Flick; the primitive only
@@ -421,6 +422,70 @@ foreign effect launch_subagent from "./ffi_subagents.go" "ffiLaunchSubagent"
 
 cancel_subagent : Daemon -> String -> String -> Result String String
 foreign effect cancel_subagent from "./ffi_subagents.go" "ffiCancelSubagent"
+
+/// One provider step and the turn primitives. The step streams deltas over
+/// WS and returns only the finished step; looping and tools are Flick.
+type alias LlmToolCall = { id : String; name : String; arguments : String }
+  deriving Schema
+
+type alias LlmStepResult = {
+  thinking : String
+  content : String
+  tool_calls : List LlmToolCall
+  input_tokens : Int
+  output_tokens : Int
+  cancelled : Bool
+  message : String
+}
+
+begin_turn : Daemon -> String -> String -> Unit
+foreign effect begin_turn from "./ffi_agent.go" "ffiBeginTurn"
+
+end_turn : Daemon -> String -> String -> Unit
+foreign effect end_turn from "./ffi_agent.go" "ffiEndTurn"
+
+turn_cancelled : Daemon -> String -> Bool
+foreign effect turn_cancelled from "./ffi_agent.go" "ffiTurnCancelled"
+
+llm_step :
+  Daemon ->
+  String ->
+  String ->
+  String ->
+  String ->
+  String ->
+  String ->
+  Bool ->
+  List MessageData ->
+  LlmStepResult
+foreign effect llm_step from "./ffi_agent.go" "ffiLLMStep"
+
+parse_tool_args : String -> Result String (List String)
+foreign effect parse_tool_args from "./ffi_agent.go" "ffiParseToolArgs"
+
+insert_message : Daemon -> MessageData -> Result String Unit
+foreign effect insert_message from "./ffi_agent.go" "ffiInsertMessage"
+
+save_usage : Daemon -> String -> String -> Int -> Int -> Result String Unit
+foreign effect save_usage from "./ffi_agent.go" "ffiSaveUsage"
+
+set_acp_synced_head : Daemon -> String -> String -> Result String Unit
+foreign effect set_acp_synced_head from "./ffi_agent.go" "ffiSetACPSyncedHead"
+
+broadcast_turn_done : Daemon -> String -> Bool -> MessageData -> Unit
+foreign effect broadcast_turn_done from "./ffi_agent.go" "ffiBroadcastTurnDone"
+
+broadcast_token : Daemon -> String -> String -> String -> String -> Unit
+foreign effect broadcast_token from "./ffi_agent.go" "ffiBroadcastToken"
+
+schedule_subagent_delivery : Daemon -> String -> Unit
+foreign effect schedule_subagent_delivery from "./ffi_agent.go" "ffiScheduleSubagentDelivery"
+
+broadcast_tool_error : Daemon -> String -> String -> String -> String -> String -> Unit
+foreign effect broadcast_tool_error from "./ffi_agent.go" "ffiBroadcastToolError"
+
+compact_once : Daemon -> String -> String -> String -> Bool -> Result String Unit
+foreign effect compact_once from "./ffi_agent.go" "ffiCompactOnce"
 
 /// One entry point: the router returns `Some` for a migrated route and
 /// `None` to fall back to the legacy Go handler.

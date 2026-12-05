@@ -8,6 +8,7 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.Api.SessionBranches as BranchesApi
 import Cathedral.Core.Api.SessionContext as ContextApi
 import Cathedral.Core.Api.SessionFork as ForkApi
+import Cathedral.Core.Api.SessionTurn as TurnApi
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Router as Router
@@ -261,10 +262,11 @@ let handle_by_id daemon request session_id =
   else
     Http.method_not_allowed
 
-messages_handler : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+messages_handler :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{Host.Environment} Option Contract.HttpResponse
 let messages_handler daemon request session_id =
   if request.method == "POST" then
-    None
+    TurnApi.handle daemon request session_id
   else if request.method != "GET" then
     Http.method_not_allowed
   else
