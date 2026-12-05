@@ -3,19 +3,198 @@
 /// yet and the transport falls back to its legacy handler (strangler-fig).
 module Cathedral.Core.Server exposing (handle_http)
 
+import Host
+import Json
 import Cathedral.Contract as Contract
+import Cathedral.Core.Context as Context
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Router as Router
 
 bool_text : Bool -> String
 let bool_text value = if value then "true" else "false"
 
+json : Int -> String -> Option Contract.HttpResponse
+let json status body =
+  Some ({ status = status; content_type = "application/json; charset=utf-8"; body = body })
+
+error_json : Int -> String -> Option Contract.HttpResponse
+let error_json status message = json status "{\"error\":\"\{message}\"}"
+
+method_not_allowed : Option Contract.HttpResponse
+let method_not_allowed =
+  Some ({ status = 405; content_type = "text/plain; charset=utf-8"; body = "method not allowed\n" })
+
+first_non_empty : List (Option String) -> String
+let first_non_empty values =
+  List.fold_left
+    (fun acc value ->
+      if acc != "" then
+        acc
+      else
+        match value with
+        | Some text -> String.trim text
+        | None -> ""
+    )
+    ""
+    values
+
+// ---------------------------------------------------------------------------
+// /api/health
+// ---------------------------------------------------------------------------
+
 health_json : Bool -> String
 let health_json fake = "{\"status\":\"ok\",\"version\":\"0.1.0\",\"fake_llm\":\{bool_text fake}}"
 
-handle_http : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
-let handle_http daemon request =
-  if request.method == "GET" && request.path == "/api/health" then
+handle_health : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle_health daemon request =
+  if request.method == "GET" then json 200 (health_json (Ffi.is_fake daemon)) else None
+
+// ---------------------------------------------------------------------------
+// /api/context/config
+// ---------------------------------------------------------------------------
+
+config_json : Context.ContextConfig -> String
+let config_json config =
+  "{\"limit_tokens\":\{config.limit},\"autocompact_ratio\":\{Float.to_string config.ratio},\"autocompact_enabled\":\{bool_text config.enabled},\"keep_recent_messages\":\{config.keep},\"reserve_tokens\":\{config.reserve},\"env_override\":\{bool_text config.env_override}}"
+
+read_config : Ffi.Daemon ->{Host.Environment} Context.ContextConfig
+let read_config daemon =
+  Context.context_config {
+    setting_limit = Ffi.get_setting daemon "context_limit_tokens"
+    setting_ratio = Ffi.get_setting daemon "autocompact_ratio"
+    setting_enabled = Ffi.get_setting daemon "autocompact_enabled"
+    setting_keep = Ffi.get_setting daemon "compaction_keep_messages"
+    setting_reserve = Ffi.get_setting daemon "compaction_reserve_tokens"
+    env_limit = Host.Environment.env "CATHEDRAL_CONTEXT_LIMIT"
+    env_ratio = Host.Environment.env "CATHEDRAL_AUTOCOMPACT_RATIO"
+    env_enabled = Host.Environment.env "CATHEDRAL_AUTOCOMPACT_ENABLED"
+    env_keep = Host.Environment.env "CATHEDRAL_COMPACT_KEEP_MESSAGES"
+    env_reserve = Host.Environment.env "CATHEDRAL_COMPACTION_RESERVE"
+  }
+
+valid_json : String -> Bool
+let valid_json body =
+  match Json.parse body with
+  | Ok _ -> true
+  | Err _ -> false
+
+decode_context_request : String -> Option Context.ContextConfigRequest
+let decode_context_request body =
+  if valid_json body |> not then
+    None
+  else
     Some
-      ({ status = 200; content_type = "application/json"; body = health_json (Ffi.is_fake daemon) })
+      ({
+        limit_tokens = Option.with_default 0 (Ffi.json_int_field body "limit_tokens")
+        autocompact_ratio = Option.with_default 0.0 (Ffi.json_float_field body "autocompact_ratio")
+        autocompact_enabled =
+          Option.with_default false (Ffi.json_bool_field body "autocompact_enabled")
+        keep_recent_messages = Ffi.json_int_field body "keep_recent_messages"
+        reserve_tokens = Ffi.json_int_field body "reserve_tokens"
+      })
+
+save_settings : Ffi.Daemon -> List (String, String) -> Result String Unit
+let save_settings daemon settings =
+  List.fold_left
+    (fun acc setting ->
+      match acc with
+      | Err message -> Err message
+      | Ok _ ->
+        match setting with
+        | (key, value) -> Ffi.set_setting daemon key value
+    )
+    (Ok ())
+    settings
+
+handle_context_config :
+  Ffi.Daemon -> Contract.HttpRequest ->{Host.Environment} Option Contract.HttpResponse
+let handle_context_config daemon request =
+  if request.method == "GET" then
+    json 200 (config_json (read_config daemon))
+  else if request.method == "POST" || request.method == "PATCH" || request.method == "PUT" then
+    match decode_context_request request.body with
+    | None -> error_json 400 "invalid json"
+    | Some decoded ->
+      match Context.validate_context_request decoded with
+      | Err message -> error_json 400 message
+      | Ok _ ->
+        match save_settings daemon (Context.context_config_settings decoded) with
+        | Err message -> error_json 500 message
+        | Ok _ -> json 200 (config_json (read_config daemon))
+  else
+    method_not_allowed
+
+// ---------------------------------------------------------------------------
+// /api/settings/default-model
+// ---------------------------------------------------------------------------
+
+type alias DefaultModelRequest = { provider : String; model : String }
+  deriving Schema
+
+default_model_json : String -> String -> String
+let default_model_json provider model = "{\"provider\":\"\{provider}\",\"model\":\"\{model}\"}"
+
+read_default_model : Ffi.Daemon -> Router.DefaultModel
+let read_default_model daemon = {
+  provider =
+    first_non_empty [
+      Ffi.get_setting daemon "default_chat_provider",
+      Ffi.get_setting daemon "default_provider",
+    ]
+  model =
+    first_non_empty [
+      Ffi.get_setting daemon "default_chat_model",
+      Ffi.get_setting daemon "default_model",
+    ]
+}
+
+decode_default_model_request : String -> Option Router.DefaultModel
+let decode_default_model_request body =
+  if valid_json body |> not then
+    None
+  else
+    Some
+      ({
+        provider = Option.with_default "" (Ffi.json_string_field body "provider")
+        model = Option.with_default "" (Ffi.json_string_field body "model")
+      })
+
+handle_default_model : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle_default_model daemon request =
+  if request.method == "GET" then
+    match read_default_model daemon with
+    | current -> json 200 (default_model_json current.provider current.model)
+  else if request.method == "POST" then
+    match decode_default_model_request request.body with
+    | None -> error_json 400 "invalid json"
+    | Some decoded ->
+      let normalized = Router.normalize_default_model decoded
+      if normalized.ok |> not then
+        error_json 400 normalized.message
+      else
+        let settings = [
+          ("default_chat_provider", normalized.provider),
+          ("default_chat_model", normalized.model),
+          ("default_provider", normalized.provider),
+          ("default_model", normalized.model),
+        ]
+        match save_settings daemon settings with
+        | Err message -> error_json 500 message
+        | Ok _ -> json 200 (default_model_json normalized.provider normalized.model)
+  else
+    method_not_allowed
+
+// ---------------------------------------------------------------------------
+// Routing
+// ---------------------------------------------------------------------------
+
+handle_http : Ffi.Daemon -> Contract.HttpRequest ->{Host.Environment} Option Contract.HttpResponse
+let handle_http daemon request =
+  if request.path == "/api/health" then
+    handle_health daemon request
+  else if request.path == "/api/context/config" then
+    handle_context_config daemon request
+  else if request.path == "/api/settings/default-model" then
+    handle_default_model daemon request
   else
     None

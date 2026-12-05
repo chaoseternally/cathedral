@@ -1117,3 +1117,20 @@ func ffiOpenStore(_ *flickrt.Fiber, dbPath flickrt.Value) flickrt.Value {
 	}
 	return putHandle(store)
 }
+
+// ffiGetSetting is the thin settings read: host rows in, Option out.
+func ffiGetSetting(_ *flickrt.Fiber, daemonVal, keyVal flickrt.Value) flickrt.Value {
+	value, ok, err := takeDaemon(daemonVal).store.getSetting(flickrt.AsString(keyVal))
+	if err != nil || !ok {
+		return flickrt.None
+	}
+	return flickrt.Some(value)
+}
+
+// ffiSetSetting is the thin settings write: the domain decided the value.
+func ffiSetSetting(_ *flickrt.Fiber, daemonVal, keyVal, valueVal flickrt.Value) flickrt.Value {
+	if err := takeDaemon(daemonVal).store.setSetting(flickrt.AsString(keyVal), flickrt.AsString(valueVal)); err != nil {
+		return flickrt.Err(err.Error())
+	}
+	return flickrt.Ok(flickrt.Unit)
+}

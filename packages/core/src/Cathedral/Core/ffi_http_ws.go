@@ -163,14 +163,39 @@ func flatRecord(keys []string, vals []flickrt.Value) flickrt.Value {
 	return mapRecord{keys: keys, vals: m}
 }
 
+// optionPayload accepts both Option representations the backend emits: the
+// typed OptRef of a specialized return and the erased *Data.
+func optionPayload(v flickrt.Value) (flickrt.Value, bool) {
+	switch option := v.(type) {
+	case flickrt.OptRef:
+		if option.IsNone() {
+			return nil, false
+		}
+		return option.Unwrap(), true
+	case nil:
+		return nil, false
+	}
+	if flickrt.IsNone(v) {
+		return nil, false
+	}
+	return flickrt.UnwrapSome(v), true
+}
+
 func applyFlick(fb *flickrt.Fiber, fn, arg flickrt.Value) flickrt.Value {
+	var result flickrt.Value
 	switch f := fn.(type) {
 	case func(flickrt.Value) flickrt.Value:
-		return f(arg)
+		result = f(arg)
 	case func(*flickrt.Fiber, flickrt.Value) flickrt.Value:
-		return f(fb, arg)
+		result = f(fb, arg)
+	default:
+		panic("cathedral: HTTP router is not a function")
 	}
-	panic("cathedral: HTTP router is not a function")
+	// An effectful router returns a task; run it in the daemon fiber.
+	if task, ok := result.(flickrt.Eff); ok {
+		return task(fb)
+	}
+	return result
 }
 
 // ffiServe is the single transport entry point: every HTTP request goes to
@@ -182,10 +207,8 @@ func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) fl
 
 	fallback := http.NewServeMux()
 	fallback.HandleFunc("/ws", d.hub.handleWS)
-	fallback.HandleFunc("/api/health", d.handleHealth)
 	fallback.HandleFunc("/api/models", d.handleModels)
 	fallback.HandleFunc("/api/settings", d.handleSettings)
-	fallback.HandleFunc("/api/settings/default-model", d.handleDefaultModel)
 	fallback.HandleFunc("/api/settings/terminal-config", d.handleTerminalConfig)
 	fallback.HandleFunc("/api/providers", d.handleProviders)
 	fallback.HandleFunc("/api/providers/", d.handleProviderSubroutes)
@@ -193,7 +216,6 @@ func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) fl
 	fallback.HandleFunc("/api/roles/", d.handleRoleByID)
 	fallback.HandleFunc("/api/sessions", d.handleSessions)
 	fallback.HandleFunc("/api/sessions/", d.handleSessionSubroutes)
-	fallback.HandleFunc("/api/context/config", d.handleContextConfig)
 	fallback.HandleFunc("/api/tools/run", d.handleToolRun)
 	fallback.HandleFunc("/api/approvals", d.handleApprovals)
 	fallback.HandleFunc("/api/approvals/", d.handleApprovalResolve)
@@ -229,6 +251,10 @@ func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) fl
 	}()
 
 	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ws" || strings.HasPrefix(r.URL.Path, "/ws/") {
+			fallback.ServeHTTP(w, r)
+			return
+		}
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		request := flatRecord(
 			[]string{"method", "path", "query", "body"},
@@ -237,13 +263,14 @@ func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) fl
 		reply := make(chan flickrt.Value, 1)
 		jobs <- httpDomainCall{request: request, reply: reply}
 		response := <-reply
-		if flickrt.IsNone(response) {
+		payloadValue, some := optionPayload(response)
+		if !some {
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			r.ContentLength = int64(len(body))
 			fallback.ServeHTTP(w, r)
 			return
 		}
-		payload := flickrt.AsRecord(flickrt.UnwrapSome(response))
+		payload := flickrt.AsRecord(payloadValue)
 		status := flickrt.FieldInt(payload.Get("status"))
 		contentType := flickrt.FieldString(payload.Get("content_type"))
 		if contentType == "" {
@@ -284,4 +311,60 @@ func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) fl
 	}
 	<-shutdownDone
 	return flickrt.Unit
+}
+
+// ffiJSONIntField reads one optional integer from a JSON object body.
+func ffiJSONIntField(_ *flickrt.Fiber, bodyVal, keyVal flickrt.Value) flickrt.Value {
+	var body map[string]any
+	if err := json.Unmarshal([]byte(flickrt.AsString(bodyVal)), &body); err != nil {
+		return flickrt.None
+	}
+	raw, ok := body[flickrt.AsString(keyVal)]
+	if !ok {
+		return flickrt.None
+	}
+	number, ok := raw.(float64)
+	if !ok {
+		return flickrt.None
+	}
+	return flickrt.Some(int32(number))
+}
+
+func jsonField(bodyVal, keyVal flickrt.Value) (any, bool) {
+	var body map[string]any
+	if err := json.Unmarshal([]byte(flickrt.AsString(bodyVal)), &body); err != nil {
+		return nil, false
+	}
+	value, ok := body[flickrt.AsString(keyVal)]
+	return value, ok
+}
+
+// ffiJSONFloatField reads one optional float from a JSON object body.
+func ffiJSONFloatField(_ *flickrt.Fiber, bodyVal, keyVal flickrt.Value) flickrt.Value {
+	value, ok := jsonField(bodyVal, keyVal)
+	number, isNumber := value.(float64)
+	if !ok || !isNumber {
+		return flickrt.None
+	}
+	return flickrt.Some(number)
+}
+
+// ffiJSONBoolField reads one optional boolean from a JSON object body.
+func ffiJSONBoolField(_ *flickrt.Fiber, bodyVal, keyVal flickrt.Value) flickrt.Value {
+	value, ok := jsonField(bodyVal, keyVal)
+	flag, isBool := value.(bool)
+	if !ok || !isBool {
+		return flickrt.None
+	}
+	return flickrt.Some(flag)
+}
+
+// ffiJSONStringField reads one optional string from a JSON object body.
+func ffiJSONStringField(_ *flickrt.Fiber, bodyVal, keyVal flickrt.Value) flickrt.Value {
+	value, ok := jsonField(bodyVal, keyVal)
+	text, isString := value.(string)
+	if !ok || !isString {
+		return flickrt.None
+	}
+	return flickrt.Some(text)
 }

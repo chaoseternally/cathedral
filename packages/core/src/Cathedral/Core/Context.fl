@@ -127,3 +127,167 @@ let plan_acp_watermark ids watermark =
 compaction_reduces : Bool -> Int -> Int -> Bool
 let compaction_reduces blank previous_tokens candidate_tokens =
   if blank then false else (candidate_tokens < previous_tokens)
+
+/// The raw settings and environment the transport hands to the config rules.
+type alias ContextConfigInput = {
+  setting_limit : Option String
+  setting_ratio : Option String
+  setting_enabled : Option String
+  setting_keep : Option String
+  setting_reserve : Option String
+  env_limit : Option String
+  env_ratio : Option String
+  env_enabled : Option String
+  env_keep : Option String
+  env_reserve : Option String
+}
+
+type alias ContextConfig = {
+  limit : Int
+  ratio : Float
+  enabled : Bool
+  keep : Int
+  reserve : Int
+  env_override : Bool
+}
+
+default_limit : Int
+let default_limit = 128000
+
+default_ratio : Float
+let default_ratio = 0.8
+
+default_keep : Int
+let default_keep = 6
+
+default_reserve : Int
+let default_reserve = 1024
+
+parse_int : Option String -> Option Int
+let parse_int raw =
+  match raw with
+  | None -> None
+  | Some text -> Int.parse (String.trim text)
+
+parse_float : Option String -> Option Float
+let parse_float raw =
+  match raw with
+  | None -> None
+  | Some text -> Float.parse (String.trim text)
+
+parse_bool : Option String -> Option Bool
+let parse_bool raw =
+  match raw with
+  | None -> None
+  | Some text ->
+    let value = String.to_lower (String.trim text)
+    if value == "1" || value == "true" then
+      Some true
+    else if value == "0" || value == "false" then
+      Some false
+    else
+      None
+
+env_present : Option String -> Bool
+let env_present raw =
+  match raw with
+  | None -> false
+  | Some text -> String.trim text != ""
+
+limit_of : Option String -> Option String -> Int
+let limit_of setting env =
+  let base =
+    match parse_int setting with
+    | Some n -> if n > 0 then n else default_limit
+    | None -> default_limit
+  match parse_int env with
+  | Some n -> if n > 0 then n else base
+  | None -> base
+
+ratio_of : Option String -> Option String -> Float
+let ratio_of setting env =
+  let base =
+    match parse_float setting with
+    | Some f -> if f > 0.0 && f <= 1.0 then f else default_ratio
+    | None -> default_ratio
+  match parse_float env with
+  | Some f -> if f > 0.0 && f <= 1.0 then f else base
+  | None -> base
+
+enabled_of : Option String -> Option String -> Bool
+let enabled_of setting env =
+  match parse_bool env with
+  | Some value -> value
+  | None -> Option.with_default true (parse_bool setting)
+
+keep_of : Option String -> Option String -> Int
+let keep_of setting env =
+  let base =
+    match parse_int setting with
+    | Some n -> if n >= 2 && n <= 40 then n else default_keep
+    | None -> default_keep
+  let value = Option.with_default base (parse_int env)
+  if value < 2 then 2 else if value > 40 then 40 else value
+
+reserve_of : Option String -> Option String -> Int
+let reserve_of setting env =
+  let base =
+    match parse_int setting with
+    | Some n -> if n >= 0 && n <= 1000000 then n else default_reserve
+    | None -> default_reserve
+  match parse_int env with
+  | Some n -> if n >= 0 && n <= 1000000 then n else base
+  | None -> base
+
+context_config : ContextConfigInput -> ContextConfig
+let context_config input =
+  ({
+    limit = limit_of input.setting_limit input.env_limit
+    ratio = ratio_of input.setting_ratio input.env_ratio
+    enabled = enabled_of input.setting_enabled input.env_enabled
+    keep = keep_of input.setting_keep input.env_keep
+    reserve = reserve_of input.setting_reserve input.env_reserve
+    env_override =
+      env_present input.env_limit
+        || env_present input.env_ratio
+        || env_present input.env_enabled
+        || env_present input.env_keep
+        || env_present input.env_reserve
+  })
+
+/// The POST body of /api/context/config.
+type alias ContextConfigRequest = {
+  limit_tokens : Int
+  autocompact_ratio : Float
+  autocompact_enabled : Bool
+  keep_recent_messages : Option Int
+  reserve_tokens : Option Int
+} deriving Schema
+
+validate_context_request : ContextConfigRequest -> Result String Unit
+let validate_context_request request =
+  if request.limit_tokens < 1000 || request.limit_tokens > 2000000 then
+    Err "limit_tokens must be between 1000 and 2000000"
+  else if request.autocompact_ratio <= 0.0 || request.autocompact_ratio > 1.0 then
+    Err "autocompact_ratio must be in (0, 1]"
+  else
+    match request.keep_recent_messages with
+    | Some keep ->
+      if keep < 2 || keep > 40 then Err "keep_recent_messages must be between 2 and 40" else Ok ()
+    | None -> Ok ()
+
+/// The settings rows a valid request writes. Optional fields are absent.
+context_config_settings : ContextConfigRequest -> List (String, String)
+let context_config_settings request =
+  let base = [
+    ("context_limit_tokens", "\{request.limit_tokens}"),
+    ("autocompact_ratio", Float.to_string request.autocompact_ratio),
+    ("autocompact_enabled", if request.autocompact_enabled then "1" else "0"),
+  ]
+  let with_keep =
+    match request.keep_recent_messages with
+    | Some keep -> List.append base [("compaction_keep_messages", "\{keep}")]
+    | None -> base
+  match request.reserve_tokens with
+  | Some reserve -> List.append with_keep [("compaction_reserve_tokens", "\{reserve}")]
+  | None -> with_keep

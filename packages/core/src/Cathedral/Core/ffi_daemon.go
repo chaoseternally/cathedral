@@ -144,14 +144,6 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-func (d *cathedralDaemon) handleHealth(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":   "ok",
-		"version":  "0.1.0",
-		"fake_llm": d.fakeLLM,
-	})
-}
-
 func (d *cathedralDaemon) handleProviders(w http.ResponseWriter, r *http.Request) {
 	settings, _ := d.store.getSettings()
 	_, agyErr := exec.LookPath("agy")
@@ -1491,67 +1483,6 @@ func (d *cathedralDaemon) currentCompactionConfig() compactionConfig {
 		KeepRecentMessages: d.compactKeepMessages(),
 		ReserveTokens:      d.compactReserveTokens(),
 		EnvOverride:        envOverride,
-	}
-}
-
-func (d *cathedralDaemon) handleContextConfig(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		writeJSON(w, http.StatusOK, d.currentCompactionConfig())
-
-	case http.MethodPost, http.MethodPatch, http.MethodPut:
-		var req struct {
-			LimitTokens        int     `json:"limit_tokens"`
-			AutoCompactRatio   float64 `json:"autocompact_ratio"`
-			AutoCompactEnabled bool    `json:"autocompact_enabled"`
-			KeepRecentMessages *int    `json:"keep_recent_messages"`
-			ReserveTokens      *int    `json:"reserve_tokens"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
-			return
-		}
-		if req.LimitTokens < 1000 || req.LimitTokens > 2_000_000 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "limit_tokens must be between 1000 and 2000000"})
-			return
-		}
-		if req.AutoCompactRatio <= 0 || req.AutoCompactRatio > 1 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "autocompact_ratio must be in (0, 1]"})
-			return
-		}
-		if req.KeepRecentMessages != nil && (*req.KeepRecentMessages < 2 || *req.KeepRecentMessages > 40) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "keep_recent_messages must be between 2 and 40"})
-			return
-		}
-		if req.ReserveTokens != nil && (*req.ReserveTokens < 0 || *req.ReserveTokens > 1_000_000) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "reserve_tokens must be between 0 and 1000000"})
-			return
-		}
-		enabled := "0"
-		if req.AutoCompactEnabled {
-			enabled = "1"
-		}
-		values := map[string]string{
-			settingContextLimit:       strconv.Itoa(req.LimitTokens),
-			settingAutoCompactRatio:   strconv.FormatFloat(req.AutoCompactRatio, 'f', -1, 64),
-			settingAutoCompactEnabled: enabled,
-		}
-		if req.KeepRecentMessages != nil {
-			values[settingCompactKeep] = strconv.Itoa(*req.KeepRecentMessages)
-		}
-		if req.ReserveTokens != nil {
-			values[settingCompactReserve] = strconv.Itoa(*req.ReserveTokens)
-		}
-		for key, val := range values {
-			if err := d.store.setSetting(key, val); err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-				return
-			}
-		}
-		writeJSON(w, http.StatusOK, d.currentCompactionConfig())
-
-	default:
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
 
@@ -2974,54 +2905,6 @@ func (d *cathedralDaemon) handleSettings(w http.ResponseWriter, r *http.Request)
 	}
 	d.invalidateModelCache()
 	writeJSON(w, http.StatusOK, map[string]string{"saved": req.Key})
-}
-
-// handleDefaultModel reads and stores the model applied to newly created chats.
-// The value lives in the settings table (default_chat_provider / default_chat_model) so it
-// survives restarts and travels with the Export / Import bundle.
-func (d *cathedralDaemon) handleDefaultModel(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		settings, _ := d.store.getSettings()
-		writeJSON(w, http.StatusOK, map[string]string{
-			"provider": firstNonEmpty(settings["default_chat_provider"], settings["default_provider"]),
-			"model":    firstNonEmpty(settings["default_chat_model"], settings["default_model"]),
-		})
-
-	case http.MethodPost:
-		var req struct {
-			Provider string `json:"provider"`
-			Model    string `json:"model"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
-			return
-		}
-		provider := strings.TrimSpace(req.Provider)
-		model := strings.TrimSpace(req.Model)
-		if model != "" && provider == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "provider is required when model is set"})
-			return
-		}
-		if model == "" {
-			provider = ""
-		}
-		if err := d.store.setSetting("default_chat_provider", provider); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		if err := d.store.setSetting("default_chat_model", model); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		// Keep the pre-spec keys in sync for older clients and exported bundles.
-		_ = d.store.setSetting("default_provider", provider)
-		_ = d.store.setSetting("default_model", model)
-		writeJSON(w, http.StatusOK, map[string]string{"provider": provider, "model": model})
-
-	default:
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-	}
 }
 
 // ffiCreateDaemon is the FFI entry point: it builds the in-memory daemon

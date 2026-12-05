@@ -6,6 +6,7 @@
 /// while Flick owns startup order, teardown and, in later stages, domain rules.
 module Cathedral.Core.Ffi exposing (..)
 
+import Host
 import Cathedral.Contract as Contract
 
 /// Open SQLite store, including schema migrations and secret encryption.
@@ -30,9 +31,34 @@ foreign effect warm_models from "./ffi_llm.go" "ffiWarmModels"
 is_fake : Daemon -> Bool
 foreign effect is_fake from "./ffi_daemon.go" "ffiIsFake"
 
+/// Raw settings rows; the domain rules that interpret them live in Flick.
+get_setting : Daemon -> String -> Option String
+foreign effect get_setting from "./ffi_sqlite.go" "ffiGetSetting"
+
+set_setting : Daemon -> String -> String -> Result String Unit
+foreign effect set_setting from "./ffi_sqlite.go" "ffiSetSetting"
+
+/// A thin JSON accessor for optional request fields; schema decoding covers
+/// the required shape, this reads what may be absent.
+json_int_field : String -> String -> Option Int
+foreign effect json_int_field from "./ffi_http_ws.go" "ffiJSONIntField"
+
+json_float_field : String -> String -> Option Float
+foreign effect json_float_field from "./ffi_http_ws.go" "ffiJSONFloatField"
+
+json_bool_field : String -> String -> Option Bool
+foreign effect json_bool_field from "./ffi_http_ws.go" "ffiJSONBoolField"
+
+json_string_field : String -> String -> Option String
+foreign effect json_string_field from "./ffi_http_ws.go" "ffiJSONStringField"
+
 /// One entry point: the router returns `Some` for a migrated route and
 /// `None` to fall back to the legacy Go handler.
-serve : Daemon -> String -> (Contract.HttpRequest -> Option Contract.HttpResponse) ->{} Unit
+serve :
+  Daemon ->
+  String ->
+  (Contract.HttpRequest ->{Host.Environment} Option Contract.HttpResponse) ->{}
+  Unit
 foreign effect serve from "./ffi_http_ws.go" "ffiServe"
 
 close_acp : Daemon ->{} Unit
