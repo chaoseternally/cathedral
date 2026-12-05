@@ -78,6 +78,38 @@ type alias MessageNode = {
   created_at : String
 } deriving Schema
 
+/// PTY metadata; shell state and output stay in daemon memory.
+untagged type TerminalStatus = TerminalRunning = "running" | TerminalExited = "exited"
+  deriving Eq, Ord, Show, Schema
+
+type alias TerminalInfo = {
+  terminal_id : String
+  project_id : String
+  root : String
+  status : TerminalStatus
+  exit_code : Int
+  cols : Int
+  rows : Int
+  buffered_bytes : Int
+  created_at : String
+} deriving Schema
+
+type alias TerminalList = { terminals : List TerminalInfo }
+  deriving Schema
+
+untagged type TerminalReadyTag = ReadyFrame = "ready"
+  deriving Eq, Ord, Show
+untagged type TerminalResizeTag = ResizeFrame = "resize"
+  deriving Eq, Ord, Show
+untagged type TerminalExitTag = ExitFrame = "exit"
+  deriving Eq, Ord, Show
+
+/// Sent immediately before the single binary snapshot frame (possibly empty).
+type alias TerminalSize = { cols : Int; rows : Int }
+  deriving Schema
+type alias TerminalExit = { code : Int }
+  deriving Schema
+
 /// Structured tool invocation emitted by an LLM during an agentic turn.
 type alias ToolCall = {
   id : String

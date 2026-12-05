@@ -705,9 +705,7 @@ button { cursor: pointer; }
 }
 
 .composer-input:focus,
-.composer-input:focus-visible,
-.term-input-row input:focus,
-.term-input-row input:focus-visible {
+.composer-input:focus-visible {
   outline: none;
 }
 
@@ -954,26 +952,6 @@ button { cursor: pointer; }
 .drop-preview.zone-bottom { inset: 50% 8px 8px 8px; }
 .drop-preview.zone-center { inset: 8px; }
 
-/* Terminal Tab Interactive Input */
-.term-input-row {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  border-top: 1px solid var(--border);
-  background: var(--bg-panel);
-  font-size: 12px;
-}
-
-.term-input-row input {
-  flex: 1;
-  border: none;
-  background: transparent;
-  outline: none;
-  color: var(--text);
-}
-
 /* Full Diff Collapsible File Blocks */
 .full-diff-scroll {
   flex: 1;
@@ -1046,28 +1024,6 @@ button { cursor: pointer; }
 
 body.resizing-x, body.resizing-x * { cursor: col-resize !important; user-select: none !important; }
 body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select: none !important; }
-
-/* ---------- Collapsible Terminal ---------- */
-.term-dock {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  border-top: 1px solid var(--border);
-  background: var(--bg);
-}
-
-.term-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 8px 12px;
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: var(--text-muted);
-}
-
-.t-cmd { color: var(--accent); }
-.t-ok { color: var(--ok); }
 
 /* ---------- Right Pane (Diff / Code / Context / Branches) ---------- */
 .tab-row { display: flex; align-items: center; gap: 3px; }
@@ -1871,3 +1827,53 @@ button.tree-row:hover {
 }
 
 .git-empty .mono { color: var(--text-dim); font-size: 10.5px; word-break: break-all; }
+
+/* ---------- PTY terminal (ghostty-web, lazy loaded) ---------- */
+.terminal-pane {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  background: var(--bg-panel);
+}
+
+.terminal-host {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 4px 0 0 6px;
+  overflow: hidden;
+}
+
+.terminal-host canvas {
+  outline: none;
+}
+
+.terminal-state {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.terminal-state.terminal-exited { color: var(--warn); }
+.terminal-state.terminal-lost { color: var(--err); }
+
+.tb-notice {
+  max-width: 520px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--warn);
+  font-size: 11.5px;
+}

@@ -31,6 +31,7 @@ CATHEDRAL_PORT="0" \
 CATHEDRAL_FAKE_LLM="1" \
 CATHEDRAL_STATIC_DIR="packages/ui/dist" \
 CATHEDRAL_WORKSPACE="." \
+SHELL="/bin/sh" \
   "$BIN" >"$LOGFILE" 2>&1 &
 SERVER_PID=$!
 
@@ -150,6 +151,9 @@ function fail(msg, extra) {
   process.exit(1);
 });
 ' "$HOST"
+
+echo "Verifying PTY terminal lifecycle..."
+node tests/smoke/terminal.mjs "$HOST"
 
 echo "Verifying WebSocket token streaming..."
 WS_URL="${HOST/http:/ws:}/ws"

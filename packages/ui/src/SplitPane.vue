@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue';
 import { renderMarkdown } from './markdown';
+import TerminalPane from './TerminalPane.vue';
 import type { ContextInfo, MessageNode, ModelInfo, PendingApproval, Session, StreamState } from './types';
 
 export interface TabItem {
@@ -9,6 +10,7 @@ export interface TabItem {
   title: string;
   sessionId?: string;
   filePath?: string;
+  terminalId?: string;
 }
 
 export type LayoutNode =
@@ -27,7 +29,6 @@ const props = defineProps<{
   fullDiffText: string;
   selectedModelKey: string;
   models: ModelInfo[];
-  termLines: string[];
   dragTab: { tabId: string; fromPaneId: string } | null;
 }>();
 
@@ -47,13 +48,11 @@ const emit = defineEmits<{
   (e: 'open-code', path: string): void;
   (e: 'open-diff', path: string): void;
   (e: 'open-branches'): void;
-  (e: 'term-cmd', cmd: string): void;
   (e: 'fork-message', sessionId: string, messageId: string): void;
 }>();
 
 const dropZone = ref<'left' | 'right' | 'top' | 'bottom' | 'center' | null>(null);
 const drafts = ref<Record<string, string>>({});
-const termDraft = ref('');
 const collapsedFiles = ref<Record<string, boolean>>({});
 const splitEl = ref<HTMLElement | null>(null);
 const chatScrollEl = ref<HTMLElement | null>(null);
@@ -254,13 +253,6 @@ function submitChat(sessionId: string) {
   emit('send-message', sessionId, val);
 }
 
-function submitTerm() {
-  const val = termDraft.value.trim();
-  if (!val) return;
-  termDraft.value = '';
-  emit('term-cmd', val);
-}
-
 const zoneLabel: Record<string, string> = {
   left: 'Сплит слева',
   right: 'Сплит справа',
@@ -285,7 +277,6 @@ const zoneLabel: Record<string, string> = {
         :full-diff-text="fullDiffText"
         :selected-model-key="selectedModelKey"
         :models="models"
-        :term-lines="termLines"
         :drag-tab="dragTab"
         @select-tab="(p, t) => emit('select-tab', p, t)"
         @close-tab="(p, t) => emit('close-tab', p, t)"
@@ -302,7 +293,6 @@ const zoneLabel: Record<string, string> = {
         @open-code="(f) => emit('open-code', f)"
         @open-diff="(f) => emit('open-diff', f)"
         @open-branches="emit('open-branches')"
-        @term-cmd="(c) => emit('term-cmd', c)"
         @fork-message="(s, m) => emit('fork-message', s, m)"
       />
     </div>
@@ -323,7 +313,6 @@ const zoneLabel: Record<string, string> = {
         :full-diff-text="fullDiffText"
         :selected-model-key="selectedModelKey"
         :models="models"
-        :term-lines="termLines"
         :drag-tab="dragTab"
         @select-tab="(p, t) => emit('select-tab', p, t)"
         @close-tab="(p, t) => emit('close-tab', p, t)"
@@ -340,7 +329,6 @@ const zoneLabel: Record<string, string> = {
         @open-code="(f) => emit('open-code', f)"
         @open-diff="(f) => emit('open-diff', f)"
         @open-branches="emit('open-branches')"
-        @term-cmd="(c) => emit('term-cmd', c)"
         @fork-message="(s, m) => emit('fork-message', s, m)"
       />
     </div>
@@ -644,13 +632,7 @@ const zoneLabel: Record<string, string> = {
 
       <!-- TERMINAL TAB -->
       <template v-else-if="activeTabOf(node)!.kind === 'terminal'">
-        <div class="term-body mono" style="flex:1">
-          <div v-for="(l, i) in termLines" :key="i" :class="{ 't-cmd': l.startsWith('$') }">{{ l }}</div>
-        </div>
-        <div class="term-input-row mono">
-          <span class="t-cmd">$</span>
-          <input v-model="termDraft" type="text" placeholder="терминал (PTY подключится в v0.3)..." @keydown.enter="submitTerm" />
-        </div>
+        <TerminalPane :key="activeTabOf(node)!.id" :terminal-id="activeTabOf(node)!.terminalId || ''" />
       </template>
     </template>
 

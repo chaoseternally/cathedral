@@ -26,6 +26,7 @@ import type {
 
 let seq = 2;
 let termSeq = 1;
+let projectActivation = 0;
 
 const theme = ref<'blooming-dark' | 'fuji-morning' | 'fuji-dusk' | 'obsidian' | 'zen'>('blooming-dark');
 const leftOpen = ref(true);
@@ -85,7 +86,16 @@ const activeBranchSessionId = ref('');
 const fileContents = ref<Record<string, string>>({});
 const fileDiffs = ref<Record<string, string>>({});
 const fullDiffText = ref('');
-const termLines = ref<string[]>(['$ cathedral-daemon connected']);
+const uiNotice = ref('');
+let noticeTimer: number | undefined;
+
+function showNotice(text: string) {
+  uiNotice.value = text;
+  window.clearTimeout(noticeTimer);
+  noticeTimer = window.setTimeout(() => {
+    uiNotice.value = '';
+  }, 5000);
+}
 const renamingId = ref('');
 const renameDraft = ref('');
 const renameInput = ref<HTMLInputElement | HTMLInputElement[] | null>(null);
@@ -273,16 +283,40 @@ function openTab(spec: TabItem) {
   activePaneId.value = pane.id;
 }
 
-function closeTab(paneId: string, tabId: string) {
+async function closeTab(paneId: string, tabId: string) {
   const pane = findLeaf(layoutRoot.value, paneId);
   if (!pane) return;
   const idx = pane.tabs.findIndex((t) => t.id === tabId);
   if (idx === -1) return;
+  const closing = pane.tabs[idx];
+  if (closing.kind !== 'terminal' || !closing.terminalId) {
+    removeTab(pane, idx);
+    return;
+  }
+  const projectId = activeProject.value?.id;
+  try {
+    await api.closeTerminal(closing.terminalId);
+  } catch (err) {
+    showNotice('Не удалось завершить терминал: ' + errorMessage(err));
+    return;
+  }
+  if (activeProject.value?.id !== projectId) return;
+  for (const leaf of collectLeaves(layoutRoot.value)) {
+    const currentIdx = leaf.tabs.findIndex((tab) => tab.id === tabId);
+    if (currentIdx !== -1) {
+      removeTab(leaf, currentIdx);
+      break;
+    }
+  }
+}
+
+function removeTab(pane: Extract<LayoutNode, { type: 'leaf' }>, idx: number) {
+  const tabId = pane.tabs[idx].id;
   pane.tabs.splice(idx, 1);
   const leaves = collectLeaves(layoutRoot.value);
   if (pane.tabs.length === 0) {
     if (leaves.length > 1) {
-      layoutRoot.value = removeLeaf(layoutRoot.value, paneId);
+      layoutRoot.value = removeLeaf(layoutRoot.value, pane.id);
       activePaneId.value = collectLeaves(layoutRoot.value)[0].id;
     } else {
       pane.activeTabId = null;
@@ -454,7 +488,7 @@ async function refreshWorkspaceData() {
   } catch (err) {
     gitChanges.value = [];
     isGitRepo.value = false;
-    termLines.value.push('workspace error: ' + errorMessage(err));
+    showNotice('Ошибка рабочей области: ' + errorMessage(err));
   }
   if (leftTab.value === 'files') {
     ensureTreeIcons();
@@ -483,6 +517,13 @@ async function loadSessionsForLayout() {
 }
 
 async function activateProject(project: Project, opts: { updateUrl?: boolean } = {}) {
+  if (layoutReady && activeProject.value?.id === project.id) {
+    closeProjectPicker();
+    return true;
+  }
+  window.clearTimeout(layoutTimer);
+  if (layoutReady) void persistLayout();
+  const activation = ++projectActivation;
   layoutReady = false;
   activeProject.value = project;
   lastSavedLayout = project.layout_json;
@@ -503,7 +544,9 @@ async function activateProject(project: Project, opts: { updateUrl?: boolean } =
   pickerOpen.value = false;
   pickerError.value = '';
   await nextTick();
+  if (activation !== projectActivation) return false;
   layoutReady = true;
+  void restoreRunningTerminals(project.id, activation).catch(() => {});
   await refreshWorkspaceData();
   await loadSessionsForLayout();
   return Boolean(parsed);
@@ -548,7 +591,7 @@ async function persistLayout() {
   if (raw === lastSavedLayout) return;
   try {
     await api.saveProjectLayout(project.id, raw);
-    lastSavedLayout = raw;
+    if (activeProject.value?.id === project.id) lastSavedLayout = raw;
     project.layout_json = raw;
   } catch {
     // saving layout is best-effort; the next change retries
@@ -1086,9 +1129,37 @@ async function openFullDiffTab() {
   fullDiffText.value = res.diff;
 }
 
-function openTermTab() {
-  const n = termSeq++;
-  openTab({ id: 'term:' + n, kind: 'terminal', title: 'Terminal #' + n });
+function terminalTab(terminalId: string): TabItem {
+  return { id: 'term:' + terminalId, kind: 'terminal', title: 'Terminal #' + termSeq++, terminalId };
+}
+
+async function restoreRunningTerminals(projectId: string, activation: number) {
+  const { terminals } = await api.listTerminals(projectId);
+  if (activation !== projectActivation) return;
+  const leaves = collectLeaves(layoutRoot.value);
+  const pane = findLeaf(layoutRoot.value, activePaneId.value) ?? leaves[0];
+  const existing = new Set(leaves.flatMap((leaf) => leaf.tabs.map((tab) => tab.terminalId)));
+  for (const terminal of terminals) {
+    if (existing.has(terminal.terminal_id)) continue;
+    const tab = terminalTab(terminal.terminal_id);
+    pane.tabs.push(tab);
+    pane.activeTabId ??= tab.id;
+  }
+}
+
+async function openTermTab() {
+  const project = activeProject.value;
+  if (!project) {
+    showNotice('Терминал запускается в корне проекта — выбери проект.');
+    openProjectPicker();
+    return;
+  }
+  try {
+    const term = await api.createTerminal(project.id);
+    if (activeProject.value?.id === project.id) openTab(terminalTab(term.terminal_id));
+  } catch (err) {
+    showNotice('Не удалось запустить терминал: ' + errorMessage(err));
+  }
 }
 
 async function refreshExport() {
@@ -1181,7 +1252,7 @@ onMounted(() => {
   applyTheme(theme.value);
   window.addEventListener('keydown', onKeydown);
   window.addEventListener('click', closeTreeMenu);
-  loadBootstrap().catch((err) => termLines.value.push('bootstrap error: ' + String(err)));
+  loadBootstrap().catch((err) => showNotice('Ошибка загрузки: ' + String(err)));
   stopWS = connectWS((ev) => {
     if (ev.type === 'thinking_delta' && ev.session_id && ev.delta) {
       const cur = streamingBySession.value[ev.session_id] || { active: true, model: ev.model || '', thinking: '', content: '' };
@@ -1245,6 +1316,8 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown);
   window.removeEventListener('click', closeTreeMenu);
+  window.clearTimeout(noticeTimer);
+  window.clearTimeout(layoutTimer);
   stopWS?.();
 });
 
@@ -1340,7 +1413,9 @@ const gridCols = computed(() =>
           {{ activeProject ? activeProject.name : 'Выбрать проект' }}
         </button>
       </div>
-      <div class="tb-center" />
+      <div class="tb-center">
+        <span v-if="uiNotice" class="tb-notice">{{ uiNotice }}</span>
+      </div>
       <div class="tb-right">
         <button type="button" class="btn" style="height:26px;font-size:11.5px" @click="openBranchesModal">Ветки</button>
         <button type="button" class="btn" style="height:26px;font-size:11.5px" @click="openTermTab">Терминал</button>
@@ -1527,7 +1602,6 @@ const gridCols = computed(() =>
           :full-diff-text="fullDiffText"
           :selected-model-key="selectedModelKey"
           :models="availableModels"
-          :term-lines="termLines"
           :drag-tab="dragTab"
           @select-tab="(p, t) => { const leaf = findLeaf(layoutRoot, p); if (leaf) { leaf.activeTabId = t; activePaneId = p; } }"
           @close-tab="closeTab"
@@ -1544,7 +1618,6 @@ const gridCols = computed(() =>
           @open-code="openCodeTab"
           @open-diff="openDiffTab"
           @open-branches="openBranchesModal"
-          @term-cmd="(c) => termLines.push('$ ' + c)"
           @fork-message="forkMessage"
         />
       </div>

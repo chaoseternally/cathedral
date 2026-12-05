@@ -14,6 +14,8 @@ import type {
   Role,
   Session,
   SkillMeta,
+  TerminalInfo,
+  TerminalList,
   TreeNode,
   WsEvent,
 } from './types';
@@ -168,6 +170,21 @@ export const api = {
     }),
   fsDirs: (path = '') =>
     jsonFetch<FsDirListing>(`/api/fs/dirs${path ? '?path=' + encodeURIComponent(path) : ''}`),
+
+  createTerminal: (projectId: string) =>
+    jsonFetch<TerminalInfo>(`/api/projects/${encodeURIComponent(projectId)}/terminals`, { method: 'POST' }),
+  listTerminals: (projectId: string) =>
+    jsonFetch<TerminalList>(`/api/projects/${encodeURIComponent(projectId)}/terminals`),
+  terminalExists: async (terminalId: string) => {
+    const res = await fetch(`/api/terminals/${encodeURIComponent(terminalId)}`, {
+      method: 'HEAD', signal: AbortSignal.timeout(2000),
+    });
+    return res.status !== 404;
+  },
+  closeTerminal: async (terminalId: string) => {
+    const res = await fetch(`/api/terminals/${encodeURIComponent(terminalId)}`, { method: 'DELETE' });
+    if (!res.ok && res.status !== 404) throw new Error(`${res.status} ${await res.text()}`);
+  },
 };
 
 /** Builds `?project=<id>&<extra>` for project-scoped workspace endpoints. */

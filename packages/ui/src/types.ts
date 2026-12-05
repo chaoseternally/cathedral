@@ -203,3 +203,13 @@ export interface FsDirListing {
   home: string;
   dirs: FsDir[];
 }
+
+import type {
+  TerminalExit as ExitPayload, TerminalExitTag,
+  TerminalSize, TerminalReadyTag, TerminalResizeTag,
+} from '../.flick/contract/Cathedral/Contract.js';
+
+export type { TerminalInfo, TerminalList } from '../.flick/contract/Cathedral/Contract.js';
+export type TerminalReady = TerminalSize & { type: TerminalReadyTag };
+export type TerminalResize = TerminalSize & { type: TerminalResizeTag };
+export type TerminalExit = ExitPayload & { type: TerminalExitTag };

@@ -13,7 +13,7 @@
 
 ## Реализация
 
-- В браузере используем `ghostty-web` вместо `xterm.js` и загружаем его только при открытии терминала. В Go используем `creack/pty` для запуска оболочки и управления размером PTY. Для терминала используем отдельное WebSocket-соединение. [Q:user-92] [Q:user-101] [ARCHITECTURE.md:72](../ARCHITECTURE.md#L72)
+- В браузере используем `ghostty-web` вместо `xterm.js` и загружаем его только при открытии терминала. В Go используем `creack/pty` для запуска оболочки и управления размером PTY. Для терминала используем отдельное WebSocket-соединение. [Q:user-92] [Q:user-101] [ARCHITECTURE.md:71](../../ARCHITECTURE.md#L71)
 
 ## Граничные случаи и лимиты
 
@@ -24,8 +24,8 @@
 
 ## Контракты и состояние
 
-- **HTTP API:** `POST /api/projects/:id/terminals` (создать PTY, вернуть `terminal_id`), `GET /api/projects/:id/terminals` (список живых терминалов проекта), `DELETE /api/terminals/:id` (явное завершение оболочки).
-- **WebSocket:** отдельный канал `/ws/terminals/:id`: бинарные фреймы для raw stdin/stdout, текстовые JSON-фреймы для управляющих команд (`{ type: "resize", cols, rows }`, `{ type: "exit", code }`). При подключении сервер сначала отдаёт текущий снимок ring-buffer.
+- **HTTP API:** `POST /api/projects/:id/terminals` (создать PTY, вернуть `terminal_id`), `GET /api/projects/:id/terminals` (список живых терминалов проекта), `DELETE /api/terminals/:id` (явное завершение оболочки). `HEAD /api/terminals/:id` отличает неизвестный PTY от временного обрыва WS.
+- **WebSocket:** отдельный канал `/ws/terminals/:id`: бинарные фреймы для raw stdin/stdout, текстовые JSON-фреймы для управляющих команд (`{ type: "resize", cols, rows }`, `{ type: "exit", code }`). При подключении сервер отправляет `{ type: "ready", cols, rows }`, затем один бинарный фрейм со снимком ring-buffer (в том числе пустой) и далее новый вывод. Браузер воспроизводит снимок в прежнем размере PTY, затем подгоняет терминал под текущую панель и отправляет `resize`.
 - **Хранилище:** состояние PTY хранится только в памяти демона (в SQLite не сохраняется).
 
 ## Критерии приёмки

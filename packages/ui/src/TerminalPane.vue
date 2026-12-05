@@ -1,0 +1,196 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref } from 'vue';
+import type { FitAddon, Terminal } from 'ghostty-web';
+import { api } from './api';
+import type { TerminalExit, TerminalReady, TerminalResize } from './types';
+
+const props = defineProps<{ terminalId: string }>();
+
+type Status = 'connecting' | 'open' | 'reconnecting' | 'exited' | 'lost' | 'missing' | 'failed';
+
+const hostEl = ref<HTMLDivElement | null>(null);
+const status = ref<Status>('connecting');
+const exitCode = ref<number | null>(null);
+const notice = ref('');
+const encoder = new TextEncoder();
+const RETRY_WINDOW_MS = 60_000;
+let term: Terminal | undefined;
+let fitAddon: FitAddon | undefined;
+let observer: ResizeObserver | undefined;
+let socket: WebSocket | undefined;
+let disposed = false;
+let retryTimer: number | undefined;
+let connectTimer: number | undefined;
+let retryDeadline = 0;
+let retryAttempt = 0;
+
+function palette(el: HTMLElement) {
+  const style = getComputedStyle(el);
+  const read = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
+  return {
+    background: read('--bg-panel', '#0a0b0b'),
+    foreground: read('--text', '#e8e6e3'),
+    cursor: read('--accent', '#95bcb6'),
+    cursorAccent: read('--accent-fg', '#0a0b0b'),
+    selectionBackground: read('--bg-active', '#22282a'),
+  };
+}
+
+function fitToPane() {
+  const size = fitAddon?.proposeDimensions();
+  if (!term || !size) return;
+  if (term.cols !== size.cols || term.rows !== size.rows) term.resize(size.cols, size.rows);
+}
+
+function sendResize() {
+  if (!term || socket?.readyState !== WebSocket.OPEN) return;
+  const frame: TerminalResize = { type: 'resize', cols: term.cols, rows: term.rows };
+  socket.send(JSON.stringify(frame));
+}
+
+function scheduleRetry() {
+  const now = performance.now();
+  if (!retryDeadline) retryDeadline = now + RETRY_WINDOW_MS;
+  const remaining = retryDeadline - now;
+  if (remaining <= 0) {
+    status.value = 'lost';
+    notice.value = 'Соединение потеряно. Если демон не перезапускался, оболочка продолжает работать.';
+    return;
+  }
+  status.value = 'reconnecting';
+  const delay = Math.min(5000, 300 * 2 ** Math.min(retryAttempt++, 4));
+  retryTimer = window.setTimeout(connect, Math.min(delay, remaining));
+}
+
+function connect() {
+  if (disposed || !term) return;
+  const timeout = retryDeadline ? Math.min(5000, retryDeadline - performance.now()) : 5000;
+  if (timeout <= 0) {
+    scheduleRetry();
+    return;
+  }
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${proto}//${location.host}/ws/terminals/${encodeURIComponent(props.terminalId)}`);
+  ws.binaryType = 'arraybuffer';
+  socket = ws;
+  connectTimer = window.setTimeout(() => ws.close(), timeout);
+  let replaying = false;
+
+  ws.onmessage = (event) => {
+    if (socket !== ws || !term) return;
+    if (typeof event.data === 'string') {
+      const msg = JSON.parse(event.data) as TerminalReady | TerminalExit;
+      if (msg.type === 'ready') {
+        // Replay at the old PTY size, then fit to this pane and send its size.
+        replaying = true;
+        term.reset();
+        term.resize(msg.cols, msg.rows);
+      } else if (msg.type === 'exit') {
+        exitCode.value = msg.code;
+        status.value = 'exited';
+      }
+      return;
+    }
+    term.write(new Uint8Array(event.data as ArrayBuffer));
+    if (replaying) {
+      replaying = false;
+      window.clearTimeout(connectTimer);
+      retryAttempt = 0;
+      retryDeadline = 0;
+      // Don't rely on onResize: the fitted dimensions may not have changed.
+      fitToPane();
+      sendResize();
+      status.value = 'open';
+      notice.value = '';
+    }
+  };
+
+  ws.onclose = async () => {
+    if (socket !== ws) return;
+    window.clearTimeout(connectTimer);
+    socket = undefined;
+    if (disposed || status.value === 'exited') return;
+    retryDeadline ||= performance.now() + RETRY_WINDOW_MS;
+    status.value = 'reconnecting';
+    // An unsuccessful upgrade is opaque in browsers. Check if the daemon
+    // still knows the terminal before retrying an ID from a saved layout.
+    const exists = await api.terminalExists(props.terminalId).catch(() => true);
+    if (disposed) return;
+    if (!exists) {
+      status.value = 'missing';
+      notice.value = 'Терминал больше недоступен. Открой новую вкладку терминала.';
+      return;
+    }
+    scheduleRetry();
+  };
+}
+
+function manualReconnect() {
+  retryAttempt = 0;
+  retryDeadline = 0;
+  status.value = 'reconnecting';
+  connect();
+}
+
+onMounted(async () => {
+  if (!props.terminalId) {
+    status.value = 'missing';
+    notice.value = 'Терминал не привязан к проекту.';
+    return;
+  }
+  try {
+    const mod = await import('ghostty-web');
+    await mod.init();
+    const host = hostEl.value;
+    if (disposed || !host) return;
+    term = new mod.Terminal({
+      fontSize: 12.5,
+      fontFamily: '"Geist Mono Variable", "Geist Mono", ui-monospace, monospace',
+      cursorBlink: true,
+      scrollback: 2000,
+      theme: palette(host),
+    });
+    fitAddon = new mod.FitAddon();
+    term.loadAddon(fitAddon);
+    term.open(host);
+    term.onData((data) => {
+      if (status.value === 'open' && socket?.readyState === WebSocket.OPEN) socket.send(encoder.encode(data));
+    });
+    term.onResize(() => {
+      if (status.value === 'open') sendResize();
+    });
+    observer = new ResizeObserver(fitToPane);
+    observer.observe(host);
+    fitToPane();
+    connect();
+  } catch (err) {
+    status.value = 'failed';
+    notice.value = 'Не удалось загрузить ghostty-web: ' + (err instanceof Error ? err.message : String(err));
+  }
+});
+
+onBeforeUnmount(() => {
+  disposed = true;
+  window.clearTimeout(retryTimer);
+  window.clearTimeout(connectTimer);
+  socket?.close();
+  socket = undefined;
+  observer?.disconnect();
+  term?.dispose();
+});
+</script>
+
+<template>
+  <div class="terminal-pane">
+    <div ref="hostEl" class="terminal-host" />
+    <div v-if="status !== 'open'" class="terminal-state" :class="'terminal-' + status">
+      <span v-if="status === 'connecting'">Подключение к терминалу…</span>
+      <span v-else-if="status === 'reconnecting'">Переподключение…</span>
+      <span v-else-if="status === 'exited'">Процесс завершён с кодом {{ exitCode }}</span>
+      <template v-else>
+        <span>{{ notice }}</span>
+        <button v-if="status === 'lost'" type="button" class="btn" @click="manualReconnect">Переподключиться</button>
+      </template>
+    </div>
+  </div>
+</template>
