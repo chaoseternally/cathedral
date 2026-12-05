@@ -110,7 +110,7 @@ function onFork(messageId: string) {
     <ChatMessage
       v-for="message in messages"
       :key="message.id"
-      v-memo="[message.content, message.thinking, message.tool_calls?.length]"
+      v-memo="[message]"
       :message="message"
       @fork="onFork"
     />

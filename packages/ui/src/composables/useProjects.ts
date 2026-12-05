@@ -28,7 +28,10 @@ export interface ProjectsDeps {
     loadFullDiff(): Promise<void>;
   };
   git: { refreshGitStatus(): Promise<void>; reset(): void };
-  terminals: { restoreRunningTerminals(projectId: string, isCurrent: () => boolean): Promise<void> };
+  terminals: {
+    loadTerminalConfig(force?: boolean): Promise<void>;
+    restoreRunningTerminals(projectId: string, isCurrent: () => boolean): Promise<void>;
+  };
 }
 
 const PROJECT_STORAGE_KEY = 'cathedral.project';
@@ -142,6 +145,13 @@ export function useProjects(deps: ProjectsDeps) {
     if (opts.updateUrl !== false) setProjectInUrl(project.id);
     const parsed = parseWorkspaceLayout(project.layout_json);
     if (parsed) {
+      const hasTerminal = collectLeaves(parsed.layout).some((leaf) =>
+        leaf.tabs.some((tab) => tab.kind === 'terminal'),
+      );
+      if (hasTerminal) {
+        await deps.terminals.loadTerminalConfig();
+        if (activation !== projectActivation) return false;
+      }
       deps.layout.restoreLayout(parsed.layout);
       deps.shell.leftOpen.value = parsed.leftOpen;
       deps.shell.leftWidth.value = parsed.leftWidth;

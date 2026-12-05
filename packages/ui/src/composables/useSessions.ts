@@ -1,4 +1,4 @@
-import { onBeforeUnmount, ref, shallowRef } from 'vue';
+import { ref, shallowRef } from 'vue';
 import { api } from '../api';
 import { errorMessage } from '../lib/errors';
 import type { TabItem } from '../layout';
@@ -357,8 +357,6 @@ export function useSessions(deps: SessionsDeps) {
     for (const timer of forecastTimers.values()) window.clearTimeout(timer);
     forecastTimers.clear();
   }
-
-  onBeforeUnmount(dispose);
 
   return {
     sessions,

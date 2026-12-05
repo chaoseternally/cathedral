@@ -8,6 +8,7 @@ const {
   subagentTasks,
   crons,
   loadCrons,
+  refreshSubagentTasks,
   cancelSubagentTask,
   newCronName,
   newCronSched,
@@ -18,6 +19,7 @@ const {
 
 onMounted(() => {
   void loadCrons();
+  void refreshSubagentTasks();
 });
 </script>
 

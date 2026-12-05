@@ -13,7 +13,7 @@ export interface TerminalsDeps {
   activeProject(): Project | null;
   layoutRoot(): LayoutNode;
   activePaneId(): string;
-  openTab(tab: TabItem): void;
+  openTab(tab: TabItem, opts?: { focusOrigin?: Element | null }): void;
 }
 
 /** PTY tabs, their teleport slots and the saved Ghostty appearance. */
@@ -35,6 +35,7 @@ export function useTerminals(deps: TerminalsDeps) {
   const terminalConfigLoading = ref(false);
   const terminalConfigError = ref('');
   let terminalConfigLoaded = false;
+  let terminalConfigInFlight: Promise<void> | null = null;
 
   const terminalConfigOptions = computed<ITerminalOptions>(() => {
     const result = parseTerminalConfig(terminalConfigRaw.value);
@@ -57,17 +58,25 @@ export function useTerminals(deps: TerminalsDeps) {
 
   async function loadTerminalConfig(force = false) {
     if (terminalConfigLoaded && !force) return;
-    terminalConfigLoading.value = true;
-    terminalConfigError.value = '';
-    try {
-      const res = await api.terminalConfig();
-      terminalConfigRaw.value = res.config;
-      terminalConfigLoaded = true;
-    } catch (err) {
-      terminalConfigError.value = 'Не удалось загрузить конфиг терминала: ' + errorMessage(err);
-    } finally {
-      terminalConfigLoading.value = false;
-    }
+    if (terminalConfigInFlight && !force) return terminalConfigInFlight;
+    const req = (async () => {
+      terminalConfigLoading.value = true;
+      terminalConfigError.value = '';
+      try {
+        const res = await api.terminalConfig();
+        terminalConfigRaw.value = res.config;
+        terminalConfigLoaded = true;
+      } catch (err) {
+        terminalConfigError.value = 'Не удалось загрузить конфиг терминала: ' + errorMessage(err);
+      } finally {
+        terminalConfigLoading.value = false;
+      }
+    })();
+    terminalConfigInFlight = req;
+    void req.finally(() => {
+      if (terminalConfigInFlight === req) terminalConfigInFlight = null;
+    });
+    return req;
   }
 
   function onTerminalConfigApplied(config: string) {
@@ -81,7 +90,6 @@ export function useTerminals(deps: TerminalsDeps) {
   }
 
   async function openTermTab() {
-    void loadTerminalConfig();
     const project = deps.activeProject();
     if (!project) {
       deps.showNotice('Терминал запускается в корне проекта — выбери проект.');
@@ -90,10 +98,9 @@ export function useTerminals(deps: TerminalsDeps) {
     }
     const origin = document.activeElement;
     try {
-      const term = await api.createTerminal(project.id);
+      const [term] = await Promise.all([api.createTerminal(project.id), loadTerminalConfig()]);
       if (deps.activeProject()?.id === project.id) {
-        terminalFocus.value = { terminalId: term.terminal_id, origin };
-        deps.openTab(terminalTab(term.terminal_id));
+        deps.openTab(terminalTab(term.terminal_id), { focusOrigin: origin });
       }
     } catch (err) {
       deps.showNotice('Не удалось запустить терминал: ' + errorMessage(err));
@@ -101,7 +108,7 @@ export function useTerminals(deps: TerminalsDeps) {
   }
 
   async function restoreRunningTerminals(projectId: string, isCurrent: () => boolean) {
-    const { terminals } = await api.listTerminals(projectId);
+    const [{ terminals }] = await Promise.all([api.listTerminals(projectId), loadTerminalConfig()]);
     if (!isCurrent()) return;
     const root = deps.layoutRoot();
     const leaves = collectLeaves(root);

@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 export type AppTheme = 'blooming-dark' | 'blooming-light';
 
@@ -96,8 +96,6 @@ export function useUiShell(deps: UiShellDeps) {
   function dispose() {
     finishResize?.();
   }
-
-  onBeforeUnmount(dispose);
 
   return {
     theme,

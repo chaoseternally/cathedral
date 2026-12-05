@@ -53,8 +53,8 @@ export function useFiles(deps: FilesDeps) {
     iconsRequested = true;
     loadTreeIcons().then((manifest) => {
       if (!manifest) return;
-      iconManifest.value = manifest;
       iconCache.clear();
+      iconManifest.value = manifest;
     });
   }
 

@@ -62,18 +62,15 @@ export function useLayout(deps: LayoutDeps) {
     deps.scheduleSave();
   }
 
-  function openTab(spec: TabItem) {
+  function openTab(spec: TabItem, opts?: { focusOrigin?: Element | null }) {
+    const origin = opts && 'focusOrigin' in opts ? (opts.focusOrigin ?? null) : document.activeElement;
     const leaves = collectLeaves(layoutRoot.value);
     for (const pane of leaves) {
       const existing = pane.tabs.find((tab) => tab.id === spec.id);
       if (existing) {
         pane.activeTabId = existing.id;
         activePaneId.value = pane.id;
-        deps.focusTerminal(
-          existing.terminalId
-            ? { terminalId: existing.terminalId, origin: document.activeElement }
-            : undefined,
-        );
+        deps.focusTerminal(existing.terminalId ? { terminalId: existing.terminalId, origin } : undefined);
         deps.scheduleSave();
         return;
       }
@@ -82,9 +79,7 @@ export function useLayout(deps: LayoutDeps) {
     pane.tabs.push(spec);
     pane.activeTabId = spec.id;
     activePaneId.value = pane.id;
-    deps.focusTerminal(
-      spec.terminalId ? { terminalId: spec.terminalId, origin: document.activeElement } : undefined,
-    );
+    deps.focusTerminal(spec.terminalId ? { terminalId: spec.terminalId, origin } : undefined);
     deps.scheduleSave();
   }
 

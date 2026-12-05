@@ -158,7 +158,8 @@ export function createWorkspace() {
     }
     if (e.altKey && e.key.toLowerCase() === 'b') {
       e.preventDefault();
-      sessions.branchesOpen.value = !sessions.branchesOpen.value;
+      if (sessions.branchesOpen.value) sessions.branchesOpen.value = false;
+      else void sessions.openBranchesModal();
     }
   };
 
