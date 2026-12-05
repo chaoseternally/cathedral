@@ -15,6 +15,7 @@ import Cathedral.Core.Api.Approvals as ApprovalsApi
 import Cathedral.Core.Api.Sessions as SessionsApi
 import Cathedral.Core.Api.Tools as ToolsApi
 import Cathedral.Core.Api.Settings as SettingsApi
+import Cathedral.Core.Api.Subagents as SubagentsApi
 import Cathedral.Core.Api.Workspace as WorkspaceApi
 import Cathedral.Core.Ffi as Ffi
 
@@ -31,6 +32,7 @@ let exact_routes = [
   ("/api/projects", ProjectsApi.handle),
   ("/api/approvals", ApprovalsApi.handle_list),
   ("/api/tools/run", ToolsApi.handle),
+  ("/api/subagents", SubagentsApi.handle_collection),
   ("/api/projects/open", ProjectsApi.handle_open),
   ("/api/fs/dirs", FsApi.handle),
   ("/api/workspace/files", WorkspaceApi.handle_files),
@@ -43,6 +45,7 @@ let exact_routes = [
 prefix_routes : List (String, Handler)
 let prefix_routes = [
   ("/api/approvals/", ApprovalsApi.handle_resolve),
+  ("/api/subagents/", SubagentsApi.handle_by_id),
   ("/api/projects/", ProjectsApi.handle_subroute),
   ("/api/roles/", RolesApi.handle_by_id),
 ]

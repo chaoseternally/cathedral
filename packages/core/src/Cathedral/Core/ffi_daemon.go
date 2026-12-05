@@ -1722,22 +1722,9 @@ func (d *cathedralDaemon) spawnSubagentFromTool(ctx context.Context, sessionID, 
 		ErrorText:    "",
 		CreatedAt:    time.Now().UTC().Format(time.RFC3339),
 	}
-	if err := d.store.createSubagentTask(task); err != nil {
+	if err := d.launchSubagent(task); err != nil {
 		return task, err
 	}
-	ctxRun, cancel := context.WithCancel(context.Background())
-	overrides := map[string]string{}
-	for _, override := range snapshot.PolicyOverrides {
-		if override.Effect != "" {
-			overrides[override.Effect] = override.Level
-		}
-	}
-	ctxRun = context.WithValue(ctxRun, subagentContextKey{}, &subagentRuntime{taskID: task.ID, overrides: overrides})
-	d.subagentMu.Lock()
-	d.subagentCancels[task.ID] = cancel
-	d.subagentMu.Unlock()
-	d.hub.broadcast(map[string]any{"type": "subagent_started", "task": task})
-	go d.runSubagentTask(ctxRun, cancel, task)
 	return task, nil
 }
 
@@ -2070,87 +2057,6 @@ func (d *cathedralDaemon) spawnBackgroundJob(kind, title, prompt, roleID string)
 		d.hub.broadcast(map[string]any{"type": "job_updated", "job": job})
 	}()
 	return job
-}
-
-func (d *cathedralDaemon) handleSubagents(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		sessionID := strings.TrimSpace(r.URL.Query().Get("session_id"))
-		var (
-			tasks []subagentTaskRecord
-			err   error
-		)
-		if sessionID != "" {
-			tasks, err = d.store.listSubagentTasks(sessionID)
-		} else {
-			tasks, err = d.store.listAllSubagentTasks(200)
-		}
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
-	case http.MethodPost:
-		var req struct {
-			SessionID string `json:"session_id"`
-			Prompt    string `json:"prompt"`
-			RoleID    string `json:"role_id"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Prompt) == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "prompt is required"})
-			return
-		}
-		if strings.TrimSpace(req.SessionID) == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "session_id is required"})
-			return
-		}
-		task, err := d.spawnSubagentFromTool(r.Context(), req.SessionID, req.RoleID, req.Prompt)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusCreated, task)
-	default:
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-	}
-}
-
-func (d *cathedralDaemon) handleSubagentByID(w http.ResponseWriter, r *http.Request) {
-	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/subagents/"), "/")
-	parts := strings.Split(rest, "/")
-	id := parts[0]
-	if id == "" {
-		http.NotFound(w, r)
-		return
-	}
-	if len(parts) == 2 && parts[1] == "cancel" {
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		task, err := d.store.getSubagentTask(id)
-		if err != nil || task == nil {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "task not found"})
-			return
-		}
-		out, cErr := d.cancelSubagentByID(r.Context(), task.SessionID, id)
-		if cErr != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": cErr.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"cancelled": id, "status": out})
-		return
-	}
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	task, err := d.store.getSubagentTask(id)
-	if err != nil || task == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "task not found"})
-		return
-	}
-	writeJSON(w, http.StatusOK, task)
 }
 
 // ffiCreateDaemon is the FFI entry point: it builds the in-memory daemon

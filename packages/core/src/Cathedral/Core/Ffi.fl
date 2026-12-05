@@ -396,6 +396,32 @@ foreign effect log_tool from "./ffi_sessions.go" "ffiLogTool"
 execute_tool : Daemon -> String -> String -> List String -> String -> String -> ToolRunResult
 foreign effect execute_tool from "./ffi_sessions.go" "ffiExecuteTool"
 
+/// Subagent rows: validation and task shape are Flick; the primitive only
+/// persists and launches the background run.
+type alias SubagentTaskData = {
+  id : String
+  session_id : String
+  role_snapshot : RoleData
+  prompt : String
+  status : String
+  result_text : String
+  error_text : String
+  created_at : String
+  finished_at : String
+} deriving Schema
+
+list_subagent_tasks : Daemon -> String -> Int -> Result String (List SubagentTaskData)
+foreign effect list_subagent_tasks from "./ffi_subagents.go" "ffiListSubagentTasks"
+
+get_subagent_task : Daemon -> String -> Result String SubagentTaskData
+foreign effect get_subagent_task from "./ffi_subagents.go" "ffiGetSubagentTask"
+
+launch_subagent : Daemon -> SubagentTaskData -> Result String SubagentTaskData
+foreign effect launch_subagent from "./ffi_subagents.go" "ffiLaunchSubagent"
+
+cancel_subagent : Daemon -> String -> String -> Result String String
+foreign effect cancel_subagent from "./ffi_subagents.go" "ffiCancelSubagent"
+
 /// One entry point: the router returns `Some` for a migrated route and
 /// `None` to fall back to the legacy Go handler.
 serve :
