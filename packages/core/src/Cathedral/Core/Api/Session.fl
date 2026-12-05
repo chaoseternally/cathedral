@@ -1,0 +1,95 @@
+/// /api/sessions/:id/context and /api/sessions/:id/compact. Route shape and
+/// request parsing live here; the Context Inspector arithmetic is in
+/// Cathedral.Core.Context, and compaction runs on a Go goroutine so this
+/// handler returns without occupying the HTTP worker.
+module Cathedral.Core.Api.Session exposing (handle)
+
+import Host
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Api.Context as ContextApi
+import Cathedral.Core.Context as Context
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+
+type alias CompactStartBody = { status : String; session_id : String }
+  deriving Schema
+
+parse_path : String -> Option (String, String)
+let parse_path path =
+  if String.starts_with "/api/sessions/" path then
+    match
+      String.split "/" (String.slice (String.length "/api/sessions/") (String.length path) path)
+    with
+    | [session_id, action] -> if session_id == "" then None else Some (session_id, action)
+    | _ -> None
+  else
+    None
+
+last_model : List Context.ContextMessage -> String
+let last_model = List.fold_left (if _2.model != "" then _2.model else _1) "" _
+
+target : Context.SessionContextData -> String -> String -> (String, String)
+let target data provider model =
+  if String.trim model != "" then
+    (provider, model)
+  else
+    (data.provider, if data.model != "" then data.model else last_model data.messages)
+
+context_handler :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{Host.Environment} Option Contract.HttpResponse
+let context_handler daemon request session_id =
+  if request.method != "GET" then
+    Http.method_not_allowed
+  else
+    match Ffi.session_context_data daemon session_id with
+    | Err message ->
+      Http.error_response (if message == "session not found" then 404 else 500) message
+    | Ok data ->
+      let params = Http.pairs request.query_pairs
+      let provider = String.trim (Option.with_default "" (Http.param "provider" params))
+      let model = String.trim (Option.with_default "" (Http.param "model" params))
+      let draft = Option.with_default "" (Http.param "draft" params)
+      let (target_provider, target_model) = target data provider model
+      let config = ContextApi.load_config daemon
+      let model_limit = Ffi.model_context_limit daemon target_provider target_model
+      let snapshot =
+        Context.snapshot
+          ({
+            data = data
+            config = config
+            model_limit = model_limit
+            provider = target_provider
+            model = target_model
+            draft = draft
+          })
+      Http.json_response 200 Context.ContextSnapshot.schema snapshot
+
+compact_handler : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let compact_handler daemon request session_id =
+  if request.method != "POST" then
+    Http.method_not_allowed
+  else
+    let fields = Http.pairs (Ffi.json_object request.body)
+    let provider = Option.with_default "" (Http.field Schema.string "provider" fields)
+    let model = Option.with_default "" (Http.field Schema.string "model" fields)
+    match Ffi.start_compaction daemon session_id provider model with
+    | Ok _ ->
+      Http.json_response
+        202
+        CompactStartBody.schema
+        ({ status = "started"; session_id = session_id })
+    | Err message ->
+      Http.error_response (if message == "session not found" then 404 else 409) message
+
+handle : Ffi.Daemon -> Contract.HttpRequest ->{Host.Environment} Option Contract.HttpResponse
+let handle daemon request =
+  match parse_path request.path with
+  | None -> None
+  | Some (session_id, action) ->
+    if action == "context" then
+      context_handler daemon request session_id
+    else if action == "compact" then
+      compact_handler daemon request session_id
+    else
+      None

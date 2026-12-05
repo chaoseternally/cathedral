@@ -8,6 +8,7 @@ module Cathedral.Core.Ffi exposing (..)
 
 import Host
 import Cathedral.Contract as Contract
+import Cathedral.Core.Context as Context
 
 /// Open SQLite store, including schema migrations and secret encryption.
 /// A handle is an opaque string; Go owns the object behind it.
@@ -42,6 +43,23 @@ foreign effect set_setting from "./ffi_sqlite.go" "ffiSetSetting"
 /// generic parse for the tolerant request shape; typing stays in Flick.
 json_object : String -> List String
 foreign effect json_object from "./ffi_http_ws.go" "ffiJSONObject"
+
+/// Raw rows and catalog windows for the Context Inspector; the arithmetic is
+/// pure Flick (`Cathedral.Core.Context.snapshot`).
+session_context_data : Daemon -> String -> Result String Context.SessionContextData
+foreign effect session_context_data from "./ffi_daemon.go" "ffiSessionContextData"
+
+/// The catalog window of a model, cache-first: a stale or missing catalog
+/// returns the cached value and refreshes in the background, so a read of
+/// `/context` never waits on a provider.
+model_context_limit : Daemon -> String -> String -> Int
+foreign effect model_context_limit from "./ffi_daemon.go" "ffiModelContextLimit"
+
+/// Starts a compaction on its own goroutine and returns immediately; progress
+/// arrives as `context_compact_started` / `context_compacted` /
+/// `context_compact_failed` WS events.
+start_compaction : Daemon -> String -> String -> String -> Result String Unit
+foreign effect start_compaction from "./ffi_daemon.go" "ffiStartCompaction"
 
 /// One entry point: the router returns `Some` for a migrated route and
 /// `None` to fall back to the legacy Go handler.

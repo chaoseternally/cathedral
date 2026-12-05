@@ -133,7 +133,7 @@ export const api = {
   }) =>
     jsonFetch<CompactionConfig>('/api/context/config', { method: 'POST', body: JSON.stringify(cfg) }),
   compactSession: (sessionId: string, provider = '', model = '') =>
-    jsonFetch<{ session_id: string; summary: string; covered_through_id: string; compacted_count: number }>(
+    jsonFetch<{ status: string; session_id: string }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/compact`,
       { method: 'POST', body: JSON.stringify({ provider, model }) },
     ),

@@ -1,0 +1,108 @@
+module ContextSnapshotTest
+
+import Cathedral.Core.Context as Context
+import Test exposing (expect, to)
+
+message : String -> String -> String -> Context.ContextMessage
+let message id parent author =
+  ({
+    message_id = id
+    parent_id = parent
+    author = author
+    content = ""
+    model = ""
+    tool_calls = []
+  })
+
+empty_usage : Context.ContextUsage
+let empty_usage = ({ input_tokens = 0; output_tokens = 0; measured_at = "" })
+
+config : Context.ContextConfig
+let config =
+  ({
+    limit = 1000
+    ratio = 0.5
+    enabled = true
+    keep = 2
+    reserve = 100
+    env_override = false
+    env_limit = None
+  })
+
+data : List Context.ContextMessage -> List Context.ContextCompaction -> Context.SessionContextData
+let data messages compactions =
+  ({
+    session_id = "ses"
+    active_head_id = "c"
+    provider = "fake"
+    model = "fake-model"
+    system_prompt = ""
+    messages = messages
+    compactions = compactions
+    usage = empty_usage
+  })
+
+suite "Cathedral.Core.Context branch and snapshot" {
+  test "active_chain walks parents root first" {
+    let all = [message "a" "" "user", message "b" "a" "assistant", message "c" "b" "user"]
+    expect (List.map .message_id (Context.active_chain "c" all)) |> to.equal ["a", "b", "c"]
+  }
+
+  test "an empty head keeps every stored message" {
+    let all = [message "a" "" "user", message "b" "a" "assistant"]
+    expect (List.map .message_id (Context.active_chain "" all)) |> to.equal ["a", "b"]
+  }
+
+  test "compaction_view folds the covered prefix" {
+    let chain = [message "a" "" "user", message "b" "a" "assistant", message "c" "b" "user"]
+    let view = Context.compaction_view chain [{ covered_through_id = "b"; summary = "S" }]
+    expect view.count |> to.equal 2
+    expect view.summary |> to.equal "S"
+  }
+
+  test "snapshot reports the live tail, the model window and the draft" {
+    let chain = [message "a" "" "user", message "b" "a" "assistant", message "c" "b" "user"]
+    let snapshot =
+      Context.snapshot
+        ({
+          data = data chain [{ covered_through_id = "b"; summary = "S" }]
+          config = config
+          model_limit = 9000
+          provider = "fake"
+          model = "fake-model"
+          draft = "1234567890"
+        })
+    expect snapshot.node_count |> to.equal 2
+    expect snapshot.branch_messages |> to.equal 3
+    expect snapshot.compacted_count |> to.equal 2
+    expect snapshot.limit_tokens |> to.equal 9000
+    expect snapshot.limit_source |> to.equal "model"
+    expect snapshot.draft_tokens |> to.equal 3
+    expect snapshot.measured_tokens |> to.equal 0
+  }
+
+  test "an explicit env limit wins and is reported as env" {
+    let limited =
+      ({
+        limit = 1000
+        ratio = 0.5
+        enabled = true
+        keep = 2
+        reserve = 100
+        env_override = true
+        env_limit = Some 500
+      })
+    let snapshot =
+      Context.snapshot
+        ({
+          data = data [] []
+          config = limited
+          model_limit = 9000
+          provider = "fake"
+          model = "fake-model"
+          draft = ""
+        })
+    expect snapshot.limit_tokens |> to.equal 500
+    expect snapshot.limit_source |> to.equal "env"
+  }
+}

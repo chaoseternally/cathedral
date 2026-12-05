@@ -829,15 +829,38 @@ function stop(child) {
       if (!res.ok) throw new Error(p + " -> " + res.status);
       return res.json();
     };
+    const waitCtx = async (sessionId, done) => {
+      for (let i = 0; i < 100; i++) {
+        const ctx = await get("/api/sessions/" + sessionId + "/context");
+        if (done(ctx)) return ctx;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      throw new Error("compaction did not finish in time");
+    };
     await post("/api/settings/default-model", { provider: "fake", model: "fake-default" });
     const sess = await post("/api/sessions", { title: "Incremental Compaction" });
+    const events = [];
+    const ws = new WebSocket(daemon.host.replace("http:", "ws:") + "/ws");
+    ws.onmessage = (event) => {
+      try { events.push(JSON.parse(event.data)); } catch {}
+    };
+    await new Promise((resolve) => { ws.onopen = resolve; });
+    const waitEvent = async (type, sessionId) => {
+      for (let i = 0; i < 100; i++) {
+        if (events.some((event) => event.type === type && event.session_id === sessionId)) return;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      throw new Error("missing WS event " + type);
+    };
     const longText = (i) => "turn " + i + " " + "длинный текст для сжатия ".repeat(12);
     for (let i = 1; i <= 4; i++) {
       await post("/api/sessions/" + sess.id + "/messages", { content: longText(i), model: "fake-default" });
     }
     const first = await post("/api/sessions/" + sess.id + "/compact", {});
-    const ctx1 = await get("/api/sessions/" + sess.id + "/context");
-    if (first.compacted_count !== 6 || ctx1.branch_messages !== 8 || ctx1.compacted_count !== 6 || ctx1.node_count !== 3) {
+    const ctx1 = await waitCtx(sess.id, (ctx) => ctx.compacted_count === 6);
+    await waitEvent("context_compact_started", sess.id);
+    await waitEvent("context_compacted", sess.id);
+    if (first.status !== "started" || ctx1.branch_messages !== 8 || ctx1.compacted_count !== 6 || ctx1.node_count !== 3) {
       throw new Error("first compaction failed: " + JSON.stringify({ first, ctx1 }));
     }
     for (let i = 5; i <= 6; i++) {
@@ -845,10 +868,12 @@ function stop(child) {
     }
     const second = await post("/api/sessions/" + sess.id + "/compact", {});
     const list = await get("/api/sessions/" + sess.id + "/messages");
-    const ctx2 = await get("/api/sessions/" + sess.id + "/context");
+    const ctx2 = await waitCtx(
+      sess.id,
+      (ctx) => ctx.compacted_count === 10 && (ctx.summary || "").includes("Прежняя сводка"),
+    );
     const ok =
-      second.compacted_count === 10 &&
-      second.summary.includes("Прежняя сводка") &&
+      second.status === "started" &&
       list.messages.length === 12 &&
       !list.messages.some((m) => (m.model || "").startsWith("compactor")) &&
       ctx2.branch_messages === 12 &&
@@ -858,7 +883,8 @@ function stop(child) {
     if (!ok) {
       throw new Error("continuation failed: " + JSON.stringify({ second, count: list.messages.length, ctx2 }));
     }
-    console.log("Incremental compaction ok: first covers 6, second continues to 10, 12 feed messages intact");
+    ws.close();
+    console.log("Incremental compaction ok: first covers 6, second continues to 10, 12 feed messages intact, WS started/compacted events seen");
     await stop(daemon.child);
     daemon = null;
     process.exit(0);

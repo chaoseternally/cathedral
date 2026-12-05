@@ -339,6 +339,9 @@ type alias HttpRequest = {
   method : String
   path : String
   query : String
+  /// Decoded query parameters as flat [key, value, …]; the transport owns
+  /// percent-decoding so domain code never parses a raw query string.
+  query_pairs : List String
   body : String
 }
 

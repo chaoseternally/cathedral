@@ -7,6 +7,7 @@ module Cathedral.Core.Http exposing (
   method_not_allowed,
   valid,
   pairs,
+  param,
   field,
   decode,
 )
@@ -74,6 +75,12 @@ let rec pairs_from index flat =
 
 pairs : List String -> List (String, String)
 let pairs flat = pairs_from 0 flat
+
+param : String -> List (String, String) -> Option String
+let param key fields =
+  match List.find (fun (name, _) -> name == key) fields with
+  | Some (_, value) -> Some value
+  | None -> None
 
 field : Schema a -> String -> List (String, String) -> Option a
 let field schema key fields =

@@ -257,9 +257,20 @@ func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) fl
 			return
 		}
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+		// The transport owns query decoding; Flick receives flat pairs.
+		query := r.URL.Query()
+		queryKeys := make([]string, 0, len(query))
+		for key := range query {
+			queryKeys = append(queryKeys, key)
+		}
+		sort.Strings(queryKeys)
+		queryPairs := make([]flickrt.Value, 0, len(queryKeys)*2)
+		for _, key := range queryKeys {
+			queryPairs = append(queryPairs, key, query.Get(key))
+		}
 		request := flatRecord(
-			[]string{"method", "path", "query", "body"},
-			[]flickrt.Value{r.Method, r.URL.Path, r.URL.RawQuery, string(body)},
+			[]string{"method", "path", "query", "query_pairs", "body"},
+			[]flickrt.Value{r.Method, r.URL.Path, r.URL.RawQuery, queryPairs, string(body)},
 		)
 		reply := make(chan flickrt.Value, 1)
 		jobs <- httpDomainCall{request: request, reply: reply}
@@ -319,7 +330,7 @@ func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) fl
 func ffiJSONObject(_ *flickrt.Fiber, bodyVal flickrt.Value) flickrt.Value {
 	var object map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(flickrt.AsString(bodyVal)), &object); err != nil {
-		return []string{}
+		return []flickrt.Value{}
 	}
 	keys := make([]string, 0, len(object))
 	for key := range object {

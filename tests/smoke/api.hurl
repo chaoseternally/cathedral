@@ -243,11 +243,19 @@ jsonpath "$.is_acp" == false
 jsonpath "$.forecast_tokens" > 0
 
 POST {{host}}/api/sessions/{{session_id}}/compact
+HTTP 202
+[Asserts]
+jsonpath "$.status" == "started"
+
+# Compaction runs on a goroutine; poll the inspector until it lands.
+GET {{host}}/api/sessions/{{session_id}}/context
+[Options]
+retry: 100
+retry-interval: 50
 HTTP 200
 [Asserts]
 jsonpath "$.compacted_count" == 2
 jsonpath "$.summary" contains "Сжатие"
-jsonpath "$.covered_through_id" matches "msg_"
 
 GET {{host}}/api/sessions/{{session_id}}/context?draft=1234567890
 HTTP 200

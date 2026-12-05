@@ -99,6 +99,8 @@ type cathedralDaemon struct {
 	subagentCancels  map[string]context.CancelFunc
 	notifyMu         sync.Mutex
 	subagentWaits    map[string]int
+	compactMu        sync.Mutex
+	compacting       map[string]bool
 }
 
 func (d *cathedralDaemon) cancelActiveTurn(sessionID string) (*activeTurn, bool) {
@@ -501,12 +503,6 @@ func (d *cathedralDaemon) handleSessionSubroutes(w http.ResponseWriter, r *http.
 		return
 	case "fork":
 		d.handleSessionFork(w, r, sessionID)
-		return
-	case "context":
-		d.handleSessionContext(w, r, sessionID)
-		return
-	case "compact":
-		d.handleSessionCompact(w, r, sessionID)
 		return
 	case "cancel":
 		d.handleSessionCancel(w, r, sessionID)
@@ -1495,36 +1491,6 @@ func shouldAutoCompact(totalTokens, limitTokens int, ratio float64, messageCount
 	return totalTokens*100 >= limitTokens*ratioPercent
 }
 
-type sessionContextInfo struct {
-	SessionID        string `json:"session_id"`
-	ActiveHeadID     string `json:"active_head_id"`
-	NodeCount        int    `json:"node_count"`
-	BranchMessages   int    `json:"branch_messages"`
-	SystemTokens     int    `json:"system_tokens"`
-	ToolsTokens      int    `json:"tools_tokens"`
-	SummaryTokens    int    `json:"summary_tokens"`
-	HistoryTokens    int    `json:"history_tokens"`
-	EstimatedTokens  int    `json:"estimated_tokens"`
-	MeasuredTokens   int    `json:"measured_tokens"`
-	MeasuredInput    int    `json:"measured_input_tokens"`
-	MeasuredOutput   int    `json:"measured_output_tokens"`
-	MeasuredAt       string `json:"measured_at,omitempty"`
-	CompactedCount   int    `json:"compacted_count"`
-	Summary          string `json:"summary,omitempty"`
-	ReserveTokens    int    `json:"reserve_tokens"`
-	TotalTokens      int    `json:"total_tokens"`
-	LimitTokens      int    `json:"limit_tokens"`
-	LimitSource      string `json:"limit_source"`
-	ModelLimitTokens int    `json:"model_limit_tokens"`
-	Model            string `json:"model"`
-	Provider         string `json:"provider"`
-	IsACP            bool   `json:"is_acp"`
-	DraftTokens      int    `json:"draft_tokens"`
-	ForecastTokens   int    `json:"forecast_tokens"`
-	OverLimit        bool   `json:"over_limit"`
-	AvailableTokens  int    `json:"available_tokens"`
-}
-
 // latestCompactionForChain returns the newest persisted summary whose coverage
 // is a prefix of the given chain, plus the number of messages it covers.
 func (d *cathedralDaemon) latestCompactionForChain(sessionID string, chain []messageRecord) (compactionRecord, int) {
@@ -1585,93 +1551,6 @@ func (d *cathedralDaemon) estimateRequestTokens(sess *sessionRecord, chain []mes
 	return sysTok + 480 + summaryTok + estimateHistoryTokens(tail) +
 		estimateTextTokens(truncateForModel(extraPrompt, modelMessageLimit)) +
 		d.compactReserveTokens()
-}
-
-// sessionModelTarget returns the provider/model whose window bounds a session:
-// the role snapshot, then the model recorded on the newest branch message.
-func sessionModelTarget(sess *sessionRecord, chain []messageRecord) (string, string) {
-	provider, model := sess.Provider, sess.Model
-	if model == "" {
-		for i := len(chain) - 1; i >= 0; i-- {
-			if chain[i].Model != "" {
-				model = chain[i].Model
-				break
-			}
-		}
-	}
-	return provider, model
-}
-
-// computeSessionContext is the single source of truth for the Context
-// Inspector. Measured usage wins for the meter when the provider reported it;
-// the estimate is always exposed separately. The limit comes from the model
-// catalog when the provider publishes a window, else from the settings.
-func (d *cathedralDaemon) computeSessionContext(ctx context.Context, sess *sessionRecord, chain []messageRecord, provider, model, draft string) sessionContextInfo {
-	rec, tail := d.compactionView(sess.ID, chain)
-	sysTok := d.systemTokens()
-	summaryTok := estimateTextTokens(summarySystemSection(rec.Summary))
-	histTok := estimateHistoryTokens(tail)
-	estimated := sysTok + 480 + summaryTok + histTok + d.compactReserveTokens()
-
-	measured := 0
-	measuredInput := 0
-	measuredOutput := 0
-	measuredAt := ""
-	if usage, ok, _ := d.store.getSessionUsage(sess.ID); ok {
-		measuredInput = usage.InputTokens
-		measuredOutput = usage.OutputTokens
-		measured = measuredInput + measuredOutput
-		measuredAt = usage.MeasuredAt
-	}
-	total := estimated
-	if measured > 0 {
-		total = measured
-	}
-	nodeCount := len(tail)
-	if strings.TrimSpace(rec.Summary) != "" {
-		nodeCount++
-	}
-	limit, limitSource, modelLimit := d.resolveContextLimit(ctx, provider, model)
-	isACP := provider == "agy-acp"
-	draftTokens := estimateTextTokens(truncateForModel(draft, modelMessageLimit))
-	forecast := estimated + draftTokens
-	if isACP && measured > 0 {
-		forecast = measured + draftTokens
-	}
-	overLimit := limit > 0 && forecast > limit
-	available := limit - forecast
-	if available < 0 {
-		available = 0
-	}
-	return sessionContextInfo{
-		SessionID:        sess.ID,
-		ActiveHeadID:     sess.ActiveHeadID,
-		NodeCount:        nodeCount,
-		BranchMessages:   len(chain),
-		SystemTokens:     sysTok,
-		ToolsTokens:      480,
-		SummaryTokens:    summaryTok,
-		HistoryTokens:    histTok,
-		EstimatedTokens:  estimated,
-		MeasuredTokens:   measured,
-		MeasuredInput:    measuredInput,
-		MeasuredOutput:   measuredOutput,
-		MeasuredAt:       measuredAt,
-		CompactedCount:   len(chain) - len(tail),
-		Summary:          rec.Summary,
-		ReserveTokens:    d.compactReserveTokens(),
-		TotalTokens:      total,
-		LimitTokens:      limit,
-		LimitSource:      limitSource,
-		ModelLimitTokens: modelLimit,
-		Model:            model,
-		Provider:         provider,
-		IsACP:            isACP,
-		DraftTokens:      draftTokens,
-		ForecastTokens:   forecast,
-		OverLimit:        overLimit,
-		AvailableTokens:  available,
-	}
 }
 
 func (d *cathedralDaemon) handleSessionFork(w http.ResponseWriter, r *http.Request, sessionID string) {
@@ -1752,22 +1631,6 @@ func (d *cathedralDaemon) handleSessionFork(w http.ResponseWriter, r *http.Reque
 		"session":  forked,
 		"messages": cloned,
 	})
-}
-
-func (d *cathedralDaemon) handleSessionContext(w http.ResponseWriter, r *http.Request, sessionID string) {
-	sess, err := d.store.getSession(sessionID)
-	if err != nil || sess == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
-		return
-	}
-	chain := d.activeBranchMessages(sessionID, sess.ActiveHeadID)
-	provider := strings.TrimSpace(r.URL.Query().Get("provider"))
-	model := strings.TrimSpace(r.URL.Query().Get("model"))
-	if model == "" {
-		provider, model = sessionModelTarget(sess, chain)
-	}
-	draft := r.URL.Query().Get("draft")
-	writeJSON(w, http.StatusOK, d.computeSessionContext(r.Context(), sess, chain, provider, model, draft))
 }
 
 const compactionInstructions = `Ты сжимаешь начало разговора пользователя с ИИ-агентом, чтобы агент продолжил работу без потери важного.
@@ -2124,36 +1987,6 @@ func compactionReduces(previous string, chunk []messageRecord, candidate string)
 	before := estimateTextTokens(previous) + estimateHistoryTokens(chunk)
 	after := estimateTextTokens(candidate)
 	return after < before
-}
-
-func (d *cathedralDaemon) handleSessionCompact(w http.ResponseWriter, r *http.Request, sessionID string) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	sess, err := d.store.getSession(sessionID)
-	if err != nil || sess == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
-		return
-	}
-	var req struct {
-		Provider string `json:"provider"`
-		Model    string `json:"model"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
-	provider := firstNonEmpty(req.Provider, sess.Provider)
-	model := firstNonEmpty(req.Model, sess.Model)
-	rec, count, err := d.compactSessionBranch(r.Context(), sess, provider, model, false)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"session_id":         sessionID,
-		"compacted_count":    count,
-		"summary":            rec.Summary,
-		"covered_through_id": rec.CoveredThroughID,
-	})
 }
 
 // ============================================================================
@@ -2964,4 +2797,145 @@ func takeDaemon(value flickrt.Value) *cathedralDaemon {
 		panic("cathedral: unknown daemon handle")
 	}
 	return raw.(*cathedralDaemon)
+}
+
+// ffiSessionContextData returns the raw context inputs; the forecast and
+// budget arithmetic live in Cathedral.Core.Context.
+func ffiSessionContextData(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	sessionID := flickrt.AsString(sessionVal)
+	sess, err := d.store.getSession(sessionID)
+	if err != nil {
+		return flickrt.Err(err.Error())
+	}
+	if sess == nil {
+		return flickrt.Err("session not found")
+	}
+	all, err := d.store.listMessages(sessionID)
+	if err != nil {
+		return flickrt.Err(err.Error())
+	}
+	compactions, err := d.store.listCompactions(sessionID)
+	if err != nil {
+		return flickrt.Err(err.Error())
+	}
+	usage, _, err := d.store.getSessionUsage(sessionID)
+	if err != nil {
+		return flickrt.Err(err.Error())
+	}
+	settings, _ := d.store.getSettings()
+	systemPrompt := firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"])
+
+	messages := make([]flickrt.Value, 0, len(all))
+	for _, message := range all {
+		calls := make([]flickrt.Value, 0, len(message.ToolCalls))
+		for _, call := range message.ToolCalls {
+			calls = append(calls, flatRecord(
+				[]string{"arguments", "output"},
+				[]flickrt.Value{call.Arguments, call.Output},
+			))
+		}
+		messages = append(messages, flatRecord(
+			[]string{"message_id", "parent_id", "author", "content", "model", "tool_calls"},
+			[]flickrt.Value{message.ID, message.ParentID, message.Author, message.Content, message.Model, calls},
+		))
+	}
+	compactRecords := make([]flickrt.Value, 0, len(compactions))
+	for _, record := range compactions {
+		compactRecords = append(compactRecords, flatRecord(
+			[]string{"covered_through_id", "summary"},
+			[]flickrt.Value{record.CoveredThroughID, record.Summary},
+		))
+	}
+	usageRecord := flatRecord(
+		[]string{"input_tokens", "output_tokens", "measured_at"},
+		[]flickrt.Value{int32(usage.InputTokens), int32(usage.OutputTokens), usage.MeasuredAt},
+	)
+	data := flatRecord(
+		[]string{"session_id", "active_head_id", "provider", "model", "system_prompt", "messages", "compactions", "usage"},
+		[]flickrt.Value{sess.ID, sess.ActiveHeadID, sess.Provider, sess.Model, systemPrompt, messages, compactRecords, usageRecord},
+	)
+	return flickrt.Ok(data)
+}
+
+// ffiModelContextLimit is cache-first: a read of `/context` must not stall the
+// single HTTP worker on a provider call. A stale catalog refreshes in the
+// background and the next request sees it.
+func ffiModelContextLimit(_ *flickrt.Fiber, daemonVal, providerVal, modelVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	provider := strings.TrimSpace(flickrt.AsString(providerVal))
+	model := strings.TrimSpace(flickrt.AsString(modelVal))
+	if model == "" {
+		return int32(0)
+	}
+	if provider == "fake" {
+		if info, ok := d.findCatalogModel(context.Background(), provider, model); ok {
+			return int32(info.ContextLimit)
+		}
+		return int32(0)
+	}
+	d.modelsMu.Lock()
+	limit := 0
+	for _, info := range d.cachedModels {
+		if info.ID == model && (provider == "" || info.Provider == provider) {
+			limit = info.ContextLimit
+			break
+		}
+	}
+	fresh := d.modelCatalogFreshLocked()
+	d.modelsMu.Unlock()
+	if !fresh && provider != "" && d.providerConfigured(provider) {
+		go func() {
+			d.modelsFetchMu.Lock()
+			defer d.modelsFetchMu.Unlock()
+			d.ensureModelCatalog(context.Background())
+		}()
+	}
+	return int32(limit)
+}
+
+// ffiStartCompaction validates the session, starts the compaction goroutine and
+// returns immediately; the HTTP response is 202 and progress streams over WS.
+func ffiStartCompaction(_ *flickrt.Fiber, daemonVal, sessionVal, providerVal, modelVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	sessionID := flickrt.AsString(sessionVal)
+	sess, err := d.store.getSession(sessionID)
+	if err != nil {
+		return flickrt.Err(err.Error())
+	}
+	if sess == nil {
+		return flickrt.Err("session not found")
+	}
+	provider := firstNonEmpty(strings.TrimSpace(flickrt.AsString(providerVal)), sess.Provider)
+	model := firstNonEmpty(strings.TrimSpace(flickrt.AsString(modelVal)), sess.Model)
+
+	d.compactMu.Lock()
+	if d.compacting == nil {
+		d.compacting = map[string]bool{}
+	}
+	if d.compacting[sessionID] {
+		d.compactMu.Unlock()
+		return flickrt.Err("compaction already running")
+	}
+	d.compacting[sessionID] = true
+	d.compactMu.Unlock()
+
+	d.hub.broadcast(map[string]any{"type": "context_compact_started", "session_id": sessionID})
+	go func() {
+		defer func() {
+			d.compactMu.Lock()
+			delete(d.compacting, sessionID)
+			d.compactMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		if _, _, err := d.compactSessionBranch(ctx, sess, provider, model, false); err != nil {
+			d.hub.broadcast(map[string]any{
+				"type":       "context_compact_failed",
+				"session_id": sessionID,
+				"error":      err.Error(),
+			})
+		}
+	}()
+	return flickrt.Ok(flickrt.Unit)
 }

@@ -1140,9 +1140,12 @@ async function openContextTab(sessionId: string) {
 
 async function compactSession(sessionId: string) {
   const { provider, model } = sessionModelOf(sessionId);
-  await api.compactSession(sessionId, provider, model);
-  const [mRes] = await Promise.all([api.listMessages(sessionId), refreshSessionContext(sessionId)]);
-  messagesBySession.value[sessionId] = mRes.messages;
+  try {
+    await api.compactSession(sessionId, provider, model);
+    showNotice('Сжатие запущено — контекст обновится по завершении');
+  } catch (err) {
+    showNotice('Сжатие не запустилось: ' + errorMessage(err));
+  }
 }
 
 async function resolveApproval(id: string, allow: boolean) {
@@ -1813,6 +1816,8 @@ onMounted(() => {
       ev.task
     ) {
       applySubagentTask(ev.task);
+    } else if (ev.type === 'context_compact_failed' && ev.session_id) {
+      showNotice('Сжатие не удалось: ' + (ev.error || 'неизвестная ошибка'));
     } else if (ev.type === 'context_compacted' && ev.session_id) {
       const sessionId = ev.session_id;
       api.listMessages(sessionId)

@@ -7,6 +7,7 @@ import Host
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.Context as ContextApi
 import Cathedral.Core.Api.Health as HealthApi
+import Cathedral.Core.Api.Session as SessionApi
 import Cathedral.Core.Api.Settings as SettingsApi
 import Cathedral.Core.Ffi as Ffi
 
@@ -18,5 +19,7 @@ let handle_http daemon request =
     ContextApi.handle daemon request
   else if request.path == "/api/settings/default-model" then
     SettingsApi.handle daemon request
+  else if String.starts_with "/api/sessions/" request.path then
+    SessionApi.handle daemon request
   else
     None

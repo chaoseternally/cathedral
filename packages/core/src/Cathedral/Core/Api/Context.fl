@@ -1,5 +1,5 @@
 /// /api/context/config: HTTP shape only; the rules live in Cathedral.Core.Context.
-module Cathedral.Core.Api.Context exposing (handle)
+module Cathedral.Core.Api.Context exposing (handle, load_config)
 
 import Host
 import Schema
@@ -30,8 +30,8 @@ let to_body config =
     env_override = config.env_override
   })
 
-read_config : Ffi.Daemon ->{Host.Environment} Context.ContextConfig
-let read_config daemon =
+load_config : Ffi.Daemon ->{Host.Environment} Context.ContextConfig
+let load_config daemon =
   Context.context_config
     ({
       setting_limit = Ffi.get_setting daemon "context_limit_tokens"
@@ -79,7 +79,7 @@ let save_settings daemon settings =
 handle : Ffi.Daemon -> Contract.HttpRequest ->{Host.Environment} Option Contract.HttpResponse
 let handle daemon request =
   if request.method == "GET" then
-    Http.json_response 200 ConfigBody.schema (to_body (read_config daemon))
+    Http.json_response 200 ConfigBody.schema (to_body (load_config daemon))
   else if request.method == "POST" || request.method == "PATCH" || request.method == "PUT" then
     match decode_request request.body with
     | None -> Http.error_response 400 "invalid json"
@@ -89,6 +89,6 @@ let handle daemon request =
       | Ok _ ->
         match save_settings daemon (Context.context_config_settings decoded) with
         | Err message -> Http.error_response 500 message
-        | Ok _ -> Http.json_response 200 ConfigBody.schema (to_body (read_config daemon))
+        | Ok _ -> Http.json_response 200 ConfigBody.schema (to_body (load_config daemon))
   else
     Http.method_not_allowed

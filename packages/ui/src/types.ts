@@ -253,7 +253,7 @@ export interface BackgroundJob {
 }
 
 export interface WsEvent {
-  type: 'connected' | 'thinking_delta' | 'token_delta' | 'turn_done' | 'turn_cancelled' | 'approval_requested' | 'approval_resolved' | 'tool_started' | 'tool_finished' | 'job_updated' | 'context_compacted' | 'subagent_started' | 'subagent_updated' | 'subagent_finished';
+  type: 'connected' | 'thinking_delta' | 'token_delta' | 'turn_done' | 'turn_cancelled' | 'approval_requested' | 'approval_resolved' | 'tool_started' | 'tool_finished' | 'job_updated' | 'context_compact_started' | 'context_compacted' | 'context_compact_failed' | 'subagent_started' | 'subagent_updated' | 'subagent_finished';
   session_id?: string;
   message_id?: string;
   delta?: string;
@@ -263,6 +263,7 @@ export interface WsEvent {
   covered_through_id?: string;
   compacted_count?: number;
   auto?: boolean;
+  error?: string;
   cancelled?: boolean;
   approval?: PendingApproval;
   id?: string;

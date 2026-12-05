@@ -136,7 +136,17 @@ try {
   });
   expect(cfg.status === 200, 'context config for compaction', cfg);
   const comp = await post('/api/sessions/' + sessionId + '/compact', {});
-  expect(comp.status === 200 && comp.body.compacted_count > 0, 'compaction while on managed provider', comp);
+  expect(comp.status === 202 && comp.body.status === 'started', 'compaction starts in the background', comp);
+  let compacted = null;
+  for (let i = 0; i < 100; i++) {
+    const inspected = await j('/api/sessions/' + sessionId + '/context');
+    if (inspected.status === 200 && inspected.body.compacted_count > 0) {
+      compacted = inspected.body;
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  expect(compacted && compacted.compacted_count > 0, 'compaction lands in the context inspector', compacted);
 
   await patch('/api/sessions/' + sessionId, { provider: 'agy-acp', model: 'test-model' });
   const t4 = await post('/api/sessions/' + sessionId + '/messages', { content: 'fourth acp message' });
