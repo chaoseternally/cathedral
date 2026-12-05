@@ -1829,6 +1829,17 @@ button.tree-row:hover {
 .git-empty .mono { color: var(--text-dim); font-size: 10.5px; word-break: break-all; }
 
 /* ---------- PTY terminal (ghostty-web, lazy loaded) ---------- */
+.terminal-slot {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+
+.terminal-parking {
+  display: none;
+}
+
 .terminal-pane {
   position: relative;
   flex: 1;

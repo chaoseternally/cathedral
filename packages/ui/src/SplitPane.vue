@@ -1,9 +1,8 @@
 <script setup lang="ts">
-import { defineAsyncComponent, nextTick, ref, watch } from 'vue';
+import { inject, nextTick, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from 'vue';
 import { renderMarkdown } from './markdown';
+import { terminalSlotsKey } from './terminalSlots';
 import type { ContextInfo, MessageNode, ModelInfo, PendingApproval, Session, StreamState } from './types';
-
-const TerminalPane = defineAsyncComponent(() => import('./TerminalPane.vue'));
 
 export interface TabItem {
   id: string;
@@ -57,6 +56,33 @@ const drafts = ref<Record<string, string>>({});
 const collapsedFiles = ref<Record<string, boolean>>({});
 const splitEl = ref<HTMLElement | null>(null);
 const chatScrollEl = ref<HTMLElement | null>(null);
+const terminalSlots = inject(terminalSlotsKey, null);
+let activeTerminalSlotTabId: string | null = null;
+let activeTerminalSlotEl: HTMLElement | null = null;
+
+function bindTerminalSlot(tabId: string | null, el: Element | ComponentPublicInstance | null) {
+  const host = el instanceof HTMLElement ? el : null;
+  if (host && tabId) {
+    if (activeTerminalSlotTabId && activeTerminalSlotTabId !== tabId && activeTerminalSlotEl) {
+      terminalSlots?.unregister(activeTerminalSlotTabId, activeTerminalSlotEl);
+    }
+    activeTerminalSlotTabId = tabId;
+    activeTerminalSlotEl = host;
+    terminalSlots?.register(tabId, host);
+  } else if (activeTerminalSlotTabId && activeTerminalSlotEl) {
+    terminalSlots?.unregister(activeTerminalSlotTabId, activeTerminalSlotEl);
+    activeTerminalSlotTabId = null;
+    activeTerminalSlotEl = null;
+  }
+}
+
+onBeforeUnmount(() => {
+  if (activeTerminalSlotTabId && activeTerminalSlotEl) {
+    terminalSlots?.unregister(activeTerminalSlotTabId, activeTerminalSlotEl);
+    activeTerminalSlotTabId = null;
+    activeTerminalSlotEl = null;
+  }
+});
 
 watch(
   () => [props.messagesBySession, props.streamingBySession],
@@ -212,10 +238,28 @@ function calcZone(e: DragEvent): 'left' | 'right' | 'top' | 'bottom' | 'center' 
   return dists[0].d < 0.25 ? dists[0].z : 'center';
 }
 
+function onDragStart(e: DragEvent, paneId: string, tabId: string) {
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move';
+    // Firefox requires setData() for HTML5 drag-and-drop to start; a custom
+    // MIME type also prevents dropping tab IDs as text into chat textareas.
+    e.dataTransfer.setData('application/x-cathedral-tab', tabId);
+  }
+  emit('drag-start', paneId, tabId);
+}
+
 function onDragOver(e: DragEvent) {
   if (!props.dragTab) return;
   e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
   dropZone.value = calcZone(e);
+}
+
+function onDragLeave(e: DragEvent) {
+  const current = e.currentTarget as HTMLElement | null;
+  const next = e.relatedTarget as Node | null;
+  if (current && next && current.contains(next)) return;
+  dropZone.value = null;
 }
 
 function onDrop(e: DragEvent, paneId: string) {
@@ -339,7 +383,7 @@ const zoneLabel: Record<string, string> = {
     v-else
     class="editor-pane"
     @dragover="onDragOver"
-    @dragleave="dropZone = null"
+    @dragleave="onDragLeave"
     @drop="(e) => onDrop(e, node.id)"
   >
     <div class="tab-strip">
@@ -350,7 +394,7 @@ const zoneLabel: Record<string, string> = {
         :class="{ active: activeTabOf(node)?.id === t.id }"
         draggable="true"
         @click="emit('select-tab', node.id, t.id)"
-        @dragstart="emit('drag-start', node.id, t.id)"
+        @dragstart="(e) => onDragStart(e, node.id, t.id)"
         @dragend="emit('drag-end')"
       >
         <span>{{ t.title }}</span>
@@ -633,7 +677,11 @@ const zoneLabel: Record<string, string> = {
 
       <!-- TERMINAL TAB -->
       <template v-else-if="activeTabOf(node)!.kind === 'terminal'">
-        <TerminalPane :key="activeTabOf(node)!.id" :terminal-id="activeTabOf(node)!.terminalId || ''" />
+        <div
+          :key="activeTabOf(node)!.id"
+          class="terminal-slot"
+          :ref="(el) => bindTerminalSlot(activeTabOf(node)?.id ?? null, el)"
+        />
       </template>
     </template>
 

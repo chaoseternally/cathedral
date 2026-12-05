@@ -56,6 +56,41 @@ function isValidNode(value: unknown, depth: number): boolean {
   return false;
 }
 
+/** Returns the next unused numeric suffix for layout node IDs (`pN` / `spN`). */
+export function nextLayoutSeq(node: LayoutNode): number {
+  let max = 1;
+  const visit = (n: LayoutNode) => {
+    const m = n.id.match(/(\d+)$/);
+    if (m) max = Math.max(max, Number(m[1]));
+    if (n.type === 'split') {
+      visit(n.a);
+      visit(n.b);
+    }
+  };
+  visit(node);
+  return max + 1;
+}
+
+function dedupeNodeIds(root: LayoutNode): LayoutNode {
+  const seen = new Set<string>();
+  let next = nextLayoutSeq(root);
+  const visit = (n: LayoutNode): LayoutNode => {
+    let id = n.id;
+    if (!id || seen.has(id)) {
+      const prefix = n.type === 'leaf' ? 'p' : 'sp';
+      do {
+        id = prefix + next++;
+      } while (seen.has(id));
+    }
+    seen.add(id);
+    if (n.type === 'leaf') return id === n.id ? n : { ...n, id };
+    const a = visit(n.a);
+    const b = visit(n.b);
+    return id === n.id && a === n.a && b === n.b ? n : { ...n, id, a, b };
+  };
+  return visit(root);
+}
+
 /** Parses a stored layout, returning null when it is absent or malformed. */
 export function parseWorkspaceLayout(raw: string): WorkspaceLayout | null {
   if (!raw.trim()) return null;
@@ -68,6 +103,7 @@ export function parseWorkspaceLayout(raw: string): WorkspaceLayout | null {
   if (!parsed || typeof parsed !== 'object') return null;
   const state = parsed as Partial<WorkspaceLayout>;
   if (!isValidNode(state.layout, 0)) return null;
+  const layout = dedupeNodeIds(state.layout as LayoutNode);
   const leftTab =
     typeof state.leftTab === 'string' && LEFT_TABS[state.leftTab] === true
       ? (state.leftTab as WorkspaceLayout['leftTab'])
@@ -75,7 +111,7 @@ export function parseWorkspaceLayout(raw: string): WorkspaceLayout | null {
   const leftWidth = typeof state.leftWidth === 'number' && state.leftWidth >= 160 && state.leftWidth <= 800 ? Math.round(state.leftWidth) : 245;
   return {
     version: 1,
-    layout: state.layout as LayoutNode,
+    layout,
     activePaneId: typeof state.activePaneId === 'string' ? state.activePaneId : 'p1',
     leftOpen: typeof state.leftOpen === 'boolean' ? state.leftOpen : true,
     leftWidth,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { inject, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { FitAddon, Terminal, init } from 'ghostty-web';
+import { FitAddon, Ghostty, Terminal } from 'ghostty-web';
 import { api } from './api';
 import { terminalFocusKey } from './terminalFocus';
 import { sidebarResizingKey } from './sidebarResize';
@@ -9,7 +9,7 @@ import { mutedTerminalTheme } from './terminalPalette';
 import type { ITerminalOptions } from 'ghostty-web';
 import type { TerminalExit, TerminalReady, TerminalResize } from './types';
 
-const props = defineProps<{ terminalId: string }>();
+const props = withDefaults(defineProps<{ terminalId: string; visible?: boolean }>(), { visible: true });
 
 type Status = 'connecting' | 'open' | 'reconnecting' | 'exited' | 'lost' | 'missing' | 'failed';
 
@@ -33,11 +33,18 @@ let retryAttempt = 0;
 function fitToPane() {
   // Keep the existing canvas while the sidebar moves: resizing the Ghostty
   // grid recreates the canvas backing store and repaints the terminal.
-  if (sidebarResizing?.value) return;
+  // Also skip pre-open resizes: ws.onmessage replays the PTY snapshot and
+  // fits immediately after, avoiding a ~6s ghostty-web WASM resize stall on
+  // freshly allocated 80x24 instances.
+  if (sidebarResizing?.value || status.value !== 'open' || !props.visible) return;
   const size = fitAddon?.proposeDimensions();
   if (!term || !size) return;
   if (term.cols !== size.cols || term.rows !== size.rows) term.resize(size.cols, size.rows);
 }
+
+watch(() => props.visible, (visible) => {
+  if (visible) fitToPane();
+}, { flush: 'post' });
 
 if (sidebarResizing) {
   watch(sidebarResizing, (resizing) => {
@@ -93,22 +100,23 @@ function connect() {
     }
     const data = new Uint8Array(event.data as ArrayBuffer);
     if (!replaySize) {
-      term.write(data);
+      if (data.byteLength > 0) term.write(data);
     } else {
       // Apply the old grid and the snapshot together so a ResizeObserver
       // callback cannot fit the pane between the ready and snapshot frames.
       term.reset();
       term.resize(replaySize.cols, replaySize.rows);
-      term.write(data);
+      // ghostty-web 0.4.0 alloc(0) returns -1, which throws RangeError in Uint8Array.set.
+      if (data.byteLength > 0) term.write(data);
       replaySize = undefined;
       window.clearTimeout(connectTimer);
       retryAttempt = 0;
       retryDeadline = 0;
       // Don't rely on onResize: the fitted dimensions may not have changed.
-      fitToPane();
-      sendResize();
       status.value = 'open';
       notice.value = '';
+      fitToPane();
+      sendResize();
     }
   };
 
@@ -142,8 +150,8 @@ function manualReconnect() {
 const terminalFocus = inject(terminalFocusKey);
 const appearance = inject(terminalAppearanceKey);
 if (terminalFocus) {
-  watch([terminalFocus, status], ([request, state]) => {
-    if (!request || request.terminalId !== props.terminalId || state !== 'open') return;
+  watch([terminalFocus, status, () => props.visible], ([request, state, visible]) => {
+    if (!request || request.terminalId !== props.terminalId || state !== 'open' || !visible) return;
     terminalFocus.value = undefined;
     // Loading the emulator and attaching to the PTY are asynchronous; don't
     // take focus back if the user has since moved to another control.
@@ -158,7 +166,11 @@ onMounted(async () => {
     return;
   }
   try {
-    await init();
+    // Give each terminal its own Ghostty WASM instance so freeing/resetting
+    // one terminal cannot corrupt or stall resize() in another terminal
+    // (ghostty-web 0.4.0 shared-heap resize stall) and closed tabs release
+    // their linear memory back to GC.
+    const ghostty = await Ghostty.load();
     const host = hostEl.value;
     if (disposed || !host) return;
     // Snapshot the provided profile: running shells keep their appearance even
@@ -173,6 +185,7 @@ onMounted(async () => {
       scrollback: 2000,
       ...overrides,
       theme,
+      ghostty,
     });
     fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
@@ -185,7 +198,6 @@ onMounted(async () => {
     });
     observer = new ResizeObserver(fitToPane);
     observer.observe(host);
-    fitToPane();
     connect();
   } catch (err) {
     status.value = 'failed';

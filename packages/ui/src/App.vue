@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, provide, ref, shallowRef, watch } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, provide, reactive, ref, shallowRef, watch } from 'vue';
 import { api, connectWS } from './api';
 import SplitPane, { type LayoutNode, type TabItem } from './SplitPane.vue';
 import TerminalConfigSettings from './TerminalConfigSettings.vue';
 import { parseTerminalConfig, terminalAppearanceKey } from './terminalConfig';
 import type { ITerminalOptions } from 'ghostty-web';
 import { loadTreeIcons, treeIconUrl, type PreparedManifest } from './treeIcons';
-import { parseWorkspaceLayout, serializeWorkspaceLayout } from './projectLayout';
+import { nextLayoutSeq, parseWorkspaceLayout, serializeWorkspaceLayout } from './projectLayout';
 import { terminalFocusKey, type TerminalFocusRequest } from './terminalFocus';
 import { sidebarResizingKey } from './sidebarResize';
+import { terminalSlotsKey } from './terminalSlots';
 import type {
   BackgroundJob,
   CompactionConfig,
@@ -77,8 +78,31 @@ const fsError = ref('');
 let layoutTimer: number | undefined;
 let lastSavedLayout = '';
 let layoutReady = false;
+const TerminalPane = defineAsyncComponent(() => import('./TerminalPane.vue'));
 const terminalFocus = shallowRef<TerminalFocusRequest>();
 provide(terminalFocusKey, terminalFocus);
+const terminalSlotMap = reactive(new Map<string, HTMLElement>());
+provide(terminalSlotsKey, {
+  register(tabId, el) {
+    terminalSlotMap.set(tabId, el);
+  },
+  unregister(tabId, el) {
+    if (terminalSlotMap.get(tabId) === el) terminalSlotMap.delete(tabId);
+  },
+});
+const openTerminalTabs = computed(() => {
+  const seen = new Set<string>();
+  const tabs: TabItem[] = [];
+  for (const leaf of collectLeaves(layoutRoot.value)) {
+    for (const tab of leaf.tabs) {
+      if (tab.kind === 'terminal' && !seen.has(tab.id)) {
+        seen.add(tab.id);
+        tabs.push(tab);
+      }
+    }
+  }
+  return tabs;
+});
 const PROJECT_STORAGE_KEY = 'cathedral.project';
 const messagesBySession = ref<Record<string, MessageNode[]>>({});
 const streamingBySession = ref<Record<string, StreamState>>({});
@@ -286,6 +310,20 @@ function findLeaf(node: LayoutNode, id: string): Extract<LayoutNode, { type: 'le
   return findLeaf(node.a, id) || findLeaf(node.b, id);
 }
 
+function hasNodeId(node: LayoutNode, id: string): boolean {
+  if (node.id === id) return true;
+  if (node.type === 'leaf') return false;
+  return hasNodeId(node.a, id) || hasNodeId(node.b, id);
+}
+
+function nextNodeId(prefix: 'p' | 'sp'): string {
+  let id: string;
+  do {
+    id = prefix + seq++;
+  } while (hasNodeId(layoutRoot.value, id));
+  return id;
+}
+
 function findSplit(node: LayoutNode, id: string): Extract<LayoutNode, { type: 'split' }> | null {
   if (node.type === 'leaf') return null;
   if (node.id === id) return node;
@@ -392,12 +430,12 @@ function onDropTab(targetPaneId: string, zone: 'left' | 'right' | 'top' | 'botto
     targetPane.activeTabId = tab.id;
     activePaneId.value = targetPane.id;
   } else {
-    const newLeaf: LayoutNode = { type: 'leaf', id: 'p' + seq++, activeTabId: tab.id, tabs: [tab] };
+    const newLeaf: LayoutNode = { type: 'leaf', id: nextNodeId('p'), activeTabId: tab.id, tabs: [tab] };
     const dir = zone === 'left' || zone === 'right' ? 'row' : 'col';
     const first = zone === 'left' || zone === 'top' ? newLeaf : targetPane;
     const second = zone === 'left' || zone === 'top' ? targetPane : newLeaf;
     layoutRoot.value = replaceNode(layoutRoot.value, targetPaneId, {
-      type: 'split', id: 'sp' + seq++, dir, ratio: 0.5, a: first, b: second,
+      type: 'split', id: nextNodeId('sp'), dir, ratio: 0.5, a: first, b: second,
     });
     activePaneId.value = newLeaf.id;
   }
@@ -583,6 +621,7 @@ async function activateProject(project: Project, opts: { updateUrl?: boolean } =
   const parsed = parseWorkspaceLayout(project.layout_json);
   if (parsed) {
     layoutRoot.value = parsed.layout;
+    seq = nextLayoutSeq(parsed.layout);
     activePaneId.value = parsed.activePaneId;
     leftOpen.value = parsed.leftOpen;
     leftWidth.value = parsed.leftWidth;
@@ -1690,6 +1729,13 @@ const gridCols = computed(() =>
           @open-branches="openBranchesModal"
           @fork-message="forkMessage"
         />
+        <div class="terminal-parking" aria-hidden="true">
+          <template v-for="tab in openTerminalTabs" :key="tab.id">
+            <Teleport :to="terminalSlotMap.get(tab.id) || 'body'" :disabled="!terminalSlotMap.get(tab.id)">
+              <TerminalPane :terminal-id="tab.terminalId || ''" :visible="Boolean(terminalSlotMap.get(tab.id))" />
+            </Teleport>
+          </template>
+        </div>
       </div>
     </div>
 
