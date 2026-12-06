@@ -1,0 +1,171 @@
+module PluginPortsTest
+
+import Cathedral.Contract as Contract
+import Cathedral.Core.Plugins as Plugins
+import Cathedral.Core.PluginPorts as PluginPorts
+import Test exposing (expect, to)
+
+binding : String -> String -> Int -> Option String -> Contract.PluginPortBinding
+let binding port mode priority tool_name = {
+  port = port
+  mode = mode
+  priority = priority
+  tool_name = tool_name
+}
+
+core : List Contract.PluginPortBinding -> Plugins.CoreManifest
+let core ports = {
+  transport = "stdio-jsonrpc"
+  command = ["x"]
+  timeout_ms = 15000
+  ports = ports
+}
+
+record_with :
+  String ->
+  String ->
+  Bool ->
+  Option String ->
+  List Contract.PluginPortBinding ->
+  Plugins.PluginRecord
+let record_with id source enabled error_text bindings = {
+  info = {
+    id = id
+    name = id
+    version = "1"
+    description = ""
+    api_version = 1
+    source = source
+    enabled = enabled
+    capabilities = ["core_override"]
+    entry_url = None
+    style_urls = []
+    theme_urls = []
+    shell_override = false
+    prompts_dir = None
+    error_text = error_text
+    has_core = true
+    core_status = "stopped"
+    core_ports = bindings
+  }
+  root = "\{id}"
+  core = Some (core bindings)
+}
+
+record : String -> String -> Bool -> List Contract.PluginPortBinding -> Plugins.PluginRecord
+let record id source enabled bindings = record_with id source enabled None bindings
+
+suite "Cathedral.Core.PluginPorts" {
+  test "override prefers priority, then project, then alphabetic id" {
+    let candidates = [
+      record "global-high" "global" true [binding "policy" "override" 9 None],
+      record "zeta" "project" true [binding "policy" "override" 5 None],
+      record "alpha" "project" true [binding "policy" "override" 5 None],
+      record "beta" "global" true [binding "policy" "override" 5 None],
+    ]
+    expect
+      (PluginPorts.resolve_override "policy" candidates
+        |> Option.map .info.id
+        |> Option.with_default "")
+    |> to.equal "global-high"
+    let tied = [
+      record "zeta" "project" true [binding "policy" "override" 5 None],
+      record "alpha" "project" true [binding "policy" "override" 5 None],
+      record "beta" "global" true [binding "policy" "override" 5 None],
+    ]
+    expect
+      (PluginPorts.resolve_override "policy" tied |> Option.map .info.id |> Option.with_default "")
+    |> to.equal "alpha"
+  }
+
+  test "built-in priority zero and disabled or invalid records never win" {
+    let candidates = [
+      record "zero" "project" true [binding "compactor" "override" 0 None],
+      record "disabled" "project" false [binding "compactor" "override" 99 None],
+      record_with "invalid" "project" true (Some "bad core") [
+        binding "compactor" "override" 99 None,
+      ],
+      record "wrapped" "project" true [binding "compactor" "wrap" 99 None],
+    ]
+    expect (PluginPorts.resolve_override "compactor" candidates) |> to.equal None
+    let real = [record "real" "global" true [binding "compactor" "override" 1 None]]
+    expect
+      (PluginPorts.resolve_override "compactor" real
+        |> Option.map .info.id
+        |> Option.with_default "")
+    |> to.equal "real"
+  }
+
+  test "tool:<name> keys target named tools bindings, tools stays port-wide" {
+    let candidates = [
+      record "named" "project" true [binding "tools" "override" 10 (Some "edit")],
+      record "wide" "project" true [binding "tools" "override" 20 None],
+    ]
+    expect
+      (PluginPorts.resolve_override "tool:edit" candidates
+        |> Option.map .info.id
+        |> Option.with_default "")
+    |> to.equal "named"
+    expect
+      (PluginPorts.resolve_override "tools" candidates
+        |> Option.map .info.id
+        |> Option.with_default "")
+    |> to.equal "wide"
+    expect (PluginPorts.resolve_override "tool:shell" candidates) |> to.equal None
+  }
+
+  test "wrap chain orders by priority, then project, then id" {
+    let candidates = [
+      record "global" "global" true [binding "context_builder" "wrap" 1 None],
+      record "project-low" "project" true [binding "context_builder" "wrap" 1 None],
+      record "project-high" "project" true [binding "context_builder" "wrap" 4 None],
+      record "override" "project" true [binding "context_builder" "override" 99 None],
+      record "disabled" "project" false [binding "context_builder" "wrap" 99 None],
+    ]
+    let chain = PluginPorts.resolve_wrap_chain "context_builder" candidates |> List.map .info.id
+    expect chain |> to.equal ["project-high", "project-low", "global"]
+  }
+
+  test "conflicts are per override target and count distinct plugins" {
+    let candidates = [
+      record "a" "project" true [binding "policy" "override" 3 None],
+      record "b" "global" true [binding "policy" "override" 2 None],
+      record "c" "project" true [binding "tools" "override" 5 (Some "edit")],
+      record "d" "project" true [binding "tools" "override" 5 (Some "shell")],
+      record "dupe" "project" true [
+        binding "policy" "override" 1 None,
+        binding "policy" "override" 1 None,
+      ],
+    ]
+    let conflicts = PluginPorts.detect_conflicts candidates
+    expect (List.length conflicts) |> to.equal 1
+    let conflict = List.head conflicts
+    expect (conflict |> Option.map .port |> Option.with_default "") |> to.equal "policy"
+    expect (conflict |> Option.map .winner_id |> Option.with_default "") |> to.equal "a"
+    expect (conflict |> Option.map .plugin_ids |> Option.with_default [])
+    |> to.equal ["a", "b", "dupe"]
+    let same_target =
+      List.append candidates [
+        record "e" "global" true [binding "tools" "override" 6 (Some "edit")],
+      ]
+    let grouped = PluginPorts.detect_conflicts same_target
+    let tools_conflict = List.find (_.port == "tool:edit") grouped
+    expect (tools_conflict |> Option.map .winner_id |> Option.with_default "") |> to.equal "e"
+    expect (tools_conflict |> Option.map .plugin_ids |> Option.with_default [])
+    |> to.equal ["e", "c"]
+    expect (List.any (_.port == "tools") grouped) |> to.equal false
+  }
+
+  test "effect boundary requires the matching declared capability" {
+    expect (PluginPorts.validate_tool_capability ["shell"] "shell" |> Result.is_ok)
+    |> to.equal true
+    expect (PluginPorts.validate_tool_capability ["fs_read"] "shell" |> Result.is_err)
+    |> to.equal true
+    expect (PluginPorts.validate_tool_capability ["shell"] "unknown" |> Result.is_err)
+    |> to.equal true
+    expect
+      (PluginPorts.validate_tool_capability ["core_override"] "core_override"
+        |> Result.is_err)
+    |> to.equal true
+  }
+}

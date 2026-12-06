@@ -15,6 +15,7 @@ import type {
   ModelInfo,
   PendingApproval,
   PluginInfo,
+  PluginPortConflict,
   Project,
   PromptTemplate,
   ProviderStatus,
@@ -173,7 +174,7 @@ export const api = {
   listSkills: () => jsonFetch<{ skills: SkillMeta[] }>('/api/skills'),
 
   listPlugins: (projectId = '') =>
-    jsonFetch<{ plugins: PluginInfo[] }>(
+    jsonFetch<PluginListResponse>(
       `/api/plugins${projectId ? '?project_id=' + encodeURIComponent(projectId) : ''}`,
     ),
   setPluginEnabled: (id: string, enabled: boolean, projectId = '') =>
@@ -287,6 +288,64 @@ export const api = {
     if (!res.ok && res.status !== 404) throw new Error(`${res.status} ${await res.text()}`);
   },
 };
+
+/** `/api/plugins`: discovery plus enabled override conflicts when the daemon reports them. */
+export interface PluginListResponse {
+  plugins: PluginInfo[];
+  /** Absent on older daemons; normalized to `[]` by the loader. */
+  conflicts?: PluginPortConflict[];
+}
+
+/** A path segment that is `.` or `..` is never a valid plugin/project id. */
+function validId(id: string): boolean {
+  return id !== '' && id !== '.' && id !== '..';
+}
+
+/**
+ * Builds a request path for one plugin backend. The daemon proxies
+ * `<base>/api/<path>` to the plugin's own `/api/*` routes: a scoped project
+ * uses `/api/projects/<project>/plugins/<id>/api/...`, the default workspace
+ * keeps `/api/plugins/<id>/api/...`. Leading slashes on `path` are optional
+ * and equivalent. The pathname is validated separately from the query so
+ * dot segments can never rewrite the prefix.
+ */
+export function pluginApiPath(pluginId: string, path: string, projectId = ''): string {
+  if (!validId(pluginId)) throw new Error('plugin id is invalid');
+  if (projectId !== '' && !validId(projectId)) throw new Error('project id is invalid');
+  const queryAt = path.indexOf('?');
+  const rawPath = queryAt === -1 ? path : path.slice(0, queryAt);
+  const query = queryAt === -1 ? '' : path.slice(queryAt);
+  let decodedPath: string;
+  let decodedQuery: string;
+  try {
+    decodedPath = decodeURIComponent(rawPath);
+    decodedQuery = decodeURIComponent(query);
+  } catch {
+    throw new Error('plugin API path is not valid');
+  }
+  if (decodedPath.includes('\\') || decodedPath.includes('\0') || decodedQuery.includes('\\') || decodedQuery.includes('\0')) {
+    throw new Error('plugin API path is not allowed');
+  }
+  const segments = decodedPath.split('/').filter((segment) => segment !== '');
+  if (segments.some((segment) => segment === '.' || segment === '..')) {
+    throw new Error('plugin API path escapes the plugin');
+  }
+  const base = projectId
+    ? `/api/projects/${encodeURIComponent(projectId)}/plugins/${encodeURIComponent(pluginId)}`
+    : `/api/plugins/${encodeURIComponent(pluginId)}`;
+  const suffix = segments.map((segment) => encodeURIComponent(segment)).join('/');
+  return `${base}/api${suffix ? `/${suffix}` : ''}${query}`;
+}
+
+/** Calls a plugin's backend route and returns the raw response for plugin-specific content. */
+export function callPluginApi(
+  pluginId: string,
+  path: string,
+  init?: RequestInit,
+  projectId = '',
+): Promise<Response> {
+  return fetch(pluginApiPath(pluginId, path, projectId), init);
+}
 
 /** Builds `?project=<id>&<extra>` for project-scoped workspace endpoints. */
 function projectQuery(project: string, extra = ''): string {

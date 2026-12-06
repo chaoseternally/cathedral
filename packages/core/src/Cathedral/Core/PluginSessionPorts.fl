@@ -1,0 +1,397 @@
+/// Runtime plugin ports on the session path: context_builder, compactor and
+/// agent_loop. Ordering/selection stays pure; production and Layer.succeed
+/// tests run through the same service seams.
+module Cathedral.Core.PluginSessionPorts exposing (..)
+
+import Codec
+import Json
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Context as Context
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.PluginPorts as PluginPorts
+import Cathedral.Core.PluginRuntime as PluginRuntime
+import Cathedral.Core.Plugins as Plugins
+import Cathedral.Core.SessionTree as SessionTree
+
+type alias ExtraBlock = Contract.PluginContextBlock
+
+// ============================================================================
+// context_builder
+// ============================================================================
+
+type alias ContextBuildRequest = {
+  session_id : String
+  provider : String
+  model : String
+  system_prompt : String
+  summary : String
+  messages : List Ffi.MessageData
+} deriving Schema
+
+type alias ContextBuildResult = {
+  system_prompt : Option String
+  messages : Option (List Ffi.MessageData)
+  extra_blocks : Option (List ExtraBlock)
+} deriving Schema
+
+type alias ResolvedContext = {
+  system_prompt : String
+  messages : List Ffi.MessageData
+  extra_blocks : List ExtraBlock
+  plugin_applied : Bool
+}
+
+service ContextBuilder =
+  build : ContextBuildRequest ->{} Result String ContextBuildResult
+
+service ContextAdapterCall =
+  build : String -> ContextBuildRequest ->{} Result String ContextBuildResult
+
+type alias ContextAdapter = { plugin_id : String }
+
+builtin_context : { build : ContextBuildRequest ->{} Result String ContextBuildResult }
+let builtin_context = {
+  build = fun request ->
+    Ok
+      ({
+        system_prompt =
+          Some (Context.system_prompt_with_summary request.system_prompt request.summary)
+        messages = Some request.messages
+        extra_blocks = Some []
+      })
+}
+
+request_with_result : ContextBuildRequest -> ContextBuildResult -> ContextBuildRequest
+let request_with_result request result = {
+  session_id = request.session_id
+  provider = request.provider
+  model = request.model
+  system_prompt = Option.with_default request.system_prompt result.system_prompt
+  summary = request.summary
+  messages = Option.with_default request.messages result.messages
+}
+
+merge_result : ContextBuildResult -> ContextBuildResult -> ContextBuildResult
+let merge_result previous next = {
+  system_prompt =
+    match next.system_prompt with
+    | Some value -> Some value
+    | None -> previous.system_prompt
+  messages =
+    match next.messages with
+    | Some value -> Some value
+    | None -> previous.messages
+  extra_blocks =
+    match next.extra_blocks with
+    | None -> previous.extra_blocks
+    | Some [] -> previous.extra_blocks
+    | Some value ->
+      match previous.extra_blocks with
+      | None -> Some value
+      | Some base -> Some (List.append base value)
+}
+
+apply_one :
+  ContextBuildRequest ->
+  ContextAdapter ->
+  Result String ContextBuildResult ->{ContextAdapterCall}
+  Result String ContextBuildResult
+let apply_one request adapter current =
+  match current with
+  | Err message -> Err message
+  | Ok result ->
+    ContextAdapterCall.build adapter.plugin_id (request_with_result request result)
+    |> Result.map (merge_result result)
+
+apply_wraps :
+  ContextBuildRequest ->
+  List ContextAdapter ->
+  Result String ContextBuildResult ->{ContextAdapterCall}
+  Result String ContextBuildResult
+let rec apply_wraps request wraps current =
+  match List.head wraps with
+  | None -> current
+  | Some adapter ->
+    let rest = Option.with_default [] (List.tail wraps)
+    apply_wraps request rest (apply_one request adapter current)
+
+apply_context :
+  Option ContextAdapter ->
+  List ContextAdapter ->
+  ContextBuildRequest ->{ContextBuilder, ContextAdapterCall}
+  Result String ContextBuildResult
+let apply_context override wraps request =
+  let base =
+    match override with
+    | Some adapter -> ContextAdapterCall.build adapter.plugin_id request
+    | None -> ContextBuilder.build request
+  apply_wraps request wraps base
+
+resolved_context : ContextBuildRequest -> Bool -> ContextBuildResult -> ResolvedContext
+let resolved_context request plugin_applied result = {
+  system_prompt = Option.with_default request.system_prompt result.system_prompt
+  messages = Option.with_default request.messages result.messages
+  extra_blocks = Option.with_default [] result.extra_blocks
+  plugin_applied = plugin_applied
+}
+
+object_fields : String -> Result String (List (String, String))
+let object_fields raw =
+  match Json.parse raw with
+  | Err _ -> Err "context/build response is not JSON"
+  | Ok input ->
+    match Codec.decode_result (Codec.entries Json.json) input with
+    | Ok entries -> Ok (List.map (fun (key, value) -> (key, Json.stringify value)) entries)
+    | Err _ -> Err "context/build response must be an object"
+
+optional_field : Schema a -> String -> String -> List (String, String) -> Result String (Option a)
+let optional_field schema key problem fields =
+  match Http.raw_field key fields with
+  | None -> Ok None
+  | Some raw ->
+    if String.trim raw == "null" then
+      Ok None
+    else
+      match Http.decode schema raw with
+      | Some value -> Ok (Some value)
+      | None -> Err "context/build response: \{problem}"
+
+decode_context_result : String -> Result String ContextBuildResult
+let decode_context_result raw =
+  object_fields raw
+  |> Result.bind (fun fields ->
+    let system_prompt =
+      optional_field Schema.string "system_prompt" "system_prompt must be a string" fields
+    let messages =
+      optional_field
+        (Schema.list Ffi.MessageData.schema)
+        "messages"
+        "messages must be a list of messages"
+        fields
+    let extra_blocks =
+      optional_field
+        (Schema.list Contract.PluginContextBlock.schema)
+        "extra_blocks"
+        "extra_blocks must be a list of blocks"
+        fields
+    match (system_prompt, messages, extra_blocks) with
+    | (Ok system_prompt, Ok messages, Ok extra_blocks) ->
+      Ok ({ system_prompt = system_prompt; messages = messages; extra_blocks = extra_blocks })
+    | (Err message, _, _) -> Err message
+    | (_, Err message, _) -> Err message
+    | (_, _, Err message) -> Err message
+  )
+
+plugin_context_build :
+  Ffi.Daemon ->
+  String ->
+  Plugins.PluginRecord ->
+  ContextBuildRequest ->{}
+  Result String ContextBuildResult
+let plugin_context_build daemon project record request =
+  PluginRuntime.call
+    daemon
+    project
+    record
+    "context/build"
+    (Http.encode_json ContextBuildRequest.schema request)
+  |> Result.bind decode_context_result
+
+records_of : Ffi.Daemon -> String -> List Plugins.PluginRecord
+let records_of daemon session_id =
+  Plugins.discover_records daemon (PluginRuntime.session_project daemon session_id)
+
+build_context : Ffi.Daemon -> ContextBuildRequest ->{} Result String ResolvedContext
+let build_context daemon request =
+  let records = records_of daemon request.session_id
+  let project = PluginRuntime.session_project daemon request.session_id
+  let override =
+    PluginPorts.resolve_override "context_builder" records
+    |> Option.map (fun record -> ({ plugin_id = record.info.id }))
+  let wraps =
+    PluginPorts.resolve_wrap_chain "context_builder" records
+    |> List.map (fun record -> ({ plugin_id = record.info.id }))
+  let call : { build : String -> ContextBuildRequest ->{} Result String ContextBuildResult } = {
+    build = fun id current ->
+      match List.find (_.info.id == id) records with
+      | Some record -> plugin_context_build daemon project record current
+      | None -> Err "context plugin not found"
+  }
+  provide (Layer.succeed ContextAdapterCall call) {
+    provide (Layer.succeed ContextBuilder builtin_context) { apply_context override wraps request }
+  }
+  |> Result.map
+    (resolved_context request ((Option.is_some override) || (List.is_empty wraps |> not)))
+
+context_blocks : Ffi.Daemon -> ContextBuildRequest ->{} List ExtraBlock
+let context_blocks daemon request =
+  build_context daemon request |> Result.map .extra_blocks |> Result.with_default []
+
+// ============================================================================
+// compactor (override only)
+// ============================================================================
+
+type alias CompactRequest = {
+  session_id : String
+  provider : String
+  model : String
+  messages : List Ffi.MessageData
+  previous_summary : String
+  custom_instructions : String
+  auto : Bool
+} deriving Schema
+
+type alias CompactResult = { summary : String; covered_until_id : String }
+  deriving Schema
+
+service Compactor =
+  compact : CompactRequest ->{} Result String CompactResult
+
+type alias CompactorAdapter = { plugin_id : String }
+
+builtin_compactor : Ffi.Daemon -> { compact : CompactRequest ->{} Result String CompactResult }
+let builtin_compactor daemon = {
+  compact = fun request ->
+    Ffi.compact_once
+      daemon
+      request.session_id
+      request.provider
+      request.model
+      request.auto
+      request.custom_instructions
+    |> Result.map (fun _ -> ({ summary = ""; covered_until_id = "" }))
+}
+
+select_compactor : Option CompactorAdapter -> CompactorAdapter -> CompactorAdapter
+let select_compactor override builtin = Option.with_default builtin override
+
+compactor_override : Ffi.Daemon -> String -> Option CompactorAdapter
+let compactor_override daemon session_id =
+  PluginPorts.resolve_override "compactor" (records_of daemon session_id)
+  |> Option.map (fun record -> ({ plugin_id = record.info.id }))
+
+active_ids : Ffi.Daemon -> String -> List String
+let active_ids daemon session_id =
+  match Ffi.get_session daemon session_id with
+  | Err _ -> []
+  | Ok session ->
+    match Ffi.session_messages daemon session_id with
+    | Err _ -> []
+    | Ok all -> List.map .id (SessionTree.active_branch all session.active_head_id)
+
+validate_covered : List String -> String -> Result String Unit
+let validate_covered chain covered =
+  if String.trim covered == "" then
+    Err "covered_until_id is required"
+  else if List.contains covered chain then
+    Ok ()
+  else
+    Err "covered_until_id is not on the active branch"
+
+persist_plugin_compaction : Ffi.Daemon -> String -> String -> String -> Bool -> Result String Unit
+foreign effect persist_plugin_compaction from "./ffi_plugin_ports.go" "ffiPersistPluginCompaction"
+
+run_plugin_compaction :
+  Ffi.Daemon -> String -> Plugins.PluginRecord -> CompactRequest ->{} Result String CompactResult
+let run_plugin_compaction daemon project record request =
+  PluginRuntime.call
+    daemon
+    project
+    record
+    "compactor/compact"
+    (Http.encode_json CompactRequest.schema request)
+  |> Result.bind (fun raw ->
+    Http.decode CompactResult.schema raw
+    |> Result.from_option "invalid compactor/compact response"
+  )
+  |> Result.bind (fun result ->
+    validate_covered (active_ids daemon request.session_id) result.covered_until_id
+    |> Result.bind (fun _ ->
+      persist_plugin_compaction
+        daemon
+        request.session_id
+        result.covered_until_id
+        result.summary
+        request.auto
+      |> Result.map (fun _ -> result)
+    )
+  )
+
+run_compaction_with : Ffi.Daemon -> CompactRequest ->{Compactor} Result String CompactResult
+let run_compaction_with daemon request =
+  let records = records_of daemon request.session_id
+  let project = PluginRuntime.session_project daemon request.session_id
+  match compactor_override daemon request.session_id with
+  | None -> Compactor.compact request
+  | Some adapter ->
+    match List.find (_.info.id == adapter.plugin_id) records with
+    | None -> Err "compactor plugin not found"
+    | Some record -> run_plugin_compaction daemon project record request
+
+run_compaction : Ffi.Daemon -> CompactRequest ->{} Result String CompactResult
+let run_compaction daemon request = provide (Layer.succeed Compactor (builtin_compactor daemon)) {
+  run_compaction_with daemon request
+}
+
+// ============================================================================
+// agent_loop (override only)
+// ============================================================================
+
+type alias AgentLoopCall = { id : String; name : String; arguments : String }
+  deriving Schema
+
+type alias AgentLoopRequest = {
+  session_id : String
+  assistant_id : String
+  provider : String
+  model : String
+  thinking : String
+  system_prompt : String
+  history : List Ffi.MessageData
+  tools : List Contract.PluginToolDef
+} deriving Schema
+
+type alias AgentLoopResult = {
+  content : String
+  thinking : String
+  tool_calls : List AgentLoopCall
+  input_tokens : Int
+  output_tokens : Int
+  cancelled : Bool
+} deriving Schema
+
+service AgentLoopRunner =
+  run : AgentLoopRequest ->{} Result String AgentLoopResult
+
+type alias AgentLoopAdapter = { plugin_id : String }
+
+agent_loop_override : Ffi.Daemon -> String -> Option AgentLoopAdapter
+let agent_loop_override daemon session_id =
+  PluginPorts.resolve_override "agent_loop" (records_of daemon session_id)
+  |> Option.map (fun record -> ({ plugin_id = record.info.id }))
+
+run_agent_loop : Ffi.Daemon -> AgentLoopRequest ->{} Result String AgentLoopResult
+let run_agent_loop daemon request =
+  match agent_loop_override daemon request.session_id with
+  | None -> Err "no agent_loop override"
+  | Some adapter ->
+    match List.find (_.info.id == adapter.plugin_id) (records_of daemon request.session_id) with
+    | None -> Err "agent_loop plugin not found"
+    | Some record ->
+      let project = PluginRuntime.session_project daemon request.session_id
+      let runner : { run : AgentLoopRequest ->{} Result String AgentLoopResult } = {
+        run = fun current ->
+          PluginRuntime.call
+            daemon
+            project
+            record
+            "agent_loop/run"
+            (Http.encode_json AgentLoopRequest.schema current)
+          |> Result.bind (fun raw ->
+            Http.decode AgentLoopResult.schema raw
+            |> Result.from_option "invalid agent_loop/run response"
+          )
+      }
+      provide (Layer.succeed AgentLoopRunner runner) { AgentLoopRunner.run request }

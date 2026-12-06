@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flick.app/flickrt"
+	"fmt"
 	"os"
 	"sort"
 	"time"
@@ -45,7 +47,13 @@ type llmStepData struct {
 }
 
 // llmStep performs exactly one provider step and streams its deltas to WS.
-func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, provider, model, thinking, systemPrompt string, withTools bool, history []messageRecord) llmStepData {
+type toolSpec struct {
+	Name           string
+	Description    string
+	ParametersJSON string
+}
+
+func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, provider, model, thinking, systemPrompt string, withTools bool, history []messageRecord, tools []toolSpec, resolved bool) llmStepData {
 	var out llmStepData
 	onThinking := func(delta string) {
 		d.hub.broadcast(map[string]any{
@@ -76,8 +84,16 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 			return out
 		}
 		msgs := buildOpenAIMessages(systemPrompt, history)
-		out.Thinking, out.Content, out.Calls, err = d.streamOpenAICompatStep(
-			ctx, sessionID, provider, baseURL, bearer, model, thinking, msgs, withTools,
+		var toolPayload []map[string]any
+		if withTools {
+			if resolved {
+				toolPayload = openAIToolsFromSpecs(ctx, tools)
+			} else {
+				toolPayload = builtInOpenAIToolsFor(ctx)
+			}
+		}
+		out.Thinking, out.Content, out.Calls, err = d.streamOpenAICompatStepWith(
+			ctx, sessionID, provider, baseURL, bearer, model, thinking, msgs, toolPayload, withTools,
 			onUsage, onThinking, onDelta,
 		)
 	}
@@ -147,7 +163,7 @@ func ffiLLMStep(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal, providerVal
 	step := d.llmStep(
 		ctx, sessionID, messageID,
 		flickrt.AsString(providerVal), flickrt.AsString(modelVal), flickrt.AsString(thinkingVal),
-		flickrt.AsString(systemVal), flickrt.AsBool(toolsVal), history,
+		flickrt.AsString(systemVal), flickrt.AsBool(toolsVal), history, nil, false,
 	)
 	calls := make([]flickrt.Value, 0, len(step.Calls))
 	for _, call := range step.Calls {
@@ -164,6 +180,98 @@ func ffiLLMStep(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal, providerVal
 		[]string{"thinking", "content", "tool_calls", "input_tokens", "output_tokens", "cancelled", "message"},
 		[]flickrt.Value{step.Thinking, step.Content, calls, int32(step.Usage.InputTokens), int32(step.Usage.OutputTokens), step.Cancelled, message},
 	)
+}
+
+func toolSpecsFromValue(value flickrt.Value) []toolSpec {
+	specs := []toolSpec{}
+	for _, item := range valuesFromList(value) {
+		rec := flickrt.AsRecord(item)
+		specs = append(specs, toolSpec{
+			Name:           flickrt.FieldString(rec.Get("name")),
+			Description:    flickrt.FieldString(rec.Get("description")),
+			ParametersJSON: flickrt.FieldString(rec.Get("parameters_json")),
+		})
+	}
+	return specs
+}
+
+// ffiLLMStepWithTools is the resolved-tool variant: Flick already merged
+// built-ins, wrap additions and overrides; Go only converts to the provider
+// payload and keeps the existing availability restrictions.
+func ffiLLMStepWithTools(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal, providerVal, modelVal, thinkingVal, systemVal, toolsVal, specsVal, historyVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	sessionID := flickrt.AsString(sessionVal)
+	messageID := flickrt.AsString(messageVal)
+	history := []messageRecord{}
+	for _, item := range valuesFromList(historyVal) {
+		history = append(history, messageFromValue(item))
+	}
+	ctx := context.Background()
+	d.turnsMu.Lock()
+	if turn := d.activeTurns[sessionID]; turn != nil && turn.id == messageID && turn.ctx != nil {
+		ctx = turn.ctx
+	}
+	d.turnsMu.Unlock()
+	step := d.llmStep(
+		ctx, sessionID, messageID,
+		flickrt.AsString(providerVal), flickrt.AsString(modelVal), flickrt.AsString(thinkingVal),
+		flickrt.AsString(systemVal), flickrt.AsBool(toolsVal), history,
+		toolSpecsFromValue(specsVal), true,
+	)
+	calls := make([]flickrt.Value, 0, len(step.Calls))
+	for _, call := range step.Calls {
+		calls = append(calls, flatRecord(
+			[]string{"id", "name", "arguments"},
+			[]flickrt.Value{call.ID, call.Function.Name, call.Function.Arguments},
+		))
+	}
+	message := step.ErrorMessage
+	if step.Cancelled && message == "" {
+		message = "context canceled"
+	}
+	return flatRecord(
+		[]string{"thinking", "content", "tool_calls", "input_tokens", "output_tokens", "cancelled", "message"},
+		[]flickrt.Value{step.Thinking, step.Content, calls, int32(step.Usage.InputTokens), int32(step.Usage.OutputTokens), step.Cancelled, message},
+	)
+}
+
+func ffiBuiltinToolSpecs(_ *flickrt.Fiber, _ flickrt.Value) flickrt.Value {
+	out := []flickrt.Value{}
+	for _, tool := range builtInOpenAITools() {
+		fn, _ := tool["function"].(map[string]any)
+		name, _ := fn["name"].(string)
+		description, _ := fn["description"].(string)
+		raw, _ := json.Marshal(fn["parameters"])
+		out = append(out, flatRecord(
+			[]string{"plugin_id", "name", "description", "effect", "parameters_json"},
+			[]flickrt.Value{"", name, description, "", string(raw)},
+		))
+	}
+	return out
+}
+
+func ffiPluginLogProblem(_ *flickrt.Fiber, pluginVal, nameVal, messageVal flickrt.Value) flickrt.Value {
+	fmt.Fprintf(os.Stderr, "plugin %s tool %s: %s\n", flickrt.AsString(pluginVal), flickrt.AsString(nameVal), flickrt.AsString(messageVal))
+	return flickrt.Unit
+}
+
+// ffiPluginBroadcastTool emits the same started/finished pair a built-in tool
+// produces, so plugin tools share the UI and log rules.
+func ffiPluginBroadcastTool(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, toolVal, detailVal, statusVal, outputVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	sessionID := flickrt.AsString(sessionVal)
+	callID := flickrt.AsString(callVal)
+	tool := flickrt.AsString(toolVal)
+	detail := flickrt.AsString(detailVal)
+	status := flickrt.AsString(statusVal)
+	output := flickrt.AsString(outputVal)
+	d.hub.broadcast(map[string]any{
+		"type": "tool_started", "session_id": sessionID, "call_id": callID, "tool": tool, "detail": detail,
+	})
+	d.hub.broadcast(map[string]any{
+		"type": "tool_finished", "session_id": sessionID, "call_id": callID, "tool": tool, "detail": detail, "status": status, "output": output,
+	})
+	return flickrt.Unit
 }
 
 func ffiParseToolArgs(_ *flickrt.Fiber, rawVal flickrt.Value) flickrt.Value {

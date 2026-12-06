@@ -87,6 +87,8 @@ type alias ExportPayload = {
   hooks : List Contract.HookRule
   settings : List String
   secrets : List String
+  plugin_states : List PluginStateData
+  plugin_kv : List PluginKvData
 }
 
 encode_export_bundle : ExportPayload -> Result String String
@@ -100,6 +102,8 @@ type alias ImportedConfig = {
   hooks : List Contract.HookRule
   settings : List String
   secrets : List String
+  plugin_states : List PluginStateData
+  plugin_kv : List PluginKvData
 }
 
 decode_import_bundle : String -> Result String ImportedConfig
@@ -575,6 +579,14 @@ foreign effect run_hook_command from "./ffi_hooks.go" "ffiRunHookCommand"
 type alias PluginStateData = { plugin_id : String; enabled : Bool }
   deriving Schema
 
+/// One row of the per-plugin key/value store. `updated_at` is RFC 3339.
+type alias PluginKvData = {
+  plugin_id : String
+  key : String
+  value : String
+  updated_at : String
+} deriving Schema
+
 list_plugin_states : Daemon -> Result String (List PluginStateData)
 foreign effect list_plugin_states from "./ffi_plugins.go" "ffiListPluginStates"
 
@@ -583,6 +595,52 @@ foreign effect set_plugin_enabled from "./ffi_plugins.go" "ffiSetPluginEnabled"
 
 read_plugin_asset : String -> String -> Result String String
 foreign effect read_plugin_asset from "./ffi_plugins.go" "ffiReadPluginAsset"
+
+/// The namespace is the plugin id carried by the caller; a plugin process
+/// callback can only reach its own rows because Go supplies that id.
+plugin_kv_get : Daemon -> String -> String -> Result String (Option String)
+foreign effect plugin_kv_get from "./ffi_plugins.go" "ffiPluginKVGet"
+
+plugin_kv_set : Daemon -> String -> String -> String -> Result String Unit
+foreign effect plugin_kv_set from "./ffi_plugins.go" "ffiPluginKVSet"
+
+/// Import-only upsert that keeps the exported timestamp instead of stamping
+/// the current time.
+set_plugin_kv_at : Daemon -> String -> String -> String -> String -> Result String Unit
+foreign effect set_plugin_kv_at from "./ffi_plugins.go" "ffiSetPluginKVAt"
+
+plugin_kv_delete : Daemon -> String -> String -> Result String Unit
+foreign effect plugin_kv_delete from "./ffi_plugins.go" "ffiPluginKVDelete"
+
+plugin_kv_list : Daemon -> String -> Result String (List PluginKvData)
+foreign effect plugin_kv_list from "./ffi_plugins.go" "ffiPluginKVList"
+
+list_all_plugin_kv : Daemon -> Result String (List PluginKvData)
+foreign effect list_all_plugin_kv from "./ffi_plugins.go" "ffiListAllPluginKV"
+
+/// Configure one core plugin process. The launch is identified by project id,
+/// plugin id, root, command, timeout and capabilities; an identical repeat
+/// leaves a running process untouched, a different launch stops it.
+plugin_rpc_configure :
+  Daemon -> String -> String -> String -> List String -> Int -> List String -> Unit
+foreign effect plugin_rpc_configure from "./ffi_plugin_rpc.go" "ffiPluginRPCConfigure"
+
+/// One JSON-RPC request over the plugin's stdio. Timeout is the configured
+/// per-process value (default 15000 ms).
+plugin_rpc_call : Daemon -> String -> String -> String -> String -> Result String String
+foreign effect plugin_rpc_call from "./ffi_plugin_rpc.go" "ffiPluginRPCCall"
+
+/// Same call shape, memoized for the lifetime of the process instance.
+plugin_rpc_call_cached : Daemon -> String -> String -> String -> String -> Result String String
+foreign effect plugin_rpc_call_cached from "./ffi_plugin_rpc.go" "ffiPluginRPCCallCached"
+
+plugin_core_status : Daemon -> String -> String -> String
+foreign effect plugin_core_status from "./ffi_plugin_rpc.go" "ffiPluginCoreStatus"
+
+/// Stops every process owned by this plugin id (project-scoped launches
+/// included) and makes late starts fail until configured again.
+stop_plugin_process : Daemon -> String -> Unit
+foreign effect stop_plugin_process from "./ffi_plugin_rpc.go" "ffiStopPluginProcess"
 
 type alias ModelCatalogJson = { models_json : String; errors_json : String; cached : Bool }
 

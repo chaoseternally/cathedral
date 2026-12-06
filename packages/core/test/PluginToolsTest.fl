@@ -1,0 +1,99 @@
+module PluginToolsTest
+
+import Cathedral.Contract as Contract
+import Cathedral.Core.Plugins as Plugins
+import Cathedral.Core.PluginTools as PluginTools
+import Test exposing (expect, to)
+
+record : String -> List String -> Plugins.PluginRecord
+let record id capabilities = {
+  info = {
+    id = id
+    name = id
+    version = "1"
+    description = ""
+    api_version = 1
+    source = "project"
+    enabled = true
+    capabilities = capabilities
+    entry_url = None
+    style_urls = []
+    theme_urls = []
+    shell_override = false
+    prompts_dir = None
+    error_text = None
+    has_core = true
+    core_status = "stopped"
+    core_ports = []
+  }
+  root = id
+  core = None
+}
+
+single : String -> List Contract.PluginToolDef
+let single raw = (PluginTools.parse_defs (record "proc" ["fs_read"]) raw).defs
+
+suite "Cathedral.Core.PluginTools" {
+  test "accepts a bare array and assigns the process plugin id" {
+    let defs =
+      single
+        "[{\"plugin_id\":\"wire-owner\",\"name\":\"look\",\"description\":\"d\",\"effect\":\"fs_read\",\"parameters_json\":\"{\\\"type\\\":\\\"object\\\"}\"}]"
+    expect (List.length defs) |> to.equal 1
+    let def = List.head defs
+    expect (def |> Option.map .plugin_id |> Option.with_default "") |> to.equal "proc"
+    expect (def |> Option.map .name |> Option.with_default "") |> to.equal "look"
+    expect (def |> Option.map .effect |> Option.with_default "") |> to.equal "fs_read"
+  }
+
+  test "accepts the {tools:[...]} envelope" {
+    let defs =
+      single
+        "{\"tools\":[{\"name\":\"look\",\"effect\":\"fs_read\",\"parameters\":{\"type\":\"object\"}}]}"
+    expect (List.length defs) |> to.equal 1
+    expect (List.head defs |> Option.map .parameters_json |> Option.with_default "")
+    |> to.equal "{\"type\":\"object\"}"
+  }
+
+  test "empty parameters object is valid" {
+    let defs = single "[{\"name\":\"look\",\"effect\":\"fs_read\",\"parameters_json\":\"{}\"}]"
+    expect (List.length defs) |> to.equal 1
+  }
+
+  test "invalid capability, name and malformed parameters are skipped" {
+    let defs =
+      single
+        "[{\"name\":\"bad-effect\",\"effect\":\"shell\",\"parameters_json\":\"{}\"},{\"name\":\"bad name\",\"effect\":\"fs_read\",\"parameters_json\":\"{}\"},{\"name\":\"bad-params\",\"effect\":\"fs_read\",\"parameters_json\":\"[1]\"},{\"name\":\"good\",\"effect\":\"fs_read\",\"parameters_json\":\"{}\"}]"
+    expect (List.map .name defs) |> to.equal ["good"]
+  }
+
+  test "tools/call response envelope decodes through the ToolPort layer" {
+    let port =
+      Layer.succeed PluginTools.ToolPort {
+        invoke = fun _ -> Ok "{\"ok\":true,\"output\":\"hi\"}"
+      }
+    let result = provide port { PluginTools.invoke_and_parse "{}" }
+    expect (result |> Result.map .output) |> to.equal (Ok "hi")
+  }
+
+  test "tools/call rejects a non-boolean ok through the ToolPort layer" {
+    let port =
+      Layer.succeed PluginTools.ToolPort {
+        invoke = fun _ -> Ok "{\"ok\":\"yes\",\"output\":\"hi\"}"
+      }
+    let result = provide port { PluginTools.invoke_and_parse "{}" }
+    expect (Result.is_err result) |> to.equal true
+  }
+
+  test "malformed payload yields no definitions but reports pure errors" {
+    let broken = PluginTools.parse_defs (record "proc" ["fs_read"]) "{not json"
+    expect broken.defs |> to.equal []
+    let empty = PluginTools.parse_defs (record "proc" ["fs_read"]) "{}"
+    expect empty.defs |> to.equal []
+    let bad =
+      PluginTools.parse_defs
+        (record "proc" ["fs_read"])
+        "[{\"name\":\"x\",\"effect\":\"shell\",\"parameters_json\":\"{}\"}]"
+    expect bad.defs |> to.equal []
+    expect (List.length bad.errors) |> to.equal 1
+  }
+}

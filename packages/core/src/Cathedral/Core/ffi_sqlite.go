@@ -412,6 +412,14 @@ CREATE TABLE IF NOT EXISTS plugin_states (
   enabled INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS plugin_kv (
+  plugin_id TEXT NOT NULL,
+  key TEXT NOT NULL,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (plugin_id, key)
+);
+CREATE INDEX IF NOT EXISTS idx_plugin_kv_plugin ON plugin_kv(plugin_id, key);
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -1140,4 +1148,137 @@ func ffiSetSetting(_ *flickrt.Fiber, daemonVal, keyVal, valueVal flickrt.Value) 
 		return flickrt.Err(err.Error())
 	}
 	return flickrt.Ok(flickrt.Unit)
+}
+
+// ============================================================================
+// plugin_kv: per-plugin state shared by RPC callbacks, Flick and Export/Import
+// ============================================================================
+
+// pluginKVRecord is the row shape exposed by Ffi.PluginKvData. The plugin id
+// is always the process-owned id; no caller-supplied id reaches this layer
+// from a plugin process callback.
+type pluginKVRecord struct {
+	PluginID  string `json:"plugin_id"`
+	Key       string `json:"key"`
+	Value     string `json:"value"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+func (s *sqliteStore) pluginKVGet(pluginID, key string) (string, bool, error) {
+	var value string
+	err := s.db.QueryRow(
+		"SELECT value FROM plugin_kv WHERE plugin_id = ? AND key = ?",
+		pluginID, key,
+	).Scan(&value)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return value, true, nil
+}
+
+// pluginKVSetAt upserts one row. An empty updatedAt stamps the current time;
+// Export/Import passes the preserved timestamp instead.
+func (s *sqliteStore) pluginKVSetAt(pluginID, key, value, updatedAt string) error {
+	if updatedAt == "" {
+		updatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO plugin_kv(plugin_id, key, value, updated_at)
+		 VALUES(?,?,?,?)
+		 ON CONFLICT(plugin_id, key) DO UPDATE SET
+		   value=excluded.value, updated_at=excluded.updated_at`,
+		pluginID, key, value, updatedAt,
+	)
+	return err
+}
+
+func (s *sqliteStore) pluginKVDelete(pluginID, key string) error {
+	_, err := s.db.Exec(
+		"DELETE FROM plugin_kv WHERE plugin_id = ? AND key = ?",
+		pluginID, key,
+	)
+	return err
+}
+
+func (s *sqliteStore) pluginKVList(pluginID string) ([]pluginKVRecord, error) {
+	rows, err := s.db.Query(
+		`SELECT plugin_id, key, value, updated_at
+		   FROM plugin_kv WHERE plugin_id = ? ORDER BY key ASC`,
+		pluginID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []pluginKVRecord{}
+	for rows.Next() {
+		var rec pluginKVRecord
+		if err := rows.Scan(&rec.PluginID, &rec.Key, &rec.Value, &rec.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (s *sqliteStore) pluginKVListAll() ([]pluginKVRecord, error) {
+	rows, err := s.db.Query(
+		`SELECT plugin_id, key, value, updated_at
+		   FROM plugin_kv ORDER BY plugin_id ASC, key ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []pluginKVRecord{}
+	for rows.Next() {
+		var rec pluginKVRecord
+		if err := rows.Scan(&rec.PluginID, &rec.Key, &rec.Value, &rec.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// pluginEnabled is the admission check for process starts and calls: a
+// missing row is disabled, never an implicit allow.
+func (s *sqliteStore) pluginEnabled(pluginID string) (bool, error) {
+	var enabled int
+	err := s.db.QueryRow(
+		"SELECT enabled FROM plugin_states WHERE plugin_id = ?", pluginID,
+	).Scan(&enabled)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return enabled != 0, nil
+}
+
+// pluginKVKeys selects keys only for kv/list; the prefix filter stays here so
+// no values are loaded for a keys request.
+func (s *sqliteStore) pluginKVKeys(pluginID, prefix string) ([]string, error) {
+	rows, err := s.db.Query(
+		"SELECT key FROM plugin_kv WHERE plugin_id = ? ORDER BY key ASC", pluginID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	keys := []string{}
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		if prefix == "" || strings.HasPrefix(key, prefix) {
+			keys = append(keys, key)
+		}
+	}
+	return keys, rows.Err()
 }

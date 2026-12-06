@@ -423,6 +423,41 @@ type alias PluginManifestUi = {
   shell_override : Bool
 } deriving Schema
 
+/// One core port binding declared by the plugin's `contributes.core.ports`.
+/// `mode` is `wrap` or `override`; `tool_name` is `tool:<name>` for a named
+/// tools override and `None` for a port-wide binding.
+type alias PluginPortBinding = {
+  port : String
+  mode : String
+  priority : Int
+  tool_name : Option String
+} deriving Schema
+
+/// One inspected context block injected by the context_builder port. It is
+/// display data for the Context inspector and prompt input, never markup.
+type alias PluginContextBlock = {
+  id : String
+  title : String
+  content : String
+  source : String
+} deriving Schema
+
+/// Two or more enabled adapters competing for one override target.
+type alias PluginPortConflict = {
+  port : String
+  winner_id : String
+  plugin_ids : List String
+} deriving Schema
+
+/// A tool a core plugin contributes. The effect is enforced by PolicyLayer.
+type alias PluginToolDef = {
+  plugin_id : String
+  name : String
+  description : String
+  effect : String
+  parameters_json : String
+} deriving Schema
+
 /// One discovered plugin, shaped for the Settings list and the UI loader.
 /// `source` is `project` or `global`; assets are only served for records that
 /// exist on disk. A discovery/validation failure keeps `enabled = false` and
@@ -442,6 +477,9 @@ type alias PluginInfo = {
   shell_override : Bool
   prompts_dir : Option String
   error_text : Option String
+  has_core : Bool
+  core_status : String
+  core_ports : List PluginPortBinding
 } deriving Schema
 
 /// One Markdown prompt template (`/name` command). `source` is `project`,

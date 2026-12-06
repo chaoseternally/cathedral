@@ -1,0 +1,81 @@
+module PluginPolicyTest
+
+import Cathedral.Core.PluginPolicy as PluginPolicy
+import Cathedral.Core.Policy as Policy
+import Test exposing (expect, to)
+
+request : String -> PluginPolicy.Request
+let request default_decision = {
+  tool = "shell"
+  effect = "shell"
+  arguments_json = "{\"command\":\"ls\"}"
+  session_id = "ses"
+  is_subagent = false
+  default_decision = default_decision
+}
+
+run : Result String String -> String -> List String -> Option String ->{} Policy.Decision
+let run result default_decision wraps override =
+  let prompt = Layer.succeed PluginPolicy.PolicyProbe { ask = fun _ _ -> result }
+  (provide prompt { PluginPolicy.evaluate_verdict (request default_decision) wraps override }).decision
+
+run_verdict :
+  Result String String -> String -> List String -> Option String ->{} PluginPolicy.Verdict
+let run_verdict result default_decision wraps override =
+  let prompt = Layer.succeed PluginPolicy.PolicyProbe { ask = fun _ _ -> result }
+  provide prompt { PluginPolicy.evaluate_verdict (request default_decision) wraps override }
+
+suite "Cathedral.Core.PluginPolicy" {
+  test "a deny reason survives as a structured verdict" {
+    let verdict =
+      run_verdict (Ok "{\"decision\":\"deny\",\"reason\":\"secret path\"}") "allow" ["p"] None
+    expect verdict.decision |> to.equal Policy.Denied
+    expect verdict.reason |> to.equal (Some "secret path")
+  }
+
+  test "transport failure yields a readable deny reason" {
+    let verdict = run_verdict (Err "timeout") "allow" ["p"] None
+    expect verdict.decision |> to.equal Policy.Denied
+    expect (Option.with_default "" verdict.reason)
+    |> to.equal "policy plugin failed: timeout"
+  }
+
+  test "strictest keeps deny above ask above allow" {
+    expect (PluginPolicy.strictest Policy.Allowed Policy.Asked) |> to.equal Policy.Asked
+    expect (PluginPolicy.strictest Policy.Asked Policy.Denied) |> to.equal Policy.Denied
+    expect (PluginPolicy.strictest Policy.Denied Policy.Allowed) |> to.equal Policy.Denied
+  }
+
+  test "no adapter keeps the built-in decision" {
+    expect (run (Ok "allow") "allow" [] None) |> to.equal Policy.Allowed
+    expect (run (Ok "allow") "deny" [] None) |> to.equal Policy.Denied
+  }
+
+  test "wrap can tighten but never loosen" {
+    expect (run (Ok "{\"decision\":\"deny\"}") "allow" ["p"] None)
+    |> to.equal Policy.Denied
+    expect (run (Ok "{\"decision\":\"allow\"}") "deny" ["p"] None)
+    |> to.equal Policy.Denied
+    expect (run (Ok "{\"decision\":\"allow\"}") "allow" ["p"] None)
+    |> to.equal Policy.Allowed
+  }
+
+  test "transport errors and malformed answers fail closed" {
+    expect (run (Err "timeout") "allow" ["p"] None) |> to.equal Policy.Denied
+    expect (run (Ok "{\"decision\":\"maybe\"}") "allow" ["p"] None) |> to.equal Policy.Denied
+    expect (run (Ok "{}") "allow" ["p"] None) |> to.equal Policy.Denied
+  }
+
+  test "override is capped by the built-in gate" {
+    expect (run (Ok "{\"decision\":\"allow\"}") "deny" [] (Some "p"))
+    |> to.equal Policy.Denied
+    expect (run (Ok "{\"decision\":\"deny\"}") "allow" [] (Some "p"))
+    |> to.equal Policy.Denied
+    expect (run (Ok "{\"decision\":\"ask\"}") "allow" [] (Some "p"))
+    |> to.equal Policy.Asked
+  }
+
+  test "override failure is a deny even when the built-in allowed" {
+    expect (run (Err "boom") "allow" [] (Some "p")) |> to.equal Policy.Denied
+  }
+}

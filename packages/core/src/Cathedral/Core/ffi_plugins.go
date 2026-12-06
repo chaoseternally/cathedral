@@ -120,3 +120,141 @@ func resolvePluginAsset(root, rel string) (string, error) {
 	}
 	return resolved, nil
 }
+
+// ============================================================================
+// plugin_kv
+// ============================================================================
+
+const (
+	pluginKVMaxKeyBytes   = 512
+	pluginKVMaxValueBytes = 4 << 20
+)
+
+// validPluginID mirrors the manifest rule: lower-case ASCII letters, digits,
+// `_` and `-`, at most 80 bytes. A callback never chooses this id; it comes
+// from the configured process.
+func validPluginID(id string) bool {
+	if id == "" || len(id) > 80 {
+		return false
+	}
+	for _, r := range id {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func validatePluginKVScope(pluginID, key string) error {
+	if !validPluginID(pluginID) {
+		return errors.New("invalid plugin id")
+	}
+	if key == "" {
+		return errors.New("plugin kv key is required")
+	}
+	if len(key) > pluginKVMaxKeyBytes {
+		return errors.New("plugin kv key is too long")
+	}
+	if strings.ContainsRune(key, 0) {
+		return errors.New("plugin kv key contains a NUL byte")
+	}
+	return nil
+}
+
+func pluginKVValue(rec pluginKVRecord) flickrt.Value {
+	return flatRecord(
+		[]string{"plugin_id", "key", "value", "updated_at"},
+		[]flickrt.Value{rec.PluginID, rec.Key, rec.Value, rec.UpdatedAt},
+	)
+}
+
+func ffiPluginKVGet(_ *flickrt.Fiber, daemonVal, pluginVal, keyVal flickrt.Value) flickrt.Value {
+	pluginID := strings.TrimSpace(flickrt.AsString(pluginVal))
+	key := flickrt.AsString(keyVal)
+	if err := validatePluginKVScope(pluginID, key); err != nil {
+		return flickrt.Err(err.Error())
+	}
+	value, ok, err := takeDaemon(daemonVal).store.pluginKVGet(pluginID, key)
+	if err != nil {
+		return flickrt.Err(err.Error())
+	}
+	if !ok {
+		return flickrt.Ok(flickrt.None)
+	}
+	return flickrt.Ok(flickrt.Some(value))
+}
+
+func ffiPluginKVSet(_ *flickrt.Fiber, daemonVal, pluginVal, keyVal, valueVal flickrt.Value) flickrt.Value {
+	pluginID := strings.TrimSpace(flickrt.AsString(pluginVal))
+	key := flickrt.AsString(keyVal)
+	value := flickrt.AsString(valueVal)
+	if err := validatePluginKVScope(pluginID, key); err != nil {
+		return flickrt.Err(err.Error())
+	}
+	if len(value) > pluginKVMaxValueBytes {
+		return flickrt.Err("plugin kv value is too large")
+	}
+	if err := takeDaemon(daemonVal).store.pluginKVSetAt(pluginID, key, value, ""); err != nil {
+		return flickrt.Err(err.Error())
+	}
+	return flickrt.Ok(flickrt.Unit)
+}
+
+// ffiSetPluginKVAt is the Import path: the exported timestamp is preserved.
+func ffiSetPluginKVAt(_ *flickrt.Fiber, daemonVal, pluginVal, keyVal, valueVal, updatedVal flickrt.Value) flickrt.Value {
+	pluginID := strings.TrimSpace(flickrt.AsString(pluginVal))
+	key := flickrt.AsString(keyVal)
+	value := flickrt.AsString(valueVal)
+	updatedAt := flickrt.AsString(updatedVal)
+	if err := validatePluginKVScope(pluginID, key); err != nil {
+		return flickrt.Err(err.Error())
+	}
+	if len(value) > pluginKVMaxValueBytes {
+		return flickrt.Err("plugin kv value is too large")
+	}
+	if err := takeDaemon(daemonVal).store.pluginKVSetAt(pluginID, key, value, updatedAt); err != nil {
+		return flickrt.Err(err.Error())
+	}
+	return flickrt.Ok(flickrt.Unit)
+}
+
+func ffiPluginKVDelete(_ *flickrt.Fiber, daemonVal, pluginVal, keyVal flickrt.Value) flickrt.Value {
+	pluginID := strings.TrimSpace(flickrt.AsString(pluginVal))
+	key := flickrt.AsString(keyVal)
+	if err := validatePluginKVScope(pluginID, key); err != nil {
+		return flickrt.Err(err.Error())
+	}
+	if err := takeDaemon(daemonVal).store.pluginKVDelete(pluginID, key); err != nil {
+		return flickrt.Err(err.Error())
+	}
+	return flickrt.Ok(flickrt.Unit)
+}
+
+func pluginKVListValue(rows []pluginKVRecord) []flickrt.Value {
+	out := make([]flickrt.Value, 0, len(rows))
+	for _, rec := range rows {
+		out = append(out, pluginKVValue(rec))
+	}
+	return out
+}
+
+func ffiPluginKVList(_ *flickrt.Fiber, daemonVal, pluginVal flickrt.Value) flickrt.Value {
+	pluginID := strings.TrimSpace(flickrt.AsString(pluginVal))
+	if !validPluginID(pluginID) {
+		return flickrt.Err("invalid plugin id")
+	}
+	rows, err := takeDaemon(daemonVal).store.pluginKVList(pluginID)
+	if err != nil {
+		return flickrt.Err(err.Error())
+	}
+	return flickrt.Ok(pluginKVListValue(rows))
+}
+
+func ffiListAllPluginKV(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
+	rows, err := takeDaemon(daemonVal).store.pluginKVListAll()
+	if err != nil {
+		return flickrt.Err(err.Error())
+	}
+	return flickrt.Ok(pluginKVListValue(rows))
+}

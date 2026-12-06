@@ -6,7 +6,7 @@
 import { ref, shallowRef, watch, type Ref, type ShallowRef } from 'vue';
 import { api } from '../api';
 import type { WorkspaceContext } from '../context';
-import type { PluginInfo } from '../types';
+import type { PluginInfo, PluginPortConflict } from '../types';
 import type { PluginHost } from './pluginHost';
 import type { Disposer, PluginModule } from './types';
 
@@ -26,6 +26,8 @@ function activeKey(projectId: string, pluginId: string): string {
 
 export interface PluginLoader {
   plugins: ShallowRef<PluginInfo[]>;
+  /** Enabled core-port override conflicts reported with the plugin list. */
+  conflicts: ShallowRef<PluginPortConflict[]>;
   runtimeErrors: ShallowRef<Record<string, string>>;
   loading: Ref<boolean>;
   lastError: Ref<string>;
@@ -38,8 +40,19 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Old daemons omit the core fields; fill them so the UI never reads undefined. */
+function normalizePluginInfo(info: PluginInfo): PluginInfo {
+  return {
+    ...info,
+    has_core: info.has_core === true,
+    core_status: typeof info.core_status === 'string' && info.core_status ? info.core_status : 'stopped',
+    core_ports: Array.isArray(info.core_ports) ? info.core_ports : [],
+  };
+}
+
 export function createPluginLoader(host: PluginHost, workspace: WorkspaceContext): PluginLoader {
   const plugins = shallowRef<PluginInfo[]>([]);
+  const conflicts = shallowRef<PluginPortConflict[]>([]);
   const runtimeErrors = shallowRef<Record<string, string>>({});
   const loading = ref(false);
   const lastError = ref('');
@@ -83,7 +96,7 @@ export function createPluginLoader(host: PluginHost, workspace: WorkspaceContext
         // import cannot name it; the plugin registry is the bundler boundary.
         const module = (await import(/* @vite-ignore */ url)) as PluginModule;
         entry.module = module;
-        await module.activate?.(host.createApi(info.id));
+        await module.activate?.(host.createApi(info.id, projectId));
       }
       active.set(key, entry);
       clearError(info.id);
@@ -113,7 +126,8 @@ export function createPluginLoader(host: PluginHost, workspace: WorkspaceContext
     const projectId = workspace.activeProject.value?.id || '';
     try {
       const result = await api.listPlugins(projectId);
-      plugins.value = result.plugins;
+      plugins.value = result.plugins.map(normalizePluginInfo);
+      conflicts.value = Array.isArray(result.conflicts) ? result.conflicts : [];
       const enabled = new Map(
         result.plugins
           .filter((plugin) => plugin.enabled && !plugin.error_text)
@@ -157,5 +171,5 @@ export function createPluginLoader(host: PluginHost, workspace: WorkspaceContext
     for (const pluginId of [...active.keys()]) await deactivate(pluginId);
   }
 
-  return { plugins, runtimeErrors, loading, lastError, sync, start, stop };
+  return { plugins, conflicts, runtimeErrors, loading, lastError, sync, start, stop };
 }

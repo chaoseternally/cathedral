@@ -205,6 +205,9 @@ export interface ContextInfo {
   forecast_tokens: number;
   over_limit: boolean;
   available_tokens: number;
+  /** Injected by the context_builder ports; absent on older daemons. */
+  extra_blocks?: PluginContextBlock[];
+  extra_blocks_tokens?: number;
 }
 
 export interface CompactionConfig {
@@ -225,10 +228,14 @@ export interface SkillMeta {
 export type {
   HookExecutionLog,
   HookRule,
+  PluginContextBlock,
   PluginInfo,
   PluginManifestUi,
+  PluginPortBinding,
+  PluginPortConflict,
   PromptTemplate,
 } from '../.flick/contract/Cathedral/Contract.js';
+import type { PluginContextBlock } from '../.flick/contract/Cathedral/Contract.js';
 
 export interface McpServer {
   id: string;
@@ -261,7 +268,24 @@ export interface BackgroundJob {
 }
 
 export interface WsEvent {
-  type: 'connected' | 'thinking_delta' | 'token_delta' | 'turn_done' | 'turn_cancelled' | 'approval_requested' | 'approval_resolved' | 'tool_started' | 'tool_finished' | 'job_updated' | 'context_compact_started' | 'context_compacted' | 'context_compact_failed' | 'subagent_started' | 'subagent_updated' | 'subagent_finished';
+  type:
+    | 'connected'
+    | 'thinking_delta'
+    | 'token_delta'
+    | 'turn_done'
+    | 'turn_cancelled'
+    | 'approval_requested'
+    | 'approval_resolved'
+    | 'tool_started'
+    | 'tool_finished'
+    | 'job_updated'
+    | 'context_compact_started'
+    | 'context_compacted'
+    | 'context_compact_failed'
+    | 'subagent_started'
+    | 'subagent_updated'
+    | 'subagent_finished'
+    | `plugin:${string}`;
   session_id?: string;
   message_id?: string;
   delta?: string;
@@ -283,6 +307,9 @@ export interface WsEvent {
   detail?: string;
   status?: string;
   output?: string;
+  plugin_id?: string;
+  project_id?: string;
+  data?: unknown;
 }
 
 export interface Project {

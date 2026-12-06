@@ -1,21 +1,30 @@
-/// /api/plugins: discovery, the enablement toggle and read-only UI assets.
-/// Manifest rules and path validation live in Cathedral.Core.Plugins; this
-/// module only shapes HTTP and the Cache-Control/content-type headers.
+/// /api/plugins: discovery, the enablement toggle, read-only UI assets and
+/// the core-runtime HTTP proxy. Manifest rules and path validation live in
+/// Cathedral.Core.Plugins; this module only shapes HTTP, validates upstream
+/// results and owns Cache-Control/content-type.
 module Cathedral.Core.Api.Plugins exposing (
   handle_collection,
   handle_by_id,
   handle_asset,
   asset_target,
+  handle_api,
+  api_target,
 )
 
+import Codec
+import Json
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Plugins as PluginCore
+import Cathedral.Core.PluginPorts as PluginPorts
+import Cathedral.Core.PluginRuntime as PluginRuntime
 
-type alias PluginsBody = { plugins : List Contract.PluginInfo }
-  deriving Schema
+type alias PluginsBody = {
+  plugins : List Contract.PluginInfo
+  conflicts : List Contract.PluginPortConflict
+} deriving Schema
 
 type alias EnabledBody = { enabled : Bool }
   deriving Schema
@@ -25,30 +34,70 @@ let project_param request =
   let project_id = Http.query_param "project_id" request
   if project_id != "" then project_id else Http.query_param "project" request
 
+with_status : String -> Contract.PluginInfo -> Contract.PluginInfo
+let with_status status info = {
+  id = info.id
+  name = info.name
+  version = info.version
+  description = info.description
+  api_version = info.api_version
+  source = info.source
+  enabled = info.enabled
+  capabilities = info.capabilities
+  entry_url = info.entry_url
+  style_urls = info.style_urls
+  theme_urls = info.theme_urls
+  shell_override = info.shell_override
+  prompts_dir = info.prompts_dir
+  error_text = info.error_text
+  has_core = info.has_core
+  core_status = if info.has_core then status else info.core_status
+  core_ports = info.core_ports
+}
+
+record_status : Ffi.Daemon -> String -> Contract.PluginInfo -> Contract.PluginInfo
+let record_status daemon project_id info =
+  with_status (Ffi.plugin_core_status daemon project_id info.id) info
+
+with_record_status : Ffi.Daemon -> String -> PluginCore.PluginRecord -> PluginCore.PluginRecord
+let with_record_status daemon project_id record =
+  ({ info = record_status daemon project_id record.info; root = record.root; core = record.core })
+
 handle_collection : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle_collection daemon request =
   match request.method with
   | "GET" ->
+    let project_id = project_param request
+    let records = PluginCore.discover_records daemon project_id
+    let enriched = List.map (with_record_status daemon project_id) records
     Http.json_response
       200
       PluginsBody.schema
-      ({ plugins = PluginCore.discover daemon (project_param request) })
+      ({
+        plugins = List.map .info enriched
+        conflicts = PluginPorts.detect_conflicts records
+      })
   | _ -> Http.method_not_allowed
 
 set_state : Ffi.Daemon -> String -> String -> Bool -> Option Contract.HttpResponse
 let set_state daemon project_id plugin_id enabled =
-  match PluginCore.find_plugin daemon project_id plugin_id with
+  match PluginCore.find_record daemon project_id plugin_id with
   | None -> Http.error_response 404 "plugin not found"
-  | Some info ->
-    match info.error_text with
-    | Some message -> Http.error_response 400 message
-    | None ->
+  | Some record ->
+    if enabled && Option.is_some record.info.error_text then
+      Http.error_response 400 (Option.with_default "plugin is invalid" record.info.error_text)
+    else
+      let _ = if enabled then () else Ffi.stop_plugin_process daemon plugin_id
       match Ffi.set_plugin_enabled daemon plugin_id enabled with
       | Err message -> Http.error_response 500 message
       | Ok _ ->
-        match PluginCore.find_plugin daemon project_id plugin_id with
+        match PluginCore.find_record daemon project_id plugin_id with
         | None -> Http.error_response 404 "plugin not found"
-        | Some updated -> Http.json_response 200 Contract.PluginInfo.schema updated
+        | Some updated ->
+          Http.json_response
+            200
+            Contract.PluginInfo.schema
+            (record_status daemon project_id updated.info)
 
 handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
 let handle_by_id daemon request plugin_id =
@@ -127,3 +176,172 @@ let handle_asset daemon request target =
       match PluginCore.read_asset record target.area target.path with
       | Err message -> Http.error_response 400 message
       | Ok body -> Http.response 200 (PluginCore.content_type target.path) "no-store" body
+
+/// One proxy request: the plugin sees the subpath after its `/api` mount,
+/// while the original method, query pairs and raw body are forwarded.
+type alias ApiTarget = { project_id : Option String; plugin_id : String; path : String }
+
+api_path : List String -> Int -> String
+let api_path segments index =
+  let rest = List.drop index segments
+  "/" ++ String.join "/" rest
+
+plugin_api : List String -> Option ApiTarget
+let plugin_api segments =
+  let at = List.get _ segments
+  match (at 3, at 4) with
+  | (Some plugin_id, Some "api") ->
+    Some ({ project_id = None; plugin_id = plugin_id; path = api_path segments 5 })
+  | _ -> None
+
+project_api : List String -> Option ApiTarget
+let project_api segments =
+  let at = List.get _ segments
+  match (at 3, at 4, at 5, at 6) with
+  | (Some project_id, Some "plugins", Some plugin_id, Some "api") ->
+    Some ({ project_id = Some project_id; plugin_id = plugin_id; path = api_path segments 7 })
+  | _ -> None
+
+/// Matches "/api/plugins/<id>/api/<rest...>" and
+/// "/api/projects/<project>/plugins/<id>/api/<rest...>".
+api_target : List String -> Option ApiTarget
+let api_target segments =
+  let at = List.get _ segments
+  if at 0 != Some "" || at 1 != Some "api" then
+    None
+  else if at 2 == Some "plugins" then
+    plugin_api segments
+  else if at 2 == Some "projects" && at 4 == Some "plugins" then
+    project_api segments
+  else
+    None
+
+validate_project : Ffi.Daemon -> String -> Result String String
+let validate_project daemon project_id =
+  if project_id == "" then
+    Ok ""
+  else
+    match Ffi.workspace_root daemon project_id with
+    | Ok _ -> Ok project_id
+    | Err message -> Err message
+
+resolve_project : Ffi.Daemon -> Contract.HttpRequest -> ApiTarget -> Result String String
+let resolve_project daemon request target =
+  match target.project_id with
+  | Some project_id -> validate_project daemon project_id
+  | None ->
+    let named = project_param request
+    if named != "" then
+      validate_project daemon named
+    else
+      let session_id = Http.query_param "session_id" request
+      if session_id == "" then Ok "" else Ok (PluginRuntime.session_project daemon session_id)
+
+type alias RpcResponse = { status : Int; content_type : String; body : String }
+
+result_fields : String -> Result String (List (String, String))
+let result_fields raw =
+  match Json.parse raw with
+  | Err _ -> Err "plugin returned invalid json"
+  | Ok input ->
+    match Codec.decode_result (Codec.entries Json.json) input with
+    | Err _ -> Err "plugin response must be a JSON object"
+    | Ok entries -> Ok (List.map (fun (key, value) -> (key, Json.stringify value)) entries)
+
+field_option : Schema a -> String -> List (String, String) -> Result String (Option a)
+let field_option schema key fields =
+  match PluginCore.raw_field key fields with
+  | None -> Ok None
+  | Some raw ->
+    match Json.parse raw with
+    | Err _ -> Err "plugin response field \{key} is not valid json"
+    | Ok input ->
+      match Codec.decode_result (Codec.json schema) input with
+      | Ok value -> Ok (Some value)
+      | Err _ -> Err "plugin response field \{key} has the wrong type"
+
+valid_header_value : String -> Bool
+let valid_header_value text =
+  let trimmed = String.trim text
+  String.is_non_empty trimmed
+    && List.all
+      (fun char ->
+        let code = Option.with_default 0 (String.char_code_at 0 char)
+        code >= 32 && code != 127
+      )
+      (String.chars trimmed)
+
+valid_status : Int -> Bool
+let valid_status status = status >= 200 && status <= 599
+
+response_status : List (String, String) -> Result String Int
+let response_status fields =
+  match field_option Schema.int "status" fields with
+  | Err message -> Err message
+  | Ok maybe_status ->
+    let status = Option.with_default 200 maybe_status
+    if valid_status status then Ok status else Err "plugin returned an unsupported status"
+
+response_content_type : List (String, String) -> Result String String
+let response_content_type fields =
+  match field_option Schema.string "content_type" fields with
+  | Err message -> Err message
+  | Ok maybe_content_type ->
+    let content_type = Option.with_default "application/json; charset=utf-8" maybe_content_type
+    if valid_header_value content_type then
+      Ok (String.trim content_type)
+    else
+      Err "plugin returned an invalid content type"
+
+response_body : List (String, String) -> Result String String
+let response_body fields =
+  field_option Schema.string "body" fields |> Result.map (Option.with_default "")
+
+parse_response : String -> Result String RpcResponse
+let parse_response raw =
+  match result_fields raw with
+  | Err message -> Err message
+  | Ok fields -> do {
+    status <- response_status fields
+    content_type <- response_content_type fields
+    body <- response_body fields
+    Ok ({ status = status; content_type = content_type; body = body })
+  }
+
+pair_json : (String, String) -> String
+let pair_json = (fun (key, value) -> "[\{Http.json_string key},\{Http.json_string value}]")
+
+rpc_params : Contract.HttpRequest -> String -> String
+let rpc_params request path =
+  let query =
+    Http.pairs request.query_pairs
+    |> List.map pair_json
+    |> String.join ","
+  "{\"method\":\{Http.json_string request.method},\"path\":\{Http.json_string path},\"query_pairs\":[\{query}],\"body\":\{Http.json_string request.body}}"
+
+rpc_response :
+  Ffi.Daemon -> String -> PluginCore.PluginRecord -> String -> Option Contract.HttpResponse
+let rpc_response daemon project_id record params =
+  match PluginRuntime.call daemon project_id record "http/handle" params with
+  | Err message -> Http.error_response 502 message
+  | Ok raw ->
+    match parse_response raw with
+    | Err message -> Http.error_response 502 message
+    | Ok response -> Http.response response.status response.content_type "no-store" response.body
+
+handle_api : Ffi.Daemon -> Contract.HttpRequest -> ApiTarget -> Option Contract.HttpResponse
+let handle_api daemon request target =
+  match resolve_project daemon request target with
+  | Err message -> Http.error_response 404 message
+  | Ok project_id ->
+    match PluginCore.find_record daemon project_id target.plugin_id with
+    | None -> Http.error_response 404 "plugin not found"
+    | Some record ->
+      if Option.is_none record.core then
+        Http.error_response 404 "plugin has no core runtime"
+      else if record.info.enabled |> not then
+        Http.error_response 409 "plugin is disabled"
+      else if Option.is_some record.info.error_text then
+        Http.error_response 409 (Option.with_default "plugin is invalid" record.info.error_text)
+      else
+        rpc_response daemon project_id record (rpc_params request target.path)

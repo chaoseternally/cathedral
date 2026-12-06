@@ -127,13 +127,26 @@ export interface PluginVue {
   nextTick: typeof nextTick;
 }
 
+/** A namespaced WS event delivered to a plugin: `plugin:<id>:<event>`. */
+export interface PluginEvent<T = unknown> {
+  type: string;
+  plugin_id: string;
+  project_id: string;
+  data: T;
+}
+
 /** The object handed to `activate(api)` of every UI plugin. */
 export interface CathedralUiApi {
   pluginId: string;
+  projectId: string;
   workspace: WorkspaceContext;
   vue: PluginVue;
   /** Bumped after every plugin sync; prompt templates watch it. */
   pluginsVersion: Ref<number>;
+  /** Calls this plugin's backend route under its fixed plugin/project identity. */
+  callBackend(path: string, init?: RequestInit): Promise<Response>;
+  /** Subscribes to `plugin:<pluginId>:<event>` for this activation's project. */
+  onEvent<T = unknown>(event: string, handler: (payload: PluginEvent<T>) => void): Disposer;
   registerActivityItem(item: ActivityItemContribution): Disposer;
   registerSidebarPanel(panel: SidebarPanelContribution): Disposer;
   registerTabType(tab: TabTypeContribution): Disposer;

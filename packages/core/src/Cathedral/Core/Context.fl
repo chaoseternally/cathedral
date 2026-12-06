@@ -4,6 +4,7 @@
 module Cathedral.Core.Context exposing (..)
 
 import Bytes
+import Cathedral.Contract as Contract
 import Cathedral.Core.Chain as Chain
 
 /// Returns True when the active branch is large enough to compact:
@@ -361,6 +362,38 @@ let message_tokens message =
 history_tokens : List ContextMessage -> Int
 let history_tokens history = List.sum (List.map message_tokens history)
 
+/// One injected block from the context_builder port: display data for the
+/// Context inspector and prompt input, never executable markup.
+type alias ExtraBlock = Contract.PluginContextBlock
+
+extra_block_tokens : ExtraBlock -> Int
+let extra_block_tokens block =
+  estimate_text_tokens block.title + estimate_text_tokens block.content + 8
+
+extra_blocks_tokens : List ExtraBlock -> Int
+let extra_blocks_tokens blocks = List.sum (List.map extra_block_tokens blocks)
+
+/// Injected blocks are part of the system prompt the model receives; the
+/// persisted message tree stays untouched.
+render_extra_blocks : List ExtraBlock -> String
+let render_extra_blocks blocks =
+  List.fold_left
+    (fun acc block ->
+      if String.trim block.content == "" then
+        acc
+      else
+        "\{acc}\n\n[Контекст: \{block.title}]\n\{block.content}"
+    )
+    ""
+    blocks
+
+/// The final assembled prompt and branch tail from the context_builder port.
+/// It is neutral data: no Ffi or plugin types cross into this module.
+type alias AssembledContext = {
+  system_prompt : String
+  messages : List ContextMessage
+}
+
 type alias SnapshotInput = {
   data : SessionContextData
   config : ContextConfig
@@ -368,6 +401,8 @@ type alias SnapshotInput = {
   provider : String
   model : String
   draft : String
+  extra_blocks : List ExtraBlock
+  assembled : Option AssembledContext
 }
 
 type alias ContextSnapshot = {
@@ -398,6 +433,8 @@ type alias ContextSnapshot = {
   forecast_tokens : Int
   over_limit : Bool
   available_tokens : Int
+  extra_blocks : List ExtraBlock
+  extra_blocks_tokens : Int
 } deriving Schema
 
 resolve_limit : ContextConfig -> Int -> (Int, String)
@@ -421,14 +458,21 @@ let snapshot input =
   let data = input.data
   let chain = active_chain data.active_head_id data.messages
   let view = compaction_view chain data.compactions
-  let tail = List.drop view.count chain
-  let system = system_prompt_tokens data.system_prompt
-  let summary = estimate_text_tokens (summary_system_section view.summary)
+  let baseline_tail = List.drop view.count chain
+  let (tail, system, summary) =
+    match input.assembled with
+    | Some assembled -> (assembled.messages, system_prompt_tokens assembled.system_prompt, 0)
+    | None -> (
+      baseline_tail,
+      system_prompt_tokens data.system_prompt,
+      estimate_text_tokens (summary_system_section view.summary),
+    )
   let history = history_tokens tail
-  let estimated = system + 480 + summary + history + input.config.reserve
+  let blocks = extra_blocks_tokens input.extra_blocks
+  let estimated = system + 480 + summary + history + blocks + input.config.reserve
   let measured = data.usage.input_tokens + data.usage.output_tokens
   let total = if measured > 0 then measured else estimated
-  let compacted_count = List.length chain - List.length tail
+  let compacted_count = view.count
   let node_count = node_count_of view.summary tail
   let (limit, limit_source) = resolve_limit input.config input.model_limit
   let is_acp = input.provider == "agy-acp"
@@ -462,4 +506,6 @@ let snapshot input =
     forecast_tokens = forecast
     over_limit = limit > 0 && forecast > limit
     available_tokens = available_of limit forecast
+    extra_blocks = input.extra_blocks
+    extra_blocks_tokens = blocks
   })

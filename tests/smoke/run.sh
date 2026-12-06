@@ -170,6 +170,9 @@ node tests/smoke/hooks.mjs "$HOST"
 echo "Verifying UI plugins and prompt templates..."
 node tests/smoke/plugins.mjs "$BIN"
 
+echo "Verifying core plugin runtime (stdio-jsonrpc, ports, kv, export)..."
+node tests/smoke/plugins-core.mjs "$BIN"
+
 echo "Verifying PTY terminal lifecycle..."
 node tests/smoke/terminal.mjs "$HOST"
 

@@ -43,7 +43,10 @@ let handle_http daemon request =
   | segments ->
     match PluginsApi.asset_target segments with
     | Some target -> PluginsApi.handle_asset daemon request target
-    | None -> route_api daemon request segments
+    | None ->
+      match PluginsApi.api_target segments with
+      | Some target -> PluginsApi.handle_api daemon request target
+      | None -> route_api daemon request segments
 
 sessions_action :
   Ffi.Daemon ->

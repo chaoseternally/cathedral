@@ -19,6 +19,7 @@ import {
   type ShallowRef,
 } from 'vue';
 import type { WorkspaceContext } from '../context';
+import type { WsEvent } from '../types';
 import type {
   ActivityItemContribution,
   BuiltinComponentId,
@@ -29,6 +30,7 @@ import type {
   KeybindingContribution,
   MessageRendererContribution,
   OverrideConflict,
+  PluginEvent,
   PluginVue,
   SettingsSectionContribution,
   SidebarPanelContribution,
@@ -42,6 +44,12 @@ import type {
 interface KeybindingEntry extends KeybindingContribution {
   pluginId: string;
   seq: number;
+}
+
+interface EventListener {
+  projectId: string;
+  event: string;
+  handler: (payload: PluginEvent) => void;
 }
 
 type KeyEvent = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>;
@@ -64,6 +72,14 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || element.isContentEditable;
 }
 
+/** Transport for `CathedralUiApi.callBackend`, bound to one activation identity. */
+export type PluginBackend = (
+  pluginId: string,
+  projectId: string,
+  path: string,
+  init?: RequestInit,
+) => Promise<Response>;
+
 export interface PluginHost {
   pluginsVersion: Ref<number>;
   activityItems: ShallowRef<SlotEntry<ActivityItemContribution>[]>;
@@ -74,12 +90,14 @@ export interface PluginHost {
   settingsSections: ShallowRef<SlotEntry<SettingsSectionContribution>[]>;
   overrideConflicts: ComputedRef<OverrideConflict[]>;
   pluginIds: ComputedRef<string[]>;
+  /** Routes a `plugin:<id>:<event>` WS frame to matching plugin listeners. */
+  dispatchPluginEvent(event: WsEvent): void;
   registerBuiltinComponent(id: BuiltinComponentId, component: Component): Disposer;
   resolveComponent(id: string): Component | undefined;
   resolveTabType(kind: string): Component | undefined;
   resolveToolRenderer(tool: string): Component | undefined;
   resolveMessageRenderer(kind: string): Component | undefined;
-  createApi(pluginId: string): CathedralUiApi;
+  createApi(pluginId: string, projectId?: string): CathedralUiApi;
   deactivatePlugin(pluginId: string): void;
   bumpPlugins(): void;
   dispose(): void;
@@ -98,7 +116,10 @@ const vue: PluginVue = {
   nextTick,
 };
 
-export function createPluginHost(workspace: WorkspaceContext): PluginHost {
+export function createPluginHost(
+  workspace: WorkspaceContext,
+  backend?: PluginBackend,
+): PluginHost {
   let seq = 0;
   const components = shallowRef<ComponentRegistration[]>([]);
   const activityItems = shallowRef<SlotEntry<ActivityItemContribution>[]>([]);
@@ -117,6 +138,7 @@ export function createPluginHost(workspace: WorkspaceContext): PluginHost {
   const bindings = shallowRef<KeybindingEntry[]>([]);
   const pluginsVersion = ref(0);
   const disposers = new Map<string, Set<Disposer>>();
+  const listeners = new Map<string, Set<EventListener>>();
 
   function track(pluginId: string, remove: () => void): Disposer {
     let done = false;
@@ -215,11 +237,67 @@ export function createPluginHost(workspace: WorkspaceContext): PluginHost {
 
   const pluginIds = computed(() => [...new Set([...disposers.keys()])].sort());
 
-  const apiFor = (pluginId: string): CathedralUiApi => ({
+  function dispatchPluginEvent(event: WsEvent): void {
+    const type = event.type;
+    if (!type.startsWith('plugin:')) return;
+    const rest = type.slice('plugin:'.length);
+    const split = rest.indexOf(':');
+    if (split <= 0 || split === rest.length - 1) return;
+    const pluginId = rest.slice(0, split);
+    const name = rest.slice(split + 1);
+    if (typeof event.plugin_id === 'string' && event.plugin_id && event.plugin_id !== pluginId) return;
+    const projectId = typeof event.project_id === 'string' ? event.project_id : '';
+    const set = listeners.get(pluginId);
+    if (!set) return;
+    const payload: PluginEvent = {
+      type,
+      plugin_id: pluginId,
+      project_id: projectId,
+      data: event.data,
+    };
+    for (const listener of set) {
+      if (listener.event !== name || listener.projectId !== projectId) continue;
+      try {
+        listener.handler(payload);
+      } catch {
+        // One failing handler must not break the shared event feed.
+      }
+    }
+  }
+
+  function onPluginEvent<T>(
+    pluginId: string,
+    projectId: string,
+    event: string,
+    handler: (payload: PluginEvent<T>) => void,
+  ): Disposer {
+    const listener: EventListener = {
+      projectId,
+      event,
+      handler: handler as (payload: PluginEvent) => void,
+    };
+    const set = listeners.get(pluginId) ?? new Set<EventListener>();
+    set.add(listener);
+    listeners.set(pluginId, set);
+    return track(pluginId, () => {
+      const current = listeners.get(pluginId);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) listeners.delete(pluginId);
+    });
+  }
+
+  const apiFor = (pluginId: string, projectId = ''): CathedralUiApi => ({
     pluginId,
+    projectId,
     workspace,
     vue,
     pluginsVersion,
+    callBackend: (path, init) =>
+      backend
+        ? backend(pluginId, projectId, path, init)
+        : Promise.reject(new Error('plugin backend transport is not configured')),
+    onEvent: (event, handler) => onPluginEvent(pluginId, projectId, event, handler),
     registerActivityItem: (item) =>
       addSlot(activityItems, pluginId, { ...item, icon: item.icon ? markRaw(item.icon) : undefined }, item.order),
     registerSidebarPanel: (panel) =>
@@ -289,6 +367,7 @@ export function createPluginHost(workspace: WorkspaceContext): PluginHost {
     settingsSections,
     overrideConflicts,
     pluginIds,
+    dispatchPluginEvent,
     registerBuiltinComponent: (id, component) => registerComponent(id, 'builtin', component, 0),
     resolveComponent,
     resolveTabType: (kind) => lastBy(tabTypes, (tab) => tab.kind === kind)?.component,

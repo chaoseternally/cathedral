@@ -10,6 +10,8 @@ export interface LiveFeedDeps {
   applySubagentTask(task: SubagentTask): void;
   setMessages(sessionId: string, messages: MessageNode[]): void;
   refreshSessionContext(sessionId: string): Promise<void>;
+  /** Plugin WS frames are namespaced and routed outside the chat feed. */
+  onPluginEvent?(event: WsEvent): void;
 }
 
 interface DeltaBuffer {
@@ -102,6 +104,14 @@ export function useLiveFeed(deps: LiveFeedDeps) {
   }
 
   function handle(ev: WsEvent) {
+    if (ev.type.startsWith('plugin:')) {
+      try {
+        deps.onPluginEvent?.(ev);
+      } catch {
+        // A broken plugin subscriber must not stop the chat event pump.
+      }
+      return;
+    }
     if (ev.type === 'thinking_delta' && ev.session_id && ev.delta) {
       enqueue(ev.session_id, ev.delta, ev.model || '', 'thinking');
     } else if (ev.type === 'token_delta' && ev.session_id && ev.delta) {

@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPluginHost, isEditableTarget, matchesKeybinding } from '../src/plugins/pluginHost.ts';
+import { pluginApiPath } from '../src/api.ts';
+import type { WsEvent } from '../src/types.ts';
 import type { WorkspaceContext } from '../src/context.ts';
 import type { Component } from 'vue';
 
@@ -100,5 +102,41 @@ test('slash commands and tool renderers are lookup slots', () => {
   assert.equal(called, 'HEAD~1');
   assert.equal((host.resolveToolRenderer('custom_tool') as { name: string }).name, 'tool');
   assert.equal(host.resolveToolRenderer('missing'), undefined);
+  host.dispose();
+});
+
+
+test('plugin backend routes and events keep their project scope and dispose together', () => {
+  assert.equal(pluginApiPath('demo', 'kv', ''), '/api/plugins/demo/api/kv');
+  assert.equal(pluginApiPath('demo', '/kv?x=1', 'p1'), '/api/projects/p1/plugins/demo/api/kv?x=1');
+  assert.throws(() => pluginApiPath('..', 'kv'));
+  assert.throws(() => pluginApiPath('demo', '/../escape'));
+  assert.throws(() => pluginApiPath('demo', '/%2e%2e/escape'));
+  assert.throws(() => pluginApiPath('demo', '/bad%5cpath'));
+  assert.throws(() => pluginApiPath('demo', '/bad%00path'));
+
+  const host = createPluginHost(workspace);
+  const api = host.createApi('demo', 'p1');
+  const seen: string[] = [];
+  const dispose = api.onEvent<{ n: number }>('ping', (event) => {
+    seen.push(event.project_id + ':' + event.data.n);
+  });
+  const disposeFailing = api.onEvent('ping', () => {
+    throw new Error('broken subscriber');
+  });
+
+  const frame = (plugin_id: string, project_id: string, n: number) =>
+    ({ type: 'plugin:demo:ping', plugin_id, project_id, data: { n } }) as WsEvent;
+
+  host.dispatchPluginEvent(frame('demo', 'p1', 1));
+  host.dispatchPluginEvent(frame('other', 'p1', 2));
+  host.dispatchPluginEvent(frame('demo', 'p2', 3));
+  assert.deepEqual(seen, ['p1:1']);
+
+  dispose();
+  host.dispatchPluginEvent(frame('demo', 'p1', 4));
+  assert.deepEqual(seen, ['p1:1']);
+
+  disposeFailing();
   host.dispose();
 });

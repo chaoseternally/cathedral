@@ -7,6 +7,7 @@ import { terminalFocusKey } from './terminalFocus';
 import { terminalSlotsKey } from './terminalSlots';
 import { terminalAppearanceKey } from './terminalConfig';
 import { createPluginHost } from './plugins/pluginHost';
+import { callPluginApi } from './api';
 import { createPluginLoader } from './plugins/loader';
 import { providePluginHost, providePluginLoader } from './plugins/context';
 import { activateBuiltinPromptsPlugin } from './plugins/builtinPromptsPlugin';
@@ -27,8 +28,11 @@ provide(terminalFocusKey, workspace.terminalFocus);
 provide(terminalSlotsKey, workspace.terminalSlots);
 provide(terminalAppearanceKey, workspace.terminalConfigOptions);
 
-const pluginHost = createPluginHost(workspace);
+const pluginHost = createPluginHost(workspace, (pluginId, projectId, path, init) =>
+  callPluginApi(pluginId, path, init, projectId),
+);
 providePluginHost(pluginHost);
+workspace.setPluginEventSink((event) => pluginHost.dispatchPluginEvent(event));
 
 pluginHost.registerBuiltinComponent('cathedral:shell', CathedralShell);
 pluginHost.registerBuiltinComponent('builtin:topbar', AppTopbar);
@@ -48,6 +52,7 @@ pluginLoader.start();
 const shellComponent = computed(() => pluginHost.resolveComponent('cathedral:shell'));
 
 onBeforeUnmount(() => {
+  workspace.setPluginEventSink(undefined);
   stopBuiltinPrompts();
   void pluginLoader.stop();
   pluginHost.dispose();

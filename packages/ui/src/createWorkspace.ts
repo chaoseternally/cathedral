@@ -12,6 +12,7 @@ import { useSessions } from './composables/useSessions';
 import { useSettings } from './composables/useSettings';
 import { useTerminals } from './composables/useTerminals';
 import { useUiShell } from './composables/useUiShell';
+import type { WsEvent } from './types';
 
 /**
  * Builds the single workspace store: one instance per app, provided through
@@ -93,6 +94,7 @@ export function createWorkspace() {
   currentProjectId = () => projects.activeProject.value?.id || '';
   currentProjectRoot = () => projects.activeProject.value?.root_path || '';
 
+  let pluginEventSink: ((event: WsEvent) => void) | undefined;
   const feed = useLiveFeed({
     showNotice: notices.showNotice,
     streamingBySession: sessions.streamingBySession,
@@ -100,7 +102,13 @@ export function createWorkspace() {
     applySubagentTask: sessions.applySubagentTask,
     setMessages: sessions.setMessages,
     refreshSessionContext: sessions.refreshSessionContext,
+    onPluginEvent: (event) => pluginEventSink?.(event),
   });
+
+  /** App.vue wires this to the plugin host once it exists. */
+  function setPluginEventSink(sink?: (event: WsEvent) => void) {
+    pluginEventSink = sink;
+  }
 
   sessions.bindFlushDeltas(feed.flushStreams);
 
@@ -183,6 +191,7 @@ export function createWorkspace() {
     window.removeEventListener('keydown', onKeydown);
     window.removeEventListener('click', onWindowClick);
     feed.stop();
+    pluginEventSink = undefined;
     sessions.dispose();
     projects.dispose();
     shell.dispose();
@@ -203,6 +212,7 @@ export function createWorkspace() {
     ...settings,
     ...projects,
     defaultChatSessionId,
+    setPluginEventSink,
     init,
     dispose,
   };

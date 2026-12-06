@@ -63,6 +63,37 @@ func (h *wsHub) broadcast(event any) {
 	}
 }
 
+// broadcastPluginEvent wraps plugin process output in the only frame a plugin
+// may emit. The prefix is built here, so stdout cannot impersonate a built-in
+// event such as `token_delta`.
+func (h *wsHub) broadcastPluginEvent(pluginID, projectID, event string, data json.RawMessage) error {
+	if event == "" {
+		return errors.New("plugin event name is required")
+	}
+	if len(event) > 128 {
+		return errors.New("plugin event name is too long")
+	}
+	for _, r := range event {
+		if r < 0x20 || r == 0x7f {
+			return errors.New("plugin event name contains control characters")
+		}
+	}
+	if len(data) > 0 && !json.Valid(data) {
+		return errors.New("plugin event data is not valid JSON")
+	}
+	var payload any
+	if len(data) > 0 {
+		payload = data
+	}
+	h.broadcast(map[string]any{
+		"type":       "plugin:" + pluginID + ":" + event,
+		"plugin_id":  pluginID,
+		"project_id": projectID,
+		"data":       payload,
+	})
+	return nil
+}
+
 func (h *wsHub) handleWS(w http.ResponseWriter, r *http.Request) {
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		InsecureSkipVerify: true, // local daemon may be reached via Vite dev proxy
@@ -233,7 +264,9 @@ func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) fl
 		sort.Strings(queryKeys)
 		queryPairs := make([]flickrt.Value, 0, len(queryKeys)*2)
 		for _, key := range queryKeys {
-			queryPairs = append(queryPairs, key, query.Get(key))
+			for _, value := range query[key] {
+				queryPairs = append(queryPairs, key, value)
+			}
 		}
 		request := flatRecord(
 			[]string{"method", "path", "host", "origin", "tls", "query", "query_pairs", "body"},
@@ -286,12 +319,16 @@ func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) fl
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		defer close(shutdownDone)
+		// Live plugin RPCs can hold request handlers; close them before
+		// Shutdown waits on in-flight work.
+		d.stopPlugins()
 		_ = srv.Shutdown(ctx)
 		d.stopTerminals()
 	}()
 
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Fprintf(os.Stderr, "cathedral server error: %v\n", err)
+		d.stopPlugins()
 		d.stopTerminals()
 		os.Exit(1)
 	}

@@ -80,6 +80,7 @@ type cathedralDaemon struct {
 	subagentWaits    map[string]int
 	compactMu        sync.Mutex
 	compacting       map[string]bool
+	plugins          *pluginPool
 }
 
 func (d *cathedralDaemon) cancelActiveTurn(sessionID string) (*activeTurn, bool) {
@@ -1498,7 +1499,7 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 	if err != nil {
 		absWorkspace = workspace
 	}
-	return putHandle(&cathedralDaemon{
+	d := &cathedralDaemon{
 		store:           store,
 		hub:             newWSHub(),
 		cronSched:       cron.New(),
@@ -1513,7 +1514,9 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 		staticDir:       flickrt.AsString(staticVal),
 		workspaceDir:    absWorkspace,
 		fakeLLM:         flickrt.AsBool(fakeVal),
-	})
+	}
+	d.plugins = newPluginPool(d)
+	return putHandle(d)
 }
 
 // ffiIsFake is the FFI entry point for the health route: the fake provider

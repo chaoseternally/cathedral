@@ -8,6 +8,9 @@ import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.HooksRuntime as HookRuntime
 import Cathedral.Core.Http as Http
+import Cathedral.Core.PluginPolicy as PluginPolicy
+import Cathedral.Core.PluginRuntime as PluginRuntime
+import Cathedral.Core.PluginTools as PluginTools
 import Cathedral.Core.Policy as Policy
 
 type alias ToolOkBody = { tool : String; output : String }
@@ -19,6 +22,8 @@ type alias ToolCall = {
   tool : String
   args : List (String, String)
   effect : String
+  baseline : Policy.Decision
+  plugin : Option Contract.PluginToolDef
   detail : String
 }
 
@@ -43,14 +48,31 @@ let args_json args =
 execute : ToolCall ->{} Option Contract.HttpResponse
 let execute call =
   let result =
-    Ffi.execute_tool
-      call.daemon
-      call.session_id
-      ""
-      call.tool
-      (Http.flatten_pairs call.args)
-      call.effect
-      call.detail
+    match call.plugin with
+    | Some def ->
+      let exec =
+        PluginTools.execute
+          call.daemon
+          ({
+            def = def
+            session_id = call.session_id
+            call_id = ""
+            arguments_json =
+              Hooks.object_json (List.map (fun (key, value) -> (key, Hooks.quote value)) call.args)
+            detail = call.detail
+          })
+      ({ ok = exec.ok; output = exec.output; message = exec.message })
+    | None ->
+      let raw =
+        Ffi.execute_tool
+          call.daemon
+          call.session_id
+          ""
+          call.tool
+          (Http.flatten_pairs call.args)
+          call.effect
+          call.detail
+      ({ ok = raw.ok; output = raw.output; message = raw.message })
   let payload =
     Hooks.object_json [
       ("session_id", Hooks.quote call.session_id),
@@ -88,7 +110,21 @@ let use_hook_args raw args =
 
 dispatch_call : ToolCall -> Contract.EffectKind ->{} Option Contract.HttpResponse
 let dispatch_call call effect =
-  dispatch_rule call (Policy.decide_tool { effect = effect; override = None; is_subagent = false })
+  let request : PluginPolicy.Request = {
+    tool = call.tool
+    effect = Policy.effect_name effect
+    arguments_json =
+      Hooks.object_json (List.map (fun (key, value) -> (key, Hooks.quote value)) call.args)
+    session_id = call.session_id
+    is_subagent = false
+    default_decision = PluginPolicy.decision_name call.baseline
+  }
+  let verdict =
+    PluginPolicy.decide_verdict
+      call.daemon
+      (PluginRuntime.session_project call.daemon call.session_id)
+      request
+  dispatch_rule call verdict.decision verdict.reason
 
 type alias ToolRequest = {
   daemon : Ffi.Daemon
@@ -97,6 +133,8 @@ type alias ToolRequest = {
   raw_args : String
   args : List (String, String)
   effect : Contract.EffectKind
+  baseline : Policy.Decision
+  plugin : Option Contract.PluginToolDef
 }
 
 handle_call : ToolRequest ->{} Option Contract.HttpResponse
@@ -124,14 +162,16 @@ let handle_call request =
       tool = request.tool
       args = args
       effect = effect_name
+      baseline = request.baseline
+      plugin = request.plugin
       detail = Policy.tool_detail request.tool args
     })
   match hook.decision.action with
   | Contract.Block -> deny call (Option.with_default "blocked by hook" hook.decision.reason)
   | _ -> dispatch_call call request.effect
 
-dispatch_rule : ToolCall -> Policy.Decision ->{} Option Contract.HttpResponse
-let dispatch_rule call decision =
+dispatch_rule : ToolCall -> Policy.Decision -> Option String ->{} Option Contract.HttpResponse
+let dispatch_rule call decision reason =
   match decision with
   | Policy.Allowed -> execute call
   | Policy.Asked ->
@@ -139,7 +179,12 @@ let dispatch_rule call decision =
     | Ok true -> execute call
     | Ok false -> deny call "rejected by user"
     | Err message -> Http.error_with_output 403 message ""
-  | Policy.Denied -> deny call "denied by policy (\{call.effect})"
+  | Policy.Denied ->
+    let suffix =
+      match reason with
+      | Some text -> ": \{text}"
+      | None -> ""
+    deny call "denied by policy (\{call.effect})\{suffix}"
 
 handle : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
 let handle daemon request =
@@ -152,11 +197,31 @@ let handle daemon request =
       let session_id = Option.with_default "" (Http.field Schema.string "session_id" fields)
       let tool = Option.with_default "" (Http.field Schema.string "tool" fields)
       let raw_args = Option.with_default "{}" (Http.raw_field "args" fields)
-      let effect = Policy.tool_effect tool
+      let project_id = PluginRuntime.session_project daemon session_id
+      let plugin =
+        PluginTools.find daemon project_id tool
+        |> Option.filter (_.plugin_id != "")
+      let builtin_effect = Policy.tool_effect tool
+      let plugin_effect = Option.bind (Policy.effect_of_name _.effect) plugin
+      let chosen_effect =
+        match plugin_effect with
+        | Some effect -> Some effect
+        | None -> builtin_effect
+      let baseline =
+        match (builtin_effect, plugin_effect) with
+        | (Some base, Some other) ->
+          PluginPolicy.strictest
+            (Policy.decide_tool { effect = base; override = None; is_subagent = false })
+            (Policy.decide_tool { effect = other; override = None; is_subagent = false })
+        | (Some base, None) ->
+          Policy.decide_tool { effect = base; override = None; is_subagent = false }
+        | (None, Some other) ->
+          Policy.decide_tool { effect = other; override = None; is_subagent = false }
+        | (None, None) -> Policy.Allowed
       match decode_args raw_args with
       | Err message -> Http.error_response 400 message
       | Ok args ->
-        match effect with
+        match chosen_effect with
         | None -> Http.error_with_output 403 "unknown tool: \{tool}" ""
         | Some chosen ->
           handle_call
@@ -167,5 +232,7 @@ let handle daemon request =
               raw_args = raw_args
               args = args
               effect = chosen
+              baseline = baseline
+              plugin = plugin
             })
   | _ -> Http.method_not_allowed

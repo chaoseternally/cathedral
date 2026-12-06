@@ -11,7 +11,11 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 
 /// A discovered plugin plus the directory its relative assets resolve against.
-type alias PluginRecord = { info : Contract.PluginInfo; root : String }
+type alias PluginRecord = {
+  info : Contract.PluginInfo
+  root : String
+  core : Option CoreManifest
+}
 
 type alias Root = { root : String; source : String }
 
@@ -137,6 +141,20 @@ let asset_url project_id id path =
   else
     "\{base}/assets/\{path}"
 
+/// Validated `contributes.core` metadata. `timeout_ms` defaults to 15s and
+/// never reaches the process layer as zero or negative.
+type alias CoreManifest = {
+  transport : String
+  command : List String
+  timeout_ms : Int
+  ports : List Contract.PluginPortBinding
+}
+
+type alias CoreParse = { core : Option CoreManifest; problem : Option String }
+
+default_core_timeout : Int
+let default_core_timeout = 15000
+
 type alias Manifest = {
   id : String
   name : String
@@ -149,6 +167,7 @@ type alias Manifest = {
   themes : List String
   shell_override : Bool
   prompts_dir : Option String
+  core : Option CoreManifest
   error_text : Option String
 }
 
@@ -165,8 +184,155 @@ let empty_manifest fallback_id = {
   themes = []
   shell_override = false
   prompts_dir = None
+  core = None
   error_text = None
 }
+
+core_ports : List String -> List (String, String) -> Result String (List Contract.PluginPortBinding)
+let core_ports capabilities fields =
+  match raw_field "ports" fields with
+  | None -> Ok []
+  | Some raw ->
+    match Json.parse raw with
+    | Err _ -> Err "core ports must be a list"
+    | Ok input ->
+      match Codec.decode_result (Codec.json (Schema.list Schema.unknown)) input with
+      | Err _ -> Err "core ports must be a list"
+      | Ok items ->
+        List.fold_left (collect_core_port capabilities) (Ok []) items
+        |> Result.map List.reverse
+
+collect_core_port :
+  List String ->
+  Result String (List Contract.PluginPortBinding) ->
+  Unknown ->
+  Result String (List Contract.PluginPortBinding)
+let collect_core_port capabilities acc item = do {
+  ports <- acc
+  port <- core_port capabilities item
+  Ok (List.append [port] ports)
+}
+
+core_port : List String -> Unknown -> Result String Contract.PluginPortBinding
+let core_port capabilities item =
+  match Codec.decode_result (Codec.entries Json.json) item with
+  | Err _ -> Err "core port must be an object"
+  | Ok entries ->
+    let fields = List.map (fun (key, value) -> (key, Json.stringify value)) entries
+    let port = Option.with_default "" (string_field "port" fields)
+    let mode = Option.with_default "" (string_field "mode" fields)
+    let priority =
+      match raw_field "priority" fields with
+      | None -> Ok 0
+      | Some _ ->
+        match int_field "priority" fields with
+        | Some value -> Ok value
+        | None -> Err "core port priority must be an integer"
+    let target =
+      match raw_field "tool_name" fields with
+      | None -> Ok None
+      | Some raw ->
+        if String.trim raw == "null" then
+          Ok None
+        else
+          match string_field "tool_name" fields with
+          | Some value -> Ok (Some (String.trim value))
+          | None -> Err "core port tool_name must be a string"
+    match priority with
+    | Err message -> Err message
+    | Ok priority ->
+      match target with
+      | Err message -> Err message
+      | Ok tool_name ->
+        validate_core_port capabilities {
+          port = port
+          mode = mode
+          priority = priority
+          tool_name = tool_name
+        }
+
+validate_core_port_shape : Contract.PluginPortBinding -> Result String Contract.PluginPortBinding
+let validate_core_port_shape binding =
+  let known_port =
+    List.contains binding.port ["compactor", "context_builder", "policy", "tools", "agent_loop"]
+  let override_only = binding.port == "compactor" || binding.port == "agent_loop"
+  if known_port |> not then
+    Err "unsupported core port: \{binding.port}"
+  else if binding.mode != "wrap" && binding.mode != "override" then
+    Err "unsupported mode for core port \{binding.port}: \{binding.mode}"
+  else if override_only && binding.mode != "override" then
+    Err "core port \{binding.port} supports override only"
+  else if binding.port != "tools" && Option.is_some binding.tool_name then
+    Err "tool_name is only valid for the tools port"
+  else
+    Ok binding
+
+validate_core_port :
+  List String -> Contract.PluginPortBinding -> Result String Contract.PluginPortBinding
+let validate_core_port capabilities binding =
+  match validate_core_port_shape binding with
+  | Err message -> Err message
+  | Ok valid ->
+    if valid.mode == "override" && (List.contains "core_override" capabilities |> not) then
+      Err "core override requires the core_override capability"
+    else
+      Ok valid
+
+validate_core_command : List String -> Result String (List String)
+let validate_core_command command =
+  match List.head command with
+  | None -> Err "core command is required"
+  | Some raw ->
+    let binary = String.trim raw
+    if binary == "" then
+      Err "core command is required"
+    else if String.starts_with "./" binary || String.contains "/" binary then
+      match validate_relative_path binary with
+      | Err message -> Err "core command: \{message}"
+      | Ok _ -> Ok command
+    else
+      Ok command
+
+validate_core : CoreManifest -> Result String CoreManifest
+let validate_core core =
+  if core.transport != "stdio-jsonrpc" then
+    Err "unsupported core transport: \{core.transport}"
+  else
+    match validate_core_command core.command with
+    | Err message -> Err message
+    | Ok command ->
+      Ok {
+        transport = core.transport
+        command = command
+        timeout_ms = core.timeout_ms
+        ports = core.ports
+      }
+
+parse_core : List String -> List (String, String) -> CoreParse
+let parse_core capabilities manifest_fields =
+  match raw_field "core" manifest_fields with
+  | None -> { core = None; problem = None }
+  | Some raw ->
+    let fields = object_entries raw
+    let transport = Option.with_default "" (string_field "transport" fields)
+    let command = string_list_field "command" fields
+    let raw_timeout = Option.with_default default_core_timeout (int_field "timeout_ms" fields)
+    let timeout_ms = if raw_timeout <= 0 then default_core_timeout else raw_timeout
+    match core_ports capabilities fields with
+    | Err message -> {
+      core = Some { transport = transport; command = command; timeout_ms = timeout_ms; ports = [] }
+      problem = Some message
+    }
+    | Ok ports ->
+      let core = {
+        transport = transport
+        command = command
+        timeout_ms = timeout_ms
+        ports = ports
+      }
+      match validate_core core with
+      | Err message -> { core = Some core; problem = Some message }
+      | Ok valid -> { core = Some valid; problem = None }
 
 parse_manifest : String -> String -> Manifest
 let parse_manifest fallback_id raw =
@@ -180,6 +346,8 @@ let parse_manifest fallback_id raw =
   let themes = string_list_field "themes" contributes
   let shell_override = Option.with_default false (bool_field "shell_override" ui)
   let api_version = Option.with_default 0 (int_field "api_version" fields)
+  let capabilities = string_list_field "capabilities" fields
+  let core_parse = parse_core capabilities contributes
   let path_problem =
     match path_error "entry" (Option.with_default [] (Option.map ([_]) entry)) with
     | Some message -> Some message
@@ -198,19 +366,22 @@ let parse_manifest fallback_id raw =
     else if api_version != 1 then
       Some "unsupported api_version: \{api_version}"
     else
-      path_problem
+      match path_problem with
+      | Some message -> Some message
+      | None -> core_parse.problem
   {
     id = id
     name = Option.with_default id (string_field "name" fields)
     version = Option.with_default "0.0.0" (string_field "version" fields)
     description = Option.with_default "" (string_field "description" fields)
     api_version = api_version
-    capabilities = string_list_field "capabilities" fields
+    capabilities = capabilities
     entry = Option.bind (validate_relative_path >> Result.to_option) entry
     styles = safe_paths styles
     themes = safe_paths themes
     shell_override = shell_override
     prompts_dir = Option.bind (validate_relative_path >> Result.to_option) prompts_dir
+    core = core_parse.core
     error_text = error_message
   }
 
@@ -230,6 +401,12 @@ let manifest_info project_id source manifest enabled = {
   shell_override = manifest.shell_override
   prompts_dir = manifest.prompts_dir
   error_text = manifest.error_text
+  has_core = Option.is_some manifest.core
+  core_status = if Option.is_some manifest.core then "stopped" else "none"
+  core_ports =
+    match manifest.core with
+    | Some core -> core.ports
+    | None -> []
 }
 
 state_enabled : List Ffi.PluginStateData -> String -> Bool
@@ -247,7 +424,7 @@ let plugin_at states project_id route dir_name =
   | Ok raw ->
     let manifest = parse_manifest dir_name raw
     let info = manifest_info project_id route.source manifest (state_enabled states manifest.id)
-    Some ({ info = info; root = root })
+    Some ({ info = info; root = root; core = manifest.core })
 
 type alias Found = { records : List PluginRecord; seen : List String }
 
