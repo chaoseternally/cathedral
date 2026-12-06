@@ -116,8 +116,11 @@ let execute_hooked run =
     ]
   let hook =
     HookRuntime.run_event run.input.daemon "tool_result" run.tool run.input.session_id payload
-  let hooked_output = Hooks.payload_text "output" hook.payload
-  let output = if String.trim hooked_output == "" then result.output else hooked_output
+  let output =
+    if result.ok then
+      Hooks.tool_output true result.output "" hook
+    else
+      Hooks.tool_output false result.output result.message hook
   match hook.decision.action with
   | Contract.Block ->
     let reason = Option.with_default "blocked by hook" hook.decision.reason
@@ -130,11 +133,7 @@ let execute_hooked run =
         run.detail
         reason
     tool_record run Contract.ToolError reason
-  | _ ->
-    tool_record
-      run
-      (if result.ok then Contract.ToolOk else Contract.ToolError)
-      (if result.ok then output else result.message)
+  | _ -> tool_record run (if result.ok then Contract.ToolOk else Contract.ToolError) output
 
 deny_hooked : ToolRun -> String -> Ffi.ToolCallData
 let deny_hooked run output =

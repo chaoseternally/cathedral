@@ -62,8 +62,8 @@ let execute call =
       ("output", Hooks.quote result.output),
     ]
   let hook = HookRuntime.run_event call.daemon "tool_result" call.tool call.session_id payload
-  let hooked = Hooks.payload_text "output" hook.payload
-  let output = if String.trim hooked == "" then result.output else hooked
+  let patched = Hooks.patched_key "output" hook
+  let output = if patched then Hooks.payload_text "output" hook.payload else result.output
   match hook.decision.action with
   | Contract.Block ->
     Http.error_with_output 403 (Option.with_default "blocked by hook" hook.decision.reason) output

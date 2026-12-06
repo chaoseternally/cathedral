@@ -55,10 +55,15 @@ type alias ChainResult = {
   decision : Contract.HookDecision
   payload : String
   runs : List HookRun
+  /// Payload keys any rule mutated, even when a later rule leaves them alone.
+  patched : List String
 }
 
+continue_with : Option String -> Contract.HookDecision
+let continue_with reason = { action = Contract.Continue; reason = reason; patch_json = None }
+
 continue_decision : Contract.HookDecision
-let continue_decision = { action = Contract.Continue; reason = None; patch_json = None }
+let continue_decision = continue_with None
 
 block_decision : String -> Contract.HookDecision
 let block_decision reason = { action = Contract.Block; reason = Some reason; patch_json = None }
@@ -84,7 +89,7 @@ fail_or_continue : Contract.HookRule -> String -> Contract.HookDecision
 let fail_or_continue rule reason =
   match effective_fail_policy rule with
   | Contract.FailClosed -> block_decision reason
-  | Contract.FailOpen -> continue_decision
+  | Contract.FailOpen -> continue_with (Some reason)
 
 validate_name : String -> Result String String
 let validate_name name = if name == "" then Err "hook name is required" else Ok name
@@ -98,10 +103,14 @@ let validate_event event =
 
 validate_command : List String -> Result String (List String)
 let validate_command command =
-  if List.is_empty command || Option.with_default "" (List.head command) == "" then
-    Err "hook command is required"
-  else
-    Ok command
+  match List.head command with
+  | None -> Err "hook command is required"
+  | Some head ->
+    let binary = String.trim head
+    if binary == "" then
+      Err "hook command is required"
+    else
+      Ok (List.append [binary] (Option.with_default [] (List.tail command)))
 
 validate_timeout : Int -> Result String Int
 let validate_timeout raw =
@@ -124,7 +133,7 @@ validate_rule : Contract.HookRule -> Result String Contract.HookRule
 let validate_rule rule = do {
   name <- validate_name (String.trim rule.name)
   event <- validate_event (String.trim rule.event)
-  command <- validate_command (List.map String.trim rule.command)
+  command <- validate_command rule.command
   timeout <- validate_timeout rule.timeout_ms
   policy <- validate_policy (String.trim rule.fail_policy)
   Ok
@@ -268,7 +277,39 @@ type alias ChainState = {
   payload : String
   rules : List Contract.HookRule
   runs : List HookRun
+  patched : List String
   carried : Contract.HookDecision
+}
+
+/// True when any rule in the chain mutated this payload key, including a
+/// mutation to an empty string that a value comparison would miss.
+patched_key : String -> ChainResult -> Bool
+let patched_key key result = List.contains key result.patched
+
+/// Tool output after `tool_result` hooks. A patched output wins even when the
+/// hook clears it to "", and a failed tool keeps its error message only when
+/// no hook replaced the output.
+tool_output : Bool -> String -> String -> ChainResult -> String
+let tool_output ok original message result =
+  if patched_key "output" result then
+    payload_text "output" result.payload
+  else if ok then
+    original
+  else
+    message
+
+patched_keys : Contract.HookDecision -> List String
+let patched_keys decision =
+  match decision.patch_json with
+  | Some patch -> object_entries patch |> List.map (fun (key, _) -> key)
+  | None -> []
+
+stop_chain : ChainState -> Contract.HookDecision -> ChainResult
+let stop_chain state decision = {
+  decision = decision
+  payload = state.payload
+  runs = state.runs
+  patched = state.patched
 }
 
 run_rules :
@@ -278,7 +319,7 @@ run_rules :
   ChainResult
 let rec run_rules exec_fn input state =
   match List.head state.rules with
-  | None -> ({ decision = state.carried; payload = state.payload; runs = List.reverse state.runs })
+  | None -> stop_chain state state.carried
   | Some rule ->
     let rest = Option.with_default [] (List.tail state.rules)
     let context = {
@@ -302,7 +343,8 @@ let rec run_rules exec_fn input state =
     }
     let runs = List.append state.runs [run]
     match decision.action with
-    | Contract.Block -> ({ decision = decision; payload = state.payload; runs = List.reverse runs })
+    | Contract.Block ->
+      ({ decision = decision; payload = state.payload; runs = runs; patched = state.patched })
     | Contract.Mutate ->
       let next_payload =
         match decision.patch_json with
@@ -311,12 +353,24 @@ let rec run_rules exec_fn input state =
       run_rules
         exec_fn
         input
-        ({ payload = next_payload; rules = rest; runs = runs; carried = decision })
+        ({
+          payload = next_payload
+          rules = rest
+          runs = runs
+          patched = List.append state.patched (patched_keys decision)
+          carried = decision
+        })
     | Contract.Continue ->
       run_rules
         exec_fn
         input
-        ({ payload = state.payload; rules = rest; runs = runs; carried = state.carried })
+        ({
+          payload = state.payload
+          rules = rest
+          runs = runs
+          patched = state.patched
+          carried = state.carried
+        })
 
 run_chain_with :
   (Contract.HookRule -> HookContext ->{r} CommandExecResult) -> ChainInput ->{r} ChainResult
@@ -328,6 +382,7 @@ let run_chain_with exec_fn input =
       payload = input.payload
       rules = select_hooks input.rules input.event input.tool
       runs = []
+      patched = []
       carried = continue_decision
     })
 

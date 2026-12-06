@@ -168,6 +168,32 @@ suite "Cathedral.Core.Hooks" {
     expect result.decision.action |> to.equal Contract.Mutate
     expect (Hooks.payload_text "system_prompt" result.payload) |> to.equal "P2"
     expect (List.length result.runs) |> to.equal 2
+    expect (List.map .hook_name result.runs) |> to.equal ["first", "second"]
+  }
+
+  test "records mutated keys so a hook can clear output to an empty string" {
+    let exec = fun current _ ->
+      if current.name == "first" then
+        ok_result "{\"action\":\"mutate\",\"patch\":{\"output\":\"\"}}"
+      else
+        ok_result "{\"action\":\"continue\"}"
+    let result =
+      run_with
+        exec
+        (chain [rule "first" "tool_call", rule "second" "tool_call"] "{\"output\":\"hello\"}")
+    expect (Hooks.patched_key "output" result) |> to.be_true
+    expect (Hooks.payload_text "output" result.payload) |> to.equal ""
+    expect (Hooks.patched_key "system_prompt" result) |> to.equal false
+    expect (List.map .hook_name result.runs) |> to.equal ["first", "second"]
+    expect (Hooks.tool_output true "original" "failed" result) |> to.equal ""
+    expect (Hooks.tool_output false "original" "failed" result) |> to.equal ""
+  }
+
+  test "an unmutated tool_result keeps output or its error message" {
+    let result =
+      run_with (fun _ _ -> ok_result "") (chain [rule "a" "tool_call"] "{\"output\":\"original\"}")
+    expect (Hooks.tool_output true "original" "failed" result) |> to.equal "original"
+    expect (Hooks.tool_output false "original" "failed" result) |> to.equal "failed"
   }
 
   test "exit 2 blocks and stops the chain" {
@@ -190,6 +216,14 @@ suite "Cathedral.Core.Hooks" {
     |> to.equal Contract.Continue
     expect (Hooks.interpret_result closed (ok_result "not json")).action |> to.equal Contract.Block
     expect (Hooks.interpret_result open (ok_result "not json")).action |> to.equal Contract.Continue
+    expect (Hooks.interpret_result open timeout_result).reason |> to.equal (Some "hook timed out")
+    expect (Hooks.interpret_result open (failed_result 1 "boom")).reason |> to.equal (Some "boom")
+
+    let journalled =
+      run_with (fun _ _ -> timeout_result) (chain [rule_policy "o" "tool_call" "open"] "{}")
+    expect journalled.decision.action |> to.equal Contract.Continue
+    expect (List.head journalled.runs |> Option.map .error_text)
+    |> to.equal (Some "hook timed out")
   }
 
   test "tool_call defaults to fail-closed and other events to fail-open" {
@@ -201,8 +235,17 @@ suite "Cathedral.Core.Hooks" {
     expect (Hooks.validate_rule (rule_named "") |> Result.is_err) |> to.be_true
     expect (Hooks.validate_rule (rule "a" "nope") |> Result.is_err) |> to.be_true
     expect (Hooks.validate_rule (rule_command []) |> Result.is_err) |> to.be_true
+    expect (Hooks.validate_rule (rule_command ["  "]) |> Result.is_err) |> to.be_true
     expect (Hooks.validate_rule (rule_policy "a" "tool_call" "sometimes") |> Result.is_err)
     |> to.be_true
+  }
+
+  test "validation trims the binary but preserves argument whitespace" {
+    let checked =
+      match Hooks.validate_rule (rule_command ["  sh  ", " -c ", "echo  x "]) with
+      | Ok normal -> normal.command
+      | Err _ -> []
+    expect checked |> to.equal ["sh", " -c ", "echo  x "]
   }
 
   test "timeout zero becomes 5000 and out-of-range values are rejected" {

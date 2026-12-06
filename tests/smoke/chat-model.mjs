@@ -174,6 +174,22 @@ async function verifyManagedOverflow(binPath) {
       throw new Error('overflow limit source: ' + JSON.stringify(afterCompact.body));
     }
 
+    // A hook may veto manual compaction. When the context is already over the
+    // hard limit, that veto must refuse the request instead of sending the
+    // oversized prompt to the provider.
+    const blockCompact = await lpost('/api/hooks', {
+      name: 'block-manual-compact',
+      event: 'session_before_compact',
+      command: ['sh', '-c', 'echo compact-vetoed >&2; exit 2'],
+      timeout_ms: 3000,
+      fail_policy: 'closed',
+      enabled: true,
+      priority: 10,
+    });
+    if (blockCompact.status !== 201) {
+      throw new Error('create compact-blocking hook: ' + JSON.stringify(blockCompact));
+    }
+
     const before = await lget('/api/sessions/' + sessionId + '/messages');
     const huge = await lpost('/api/sessions/' + sessionId + '/messages', {
       content: 'x'.repeat(30000),

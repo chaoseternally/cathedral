@@ -158,7 +158,12 @@ let compact_over input snapshot =
     compact_auto input snapshot
   else
     match compact_hook input false with
-    | CompactBlocked -> Ready snapshot
+    | CompactBlocked ->
+      TooLarge
+        "context is over limit and compaction was blocked by a hook"
+        snapshot.forecast_tokens
+        snapshot.limit_tokens
+        snapshot.limit_source
     | CompactAllowed custom ->
       match
         Ffi.compact_once input.daemon input.session_id input.provider input.model false custom

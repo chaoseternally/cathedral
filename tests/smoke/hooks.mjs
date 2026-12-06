@@ -102,7 +102,57 @@ function fail(message, extra) {
   const projectDelete = await j('/api/hooks/' + encodeURIComponent('proj:block-env'), { method: 'DELETE' });
   if (projectDelete.status !== 400) fail('project hook delete must be rejected', projectDelete);
 
-  console.log('Hooks ok: global CRUD, tool_call block with stderr reason, journal, export/import, legacy bundle');
+  // A tool_result hook may clear output to an empty string; an empty patch value
+  // must not be mistaken for "no mutation".
+  const clearHook = await post('/api/hooks', {
+    name: 'clear-read-output',
+    event: 'tool_result',
+    match_tool: ['read'],
+    command: ['sh', '-c', `printf '%s' '{"action":"mutate","patch":{"output":""}}'`],
+    timeout_ms: 3000,
+    fail_policy: 'closed',
+    enabled: true,
+    priority: 5,
+  });
+  if (clearHook.status !== 201) fail('create output-clear hook', clearHook);
+
+  // A fail-open hook keeps running the chain and must journal its reason.
+  const openHook = await post('/api/hooks', {
+    name: 'open-fail-read',
+    event: 'tool_call',
+    match_tool: ['read'],
+    command: ['sh', '-c', 'echo open-fail-reason >&2; exit 1'],
+    timeout_ms: 3000,
+    fail_policy: 'open',
+    enabled: true,
+    priority: 6,
+  });
+  if (openHook.status !== 201) fail('create fail-open hook', openHook);
+
+  const readCall = await post('/api/tools/run', {
+    session_id: sessionId,
+    tool: 'read',
+    args: { path: 'AGENTS.md' },
+  });
+  if (readCall.status !== 200) fail('fail-open hook blocked read', readCall);
+  if (readCall.body.output !== '') fail('tool_result hook could not clear output', readCall);
+
+  const openLogs = await j('/api/hooks/logs?limit=20');
+  const openEntry = (openLogs.body.logs || []).find(
+    (log) => log.hook_id === openHook.body.id && log.action === 'continue',
+  );
+  if (!openEntry || openEntry.error_text !== 'open-fail-reason') {
+    fail('fail-open reason missing from journal', openEntry || openLogs);
+  }
+
+  for (const id of [clearHook.body.id, openHook.body.id]) {
+    const removed = await j('/api/hooks/' + encodeURIComponent(id), { method: 'DELETE' });
+    if (removed.status !== 200) fail('delete helper hook', removed);
+  }
+
+  console.log(
+    'Hooks ok: global CRUD, tool_call block with stderr reason, fail-open journal reason, output clearing, export/import, legacy bundle',
+  );
 })().catch((err) => {
   console.error('HOOKS FAIL:', err);
   process.exit(1);
