@@ -4,36 +4,49 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.Policy as Policy
 import Test exposing (expect, to)
 
+approval : Contract.EffectKind -> String -> Policy.ApprovalRequest
+let approval effect detail = {
+  session_id = ""
+  tool = Policy.effect_name effect
+  effect = Policy.effect_name effect
+  detail = detail
+}
+
+decision : Contract.EffectKind -> Policy.Decision
+let decision effect = Policy.decide_tool { effect = effect; override = None; is_subagent = false }
+
 suite "Cathedral.Core.Policy" {
   test "allows FsRead without prompting" {
-    let prompt = Layer.succeed Policy.PolicyPrompt { confirm = fun _ _ -> false }
+    let prompt = Layer.succeed Policy.PolicyPrompt { confirm = fun _ -> false }
     let outcome = provide prompt {
-      result { Policy.enforce Contract.default_policy Contract.FsRead "flake.nix" }
+      result { Policy.enforce (decision Contract.FsRead) (approval Contract.FsRead "flake.nix") }
     }
     expect outcome |> to.equal (Ok ())
   }
 
   test "denies Net by default without prompting" {
-    let prompt = Layer.succeed Policy.PolicyPrompt { confirm = fun _ _ -> true }
+    let prompt = Layer.succeed Policy.PolicyPrompt { confirm = fun _ -> true }
     let outcome = provide prompt {
-      result { Policy.enforce Contract.default_policy Contract.Net "https://example.com" }
+      result {
+        Policy.enforce (decision Contract.Net) (approval Contract.Net "https://example.com")
+      }
     }
     expect outcome
     |> to.equal (Err (Policy.PermissionDenied "denied by policy: https://example.com"))
   }
 
   test "asks for Shell and succeeds when approved" {
-    let prompt = Layer.succeed Policy.PolicyPrompt { confirm = fun _ _ -> true }
+    let prompt = Layer.succeed Policy.PolicyPrompt { confirm = fun _ -> true }
     let outcome = provide prompt {
-      result { Policy.enforce Contract.default_policy Contract.Shell "just check" }
+      result { Policy.enforce (decision Contract.Shell) (approval Contract.Shell "just check") }
     }
     expect outcome |> to.equal (Ok ())
   }
 
   test "asks for Shell and fails when rejected" {
-    let prompt = Layer.succeed Policy.PolicyPrompt { confirm = fun _ _ -> false }
+    let prompt = Layer.succeed Policy.PolicyPrompt { confirm = fun _ -> false }
     let outcome = provide prompt {
-      result { Policy.enforce Contract.default_policy Contract.Shell "rm -rf /tmp/x" }
+      result { Policy.enforce (decision Contract.Shell) (approval Contract.Shell "rm -rf /tmp/x") }
     }
     expect outcome |> to.equal (Err (Policy.PermissionDenied "user rejected: rm -rf /tmp/x"))
   }

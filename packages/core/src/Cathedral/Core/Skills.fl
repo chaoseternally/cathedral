@@ -44,7 +44,7 @@ let parse_frontmatter fallback_name content =
 
 type alias Found = { skills : List SkillData; seen : List String }
 
-skill_at : String -> String -> Option SkillData
+skill_at : String -> String ->{} Option SkillData
 let skill_at root dir_name =
   let path = "\{root}/\{dir_name}/SKILL.md"
   match Ffi.read_text_file path with
@@ -63,12 +63,12 @@ let add_skill found skill =
       seen = List.append found.seen [skill.name]
     })
 
-scan_root : Found -> String -> Found
+scan_root : Found -> String ->{} Found
 let scan_root found root =
   match Ffi.read_dir root with
   | Err _ -> found
   | Ok entries ->
-    List.fold_left
+    List.fold_effect
       (fun acc entry ->
         if entry.entry_kind != "dir" then
           acc
@@ -80,7 +80,7 @@ let scan_root found root =
       found
       entries
 
-roots : Ffi.Daemon -> List String
+roots : Ffi.Daemon ->{} List String
 let roots daemon =
   let workspace =
     Ffi.workspace_root daemon ""
@@ -96,6 +96,6 @@ let roots daemon =
     |> Option.with_default []
   List.append workspace home
 
-discover : Ffi.Daemon -> List SkillData
+discover : Ffi.Daemon ->{} List SkillData
 let discover daemon =
-  List.fold_left scan_root ({ skills = []; seen = [] }) (roots daemon) |> .skills
+  List.fold_effect scan_root ({ skills = []; seen = [] }) (roots daemon) |> .skills

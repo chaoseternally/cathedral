@@ -8,7 +8,9 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.Api.SessionTurn as TurnApi
 import Cathedral.Core.Config as Config
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Router as Router
 import Cathedral.Core.SessionTree as SessionTree
 
@@ -75,7 +77,7 @@ let with_model session provider model =
     created_at = session.created_at
   })
 
-create_session : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+create_session : Ffi.Daemon -> Contract.HttpRequest ->{Host.Clock} Option Contract.HttpResponse
 let create_session daemon request =
   match Http.decode_codec create_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
@@ -102,13 +104,13 @@ let create_session daemon request =
         model = model
         thinking_by_model = []
         active_head_id = ""
-        created_at = Ffi.now_rfc3339 ""
+        created_at = Ffi.now_rfc3339 ()
       })
     match Ffi.create_session daemon session with
     | Err message -> Http.error_response 500 message
     | Ok _ -> Http.json_response 201 Ffi.SessionData.schema session
 
-handle_collection : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+handle_collection : Ffi.Daemon -> Contract.HttpRequest ->{Host.Clock} Option Contract.HttpResponse
 let handle_collection daemon request =
   match request.method with
   | "GET" ->
@@ -122,7 +124,7 @@ patch_title :
   Ffi.Daemon ->
   String ->
   PatchRequest ->
-  Ffi.SessionData ->
+  Ffi.SessionData ->{}
   Result (Option Contract.HttpResponse) Ffi.SessionData
 let patch_title daemon session_id fields session =
   match fields.title with
@@ -136,7 +138,7 @@ let patch_title daemon session_id fields session =
       | Err message -> Err (session_error message)
       | Ok _ -> Ok (with_title session title)
 
-validate_target : Ffi.Daemon -> String -> String -> Result (Option Contract.HttpResponse) Unit
+validate_target : Ffi.Daemon -> String -> String ->{} Result (Option Contract.HttpResponse) Unit
 let validate_target daemon provider model =
   let info = Ffi.catalog_model_info daemon provider model
   let check : Router.ModelCheck = {
@@ -153,7 +155,7 @@ patch_model :
   Ffi.Daemon ->
   String ->
   PatchRequest ->
-  Ffi.SessionData ->
+  Ffi.SessionData ->{}
   Result (Option Contract.HttpResponse) Ffi.SessionData
 let patch_model daemon session_id fields session =
   let provider_field = fields.provider
@@ -176,7 +178,7 @@ set_thinking :
   Ffi.Daemon ->
   String ->
   Ffi.SessionData ->
-  String ->
+  String ->{}
   Result (Option Contract.HttpResponse) Ffi.SessionData
 let set_thinking daemon session_id session mode =
   match Ffi.set_session_thinking daemon session_id session.model mode with
@@ -187,7 +189,7 @@ patch_thinking :
   Ffi.Daemon ->
   String ->
   PatchRequest ->
-  Ffi.SessionData ->
+  Ffi.SessionData ->{}
   Result (Option Contract.HttpResponse) Ffi.SessionData
 let patch_thinking daemon session_id fields session =
   match fields.thinking with
@@ -209,26 +211,29 @@ let patch_thinking daemon session_id fields session =
           set_thinking daemon session_id session mode
 
 reload :
-  Ffi.Daemon -> String -> Ffi.SessionData -> Result (Option Contract.HttpResponse) Ffi.SessionData
+  Ffi.Daemon -> String -> Ffi.SessionData ->{} Result (Option Contract.HttpResponse) Ffi.SessionData
 let reload daemon session_id _ =
   match Ffi.get_session daemon session_id with
   | Err message -> Err (Http.error_response 404 message)
   | Ok session -> Ok session
 
 apply_patches :
-  Ffi.Daemon -> String -> PatchRequest -> Ffi.SessionData -> Option Contract.HttpResponse
+  Ffi.Daemon -> String -> PatchRequest -> Ffi.SessionData ->{} Option Contract.HttpResponse
 let apply_patches daemon session_id fields session =
-  let patched =
-    Ok session
-    |> Result.bind (patch_title daemon session_id fields)
-    |> Result.bind (patch_model daemon session_id fields)
-    |> Result.bind (patch_thinking daemon session_id fields)
-    |> Result.bind (reload daemon session_id)
-  match patched with
+  match patch_title daemon session_id fields session with
   | Err response -> response
-  | Ok updated -> Http.json_response 200 Ffi.SessionData.schema updated
+  | Ok titled ->
+    match patch_model daemon session_id fields titled with
+    | Err response -> response
+    | Ok modeled ->
+      match patch_thinking daemon session_id fields modeled with
+      | Err response -> response
+      | Ok thought ->
+        match reload daemon session_id thought with
+        | Err response -> response
+        | Ok updated -> Http.json_response 200 Ffi.SessionData.schema updated
 
-patch_session : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+patch_session : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
 let patch_session daemon request session_id =
   match Http.decode_codec patch_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
@@ -237,7 +242,7 @@ let patch_session daemon request session_id =
     | Err _ -> Http.error_response 404 "session not found"
     | Ok session -> apply_patches daemon session_id patch session
 
-remove_session : Ffi.Daemon -> String -> Option Contract.HttpResponse
+remove_session : Ffi.Daemon -> String ->{} Option Contract.HttpResponse
 let remove_session daemon session_id =
   let _ = Ffi.cancel_subagents daemon session_id
   let _ = Ffi.cancel_turn daemon session_id true
@@ -247,7 +252,7 @@ let remove_session daemon session_id =
   | Err message -> session_error message
   | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = session_id })
 
-handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
 let handle_by_id daemon request session_id =
   match request.method with
   | "GET" ->
@@ -259,7 +264,7 @@ let handle_by_id daemon request session_id =
   | _ -> Http.method_not_allowed
 
 messages_body :
-  Ffi.Daemon -> Contract.HttpRequest -> Ffi.SessionData -> Option Contract.HttpResponse
+  Ffi.Daemon -> Contract.HttpRequest -> Ffi.SessionData ->{} Option Contract.HttpResponse
 let messages_body daemon request session =
   match Ffi.session_messages daemon session.id with
   | Err message -> Http.error_response 500 message
@@ -273,7 +278,10 @@ let messages_body daemon request session =
     Http.json_response 200 MessagesBody.schema ({ messages = messages })
 
 handle_messages :
-  Ffi.Daemon -> Contract.HttpRequest -> String ->{Host.Environment} Option Contract.HttpResponse
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  Option Contract.HttpResponse
 let handle_messages daemon request session_id =
   match request.method with
   | "POST" -> TurnApi.handle daemon request session_id

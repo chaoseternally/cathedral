@@ -5,6 +5,7 @@ module Cathedral.Core.Main exposing (main)
 import Config
 import ConfigProvider
 import Host
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Server as Server
 
@@ -31,7 +32,7 @@ let main () =
   let _ = Ffi.load_crons daemon
   let _ = Ffi.warm_models daemon
   let router = Server.handle_http daemon _
-  let _ = Ffi.serve daemon port router
+  let _ = provide (AppLayer.live daemon) { Ffi.serve daemon port router }
   let _ = Ffi.close_acp daemon
   let _ = Ffi.stop_terminals daemon
   ()

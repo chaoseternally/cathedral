@@ -135,7 +135,7 @@ let evaluate_verdict request wrap_ids override_id =
 evaluate : Request -> List String -> Option String ->{PolicyProbe} Policy.Decision
 let evaluate request wrap_ids override_id = (evaluate_verdict request wrap_ids override_id).decision
 
-raw_call : Ffi.Daemon -> String -> String -> Request -> Result String String
+raw_call : Ffi.Daemon -> String -> String -> Request ->{} Result String String
 let raw_call daemon project_id plugin_id request =
   match Plugins.find_record daemon project_id plugin_id with
   | None -> Err "policy plugin not found: \{plugin_id}"

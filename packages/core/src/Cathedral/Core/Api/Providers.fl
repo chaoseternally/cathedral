@@ -118,13 +118,13 @@ let handle_codex_oauth_start daemon request =
   | "POST" -> Http.json_response 200 AuthBody.schema ({ auth_url = Ffi.codex_oauth_start daemon })
   | _ -> Http.method_not_allowed
 
-handle_secret : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+handle_secret : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
 let handle_secret daemon request id =
   match request.method with
   | "DELETE" -> clear_secret daemon id
   | _ -> Http.method_not_allowed
 
-clear_secret : Ffi.Daemon -> String -> Option Contract.HttpResponse
+clear_secret : Ffi.Daemon -> String ->{} Option Contract.HttpResponse
 let clear_secret daemon id =
   match id with
   | "opencode-go" ->

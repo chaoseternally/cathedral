@@ -76,10 +76,10 @@ let decode_request body =
     reserve_tokens = request.reserve_tokens
   })
 
-save_settings : Ffi.Daemon -> List (String, String) -> Result String Unit
+save_settings : Ffi.Daemon -> List (String, String) ->{} Result String Unit
 let save_settings daemon settings =
   settings
-  |> List.map (fun (key, value) -> Ffi.set_setting daemon key value)
+  |> List.map_effect (fun (key, value) -> Ffi.set_setting daemon key value)
   |> Result.all
   |> Result.map (fun _ -> ())
 

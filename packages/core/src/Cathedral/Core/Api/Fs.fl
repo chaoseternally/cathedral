@@ -5,7 +5,7 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 
-handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+handle : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
 let handle _daemon request =
   match request.method with
   | "GET" ->

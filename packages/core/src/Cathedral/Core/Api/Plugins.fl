@@ -66,21 +66,21 @@ let with_status status info = {
   core_ports = info.core_ports
 }
 
-record_status : Ffi.Daemon -> String -> Contract.PluginInfo -> Contract.PluginInfo
+record_status : Ffi.Daemon -> String -> Contract.PluginInfo ->{} Contract.PluginInfo
 let record_status daemon project_id info =
   with_status (Ffi.plugin_core_status daemon project_id info.id) info
 
-with_record_status : Ffi.Daemon -> String -> PluginCore.PluginRecord -> PluginCore.PluginRecord
+with_record_status : Ffi.Daemon -> String -> PluginCore.PluginRecord ->{} PluginCore.PluginRecord
 let with_record_status daemon project_id record =
   ({ info = record_status daemon project_id record.info; root = record.root; core = record.core })
 
-handle_collection : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+handle_collection : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
 let handle_collection daemon request =
   match request.method with
   | "GET" ->
     let project_id = project_param request
     let records = PluginCore.discover_records daemon project_id
-    let enriched = List.map (with_record_status daemon project_id) records
+    let enriched = List.map_effect (with_record_status daemon project_id) records
     Http.json_response
       200
       PluginsBody.schema
@@ -90,7 +90,7 @@ let handle_collection daemon request =
       })
   | _ -> Http.method_not_allowed
 
-set_state : Ffi.Daemon -> String -> String -> Bool -> Option Contract.HttpResponse
+set_state : Ffi.Daemon -> String -> String -> Bool ->{} Option Contract.HttpResponse
 let set_state daemon project_id plugin_id enabled =
   match PluginCore.find_record daemon project_id plugin_id with
   | None -> Http.error_response 404 "plugin not found"
@@ -110,7 +110,7 @@ let set_state daemon project_id plugin_id enabled =
             Contract.PluginInfo.schema
             (record_status daemon project_id updated.info)
 
-handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
 let handle_by_id daemon request plugin_id =
   match request.method with
   | "PUT" ->
@@ -174,7 +174,7 @@ let asset_target segments =
   else
     None
 
-handle_asset : Ffi.Daemon -> Contract.HttpRequest -> AssetTarget -> Option Contract.HttpResponse
+handle_asset : Ffi.Daemon -> Contract.HttpRequest -> AssetTarget ->{} Option Contract.HttpResponse
 let handle_asset daemon request target =
   if request.method != "GET" then
     Http.method_not_allowed
@@ -226,7 +226,7 @@ let api_target segments =
   else
     None
 
-validate_project : Ffi.Daemon -> String -> Result String String
+validate_project : Ffi.Daemon -> String ->{} Result String String
 let validate_project daemon project_id =
   if project_id == "" then
     Ok ""
@@ -235,7 +235,7 @@ let validate_project daemon project_id =
     | Ok _ -> Ok project_id
     | Err message -> Err message
 
-resolve_project : Ffi.Daemon -> Contract.HttpRequest -> ApiTarget -> Result String String
+resolve_project : Ffi.Daemon -> Contract.HttpRequest -> ApiTarget ->{} Result String String
 let resolve_project daemon request target =
   match target.project_id with
   | Some project_id -> validate_project daemon project_id
@@ -336,7 +336,7 @@ let rpc_params request path =
   }
 
 rpc_response :
-  Ffi.Daemon -> String -> PluginCore.PluginRecord -> String -> Option Contract.HttpResponse
+  Ffi.Daemon -> String -> PluginCore.PluginRecord -> String ->{} Option Contract.HttpResponse
 let rpc_response daemon project_id record params =
   match PluginRuntime.call daemon project_id record "http/handle" params with
   | Err message -> Http.error_response 502 message
@@ -345,7 +345,7 @@ let rpc_response daemon project_id record params =
     | Err message -> Http.error_response 502 message
     | Ok response -> Http.response response.status response.content_type "no-store" response.body
 
-handle_api : Ffi.Daemon -> Contract.HttpRequest -> ApiTarget -> Option Contract.HttpResponse
+handle_api : Ffi.Daemon -> Contract.HttpRequest -> ApiTarget ->{} Option Contract.HttpResponse
 let handle_api daemon request target =
   match resolve_project daemon request target with
   | Err message -> Http.error_response 404 message

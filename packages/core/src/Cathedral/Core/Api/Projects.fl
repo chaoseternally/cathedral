@@ -39,7 +39,7 @@ let layout_request_json =
       layout = optional_field "layout" (Codec.json Schema.unknown)
     })
 
-handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+handle : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
 let handle daemon request =
   match request.method with
   | "GET" ->
@@ -48,7 +48,7 @@ let handle daemon request =
     | Ok projects -> Http.json_response 200 ProjectsBody.schema ({ projects = projects })
   | _ -> Http.method_not_allowed
 
-handle_open : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+handle_open : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
 let handle_open daemon request =
   match request.method with
   | "POST" ->
@@ -61,7 +61,7 @@ let handle_open daemon request =
       | Ok project -> Http.json_response 200 Contract.Project.schema project
   | _ -> Http.method_not_allowed
 
-save_layout : Ffi.Daemon -> String -> String -> Option Contract.HttpResponse
+save_layout : Ffi.Daemon -> String -> String ->{} Option Contract.HttpResponse
 let save_layout daemon id raw =
   if raw != "" && Http.valid raw |> not then
     Http.error_response 400 "layout must be valid JSON"
@@ -72,7 +72,7 @@ let save_layout daemon id raw =
     | Err message -> Http.ffi_error message
     | Ok _ -> Http.json_response 200 LayoutBody.schema ({ saved = id; size = Http.byte_length raw })
 
-handle_layout : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+handle_layout : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
 let handle_layout daemon request id =
   match request.method with
   | "PUT" ->
@@ -88,7 +88,7 @@ let handle_layout daemon request id =
       save_layout daemon id raw
   | _ -> Http.method_not_allowed
 
-handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
 let handle_by_id daemon request id =
   match request.method with
   | "DELETE" ->

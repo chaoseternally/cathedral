@@ -1,0 +1,94 @@
+/// One production layer for every domain service: the same seams unit tests
+/// substitute with `Layer.succeed`. The row aliases pin what each part of the
+/// app may require; risky agent work cannot run without `PolicyPrompt`.
+module Cathedral.Core.AppLayer exposing (
+  AgentServices,
+  AppLive,
+  AppServices,
+  ApprovalGate,
+  SubagentServices,
+  layer,
+  live,
+)
+
+import Host
+import Row exposing (Truth(..))
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.Policy as Policy
+import Cathedral.Core.Roles as Roles
+
+/// Everything the daemon provides once around the HTTP transport.
+type AppServices : ServiceRow
+type let AppServices = {Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore}
+
+/// Agent turns run hooks and approvals; a missing policy prompt is added.
+type ApprovalGate : ServiceRow -> ServiceRow
+type let ApprovalGate r =
+  if Services.HasName {Policy.PolicyPrompt} r then r else {Policy.PolicyPrompt | r}
+
+type AgentServices : ServiceRow
+type let AgentServices = ApprovalGate {Hooks.HookRunner}
+
+/// Subagent work has no interactive approval: the mask removes the prompt.
+type SubagentServices : ServiceRow
+type let SubagentServices = {Host.Clock} + {-Policy.PolicyPrompt | AgentServices}
+
+/// The app layer plus the host clock its timestamps need.
+type AppLive : ServiceRow
+type let AppLive = {Host.Clock} + AppServices
+
+approval_layer : Ffi.Daemon -> Layer none none {Policy.PolicyPrompt}
+let approval_layer daemon =
+  let prompt : { confirm : Policy.ApprovalRequest ->{} Bool } = {
+    confirm = fun request ->
+      match
+        Ffi.request_approval daemon request.session_id request.tool request.effect request.detail
+      with
+      | Ok allow -> allow
+      | Err _ -> false
+  }
+  Layer.succeed Policy.PolicyPrompt prompt
+
+hook_layer : Layer none none {Hooks.HookRunner}
+let hook_layer =
+  let runner : { exec : Contract.HookRule -> Hooks.HookContext ->{} Hooks.CommandExecResult } = {
+    exec = fun rule context ->
+      let result =
+        Ffi.run_hook_command
+          context.workspace
+          rule.command
+          context.event
+          context.tool
+          context.session_id
+          context.payload
+          rule.timeout_ms
+      ({
+        stdout = result.stdout
+        stderr = result.stderr
+        exit_code = result.exit_code
+        timed_out = result.timed_out
+        duration_ms = result.duration_ms
+      })
+  }
+  Layer.succeed Hooks.HookRunner runner
+
+role_layer : Ffi.Daemon -> Layer none none {Roles.RoleStore}
+let role_layer daemon =
+  let store : {
+    list : Unit ->{} Result String (List Roles.RoleData)
+    upsert : Roles.RoleData ->{} Result String Unit
+    delete : String ->{} Result String Unit
+  } = {
+    list = fun () -> Ffi.list_roles daemon
+    upsert = Ffi.upsert_role daemon
+    delete = Ffi.delete_role daemon
+  }
+  Layer.succeed Roles.RoleStore store
+
+layer : Ffi.Daemon -> Layer none none AppServices
+let layer daemon = Layer.merge (Layer.merge (approval_layer daemon) hook_layer) (role_layer daemon)
+
+live : Ffi.Daemon -> Layer none none AppLive
+let live daemon = Layer.merge Host.clock (layer daemon)

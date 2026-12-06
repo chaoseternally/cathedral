@@ -15,6 +15,7 @@ module Cathedral.Core.AgentRun exposing (
   thinking_for,
 )
 
+import Host
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.AgentLoop as AgentLoop
@@ -109,7 +110,7 @@ let tool_record run status output = {
   output = truncate_output output
 }
 
-execute_hooked : ToolRun ->{} Ffi.ToolCallData
+execute_hooked : ToolRun ->{Host.Clock, Hooks.HookRunner} Ffi.ToolCallData
 let execute_hooked run =
   let effect_name = Policy.effect_name run.effect
   let result =
@@ -172,7 +173,7 @@ let execute_hooked run =
     tool_record run Contract.ToolError reason
   | _ -> tool_record run (if result.ok then Contract.ToolOk else Contract.ToolError) output
 
-deny_hooked : ToolRun -> String -> Ffi.ToolCallData
+deny_hooked : ToolRun -> String ->{} Ffi.ToolCallData
 let deny_hooked run output =
   let _ =
     Ffi.log_tool
@@ -193,30 +194,19 @@ let deny_hooked run output =
       output
   tool_record run Contract.ToolError output
 
-approve_hooked : ToolRun ->{} Ffi.ToolCallData
+approve_hooked : ToolRun ->{Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt} Ffi.ToolCallData
 let approve_hooked run =
-  match
-    Ffi.request_approval
-      run.input.daemon
-      run.input.session_id
-      run.tool
-      (Policy.effect_name run.effect)
-      run.detail
-  with
-  | Ok true -> execute_hooked run
-  | Ok false -> deny_hooked run "rejected by user: \{run.detail}"
-  | Err message ->
-    let _ =
-      Ffi.broadcast_tool_error
-        run.input.daemon
-        run.input.session_id
-        run.call_id
-        run.tool
-        run.detail
-        message
-    tool_record run Contract.ToolError message
+  let approval : Policy.ApprovalRequest = {
+    session_id = run.input.session_id
+    tool = run.tool
+    effect = Policy.effect_name run.effect
+    detail = run.detail
+  }
+  match result { Policy.enforce Policy.Asked approval } with
+  | Ok () -> execute_hooked run
+  | Err (Policy.PermissionDenied message) -> deny_hooked run message
 
-dispatch_tool : ToolRun ->{} Ffi.ToolCallData
+dispatch_tool : ToolRun ->{Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt} Ffi.ToolCallData
 let dispatch_tool run =
   let request : PluginPolicy.Request = {
     tool = run.tool
@@ -257,7 +247,13 @@ let baseline_decision builtin plugin =
     | Some effect -> Policy.decide_tool ({ effect = effect; override = None; is_subagent = false })
     | None -> Policy.Allowed
 
-run_one : RunInput -> String -> String -> String -> List (String, String) ->{} Ffi.ToolCallData
+run_one :
+  RunInput ->
+  String ->
+  String ->
+  String ->
+  List (String, String) ->{Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  Ffi.ToolCallData
 let run_one input call_id tool arguments args =
   let arguments_json = if String.trim arguments == "" then "{}" else arguments
   let project_id = PluginRuntime.session_project input.daemon input.session_id
@@ -297,7 +293,7 @@ let run_one input call_id tool arguments args =
       args = args
     }
 
-run_known : ToolRun ->{} Ffi.ToolCallData
+run_known : ToolRun ->{Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt} Ffi.ToolCallData
 let run_known run =
   let effect_name = Policy.effect_name run.effect
   let call_payload : Hooks.ToolCallPayload = {
@@ -359,7 +355,10 @@ let run_known run =
 
 type alias CallsState = { logs : List Ffi.ToolCallData; cancelled : Bool }
 
-run_call : RunInput -> Ffi.LlmToolCall ->{} Option Ffi.ToolCallData
+run_call :
+  RunInput ->
+  Ffi.LlmToolCall ->{Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  Option Ffi.ToolCallData
 let run_call input call =
   if Ffi.turn_cancelled input.daemon input.session_id then
     None
@@ -388,14 +387,15 @@ let run_call input call =
 
 /// Every call runs until the turn is cancelled, so the log list is built in
 /// one traversal instead of re-appending to it after each call.
-run_calls : RunInput -> List Ffi.LlmToolCall ->{} CallsState
+run_calls :
+  RunInput -> List Ffi.LlmToolCall ->{Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt} CallsState
 let run_calls input calls =
   ({
     logs = List.get_somes (List.map_effect (run_call input) calls)
     cancelled = Ffi.turn_cancelled input.daemon input.session_id
   })
 
-step_message : RunInput -> Ffi.LlmStepResult -> List Ffi.ToolCallData -> Ffi.MessageData
+step_message : RunInput -> Ffi.LlmStepResult -> List Ffi.ToolCallData ->{} Ffi.MessageData
 let step_message input step logs =
   ({
     id = Ffi.new_id "step"
@@ -417,7 +417,7 @@ type alias ContextPass = {
   blocked : Option String
 }
 
-context_pass : RunInput -> LoopState ->{} ContextPass
+context_pass : RunInput -> LoopState ->{Host.Clock, Hooks.HookRunner} ContextPass
 let context_pass input state =
   let payload : ContextPayload = {
     session_id = input.session_id
@@ -448,7 +448,7 @@ loop_step :
   RunInput ->
   List Contract.PluginToolDef ->
   Int ->
-  LoopState ->{}
+  LoopState ->{Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   AgentLoop.LoopStep LoopState TurnOutcome
 let loop_step input tools step_index state =
   let with_tools = step_index < input.max_steps
@@ -494,7 +494,7 @@ let loop_step input tools step_index state =
             acc = next_acc
           })
 
-run : RunInput ->{} TurnRun
+run : RunInput ->{Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt} TurnRun
 let run input =
   let initial = {
     thinking = ""
@@ -510,7 +510,7 @@ let run input =
   })
 
 /// Resolved built-in + plugin tools for a session's project, sorted by name.
-available_tools : Ffi.Daemon -> String -> List Contract.PluginToolDef
+available_tools : Ffi.Daemon -> String ->{} List Contract.PluginToolDef
 let available_tools daemon session_id =
   PluginTools.list daemon (PluginRuntime.session_project daemon session_id)
 

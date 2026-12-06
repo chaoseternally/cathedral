@@ -1,8 +1,16 @@
 /// User-defined role rules: validation, generated id and the provider default.
 /// Persistence stays behind the FFI; this module is pure and tested directly.
-module Cathedral.Core.Roles exposing (prepare)
+module Cathedral.Core.Roles exposing (..)
 
 import Cathedral.Core.Ffi as Ffi
+
+/// Role persistence through one seam; production and tests share it.
+service RoleStore =
+  list : Unit ->{} Result String (List RoleData)
+  upsert : RoleData ->{} Result String Unit
+  delete : String ->{} Result String Unit
+
+type alias RoleData = Ffi.RoleData
 
 prepare : String -> Ffi.RoleData -> Result String Ffi.RoleData
 let prepare generated_id role =

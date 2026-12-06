@@ -56,14 +56,14 @@ let tree_body_json = codec TreeBody.schema {
 with_root :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  (String -> Option Contract.HttpResponse) ->
+  (String ->{} Option Contract.HttpResponse) ->{}
   Option Contract.HttpResponse
 let with_root daemon request handler =
   match Ffi.workspace_root daemon (Http.query_param "project" request) with
   | Err message -> Http.error_response 404 message
   | Ok root -> handler root
 
-handle_files : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+handle_files : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
 let handle_files daemon request =
   match request.method with
   | "GET" ->
@@ -74,7 +74,7 @@ let handle_files daemon request =
     )
   | _ -> Http.method_not_allowed
 
-resolve_dir : String -> String -> Result String String
+resolve_dir : String -> String ->{} Result String String
 let resolve_dir = (if _2 == "" then Ok _1 else Ffi.resolve_workspace_path _1 _2)
 
 to_node : Workspace.TreeEntry -> TreeNode
@@ -86,7 +86,7 @@ let to_node entry = {
   has_children = entry.has_children
 }
 
-tree_response : String -> String -> List Ffi.DirEntry -> Option Contract.HttpResponse
+tree_response : String -> String -> List Ffi.DirEntry ->{} Option Contract.HttpResponse
 let tree_response root rel entries =
   let rels = List.map (if rel == "" then _1.name else "\{rel}/\{_1.name}") entries
   let ignored =
@@ -98,7 +98,7 @@ let tree_response root rel entries =
     (Codec.to_schema tree_body_json)
     ({ path = rel; nodes = List.map to_node (Workspace.tree_entries rel entries ignored) })
 
-tree_of : String -> String -> Option Contract.HttpResponse
+tree_of : String -> String ->{} Option Contract.HttpResponse
 let tree_of root rel =
   match resolve_dir root rel with
   | Err _ -> Http.error_response 400 "path escapes workspace"
@@ -110,7 +110,7 @@ let tree_of root rel =
       | Err message -> Http.error_response 403 message
       | Ok entries -> tree_response root rel entries
 
-handle_tree : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+handle_tree : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
 let handle_tree daemon request =
   match request.method with
   | "GET" ->
@@ -121,7 +121,7 @@ let handle_tree daemon request =
     )
   | _ -> Http.method_not_allowed
 
-file_response : String -> String -> Option Contract.HttpResponse
+file_response : String -> String ->{} Option Contract.HttpResponse
 let file_response root rel =
   let clean = Ffi.normalize_path rel
   match Ffi.resolve_workspace_path root clean with
@@ -131,7 +131,7 @@ let file_response root rel =
     | Err message -> Http.error_response 404 message
     | Ok content -> Http.json_response 200 FileBody.schema ({ path = clean; content = content })
 
-handle_file : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+handle_file : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
 let handle_file daemon request =
   match request.method with
   | "GET" ->
@@ -141,7 +141,7 @@ let handle_file daemon request =
     )
   | _ -> Http.method_not_allowed
 
-handle_git : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+handle_git : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
 let handle_git daemon request =
   match request.method with
   | "GET" ->
@@ -157,7 +157,7 @@ let handle_git daemon request =
     )
   | _ -> Http.method_not_allowed
 
-handle_diff : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+handle_diff : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
 let handle_diff daemon request =
   match request.method with
   | "GET" ->

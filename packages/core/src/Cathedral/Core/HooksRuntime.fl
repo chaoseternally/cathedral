@@ -4,14 +4,15 @@ module Cathedral.Core.HooksRuntime exposing (..)
 
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
+import Host
 import Cathedral.Core.Hooks as Hooks
 
-workspace_root : Ffi.Daemon -> String
+workspace_root : Ffi.Daemon ->{} String
 let workspace_root daemon = Ffi.workspace_root daemon "" |> Result.with_default ""
 
 /// The session stores either a project id, a workspace root path, or the
 /// daemon workspace name; resolve all three, falling back to the daemon root.
-session_workspace : Ffi.Daemon -> String -> String
+session_workspace : Ffi.Daemon -> String ->{} String
 let session_workspace daemon session_id =
   let fallback = workspace_root daemon
   let hint =
@@ -27,7 +28,7 @@ let session_workspace daemon session_id =
     | Ok root -> root
     | Err _ -> fallback
 
-log_of_run : Hooks.HookRun -> Contract.HookExecutionLog
+log_of_run : Hooks.HookRun ->{Host.Clock} Contract.HookExecutionLog
 let log_of_run run = {
   id = Ffi.new_id "hlog"
   hook_id = run.hook_id
@@ -38,30 +39,11 @@ let log_of_run run = {
   duration_ms = run.duration_ms
   exit_code = run.exit_code
   error_text = run.error_text
-  created_at = Ffi.now_rfc3339 ""
+  created_at = Ffi.now_rfc3339 ()
 }
 
-exec_command : Contract.HookRule -> Hooks.HookContext ->{} Hooks.CommandExecResult
-let exec_command rule context =
-  let result =
-    Ffi.run_hook_command
-      context.workspace
-      rule.command
-      context.event
-      context.tool
-      context.session_id
-      context.payload
-      rule.timeout_ms
-  ({
-    stdout = result.stdout
-    stderr = result.stderr
-    exit_code = result.exit_code
-    timed_out = result.timed_out
-    duration_ms = result.duration_ms
-  })
-
 /// Loads global and project rules, runs the chain and journals every attempt.
-evaluate : Ffi.Daemon -> Hooks.ChainInput ->{} Hooks.ChainResult
+evaluate : Ffi.Daemon -> Hooks.ChainInput ->{Host.Clock, Hooks.HookRunner} Hooks.ChainResult
 let evaluate daemon input =
   let workspace =
     if String.trim input.workspace == "" then workspace_root daemon else input.workspace
@@ -71,8 +53,7 @@ let evaluate daemon input =
       (Ffi.list_hooks daemon |> Result.with_default [])
     |> Hooks.valid_rules
   let result =
-    Hooks.run_chain_with
-      exec_command
+    Hooks.run_chain
       ({
         rules = rules
         workspace = workspace
@@ -81,11 +62,17 @@ let evaluate daemon input =
         session_id = input.session_id
         payload = input.payload
       })
-  let _ = List.map (fun run -> Ffi.insert_hook_log daemon (log_of_run run)) result.runs
+  let _ = List.map_effect (fun run -> Ffi.insert_hook_log daemon (log_of_run run)) result.runs
   result
 
 /// Runs one lifecycle event in the workspace of its session.
-run_event : Ffi.Daemon -> String -> String -> String -> String ->{} Hooks.ChainResult
+run_event :
+  Ffi.Daemon ->
+  String ->
+  String ->
+  String ->
+  String ->{Host.Clock, Hooks.HookRunner}
+  Hooks.ChainResult
 let run_event daemon event tool session_id payload =
   evaluate
     daemon

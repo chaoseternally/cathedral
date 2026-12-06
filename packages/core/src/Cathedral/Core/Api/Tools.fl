@@ -2,6 +2,7 @@
 /// primitive only executes an already-approved built-in tool.
 module Cathedral.Core.Api.Tools exposing (handle)
 
+import Host
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -61,7 +62,7 @@ args_json : List (String, String) -> String
 let args_json args =
   JsonObject.object_of_pairs (List.map (fun (key, value) -> (key, JsonObject.quote value)) args)
 
-execute : ToolCall ->{} Option Contract.HttpResponse
+execute : ToolCall ->{Host.Clock, Hooks.HookRunner} Option Contract.HttpResponse
 let execute call =
   let result =
     match call.plugin with
@@ -115,7 +116,7 @@ let execute call =
     else
       Http.error_with_output 403 result.message output
 
-deny : ToolCall -> String -> Option Contract.HttpResponse
+deny : ToolCall -> String ->{} Option Contract.HttpResponse
 let deny call reason =
   let message = "\{reason}: \{call.detail}"
   let _ =
@@ -128,7 +129,10 @@ let use_hook_args raw args =
   | Ok flat -> Http.pairs flat
   | Err _ -> args
 
-dispatch_call : ToolCall -> Contract.EffectKind ->{} Option Contract.HttpResponse
+dispatch_call :
+  ToolCall ->
+  Contract.EffectKind ->{Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  Option Contract.HttpResponse
 let dispatch_call call effect =
   let request : PluginPolicy.Request = {
     tool = call.tool
@@ -156,7 +160,8 @@ type alias ToolRequest = {
   plugin : Option Contract.PluginToolDef
 }
 
-handle_call : ToolRequest ->{} Option Contract.HttpResponse
+handle_call :
+  ToolRequest ->{Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt} Option Contract.HttpResponse
 let handle_call request =
   let effect_name = Policy.effect_name request.effect
   let payload : Hooks.ToolCallPayload = {
@@ -193,15 +198,24 @@ let handle_call request =
   | Contract.Block -> deny call (Option.with_default "blocked by hook" hook.decision.reason)
   | _ -> dispatch_call call request.effect
 
-dispatch_rule : ToolCall -> Policy.Decision -> Option String ->{} Option Contract.HttpResponse
+dispatch_rule :
+  ToolCall ->
+  Policy.Decision ->
+  Option String ->{Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  Option Contract.HttpResponse
 let dispatch_rule call decision reason =
   match decision with
   | Policy.Allowed -> execute call
   | Policy.Asked ->
-    match Ffi.request_approval call.daemon call.session_id call.tool call.effect call.detail with
-    | Ok true -> execute call
-    | Ok false -> deny call "rejected by user"
-    | Err message -> Http.error_with_output 403 message ""
+    let approval : Policy.ApprovalRequest = {
+      session_id = call.session_id
+      tool = call.tool
+      effect = call.effect
+      detail = call.detail
+    }
+    match result { Policy.enforce Policy.Asked approval } with
+    | Ok () -> execute call
+    | Err (Policy.PermissionDenied message) -> Http.error_with_output 403 message ""
   | Policy.Denied ->
     let suffix =
       match reason with
@@ -209,7 +223,10 @@ let dispatch_rule call decision reason =
       | None -> ""
     deny call "denied by policy (\{call.effect})\{suffix}"
 
-handle : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
+handle :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  Option Contract.HttpResponse
 let handle daemon request =
   match request.method with
   | "POST" ->

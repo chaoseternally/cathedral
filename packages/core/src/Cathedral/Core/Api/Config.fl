@@ -62,18 +62,23 @@ let encode_bundle input =
       ExportBody.schema
       ({ bundle = bundle; roles_count = List.length input.roles })
 
-handle_export : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+handle_export : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
 let handle_export daemon request =
   match request.method with
   | "GET" ->
     let params = Http.pairs request.query_pairs
     let include_secrets = Option.with_default "0" (Http.param "include_secrets" params) == "1"
+    let roles_r = Ffi.list_roles daemon
+    let hooks_r = Ffi.list_hooks daemon
+    let flat_r = Ffi.list_settings daemon
+    let plugin_states_r = Ffi.list_plugin_states daemon
+    let plugin_kv_r = Ffi.list_all_plugin_kv daemon
     let loaded = do {
-      roles <- Ffi.list_roles daemon
-      hooks <- Ffi.list_hooks daemon
-      flat <- Ffi.list_settings daemon
-      plugin_states <- Ffi.list_plugin_states daemon
-      plugin_kv <- Ffi.list_all_plugin_kv daemon
+      roles <- roles_r
+      hooks <- hooks_r
+      flat <- flat_r
+      plugin_states <- plugin_states_r
+      plugin_kv <- plugin_kv_r
       Ok (roles, hooks, flat, plugin_states, plugin_kv)
     }
     match loaded with
@@ -89,11 +94,11 @@ let handle_export daemon request =
       }
   | _ -> Http.method_not_allowed
 
-optional_setting : Ffi.Daemon -> String -> String -> List (Result String Unit)
+optional_setting : Ffi.Daemon -> String -> String ->{} List (Result String Unit)
 let optional_setting daemon key value =
   if value == "" then [] else [Ffi.set_setting daemon key value]
 
-apply_plugin_state : Ffi.Daemon -> Ffi.PluginStateData -> Result String Unit
+apply_plugin_state : Ffi.Daemon -> Ffi.PluginStateData ->{} Result String Unit
 let apply_plugin_state daemon state =
   match Ffi.set_plugin_enabled daemon state.plugin_id state.enabled with
   | Err message -> Err message
@@ -104,13 +109,13 @@ let apply_plugin_state daemon state =
       let _ = Ffi.stop_plugin_process daemon state.plugin_id
       Ok ()
 
-set_plugin_kv : Ffi.Daemon -> Ffi.PluginKvData -> Result String Unit
+set_plugin_kv : Ffi.Daemon -> Ffi.PluginKvData ->{} Result String Unit
 let set_plugin_kv = (Ffi.set_plugin_kv_at _1 _2.plugin_id _2.key _2.value _2.updated_at)
 
-apply_import : Ffi.Daemon -> Ffi.ImportedConfig -> Result String Unit
+apply_import : Ffi.Daemon -> Ffi.ImportedConfig ->{} Result String Unit
 let apply_import daemon config =
-  let roles = List.map (Ffi.upsert_role daemon) config.roles
-  let hooks = List.map (Ffi.upsert_hook daemon) config.hooks
+  let roles = List.map_effect (Ffi.upsert_role daemon) config.roles
+  let hooks = List.map_effect (Ffi.upsert_hook daemon) config.hooks
   let model =
     List.append
       (optional_setting daemon "default_chat_model" config.default_model)
@@ -119,13 +124,13 @@ let apply_import daemon config =
   let settings =
     List.append (Http.pairs config.settings) (Http.pairs config.secrets)
     |> List.filter (fun (key, _) -> key != "terminal_config")
-    |> List.map (fun (key, value) -> Ffi.set_setting daemon key value)
-  let plugin_states = List.map (apply_plugin_state daemon) config.plugin_states
-  let plugin_kv = List.map (set_plugin_kv daemon) config.plugin_kv
+    |> List.map_effect (fun (key, value) -> Ffi.set_setting daemon key value)
+  let plugin_states = List.map_effect (apply_plugin_state daemon) config.plugin_states
+  let plugin_kv = List.map_effect (set_plugin_kv daemon) config.plugin_kv
   let writes = List.concat [roles, hooks, model, theme, settings, plugin_states, plugin_kv]
   Result.all writes |> Result.map (fun _ -> ())
 
-import_bundle : Ffi.Daemon -> String -> Option Contract.HttpResponse
+import_bundle : Ffi.Daemon -> String ->{} Option Contract.HttpResponse
 let import_bundle daemon bundle =
   match Ffi.decode_import_bundle bundle with
   | Err message -> Http.error_response 400 message
@@ -138,7 +143,7 @@ let import_bundle daemon bundle =
         ImportBody.schema
         ({ imported_roles = List.length config.roles; theme = config.theme })
 
-handle_import : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+handle_import : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
 let handle_import daemon request =
   match request.method with
   | "POST" ->

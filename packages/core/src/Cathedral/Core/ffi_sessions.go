@@ -290,10 +290,6 @@ func ffiInsertFork(_ *flickrt.Fiber, daemonVal, sessionVal, messagesVal, compact
 	return flickrt.Ok(flickrt.Unit)
 }
 
-func ffiNowRFC3339(_ *flickrt.Fiber, _ flickrt.Value) flickrt.Value {
-	return time.Now().UTC().Format(time.RFC3339)
-}
-
 func ffiWorkspaceName(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
 	return filepath.Base(takeDaemon(daemonVal).workspaceDir)
 }

@@ -42,7 +42,7 @@ let hook_rule_request_json =
       priority = optional_field "priority" Int.json
     })
 
-rule_of : HookRuleRequest -> Result String Contract.HookRule
+rule_of : HookRuleRequest ->{} Result String Contract.HookRule
 let rule_of request =
   let raw_id = String.trim (Option.with_default "" request.id)
   Hooks.validate_rule
@@ -59,13 +59,13 @@ let rule_of request =
       source = "global"
     })
 
-list_all : Ffi.Daemon -> String -> List Contract.HookRule
+list_all : Ffi.Daemon -> String ->{} List Contract.HookRule
 let list_all daemon workspace =
   let global = Hooks.valid_rules (Ffi.list_hooks daemon |> Result.with_default [])
   let project = Hooks.valid_rules (Ffi.read_project_hooks workspace |> Result.with_default [])
   List.append global project
 
-handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+handle : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
 let handle daemon request =
   match request.method with
   | "GET" ->
@@ -76,7 +76,7 @@ let handle daemon request =
   | "POST" -> create daemon request
   | _ -> Http.method_not_allowed
 
-create : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+create : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
 let create daemon request =
   match Http.decode_codec hook_rule_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
@@ -88,7 +88,7 @@ let create daemon request =
       | Err message -> Http.error_response 500 message
       | Ok _ -> Http.json_response 201 Contract.HookRule.schema rule
 
-handle_logs : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+handle_logs : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
 let handle_logs daemon request =
   match request.method with
   | "GET" ->
@@ -98,7 +98,7 @@ let handle_logs daemon request =
     | Ok logs -> Http.json_response 200 LogsBody.schema ({ logs = logs })
   | _ -> Http.method_not_allowed
 
-handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
 let handle_by_id daemon request id =
   match request.method with
   | "DELETE" ->

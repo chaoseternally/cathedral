@@ -33,7 +33,7 @@ let setting_request_json =
       value = optional_field "value" String.json
     })
 
-read_current : Ffi.Daemon -> Router.DefaultModel
+read_current : Ffi.Daemon ->{} Router.DefaultModel
 let read_current daemon =
   ({
     provider =
@@ -56,7 +56,7 @@ let decode_request body =
     model = Option.with_default "" request.model
   })
 
-save : Ffi.Daemon -> Router.DefaultModel -> Result String Unit
+save : Ffi.Daemon -> Router.DefaultModel ->{} Result String Unit
 let save daemon value =
   let settings = [
     ("default_chat_provider", value.provider),
@@ -65,11 +65,11 @@ let save daemon value =
     ("default_model", value.model),
   ]
   settings
-  |> List.map (fun (key, text) -> Ffi.set_setting daemon key text)
+  |> List.map_effect (fun (key, text) -> Ffi.set_setting daemon key text)
   |> Result.all
   |> Result.map (fun _ -> ())
 
-handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+handle : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
 let handle daemon request =
   match request.method with
   | "GET" -> Http.json_response 200 Router.DefaultModel.schema (read_current daemon)
@@ -90,7 +90,7 @@ let handle daemon request =
         | Ok _ -> Http.json_response 200 Router.DefaultModel.schema chosen
   | _ -> Http.method_not_allowed
 
-handle_setting : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+handle_setting : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
 let handle_setting daemon request =
   match request.method with
   | "POST" ->

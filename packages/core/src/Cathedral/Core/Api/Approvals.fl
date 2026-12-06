@@ -23,11 +23,11 @@ let resolve_request_json =
       allow = optional_field "allow" Codec.bool
     })
 
-handle_list : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+handle_list : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
 let handle_list daemon _ =
   Http.json_response 200 ApprovalsBody.schema ({ approvals = Ffi.list_approvals daemon })
 
-handle_resolve : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+handle_resolve : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
 let handle_resolve daemon request id =
   match request.method with
   | "POST" ->

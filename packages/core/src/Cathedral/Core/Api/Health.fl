@@ -8,7 +8,7 @@ import Cathedral.Core.Http as Http
 type alias HealthBody = { status : String; version : String; fake_llm : Bool }
   deriving Schema
 
-handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+handle : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
 let handle daemon request =
   match request.method with
   | "GET" ->

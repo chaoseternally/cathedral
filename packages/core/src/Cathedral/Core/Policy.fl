@@ -8,10 +8,18 @@ import Cathedral.Contract as Contract
 type error PermissionDenied = PermissionDenied String
   deriving Eq, Show
 
+/// One approval the transport asks the policy about.
+type alias ApprovalRequest = {
+  session_id : String
+  tool : String
+  effect : String
+  detail : String
+}
+
 /// Service used when a rule is `ask` — in production backed by WS approval UI,
 /// in tests mocked with `Layer.succeed`.
 service PolicyPrompt =
-  confirm : String -> String ->{} Bool
+  confirm : ApprovalRequest ->{} Bool
 
 /// One question the Go transport asks the Flick policy before running a tool.
 /// `override` is the subagent role's explicit level for `effect`, when set.
@@ -100,23 +108,24 @@ let decide_tool query =
   | Contract.Ask -> Asked
   | Contract.Deny -> Denied
 
-/// Enforces `profile` for `(kind, detail)`.
-/// - `Allow` -> succeeds immediately
-/// - `Ask`   -> delegates to `PolicyPrompt.confirm`; fails with PermissionDenied if rejected
-/// - `Deny`  -> fails with PermissionDenied
-enforce :
-  Contract.PolicyProfile -> Contract.EffectKind -> String ->{PolicyPrompt; PermissionDenied} Unit
-let enforce profile eff detail =
-  match rule_for profile eff with
-  | Contract.Allow -> ()
-  | Contract.Ask ->
-    if PolicyPrompt.confirm (show eff) detail then
+/// Enforces a policy decision for one tool call.
+/// - `Allowed` -> succeeds immediately
+/// - `Asked`   -> delegates to `PolicyPrompt.confirm`; fails when rejected
+/// - `Denied`  -> fails with PermissionDenied
+enforce : Decision -> ApprovalRequest ->{PolicyPrompt; PermissionDenied} Unit
+let enforce decision request =
+  match decision with
+  | Allowed -> ()
+  | Asked ->
+    if PolicyPrompt.confirm request then
       ()
     else
-      let err : Result PermissionDenied Unit = Err (PermissionDenied "user rejected: \{detail}")
+      let err : Result PermissionDenied Unit =
+        Err (PermissionDenied "user rejected: \{request.detail}")
       err?
-  | Contract.Deny ->
-    let err : Result PermissionDenied Unit = Err (PermissionDenied "denied by policy: \{detail}")
+  | Denied ->
+    let err : Result PermissionDenied Unit =
+      Err (PermissionDenied "denied by policy: \{request.detail}")
     err?
 
 /// Enforces a policy for a subagent: only explicit `allow` rules apply.

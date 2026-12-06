@@ -6,6 +6,7 @@
 /// while Flick owns startup order, teardown and, in later stages, domain rules.
 module Cathedral.Core.Ffi exposing (..)
 
+import DateTime
 import Host
 import Schema
 import Cathedral.Contract as Contract
@@ -30,14 +31,14 @@ foreign effect load_crons from "./ffi_sys.go" "ffiLoadCrons"
 warm_models : Daemon ->{} Unit
 foreign effect warm_models from "./ffi_llm.go" "ffiWarmModels"
 
-is_fake : Daemon -> Bool
+is_fake : Daemon ->{} Bool
 foreign effect is_fake from "./ffi_daemon.go" "ffiIsFake"
 
 /// Raw settings rows; the domain rules that interpret them live in Flick.
-get_setting : Daemon -> String -> Option String
+get_setting : Daemon -> String ->{} Option String
 foreign effect get_setting from "./ffi_sqlite.go" "ffiGetSetting"
 
-set_setting : Daemon -> String -> String -> Result String Unit
+set_setting : Daemon -> String -> String ->{} Result String Unit
 foreign effect set_setting from "./ffi_sqlite.go" "ffiSetSetting"
 
 /// User-defined roles (empty by default). The API prepares ids, defaults and
@@ -54,27 +55,26 @@ type alias RoleData = {
   policy_overrides : List RolePolicyOverride
 } deriving Schema
 
-/// UUID v7 with the caller's prefix. `Host.Random` cannot preserve the
-/// time-ordered v7 layout without threading `Random`/`Clock` through every
-/// pure caller, so the primitive stays until effects are wired in Phase 2.
-new_id : String -> String
+/// UUID v7 with the caller's prefix. The primitive keeps the time-ordered
+/// layout of v7 and carries the effect of drawing it.
+new_id : String ->{} String
 foreign effect new_id from "./ffi_config.go" "ffiNewID"
 
-list_roles : Daemon -> Result String (List RoleData)
+list_roles : Daemon ->{} Result String (List RoleData)
 foreign effect list_roles from "./ffi_config.go" "ffiListRoles"
 
-upsert_role : Daemon -> RoleData -> Result String Unit
+upsert_role : Daemon -> RoleData ->{} Result String Unit
 foreign effect upsert_role from "./ffi_config.go" "ffiUpsertRole"
 
-delete_role : Daemon -> String -> Result String Unit
+delete_role : Daemon -> String ->{} Result String Unit
 foreign effect delete_role from "./ffi_config.go" "ffiDeleteRole"
 
 /// Flat [key, value, …] of every setting except the terminal profile, with
 /// secret values decrypted for export/import.
-list_settings : Daemon -> Result String (List String)
+list_settings : Daemon ->{} Result String (List String)
 foreign effect list_settings from "./ffi_config.go" "ffiListSettings"
 
-invalidate_model_cache : Daemon -> Unit
+invalidate_model_cache : Daemon ->{} Unit
 foreign effect invalidate_model_cache from "./ffi_config.go" "ffiInvalidateModelCache"
 
 type alias ExportPayload = {
@@ -126,16 +126,16 @@ type alias DirEntry = { name : String; entry_kind : String; has_children : Bool 
 type alias GitChange = { status : String; path : String }
   deriving Schema
 
-list_projects : Daemon -> Result String (List ProjectData)
+list_projects : Daemon ->{} Result String (List ProjectData)
 foreign effect list_projects from "./ffi_workspace.go" "ffiListProjects"
 
-open_project : Daemon -> String -> Result String ProjectData
+open_project : Daemon -> String ->{} Result String ProjectData
 foreign effect open_project from "./ffi_workspace.go" "ffiOpenProject"
 
-delete_project : Daemon -> String -> Result String Unit
+delete_project : Daemon -> String ->{} Result String Unit
 foreign effect delete_project from "./ffi_workspace.go" "ffiDeleteProject"
 
-save_project_layout : Daemon -> String -> String -> Result String Unit
+save_project_layout : Daemon -> String -> String ->{} Result String Unit
 foreign effect save_project_layout from "./ffi_workspace.go" "ffiSaveProjectLayout"
 
 clean_part : Bool -> List String -> String -> List String
@@ -160,37 +160,37 @@ let normalize_path path =
   let normalized = String.join "/" (List.reverse parts)
   if absolute then "/\{normalized}" else if normalized == "" then "." else normalized
 
-fs_dirs : String -> Result String FsDirs
+fs_dirs : String ->{} Result String FsDirs
 foreign effect fs_dirs from "./ffi_workspace.go" "ffiFSDirs"
 
-workspace_root : Daemon -> String -> Result String String
+workspace_root : Daemon -> String ->{} Result String String
 foreign effect workspace_root from "./ffi_workspace.go" "ffiWorkspaceRoot"
 
-read_dir : String -> Result String (List DirEntry)
+read_dir : String ->{} Result String (List DirEntry)
 foreign effect read_dir from "./ffi_workspace.go" "ffiReadDir"
 
-git_ignored : String -> List String -> Result String (List String)
+git_ignored : String -> List String ->{} Result String (List String)
 foreign effect git_ignored from "./ffi_workspace.go" "ffiGitIgnored"
 
-walk_files : String -> List String -> Int -> Result String (List String)
+walk_files : String -> List String -> Int ->{} Result String (List String)
 foreign effect walk_files from "./ffi_workspace.go" "ffiWalkFiles"
 
-resolve_workspace_path : String -> String -> Result String String
+resolve_workspace_path : String -> String ->{} Result String String
 foreign effect resolve_workspace_path from "./ffi_workspace.go" "ffiResolveWorkspacePath"
 
-path_is_dir : String -> Bool
+path_is_dir : String ->{} Bool
 foreign effect path_is_dir from "./ffi_workspace.go" "ffiPathIsDir"
 
-read_text_file : String -> Result String String
+read_text_file : String ->{} Result String String
 foreign effect read_text_file from "./ffi_workspace.go" "ffiReadTextFile"
 
-is_git_repo : String -> Bool
+is_git_repo : String ->{} Bool
 foreign effect is_git_repo from "./ffi_workspace.go" "ffiIsGitRepo"
 
-git_porcelain : String -> Result String String
+git_porcelain : String ->{} Result String String
 foreign effect git_porcelain from "./ffi_workspace.go" "ffiGitPorcelain"
 
-git_diff : String -> String -> Result String String
+git_diff : String -> String ->{} Result String String
 foreign effect git_diff from "./ffi_workspace.go" "ffiGitDiff"
 
 /// Project-scoped file and git views. Parsing stays in the primitive; the
@@ -227,39 +227,39 @@ type alias ProjectDiffResult = { truncated : Bool; files : List DiffFile }
 
 type alias CommitResult = Contract.CommitResult
 
-project_root : Daemon -> String -> Result String String
+project_root : Daemon -> String ->{} Result String String
 foreign effect project_root from "./ffi_git.go" "ffiProjectRoot"
 
-read_project_file : String -> String -> Result String ProjectFileView
+read_project_file : String -> String ->{} Result String ProjectFileView
 foreign effect read_project_file from "./ffi_git.go" "ffiReadProjectFile"
 
-git_status : String -> Result String GitStatus
+git_status : String ->{} Result String GitStatus
 foreign effect git_status from "./ffi_git.go" "ffiGitStatus"
 
-git_index : String -> String -> String -> Result String Unit
+git_index : String -> String -> String ->{} Result String Unit
 foreign effect git_index from "./ffi_git.go" "ffiGitIndex"
 
-project_diff : String -> String -> String -> Result String ProjectDiffResult
+project_diff : String -> String -> String ->{} Result String ProjectDiffResult
 foreign effect project_diff from "./ffi_git.go" "ffiProjectDiff"
 
-git_commit : String -> String -> Result String CommitResult
+git_commit : String -> String ->{} Result String CommitResult
 foreign effect git_commit from "./ffi_git.go" "ffiGitCommit"
 
 /// Raw rows and catalog windows for the Context Inspector; the arithmetic is
 /// pure Flick (`Cathedral.Core.Context.snapshot`).
-session_context_data : Daemon -> String -> Result String Context.SessionContextData
+session_context_data : Daemon -> String ->{} Result String Context.SessionContextData
 foreign effect session_context_data from "./ffi_daemon.go" "ffiSessionContextData"
 
 /// The catalog window of a model, cache-first: a stale or missing catalog
 /// returns the cached value and refreshes in the background, so a read of
 /// `/context` never waits on a provider.
-model_context_limit : Daemon -> String -> String -> Int
+model_context_limit : Daemon -> String -> String ->{} Int
 foreign effect model_context_limit from "./ffi_daemon.go" "ffiModelContextLimit"
 
 /// Starts a compaction on its own goroutine and returns immediately; progress
 /// arrives as `context_compact_started` / `context_compacted` /
 /// `context_compact_failed` WS events.
-start_compaction : Daemon -> String -> String -> String -> String -> Result String Unit
+start_compaction : Daemon -> String -> String -> String -> String ->{} Result String Unit
 foreign effect start_compaction from "./ffi_daemon.go" "ffiStartCompaction"
 
 /// Sessions: rows carry provider/model per chat; the fork and branch rules
@@ -324,80 +324,82 @@ type alias ModelInfo = {
 
 type alias ToolRunResult = { ok : Bool; output : String; message : String }
 
-list_sessions : Daemon -> Result String (List SessionData)
+list_sessions : Daemon ->{} Result String (List SessionData)
 foreign effect list_sessions from "./ffi_sessions.go" "ffiListSessions"
 
-get_session : Daemon -> String -> Result String SessionData
+get_session : Daemon -> String ->{} Result String SessionData
 foreign effect get_session from "./ffi_sessions.go" "ffiGetSession"
 
-create_session : Daemon -> SessionData -> Result String Unit
+create_session : Daemon -> SessionData ->{} Result String Unit
 foreign effect create_session from "./ffi_sessions.go" "ffiCreateSession"
 
-rename_session : Daemon -> String -> String -> Result String Unit
+rename_session : Daemon -> String -> String ->{} Result String Unit
 foreign effect rename_session from "./ffi_sessions.go" "ffiRenameSession"
 
-update_session_model : Daemon -> String -> String -> String -> Result String Unit
+update_session_model : Daemon -> String -> String -> String ->{} Result String Unit
 foreign effect update_session_model from "./ffi_sessions.go" "ffiUpdateSessionModel"
 
-set_session_thinking : Daemon -> String -> String -> String -> Result String Unit
+set_session_thinking : Daemon -> String -> String -> String ->{} Result String Unit
 foreign effect set_session_thinking from "./ffi_sessions.go" "ffiSetSessionThinking"
 
-delete_session : Daemon -> String -> Result String Unit
+delete_session : Daemon -> String ->{} Result String Unit
 foreign effect delete_session from "./ffi_sessions.go" "ffiDeleteSession"
 
-session_messages : Daemon -> String -> Result String (List MessageData)
+session_messages : Daemon -> String ->{} Result String (List MessageData)
 foreign effect session_messages from "./ffi_sessions.go" "ffiSessionMessages"
 
-session_compactions : Daemon -> String -> Result String (List CompactionData)
+session_compactions : Daemon -> String ->{} Result String (List CompactionData)
 foreign effect session_compactions from "./ffi_sessions.go" "ffiSessionCompactions"
 
-set_session_head : Daemon -> String -> String -> Result String Unit
+set_session_head : Daemon -> String -> String ->{} Result String Unit
 foreign effect set_session_head from "./ffi_sessions.go" "ffiSetSessionHead"
 
-clear_session_usage : Daemon -> String -> Result String Unit
+clear_session_usage : Daemon -> String ->{} Result String Unit
 foreign effect clear_session_usage from "./ffi_sessions.go" "ffiClearSessionUsage"
 
-close_acp_session : Daemon -> String -> Bool -> Result String Unit
+close_acp_session : Daemon -> String -> Bool ->{} Result String Unit
 foreign effect close_acp_session from "./ffi_sessions.go" "ffiCloseACPSession"
 
-delete_subagent_tasks : Daemon -> String -> Result String Unit
+delete_subagent_tasks : Daemon -> String ->{} Result String Unit
 foreign effect delete_subagent_tasks from "./ffi_sessions.go" "ffiDeleteSubagentTasks"
 
-cancel_subagents : Daemon -> String -> Result String Unit
+cancel_subagents : Daemon -> String ->{} Result String Unit
 foreign effect cancel_subagents from "./ffi_sessions.go" "ffiCancelSubagents"
 
-cancel_turn : Daemon -> String -> Bool -> Bool
+cancel_turn : Daemon -> String -> Bool ->{} Bool
 foreign effect cancel_turn from "./ffi_sessions.go" "ffiCancelTurn"
 
 insert_fork :
-  Daemon -> SessionData -> List MessageData -> Option CompactionData -> Result String Unit
+  Daemon -> SessionData -> List MessageData -> Option CompactionData ->{} Result String Unit
 foreign effect insert_fork from "./ffi_sessions.go" "ffiInsertFork"
 
-/// UTC RFC 3339 with whole seconds. `DateTime` needs `Host.Clock`, which would
-/// turn every pure caller effectful, so the primitive stays until Phase 2.
-now_rfc3339 : String -> String
-foreign effect now_rfc3339 from "./ffi_sessions.go" "ffiNowRFC3339"
+/// UTC RFC 3339 with whole seconds, from the host clock.
+now_rfc3339 : Unit ->{Host.Clock} String
+let now_rfc3339 () =
+  let iso = DateTime.format_iso (DateTime.now ())
+  "\{String.slice 0 19 iso}Z"
 
-workspace_name : Daemon -> String
+workspace_name : Daemon ->{} String
 foreign effect workspace_name from "./ffi_sessions.go" "ffiWorkspaceName"
 
-catalog_model_info : Daemon -> String -> String -> ModelInfo
+catalog_model_info : Daemon -> String -> String ->{} ModelInfo
 foreign effect catalog_model_info from "./ffi_sessions.go" "ffiCatalogModelInfo"
 
-list_approvals : Daemon -> List ApprovalData
+list_approvals : Daemon ->{} List ApprovalData
 foreign effect list_approvals from "./ffi_sessions.go" "ffiListApprovals"
 
-resolve_approval : Daemon -> String -> Bool -> Result String Bool
+resolve_approval : Daemon -> String -> Bool ->{} Result String Bool
 foreign effect resolve_approval from "./ffi_sessions.go" "ffiResolveApproval"
 
-request_approval : Daemon -> String -> String -> String -> String -> Result String Bool
+request_approval : Daemon -> String -> String -> String -> String ->{} Result String Bool
 foreign effect request_approval from "./ffi_sessions.go" "ffiRequestApproval"
 
-log_tool : Daemon -> String -> String -> String -> String -> String -> String -> Result String Unit
+log_tool :
+  Daemon -> String -> String -> String -> String -> String -> String ->{} Result String Unit
 foreign effect log_tool from "./ffi_sessions.go" "ffiLogTool"
 
 execute_tool :
-  Daemon -> String -> String -> String -> List String -> String -> String -> ToolRunResult
+  Daemon -> String -> String -> String -> List String -> String -> String ->{} ToolRunResult
 foreign effect execute_tool from "./ffi_sessions.go" "ffiExecuteTool"
 
 /// Subagent rows: validation and task shape are Flick; the primitive only
@@ -414,16 +416,16 @@ type alias SubagentTaskData = {
   finished_at : String
 } deriving Schema
 
-list_subagent_tasks : Daemon -> String -> Int -> Result String (List SubagentTaskData)
+list_subagent_tasks : Daemon -> String -> Int ->{} Result String (List SubagentTaskData)
 foreign effect list_subagent_tasks from "./ffi_subagents.go" "ffiListSubagentTasks"
 
-get_subagent_task : Daemon -> String -> Result String SubagentTaskData
+get_subagent_task : Daemon -> String ->{} Result String SubagentTaskData
 foreign effect get_subagent_task from "./ffi_subagents.go" "ffiGetSubagentTask"
 
-launch_subagent : Daemon -> SubagentTaskData -> Result String SubagentTaskData
+launch_subagent : Daemon -> SubagentTaskData ->{} Result String SubagentTaskData
 foreign effect launch_subagent from "./ffi_subagents.go" "ffiLaunchSubagent"
 
-cancel_subagent : Daemon -> String -> String -> Result String String
+cancel_subagent : Daemon -> String -> String ->{} Result String String
 foreign effect cancel_subagent from "./ffi_subagents.go" "ffiCancelSubagent"
 
 /// One provider step and the turn primitives. The step streams deltas over
@@ -441,13 +443,13 @@ type alias LlmStepResult = {
   message : String
 }
 
-begin_turn : Daemon -> String -> String -> Unit
+begin_turn : Daemon -> String -> String ->{} Unit
 foreign effect begin_turn from "./ffi_agent.go" "ffiBeginTurn"
 
-end_turn : Daemon -> String -> String -> Unit
+end_turn : Daemon -> String -> String ->{} Unit
 foreign effect end_turn from "./ffi_agent.go" "ffiEndTurn"
 
-turn_cancelled : Daemon -> String -> Bool
+turn_cancelled : Daemon -> String ->{} Bool
 foreign effect turn_cancelled from "./ffi_agent.go" "ffiTurnCancelled"
 
 llm_step :
@@ -459,7 +461,7 @@ llm_step :
   String ->
   String ->
   Bool ->
-  List MessageData ->
+  List MessageData ->{}
   LlmStepResult
 foreign effect llm_step from "./ffi_agent.go" "ffiLLMStep"
 
@@ -473,48 +475,48 @@ llm_step_with_tools :
   String ->
   Bool ->
   List Contract.PluginToolDef ->
-  List MessageData ->
+  List MessageData ->{}
   LlmStepResult
 foreign effect llm_step_with_tools from "./ffi_agent.go" "ffiLLMStepWithTools"
 
-insert_message : Daemon -> MessageData -> Result String Unit
+insert_message : Daemon -> MessageData ->{} Result String Unit
 foreign effect insert_message from "./ffi_agent.go" "ffiInsertMessage"
 
-save_usage : Daemon -> String -> String -> Int -> Int -> Result String Unit
+save_usage : Daemon -> String -> String -> Int -> Int ->{} Result String Unit
 foreign effect save_usage from "./ffi_agent.go" "ffiSaveUsage"
 
-set_acp_synced_head : Daemon -> String -> String -> Result String Unit
+set_acp_synced_head : Daemon -> String -> String ->{} Result String Unit
 foreign effect set_acp_synced_head from "./ffi_agent.go" "ffiSetACPSyncedHead"
 
-broadcast_turn_done : Daemon -> String -> Bool -> MessageData -> Unit
+broadcast_turn_done : Daemon -> String -> Bool -> MessageData ->{} Unit
 foreign effect broadcast_turn_done from "./ffi_agent.go" "ffiBroadcastTurnDone"
 
-broadcast_token : Daemon -> String -> String -> String -> String -> Unit
+broadcast_token : Daemon -> String -> String -> String -> String ->{} Unit
 foreign effect broadcast_token from "./ffi_agent.go" "ffiBroadcastToken"
 
-schedule_subagent_delivery : Daemon -> String -> Unit
+schedule_subagent_delivery : Daemon -> String ->{} Unit
 foreign effect schedule_subagent_delivery from "./ffi_agent.go" "ffiScheduleSubagentDelivery"
 
-broadcast_tool_error : Daemon -> String -> String -> String -> String -> String -> Unit
+broadcast_tool_error : Daemon -> String -> String -> String -> String -> String ->{} Unit
 foreign effect broadcast_tool_error from "./ffi_agent.go" "ffiBroadcastToolError"
 
 /// Built-in tool definitions and the plugin `tools/*` transport seam. The
 /// resolved, typed projections and gating stay in Cathedral.Core.PluginTools.
-builtin_tools : String -> List Contract.PluginToolDef
+builtin_tools : String ->{} List Contract.PluginToolDef
 foreign effect builtin_tools from "./ffi_agent.go" "ffiBuiltinToolSpecs"
 
-log_problem : String -> String -> String -> Unit
+log_problem : String -> String -> String ->{} Unit
 foreign effect log_problem from "./ffi_agent.go" "ffiPluginLogProblem"
 
-broadcast_tool : Daemon -> String -> String -> String -> String -> String -> String -> Unit
+broadcast_tool : Daemon -> String -> String -> String -> String -> String -> String ->{} Unit
 foreign effect broadcast_tool from "./ffi_agent.go" "ffiPluginBroadcastTool"
 
-compact_once : Daemon -> String -> String -> String -> Bool -> String -> Result String Unit
+compact_once : Daemon -> String -> String -> String -> Bool -> String ->{} Result String Unit
 foreign effect compact_once from "./ffi_agent.go" "ffiCompactOnce"
 
 /// A plugin compactor call is persisted with the same rules as the built-in
 /// one; the covered range has already been validated in Flick.
-persist_plugin_compaction : Daemon -> String -> String -> String -> Bool -> Result String Unit
+persist_plugin_compaction : Daemon -> String -> String -> String -> Bool ->{} Result String Unit
 foreign effect persist_plugin_compaction from "./ffi_plugin_ports.go" "ffiPersistPluginCompaction"
 
 /// Skills, MCP servers and crons: rows are plumbed by primitives; discovery,
@@ -541,22 +543,22 @@ type alias CronData = {
   created_at : String
 } deriving Schema
 
-list_mcp : Daemon -> Result String (List McpData)
+list_mcp : Daemon ->{} Result String (List McpData)
 foreign effect list_mcp from "./ffi_misc.go" "ffiListMCP"
 
-upsert_mcp : Daemon -> McpData -> Result String Unit
+upsert_mcp : Daemon -> McpData ->{} Result String Unit
 foreign effect upsert_mcp from "./ffi_misc.go" "ffiUpsertMCP"
 
-delete_mcp : Daemon -> String -> Result String Unit
+delete_mcp : Daemon -> String ->{} Result String Unit
 foreign effect delete_mcp from "./ffi_misc.go" "ffiDeleteMCP"
 
-list_crons : Daemon -> String -> Result String (List CronData)
+list_crons : Daemon -> String ->{} Result String (List CronData)
 foreign effect list_crons from "./ffi_misc.go" "ffiListCrons"
 
-upsert_cron : Daemon -> CronData -> Result String Unit
+upsert_cron : Daemon -> CronData ->{} Result String Unit
 foreign effect upsert_cron from "./ffi_misc.go" "ffiUpsertCron"
 
-delete_cron : Daemon -> String -> Result String Unit
+delete_cron : Daemon -> String ->{} Result String Unit
 foreign effect delete_cron from "./ffi_misc.go" "ffiDeleteCron"
 
 /// Validation must match the Go scheduler (`robfig/cron`): it accepts
@@ -576,26 +578,26 @@ type alias HookCommandResult = {
   duration_ms : Int
 } deriving Schema
 
-list_hooks : Daemon -> Result String (List Contract.HookRule)
+list_hooks : Daemon ->{} Result String (List Contract.HookRule)
 foreign effect list_hooks from "./ffi_hooks.go" "ffiListHooks"
 
-upsert_hook : Daemon -> Contract.HookRule -> Result String Unit
+upsert_hook : Daemon -> Contract.HookRule ->{} Result String Unit
 foreign effect upsert_hook from "./ffi_hooks.go" "ffiUpsertHook"
 
-delete_hook : Daemon -> String -> Result String Unit
+delete_hook : Daemon -> String ->{} Result String Unit
 foreign effect delete_hook from "./ffi_hooks.go" "ffiDeleteHook"
 
-read_project_hooks : String -> Result String (List Contract.HookRule)
+read_project_hooks : String ->{} Result String (List Contract.HookRule)
 foreign effect read_project_hooks from "./ffi_hooks.go" "ffiReadProjectHooks"
 
-list_hook_logs : Daemon -> Int -> Result String (List Contract.HookExecutionLog)
+list_hook_logs : Daemon -> Int ->{} Result String (List Contract.HookExecutionLog)
 foreign effect list_hook_logs from "./ffi_hooks.go" "ffiListHookLogs"
 
-insert_hook_log : Daemon -> Contract.HookExecutionLog -> Result String Unit
+insert_hook_log : Daemon -> Contract.HookExecutionLog ->{} Result String Unit
 foreign effect insert_hook_log from "./ffi_hooks.go" "ffiInsertHookLog"
 
 run_hook_command :
-  String -> List String -> String -> String -> String -> String -> Int -> HookCommandResult
+  String -> List String -> String -> String -> String -> String -> Int ->{} HookCommandResult
 foreign effect run_hook_command from "./ffi_hooks.go" "ffiRunHookCommand"
 
 /// Plugin enablement rows. Discovery, manifest validation and path rules live
@@ -612,88 +614,84 @@ type alias PluginKvData = {
   updated_at : String
 } deriving Schema
 
-list_plugin_states : Daemon -> Result String (List PluginStateData)
+list_plugin_states : Daemon ->{} Result String (List PluginStateData)
 foreign effect list_plugin_states from "./ffi_plugins.go" "ffiListPluginStates"
 
-set_plugin_enabled : Daemon -> String -> Bool -> Result String Unit
+set_plugin_enabled : Daemon -> String -> Bool ->{} Result String Unit
 foreign effect set_plugin_enabled from "./ffi_plugins.go" "ffiSetPluginEnabled"
 
-read_plugin_asset : String -> String -> Result String String
+read_plugin_asset : String -> String ->{} Result String String
 foreign effect read_plugin_asset from "./ffi_plugins.go" "ffiReadPluginAsset"
 
 /// The namespace is the plugin id carried by the caller; a plugin process
 /// callback can only reach its own rows because Go supplies that id.
-plugin_kv_get : Daemon -> String -> String -> Result String (Option String)
+plugin_kv_get : Daemon -> String -> String ->{} Result String (Option String)
 foreign effect plugin_kv_get from "./ffi_plugins.go" "ffiPluginKVGet"
 
-plugin_kv_set : Daemon -> String -> String -> String -> Result String Unit
+plugin_kv_set : Daemon -> String -> String -> String ->{} Result String Unit
 foreign effect plugin_kv_set from "./ffi_plugins.go" "ffiPluginKVSet"
 
 /// Import-only upsert that keeps the exported timestamp instead of stamping
 /// the current time.
-set_plugin_kv_at : Daemon -> String -> String -> String -> String -> Result String Unit
+set_plugin_kv_at : Daemon -> String -> String -> String -> String ->{} Result String Unit
 foreign effect set_plugin_kv_at from "./ffi_plugins.go" "ffiSetPluginKVAt"
 
-plugin_kv_delete : Daemon -> String -> String -> Result String Unit
+plugin_kv_delete : Daemon -> String -> String ->{} Result String Unit
 foreign effect plugin_kv_delete from "./ffi_plugins.go" "ffiPluginKVDelete"
 
-plugin_kv_list : Daemon -> String -> Result String (List PluginKvData)
+plugin_kv_list : Daemon -> String ->{} Result String (List PluginKvData)
 foreign effect plugin_kv_list from "./ffi_plugins.go" "ffiPluginKVList"
 
-list_all_plugin_kv : Daemon -> Result String (List PluginKvData)
+list_all_plugin_kv : Daemon ->{} Result String (List PluginKvData)
 foreign effect list_all_plugin_kv from "./ffi_plugins.go" "ffiListAllPluginKV"
 
 /// Configure one core plugin process. The launch is identified by project id,
 /// plugin id, root, command, timeout and capabilities; an identical repeat
 /// leaves a running process untouched, a different launch stops it.
 plugin_rpc_configure :
-  Daemon -> String -> String -> String -> List String -> Int -> List String -> Unit
+  Daemon -> String -> String -> String -> List String -> Int -> List String ->{} Unit
 foreign effect plugin_rpc_configure from "./ffi_plugin_rpc.go" "ffiPluginRPCConfigure"
 
 /// One JSON-RPC request over the plugin's stdio. Timeout is the configured
 /// per-process value (default 15000 ms).
-plugin_rpc_call : Daemon -> String -> String -> String -> String -> Result String String
+plugin_rpc_call : Daemon -> String -> String -> String -> String ->{} Result String String
 foreign effect plugin_rpc_call from "./ffi_plugin_rpc.go" "ffiPluginRPCCall"
 
 /// Same call shape, memoized for the lifetime of the process instance.
-plugin_rpc_call_cached : Daemon -> String -> String -> String -> String -> Result String String
+plugin_rpc_call_cached : Daemon -> String -> String -> String -> String ->{} Result String String
 foreign effect plugin_rpc_call_cached from "./ffi_plugin_rpc.go" "ffiPluginRPCCallCached"
 
-plugin_core_status : Daemon -> String -> String -> String
+plugin_core_status : Daemon -> String -> String ->{} String
 foreign effect plugin_core_status from "./ffi_plugin_rpc.go" "ffiPluginCoreStatus"
 
 /// Stops every process owned by this plugin id (project-scoped launches
 /// included) and makes late starts fail until configured again.
-stop_plugin_process : Daemon -> String -> Unit
+stop_plugin_process : Daemon -> String ->{} Unit
 foreign effect stop_plugin_process from "./ffi_plugin_rpc.go" "ffiStopPluginProcess"
 
 type alias ModelCatalogJson = { models_json : String; errors_json : String; cached : Bool }
 
-terminal_request_allowed : String -> String -> Bool -> Bool
+terminal_request_allowed : String -> String -> Bool ->{} Bool
 foreign effect terminal_request_allowed from "./ffi_misc.go" "ffiTerminalRequestAllowed"
 
-mcp_tools_probe : String -> List String -> Result String String
+mcp_tools_probe : String -> List String ->{} Result String String
 foreign effect mcp_tools_probe from "./ffi_misc.go" "ffiMCPToolsProbe"
 
-command_available : String -> Bool
+command_available : String ->{} Bool
 foreign effect command_available from "./ffi_misc.go" "ffiCommandAvailable"
 
-codex_oauth_start : Daemon -> String
+codex_oauth_start : Daemon ->{} String
 foreign effect codex_oauth_start from "./ffi_misc.go" "ffiCodexOAuthStart"
 
-delete_setting : Daemon -> String -> Result String Unit
+delete_setting : Daemon -> String ->{} Result String Unit
 foreign effect delete_setting from "./ffi_misc.go" "ffiDeleteSetting"
 
-model_catalog_json : Daemon -> Bool -> Bool -> ModelCatalogJson
+model_catalog_json : Daemon -> Bool -> Bool ->{} ModelCatalogJson
 foreign effect model_catalog_json from "./ffi_misc.go" "ffiModelCatalogJSON"
 
 /// One entry point: the router returns `Some` for a migrated route and
 /// `None` to fall back to the legacy Go handler.
-serve :
-  Daemon ->
-  String ->
-  (Contract.HttpRequest ->{Host.Environment} Option Contract.HttpResponse) ->{}
-  Unit
+serve : Daemon -> String -> (Contract.HttpRequest ->{r} Option Contract.HttpResponse) ->{r} Unit
 foreign effect serve from "./ffi_http_ws.go" "ffiServe"
 
 close_acp : Daemon ->{} Unit

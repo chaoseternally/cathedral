@@ -1,41 +1,9 @@
 module RouterTest
 
-import Cathedral.Contract as Contract
 import Cathedral.Core.Router as Router
 import Test exposing (expect, to)
 
 suite "Cathedral.Core.Router" {
-  test "routes prompt through resolved role via Layer.succeed" {
-    let role : Contract.Role = {
-      id = "plan"
-      name = "plan"
-      provider = "opencode-go"
-      model = "ds4.1-flash"
-      thinking = Some "high"
-      policy_overrides = []
-    }
-    let store =
-      Layer.succeed Router.RoleStore {
-        find = (if _ == "plan" then Some role else None)
-      }
-    let llm =
-      Layer.succeed Router.LlmProvider {
-        complete = fun prov modl prompt -> "\{prov}:\{modl}:\{prompt}"
-      }
-    let outcome = provide (Layer.merge store llm) {
-      result { Router.run_turn (Some "plan") "fallback" "hello" }
-    }
-    expect outcome |> to.equal (Ok ("opencode-go", "ds4.1-flash", "opencode-go:ds4.1-flash:hello"))
-  }
-
-  test "returns RoleNotFound for missing role" {
-    let store = Layer.succeed Router.RoleStore { find = fun _ -> None }
-    let llm = Layer.succeed Router.LlmProvider { complete = fun _ _ _ -> "never" }
-    let outcome = provide (Layer.merge store llm) {
-      result { Router.run_turn (Some "ghost") "codex-5.3" "hi" }
-    }
-    expect outcome |> to.equal (Err (Router.RoleNotFound "ghost"))
-  }
   test "validate_model rejects an unselected model" {
     let check : Router.ModelCheck = { provider = ""; model = ""; found = false; context_limit = 0 }
     expect (Router.validate_model check) |> to.equal (Err "model is not selected")

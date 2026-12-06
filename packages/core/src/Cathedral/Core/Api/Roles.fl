@@ -51,39 +51,40 @@ let decode_role body =
     policy_overrides = List.map to_ffi_override (Option.with_default [] request.policy_overrides)
   })
 
-list_roles : Ffi.Daemon -> Option Contract.HttpResponse
-let list_roles daemon =
-  match Ffi.list_roles daemon with
+list_roles : Ffi.Daemon ->{Roles.RoleStore} Option Contract.HttpResponse
+let list_roles _daemon =
+  match Roles.RoleStore.list () with
   | Err message -> Http.error_response 500 message
   | Ok roles -> Http.json_response 200 RolesBody.schema ({ roles = roles })
 
-create_role : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
-let create_role daemon request =
+create_role : Ffi.Daemon -> Contract.HttpRequest ->{Roles.RoleStore} Option Contract.HttpResponse
+let create_role _daemon request =
   match decode_role request.body with
   | None -> Http.error_response 400 "invalid json"
   | Some decoded ->
     match Roles.prepare (Ffi.new_id "role") decoded with
     | Err message -> Http.error_response 400 message
     | Ok role ->
-      match Ffi.upsert_role daemon role with
+      match Roles.RoleStore.upsert role with
       | Err message -> Http.error_response 500 message
       | Ok _ -> Http.json_response 201 Ffi.RoleData.schema role
 
-handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
-let handle daemon request =
+handle : Ffi.Daemon -> Contract.HttpRequest ->{Roles.RoleStore} Option Contract.HttpResponse
+let handle _daemon request =
   match request.method with
-  | "GET" -> list_roles daemon
-  | "POST" -> create_role daemon request
+  | "GET" -> list_roles _daemon
+  | "POST" -> create_role _daemon request
   | _ -> Http.method_not_allowed
 
-handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
-let handle_by_id daemon request id =
+handle_by_id :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{Roles.RoleStore} Option Contract.HttpResponse
+let handle_by_id _daemon request id =
   match request.method with
   | "DELETE" ->
     if id == "" then
       Http.error_response 404 "not found"
     else
-      match Ffi.delete_role daemon id with
+      match Roles.RoleStore.delete id with
       | Err message -> Http.error_response 500 message
       | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = id })
   | _ -> Http.method_not_allowed

@@ -127,7 +127,7 @@ let context_message message = {
     List.map (fun call -> ({ arguments = call.arguments; output = call.output })) message.tool_calls
 }
 
-active_messages : Ffi.Daemon -> String -> String -> Int -> List Ffi.MessageData
+active_messages : Ffi.Daemon -> String -> String -> Int ->{} List Ffi.MessageData
 let active_messages daemon session_id head count =
   match Ffi.session_messages daemon session_id with
   | Err _ -> []
@@ -154,7 +154,11 @@ let handle_plugin_compact daemon session_id provider model custom =
     | Ok result -> Http.json_response 200 PluginSessionPorts.CompactResult.schema result
     | Err message -> Http.error_response (compact_status message) message
 
-handle_compact : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+handle_compact :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Host.Clock, Hooks.HookRunner}
+  Option Contract.HttpResponse
 let handle_compact daemon request session_id =
   match request.method with
   | "POST" ->

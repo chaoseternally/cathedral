@@ -85,7 +85,7 @@ let parse_template fallback_name path raw =
     path = path
   }
 
-prompt_at : Root -> String -> Option Contract.PromptTemplate
+prompt_at : Root -> String ->{} Option Contract.PromptTemplate
 let prompt_at root file_name =
   if String.ends_with ".md" file_name |> not then
     None
@@ -113,12 +113,12 @@ let add_prompt found template =
       seen = List.append found.seen [template.name]
     })
 
-scan_root : Found -> Root -> Found
+scan_root : Found -> Root ->{} Found
 let scan_root found root =
   match Ffi.read_dir root.root with
   | Err _ -> found
   | Ok entries ->
-    List.fold_left
+    List.fold_effect
       (fun acc entry ->
         if entry.entry_kind != "file" then
           acc
@@ -130,7 +130,7 @@ let scan_root found root =
       found
       entries
 
-plugin_roots : Ffi.Daemon -> String -> List Root
+plugin_roots : Ffi.Daemon -> String ->{} List Root
 let plugin_roots daemon project_id =
   Plugins.discover_records daemon project_id
   |> List.filter_map (fun record ->
@@ -144,7 +144,7 @@ let plugin_roots daemon project_id =
       None
   )
 
-roots : Ffi.Daemon -> String -> List Root
+roots : Ffi.Daemon -> String ->{} List Root
 let roots daemon project_id =
   let workspace =
     Ffi.workspace_root daemon project_id
@@ -160,12 +160,12 @@ let roots daemon project_id =
     |> Option.with_default []
   List.concat [workspace, home, plugin_roots daemon project_id]
 
-discover : Ffi.Daemon -> String -> List Contract.PromptTemplate
+discover : Ffi.Daemon -> String ->{} List Contract.PromptTemplate
 let discover daemon project_id =
-  List.fold_left scan_root ({ prompts = []; seen = [] }) (roots daemon project_id)
+  List.fold_effect scan_root ({ prompts = []; seen = [] }) (roots daemon project_id)
   |> .prompts
 
-find : Ffi.Daemon -> String -> String -> Option Contract.PromptTemplate
+find : Ffi.Daemon -> String -> String ->{} Option Contract.PromptTemplate
 let find daemon project_id name = List.find (_.name == name) (discover daemon project_id)
 
 type alias ArgState = {

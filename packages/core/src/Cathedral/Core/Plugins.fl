@@ -388,7 +388,7 @@ let state_enabled states id =
   |> Option.map .enabled
   |> Option.with_default false
 
-plugin_at : List Ffi.PluginStateData -> String -> Root -> String -> Option PluginRecord
+plugin_at : List Ffi.PluginStateData -> String -> Root -> String ->{} Option PluginRecord
 let plugin_at states project_id route dir_name =
   let root = "\{route.root}/\{dir_name}"
   let manifest_path = "\{root}/plugin.json"
@@ -411,12 +411,12 @@ let add_record found record =
       seen = List.append found.seen [record.info.id]
     })
 
-scan_root : List Ffi.PluginStateData -> String -> Found -> Root -> Found
+scan_root : List Ffi.PluginStateData -> String -> Found -> Root ->{} Found
 let scan_root states project_id found route =
   match Ffi.read_dir route.root with
   | Err _ -> found
   | Ok entries ->
-    List.fold_left
+    List.fold_effect
       (fun acc entry ->
         if entry.entry_kind != "dir" then
           acc
@@ -428,7 +428,7 @@ let scan_root states project_id found route =
       found
       entries
 
-roots : Ffi.Daemon -> String -> List Root
+roots : Ffi.Daemon -> String ->{} List Root
 let roots daemon project_id =
   let workspace =
     Ffi.workspace_root daemon project_id
@@ -444,28 +444,28 @@ let roots daemon project_id =
     |> Option.with_default []
   List.append workspace home
 
-discover_records : Ffi.Daemon -> String -> List PluginRecord
+discover_records : Ffi.Daemon -> String ->{} List PluginRecord
 let discover_records daemon project_id =
   let states = Ffi.list_plugin_states daemon |> Result.with_default []
-  List.fold_left
+  List.fold_effect
     (scan_root states project_id)
     ({ records = []; seen = [] })
     (roots daemon project_id)
   |> .records
 
-discover : Ffi.Daemon -> String -> List Contract.PluginInfo
+discover : Ffi.Daemon -> String ->{} List Contract.PluginInfo
 let discover daemon project_id = List.map .info (discover_records daemon project_id)
 
-find_record : Ffi.Daemon -> String -> String -> Option PluginRecord
+find_record : Ffi.Daemon -> String -> String ->{} Option PluginRecord
 let find_record daemon project_id id =
   List.find (_.info.id == id) (discover_records daemon project_id)
 
-find_plugin : Ffi.Daemon -> String -> String -> Option Contract.PluginInfo
+find_plugin : Ffi.Daemon -> String -> String ->{} Option Contract.PluginInfo
 let find_plugin daemon project_id id = Option.map .info (find_record daemon project_id id)
 
 /// Reads one asset strictly inside a discovered plugin directory. The Flick
 /// validator runs first; Go repeats containment after resolving symlinks.
-read_asset : PluginRecord -> String -> String -> Result String String
+read_asset : PluginRecord -> String -> String ->{} Result String String
 let read_asset record area path =
   match validate_relative_path path with
   | Err message -> Err message

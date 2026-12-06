@@ -2,6 +2,7 @@
 /// chain with fresh ids in SessionTree and persists the fork atomically.
 module Cathedral.Core.Api.SessionFork exposing (handle)
 
+import Host
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Context as Context
@@ -35,7 +36,7 @@ fork_compaction :
   List Ffi.MessageData ->
   List Ffi.CompactionData ->
   List (String, String) ->
-  String ->
+  String ->{}
   Option Ffi.CompactionData
 let fork_compaction forked chain compactions ids now =
   let pick =
@@ -64,10 +65,14 @@ let fork_compaction forked chain compactions ids now =
           })
 
 persist_fork :
-  Ffi.Daemon -> Ffi.SessionData -> String -> List Ffi.MessageData -> Option Contract.HttpResponse
+  Ffi.Daemon ->
+  Ffi.SessionData ->
+  String ->
+  List Ffi.MessageData ->{Host.Clock}
+  Option Contract.HttpResponse
 let persist_fork daemon session session_id chain =
   let forked_id = Ffi.new_id "ses"
-  let now = Ffi.now_rfc3339 ""
+  let now = Ffi.now_rfc3339 ()
   let (cloned, ids) = SessionTree.clone_messages Ffi.new_id forked_id chain
   let active_head_id = cloned |> List.last |> Option.map .id |> Option.with_default ""
   let forked =
@@ -89,7 +94,8 @@ let persist_fork daemon session session_id chain =
   | Err message -> Http.error_response 500 message
   | Ok _ -> Http.json_response 201 ForkBody.schema ({ session = forked; messages = cloned })
 
-create_fork : Ffi.Daemon -> String -> Ffi.SessionData -> String -> Option Contract.HttpResponse
+create_fork :
+  Ffi.Daemon -> String -> Ffi.SessionData -> String ->{Host.Clock} Option Contract.HttpResponse
 let create_fork daemon session_id session message_id =
   match Ffi.session_messages daemon session_id with
   | Err message -> Http.error_response 500 message
@@ -101,7 +107,7 @@ let create_fork daemon session_id session message_id =
     else
       persist_fork daemon session session_id chain
 
-handle : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+handle : Ffi.Daemon -> Contract.HttpRequest -> String ->{Host.Clock} Option Contract.HttpResponse
 let handle daemon request session_id =
   match request.method with
   | "POST" ->

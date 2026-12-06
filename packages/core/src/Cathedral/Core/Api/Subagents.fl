@@ -2,10 +2,12 @@
 /// validation happen here; the primitive persists and launches the run.
 module Cathedral.Core.Api.Subagents exposing (handle_collection, handle_task, handle_cancel)
 
+import Host
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Roles as Roles
 import Cathedral.Core.Router as Router
 import Cathedral.Core.Subagents as Subagents
 
@@ -30,7 +32,8 @@ let spawn_request_json =
       role_id = optional_field "role_id" String.json
     })
 
-handle_collection : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+handle_collection :
+  Ffi.Daemon -> Contract.HttpRequest ->{Host.Clock, Roles.RoleStore} Option Contract.HttpResponse
 let handle_collection daemon request =
   match request.method with
   | "GET" ->
@@ -42,7 +45,8 @@ let handle_collection daemon request =
   | "POST" -> spawn daemon request
   | _ -> Http.method_not_allowed
 
-spawn : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+spawn :
+  Ffi.Daemon -> Contract.HttpRequest ->{Host.Clock, Roles.RoleStore} Option Contract.HttpResponse
 let spawn daemon request =
   match Http.decode_codec spawn_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
@@ -55,14 +59,15 @@ let spawn daemon request =
     else if session_id == "" then
       Http.error_response 400 "session_id is required"
     else
-      match Ffi.list_roles daemon with
+      match Roles.RoleStore.list () with
       | Err message -> Http.error_response 400 message
       | Ok roles ->
         match Subagents.find_role roles role_key with
         | Err message -> Http.error_response 400 message
         | Ok role -> start daemon session_id prompt role
 
-start : Ffi.Daemon -> String -> String -> Subagents.RoleData -> Option Contract.HttpResponse
+start :
+  Ffi.Daemon -> String -> String -> Subagents.RoleData ->{Host.Clock} Option Contract.HttpResponse
 let start daemon session_id prompt role =
   let info = Ffi.catalog_model_info daemon role.provider role.model
   let check : Router.ModelCheck = {
@@ -105,14 +110,14 @@ let start daemon session_id prompt role =
           status = "running"
           result_text = ""
           error_text = ""
-          created_at = Ffi.now_rfc3339 ""
+          created_at = Ffi.now_rfc3339 ()
           finished_at = ""
         })
       match Ffi.launch_subagent daemon record with
       | Err message -> Http.error_response 400 message
       | Ok created -> Http.json_response 201 Ffi.SubagentTaskData.schema created
 
-handle_task : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+handle_task : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
 let handle_task daemon request id =
   match request.method with
   | "GET" ->
@@ -121,13 +126,13 @@ let handle_task daemon request id =
     | Ok record -> Http.json_response 200 Ffi.SubagentTaskData.schema record
   | _ -> Http.method_not_allowed
 
-handle_cancel : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+handle_cancel : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
 let handle_cancel daemon request id =
   match request.method with
   | "POST" -> cancel daemon id
   | _ -> Http.method_not_allowed
 
-cancel : Ffi.Daemon -> String -> Option Contract.HttpResponse
+cancel : Ffi.Daemon -> String ->{} Option Contract.HttpResponse
 let cancel daemon id =
   match Ffi.get_subagent_task daemon id with
   | Err _ -> Http.error_response 404 "task not found"

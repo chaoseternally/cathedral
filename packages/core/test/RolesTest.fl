@@ -32,6 +32,20 @@ suite "Cathedral.Core.Roles" {
     | Err _ -> expect false |> to.be_true
   }
 
+  test "lists roles through the RoleStore service" {
+    let store : {
+      list : Unit ->{} Result String (List Roles.RoleData)
+      upsert : Roles.RoleData ->{} Result String Unit
+      delete : String ->{} Result String Unit
+    } = {
+      list = fun () -> Ok [role_data "role_1" "opencode-go" "Plan" "m"]
+      upsert = fun _ -> Ok ()
+      delete = fun _ -> Ok ()
+    }
+    let outcome = provide (Layer.succeed Roles.RoleStore store) { Roles.RoleStore.list () }
+    expect (Result.map (List.map .id) outcome) |> to.equal (Ok ["role_1"])
+  }
+
   test "requires a name and a model" {
     match Roles.prepare "role_x" (role_data "" "" "  " "fake-default") with
     | Ok _ -> expect false |> to.be_true

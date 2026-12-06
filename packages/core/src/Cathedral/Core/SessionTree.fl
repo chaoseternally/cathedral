@@ -17,7 +17,7 @@ let active_branch all head = if head == "" then all else chain_to all head
 
 type alias CloneState = { messages : List Ffi.MessageData; ids : List (String, String) }
 
-clone_one : (String -> String) -> String -> CloneState -> Ffi.MessageData -> CloneState
+clone_one : (String ->{} String) -> String -> CloneState -> Ffi.MessageData ->{} CloneState
 let clone_one next_id forked_id state old =
   let new_id = next_id "msg"
   let parent =
@@ -47,10 +47,10 @@ let clone_one next_id forked_id state old =
 
 /// Clones a root..head chain: fresh ids, remapped parents, same content.
 clone_messages :
-  (String -> String) ->
+  (String ->{} String) ->
   String ->
-  List Ffi.MessageData ->
+  List Ffi.MessageData ->{}
   (List Ffi.MessageData, List (String, String))
 let clone_messages next_id forked_id chain =
-  let state = List.fold_left (clone_one next_id forked_id) ({ messages = []; ids = [] }) chain
+  let state = List.fold_effect (clone_one next_id forked_id) ({ messages = []; ids = [] }) chain
   (state.messages, state.ids)

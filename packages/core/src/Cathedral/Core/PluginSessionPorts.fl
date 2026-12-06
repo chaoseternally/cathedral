@@ -200,7 +200,7 @@ let plugin_context_build daemon project record request =
     (Http.encode_json ContextBuildRequest.schema request)
   |> Result.bind decode_context_result
 
-records_of : Ffi.Daemon -> String -> List Plugins.PluginRecord
+records_of : Ffi.Daemon -> String ->{} List Plugins.PluginRecord
 let records_of daemon session_id =
   Plugins.discover_records daemon (PluginRuntime.session_project daemon session_id)
 
@@ -268,12 +268,12 @@ let builtin_compactor daemon = {
 select_compactor : Option CompactorAdapter -> CompactorAdapter -> CompactorAdapter
 let select_compactor override builtin = Option.with_default builtin override
 
-compactor_override : Ffi.Daemon -> String -> Option CompactorAdapter
+compactor_override : Ffi.Daemon -> String ->{} Option CompactorAdapter
 let compactor_override daemon session_id =
   PluginPorts.resolve_override "compactor" (records_of daemon session_id)
   |> Option.map (fun record -> ({ plugin_id = record.info.id }))
 
-active_ids : Ffi.Daemon -> String -> List String
+active_ids : Ffi.Daemon -> String ->{} List String
 let active_ids daemon session_id =
   match Ffi.get_session daemon session_id with
   | Err _ -> []
@@ -294,28 +294,30 @@ let validate_covered chain covered =
 run_plugin_compaction :
   Ffi.Daemon -> String -> Plugins.PluginRecord -> CompactRequest ->{} Result String CompactResult
 let run_plugin_compaction daemon project record request =
-  PluginRuntime.call
-    daemon
-    project
-    record
-    "compactor/compact"
-    (Http.encode_json CompactRequest.schema request)
-  |> Result.bind (fun raw ->
-    Http.decode CompactResult.schema raw
-    |> Result.from_option "invalid compactor/compact response"
-  )
-  |> Result.bind (fun result ->
-    validate_covered (active_ids daemon request.session_id) result.covered_until_id
-    |> Result.bind (fun _ ->
-      Ffi.persist_plugin_compaction
-        daemon
-        request.session_id
-        result.covered_until_id
-        result.summary
-        request.auto
-      |> Result.map (fun _ -> result)
-    )
-  )
+  match
+    PluginRuntime.call
+      daemon
+      project
+      record
+      "compactor/compact"
+      (Http.encode_json CompactRequest.schema request)
+  with
+  | Err message -> Err message
+  | Ok raw ->
+    match Http.decode CompactResult.schema raw with
+    | None -> Err "invalid compactor/compact response"
+    | Some result ->
+      let chain = active_ids daemon request.session_id
+      match validate_covered chain result.covered_until_id with
+      | Err message -> Err message
+      | Ok _ ->
+        Ffi.persist_plugin_compaction
+          daemon
+          request.session_id
+          result.covered_until_id
+          result.summary
+          request.auto
+        |> Result.map (fun _ -> result)
 
 run_compaction_with : Ffi.Daemon -> CompactRequest ->{Compactor} Result String CompactResult
 let run_compaction_with daemon request =
@@ -363,9 +365,12 @@ type alias AgentLoopResult = {
 service AgentLoopRunner =
   run : AgentLoopRequest ->{} Result String AgentLoopResult
 
+run_agent_loop_with : AgentLoopRequest ->{AgentLoopRunner} Result String AgentLoopResult
+let run_agent_loop_with request = AgentLoopRunner.run request
+
 type alias AgentLoopAdapter = { plugin_id : String }
 
-agent_loop_override : Ffi.Daemon -> String -> Option AgentLoopAdapter
+agent_loop_override : Ffi.Daemon -> String ->{} Option AgentLoopAdapter
 let agent_loop_override daemon session_id =
   PluginPorts.resolve_override "agent_loop" (records_of daemon session_id)
   |> Option.map (fun record -> ({ plugin_id = record.info.id }))
@@ -392,4 +397,4 @@ let run_agent_loop daemon request =
             |> Result.from_option "invalid agent_loop/run response"
           )
       }
-      provide (Layer.succeed AgentLoopRunner runner) { AgentLoopRunner.run request }
+      provide (Layer.succeed AgentLoopRunner runner) { run_agent_loop_with request }

@@ -29,7 +29,7 @@ let project_param request =
   let project_id = Http.query_param "project_id" request
   if project_id != "" then project_id else Http.query_param "project" request
 
-handle_collection : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+handle_collection : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
 let handle_collection daemon request =
   match request.method with
   | "GET" ->
@@ -39,7 +39,7 @@ let handle_collection daemon request =
       ({ prompts = PromptCore.discover daemon (project_param request) })
   | _ -> Http.method_not_allowed
 
-handle_expand : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+handle_expand : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
 let handle_expand daemon request prompt_name =
   match request.method with
   | "POST" ->

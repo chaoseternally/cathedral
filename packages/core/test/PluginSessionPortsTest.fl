@@ -140,6 +140,37 @@ suite "Cathedral.Core.PluginSessionPorts" {
     expect chosen.plugin_id |> to.equal "plugin"
   }
 
+  test "the agent_loop override runs through the AgentLoopRunner seam" {
+    let request : Ports.AgentLoopRequest = {
+      session_id = "ses"
+      assistant_id = "asst"
+      provider = "fake"
+      model = "fake-model"
+      thinking = ""
+      system_prompt = "S"
+      history = []
+      tools = []
+    }
+    let runner : {
+      run : Ports.AgentLoopRequest ->{} Result String Ports.AgentLoopResult
+    } = {
+      run = fun current ->
+        Ok
+          ({
+            content = current.session_id
+            thinking = ""
+            tool_calls = []
+            input_tokens = 0
+            output_tokens = 0
+            cancelled = false
+          })
+    }
+    let result = provide (Layer.succeed Ports.AgentLoopRunner runner) {
+      Ports.run_agent_loop_with request
+    }
+    expect (Result.map .content result) |> to.equal (Ok "ses")
+  }
+
   test "context/build accepts omitted optionals and rejects wrong types" {
     let omitted = Ports.decode_context_result "{\"system_prompt\":\"S\",\"extra_blocks\":[]}"
     expect
