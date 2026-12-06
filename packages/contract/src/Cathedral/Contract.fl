@@ -360,3 +360,57 @@ type alias HttpResponse = {
   cache_control : String
   body : String
 }
+
+/// Lifecycle events an external command hook can subscribe to.
+untagged type HookEventKind =
+  | BeforeAgentStart = "before_agent_start"
+  | Context = "context"
+  | ToolCall = "tool_call"
+  | ToolResult = "tool_result"
+  | SessionBeforeCompact = "session_before_compact"
+  | TurnEnd = "turn_end"
+  deriving Eq, Ord, Show, Schema
+
+/// What a hook told the agent to do with the current payload.
+untagged type HookAction = Continue = "continue" | Mutate = "mutate" | Block = "block"
+  deriving Eq, Ord, Show, Schema
+
+/// Behaviour when a hook fails, times out or answers garbage.
+untagged type HookFailPolicy = FailOpen = "open" | FailClosed = "closed"
+  deriving Eq, Ord, Show, Schema
+
+/// One hook rule: global rows live in SQLite, project rows in
+/// `<workspace>/.cathedral/hooks.json`. `source` is `global` or `project`.
+type alias HookRule = {
+  id : String
+  name : String
+  event : String
+  match_tool : List String
+  command : List String
+  timeout_ms : Int
+  fail_policy : String
+  enabled : Bool
+  priority : Int
+  source : String
+} deriving Schema
+
+/// The decision a command hook returned for one event payload.
+type alias HookDecision = {
+  action : HookAction
+  reason : Option String
+  patch_json : Option String
+} deriving Schema
+
+/// One line of the hook execution journal shown in Settings.
+type alias HookExecutionLog = {
+  id : String
+  hook_id : String
+  hook_name : String
+  event : String
+  tool : String
+  action : String
+  duration_ms : Int
+  exit_code : Int
+  error_text : String
+  created_at : String
+} deriving Schema

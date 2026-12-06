@@ -8,6 +8,8 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.Api.Context as ContextApi
 import Cathedral.Core.Context as Context
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.HooksRuntime as HookRuntime
 import Cathedral.Core.Http as Http
 
 type alias CompactStartBody = { status : String; session_id : String }
@@ -67,18 +69,33 @@ let handle_context daemon request session_id =
       Http.json_response 200 Context.ContextSnapshot.schema snapshot
   | _ -> Http.method_not_allowed
 
-handle_compact : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+handle_compact : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
 let handle_compact daemon request session_id =
   match request.method with
   | "POST" ->
     let fields = Http.pairs (Ffi.json_object request.body)
     let provider = Option.with_default "" (Http.field Schema.string "provider" fields)
     let model = Option.with_default "" (Http.field Schema.string "model" fields)
-    match Ffi.start_compaction daemon session_id provider model with
-    | Ok _ ->
-      Http.json_response
-        202
-        CompactStartBody.schema
-        ({ status = "started"; session_id = session_id })
-    | Err message -> Http.error_response (compact_status message) message
+    let payload =
+      Hooks.object_json [
+        ("session_id", Hooks.quote session_id),
+        ("provider", Hooks.quote provider),
+        ("model", Hooks.quote model),
+        ("auto", Hooks.bool_json false),
+      ]
+    let hook = HookRuntime.run_event daemon "session_before_compact" "" session_id payload
+    match hook.decision.action with
+    | Contract.Block ->
+      Http.error_response
+        409
+        (Option.with_default "compaction cancelled by hook" hook.decision.reason)
+    | _ ->
+      let custom = Hooks.payload_text "custom_instructions" hook.payload
+      match Ffi.start_compaction daemon session_id provider model custom with
+      | Ok _ ->
+        Http.json_response
+          202
+          CompactStartBody.schema
+          ({ status = "started"; session_id = session_id })
+      | Err message -> Http.error_response (compact_status message) message
   | _ -> Http.method_not_allowed

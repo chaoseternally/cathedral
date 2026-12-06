@@ -381,6 +381,32 @@ CREATE TABLE IF NOT EXISTS session_usage (
   measured_at TEXT NOT NULL DEFAULT '',
   FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS hooks (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  event TEXT NOT NULL,
+  match_tool_json TEXT NOT NULL DEFAULT '[]',
+  command_json TEXT NOT NULL,
+  timeout_ms INTEGER NOT NULL DEFAULT 5000,
+  fail_policy TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  priority INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_hooks_event ON hooks(event, priority DESC);
+CREATE TABLE IF NOT EXISTS hook_logs (
+  id TEXT PRIMARY KEY,
+  hook_id TEXT NOT NULL,
+  hook_name TEXT NOT NULL,
+  event TEXT NOT NULL,
+  tool TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  exit_code INTEGER NOT NULL DEFAULT 0,
+  error_text TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_hook_logs_created ON hook_logs(created_at DESC);
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,

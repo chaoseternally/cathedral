@@ -1,0 +1,123 @@
+/// The daemon adapter for the pure hook chain: reads global/project rules,
+/// runs one command per rule through Go and journals every attempt.
+module Cathedral.Core.HooksRuntime exposing (..)
+
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.Http as Http
+
+workspace_root : Ffi.Daemon -> String
+let workspace_root daemon = Ffi.workspace_root daemon "" |> Result.with_default ""
+
+log_of_run : Hooks.HookRun -> Contract.HookExecutionLog
+let log_of_run run = {
+  id = Ffi.new_id "hlog"
+  hook_id = run.hook_id
+  hook_name = run.hook_name
+  event = run.event
+  tool = run.tool
+  action = run.action
+  duration_ms = run.duration_ms
+  exit_code = run.exit_code
+  error_text = run.error_text
+  created_at = Ffi.now_rfc3339 ""
+}
+
+exec_command : Contract.HookRule -> Hooks.HookContext ->{} Hooks.CommandExecResult
+let exec_command rule context =
+  let result =
+    Ffi.run_hook_command
+      context.workspace
+      rule.command
+      context.event
+      context.tool
+      context.session_id
+      context.payload
+      rule.timeout_ms
+  ({
+    stdout = result.stdout
+    stderr = result.stderr
+    exit_code = result.exit_code
+    timed_out = result.timed_out
+    duration_ms = result.duration_ms
+  })
+
+/// Loads global and project rules, runs the chain and journals every attempt.
+evaluate : Ffi.Daemon -> Hooks.ChainInput ->{} Hooks.ChainResult
+let evaluate daemon input =
+  let workspace =
+    if String.trim input.workspace == "" then workspace_root daemon else input.workspace
+  let rules =
+    List.append
+      (Ffi.read_project_hooks workspace |> Result.with_default [])
+      (Ffi.list_hooks daemon |> Result.with_default [])
+  let result =
+    Hooks.run_chain_with
+      exec_command
+      ({
+        rules = rules
+        workspace = workspace
+        event = input.event
+        tool = input.tool
+        session_id = input.session_id
+        payload = input.payload
+      })
+  let _ = List.map (fun run -> Ffi.insert_hook_log daemon (log_of_run run)) result.runs
+  result
+
+/// Runs one lifecycle event for the daemon workspace.
+run_event : Ffi.Daemon -> String -> String -> String -> String ->{} Hooks.ChainResult
+let run_event daemon event tool session_id payload =
+  evaluate
+    daemon
+    ({
+      rules = []
+      workspace = workspace_root daemon
+      event = event
+      tool = tool
+      session_id = session_id
+      payload = payload
+    })
+
+text_field : String -> List (String, String) -> String
+let text_field key fields = Option.with_default "" (Http.field Schema.string key fields)
+
+string_list_field : String -> List (String, String) -> Result String (List String)
+let string_list_field key fields =
+  match Http.raw_field key fields with
+  | None -> Ok []
+  | Some raw ->
+    Http.decode (Schema.list Schema.string) raw
+    |> Result.from_option "invalid \{key}"
+
+int_field : String -> List (String, String) -> Int
+let int_field key fields = Option.with_default 0 (Http.field Schema.int key fields)
+
+bool_field : String -> List (String, String) -> Bool
+let bool_field key fields = Option.with_default true (Http.field Schema.bool key fields)
+
+/// Rebuilds a rule from a request body; `source` is supplied by the caller.
+rule_from_fields : String -> List (String, String) -> Result String Contract.HookRule
+let rule_from_fields source fields =
+  match string_list_field "command" fields with
+  | Err message -> Err message
+  | Ok command ->
+    match string_list_field "match_tool" fields with
+    | Err message -> Err message
+    | Ok match_tool ->
+      let raw_id = String.trim (text_field "id" fields)
+      Hooks.validate_rule
+        ({
+          id = if raw_id == "" then Ffi.new_id "hook" else raw_id
+          name = text_field "name" fields
+          event = text_field "event" fields
+          match_tool = match_tool
+          command = command
+          timeout_ms = int_field "timeout_ms" fields
+          fail_policy = text_field "fail_policy" fields
+          enabled = bool_field "enabled" fields
+          priority = int_field "priority" fields
+          source = source
+        })

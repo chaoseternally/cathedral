@@ -260,7 +260,7 @@ func ffiBroadcastToolError(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, too
 	return flickrt.Unit
 }
 
-func ffiCompactOnce(_ *flickrt.Fiber, daemonVal, sessionVal, providerVal, modelVal, autoVal flickrt.Value) flickrt.Value {
+func ffiCompactOnce(_ *flickrt.Fiber, daemonVal, sessionVal, providerVal, modelVal, autoVal, customVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	sessionID := flickrt.AsString(sessionVal)
 	sess, err := d.store.getSession(sessionID)
@@ -272,7 +272,7 @@ func ffiCompactOnce(_ *flickrt.Fiber, daemonVal, sessionVal, providerVal, modelV
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	_, _, err = d.compactSessionBranch(ctx, sess, flickrt.AsString(providerVal), flickrt.AsString(modelVal), flickrt.AsBool(autoVal))
+	_, _, err = d.compactSessionBranch(ctx, sess, flickrt.AsString(providerVal), flickrt.AsString(modelVal), flickrt.AsBool(autoVal), flickrt.AsString(customVal))
 	if err != nil {
 		return flickrt.Err(err.Error())
 	}

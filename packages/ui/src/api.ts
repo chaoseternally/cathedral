@@ -8,6 +8,8 @@ import type {
   GitChange,
   GitDiffResponse,
   GitStatus,
+  HookExecutionLog,
+  HookRule,
   McpServer,
   MessageNode,
   ModelInfo,
@@ -144,6 +146,23 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ allow }),
     }),
+
+  listHooks: () => jsonFetch<{ hooks: HookRule[] }>('/api/hooks'),
+  saveHook: (hook: {
+    id?: string;
+    name: string;
+    event: string;
+    match_tool: string[];
+    command: string[];
+    timeout_ms: number;
+    fail_policy: string;
+    enabled?: boolean;
+    priority: number;
+  }) => jsonFetch<HookRule>('/api/hooks', { method: 'POST', body: JSON.stringify(hook) }),
+  deleteHook: (id: string) =>
+    jsonFetch<{ deleted: string }>(`/api/hooks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  listHookLogs: (limit = 50) =>
+    jsonFetch<{ logs: HookExecutionLog[] }>(`/api/hooks/logs?limit=${limit}`),
 
   listSkills: () => jsonFetch<{ skills: SkillMeta[] }>('/api/skills'),
   listMCP: () => jsonFetch<{ servers: McpServer[] }>('/api/mcp'),

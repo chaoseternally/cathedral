@@ -141,6 +141,7 @@ type exportPayload struct {
 	DefaultModel string            `json:"default_model"`
 	Theme        string            `json:"theme"`
 	Roles        []roleRecord      `json:"roles"`
+	Hooks        []hookRecord      `json:"hooks,omitempty"`
 	Settings     map[string]string `json:"settings,omitempty"`
 	Secrets      map[string]string `json:"secrets,omitempty"`
 }
@@ -151,11 +152,18 @@ func exportPayloadFromValue(value flickrt.Value) exportPayload {
 	for _, item := range valuesFromList(rec.Get("roles")) {
 		roles = append(roles, roleFromValue(item))
 	}
+	hooks := []hookRecord{}
+	if raw, ok := rec.Lookup("hooks"); ok {
+		for _, item := range valuesFromList(raw) {
+			hooks = append(hooks, hookFromValue(item))
+		}
+	}
 	return exportPayload{
 		Version:      int(flickrt.FieldInt(rec.Get("version"))),
 		DefaultModel: flickrt.FieldString(rec.Get("default_model")),
 		Theme:        flickrt.FieldString(rec.Get("theme")),
 		Roles:        roles,
+		Hooks:        hooks,
 		Settings:     pairsFromFlat(stringsFromList(rec.Get("settings"))),
 		Secrets:      pairsFromFlat(stringsFromList(rec.Get("secrets"))),
 	}
@@ -200,13 +208,19 @@ func ffiDecodeImportBundle(_ *flickrt.Fiber, bundleVal flickrt.Value) flickrt.Va
 	for _, role := range payload.Roles {
 		roles = append(roles, roleValue(role))
 	}
+	hooks := make([]flickrt.Value, 0, len(payload.Hooks))
+	for _, hook := range payload.Hooks {
+		hook.Source = "global"
+		hooks = append(hooks, hookValue(hook))
+	}
 	out := flatRecord(
-		[]string{"version", "default_model", "theme", "roles", "settings", "secrets"},
+		[]string{"version", "default_model", "theme", "roles", "hooks", "settings", "secrets"},
 		[]flickrt.Value{
 			int32(payload.Version),
 			payload.DefaultModel,
 			payload.Theme,
 			roles,
+			hooks,
 			flatFromPairs(payload.Settings),
 			flatFromPairs(payload.Secrets),
 		},

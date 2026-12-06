@@ -5,6 +5,8 @@ module Cathedral.Core.Api.Tools exposing (handle)
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.HooksRuntime as HookRuntime
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Policy as Policy
 
@@ -34,7 +36,11 @@ let decode_args raw =
   | Some pairs -> Ok pairs
   | None -> Err "invalid json"
 
-execute : ToolCall -> Option Contract.HttpResponse
+args_json : List (String, String) -> String
+let args_json args =
+  Hooks.object_json (List.map (fun (key, value) -> (key, Hooks.quote value)) args)
+
+execute : ToolCall ->{} Option Contract.HttpResponse
 let execute call =
   let result =
     Ffi.execute_tool
@@ -45,10 +51,27 @@ let execute call =
       (Http.flatten_pairs call.args)
       call.effect
       call.detail
-  if result.ok then
-    Http.json_response 200 ToolOkBody.schema ({ tool = call.tool; output = result.output })
-  else
-    Http.error_with_output 403 result.message result.output
+  let payload =
+    Hooks.object_json [
+      ("session_id", Hooks.quote call.session_id),
+      ("tool", Hooks.quote call.tool),
+      ("effect", Hooks.quote call.effect),
+      ("detail", Hooks.quote call.detail),
+      ("args", args_json call.args),
+      ("ok", Hooks.bool_json result.ok),
+      ("output", Hooks.quote result.output),
+    ]
+  let hook = HookRuntime.run_event call.daemon "tool_result" call.tool call.session_id payload
+  let hooked = Hooks.payload_text "output" hook.payload
+  let output = if String.trim hooked == "" then result.output else hooked
+  match hook.decision.action with
+  | Contract.Block ->
+    Http.error_with_output 403 (Option.with_default "blocked by hook" hook.decision.reason) output
+  | _ ->
+    if result.ok then
+      Http.json_response 200 ToolOkBody.schema ({ tool = call.tool; output = output })
+    else
+      Http.error_with_output 403 result.message output
 
 deny : ToolCall -> String -> Option Contract.HttpResponse
 let deny call reason =
@@ -57,7 +80,53 @@ let deny call reason =
     Ffi.log_tool call.daemon call.session_id call.tool call.effect call.detail message "denied"
   Http.error_with_output 403 message ""
 
-dispatch_rule : ToolCall -> Policy.Decision -> Option Contract.HttpResponse
+use_hook_args : String -> List (String, String) -> List (String, String)
+let use_hook_args raw args =
+  match Ffi.parse_tool_args raw with
+  | Ok flat -> Http.pairs flat
+  | Err _ -> args
+
+dispatch_call : ToolCall -> Contract.EffectKind ->{} Option Contract.HttpResponse
+let dispatch_call call effect =
+  dispatch_rule call (Policy.decide_tool { effect = effect; override = None; is_subagent = false })
+
+type alias ToolRequest = {
+  daemon : Ffi.Daemon
+  session_id : String
+  tool : String
+  raw_args : String
+  args : List (String, String)
+  effect : Contract.EffectKind
+}
+
+handle_call : ToolRequest ->{} Option Contract.HttpResponse
+let handle_call request =
+  let effect_name = Policy.effect_name request.effect
+  let payload =
+    Hooks.object_json [
+      ("session_id", Hooks.quote request.session_id),
+      ("tool", Hooks.quote request.tool),
+      ("effect", Hooks.quote effect_name),
+      ("detail", Hooks.quote (Policy.tool_detail request.tool request.args)),
+      ("args", request.raw_args),
+    ]
+  let hook =
+    HookRuntime.run_event request.daemon "tool_call" request.tool request.session_id payload
+  let args = use_hook_args (Hooks.payload_raw "args" hook.payload) request.args
+  let call =
+    ({
+      daemon = request.daemon
+      session_id = request.session_id
+      tool = request.tool
+      args = args
+      effect = effect_name
+      detail = Policy.tool_detail request.tool args
+    })
+  match hook.decision.action with
+  | Contract.Block -> deny call (Option.with_default "blocked by hook" hook.decision.reason)
+  | _ -> dispatch_call call request.effect
+
+dispatch_rule : ToolCall -> Policy.Decision ->{} Option Contract.HttpResponse
 let dispatch_rule call decision =
   match decision with
   | Policy.Allowed -> execute call
@@ -68,7 +137,7 @@ let dispatch_rule call decision =
     | Err message -> Http.error_with_output 403 message ""
   | Policy.Denied -> deny call "denied by policy (\{call.effect})"
 
-handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+handle : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
 let handle daemon request =
   match request.method with
   | "POST" ->
@@ -86,16 +155,13 @@ let handle daemon request =
         match effect with
         | None -> Http.error_with_output 403 "unknown tool: \{tool}" ""
         | Some chosen ->
-          let call =
+          handle_call
             ({
               daemon = daemon
               session_id = session_id
               tool = tool
+              raw_args = raw_args
               args = args
-              effect = Policy.effect_name chosen
-              detail = Policy.tool_detail tool args
+              effect = chosen
             })
-          dispatch_rule
-            call
-            (Policy.decide_tool { effect = chosen; override = None; is_subagent = false })
   | _ -> Http.method_not_allowed

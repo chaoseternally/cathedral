@@ -3,6 +3,7 @@ import { useWorkspace } from '../context';
 import { CatButton, CatIcon } from '../ui';
 import SettingsChatTab from './settings/SettingsChatTab.vue';
 import SettingsContextTab from './settings/SettingsContextTab.vue';
+import SettingsHooksTab from './settings/SettingsHooksTab.vue';
 import SettingsProvidersTab from './settings/SettingsProvidersTab.vue';
 import SettingsRolesTab from './settings/SettingsRolesTab.vue';
 import SettingsSkillsTab from './settings/SettingsSkillsTab.vue';
@@ -51,6 +52,9 @@ const { settingsOpen, settingsTab, ensureSettingsTab, closeSettings } = workspac
           <button type="button" class="snav-btn" :class="{ active: settingsTab === 'sync' }" @click="ensureSettingsTab('sync')">
             Export / Import
           </button>
+          <button type="button" class="snav-btn" :class="{ active: settingsTab === 'hooks' }" @click="ensureSettingsTab('hooks')">
+            Хуки
+          </button>
           <button type="button" class="snav-btn" :class="{ active: settingsTab === 'skills' }" @click="ensureSettingsTab('skills')">
             Skills &amp; MCP
           </button>
@@ -73,6 +77,7 @@ const { settingsOpen, settingsTab, ensureSettingsTab, closeSettings } = workspac
           <SettingsRolesTab v-else-if="settingsTab === 'roles'" />
           <SettingsContextTab v-else-if="settingsTab === 'context'" />
           <SettingsSyncTab v-else-if="settingsTab === 'sync'" />
+          <SettingsHooksTab v-else-if="settingsTab === 'hooks'" />
           <SettingsSkillsTab v-else-if="settingsTab === 'skills'" />
           <SettingsThemeTab v-else-if="settingsTab === 'theme'" />
           <SettingsTerminalTab v-else-if="settingsTab === 'terminal'" />

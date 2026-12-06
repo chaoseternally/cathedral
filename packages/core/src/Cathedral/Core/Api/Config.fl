@@ -15,14 +15,20 @@ type alias ExportBody = { bundle : String; roles_count : Int }
 type alias ImportBody = { imported_roles : Int; theme : String }
   deriving Schema
 
-encode_bundle : List Ffi.RoleData -> List (String, String) -> Bool -> Option Contract.HttpResponse
-let encode_bundle roles settings include_secrets =
+encode_bundle :
+  List Ffi.RoleData ->
+  List Contract.HookRule ->
+  List (String, String) ->
+  Bool ->
+  Option Contract.HttpResponse
+let encode_bundle roles hooks settings include_secrets =
   let split = Config.split_settings settings
   let payload : Ffi.ExportPayload = {
     version = 1
     default_model = Config.export_default_model settings
     theme = Config.export_theme settings
     roles = roles
+    hooks = hooks
     settings = Config.flatten split.public
     secrets = if include_secrets then Config.flatten split.secrets else []
   }
@@ -37,12 +43,15 @@ let handle_export daemon request =
   | "GET" ->
     let params = Http.pairs request.query_pairs
     let include_secrets = Option.with_default "0" (Http.param "include_secrets" params) == "1"
-    let loaded =
-      Ffi.list_roles daemon
-      |> Result.bind (fun roles -> Ffi.list_settings daemon |> Result.map (roles, _))
+    let loaded = do {
+      roles <- Ffi.list_roles daemon
+      hooks <- Ffi.list_hooks daemon
+      flat <- Ffi.list_settings daemon
+      Ok (roles, hooks, flat)
+    }
     match loaded with
     | Err message -> Http.error_response 500 message
-    | Ok (roles, flat) -> encode_bundle roles (Http.pairs flat) include_secrets
+    | Ok (roles, hooks, flat) -> encode_bundle roles hooks (Http.pairs flat) include_secrets
   | _ -> Http.method_not_allowed
 
 optional_setting : Ffi.Daemon -> String -> String -> List (Result String Unit)
@@ -52,6 +61,7 @@ let optional_setting daemon key value =
 apply_import : Ffi.Daemon -> Ffi.ImportedConfig -> Unit
 let apply_import daemon config =
   let roles = List.map (Ffi.upsert_role daemon) config.roles
+  let hooks = List.map (Ffi.upsert_hook daemon) config.hooks
   let model =
     List.append
       (optional_setting daemon "default_chat_model" config.default_model)
@@ -61,7 +71,7 @@ let apply_import daemon config =
     List.append (Http.pairs config.settings) (Http.pairs config.secrets)
     |> List.filter (fun (key, _) -> key != "terminal_config")
     |> List.map (fun (key, value) -> Ffi.set_setting daemon key value)
-  let _ = Result.all (List.concat [roles, model, theme, settings])
+  let _ = Result.all (List.concat [roles, hooks, model, theme, settings])
   ()
 
 handle_import : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse

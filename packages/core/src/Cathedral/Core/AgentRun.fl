@@ -12,9 +12,12 @@ module Cathedral.Core.AgentRun exposing (
   thinking_for,
 )
 
+import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.AgentLoop as AgentLoop
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.HooksRuntime as HookRuntime
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Router as Router
@@ -69,61 +72,176 @@ truncate_output : String -> String
 let truncate_output output =
   if String.length output > 32768 then "\{String.slice 0 32768 output}\n...[truncated]" else output
 
-run_one : RunInput -> String -> String -> String -> List (String, String) -> Ffi.ToolCallData
+type alias ToolRun = {
+  input : RunInput
+  call_id : String
+  tool : String
+  effect : Contract.EffectKind
+  detail : String
+  arguments_json : String
+  args : List (String, String)
+}
+
+tool_record : ToolRun -> Contract.ToolStatus -> String -> Ffi.ToolCallData
+let tool_record run status output = {
+  call_id = run.call_id
+  tool = run.tool
+  detail = run.detail
+  arguments = run.arguments_json
+  status = Contract.ToolStatus.value status
+  output = truncate_output output
+}
+
+execute_hooked : ToolRun ->{} Ffi.ToolCallData
+let execute_hooked run =
+  let effect_name = Policy.effect_name run.effect
+  let result =
+    Ffi.execute_tool
+      run.input.daemon
+      run.input.session_id
+      run.call_id
+      run.tool
+      (Http.flatten_pairs run.args)
+      effect_name
+      run.detail
+  let payload =
+    Hooks.object_json [
+      ("session_id", Hooks.quote run.input.session_id),
+      ("tool", Hooks.quote run.tool),
+      ("effect", Hooks.quote effect_name),
+      ("detail", Hooks.quote run.detail),
+      ("args", run.arguments_json),
+      ("ok", Hooks.bool_json result.ok),
+      ("output", Hooks.quote result.output),
+    ]
+  let hook =
+    HookRuntime.run_event run.input.daemon "tool_result" run.tool run.input.session_id payload
+  let hooked_output = Hooks.payload_text "output" hook.payload
+  let output = if String.trim hooked_output == "" then result.output else hooked_output
+  match hook.decision.action with
+  | Contract.Block ->
+    let reason = Option.with_default "blocked by hook" hook.decision.reason
+    let _ =
+      Ffi.broadcast_tool_error
+        run.input.daemon
+        run.input.session_id
+        run.call_id
+        run.tool
+        run.detail
+        reason
+    tool_record run Contract.ToolError reason
+  | _ ->
+    tool_record
+      run
+      (if result.ok then Contract.ToolOk else Contract.ToolError)
+      (if result.ok then output else result.message)
+
+deny_hooked : ToolRun -> String -> Ffi.ToolCallData
+let deny_hooked run output =
+  let _ =
+    Ffi.log_tool
+      run.input.daemon
+      run.input.session_id
+      run.tool
+      (Policy.effect_name run.effect)
+      run.detail
+      output
+      (Contract.ToolStatus.value Contract.ToolDenied)
+  let _ =
+    Ffi.broadcast_tool_error
+      run.input.daemon
+      run.input.session_id
+      run.call_id
+      run.tool
+      run.detail
+      output
+  tool_record run Contract.ToolError output
+
+approve_hooked : ToolRun ->{} Ffi.ToolCallData
+let approve_hooked run =
+  match
+    Ffi.request_approval
+      run.input.daemon
+      run.input.session_id
+      run.tool
+      (Policy.effect_name run.effect)
+      run.detail
+  with
+  | Ok true -> execute_hooked run
+  | Ok false -> deny_hooked run "rejected by user: \{run.detail}"
+  | Err message ->
+    let _ =
+      Ffi.broadcast_tool_error
+        run.input.daemon
+        run.input.session_id
+        run.call_id
+        run.tool
+        run.detail
+        message
+    tool_record run Contract.ToolError message
+
+dispatch_tool : ToolRun ->{} Ffi.ToolCallData
+let dispatch_tool run =
+  match Policy.decide_tool ({ effect = run.effect; override = None; is_subagent = false }) with
+  | Policy.Allowed -> execute_hooked run
+  | Policy.Asked -> approve_hooked run
+  | Policy.Denied ->
+    deny_hooked run "denied by policy (\{Policy.effect_name run.effect}): \{run.detail}"
+
+run_one : RunInput -> String -> String -> String -> List (String, String) ->{} Ffi.ToolCallData
 let run_one input call_id tool arguments args =
-  let detail = Policy.tool_detail tool args
-  let finish status output =
+  let arguments_json = if String.trim arguments == "" then "{}" else arguments
+  match Policy.tool_effect tool with
+  | None ->
+    let detail = Policy.tool_detail tool args
+    let output = "unknown tool: \{tool}"
+    let _ = Ffi.broadcast_tool_error input.daemon input.session_id call_id tool detail output
     ({
       call_id = call_id
       tool = tool
       detail = detail
-      arguments = arguments
-      status = Contract.ToolStatus.value status
+      arguments = arguments_json
+      status = Contract.ToolStatus.value Contract.ToolError
       output = truncate_output output
     })
-  let run_tool effect =
-    let result =
-      Ffi.execute_tool
-        input.daemon
-        input.session_id
-        call_id
-        tool
-        (Http.flatten_pairs args)
-        (Policy.effect_name effect)
-        detail
-    finish
-      (if result.ok then Contract.ToolOk else Contract.ToolError)
-      (if result.ok then result.output else result.message)
-  let deny effect output =
-    let _ =
-      Ffi.log_tool
-        input.daemon
-        input.session_id
-        tool
-        (Policy.effect_name effect)
-        detail
-        output
-        (Contract.ToolStatus.value Contract.ToolDenied)
-    let _ = Ffi.broadcast_tool_error input.daemon input.session_id call_id tool detail output
-    finish Contract.ToolError output
-  let approve effect =
-    let wire = Policy.effect_name effect
-    match Ffi.request_approval input.daemon input.session_id tool wire detail with
-    | Ok true -> run_tool effect
-    | Ok false -> deny effect "rejected by user: \{detail}"
-    | Err message ->
-      let _ = Ffi.broadcast_tool_error input.daemon input.session_id call_id tool detail message
-      finish Contract.ToolError message
-  match Policy.tool_effect tool with
-  | None ->
-    let output = "unknown tool: \{tool}"
-    let _ = Ffi.broadcast_tool_error input.daemon input.session_id call_id tool detail output
-    finish Contract.ToolError output
   | Some effect ->
-    match Policy.decide_tool ({ effect = effect; override = None; is_subagent = false }) with
-    | Policy.Allowed -> run_tool effect
-    | Policy.Asked -> approve effect
-    | Policy.Denied -> deny effect "denied by policy (\{Policy.effect_name effect}): \{detail}"
+    let effect_name = Policy.effect_name effect
+    let call_payload =
+      Hooks.object_json [
+        ("session_id", Hooks.quote input.session_id),
+        ("tool", Hooks.quote tool),
+        ("effect", Hooks.quote effect_name),
+        ("detail", Hooks.quote (Policy.tool_detail tool args)),
+        ("args", arguments_json),
+      ]
+    let call_hook =
+      HookRuntime.run_event input.daemon "tool_call" tool input.session_id call_payload
+    let raw_args = Hooks.payload_raw "args" call_hook.payload
+    let args =
+      if raw_args == "null" || raw_args == "{}" then
+        args
+      else
+        match Ffi.parse_tool_args raw_args with
+        | Ok flat -> Http.pairs flat
+        | Err _ -> args
+    let detail = Policy.tool_detail tool args
+    let arguments_json =
+      if String.trim raw_args == "" || raw_args == "null" then arguments_json else raw_args
+    let run = {
+      input = input
+      call_id = call_id
+      tool = tool
+      effect = effect
+      detail = detail
+      arguments_json = arguments_json
+      args = args
+    }
+    match call_hook.decision.action with
+    | Contract.Block ->
+      let reason = Option.with_default "blocked by hook" call_hook.decision.reason
+      let _ = Ffi.broadcast_tool_error input.daemon input.session_id call_id tool detail reason
+      tool_record run Contract.ToolError reason
+    | _ -> dispatch_tool run
 
 type alias CallsState = { logs : List Ffi.ToolCallData; cancelled : Bool }
 
@@ -179,45 +297,77 @@ let step_message input step logs =
 
 type alias LoopState = { transcript : List Ffi.MessageData; acc : Acc }
 
+type alias ContextPass = {
+  system_prompt : String
+  transcript : List Ffi.MessageData
+  blocked : Option String
+}
+
+context_pass : RunInput -> LoopState ->{} ContextPass
+let context_pass input state =
+  let payload =
+    Hooks.object_json [
+      ("session_id", Hooks.quote input.session_id),
+      ("provider", Hooks.quote input.provider),
+      ("model", Hooks.quote input.model),
+      ("system_prompt", Hooks.quote input.system_prompt),
+      ("messages", Http.encode_json (Schema.list Ffi.MessageData.schema) state.transcript),
+    ]
+  let hook = HookRuntime.run_event input.daemon "context" "" input.session_id payload
+  let system_prompt = Hooks.payload_text "system_prompt" hook.payload
+  let transcript =
+    Option.with_default
+      state.transcript
+      (Http.decode (Schema.list Ffi.MessageData.schema) (Hooks.payload_raw "messages" hook.payload))
+  let blocked =
+    match hook.decision.action with
+    | Contract.Block -> Some (Option.with_default "blocked by context hook" hook.decision.reason)
+    | _ -> None
+  ({ system_prompt = system_prompt; transcript = transcript; blocked = blocked })
+
 loop_step : RunInput -> Int -> LoopState ->{} AgentLoop.LoopStep LoopState TurnOutcome
 let loop_step input step_index state =
   let with_tools = step_index < input.max_steps
-  let step =
-    Ffi.llm_step
-      input.daemon
-      input.session_id
-      input.assistant_id
-      input.provider
-      input.model
-      input.thinking
-      input.system_prompt
-      with_tools
-      state.transcript
-  let next = accumulate state.acc step
-  if step.cancelled then
-    AgentLoop.Done (Cancelled next)
-  else if step.message != "" then
-    AgentLoop.Done (Failed next step.message)
-  else if List.is_empty step.tool_calls || not with_tools then
-    AgentLoop.Done (Completed next)
-  else
-    let calls = run_calls input step.tool_calls
-    let next_acc =
-      ({
-        thinking = next.thinking
-        content = next.content
-        logs = List.append next.logs calls.logs
-        input_tokens = next.input_tokens
-        output_tokens = next.output_tokens
-      })
-    if calls.cancelled then
-      AgentLoop.Done (Cancelled next_acc)
+  let pass = context_pass input state
+  match pass.blocked with
+  | Some reason -> AgentLoop.Done (Failed state.acc reason)
+  | None ->
+    let step =
+      Ffi.llm_step
+        input.daemon
+        input.session_id
+        input.assistant_id
+        input.provider
+        input.model
+        input.thinking
+        pass.system_prompt
+        with_tools
+        pass.transcript
+    let next = accumulate state.acc step
+    if step.cancelled then
+      AgentLoop.Done (Cancelled next)
+    else if step.message != "" then
+      AgentLoop.Done (Failed next step.message)
+    else if List.is_empty step.tool_calls || not with_tools then
+      AgentLoop.Done (Completed next)
     else
-      AgentLoop.Continue
+      let calls = run_calls input step.tool_calls
+      let next_acc =
         ({
-          transcript = List.append state.transcript [step_message input step calls.logs]
-          acc = next_acc
+          thinking = next.thinking
+          content = next.content
+          logs = List.append next.logs calls.logs
+          input_tokens = next.input_tokens
+          output_tokens = next.output_tokens
         })
+      if calls.cancelled then
+        AgentLoop.Done (Cancelled next_acc)
+      else
+        AgentLoop.Continue
+          ({
+            transcript = List.append state.transcript [step_message input step calls.logs]
+            acc = next_acc
+          })
 
 run : RunInput ->{} TurnRun
 let run input =

@@ -1,0 +1,337 @@
+/// Pure lifecycle hook chain: validation, selection, command protocol and
+/// payload patching. Go and the daemon live in `HooksRuntime`; this module has
+/// no FFI so the chain is testable with `Layer.succeed` alone.
+module Cathedral.Core.Hooks exposing (..)
+
+import Codec
+import Json
+import Schema
+import Cathedral.Contract as Contract
+
+/// What a command adapter returns for one rule and one event payload.
+type alias CommandExecResult = {
+  stdout : String
+  stderr : String
+  exit_code : Int
+  timed_out : Bool
+  duration_ms : Int
+}
+
+/// The command adapter, substituted by tests through `Layer.succeed`.
+service HookRunner =
+  exec : Contract.HookRule -> HookContext ->{} CommandExecResult
+
+type alias HookContext = {
+  workspace : String
+  event : String
+  tool : String
+  session_id : String
+  payload : String
+}
+
+/// One event evaluation: the rules in force and the raw JSON payload.
+type alias ChainInput = {
+  rules : List Contract.HookRule
+  workspace : String
+  event : String
+  tool : String
+  session_id : String
+  payload : String
+}
+
+/// One executed rule, journaled even when the chain keeps going.
+type alias HookRun = {
+  hook_id : String
+  hook_name : String
+  event : String
+  tool : String
+  action : String
+  duration_ms : Int
+  exit_code : Int
+  error_text : String
+}
+
+type alias ChainResult = {
+  decision : Contract.HookDecision
+  payload : String
+  runs : List HookRun
+}
+
+continue_decision : Contract.HookDecision
+let continue_decision = { action = Contract.Continue; reason = None; patch_json = None }
+
+block_decision : String -> Contract.HookDecision
+let block_decision reason = { action = Contract.Block; reason = Some reason; patch_json = None }
+
+/// The default when a rule leaves `fail_policy` empty.
+default_fail_policy : String -> Contract.HookFailPolicy
+let default_fail_policy event =
+  if event == Contract.HookEventKind.value Contract.ToolCall then
+    Contract.FailClosed
+  else
+    Contract.FailOpen
+
+effective_fail_policy : Contract.HookRule -> Contract.HookFailPolicy
+let effective_fail_policy rule =
+  let raw = String.trim rule.fail_policy
+  if raw == "" then
+    default_fail_policy rule.event
+  else
+    Contract.HookFailPolicy.parse raw
+    |> Result.with_default (default_fail_policy rule.event)
+
+fail_or_continue : Contract.HookRule -> String -> Contract.HookDecision
+let fail_or_continue rule reason =
+  match effective_fail_policy rule with
+  | Contract.FailClosed -> block_decision reason
+  | Contract.FailOpen -> continue_decision
+
+validate_name : String -> Result String String
+let validate_name name = if name == "" then Err "hook name is required" else Ok name
+
+validate_event : String -> Result String String
+let validate_event event =
+  if Contract.HookEventKind.parse event |> Result.is_err then
+    Err "unknown hook event: \{event}"
+  else
+    Ok event
+
+validate_command : List String -> Result String (List String)
+let validate_command command =
+  if List.is_empty command || Option.with_default "" (List.head command) == "" then
+    Err "hook command is required"
+  else
+    Ok command
+
+validate_timeout : Int -> Result String Int
+let validate_timeout raw =
+  let timeout = if raw == 0 then 5000 else raw
+  if timeout < 100 || timeout > 60000 then
+    Err "timeout_ms must be between 100 and 60000"
+  else
+    Ok timeout
+
+validate_policy : String -> Result String String
+let validate_policy policy =
+  if policy != "" && (Contract.HookFailPolicy.parse policy |> Result.is_err) then
+    Err "invalid fail_policy: \{policy}"
+  else
+    Ok policy
+
+/// Validates and normalizes one rule: trimmed name/command, a known event,
+/// timeout in range (0 becomes 5000) and a known fail policy.
+validate_rule : Contract.HookRule -> Result String Contract.HookRule
+let validate_rule rule = do {
+  name <- validate_name (String.trim rule.name)
+  event <- validate_event (String.trim rule.event)
+  command <- validate_command (List.map String.trim rule.command)
+  timeout <- validate_timeout rule.timeout_ms
+  policy <- validate_policy (String.trim rule.fail_policy)
+  Ok
+    ({
+      id = String.trim rule.id
+      name = name
+      event = event
+      match_tool = List.map String.trim rule.match_tool |> List.filter (!= "")
+      command = command
+      timeout_ms = timeout
+      fail_policy = policy
+      enabled = rule.enabled
+      priority = rule.priority
+      source = if String.trim rule.source == "" then "global" else String.trim rule.source
+    })
+}
+
+source_rank : String -> Int
+let source_rank source = if source == "project" then 0 else 1
+
+compare_rules : Contract.HookRule -> Contract.HookRule -> Ordering
+let compare_rules left right =
+  match compare (source_rank left.source) (source_rank right.source) with
+  | EQ ->
+    match compare right.priority left.priority with
+    | EQ -> compare left.name right.name
+    | ordering -> ordering
+  | ordering -> ordering
+
+matches_tool : Contract.HookRule -> String -> Bool
+let matches_tool rule tool = List.is_empty rule.match_tool || List.contains tool rule.match_tool
+
+/// Enabled rules of one event, in chain order: project first, then priority
+/// descending, then name ascending.
+select_hooks : List Contract.HookRule -> String -> String -> List Contract.HookRule
+let select_hooks rules event tool =
+  rules
+  |> List.filter (_1.enabled && String.trim _1.event == event && matches_tool _1 tool)
+  |> List.sort_by compare_rules
+
+/// Top-level JSON object fields as raw value fragments, in key order.
+object_entries : String -> List (String, String)
+let object_entries text =
+  match Json.parse text with
+  | Err _ -> []
+  | Ok input ->
+    match Codec.decode_result (Codec.entries Json.json) input with
+    | Ok entries -> List.map (fun (key, value) -> (key, Json.stringify value)) entries
+    | Err _ -> []
+
+/// Decodes one raw JSON fragment with the given schema.
+decode_field : Schema a -> String -> Option a
+let decode_field schema raw =
+  match Json.parse raw with
+  | Err _ -> None
+  | Ok input -> Codec.decode_result (Codec.json schema) input |> Result.to_option
+
+/// Interprets one finished command invocation by exit code and stdout.
+interpret_result : Contract.HookRule -> CommandExecResult -> Contract.HookDecision
+let interpret_result rule result =
+  let stderr = String.trim result.stderr
+  let stdout = String.trim result.stdout
+  let reason_or_default raw = if raw == "" then "blocked by hook \{rule.name}" else raw
+  if result.timed_out then
+    fail_or_continue rule "hook timed out"
+  else if result.exit_code == 2 then
+    block_decision (reason_or_default stderr)
+  else if result.exit_code == 0 && stdout == "" then
+    continue_decision
+  else if result.exit_code == 0 then
+    let fields = object_entries result.stdout
+    let action = Option.with_default "" (value_of "action" fields)
+    let reason = value_of "reason" fields
+    match Contract.HookAction.parse action with
+    | Err _ -> fail_or_continue rule "invalid hook response"
+    | Ok Contract.Continue -> { action = Contract.Continue; reason = reason; patch_json = None }
+    | Ok Contract.Mutate -> {
+      action = Contract.Mutate
+      reason = reason
+      patch_json = field_of "patch" fields
+    }
+    | Ok Contract.Block -> block_decision (reason_or_default (Option.with_default "" reason))
+  else
+    let message = if stderr == "" then "hook exited with code \{result.exit_code}" else stderr
+    fail_or_continue rule message
+
+value_of : String -> List (String, String) -> Option String
+let value_of key fields =
+  match field_of key fields with
+  | Some raw -> decode_field Schema.string raw
+  | None -> None
+
+field_of : String -> List (String, String) -> Option String
+let field_of key fields =
+  List.find (fun (name, _) -> name == key) fields |> Option.map (fun (_, value) -> value)
+
+/// A JSON object with raw value fragments (so nested objects survive).
+object_json : List (String, String) -> String
+let object_json fields =
+  let body =
+    fields
+    |> List.map (fun (key, raw) -> "\{quote key}:\{raw}")
+    |> String.join ","
+  "{\{body}}"
+
+quote : String -> String
+let quote text =
+  match Codec.encode_result (Codec.json Schema.string) text with
+  | Ok value -> Json.stringify value
+  | Err _ -> "\"\""
+
+bool_json : Bool -> String
+let bool_json value = if value then "true" else "false"
+
+int_json : Int -> String
+let int_json value = "\{value}"
+
+/// Reads a string field of a raw JSON payload, or `""`.
+payload_text : String -> String -> String
+let payload_text key payload = object_entries payload |> value_of key |> Option.with_default ""
+
+/// Reads a raw JSON fragment (object, array, number) of a payload.
+payload_raw : String -> String -> String
+let payload_raw key payload = object_entries payload |> field_of key |> Option.with_default "null"
+
+/// Applies a mutate patch to the payload object; absent keys are added and
+/// present keys are replaced.
+apply_patch : String -> String -> String
+let apply_patch payload patch =
+  let patch_fields = object_entries patch
+  let merged =
+    patch_fields
+    |> List.fold_left
+      (fun fields (key, value) ->
+        List.append (List.filter (fun (name, _) -> name != key) fields) [(key, value)]
+      )
+      (object_entries payload)
+  object_json merged
+
+type alias ChainState = {
+  payload : String
+  rules : List Contract.HookRule
+  runs : List HookRun
+  carried : Contract.HookDecision
+}
+
+run_rules :
+  (Contract.HookRule -> HookContext ->{r} CommandExecResult) ->
+  ChainInput ->
+  ChainState ->{r}
+  ChainResult
+let rec run_rules exec_fn input state =
+  match List.head state.rules with
+  | None -> ({ decision = state.carried; payload = state.payload; runs = List.reverse state.runs })
+  | Some rule ->
+    let rest = Option.with_default [] (List.tail state.rules)
+    let context = {
+      workspace = input.workspace
+      event = input.event
+      tool = input.tool
+      session_id = input.session_id
+      payload = state.payload
+    }
+    let result = exec_fn rule context
+    let decision = interpret_result rule result
+    let run = {
+      hook_id = rule.id
+      hook_name = rule.name
+      event = rule.event
+      tool = input.tool
+      action = Contract.HookAction.value decision.action
+      duration_ms = result.duration_ms
+      exit_code = result.exit_code
+      error_text = Option.with_default "" decision.reason
+    }
+    let runs = List.append state.runs [run]
+    match decision.action with
+    | Contract.Block -> ({ decision = decision; payload = state.payload; runs = List.reverse runs })
+    | Contract.Mutate ->
+      let next_payload =
+        match decision.patch_json with
+        | Some patch -> apply_patch state.payload patch
+        | None -> state.payload
+      run_rules
+        exec_fn
+        input
+        ({ payload = next_payload; rules = rest; runs = runs; carried = decision })
+    | Contract.Continue ->
+      run_rules
+        exec_fn
+        input
+        ({ payload = state.payload; rules = rest; runs = runs; carried = state.carried })
+
+run_chain_with :
+  (Contract.HookRule -> HookContext ->{r} CommandExecResult) -> ChainInput ->{r} ChainResult
+let run_chain_with exec_fn input =
+  run_rules
+    exec_fn
+    input
+    ({
+      payload = input.payload
+      rules = select_hooks input.rules input.event input.tool
+      runs = []
+      carried = continue_decision
+    })
+
+/// The chain implemented as a service so tests substitute a deterministic
+/// command adapter with `Layer.succeed`.
+run_chain : ChainInput ->{HookRunner} ChainResult
+let run_chain input = run_chain_with (fun rule context -> HookRunner.exec rule context) input

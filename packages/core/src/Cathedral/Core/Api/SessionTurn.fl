@@ -10,6 +10,8 @@ import Cathedral.Core.Api.Context as ContextApi
 import Cathedral.Core.Config as Config
 import Cathedral.Core.Context as Context
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.HooksRuntime as HookRuntime
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Router as Router
@@ -84,7 +86,32 @@ over_limit : Context.ContextSnapshot -> Bool
 let over_limit snapshot =
   snapshot.limit_tokens > 0 && snapshot.forecast_tokens > snapshot.limit_tokens
 
-compact_auto : PrepInput -> Context.ContextSnapshot -> Prep
+type CompactDecision = CompactBlocked | CompactAllowed String
+
+compact_hook : PrepInput -> Bool ->{} CompactDecision
+let compact_hook input auto =
+  let payload =
+    Hooks.object_json [
+      ("session_id", Hooks.quote input.session_id),
+      ("provider", Hooks.quote input.provider),
+      ("model", Hooks.quote input.model),
+      ("auto", Hooks.bool_json auto),
+    ]
+  let hook = HookRuntime.run_event input.daemon "session_before_compact" "" input.session_id payload
+  match hook.decision.action with
+  | Contract.Block -> CompactBlocked
+  | _ -> CompactAllowed (Hooks.payload_text "custom_instructions" hook.payload)
+
+refresh_after_compact : PrepInput -> Context.ContextSnapshot ->{} Prep
+let refresh_after_compact input snapshot =
+  if Ffi.turn_cancelled input.daemon input.session_id then
+    Aborted
+  else
+    match snapshot_of input input.content with
+    | Err _ -> Ready snapshot
+    | Ok fresh -> Ready fresh
+
+compact_auto : PrepInput -> Context.ContextSnapshot ->{} Prep
 let compact_auto input snapshot =
   let enabled =
     input.provider != "agy-acp"
@@ -97,19 +124,18 @@ let compact_auto input snapshot =
         (Int.truncate (input.config.ratio * 100.0))
         snapshot.branch_messages
   if enabled then
-    match Ffi.compact_once input.daemon input.session_id input.provider input.model true with
-    | Err _ -> Ready snapshot
-    | Ok _ ->
-      if Ffi.turn_cancelled input.daemon input.session_id then
-        Aborted
-      else
-        match snapshot_of input input.content with
-        | Err _ -> Ready snapshot
-        | Ok fresh -> Ready fresh
+    match compact_hook input true with
+    | CompactBlocked -> Ready snapshot
+    | CompactAllowed custom ->
+      match
+        Ffi.compact_once input.daemon input.session_id input.provider input.model true custom
+      with
+      | Err _ -> Ready snapshot
+      | Ok _ -> refresh_after_compact input snapshot
   else
     Ready snapshot
 
-after_over_compaction : PrepInput -> Context.ContextSnapshot -> Prep
+after_over_compaction : PrepInput -> Context.ContextSnapshot ->{} Prep
 let after_over_compaction input _snapshot =
   if Ffi.turn_cancelled input.daemon input.session_id then
     Aborted
@@ -126,21 +152,26 @@ let after_over_compaction input _snapshot =
       else
         compact_auto input fresh
 
-compact_over : PrepInput -> Context.ContextSnapshot -> Prep
+compact_over : PrepInput -> Context.ContextSnapshot ->{} Prep
 let compact_over input snapshot =
   if input.provider == "agy-acp" || (over_limit snapshot == false) then
     compact_auto input snapshot
   else
-    match Ffi.compact_once input.daemon input.session_id input.provider input.model false with
-    | Err message ->
-      TooLarge
-        ("context is over limit and compaction failed: \{message}")
-        snapshot.forecast_tokens
-        snapshot.limit_tokens
-        snapshot.limit_source
-    | Ok _ -> after_over_compaction input snapshot
+    match compact_hook input false with
+    | CompactBlocked -> Ready snapshot
+    | CompactAllowed custom ->
+      match
+        Ffi.compact_once input.daemon input.session_id input.provider input.model false custom
+      with
+      | Err message ->
+        TooLarge
+          ("context is over limit and compaction failed: \{message}")
+          snapshot.forecast_tokens
+          snapshot.limit_tokens
+          snapshot.limit_source
+      | Ok _ -> after_over_compaction input snapshot
 
-prepare : PrepInput -> Prep
+prepare : PrepInput ->{} Prep
 let prepare input =
   match snapshot_of input input.content with
   | Err message -> Failed message
@@ -171,7 +202,7 @@ finish_slash :
   String ->
   Ffi.MessageData ->
   List Ffi.MessageData ->
-  String ->
+  String ->{}
   Option Contract.HttpResponse
 let finish_slash env assistant_id user history content =
   let parsed = AgentRun.slash content |> Option.with_default ({ tool = ""; args = [] })
@@ -207,8 +238,27 @@ let finish_slash env assistant_id user history content =
         reply "Ошибка инструмента: \{log.output}"
   finish_turn env assistant_id user ({ outcome = outcome })
 
+emit_turn_end : TurnEnv -> String -> Bool -> AgentRun.Acc ->{} Unit
+let emit_turn_end env content cancelled acc =
+  let _ =
+    HookRuntime.run_event
+      env.daemon
+      "turn_end"
+      ""
+      env.session.id
+      (Hooks.object_json [
+        ("session_id", Hooks.quote env.session.id),
+        ("workspace", Hooks.quote (HookRuntime.workspace_root env.daemon)),
+        ("provider", Hooks.quote env.provider),
+        ("model", Hooks.quote env.model),
+        ("cancelled", Hooks.bool_json cancelled),
+        ("assistant_content", Hooks.quote content),
+        ("tool_calls_count", Hooks.int_json (List.length acc.logs)),
+      ])
+  ()
+
 finish_turn :
-  TurnEnv -> String -> Ffi.MessageData -> AgentRun.TurnRun -> Option Contract.HttpResponse
+  TurnEnv -> String -> Ffi.MessageData -> AgentRun.TurnRun ->{} Option Contract.HttpResponse
 let finish_turn env assistant_id user run =
   let (author, content, acc) =
     match run.outcome with
@@ -257,6 +307,7 @@ let finish_turn env assistant_id user run =
     else
       Ok ()
   let _ = Ffi.broadcast_turn_done env.daemon env.session.id cancelled assistant
+  let _ = emit_turn_end env content cancelled acc
   let _ = Ffi.end_turn env.daemon env.session.id assistant_id
   Http.json_response
     201
@@ -335,6 +386,48 @@ let insert_and_run input =
           history = history
         })
 
+type alias StartPayload = {
+  content : String
+  parent_id : String
+  system_prompt : String
+}
+
+continue_start :
+  Ffi.Daemon ->
+  Ffi.SessionData ->
+  Ffi.ModelInfo ->
+  StartPayload ->{Host.Environment}
+  Option Contract.HttpResponse
+let continue_start daemon session info payload =
+  let env =
+    ({ daemon = daemon; session = session; provider = session.provider; model = session.model })
+  let prep_input =
+    ({
+      daemon = daemon
+      session_id = session.id
+      provider = session.provider
+      model = session.model
+      content = payload.content
+      parent_id = payload.parent_id
+      config = ContextApi.load_config daemon
+    })
+  let thinking = AgentRun.thinking_for session info
+  match prepare prep_input with
+  | Failed message -> Http.error_response 500 message
+  | Aborted ->
+    Http.json_response 200 AbortedBody.schema ({ session_id = session.id; cancelled = true })
+  | TooLarge message forecast limit source -> too_large_response message forecast limit source
+  | Ready snapshot ->
+    insert_and_run
+      ({
+        env = env
+        thinking = thinking
+        system_prompt = payload.system_prompt
+        snapshot = snapshot
+        content = payload.content
+        parent_id = payload.parent_id
+      })
+
 start :
   Ffi.Daemon ->
   Ffi.SessionData ->
@@ -353,34 +446,29 @@ let start daemon session info content parent_id =
     | Ok roles -> roles
     | Err _ -> []
   let system_prompt = "\{system_prompt}\{Subagents.roles_section roles}"
-  let env =
-    ({ daemon = daemon; session = session; provider = session.provider; model = session.model })
-  let prep_input =
-    ({
-      daemon = daemon
-      session_id = session.id
-      provider = session.provider
-      model = session.model
-      content = content
+  let hook =
+    HookRuntime.run_event
+      daemon
+      "before_agent_start"
+      ""
+      session.id
+      (Hooks.object_json [
+        ("session_id", Hooks.quote session.id),
+        ("workspace", Hooks.quote (HookRuntime.workspace_root daemon)),
+        ("provider", Hooks.quote session.provider),
+        ("model", Hooks.quote session.model),
+        ("system_prompt", Hooks.quote system_prompt),
+        ("content", Hooks.quote content),
+      ])
+  match hook.decision.action with
+  | Contract.Block ->
+    Http.error_response 403 (Option.with_default "blocked by hook" hook.decision.reason)
+  | _ ->
+    continue_start daemon session info {
+      content = Hooks.payload_text "content" hook.payload
       parent_id = parent_id
-      config = ContextApi.load_config daemon
-    })
-  let thinking = AgentRun.thinking_for session info
-  match prepare prep_input with
-  | Failed message -> Http.error_response 500 message
-  | Aborted ->
-    Http.json_response 200 AbortedBody.schema ({ session_id = session.id; cancelled = true })
-  | TooLarge message forecast limit source -> too_large_response message forecast limit source
-  | Ready snapshot ->
-    insert_and_run
-      ({
-        env = env
-        thinking = thinking
-        system_prompt = system_prompt
-        snapshot = snapshot
-        content = content
-        parent_id = parent_id
-      })
+      system_prompt = Hooks.payload_text "system_prompt" hook.payload
+    }
 
 handle :
   Ffi.Daemon -> Contract.HttpRequest -> String ->{Host.Environment} Option Contract.HttpResponse

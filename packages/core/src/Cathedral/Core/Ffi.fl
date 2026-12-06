@@ -84,6 +84,7 @@ type alias ExportPayload = {
   default_model : String
   theme : String
   roles : List RoleData
+  hooks : List Contract.HookRule
   settings : List String
   secrets : List String
 }
@@ -96,6 +97,7 @@ type alias ImportedConfig = {
   default_model : String
   theme : String
   roles : List RoleData
+  hooks : List Contract.HookRule
   settings : List String
   secrets : List String
 }
@@ -257,7 +259,7 @@ foreign effect model_context_limit from "./ffi_daemon.go" "ffiModelContextLimit"
 /// Starts a compaction on its own goroutine and returns immediately; progress
 /// arrives as `context_compact_started` / `context_compacted` /
 /// `context_compact_failed` WS events.
-start_compaction : Daemon -> String -> String -> String -> Result String Unit
+start_compaction : Daemon -> String -> String -> String -> String -> Result String Unit
 foreign effect start_compaction from "./ffi_daemon.go" "ffiStartCompaction"
 
 /// Sessions: rows carry provider/model per chat; the fork and branch rules
@@ -484,7 +486,7 @@ foreign effect schedule_subagent_delivery from "./ffi_agent.go" "ffiScheduleSuba
 broadcast_tool_error : Daemon -> String -> String -> String -> String -> String -> Unit
 foreign effect broadcast_tool_error from "./ffi_agent.go" "ffiBroadcastToolError"
 
-compact_once : Daemon -> String -> String -> String -> Bool -> Result String Unit
+compact_once : Daemon -> String -> String -> String -> Bool -> String -> Result String Unit
 foreign effect compact_once from "./ffi_agent.go" "ffiCompactOnce"
 
 /// Skills, MCP servers and crons: rows are plumbed by primitives; discovery,
@@ -534,6 +536,38 @@ foreign effect delete_cron from "./ffi_misc.go" "ffiDeleteCron"
 
 cron_valid : String -> Result String Unit
 foreign effect cron_valid from "./ffi_misc.go" "ffiCronValid"
+
+/// Hook rows and command execution. The rule shape is the shared contract;
+/// matching, ordering and interpretation live in Cathedral.Core.Hooks.
+type alias HookCommandResult = {
+  stdout : String
+  stderr : String
+  exit_code : Int
+  timed_out : Bool
+  duration_ms : Int
+} deriving Schema
+
+list_hooks : Daemon -> Result String (List Contract.HookRule)
+foreign effect list_hooks from "./ffi_hooks.go" "ffiListHooks"
+
+upsert_hook : Daemon -> Contract.HookRule -> Result String Unit
+foreign effect upsert_hook from "./ffi_hooks.go" "ffiUpsertHook"
+
+delete_hook : Daemon -> String -> Result String Unit
+foreign effect delete_hook from "./ffi_hooks.go" "ffiDeleteHook"
+
+read_project_hooks : String -> Result String (List Contract.HookRule)
+foreign effect read_project_hooks from "./ffi_hooks.go" "ffiReadProjectHooks"
+
+list_hook_logs : Daemon -> Int -> Result String (List Contract.HookExecutionLog)
+foreign effect list_hook_logs from "./ffi_hooks.go" "ffiListHookLogs"
+
+insert_hook_log : Daemon -> Contract.HookExecutionLog -> Result String Unit
+foreign effect insert_hook_log from "./ffi_hooks.go" "ffiInsertHookLog"
+
+run_hook_command :
+  String -> List String -> String -> String -> String -> String -> Int -> HookCommandResult
+foreign effect run_hook_command from "./ffi_hooks.go" "ffiRunHookCommand"
 
 type alias ModelCatalogJson = { models_json : String; errors_json : String; cached : Bool }
 

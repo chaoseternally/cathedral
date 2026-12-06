@@ -1,0 +1,77 @@
+/// /api/hooks: global CRUD over SQLite plus the read-only project file.
+/// Validation, ids and defaults live in Cathedral.Core.Hooks.
+module Cathedral.Core.Api.Hooks exposing (handle, handle_logs, handle_by_id)
+
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.HooksRuntime as HookRuntime
+import Cathedral.Core.Http as Http
+
+type alias HooksBody = { hooks : List Contract.HookRule }
+  deriving Schema
+
+type alias LogsBody = { logs : List Contract.HookExecutionLog }
+  deriving Schema
+
+type alias DeletedBody = { deleted : String }
+  deriving Schema
+
+valid_rules : List Contract.HookRule -> List Contract.HookRule
+let valid_rules rules =
+  rules |> List.filter_map (fun rule -> Hooks.validate_rule rule |> Result.to_option)
+
+list_all : Ffi.Daemon -> String -> List Contract.HookRule
+let list_all daemon workspace =
+  let global = valid_rules (Ffi.list_hooks daemon |> Result.with_default [])
+  let project = valid_rules (Ffi.read_project_hooks workspace |> Result.with_default [])
+  List.append global project
+
+handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle daemon request =
+  match request.method with
+  | "GET" ->
+    let workspace =
+      Ffi.workspace_root daemon (Http.query_param "project" request)
+      |> Result.with_default (HookRuntime.workspace_root daemon)
+    Http.json_response 200 HooksBody.schema ({ hooks = list_all daemon workspace })
+  | "POST" -> create daemon request
+  | _ -> Http.method_not_allowed
+
+create : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let create daemon request =
+  if Http.valid request.body |> not then
+    Http.error_response 400 "invalid json"
+  else
+    let fields = Http.pairs (Ffi.json_object request.body)
+    match HookRuntime.rule_from_fields "global" fields with
+    | Err message -> Http.error_response 400 message
+    | Ok rule ->
+      match Ffi.upsert_hook daemon rule with
+      | Err message -> Http.error_response 500 message
+      | Ok _ -> Http.json_response 201 Contract.HookRule.schema rule
+
+handle_logs : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle_logs daemon request =
+  match request.method with
+  | "GET" ->
+    let limit = Http.query_param "limit" request |> Int.parse |> Option.with_default 50
+    match Ffi.list_hook_logs daemon limit with
+    | Err message -> Http.error_response 500 message
+    | Ok logs -> Http.json_response 200 LogsBody.schema ({ logs = logs })
+  | _ -> Http.method_not_allowed
+
+handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_by_id daemon request id =
+  match request.method with
+  | "DELETE" ->
+    if String.starts_with "proj:" id then
+      Http.error_response 400 "project hooks are read-only"
+    else if String.trim id == "" then
+      Http.error_response 400 "hook id is required"
+    else
+      match Ffi.delete_hook daemon id with
+      | Err message -> Http.error_response 500 message
+      | Ok _ -> Http.json_response 200 DeletedBody.schema ({ deleted = id })
+  | _ -> Http.method_not_allowed
