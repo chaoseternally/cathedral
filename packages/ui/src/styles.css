@@ -624,7 +624,8 @@ button { cursor: pointer; }
   resize: none;
   outline: none;
   min-height: 40px;
-  max-height: 140px;
+  max-height: 180px;
+  overflow-y: auto;
   color: var(--text);
   line-height: 1.45;
 }
@@ -638,10 +639,252 @@ button { cursor: pointer; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
+  flex-wrap: wrap;
   padding: 6px 10px 7px 10px;
   border-top: 1px solid var(--border);
   background: var(--bg-panel);
+}
+
+.composer-submit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+/* Context reference chips above the input. */
+.composer-refs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px 10px 0 12px;
+}
+
+.composer-ref {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 3px 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+
+.composer-ref-path {
+  min-width: 0;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.composer-ref-kind {
+  flex: none;
+  color: var(--text-dim);
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.composer-ref-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.composer-ref-remove:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/* Toolbar: attach, @ context, execution settings. */
+.composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.composer-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.composer-tool:hover {
+  background: var(--bg-hover);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.composer-tool.active {
+  background: var(--bg-active);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+/* Mention and attachment result lists. */
+.composer-mentions {
+  display: flex;
+  flex-direction: column;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 4px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.composer-res {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.composer-res.active,
+.composer-res:hover {
+  background: var(--bg-active);
+}
+
+.composer-res-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+}
+
+.composer-res-kind {
+  flex: none;
+  color: var(--text-dim);
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.composer-empty {
+  padding: 8px;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.composer-picker {
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.composer-picker-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+}
+
+.composer-picker-search {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11.5px;
+  outline: none;
+}
+
+.composer-picker-search:focus {
+  border-color: var(--accent);
+}
+
+.composer-picker .composer-mentions {
+  max-height: 200px;
+}
+
+/* Execution settings panel. */
+.composer-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px 9px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel);
+  font-size: 11px;
+}
+
+.composer-settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--text);
+  font-size: 11.5px;
+}
+
+.composer-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--text-muted);
+}
+
+.composer-settings-row .mono {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.composer-settings-note {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 10px;
+}
+
+.composer-error-line {
+  padding: 0 12px 6px;
+  color: var(--err);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-box.drag-over {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 .model-select {
@@ -2256,6 +2499,7 @@ button.tree-row:hover {
 .composer-error { color: var(--err); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .btn-compact { height: 24px; padding: 0 8px; font-size: 10.5px; color: var(--warn); border-color: var(--warn); }
 .ctx-btn.danger { color: var(--err); font-weight: 600; }
+.ctx-btn.warn { color: var(--warn); }
 body { --cm-z: 60; }
 
 /* ---------- Subagent widget in the chat pane ---------- */

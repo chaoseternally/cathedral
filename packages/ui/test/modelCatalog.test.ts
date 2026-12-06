@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildModelOptions, formatContextTokens } from '../src/modelCatalog.ts';
+import { buildModelOptions, formatContextTokens, formatTokenCount } from '../src/modelCatalog.ts';
 import type { ModelInfo, ProviderStatus } from '../src/types.ts';
 
 function model(id: string, provider: string, contextLimit: number): ModelInfo {
@@ -20,6 +20,15 @@ test('formatContextTokens renders thousands as k and millions as M', () => {
   assert.equal(formatContextTokens(1049000), '1.05M');
   assert.equal(formatContextTokens(20000000), '20M');
   assert.equal(formatContextTokens(0), '');
+});
+
+test('formatTokenCount renders usage compactly', () => {
+  assert.equal(formatTokenCount(0), '0');
+  assert.equal(formatTokenCount(999), '999');
+  assert.equal(formatTokenCount(5300), '5.3k');
+  assert.equal(formatTokenCount(12800), '12.8k');
+  assert.equal(formatTokenCount(128000), '128k');
+  assert.equal(formatTokenCount(1048576), '1.05M');
 });
 
 test('buildModelOptions groups by provider in provider order', () => {

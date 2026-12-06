@@ -35,7 +35,9 @@ export type CatIconName =
   | 'globe'
   | 'bot'
   | 'clock'
-  | 'layers';
+  | 'layers'
+  | 'paperclip'
+  | 'at';
 
 withDefaults(
   defineProps<{
@@ -189,6 +191,13 @@ withDefaults(
     <template v-else-if="name === 'clock'">
       <circle cx="8" cy="8" r="5.75" />
       <path d="M8 4.75V8l2.25 1.5" />
+    </template>
+    <template v-else-if="name === 'paperclip'">
+      <path d="m10.9 4.55-4.3 4.3a2.05 2.05 0 0 0 2.9 2.9l4.5-4.5a3.35 3.35 0 0 0-4.74-4.74l-5.7 5.7a4.7 4.7 0 0 0 6.65 6.65l4.2-4.2" />
+    </template>
+    <template v-else-if="name === 'at'">
+      <circle cx="8" cy="8" r="2.25" />
+      <path d="M10.25 5.75v3.1a1.8 1.8 0 0 0 3.6 0V8a5.85 5.85 0 1 0-2.3 4.67" />
     </template>
     <template v-else-if="name === 'layers'">
       <path d="M8 2.5 13.75 5.5 8 8.5 2.25 5.5 8 2.5Z" />
