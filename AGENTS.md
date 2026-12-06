@@ -1,44 +1,59 @@
-# Cathedral — Инструкции для агентов
+# Cathedral — Agent Instructions
 
-Архитектура и дорожная карта зафиксированы в `docs/ARCHITECTURE.md`.
+Architecture and roadmap live in `docs/ARCHITECTURE.md`. Respond in the same language as the user's message.
 
-## Окружение
+## Environment
 
-Все инструменты (включая локальный `flick`, `go`, `node` 24, `pnpm`, `sqlite`, `bubblewrap`, `just`, `hurl` и `FLICK_STD_PATH`) поставляются через `flake.nix`:
+All tools (`flick`, `go`, `node` 24, `pnpm`, `sqlite`, `bubblewrap`, `just`, `hurl`, and `FLICK_STD_PATH`) are provided by `flake.nix`:
 
 ```sh
 nix develop
 ```
 
-При работе с `flick` обращаться к [flick-llms-txt](https://flick-lang.dev/llms.txt)
+- If `flick`, `just`, `go`, or `pnpm` are not in `PATH`, run commands via `nix develop -c ...`.
+- **Always stop any background daemon** (`flick-main`, `just sandbox`, `just run`) started for testing before finishing your reply (use `trap 'kill $PID 2>/dev/null || true' EXIT`).
+- In disposable test git repositories, never run `git config user.email/name`; pass `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL`/`GIT_COMMITTER_*` via environment variables or use helpers from `tests/smoke`.
+- When working with `flick`, refer to [flick-llms-txt](https://flick-lang.dev/llms.txt).
 
-## Инварианты проекта
+## Project Invariants
 
-1. **Ядро на Flick (`flick/go`)** — бизнес-логика, эффекты, политики прав и контракты пишутся на Flick; Go используется только как таргет компиляции и тонкий FFI-слой (SQLite, HTTP/WS, PTY, OAuth/HTTP-клиент, `agy acp`).
-2. **Общий контракт** — типы запросов, ответов и WS-событий живут в `packages/contract` и не дублируются вручную в `packages/ui`.
-3. **Никаких захардкоженных ролей** — список пользовательских ролей по умолчанию пуст. При старте сессии в SQLite сохраняется снимок роли.
-4. **Лёгкость для ThinkPad T440** — в `packages/ui` не тянуть тяжёлые зависимости (без Electron, без Monaco, без тяжёлых CSS-blur/анимаций); тяжёлые операции (поиск, git diff, индексация) выполняются в Go-демоне.
-5. **Чистые тесты через Flick Layers** — агентный цикл, роутинг ролей и `PolicyLayer` должны тестироваться детерминированно через `Layer.succeed` без реальной сети.
+1. **Flick core (`flick/go`)** — business logic, effects, permission policies, and contracts are written in Flick; Go is only the compilation target and a thin FFI layer (SQLite, HTTP/WS, PTY, OAuth/HTTP client, `agy acp`). Target boundary: **Flick on top, Go underneath** (never build a Go orchestrator with dozens of callbacks into Flick).
+2. **Shared contract** — request, response, and WS event types live in `packages/contract` and must not be manually duplicated in `packages/ui`.
+3. **No hardcoded roles** — the default user roles list is empty. Starting a session snapshots the role into SQLite.
+4. **Lightweight for ThinkPad T440** — avoid heavy dependencies in `packages/ui` (no Electron, no Monaco, no heavy CSS blurs/animations); heavy operations (search, git diff, indexing) run in the Go daemon.
+5. **Pure tests via Flick Layers** — the agent loop, role routing, and `PolicyLayer` must be tested deterministically via `Layer.succeed` without real network calls.
 
-## Определение «готово» (Verification Loop)
+## Definition of Done (Verification Loop)
 
-Любое изменение считается завершённым только после прохождения проверки:
+A change is complete only after passing:
 
-1. **Слой 1 (статика и юнит-тесты):**
+1. **Layer 1 (formatting, static checks, and unit tests):**
    ```sh
-   just check
+   just fmt && just check
    ```
-   При ошибках компилятора Flick используй `flick check --diagnostics json` и `flick explain <code>`.
+   On Flick compiler errors, use `flick check --diagnostics json` and `flick explain <code>`.
 
-2. **Слой 2 (живой стенд и сквозная проверка):**
+2. **Layer 2 (end-to-end smoke checks):**
    ```sh
    just smoke
    ```
-   Чтобы вручную потыкать API/WS/UI на изолированной временной БД с детерминированным `fake`-провайдером (без траты реальных токенов):
+   To manually exercise API/WS/UI against an isolated temp DB with the deterministic `fake` provider (zero real tokens):
    ```sh
    just sandbox
    ```
-   Если правился `packages/ui` — дополнительно проверь живую страницу в headless-браузере / Playwright (отсутствие ошибок в консоли + визуальная проверка ключевого сценария).
+
+3. **Avoid unnecessary churn:**
+   - **Never run headless browser / Playwright / WebKit UI checks unless explicitly requested by the user** (Playwright Chromium fails on NixOS and WebKit frequently times out). For UI changes, `just check` / `just build` is sufficient; the user performs visual checks unless asked otherwise.
+   - Do not write synthetic tests "just to have tests" for minor fixes or UI tweaks unless the task calls for them.
+
+## Common Pitfalls & Self-Review Before Finishing
+
+Check these before reporting done:
+
+- **Flick linter limits (design for them upfront):** ≤ 5 parameters (`FLICK-T039` — group into a record), ≤ 4 nesting levels (`FLICK-T037`), ≤ 60 lines per function (`FLICK-T036`), cyclomatic complexity ≤ 10 (`FLICK-T038`). Never assemble JSON via string interpolation and do not push JSON field parsing into Go FFI — use `Json` / `Schema` in Flick.
+- **Multi-project support:** never hardcode the default `CATHEDRAL_WORKSPACE`; propagate `project_id` to all project-scoped API/URL resources (hooks, plugins, files) and resolve the active session/project workspace.
+- **Contract & UI:** do not duplicate types from `packages/contract` in `packages/ui/src/types.ts`; render dropdowns/popovers via `<Teleport to="body">`; set `min-height: 0` on scrollable flex containers; never emit `null` for API arrays (and safely normalize with `?? []`).
+- **Logic & security:** watch list accumulation order (`List.append acc [x]` is already in forward order — `List.reverse` will invert it); when editing an entity in the UI, preserve non-form fields (e.g. `enabled`) and reset edit state when the edited item is deleted; in `wrap` chains, concatenate lists (`List.append`) rather than overwriting; keep `bwrap`/policies fail-closed with least privilege (do not bind-mount the workspace without `fs_read`/`fs_write`).
 
 # Notes for coding agents
 
