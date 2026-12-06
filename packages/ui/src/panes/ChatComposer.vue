@@ -550,7 +550,7 @@ function openContext() {
           {{ uploadState.done }}/{{ uploadState.total }}<template v-if="uploadState.failed"> · {{ uploadState.failed }} с ошибкой</template>
         </span>
       </div>
-      <div v-if="visionBlocked" class="composer-vision-warn danger">
+      <div v-if="visionBlocked && hasImages" class="composer-vision-warn danger">
         Эта модель не поддерживает изображения.
       </div>
       <div v-else-if="visionState === 'unknown' && hasImages" class="composer-vision-warn">
