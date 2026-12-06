@@ -63,29 +63,67 @@ let handle_by_id daemon request plugin_id =
       | Some enabled -> set_state daemon (project_param request) plugin_id enabled
   | _ -> Http.method_not_allowed
 
-/// Matches "/api/plugins/<id>/(ui|assets)/<nested path>" without a rest
-/// pattern: the first five segments are checked and the tail is rejoined.
-asset_target : List String -> Option (String, String, String)
+type alias AssetTarget = {
+  project_id : Option String
+  plugin_id : String
+  area : String
+  path : String
+}
+
+asset_path : List String -> Int -> Option String
+let asset_path segments index =
+  let rest = List.drop index segments
+  if List.is_empty rest then None else Some (String.join "/" rest)
+
+plugin_asset : List String -> Option AssetTarget
+let plugin_asset segments =
+  let at = List.get _ segments
+  match (at 3, at 4) with
+  | (Some plugin_id, Some area) when area == "ui" || area == "assets" ->
+    Option.map
+      ({ project_id = None; plugin_id = plugin_id; area = area; path = _ })
+      (asset_path segments 5)
+  | _ -> None
+
+project_asset : List String -> Option AssetTarget
+let project_asset segments =
+  let at = List.get _ segments
+  match (at 3, at 5, at 6) with
+  | (Some project_id, Some plugin_id, Some area) when area == "ui" || area == "assets" ->
+    Option.map
+      (fun path -> {
+        project_id = Some project_id
+        plugin_id = plugin_id
+        area = area
+        path = path
+      })
+      (asset_path segments 7)
+  | _ -> None
+
+/// Matches "/api/plugins/<id>/(ui|assets)/<nested path>" and the canonical
+/// "/api/projects/<project>/plugins/<id>/(ui|assets)/<nested path>". The
+/// project id is in the path so relative module imports stay project-scoped.
+asset_target : List String -> Option AssetTarget
 let asset_target segments =
   let at = List.get _ segments
-  if at 0 == Some "" && at 1 == Some "api" && at 2 == Some "plugins" then
-    match (at 3, at 4) with
-    | (Some plugin_id, Some area) when area == "ui" || area == "assets" ->
-      let rest = List.drop 5 segments
-      if List.is_empty rest then None else Some (plugin_id, area, String.join "/" rest)
-    | _ -> None
+  if at 0 != Some "" || at 1 != Some "api" then
+    None
+  else if at 2 == Some "plugins" then
+    plugin_asset segments
+  else if at 2 == Some "projects" && at 4 == Some "plugins" then
+    project_asset segments
   else
     None
 
-handle_asset :
-  Ffi.Daemon -> Contract.HttpRequest -> String -> String -> String -> Option Contract.HttpResponse
-let handle_asset daemon request plugin_id area path =
+handle_asset : Ffi.Daemon -> Contract.HttpRequest -> AssetTarget -> Option Contract.HttpResponse
+let handle_asset daemon request target =
   if request.method != "GET" then
     Http.method_not_allowed
   else
-    match PluginCore.find_record daemon (project_param request) plugin_id with
+    let project = Option.with_default (project_param request) target.project_id
+    match PluginCore.find_record daemon project target.plugin_id with
     | None -> Http.error_response 404 "plugin not found"
     | Some record ->
-      match PluginCore.read_asset record area path with
+      match PluginCore.read_asset record target.area target.path with
       | Err message -> Http.error_response 400 message
-      | Ok body -> Http.response 200 (PluginCore.content_type path) "no-store" body
+      | Ok body -> Http.response 200 (PluginCore.content_type target.path) "no-store" body

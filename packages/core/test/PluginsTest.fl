@@ -20,6 +20,20 @@ suite "Cathedral.Core.Plugins" {
     expect (Option.is_none manifest.error_text) |> to.equal true
   }
 
+  test "asset URLs keep the project scope in the path" {
+    let manifest = Plugins.parse_manifest "fallback" manifest_json
+    let scoped = Plugins.manifest_info "prj_demo" "project" manifest false
+    expect (Option.with_default "" scoped.entry_url)
+    |> to.equal "/api/projects/prj_demo/plugins/demo-ui/ui/entry.js"
+    expect (List.head scoped.style_urls |> Option.with_default "")
+    |> to.equal "/api/projects/prj_demo/plugins/demo-ui/ui/style.css"
+    expect (List.head scoped.theme_urls |> Option.with_default "")
+    |> to.equal "/api/projects/prj_demo/plugins/demo-ui/assets/themes/paper.css"
+    let default_project = Plugins.manifest_info "" "global" manifest false
+    expect (Option.with_default "" default_project.entry_url)
+    |> to.equal "/api/plugins/demo-ui/ui/entry.js"
+  }
+
   test "rejects an unsupported api_version" {
     let raw = "{\"id\":\"demo\",\"api_version\":2}"
     let manifest = Plugins.parse_manifest "fallback" raw

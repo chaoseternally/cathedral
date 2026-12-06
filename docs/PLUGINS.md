@@ -115,7 +115,7 @@ Cathedral должен оставаться лёгким нативным бин
 
 ### Уровень 3 — UI-рантайм (Browser ESM)
 - Модуль `entry.js` экспортирует `activate(api: CathedralUiApi)` и опционально `deactivate()`.
-- Грузится браузером с `/api/plugins/<id>/ui/entry.js`.
+- Грузится браузером с `/api/plugins/<id>/ui/entry.js` для workspace по умолчанию и с `/api/projects/<project_id>/plugins/<id>/ui/entry.js` для остальных проектов. `project_id` стоит в пути, а не в query, чтобы относительные `import './x.js'` сохраняли область проекта.
 - Получает доступ к реестру слотов/компонентов, подписке на WS-события, вызову RPC своего backend-плагина и реактивному чтению состояния workspace.
 
 ### Escape hatch — Compile-time Flick `Layer`

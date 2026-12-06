@@ -119,7 +119,7 @@ function onFork(messageId: string) {
       :is="messageComponent"
       v-for="message in messages"
       :key="message.id"
-      v-memo="[message]"
+      v-memo="[message, messageComponent]"
       :message="message"
       @fork="onFork"
     />

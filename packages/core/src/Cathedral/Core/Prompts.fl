@@ -58,15 +58,16 @@ let rec fence_close acc rest =
       fence_close (List.append acc [line]) tail
 
 /// Splits an optional leading `---` block from the Markdown body. A file
-/// without a closing fence is treated as plain content.
+/// without an opening or closing fence is plain content, so `name:` and
+/// `description:` lines inside a prompt never become metadata.
 split_frontmatter : List String -> (List String, List String)
 let split_frontmatter lines =
   match List.head lines with
   | Some first when String.trim first == "---" ->
     match fence_close [] (Option.with_default [] (List.tail lines)) with
     | Some (meta, body) -> (meta, body)
-    | None -> (lines, lines)
-  | _ -> (lines, lines)
+    | None -> ([], lines)
+  | _ -> ([], lines)
 
 file_stem : String -> String
 let file_stem name =

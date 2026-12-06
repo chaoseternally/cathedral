@@ -79,7 +79,8 @@ export interface SlashCommandContribution {
   name: string;
   description: string;
   source: string;
-  execute(args: string, ctx: SlashCommandContext): void | Promise<void>;
+  /** `false` keeps the composer draft so a failed send can be retried. */
+  execute(args: string, ctx: SlashCommandContext): void | boolean | Promise<void | boolean>;
 }
 
 export interface TopbarWidgetContribution {
@@ -96,6 +97,13 @@ export interface SettingsSectionContribution {
 
 export interface KeybindingContribution {
   key: string;
+  /** Exact modifier state: omitted modifiers must be up. */
+  ctrl?: boolean;
+  meta?: boolean;
+  alt?: boolean;
+  shift?: boolean;
+  /** Global bindings skip editable fields unless this is true. */
+  allowInEditable?: boolean;
   description?: string;
   run(event: KeyboardEvent): void;
 }

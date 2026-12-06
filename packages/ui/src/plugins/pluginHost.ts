@@ -39,11 +39,29 @@ import type {
   TopbarWidgetContribution,
 } from './types';
 
-interface KeybindingEntry {
+interface KeybindingEntry extends KeybindingContribution {
   pluginId: string;
-  key: string;
-  run(event: KeyboardEvent): void;
   seq: number;
+}
+
+type KeyEvent = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>;
+
+/** Exact modifier matching: a binding that omits a modifier requires it up. */
+export function matchesKeybinding(event: KeyEvent, binding: KeybindingContribution): boolean {
+  return (
+    event.key.toLowerCase() === binding.key.toLowerCase() &&
+    event.ctrlKey === Boolean(binding.ctrl) &&
+    event.metaKey === Boolean(binding.meta) &&
+    event.altKey === Boolean(binding.alt) &&
+    event.shiftKey === Boolean(binding.shift)
+  );
+}
+
+export function isEditableTarget(target: EventTarget | null): boolean {
+  const element = target as HTMLElement | null;
+  if (!element || typeof element.tagName !== 'string') return false;
+  const tag = element.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || element.isContentEditable;
 }
 
 export interface PluginHost {
@@ -128,8 +146,11 @@ export function createPluginHost(workspace: WorkspaceContext): PluginHost {
   }
 
   function onKeydown(event: KeyboardEvent) {
+    if (event.defaultPrevented) return;
+    const editable = isEditableTarget(event.target);
     for (const binding of bindings.value) {
-      if (binding.key !== event.key) continue;
+      if (editable && !binding.allowInEditable) continue;
+      if (!matchesKeybinding(event, binding)) continue;
       event.preventDefault();
       binding.run(event);
       return;
@@ -237,7 +258,7 @@ export function createPluginHost(workspace: WorkspaceContext): PluginHost {
     registerSettingsSection: (section) =>
       addSlot(settingsSections, pluginId, { ...section, component: markRaw(section.component) }, section.order),
     registerKeybinding: (binding) => {
-      const entry: KeybindingEntry = { pluginId, key: binding.key, run: binding.run, seq: ++seq };
+      const entry: KeybindingEntry = { ...binding, pluginId, seq: ++seq };
       bindings.value = [...bindings.value, entry];
       return track(pluginId, () => {
         bindings.value = bindings.value.filter((item) => item !== entry);

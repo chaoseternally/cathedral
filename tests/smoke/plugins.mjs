@@ -10,8 +10,10 @@ if (!bin) {
 }
 
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'cathedral-plugins-'));
+const secondWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'cathedral-plugins-b-'));
 const db = path.join(workspace, 'cathedral.db');
 const pluginRoot = path.join(workspace, '.cathedral', 'plugins');
+const secondPluginRoot = path.join(secondWorkspace, '.cathedral', 'plugins');
 
 function write(file, content) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -44,6 +46,20 @@ write(
 write(
   path.join(pluginRoot, 'bad-ui', 'plugin.json'),
   JSON.stringify({ id: 'bad-ui', name: 'Bad UI', api_version: 2 }),
+);
+write(
+  path.join(secondPluginRoot, 'demo-ui', 'plugin.json'),
+  JSON.stringify({
+    id: 'demo-ui',
+    name: 'Second Demo',
+    version: '0.1.0',
+    api_version: 1,
+    contributes: { ui: { entry: './ui/entry.js' } },
+  }),
+);
+write(
+  path.join(secondPluginRoot, 'demo-ui', 'ui', 'entry.js'),
+  'export function activate() { return "second"; }\n',
 );
 
 function start() {
@@ -147,10 +163,38 @@ function fail(message, extra) {
     }
     if (!assetText.includes('export function activate')) fail('asset body', assetText);
 
+    const openProject = async (root, label) => {
+      const opened = await json('/api/projects/open', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: root }),
+      });
+      if (opened.status !== 200 || !opened.body.id) fail(label + ' open failed', opened);
+      return opened.body.id;
+    };
+    const projectA = await openProject(workspace, 'project A');
+    const projectB = await openProject(secondWorkspace, 'project B');
+    const scoped = await json('/api/plugins?project_id=' + encodeURIComponent(projectA));
+    const scopedDemo = (scoped.body.plugins || []).find((plugin) => plugin.id === 'demo-ui');
+    const scopedEntry = `/api/projects/${projectA}/plugins/demo-ui/ui/entry.js`;
+    if (!scopedDemo || scopedDemo.entry_url !== scopedEntry) {
+      fail('project-scoped entry_url', scopedDemo);
+    }
+    const scopedAsset = await fetch(host + scopedEntry);
+    if (scopedAsset.status !== 200 || !(await scopedAsset.text()).includes('export function activate')) {
+      fail('project-scoped asset not served', scopedAsset.status);
+    }
+    const secondAssetUrl = `/api/projects/${projectB}/plugins/demo-ui/ui/entry.js`;
+    const secondAsset = await fetch(host + secondAssetUrl);
+    if (secondAsset.status !== 200 || !(await secondAsset.text()).includes('second')) {
+      fail('second project asset not isolated', secondAsset.status);
+    }
+
     for (const attack of [
       '/api/plugins/demo-ui/ui/%2e%2e%2f%2e%2e%2fetc%2fpasswd',
       '/api/plugins/demo-ui/ui/..%2f..%2fetc%2fpasswd',
       '/api/plugins/demo-ui/assets/..%2f..%2fplugin.json',
+      `/api/projects/${projectA}/plugins/demo-ui/ui/%2e%2e%2f%2e%2e%2fetc%2fpasswd`,
     ]) {
       const res = await fetch(host + attack);
       if (![400, 403, 404].includes(res.status)) {
@@ -181,7 +225,7 @@ function fail(message, extra) {
     }
 
     console.log(
-      'Plugins ok: project discovery (disabled by default), invalid api_version, enable/disable, asset MIME + no-store, traversal rejected, plugin prompt discovery + expansion',
+      'Plugins ok: project discovery (disabled by default), invalid api_version, enable/disable, project-scoped assets, MIME + no-store, traversal rejected, plugin prompt discovery + expansion',
     );
     await stop(daemon.child);
     daemon = null;
@@ -191,8 +235,10 @@ function fail(message, extra) {
     console.error('PLUGINS FAIL:', error);
     process.exit(1);
   } finally {
-    try {
-      fs.rmSync(workspace, { recursive: true, force: true });
-    } catch {}
+    for (const dir of [workspace, secondWorkspace]) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {}
+    }
   }
 })();

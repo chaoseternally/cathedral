@@ -124,14 +124,18 @@ let path_error label paths =
   |> List.head
 
 /// `/ui/` is mounted at the plugin's `ui/` directory; everything else is
-/// served from the plugin root under `/assets/`.
-asset_url : String -> String -> String
-let asset_url id path =
+/// served from the plugin root under `/assets/`. The project id lives in the
+/// path when present, so relative ESM imports keep their project scope (a
+/// query string would be dropped by the browser on `import './x.js'`).
+asset_url : String -> String -> String -> String
+let asset_url project_id id path =
+  let base =
+    if project_id == "" then "/api/plugins/\{id}" else "/api/projects/\{project_id}/plugins/\{id}"
   if String.starts_with "ui/" path then
     let rest = String.slice 3 (String.length path) path
-    "/api/plugins/\{id}/ui/\{rest}"
+    "\{base}/ui/\{rest}"
   else
-    "/api/plugins/\{id}/assets/\{path}"
+    "\{base}/assets/\{path}"
 
 type alias Manifest = {
   id : String
@@ -210,8 +214,8 @@ let parse_manifest fallback_id raw =
     error_text = error_message
   }
 
-manifest_info : String -> Manifest -> Bool -> Contract.PluginInfo
-let manifest_info source manifest enabled = {
+manifest_info : String -> String -> Manifest -> Bool -> Contract.PluginInfo
+let manifest_info project_id source manifest enabled = {
   id = manifest.id
   name = manifest.name
   version = manifest.version
@@ -220,9 +224,9 @@ let manifest_info source manifest enabled = {
   source = source
   enabled = enabled && Option.is_none manifest.error_text
   capabilities = manifest.capabilities
-  entry_url = Option.map (asset_url manifest.id) manifest.entry
-  style_urls = List.map (asset_url manifest.id) manifest.styles
-  theme_urls = List.map (asset_url manifest.id) manifest.themes
+  entry_url = Option.map (asset_url project_id manifest.id) manifest.entry
+  style_urls = List.map (asset_url project_id manifest.id) manifest.styles
+  theme_urls = List.map (asset_url project_id manifest.id) manifest.themes
   shell_override = manifest.shell_override
   prompts_dir = manifest.prompts_dir
   error_text = manifest.error_text
@@ -234,15 +238,15 @@ let state_enabled states id =
   |> Option.map .enabled
   |> Option.with_default false
 
-plugin_at : List Ffi.PluginStateData -> Root -> String -> Option PluginRecord
-let plugin_at states route dir_name =
+plugin_at : List Ffi.PluginStateData -> String -> Root -> String -> Option PluginRecord
+let plugin_at states project_id route dir_name =
   let root = "\{route.root}/\{dir_name}"
   let manifest_path = "\{root}/plugin.json"
   match Ffi.read_text_file manifest_path with
   | Err _ -> None
   | Ok raw ->
     let manifest = parse_manifest dir_name raw
-    let info = manifest_info route.source manifest (state_enabled states manifest.id)
+    let info = manifest_info project_id route.source manifest (state_enabled states manifest.id)
     Some ({ info = info; root = root })
 
 type alias Found = { records : List PluginRecord; seen : List String }
@@ -257,8 +261,8 @@ let add_record found record =
       seen = List.append found.seen [record.info.id]
     })
 
-scan_root : List Ffi.PluginStateData -> Found -> Root -> Found
-let scan_root states found route =
+scan_root : List Ffi.PluginStateData -> String -> Found -> Root -> Found
+let scan_root states project_id found route =
   match Ffi.read_dir route.root with
   | Err _ -> found
   | Ok entries ->
@@ -267,7 +271,7 @@ let scan_root states found route =
         if entry.entry_kind != "dir" then
           acc
         else
-          match plugin_at states route entry.name with
+          match plugin_at states project_id route entry.name with
           | Some record -> add_record acc record
           | None -> acc
       )
@@ -293,7 +297,10 @@ let roots daemon project_id =
 discover_records : Ffi.Daemon -> String -> List PluginRecord
 let discover_records daemon project_id =
   let states = Ffi.list_plugin_states daemon |> Result.with_default []
-  List.fold_left (scan_root states) ({ records = []; seen = [] }) (roots daemon project_id)
+  List.fold_left
+    (scan_root states project_id)
+    ({ records = []; seen = [] })
+    (roots daemon project_id)
   |> .records
 
 discover : Ffi.Daemon -> String -> List Contract.PluginInfo

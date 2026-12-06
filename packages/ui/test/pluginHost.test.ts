@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPluginHost } from '../src/plugins/pluginHost.ts';
+import { createPluginHost, isEditableTarget, matchesKeybinding } from '../src/plugins/pluginHost.ts';
 import type { WorkspaceContext } from '../src/context.ts';
 import type { Component } from 'vue';
 
@@ -51,6 +51,34 @@ test('deactivatePlugin removes overrides, slots and slash commands only for that
   assert.deepEqual(host.slashCommands.value.map((entry) => entry.value.name), ['plan']);
   assert.equal(host.sidebarPanels.value.length, 0);
   host.dispose();
+});
+
+test('keybindings require the exact modifiers requested', () => {
+  const event = (key: string, ctrl = false, shift = false) => ({
+    key,
+    ctrlKey: ctrl,
+    metaKey: false,
+    altKey: false,
+    shiftKey: shift,
+  });
+  assert.equal(matchesKeybinding(event('k'), { key: 'K', run: () => {} }), true);
+  assert.equal(matchesKeybinding(event('k', true), { key: 'k', run: () => {} }), false);
+  assert.equal(matchesKeybinding(event('k', true), { key: 'k', ctrl: true, run: () => {} }), true);
+  assert.equal(matchesKeybinding(event('K', true, true), { key: 'k', ctrl: true, run: () => {} }), false);
+  assert.equal(
+    matchesKeybinding(event('K', true, true), { key: 'k', ctrl: true, shift: true, run: () => {} }),
+    true,
+  );
+});
+
+test('editable targets are detected without hijacking typed text', () => {
+  const target = (tagName: string, isContentEditable = false) =>
+    ({ tagName, isContentEditable }) as unknown as EventTarget;
+  assert.equal(isEditableTarget(target('TEXTAREA')), true);
+  assert.equal(isEditableTarget(target('INPUT')), true);
+  assert.equal(isEditableTarget(target('DIV', true)), true);
+  assert.equal(isEditableTarget(target('DIV')), false);
+  assert.equal(isEditableTarget(null), false);
 });
 
 test('slash commands and tool renderers are lookup slots', () => {

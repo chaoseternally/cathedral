@@ -11,8 +11,17 @@ import type { PluginHost } from './pluginHost';
 import type { Disposer, PluginModule } from './types';
 
 interface ActivePlugin {
+  key: string;
+  pluginId: string;
+  projectId: string;
   module: PluginModule | null;
   links: HTMLLinkElement[];
+}
+
+/** A plugin is identified by the project that exposed it, so the same id can
+ * load from two projects without sharing a module instance or styles. */
+function activeKey(projectId: string, pluginId: string): string {
+  return `${projectId}\u0000${pluginId}`;
 }
 
 export interface PluginLoader {
@@ -63,9 +72,10 @@ export function createPluginLoader(host: PluginHost, workspace: WorkspaceContext
     return links;
   }
 
-  async function activate(info: PluginInfo) {
+  async function activate(info: PluginInfo, projectId: string) {
+    const key = activeKey(projectId, info.id);
     const links = injectStyles(info);
-    const entry: ActivePlugin = { module: null, links };
+    const entry: ActivePlugin = { key, pluginId: info.id, projectId, module: null, links };
     try {
       if (info.entry_url) {
         const url = `${info.entry_url}${info.entry_url.includes('?') ? '&' : '?'}t=${Date.now()}`;
@@ -75,7 +85,7 @@ export function createPluginLoader(host: PluginHost, workspace: WorkspaceContext
         entry.module = module;
         await module.activate?.(host.createApi(info.id));
       }
-      active.set(info.id, entry);
+      active.set(key, entry);
       clearError(info.id);
     } catch (error) {
       for (const link of links) link.remove();
@@ -84,35 +94,40 @@ export function createPluginLoader(host: PluginHost, workspace: WorkspaceContext
     }
   }
 
-  async function deactivate(pluginId: string) {
-    const entry = active.get(pluginId);
-    active.delete(pluginId);
+  async function deactivate(key: string) {
+    const entry = active.get(key);
+    active.delete(key);
+    if (!entry) return;
     try {
-      await entry?.module?.deactivate?.();
+      await entry.module?.deactivate?.();
     } catch (error) {
-      setError(pluginId, errorText(error));
+      setError(entry.pluginId, errorText(error));
     } finally {
-      host.deactivatePlugin(pluginId);
-      clearError(pluginId);
+      host.deactivatePlugin(entry.pluginId);
     }
   }
 
   async function runSync() {
     loading.value = true;
     lastError.value = '';
+    const projectId = workspace.activeProject.value?.id || '';
     try {
-      const result = await api.listPlugins(workspace.activeProject.value?.id || '');
+      const result = await api.listPlugins(projectId);
       plugins.value = result.plugins;
       const enabled = new Map(
         result.plugins
           .filter((plugin) => plugin.enabled && !plugin.error_text)
-          .map((plugin) => [plugin.id, plugin]),
+          .map((plugin) => [activeKey(projectId, plugin.id), plugin]),
       );
-      for (const pluginId of [...active.keys()]) {
-        if (!enabled.has(pluginId)) await deactivate(pluginId);
+      for (const key of [...active.keys()]) {
+        if (!enabled.has(key)) await deactivate(key);
       }
-      for (const info of enabled.values()) {
-        if (!active.has(info.id)) await activate(info);
+      for (const [key, info] of enabled) {
+        if (!active.has(key)) await activate(info, projectId);
+      }
+      const known = new Set(result.plugins.map((plugin) => plugin.id));
+      for (const pluginId of Object.keys(runtimeErrors.value)) {
+        if (!known.has(pluginId)) clearError(pluginId);
       }
     } catch (error) {
       lastError.value = errorText(error);

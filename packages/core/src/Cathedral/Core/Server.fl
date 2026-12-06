@@ -42,7 +42,7 @@ let handle_http daemon request =
   | ["", "api", "sessions", session_id, action] -> sessions_action daemon request session_id action
   | segments ->
     match PluginsApi.asset_target segments with
-    | Some (plugin_id, area, path) -> PluginsApi.handle_asset daemon request plugin_id area path
+    | Some target -> PluginsApi.handle_asset daemon request target
     | None -> route_api daemon request segments
 
 sessions_action :

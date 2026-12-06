@@ -204,7 +204,7 @@ export function useSessions(deps: SessionsDeps) {
     }
   }
 
-  async function sendChatMessage(sessionId: string, text: string) {
+  async function sendChatMessage(sessionId: string, text: string): Promise<boolean> {
     const sent = await sendMessage(sessionId, text);
     if (sent && drafts.value[sessionId] === text) {
       const next = { ...drafts.value };
@@ -212,6 +212,7 @@ export function useSessions(deps: SessionsDeps) {
       drafts.value = next;
       refreshSessionContext(sessionId).catch(() => {});
     }
+    return sent;
   }
 
   async function cancelTurn(sessionId: string) {

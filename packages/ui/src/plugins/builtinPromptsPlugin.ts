@@ -25,7 +25,7 @@ export function activateBuiltinPromptsPlugin(ui: CathedralUiApi): Disposer {
             source: prompt.source,
             execute: async (args, ctx) => {
               const expanded = await api.expandPrompt(prompt.name, args, ctx.projectId);
-              await ui.workspace.sendChatMessage(ctx.sessionId, expanded.text);
+              return ui.workspace.sendChatMessage(ctx.sessionId, expanded.text);
             },
           }),
         );

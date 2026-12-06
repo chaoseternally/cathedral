@@ -16,10 +16,20 @@ suite "Cathedral.Core.Prompts" {
     expect (String.contains "Look at $1" template.content) |> to.equal true
   }
 
-  test "a missing name falls back to the file name" {
-    let template = Prompts.parse_template "audit" "/prompts/audit.md" "description: Checks code"
+  test "plain Markdown metadata-looking lines stay in the body" {
+    let raw = "Intro\nname: not-meta\ndescription: not-meta\nKeep me"
+    let template = Prompts.parse_template "audit" "/prompts/audit.md" raw
     expect (template.name) |> to.equal "audit"
-    expect (template.description) |> to.equal "Checks code"
+    expect (template.description) |> to.equal ""
+    expect (String.contains "name: not-meta" template.content) |> to.equal true
+  }
+
+  test "an unclosed frontmatter fence is plain content" {
+    let raw = "---\nname: not-meta\nKeep me"
+    let template = Prompts.parse_template "audit" "/prompts/audit.md" raw
+    expect (template.name) |> to.equal "audit"
+    expect (template.description) |> to.equal ""
+    expect (String.starts_with "---" template.content) |> to.equal true
   }
 
   test "first prompt name wins" {

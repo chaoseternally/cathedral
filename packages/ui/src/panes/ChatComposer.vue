@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
 import type { ComposerActionContribution, SlashCommandContribution, SlotEntry } from '../plugins/types';
@@ -8,6 +8,7 @@ import type { SelectOption } from '../SelectMenu.vue';
 import SelectMenu from '../SelectMenu.vue';
 import { CatBadge, CatButton, CatIcon } from '../ui';
 import { modelKey, parseModelKey } from '../lib/modelKey';
+import { errorMessage } from '../lib/errors';
 
 const props = defineProps<{ sessionId: string }>();
 const workspace = useWorkspace();
@@ -86,6 +87,7 @@ watch(slashQuery, () => {
   slashIndex.value = 0;
 });
 const canSteer = computed(() => isStreaming.value && canSend.value);
+const inputEl = ref<HTMLTextAreaElement | null>(null);
 
 const context = computed(() => contextBySession.value[props.sessionId]);
 const overLimit = computed(() => Boolean(context.value?.over_limit));
@@ -108,10 +110,33 @@ function projectId(): string {
   return workspace.activeProject.value?.id || '';
 }
 
-async function runCommand(entry: SlotEntry<SlashCommandContribution>, args: string) {
-  workspace.updateDraft(props.sessionId, '');
+async function completeCommand(entry: SlotEntry<SlashCommandContribution>) {
+  workspace.updateDraft(props.sessionId, `/${entry.value.name} `);
   slashDismissed.value = true;
-  await entry.value.execute(args, { sessionId: props.sessionId, projectId: projectId() });
+  await nextTick();
+  const input = inputEl.value;
+  if (!input) return;
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+
+async function runCommand(entry: SlotEntry<SlashCommandContribution>, args: string) {
+  if (sendBlockReason.value) {
+    workspace.showNotice(sendBlockReason.value);
+    return;
+  }
+  slashDismissed.value = true;
+  const before = draft.value;
+  try {
+    const result = await entry.value.execute(args, {
+      sessionId: props.sessionId,
+      projectId: projectId(),
+    });
+    if (result === false) return;
+    if (draft.value === before) workspace.updateDraft(props.sessionId, '');
+  } catch (error) {
+    workspace.showNotice(`Команда /${entry.value.name}: ${errorMessage(error)}`);
+  }
 }
 
 function submit() {
@@ -143,7 +168,7 @@ function onKeydown(event: KeyboardEvent) {
     if (event.key === 'Tab' || event.key === 'Enter') {
       event.preventDefault();
       const selected = slashMatches.value[slashIndex.value];
-      if (selected) void runCommand(selected, '');
+      if (selected) void completeCommand(selected);
       return;
     }
     if (event.key === 'Escape') {
@@ -191,6 +216,7 @@ function openContext() {
     <div class="composer-box">
       <div class="composer-top">
         <textarea
+          ref="inputEl"
           :value="draft"
           class="composer-input"
           rows="2"
@@ -228,7 +254,7 @@ function openContext() {
           type="button"
           class="composer-slash-item"
           :class="{ active: index === slashIndex }"
-          @mousedown.prevent="runCommand(command, '')"
+          @mousedown.prevent="completeCommand(command)"
         >
           <span class="mono">/{{ command.value.name }}</span>
           <span class="composer-slash-desc">{{ command.value.description }}</span>
