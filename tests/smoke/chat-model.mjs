@@ -194,7 +194,7 @@ async function verifyManagedOverflow(binPath) {
     const huge = await lpost('/api/sessions/' + sessionId + '/messages', {
       content: 'x'.repeat(30000),
     });
-    if (huge.status !== 413 || !/over limit/i.test(huge.body.error || '')) {
+    if (huge.status !== 413 || !/blocked by a hook/i.test(huge.body.error || '')) {
       throw new Error('oversized request was not refused with 413: ' + JSON.stringify(huge));
     }
     const after = await lget('/api/sessions/' + sessionId + '/messages');

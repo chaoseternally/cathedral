@@ -277,10 +277,12 @@ export function useSettings(deps: SettingsDeps) {
     const priority = Number(newHookPriority.value);
     if (!name || !command.length) return;
     const editing = editingHookId.value;
+    const current = editing ? hooks.value.find((hook) => hook.id === editing) : undefined;
     hookStatus.value = '';
     try {
       const saved = await api.saveHook({
         ...(editing ? { id: editing } : {}),
+        ...(current ? { enabled: current.enabled } : {}),
         name,
         event: newHookEvent.value,
         match_tool: newHookMatch.value
@@ -316,6 +318,10 @@ export function useSettings(deps: SettingsDeps) {
     try {
       await api.deleteHook(id);
       hooks.value = hooks.value.filter((hook) => hook.id !== id);
+      if (editingHookId.value === id) {
+        resetHookForm();
+        hookStatus.value = '';
+      }
     } catch (err) {
       hookStatus.value = 'Ошибка удаления: ' + errorMessage(err);
     }
