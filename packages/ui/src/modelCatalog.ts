@@ -17,9 +17,9 @@ export function formatContextTokens(limit: number): string {
  * label is the provider's display name, while an unknown provider falls back to
  * its raw id so the entry never loses its category.
  */
-export function buildModelOptions(models: ModelInfo[], providers: ProviderStatus[]): SelectOption[] {
+/** Models with a usable context window, ordered by provider list then catalog order. */
+export function sortedModels(models: ModelInfo[], providers: ProviderStatus[]): ModelInfo[] {
   const order = new Map(providers.map((provider, index) => [provider.id, index]));
-  const names = new Map(providers.map((provider) => [provider.id, provider.name]));
   return models
     .filter((model) => model.context_limit > 0)
     .map((model, index) => ({ model, index }))
@@ -28,10 +28,15 @@ export function buildModelOptions(models: ModelInfo[], providers: ProviderStatus
         (order.get(a.model.provider) ?? providers.length) - (order.get(b.model.provider) ?? providers.length) ||
         a.index - b.index,
     )
-    .map(({ model }) => ({
-      value: model.provider + '::' + model.id,
-      label: model.name || model.id,
-      hint: formatContextTokens(model.context_limit),
-      group: names.get(model.provider) || model.provider,
-    }));
+    .map(({ model }) => model);
+}
+
+export function buildModelOptions(models: ModelInfo[], providers: ProviderStatus[]): SelectOption[] {
+  const names = new Map(providers.map((provider) => [provider.id, provider.name]));
+  return sortedModels(models, providers).map((model) => ({
+    value: model.provider + '::' + model.id,
+    label: model.name || model.id,
+    hint: formatContextTokens(model.context_limit),
+    group: names.get(model.provider) || model.provider,
+  }));
 }

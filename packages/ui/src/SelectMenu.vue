@@ -16,18 +16,21 @@ const props = withDefaults(
     placeholder?: string;
     disabled?: boolean;
     title?: string;
-    searchPlaceholder?: string;
-    searchable?: boolean;
-    compact?: boolean;
-  }>(),
-  {
-    placeholder: 'Выберите',
-    disabled: false,
-    title: '',
-    searchPlaceholder: 'Поиск…',
-    searchable: false,
-    compact: false,
-  },
+  searchPlaceholder?: string;
+  searchable?: boolean;
+  compact?: boolean;
+  /** Overrides the selected option's hint in the closed trigger. */
+  triggerHint?: string;
+}>(),
+{
+  placeholder: 'Выберите',
+  disabled: false,
+  title: '',
+  searchPlaceholder: 'Поиск…',
+  searchable: false,
+  compact: false,
+  triggerHint: '',
+},
 );
 
 const model = defineModel<string>({ required: true });
@@ -45,6 +48,7 @@ let outsideHandler: ((event: PointerEvent) => void) | null = null;
 
 const showSearch = computed(() => props.searchable || props.options.length > 8);
 const selected = computed(() => props.options.find((option) => option.value === model.value) || null);
+const hint = computed(() => props.triggerHint || selected.value?.hint || '');
 const filtered = computed(() => filterSelectOptions(props.options, query.value));
 
 interface OptionGroup {
@@ -99,7 +103,7 @@ function placePanel() {
   const spaceAbove = rect.top - 8;
   const openUp = spaceAbove > spaceBelow || spaceBelow < 180;
   const available = Math.max(140, openUp ? spaceAbove : spaceBelow);
-  listMaxHeight.value = Math.max(96, available - 44);
+  listMaxHeight.value = Math.min(300, Math.max(96, available - 44));
   panelStyle.value = openUp
     ? { left: left + 'px', width: width + 'px', bottom: viewportH - rect.top + 4 + 'px', top: 'auto', maxHeight: available + 'px' }
     : { left: left + 'px', width: width + 'px', top: rect.bottom + 4 + 'px', bottom: 'auto', maxHeight: available + 'px' };
@@ -214,12 +218,12 @@ onBeforeUnmount(removeOutside);
       aria-haspopup="listbox"
       :aria-expanded="open"
       :disabled="disabled"
-      :title="title || selected?.hint || ''"
+      :title="title || hint || ''"
       @click="toggle"
       @keydown="onTriggerKey"
     >
       <span class="cm-label">{{ selected ? selected.label : placeholder }}</span>
-      <span v-if="selected?.hint" class="cm-hint">{{ selected.hint }}</span>
+      <span v-if="hint" class="cm-hint">{{ hint }}</span>
       <span class="cm-caret" aria-hidden="true">▾</span>
     </button>
     <Teleport to="body">
@@ -230,6 +234,7 @@ onBeforeUnmount(removeOutside);
         :style="panelStyle"
         @keydown.esc.prevent="close"
       >
+        <slot name="header" />
         <input
           v-if="showSearch"
           ref="searchEl"
