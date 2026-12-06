@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useWorkspace } from '../context';
+import { usePluginHost } from '../plugins/context';
 import { CatButton, CatIcon } from '../ui';
 import SidebarChats from './SidebarChats.vue';
 import SidebarFileTree from './SidebarFileTree.vue';
@@ -8,10 +9,20 @@ import SidebarGit from './SidebarGit.vue';
 import SidebarJobs from './SidebarJobs.vue';
 
 const workspace = useWorkspace();
+const pluginHost = usePluginHost();
 const { leftTab, createNewChat } = workspace;
 
+const pluginPanels = computed(() =>
+  [...pluginHost.sidebarPanels.value].sort((a, b) => a.order - b.order || a.seq - b.seq),
+);
+const pluginPanel = computed(() => pluginPanels.value.find((panel) => panel.value.id === leftTab.value));
+const pluginPanelComponent = computed(() => pluginPanel.value?.value.component);
+
 const title = computed(
-  () => ({ chats: 'Чаты', files: 'Файлы', git: 'Git', jobs: 'Задачи' })[leftTab.value],
+  () =>
+    ({ chats: 'Чаты', files: 'Файлы', git: 'Git', jobs: 'Задачи' })[leftTab.value] ||
+    pluginPanel.value?.value.title ||
+    leftTab.value,
 );
 </script>
 
@@ -28,7 +39,8 @@ const title = computed(
       <SidebarChats v-if="leftTab === 'chats'" />
       <SidebarFileTree v-else-if="leftTab === 'files'" />
       <SidebarGit v-else-if="leftTab === 'git'" />
-      <SidebarJobs v-else />
+      <SidebarJobs v-else-if="leftTab === 'jobs'" />
+      <component :is="pluginPanelComponent" v-else-if="pluginPanelComponent" />
     </div>
   </aside>
 </template>

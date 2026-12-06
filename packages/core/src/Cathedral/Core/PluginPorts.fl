@@ -1,0 +1,154 @@
+/// Pure resolution rules for core port bindings. Discovery supplies plugin
+/// records; this module only decides which one wins, which wrap in what
+/// order, where overrides conflict, and whether an effect is declared.
+module Cathedral.Core.PluginPorts exposing (
+  resolve_override,
+  resolve_wrap_chain,
+  detect_conflicts,
+  validate_tool_capability,
+)
+
+import Cathedral.Contract as Contract
+import Cathedral.Core.Plugins as Plugins
+
+type alias PortCandidate = {
+  plugin_id : String
+  source : String
+  enabled : Bool
+  binding : Contract.PluginPortBinding
+}
+
+/// The built-in adapter is the implicit candidate for every port at this
+/// priority; a plugin must exceed it to take the port over.
+builtin_priority : Int
+let builtin_priority = 0
+
+source_rank : String -> Int
+let source_rank source = if source == "project" then 0 else 1
+
+compare_candidates : PortCandidate -> PortCandidate -> Ordering
+let compare_candidates left right =
+  match compare right.binding.priority left.binding.priority with
+  | EQ ->
+    match compare (source_rank left.source) (source_rank right.source) with
+    | EQ -> compare left.plugin_id right.plugin_id
+    | ordering -> ordering
+  | ordering -> ordering
+
+candidates_of : List Plugins.PluginRecord -> List PortCandidate
+let candidates_of records =
+  List.flat_map
+    (fun record ->
+      match record.core with
+      | None -> []
+      | Some core ->
+        let enabled = record.info.enabled && Option.is_none record.info.error_text
+        List.map
+          (fun binding -> {
+            plugin_id = record.info.id
+            source = record.info.source
+            enabled = enabled
+            binding = binding
+          })
+          core.ports
+    )
+    records
+
+binding_target : Contract.PluginPortBinding -> Option String
+let binding_target binding = Option.map String.trim binding.tool_name |> Option.filter (!= "")
+
+/// A `tool:<name>` key matches a targeted tools binding; the plain `tools`
+/// key matches the untargeted port-wide binding.
+matches_binding : String -> Contract.PluginPortBinding -> Bool
+let matches_binding key binding =
+  if String.starts_with "tool:" key then
+    binding.port == "tools"
+      && binding_target binding == Some (String.slice 5 (String.length key) key)
+  else if key == "tools" then
+    binding.port == "tools" && Option.is_none (binding_target binding)
+  else
+    binding.port == key
+
+override_candidates : String -> List Plugins.PluginRecord -> List PortCandidate
+let override_candidates key records =
+  candidates_of records
+  |> List.filter (fun candidate ->
+    candidate.enabled
+      && candidate.binding.mode == "override"
+      && candidate.binding.priority > builtin_priority
+      && matches_binding key candidate.binding
+  )
+  |> List.sort_by compare_candidates
+
+record_of : List Plugins.PluginRecord -> String -> Option Plugins.PluginRecord
+let record_of records id = List.find (_.info.id == id) records
+
+/// The plugin that takes `key` over, or `None` when the built-in layer stays
+/// in place. Equal priorities prefer the project plugin, then the
+/// alphabetically first id.
+resolve_override : String -> List Plugins.PluginRecord -> Option Plugins.PluginRecord
+let resolve_override key records =
+  override_candidates key records
+  |> List.head
+  |> Option.bind (record_of records _.plugin_id)
+
+/// Wrap adapters from highest to lowest priority. Equal priorities follow the
+/// same project-then-id order as overrides.
+resolve_wrap_chain : String -> List Plugins.PluginRecord -> List Plugins.PluginRecord
+let resolve_wrap_chain key records =
+  candidates_of records
+  |> List.filter (_1.enabled && _1.binding.mode == "wrap" && matches_binding key _1.binding)
+  |> List.sort_by compare_candidates
+  |> List.filter_map (record_of records _.plugin_id)
+  |> List.dedupe
+
+conflict_key : Contract.PluginPortBinding -> String
+let conflict_key binding =
+  if binding.port == "tools" then
+    match binding_target binding with
+    | Some name -> "tool:\{name}"
+    | None -> "tools"
+  else
+    binding.port
+
+/// One conflict per override target with more than one distinct plugin.
+/// Duplicate bindings inside a single manifest are not a conflict.
+detect_conflicts : List Plugins.PluginRecord -> List Contract.PluginPortConflict
+let detect_conflicts records =
+  let overrides =
+    candidates_of records
+    |> List.filter (fun candidate ->
+      candidate.enabled
+        && candidate.binding.mode == "override"
+        && candidate.binding.priority > builtin_priority
+    )
+  let keys = List.dedupe (List.map (conflict_key _.binding) overrides)
+  List.filter_map
+    (fun key ->
+      let ordered = override_candidates key records
+      let plugin_ids = List.dedupe (List.map .plugin_id ordered)
+      if List.length plugin_ids < 2 then
+        None
+      else
+        Some {
+          port = key
+          winner_id = Option.with_default "" (List.head plugin_ids)
+          plugin_ids = plugin_ids
+        }
+    )
+    keys
+
+/// Confirms the effect boundary: a runtime tool may claim only an effect its
+/// plugin declared as a capability. The effect itself is returned for
+/// PolicyLayer.
+validate_tool_capability : List String -> String -> Result String Contract.EffectKind
+let validate_tool_capability capabilities effect_text =
+  let declared = List.map String.trim capabilities
+  match Contract.EffectKind.parse (String.trim effect_text) with
+  | Err _ -> Err "unknown tool effect: \{effect_text}"
+  | Ok effect ->
+    let required = Contract.EffectKind.value effect
+    if List.contains required declared then
+      Ok effect
+    else
+      Err "tool effect \{required} requires the \{required} capability"

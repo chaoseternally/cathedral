@@ -1,0 +1,153 @@
+module PluginSessionPortsTest
+
+import Cathedral.Core.PluginSessionPorts as Ports
+import Test exposing (expect, to)
+
+request : Ports.ContextBuildRequest
+let request = {
+  session_id = "ses"
+  provider = "fake"
+  model = "fake-model"
+  system_prompt = "S"
+  summary = ""
+  messages = []
+}
+
+answer : String -> Ports.ContextBuildResult
+let answer text = {
+  system_prompt = Some text
+  messages = Some []
+  extra_blocks = Some []
+}
+
+block : String -> Ports.ExtraBlock
+let block id = {
+  id = id
+  title = id
+  content = id
+  source = "test"
+}
+
+blocks_result : List String -> Ports.ContextBuildResult
+let blocks_result ids = {
+  system_prompt = None
+  messages = None
+  extra_blocks = Some (List.map block ids)
+}
+
+compact_request : Ports.CompactRequest
+let compact_request = {
+  session_id = "ses"
+  provider = "fake"
+  model = "fake-model"
+  messages = []
+  previous_summary = ""
+  custom_instructions = ""
+  auto = false
+}
+
+suite "Cathedral.Core.PluginSessionPorts" {
+  test "context override replaces builtin and wraps run in listed (descending) order" {
+    let builtin : { build : Ports.ContextBuildRequest ->{} Result String Ports.ContextBuildResult } = {
+      build = fun _ -> Err "builtin must not run"
+    }
+    let call : {
+      build : String -> Ports.ContextBuildRequest ->{} Result String Ports.ContextBuildResult
+    } = {
+      build = fun id current ->
+        let prefix = if id == "override" then "" else current.system_prompt
+        Ok (answer "\{prefix}\{id}|")
+    }
+    let result = provide (Layer.succeed Ports.ContextAdapterCall call) {
+      provide (Layer.succeed Ports.ContextBuilder builtin) {
+        Ports.apply_context
+          (Some { plugin_id = "override" })
+          [{ plugin_id = "w1" }, { plugin_id = "w2" }]
+          request
+      }
+    }
+    expect
+      (result
+        |> Result.map (Option.with_default "" _.system_prompt)
+        |> Result.with_default "err")
+    |> to.equal "override|w1|w2|"
+  }
+
+  test "no override keeps the builtin assembly before wraps" {
+    let builtin : { build : Ports.ContextBuildRequest ->{} Result String Ports.ContextBuildResult } = {
+      build = fun _ -> Ok (answer "B|")
+    }
+    let call : {
+      build : String -> Ports.ContextBuildRequest ->{} Result String Ports.ContextBuildResult
+    } = {
+      build = fun id current -> Ok (answer "\{current.system_prompt}\{id}|")
+    }
+    let result = provide (Layer.succeed Ports.ContextAdapterCall call) {
+      provide (Layer.succeed Ports.ContextBuilder builtin) {
+        Ports.apply_context None [{ plugin_id = "w1" }] request
+      }
+    }
+    expect
+      (result
+        |> Result.map (Option.with_default "" _.system_prompt)
+        |> Result.with_default "err")
+    |> to.equal "B|w1|"
+  }
+
+  test "wrap mode appends supplied extra blocks in chain order and empty does not clear" {
+    let builtin : { build : Ports.ContextBuildRequest ->{} Result String Ports.ContextBuildResult } = {
+      build = fun _ -> Ok (blocks_result ["base"])
+    }
+    let call : {
+      build : String -> Ports.ContextBuildRequest ->{} Result String Ports.ContextBuildResult
+    } = {
+      build = fun id _ ->
+        match id with
+        | "w1" -> Ok (blocks_result ["a"])
+        | "w2" -> Ok (blocks_result ["b"])
+        | _ -> Ok (blocks_result [])
+    }
+    let result = provide (Layer.succeed Ports.ContextAdapterCall call) {
+      provide (Layer.succeed Ports.ContextBuilder builtin) {
+        Ports.apply_context
+          None
+          [{ plugin_id = "w1" }, { plugin_id = "w2" }, { plugin_id = "w3" }]
+          request
+      }
+    }
+    expect
+      (result
+        |> Result.map (fun value ->
+          value.extra_blocks
+          |> Option.with_default []
+          |> List.map .id
+          |> String.join ","
+        )
+        |> Result.with_default "err")
+    |> to.equal "base,a,b"
+  }
+
+  test "compactor override wins and the injected builtin runs when absent" {
+    let builtin : { compact : Ports.CompactRequest ->{} Result String Ports.CompactResult } = {
+      compact = fun _ -> Ok ({ summary = "builtin"; covered_until_id = "b" })
+    }
+    let fallback = provide (Layer.succeed Ports.Compactor builtin) {
+      Ports.Compactor.compact compact_request
+    }
+    expect (fallback |> Result.map .summary |> Result.with_default "err")
+    |> to.equal "builtin"
+    let chosen = Ports.select_compactor (Some { plugin_id = "plugin" }) { plugin_id = "builtin" }
+    expect chosen.plugin_id |> to.equal "plugin"
+  }
+
+  test "context/build accepts omitted optionals and rejects wrong types" {
+    let omitted = Ports.decode_context_result "{\"system_prompt\":\"S\",\"extra_blocks\":[]}"
+    expect
+      (omitted
+        |> Result.map (Option.is_none _.messages)
+        |> Result.with_default false)
+    |> to.equal true
+    expect (Ports.decode_context_result "[]" |> Result.is_err) |> to.equal true
+    expect (Ports.decode_context_result "{\"messages\":5}" |> Result.is_err) |> to.equal true
+  }
+}

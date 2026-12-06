@@ -15,21 +15,42 @@ type alias ExportBody = { bundle : String; roles_count : Int }
 type alias ImportBody = { imported_roles : Int; theme : String }
   deriving Schema
 
-encode_bundle : List Ffi.RoleData -> List (String, String) -> Bool -> Option Contract.HttpResponse
-let encode_bundle roles settings include_secrets =
-  let split = Config.split_settings settings
+type alias ExportInput = {
+  roles : List Ffi.RoleData
+  hooks : List Contract.HookRule
+  settings : List (String, String)
+  plugin_states : List Ffi.PluginStateData
+  plugin_kv : List Ffi.PluginKvData
+  include_secrets : Bool
+}
+
+keep_public_kv : Ffi.PluginKvData -> Bool
+let keep_public_kv row = Config.is_secret_plugin_key row.key |> not
+
+export_plugin_kv : Bool -> List Ffi.PluginKvData -> List Ffi.PluginKvData
+let export_plugin_kv = (if _1 then _2 else List.filter keep_public_kv _2)
+
+encode_bundle : ExportInput -> Option Contract.HttpResponse
+let encode_bundle input =
+  let split = Config.split_settings input.settings
   let payload : Ffi.ExportPayload = {
     version = 1
-    default_model = Config.export_default_model settings
-    theme = Config.export_theme settings
-    roles = roles
+    default_model = Config.export_default_model input.settings
+    theme = Config.export_theme input.settings
+    roles = input.roles
+    hooks = input.hooks
     settings = Config.flatten split.public
-    secrets = if include_secrets then Config.flatten split.secrets else []
+    secrets = if input.include_secrets then Config.flatten split.secrets else []
+    plugin_states = input.plugin_states
+    plugin_kv = export_plugin_kv input.include_secrets input.plugin_kv
   }
   match Ffi.encode_export_bundle payload with
   | Err message -> Http.error_response 500 message
   | Ok bundle ->
-    Http.json_response 200 ExportBody.schema ({ bundle = bundle; roles_count = List.length roles })
+    Http.json_response
+      200
+      ExportBody.schema
+      ({ bundle = bundle; roles_count = List.length input.roles })
 
 handle_export : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle_export daemon request =
@@ -37,21 +58,49 @@ let handle_export daemon request =
   | "GET" ->
     let params = Http.pairs request.query_pairs
     let include_secrets = Option.with_default "0" (Http.param "include_secrets" params) == "1"
-    let loaded =
-      Ffi.list_roles daemon
-      |> Result.bind (fun roles -> Ffi.list_settings daemon |> Result.map (roles, _))
+    let loaded = do {
+      roles <- Ffi.list_roles daemon
+      hooks <- Ffi.list_hooks daemon
+      flat <- Ffi.list_settings daemon
+      plugin_states <- Ffi.list_plugin_states daemon
+      plugin_kv <- Ffi.list_all_plugin_kv daemon
+      Ok (roles, hooks, flat, plugin_states, plugin_kv)
+    }
     match loaded with
     | Err message -> Http.error_response 500 message
-    | Ok (roles, flat) -> encode_bundle roles (Http.pairs flat) include_secrets
+    | Ok (roles, hooks, flat, plugin_states, plugin_kv) ->
+      encode_bundle {
+        roles = roles
+        hooks = hooks
+        settings = Http.pairs flat
+        plugin_states = plugin_states
+        plugin_kv = plugin_kv
+        include_secrets = include_secrets
+      }
   | _ -> Http.method_not_allowed
 
 optional_setting : Ffi.Daemon -> String -> String -> List (Result String Unit)
 let optional_setting daemon key value =
   if value == "" then [] else [Ffi.set_setting daemon key value]
 
-apply_import : Ffi.Daemon -> Ffi.ImportedConfig -> Unit
+apply_plugin_state : Ffi.Daemon -> Ffi.PluginStateData -> Result String Unit
+let apply_plugin_state daemon state =
+  match Ffi.set_plugin_enabled daemon state.plugin_id state.enabled with
+  | Err message -> Err message
+  | Ok _ ->
+    if state.enabled then
+      Ok ()
+    else
+      let _ = Ffi.stop_plugin_process daemon state.plugin_id
+      Ok ()
+
+set_plugin_kv : Ffi.Daemon -> Ffi.PluginKvData -> Result String Unit
+let set_plugin_kv = (Ffi.set_plugin_kv_at _1 _2.plugin_id _2.key _2.value _2.updated_at)
+
+apply_import : Ffi.Daemon -> Ffi.ImportedConfig -> Result String Unit
 let apply_import daemon config =
   let roles = List.map (Ffi.upsert_role daemon) config.roles
+  let hooks = List.map (Ffi.upsert_hook daemon) config.hooks
   let model =
     List.append
       (optional_setting daemon "default_chat_model" config.default_model)
@@ -61,8 +110,23 @@ let apply_import daemon config =
     List.append (Http.pairs config.settings) (Http.pairs config.secrets)
     |> List.filter (fun (key, _) -> key != "terminal_config")
     |> List.map (fun (key, value) -> Ffi.set_setting daemon key value)
-  let _ = Result.all (List.concat [roles, model, theme, settings])
-  ()
+  let plugin_states = List.map (apply_plugin_state daemon) config.plugin_states
+  let plugin_kv = List.map (set_plugin_kv daemon) config.plugin_kv
+  let writes = List.concat [roles, hooks, model, theme, settings, plugin_states, plugin_kv]
+  Result.all writes |> Result.map (fun _ -> ())
+
+import_bundle : Ffi.Daemon -> String -> Option Contract.HttpResponse
+let import_bundle daemon bundle =
+  match Ffi.decode_import_bundle bundle with
+  | Err message -> Http.error_response 400 message
+  | Ok config ->
+    match apply_import daemon config with
+    | Err message -> Http.error_response 500 message
+    | Ok _ ->
+      Http.json_response
+        200
+        ImportBody.schema
+        ({ imported_roles = List.length config.roles; theme = config.theme })
 
 handle_import : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle_import daemon request =
@@ -76,12 +140,5 @@ let handle_import daemon request =
       if String.starts_with "cath1_" bundle |> not then
         Http.error_response 400 "bundle must start with cath1_"
       else
-        match Ffi.decode_import_bundle bundle with
-        | Err message -> Http.error_response 400 message
-        | Ok config ->
-          let _ = apply_import daemon config
-          Http.json_response
-            200
-            ImportBody.schema
-            ({ imported_roles = List.length config.roles; theme = config.theme })
+        import_bundle daemon bundle
   | _ -> Http.method_not_allowed

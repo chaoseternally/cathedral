@@ -360,3 +360,134 @@ type alias HttpResponse = {
   cache_control : String
   body : String
 }
+
+/// Lifecycle events an external command hook can subscribe to.
+untagged type HookEventKind =
+  | BeforeAgentStart = "before_agent_start"
+  | Context = "context"
+  | ToolCall = "tool_call"
+  | ToolResult = "tool_result"
+  | SessionBeforeCompact = "session_before_compact"
+  | TurnEnd = "turn_end"
+  deriving Eq, Ord, Show, Schema
+
+/// What a hook told the agent to do with the current payload.
+untagged type HookAction = Continue = "continue" | Mutate = "mutate" | Block = "block"
+  deriving Eq, Ord, Show, Schema
+
+/// Behaviour when a hook fails, times out or answers garbage.
+untagged type HookFailPolicy = FailOpen = "open" | FailClosed = "closed"
+  deriving Eq, Ord, Show, Schema
+
+/// One hook rule: global rows live in SQLite, project rows in
+/// `<workspace>/.cathedral/hooks.json`. `source` is `global` or `project`.
+type alias HookRule = {
+  id : String
+  name : String
+  event : String
+  match_tool : List String
+  command : List String
+  timeout_ms : Int
+  fail_policy : String
+  enabled : Bool
+  priority : Int
+  source : String
+} deriving Schema
+
+/// The decision a command hook returned for one event payload.
+type alias HookDecision = {
+  action : HookAction
+  reason : Option String
+  patch_json : Option String
+} deriving Schema
+
+/// One line of the hook execution journal shown in Settings.
+type alias HookExecutionLog = {
+  id : String
+  hook_id : String
+  hook_name : String
+  event : String
+  tool : String
+  action : String
+  duration_ms : Int
+  exit_code : Int
+  error_text : String
+  created_at : String
+} deriving Schema
+
+/// The `contributes.ui` block of plugin.json. Paths are relative to the
+/// plugin directory; the daemon serves them under /api/plugins/<id>/ui/.
+type alias PluginManifestUi = {
+  entry : Option String
+  styles : List String
+  shell_override : Bool
+} deriving Schema
+
+/// One core port binding declared by the plugin's `contributes.core.ports`.
+/// `mode` is `wrap` or `override`; `tool_name` is `tool:<name>` for a named
+/// tools override and `None` for a port-wide binding.
+type alias PluginPortBinding = {
+  port : String
+  mode : String
+  priority : Int
+  tool_name : Option String
+} deriving Schema
+
+/// One inspected context block injected by the context_builder port. It is
+/// display data for the Context inspector and prompt input, never markup.
+type alias PluginContextBlock = {
+  id : String
+  title : String
+  content : String
+  source : String
+} deriving Schema
+
+/// Two or more enabled adapters competing for one override target.
+type alias PluginPortConflict = {
+  port : String
+  winner_id : String
+  plugin_ids : List String
+} deriving Schema
+
+/// A tool a core plugin contributes. The effect is enforced by PolicyLayer.
+type alias PluginToolDef = {
+  plugin_id : String
+  name : String
+  description : String
+  effect : String
+  parameters_json : String
+} deriving Schema
+
+/// One discovered plugin, shaped for the Settings list and the UI loader.
+/// `source` is `project` or `global`; assets are only served for records that
+/// exist on disk. A discovery/validation failure keeps `enabled = false` and
+/// carries the reason in `error`.
+type alias PluginInfo = {
+  id : String
+  name : String
+  version : String
+  description : String
+  api_version : Int
+  source : String
+  enabled : Bool
+  capabilities : List String
+  entry_url : Option String
+  style_urls : List String
+  theme_urls : List String
+  shell_override : Bool
+  prompts_dir : Option String
+  error_text : Option String
+  has_core : Bool
+  core_status : String
+  core_ports : List PluginPortBinding
+} deriving Schema
+
+/// One Markdown prompt template (`/name` command). `source` is `project`,
+/// `global` or `plugin:<id>`; first name wins in that order.
+type alias PromptTemplate = {
+  name : String
+  description : String
+  content : String
+  source : String
+  path : String
+} deriving Schema

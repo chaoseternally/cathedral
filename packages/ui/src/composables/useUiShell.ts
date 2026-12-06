@@ -28,7 +28,7 @@ export function useUiShell(deps: UiShellDeps) {
   const theme = ref<AppTheme>(loadStoredTheme());
   const leftOpen = ref(true);
   const leftWidth = ref(245);
-  const leftTab = ref<'chats' | 'files' | 'git' | 'jobs'>('chats');
+  const leftTab = ref<string>('chats');
   const sidebarResizing = ref(false);
 
   const gridCols = computed(() =>
@@ -46,7 +46,7 @@ export function useUiShell(deps: UiShellDeps) {
     }
   }
 
-  function toggleLeft(tab: 'chats' | 'files' | 'git' | 'jobs') {
+  function toggleLeft(tab: string) {
     if (leftOpen.value && leftTab.value === tab) {
       leftOpen.value = false;
     } else {

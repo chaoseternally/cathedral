@@ -164,6 +164,15 @@ function fail(msg, extra) {
 echo "Verifying project file and Git endpoints..."
 node tests/smoke/git.mjs "$HOST"
 
+echo "Verifying lifecycle hooks (CRUD, tool_call block, journal, export/import)..."
+node tests/smoke/hooks.mjs "$HOST"
+
+echo "Verifying UI plugins and prompt templates..."
+node tests/smoke/plugins.mjs "$BIN"
+
+echo "Verifying core plugin runtime (stdio-jsonrpc, ports, kv, export)..."
+node tests/smoke/plugins-core.mjs "$BIN"
+
 echo "Verifying PTY terminal lifecycle..."
 node tests/smoke/terminal.mjs "$HOST"
 

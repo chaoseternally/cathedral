@@ -1,8 +1,15 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import { useWorkspace } from '../context';
+import { usePluginHost } from '../plugins/context';
 
 const workspace = useWorkspace();
+const pluginHost = usePluginHost();
 const { leftOpen, leftTab, toggleLeft, gitChangeCount, openSettings } = workspace;
+
+const extraItems = computed(() =>
+  [...pluginHost.activityItems.value].sort((a, b) => a.order - b.order || a.seq - b.seq),
+);
 </script>
 
 <template>
@@ -56,6 +63,18 @@ const { leftOpen, leftTab, toggleLeft, gitChangeCount, openSettings } = workspac
           <circle cx="12" cy="12" r="9" />
           <polyline points="12 7 12 12 15 14" />
         </svg>
+      </button>
+      <button
+        v-for="item in extraItems"
+        :key="item.value.id"
+        type="button"
+        class="act-btn"
+        :class="{ active: leftOpen && leftTab === item.value.id }"
+        :title="item.value.title"
+        @click="toggleLeft(item.value.id)"
+      >
+        <component :is="item.value.icon" v-if="item.value.icon" class="ico" />
+        <span v-else class="mono">{{ item.value.title.slice(0, 1) }}</span>
       </button>
     </div>
     <div class="act-group">

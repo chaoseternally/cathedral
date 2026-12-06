@@ -1,13 +1,17 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useWorkspace } from '../context';
+import { usePluginHost } from '../plugins/context';
 import type { TabItem } from '../layout';
-import { CodeViewer, ContextPane, DiffReview } from '../lazy';
-import ChatPane from './ChatPane.vue';
+import { CodeViewer, ContextPane } from '../lazy';
 import TerminalSlot from './TerminalSlot.vue';
 
 const props = defineProps<{ tab: TabItem }>();
 const workspace = useWorkspace();
+const pluginHost = usePluginHost();
+const chatPaneComponent = computed(() => pluginHost.resolveComponent('builtin:chat-pane'));
+const diffViewComponent = computed(() => pluginHost.resolveComponent('builtin:diff-view'));
+const customTabComponent = computed(() => pluginHost.resolveTabType(props.tab.kind));
 const {
   fileViews,
   fileLoading,
@@ -35,11 +39,16 @@ const projectId = computed(() => activeProject.value?.id || '');
 </script>
 
 <template>
-  <ChatPane v-if="tab.kind === 'chat' && tab.sessionId" :session-id="tab.sessionId" />
+  <component
+    :is="chatPaneComponent"
+    v-if="tab.kind === 'chat' && tab.sessionId"
+    :session-id="tab.sessionId"
+  />
 
   <ContextPane v-else-if="tab.kind === 'context' && tab.sessionId" :session-id="tab.sessionId" />
 
-  <DiffReview
+  <component
+    :is="diffViewComponent"
     v-else-if="tab.kind === 'diff'"
     :files="diff"
     :loading="diffIsLoading"
@@ -58,7 +67,8 @@ const projectId = computed(() => activeProject.value?.id || '');
     @send-comments="workspace.sendDiffComments"
   />
 
-  <DiffReview
+  <component
+    :is="diffViewComponent"
     v-else-if="tab.kind === 'full-diff'"
     :files="fullDiffFiles"
     :loading="fullDiffLoading"
@@ -87,4 +97,6 @@ const projectId = computed(() => activeProject.value?.id || '');
   />
 
   <TerminalSlot v-else-if="tab.kind === 'terminal'" :tab-id="tab.id" />
+
+  <component v-else-if="customTabComponent" :is="customTabComponent" :tab="tab" />
 </template>

@@ -1,0 +1,76 @@
+/// Shared core-runtime gate: a plugin process is configured only for an
+/// enabled plugin whose manifest and core block are valid, then one JSON-RPC
+/// method is called. HTTP response validation stays in the API module.
+module Cathedral.Core.PluginRuntime exposing (call, call_cached, session_project)
+
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Plugins as Plugins
+
+/// The project a session belongs to, when its workspace is the registered
+/// root of a project. Any other hint (name, absent root) keeps the empty
+/// default so the caller falls back to the daemon workspace.
+session_project : Ffi.Daemon -> String -> String
+let session_project daemon session_id =
+  match Ffi.get_session daemon session_id with
+  | Err _ -> ""
+  | Ok session ->
+    let hint = String.trim session.workspace
+    if hint == "" then
+      ""
+    else
+      let normalized = Ffi.normalize_path hint
+      Ffi.list_projects daemon
+      |> Result.with_default []
+      |> List.find (_1.id == hint || Ffi.normalize_path _1.root_path == normalized)
+      |> Option.map .id
+      |> Option.with_default ""
+
+runtime_error : Plugins.PluginRecord -> Option String
+let runtime_error record =
+  if Option.is_some record.info.error_text then
+    Some "plugin is invalid"
+  else if record.info.enabled |> not then
+    Some "plugin is disabled"
+  else if Option.is_none record.core then
+    Some "plugin has no core runtime"
+  else
+    None
+
+call : Ffi.Daemon -> String -> Plugins.PluginRecord -> String -> String -> Result String String
+let call daemon project_id record method params =
+  match record.core with
+  | Some core ->
+    match runtime_error record with
+    | Some message -> Err message
+    | None ->
+      let _ =
+        Ffi.plugin_rpc_configure
+          daemon
+          project_id
+          record.info.id
+          record.root
+          core.command
+          core.timeout_ms
+          record.info.capabilities
+      Ffi.plugin_rpc_call daemon project_id record.info.id method params
+  | None -> Err "plugin has no core runtime"
+
+call_cached :
+  Ffi.Daemon -> String -> Plugins.PluginRecord -> String -> String -> Result String String
+let call_cached daemon project_id record method params =
+  match record.core with
+  | Some core ->
+    match runtime_error record with
+    | Some message -> Err message
+    | None ->
+      let _ =
+        Ffi.plugin_rpc_configure
+          daemon
+          project_id
+          record.info.id
+          record.root
+          core.command
+          core.timeout_ms
+          record.info.capabilities
+      Ffi.plugin_rpc_call_cached daemon project_id record.info.id method params
+  | None -> Err "plugin has no core runtime"

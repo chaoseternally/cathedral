@@ -22,6 +22,7 @@ module Cathedral.Core.Http exposing (
   query_param,
   field,
   decode,
+  encode_json,
 )
 
 import Bytes
@@ -143,6 +144,10 @@ let decode schema raw =
   Json.parse raw
   |> Result.bind (Codec.decode_result (Codec.json schema))
   |> Result.to_option
+
+/// Canonical JSON for a value, or `null` when the value cannot be encoded.
+encode_json : Schema a -> a -> String
+let encode_json = encode
 
 /// The flat `[key, value, key, value, …]` list from `Ffi.json_object`, in one
 /// linear pass over the raw object.

@@ -8,7 +8,7 @@ export interface WorkspaceLayout {
   activePaneId: string;
   leftOpen: boolean;
   leftWidth: number;
-  leftTab: 'chats' | 'files' | 'git' | 'jobs';
+  leftTab: string;
 }
 
 const TAB_KINDS: Record<string, true> = {
@@ -19,7 +19,6 @@ const TAB_KINDS: Record<string, true> = {
   code: true,
   terminal: true,
 };
-const LEFT_TABS: Record<string, true> = { chats: true, files: true, git: true, jobs: true };
 const MAX_DEPTH = 12;
 
 function isValidTab(value: unknown): value is TabItem {
@@ -104,10 +103,7 @@ export function parseWorkspaceLayout(raw: string): WorkspaceLayout | null {
   const state = parsed as Partial<WorkspaceLayout>;
   if (!isValidNode(state.layout, 0)) return null;
   const layout = dedupeNodeIds(state.layout as LayoutNode);
-  const leftTab =
-    typeof state.leftTab === 'string' && LEFT_TABS[state.leftTab] === true
-      ? (state.leftTab as WorkspaceLayout['leftTab'])
-      : 'chats';
+  const leftTab = typeof state.leftTab === 'string' && state.leftTab ? state.leftTab : 'chats';
   const leftWidth = typeof state.leftWidth === 'number' && state.leftWidth >= 160 && state.leftWidth <= 800 ? Math.round(state.leftWidth) : 245;
   return {
     version: 1,

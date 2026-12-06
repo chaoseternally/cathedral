@@ -384,6 +384,27 @@ func (d *cathedralDaemon) streamOpenAICompatStep(
 	onThinking func(string),
 	onDelta func(string),
 ) (string, string, []openAIToolCall, error) {
+	toolPayload := []map[string]any(nil)
+	if includeTools {
+		toolPayload = builtInOpenAIToolsFor(ctx)
+	}
+	return d.streamOpenAICompatStepWith(
+		ctx, sessionID, provider, baseURL, bearer, model, thinking, msgs, toolPayload, includeTools,
+		onUsage, onThinking, onDelta,
+	)
+}
+
+// streamOpenAICompatStepWith sends an already-resolved provider tool payload.
+func (d *cathedralDaemon) streamOpenAICompatStepWith(
+	ctx context.Context,
+	sessionID, provider, baseURL, bearer, model, thinking string,
+	msgs []openAIChatMsg,
+	toolPayload []map[string]any,
+	includeTools bool,
+	onUsage func(providerUsage),
+	onThinking func(string),
+	onDelta func(string),
+) (string, string, []openAIToolCall, error) {
 	payload := map[string]any{
 		"model":          model,
 		"stream":         true,
@@ -391,7 +412,7 @@ func (d *cathedralDaemon) streamOpenAICompatStep(
 		"messages":       msgs,
 	}
 	if includeTools {
-		payload["tools"] = builtInOpenAIToolsFor(ctx)
+		payload["tools"] = toolPayload
 		payload["tool_choice"] = "auto"
 	}
 	if thinking != "" {
@@ -526,6 +547,35 @@ func (d *cathedralDaemon) streamOpenAICompatStep(
 		toolCalls = append(toolCalls, *tc)
 	}
 	return stepThought.String(), stepContent.String(), toolCalls, nil
+}
+
+// openAIToolsFromSpecs is the thin conversion of Flick-resolved definitions.
+// Provider restrictions stay here: subagent tools are unavailable inside a
+// subagent runtime, exactly like the legacy built-in payload.
+func openAIToolsFromSpecs(ctx context.Context, specs []toolSpec) []map[string]any {
+	tools := make([]map[string]any, 0, len(specs))
+	for _, spec := range specs {
+		name := strings.TrimSpace(spec.Name)
+		if name == "" {
+			continue
+		}
+		if subagentRuntimeOf(ctx) != nil && strings.HasPrefix(name, "subagent_") {
+			continue
+		}
+		parameters := json.RawMessage(`{"type":"object","properties":{}}`)
+		if raw := strings.TrimSpace(spec.ParametersJSON); raw != "" && json.Valid([]byte(raw)) {
+			parameters = json.RawMessage(raw)
+		}
+		tools = append(tools, map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        name,
+				"description": spec.Description,
+				"parameters":  parameters,
+			},
+		})
+	}
+	return tools
 }
 
 func buildOpenAIMessages(systemPrompt string, history []messageRecord) []openAIChatMsg {

@@ -8,11 +8,16 @@ import type {
   GitChange,
   GitDiffResponse,
   GitStatus,
+  HookExecutionLog,
+  HookRule,
   McpServer,
   MessageNode,
   ModelInfo,
   PendingApproval,
+  PluginInfo,
+  PluginPortConflict,
   Project,
+  PromptTemplate,
   ProviderStatus,
   Role,
   Session,
@@ -67,8 +72,11 @@ export const api = {
   deleteRole: (id: string) => jsonFetch<{ deleted: string }>(`/api/roles/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   listSessions: () => jsonFetch<{ sessions: Session[] }>('/api/sessions'),
-  createSession: (title: string) =>
-    jsonFetch<Session>('/api/sessions', { method: 'POST', body: JSON.stringify({ title }) }),
+  createSession: (title: string, workspace = '') =>
+    jsonFetch<Session>('/api/sessions', {
+      method: 'POST',
+      body: JSON.stringify(workspace ? { title, workspace } : { title }),
+    }),
   updateSession: (
     id: string,
     patch: { title?: string; provider?: string; model?: string; thinking?: string },
@@ -145,7 +153,46 @@ export const api = {
       body: JSON.stringify({ allow }),
     }),
 
+  listHooks: (project = '') =>
+    jsonFetch<{ hooks: HookRule[] }>(`/api/hooks${projectQuery(project)}`),
+  saveHook: (hook: {
+    id?: string;
+    name: string;
+    event: string;
+    match_tool: readonly string[];
+    command: readonly string[];
+    timeout_ms: number;
+    fail_policy: string;
+    enabled?: boolean;
+    priority: number;
+  }) => jsonFetch<HookRule>('/api/hooks', { method: 'POST', body: JSON.stringify(hook) }),
+  deleteHook: (id: string) =>
+    jsonFetch<{ deleted: string }>(`/api/hooks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  listHookLogs: (limit = 50) =>
+    jsonFetch<{ logs: HookExecutionLog[] }>(`/api/hooks/logs?limit=${limit}`),
+
   listSkills: () => jsonFetch<{ skills: SkillMeta[] }>('/api/skills'),
+
+  listPlugins: (projectId = '') =>
+    jsonFetch<PluginListResponse>(
+      `/api/plugins${projectId ? '?project_id=' + encodeURIComponent(projectId) : ''}`,
+    ),
+  setPluginEnabled: (id: string, enabled: boolean, projectId = '') =>
+    jsonFetch<PluginInfo>(
+      `/api/plugins/${encodeURIComponent(id)}${projectId ? '?project_id=' + encodeURIComponent(projectId) : ''}`,
+      { method: 'PUT', body: JSON.stringify({ enabled }) },
+    ),
+  listPrompts: (projectId = '') =>
+    jsonFetch<{ prompts: PromptTemplate[] }>(
+      `/api/prompts${projectId ? '?project_id=' + encodeURIComponent(projectId) : ''}`,
+    ),
+  expandPrompt: (name: string, args: string, projectId = '') =>
+    jsonFetch<{ name: string; text: string }>(
+      `/api/prompts/${encodeURIComponent(name)}/expand${
+        projectId ? '?project_id=' + encodeURIComponent(projectId) : ''
+      }`,
+      { method: 'POST', body: JSON.stringify({ args }) },
+    ),
   listMCP: () => jsonFetch<{ servers: McpServer[] }>('/api/mcp'),
   addMCP: (srv: Omit<McpServer, 'id'>) => jsonFetch<McpServer>('/api/mcp', { method: 'POST', body: JSON.stringify(srv) }),
   deleteMCP: (id: string) => jsonFetch<{ deleted: string }>(`/api/mcp/${encodeURIComponent(id)}`, { method: 'DELETE' }),
@@ -241,6 +288,64 @@ export const api = {
     if (!res.ok && res.status !== 404) throw new Error(`${res.status} ${await res.text()}`);
   },
 };
+
+/** `/api/plugins`: discovery plus enabled override conflicts when the daemon reports them. */
+export interface PluginListResponse {
+  plugins: PluginInfo[];
+  /** Absent on older daemons; normalized to `[]` by the loader. */
+  conflicts?: PluginPortConflict[];
+}
+
+/** A path segment that is `.` or `..` is never a valid plugin/project id. */
+function validId(id: string): boolean {
+  return id !== '' && id !== '.' && id !== '..';
+}
+
+/**
+ * Builds a request path for one plugin backend. The daemon proxies
+ * `<base>/api/<path>` to the plugin's own `/api/*` routes: a scoped project
+ * uses `/api/projects/<project>/plugins/<id>/api/...`, the default workspace
+ * keeps `/api/plugins/<id>/api/...`. Leading slashes on `path` are optional
+ * and equivalent. The pathname is validated separately from the query so
+ * dot segments can never rewrite the prefix.
+ */
+export function pluginApiPath(pluginId: string, path: string, projectId = ''): string {
+  if (!validId(pluginId)) throw new Error('plugin id is invalid');
+  if (projectId !== '' && !validId(projectId)) throw new Error('project id is invalid');
+  const queryAt = path.indexOf('?');
+  const rawPath = queryAt === -1 ? path : path.slice(0, queryAt);
+  const query = queryAt === -1 ? '' : path.slice(queryAt);
+  let decodedPath: string;
+  let decodedQuery: string;
+  try {
+    decodedPath = decodeURIComponent(rawPath);
+    decodedQuery = decodeURIComponent(query);
+  } catch {
+    throw new Error('plugin API path is not valid');
+  }
+  if (decodedPath.includes('\\') || decodedPath.includes('\0') || decodedQuery.includes('\\') || decodedQuery.includes('\0')) {
+    throw new Error('plugin API path is not allowed');
+  }
+  const segments = decodedPath.split('/').filter((segment) => segment !== '');
+  if (segments.some((segment) => segment === '.' || segment === '..')) {
+    throw new Error('plugin API path escapes the plugin');
+  }
+  const base = projectId
+    ? `/api/projects/${encodeURIComponent(projectId)}/plugins/${encodeURIComponent(pluginId)}`
+    : `/api/plugins/${encodeURIComponent(pluginId)}`;
+  const suffix = segments.map((segment) => encodeURIComponent(segment)).join('/');
+  return `${base}/api${suffix ? `/${suffix}` : ''}${query}`;
+}
+
+/** Calls a plugin's backend route and returns the raw response for plugin-specific content. */
+export function callPluginApi(
+  pluginId: string,
+  path: string,
+  init?: RequestInit,
+  projectId = '',
+): Promise<Response> {
+  return fetch(pluginApiPath(pluginId, path, projectId), init);
+}
 
 /** Builds `?project=<id>&<extra>` for project-scoped workspace endpoints. */
 function projectQuery(project: string, extra = ''): string {

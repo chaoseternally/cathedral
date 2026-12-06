@@ -1,9 +1,17 @@
 // Workspace pane tree: the data model shared by the persistent layout, the
 // recursive <SplitPane> grid and the project-layout serializer.
 
+export type BuiltinTabKind =
+  | 'chat'
+  | 'context'
+  | 'diff'
+  | 'full-diff'
+  | 'code'
+  | 'terminal';
+
 export interface TabItem {
   id: string;
-  kind: 'chat' | 'context' | 'diff' | 'full-diff' | 'code' | 'terminal';
+  kind: BuiltinTabKind | (string & {});
   title: string;
   sessionId?: string;
   filePath?: string;

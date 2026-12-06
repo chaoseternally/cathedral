@@ -1,0 +1,167 @@
+module PluginsTest
+
+import Cathedral.Core.Plugins as Plugins
+import Test exposing (expect, to)
+
+manifest_json : String
+let manifest_json =
+  "{\"id\":\"demo-ui\",\"name\":\"Demo UI\",\"version\":\"0.1.0\",\"api_version\":1,\"capabilities\":[\"ui_slot\"],\"contributes\":{\"prompts_dir\":\"./prompts\",\"themes\":[\"./themes/paper.css\"],\"ui\":{\"entry\":\"./ui/entry.js\",\"styles\":[\"./ui/style.css\"],\"shell_override\":true}}}"
+
+suite "Cathedral.Core.Plugins" {
+  test "parses a valid manifest and keeps relative assets" {
+    let manifest = Plugins.parse_manifest "fallback" manifest_json
+    expect (manifest.id) |> to.equal "demo-ui"
+    expect (manifest.name) |> to.equal "Demo UI"
+    expect (manifest.api_version) |> to.equal 1
+    expect (Option.with_default "" manifest.entry) |> to.equal "ui/entry.js"
+    expect (List.length manifest.styles) |> to.equal 1
+    expect (List.length manifest.themes) |> to.equal 1
+    expect (manifest.shell_override) |> to.equal true
+    expect (Option.is_none manifest.error_text) |> to.equal true
+    expect (Option.is_none manifest.core) |> to.equal true
+    let info = Plugins.manifest_info "" "global" manifest false
+    expect info.has_core |> to.equal false
+    expect info.core_status |> to.equal "none"
+    expect (List.length info.core_ports) |> to.equal 0
+  }
+
+  test "asset URLs keep the project scope in the path" {
+    let manifest = Plugins.parse_manifest "fallback" manifest_json
+    let scoped = Plugins.manifest_info "prj_demo" "project" manifest false
+    expect (Option.with_default "" scoped.entry_url)
+    |> to.equal "/api/projects/prj_demo/plugins/demo-ui/ui/entry.js"
+    expect (List.head scoped.style_urls |> Option.with_default "")
+    |> to.equal "/api/projects/prj_demo/plugins/demo-ui/ui/style.css"
+    expect (List.head scoped.theme_urls |> Option.with_default "")
+    |> to.equal "/api/projects/prj_demo/plugins/demo-ui/assets/themes/paper.css"
+    let default_project = Plugins.manifest_info "" "global" manifest false
+    expect (Option.with_default "" default_project.entry_url)
+    |> to.equal "/api/plugins/demo-ui/ui/entry.js"
+  }
+
+  test "rejects an unsupported api_version" {
+    let raw = "{\"id\":\"demo\",\"api_version\":2}"
+    let manifest = Plugins.parse_manifest "fallback" raw
+    expect (Option.is_some manifest.error_text) |> to.equal true
+  }
+
+  test "rejects an invalid plugin id" {
+    let raw = "{\"id\":\"Bad Id\",\"api_version\":1}"
+    let manifest = Plugins.parse_manifest "fallback" raw
+    expect (Option.is_some manifest.error_text) |> to.equal true
+  }
+
+  test "validates relative asset paths" {
+    expect (Plugins.validate_relative_path "ui/entry.js" |> Result.is_ok) |> to.equal true
+    expect (Plugins.validate_relative_path "../etc/passwd" |> Result.is_err) |> to.equal true
+    expect (Plugins.validate_relative_path "/etc/passwd" |> Result.is_err) |> to.equal true
+    expect (Plugins.validate_relative_path "ui//entry.js" |> Result.is_err) |> to.equal true
+    expect (Plugins.validate_relative_path "ui/../entry.js" |> Result.is_err) |> to.equal true
+    expect (Plugins.validate_relative_path "" |> Result.is_err) |> to.equal true
+  }
+
+  test "parses valid core metadata with defaults and targets" {
+    let raw =
+      "{\"id\":\"core-demo\",\"api_version\":1,\"capabilities\":[\"core_override\"],\"contributes\":{\"core\":{\"transport\":\"stdio-jsonrpc\",\"command\":[\"./bin/plugin-core\"],\"ports\":[{\"port\":\"compactor\",\"mode\":\"override\",\"priority\":100},{\"port\":\"tools\",\"mode\":\"override\",\"priority\":5,\"tool_name\":\"edit\"}]}}}"
+    let manifest = Plugins.parse_manifest "fallback" raw
+    expect (Option.is_none manifest.error_text) |> to.equal true
+    expect (Option.map .transport manifest.core |> Option.with_default "")
+    |> to.equal "stdio-jsonrpc"
+    expect (Option.map .timeout_ms manifest.core |> Option.with_default 0) |> to.equal 15000
+    let ports = Option.map .ports manifest.core |> Option.with_default []
+    expect (List.length ports) |> to.equal 2
+    expect (List.head ports |> Option.map .priority) |> to.equal (Some 100)
+    let targeted = List.head (List.tail ports |> Option.with_default [])
+    expect (targeted |> Option.map .tool_name |> Option.with_default None)
+    |> to.equal (Some "edit")
+    let info = Plugins.manifest_info "" "global" manifest true
+    expect info.has_core |> to.equal true
+    expect info.core_status |> to.equal "stopped"
+    expect (List.length info.core_ports) |> to.equal 2
+    expect info.enabled |> to.equal true
+  }
+
+  test "core priority defaults to zero and timeout defaults when zero" {
+    let raw =
+      "{\"id\":\"core-demo\",\"api_version\":1,\"capabilities\":[\"core_override\"],\"contributes\":{\"core\":{\"transport\":\"stdio-jsonrpc\",\"command\":[\"python3\",\"plugin.py\"],\"timeout_ms\":0,\"ports\":[{\"port\":\"policy\",\"mode\":\"override\"}]}}}"
+    let manifest = Plugins.parse_manifest "fallback" raw
+    expect (Option.is_none manifest.error_text) |> to.equal true
+    expect (Option.map .timeout_ms manifest.core |> Option.with_default 0) |> to.equal 15000
+    let port = Option.map .ports manifest.core |> Option.with_default [] |> List.head
+    expect (port |> Option.map .priority) |> to.equal (Some 0)
+    expect (port |> Option.map .tool_name |> Option.with_default (Some "x")) |> to.equal None
+  }
+
+  test "malformed core metadata is disabled with an error" {
+    let invalid = [
+      "{\"id\":\"a\",\"api_version\":1,\"capabilities\":[\"core_override\"],\"contributes\":{\"core\":{\"transport\":\"http\",\"command\":[\"x\"]}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"capabilities\":[\"core_override\"],\"contributes\":{\"core\":{\"transport\":\"stdio-jsonrpc\",\"command\":[]}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"capabilities\":[\"core_override\"],\"contributes\":{\"core\":{\"transport\":\"stdio-jsonrpc\",\"command\":[\"../escape\"]}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"capabilities\":[\"core_override\"],\"contributes\":{\"core\":{\"transport\":\"stdio-jsonrpc\",\"command\":[\"x\"],\"ports\":[{\"port\":\"unknown\",\"mode\":\"override\"}]}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"capabilities\":[\"core_override\"],\"contributes\":{\"core\":{\"transport\":\"stdio-jsonrpc\",\"command\":[\"x\"],\"ports\":[{\"port\":\"compactor\",\"mode\":\"wrap\"}]}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"capabilities\":[],\"contributes\":{\"core\":{\"transport\":\"stdio-jsonrpc\",\"command\":[\"x\"],\"ports\":[{\"port\":\"policy\",\"mode\":\"override\"}]}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"capabilities\":[\"core_override\"],\"contributes\":{\"core\":{\"transport\":\"stdio-jsonrpc\",\"command\":[\"x\"],\"ports\":[{\"port\":\"policy\",\"mode\":\"override\",\"tool_name\":\"edit\"}]}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"capabilities\":[\"core_override\"],\"contributes\":{\"core\":{\"transport\":\"stdio-jsonrpc\",\"command\":[\"x\"],\"ports\":{}}}}",
+    ]
+    let parsed = List.map (Plugins.parse_manifest "fallback") invalid
+    expect (List.all (Option.is_some _.error_text) parsed) |> to.equal true
+    expect
+      (List.all
+        (fun manifest -> Plugins.manifest_info "" "global" manifest true |> .enabled |> not)
+        parsed)
+    |> to.equal true
+  }
+
+  test "first discovered id wins, so project beats global" {
+    let project = {
+      info = {
+        id = "demo"
+        name = "Project"
+        version = "1"
+        description = ""
+        api_version = 1
+        source = "project"
+        enabled = false
+        capabilities = []
+        entry_url = None
+        style_urls = []
+        theme_urls = []
+        shell_override = false
+        prompts_dir = None
+        error_text = None
+        has_core = false
+        core_status = "none"
+        core_ports = []
+      }
+      root = "/project/demo"
+      core = None
+    }
+    let global = {
+      info = {
+        id = "demo"
+        name = "Global"
+        version = "1"
+        description = ""
+        api_version = 1
+        source = "global"
+        enabled = false
+        capabilities = []
+        entry_url = None
+        style_urls = []
+        theme_urls = []
+        shell_override = false
+        prompts_dir = None
+        error_text = None
+        has_core = false
+        core_status = "none"
+        core_ports = []
+      }
+      root = "/global/demo"
+      core = None
+    }
+    let found = Plugins.add_record (Plugins.add_record { records = []; seen = [] } project) global
+    expect (List.length found.records) |> to.equal 1
+    expect (List.head found.records |> Option.map .info.source |> Option.with_default "")
+    |> to.equal "project"
+  }
+}

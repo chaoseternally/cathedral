@@ -1,0 +1,386 @@
+// Single UI extension registry. Built-in components are default registrations
+// (`priority = 0`); a plugin override wins by priority, then registration
+// order. Components are markRaw'ed so Vue never deep-proxies them.
+
+import {
+  computed,
+  defineComponent,
+  h,
+  markRaw,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  ref,
+  shallowRef,
+  watch,
+  type Component,
+  type ComputedRef,
+  type Ref,
+  type ShallowRef,
+} from 'vue';
+import type { WorkspaceContext } from '../context';
+import type { WsEvent } from '../types';
+import type {
+  ActivityItemContribution,
+  BuiltinComponentId,
+  CathedralUiApi,
+  ComponentRegistration,
+  ComposerActionContribution,
+  Disposer,
+  KeybindingContribution,
+  MessageRendererContribution,
+  OverrideConflict,
+  PluginEvent,
+  PluginVue,
+  SettingsSectionContribution,
+  SidebarPanelContribution,
+  SlashCommandContribution,
+  SlotEntry,
+  TabTypeContribution,
+  ToolRendererContribution,
+  TopbarWidgetContribution,
+} from './types';
+
+interface KeybindingEntry extends KeybindingContribution {
+  pluginId: string;
+  seq: number;
+}
+
+interface EventListener {
+  projectId: string;
+  event: string;
+  handler: (payload: PluginEvent) => void;
+}
+
+type KeyEvent = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>;
+
+/** Exact modifier matching: a binding that omits a modifier requires it up. */
+export function matchesKeybinding(event: KeyEvent, binding: KeybindingContribution): boolean {
+  return (
+    event.key.toLowerCase() === binding.key.toLowerCase() &&
+    event.ctrlKey === Boolean(binding.ctrl) &&
+    event.metaKey === Boolean(binding.meta) &&
+    event.altKey === Boolean(binding.alt) &&
+    event.shiftKey === Boolean(binding.shift)
+  );
+}
+
+export function isEditableTarget(target: EventTarget | null): boolean {
+  const element = target as HTMLElement | null;
+  if (!element || typeof element.tagName !== 'string') return false;
+  const tag = element.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || element.isContentEditable;
+}
+
+/** Transport for `CathedralUiApi.callBackend`, bound to one activation identity. */
+export type PluginBackend = (
+  pluginId: string,
+  projectId: string,
+  path: string,
+  init?: RequestInit,
+) => Promise<Response>;
+
+export interface PluginHost {
+  pluginsVersion: Ref<number>;
+  activityItems: ShallowRef<SlotEntry<ActivityItemContribution>[]>;
+  sidebarPanels: ShallowRef<SlotEntry<SidebarPanelContribution>[]>;
+  composerActions: ShallowRef<SlotEntry<ComposerActionContribution>[]>;
+  slashCommands: ShallowRef<SlotEntry<SlashCommandContribution>[]>;
+  topbarWidgets: ShallowRef<SlotEntry<TopbarWidgetContribution>[]>;
+  settingsSections: ShallowRef<SlotEntry<SettingsSectionContribution>[]>;
+  overrideConflicts: ComputedRef<OverrideConflict[]>;
+  pluginIds: ComputedRef<string[]>;
+  /** Routes a `plugin:<id>:<event>` WS frame to matching plugin listeners. */
+  dispatchPluginEvent(event: WsEvent): void;
+  registerBuiltinComponent(id: BuiltinComponentId, component: Component): Disposer;
+  resolveComponent(id: string): Component | undefined;
+  resolveTabType(kind: string): Component | undefined;
+  resolveToolRenderer(tool: string): Component | undefined;
+  resolveMessageRenderer(kind: string): Component | undefined;
+  createApi(pluginId: string, projectId?: string): CathedralUiApi;
+  deactivatePlugin(pluginId: string): void;
+  bumpPlugins(): void;
+  dispose(): void;
+}
+
+const vue: PluginVue = {
+  h,
+  defineComponent,
+  ref,
+  shallowRef,
+  computed,
+  watch,
+  onMounted,
+  onUnmounted,
+  markRaw,
+  nextTick,
+};
+
+export function createPluginHost(
+  workspace: WorkspaceContext,
+  backend?: PluginBackend,
+): PluginHost {
+  let seq = 0;
+  const components = shallowRef<ComponentRegistration[]>([]);
+  const activityItems = shallowRef<SlotEntry<ActivityItemContribution>[]>([]);
+  const sidebarPanels = shallowRef<SlotEntry<SidebarPanelContribution>[]>([]);
+  const composerActions = shallowRef<SlotEntry<ComposerActionContribution>[]>([]);
+  const slashCommands = shallowRef<SlotEntry<SlashCommandContribution>[]>([]);
+  const topbarWidgets = shallowRef<SlotEntry<TopbarWidgetContribution>[]>([]);
+  const settingsSections = shallowRef<SlotEntry<SettingsSectionContribution>[]>([]);
+  const tabTypes = shallowRef<{ pluginId: string; value: TabTypeContribution; seq: number }[]>([]);
+  const toolRenderers = shallowRef<
+    { pluginId: string; value: ToolRendererContribution; seq: number }[]
+  >([]);
+  const messageRenderers = shallowRef<
+    { pluginId: string; value: MessageRendererContribution; seq: number }[]
+  >([]);
+  const bindings = shallowRef<KeybindingEntry[]>([]);
+  const pluginsVersion = ref(0);
+  const disposers = new Map<string, Set<Disposer>>();
+  const listeners = new Map<string, Set<EventListener>>();
+
+  function track(pluginId: string, remove: () => void): Disposer {
+    let done = false;
+    const dispose = () => {
+      if (done) return;
+      done = true;
+      remove();
+      disposers.get(pluginId)?.delete(dispose);
+    };
+    const set = disposers.get(pluginId) ?? new Set<Disposer>();
+    set.add(dispose);
+    disposers.set(pluginId, set);
+    return dispose;
+  }
+
+  function addSlot<T>(
+    target: ShallowRef<SlotEntry<T>[]>,
+    pluginId: string,
+    value: T,
+    order = 0,
+  ): Disposer {
+    const entry: SlotEntry<T> = { pluginId, value, order, seq: ++seq };
+    target.value = [...target.value, entry];
+    return track(pluginId, () => {
+      target.value = target.value.filter((item) => item !== entry);
+    });
+  }
+
+  function onKeydown(event: KeyboardEvent) {
+    if (event.defaultPrevented) return;
+    const editable = isEditableTarget(event.target);
+    for (const binding of bindings.value) {
+      if (editable && !binding.allowInEditable) continue;
+      if (!matchesKeybinding(event, binding)) continue;
+      event.preventDefault();
+      binding.run(event);
+      return;
+    }
+  }
+  if (typeof window !== 'undefined') window.addEventListener('keydown', onKeydown);
+
+  function registerComponent(
+    id: string,
+    pluginId: string,
+    component: Component,
+    priority: number,
+  ): Disposer {
+    const entry: ComponentRegistration = {
+      id,
+      pluginId,
+      component: markRaw(component),
+      priority,
+      seq: ++seq,
+    };
+    components.value = [...components.value, entry];
+    return track(pluginId, () => {
+      components.value = components.value.filter((item) => item !== entry);
+    });
+  }
+
+  function resolveComponent(id: string): Component | undefined {
+    let best: ComponentRegistration | undefined;
+    for (const entry of components.value) {
+      if (entry.id !== id) continue;
+      if (!best || entry.priority > best.priority || (entry.priority === best.priority && entry.seq > best.seq)) {
+        best = entry;
+      }
+    }
+    return best?.component;
+  }
+
+  function lastBy<T>(
+    source: ShallowRef<{ pluginId: string; value: T; seq: number }[]>,
+    matches: (value: T) => boolean,
+  ): T | undefined {
+    let best: { value: T; seq: number } | undefined;
+    for (const entry of source.value) {
+      if (!matches(entry.value)) continue;
+      if (!best || entry.seq > best.seq) best = entry;
+    }
+    return best?.value;
+  }
+
+  const overrideConflicts = computed<OverrideConflict[]>(() => {
+    const byId = new Map<string, Set<string>>();
+    for (const entry of components.value) {
+      if (entry.pluginId === 'builtin') continue;
+      const set = byId.get(entry.id) ?? new Set<string>();
+      set.add(entry.pluginId);
+      byId.set(entry.id, set);
+    }
+    return [...byId.entries()]
+      .filter(([, ids]) => ids.size >= 2)
+      .map(([id, ids]) => ({ id: id as BuiltinComponentId, plugin_ids: [...ids].sort() }));
+  });
+
+  const pluginIds = computed(() => [...new Set([...disposers.keys()])].sort());
+
+  function dispatchPluginEvent(event: WsEvent): void {
+    const type = event.type;
+    if (!type.startsWith('plugin:')) return;
+    const rest = type.slice('plugin:'.length);
+    const split = rest.indexOf(':');
+    if (split <= 0 || split === rest.length - 1) return;
+    const pluginId = rest.slice(0, split);
+    const name = rest.slice(split + 1);
+    if (typeof event.plugin_id === 'string' && event.plugin_id && event.plugin_id !== pluginId) return;
+    const projectId = typeof event.project_id === 'string' ? event.project_id : '';
+    const set = listeners.get(pluginId);
+    if (!set) return;
+    const payload: PluginEvent = {
+      type,
+      plugin_id: pluginId,
+      project_id: projectId,
+      data: event.data,
+    };
+    for (const listener of set) {
+      if (listener.event !== name || listener.projectId !== projectId) continue;
+      try {
+        listener.handler(payload);
+      } catch {
+        // One failing handler must not break the shared event feed.
+      }
+    }
+  }
+
+  function onPluginEvent<T>(
+    pluginId: string,
+    projectId: string,
+    event: string,
+    handler: (payload: PluginEvent<T>) => void,
+  ): Disposer {
+    const listener: EventListener = {
+      projectId,
+      event,
+      handler: handler as (payload: PluginEvent) => void,
+    };
+    const set = listeners.get(pluginId) ?? new Set<EventListener>();
+    set.add(listener);
+    listeners.set(pluginId, set);
+    return track(pluginId, () => {
+      const current = listeners.get(pluginId);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) listeners.delete(pluginId);
+    });
+  }
+
+  const apiFor = (pluginId: string, projectId = ''): CathedralUiApi => ({
+    pluginId,
+    projectId,
+    workspace,
+    vue,
+    pluginsVersion,
+    callBackend: (path, init) =>
+      backend
+        ? backend(pluginId, projectId, path, init)
+        : Promise.reject(new Error('plugin backend transport is not configured')),
+    onEvent: (event, handler) => onPluginEvent(pluginId, projectId, event, handler),
+    registerActivityItem: (item) =>
+      addSlot(activityItems, pluginId, { ...item, icon: item.icon ? markRaw(item.icon) : undefined }, item.order),
+    registerSidebarPanel: (panel) =>
+      addSlot(sidebarPanels, pluginId, { ...panel, component: markRaw(panel.component) }, panel.order),
+    registerTabType: (tab) => {
+      const entry = { pluginId, value: { kind: tab.kind, component: markRaw(tab.component) }, seq: ++seq };
+      tabTypes.value = [...tabTypes.value, entry];
+      return track(pluginId, () => {
+        tabTypes.value = tabTypes.value.filter((item) => item !== entry);
+      });
+    },
+    registerToolRenderer: (tool, component) => {
+      const entry = { pluginId, value: { tool, component: markRaw(component) }, seq: ++seq };
+      toolRenderers.value = [...toolRenderers.value, entry];
+      return track(pluginId, () => {
+        toolRenderers.value = toolRenderers.value.filter((item) => item !== entry);
+      });
+    },
+    registerMessageRenderer: (kind, component) => {
+      const entry = { pluginId, value: { kind, component: markRaw(component) }, seq: ++seq };
+      messageRenderers.value = [...messageRenderers.value, entry];
+      return track(pluginId, () => {
+        messageRenderers.value = messageRenderers.value.filter((item) => item !== entry);
+      });
+    },
+    registerComposerAction: (action) => addSlot(composerActions, pluginId, action),
+    registerSlashCommand: (command) =>
+      addSlot(slashCommands, pluginId, {
+        name: command.name,
+        description: command.description || '',
+        source: command.source || pluginId,
+        execute: command.execute,
+      }),
+    registerTopbarWidget: (widget) =>
+      addSlot(topbarWidgets, pluginId, { ...widget, component: markRaw(widget.component) }, widget.order),
+    registerSettingsSection: (section) =>
+      addSlot(settingsSections, pluginId, { ...section, component: markRaw(section.component) }, section.order),
+    registerKeybinding: (binding) => {
+      const entry: KeybindingEntry = { ...binding, pluginId, seq: ++seq };
+      bindings.value = [...bindings.value, entry];
+      return track(pluginId, () => {
+        bindings.value = bindings.value.filter((item) => item !== entry);
+      });
+    },
+    overrideComponent: (id, component, options) =>
+      registerComponent(id, pluginId, component, options?.priority ?? 10),
+  });
+
+  function deactivatePlugin(pluginId: string) {
+    const set = disposers.get(pluginId);
+    disposers.delete(pluginId);
+    if (set) for (const dispose of [...set]) dispose();
+    if (typeof document !== 'undefined') {
+      for (const link of document.querySelectorAll(`link[data-cathedral-plugin="${pluginId}"]`)) {
+        link.remove();
+      }
+    }
+  }
+
+  return {
+    pluginsVersion,
+    activityItems,
+    sidebarPanels,
+    composerActions,
+    slashCommands,
+    topbarWidgets,
+    settingsSections,
+    overrideConflicts,
+    pluginIds,
+    dispatchPluginEvent,
+    registerBuiltinComponent: (id, component) => registerComponent(id, 'builtin', component, 0),
+    resolveComponent,
+    resolveTabType: (kind) => lastBy(tabTypes, (tab) => tab.kind === kind)?.component,
+    resolveToolRenderer: (tool) => lastBy(toolRenderers, (item) => item.tool === tool)?.component,
+    resolveMessageRenderer: (kind) => lastBy(messageRenderers, (item) => item.kind === kind)?.component,
+    createApi: apiFor,
+    deactivatePlugin,
+    bumpPlugins: () => {
+      pluginsVersion.value += 1;
+    },
+    dispose: () => {
+      if (typeof window !== 'undefined') window.removeEventListener('keydown', onKeydown);
+      for (const pluginId of [...disposers.keys()]) deactivatePlugin(pluginId);
+    },
+  };
+}

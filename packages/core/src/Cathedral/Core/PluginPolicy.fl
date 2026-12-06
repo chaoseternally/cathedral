@@ -1,0 +1,169 @@
+/// Shared `policy` port adapter for AgentRun and the HTTP tool endpoint.
+/// The built-in PolicyLayer always runs first; plugin wrappers can only
+/// tighten its answer and an override is still capped by the built-in gate.
+/// Every transport error, timeout or malformed answer fails closed to deny.
+module Cathedral.Core.PluginPolicy exposing (
+  Request,
+  Verdict,
+  decide,
+  decide_verdict,
+  decide_verdict_with_records,
+  decision_name,
+  evaluate,
+  evaluate_verdict,
+  PolicyProbe,
+  strictest,
+  with_decision,
+)
+
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.Plugins as Plugins
+import Cathedral.Core.PluginPorts as PluginPorts
+import Cathedral.Core.PluginRuntime as PluginRuntime
+import Cathedral.Core.Policy as Policy
+
+type alias Verdict = { decision : Policy.Decision; reason : Option String }
+
+type alias Request = {
+  tool : String
+  effect : String
+  arguments_json : String
+  session_id : String
+  is_subagent : Bool
+  default_decision : String
+}
+
+/// One `policy/decide` exchange. Tests substitute this with Layer.succeed.
+service PolicyProbe =
+  ask : String -> Request ->{} Result String String
+
+decision_name : Policy.Decision -> String
+let decision_name decision =
+  match decision with
+  | Policy.Allowed -> "allow"
+  | Policy.Asked -> "ask"
+  | Policy.Denied -> "deny"
+
+/// Parses a wire decision; anything unknown is treated as deny.
+decision_of : String -> Policy.Decision
+let decision_of raw =
+  match String.trim raw with
+  | "allow" -> Policy.Allowed
+  | "ask" -> Policy.Asked
+  | _ -> Policy.Denied
+
+/// The tighter of two decisions: deny > ask > allow.
+strictest : Policy.Decision -> Policy.Decision -> Policy.Decision
+let strictest left right =
+  match left with
+  | Policy.Denied -> Policy.Denied
+  | _ ->
+    match right with
+    | Policy.Denied -> Policy.Denied
+    | Policy.Asked ->
+      match left with
+      | Policy.Allowed -> Policy.Asked
+      | _ -> left
+    | Policy.Allowed -> left
+
+with_decision : Request -> Policy.Decision -> Request
+let with_decision request decision = {
+  tool = request.tool
+  effect = request.effect
+  arguments_json = request.arguments_json
+  session_id = request.session_id
+  is_subagent = request.is_subagent
+  default_decision = decision_name decision
+}
+
+request_json : Request -> String
+let request_json request =
+  Hooks.object_json [
+    ("tool", Hooks.quote request.tool),
+    ("effect", Hooks.quote request.effect),
+    ("arguments_json", Hooks.quote request.arguments_json),
+    ("session_id", Hooks.quote request.session_id),
+    ("is_subagent", Hooks.bool_json request.is_subagent),
+    ("default_decision", Hooks.quote request.default_decision),
+  ]
+
+response_verdict : String -> Verdict
+let response_verdict raw =
+  let fields = Plugins.object_entries raw
+  if List.is_empty fields then
+    ({ decision = Policy.Denied; reason = Some "invalid policy response" })
+  else
+    match Plugins.string_field "decision" fields with
+    | Some value ->
+      if List.contains (String.trim value) ["allow", "ask", "deny"] then
+        ({
+          decision = decision_of value
+          reason = Plugins.string_field "reason" fields
+        })
+      else
+        ({ decision = Policy.Denied; reason = Some "invalid policy decision" })
+    | None -> ({ decision = Policy.Denied; reason = Some "invalid policy response" })
+
+safe_ask : Request -> String ->{PolicyProbe} Verdict
+let safe_ask request plugin_id =
+  match PolicyProbe.ask plugin_id request with
+  | Err message -> ({ decision = Policy.Denied; reason = Some "policy plugin failed: \{message}" })
+  | Ok raw -> response_verdict raw
+
+tighter : Verdict -> Verdict -> Verdict
+let tighter current next =
+  let decision = strictest current.decision next.decision
+  if decision != current.decision then ({ decision = decision; reason = next.reason }) else current
+
+run_wraps : Request -> List String -> Verdict ->{PolicyProbe} Verdict
+let rec run_wraps request ids current =
+  match ids with
+  | [] -> current
+  | [plugin_id, ...rest] ->
+    let next = safe_ask (with_decision request current.decision) plugin_id
+    match next.decision with
+    | Policy.Denied -> next
+    | _ -> run_wraps request rest (tighter current next)
+
+/// Applies wrap adapters, then an override, always keeping the built-in
+/// decision as an unremovable floor. The reason is authoritative: a deny
+/// carries the message that caused it.
+evaluate_verdict : Request -> List String -> Option String ->{PolicyProbe} Verdict
+let evaluate_verdict request wrap_ids override_id =
+  let base : Verdict = { decision = decision_of request.default_decision; reason = None }
+  let overridden =
+    match override_id with
+    | None -> base
+    | Some plugin_id -> tighter base (safe_ask (with_decision request base.decision) plugin_id)
+  run_wraps request wrap_ids overridden
+
+evaluate : Request -> List String -> Option String ->{PolicyProbe} Policy.Decision
+let evaluate request wrap_ids override_id = (evaluate_verdict request wrap_ids override_id).decision
+
+raw_call : Ffi.Daemon -> String -> String -> Request -> Result String String
+let raw_call daemon project_id plugin_id request =
+  match Plugins.find_record daemon project_id plugin_id with
+  | None -> Err "policy plugin not found: \{plugin_id}"
+  | Some record ->
+    PluginRuntime.call daemon project_id record "policy/decide" (request_json request)
+
+/// Production entry; discovery happens once per decision.
+decide_verdict_with_records :
+  Ffi.Daemon -> String -> List Plugins.PluginRecord -> Request ->{} Verdict
+let decide_verdict_with_records daemon project_id records request =
+  let wraps = PluginPorts.resolve_wrap_chain "policy" records |> List.map .info.id
+  let override = PluginPorts.resolve_override "policy" records |> Option.map .info.id
+  let layer =
+    Layer.succeed PolicyProbe {
+      ask = raw_call daemon project_id
+    }
+  provide layer { evaluate_verdict request wraps override }
+
+decide_verdict : Ffi.Daemon -> String -> Request ->{} Verdict
+let decide_verdict daemon project_id request =
+  decide_verdict_with_records daemon project_id (Plugins.discover_records daemon project_id) request
+
+decide : Ffi.Daemon -> String -> Request ->{} Policy.Decision
+let decide daemon project_id request = (decide_verdict daemon project_id request).decision

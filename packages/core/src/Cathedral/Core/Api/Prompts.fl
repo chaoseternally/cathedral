@@ -1,0 +1,48 @@
+/// /api/prompts: prompt-template discovery and one expansion call. The
+/// template rules and `$1` / `$@` are pure Flick in Cathedral.Core.Prompts.
+module Cathedral.Core.Api.Prompts exposing (handle_collection, handle_expand)
+
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Prompts as PromptCore
+
+type alias PromptsBody = { prompts : List Contract.PromptTemplate }
+  deriving Schema
+
+type alias ExpandBody = { name : String; text : String }
+  deriving Schema
+
+project_param : Contract.HttpRequest -> String
+let project_param request =
+  let project_id = Http.query_param "project_id" request
+  if project_id != "" then project_id else Http.query_param "project" request
+
+handle_collection : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle_collection daemon request =
+  match request.method with
+  | "GET" ->
+    Http.json_response
+      200
+      PromptsBody.schema
+      ({ prompts = PromptCore.discover daemon (project_param request) })
+  | _ -> Http.method_not_allowed
+
+handle_expand : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_expand daemon request prompt_name =
+  match request.method with
+  | "POST" ->
+    if Http.valid request.body |> not then
+      Http.error_response 400 "invalid json"
+    else
+      let fields = Http.pairs (Ffi.json_object request.body)
+      let args = Option.with_default "" (Http.field Schema.string "args" fields)
+      match PromptCore.find daemon (project_param request) prompt_name with
+      | None -> Http.error_response 404 "prompt not found"
+      | Some template ->
+        Http.json_response
+          200
+          ExpandBody.schema
+          ({ name = template.name; text = PromptCore.expand template.content args })
+  | _ -> Http.method_not_allowed

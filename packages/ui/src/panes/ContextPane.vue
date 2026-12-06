@@ -10,6 +10,13 @@ const { contextBySession, sessions, availableModels, messagesBySession } = works
 const context = computed(() => contextBySession.value[props.sessionId]);
 const session = computed(() => sessions.value.find((item) => item.id === props.sessionId));
 const messages = computed(() => messagesBySession.value[props.sessionId] || []);
+const extraBlocks = computed(() => {
+  const blocks = context.value?.extra_blocks;
+  return Array.isArray(blocks) ? blocks : [];
+});
+const extraBlocksTokens = computed(() =>
+  typeof context.value?.extra_blocks_tokens === 'number' ? context.value.extra_blocks_tokens : 0,
+);
 
 const used = computed(() => {
   const ctx = context.value;
@@ -167,6 +174,19 @@ function fmt(n: number | undefined): string {
       Счётчик и шкала показывают окно контекста выбранной модели из каталога провайдера. Бюджет
       компактинга — порог авто-сжатия: окно модели, иначе запасная настройка.
     </p>
+    <details v-if="extraBlocks.length" class="thinking-block" style="margin-top: 12px">
+      <summary>
+        <span>Блоки контекст-портов</span>
+        <span class="mono">{{ fmt(extraBlocksTokens) }} tok</span>
+      </summary>
+      <div v-for="block in extraBlocks" :key="block.id" style="margin-top: 10px">
+        <div class="mono">
+          <strong>{{ block.title }}</strong>
+          <span style="color: var(--ds-text-dim)"> · {{ block.source }}</span>
+        </div>
+        <div class="thinking-body" style="white-space: pre-wrap">{{ block.content }}</div>
+      </div>
+    </details>
     <details v-if="context?.summary" class="thinking-block" style="margin-top: 12px">
       <summary>
         <span>Сводка сжатого контекста</span>

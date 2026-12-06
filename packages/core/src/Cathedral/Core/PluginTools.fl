@@ -1,0 +1,413 @@
+/// `/ui/` core tool discovery and execution for the `tools` port.
+/// Discovery is pure resolution over already-validated records; the only
+/// primitives are the cached `tools/list` and gated `tools/call` RPCs.
+module Cathedral.Core.PluginTools exposing (
+  ExecResult,
+  builtin_tools,
+  call,
+  execute,
+  find,
+  list,
+  ToolPort,
+  invoke_and_parse,
+  parse_defs,
+)
+
+import Codec
+import Json
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.Plugins as Plugins
+import Cathedral.Core.PluginPorts as PluginPorts
+import Cathedral.Core.PluginRuntime as PluginRuntime
+import Cathedral.Core.Policy as Policy
+
+type alias ExecResult = { ok : Bool; output : String; message : String }
+
+/// The single `tools/call` transport seam. Production provides a layer that
+/// closes over the validated record; tests substitute a deterministic one.
+service ToolPort =
+  invoke : String ->{} Result String String
+
+/// Built-in definitions stay owned by the Go transport; this is only their
+/// resolved, typed projection so Flick can merge plugin tools.
+builtin_tools : String -> List Contract.PluginToolDef
+foreign effect builtin_tools from "./ffi_agent.go" "ffiBuiltinToolSpecs"
+
+log_problem : String -> String -> String -> Unit
+foreign effect log_problem from "./ffi_agent.go" "ffiPluginLogProblem"
+
+broadcast_tool : Ffi.Daemon -> String -> String -> String -> String -> String -> String -> Unit
+foreign effect broadcast_tool from "./ffi_agent.go" "ffiPluginBroadcastTool"
+
+/// Fields of one JSON object as raw text fragments, mirroring Plugins.fl.
+object_fields : String -> List (String, String)
+let object_fields raw =
+  match Json.parse raw with
+  | Err _ -> []
+  | Ok parsed ->
+    match Codec.decode_result (Codec.entries Json.json) parsed with
+    | Ok entries -> List.map (fun (key, value) -> (key, Json.stringify value)) entries
+    | Err _ -> []
+
+/// Accepts either a bare array of definitions or `{ "tools": [ ... ] }`.
+decode_items : String -> List Unknown
+let decode_items raw =
+  match Json.parse raw with
+  | Err _ -> []
+  | Ok parsed ->
+    match Codec.decode_result (Codec.json (Schema.list Schema.unknown)) parsed with
+    | Ok items -> items
+    | Err _ ->
+      match Plugins.raw_field "tools" (object_fields raw) with
+      | Some tools_raw ->
+        match Json.parse tools_raw with
+        | Err _ -> []
+        | Ok tools ->
+          Codec.decode_result (Codec.json (Schema.list Schema.unknown)) tools
+          |> Result.with_default []
+      | None -> []
+
+parameters_of : List (String, String) -> String
+let parameters_of fields =
+  Option.with_default
+    (Option.with_default "{}" (Plugins.raw_field "parameters" fields))
+    (Plugins.string_field "parameters_json" fields)
+
+valid_parameters : String -> Bool
+let valid_parameters raw =
+  match Json.parse raw with
+  | Err _ -> false
+  | Ok value -> Codec.decode_result (Codec.entries Json.json) value |> Result.is_ok
+
+valid_name : String -> Bool
+let valid_name name =
+  String.length name >= 1
+    && String.length name <= 64
+    && List.all
+      (fun char ->
+        let code = Option.with_default 0 (String.char_code_at 0 char)
+        (code >= 97 && code <= 122)
+          || (code >= 65 && code <= 90)
+          || (code >= 48 && code <= 57)
+          || char == "_"
+          || char == "-"
+      )
+      (String.chars name)
+
+name_ok : String -> Bool
+let name_ok name = valid_name (String.trim name)
+
+raw_def : Unknown -> Option (String, String, String, String)
+let raw_def item =
+  let fields =
+    match Codec.decode_result (Codec.entries Json.json) item with
+    | Ok entries -> List.map (fun (key, value) -> (key, Json.stringify value)) entries
+    | Err _ -> []
+  let name = Option.with_default "" (Plugins.string_field "name" fields)
+  let description = Option.with_default "" (Plugins.string_field "description" fields)
+  let effect = Option.with_default "" (Plugins.string_field "effect" fields)
+  let parameters_json = parameters_of fields
+  if not (name_ok name) || not (valid_parameters parameters_json) then
+    None
+  else
+    Some (String.trim name, description, effect, parameters_json)
+
+type alias DefScan = {
+  defs : List Contract.PluginToolDef
+  errors : List (String, String)
+}
+
+/// Pure decoder: successes plus rejection messages. Production logs the
+/// errors; tests never touch the FFI through this seam.
+parse_defs : Plugins.PluginRecord -> String -> DefScan
+let parse_defs record raw =
+  List.fold_left
+    (fun acc item ->
+      match raw_def item with
+      | None ->
+        ({
+          defs = acc.defs
+          errors = List.append acc.errors [("definition", "invalid tool definition")]
+        })
+      | Some (name, description, effect, parameters_json) ->
+        match PluginPorts.validate_tool_capability record.info.capabilities effect with
+        | Err message ->
+          ({
+            defs = acc.defs
+            errors = List.append acc.errors [(name, message)]
+          })
+        | Ok _ ->
+          ({
+            defs =
+              List.append acc.defs [
+                {
+                  plugin_id = record.info.id
+                  name = name
+                  description = description
+                  effect = String.trim effect
+                  parameters_json = parameters_json
+                },
+              ]
+            errors = acc.errors
+          })
+    )
+    ({ defs = []; errors = [] })
+    (decode_items raw)
+
+tools_of : Ffi.Daemon -> String -> Plugins.PluginRecord -> List Contract.PluginToolDef
+let tools_of daemon project_id record =
+  match PluginRuntime.call_cached daemon project_id record "tools/list" "{}" with
+  | Err message ->
+    let _ = log_problem record.info.id "tools/list" message
+    []
+  | Ok raw ->
+    let scan = parse_defs record raw
+    let _ = List.map (fun (name, message) -> log_problem record.info.id name message) scan.errors
+    scan.defs
+
+has_tools_binding : Plugins.PluginRecord -> Bool
+let has_tools_binding record =
+  match record.core with
+  | None -> false
+  | Some core -> List.any (_.port == "tools") core.ports
+
+defs_by_plugin :
+  Ffi.Daemon -> String -> List Plugins.PluginRecord -> List (String, List Contract.PluginToolDef)
+let defs_by_plugin daemon project_id records =
+  records
+  |> List.filter (_1.info.enabled && Option.is_none _1.info.error_text && has_tools_binding _1)
+  |> List.map (_1.info.id, tools_of daemon project_id _1)
+
+defs_of : List (String, List Contract.PluginToolDef) -> String -> List Contract.PluginToolDef
+let defs_of table plugin_id =
+  List.find (fun (id, _) -> id == plugin_id) table
+  |> Option.map (fun (_, value) -> value)
+  |> Option.with_default []
+
+def_named : String -> List Contract.PluginToolDef -> Option Contract.PluginToolDef
+let def_named name defs = List.find (_.name == name) defs
+
+builtin_def : Contract.PluginToolDef -> Contract.PluginToolDef
+let builtin_def spec =
+  let effect =
+    Policy.tool_effect spec.name
+    |> Option.map Contract.EffectKind.value
+    |> Option.with_default spec.effect
+  {
+    plugin_id = spec.plugin_id
+    name = spec.name
+    description = spec.description
+    effect = effect
+    parameters_json = spec.parameters_json
+  }
+
+override_names : List (String, List Contract.PluginToolDef) -> List String
+let override_names table =
+  table
+  |> List.flat_map (fun (_, defs) -> defs)
+  |> List.map .name
+  |> List.dedupe
+
+override_def :
+  List Plugins.PluginRecord ->
+  List (String, List Contract.PluginToolDef) ->
+  String ->
+  Option Contract.PluginToolDef
+let override_def records table name =
+  let winner =
+    match PluginPorts.resolve_override "tool:\{name}" records with
+    | Some record -> Some record
+    | None -> PluginPorts.resolve_override "tools" records
+  match winner with
+  | None -> None
+  | Some record -> def_named name (defs_of table record.info.id)
+
+type alias Resolution = {
+  names : List String
+  defs : List Contract.PluginToolDef
+}
+
+add_unique : Resolution -> Contract.PluginToolDef -> Resolution
+let add_unique acc def =
+  if List.contains def.name acc.names then
+    acc
+  else
+    ({ names = List.append acc.names [def.name]; defs = List.append acc.defs [def] })
+
+resolve : Ffi.Daemon -> String -> List Plugins.PluginRecord -> List Contract.PluginToolDef
+let resolve daemon project_id records =
+  let table = defs_by_plugin daemon project_id records
+  let builtins = List.map builtin_def (builtin_tools "")
+  let overridden =
+    builtins
+    |> List.map (fun spec -> Option.with_default spec (override_def records table spec.name))
+  let extras =
+    override_names table
+    |> List.filter_map (override_def records table)
+  let initial =
+    List.fold_left add_unique ({ names = []; defs = [] }) (List.append overridden extras)
+  let wraps = PluginPorts.resolve_wrap_chain "tools" records
+  let with_wraps =
+    List.fold_left
+      (fun acc record ->
+        List.fold_left
+          (fun inner def ->
+            if List.contains def.name inner.names then
+              let _ = log_problem record.info.id def.name "wrap tool name collides; skipped"
+              inner
+            else
+              add_unique inner def
+          )
+          acc
+          (defs_of table record.info.id)
+      )
+      initial
+      wraps
+  List.sort_by (fun left right -> compare left.name right.name) with_wraps.defs
+
+/// Every resolved tool (built-ins, wrap additions, override replacements),
+/// sorted by name. Disabled or invalid plugin records never contribute.
+list : Ffi.Daemon -> String -> List Contract.PluginToolDef
+let list daemon project_id = resolve daemon project_id (Plugins.discover_records daemon project_id)
+
+find : Ffi.Daemon -> String -> String -> Option Contract.PluginToolDef
+let find daemon project_id name = List.find (_.name == name) (list daemon project_id)
+
+call_params : String -> String -> String -> String -> String
+let call_params name session_id call_id arguments_json =
+  Hooks.object_json [
+    ("tool", Hooks.quote name),
+    ("name", Hooks.quote name),
+    ("arguments_json", Hooks.quote arguments_json),
+    ("session_id", Hooks.quote session_id),
+    ("call_id", Hooks.quote call_id),
+  ]
+
+first_text : List String -> String
+let first_text values =
+  List.find (fun value -> String.trim value != "") values |> Option.with_default ""
+
+parse_call_result : String -> Result String ExecResult
+let parse_call_result raw =
+  let fields = Plugins.object_entries raw
+  if List.is_empty fields then
+    Err "invalid tools/call response"
+  else
+    let ok =
+      match Plugins.raw_field "ok" fields with
+      | None -> Ok true
+      | Some _ ->
+        match Plugins.bool_field "ok" fields with
+        | Some value -> Ok value
+        | None -> Err "invalid tools/call response: ok must be a boolean"
+    let message =
+      first_text [
+        Option.with_default "" (Plugins.string_field "message" fields),
+        Option.with_default "" (Plugins.string_field "error" fields),
+      ]
+    match ok with
+    | Err message -> Err message
+    | Ok ok ->
+      match Plugins.string_field "output" fields with
+      | Some output -> Ok ({ ok = ok; output = output; message = message })
+      | None -> Err "invalid tools/call response"
+
+type alias ToolRequest = {
+  def : Contract.PluginToolDef
+  session_id : String
+  call_id : String
+  arguments_json : String
+  detail : String
+}
+
+invoke_and_parse : String ->{ToolPort} Result String ExecResult
+let invoke_and_parse params =
+  match ToolPort.invoke params with
+  | Err message -> Err message
+  | Ok raw -> parse_call_result raw
+
+call_checked :
+  Ffi.Daemon ->
+  String ->
+  Plugins.PluginRecord ->
+  ToolRequest ->
+  List Plugins.PluginRecord ->{}
+  Result String ExecResult
+let call_checked daemon project_id record request records =
+  let current = List.find (_.name == request.def.name) (resolve daemon project_id records)
+  let problem =
+    if not record.info.enabled then
+      Some "plugin is disabled: \{request.def.plugin_id}"
+    else if Option.is_some record.info.error_text then
+      Some "plugin is invalid: \{request.def.plugin_id}"
+    else
+      match current with
+      | Some now ->
+        if now.plugin_id == request.def.plugin_id && now.effect == request.def.effect then
+          None
+        else
+          Some "tool binding changed: \{request.def.name}"
+      | None -> Some "tool binding changed: \{request.def.name}"
+  match problem with
+  | Some message -> Err message
+  | None ->
+    let params =
+      call_params request.def.name request.session_id request.call_id request.arguments_json
+    let layer =
+      Layer.succeed ToolPort {
+        invoke = PluginRuntime.call daemon project_id record "tools/call"
+      }
+    provide layer { invoke_and_parse params }
+
+/// Calls `tools/call` on the owning process. No policy or hooks run here.
+/// The approval may have taken time: the record, its capability and the
+/// current binding owner are re-validated; a vanished or changed owner is
+/// rejected without falling back to a built-in tool.
+call : Ffi.Daemon -> ToolRequest ->{} Result String ExecResult
+let call daemon request =
+  let project_id = PluginRuntime.session_project daemon request.session_id
+  let records = Plugins.discover_records daemon project_id
+  match List.find (_.info.id == request.def.plugin_id) records with
+  | None -> Err "plugin not found: \{request.def.plugin_id}"
+  | Some record -> call_checked daemon project_id record request records
+
+result_record : String -> String -> ExecResult
+let result_record output message = { ok = false; output = output; message = message }
+
+/// Executes one plugin tool with the same log and WS event rules as a
+/// built-in: a `tool_started`/`tool_finished` pair plus the tool journal row.
+execute : Ffi.Daemon -> ToolRequest ->{} ExecResult
+let execute daemon request =
+  let def = request.def
+  let effect = def.effect
+  match call daemon request with
+  | Ok result ->
+    let status = if result.ok then "ok" else "error"
+    let output = if result.ok then result.output else first_text [result.message, result.output]
+    let _ = Ffi.log_tool daemon request.session_id def.name effect request.detail output status
+    let _ =
+      broadcast_tool daemon request.session_id request.call_id def.name request.detail status output
+    ({ ok = result.ok; output = output; message = result.message })
+  | Err message ->
+    let _ =
+      Ffi.log_tool
+        daemon
+        request.session_id
+        def.name
+        effect
+        request.detail
+        message
+        (Contract.ToolStatus.value Contract.ToolError)
+    let _ =
+      broadcast_tool
+        daemon
+        request.session_id
+        request.call_id
+        def.name
+        request.detail
+        (Contract.ToolStatus.value Contract.ToolError)
+        message
+    result_record "" message

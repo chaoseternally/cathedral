@@ -2,6 +2,7 @@
 /// Serialization (JSON + gzip + base64url) stays a thin Go primitive.
 module Cathedral.Core.Config exposing (
   is_secret_key,
+  is_secret_plugin_key,
   export_default_model,
   export_theme,
   split_settings,
@@ -28,6 +29,13 @@ let is_secret_key key =
     || String.contains "token" key
     || String.contains "verifier" key
     || String.contains "secret" key
+
+/// Plugin KV keys are matched case-insensitively and also treat passwords as
+/// secrets; settings classification above keeps its original semantics.
+is_secret_plugin_key : String -> Bool
+let is_secret_plugin_key key =
+  let normalized = String.to_lower key
+  is_secret_key normalized || String.contains "password" normalized
 
 first_setting : String -> String -> List (String, String) -> String
 let first_setting primary fallback settings =

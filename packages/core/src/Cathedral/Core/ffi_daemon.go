@@ -80,6 +80,7 @@ type cathedralDaemon struct {
 	subagentWaits    map[string]int
 	compactMu        sync.Mutex
 	compacting       map[string]bool
+	plugins          *pluginPool
 }
 
 func (d *cathedralDaemon) cancelActiveTurn(sessionID string) (*activeTurn, bool) {
@@ -893,7 +894,10 @@ func (d *cathedralDaemon) providerCredentials(provider string) (string, string, 
 }
 
 // summarizeWithProvider asks a real LLM for a compact summary (no tools).
-func (d *cathedralDaemon) summarizeWithProvider(ctx context.Context, provider, model, prompt string) (string, error) {
+func (d *cathedralDaemon) summarizeWithProvider(ctx context.Context, provider, model, prompt, custom string) (string, error) {
+	if strings.TrimSpace(custom) != "" {
+		prompt = "Дополнительные инструкции пользователя:\n" + strings.TrimSpace(custom) + "\n\n" + prompt
+	}
 	sumCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 
@@ -956,7 +960,7 @@ func (d *cathedralDaemon) summarizeWithProvider(ctx context.Context, provider, m
 // compactSessionBranch folds the older part of the active branch into a
 // persisted summary. It does not insert a message, move the head, or touch any
 // message id: the feed and fork points stay exactly as they were.
-func (d *cathedralDaemon) compactSessionBranch(ctx context.Context, sess *sessionRecord, provider, model string, auto bool) (compactionRecord, int, error) {
+func (d *cathedralDaemon) compactSessionBranch(ctx context.Context, sess *sessionRecord, provider, model string, auto bool, custom string) (compactionRecord, int, error) {
 	chain := d.activeBranchMessages(sess.ID, sess.ActiveHeadID)
 	if len(chain) == 0 {
 		return compactionRecord{}, 0, errors.New("nothing to compact")
@@ -992,7 +996,7 @@ func (d *cathedralDaemon) compactSessionBranch(ctx context.Context, sess *sessio
 	if d.fakeLLM || provider == "" || provider == "fake" {
 		summaryText = buildLocalCompactionSummary(baseSummary, chunk)
 	} else {
-		out, err := d.summarizeWithProvider(ctx, provider, model, prompt)
+		out, err := d.summarizeWithProvider(ctx, provider, model, prompt, custom)
 		if err == nil {
 			summaryText = strings.TrimSpace(out)
 		}
@@ -1495,7 +1499,7 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 	if err != nil {
 		absWorkspace = workspace
 	}
-	return putHandle(&cathedralDaemon{
+	d := &cathedralDaemon{
 		store:           store,
 		hub:             newWSHub(),
 		cronSched:       cron.New(),
@@ -1510,7 +1514,9 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 		staticDir:       flickrt.AsString(staticVal),
 		workspaceDir:    absWorkspace,
 		fakeLLM:         flickrt.AsBool(fakeVal),
-	})
+	}
+	d.plugins = newPluginPool(d)
+	return putHandle(d)
 }
 
 // ffiIsFake is the FFI entry point for the health route: the fake provider
@@ -1641,7 +1647,8 @@ func ffiModelContextLimit(_ *flickrt.Fiber, daemonVal, providerVal, modelVal fli
 
 // ffiStartCompaction validates the session, starts the compaction goroutine and
 // returns immediately; the HTTP response is 202 and progress streams over WS.
-func ffiStartCompaction(_ *flickrt.Fiber, daemonVal, sessionVal, providerVal, modelVal flickrt.Value) flickrt.Value {
+func ffiStartCompaction(_ *flickrt.Fiber, daemonVal, sessionVal, providerVal, modelVal, customVal flickrt.Value) flickrt.Value {
+	custom := flickrt.AsString(customVal)
 	d := takeDaemon(daemonVal)
 	sessionID := flickrt.AsString(sessionVal)
 	sess, err := d.store.getSession(sessionID)
@@ -1674,7 +1681,7 @@ func ffiStartCompaction(_ *flickrt.Fiber, daemonVal, sessionVal, providerVal, mo
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		if _, _, err := d.compactSessionBranch(ctx, sess, provider, model, false); err != nil {
+		if _, _, err := d.compactSessionBranch(ctx, sess, provider, model, false, custom); err != nil {
 			d.hub.broadcast(map[string]any{
 				"type":       "context_compact_failed",
 				"session_id": sessionID,

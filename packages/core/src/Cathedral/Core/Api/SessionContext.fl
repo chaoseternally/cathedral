@@ -8,7 +8,11 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.Api.Context as ContextApi
 import Cathedral.Core.Context as Context
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.HooksRuntime as HookRuntime
 import Cathedral.Core.Http as Http
+import Cathedral.Core.PluginSessionPorts as PluginSessionPorts
+import Cathedral.Core.SessionTree as SessionTree
 
 type alias CompactStartBody = { status : String; session_id : String }
   deriving Schema
@@ -33,6 +37,12 @@ let session_status message =
   | Http.Not_found -> 404
   | Http.Internal -> 500
 
+target_provider : String -> Context.SessionContextData -> String
+let target_provider = (if String.trim _1 != "" then _1 else _2.provider)
+
+target_model : String -> Context.SessionContextData -> String
+let target_model = (if String.trim _1 != "" then _1 else _2.model)
+
 compact_status : String -> Int
 let compact_status message =
   match Http.classify_error message with
@@ -54,6 +64,38 @@ let handle_context daemon request session_id =
       let (target_provider, target_model) = target data provider model
       let config = ContextApi.load_config daemon
       let model_limit = Ffi.model_context_limit daemon target_provider target_model
+      let chain = Context.active_chain data.active_head_id data.messages
+      let view = Context.compaction_view chain data.compactions
+      let messages =
+        match Ffi.session_messages daemon session_id with
+        | Err _ -> []
+        | Ok all ->
+          SessionTree.active_branch all data.active_head_id
+          |> List.drop view.count
+      let build_request = {
+        session_id = session_id
+        provider = target_provider
+        model = target_model
+        system_prompt = data.system_prompt
+        summary = view.summary
+        messages = messages
+      }
+      let built = PluginSessionPorts.build_context daemon build_request
+      let extra_blocks =
+        match built with
+        | Ok resolved -> resolved.extra_blocks
+        | Err _ -> []
+      let assembled =
+        match built with
+        | Ok resolved ->
+          if resolved.plugin_applied then
+            Some {
+              system_prompt = resolved.system_prompt
+              messages = List.map context_message resolved.messages
+            }
+          else
+            None
+        | Err _ -> None
       let snapshot =
         Context.snapshot
           ({
@@ -63,22 +105,80 @@ let handle_context daemon request session_id =
             provider = target_provider
             model = target_model
             draft = draft
+            extra_blocks = extra_blocks
+            assembled = assembled
           })
       Http.json_response 200 Context.ContextSnapshot.schema snapshot
   | _ -> Http.method_not_allowed
 
-handle_compact : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+context_message : Ffi.MessageData -> Context.ContextMessage
+let context_message message = {
+  message_id = message.id
+  parent_id = message.parent_id
+  author = message.author
+  content = message.content
+  model = message.model
+  tool_calls =
+    List.map (fun call -> ({ arguments = call.arguments; output = call.output })) message.tool_calls
+}
+
+active_messages : Ffi.Daemon -> String -> String -> Int -> List Ffi.MessageData
+let active_messages daemon session_id head count =
+  match Ffi.session_messages daemon session_id with
+  | Err _ -> []
+  | Ok all -> SessionTree.active_branch all head |> List.drop count
+
+handle_plugin_compact :
+  Ffi.Daemon -> String -> String -> String -> String ->{} Option Contract.HttpResponse
+let handle_plugin_compact daemon session_id provider model custom =
+  match Ffi.session_context_data daemon session_id with
+  | Err message -> Http.error_response (compact_status message) message
+  | Ok data ->
+    let chain = Context.active_chain data.active_head_id data.messages
+    let view = Context.compaction_view chain data.compactions
+    let compact_request = {
+      session_id = session_id
+      provider = target_provider provider data
+      model = target_model model data
+      messages = active_messages daemon session_id data.active_head_id view.count
+      previous_summary = view.summary
+      custom_instructions = custom
+      auto = false
+    }
+    match PluginSessionPorts.run_compaction daemon compact_request with
+    | Ok result -> Http.json_response 200 PluginSessionPorts.CompactResult.schema result
+    | Err message -> Http.error_response (compact_status message) message
+
+handle_compact : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
 let handle_compact daemon request session_id =
   match request.method with
   | "POST" ->
     let fields = Http.pairs (Ffi.json_object request.body)
     let provider = Option.with_default "" (Http.field Schema.string "provider" fields)
     let model = Option.with_default "" (Http.field Schema.string "model" fields)
-    match Ffi.start_compaction daemon session_id provider model with
-    | Ok _ ->
-      Http.json_response
-        202
-        CompactStartBody.schema
-        ({ status = "started"; session_id = session_id })
-    | Err message -> Http.error_response (compact_status message) message
+    let payload =
+      Hooks.object_json [
+        ("session_id", Hooks.quote session_id),
+        ("provider", Hooks.quote provider),
+        ("model", Hooks.quote model),
+        ("auto", Hooks.bool_json false),
+      ]
+    let hook = HookRuntime.run_event daemon "session_before_compact" "" session_id payload
+    match hook.decision.action with
+    | Contract.Block ->
+      Http.error_response
+        409
+        (Option.with_default "compaction cancelled by hook" hook.decision.reason)
+    | _ ->
+      let custom = Hooks.payload_text "custom_instructions" hook.payload
+      match PluginSessionPorts.compactor_override daemon session_id with
+      | Some _ -> handle_plugin_compact daemon session_id provider model custom
+      | None ->
+        match Ffi.start_compaction daemon session_id provider model custom with
+        | Ok _ ->
+          Http.json_response
+            202
+            CompactStartBody.schema
+            ({ status = "started"; session_id = session_id })
+        | Err message -> Http.error_response (compact_status message) message
   | _ -> Http.method_not_allowed

@@ -404,13 +404,12 @@ func ffiExecuteTool(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, nameVal, a
 	effect := flickrt.AsString(effectVal)
 	detail := flickrt.AsString(detailVal)
 	out, err := d.executeToolRaw(context.Background(), sessionID, callID, name, argsFromFlat(argsVal), effect, detail)
-	value := flatRecord(
-		[]string{"ok", "output", "error"},
-		[]flickrt.Value{err == nil, out, ""},
-	)
+	message := ""
 	if err != nil {
-		rec := value.(mapRecord)
-		rec.vals["message"] = err.Error()
+		message = err.Error()
 	}
-	return value
+	return flatRecord(
+		[]string{"ok", "output", "message"},
+		[]flickrt.Value{err == nil, out, message},
+	)
 }

@@ -137,12 +137,15 @@ func ffiInvalidateModelCache(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.
 
 // exportPayload is the stable cath1_ bundle shape shared with older clients.
 type exportPayload struct {
-	Version      int               `json:"version"`
-	DefaultModel string            `json:"default_model"`
-	Theme        string            `json:"theme"`
-	Roles        []roleRecord      `json:"roles"`
-	Settings     map[string]string `json:"settings,omitempty"`
-	Secrets      map[string]string `json:"secrets,omitempty"`
+	Version      int                 `json:"version"`
+	DefaultModel string              `json:"default_model"`
+	Theme        string              `json:"theme"`
+	Roles        []roleRecord        `json:"roles"`
+	Hooks        []hookRecord        `json:"hooks,omitempty"`
+	Settings     map[string]string   `json:"settings,omitempty"`
+	Secrets      map[string]string   `json:"secrets,omitempty"`
+	PluginStates []pluginStateRecord `json:"plugin_states"`
+	PluginKV     []pluginKVRecord    `json:"plugin_kv"`
 }
 
 func exportPayloadFromValue(value flickrt.Value) exportPayload {
@@ -151,13 +154,44 @@ func exportPayloadFromValue(value flickrt.Value) exportPayload {
 	for _, item := range valuesFromList(rec.Get("roles")) {
 		roles = append(roles, roleFromValue(item))
 	}
+	hooks := []hookRecord{}
+	if raw, ok := rec.Lookup("hooks"); ok {
+		for _, item := range valuesFromList(raw) {
+			hooks = append(hooks, hookFromValue(item))
+		}
+	}
+	states := []pluginStateRecord{}
+	if raw, ok := rec.Lookup("plugin_states"); ok {
+		for _, item := range valuesFromList(raw) {
+			row := flickrt.AsRecord(item)
+			states = append(states, pluginStateRecord{
+				PluginID: flickrt.FieldString(row.Get("plugin_id")),
+				Enabled:  flickrt.AsBool(row.Get("enabled")),
+			})
+		}
+	}
+	kv := []pluginKVRecord{}
+	if raw, ok := rec.Lookup("plugin_kv"); ok {
+		for _, item := range valuesFromList(raw) {
+			row := flickrt.AsRecord(item)
+			kv = append(kv, pluginKVRecord{
+				PluginID:  flickrt.FieldString(row.Get("plugin_id")),
+				Key:       flickrt.FieldString(row.Get("key")),
+				Value:     flickrt.FieldString(row.Get("value")),
+				UpdatedAt: flickrt.FieldString(row.Get("updated_at")),
+			})
+		}
+	}
 	return exportPayload{
 		Version:      int(flickrt.FieldInt(rec.Get("version"))),
 		DefaultModel: flickrt.FieldString(rec.Get("default_model")),
 		Theme:        flickrt.FieldString(rec.Get("theme")),
 		Roles:        roles,
+		Hooks:        hooks,
 		Settings:     pairsFromFlat(stringsFromList(rec.Get("settings"))),
 		Secrets:      pairsFromFlat(stringsFromList(rec.Get("secrets"))),
+		PluginStates: states,
+		PluginKV:     kv,
 	}
 }
 
@@ -200,15 +234,37 @@ func ffiDecodeImportBundle(_ *flickrt.Fiber, bundleVal flickrt.Value) flickrt.Va
 	for _, role := range payload.Roles {
 		roles = append(roles, roleValue(role))
 	}
+	hooks := make([]flickrt.Value, 0, len(payload.Hooks))
+	for _, hook := range payload.Hooks {
+		hook.Source = "global"
+		hooks = append(hooks, hookValue(hook))
+	}
+	states := make([]flickrt.Value, 0, len(payload.PluginStates))
+	for _, state := range payload.PluginStates {
+		states = append(states, flatRecord(
+			[]string{"plugin_id", "enabled"},
+			[]flickrt.Value{state.PluginID, state.Enabled},
+		))
+	}
+	kv := make([]flickrt.Value, 0, len(payload.PluginKV))
+	for _, row := range payload.PluginKV {
+		kv = append(kv, flatRecord(
+			[]string{"plugin_id", "key", "value", "updated_at"},
+			[]flickrt.Value{row.PluginID, row.Key, row.Value, row.UpdatedAt},
+		))
+	}
 	out := flatRecord(
-		[]string{"version", "default_model", "theme", "roles", "settings", "secrets"},
+		[]string{"version", "default_model", "theme", "roles", "hooks", "settings", "secrets", "plugin_states", "plugin_kv"},
 		[]flickrt.Value{
 			int32(payload.Version),
 			payload.DefaultModel,
 			payload.Theme,
 			roles,
+			hooks,
 			flatFromPairs(payload.Settings),
 			flatFromPairs(payload.Secrets),
+			states,
+			kv,
 		},
 	)
 	return flickrt.Ok(out)

@@ -7,6 +7,8 @@ import type { SelectOption } from '../SelectMenu.vue';
 import type {
   CompactionConfig,
   CronJob,
+  HookExecutionLog,
+  HookRule,
   McpServer,
   ModelInfo,
   ProviderStatus,
@@ -21,13 +23,57 @@ export type SettingsTab =
   | 'context'
   | 'sync'
   | 'skills'
+  | 'hooks'
   | 'theme'
-  | 'terminal';
+  | 'terminal'
+  | 'plugins'
+  | (string & {});
+
+/** A command line with quotes, or a JSON array, as the hook argv. */
+function splitCommand(input: string): string[] {
+  const trimmed = input.trim();
+  if (!trimmed) return [];
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) return parsed.map(String);
+    } catch {
+      // fall through to the shell-like split
+    }
+  }
+  const out: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  for (const ch of trimmed) {
+    if (escaped) {
+      current += ch;
+      escaped = false;
+    } else if (ch === '\\' && quote !== "'") {
+      escaped = true;
+    } else if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current) {
+        out.push(current);
+        current = '';
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current) out.push(current);
+  return out;
+}
 
 export interface SettingsDeps {
   showNotice(text: string): void;
   refreshContextsForLoaded(): Promise<void>;
   loadTerminalConfig(): Promise<void>;
+  activeProjectId(): string;
 }
 
 /** Settings state with lazily loaded tabs; nothing tab-only is fetched at boot. */
@@ -42,6 +88,8 @@ export function useSettings(deps: SettingsDeps) {
   const skills = shallowRef<SkillMeta[]>([]);
   const mcpServers = shallowRef<McpServer[]>([]);
   const crons = shallowRef<CronJob[]>([]);
+  const hooks = shallowRef<HookRule[]>([]);
+  const hookLogs = shallowRef<HookExecutionLog[]>([]);
 
   const settingsOpen = ref(false);
   const settingsTab = ref<SettingsTab>('providers');
@@ -62,6 +110,15 @@ export function useSettings(deps: SettingsDeps) {
   const newCronName = ref('');
   const newCronSched = ref('0 3 * * *');
   const newCronPrompt = ref('');
+  const newHookName = ref('');
+  const newHookEvent = ref('tool_call');
+  const newHookMatch = ref('write, edit');
+  const newHookCommand = ref('sh -c "exit 0"');
+  const newHookTimeout = ref<number | string>(5000);
+  const newHookPolicy = ref('');
+  const newHookPriority = ref<number | string>(0);
+  const hookStatus = ref('');
+  const editingHookId = ref('');
 
   const compactionConfig = ref<CompactionConfig>({
     limit_tokens: 128000,
@@ -82,6 +139,7 @@ export function useSettings(deps: SettingsDeps) {
   let skillsLoaded = false;
   let compactionLoaded = false;
   let cronsLoaded = false;
+  let hooksLoaded = false;
   let roleDefaultsApplied = false;
 
   function applyProviders(list: ProviderStatus[]) {
@@ -155,9 +213,126 @@ export function useSettings(deps: SettingsDeps) {
     }
   }
 
+  let hooksProject = '';
+
+  async function loadHooks(force = false) {
+    const project = deps.activeProjectId();
+    if (hooksLoaded && !force && hooksProject === project) return;
+    try {
+      const [hooksRes, logsRes] = await Promise.all([
+        api.listHooks(project),
+        api.listHookLogs(),
+      ]);
+      hooks.value = hooksRes.hooks;
+      hookLogs.value = logsRes.logs;
+      hooksProject = project;
+      hooksLoaded = true;
+      if (editingHookId.value && !hooks.value.some((hook) => hook.id === editingHookId.value)) {
+        resetHookForm();
+      }
+    } catch (err) {
+      deps.showNotice('Не удалось загрузить хуки: ' + errorMessage(err));
+    }
+  }
+
+  async function refreshHookLogs() {
+    try {
+      hookLogs.value = (await api.listHookLogs()).logs;
+    } catch (err) {
+      hookStatus.value = 'Ошибка журнала: ' + errorMessage(err);
+    }
+  }
+
+  function resetHookForm() {
+    editingHookId.value = '';
+    newHookName.value = '';
+    newHookEvent.value = 'tool_call';
+    newHookMatch.value = 'write, edit';
+    newHookCommand.value = 'sh -c "exit 0"';
+    newHookTimeout.value = 5000;
+    newHookPolicy.value = '';
+    newHookPriority.value = 0;
+  }
+
+  function editHook(hook: HookRule) {
+    if (hook.source !== 'global') return;
+    editingHookId.value = hook.id;
+    newHookName.value = hook.name;
+    newHookEvent.value = hook.event;
+    newHookMatch.value = hook.match_tool.join(', ');
+    newHookCommand.value = JSON.stringify(hook.command);
+    newHookTimeout.value = hook.timeout_ms;
+    newHookPolicy.value = hook.fail_policy;
+    newHookPriority.value = hook.priority;
+    hookStatus.value = '';
+  }
+
+  function cancelHookEdit() {
+    resetHookForm();
+    hookStatus.value = '';
+  }
+
+  async function addHook() {
+    const name = newHookName.value.trim();
+    const command = splitCommand(newHookCommand.value);
+    const timeout = Number(newHookTimeout.value);
+    const priority = Number(newHookPriority.value);
+    if (!name || !command.length) return;
+    const editing = editingHookId.value;
+    const current = editing ? hooks.value.find((hook) => hook.id === editing) : undefined;
+    hookStatus.value = '';
+    try {
+      const saved = await api.saveHook({
+        ...(editing ? { id: editing } : {}),
+        ...(current ? { enabled: current.enabled } : {}),
+        name,
+        event: newHookEvent.value,
+        match_tool: newHookMatch.value
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean),
+        command,
+        timeout_ms: Number.isFinite(timeout) && timeout > 0 ? Math.round(timeout) : 5000,
+        fail_policy: newHookPolicy.value,
+        priority: Number.isFinite(priority) ? Math.round(priority) : 0,
+      });
+      hooks.value = editing
+        ? hooks.value.map((hook) => (hook.id === saved.id ? saved : hook))
+        : [saved, ...hooks.value.filter((hook) => hook.id !== saved.id)];
+      resetHookForm();
+      hookStatus.value = editing ? 'Хук сохранён' : 'Хук создан';
+    } catch (err) {
+      hookStatus.value = 'Ошибка сохранения: ' + errorMessage(err);
+    }
+  }
+
+  async function toggleHook(hook: HookRule) {
+    if (hook.source !== 'global') return;
+    try {
+      const saved = await api.saveHook({ ...hook, enabled: !hook.enabled });
+      hooks.value = hooks.value.map((item) => (item.id === saved.id ? saved : item));
+    } catch (err) {
+      hookStatus.value = 'Ошибка переключения: ' + errorMessage(err);
+    }
+  }
+
+  async function removeHook(id: string) {
+    try {
+      await api.deleteHook(id);
+      hooks.value = hooks.value.filter((hook) => hook.id !== id);
+      if (editingHookId.value === id) {
+        resetHookForm();
+        hookStatus.value = '';
+      }
+    } catch (err) {
+      hookStatus.value = 'Ошибка удаления: ' + errorMessage(err);
+    }
+  }
+
   function ensureSettingsTab(tab: SettingsTab) {
     settingsTab.value = tab;
     if (tab === 'roles') void loadRoles();
+    else if (tab === 'hooks') void loadHooks();
     else if (tab === 'skills') void loadSkills();
     else if (tab === 'context') void loadCompaction();
     else if (tab === 'sync') void refreshExport();
@@ -406,6 +581,17 @@ export function useSettings(deps: SettingsDeps) {
     skills,
     mcpServers,
     crons,
+    hooks,
+    hookLogs,
+    newHookName,
+    newHookEvent,
+    newHookMatch,
+    newHookCommand,
+    newHookTimeout,
+    newHookPolicy,
+    newHookPriority,
+    hookStatus,
+    editingHookId,
     settingsOpen,
     settingsTab,
     defaultModelKey,
@@ -443,6 +629,13 @@ export function useSettings(deps: SettingsDeps) {
     loadSkills,
     loadCompaction,
     loadCrons,
+    loadHooks,
+    refreshHookLogs,
+    addHook,
+    editHook,
+    cancelHookEdit,
+    toggleHook,
+    removeHook,
     ensureSettingsTab,
     openSettings,
     closeSettings,

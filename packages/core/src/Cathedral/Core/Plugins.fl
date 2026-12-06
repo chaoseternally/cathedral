@@ -1,0 +1,539 @@
+/// UI plugin discovery and manifest validation. Two roots are scanned in
+/// priority order: `<workspace>/.cathedral/plugins` (project) and
+/// `~/.cathedral/plugins` (global). The filesystem read and the symlink-safe
+/// asset read are FFI primitives; every rule below is pure Flick.
+module Cathedral.Core.Plugins exposing (..)
+
+import Codec
+import Json
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+
+/// A discovered plugin plus the directory its relative assets resolve against.
+type alias PluginRecord = {
+  info : Contract.PluginInfo
+  root : String
+  core : Option CoreManifest
+}
+
+type alias Root = { root : String; source : String }
+
+/// Top-level JSON object fields as raw value fragments, in key order.
+object_entries : String -> List (String, String)
+let object_entries text =
+  match Json.parse text with
+  | Err _ -> []
+  | Ok input ->
+    match Codec.decode_result (Codec.entries Json.json) input with
+    | Ok entries -> List.map (fun (key, value) -> (key, Json.stringify value)) entries
+    | Err _ -> []
+
+raw_field : String -> List (String, String) -> Option String
+let raw_field key fields =
+  match List.find (fun (name, _) -> name == key) fields with
+  | Some (_, value) -> Some value
+  | None -> None
+
+decode_field : Schema a -> String -> Option a
+let decode_field schema raw =
+  match Json.parse raw with
+  | Err _ -> None
+  | Ok input -> Codec.decode_result (Codec.json schema) input |> Result.to_option
+
+string_field : String -> List (String, String) -> Option String
+let string_field key fields =
+  match raw_field key fields with
+  | Some raw -> decode_field Schema.string raw
+  | None -> None
+
+int_field : String -> List (String, String) -> Option Int
+let int_field key fields =
+  match raw_field key fields with
+  | Some raw -> decode_field Schema.int raw
+  | None -> None
+
+bool_field : String -> List (String, String) -> Option Bool
+let bool_field key fields =
+  match raw_field key fields with
+  | Some raw -> decode_field Schema.bool raw
+  | None -> None
+
+string_list_field : String -> List (String, String) -> List String
+let string_list_field key fields =
+  match raw_field key fields with
+  | Some raw -> Option.with_default [] (decode_field (Schema.list Schema.string) raw)
+  | None -> []
+
+nested : String -> List (String, String) -> List (String, String)
+let nested key fields =
+  match raw_field key fields with
+  | Some raw -> object_entries raw
+  | None -> []
+
+has_null : String -> Bool
+let has_null text =
+  List.range 0 (String.length text)
+  |> List.any (fun index -> String.char_code_at index text == Some 0)
+
+is_id_char : String -> Bool
+let is_id_char char =
+  let code = Option.with_default 0 (String.char_code_at 0 char)
+  (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || char == "_" || char == "-"
+
+valid_id : String -> Bool
+let valid_id id =
+  String.is_non_empty id && (String.length id <= 80) && List.all is_id_char (String.chars id)
+
+/// Rejects absolute paths, `..`, `.`, empty segments and NUL bytes. The Go
+/// primitive repeats the containment check after resolving symlinks.
+strip_dot_prefix : String -> String
+let rec strip_dot_prefix text =
+  if String.starts_with "./" text then
+    strip_dot_prefix (String.slice 2 (String.length text) text)
+  else
+    text
+
+validate_relative_path : String -> Result String String
+let validate_relative_path path =
+  let text = strip_dot_prefix (String.trim path)
+  let segments = String.split "/" text
+  if String.is_empty text then
+    Err "asset path is empty"
+  else if String.starts_with "/" text then
+    Err "asset path must be relative"
+  else if String.contains "\\" text then
+    Err "asset path must use forward slashes"
+  else if has_null text then
+    Err "asset path contains a NUL byte"
+  else if List.any (_1 == "" || _1 == "." || _1 == "..") segments then
+    Err "asset path escapes the plugin directory"
+  else
+    Ok text
+
+safe_paths : List String -> List String
+let safe_paths paths =
+  List.filter_map (fun path -> validate_relative_path path |> Result.to_option) paths
+
+/// The first invalid path message, if any, from a named list of paths.
+path_error : String -> List String -> Option String
+let path_error label paths =
+  List.filter_map
+    (fun path ->
+      match validate_relative_path path with
+      | Ok _ -> None
+      | Err message -> Some "\{label}: \{message}"
+    )
+    paths
+  |> List.head
+
+/// `/ui/` is mounted at the plugin's `ui/` directory; everything else is
+/// served from the plugin root under `/assets/`. The project id lives in the
+/// path when present, so relative ESM imports keep their project scope (a
+/// query string would be dropped by the browser on `import './x.js'`).
+asset_url : String -> String -> String -> String
+let asset_url project_id id path =
+  let base =
+    if project_id == "" then "/api/plugins/\{id}" else "/api/projects/\{project_id}/plugins/\{id}"
+  if String.starts_with "ui/" path then
+    let rest = String.slice 3 (String.length path) path
+    "\{base}/ui/\{rest}"
+  else
+    "\{base}/assets/\{path}"
+
+/// Validated `contributes.core` metadata. `timeout_ms` defaults to 15s and
+/// never reaches the process layer as zero or negative.
+type alias CoreManifest = {
+  transport : String
+  command : List String
+  timeout_ms : Int
+  ports : List Contract.PluginPortBinding
+}
+
+type alias CoreParse = { core : Option CoreManifest; problem : Option String }
+
+default_core_timeout : Int
+let default_core_timeout = 15000
+
+type alias Manifest = {
+  id : String
+  name : String
+  version : String
+  description : String
+  api_version : Int
+  capabilities : List String
+  entry : Option String
+  styles : List String
+  themes : List String
+  shell_override : Bool
+  prompts_dir : Option String
+  core : Option CoreManifest
+  error_text : Option String
+}
+
+empty_manifest : String -> Manifest
+let empty_manifest fallback_id = {
+  id = fallback_id
+  name = fallback_id
+  version = "0.0.0"
+  description = ""
+  api_version = 0
+  capabilities = []
+  entry = None
+  styles = []
+  themes = []
+  shell_override = false
+  prompts_dir = None
+  core = None
+  error_text = None
+}
+
+core_ports : List String -> List (String, String) -> Result String (List Contract.PluginPortBinding)
+let core_ports capabilities fields =
+  match raw_field "ports" fields with
+  | None -> Ok []
+  | Some raw ->
+    match Json.parse raw with
+    | Err _ -> Err "core ports must be a list"
+    | Ok input ->
+      match Codec.decode_result (Codec.json (Schema.list Schema.unknown)) input with
+      | Err _ -> Err "core ports must be a list"
+      | Ok items ->
+        List.fold_left (collect_core_port capabilities) (Ok []) items
+        |> Result.map List.reverse
+
+collect_core_port :
+  List String ->
+  Result String (List Contract.PluginPortBinding) ->
+  Unknown ->
+  Result String (List Contract.PluginPortBinding)
+let collect_core_port capabilities acc item = do {
+  ports <- acc
+  port <- core_port capabilities item
+  Ok (List.append [port] ports)
+}
+
+core_port : List String -> Unknown -> Result String Contract.PluginPortBinding
+let core_port capabilities item =
+  match Codec.decode_result (Codec.entries Json.json) item with
+  | Err _ -> Err "core port must be an object"
+  | Ok entries ->
+    let fields = List.map (fun (key, value) -> (key, Json.stringify value)) entries
+    let port = Option.with_default "" (string_field "port" fields)
+    let mode = Option.with_default "" (string_field "mode" fields)
+    let priority =
+      match raw_field "priority" fields with
+      | None -> Ok 0
+      | Some _ ->
+        match int_field "priority" fields with
+        | Some value -> Ok value
+        | None -> Err "core port priority must be an integer"
+    let target =
+      match raw_field "tool_name" fields with
+      | None -> Ok None
+      | Some raw ->
+        if String.trim raw == "null" then
+          Ok None
+        else
+          match string_field "tool_name" fields with
+          | Some value -> Ok (Some (String.trim value))
+          | None -> Err "core port tool_name must be a string"
+    match priority with
+    | Err message -> Err message
+    | Ok priority ->
+      match target with
+      | Err message -> Err message
+      | Ok tool_name ->
+        validate_core_port capabilities {
+          port = port
+          mode = mode
+          priority = priority
+          tool_name = tool_name
+        }
+
+validate_core_port_shape : Contract.PluginPortBinding -> Result String Contract.PluginPortBinding
+let validate_core_port_shape binding =
+  let known_port =
+    List.contains binding.port ["compactor", "context_builder", "policy", "tools", "agent_loop"]
+  let override_only = binding.port == "compactor" || binding.port == "agent_loop"
+  if known_port |> not then
+    Err "unsupported core port: \{binding.port}"
+  else if binding.mode != "wrap" && binding.mode != "override" then
+    Err "unsupported mode for core port \{binding.port}: \{binding.mode}"
+  else if override_only && binding.mode != "override" then
+    Err "core port \{binding.port} supports override only"
+  else if binding.port != "tools" && Option.is_some binding.tool_name then
+    Err "tool_name is only valid for the tools port"
+  else
+    Ok binding
+
+validate_core_port :
+  List String -> Contract.PluginPortBinding -> Result String Contract.PluginPortBinding
+let validate_core_port capabilities binding =
+  match validate_core_port_shape binding with
+  | Err message -> Err message
+  | Ok valid ->
+    if valid.mode == "override" && (List.contains "core_override" capabilities |> not) then
+      Err "core override requires the core_override capability"
+    else
+      Ok valid
+
+validate_core_command : List String -> Result String (List String)
+let validate_core_command command =
+  match List.head command with
+  | None -> Err "core command is required"
+  | Some raw ->
+    let binary = String.trim raw
+    if binary == "" then
+      Err "core command is required"
+    else if String.starts_with "./" binary || String.contains "/" binary then
+      match validate_relative_path binary with
+      | Err message -> Err "core command: \{message}"
+      | Ok _ -> Ok command
+    else
+      Ok command
+
+validate_core : CoreManifest -> Result String CoreManifest
+let validate_core core =
+  if core.transport != "stdio-jsonrpc" then
+    Err "unsupported core transport: \{core.transport}"
+  else
+    match validate_core_command core.command with
+    | Err message -> Err message
+    | Ok command ->
+      Ok {
+        transport = core.transport
+        command = command
+        timeout_ms = core.timeout_ms
+        ports = core.ports
+      }
+
+parse_core : List String -> List (String, String) -> CoreParse
+let parse_core capabilities manifest_fields =
+  match raw_field "core" manifest_fields with
+  | None -> { core = None; problem = None }
+  | Some raw ->
+    let fields = object_entries raw
+    let transport = Option.with_default "" (string_field "transport" fields)
+    let command = string_list_field "command" fields
+    let raw_timeout = Option.with_default default_core_timeout (int_field "timeout_ms" fields)
+    let timeout_ms = if raw_timeout <= 0 then default_core_timeout else raw_timeout
+    match core_ports capabilities fields with
+    | Err message -> {
+      core = Some { transport = transport; command = command; timeout_ms = timeout_ms; ports = [] }
+      problem = Some message
+    }
+    | Ok ports ->
+      let core = {
+        transport = transport
+        command = command
+        timeout_ms = timeout_ms
+        ports = ports
+      }
+      match validate_core core with
+      | Err message -> { core = Some core; problem = Some message }
+      | Ok valid -> { core = Some valid; problem = None }
+
+parse_manifest : String -> String -> Manifest
+let parse_manifest fallback_id raw =
+  let fields = object_entries raw
+  let id = Option.with_default fallback_id (string_field "id" fields)
+  let contributes = nested "contributes" fields
+  let ui = nested "ui" contributes
+  let prompts_dir = string_field "prompts_dir" contributes
+  let entry = string_field "entry" ui
+  let styles = string_list_field "styles" ui
+  let themes = string_list_field "themes" contributes
+  let shell_override = Option.with_default false (bool_field "shell_override" ui)
+  let api_version = Option.with_default 0 (int_field "api_version" fields)
+  let capabilities = string_list_field "capabilities" fields
+  let core_parse = parse_core capabilities contributes
+  let path_problem =
+    match path_error "entry" (Option.with_default [] (Option.map ([_]) entry)) with
+    | Some message -> Some message
+    | None ->
+      match path_error "styles" styles with
+      | Some message -> Some message
+      | None ->
+        match path_error "themes" themes with
+        | Some message -> Some message
+        | None -> Option.bind (path_error "prompts_dir" [_]) prompts_dir
+  let error_message =
+    if fields == [] then
+      Some "plugin.json is not a valid JSON object"
+    else if valid_id id |> not then
+      Some "invalid plugin id"
+    else if api_version != 1 then
+      Some "unsupported api_version: \{api_version}"
+    else
+      match path_problem with
+      | Some message -> Some message
+      | None -> core_parse.problem
+  {
+    id = id
+    name = Option.with_default id (string_field "name" fields)
+    version = Option.with_default "0.0.0" (string_field "version" fields)
+    description = Option.with_default "" (string_field "description" fields)
+    api_version = api_version
+    capabilities = capabilities
+    entry = Option.bind (validate_relative_path >> Result.to_option) entry
+    styles = safe_paths styles
+    themes = safe_paths themes
+    shell_override = shell_override
+    prompts_dir = Option.bind (validate_relative_path >> Result.to_option) prompts_dir
+    core = core_parse.core
+    error_text = error_message
+  }
+
+manifest_info : String -> String -> Manifest -> Bool -> Contract.PluginInfo
+let manifest_info project_id source manifest enabled = {
+  id = manifest.id
+  name = manifest.name
+  version = manifest.version
+  description = manifest.description
+  api_version = manifest.api_version
+  source = source
+  enabled = enabled && Option.is_none manifest.error_text
+  capabilities = manifest.capabilities
+  entry_url = Option.map (asset_url project_id manifest.id) manifest.entry
+  style_urls = List.map (asset_url project_id manifest.id) manifest.styles
+  theme_urls = List.map (asset_url project_id manifest.id) manifest.themes
+  shell_override = manifest.shell_override
+  prompts_dir = manifest.prompts_dir
+  error_text = manifest.error_text
+  has_core = Option.is_some manifest.core
+  core_status = if Option.is_some manifest.core then "stopped" else "none"
+  core_ports =
+    match manifest.core with
+    | Some core -> core.ports
+    | None -> []
+}
+
+state_enabled : List Ffi.PluginStateData -> String -> Bool
+let state_enabled states id =
+  List.find (_.plugin_id == id) states
+  |> Option.map .enabled
+  |> Option.with_default false
+
+plugin_at : List Ffi.PluginStateData -> String -> Root -> String -> Option PluginRecord
+let plugin_at states project_id route dir_name =
+  let root = "\{route.root}/\{dir_name}"
+  let manifest_path = "\{root}/plugin.json"
+  match Ffi.read_text_file manifest_path with
+  | Err _ -> None
+  | Ok raw ->
+    let manifest = parse_manifest dir_name raw
+    let info = manifest_info project_id route.source manifest (state_enabled states manifest.id)
+    Some ({ info = info; root = root; core = manifest.core })
+
+type alias Found = { records : List PluginRecord; seen : List String }
+
+add_record : Found -> PluginRecord -> Found
+let add_record found record =
+  if List.contains record.info.id found.seen then
+    found
+  else
+    ({
+      records = List.append found.records [record]
+      seen = List.append found.seen [record.info.id]
+    })
+
+scan_root : List Ffi.PluginStateData -> String -> Found -> Root -> Found
+let scan_root states project_id found route =
+  match Ffi.read_dir route.root with
+  | Err _ -> found
+  | Ok entries ->
+    List.fold_left
+      (fun acc entry ->
+        if entry.entry_kind != "dir" then
+          acc
+        else
+          match plugin_at states project_id route entry.name with
+          | Some record -> add_record acc record
+          | None -> acc
+      )
+      found
+      entries
+
+roots : Ffi.Daemon -> String -> List Root
+let roots daemon project_id =
+  let workspace =
+    Ffi.workspace_root daemon project_id
+    |> Result.to_option
+    |> Option.map ([{ root = "\{_}/.cathedral/plugins"; source = "project" }])
+    |> Option.with_default []
+  let home =
+    Ffi.fs_dirs ""
+    |> Result.to_option
+    |> Option.map .home
+    |> Option.filter (!= "")
+    |> Option.map ([{ root = "\{_}/.cathedral/plugins"; source = "global" }])
+    |> Option.with_default []
+  List.append workspace home
+
+discover_records : Ffi.Daemon -> String -> List PluginRecord
+let discover_records daemon project_id =
+  let states = Ffi.list_plugin_states daemon |> Result.with_default []
+  List.fold_left
+    (scan_root states project_id)
+    ({ records = []; seen = [] })
+    (roots daemon project_id)
+  |> .records
+
+discover : Ffi.Daemon -> String -> List Contract.PluginInfo
+let discover daemon project_id = List.map .info (discover_records daemon project_id)
+
+find_record : Ffi.Daemon -> String -> String -> Option PluginRecord
+let find_record daemon project_id id =
+  List.find (_.info.id == id) (discover_records daemon project_id)
+
+find_plugin : Ffi.Daemon -> String -> String -> Option Contract.PluginInfo
+let find_plugin daemon project_id id = Option.map .info (find_record daemon project_id id)
+
+/// Reads one asset strictly inside a discovered plugin directory. The Flick
+/// validator runs first; Go repeats containment after resolving symlinks.
+read_asset : PluginRecord -> String -> String -> Result String String
+let read_asset record area path =
+  match validate_relative_path path with
+  | Err message -> Err message
+  | Ok relative ->
+    let root = if area == "ui" then "\{record.root}/ui" else record.root
+    Ffi.read_plugin_asset root relative
+
+code_type : String -> String
+let code_type path =
+  if String.ends_with ".js" path || String.ends_with ".mjs" path then
+    "application/javascript; charset=utf-8"
+  else if String.ends_with ".css" path then
+    "text/css; charset=utf-8"
+  else
+    "application/json; charset=utf-8"
+
+font_type : String -> String
+let font_type path = if String.ends_with ".woff2" path then "font/woff2" else "font/woff"
+
+image_type : String -> String
+let image_type path =
+  if String.ends_with ".svg" path then
+    "image/svg+xml"
+  else if String.ends_with ".png" path then
+    "image/png"
+  else if String.ends_with ".webp" path then
+    "image/webp"
+  else
+    "application/octet-stream"
+
+content_type : String -> String
+let content_type path =
+  if String.ends_with ".js" path
+    || String.ends_with ".mjs" path
+    || String.ends_with ".css" path
+    || String.ends_with ".json" path
+    || String.ends_with ".jsonc" path then
+    code_type path
+  else if String.ends_with ".woff2" path || String.ends_with ".woff" path then
+    font_type path
+  else if String.ends_with ".html" path then
+    "text/html; charset=utf-8"
+  else
+    image_type path
