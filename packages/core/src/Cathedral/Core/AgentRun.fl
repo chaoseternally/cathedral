@@ -42,20 +42,6 @@ type alias RunInput = {
 
 type alias TurnRun = { outcome : TurnOutcome }
 
-llm_step_with_tools :
-  Ffi.Daemon ->
-  String ->
-  String ->
-  String ->
-  String ->
-  String ->
-  String ->
-  Bool ->
-  List Contract.PluginToolDef ->
-  List Ffi.MessageData ->
-  Ffi.LlmStepResult
-foreign effect llm_step_with_tools from "./ffi_agent.go" "ffiLLMStepWithTools"
-
 type alias Acc = {
   thinking : String
   content : String
@@ -449,7 +435,7 @@ let loop_step input tools step_index state =
   | Some reason -> AgentLoop.Done (Failed state.acc reason)
   | None ->
     let step =
-      llm_step_with_tools
+      Ffi.llm_step_with_tools
         input.daemon
         input.session_id
         input.assistant_id

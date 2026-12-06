@@ -290,9 +290,6 @@ let validate_covered chain covered =
   else
     Err "covered_until_id is not on the active branch"
 
-persist_plugin_compaction : Ffi.Daemon -> String -> String -> String -> Bool -> Result String Unit
-foreign effect persist_plugin_compaction from "./ffi_plugin_ports.go" "ffiPersistPluginCompaction"
-
 run_plugin_compaction :
   Ffi.Daemon -> String -> Plugins.PluginRecord -> CompactRequest ->{} Result String CompactResult
 let run_plugin_compaction daemon project record request =
@@ -309,7 +306,7 @@ let run_plugin_compaction daemon project record request =
   |> Result.bind (fun result ->
     validate_covered (active_ids daemon request.session_id) result.covered_until_id
     |> Result.bind (fun _ ->
-      persist_plugin_compaction
+      Ffi.persist_plugin_compaction
         daemon
         request.session_id
         result.covered_until_id

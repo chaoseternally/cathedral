@@ -1,0 +1,17 @@
+module FfiTest
+
+import Cathedral.Core.Ffi as Ffi
+import Test exposing (expect, to)
+
+suite "Cathedral.Core.Ffi" {
+  test "normalize_path cleans separators and dot segments like filepath.Clean" {
+    expect (Ffi.normalize_path "") |> to.equal "."
+    expect (Ffi.normalize_path ".") |> to.equal "."
+    expect (Ffi.normalize_path "/") |> to.equal "/"
+    expect (Ffi.normalize_path "a//b/") |> to.equal "a/b"
+    expect (Ffi.normalize_path "./a/../b") |> to.equal "b"
+    expect (Ffi.normalize_path "a/../../b") |> to.equal "../b"
+    expect (Ffi.normalize_path "/../a") |> to.equal "/a"
+    expect (Ffi.normalize_path "a/..") |> to.equal "."
+  }
+}

@@ -2,15 +2,22 @@
 /// Flick owns the startup and teardown order; Go provides the primitives.
 module Cathedral.Core.Main exposing (main)
 
+import Config
+import ConfigProvider
 import Host
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Server as Server
 
 read_env : String -> String ->{Host.Environment} String
 let read_env key fallback =
-  match Host.Environment.env key with
-  | Some v -> if String.length (String.trim v) > 0 then v else fallback
-  | None -> fallback
+  try
+    let value =
+      Config.parse
+        (ConfigProvider.from_env { preserveEmptyStrings = true })
+        (Config.with_default fallback (Config.non_empty_string key))
+    if String.trim value == "" then fallback else value
+  with
+  | Config.ConfigError _ -> fallback
 
 main : Unit ->{Host.Environment} Unit
 let main () =

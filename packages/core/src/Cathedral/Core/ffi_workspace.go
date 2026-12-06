@@ -107,10 +107,6 @@ func ffiSaveProjectLayout(_ *flickrt.Fiber, daemonVal, idVal, layoutVal flickrt.
 	return flickrt.Ok(flickrt.Unit)
 }
 
-func ffiNormalizePath(_ *flickrt.Fiber, pathVal flickrt.Value) flickrt.Value {
-	return filepath.ToSlash(filepath.Clean(flickrt.AsString(pathVal)))
-}
-
 func ffiFSDirs(_ *flickrt.Fiber, pathVal flickrt.Value) flickrt.Value {
 	raw := strings.TrimSpace(flickrt.AsString(pathVal))
 	home, _ := os.UserHomeDir()

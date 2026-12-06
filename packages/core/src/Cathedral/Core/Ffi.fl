@@ -59,6 +59,9 @@ type alias RoleData = {
   policy_overrides : List RolePolicyOverride
 } deriving Schema
 
+/// UUID v7 with the caller's prefix. `Host.Random` cannot preserve the
+/// time-ordered v7 layout without threading `Random`/`Clock` through every
+/// pure caller, so the primitive stays until effects are wired in Phase 2.
 new_id : String -> String
 foreign effect new_id from "./ffi_config.go" "ffiNewID"
 
@@ -149,8 +152,27 @@ foreign effect delete_project from "./ffi_workspace.go" "ffiDeleteProject"
 save_project_layout : Daemon -> String -> String -> Result String Unit
 foreign effect save_project_layout from "./ffi_workspace.go" "ffiSaveProjectLayout"
 
+clean_part : Bool -> List String -> String -> List String
+let clean_part absolute stack part =
+  if part == "" || part == "." then
+    stack
+  else if part == ".." then
+    (
+      match List.head stack with
+      | None -> if absolute then [] else [".."]
+      | Some head -> if head == ".." then List.append [part] stack else List.drop 1 stack
+    )
+  else
+    List.append [part] stack
+
+/// `filepath.Clean` semantics in pure Flick: `.`, `..` and repeated
+/// separators resolved, trailing separators dropped except for the root.
 normalize_path : String -> String
-foreign effect normalize_path from "./ffi_workspace.go" "ffiNormalizePath"
+let normalize_path path =
+  let absolute = String.starts_with "/" path
+  let parts = List.fold_left (clean_part absolute) [] (String.split "/" path)
+  let normalized = String.join "/" (List.reverse parts)
+  if absolute then "/\{normalized}" else if normalized == "" then "." else normalized
 
 fs_dirs : String -> Result String FsDirs
 foreign effect fs_dirs from "./ffi_workspace.go" "ffiFSDirs"
@@ -378,6 +400,8 @@ insert_fork :
   Daemon -> SessionData -> List MessageData -> Option CompactionData -> Result String Unit
 foreign effect insert_fork from "./ffi_sessions.go" "ffiInsertFork"
 
+/// UTC RFC 3339 with whole seconds. `DateTime` needs `Host.Clock`, which would
+/// turn every pure caller effectful, so the primitive stays until Phase 2.
 now_rfc3339 : String -> String
 foreign effect now_rfc3339 from "./ffi_sessions.go" "ffiNowRFC3339"
 
@@ -466,6 +490,20 @@ llm_step :
   LlmStepResult
 foreign effect llm_step from "./ffi_agent.go" "ffiLLMStep"
 
+llm_step_with_tools :
+  Daemon ->
+  String ->
+  String ->
+  String ->
+  String ->
+  String ->
+  String ->
+  Bool ->
+  List Contract.PluginToolDef ->
+  List MessageData ->
+  LlmStepResult
+foreign effect llm_step_with_tools from "./ffi_agent.go" "ffiLLMStepWithTools"
+
 parse_tool_args : String -> Result String (List String)
 foreign effect parse_tool_args from "./ffi_agent.go" "ffiParseToolArgs"
 
@@ -490,8 +528,24 @@ foreign effect schedule_subagent_delivery from "./ffi_agent.go" "ffiScheduleSuba
 broadcast_tool_error : Daemon -> String -> String -> String -> String -> String -> Unit
 foreign effect broadcast_tool_error from "./ffi_agent.go" "ffiBroadcastToolError"
 
+/// Built-in tool definitions and the plugin `tools/*` transport seam. The
+/// resolved, typed projections and gating stay in Cathedral.Core.PluginTools.
+builtin_tools : String -> List Contract.PluginToolDef
+foreign effect builtin_tools from "./ffi_agent.go" "ffiBuiltinToolSpecs"
+
+log_problem : String -> String -> String -> Unit
+foreign effect log_problem from "./ffi_agent.go" "ffiPluginLogProblem"
+
+broadcast_tool : Daemon -> String -> String -> String -> String -> String -> String -> Unit
+foreign effect broadcast_tool from "./ffi_agent.go" "ffiPluginBroadcastTool"
+
 compact_once : Daemon -> String -> String -> String -> Bool -> String -> Result String Unit
 foreign effect compact_once from "./ffi_agent.go" "ffiCompactOnce"
+
+/// A plugin compactor call is persisted with the same rules as the built-in
+/// one; the covered range has already been validated in Flick.
+persist_plugin_compaction : Daemon -> String -> String -> String -> Bool -> Result String Unit
+foreign effect persist_plugin_compaction from "./ffi_plugin_ports.go" "ffiPersistPluginCompaction"
 
 /// Skills, MCP servers and crons: rows are plumbed by primitives; discovery,
 /// validation and response shaping live in Flick.
@@ -538,6 +592,10 @@ foreign effect upsert_cron from "./ffi_misc.go" "ffiUpsertCron"
 delete_cron : Daemon -> String -> Result String Unit
 foreign effect delete_cron from "./ffi_misc.go" "ffiDeleteCron"
 
+/// Validation must match the Go scheduler (`robfig/cron`): it accepts
+/// descriptors such as `@daily` and does not accept a seconds field, while
+/// `Cron.parse` takes six fields and rejects descriptors. The scheduler moves
+/// to Flick in Phase 5, so this stays a primitive until then.
 cron_valid : String -> Result String Unit
 foreign effect cron_valid from "./ffi_misc.go" "ffiCronValid"
 

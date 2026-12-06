@@ -3,7 +3,6 @@
 /// primitives are the cached `tools/list` and gated `tools/call` RPCs.
 module Cathedral.Core.PluginTools exposing (
   ExecResult,
-  builtin_tools,
   call,
   execute,
   find,
@@ -30,17 +29,6 @@ type alias ExecResult = { ok : Bool; output : String; message : String }
 /// closes over the validated record; tests substitute a deterministic one.
 service ToolPort =
   invoke : String ->{} Result String String
-
-/// Built-in definitions stay owned by the Go transport; this is only their
-/// resolved, typed projection so Flick can merge plugin tools.
-builtin_tools : String -> List Contract.PluginToolDef
-foreign effect builtin_tools from "./ffi_agent.go" "ffiBuiltinToolSpecs"
-
-log_problem : String -> String -> String -> Unit
-foreign effect log_problem from "./ffi_agent.go" "ffiPluginLogProblem"
-
-broadcast_tool : Ffi.Daemon -> String -> String -> String -> String -> String -> String -> Unit
-foreign effect broadcast_tool from "./ffi_agent.go" "ffiPluginBroadcastTool"
 
 /// Fields of one JSON object as raw text fragments, mirroring Plugins.fl.
 object_fields : String -> List (String, String)
@@ -161,11 +149,12 @@ tools_of : Ffi.Daemon -> String -> Plugins.PluginRecord -> List Contract.PluginT
 let tools_of daemon project_id record =
   match PluginRuntime.call_cached daemon project_id record "tools/list" "{}" with
   | Err message ->
-    let _ = log_problem record.info.id "tools/list" message
+    let _ = Ffi.log_problem record.info.id "tools/list" message
     []
   | Ok raw ->
     let scan = parse_defs record raw
-    let _ = List.map (fun (name, message) -> log_problem record.info.id name message) scan.errors
+    let _ =
+      List.map (fun (name, message) -> Ffi.log_problem record.info.id name message) scan.errors
     scan.defs
 
 has_tools_binding : Plugins.PluginRecord -> Bool
@@ -240,7 +229,7 @@ let add_unique acc def =
 resolve : Ffi.Daemon -> String -> List Plugins.PluginRecord -> List Contract.PluginToolDef
 let resolve daemon project_id records =
   let table = defs_by_plugin daemon project_id records
-  let builtins = List.map builtin_def (builtin_tools "")
+  let builtins = List.map builtin_def (Ffi.builtin_tools "")
   let overridden =
     builtins
     |> List.map (fun spec -> Option.with_default spec (override_def records table spec.name))
@@ -256,7 +245,7 @@ let resolve daemon project_id records =
         List.fold_left
           (fun inner def ->
             if List.contains def.name inner.names then
-              let _ = log_problem record.info.id def.name "wrap tool name collides; skipped"
+              let _ = Ffi.log_problem record.info.id def.name "wrap tool name collides; skipped"
               inner
             else
               add_unique inner def
@@ -389,7 +378,14 @@ let execute daemon request =
     let output = if result.ok then result.output else first_text [result.message, result.output]
     let _ = Ffi.log_tool daemon request.session_id def.name effect request.detail output status
     let _ =
-      broadcast_tool daemon request.session_id request.call_id def.name request.detail status output
+      Ffi.broadcast_tool
+        daemon
+        request.session_id
+        request.call_id
+        def.name
+        request.detail
+        status
+        output
     ({ ok = result.ok; output = output; message = result.message })
   | Err message ->
     let _ =
@@ -402,7 +398,7 @@ let execute daemon request =
         message
         (Contract.ToolStatus.value Contract.ToolError)
     let _ =
-      broadcast_tool
+      Ffi.broadcast_tool
         daemon
         request.session_id
         request.call_id
