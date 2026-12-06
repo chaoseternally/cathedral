@@ -11,6 +11,24 @@ import Cathedral.Core.Http as Http
 workspace_root : Ffi.Daemon -> String
 let workspace_root daemon = Ffi.workspace_root daemon "" |> Result.with_default ""
 
+/// The session stores either a project id, a workspace root path, or the
+/// daemon workspace name; resolve all three, falling back to the daemon root.
+session_workspace : Ffi.Daemon -> String -> String
+let session_workspace daemon session_id =
+  let fallback = workspace_root daemon
+  let hint =
+    match Ffi.get_session daemon session_id with
+    | Ok session -> String.trim session.workspace
+    | Err _ -> ""
+  if hint == "" then
+    fallback
+  else if String.starts_with "/" hint && Ffi.path_is_dir hint then
+    hint
+  else
+    match Ffi.workspace_root daemon hint with
+    | Ok root -> root
+    | Err _ -> fallback
+
 log_of_run : Hooks.HookRun -> Contract.HookExecutionLog
 let log_of_run run = {
   id = Ffi.new_id "hlog"
@@ -53,6 +71,7 @@ let evaluate daemon input =
     List.append
       (Ffi.read_project_hooks workspace |> Result.with_default [])
       (Ffi.list_hooks daemon |> Result.with_default [])
+    |> Hooks.valid_rules
   let result =
     Hooks.run_chain_with
       exec_command
@@ -67,14 +86,14 @@ let evaluate daemon input =
   let _ = List.map (fun run -> Ffi.insert_hook_log daemon (log_of_run run)) result.runs
   result
 
-/// Runs one lifecycle event for the daemon workspace.
+/// Runs one lifecycle event in the workspace of its session.
 run_event : Ffi.Daemon -> String -> String -> String -> String ->{} Hooks.ChainResult
 let run_event daemon event tool session_id payload =
   evaluate
     daemon
     ({
       rules = []
-      workspace = workspace_root daemon
+      workspace = session_workspace daemon session_id
       event = event
       tool = tool
       session_id = session_id

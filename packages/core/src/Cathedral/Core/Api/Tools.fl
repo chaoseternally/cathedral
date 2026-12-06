@@ -112,7 +112,11 @@ let handle_call request =
     ]
   let hook =
     HookRuntime.run_event request.daemon "tool_call" request.tool request.session_id payload
-  let args = use_hook_args (Hooks.payload_raw "args" hook.payload) request.args
+  let args =
+    if Hooks.patched_key "args" hook then
+      use_hook_args (Hooks.payload_raw "args" hook.payload) request.args
+    else
+      request.args
   let call =
     ({
       daemon = request.daemon

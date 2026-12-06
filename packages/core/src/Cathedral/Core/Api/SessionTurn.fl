@@ -253,7 +253,7 @@ let emit_turn_end env content cancelled acc =
       env.session.id
       (Hooks.object_json [
         ("session_id", Hooks.quote env.session.id),
-        ("workspace", Hooks.quote (HookRuntime.workspace_root env.daemon)),
+        ("workspace", Hooks.quote (HookRuntime.session_workspace env.daemon env.session.id)),
         ("provider", Hooks.quote env.provider),
         ("model", Hooks.quote env.model),
         ("cancelled", Hooks.bool_json cancelled),
@@ -459,7 +459,7 @@ let start daemon session info content parent_id =
       session.id
       (Hooks.object_json [
         ("session_id", Hooks.quote session.id),
-        ("workspace", Hooks.quote (HookRuntime.workspace_root daemon)),
+        ("workspace", Hooks.quote (HookRuntime.session_workspace daemon session.id)),
         ("provider", Hooks.quote session.provider),
         ("model", Hooks.quote session.model),
         ("system_prompt", Hooks.quote system_prompt),

@@ -151,6 +151,12 @@ let validate_rule rule = do {
     })
 }
 
+/// Drops rules that fail `validate_rule`; the API and runtime share this so an
+/// invalid project file rule can never run while being hidden from the UI.
+valid_rules : List Contract.HookRule -> List Contract.HookRule
+let valid_rules rules =
+  rules |> List.filter_map (fun rule -> validate_rule rule |> Result.to_option)
+
 source_rank : String -> Int
 let source_rank source = if source == "project" then 0 else 1
 

@@ -18,14 +18,10 @@ type alias LogsBody = { logs : List Contract.HookExecutionLog }
 type alias DeletedBody = { deleted : String }
   deriving Schema
 
-valid_rules : List Contract.HookRule -> List Contract.HookRule
-let valid_rules rules =
-  rules |> List.filter_map (fun rule -> Hooks.validate_rule rule |> Result.to_option)
-
 list_all : Ffi.Daemon -> String -> List Contract.HookRule
 let list_all daemon workspace =
-  let global = valid_rules (Ffi.list_hooks daemon |> Result.with_default [])
-  let project = valid_rules (Ffi.read_project_hooks workspace |> Result.with_default [])
+  let global = Hooks.valid_rules (Ffi.list_hooks daemon |> Result.with_default [])
+  let project = Hooks.valid_rules (Ffi.read_project_hooks workspace |> Result.with_default [])
   List.append global project
 
 handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse

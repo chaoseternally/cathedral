@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import zlib from 'node:zlib';
 
 const host = process.argv[2];
@@ -150,8 +152,77 @@ function fail(message, extra) {
     if (removed.status !== 200) fail('delete helper hook', removed);
   }
 
+  // Project hooks follow the session workspace, and a rule the API hides as
+  // invalid must not run either.
+  const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cath-hooks-project-'));
+  fs.mkdirSync(path.join(projectRoot, '.cathedral'), { recursive: true });
+  fs.writeFileSync(
+    path.join(projectRoot, '.cathedral', 'hooks.json'),
+    JSON.stringify({
+      hooks: [
+        {
+          name: 'project-write-block',
+          event: 'tool_call',
+          match_tool: ['write'],
+          command: ['sh', '-c', 'echo project-workspace-block >&2; exit 2'],
+          timeout_ms: 3000,
+          fail_policy: 'closed',
+          enabled: true,
+          priority: 10,
+        },
+        {
+          name: 'invalid-timeout',
+          event: 'tool_call',
+          match_tool: ['read'],
+          command: ['sh', '-c', 'exit 2'],
+          timeout_ms: 10,
+          fail_policy: 'closed',
+          enabled: true,
+          priority: 10,
+        },
+      ],
+    }),
+  );
+  const project = await post('/api/projects/open', { path: projectRoot });
+  if (project.status !== 200) fail('open project for hooks', project);
+  const projectHooks = await j('/api/hooks?project=' + encodeURIComponent(project.body.id));
+  const projectNames = (projectHooks.body.hooks || []).map((hook) => hook.name);
+  if (!projectNames.includes('project-write-block') || projectNames.includes('invalid-timeout')) {
+    fail('project hook list validation', projectHooks);
+  }
+
+  const workspaceSession = await post('/api/sessions', {
+    title: 'Project Hooks',
+    workspace: projectRoot,
+  });
+  if (workspaceSession.status !== 201 || workspaceSession.body.workspace !== projectRoot) {
+    fail('create session with workspace', workspaceSession);
+  }
+
+  const projectBlocked = await post('/api/tools/run', {
+    session_id: workspaceSession.body.id,
+    tool: 'write',
+    args: { path: 'project-hook-smoke.txt', content: 'SHOULD NOT LAND' },
+  });
+  if (
+    projectBlocked.status !== 403 ||
+    !String(projectBlocked.body.error || '').includes('project-workspace-block')
+  ) {
+    fail('session workspace project hook did not run', projectBlocked);
+  }
+
+  const invalidIgnored = await post('/api/tools/run', {
+    session_id: workspaceSession.body.id,
+    tool: 'read',
+    args: { path: 'AGENTS.md' },
+  });
+  if (invalidIgnored.status !== 200) fail('invalid project hook ran at runtime', invalidIgnored);
+
+  await j('/api/projects/' + encodeURIComponent(project.body.id), { method: 'DELETE' });
+  fs.rmSync(projectRoot, { recursive: true, force: true });
+
   console.log(
-    'Hooks ok: global CRUD, tool_call block with stderr reason, fail-open journal reason, output clearing, export/import, legacy bundle',
+    'Hooks ok: global CRUD, tool_call block with stderr reason, fail-open journal reason, output clearing, project workspace and validation, export/import, legacy bundle',
   );
 })().catch((err) => {
   console.error('HOOKS FAIL:', err);

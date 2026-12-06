@@ -24,6 +24,7 @@ export function createWorkspace() {
   const shell = useUiShell({ onChange: () => saveLayout() });
 
   let currentProjectId = () => '';
+  let currentProjectRoot = () => '';
   const layout = useLayout({
     showNotice: notices.showNotice,
     closeTerminal: (terminalId) => terminals.closeTerminal(terminalId),
@@ -40,6 +41,7 @@ export function createWorkspace() {
     closeTabsForSession: layout.closeTabsForSession,
     updateTabTitle: layout.updateTabTitle,
     hasChatTab: layout.hasChatTab,
+    activeProjectRoot: () => currentProjectRoot(),
   });
 
   const files = useFiles({
@@ -69,6 +71,7 @@ export function createWorkspace() {
     showNotice: notices.showNotice,
     refreshContextsForLoaded: sessions.refreshContextsForLoaded,
     loadTerminalConfig: () => terminals.loadTerminalConfig(),
+    activeProjectId: () => currentProjectId(),
   });
 
   const projects = useProjects({
@@ -88,6 +91,7 @@ export function createWorkspace() {
 
   saveLayout = projects.scheduleLayoutSave;
   currentProjectId = () => projects.activeProject.value?.id || '';
+  currentProjectRoot = () => projects.activeProject.value?.root_path || '';
 
   const feed = useLiveFeed({
     showNotice: notices.showNotice,
@@ -128,7 +132,9 @@ export function createWorkspace() {
       await projects.refreshWorkspaceData();
     }
     if (sessions.sessions.value.length === 0) {
-      sessions.addSession(await api.createSession('Новая сессия'));
+      sessions.addSession(
+        await api.createSession('Новая сессия', projects.activeProject.value?.root_path || ''),
+      );
     }
     if (!restored) {
       await sessions.openChatTab(sessions.sessions.value[0]);

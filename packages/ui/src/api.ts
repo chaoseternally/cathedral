@@ -69,8 +69,11 @@ export const api = {
   deleteRole: (id: string) => jsonFetch<{ deleted: string }>(`/api/roles/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   listSessions: () => jsonFetch<{ sessions: Session[] }>('/api/sessions'),
-  createSession: (title: string) =>
-    jsonFetch<Session>('/api/sessions', { method: 'POST', body: JSON.stringify({ title }) }),
+  createSession: (title: string, workspace = '') =>
+    jsonFetch<Session>('/api/sessions', {
+      method: 'POST',
+      body: JSON.stringify(workspace ? { title, workspace } : { title }),
+    }),
   updateSession: (
     id: string,
     patch: { title?: string; provider?: string; model?: string; thinking?: string },
@@ -147,13 +150,14 @@ export const api = {
       body: JSON.stringify({ allow }),
     }),
 
-  listHooks: () => jsonFetch<{ hooks: HookRule[] }>('/api/hooks'),
+  listHooks: (project = '') =>
+    jsonFetch<{ hooks: HookRule[] }>(`/api/hooks${projectQuery(project)}`),
   saveHook: (hook: {
     id?: string;
     name: string;
     event: string;
-    match_tool: string[];
-    command: string[];
+    match_tool: readonly string[];
+    command: readonly string[];
     timeout_ms: number;
     fail_policy: string;
     enabled?: boolean;

@@ -17,6 +17,7 @@ export interface SessionsDeps {
   closeTabsForSession(sessionId: string): void;
   updateTabTitle(sessionId: string, title: string): void;
   hasChatTab(): boolean;
+  activeProjectRoot(): string;
 }
 
 /** Immutable stream/turn state keyed by session; replaced wholesale on change. */
@@ -231,7 +232,10 @@ export function useSessions(deps: SessionsDeps) {
   }
 
   async function createNewChat() {
-    const session = await api.createSession('Сессия #' + (sessions.value.length + 1));
+    const session = await api.createSession(
+      'Сессия #' + (sessions.value.length + 1),
+      deps.activeProjectRoot(),
+    );
     addSession(session);
     await openChatTab(session);
   }
@@ -244,7 +248,7 @@ export function useSessions(deps: SessionsDeps) {
     dropSessionData(session.id);
     deps.closeTabsForSession(session.id);
     if (sessions.value.length === 0) {
-      const created = await api.createSession('Новая сессия');
+      const created = await api.createSession('Новая сессия', deps.activeProjectRoot());
       addSession(created);
     }
     if (!deps.hasChatTab()) await openChatTab(sessions.value[0]);

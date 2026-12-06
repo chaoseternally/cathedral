@@ -14,7 +14,10 @@ const {
   newHookPolicy,
   newHookPriority,
   hookStatus,
+  editingHookId,
   addHook,
+  editHook,
+  cancelHookEdit,
   toggleHook,
   removeHook,
   refreshHookLogs,
@@ -35,7 +38,7 @@ const policyOptions = [
   { value: 'open', label: 'open — пропускать при ошибке' },
 ];
 
-function commandLine(command: string[]): string {
+function commandLine(command: readonly string[]): string {
   return command.join(' ');
 }
 
@@ -103,7 +106,11 @@ function shortError(text: string): string {
       :disabled="!newHookName.trim() || !newHookCommand.trim()"
       @click="addHook"
     >
-      <CatIcon name="plus" :size="14" /> Создать хук
+      <CatIcon :name="editingHookId ? 'check' : 'plus'" :size="14" />
+      {{ editingHookId ? 'Сохранить хук' : 'Создать хук' }}
+    </CatButton>
+    <CatButton v-if="editingHookId" variant="ghost" size="sm" @click="cancelHookEdit">
+      Отмена
     </CatButton>
     <span v-if="hookStatus" style="margin-left: auto; font-size: 12px; color: var(--ds-text-dim)">
       {{ hookStatus }}
@@ -141,7 +148,15 @@ function shortError(text: string): string {
             @update:model-value="() => toggleHook(hook)"
           />
         </td>
-        <td style="width: 1%">
+        <td style="width: 1%; white-space: nowrap">
+          <CatButton
+            v-if="hook.source === 'global'"
+            variant="ghost"
+            size="xs"
+            @click="editHook(hook)"
+          >
+            Изменить
+          </CatButton>
           <CatButton
             v-if="hook.source === 'global'"
             variant="danger"

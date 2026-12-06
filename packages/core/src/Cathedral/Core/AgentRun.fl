@@ -216,16 +216,23 @@ let run_one input call_id tool arguments args =
     let call_hook =
       HookRuntime.run_event input.daemon "tool_call" tool input.session_id call_payload
     let raw_args = Hooks.payload_raw "args" call_hook.payload
+    let args_patched = Hooks.patched_key "args" call_hook
+    let hooked_args = Ffi.parse_tool_args raw_args
     let args =
-      if raw_args == "null" || raw_args == "{}" then
-        args
-      else
-        match Ffi.parse_tool_args raw_args with
+      if args_patched then
+        match hooked_args with
         | Ok flat -> Http.pairs flat
         | Err _ -> args
+      else
+        args
     let detail = Policy.tool_detail tool args
     let arguments_json =
-      if String.trim raw_args == "" || raw_args == "null" then arguments_json else raw_args
+      if args_patched then
+        match hooked_args with
+        | Ok _ -> raw_args
+        | Err _ -> arguments_json
+      else
+        arguments_json
     let run = {
       input = input
       call_id = call_id

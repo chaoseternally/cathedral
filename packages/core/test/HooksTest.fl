@@ -248,6 +248,11 @@ suite "Cathedral.Core.Hooks" {
     expect checked |> to.equal ["sh", " -c ", "echo  x "]
   }
 
+  test "valid_rules drops rules the API would hide" {
+    let rules = [rule "ok" "tool_call", rule_timeout 10, rule "bad-event" "nope"]
+    expect (Hooks.valid_rules rules |> List.map .name) |> to.equal ["ok"]
+  }
+
   test "timeout zero becomes 5000 and out-of-range values are rejected" {
     let normalized =
       match Hooks.validate_rule (rule_timeout 0) with

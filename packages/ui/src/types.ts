@@ -222,31 +222,10 @@ export interface SkillMeta {
   path: string;
 }
 
-export interface HookRule {
-  id: string;
-  name: string;
-  event: string;
-  match_tool: string[];
-  command: string[];
-  timeout_ms: number;
-  fail_policy: string;
-  enabled: boolean;
-  priority: number;
-  source: string;
-}
-
-export interface HookExecutionLog {
-  id: string;
-  hook_id: string;
-  hook_name: string;
-  event: string;
-  tool: string;
-  action: string;
-  duration_ms: number;
-  exit_code: number;
-  error_text: string;
-  created_at: string;
-}
+export type {
+  HookExecutionLog,
+  HookRule,
+} from '../.flick/contract/Cathedral/Contract.js';
 
 export interface McpServer {
   id: string;

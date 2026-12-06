@@ -94,7 +94,7 @@ type alias HookExecutionLog = {
   action : String
   duration_ms : Int
   exit_code : Int
-  error : String
+  error_text : String
   created_at : String
 } deriving Schema
 ```
@@ -205,7 +205,7 @@ CREATE TABLE IF NOT EXISTS hook_logs (
   action TEXT NOT NULL,
   duration_ms INTEGER NOT NULL DEFAULT 0,
   exit_code INTEGER NOT NULL DEFAULT 0,
-  error TEXT NOT NULL DEFAULT '',
+  error_text TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
 );
 ```

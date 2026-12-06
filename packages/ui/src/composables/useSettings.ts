@@ -71,6 +71,7 @@ export interface SettingsDeps {
   showNotice(text: string): void;
   refreshContextsForLoaded(): Promise<void>;
   loadTerminalConfig(): Promise<void>;
+  activeProjectId(): string;
 }
 
 /** Settings state with lazily loaded tabs; nothing tab-only is fetched at boot. */
@@ -115,6 +116,7 @@ export function useSettings(deps: SettingsDeps) {
   const newHookPolicy = ref('');
   const newHookPriority = ref<number | string>(0);
   const hookStatus = ref('');
+  const editingHookId = ref('');
 
   const compactionConfig = ref<CompactionConfig>({
     limit_tokens: 128000,
@@ -209,13 +211,23 @@ export function useSettings(deps: SettingsDeps) {
     }
   }
 
+  let hooksProject = '';
+
   async function loadHooks(force = false) {
-    if (hooksLoaded && !force) return;
+    const project = deps.activeProjectId();
+    if (hooksLoaded && !force && hooksProject === project) return;
     try {
-      const [hooksRes, logsRes] = await Promise.all([api.listHooks(), api.listHookLogs()]);
+      const [hooksRes, logsRes] = await Promise.all([
+        api.listHooks(project),
+        api.listHookLogs(),
+      ]);
       hooks.value = hooksRes.hooks;
       hookLogs.value = logsRes.logs;
+      hooksProject = project;
       hooksLoaded = true;
+      if (editingHookId.value && !hooks.value.some((hook) => hook.id === editingHookId.value)) {
+        resetHookForm();
+      }
     } catch (err) {
       deps.showNotice('Не удалось загрузить хуки: ' + errorMessage(err));
     }
@@ -230,12 +242,32 @@ export function useSettings(deps: SettingsDeps) {
   }
 
   function resetHookForm() {
+    editingHookId.value = '';
     newHookName.value = '';
+    newHookEvent.value = 'tool_call';
     newHookMatch.value = 'write, edit';
     newHookCommand.value = 'sh -c "exit 0"';
     newHookTimeout.value = 5000;
     newHookPolicy.value = '';
     newHookPriority.value = 0;
+  }
+
+  function editHook(hook: HookRule) {
+    if (hook.source !== 'global') return;
+    editingHookId.value = hook.id;
+    newHookName.value = hook.name;
+    newHookEvent.value = hook.event;
+    newHookMatch.value = hook.match_tool.join(', ');
+    newHookCommand.value = JSON.stringify(hook.command);
+    newHookTimeout.value = hook.timeout_ms;
+    newHookPolicy.value = hook.fail_policy;
+    newHookPriority.value = hook.priority;
+    hookStatus.value = '';
+  }
+
+  function cancelHookEdit() {
+    resetHookForm();
+    hookStatus.value = '';
   }
 
   async function addHook() {
@@ -244,9 +276,11 @@ export function useSettings(deps: SettingsDeps) {
     const timeout = Number(newHookTimeout.value);
     const priority = Number(newHookPriority.value);
     if (!name || !command.length) return;
+    const editing = editingHookId.value;
     hookStatus.value = '';
     try {
-      const created = await api.saveHook({
+      const saved = await api.saveHook({
+        ...(editing ? { id: editing } : {}),
         name,
         event: newHookEvent.value,
         match_tool: newHookMatch.value
@@ -258,9 +292,11 @@ export function useSettings(deps: SettingsDeps) {
         fail_policy: newHookPolicy.value,
         priority: Number.isFinite(priority) ? Math.round(priority) : 0,
       });
-      hooks.value = [...hooks.value.filter((hook) => hook.id !== created.id), created];
+      hooks.value = editing
+        ? hooks.value.map((hook) => (hook.id === saved.id ? saved : hook))
+        : [saved, ...hooks.value.filter((hook) => hook.id !== saved.id)];
       resetHookForm();
-      hookStatus.value = 'Хук создан';
+      hookStatus.value = editing ? 'Хук сохранён' : 'Хук создан';
     } catch (err) {
       hookStatus.value = 'Ошибка сохранения: ' + errorMessage(err);
     }
@@ -547,6 +583,7 @@ export function useSettings(deps: SettingsDeps) {
     newHookPolicy,
     newHookPriority,
     hookStatus,
+    editingHookId,
     settingsOpen,
     settingsTab,
     defaultModelKey,
@@ -587,6 +624,8 @@ export function useSettings(deps: SettingsDeps) {
     loadHooks,
     refreshHookLogs,
     addHook,
+    editHook,
+    cancelHookEdit,
     toggleHook,
     removeHook,
     ensureSettingsTab,
