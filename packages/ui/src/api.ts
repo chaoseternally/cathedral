@@ -1,4 +1,5 @@
 import type {
+  Attachment,
   BackgroundJob,
   CompactionConfig,
   ContextInfo,
@@ -96,10 +97,46 @@ export const api = {
     jsonFetch<{ messages: MessageNode[] }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/messages${all ? '?all=1' : ''}`,
     ),
-  sendMessage: (sessionId: string, content: string, model: string, provider = '', parentId = '') =>
+  sendMessage: (
+    sessionId: string,
+    content: string,
+    model: string,
+    provider = '',
+    parentId = '',
+    attachmentIds: readonly string[] = [],
+  ) =>
     jsonFetch<{ user_message: MessageNode; assistant_message: MessageNode; cancelled?: boolean }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/messages`,
-      { method: 'POST', body: JSON.stringify({ content, model, provider, parent_id: parentId }) },
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          content,
+          model,
+          provider,
+          parent_id: parentId,
+          ...(attachmentIds.length ? { attachment_ids: [...attachmentIds] } : {}),
+        }),
+      },
+    ),
+  uploadAttachment: (
+    sessionId: string,
+    payload: {
+      name: string;
+      mime: string;
+      data_url: string;
+      thumbnail: string;
+      width: number;
+      height: number;
+    },
+  ) =>
+    jsonFetch<Attachment>(`/api/sessions/${encodeURIComponent(sessionId)}/attachments`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteAttachment: (sessionId: string, attachmentId: string) =>
+    jsonFetch<{ deleted: string }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      { method: 'DELETE' },
     ),
   cancelSession: (sessionId: string) =>
     jsonFetch<{ session_id: string; cancelled: boolean }>(
@@ -353,6 +390,14 @@ function projectQuery(project: string, extra = ''): string {
   if (project) parts.push('project=' + encodeURIComponent(project));
   if (extra) parts.push(extra);
   return parts.length ? '?' + parts.join('&') : '';
+}
+
+/** Original or thumbnail URL; both are re-authorized against the session. */
+export function attachmentUrl(sessionId: string, attachmentId: string, thumbnail = false): string {
+  return (
+    `/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}` +
+    (thumbnail ? '/thumbnail' : '')
+  );
 }
 
 export function connectWS(onEvent: (ev: WsEvent) => void): () => void {

@@ -56,6 +56,12 @@ hurl --test --variable host="$HOST" tests/smoke/api.hurl
 echo "Verifying global home directory, database compatibility and resource precedence..."
 node tests/smoke/home-layout.mjs "$BIN"
 
+echo "Verifying image attachments end-to-end..."
+node tests/smoke/attachments.mjs "$BIN"
+
+echo "Verifying OpenAI vision metadata and image serialization..."
+node tests/smoke/vision.mjs "$BIN"
+
 echo "Verifying chat model selection, thinking and context forecast..."
 node tests/smoke/chat-model.mjs "$HOST" "$BIN"
 

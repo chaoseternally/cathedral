@@ -99,6 +99,12 @@ function fail(message, extra) {
   if (!fs.existsSync(overrideDb)) fail('CATHEDRAL_DB override was ignored');
   if (fs.existsSync(path.join(homeOverride, '.cathedral', 'cathedral.db'))) fail('default db was created despite CATHEDRAL_DB');
 
+  // A ~ in CATHEDRAL_DB expands to the isolated HOME without a shell.
+  const homeTilde = path.join(root, 'home-tilde');
+  server = await start({ home: homeTilde, cwd: path.join(root, 'cwd-tilde'), db: '~/tilde.db' });
+  await stop(server);
+  if (!fs.existsSync(path.join(homeTilde, 'tilde.db'))) fail('CATHEDRAL_DB ~ expansion failed');
+
   // 4. Resource precedence: global Cathedral first, then compatibility, then project.
   const homePrec = path.join(root, 'home-precedence');
   const workspace = path.join(root, 'workspace-precedence');

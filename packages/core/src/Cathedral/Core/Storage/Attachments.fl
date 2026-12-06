@@ -1,0 +1,80 @@
+/// SQL for attachment metadata. Original bytes live under the global home;
+/// rows keep the storage paths that never cross the public contract.
+module Cathedral.Core.Storage.Attachments exposing (..)
+
+import Cathedral.Contract as Contract
+import Cathedral.Core.Storage.Db as Db
+
+type alias AttachmentRow = {
+  attachment : Contract.Attachment
+  storage_path : String
+  thumbnail_path : String
+}
+
+attachment_of : List (Option String) -> Contract.Attachment
+let attachment_of row =
+  ({
+    id = Db.cell 0 row
+    session_id = Db.cell 1 row
+    name = Db.cell 2 row
+    mime = Db.cell 3 row
+    size = Db.cell_int 4 row
+    width = Db.cell_int 5 row
+    height = Db.cell_int 6 row
+    has_thumbnail = false
+    created_at = Db.cell 9 row
+  })
+
+row_of : List (Option String) -> AttachmentRow
+let row_of row =
+  let storage = Db.cell 7 row
+  let thumbnail = Db.cell 8 row
+  let attachment = attachment_of row
+  ({
+    attachment = {
+      id = attachment.id
+      session_id = attachment.session_id
+      name = attachment.name
+      mime = attachment.mime
+      size = attachment.size
+      width = attachment.width
+      height = attachment.height
+      has_thumbnail = thumbnail != ""
+      created_at = attachment.created_at
+    }
+    storage_path = storage
+    thumbnail_path = thumbnail
+  })
+
+columns : String
+let columns =
+  "SELECT id, session_id, name, mime, size, width, height, storage_path, thumbnail_path, created_at FROM attachments"
+
+get : String ->{Db.Db} Result String (Option AttachmentRow)
+let get id =
+  match Db.Db.query "\{columns} WHERE id = ?" [Db.SqlText id] with
+  | Err message -> Err message
+  | Ok rows -> Ok (List.head rows.rows |> Option.map row_of)
+
+insert : AttachmentRow ->{Db.Db} Result String Unit
+let insert row =
+  Db.Db.exec
+    "INSERT INTO attachments(id, session_id, name, mime, size, width, height, storage_path, thumbnail_path, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)"
+    [
+      Db.SqlText row.attachment.id,
+      Db.SqlText row.attachment.session_id,
+      Db.SqlText row.attachment.name,
+      Db.SqlText row.attachment.mime,
+      Db.SqlInt row.attachment.size,
+      Db.SqlInt row.attachment.width,
+      Db.SqlInt row.attachment.height,
+      Db.SqlText row.storage_path,
+      Db.SqlText row.thumbnail_path,
+      Db.SqlText row.attachment.created_at,
+    ]
+  |> Result.map (fun _ -> ())
+
+delete_row : String ->{Db.Db} Result String Unit
+let delete_row id =
+  Db.Db.exec "DELETE FROM attachments WHERE id = ?" [Db.SqlText id]
+  |> Result.map (fun _ -> ())

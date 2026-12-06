@@ -754,10 +754,22 @@ func estimateTextTokens(s string) int {
 	return len(s)/4 + 1
 }
 
+func estimateImageTokens(width, height int) int {
+	if width <= 0 || height <= 0 {
+		return 1000
+	}
+	tilesX := (width + 511) / 512
+	tilesY := (height + 511) / 512
+	return 85 + 170*tilesX*tilesY
+}
+
 func estimateMessageTokens(m messageRecord) int {
 	total := estimateTextTokens(truncateForModel(m.Content, modelMessageLimit)) + 8
 	for _, tc := range m.ToolCalls {
 		total += estimateTextTokens(tc.Arguments) + estimateTextTokens(truncateForModel(tc.Output, modelToolOutputLimit)) + 8
+	}
+	for _, item := range m.Attachments {
+		total += estimateImageTokens(item.Width, item.Height)
 	}
 	return total
 }
@@ -1598,9 +1610,16 @@ func ffiSessionContextData(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value
 				[]flickrt.Value{call.Arguments, call.Output},
 			))
 		}
+		attachments := make([]flickrt.Value, 0, len(message.Attachments))
+		for _, item := range message.Attachments {
+			attachments = append(attachments, flatRecord(
+				[]string{"mime", "width", "height"},
+				[]flickrt.Value{item.Mime, int32(item.Width), int32(item.Height)},
+			))
+		}
 		messages = append(messages, flatRecord(
-			[]string{"message_id", "parent_id", "author", "content", "model", "tool_calls"},
-			[]flickrt.Value{message.ID, message.ParentID, message.Author, message.Content, message.Model, calls},
+			[]string{"message_id", "parent_id", "author", "content", "model", "tool_calls", "attachments"},
+			[]flickrt.Value{message.ID, message.ParentID, message.Author, message.Content, message.Model, calls, attachments},
 		))
 	}
 	compactRecords := make([]flickrt.Value, 0, len(compactions))

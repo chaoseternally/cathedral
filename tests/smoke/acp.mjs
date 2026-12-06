@@ -12,6 +12,7 @@ if (!bin) {
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cathedral-acp-'));
 const binDir = path.join(dir, 'bin');
 const logPath = path.join(dir, 'acp.log');
+const PNG_DATA = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lK3V0wAAAABJRU5ErkJggg==';
 fs.mkdirSync(binDir, { recursive: true });
 const mockSource = new URL('./mock-agy.mjs', import.meta.url);
 fs.copyFileSync(mockSource, path.join(binDir, 'agy'));
@@ -84,6 +85,7 @@ try {
   expect(acpModel?.context_limit === 100000, 'ACP model reports its window', catalog.body.models);
   expect(Array.isArray(acpModel?.thinking_modes) && acpModel.thinking_modes.join(',') === 'low,high', 'ACP thinking modes parsed', acpModel);
   expect(acpModel?.default_thinking === 'high', 'ACP default thinking parsed', acpModel);
+  expect(acpModel?.supports_images === true, 'ACP promptCapabilities.image maps to supports_images', acpModel);
 
   await post('/api/settings/default-model', { provider: 'agy-acp', model: 'test-model' });
   const sessRes = await post('/api/sessions', { title: 'ACP switching' });
@@ -95,6 +97,24 @@ try {
   const p1 = prompts().find((p) => p.prompt.includes('first acp message'));
   expect(p1 && p1.prompt === 'first acp message', 'first ACP prompt has no duplicated context', p1);
   expect(p1.thought === 'high', 'ACP provider default thinking', p1);
+
+  // ACP images travel as image blocks in the current prompt only.
+  const uploaded = await post('/api/sessions/' + sessionId + '/attachments', {
+    name: 'pixel.png',
+    mime: 'image/png',
+    data_url: PNG_DATA,
+    width: 1,
+    height: 1,
+  });
+  expect(uploaded.status === 201, 'upload image for ACP turn', uploaded);
+  const tImage = await post('/api/sessions/' + sessionId + '/messages', {
+    content: 'image acp message',
+    attachment_ids: [uploaded.body.id],
+  });
+  expect(tImage.status === 201, 'ACP turn with image', tImage);
+  const pImage = prompts().find((p) => p.prompt.includes('image acp message'));
+  const imageBlock = pImage?.blocks?.find((block) => block.type === 'image');
+  expect(imageBlock && imageBlock.mimeType === 'image/png' && imageBlock.data.length > 0, 'ACP prompt carries an image block', pImage);
 
   // Thinking is applied through session/set_config_option before the next turn.
   const low = await patch('/api/sessions/' + sessionId, { thinking: 'low' });
@@ -156,6 +176,7 @@ try {
   expect(p4.sessionId !== p1.sessionId, 'compacted watermark opens a new ACP session', { old: p1.sessionId, next: p4.sessionId });
   expect(/Активный контекст Cathedral/.test(p4.prompt), 'new ACP session receives active context', p4.prompt.slice(0, 300));
   expect(/Сводка/.test(p4.prompt), 'new ACP session receives the Cathedral summary', p4.prompt.slice(0, 600));
+  expect((p4.blocks || []).every((block) => block.type !== 'image'), 'new ACP session transfers text history only', p4.blocks);
 
   // A fork gets its own ACP session while the original branch keeps its own.
   const messages = (await get('/api/sessions/' + sessionId + '/messages')).body.messages;

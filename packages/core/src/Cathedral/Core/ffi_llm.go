@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flick.app/flickrt"
@@ -29,16 +30,20 @@ const (
 // fakeModels is a deterministic catalog for tests: a normal model, a second
 // model with a different thinking set, and one with no known window.
 func fakeModels() []modelInfo {
+	vision := true
+	noVision := false
 	return []modelInfo{
 		{
 			ID: "fake-default", Name: "Fake LLM", Provider: "fake",
 			ContextLimit: fakeContextLimit, OutputLimit: fakeOutputLimit,
 			ThinkingModes: []string{"low", "high"}, DefaultThinking: "low",
+			SupportsImages: &vision,
 		},
 		{
 			ID: "fake-alt", Name: "Fake Alt", Provider: "fake",
 			ContextLimit: 16384, OutputLimit: 4096,
 			ThinkingModes: []string{"medium"}, DefaultThinking: "medium",
+			SupportsImages: &noVision,
 		},
 		{
 			ID: "fake-no-window", Name: "Fake No Window", Provider: "fake",
@@ -130,7 +135,11 @@ func (d *cathedralDaemon) streamFake(ctx context.Context, model, thinking string
 		}
 	}
 
-	reply := fmt.Sprintf("[fake:%s] Получил запрос: %s", model, lastPrompt)
+	imageNote := ""
+	if len(history) > 0 && len(history[len(history)-1].Attachments) > 0 {
+		imageNote = fmt.Sprintf(" [images: %d]", len(history[len(history)-1].Attachments))
+	}
+	reply := fmt.Sprintf("[fake:%s] Получил запрос: %s%s", model, lastPrompt, imageNote)
 	var full strings.Builder
 	for i, w := range strings.Split(reply, " ") {
 		if ctx.Err() != nil {
@@ -578,7 +587,27 @@ func openAIToolsFromSpecs(ctx context.Context, specs []toolSpec) []map[string]an
 	return tools
 }
 
-func buildOpenAIMessages(systemPrompt string, history []messageRecord) []openAIChatMsg {
+func (d *cathedralDaemon) attachmentBytes(item attachmentRecord) ([]byte, string, error) {
+	row, err := d.store.getAttachment(item.ID)
+	if err != nil {
+		return nil, "", err
+	}
+	data, err := os.ReadFile(row.StoragePath)
+	if err != nil {
+		return nil, "", err
+	}
+	return data, row.Attachment.Mime, nil
+}
+
+func (d *cathedralDaemon) attachmentDataURL(item attachmentRecord) (string, error) {
+	data, mime, err := d.attachmentBytes(item)
+	if err != nil {
+		return "", err
+	}
+	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+}
+
+func (d *cathedralDaemon) buildOpenAIMessages(systemPrompt string, history []messageRecord) []openAIChatMsg {
 	msgs := []openAIChatMsg{}
 	if strings.TrimSpace(systemPrompt) != "" {
 		msgs = append(msgs, openAIChatMsg{Role: "system", Content: systemPrompt})
@@ -586,10 +615,28 @@ func buildOpenAIMessages(systemPrompt string, history []messageRecord) []openAIC
 	for _, m := range history {
 		switch m.Author {
 		case "user":
-			msgs = append(msgs, openAIChatMsg{
-				Role:    "user",
-				Content: truncateForModel(m.Content, modelMessageLimit),
-			})
+			content := truncateForModel(m.Content, modelMessageLimit)
+			if len(m.Attachments) > 0 {
+				parts := []map[string]any{}
+				if content != "" {
+					parts = append(parts, map[string]any{"type": "text", "text": content})
+				}
+				for _, item := range m.Attachments {
+					url, err := d.attachmentDataURL(item)
+					if err != nil {
+						continue
+					}
+					parts = append(parts, map[string]any{
+						"type":      "image_url",
+						"image_url": map[string]any{"url": url},
+					})
+				}
+				if len(parts) > 0 {
+					msgs = append(msgs, openAIChatMsg{Role: "user", Content: parts})
+					continue
+				}
+			}
+			msgs = append(msgs, openAIChatMsg{Role: "user", Content: content})
 		case "assistant":
 			logged := map[string]bool{}
 			calls := make([]openAIToolCall, 0, len(m.ToolCalls))
@@ -636,7 +683,7 @@ func buildOpenAIMessages(systemPrompt string, history []messageRecord) []openAIC
 }
 
 func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, provider, baseURL, bearer, model, thinking, systemPrompt string, history []messageRecord, onUsage func(providerUsage), onThinking func(string), onDelta func(string)) (string, string, []toolCallLog, error) {
-	msgs := buildOpenAIMessages(systemPrompt, history)
+	msgs := d.buildOpenAIMessages(systemPrompt, history)
 
 	const maxAgentSteps = 12
 	var fullThought strings.Builder
@@ -884,6 +931,59 @@ func extractThinkingMeta(meta map[string]any) ([]string, string) {
 	return modes, defaultMode
 }
 
+// extractVisionSupport reads the three provider metadata shapes Cathedral
+// already consumes. nil means the provider made no claim, not "unsupported".
+func extractVisionSupport(meta map[string]any) *bool {
+	truth := func(value bool) *bool { return &value }
+	hasImage := func(value any) (bool, bool) {
+		switch list := value.(type) {
+		case []any:
+			for _, item := range list {
+				if text, ok := item.(string); ok && strings.EqualFold(strings.TrimSpace(text), "image") {
+					return true, true
+				}
+			}
+			return false, true
+		case []string:
+			for _, text := range list {
+				if strings.EqualFold(strings.TrimSpace(text), "image") {
+					return true, true
+				}
+			}
+			return false, true
+		}
+		return false, false
+	}
+	if modalities, ok := meta["modalities"].(map[string]any); ok {
+		if supported, present := hasImage(modalities["input"]); present {
+			return truth(supported)
+		}
+	}
+	if architecture, ok := meta["architecture"].(map[string]any); ok {
+		if supported, present := hasImage(architecture["input_modalities"]); present {
+			return truth(supported)
+		}
+	}
+	if caps, ok := meta["capabilities"].(map[string]any); ok {
+		for _, key := range []string{"vision", "images", "image_input", "imageInput"} {
+			switch value := caps[key].(type) {
+			case bool:
+				return truth(value)
+			case map[string]any:
+				if enabled, ok := value["supported"].(bool); ok {
+					return truth(enabled)
+				}
+			}
+		}
+	}
+	for _, key := range []string{"supports_images", "supportsImages", "vision"} {
+		if value, ok := meta[key].(bool); ok {
+			return truth(value)
+		}
+	}
+	return nil
+}
+
 func containsString(list []string, want string) bool {
 	for _, item := range list {
 		if item == want {
@@ -944,6 +1044,7 @@ func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, provider,
 			Provider:        provider,
 			ThinkingModes:   modes,
 			DefaultThinking: defaultMode,
+			SupportsImages:  extractVisionSupport(meta),
 		}
 		if m.Limit != nil {
 			// `context` is the window; `input` is the narrower per-request cap
@@ -1001,6 +1102,7 @@ func (d *cathedralDaemon) fetchAgyACPModels(ctx context.Context) ([]modelInfo, e
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	sentNew := false
+	var acpSupportsImages *bool
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
@@ -1023,6 +1125,7 @@ func (d *cathedralDaemon) fetchAgyACPModels(ctx context.Context) ([]modelInfo, e
 				return nil, errors.New(msg)
 			}
 			sentNew = true
+			acpSupportsImages = acpImageCapabilityJSON(raw.Result)
 			writeRPC(map[string]any{
 				"jsonrpc": "2.0", "id": 2, "method": "session/new",
 				"params": map[string]any{"cwd": d.workspaceDir, "mcpServers": []any{}},
@@ -1035,7 +1138,7 @@ func (d *cathedralDaemon) fetchAgyACPModels(ctx context.Context) ([]modelInfo, e
 				}
 				return nil, errors.New(msg)
 			}
-			out, err := parseACPCatalogModels(raw.Result)
+			out, err := parseACPCatalogModels(raw.Result, acpSupportsImages)
 			if err != nil {
 				return nil, err
 			}

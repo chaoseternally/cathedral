@@ -6,6 +6,7 @@ module Cathedral.Core.Server exposing (handle_http)
 import Host
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.Approvals as ApprovalsApi
+import Cathedral.Core.Api.Attachments as AttachmentsApi
 import Cathedral.Core.Api.Config as ConfigApi
 import Cathedral.Core.Api.Context as ContextApi
 import Cathedral.Core.Api.Crons as CronsApi
@@ -46,6 +47,12 @@ let handle_http daemon request =
   | ["", "api", "sessions"] -> SessionsApi.handle_collection daemon request
   | ["", "api", "sessions", ""] -> Http.error_response 404 "not found"
   | ["", "api", "sessions", session_id] -> SessionsApi.handle_by_id daemon request session_id
+  | ["", "api", "sessions", session_id, "attachments"] ->
+    AttachmentsApi.handle_collection daemon request session_id
+  | ["", "api", "sessions", session_id, "attachments", attachment_id] ->
+    AttachmentsApi.handle_item daemon request session_id attachment_id ""
+  | ["", "api", "sessions", session_id, "attachments", attachment_id, "thumbnail"] ->
+    AttachmentsApi.handle_item daemon request session_id attachment_id "thumbnail"
   | ["", "api", "sessions", session_id, action] -> sessions_action daemon request session_id action
   | segments ->
     match PluginsApi.asset_target segments with

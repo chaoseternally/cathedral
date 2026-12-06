@@ -7,6 +7,7 @@ import Host
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.AgentRun as AgentRun
+import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Api.Context as ContextApi
 import Cathedral.Core.Config as Config
 import Cathedral.Core.Context as Context
@@ -21,6 +22,7 @@ import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Router as Router
 import Cathedral.Core.SessionTree as SessionTree
 import Cathedral.Core.Roles as Roles
+import Cathedral.Core.Storage.Attachments as AttachmentStore
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Settings as SettingsStore
 import Cathedral.Core.Subagents as Subagents
@@ -46,6 +48,7 @@ type alias StartHookPayload = {
 type alias TurnRequest = {
   content : Option String
   parent_id : Option String
+  attachment_ids : Option (List String)
 } deriving Schema
 
 turn_request_json : PureCodec Json TurnRequest
@@ -54,7 +57,47 @@ let turn_request_json =
     (codec TurnRequest.schema {
       content = optional_field "content" String.json
       parent_id = optional_field "parent_id" String.json
+      attachment_ids = optional_field "attachment_ids" (Codec.list String.json)
     })
+
+unique_ids : List String -> List String
+let unique_ids ids =
+  List.fold_left
+    (fun acc id ->
+      let value = String.trim id
+      if value == "" || List.contains value acc then acc else List.append acc [value]
+    )
+    []
+    ids
+
+load_rows :
+  String ->
+  Ffi.Daemon ->
+  List String ->
+  List Contract.Attachment ->{Db.Db}
+  Result String (List Contract.Attachment)
+let rec load_rows session_id daemon ids acc =
+  match List.head ids with
+  | None -> Ok acc
+  | Some id ->
+    match AttachmentStore.get id with
+    | Err message -> Err message
+    | Ok None -> Err "not_found: attachment not found"
+    | Ok (Some row) ->
+      if row.attachment.session_id != session_id then
+        Err "not_found: attachment not found"
+      else
+        load_rows session_id daemon (List.drop 1 ids) (List.append acc [row.attachment])
+
+load_attachments :
+  String -> Ffi.Daemon -> List String ->{Db.Db} Result String (List Contract.Attachment)
+let load_attachments session_id daemon raw_ids =
+  match load_rows session_id daemon (unique_ids raw_ids) [] with
+  | Err message -> Err message
+  | Ok attachments ->
+    match Attachments.validate_batch attachments with
+    | Err message -> Err message
+    | Ok _ -> Ok attachments
 
 type alias TooLargeBody = {
   msg : String
@@ -108,6 +151,7 @@ type alias StartInput = {
   snapshot : Context.ContextSnapshot
   content : String
   parent_id : String
+  attachments : List Contract.Attachment
 }
 
 snapshot_of : PrepInput -> String ->{} Result String Context.ContextSnapshot
@@ -379,6 +423,7 @@ let finish_turn env assistant_id user run =
       thinking = acc.thinking
       content = content
       tool_calls = acc.logs
+      attachments = []
       created_at = Ffi.now_rfc3339 ()
     })
   let _ = Ffi.insert_message env.daemon assistant
@@ -536,6 +581,7 @@ let insert_and_run input =
       thinking = ""
       content = input.content
       tool_calls = []
+      attachments = input.attachments
       created_at = Ffi.now_rfc3339 ()
     })
   match Ffi.insert_message input.env.daemon user with
@@ -565,6 +611,7 @@ type alias StartPayload = {
   content : String
   parent_id : String
   system_prompt : String
+  attachments : List Contract.Attachment
 }
 
 continue_start :
@@ -601,16 +648,19 @@ let continue_start daemon session info payload =
         snapshot = snapshot
         content = payload.content
         parent_id = payload.parent_id
+        attachments = payload.attachments
       })
+
+type alias StartRef = { parent_id : String; attachments : List Contract.Attachment }
 
 start :
   Ffi.Daemon ->
   Ffi.SessionData ->
   Ffi.ModelInfo ->
   String ->
-  String ->{Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  StartRef ->{Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Contract.HttpResponse
-let start daemon session info content parent_id =
+let start daemon session info content ref =
   let system_prompt =
     Config.first_non_empty [
       SettingsStore.get_option "system_prompt",
@@ -641,9 +691,23 @@ let start daemon session info content parent_id =
   | _ ->
     continue_start daemon session info {
       content = Hooks.payload_text "content" hook.payload
-      parent_id = parent_id
+      parent_id = ref.parent_id
       system_prompt = Hooks.payload_text "system_prompt" hook.payload
+      attachments = ref.attachments
     }
+
+start_loaded :
+  Ffi.Daemon ->
+  String ->
+  String ->
+  String ->
+  List Contract.Attachment ->{Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  Option Contract.HttpResponse
+let start_loaded daemon session_id content parent_id attachments =
+  let _ = Ffi.cancel_turn daemon session_id true
+  match Ffi.get_session daemon session_id with
+  | Err _ -> Http.error_response 404 "session not found"
+  | Ok session -> with_session daemon session content parent_id attachments
 
 handle :
   Ffi.Daemon ->
@@ -658,32 +722,43 @@ let handle daemon request session_id =
     | Some body ->
       let content = Option.with_default "" body.content
       let parent_id = Option.with_default "" body.parent_id
-      if String.trim content == "" then
-        Http.error_response 400 "content is required"
-      else
-        let _ = Ffi.cancel_turn daemon session_id true
-        match Ffi.get_session daemon session_id with
-        | Err _ -> Http.error_response 404 "session not found"
-        | Ok session -> with_session daemon session content parent_id
+      let ids = Option.with_default [] body.attachment_ids
+      match load_attachments session_id daemon ids with
+      | Err message -> Http.ffi_error message
+      | Ok attachments ->
+        if String.trim content == "" && List.is_empty attachments then
+          Http.error_response 400 "content is required"
+        else
+          start_loaded daemon session_id content parent_id attachments
   | _ -> Http.method_not_allowed
 
 with_session :
   Ffi.Daemon ->
   Ffi.SessionData ->
   String ->
-  String ->{Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  String ->
+  List Contract.Attachment ->{Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Contract.HttpResponse
-let with_session daemon session content parent_id =
+let with_session daemon session content parent_id attachments =
   if String.trim session.model == "" then
     Http.error_response 400 "Сначала выберите модель для этого чата."
   else
     let info = Ffi.catalog_model_info daemon session.provider session.model
+    let has_images = List.is_empty attachments |> not
+    let vision_blocked =
+      match info.supports_images with
+      | Some false -> has_images
+      | _ -> false
     let check : Router.ModelCheck = {
       provider = session.provider
       model = session.model
       found = info.found
       context_limit = info.context_limit
     }
-    match Router.validate_model check with
-    | Err problem -> Http.error_response 400 "Модель недоступна: \{problem}"
-    | Ok _ -> start daemon session info content parent_id
+    if vision_blocked then
+      Http.error_response 400 "Модель не поддерживает изображения."
+    else
+      match Router.validate_model check with
+      | Err problem -> Http.error_response 400 "Модель недоступна: \{problem}"
+      | Ok _ ->
+        start daemon session info content { parent_id = parent_id; attachments = attachments }

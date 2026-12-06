@@ -12,6 +12,7 @@ let message id parent author =
     content = ""
     model = ""
     tool_calls = []
+    attachments = []
   })
 
 empty_usage : Context.ContextUsage
@@ -119,6 +120,7 @@ suite "Cathedral.Core.Context branch and snapshot" {
       content = "12345678"
       model = ""
       tool_calls = []
+      attachments = []
     }
     let snapshot =
       Context.snapshot

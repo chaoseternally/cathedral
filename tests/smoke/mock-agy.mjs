@@ -18,11 +18,12 @@ function respond(id, result) {
   send({ jsonrpc: '2.0', id, result });
 }
 
-function logPrompt(prompt) {
+function logPrompt(blocks) {
   if (!logPath) return;
+  const prompt = blocks?.[0]?.text || '';
   fs.appendFileSync(
     logPath,
-    JSON.stringify({ pid: process.pid, sessionId: currentSession, model: currentModel, thought: currentThought, prompt }) + '\n',
+    JSON.stringify({ pid: process.pid, sessionId: currentSession, model: currentModel, thought: currentThought, prompt, blocks }) + '\n',
   );
 }
 
@@ -40,7 +41,7 @@ for await (const raw of rl) {
   if (method === 'initialize') {
     respond(msg.id, {
       protocolVersion: 1,
-      agentCapabilities: { loadSession: false },
+      agentCapabilities: { loadSession: false, promptCapabilities: { image: true } },
       authMethods: [],
     });
   } else if (method === 'session/new') {
@@ -81,8 +82,9 @@ for await (const raw of rl) {
     if (msg.params?.configId === 'thought_level') currentThought = msg.params?.value || currentThought;
     respond(msg.id, { configOptions: [] });
   } else if (method === 'session/prompt') {
-    const prompt = msg.params?.prompt?.[0]?.text || '';
-    logPrompt(prompt);
+    const blocks = msg.params?.prompt || [];
+    const prompt = blocks[0]?.text || '';
+    logPrompt(blocks);
     send({
       jsonrpc: '2.0',
       method: 'session/update',

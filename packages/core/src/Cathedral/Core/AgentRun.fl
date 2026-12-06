@@ -434,6 +434,7 @@ let step_message input step logs =
     thinking = step.thinking
     content = step.content
     tool_calls = logs
+    attachments = []
     created_at = ""
   })
 

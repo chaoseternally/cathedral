@@ -108,6 +108,28 @@ type alias RoleData = {
   policy_overrides : List RolePolicyOverride
 } deriving Schema
 
+/// Validated attachment write/read/copy primitives. MIME sniffing, the 10 MiB
+/// per-file limit and the data-URL decode stay at the boundary; ownership,
+/// names and storage paths are decided in Flick.
+type alias AttachmentFileResult = { size : Int; thumbnail_path : String }
+  deriving Schema
+
+write_attachment_file :
+  String -> String -> String -> String -> String ->{} Result String AttachmentFileResult
+foreign effect write_attachment_file from "./ffi_attachments.go" "ffiWriteAttachmentFile"
+
+read_attachment_file : String ->{} Result String String
+foreign effect read_attachment_file from "./ffi_attachments.go" "ffiReadAttachmentFile"
+
+copy_attachment_file : String -> String ->{} Result String Unit
+foreign effect copy_attachment_file from "./ffi_attachments.go" "ffiCopyAttachmentFile"
+
+delete_attachment_file : String ->{} Result String Unit
+foreign effect delete_attachment_file from "./ffi_attachments.go" "ffiDeleteAttachmentFile"
+
+remove_attachment_dir : String ->{} Result String Unit
+foreign effect remove_attachment_dir from "./ffi_attachments.go" "ffiRemoveAttachmentDir"
+
 /// UUID v7 with the caller's prefix. The primitive keeps the time-ordered
 /// layout of v7 and carries the effect of drawing it.
 new_id : String ->{} String
@@ -291,6 +313,8 @@ type alias ToolCallData = {
   duration_ms : Int
 } deriving Schema
 
+type alias AttachmentData = Contract.Attachment
+
 type alias MessageData = {
   id : String
   session_id : String
@@ -300,7 +324,24 @@ type alias MessageData = {
   thinking : String
   content : String
   tool_calls : List ToolCallData
+  attachments : List AttachmentData
   created_at : String
+} deriving Schema
+
+/// A forked attachment needs its filesystem destination, which is never part
+/// of the public message contract.
+type alias ForkAttachmentData = {
+  id : String
+  session_id : String
+  name : String
+  mime : String
+  size : Int
+  width : Int
+  height : Int
+  has_thumbnail : Bool
+  created_at : String
+  storage_path : String
+  thumbnail_path : String
 } deriving Schema
 
 type alias CompactionData = {
@@ -325,6 +366,7 @@ type alias ModelInfo = {
   context_limit : Int
   thinking_modes : List String
   default_thinking : String
+  supports_images : Option Bool
 }
 
 type alias ToolRunResult = {
@@ -380,7 +422,12 @@ cancel_turn : Daemon -> String -> Bool ->{} Bool
 foreign effect cancel_turn from "./ffi_sessions.go" "ffiCancelTurn"
 
 insert_fork :
-  Daemon -> SessionData -> List MessageData -> Option CompactionData ->{} Result String Unit
+  Daemon ->
+  SessionData ->
+  List MessageData ->
+  Option CompactionData ->
+  List ForkAttachmentData ->{}
+  Result String Unit
 foreign effect insert_fork from "./ffi_sessions.go" "ffiInsertFork"
 
 /// UTC RFC 3339 with whole seconds, from the host clock.

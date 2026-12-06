@@ -345,6 +345,7 @@ export function useComposerContext(options: ComposerContextOptions) {
     closePicker,
     onPickerKey,
     choosePicked,
+    insertResourcesAtCaret,
     removeReference,
     dropActive,
     onDragOver,

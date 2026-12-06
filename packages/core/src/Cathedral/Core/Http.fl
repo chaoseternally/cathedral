@@ -64,7 +64,8 @@ let error_response status message = raw_json_response status (error_body message
 /// other prefixed message carries its payload without the prefix.
 classify_error : String -> Errors AppErrors
 let classify_error message =
-  let strip prefix = String.slice (String.length prefix) (String.length message) message
+  let strip prefix =
+    String.trim (String.slice (String.length prefix) (String.length message) message)
   if String.starts_with "not_found:" message then
     NotFound (strip "not_found:")
   else if message == "session not found" || message == "project not found" then

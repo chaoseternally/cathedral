@@ -15,7 +15,47 @@ let chain_to all target = Chain.chain .id .parent_id all target
 active_branch : List Ffi.MessageData -> String -> List Ffi.MessageData
 let active_branch all head = if head == "" then all else chain_to all head
 
-type alias CloneState = { messages : List Ffi.MessageData; ids : List (String, String) }
+type alias CloneState = {
+  messages : List Ffi.MessageData
+  ids : List (String, String)
+  attachment_pairs : List (String, String)
+}
+
+type alias ClonedAttachments = {
+  attachments : List Ffi.AttachmentData
+  pairs : List (String, String)
+}
+
+clone_attachments :
+  (String ->{} String) ->
+  String ->
+  ClonedAttachments ->
+  List Ffi.AttachmentData ->{}
+  ClonedAttachments
+let rec clone_attachments next_id forked_id acc attachments =
+  match List.head attachments with
+  | None -> acc
+  | Some old ->
+    let new_id = next_id "att"
+    let cloned = {
+      id = new_id
+      session_id = forked_id
+      name = old.name
+      mime = old.mime
+      size = old.size
+      width = old.width
+      height = old.height
+      has_thumbnail = old.has_thumbnail
+      created_at = old.created_at
+    }
+    clone_attachments
+      next_id
+      forked_id
+      ({
+        attachments = List.append acc.attachments [cloned]
+        pairs = List.append acc.pairs [(old.id, new_id)]
+      })
+      (Option.with_default [] (List.tail attachments))
 
 clone_one : (String ->{} String) -> String -> CloneState -> Ffi.MessageData ->{} CloneState
 let clone_one next_id forked_id state old =
@@ -27,6 +67,8 @@ let clone_one next_id forked_id state old =
       match List.find (fun (old_id, _) -> old_id == old.parent_id) state.ids with
       | Some (_, mapped) -> mapped
       | None -> ""
+  let cloned_attachments =
+    clone_attachments next_id forked_id ({ attachments = []; pairs = [] }) old.attachments
   ({
     messages =
       List.append state.messages [
@@ -39,10 +81,12 @@ let clone_one next_id forked_id state old =
           thinking = old.thinking
           content = old.content
           tool_calls = old.tool_calls
+          attachments = cloned_attachments.attachments
           created_at = old.created_at
         }),
       ]
     ids = List.append state.ids [(old.id, new_id)]
+    attachment_pairs = List.append state.attachment_pairs cloned_attachments.pairs
   })
 
 /// Clones a root..head chain: fresh ids, remapped parents, same content.
@@ -50,7 +94,11 @@ clone_messages :
   (String ->{} String) ->
   String ->
   List Ffi.MessageData ->{}
-  (List Ffi.MessageData, List (String, String))
+  (List Ffi.MessageData, List (String, String), List (String, String))
 let clone_messages next_id forked_id chain =
-  let state = List.fold_effect (clone_one next_id forked_id) ({ messages = []; ids = [] }) chain
-  (state.messages, state.ids)
+  let state =
+    List.fold_effect
+      (clone_one next_id forked_id)
+      ({ messages = []; ids = []; attachment_pairs = [] })
+      chain
+  (state.messages, state.ids, state.attachment_pairs)

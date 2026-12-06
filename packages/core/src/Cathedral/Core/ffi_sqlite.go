@@ -68,15 +68,36 @@ type toolCallLog struct {
 }
 
 type messageRecord struct {
-	ID        string        `json:"id"`
-	SessionID string        `json:"session_id"`
-	ParentID  string        `json:"parent_id"`
-	Author    string        `json:"author"`
-	Model     string        `json:"model"`
-	Thinking  string        `json:"thinking"`
-	Content   string        `json:"content"`
-	ToolCalls []toolCallLog `json:"tool_calls,omitempty"`
-	CreatedAt string        `json:"created_at"`
+	ID          string             `json:"id"`
+	SessionID   string             `json:"session_id"`
+	ParentID    string             `json:"parent_id"`
+	Author      string             `json:"author"`
+	Model       string             `json:"model"`
+	Thinking    string             `json:"thinking"`
+	Content     string             `json:"content"`
+	ToolCalls   []toolCallLog      `json:"tool_calls,omitempty"`
+	Attachments []attachmentRecord `json:"attachments,omitempty"`
+	CreatedAt   string             `json:"created_at"`
+}
+
+// attachmentRecord is the public metadata stored on a message. Filesystem
+// paths stay in the attachments table and never reach the wire contract.
+type attachmentRecord struct {
+	ID           string `json:"id"`
+	SessionID    string `json:"session_id"`
+	Name         string `json:"name"`
+	Mime         string `json:"mime"`
+	Size         int64  `json:"size"`
+	Width        int    `json:"width"`
+	Height       int    `json:"height"`
+	HasThumbnail bool   `json:"has_thumbnail"`
+	CreatedAt    string `json:"created_at"`
+}
+
+type attachmentRow struct {
+	Attachment    attachmentRecord
+	StoragePath   string
+	ThumbnailPath string
 }
 
 // compactionRecord is a persisted summary of a prefix of one session branch.
@@ -175,6 +196,7 @@ type modelInfo struct {
 	OutputLimit     int      `json:"output_limit"`
 	ThinkingModes   []string `json:"thinking_modes"`
 	DefaultThinking string   `json:"default_thinking,omitempty"`
+	SupportsImages  *bool    `json:"supports_images,omitempty"`
 }
 
 // ============================================================================
@@ -553,7 +575,29 @@ func (s *sqliteStore) deleteSession(id string) error {
 	return tx.Commit()
 }
 
-func (s *sqliteStore) insertForkedSession(sess sessionRecord, msgs []messageRecord, compaction *compactionRecord) error {
+func encodeAttachments(attachments []attachmentRecord) string {
+	if len(attachments) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(attachments)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func decodeAttachments(raw string) []attachmentRecord {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []attachmentRecord
+	if json.Unmarshal([]byte(raw), &out) != nil {
+		return nil
+	}
+	return out
+}
+
+func (s *sqliteStore) insertForkedSession(sess sessionRecord, msgs []messageRecord, compaction *compactionRecord, attachments []attachmentRow) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -574,8 +618,18 @@ func (s *sqliteStore) insertForkedSession(sess sessionRecord, msgs []messageReco
 			}
 		}
 		if _, err := tx.Exec(
-			"INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-			m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, m.CreatedAt,
+			"INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+			m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, encodeAttachments(m.Attachments), m.CreatedAt,
+		); err != nil {
+			return err
+		}
+	}
+	for _, item := range attachments {
+		if _, err := tx.Exec(
+			"INSERT INTO attachments(id, session_id, name, mime, size, width, height, storage_path, thumbnail_path, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+			item.Attachment.ID, item.Attachment.SessionID, item.Attachment.Name, item.Attachment.Mime,
+			item.Attachment.Size, item.Attachment.Width, item.Attachment.Height, item.StoragePath,
+			item.ThumbnailPath, item.Attachment.CreatedAt,
 		); err != nil {
 			return err
 		}
@@ -593,7 +647,7 @@ func (s *sqliteStore) insertForkedSession(sess sessionRecord, msgs []messageReco
 
 func (s *sqliteStore) listMessages(sessionID string) ([]messageRecord, error) {
 	rows, err := s.db.Query(
-		"SELECT id, session_id, parent_id, author, model, thinking, content, tool_calls_json, created_at FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
+		"SELECT id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, created_at FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
 		sessionID,
 	)
 	if err != nil {
@@ -604,9 +658,11 @@ func (s *sqliteStore) listMessages(sessionID string) ([]messageRecord, error) {
 	for rows.Next() {
 		var m messageRecord
 		var toolCallsJSON string
-		if err := rows.Scan(&m.ID, &m.SessionID, &m.ParentID, &m.Author, &m.Model, &m.Thinking, &m.Content, &toolCallsJSON, &m.CreatedAt); err != nil {
+		var attachmentsJSON string
+		if err := rows.Scan(&m.ID, &m.SessionID, &m.ParentID, &m.Author, &m.Model, &m.Thinking, &m.Content, &toolCallsJSON, &attachmentsJSON, &m.CreatedAt); err != nil {
 			return nil, err
 		}
+		m.Attachments = decodeAttachments(attachmentsJSON)
 		if toolCallsJSON != "" {
 			var logs []toolCallLog
 			if json.Unmarshal([]byte(toolCallsJSON), &logs) == nil && len(logs) > 0 {
@@ -626,10 +682,52 @@ func (s *sqliteStore) insertMessage(m messageRecord) error {
 		}
 	}
 	_, err := s.db.Exec(
-		"INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-		m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, m.CreatedAt,
+		"INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+		m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, encodeAttachments(m.Attachments), m.CreatedAt,
 	)
 	return err
+}
+
+// --- attachments -----------------------------------------------------------
+
+func (s *sqliteStore) insertAttachment(item attachmentRow) error {
+	_, err := s.db.Exec(
+		"INSERT INTO attachments(id, session_id, name, mime, size, width, height, storage_path, thumbnail_path, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+		item.Attachment.ID, item.Attachment.SessionID, item.Attachment.Name, item.Attachment.Mime,
+		item.Attachment.Size, item.Attachment.Width, item.Attachment.Height, item.StoragePath,
+		item.ThumbnailPath, item.Attachment.CreatedAt,
+	)
+	return err
+}
+
+func (s *sqliteStore) getAttachment(id string) (attachmentRow, error) {
+	var item attachmentRow
+	err := s.db.QueryRow(
+		"SELECT id, session_id, name, mime, size, width, height, storage_path, thumbnail_path, created_at FROM attachments WHERE id = ?",
+		id,
+	).Scan(
+		&item.Attachment.ID, &item.Attachment.SessionID, &item.Attachment.Name, &item.Attachment.Mime,
+		&item.Attachment.Size, &item.Attachment.Width, &item.Attachment.Height,
+		&item.StoragePath, &item.ThumbnailPath, &item.Attachment.CreatedAt,
+	)
+	if err != nil {
+		return item, err
+	}
+	item.Attachment.HasThumbnail = item.ThumbnailPath != ""
+	return item, nil
+}
+
+func (s *sqliteStore) deleteAttachment(id string) (string, string, error) {
+	var storagePath, thumbnailPath string
+	err := s.db.QueryRow("SELECT storage_path, thumbnail_path FROM attachments WHERE id = ?", id).
+		Scan(&storagePath, &thumbnailPath)
+	if err != nil {
+		return "", "", err
+	}
+	if _, err := s.db.Exec("DELETE FROM attachments WHERE id = ?", id); err != nil {
+		return "", "", err
+	}
+	return storagePath, thumbnailPath, nil
 }
 
 func (s *sqliteStore) getSettings() (map[string]string, error) {

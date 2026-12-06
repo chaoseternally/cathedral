@@ -290,6 +290,8 @@ let context_config_settings request =
 
 type alias ContextToolCall = { arguments : String; output : String }
 
+type alias ContextImage = { mime : String; width : Int; height : Int }
+
 type alias ContextMessage = {
   message_id : String
   parent_id : String
@@ -297,7 +299,19 @@ type alias ContextMessage = {
   content : String
   model : String
   tool_calls : List ContextToolCall
+  attachments : List ContextImage
 }
+
+/// OpenAI vision approximation: ~85 tokens + 170 per 512px tile. Unknown
+/// dimensions fall back to 1000 tokens rather than pretending precision.
+image_tokens : ContextImage -> Int
+let image_tokens image =
+  if image.width <= 0 || image.height <= 0 then
+    1000
+  else
+    let tiles_x = (image.width + 511) / 512
+    let tiles_y = (image.height + 511) / 512
+    85 + 170 * tiles_x * tiles_y
 
 type alias ContextCompaction = { covered_through_id : String; summary : String }
 
@@ -358,7 +372,11 @@ let message_tokens message =
     0
   else
     let calls = List.sum (List.map tool_call_tokens message.tool_calls)
-    estimate_text_tokens (truncate_for_model model_message_limit message.content) + 8 + calls
+    let images = List.sum (List.map image_tokens message.attachments)
+    estimate_text_tokens (truncate_for_model model_message_limit message.content)
+      + 8
+      + calls
+      + images
 
 history_tokens : List ContextMessage -> Int
 let history_tokens history = List.sum (List.map message_tokens history)

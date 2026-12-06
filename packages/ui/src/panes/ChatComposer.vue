@@ -9,6 +9,16 @@ import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
 import type { ComposerActionContribution, SlashCommandContribution, SlotEntry } from '../plugins/types';
 import { buildModelOptions, formatContextTokens, formatTokenCount } from '../modelCatalog';
+import {
+  createDraftImage,
+  draftLimitError,
+  formatBytes,
+  isSupportedImageType,
+  validateImageFile,
+  visionStateFor,
+} from '../attachments';
+import { matchDroppedResource } from '../composerMentions';
+import type { ImageDraft } from '../types';
 import type { SelectOption } from '../SelectMenu.vue';
 import SelectMenu from '../SelectMenu.vue';
 import { CatButton, CatIcon, CatSwitch } from '../ui';
@@ -22,6 +32,10 @@ const workspace = useWorkspace();
 const pluginHost = usePluginHost();
 const {
   drafts,
+  imageDrafts,
+  uploadProgress,
+  addImageDrafts,
+  removeImageDraft,
   streamingBySession,
   sessions,
   availableModels,
@@ -42,6 +56,7 @@ const isStreaming = computed(() => Boolean(stream.value?.active));
 
 const inputEl = ref<HTMLTextAreaElement | null>(null);
 const pickerSearchEl = ref<HTMLInputElement | null>(null);
+const imageInput = ref<HTMLInputElement | null>(null);
 const idleSending = ref(false);
 
 /* ---------- Model, reasoning and send guard ---------- */
@@ -94,7 +109,14 @@ const sendBlockReason = computed(() => {
   }
   return '';
 });
-const canSend = computed(() => draft.value.trim().length > 0 && !sendBlockReason.value);
+const images = computed<ImageDraft[]>(() => imageDrafts.value[props.sessionId] || []);
+const uploadState = computed(() => uploadProgress.value[props.sessionId]);
+const hasImages = computed(() => images.value.length > 0);
+const visionState = computed(() => visionStateFor(currentModel.value?.supports_images));
+const visionBlocked = computed(() => visionState.value === 'no');
+const canSend = computed(
+  () => (draft.value.trim().length > 0 || hasImages.value) && !sendBlockReason.value && !visionBlocked.value,
+);
 const canSteer = computed(() => isStreaming.value && canSend.value);
 const idleDisabled = computed(() => !canSend.value || idleSending.value);
 
@@ -103,6 +125,7 @@ const idleDisabled = computed(() => !canSend.value || idleSending.value);
 const projectId = computed(() => workspace.activeProject.value?.id || '');
 const projectRoot = computed(() => workspace.activeProject.value?.root_path || '');
 const {
+  resources,
   resourcesLoading,
   references,
   mentionMatches,
@@ -122,6 +145,7 @@ const {
   closePicker,
   onPickerKey,
   choosePicked,
+  insertResourcesAtCaret,
   removeReference,
   dropActive,
   onDragOver,
@@ -145,9 +169,72 @@ function beginMention() {
   void startMention();
 }
 
-function beginPicker() {
-  settingsOpen.value = false;
-  openPicker();
+function openImagePicker() {
+  if (visionBlocked.value) {
+    workspace.showNotice('Эта модель не поддерживает изображения.');
+    return;
+  }
+  imageInput.value?.click();
+}
+
+async function addImageFiles(files: File[]) {
+  if (visionBlocked.value) {
+    workspace.showNotice('Эта модель не поддерживает изображения.');
+    return;
+  }
+  const accepted = files.filter((file) => isSupportedImageType(file.type));
+  if (accepted.length !== files.length) {
+    workspace.showNotice('Только GIF, JPEG, PNG и WebP.');
+  }
+  const sizeProblem = draftLimitError(
+    images.value,
+    accepted.length,
+    accepted.reduce((sum, file) => sum + file.size, 0),
+  );
+  if (sizeProblem) {
+    workspace.showNotice(sizeProblem);
+    return;
+  }
+  const drafts: ImageDraft[] = [];
+  for (const file of accepted) {
+    const problem = validateImageFile(file);
+    if (problem) {
+      workspace.showNotice(`${file.name}: ${problem}`);
+      continue;
+    }
+    try {
+      drafts.push(await createDraftImage(file));
+    } catch (error) {
+      workspace.showNotice(errorMessage(error));
+    }
+  }
+  if (drafts.length) addImageDrafts(props.sessionId, drafts);
+}
+
+function onImageInput(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const files = Array.from(input.files || []);
+  input.value = '';
+  void addImageFiles(files);
+}
+
+function onPaste(event: ClipboardEvent) {
+  const items = Array.from(event.clipboardData?.items || []);
+  const files = items
+    .filter((item) => item.kind === 'file')
+    .map((item) => item.getAsFile())
+    .filter((file): file is File => Boolean(file));
+  if (files.length === 0) return;
+  const imageFiles = files.filter((file) => file.type.startsWith('image/'));
+  if (imageFiles.length > 0) {
+    event.preventDefault();
+    void addImageFiles(imageFiles);
+    return;
+  }
+  event.preventDefault();
+  const resource = matchDroppedResource(resources.value, files[0].name, projectRoot.value);
+  if (resource) insertResourcesAtCaret([resource]);
+  else workspace.showNotice('Only images are supported for clipboard paste.');
 }
 
 /* ---------- Compaction settings popover ---------- */
@@ -432,6 +519,44 @@ function openContext() {
       @dragleave="onDragLeave"
       @drop="onDrop"
     >
+      <input
+        ref="imageInput"
+        class="composer-image-input"
+        type="file"
+        accept="image/gif,image/jpeg,image/png,image/webp"
+        multiple
+        aria-hidden="true"
+        tabindex="-1"
+        @change="onImageInput"
+      />
+
+      <div v-if="hasImages" class="composer-images" aria-label="Изображения к отправке">
+        <div v-for="draft in images" :key="draft.key" class="composer-image" :title="draft.name">
+          <img :src="draft.previewUrl" :alt="draft.name" />
+          <span class="composer-image-meta mono">{{ draft.name }} · {{ formatBytes(draft.size) }}</span>
+          <span v-if="draft.attachmentId" class="composer-image-state ok">готово</span>
+          <span v-else-if="draft.error" class="composer-image-state error" :title="draft.error">ошибка</span>
+          <span v-else class="composer-image-state">ожидает отправки</span>
+          <button
+            type="button"
+            class="composer-image-remove"
+            :aria-label="'Убрать ' + draft.name"
+            @click="removeImageDraft(sessionId, draft.key)"
+          >
+            <CatIcon name="close" :size="11" />
+          </button>
+        </div>
+        <span v-if="uploadState && uploadState.total" class="composer-upload-progress mono">
+          {{ uploadState.done }}/{{ uploadState.total }}<template v-if="uploadState.failed"> · {{ uploadState.failed }} с ошибкой</template>
+        </span>
+      </div>
+      <div v-if="visionBlocked" class="composer-vision-warn danger">
+        Эта модель не поддерживает изображения.
+      </div>
+      <div v-else-if="visionState === 'unknown' && hasImages" class="composer-vision-warn">
+        Vision support has not been confirmed for this model.
+      </div>
+
       <div v-if="references.length" class="composer-refs" aria-label="Прикреплённый контекст">
         <span
           v-for="entry in references"
@@ -468,6 +593,7 @@ function openContext() {
               : 'Опиши задачу агенту (@ — контекст, Enter — отправить, Shift+Enter — перенос)...'
           "
           @input="onDraftInput"
+          @paste="onPaste"
           @keydown="onKeydown"
           @click="refreshMention"
           @select="refreshMention"
@@ -507,33 +633,6 @@ function openContext() {
         @hover="mentionIndex = $event"
         @pick="chooseMention"
       />
-
-      <div v-if="pickerOpen" class="composer-picker" role="dialog" aria-label="Прикрепить контекст">
-        <div class="composer-picker-head">
-          <input
-            ref="pickerSearchEl"
-            v-model="pickerQuery"
-            class="composer-picker-search mono"
-            type="text"
-            placeholder="Файл или папка в рабочей области…"
-            autocomplete="off"
-            spellcheck="false"
-            aria-label="Поиск файла или папки"
-            @keydown="onPickerKey"
-          />
-          <button type="button" class="composer-ref-remove" aria-label="Закрыть" @click="closePicker">
-            <CatIcon name="close" :size="12" />
-          </button>
-        </div>
-        <ComposerResourceList
-          label="Файлы и папки рабочей области"
-          :resources="pickerMatches"
-          :active-index="pickerIndex"
-          :empty-text="resourcesLoading && !pickerMatches.length ? 'Загрузка контекста…' : 'Ничего не найдено'"
-          @hover="pickerIndex = $event"
-          @pick="choosePicked"
-        />
-      </div>
 
       <div v-if="settingsOpen" class="composer-settings" aria-label="Настройки выполнения">
         <div class="composer-settings-head">
@@ -577,12 +676,13 @@ function openContext() {
           <button
             type="button"
             class="composer-tool"
-            title="Прикрепить файл или папку"
-            aria-label="Прикрепить файл или папку"
-            @click="beginPicker"
+            title="Прикрепить изображение"
+            aria-label="Прикрепить изображение"
+            :disabled="visionBlocked"
+            @click="openImagePicker"
           >
             <CatIcon name="paperclip" :size="13" />
-            <span class="composer-tool-label">Файл</span>
+            <span class="composer-tool-label">Image</span>
           </button>
           <button
             type="button"

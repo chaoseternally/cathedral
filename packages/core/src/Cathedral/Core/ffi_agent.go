@@ -82,7 +82,7 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 			out.ErrorMessage = credErr.Error()
 			return out
 		}
-		msgs := buildOpenAIMessages(systemPrompt, history)
+		msgs := d.buildOpenAIMessages(systemPrompt, history)
 		var toolPayload []map[string]any
 		if withTools {
 			if resolved {

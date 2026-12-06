@@ -254,7 +254,17 @@ func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) fl
 			fallback.ServeHTTP(w, r)
 			return
 		}
-		body, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+		// Image uploads carry a base64 data URL plus a thumbnail; every other
+		// route keeps the small JSON limit.
+		limit := int64(4 << 20)
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") && strings.Contains(r.URL.Path, "/attachments") {
+			limit = 16 << 20
+		}
+		body, _ := io.ReadAll(io.LimitReader(r.Body, limit+1))
+		if int64(len(body)) > limit {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body is too large"})
+			return
+		}
 		// The transport owns query decoding; Flick receives flat pairs.
 		query := r.URL.Query()
 		queryKeys := make([]string, 0, len(query))
