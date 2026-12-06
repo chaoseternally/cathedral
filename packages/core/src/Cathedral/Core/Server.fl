@@ -14,8 +14,10 @@ import Cathedral.Core.Api.Health as HealthApi
 import Cathedral.Core.Api.Hooks as HooksApi
 import Cathedral.Core.Api.Mcp as McpApi
 import Cathedral.Core.Api.Models as ModelsApi
+import Cathedral.Core.Api.Plugins as PluginsApi
 import Cathedral.Core.Api.ProjectGit as ProjectGitApi
 import Cathedral.Core.Api.Projects as ProjectsApi
+import Cathedral.Core.Api.Prompts as PromptsApi
 import Cathedral.Core.Api.Providers as ProvidersApi
 import Cathedral.Core.Api.Roles as RolesApi
 import Cathedral.Core.Api.SessionBranches as SessionBranchesApi
@@ -38,7 +40,10 @@ let handle_http daemon request =
   | ["", "api", "sessions", ""] -> Http.error_response 404 "not found"
   | ["", "api", "sessions", session_id] -> SessionsApi.handle_by_id daemon request session_id
   | ["", "api", "sessions", session_id, action] -> sessions_action daemon request session_id action
-  | segments -> route_api daemon request segments
+  | segments ->
+    match PluginsApi.asset_target segments with
+    | Some (plugin_id, area, path) -> PluginsApi.handle_asset daemon request plugin_id area path
+    | None -> route_api daemon request segments
 
 sessions_action :
   Ffi.Daemon ->
@@ -100,6 +105,11 @@ let route_api daemon request segments =
   | ["", "api", "hooks"] -> HooksApi.handle daemon request
   | ["", "api", "hooks", "logs"] -> HooksApi.handle_logs daemon request
   | ["", "api", "hooks", hook_id] -> HooksApi.handle_by_id daemon request hook_id
+  | ["", "api", "plugins"] -> PluginsApi.handle_collection daemon request
+  | ["", "api", "plugins", plugin_id] -> PluginsApi.handle_by_id daemon request plugin_id
+  | ["", "api", "prompts"] -> PromptsApi.handle_collection daemon request
+  | ["", "api", "prompts", prompt_name, "expand"] ->
+    PromptsApi.handle_expand daemon request prompt_name
   | ["", "api", "fs", "dirs"] -> FsApi.handle daemon request
   | ["", "api", "workspace", "files"] -> WorkspaceApi.handle_files daemon request
   | ["", "api", "workspace", "tree"] -> WorkspaceApi.handle_tree daemon request

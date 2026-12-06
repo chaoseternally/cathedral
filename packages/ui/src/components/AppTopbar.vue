@@ -1,9 +1,16 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import { useWorkspace } from '../context';
+import { usePluginHost } from '../plugins/context';
 import { CatButton, CatIcon } from '../ui';
 
 const workspace = useWorkspace();
+const pluginHost = usePluginHost();
 const { leftOpen, activeProject, uiNotice, openProjectPicker, openBranchesModal, openTermTab } = workspace;
+
+const widgets = computed(() =>
+  [...pluginHost.topbarWidgets.value].sort((a, b) => a.order - b.order || a.seq - b.seq),
+);
 </script>
 
 <template>
@@ -42,6 +49,7 @@ const { leftOpen, activeProject, uiNotice, openProjectPicker, openBranchesModal,
         <CatIcon name="terminal" :size="13" />
         Терминал
       </CatButton>
+      <component v-for="widget in widgets" :key="widget.seq" :is="widget.value.component" />
     </div>
   </header>
 </template>

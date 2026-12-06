@@ -14,7 +14,9 @@ import type {
   MessageNode,
   ModelInfo,
   PendingApproval,
+  PluginInfo,
   Project,
+  PromptTemplate,
   ProviderStatus,
   Role,
   Session,
@@ -169,6 +171,27 @@ export const api = {
     jsonFetch<{ logs: HookExecutionLog[] }>(`/api/hooks/logs?limit=${limit}`),
 
   listSkills: () => jsonFetch<{ skills: SkillMeta[] }>('/api/skills'),
+
+  listPlugins: (projectId = '') =>
+    jsonFetch<{ plugins: PluginInfo[] }>(
+      `/api/plugins${projectId ? '?project_id=' + encodeURIComponent(projectId) : ''}`,
+    ),
+  setPluginEnabled: (id: string, enabled: boolean, projectId = '') =>
+    jsonFetch<PluginInfo>(
+      `/api/plugins/${encodeURIComponent(id)}${projectId ? '?project_id=' + encodeURIComponent(projectId) : ''}`,
+      { method: 'PUT', body: JSON.stringify({ enabled }) },
+    ),
+  listPrompts: (projectId = '') =>
+    jsonFetch<{ prompts: PromptTemplate[] }>(
+      `/api/prompts${projectId ? '?project_id=' + encodeURIComponent(projectId) : ''}`,
+    ),
+  expandPrompt: (name: string, args: string, projectId = '') =>
+    jsonFetch<{ name: string; text: string }>(
+      `/api/prompts/${encodeURIComponent(name)}/expand${
+        projectId ? '?project_id=' + encodeURIComponent(projectId) : ''
+      }`,
+      { method: 'POST', body: JSON.stringify({ args }) },
+    ),
   listMCP: () => jsonFetch<{ servers: McpServer[] }>('/api/mcp'),
   addMCP: (srv: Omit<McpServer, 'id'>) => jsonFetch<McpServer>('/api/mcp', { method: 'POST', body: JSON.stringify(srv) }),
   deleteMCP: (id: string) => jsonFetch<{ deleted: string }>(`/api/mcp/${encodeURIComponent(id)}`, { method: 'DELETE' }),

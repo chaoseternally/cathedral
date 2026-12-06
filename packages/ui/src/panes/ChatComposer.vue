@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useWorkspace } from '../context';
+import { usePluginHost } from '../plugins/context';
+import type { ComposerActionContribution, SlashCommandContribution, SlotEntry } from '../plugins/types';
 import { buildModelOptions } from '../modelCatalog';
 import type { SelectOption } from '../SelectMenu.vue';
 import SelectMenu from '../SelectMenu.vue';
-import { CatButton, CatIcon } from '../ui';
+import { CatBadge, CatButton, CatIcon } from '../ui';
 import { modelKey, parseModelKey } from '../lib/modelKey';
 
 const props = defineProps<{ sessionId: string }>();
 const workspace = useWorkspace();
+const pluginHost = usePluginHost();
 const { drafts, streamingBySession, sessions, availableModels, providers, contextBySession, messagesBySession } =
   workspace;
 
@@ -56,6 +59,32 @@ const sendBlockReason = computed(() => {
 });
 
 const canSend = computed(() => draft.value.trim().length > 0 && !sendBlockReason.value);
+const composerActions = computed(() =>
+  [...pluginHost.composerActions.value].sort((a, b) => a.order - b.order || a.seq - b.seq),
+);
+
+const slashQuery = computed<string | null>(() => {
+  const text = draft.value;
+  if (!text.startsWith('/')) return null;
+  const rest = text.slice(1);
+  if (/\s/.test(rest)) return null;
+  return rest.toLowerCase();
+});
+const slashMatches = computed(() => {
+  if (slashQuery.value === null) return [];
+  return [...pluginHost.slashCommands.value]
+    .filter((entry) => entry.value.name.toLowerCase().startsWith(slashQuery.value!))
+    .sort((a, b) => a.value.name.localeCompare(b.value.name))
+    .slice(0, 8);
+});
+const slashDismissed = ref(false);
+const slashIndex = ref(0);
+const slashOpen = computed(() => slashMatches.value.length > 0 && !slashDismissed.value);
+
+watch(slashQuery, () => {
+  slashDismissed.value = false;
+  slashIndex.value = 0;
+});
 const canSteer = computed(() => isStreaming.value && canSend.value);
 
 const context = computed(() => contextBySession.value[props.sessionId]);
@@ -75,9 +104,64 @@ function onDraftInput(event: Event) {
   workspace.updateDraft(props.sessionId, (event.target as HTMLTextAreaElement).value);
 }
 
+function projectId(): string {
+  return workspace.activeProject.value?.id || '';
+}
+
+async function runCommand(entry: SlotEntry<SlashCommandContribution>, args: string) {
+  workspace.updateDraft(props.sessionId, '');
+  slashDismissed.value = true;
+  await entry.value.execute(args, { sessionId: props.sessionId, projectId: projectId() });
+}
+
 function submit() {
   if (!canSend.value) return;
-  void workspace.sendChatMessage(props.sessionId, draft.value.trim());
+  const text = draft.value.trim();
+  if (text.startsWith('/')) {
+    const match = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text);
+    const command = match && pluginHost.slashCommands.value.find((entry) => entry.value.name === match[1]);
+    if (command) {
+      void runCommand(command, match[2] || '');
+      return;
+    }
+  }
+  void workspace.sendChatMessage(props.sessionId, text);
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (slashOpen.value) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      slashIndex.value = (slashIndex.value + 1) % slashMatches.value.length;
+      return;
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      slashIndex.value = (slashIndex.value - 1 + slashMatches.value.length) % slashMatches.value.length;
+      return;
+    }
+    if (event.key === 'Tab' || event.key === 'Enter') {
+      event.preventDefault();
+      const selected = slashMatches.value[slashIndex.value];
+      if (selected) void runCommand(selected, '');
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      slashDismissed.value = true;
+      return;
+    }
+  }
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault();
+    submit();
+    return;
+  }
+  if (event.key === 'Escape' && isStreaming.value) cancelTurn();
+}
+
+function runAction(action: SlotEntry<ComposerActionContribution>) {
+  void action.value.run({ sessionId: props.sessionId, projectId: projectId() });
 }
 
 function pickModel(key: string) {
@@ -116,8 +200,7 @@ function openContext() {
               : 'Напиши задачу агенту (Enter — отправить, Shift+Enter — перенос)...'
           "
           @input="onDraftInput"
-          @keydown.enter.exact.prevent="submit"
-          @keydown.esc="isStreaming && cancelTurn()"
+          @keydown="onKeydown"
         />
         <template v-if="isStreaming">
           <CatButton
@@ -137,6 +220,22 @@ function openContext() {
         <CatButton v-else variant="primary" size="sm" :disabled="!canSend" :title="sendBlockReason" @click="submit">
           Отправить
         </CatButton>
+      </div>
+      <div v-if="slashOpen" class="composer-slash">
+        <button
+          v-for="(command, index) in slashMatches"
+          :key="command.value.name"
+          type="button"
+          class="composer-slash-item"
+          :class="{ active: index === slashIndex }"
+          @mousedown.prevent="runCommand(command, '')"
+        >
+          <span class="mono">/{{ command.value.name }}</span>
+          <span class="composer-slash-desc">{{ command.value.description }}</span>
+          <CatBadge v-if="command.value.source !== 'builtin:prompts'" tone="neutral">
+            {{ command.value.source }}
+          </CatBadge>
+        </button>
       </div>
       <div class="composer-bottom">
         <SelectMenu
@@ -161,6 +260,16 @@ function openContext() {
         />
         <span v-if="sendBlockReason" class="composer-error mono">{{ sendBlockReason }}</span>
         <span class="composer-spacer" />
+        <CatButton
+          v-for="action in composerActions"
+          :key="action.value.id"
+          variant="secondary"
+          size="xs"
+          @click="runAction(action)"
+        >
+          <component :is="action.value.icon" v-if="action.value.icon" />
+          {{ action.value.title }}
+        </CatButton>
         <CatButton
           v-if="overLimit && !isAcp"
           variant="secondary"

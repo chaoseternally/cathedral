@@ -1,0 +1,263 @@
+/// Markdown prompt templates (`/name` commands). Discovery is first-name-wins
+/// over project, global and enabled-plugin roots; frontmatter parsing and the
+/// one-pass `$1` / `$@` expansion are pure Flick.
+module Cathedral.Core.Prompts exposing (..)
+
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Plugins as Plugins
+
+type alias Root = { root : String; source : String }
+
+type alias Frontmatter = { name : String; description : String }
+
+type alias Found = { prompts : List Contract.PromptTemplate; seen : List String }
+
+strip_quotes : String -> String
+let strip_quotes raw =
+  let text = String.trim raw
+  let length = String.length text
+  if length >= 2 then
+    if (String.starts_with "\"" text && String.ends_with "\"" text)
+      || (String.starts_with "'" text && String.ends_with "'" text) then
+      String.slice 1 (length - 1) text
+    else
+      text
+  else
+    text
+
+meta_line : Frontmatter -> String -> Frontmatter
+let meta_line meta line =
+  if String.starts_with "name:" line then
+    ({
+      name = strip_quotes (String.slice (String.length "name:") (String.length line) line)
+      description = meta.description
+    })
+  else if String.starts_with "description:" line then
+    ({
+      name = meta.name
+      description =
+        strip_quotes (String.slice (String.length "description:") (String.length line) line)
+    })
+  else
+    meta
+
+parse_meta : String -> List String -> Frontmatter
+let parse_meta fallback_name lines =
+  List.fold_left meta_line ({ name = fallback_name; description = "" }) lines
+
+fence_close : List String -> List String -> Option (List String, List String)
+let rec fence_close acc rest =
+  match List.head rest with
+  | None -> None
+  | Some line ->
+    let tail = Option.with_default [] (List.tail rest)
+    if String.trim line == "---" then
+      Some (acc, tail)
+    else
+      fence_close (List.append acc [line]) tail
+
+/// Splits an optional leading `---` block from the Markdown body. A file
+/// without a closing fence is treated as plain content.
+split_frontmatter : List String -> (List String, List String)
+let split_frontmatter lines =
+  match List.head lines with
+  | Some first when String.trim first == "---" ->
+    match fence_close [] (Option.with_default [] (List.tail lines)) with
+    | Some (meta, body) -> (meta, body)
+    | None -> (lines, lines)
+  | _ -> (lines, lines)
+
+file_stem : String -> String
+let file_stem name =
+  if String.ends_with ".md" name then String.slice 0 (String.length name - 3) name else name
+
+parse_template : String -> String -> String -> Contract.PromptTemplate
+let parse_template fallback_name path raw =
+  let (meta_lines, body) = split_frontmatter (String.lines raw)
+  let meta = parse_meta fallback_name meta_lines
+  {
+    name = meta.name
+    description = meta.description
+    content = String.join "\n" body
+    source = ""
+    path = path
+  }
+
+prompt_at : Root -> String -> Option Contract.PromptTemplate
+let prompt_at root file_name =
+  if String.ends_with ".md" file_name |> not then
+    None
+  else
+    let path = "\{root.root}/\{file_name}"
+    match Ffi.read_text_file path with
+    | Err _ -> None
+    | Ok raw ->
+      let template = parse_template (file_stem file_name) path raw
+      Some {
+        name = template.name
+        description = template.description
+        content = template.content
+        source = root.source
+        path = template.path
+      }
+
+add_prompt : Found -> Contract.PromptTemplate -> Found
+let add_prompt found template =
+  if List.contains template.name found.seen then
+    found
+  else
+    ({
+      prompts = List.append found.prompts [template]
+      seen = List.append found.seen [template.name]
+    })
+
+scan_root : Found -> Root -> Found
+let scan_root found root =
+  match Ffi.read_dir root.root with
+  | Err _ -> found
+  | Ok entries ->
+    List.fold_left
+      (fun acc entry ->
+        if entry.entry_kind != "file" then
+          acc
+        else
+          match prompt_at root entry.name with
+          | Some template -> add_prompt acc template
+          | None -> acc
+      )
+      found
+      entries
+
+plugin_roots : Ffi.Daemon -> String -> List Root
+let plugin_roots daemon project_id =
+  Plugins.discover_records daemon project_id
+  |> List.filter_map (fun record ->
+    if record.info.enabled then
+      record.info.prompts_dir
+      |> Option.map (fun dir -> {
+        root = "\{record.root}/\{dir}"
+        source = "plugin:\{record.info.id}"
+      })
+    else
+      None
+  )
+
+roots : Ffi.Daemon -> String -> List Root
+let roots daemon project_id =
+  let workspace =
+    Ffi.workspace_root daemon project_id
+    |> Result.to_option
+    |> Option.map ([{ root = "\{_}/.cathedral/prompts"; source = "project" }])
+    |> Option.with_default []
+  let home =
+    Ffi.fs_dirs ""
+    |> Result.to_option
+    |> Option.map .home
+    |> Option.filter (!= "")
+    |> Option.map ([{ root = "\{_}/.cathedral/prompts"; source = "global" }])
+    |> Option.with_default []
+  List.concat [workspace, home, plugin_roots daemon project_id]
+
+discover : Ffi.Daemon -> String -> List Contract.PromptTemplate
+let discover daemon project_id =
+  List.fold_left scan_root ({ prompts = []; seen = [] }) (roots daemon project_id)
+  |> .prompts
+
+find : Ffi.Daemon -> String -> String -> Option Contract.PromptTemplate
+let find daemon project_id name = List.find (_.name == name) (discover daemon project_id)
+
+type alias ArgState = {
+  tokens : List String
+  current : String
+  quote : String
+  started : Bool
+}
+
+flush_token : ArgState -> ArgState
+let flush_token state =
+  if state.started then
+    ({
+      tokens = List.append state.tokens [state.current]
+      current = ""
+      quote = ""
+      started = false
+    })
+  else
+    state
+
+walk_tokens : ArgState -> List String -> List String
+let rec walk_tokens state chars =
+  match List.head chars with
+  | None -> (flush_token state).tokens
+  | Some char ->
+    let rest = Option.with_default [] (List.tail chars)
+    if state.quote != "" then
+      if char == state.quote then
+        walk_tokens
+          { tokens = state.tokens; current = state.current; quote = ""; started = true }
+          rest
+      else
+        walk_tokens
+          {
+            tokens = state.tokens
+            current = "\{state.current}\{char}"
+            quote = state.quote
+            started = true
+          }
+          rest
+    else if char == "\"" || char == "'" then
+      walk_tokens
+        { tokens = state.tokens; current = state.current; quote = char; started = true }
+        rest
+    else if char == " " || char == "\t" || char == "\n" then
+      walk_tokens (flush_token state) rest
+    else
+      walk_tokens
+        { tokens = state.tokens; current = "\{state.current}\{char}"; quote = ""; started = true }
+        rest
+
+/// Split an argument string into tokens. Single and double quotes group
+/// whitespace; quotes are removed; a quoted empty token is kept.
+tokenize_args : String -> List String
+let tokenize_args args =
+  walk_tokens { tokens = []; current = ""; quote = ""; started = false } (String.chars args)
+
+is_digit : String -> Bool
+let is_digit char =
+  let code = Option.with_default 0 (String.char_code_at 0 char)
+  code >= 48 && code <= 57
+
+take_digits_loop : String -> List String -> (String, List String)
+let rec take_digits_loop digits rest =
+  match List.head rest with
+  | Some char when is_digit char ->
+    take_digits_loop "\{digits}\{char}" (Option.with_default [] (List.tail rest))
+  | _ -> (digits, rest)
+
+take_digits : List String -> (String, List String)
+let take_digits chars = take_digits_loop "" chars
+
+expand_chars : List String -> List String -> String -> String
+let rec expand_chars chars tokens args =
+  match List.head chars with
+  | None -> ""
+  | Some "$" ->
+    let rest = Option.with_default [] (List.tail chars)
+    match List.head rest with
+    | Some "@" -> "\{args}\{expand_chars (Option.with_default [] (List.tail rest)) tokens args}"
+    | Some char when is_digit char ->
+      let (digits, after) = take_digits rest
+      let value =
+        match Int.parse digits with
+        | Some position -> List.get (position - 1) tokens |> Option.with_default ""
+        | None -> ""
+      "\{value}\{expand_chars after tokens args}"
+    | _ -> "$\{expand_chars rest tokens args}"
+  | Some char -> "\{char}\{expand_chars (Option.with_default [] (List.tail chars)) tokens args}"
+
+/// One pass over the template: `$1`..`$N` are positional tokens, `$@` is the
+/// whole argument line and a missing position is empty. Inserted argument text
+/// is never rescanned, so `$1` inside an argument stays literal.
+expand : String -> String -> String
+let expand template args = expand_chars (String.chars template) (tokenize_args args) args

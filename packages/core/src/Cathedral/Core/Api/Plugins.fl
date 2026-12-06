@@ -1,0 +1,91 @@
+/// /api/plugins: discovery, the enablement toggle and read-only UI assets.
+/// Manifest rules and path validation live in Cathedral.Core.Plugins; this
+/// module only shapes HTTP and the Cache-Control/content-type headers.
+module Cathedral.Core.Api.Plugins exposing (
+  handle_collection,
+  handle_by_id,
+  handle_asset,
+  asset_target,
+)
+
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Plugins as PluginCore
+
+type alias PluginsBody = { plugins : List Contract.PluginInfo }
+  deriving Schema
+
+type alias EnabledBody = { enabled : Bool }
+  deriving Schema
+
+project_param : Contract.HttpRequest -> String
+let project_param request =
+  let project_id = Http.query_param "project_id" request
+  if project_id != "" then project_id else Http.query_param "project" request
+
+handle_collection : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
+let handle_collection daemon request =
+  match request.method with
+  | "GET" ->
+    Http.json_response
+      200
+      PluginsBody.schema
+      ({ plugins = PluginCore.discover daemon (project_param request) })
+  | _ -> Http.method_not_allowed
+
+set_state : Ffi.Daemon -> String -> String -> Bool -> Option Contract.HttpResponse
+let set_state daemon project_id plugin_id enabled =
+  match PluginCore.find_plugin daemon project_id plugin_id with
+  | None -> Http.error_response 404 "plugin not found"
+  | Some info ->
+    match info.error_text with
+    | Some message -> Http.error_response 400 message
+    | None ->
+      match Ffi.set_plugin_enabled daemon plugin_id enabled with
+      | Err message -> Http.error_response 500 message
+      | Ok _ ->
+        match PluginCore.find_plugin daemon project_id plugin_id with
+        | None -> Http.error_response 404 "plugin not found"
+        | Some updated -> Http.json_response 200 Contract.PluginInfo.schema updated
+
+handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
+let handle_by_id daemon request plugin_id =
+  match request.method with
+  | "PUT" ->
+    if Http.valid request.body |> not then
+      Http.error_response 400 "invalid json"
+    else
+      let fields = Http.pairs (Ffi.json_object request.body)
+      match Http.field Schema.bool "enabled" fields with
+      | None -> Http.error_response 400 "enabled is required"
+      | Some enabled -> set_state daemon (project_param request) plugin_id enabled
+  | _ -> Http.method_not_allowed
+
+/// Matches "/api/plugins/<id>/(ui|assets)/<nested path>" without a rest
+/// pattern: the first five segments are checked and the tail is rejoined.
+asset_target : List String -> Option (String, String, String)
+let asset_target segments =
+  let at = List.get _ segments
+  if at 0 == Some "" && at 1 == Some "api" && at 2 == Some "plugins" then
+    match (at 3, at 4) with
+    | (Some plugin_id, Some area) when area == "ui" || area == "assets" ->
+      let rest = List.drop 5 segments
+      if List.is_empty rest then None else Some (plugin_id, area, String.join "/" rest)
+    | _ -> None
+  else
+    None
+
+handle_asset :
+  Ffi.Daemon -> Contract.HttpRequest -> String -> String -> String -> Option Contract.HttpResponse
+let handle_asset daemon request plugin_id area path =
+  if request.method != "GET" then
+    Http.method_not_allowed
+  else
+    match PluginCore.find_record daemon (project_param request) plugin_id with
+    | None -> Http.error_response 404 "plugin not found"
+    | Some record ->
+      match PluginCore.read_asset record area path with
+      | Err message -> Http.error_response 400 message
+      | Ok body -> Http.response 200 (PluginCore.content_type path) "no-store" body

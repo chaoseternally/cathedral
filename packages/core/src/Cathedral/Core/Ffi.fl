@@ -569,6 +569,21 @@ run_hook_command :
   String -> List String -> String -> String -> String -> String -> Int -> HookCommandResult
 foreign effect run_hook_command from "./ffi_hooks.go" "ffiRunHookCommand"
 
+/// Plugin enablement rows. Discovery, manifest validation and path rules live
+/// in Cathedral.Core.Plugins; the primitive only persists state and resolves
+/// one asset strictly inside a plugin directory.
+type alias PluginStateData = { plugin_id : String; enabled : Bool }
+  deriving Schema
+
+list_plugin_states : Daemon -> Result String (List PluginStateData)
+foreign effect list_plugin_states from "./ffi_plugins.go" "ffiListPluginStates"
+
+set_plugin_enabled : Daemon -> String -> Bool -> Result String Unit
+foreign effect set_plugin_enabled from "./ffi_plugins.go" "ffiSetPluginEnabled"
+
+read_plugin_asset : String -> String -> Result String String
+foreign effect read_plugin_asset from "./ffi_plugins.go" "ffiReadPluginAsset"
+
 type alias ModelCatalogJson = { models_json : String; errors_json : String; cached : Bool }
 
 terminal_request_allowed : String -> String -> Bool -> Bool

@@ -225,6 +225,9 @@ export interface SkillMeta {
 export type {
   HookExecutionLog,
   HookRule,
+  PluginInfo,
+  PluginManifestUi,
+  PromptTemplate,
 } from '../.flick/contract/Cathedral/Contract.js';
 
 export interface McpServer {

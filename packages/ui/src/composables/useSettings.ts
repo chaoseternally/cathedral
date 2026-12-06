@@ -25,7 +25,9 @@ export type SettingsTab =
   | 'skills'
   | 'hooks'
   | 'theme'
-  | 'terminal';
+  | 'terminal'
+  | 'plugins'
+  | (string & {});
 
 /** A command line with quotes, or a JSON array, as the hook argv. */
 function splitCommand(input: string): string[] {

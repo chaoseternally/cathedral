@@ -1,0 +1,65 @@
+module PromptsTest
+
+import Cathedral.Core.Prompts as Prompts
+import Test exposing (expect, to)
+
+suite "Cathedral.Core.Prompts" {
+  test "parses frontmatter and strips it from the body" {
+    let template =
+      Prompts.parse_template
+        "review"
+        "/prompts/review.md"
+        "---\nname: Code Review\ndescription: Reviews a diff\n---\nLook at $1\n"
+    expect (template.name) |> to.equal "Code Review"
+    expect (template.description) |> to.equal "Reviews a diff"
+    expect (String.contains "name:" template.content) |> to.equal false
+    expect (String.contains "Look at $1" template.content) |> to.equal true
+  }
+
+  test "a missing name falls back to the file name" {
+    let template = Prompts.parse_template "audit" "/prompts/audit.md" "description: Checks code"
+    expect (template.name) |> to.equal "audit"
+    expect (template.description) |> to.equal "Checks code"
+  }
+
+  test "first prompt name wins" {
+    let project = {
+      name = "review"
+      description = ""
+      content = "project"
+      source = "project"
+      path = "/p"
+    }
+    let global = {
+      name = "review"
+      description = ""
+      content = "global"
+      source = "global"
+      path = "/g"
+    }
+    let found = Prompts.add_prompt (Prompts.add_prompt { prompts = []; seen = [] } project) global
+    expect (List.length found.prompts) |> to.equal 1
+    expect (List.head found.prompts |> Option.map .content |> Option.with_default "")
+    |> to.equal "project"
+  }
+
+  test "expands positional arguments with quotes" {
+    expect (Prompts.expand "Review $1 and $2" "\"a b\" c") |> to.equal "Review a b and c"
+  }
+
+  test "expands the whole argument line with $@" {
+    expect (Prompts.expand "Run $@" "--all --fast") |> to.equal "Run --all --fast"
+  }
+
+  test "missing positions are empty and extra arguments are ignored" {
+    expect (Prompts.expand "$1/$3" "only") |> to.equal "only/"
+  }
+
+  test "substituted argument text is not rescanned" {
+    expect (Prompts.expand "$1" "$2") |> to.equal "$2"
+  }
+
+  test "a quoted empty token is preserved" {
+    expect (Prompts.expand "[$1]" "\"\"") |> to.equal "[]"
+  }
+}

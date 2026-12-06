@@ -1,0 +1,146 @@
+// Native ESM UI plugin loader. It syncs `/api/plugins`, deactivates plugins
+// that were disabled or disappeared, injects stylesheet links, imports
+// `entry.js` and calls `activate(api)` in a try/catch so one broken plugin
+// never takes the app down.
+
+import { ref, shallowRef, watch, type Ref, type ShallowRef } from 'vue';
+import { api } from '../api';
+import type { WorkspaceContext } from '../context';
+import type { PluginInfo } from '../types';
+import type { PluginHost } from './pluginHost';
+import type { Disposer, PluginModule } from './types';
+
+interface ActivePlugin {
+  module: PluginModule | null;
+  links: HTMLLinkElement[];
+}
+
+export interface PluginLoader {
+  plugins: ShallowRef<PluginInfo[]>;
+  runtimeErrors: ShallowRef<Record<string, string>>;
+  loading: Ref<boolean>;
+  lastError: Ref<string>;
+  sync(): Promise<void>;
+  start(): void;
+  stop(): Promise<void>;
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function createPluginLoader(host: PluginHost, workspace: WorkspaceContext): PluginLoader {
+  const plugins = shallowRef<PluginInfo[]>([]);
+  const runtimeErrors = shallowRef<Record<string, string>>({});
+  const loading = ref(false);
+  const lastError = ref('');
+  const active = new Map<string, ActivePlugin>();
+  let unwatch: Disposer | undefined;
+  let queue: Promise<void> = Promise.resolve();
+
+  function setError(pluginId: string, message: string) {
+    runtimeErrors.value = { ...runtimeErrors.value, [pluginId]: message };
+  }
+
+  function clearError(pluginId: string) {
+    if (!(pluginId in runtimeErrors.value)) return;
+    const next = { ...runtimeErrors.value };
+    delete next[pluginId];
+    runtimeErrors.value = next;
+  }
+
+  function injectStyles(info: PluginInfo): HTMLLinkElement[] {
+    const links: HTMLLinkElement[] = [];
+    if (typeof document === 'undefined') return links;
+    for (const url of [...info.style_urls, ...info.theme_urls]) {
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = url;
+      link.dataset.cathedralPlugin = info.id;
+      document.head.appendChild(link);
+      links.push(link);
+    }
+    return links;
+  }
+
+  async function activate(info: PluginInfo) {
+    const links = injectStyles(info);
+    const entry: ActivePlugin = { module: null, links };
+    try {
+      if (info.entry_url) {
+        const url = `${info.entry_url}${info.entry_url.includes('?') ? '&' : '?'}t=${Date.now()}`;
+        // The specifier is chosen at runtime from plugin.json, so a static
+        // import cannot name it; the plugin registry is the bundler boundary.
+        const module = (await import(/* @vite-ignore */ url)) as PluginModule;
+        entry.module = module;
+        await module.activate?.(host.createApi(info.id));
+      }
+      active.set(info.id, entry);
+      clearError(info.id);
+    } catch (error) {
+      for (const link of links) link.remove();
+      host.deactivatePlugin(info.id);
+      setError(info.id, errorText(error));
+    }
+  }
+
+  async function deactivate(pluginId: string) {
+    const entry = active.get(pluginId);
+    active.delete(pluginId);
+    try {
+      await entry?.module?.deactivate?.();
+    } catch (error) {
+      setError(pluginId, errorText(error));
+    } finally {
+      host.deactivatePlugin(pluginId);
+      clearError(pluginId);
+    }
+  }
+
+  async function runSync() {
+    loading.value = true;
+    lastError.value = '';
+    try {
+      const result = await api.listPlugins(workspace.activeProject.value?.id || '');
+      plugins.value = result.plugins;
+      const enabled = new Map(
+        result.plugins
+          .filter((plugin) => plugin.enabled && !plugin.error_text)
+          .map((plugin) => [plugin.id, plugin]),
+      );
+      for (const pluginId of [...active.keys()]) {
+        if (!enabled.has(pluginId)) await deactivate(pluginId);
+      }
+      for (const info of enabled.values()) {
+        if (!active.has(info.id)) await activate(info);
+      }
+    } catch (error) {
+      lastError.value = errorText(error);
+    } finally {
+      loading.value = false;
+      host.bumpPlugins();
+    }
+  }
+
+  function sync(): Promise<void> {
+    queue = queue.then(runSync);
+    return queue;
+  }
+
+  function start() {
+    if (unwatch) return;
+    unwatch = watch(
+      () => workspace.activeProject.value?.id || '',
+      () => void sync(),
+      { immediate: true },
+    );
+  }
+
+  async function stop() {
+    unwatch?.();
+    unwatch = undefined;
+    for (const pluginId of [...active.keys()]) await deactivate(pluginId);
+  }
+
+  return { plugins, runtimeErrors, loading, lastError, sync, start, stop };
+}

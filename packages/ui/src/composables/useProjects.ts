@@ -13,7 +13,7 @@ export interface ProjectsDeps {
     restoreLayout(node: LayoutNode): void;
     resetLayout(): void;
   };
-  shell: { leftOpen: Ref<boolean>; leftWidth: Ref<number>; leftTab: Ref<'chats' | 'files' | 'git' | 'jobs'> };
+  shell: { leftOpen: Ref<boolean>; leftWidth: Ref<number>; leftTab: Ref<string> };
   sessions: {
     setMessages(sessionId: string, messages: MessageNode[]): void;
     refreshSessionContext(sessionId: string): Promise<void>;

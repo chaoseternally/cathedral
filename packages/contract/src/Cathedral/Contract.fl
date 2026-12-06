@@ -414,3 +414,42 @@ type alias HookExecutionLog = {
   error_text : String
   created_at : String
 } deriving Schema
+
+/// The `contributes.ui` block of plugin.json. Paths are relative to the
+/// plugin directory; the daemon serves them under /api/plugins/<id>/ui/.
+type alias PluginManifestUi = {
+  entry : Option String
+  styles : List String
+  shell_override : Bool
+} deriving Schema
+
+/// One discovered plugin, shaped for the Settings list and the UI loader.
+/// `source` is `project` or `global`; assets are only served for records that
+/// exist on disk. A discovery/validation failure keeps `enabled = false` and
+/// carries the reason in `error`.
+type alias PluginInfo = {
+  id : String
+  name : String
+  version : String
+  description : String
+  api_version : Int
+  source : String
+  enabled : Bool
+  capabilities : List String
+  entry_url : Option String
+  style_urls : List String
+  theme_urls : List String
+  shell_override : Bool
+  prompts_dir : Option String
+  error_text : Option String
+} deriving Schema
+
+/// One Markdown prompt template (`/name` command). `source` is `project`,
+/// `global` or `plugin:<id>`; first name wins in that order.
+type alias PromptTemplate = {
+  name : String
+  description : String
+  content : String
+  source : String
+  path : String
+} deriving Schema

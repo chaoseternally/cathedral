@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, useTemplateRef, watch } from 'vue';
 import { useWorkspace } from '../context';
+import { usePluginHost } from '../plugins/context';
 import { renderMarkdown } from '../markdown';
 import { CatBadge, CatButton, CatIcon } from '../ui';
-import type { SubagentTask } from '../types';
-import ChatComposer from './ChatComposer.vue';
-import ChatMessage from './ChatMessage.vue';
+import type { SubagentTask, ToolCallLog } from '../types';
 
 const props = defineProps<{ sessionId: string }>();
 const workspace = useWorkspace();
+const pluginHost = usePluginHost();
+const messageComponent = computed(() => pluginHost.resolveComponent('builtin:message-item'));
+const composerComponent = computed(() => pluginHost.resolveComponent('builtin:composer'));
 const { messagesBySession, streamingBySession, pendingApprovals, subagentTasks } = workspace;
 
 const messages = computed(() => messagesBySession.value[props.sessionId] || []);
@@ -32,6 +34,12 @@ const subagents = computed(() =>
     .slice(0, 6),
 );
 const runningSubagents = computed(() => subagents.value.filter((task) => task.status === 'running').length);
+
+const streamTools = computed<ToolCallLog[]>(() => stream.value?.tools || []);
+
+function toolRenderer(tool: string) {
+  return pluginHost.resolveToolRenderer(tool);
+}
 
 const streamStatus = computed(() =>
   stream.value?.content ? 'печатает…' : stream.value?.thinking ? 'думает…' : 'ожидание…',
@@ -107,7 +115,8 @@ function onFork(messageId: string) {
       Новая сессия. Напиши задачу ниже.
     </div>
 
-    <ChatMessage
+    <component
+      :is="messageComponent"
       v-for="message in messages"
       :key="message.id"
       v-memo="[message]"
@@ -130,18 +139,16 @@ function onFork(messageId: string) {
         </summary>
         <div class="thinking-body">{{ stream.thinking }}</div>
       </details>
-      <details
-        v-for="(call, idx) in stream.tools || []"
-        :key="call.call_id || idx"
-        class="thinking-block"
-        :open="call.status === 'running'"
-      >
-        <summary>
-          <span class="mono">{{ call.tool }}({{ call.detail }})</span>
-          <span class="mono">{{ call.status === 'running' ? 'выполняется…' : call.status }}</span>
-        </summary>
-        <div v-if="call.output" class="thinking-body mono">{{ call.output }}</div>
-      </details>
+      <template v-for="(call, idx) in streamTools" :key="call.call_id || idx">
+        <component v-if="toolRenderer(call.tool)" :is="toolRenderer(call.tool)" :call="call" />
+        <details v-else class="thinking-block" :open="call.status === 'running'">
+          <summary>
+            <span class="mono">{{ call.tool }}({{ call.detail }})</span>
+            <span class="mono">{{ call.status === 'running' ? 'выполняется…' : call.status }}</span>
+          </summary>
+          <div v-if="call.output" class="thinking-body mono">{{ call.output }}</div>
+        </details>
+      </template>
       <div v-if="stream.content" class="msg-body md-body">
         <div v-html="streamHtml" /><span class="stream-cursor" />
       </div>
@@ -168,7 +175,7 @@ function onFork(messageId: string) {
     </div>
   </div>
 
-  <ChatComposer :session-id="sessionId" />
+  <component :is="composerComponent" :session-id="sessionId" />
 
   <div v-if="subagents.length" class="subagent-widget">
       <div class="subagent-widget-head">

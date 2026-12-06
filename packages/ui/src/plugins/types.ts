@@ -1,0 +1,166 @@
+// The public contract between Cathedral's PluginHost and a native ESM UI
+// plugin. Components are Vue components; every register* returns a disposer.
+
+import type {
+  Component,
+  ComputedRef,
+  DefineComponent,
+  Ref,
+  ShallowRef,
+  WatchOptions,
+  h,
+  defineComponent,
+  ref,
+  shallowRef,
+  computed,
+  watch,
+  onMounted,
+  onUnmounted,
+  markRaw,
+  nextTick,
+} from 'vue';
+import type { WorkspaceContext } from '../context';
+
+export type Disposer = () => void;
+
+export type BuiltinComponentId =
+  | 'cathedral:shell'
+  | 'builtin:topbar'
+  | 'builtin:activity-bar'
+  | 'builtin:sidebar'
+  | 'builtin:split-pane'
+  | 'builtin:chat-pane'
+  | 'builtin:composer'
+  | 'builtin:message-item'
+  | 'builtin:diff-view';
+
+export interface OverrideConflict {
+  id: BuiltinComponentId;
+  plugin_ids: string[];
+}
+
+export interface ActivityItemContribution {
+  id: string;
+  title: string;
+  icon?: Component;
+  order?: number;
+}
+
+export interface SidebarPanelContribution {
+  id: string;
+  title: string;
+  component: Component;
+  order?: number;
+}
+
+export interface TabTypeContribution {
+  kind: string;
+  component: Component;
+}
+
+export interface ToolRendererContribution {
+  tool: string;
+  component: Component;
+}
+
+export interface MessageRendererContribution {
+  kind: string;
+  component: Component;
+}
+
+export interface ComposerActionContribution {
+  id: string;
+  title: string;
+  icon?: Component;
+  run(ctx: SlashCommandContext): void | Promise<void>;
+}
+
+export interface SlashCommandContribution {
+  name: string;
+  description: string;
+  source: string;
+  execute(args: string, ctx: SlashCommandContext): void | Promise<void>;
+}
+
+export interface TopbarWidgetContribution {
+  component: Component;
+  order?: number;
+}
+
+export interface SettingsSectionContribution {
+  id: string;
+  title: string;
+  component: Component;
+  order?: number;
+}
+
+export interface KeybindingContribution {
+  key: string;
+  description?: string;
+  run(event: KeyboardEvent): void;
+}
+
+export interface SlashCommandContext {
+  sessionId: string;
+  projectId: string;
+}
+
+/** Vue bindings an external ESM plugin cannot import itself (no import map). */
+export interface PluginVue {
+  h: typeof h;
+  defineComponent: typeof defineComponent;
+  ref: typeof ref;
+  shallowRef: typeof shallowRef;
+  computed: typeof computed;
+  watch: typeof watch;
+  onMounted: typeof onMounted;
+  onUnmounted: typeof onUnmounted;
+  markRaw: typeof markRaw;
+  nextTick: typeof nextTick;
+}
+
+/** The object handed to `activate(api)` of every UI plugin. */
+export interface CathedralUiApi {
+  pluginId: string;
+  workspace: WorkspaceContext;
+  vue: PluginVue;
+  /** Bumped after every plugin sync; prompt templates watch it. */
+  pluginsVersion: Ref<number>;
+  registerActivityItem(item: ActivityItemContribution): Disposer;
+  registerSidebarPanel(panel: SidebarPanelContribution): Disposer;
+  registerTabType(tab: TabTypeContribution): Disposer;
+  registerToolRenderer(tool: string, component: Component): Disposer;
+  registerMessageRenderer(kind: string, component: Component): Disposer;
+  registerComposerAction(action: ComposerActionContribution): Disposer;
+  registerSlashCommand(command: Omit<SlashCommandContribution, 'source'> & { source?: string }): Disposer;
+  registerTopbarWidget(widget: TopbarWidgetContribution): Disposer;
+  registerSettingsSection(section: SettingsSectionContribution): Disposer;
+  registerKeybinding(binding: KeybindingContribution): Disposer;
+  overrideComponent(
+    id: BuiltinComponentId,
+    component: Component,
+    options?: { priority?: number },
+  ): Disposer;
+}
+
+export interface PluginModule {
+  activate?(api: CathedralUiApi): void | Promise<void>;
+  deactivate?(): void | Promise<void>;
+}
+
+export interface SlotEntry<T> {
+  pluginId: string;
+  value: T;
+  order: number;
+  seq: number;
+}
+
+export interface ComponentRegistration {
+  id: string;
+  pluginId: string;
+  component: Component;
+  priority: number;
+  seq: number;
+}
+
+export type { Component, ComputedRef, ShallowRef, Ref, WatchOptions };
