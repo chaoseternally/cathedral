@@ -1,6 +1,12 @@
 /// Skill discovery rules: the two roots, SKILL.md front matter and the
 /// first-name-wins dedupe. Filesystem reads are Ffi primitives.
-module Cathedral.Core.Skills exposing (SkillData, discover, parse_frontmatter, strip_quotes)
+module Cathedral.Core.Skills exposing (
+  SkillData,
+  discover,
+  parse_frontmatter,
+  strip_quotes,
+  roots_for,
+)
 
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Storage.Db as Db
@@ -82,21 +88,22 @@ let scan_root found root =
       found
       entries
 
+/// Ordered roots, highest priority first: the global Cathedral harness, the
+/// `~/.agents/skills` compatibility root, then the project directory.
+roots_for : String -> String -> List String
+let roots_for home workspace =
+  let global = if home == "" then [] else ["\{home}/.cathedral/skills"]
+  let agents = if home == "" then [] else ["\{home}/.agents/skills"]
+  let project = if workspace == "" then [] else ["\{workspace}/.cathedral/skills"]
+  List.concat [global, agents, project]
+
 roots : Ffi.Daemon ->{Db.Db} List String
 let roots daemon =
   let workspace =
     ProjectStore.workspace_root daemon ""
     |> Result.to_option
-    |> Option.map (["\{_}/.cathedral/skills"])
-    |> Option.with_default []
-  let home =
-    Ffi.fs_dirs ""
-    |> Result.to_option
-    |> Option.map .home
-    |> Option.filter (!= "")
-    |> Option.map (["\{_}/.agents/skills"])
-    |> Option.with_default []
-  List.append workspace home
+    |> Option.with_default ""
+  roots_for (Ffi.user_home ()) workspace
 
 discover : Ffi.Daemon ->{Db.Db} List SkillData
 let discover daemon =

@@ -53,6 +53,9 @@ fi
 echo "Smoke testing Cathedral at $HOST..."
 hurl --test --variable host="$HOST" tests/smoke/api.hurl
 
+echo "Verifying global home directory, database compatibility and resource precedence..."
+node tests/smoke/home-layout.mjs "$BIN"
+
 echo "Verifying chat model selection, thinking and context forecast..."
 node tests/smoke/chat-model.mjs "$HOST" "$BIN"
 

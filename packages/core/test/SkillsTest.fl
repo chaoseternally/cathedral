@@ -17,6 +17,24 @@ suite "Cathedral.Core.Skills" {
     expect (meta.description) |> to.equal "Checks code"
   }
 
+  test "skill roots run global Cathedral, agents compatibility, then project" {
+    expect (Skills.roots_for "/home/u" "/work/app")
+      |> to.equal [
+        "/home/u/.cathedral/skills",
+        "/home/u/.agents/skills",
+        "/work/app/.cathedral/skills",
+      ]
+  }
+
+  test "a missing home or workspace drops only that root" {
+    expect (Skills.roots_for "" "/work/app") |> to.equal ["/work/app/.cathedral/skills"]
+    expect (Skills.roots_for "/home/u" "")
+    |> to.equal [
+      "/home/u/.cathedral/skills",
+      "/home/u/.agents/skills",
+    ]
+  }
+
   test "quotes are stripped only when they wrap the whole value" {
     expect (Skills.strip_quotes "\"a b\"") |> to.equal "a b"
     expect (Skills.strip_quotes "a\"b") |> to.equal "a\"b"

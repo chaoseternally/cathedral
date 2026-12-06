@@ -53,6 +53,13 @@ suite "Cathedral.Core.Prompts" {
     |> to.equal "project"
   }
 
+  test "global prompt root is scanned before the project root" {
+    let roots = Prompts.ordered_roots "/work/app" "/home/u"
+    expect (List.map .source roots) |> to.equal ["global", "project"]
+    expect (List.map .root roots)
+    |> to.equal ["/home/u/.cathedral/prompts", "/work/app/.cathedral/prompts"]
+  }
+
   test "expands positional arguments with quotes" {
     expect (Prompts.expand "Review $1 and $2" "\"a b\" c") |> to.equal "Review a b and c"
   }

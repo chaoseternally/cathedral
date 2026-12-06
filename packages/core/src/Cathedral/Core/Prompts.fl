@@ -146,21 +146,25 @@ let plugin_roots daemon project_id =
       None
   )
 
+/// Global prompts win over project prompts; plugin prompts stay lowest.
+ordered_roots : String -> String -> List Root
+let ordered_roots workspace home =
+  let global =
+    if home == "" then [] else [{ root = "\{home}/.cathedral/prompts"; source = "global" }]
+  let project =
+    if workspace == "" then
+      []
+    else
+      [{ root = "\{workspace}/.cathedral/prompts"; source = "project" }]
+  List.concat [global, project]
+
 roots : Ffi.Daemon -> String ->{Db.Db} List Root
 let roots daemon project_id =
   let workspace =
     ProjectStore.workspace_root daemon project_id
     |> Result.to_option
-    |> Option.map ([{ root = "\{_}/.cathedral/prompts"; source = "project" }])
-    |> Option.with_default []
-  let home =
-    Ffi.fs_dirs ""
-    |> Result.to_option
-    |> Option.map .home
-    |> Option.filter (!= "")
-    |> Option.map ([{ root = "\{_}/.cathedral/prompts"; source = "global" }])
-    |> Option.with_default []
-  List.concat [workspace, home, plugin_roots daemon project_id]
+    |> Option.with_default ""
+  List.concat [ordered_roots workspace (Ffi.user_home ()), plugin_roots daemon project_id]
 
 discover : Ffi.Daemon -> String ->{Db.Db} List Contract.PromptTemplate
 let discover daemon project_id =

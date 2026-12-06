@@ -25,9 +25,18 @@ let read_env key fallback =
 main : Unit ->{Host.Environment} Unit
 let main () =
   let port = read_env "CATHEDRAL_PORT" "8787"
-  let db_path = read_env "CATHEDRAL_DB" ".cathedral/cathedral.db"
-  let static_dir = read_env "CATHEDRAL_STATIC_DIR" "packages/ui/dist"
-  let workspace = read_env "CATHEDRAL_WORKSPACE" "."
+  let home = Ffi.app_home ()
+  let explicit_db = read_env "CATHEDRAL_DB" ""
+  let db_path =
+    if explicit_db == "" then
+      let _ = Ffi.warn_legacy_db ()
+      Ffi.resolve_home_path "~/.cathedral/cathedral.db"
+    else
+      Ffi.resolve_home_path explicit_db
+  if home == "" && explicit_db == "" then
+    Ffi.fatal "cathedral: cannot resolve the user home directory"
+  let static_dir = Ffi.resolve_home_path (read_env "CATHEDRAL_STATIC_DIR" "packages/ui/dist")
+  let workspace = Ffi.resolve_home_path (read_env "CATHEDRAL_WORKSPACE" ".")
   let fake_llm = read_env "CATHEDRAL_FAKE_LLM" "0" == "1"
   let store = Ffi.open_store db_path
   let _ =

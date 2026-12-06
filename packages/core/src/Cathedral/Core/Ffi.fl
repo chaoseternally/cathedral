@@ -12,6 +12,23 @@ import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Context as Context
 
+/// The global application home (`~/.cathedral`), created with owner-only
+/// permissions, and `~` expansion without a shell. Empty means the OS did not
+/// report a home directory.
+app_home : Unit ->{} String
+foreign effect app_home from "./ffi_misc.go" "ffiAppHome"
+
+user_home : Unit ->{} String
+foreign effect user_home from "./ffi_misc.go" "ffiUserHome"
+
+resolve_home_path : String ->{} String
+foreign effect resolve_home_path from "./ffi_misc.go" "ffiResolveHomePath"
+
+/// Warns when the old working-directory database still exists; it never moves
+/// or deletes it. Startup calls this only when `CATHEDRAL_DB` is unset.
+warn_legacy_db : Unit ->{} Unit
+foreign effect warn_legacy_db from "./ffi_misc.go" "ffiWarnLegacyDB"
+
 /// Open SQLite store: connection, WAL pragmas, one connection and the secret
 /// master key. The schema is Flick's (`Storage.Schema`).
 /// A handle is an opaque string; Go owns the object behind it.

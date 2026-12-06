@@ -7,14 +7,79 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"flick.app/flickrt"
+	"fmt"
 	"github.com/robfig/cron/v3"
 	"io"
 	"net"
 	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
+
+// ffiUserHome is the OS home used to compose resource roots; ffiAppHome adds
+// the `.cathedral` segment and creates it.
+func ffiUserHome(_ *flickrt.Fiber, _ flickrt.Value) flickrt.Value {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	return home
+}
+
+// ffiAppHome resolves and creates the global Cathedral home. Path rules live
+// at this boundary so no package hardcodes a user directory or spawns a shell.
+func ffiAppHome(_ *flickrt.Fiber, _ flickrt.Value) flickrt.Value {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	root := filepath.Join(home, ".cathedral")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return ""
+	}
+	return root
+}
+
+// ffiResolveHomePath expands a leading ~ or ~/ and normalizes the result. It
+// deliberately does not touch relative paths or any other shell syntax.
+func ffiResolveHomePath(_ *flickrt.Fiber, pathVal flickrt.Value) flickrt.Value {
+	path := strings.TrimSpace(flickrt.AsString(pathVal))
+	if path == "" {
+		return ""
+	}
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil || strings.TrimSpace(home) == "" {
+			return filepath.Clean(path)
+		}
+		if path == "~" {
+			return filepath.Clean(home)
+		}
+		return filepath.Clean(filepath.Join(home, path[2:]))
+	}
+	return filepath.Clean(path)
+}
+
+// ffiWarnLegacyDB reports a database left at the old working-directory default.
+// It never moves, copies or deletes the file; migration stays manual.
+func ffiWarnLegacyDB(_ *flickrt.Fiber, _ flickrt.Value) flickrt.Value {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return flickrt.Unit
+	}
+	legacy := filepath.Join(cwd, ".cathedral", "cathedral.db")
+	if _, err := os.Stat(legacy); err != nil {
+		return flickrt.Unit
+	}
+	fmt.Fprintln(os.Stderr, "cathedral: legacy database detected at "+legacy)
+	fmt.Fprintln(os.Stderr, "cathedral: the default database is now ~/.cathedral/cathedral.db")
+	fmt.Fprintln(os.Stderr, "cathedral: no automatic migration or relocation will occur; the legacy file is untouched")
+	fmt.Fprintln(os.Stderr, "cathedral: move it manually or set CATHEDRAL_DB to keep using it")
+	return flickrt.Unit
+}
 
 // ffiNewID is the UUID primitive; id shapes stay in Flick.
 func ffiNewID(_ *flickrt.Fiber, prefixVal flickrt.Value) flickrt.Value {
