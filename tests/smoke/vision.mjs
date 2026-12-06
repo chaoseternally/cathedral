@@ -28,6 +28,8 @@ const mock = http.createServer((req, res) => {
     res.end(JSON.stringify({
       data: [
         { id: 'vision-one', limit: { context: 20000, output: 1000 }, modalities: { input: ['text', 'image'] } },
+        { id: 'mime-vision', limit: { context: 20000, output: 1000 }, modalities: { input: ['text', 'image/png', 'image/webp'] } },
+        { id: 'attachment-flag', limit: { context: 20000, output: 1000 }, attachment: true, modalities: { input: ['text'] } },
         { id: 'text-only', limit: { context: 20000, output: 1000 }, modalities: { input: ['text'] } },
         { id: 'unknown-vision', limit: { context: 20000, output: 1000 } },
       ],
@@ -99,6 +101,8 @@ try {
   const catalog = await j('/api/models?refresh=1');
   const byId = Object.fromEntries((catalog.body.models || []).map((model) => [model.id, model]));
   if (byId['vision-one']?.supports_images !== true) fail('modalities.input=image must map to true', byId['vision-one']);
+  if (byId['mime-vision']?.supports_images !== true) fail('image/* modalities must map to true', byId['mime-vision']);
+  if (byId['attachment-flag']?.supports_images !== true) fail('models.dev attachment=true must map to true', byId['attachment-flag']);
   if (byId['text-only']?.supports_images !== false) fail('text-only modalities must map to false', byId['text-only']);
   if ('supports_images' in (byId['unknown-vision'] || {})) fail('missing metadata must stay unknown', byId['unknown-vision']);
 
@@ -140,7 +144,7 @@ try {
     fail('backend accepted images for an explicitly text-only model', blocked);
   }
 
-  console.log('Vision ok: OpenAI model metadata maps three capability states, image_url parts serialize, image history persists across turns, text-only models reject images');
+  console.log('Vision ok: OpenAI metadata (image, image/* MIME, attachment flag, missing) maps three states, image_url parts serialize, image history persists, text-only models reject images');
   cleanup();
   process.exit(0);
 } catch (error) {

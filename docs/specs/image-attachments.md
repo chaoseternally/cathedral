@@ -105,9 +105,10 @@ viewer dependency is added.
 
 ## Vision capability
 
-- OpenAI-compatible: `modalities.input` containing `image`,
-  `architecture.input_modalities`, `capabilities.vision/images`, or a model-level
-  `supports_images` boolean. Missing metadata stays unknown.
+- OpenAI-compatible: an explicit `supports_images`/`vision`/`attachment`
+  boolean or `capabilities.vision/images`, then `modalities.input` containing
+  `image` or any `image/*` MIME type (OpenCode Go publishes concrete MIME
+  types), then `architecture.input_modalities`. Missing metadata stays unknown.
 - ACP: `initialize.agentCapabilities.promptCapabilities.image` is carried to
   every model of that agent.
 - Fake provider: `fake-default` is true, `fake-alt` is false,

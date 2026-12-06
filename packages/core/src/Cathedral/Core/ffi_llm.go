@@ -935,37 +935,41 @@ func extractThinkingMeta(meta map[string]any) ([]string, string) {
 // already consumes. nil means the provider made no claim, not "unsupported".
 func extractVisionSupport(meta map[string]any) *bool {
 	truth := func(value bool) *bool { return &value }
+	// OpenCode Go publishes concrete MIME types ("image/png") while other
+	// gateways use the literal "image"; both mean the same capability.
+	isImage := func(text string) bool {
+		normalized := strings.ToLower(strings.TrimSpace(text))
+		return normalized == "image" || strings.HasPrefix(normalized, "image/")
+	}
 	hasImage := func(value any) (bool, bool) {
 		switch list := value.(type) {
 		case []any:
 			for _, item := range list {
-				if text, ok := item.(string); ok && strings.EqualFold(strings.TrimSpace(text), "image") {
+				if text, ok := item.(string); ok && isImage(text) {
 					return true, true
 				}
 			}
 			return false, true
 		case []string:
 			for _, text := range list {
-				if strings.EqualFold(strings.TrimSpace(text), "image") {
+				if isImage(text) {
 					return true, true
 				}
 			}
 			return false, true
+		case string:
+			return isImage(list), true
 		}
 		return false, false
 	}
-	if modalities, ok := meta["modalities"].(map[string]any); ok {
-		if supported, present := hasImage(modalities["input"]); present {
-			return truth(supported)
-		}
-	}
-	if architecture, ok := meta["architecture"].(map[string]any); ok {
-		if supported, present := hasImage(architecture["input_modalities"]); present {
-			return truth(supported)
+	// Explicit capability claims win over inferred input modalities.
+	for _, key := range []string{"supports_images", "supportsImages", "vision", "attachment"} {
+		if value, ok := meta[key].(bool); ok {
+			return truth(value)
 		}
 	}
 	if caps, ok := meta["capabilities"].(map[string]any); ok {
-		for _, key := range []string{"vision", "images", "image_input", "imageInput"} {
+		for _, key := range []string{"vision", "images", "image_input", "imageInput", "attachment"} {
 			switch value := caps[key].(type) {
 			case bool:
 				return truth(value)
@@ -976,9 +980,14 @@ func extractVisionSupport(meta map[string]any) *bool {
 			}
 		}
 	}
-	for _, key := range []string{"supports_images", "supportsImages", "vision"} {
-		if value, ok := meta[key].(bool); ok {
-			return truth(value)
+	if modalities, ok := meta["modalities"].(map[string]any); ok {
+		if supported, present := hasImage(modalities["input"]); present {
+			return truth(supported)
+		}
+	}
+	if architecture, ok := meta["architecture"].(map[string]any); ok {
+		if supported, present := hasImage(architecture["input_modalities"]); present {
+			return truth(supported)
 		}
 	}
 	return nil
