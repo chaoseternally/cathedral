@@ -271,6 +271,7 @@ type alias ToolCallData = {
   arguments : String
   status : String
   output : String
+  duration_ms : Int
 } deriving Schema
 
 type alias MessageData = {
@@ -309,7 +310,12 @@ type alias ModelInfo = {
   default_thinking : String
 }
 
-type alias ToolRunResult = { ok : Bool; output : String; message : String }
+type alias ToolRunResult = {
+  ok : Bool
+  output : String
+  message : String
+  duration_ms : Int
+}
 
 list_sessions : Daemon ->{} Result String (List SessionData)
 foreign effect list_sessions from "./ffi_sessions.go" "ffiListSessions"
@@ -495,8 +501,12 @@ foreign effect builtin_tools from "./ffi_agent.go" "ffiBuiltinToolSpecs"
 log_problem : String -> String -> String ->{} Unit
 foreign effect log_problem from "./ffi_agent.go" "ffiPluginLogProblem"
 
-broadcast_tool : Daemon -> String -> String -> String -> String -> String -> String ->{} Unit
-foreign effect broadcast_tool from "./ffi_agent.go" "ffiPluginBroadcastTool"
+broadcast_tool_started : Daemon -> String -> String -> String -> String -> String ->{} Unit
+foreign effect broadcast_tool_started from "./ffi_agent.go" "ffiPluginBroadcastToolStarted"
+
+broadcast_tool_finished :
+  Daemon -> String -> String -> String -> String -> String -> String -> String -> Int ->{} Unit
+foreign effect broadcast_tool_finished from "./ffi_agent.go" "ffiPluginBroadcastToolFinished"
 
 compact_once : Daemon -> String -> String -> String -> Bool -> String ->{} Result String Unit
 foreign effect compact_once from "./ffi_agent.go" "ffiCompactOnce"

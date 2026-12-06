@@ -58,12 +58,13 @@ type sessionRecord struct {
 }
 
 type toolCallLog struct {
-	CallID    string `json:"call_id"`
-	Tool      string `json:"tool"`
-	Detail    string `json:"detail"`
-	Arguments string `json:"arguments,omitempty"`
-	Status    string `json:"status"`
-	Output    string `json:"output"`
+	CallID     string `json:"call_id"`
+	Tool       string `json:"tool"`
+	Detail     string `json:"detail"`
+	Arguments  string `json:"arguments,omitempty"`
+	Status     string `json:"status"`
+	Output     string `json:"output"`
+	DurationMs int64  `json:"duration_ms,omitempty"`
 }
 
 type messageRecord struct {

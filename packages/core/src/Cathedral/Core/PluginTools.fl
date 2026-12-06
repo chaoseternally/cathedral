@@ -13,6 +13,7 @@ module Cathedral.Core.PluginTools exposing (
 )
 
 import Codec
+import Host
 import Json
 import Schema
 import Cathedral.Contract as Contract
@@ -25,7 +26,12 @@ import Cathedral.Core.PluginRuntime as PluginRuntime
 import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Storage.Db as Db
 
-type alias ExecResult = { ok : Bool; output : String; message : String }
+type alias ExecResult = {
+  ok : Bool
+  output : String
+  message : String
+  duration_ms : Int
+}
 
 /// The single `tools/call` transport seam. Production provides a layer that
 /// closes over the validated record; tests substitute a deterministic one.
@@ -303,7 +309,7 @@ let parse_call_result raw =
     | Err message -> Err message
     | Ok ok ->
       match JsonObject.string_field "output" fields with
-      | Some output -> Ok ({ ok = ok; output = output; message = message })
+      | Some output -> Ok ({ ok = ok; output = output; message = message; duration_ms = 0 })
       | None -> Err "invalid tools/call response"
 
 type alias ToolRequest = {
@@ -365,22 +371,37 @@ let call daemon request =
   | None -> Err "plugin not found: \{request.def.plugin_id}"
   | Some record -> call_checked daemon project_id record request records
 
-result_record : String -> String -> ExecResult
-let result_record output message = { ok = false; output = output; message = message }
+result_record : String -> String -> Int -> ExecResult
+let result_record output message duration_ms = {
+  ok = false
+  output = output
+  message = message
+  duration_ms = duration_ms
+}
 
 /// Executes one plugin tool with the same log and WS event rules as a
 /// built-in: a `tool_started`/`tool_finished` pair plus the tool journal row.
-execute : Ffi.Daemon -> ToolRequest ->{Db.Db} ExecResult
+execute : Ffi.Daemon -> ToolRequest ->{Db.Db, Host.Clock} ExecResult
 let execute daemon request =
   let def = request.def
   let effect = Contract.EffectKind.value def.effect
+  let started = Host.Clock.current_time_millis ()
+  let _ =
+    Ffi.broadcast_tool_started
+      daemon
+      request.session_id
+      request.call_id
+      def.name
+      request.detail
+      request.arguments_json
   match call daemon request with
   | Ok result ->
+    let duration_ms = Int.truncate (Host.Clock.current_time_millis () - started)
     let status = if result.ok then "ok" else "error"
     let output = if result.ok then result.output else first_text [result.message, result.output]
     let _ = Ffi.log_tool daemon request.session_id def.name effect request.detail output status
     let _ =
-      Ffi.broadcast_tool
+      Ffi.broadcast_tool_finished
         daemon
         request.session_id
         request.call_id
@@ -388,8 +409,11 @@ let execute daemon request =
         request.detail
         status
         output
-    ({ ok = result.ok; output = output; message = result.message })
+        request.arguments_json
+        duration_ms
+    ({ ok = result.ok; output = output; message = result.message; duration_ms = duration_ms })
   | Err message ->
+    let duration_ms = Int.truncate (Host.Clock.current_time_millis () - started)
     let _ =
       Ffi.log_tool
         daemon
@@ -400,7 +424,7 @@ let execute daemon request =
         message
         (Contract.ToolStatus.value Contract.ToolError)
     let _ =
-      Ffi.broadcast_tool
+      Ffi.broadcast_tool_finished
         daemon
         request.session_id
         request.call_id
@@ -408,4 +432,6 @@ let execute daemon request =
         request.detail
         (Contract.ToolStatus.value Contract.ToolError)
         message
-    result_record "" message
+        request.arguments_json
+        duration_ms
+    result_record "" message duration_ms

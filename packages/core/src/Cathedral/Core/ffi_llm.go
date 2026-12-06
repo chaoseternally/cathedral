@@ -703,15 +703,16 @@ func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, pro
 			var out string
 			status := "ok"
 			detail := ""
+			started := time.Now()
 			if parseErr != nil {
 				status = "error"
 				detail = tc.Function.Arguments
 				out = "invalid tool arguments JSON: " + parseErr.Error()
 				d.hub.broadcast(map[string]any{
-					"type": "tool_started", "session_id": sessionID, "call_id": tc.ID, "tool": tc.Function.Name, "detail": detail,
+					"type": "tool_started", "session_id": sessionID, "call_id": tc.ID, "tool": tc.Function.Name, "detail": detail, "arguments": tc.Function.Arguments,
 				})
 				d.hub.broadcast(map[string]any{
-					"type": "tool_finished", "session_id": sessionID, "call_id": tc.ID, "tool": tc.Function.Name, "detail": detail, "status": status, "output": out,
+					"type": "tool_finished", "session_id": sessionID, "call_id": tc.ID, "tool": tc.Function.Name, "detail": detail, "status": status, "output": out, "arguments": tc.Function.Arguments, "duration_ms": 0,
 				})
 			} else {
 				_, detail = toolEffectAndDetail(tc.Function.Name, args)
@@ -732,12 +733,13 @@ func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, pro
 				out = out[:32768] + "\n...[truncated]"
 			}
 			toolLogs = append(toolLogs, toolCallLog{
-				CallID:    tc.ID,
-				Tool:      tc.Function.Name,
-				Detail:    detail,
-				Arguments: tc.Function.Arguments,
-				Status:    status,
-				Output:    out,
+				CallID:     tc.ID,
+				Tool:       tc.Function.Name,
+				Detail:     detail,
+				Arguments:  tc.Function.Arguments,
+				Status:     status,
+				Output:     out,
+				DurationMs: time.Since(started).Milliseconds(),
 			})
 			msgs = append(msgs, openAIChatMsg{
 				Role:       "tool",

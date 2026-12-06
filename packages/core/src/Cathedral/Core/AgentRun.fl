@@ -101,44 +101,60 @@ type alias ToolRun = {
   args : List (String, String)
 }
 
-tool_record : ToolRun -> Contract.ToolStatus -> String -> Ffi.ToolCallData
-let tool_record run status output = {
+type alias ToolExec = {
+  ok : Bool
+  output : String
+  message : String
+  duration_ms : Int
+}
+
+tool_record : ToolRun -> Contract.ToolStatus -> String -> Int -> Ffi.ToolCallData
+let tool_record run status output duration_ms = {
   call_id = run.call_id
   tool = run.tool
   detail = run.detail
   arguments = run.arguments_json
   status = Contract.ToolStatus.value status
   output = truncate_output output
+  duration_ms = duration_ms
 }
+
+execute_tool : ToolRun -> String ->{Db.Db, Host.Clock} ToolExec
+let execute_tool run effect_name =
+  match run.plugin with
+  | Some def ->
+    let exec =
+      PluginTools.execute
+        run.input.daemon
+        ({
+          def = def
+          session_id = run.input.session_id
+          call_id = run.call_id
+          arguments_json = run.arguments_json
+          detail = run.detail
+        })
+    ({
+      ok = exec.ok
+      output = exec.output
+      message = exec.message
+      duration_ms = exec.duration_ms
+    })
+  | None ->
+    let raw =
+      Ffi.execute_tool
+        run.input.daemon
+        run.input.session_id
+        run.call_id
+        run.tool
+        (Http.flatten_pairs run.args)
+        effect_name
+        run.detail
+    ({ ok = raw.ok; output = raw.output; message = raw.message; duration_ms = raw.duration_ms })
 
 execute_hooked : ToolRun ->{Db.Db, Host.Clock, Hooks.HookRunner} Ffi.ToolCallData
 let execute_hooked run =
   let effect_name = Policy.effect_name run.effect
-  let result =
-    match run.plugin with
-    | Some def ->
-      let exec =
-        PluginTools.execute
-          run.input.daemon
-          ({
-            def = def
-            session_id = run.input.session_id
-            call_id = run.call_id
-            arguments_json = run.arguments_json
-            detail = run.detail
-          })
-      ({ ok = exec.ok; output = exec.output; message = exec.message })
-    | None ->
-      let raw =
-        Ffi.execute_tool
-          run.input.daemon
-          run.input.session_id
-          run.call_id
-          run.tool
-          (Http.flatten_pairs run.args)
-          effect_name
-          run.detail
-      ({ ok = raw.ok; output = raw.output; message = raw.message })
+  let result = execute_tool run effect_name
   let payload : Hooks.ToolResultPayload = {
     session_id = run.input.session_id
     tool = run.tool
@@ -171,8 +187,13 @@ let execute_hooked run =
         run.tool
         run.detail
         reason
-    tool_record run Contract.ToolError reason
-  | _ -> tool_record run (if result.ok then Contract.ToolOk else Contract.ToolError) output
+    tool_record run Contract.ToolError reason result.duration_ms
+  | _ ->
+    tool_record
+      run
+      (if result.ok then Contract.ToolOk else Contract.ToolError)
+      output
+      result.duration_ms
 
 deny_hooked : ToolRun -> String ->{} Ffi.ToolCallData
 let deny_hooked run output =
@@ -193,7 +214,7 @@ let deny_hooked run output =
       run.tool
       run.detail
       output
-  tool_record run Contract.ToolError output
+  tool_record run Contract.ToolError output 0
 
 approve_hooked :
   ToolRun ->{Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt} Ffi.ToolCallData
@@ -282,6 +303,7 @@ let run_one input call_id tool arguments args =
       arguments = arguments_json
       status = Contract.ToolStatus.value Contract.ToolError
       output = truncate_output output
+      duration_ms = 0
     })
   | Some effect ->
     run_known {
@@ -353,7 +375,7 @@ let run_known run =
         run.tool
         detail
         reason
-    tool_record hooked Contract.ToolError reason
+    tool_record hooked Contract.ToolError reason 0
   | _ -> dispatch_tool hooked
 
 type alias CallsState = { logs : List Ffi.ToolCallData; cancelled : Bool }
@@ -385,6 +407,7 @@ let run_call input call =
           arguments = call.arguments
           status = Contract.ToolStatus.value Contract.ToolError
           output = truncate_output output
+          duration_ms = 0
         })
     | Ok flat -> Some (run_one input call.id call.name call.arguments (Http.pairs flat))
 

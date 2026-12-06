@@ -49,20 +49,21 @@ func sessionFromValue(value flickrt.Value) sessionRecord {
 
 func toolCallValue(call toolCallLog) flickrt.Value {
 	return flatRecord(
-		[]string{"call_id", "tool", "detail", "arguments", "status", "output"},
-		[]flickrt.Value{call.CallID, call.Tool, call.Detail, call.Arguments, call.Status, call.Output},
+		[]string{"call_id", "tool", "detail", "arguments", "status", "output", "duration_ms"},
+		[]flickrt.Value{call.CallID, call.Tool, call.Detail, call.Arguments, call.Status, call.Output, int32(call.DurationMs)},
 	)
 }
 
 func toolCallFromValue(value flickrt.Value) toolCallLog {
 	rec := flickrt.AsRecord(value)
 	return toolCallLog{
-		CallID:    flickrt.FieldString(rec.Get("call_id")),
-		Tool:      flickrt.FieldString(rec.Get("tool")),
-		Detail:    flickrt.FieldString(rec.Get("detail")),
-		Arguments: flickrt.FieldString(rec.Get("arguments")),
-		Status:    flickrt.FieldString(rec.Get("status")),
-		Output:    flickrt.FieldString(rec.Get("output")),
+		CallID:     flickrt.FieldString(rec.Get("call_id")),
+		Tool:       flickrt.FieldString(rec.Get("tool")),
+		Detail:     flickrt.FieldString(rec.Get("detail")),
+		Arguments:  flickrt.FieldString(rec.Get("arguments")),
+		Status:     flickrt.FieldString(rec.Get("status")),
+		Output:     flickrt.FieldString(rec.Get("output")),
+		DurationMs: int64(flickrt.AsInt(rec.Get("duration_ms"))),
 	}
 }
 
@@ -399,13 +400,15 @@ func ffiExecuteTool(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, nameVal, a
 	name := flickrt.AsString(nameVal)
 	effect := flickrt.AsString(effectVal)
 	detail := flickrt.AsString(detailVal)
+	started := time.Now()
 	out, err := d.executeToolRaw(context.Background(), sessionID, callID, name, argsFromFlat(argsVal), effect, detail)
+	durationMs := time.Since(started).Milliseconds()
 	message := ""
 	if err != nil {
 		message = err.Error()
 	}
 	return flatRecord(
-		[]string{"ok", "output", "message"},
-		[]flickrt.Value{err == nil, out, message},
+		[]string{"ok", "output", "message", "duration_ms"},
+		[]flickrt.Value{err == nil, out, message, int32(durationMs)},
 	)
 }

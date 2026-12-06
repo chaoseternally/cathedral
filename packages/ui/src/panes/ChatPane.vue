@@ -5,6 +5,8 @@ import { usePluginHost } from '../plugins/context';
 import { renderMarkdown } from '../markdown';
 import { CatBadge, CatButton, CatIcon } from '../ui';
 import type { SubagentTask, ToolCallLog } from '../types';
+import ExecutionGroup from './execution/ExecutionGroup.vue';
+import ReasoningBlock from './execution/ReasoningBlock.vue';
 
 const props = defineProps<{ sessionId: string }>();
 const workspace = useWorkspace();
@@ -37,13 +39,12 @@ const runningSubagents = computed(() => subagents.value.filter((task) => task.st
 
 const streamTools = computed<ToolCallLog[]>(() => stream.value?.tools || []);
 
-function toolRenderer(tool: string) {
-  return pluginHost.resolveToolRenderer(tool);
-}
-
-const streamStatus = computed(() =>
-  stream.value?.content ? 'печатает…' : stream.value?.thinking ? 'думает…' : 'ожидание…',
-);
+const streamStatus = computed(() => {
+  if (stream.value?.content) return 'печатает…';
+  if (streamTools.value.some((call) => call.status === 'running')) return 'выполняет…';
+  if (stream.value?.thinking) return 'думает…';
+  return 'ожидание…';
+});
 
 const scrollEl = useTemplateRef<HTMLElement>('scroll');
 let pinned = true;
@@ -73,6 +74,7 @@ watch(
     messages.value.length,
     stream.value?.content.length ?? 0,
     stream.value?.thinking.length ?? 0,
+    streamTools.value.length,
     approvals.value.length,
   ],
   scheduleScroll,
@@ -132,23 +134,8 @@ function onFork(messageId: string) {
         </strong>
         <span class="mono">{{ streamStatus }}</span>
       </div>
-      <details v-if="stream.thinking" class="thinking-block" open>
-        <summary>
-          <span>Рассуждение</span>
-          <span class="mono">{{ stream.content ? 'готово' : 'в процессе…' }}</span>
-        </summary>
-        <div class="thinking-body">{{ stream.thinking }}</div>
-      </details>
-      <template v-for="(call, idx) in streamTools" :key="call.call_id || idx">
-        <component v-if="toolRenderer(call.tool)" :is="toolRenderer(call.tool)" :call="call" />
-        <details v-else class="thinking-block" :open="call.status === 'running'">
-          <summary>
-            <span class="mono">{{ call.tool }}({{ call.detail }})</span>
-            <span class="mono">{{ call.status === 'running' ? 'выполняется…' : call.status }}</span>
-          </summary>
-          <div v-if="call.output" class="thinking-body mono">{{ call.output }}</div>
-        </details>
-      </template>
+      <ReasoningBlock v-if="stream.thinking" :text="stream.thinking" live />
+      <ExecutionGroup v-if="streamTools.length" :calls="streamTools" />
       <div v-if="stream.content" class="msg-body md-body">
         <div v-html="streamHtml" /><span class="stream-cursor" />
       </div>

@@ -3,15 +3,13 @@ import { computed } from 'vue';
 import { usePluginHost } from '../plugins/context';
 import { renderMarkdown } from '../markdown';
 import type { MessageNode } from '../types';
+import ExecutionGroup from './execution/ExecutionGroup.vue';
+import ReasoningBlock from './execution/ReasoningBlock.vue';
 
 const props = defineProps<{ message: MessageNode }>();
 const emit = defineEmits<{ fork: [messageId: string] }>();
 const pluginHost = usePluginHost();
 const customRenderer = computed(() => pluginHost.resolveMessageRenderer(props.message.author));
-
-function callRenderer(tool: string) {
-  return pluginHost.resolveToolRenderer(tool);
-}
 
 // Parsing Markdown is the expensive part of a chat list; keep it behind a
 // computed so an untouched message is never reparsed while streaming or typing.
@@ -50,28 +48,8 @@ const authorLabel = computed(() =>
         </button>
       </span>
     </div>
-    <details v-if="message.thinking" class="thinking-block">
-      <summary>
-        <span>Рассуждение</span>
-        <span class="mono">{{ message.thinking.length }} симв.</span>
-      </summary>
-      <div class="thinking-body">{{ message.thinking }}</div>
-    </details>
-    <template v-for="(call, idx) in message.tool_calls || []" :key="call.call_id || idx">
-      <component
-        v-if="callRenderer(call.tool)"
-        :is="callRenderer(call.tool)"
-        :call="call"
-        :message="message"
-      />
-      <details v-else class="thinking-block">
-        <summary>
-          <span class="mono">{{ call.tool }}({{ call.detail }})</span>
-          <span class="mono">{{ call.status }}</span>
-        </summary>
-        <div v-if="call.output" class="thinking-body mono">{{ call.output }}</div>
-      </details>
-    </template>
+    <ReasoningBlock v-if="message.thinking" :text="message.thinking" />
+    <ExecutionGroup v-if="message.tool_calls?.length" :calls="message.tool_calls" :message="message" />
     <div v-if="message.author === 'assistant'" class="msg-body md-body" v-html="html" />
     <div v-else class="msg-body" style="white-space: pre-wrap">{{ message.content }}</div>
   </article>

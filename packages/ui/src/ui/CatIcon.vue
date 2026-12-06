@@ -30,6 +30,10 @@ export type CatIconName =
   | 'sliders'
   | 'folder'
   | 'file-code'
+  | 'file-text'
+  | 'pencil'
+  | 'globe'
+  | 'bot'
   | 'clock'
   | 'layers';
 
@@ -166,6 +170,21 @@ withDefaults(
     <template v-else-if="name === 'file-code'">
       <path d="M4 2.25h5.25L12.5 5.5v8.25a.75.75 0 0 1-.75.75H4a.75.75 0 0 1-.75-.75V3A.75.75 0 0 1 4 2.25Z" />
       <path d="m6.5 8.5-1.25 1.25L6.5 11M9.5 8.5l1.25 1.25L9.5 11" />
+    </template>
+    <template v-else-if="name === 'file-text'">
+      <path d="M4 2.25h5.25L12.5 5.5v8.25a.75.75 0 0 1-.75.75H4a.75.75 0 0 1-.75-.75V3A.75.75 0 0 1 4 2.25Z" />
+      <path d="M6 7.25h4M6 9.5h4M6 11.75h2.5" />
+    </template>
+    <template v-else-if="name === 'pencil'">
+      <path d="m9.75 3.25 3 3M3 13l.75-3 6.5-6.5a1.4 1.4 0 0 1 2 0l.25.25a1.4 1.4 0 0 1 0 2L6 12.25 3 13Z" />
+    </template>
+    <template v-else-if="name === 'globe'">
+      <circle cx="8" cy="8" r="5.75" />
+      <path d="M2.5 8h11M8 2.25c1.6 1.55 2.3 3.55 2.3 5.75S9.6 12.2 8 13.75C6.4 12.2 5.7 10.2 5.7 8S6.4 3.8 8 2.25Z" />
+    </template>
+    <template v-else-if="name === 'bot'">
+      <rect x="3" y="5" width="10" height="7.5" rx="1.75" />
+      <path d="M8 2.5V5M5.5 8.25h.01M10.5 8.25h.01M6 11h4" />
     </template>
     <template v-else-if="name === 'clock'">
       <circle cx="8" cy="8" r="5.75" />

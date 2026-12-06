@@ -254,9 +254,24 @@ func ffiPluginLogProblem(_ *flickrt.Fiber, pluginVal, nameVal, messageVal flickr
 	return flickrt.Unit
 }
 
-// ffiPluginBroadcastTool emits the same started/finished pair a built-in tool
-// produces, so plugin tools share the UI and log rules.
-func ffiPluginBroadcastTool(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, toolVal, detailVal, statusVal, outputVal flickrt.Value) flickrt.Value {
+// ffiPluginBroadcastToolStarted announces a plugin tool invocation before the
+// call runs, so the UI shows the same running state as a built-in tool.
+func ffiPluginBroadcastToolStarted(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, toolVal, detailVal, argumentsVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	d.hub.broadcast(map[string]any{
+		"type":       "tool_started",
+		"session_id": flickrt.AsString(sessionVal),
+		"call_id":    flickrt.AsString(callVal),
+		"tool":       flickrt.AsString(toolVal),
+		"detail":     flickrt.AsString(detailVal),
+		"arguments":  flickrt.AsString(argumentsVal),
+	})
+	return flickrt.Unit
+}
+
+// ffiPluginBroadcastToolFinished emits the finished half of the same pair, so
+// plugin tools share the UI, duration and log rules with built-ins.
+func ffiPluginBroadcastToolFinished(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, toolVal, detailVal, statusVal, outputVal, argumentsVal, durationVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	sessionID := flickrt.AsString(sessionVal)
 	callID := flickrt.AsString(callVal)
@@ -264,11 +279,10 @@ func ffiPluginBroadcastTool(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, to
 	detail := flickrt.AsString(detailVal)
 	status := flickrt.AsString(statusVal)
 	output := flickrt.AsString(outputVal)
+	arguments := flickrt.AsString(argumentsVal)
+	durationMs := int64(flickrt.AsInt(durationVal))
 	d.hub.broadcast(map[string]any{
-		"type": "tool_started", "session_id": sessionID, "call_id": callID, "tool": tool, "detail": detail,
-	})
-	d.hub.broadcast(map[string]any{
-		"type": "tool_finished", "session_id": sessionID, "call_id": callID, "tool": tool, "detail": detail, "status": status, "output": output,
+		"type": "tool_finished", "session_id": sessionID, "call_id": callID, "tool": tool, "detail": detail, "status": status, "output": output, "arguments": arguments, "duration_ms": durationMs,
 	})
 	return flickrt.Unit
 }

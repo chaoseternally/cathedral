@@ -271,9 +271,21 @@ func (d *cathedralDaemon) executeToolWithCallID(ctx context.Context, sessionID, 
 	return d.executeToolRaw(ctx, sessionID, callID, name, args, effect, detail)
 }
 
+func toolArgsJSON(args map[string]string) string {
+	if len(args) == 0 {
+		return "{}"
+	}
+	if b, err := json.Marshal(args); err == nil {
+		return string(b)
+	}
+	return "{}"
+}
+
 func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID, name string, args map[string]string, effect, detail string) (string, error) {
+	started := time.Now()
+	argsJSON := toolArgsJSON(args)
 	d.hub.broadcast(map[string]any{
-		"type": "tool_started", "session_id": sessionID, "call_id": callID, "tool": name, "detail": detail,
+		"type": "tool_started", "session_id": sessionID, "call_id": callID, "tool": name, "detail": detail, "arguments": argsJSON,
 	})
 
 	var out string
@@ -453,7 +465,7 @@ func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID,
 	}
 	d.store.logTool(sessionID, name, effect, detail, out, status)
 	d.hub.broadcast(map[string]any{
-		"type": "tool_finished", "session_id": sessionID, "call_id": callID, "tool": name, "detail": detail, "status": status, "output": out,
+		"type": "tool_finished", "session_id": sessionID, "call_id": callID, "tool": name, "detail": detail, "status": status, "output": out, "arguments": argsJSON, "duration_ms": time.Since(started).Milliseconds(),
 	})
 	return out, err
 }

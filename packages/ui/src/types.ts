@@ -52,8 +52,9 @@ export interface ToolCallLog {
   tool: string;
   detail: string;
   arguments?: string;
-  status: 'running' | 'ok' | 'error' | string;
+  status: 'queued' | 'running' | 'ok' | 'error' | 'denied' | 'cancelled' | string;
   output?: string;
+  duration_ms?: number;
 }
 
 export interface MessageNode {
@@ -307,6 +308,8 @@ export interface WsEvent {
   detail?: string;
   status?: string;
   output?: string;
+  arguments?: string;
+  duration_ms?: number;
   plugin_id?: string;
   project_id?: string;
   data?: unknown;
