@@ -17,6 +17,7 @@ import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
+import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.Plugins as PluginCore
 import Cathedral.Core.PluginPorts as PluginPorts
 import Cathedral.Core.PluginRuntime as PluginRuntime
@@ -28,6 +29,16 @@ type alias PluginsBody = {
 
 type alias EnabledBody = { enabled : Bool }
   deriving Schema
+
+type alias EnableRequest = { enabled : Option Bool }
+  deriving Schema
+
+enable_request_json : PureCodec Json EnableRequest
+let enable_request_json =
+  ignore_extra_fields
+    (codec EnableRequest.schema {
+      enabled = optional_field "enabled" Codec.bool
+    })
 
 project_param : Contract.HttpRequest -> String
 let project_param request =
@@ -103,11 +114,10 @@ handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.H
 let handle_by_id daemon request plugin_id =
   match request.method with
   | "PUT" ->
-    if Http.valid request.body |> not then
-      Http.error_response 400 "invalid json"
-    else
-      let fields = Http.pairs (Ffi.json_object request.body)
-      match Http.field Schema.bool "enabled" fields with
+    match Http.decode_codec enable_request_json request.body with
+    | None -> Http.error_response 400 "invalid json"
+    | Some body ->
+      match body.enabled with
       | None -> Http.error_response 400 "enabled is required"
       | Some enabled -> set_state daemon (project_param request) plugin_id enabled
   | _ -> Http.method_not_allowed
@@ -241,12 +251,13 @@ type alias RpcResponse = { status : Int; content_type : String; body : String }
 
 result_fields : String -> Result String (List (String, String))
 let result_fields raw =
-  match Json.parse raw with
-  | Err _ -> Err "plugin returned invalid json"
-  | Ok input ->
-    match Codec.decode_result (Codec.entries Json.json) input with
-    | Err _ -> Err "plugin response must be a JSON object"
-    | Ok entries -> Ok (List.map (fun (key, value) -> (key, Json.stringify value)) entries)
+  match JsonObject.parse raw with
+  | Ok fields -> Ok fields
+  | Err message ->
+    if message == "invalid json" then
+      Err "plugin returned invalid json"
+    else
+      Err "plugin response must be a JSON object"
 
 field_option : Schema a -> String -> List (String, String) -> Result String (Option a)
 let field_option schema key fields =
@@ -308,16 +319,21 @@ let parse_response raw =
     Ok ({ status = status; content_type = content_type; body = body })
   }
 
-pair_json : (String, String) -> String
-let pair_json = (fun (key, value) -> "[\{Http.json_string key},\{Http.json_string value}]")
+type alias RpcParams = {
+  method : String
+  path : String
+  query_pairs : List (String, String)
+  body : String
+} deriving Schema
 
 rpc_params : Contract.HttpRequest -> String -> String
 let rpc_params request path =
-  let query =
-    Http.pairs request.query_pairs
-    |> List.map pair_json
-    |> String.join ","
-  "{\"method\":\{Http.json_string request.method},\"path\":\{Http.json_string path},\"query_pairs\":[\{query}],\"body\":\{Http.json_string request.body}}"
+  Http.encode_json RpcParams.schema {
+    method = request.method
+    path = path
+    query_pairs = Http.pairs request.query_pairs
+    body = request.body
+  }
 
 rpc_response :
   Ffi.Daemon -> String -> PluginCore.PluginRecord -> String -> Option Contract.HttpResponse

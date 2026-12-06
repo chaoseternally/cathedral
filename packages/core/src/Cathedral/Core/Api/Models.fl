@@ -5,9 +5,14 @@ module Cathedral.Core.Api.Models exposing (handle)
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
+import Cathedral.Core.JsonObject as JsonObject
 
-bool_json : Bool -> String
-let bool_json value = if value then "true" else "false"
+/// The catalog fields stay inert data: Go already produced their exact JSON.
+type alias CatalogBody = {
+  models : Unknown
+  errors : Unknown
+  cached : Bool
+} deriving Schema
 
 handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle daemon request =
@@ -15,6 +20,11 @@ let handle daemon request =
   let refresh = Option.with_default "" (Http.param "refresh" params) == "1"
   let include_live = Option.with_default "" (Http.param "include_live" params) == "1"
   let catalog = Ffi.model_catalog_json daemon refresh include_live
-  let body =
-    "{\"models\":\{catalog.models_json},\"errors\":\{catalog.errors_json},\"cached\":\{bool_json catalog.cached}}"
-  Http.raw_json_response 200 body
+  Http.json_response
+    200
+    CatalogBody.schema
+    ({
+      models = JsonObject.json_value_or JsonObject.unknown_array catalog.models_json
+      errors = JsonObject.json_value catalog.errors_json
+      cached = catalog.cached
+    })

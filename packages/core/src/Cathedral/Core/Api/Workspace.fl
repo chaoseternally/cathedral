@@ -8,6 +8,7 @@ module Cathedral.Core.Api.Workspace exposing (
   handle_diff,
 )
 
+import Codec
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -25,6 +26,32 @@ type alias GitBody = { root : String; is_git : Bool; changes : List Ffi.GitChang
 
 type alias DiffBody = { path : String; diff : String }
   deriving Schema
+
+type alias TreeNode = {
+  name : String
+  path : String
+  entry_kind : String
+  ignored : Bool
+  has_children : Bool
+} deriving Schema
+
+tree_node_json : PureCodec Json TreeNode
+let tree_node_json = codec TreeNode.schema {
+  name = field "name" String.json
+  path = field "path" String.json
+  entry_kind = field "kind" String.json
+  ignored = field "ignored" Codec.bool
+  has_children = field "has_children" Codec.bool
+}
+
+type alias TreeBody = { path : String; nodes : List TreeNode }
+  deriving Schema
+
+tree_body_json : PureCodec Json TreeBody
+let tree_body_json = codec TreeBody.schema {
+  path = field "path" String.json
+  nodes = field "nodes" (Codec.list tree_node_json)
+}
 
 with_root :
   Ffi.Daemon ->
@@ -50,16 +77,14 @@ let handle_files daemon request =
 resolve_dir : String -> String -> Result String String
 let resolve_dir = (if _2 == "" then Ok _1 else Ffi.resolve_workspace_path _1 _2)
 
-tree_node_json : Workspace.TreeEntry -> String
-let tree_node_json entry =
-  let kind_json = Http.json_string entry.entry_kind
-  let ignored = if entry.ignored then "true" else "false"
-  let children = if entry.has_children then "true" else "false"
-  "{\"name\":\{Http.json_string entry.name},\"path\":\{Http.json_string entry.path},\"kind\":\{kind_json},\"ignored\":\{ignored},\"has_children\":\{children}}"
-
-tree_json : String -> List Workspace.TreeEntry -> String
-let tree_json rel entries =
-  "{\"path\":\{Http.json_string rel},\"nodes\":[\{String.join "," (List.map tree_node_json entries)}]}"
+to_node : Workspace.TreeEntry -> TreeNode
+let to_node entry = {
+  name = entry.name
+  path = entry.path
+  entry_kind = entry.entry_kind
+  ignored = entry.ignored
+  has_children = entry.has_children
+}
 
 tree_response : String -> String -> List Ffi.DirEntry -> Option Contract.HttpResponse
 let tree_response root rel entries =
@@ -68,13 +93,10 @@ let tree_response root rel entries =
     match Ffi.git_ignored root rels with
     | Ok paths -> paths
     | Err _ -> []
-  Some
-    ({
-      status = 200
-      content_type = "application/json; charset=utf-8"
-      cache_control = ""
-      body = tree_json rel (Workspace.tree_entries rel entries ignored)
-    })
+  Http.json_response
+    200
+    (Codec.to_schema tree_body_json)
+    ({ path = rel; nodes = List.map to_node (Workspace.tree_entries rel entries ignored) })
 
 tree_of : String -> String -> Option Contract.HttpResponse
 let tree_of root rel =

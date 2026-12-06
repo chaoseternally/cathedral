@@ -7,7 +7,6 @@ import (
 	"flick.app/flickrt"
 	"fmt"
 	"os"
-	"sort"
 	"time"
 )
 
@@ -272,23 +271,6 @@ func ffiPluginBroadcastTool(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, to
 		"type": "tool_finished", "session_id": sessionID, "call_id": callID, "tool": tool, "detail": detail, "status": status, "output": output,
 	})
 	return flickrt.Unit
-}
-
-func ffiParseToolArgs(_ *flickrt.Fiber, rawVal flickrt.Value) flickrt.Value {
-	args, err := parseToolArgs(flickrt.AsString(rawVal))
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	keys := make([]string, 0, len(args))
-	for key := range args {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	out := make([]flickrt.Value, 0, len(keys)*2)
-	for _, key := range keys {
-		out = append(out, key, args[key])
-	}
-	return flickrt.Ok(out)
 }
 
 func ffiInsertMessage(_ *flickrt.Fiber, daemonVal, messageVal flickrt.Value) flickrt.Value {

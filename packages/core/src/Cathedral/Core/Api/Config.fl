@@ -15,6 +15,16 @@ type alias ExportBody = { bundle : String; roles_count : Int }
 type alias ImportBody = { imported_roles : Int; theme : String }
   deriving Schema
 
+type alias ImportRequest = { bundle : Option String }
+  deriving Schema
+
+import_request_json : PureCodec Json ImportRequest
+let import_request_json =
+  ignore_extra_fields
+    (codec ImportRequest.schema {
+      bundle = optional_field "bundle" String.json
+    })
+
 type alias ExportInput = {
   roles : List Ffi.RoleData
   hooks : List Contract.HookRule
@@ -132,11 +142,10 @@ handle_import : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpRespon
 let handle_import daemon request =
   match request.method with
   | "POST" ->
-    if Http.valid request.body |> not then
-      Http.error_response 400 "invalid json"
-    else
-      let fields = Http.pairs (Ffi.json_object request.body)
-      let bundle = String.trim (Option.with_default "" (Http.field Schema.string "bundle" fields))
+    match Http.decode_codec import_request_json request.body with
+    | None -> Http.error_response 400 "invalid json"
+    | Some body ->
+      let bundle = String.trim (Option.with_default "" body.bundle)
       if String.starts_with "cath1_" bundle |> not then
         Http.error_response 400 "bundle must start with cath1_"
       else

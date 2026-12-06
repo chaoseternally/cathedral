@@ -1,7 +1,24 @@
 module ContractTest
 
+import Codec
+import Json
 import Cathedral.Contract as Contract
 import Test exposing (expect, to)
+
+json_of : Schema a -> a -> String
+let json_of schema value =
+  match Codec.encode_result (Codec.json schema) value with
+  | Ok json -> Json.stringify json
+  | Err _ -> "encode-failed"
+
+decode_of : Schema a -> String -> Result String a
+let decode_of schema raw =
+  match Json.parse raw with
+  | Err _ -> Err "invalid json"
+  | Ok input ->
+    match Codec.decode_result (Codec.json schema) input with
+    | Ok value -> Ok value
+    | Err _ -> Err "does not match"
 
 suite "Cathedral.Contract" {
   test "validates a complete role" {
@@ -41,5 +58,48 @@ suite "Cathedral.Contract" {
     |> to.equal ("openai-codex", "codex-5.3")
     expect (Contract.resolve_target None "ds4.1-flash")
     |> to.equal ("fake", "ds4.1-flash")
+  }
+
+  test "untagged enums keep their wire strings" {
+    expect (json_of Contract.PermissionLevel.schema Contract.Allow) |> to.equal "\"allow\""
+    expect (json_of Contract.PermissionLevel.schema Contract.Ask) |> to.equal "\"ask\""
+    expect (json_of Contract.PermissionLevel.schema Contract.Deny) |> to.equal "\"deny\""
+    expect (json_of Contract.EffectKind.schema Contract.FsRead) |> to.equal "\"fs_read\""
+    expect (json_of Contract.EffectKind.schema Contract.FsWrite) |> to.equal "\"fs_write\""
+    expect (json_of Contract.EffectKind.schema Contract.Shell) |> to.equal "\"shell\""
+    expect (json_of Contract.EffectKind.schema Contract.Net) |> to.equal "\"net\""
+    expect (json_of Contract.EffectKind.schema Contract.Mcp) |> to.equal "\"mcp\""
+    expect (json_of Contract.EffectKind.schema Contract.Subagent) |> to.equal "\"subagent\""
+    expect (json_of Contract.ToolStatus.schema Contract.ToolOk) |> to.equal "\"ok\""
+    expect (json_of Contract.ToolStatus.schema Contract.ToolError) |> to.equal "\"error\""
+    expect (json_of Contract.ToolStatus.schema Contract.ToolDenied) |> to.equal "\"denied\""
+    expect (json_of Contract.ProviderKind.schema Contract.OpenCodeGo) |> to.equal "\"opencode-go\""
+    expect (json_of Contract.ProviderKind.schema Contract.OpenAiCodex)
+    |> to.equal "\"openai-codex\""
+    expect (json_of Contract.ProviderKind.schema Contract.AgyAcp) |> to.equal "\"agy-acp\""
+    expect (json_of Contract.ProviderKind.schema Contract.Fake) |> to.equal "\"fake\""
+  }
+
+  test "untagged enums decode their wire strings" {
+    expect (decode_of Contract.PermissionLevel.schema "\"allow\"")
+    |> to.equal (Ok Contract.Allow)
+    expect (decode_of Contract.EffectKind.schema "\"fs_write\"")
+    |> to.equal (Ok Contract.FsWrite)
+    expect (decode_of Contract.ToolStatus.schema "\"denied\"")
+    |> to.equal (Ok Contract.ToolDenied)
+    expect (decode_of Contract.ProviderKind.schema "\"agy-acp\"")
+    |> to.equal (Ok Contract.AgyAcp)
+  }
+
+  test "the default policy keeps its wire shape" {
+    expect (json_of Contract.PolicyProfile.schema Contract.default_policy)
+      |> to.equal
+        "{\"fs_read\":\"allow\",\"fs_write\":\"ask\",\"mcp\":\"ask\",\"net\":\"deny\",\"shell\":\"ask\",\"subagent\":\"allow\",\"use_bwrap\":true}"
+  }
+
+  test "a role override decodes to typed effect and level" {
+    expect
+      (decode_of Contract.RolePolicyOverride.schema "{\"effect\":\"fs_read\",\"level\":\"allow\"}")
+      |> to.equal (Ok { effect = Contract.FsRead; level = Contract.Allow })
   }
 }

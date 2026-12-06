@@ -13,6 +13,16 @@ type alias ApprovalsBody = { approvals : List Ffi.ApprovalData }
 type alias ResolvedBody = { id : String; allow : Bool }
   deriving Schema
 
+type alias ResolveRequest = { allow : Option Bool }
+  deriving Schema
+
+resolve_request_json : PureCodec Json ResolveRequest
+let resolve_request_json =
+  ignore_extra_fields
+    (codec ResolveRequest.schema {
+      allow = optional_field "allow" Codec.bool
+    })
+
 handle_list : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle_list daemon _ =
   Http.json_response 200 ApprovalsBody.schema ({ approvals = Ffi.list_approvals daemon })
@@ -21,15 +31,11 @@ handle_resolve : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract
 let handle_resolve daemon request id =
   match request.method with
   | "POST" ->
-    if Http.valid request.body |> not then
-      Http.error_response 400 "invalid json"
-    else
-      let fields = Http.pairs (Ffi.json_object request.body)
-      let allow = Option.with_default false (Http.field Schema.bool "allow" fields)
+    match Http.decode_codec resolve_request_json request.body with
+    | None -> Http.error_response 400 "invalid json"
+    | Some body ->
+      let allow = Option.with_default false body.allow
       match Ffi.resolve_approval daemon id allow with
-      | Err message ->
-        match Http.classify_error message with
-        | Http.Not_found -> Http.error_response 404 "approval not found"
-        | Http.Internal -> Http.error_response 500 message
+      | Err message -> Http.ffi_error message
       | Ok resolved -> Http.json_response 200 ResolvedBody.schema ({ id = id; allow = resolved })
   | _ -> Http.method_not_allowed

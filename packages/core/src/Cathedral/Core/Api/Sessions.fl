@@ -18,14 +18,36 @@ type alias SessionsBody = { sessions : List Ffi.SessionData }
 type alias MessagesBody = { messages : List Ffi.MessageData }
   deriving Schema
 
-type alias DeletedBody = { deleted : String }
+type alias CreateRequest = { title : Option String; workspace : Option String }
   deriving Schema
 
+create_request_json : PureCodec Json CreateRequest
+let create_request_json =
+  ignore_extra_fields
+    (codec CreateRequest.schema {
+      title = optional_field "title" String.json
+      workspace = optional_field "workspace" String.json
+    })
+
+type alias PatchRequest = {
+  title : Option String
+  provider : Option String
+  model : Option String
+  thinking : Option String
+} deriving Schema
+
+patch_request_json : PureCodec Json PatchRequest
+let patch_request_json =
+  ignore_extra_fields
+    (codec PatchRequest.schema {
+      title = optional_field "title" String.json
+      provider = optional_field "provider" String.json
+      model = optional_field "model" String.json
+      thinking = optional_field "thinking" String.json
+    })
+
 session_error : String -> Option Contract.HttpResponse
-let session_error message =
-  match Http.classify_error message with
-  | Http.Not_found -> Http.error_response 404 message
-  | Http.Internal -> Http.error_response 500 message
+let session_error = Http.ffi_error
 
 with_title : Ffi.SessionData -> String -> Ffi.SessionData
 let with_title session title =
@@ -55,13 +77,11 @@ let with_model session provider model =
 
 create_session : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let create_session daemon request =
-  if Http.valid request.body |> not then
-    Http.error_response 400 "invalid json"
-  else
-    let fields = Http.pairs (Ffi.json_object request.body)
-    let workspace =
-      String.trim (Option.with_default "" (Http.field Schema.string "workspace" fields))
-    let title = String.trim (Option.with_default "" (Http.field Schema.string "title" fields))
+  match Http.decode_codec create_request_json request.body with
+  | None -> Http.error_response 400 "invalid json"
+  | Some body ->
+    let workspace = String.trim (Option.with_default "" body.workspace)
+    let title = String.trim (Option.with_default "" body.title)
     let provider =
       Config.first_non_empty [
         Ffi.get_setting daemon "default_chat_provider",
@@ -101,11 +121,11 @@ let handle_collection daemon request =
 patch_title :
   Ffi.Daemon ->
   String ->
-  List (String, String) ->
+  PatchRequest ->
   Ffi.SessionData ->
   Result (Option Contract.HttpResponse) Ffi.SessionData
 let patch_title daemon session_id fields session =
-  match Http.field Schema.string "title" fields with
+  match fields.title with
   | None -> Ok session
   | Some raw ->
     let title = String.trim raw
@@ -125,18 +145,19 @@ let validate_target daemon provider model =
     found = info.found
     context_limit = info.context_limit
   }
-  let problem = Router.validate_model check
-  if problem != "" then Err (Http.error_response 400 problem) else Ok ()
+  match Router.validate_model check with
+  | Err problem -> Err (Http.error_response 400 problem)
+  | Ok _ -> Ok ()
 
 patch_model :
   Ffi.Daemon ->
   String ->
-  List (String, String) ->
+  PatchRequest ->
   Ffi.SessionData ->
   Result (Option Contract.HttpResponse) Ffi.SessionData
 let patch_model daemon session_id fields session =
-  let provider_field = Http.field Schema.string "provider" fields
-  let model_field = Http.field Schema.string "model" fields
+  let provider_field = fields.provider
+  let model_field = fields.model
   if Option.is_none provider_field && Option.is_none model_field then
     Ok session
   else
@@ -165,11 +186,11 @@ let set_thinking daemon session_id session mode =
 patch_thinking :
   Ffi.Daemon ->
   String ->
-  List (String, String) ->
+  PatchRequest ->
   Ffi.SessionData ->
   Result (Option Contract.HttpResponse) Ffi.SessionData
 let patch_thinking daemon session_id fields session =
-  match Http.field Schema.string "thinking" fields with
+  match fields.thinking with
   | None -> Ok session
   | Some raw ->
     if session.model == "" then
@@ -195,7 +216,7 @@ let reload daemon session_id _ =
   | Ok session -> Ok session
 
 apply_patches :
-  Ffi.Daemon -> String -> List (String, String) -> Ffi.SessionData -> Option Contract.HttpResponse
+  Ffi.Daemon -> String -> PatchRequest -> Ffi.SessionData -> Option Contract.HttpResponse
 let apply_patches daemon session_id fields session =
   let patched =
     Ok session
@@ -209,13 +230,12 @@ let apply_patches daemon session_id fields session =
 
 patch_session : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
 let patch_session daemon request session_id =
-  if Http.valid request.body |> not then
-    Http.error_response 400 "invalid json"
-  else
-    let fields = Http.pairs (Ffi.json_object request.body)
+  match Http.decode_codec patch_request_json request.body with
+  | None -> Http.error_response 400 "invalid json"
+  | Some patch ->
     match Ffi.get_session daemon session_id with
     | Err _ -> Http.error_response 404 "session not found"
-    | Ok session -> apply_patches daemon session_id fields session
+    | Ok session -> apply_patches daemon session_id patch session
 
 remove_session : Ffi.Daemon -> String -> Option Contract.HttpResponse
 let remove_session daemon session_id =
@@ -225,7 +245,7 @@ let remove_session daemon session_id =
   let _ = Ffi.close_acp_session daemon session_id false
   match Ffi.delete_session daemon session_id with
   | Err message -> session_error message
-  | Ok _ -> Http.json_response 200 DeletedBody.schema ({ deleted = session_id })
+  | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = session_id })
 
 handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
 let handle_by_id daemon request session_id =

@@ -47,19 +47,19 @@ type alias ModelCheck = {
   context_limit : Int
 }
 
-/// "" when the model is usable, otherwise the exact user-facing error.
-validate_model : ModelCheck -> String
+/// `Ok ()` when the model is usable, otherwise the exact user-facing error.
+validate_model : ModelCheck -> Result String Unit
 let validate_model check =
   let provider = String.trim check.provider
   let model = String.trim check.model
   if provider == "" || model == "" then
-    "model is not selected"
+    Err "model is not selected"
   else if not check.found then
-    "model \{provider}/\{model} is not available"
+    Err "model \{provider}/\{model} is not available"
   else if check.context_limit <= 0 then
-    "model \{provider}/\{model} has no known context window"
+    Err "model \{provider}/\{model} has no known context window"
   else
-    ""
+    Ok ()
 
 /// One chat's remembered thinking mode against a model's supported modes.
 type alias ThinkingChoice = {

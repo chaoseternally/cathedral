@@ -33,15 +33,13 @@ let effect_of_name name = Contract.EffectKind.parse name |> Result.to_option
 /// is denied, never silently allowed.
 rule_for : Contract.PolicyProfile -> Contract.EffectKind -> Contract.PermissionLevel
 let rule_for profile effect =
-  let raw =
-    match effect with
-    | Contract.FsRead -> profile.fs_read
-    | Contract.FsWrite -> profile.fs_write
-    | Contract.Shell -> profile.shell
-    | Contract.Net -> profile.net
-    | Contract.Mcp -> profile.mcp
-    | Contract.Subagent -> profile.subagent
-  Contract.PermissionLevel.parse raw |> Result.with_default Contract.Deny
+  match effect with
+  | Contract.FsRead -> profile.fs_read
+  | Contract.FsWrite -> profile.fs_write
+  | Contract.Shell -> profile.shell
+  | Contract.Net -> profile.net
+  | Contract.Mcp -> profile.mcp
+  | Contract.Subagent -> profile.subagent
 
 /// Looks up the permission level by wire name; unknown effects are denied.
 rule_for_name : Contract.PolicyProfile -> String -> Contract.PermissionLevel

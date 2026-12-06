@@ -1,81 +1,114 @@
 /// HTTP serialization helpers shared by the API modules. Values are encoded by
-/// the standard Schema/Codec, never by hand; only the fixed `{"error": …}`
-/// wrapper is literal, with the message escaped by the string codec.
-module Cathedral.Core.Http exposing (
-  json_string,
-  byte_length,
-  raw_field,
-  json_response,
-  error_response,
-  error_with_output,
-  ErrorKind(..),
-  classify_error,
-  raw_json_response,
-  response,
-  with_cache_control,
-  method_not_allowed,
-  valid,
-  require_json_fields,
-  pairs,
-  flatten_pairs,
-  param,
-  query_param,
-  field,
-  decode,
-  encode_json,
-)
+/// the standard Schema/Codec, never by hand; error bodies use typed records too.
+module Cathedral.Core.Http exposing (..)
 
 import Bytes
 import Codec
 import Json
 import Schema
 import Cathedral.Contract as Contract
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.JsonObject as JsonObject
 
-encode : Schema a -> a -> String
+/// Domain failures exchanged across the HTTP boundary. The FFI still reports
+/// strings until it is moved behind Flick services; `ffi_error` maps them at
+/// that single edge.
+type error NotFound = NotFound String
+type error BadRequest = BadRequest String
+type error Forbidden = Forbidden String
+type error Conflict = Conflict String
+type error Internal = Internal String
+
+type AppErrors : ErrorRow
+type let AppErrors = {; NotFound, BadRequest, Forbidden, Conflict, Internal}
+
+/// `error` is a keyword, so the wire label lives in the codec, not the record.
+type alias ErrorBody = { msg : String }
+  deriving Schema
+
+error_json : PureCodec Json ErrorBody
+let error_json = codec ErrorBody.schema {
+  msg = field "error" String.json
+}
+
+type alias ErrorWithOutputBody = { msg : String; output : String }
+  deriving Schema
+
+error_output_json : PureCodec Json ErrorWithOutputBody
+let error_output_json = codec ErrorWithOutputBody.schema {
+  msg = field "error" String.json
+  output = field "output" String.json
+}
+
+error_body : String -> String
+let error_body message =
+  match Codec.encode_result error_json ({ msg = message }) with
+  | Ok json -> Json.stringify json
+  | Err _ -> "{\"error\":\"\"}"
+
+encode : Schema a -> a -> Result String String
 let encode schema value =
   Codec.encode_result (Codec.json schema) value
   |> Result.map Json.stringify
-  |> Result.with_default "null"
+  |> Result.map_err (fun _ -> "response cannot be encoded")
 
 json_response : Int -> Schema a -> a -> Option Contract.HttpResponse
 let json_response status schema value =
-  Some
-    ({
-      status = status
-      content_type = "application/json; charset=utf-8"
-      cache_control = ""
-      body = encode schema value
-    })
-
-json_string : String -> String
-let json_string text =
-  match Codec.encode_result (Codec.json Schema.string) text with
-  | Ok json -> Json.stringify json
-  | Err _ -> "\"\""
+  match encode schema value with
+  | Ok body -> raw_json_response status body
+  | Err message -> raw_json_response 500 (error_body message)
 
 error_response : Int -> String -> Option Contract.HttpResponse
-let error_response status message =
-  Some
-    ({
-      status = status
-      content_type = "application/json; charset=utf-8"
-      cache_control = ""
-      body = "{\"error\":\{json_string message}}"
-    })
+let error_response status message = raw_json_response status (error_body message)
 
-/// Classes of primitive failures at the FFI boundary. Domain code matches on
-/// this sum instead of repeating the transport's literal messages.
-type ErrorKind = Not_found | Internal
-
-classify_error : String -> ErrorKind
+/// The classes of primitive failures at the FFI boundary. A `not_found:` or
+/// other prefixed message carries its payload without the prefix.
+classify_error : String -> Errors AppErrors
 let classify_error message =
-  if message == "session not found" || message == "project not found" then
-    Not_found
-  else if message == "approval not found" || String.starts_with "not_found:" message then
-    Not_found
+  let strip prefix = String.slice (String.length prefix) (String.length message) message
+  if String.starts_with "not_found:" message then
+    NotFound (strip "not_found:")
+  else if message == "session not found" || message == "project not found" then
+    NotFound message
+  else if message == "approval not found" then
+    NotFound message
+  else if String.starts_with "bad_request:" message then
+    BadRequest (strip "bad_request:")
+  else if String.starts_with "forbidden:" message then
+    Forbidden (strip "forbidden:")
+  else if String.starts_with "conflict:" message then
+    Conflict (strip "conflict:")
   else
-    Internal
+    Internal message
+
+error_status : Errors AppErrors -> Int
+let error_status failure =
+  match failure with
+  | NotFound _ -> 404
+  | BadRequest _ -> 400
+  | Forbidden _ -> 403
+  | Conflict _ -> 409
+  | Internal _ -> 500
+
+error_message : Errors AppErrors -> String
+let error_message failure =
+  match failure with
+  | NotFound message -> message
+  | BadRequest message -> message
+  | Forbidden message -> message
+  | Conflict message -> message
+  | Internal message -> message
+
+respond : Errors AppErrors -> Option Contract.HttpResponse
+let respond failure = error_response (error_status failure) (error_message failure)
+
+/// One FFI result mapped to its HTTP response. Domain code no longer repeats
+/// `match classify_error`; only callers with a different status policy use
+/// `error_status` directly.
+ffi_error : String -> Option Contract.HttpResponse
+let ffi_error message = respond (classify_error message)
+
+ffi_status : String -> Int
+let ffi_status message = error_status (classify_error message)
 
 response : Int -> String -> String -> String -> Option Contract.HttpResponse
 let response status content_type cache_control body =
@@ -112,13 +145,14 @@ let raw_json_response status body =
 
 error_with_output : Int -> String -> String -> Option Contract.HttpResponse
 let error_with_output status message output =
-  Some
-    ({
-      status = status
-      content_type = "application/json; charset=utf-8"
-      cache_control = ""
-      body = "{\"error\":\{json_string message},\"output\":\{json_string output}}"
-    })
+  match
+    Codec.encode_result error_output_json {
+      msg = message
+      output = output
+    }
+  with
+  | Ok json -> raw_json_response status (Json.stringify json)
+  | Err _ -> raw_json_response status (error_body message)
 
 method_not_allowed : Option Contract.HttpResponse
 let method_not_allowed =
@@ -146,11 +180,15 @@ let decode schema raw =
   |> Result.to_option
 
 /// Canonical JSON for a value, or `null` when the value cannot be encoded.
+/// Used where a value is nested inside another encode (hooks, plugin RPC).
 encode_json : Schema a -> a -> String
-let encode_json = encode
+let encode_json schema value =
+  match encode schema value with
+  | Ok body -> body
+  | Err _ -> "null"
 
-/// The flat `[key, value, key, value, …]` list from `Ffi.json_object`, in one
-/// linear pass over the raw object.
+/// The flat `[key, value, key, value, …]` list from a JSON object, decoded by
+/// the standard codec; this replaces the old FFI primitive.
 pairs : List String -> List (String, String)
 let pairs flat =
   List.range 0 (List.length flat / 2)
@@ -160,10 +198,11 @@ let pairs flat =
     | _ -> None
   )
 
-/// The fields of a request body, or `Err` when the body is not a JSON object.
-require_json_fields : Contract.HttpRequest -> Result String (List (String, String))
-let require_json_fields request =
-  if valid request.body then Ok (pairs (Ffi.json_object request.body)) else Err "invalid json"
+fields : String -> List (String, String)
+let fields = JsonObject.fields
+
+parse_object : String -> Result String (List (String, String))
+let parse_object = JsonObject.parse
 
 /// The inverse of `pairs`: the flat `[key, value, key, value, …]` list that
 /// the FFI transports expect.
@@ -180,8 +219,46 @@ let param key fields =
 query_param : String -> Contract.HttpRequest -> String
 let query_param key request = Option.with_default "" (param key (pairs request.query_pairs))
 
-field : Schema a -> String -> List (String, String) -> Option a
-let field schema key fields =
+json_field : Schema a -> String -> List (String, String) -> Option a
+let json_field schema key fields =
   match param key fields with
   | Some raw -> decode schema raw
   | None -> None
+
+tool_arg_text : Json -> String
+let tool_arg_text value =
+  let raw = Json.stringify value
+  match decode Schema.string raw with
+  | Some text -> text
+  | None -> if raw == "null" then "" else raw
+
+/// Tool-call arguments as the flat `[key, value, …]` list the built-in tools
+/// consume. Strings stay unquoted, `null` becomes `""`, other values keep
+/// their JSON text; an empty body is an empty argument list.
+parse_tool_args : String -> Result String (List String)
+let parse_tool_args raw =
+  let trimmed = String.trim raw
+  if trimmed == "" then
+    Ok []
+  else
+    match Json.parse trimmed with
+    | Err _ -> Err "invalid tool arguments JSON"
+    | Ok input ->
+      match Codec.decode_result (Codec.entries Json.json) input with
+      | Err _ -> Err "tool arguments must be a JSON object"
+      | Ok entries -> Ok (List.flat_map (fun (key, value) -> [key, tool_arg_text value]) entries)
+
+/// Decodes an object with a codec block, used by request records that accept
+/// extra keys and missing optional fields.
+decode_codec : PureCodec Json a -> String -> Option a
+let decode_codec codec raw =
+  Json.parse raw
+  |> Result.bind (Codec.decode_result codec)
+  |> Result.to_option
+
+/// Inert JSON data as compact text.
+unknown_text : Unknown -> String
+let unknown_text value =
+  match Codec.encode_result (Codec.json Schema.unknown) value with
+  | Ok json -> Json.stringify json
+  | Err _ -> ""

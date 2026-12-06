@@ -15,6 +15,21 @@ type alias TasksBody = { tasks : List Ffi.SubagentTaskData }
 type alias CancelBody = { cancelled : String; status : String }
   deriving Schema
 
+type alias SpawnRequest = {
+  prompt : Option String
+  session_id : Option String
+  role_id : Option String
+} deriving Schema
+
+spawn_request_json : PureCodec Json SpawnRequest
+let spawn_request_json =
+  ignore_extra_fields
+    (codec SpawnRequest.schema {
+      prompt = optional_field "prompt" String.json
+      session_id = optional_field "session_id" String.json
+      role_id = optional_field "role_id" String.json
+    })
+
 handle_collection : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle_collection daemon request =
   match request.method with
@@ -29,22 +44,23 @@ let handle_collection daemon request =
 
 spawn : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let spawn daemon request =
-  let fields = Http.pairs (Ffi.json_object request.body)
-  let prompt = String.trim (Option.with_default "" (Http.field Schema.string "prompt" fields))
-  let session_id =
-    String.trim (Option.with_default "" (Http.field Schema.string "session_id" fields))
-  let role_key = String.trim (Option.with_default "" (Http.field Schema.string "role_id" fields))
-  if prompt == "" then
-    Http.error_response 400 "prompt is required"
-  else if session_id == "" then
-    Http.error_response 400 "session_id is required"
-  else
-    match Ffi.list_roles daemon with
-    | Err message -> Http.error_response 400 message
-    | Ok roles ->
-      match Subagents.find_role roles role_key with
+  match Http.decode_codec spawn_request_json request.body with
+  | None -> Http.error_response 400 "invalid json"
+  | Some body ->
+    let prompt = String.trim (Option.with_default "" body.prompt)
+    let session_id = String.trim (Option.with_default "" body.session_id)
+    let role_key = String.trim (Option.with_default "" body.role_id)
+    if prompt == "" then
+      Http.error_response 400 "prompt is required"
+    else if session_id == "" then
+      Http.error_response 400 "session_id is required"
+    else
+      match Ffi.list_roles daemon with
       | Err message -> Http.error_response 400 message
-      | Ok role -> start daemon session_id prompt role
+      | Ok roles ->
+        match Subagents.find_role roles role_key with
+        | Err message -> Http.error_response 400 message
+        | Ok role -> start daemon session_id prompt role
 
 start : Ffi.Daemon -> String -> String -> Subagents.RoleData -> Option Contract.HttpResponse
 let start daemon session_id prompt role =
@@ -55,10 +71,9 @@ let start daemon session_id prompt role =
     found = info.found
     context_limit = info.context_limit
   }
-  let problem = Router.validate_model check
-  if problem != "" then
-    Http.error_response 400 "role \"\{role.name}\" has an invalid model: \{problem}"
-  else
+  match Router.validate_model check with
+  | Err problem -> Http.error_response 400 "role \"\{role.name}\" has an invalid model: \{problem}"
+  | Ok _ ->
     let thinking =
       Router.role_thinking
         ({

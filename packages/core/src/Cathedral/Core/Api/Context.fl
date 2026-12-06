@@ -46,22 +46,35 @@ let load_config daemon =
       env_reserve = Host.Environment.env "CATHEDRAL_COMPACTION_RESERVE"
     })
 
+type alias ConfigRequest = {
+  limit_tokens : Option Int
+  autocompact_ratio : Option Float
+  autocompact_enabled : Option Bool
+  keep_recent_messages : Option Int
+  reserve_tokens : Option Int
+} deriving Schema
+
+config_request_json : PureCodec Json ConfigRequest
+let config_request_json =
+  ignore_extra_fields
+    (codec ConfigRequest.schema {
+      limit_tokens = optional_field "limit_tokens" Int.json
+      autocompact_ratio = optional_field "autocompact_ratio" Float.json
+      autocompact_enabled = optional_field "autocompact_enabled" Codec.bool
+      keep_recent_messages = optional_field "keep_recent_messages" Int.json
+      reserve_tokens = optional_field "reserve_tokens" Int.json
+    })
+
 decode_request : String -> Option Context.ContextConfigRequest
 let decode_request body =
-  if Http.valid body |> not then
-    None
-  else
-    let fields = Http.pairs (Ffi.json_object body)
-    Some
-      ({
-        limit_tokens = Option.with_default 0 (Http.field Schema.int "limit_tokens" fields)
-        autocompact_ratio =
-          Option.with_default 0.0 (Http.field Schema.number "autocompact_ratio" fields)
-        autocompact_enabled =
-          Option.with_default false (Http.field Schema.bool "autocompact_enabled" fields)
-        keep_recent_messages = Http.field Schema.int "keep_recent_messages" fields
-        reserve_tokens = Http.field Schema.int "reserve_tokens" fields
-      })
+  Http.decode_codec config_request_json body
+  |> Option.map (fun request -> {
+    limit_tokens = Option.with_default 0 request.limit_tokens
+    autocompact_ratio = Option.with_default 0.0 request.autocompact_ratio
+    autocompact_enabled = Option.with_default false request.autocompact_enabled
+    keep_recent_messages = request.keep_recent_messages
+    reserve_tokens = request.reserve_tokens
+  })
 
 save_settings : Ffi.Daemon -> List (String, String) -> Result String Unit
 let save_settings daemon settings =

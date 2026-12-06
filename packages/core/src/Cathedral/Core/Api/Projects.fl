@@ -12,14 +12,32 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 
-type alias ProjectsBody = { projects : List Ffi.ProjectData }
-  deriving Schema
-
-type alias DeletedBody = { deleted : String }
+type alias ProjectsBody = { projects : List Contract.Project }
   deriving Schema
 
 type alias LayoutBody = { saved : String; size : Int }
   deriving Schema
+
+type alias OpenRequest = { path : Option String }
+  deriving Schema
+
+open_request_json : PureCodec Json OpenRequest
+let open_request_json =
+  ignore_extra_fields
+    (codec OpenRequest.schema {
+      path = optional_field "path" String.json
+    })
+
+type alias LayoutRequest = { layout_json : Option String; layout : Option Unknown }
+  deriving Schema
+
+layout_request_json : PureCodec Json LayoutRequest
+let layout_request_json =
+  ignore_extra_fields
+    (codec LayoutRequest.schema {
+      layout_json = optional_field "layout_json" String.json
+      layout = optional_field "layout" (Codec.json Schema.unknown)
+    })
 
 handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle daemon request =
@@ -34,14 +52,13 @@ handle_open : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle_open daemon request =
   match request.method with
   | "POST" ->
-    if Http.valid request.body |> not then
-      Http.error_response 400 "invalid json body"
-    else
-      let fields = Http.pairs (Ffi.json_object request.body)
-      let path = Option.with_default "" (Http.field Schema.string "path" fields)
+    match Http.decode_codec open_request_json request.body with
+    | None -> Http.error_response 400 "invalid json body"
+    | Some body ->
+      let path = Option.with_default "" body.path
       match Ffi.open_project daemon path with
       | Err message -> Http.error_response 400 message
-      | Ok project -> Http.json_response 200 Ffi.ProjectData.schema project
+      | Ok project -> Http.json_response 200 Contract.Project.schema project
   | _ -> Http.method_not_allowed
 
 save_layout : Ffi.Daemon -> String -> String -> Option Contract.HttpResponse
@@ -52,24 +69,22 @@ let save_layout daemon id raw =
     Http.error_response 400 "layout is too large"
   else
     match Ffi.save_project_layout daemon id raw with
-    | Err message ->
-      match Http.classify_error message with
-      | Http.Not_found -> Http.error_response 404 "project not found"
-      | Http.Internal -> Http.error_response 500 message
+    | Err message -> Http.ffi_error message
     | Ok _ -> Http.json_response 200 LayoutBody.schema ({ saved = id; size = Http.byte_length raw })
 
 handle_layout : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
 let handle_layout daemon request id =
   match request.method with
   | "PUT" ->
-    if Http.valid request.body |> not then
-      Http.error_response 400 "invalid json body"
-    else
-      let fields = Http.pairs (Ffi.json_object request.body)
-      let provided =
-        String.trim (Option.with_default "" (Http.field Schema.string "layout_json" fields))
+    match Http.decode_codec layout_request_json request.body with
+    | None -> Http.error_response 400 "invalid json body"
+    | Some body ->
+      let provided = String.trim (Option.with_default "" body.layout_json)
       let raw =
-        if provided != "" then provided else Option.with_default "" (Http.raw_field "layout" fields)
+        if provided != "" then
+          provided
+        else
+          Option.map Http.unknown_text body.layout |> Option.with_default ""
       save_layout daemon id raw
   | _ -> Http.method_not_allowed
 
@@ -78,9 +93,6 @@ let handle_by_id daemon request id =
   match request.method with
   | "DELETE" ->
     match Ffi.delete_project daemon id with
-    | Err message ->
-      match Http.classify_error message with
-      | Http.Not_found -> Http.error_response 404 "project not found"
-      | Http.Internal -> Http.error_response 500 message
-    | Ok _ -> Http.json_response 200 DeletedBody.schema ({ deleted = id })
+    | Err message -> Http.ffi_error message
+    | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = id })
   | _ -> None

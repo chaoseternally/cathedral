@@ -4,12 +4,12 @@
 module Cathedral.Core.PluginSessionPorts exposing (..)
 
 import Codec
-import Json
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Context as Context
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
+import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.PluginPorts as PluginPorts
 import Cathedral.Core.PluginRuntime as PluginRuntime
 import Cathedral.Core.Plugins as Plugins
@@ -139,12 +139,13 @@ let resolved_context request plugin_applied result = {
 
 object_fields : String -> Result String (List (String, String))
 let object_fields raw =
-  match Json.parse raw with
-  | Err _ -> Err "context/build response is not JSON"
-  | Ok input ->
-    match Codec.decode_result (Codec.entries Json.json) input with
-    | Ok entries -> Ok (List.map (fun (key, value) -> (key, Json.stringify value)) entries)
-    | Err _ -> Err "context/build response must be an object"
+  match JsonObject.parse raw with
+  | Ok fields -> Ok fields
+  | Err message ->
+    if message == "invalid json" then
+      Err "context/build response is not JSON"
+    else
+      Err "context/build response must be an object"
 
 optional_field : Schema a -> String -> String -> List (String, String) -> Result String (Option a)
 let optional_field schema key problem fields =

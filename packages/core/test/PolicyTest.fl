@@ -51,12 +51,12 @@ suite "Cathedral.Core.Policy" {
 
   test "subagent cannot spawn a nested subagent even when allowed" {
     let profile : Contract.PolicyProfile = {
-      fs_read = "allow"
-      fs_write = "ask"
-      shell = "ask"
-      net = "deny"
-      mcp = "ask"
-      subagent = "allow"
+      fs_read = Contract.Allow
+      fs_write = Contract.Ask
+      shell = Contract.Ask
+      net = Contract.Deny
+      mcp = Contract.Ask
+      subagent = Contract.Allow
       use_bwrap = true
     }
     let outcome = result { Policy.enforce_subagent profile Contract.Subagent "role=smol" }
@@ -69,12 +69,12 @@ suite "Cathedral.Core.Policy" {
 
   test "subagent allows explicit allow rules" {
     let profile : Contract.PolicyProfile = {
-      fs_read = "allow"
-      fs_write = "ask"
-      shell = "ask"
-      net = "deny"
-      mcp = "ask"
-      subagent = "allow"
+      fs_read = Contract.Allow
+      fs_write = Contract.Ask
+      shell = Contract.Ask
+      net = Contract.Deny
+      mcp = Contract.Ask
+      subagent = Contract.Allow
       use_bwrap = true
     }
     let outcome = result { Policy.enforce_subagent profile Contract.FsRead "flake.nix" }

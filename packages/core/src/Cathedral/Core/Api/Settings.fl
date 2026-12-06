@@ -11,6 +11,28 @@ import Cathedral.Core.Router as Router
 type alias SavedBody = { saved : String }
   deriving Schema
 
+type alias DefaultModelRequest = { provider : Option String; model : Option String }
+  deriving Schema
+
+default_model_request_json : PureCodec Json DefaultModelRequest
+let default_model_request_json =
+  ignore_extra_fields
+    (codec DefaultModelRequest.schema {
+      provider = optional_field "provider" String.json
+      model = optional_field "model" String.json
+    })
+
+type alias SettingRequest = { key : Option String; value : Option String }
+  deriving Schema
+
+setting_request_json : PureCodec Json SettingRequest
+let setting_request_json =
+  ignore_extra_fields
+    (codec SettingRequest.schema {
+      key = optional_field "key" String.json
+      value = optional_field "value" String.json
+    })
+
 read_current : Ffi.Daemon -> Router.DefaultModel
 let read_current daemon =
   ({
@@ -28,15 +50,11 @@ let read_current daemon =
 
 decode_request : String -> Option Router.DefaultModel
 let decode_request body =
-  if Http.valid body |> not then
-    None
-  else
-    let fields = Http.pairs (Ffi.json_object body)
-    Some
-      ({
-        provider = Option.with_default "" (Http.field Schema.string "provider" fields)
-        model = Option.with_default "" (Http.field Schema.string "model" fields)
-      })
+  Http.decode_codec default_model_request_json body
+  |> Option.map (fun request -> {
+    provider = Option.with_default "" request.provider
+    model = Option.with_default "" request.model
+  })
 
 save : Ffi.Daemon -> Router.DefaultModel -> Result String Unit
 let save daemon value =
@@ -76,17 +94,19 @@ handle_setting : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpRespo
 let handle_setting daemon request =
   match request.method with
   | "POST" ->
-    let fields = Http.pairs (Ffi.json_object request.body)
-    let key = String.trim (Option.with_default "" (Http.field Schema.string "key" fields))
-    if key == "" then
-      Http.error_response 400 "key is required"
-    else if key == "terminal_config" then
-      Http.error_response 400 "use /api/settings/terminal-config for this key"
-    else
-      let value = Option.with_default "" (Http.field Schema.string "value" fields)
-      match Ffi.set_setting daemon key value with
-      | Err message -> Http.error_response 500 message
-      | Ok _ ->
-        let _ = Ffi.invalidate_model_cache daemon
-        Http.json_response 200 SavedBody.schema ({ saved = key })
+    match Http.decode_codec setting_request_json request.body with
+    | None -> Http.error_response 400 "invalid json"
+    | Some body ->
+      let key = String.trim (Option.with_default "" body.key)
+      if key == "" then
+        Http.error_response 400 "key is required"
+      else if key == "terminal_config" then
+        Http.error_response 400 "use /api/settings/terminal-config for this key"
+      else
+        let value = Option.with_default "" body.value
+        match Ffi.set_setting daemon key value with
+        | Err message -> Http.error_response 500 message
+        | Ok _ ->
+          let _ = Ffi.invalidate_model_cache daemon
+          Http.json_response 200 SavedBody.schema ({ saved = key })
   | _ -> Http.method_not_allowed

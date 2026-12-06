@@ -40,11 +40,6 @@ foreign effect get_setting from "./ffi_sqlite.go" "ffiGetSetting"
 set_setting : Daemon -> String -> String -> Result String Unit
 foreign effect set_setting from "./ffi_sqlite.go" "ffiSetSetting"
 
-/// The top-level fields of a JSON object as flat `[key, rawJson, …]`. One
-/// generic parse for the tolerant request shape; typing stays in Flick.
-json_object : String -> List String
-foreign effect json_object from "./ffi_http_ws.go" "ffiJSONObject"
-
 /// User-defined roles (empty by default). The API prepares ids, defaults and
 /// validation in Flick; these primitives only persist.
 type alias RolePolicyOverride = { effect : String; level : String }
@@ -113,18 +108,9 @@ decode_import_bundle : String -> Result String ImportedConfig
 foreign effect decode_import_bundle from "./ffi_config.go" "ffiDecodeImportBundle"
 
 /// Project registry rows. Existence and .git are resolved by the primitive.
-type alias ProjectData = {
-  id : String
-  name : String
-  root_path : String
-  layout_json : String
-  last_opened_at : String
-  exists : Bool
-  is_git : Bool
-} deriving Schema
+type alias ProjectData = Contract.Project
 
-type alias FsDir = { name : String; path : String; is_git : Bool }
-  deriving Schema
+type alias FsDir = Contract.FsDir
 
 type alias FsDirs = {
   path : String
@@ -209,13 +195,7 @@ foreign effect git_diff from "./ffi_workspace.go" "ffiGitDiff"
 
 /// Project-scoped file and git views. Parsing stays in the primitive; the
 /// route, path, scope and commit-message rules live in Flick.
-type alias ProjectFileView = {
-  path : String
-  content : String
-  is_binary : Bool
-  size : Int
-  truncated : Bool
-} deriving Schema
+type alias ProjectFileView = Contract.FileView
 
 type alias GitFileChange = {
   status : String
@@ -230,12 +210,7 @@ type alias GitStatus = {
   unstaged : List GitFileChange
 }
 
-type alias DiffHunk = {
-  index : Int
-  header : String
-  hunk_hash : String
-  lines : List String
-} deriving Schema
+type alias DiffHunk = Contract.DiffHunk
 
 type alias DiffFile = {
   path : String
@@ -250,8 +225,7 @@ type alias DiffFile = {
 
 type alias ProjectDiffResult = { truncated : Bool; files : List DiffFile }
 
-type alias CommitResult = { commit : String; output : String }
-  deriving Schema
+type alias CommitResult = Contract.CommitResult
 
 project_root : Daemon -> String -> Result String String
 foreign effect project_root from "./ffi_git.go" "ffiProjectRoot"
@@ -290,8 +264,7 @@ foreign effect start_compaction from "./ffi_daemon.go" "ffiStartCompaction"
 
 /// Sessions: rows carry provider/model per chat; the fork and branch rules
 /// are Flick functions over these lists.
-type alias ThinkingChoice = { model : String; mode : String }
-  deriving Schema
+type alias ThinkingChoice = Contract.ThinkingChoice
 
 type alias SessionData = {
   id : String
@@ -504,9 +477,6 @@ llm_step_with_tools :
   LlmStepResult
 foreign effect llm_step_with_tools from "./ffi_agent.go" "ffiLLMStepWithTools"
 
-parse_tool_args : String -> Result String (List String)
-foreign effect parse_tool_args from "./ffi_agent.go" "ffiParseToolArgs"
-
 insert_message : Daemon -> MessageData -> Result String Unit
 foreign effect insert_message from "./ffi_agent.go" "ffiInsertMessage"
 
@@ -579,9 +549,6 @@ foreign effect upsert_mcp from "./ffi_misc.go" "ffiUpsertMCP"
 
 delete_mcp : Daemon -> String -> Result String Unit
 foreign effect delete_mcp from "./ffi_misc.go" "ffiDeleteMCP"
-
-json_string_list : String -> Result String (List String)
-foreign effect json_string_list from "./ffi_misc.go" "ffiJSONStringList"
 
 list_crons : Daemon -> String -> Result String (List CronData)
 foreign effect list_crons from "./ffi_misc.go" "ffiListCrons"

@@ -22,6 +22,7 @@ import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.HooksRuntime as HookRuntime
 import Cathedral.Core.Http as Http
+import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.PluginPolicy as PluginPolicy
 import Cathedral.Core.PluginRuntime as PluginRuntime
 import Cathedral.Core.PluginTools as PluginTools
@@ -39,6 +40,14 @@ type alias RunInput = {
   history : List Ffi.MessageData
   max_steps : Int
 }
+
+type alias ContextPayload = {
+  session_id : String
+  provider : String
+  model : String
+  system_prompt : String
+  messages : List Ffi.MessageData
+} deriving Schema
 
 type alias TurnRun = { outcome : TurnOutcome }
 
@@ -128,18 +137,22 @@ let execute_hooked run =
           effect_name
           run.detail
       ({ ok = raw.ok; output = raw.output; message = raw.message })
-  let payload =
-    Hooks.object_json [
-      ("session_id", Hooks.quote run.input.session_id),
-      ("tool", Hooks.quote run.tool),
-      ("effect", Hooks.quote effect_name),
-      ("detail", Hooks.quote run.detail),
-      ("args", run.arguments_json),
-      ("ok", Hooks.bool_json result.ok),
-      ("output", Hooks.quote result.output),
-    ]
+  let payload : Hooks.ToolResultPayload = {
+    session_id = run.input.session_id
+    tool = run.tool
+    effect = effect_name
+    detail = run.detail
+    args = JsonObject.json_value run.arguments_json
+    ok = result.ok
+    output = result.output
+  }
   let hook =
-    HookRuntime.run_event run.input.daemon "tool_result" run.tool run.input.session_id payload
+    HookRuntime.run_event
+      run.input.daemon
+      "tool_result"
+      run.tool
+      run.input.session_id
+      (Http.encode_json Hooks.ToolResultPayload.schema payload)
   let output =
     if result.ok then
       Hooks.tool_output true result.output "" hook
@@ -252,7 +265,7 @@ let run_one input call_id tool arguments args =
     PluginTools.find input.daemon project_id tool
     |> Option.filter (_.plugin_id != "")
   let builtin_effect = Policy.tool_effect tool
-  let plugin_effect = Option.bind (Policy.effect_of_name _.effect) plugin_def
+  let plugin_effect = Option.map .effect plugin_def
   let chosen_effect =
     match plugin_effect with
     | Some effect -> Some effect
@@ -287,19 +300,23 @@ let run_one input call_id tool arguments args =
 run_known : ToolRun ->{} Ffi.ToolCallData
 let run_known run =
   let effect_name = Policy.effect_name run.effect
-  let call_payload =
-    Hooks.object_json [
-      ("session_id", Hooks.quote run.input.session_id),
-      ("tool", Hooks.quote run.tool),
-      ("effect", Hooks.quote effect_name),
-      ("detail", Hooks.quote run.detail),
-      ("args", run.arguments_json),
-    ]
+  let call_payload : Hooks.ToolCallPayload = {
+    session_id = run.input.session_id
+    tool = run.tool
+    effect = effect_name
+    detail = run.detail
+    args = JsonObject.json_value run.arguments_json
+  }
   let call_hook =
-    HookRuntime.run_event run.input.daemon "tool_call" run.tool run.input.session_id call_payload
+    HookRuntime.run_event
+      run.input.daemon
+      "tool_call"
+      run.tool
+      run.input.session_id
+      (Http.encode_json Hooks.ToolCallPayload.schema call_payload)
   let raw_args = Hooks.payload_raw "args" call_hook.payload
   let args_patched = Hooks.patched_key "args" call_hook
-  let hooked_args = Ffi.parse_tool_args raw_args
+  let hooked_args = Http.parse_tool_args raw_args
   let args =
     if args_patched then
       match hooked_args with
@@ -347,7 +364,7 @@ let run_call input call =
   if Ffi.turn_cancelled input.daemon input.session_id then
     None
   else
-    match Ffi.parse_tool_args call.arguments with
+    match Http.parse_tool_args call.arguments with
     | Err message ->
       let output = "invalid tool arguments JSON: \{message}"
       let _ =
@@ -402,15 +419,20 @@ type alias ContextPass = {
 
 context_pass : RunInput -> LoopState ->{} ContextPass
 let context_pass input state =
-  let payload =
-    Hooks.object_json [
-      ("session_id", Hooks.quote input.session_id),
-      ("provider", Hooks.quote input.provider),
-      ("model", Hooks.quote input.model),
-      ("system_prompt", Hooks.quote input.system_prompt),
-      ("messages", Http.encode_json (Schema.list Ffi.MessageData.schema) state.transcript),
-    ]
-  let hook = HookRuntime.run_event input.daemon "context" "" input.session_id payload
+  let payload : ContextPayload = {
+    session_id = input.session_id
+    provider = input.provider
+    model = input.model
+    system_prompt = input.system_prompt
+    messages = state.transcript
+  }
+  let hook =
+    HookRuntime.run_event
+      input.daemon
+      "context"
+      ""
+      input.session_id
+      (Http.encode_json ContextPayload.schema payload)
   let system_prompt = Hooks.payload_text "system_prompt" hook.payload
   let transcript =
     Option.with_default

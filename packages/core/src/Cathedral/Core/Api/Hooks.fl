@@ -15,8 +15,49 @@ type alias HooksBody = { hooks : List Contract.HookRule }
 type alias LogsBody = { logs : List Contract.HookExecutionLog }
   deriving Schema
 
-type alias DeletedBody = { deleted : String }
-  deriving Schema
+type alias HookRuleRequest = {
+  id : Option String
+  name : Option String
+  event : Option String
+  match_tool : Option (List String)
+  command : Option (List String)
+  timeout_ms : Option Int
+  fail_policy : Option String
+  enabled : Option Bool
+  priority : Option Int
+} deriving Schema
+
+hook_rule_request_json : PureCodec Json HookRuleRequest
+let hook_rule_request_json =
+  ignore_extra_fields
+    (codec HookRuleRequest.schema {
+      id = optional_field "id" String.json
+      name = optional_field "name" String.json
+      event = optional_field "event" String.json
+      match_tool = optional_field "match_tool" (Codec.list String.json)
+      command = optional_field "command" (Codec.list String.json)
+      timeout_ms = optional_field "timeout_ms" Int.json
+      fail_policy = optional_field "fail_policy" String.json
+      enabled = optional_field "enabled" Codec.bool
+      priority = optional_field "priority" Int.json
+    })
+
+rule_of : HookRuleRequest -> Result String Contract.HookRule
+let rule_of request =
+  let raw_id = String.trim (Option.with_default "" request.id)
+  Hooks.validate_rule
+    ({
+      id = if raw_id == "" then Ffi.new_id "hook" else raw_id
+      name = Option.with_default "" request.name
+      event = Option.with_default "" request.event
+      match_tool = Option.with_default [] request.match_tool
+      command = Option.with_default [] request.command
+      timeout_ms = Option.with_default 0 request.timeout_ms
+      fail_policy = Option.with_default "" request.fail_policy
+      enabled = Option.with_default true request.enabled
+      priority = Option.with_default 0 request.priority
+      source = "global"
+    })
 
 list_all : Ffi.Daemon -> String -> List Contract.HookRule
 let list_all daemon workspace =
@@ -37,11 +78,10 @@ let handle daemon request =
 
 create : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let create daemon request =
-  if Http.valid request.body |> not then
-    Http.error_response 400 "invalid json"
-  else
-    let fields = Http.pairs (Ffi.json_object request.body)
-    match HookRuntime.rule_from_fields "global" fields with
+  match Http.decode_codec hook_rule_request_json request.body with
+  | None -> Http.error_response 400 "invalid json"
+  | Some request_body ->
+    match rule_of request_body with
     | Err message -> Http.error_response 400 message
     | Ok rule ->
       match Ffi.upsert_hook daemon rule with
@@ -69,5 +109,5 @@ let handle_by_id daemon request id =
     else
       match Ffi.delete_hook daemon id with
       | Err message -> Http.error_response 500 message
-      | Ok _ -> Http.json_response 200 DeletedBody.schema ({ deleted = id })
+      | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = id })
   | _ -> Http.method_not_allowed

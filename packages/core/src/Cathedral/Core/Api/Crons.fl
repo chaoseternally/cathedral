@@ -10,8 +10,26 @@ import Cathedral.Core.Http as Http
 type alias CronsBody = { crons : List Ffi.CronData }
   deriving Schema
 
-type alias DeletedBody = { deleted : String }
-  deriving Schema
+type alias CronRequest = {
+  id : Option String
+  name : Option String
+  schedule : Option String
+  prompt : Option String
+  role_id : Option String
+  last_run_at : Option String
+} deriving Schema
+
+cron_request_json : PureCodec Json CronRequest
+let cron_request_json =
+  ignore_extra_fields
+    (codec CronRequest.schema {
+      id = optional_field "id" String.json
+      name = optional_field "name" String.json
+      schedule = optional_field "schedule" String.json
+      prompt = optional_field "prompt" String.json
+      role_id = optional_field "role_id" String.json
+      last_run_at = optional_field "last_run_at" String.json
+    })
 
 handle : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let handle daemon request =
@@ -25,30 +43,32 @@ let handle daemon request =
 
 create : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let create daemon request =
-  let fields = Http.pairs (Ffi.json_object request.body)
-  let name = String.trim (Option.with_default "" (Http.field Schema.string "name" fields))
-  let schedule = String.trim (Option.with_default "" (Http.field Schema.string "schedule" fields))
-  if name == "" || schedule == "" then
-    Http.error_response 400 "name and schedule are required"
-  else
-    match Ffi.cron_valid schedule with
-    | Err message -> Http.error_response 400 "invalid cron schedule: \{message}"
-    | Ok _ ->
-      let id = Option.with_default "" (Http.field Schema.string "id" fields)
-      let record =
-        ({
-          id = if id == "" then Ffi.new_id "cron" else id
-          name = name
-          schedule = schedule
-          prompt = Option.with_default "" (Http.field Schema.string "prompt" fields)
-          role_id = Option.with_default "" (Http.field Schema.string "role_id" fields)
-          enabled = true
-          last_run_at = Option.with_default "" (Http.field Schema.string "last_run_at" fields)
-          created_at = Ffi.now_rfc3339 ""
-        })
-      match Ffi.upsert_cron daemon record with
-      | Err message -> Http.error_response 500 message
-      | Ok _ -> Http.json_response 201 Ffi.CronData.schema record
+  match Http.decode_codec cron_request_json request.body with
+  | None -> Http.error_response 400 "invalid json"
+  | Some body ->
+    let name = String.trim (Option.with_default "" body.name)
+    let schedule = String.trim (Option.with_default "" body.schedule)
+    if name == "" || schedule == "" then
+      Http.error_response 400 "name and schedule are required"
+    else
+      match Ffi.cron_valid schedule with
+      | Err message -> Http.error_response 400 "invalid cron schedule: \{message}"
+      | Ok _ ->
+        let id = Option.with_default "" body.id
+        let record =
+          ({
+            id = if id == "" then Ffi.new_id "cron" else id
+            name = name
+            schedule = schedule
+            prompt = Option.with_default "" body.prompt
+            role_id = Option.with_default "" body.role_id
+            enabled = true
+            last_run_at = Option.with_default "" body.last_run_at
+            created_at = Ffi.now_rfc3339 ""
+          })
+        match Ffi.upsert_cron daemon record with
+        | Err message -> Http.error_response 500 message
+        | Ok _ -> Http.json_response 201 Ffi.CronData.schema record
 
 handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
 let handle_by_id daemon request id =
@@ -56,5 +76,5 @@ let handle_by_id daemon request id =
   | "DELETE" ->
     match Ffi.delete_cron daemon id with
     | Err message -> Http.error_response 500 message
-    | Ok _ -> Http.json_response 200 DeletedBody.schema ({ deleted = id })
+    | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = id })
   | _ -> Http.method_not_allowed

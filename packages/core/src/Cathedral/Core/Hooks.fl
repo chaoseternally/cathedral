@@ -3,10 +3,8 @@
 /// no FFI so the chain is testable with `Layer.succeed` alone.
 module Cathedral.Core.Hooks exposing (..)
 
-import Codec
-import Json
-import Schema
 import Cathedral.Contract as Contract
+import Cathedral.Core.JsonObject as JsonObject
 
 /// What a command adapter returns for one rule and one event payload.
 type alias CommandExecResult = {
@@ -58,6 +56,43 @@ type alias ChainResult = {
   /// Payload keys any rule mutated, even when a later rule leaves them alone.
   patched : List String
 }
+
+/// Typed payloads of the lifecycle events. `args` stays inert data so nested
+/// tool arguments keep their exact JSON shape.
+type alias ToolCallPayload = {
+  session_id : String
+  tool : String
+  effect : String
+  detail : String
+  args : Unknown
+} deriving Schema
+
+type alias ToolResultPayload = {
+  session_id : String
+  tool : String
+  effect : String
+  detail : String
+  args : Unknown
+  ok : Bool
+  output : String
+} deriving Schema
+
+type alias CompactPayload = {
+  session_id : String
+  provider : String
+  model : String
+  auto : Bool
+} deriving Schema
+
+type alias TurnEndPayload = {
+  session_id : String
+  workspace : String
+  provider : String
+  model : String
+  cancelled : Bool
+  assistant_content : String
+  tool_calls_count : Int
+} deriving Schema
 
 continue_with : Option String -> Contract.HookDecision
 let continue_with reason = { action = Contract.Continue; reason = reason; patch_json = None }
@@ -180,22 +215,8 @@ let select_hooks rules event tool =
   |> List.filter (_1.enabled && String.trim _1.event == event && matches_tool _1 tool)
   |> List.sort_by compare_rules
 
-/// Top-level JSON object fields as raw value fragments, in key order.
-object_entries : String -> List (String, String)
-let object_entries text =
-  match Json.parse text with
-  | Err _ -> []
-  | Ok input ->
-    match Codec.decode_result (Codec.entries Json.json) input with
-    | Ok entries -> List.map (fun (key, value) -> (key, Json.stringify value)) entries
-    | Err _ -> []
-
-/// Decodes one raw JSON fragment with the given schema.
 decode_field : Schema a -> String -> Option a
-let decode_field schema raw =
-  match Json.parse raw with
-  | Err _ -> None
-  | Ok input -> Codec.decode_result (Codec.json schema) input |> Result.to_option
+let decode_field = JsonObject.decode_field
 
 /// Interprets one finished command invocation by exit code and stdout.
 interpret_result : Contract.HookRule -> CommandExecResult -> Contract.HookDecision
@@ -210,7 +231,7 @@ let interpret_result rule result =
   else if result.exit_code == 0 && stdout == "" then
     continue_decision
   else if result.exit_code == 0 then
-    let fields = object_entries result.stdout
+    let fields = JsonObject.fields result.stdout
     let action = Option.with_default "" (value_of "action" fields)
     let reason = value_of "reason" fields
     match Contract.HookAction.parse action with
@@ -227,57 +248,33 @@ let interpret_result rule result =
     fail_or_continue rule message
 
 value_of : String -> List (String, String) -> Option String
-let value_of key fields =
-  match field_of key fields with
-  | Some raw -> decode_field Schema.string raw
-  | None -> None
+let value_of key fields = JsonObject.string_field key fields
 
 field_of : String -> List (String, String) -> Option String
-let field_of key fields =
-  List.find (fun (name, _) -> name == key) fields |> Option.map (fun (_, value) -> value)
-
-/// A JSON object with raw value fragments (so nested objects survive).
-object_json : List (String, String) -> String
-let object_json fields =
-  let body =
-    fields
-    |> List.map (fun (key, raw) -> "\{quote key}:\{raw}")
-    |> String.join ","
-  "{\{body}}"
-
-quote : String -> String
-let quote text =
-  match Codec.encode_result (Codec.json Schema.string) text with
-  | Ok value -> Json.stringify value
-  | Err _ -> "\"\""
-
-bool_json : Bool -> String
-let bool_json value = if value then "true" else "false"
-
-int_json : Int -> String
-let int_json value = "\{value}"
+let field_of = JsonObject.raw_field
 
 /// Reads a string field of a raw JSON payload, or `""`.
 payload_text : String -> String -> String
-let payload_text key payload = object_entries payload |> value_of key |> Option.with_default ""
+let payload_text key payload = JsonObject.fields payload |> value_of key |> Option.with_default ""
 
 /// Reads a raw JSON fragment (object, array, number) of a payload.
 payload_raw : String -> String -> String
-let payload_raw key payload = object_entries payload |> field_of key |> Option.with_default "null"
+let payload_raw key payload =
+  JsonObject.fields payload |> field_of key |> Option.with_default "null"
 
 /// Applies a mutate patch to the payload object; absent keys are added and
 /// present keys are replaced.
 apply_patch : String -> String -> String
 let apply_patch payload patch =
-  let patch_fields = object_entries patch
+  let patch_fields = JsonObject.fields patch
   let merged =
     patch_fields
     |> List.fold_left
       (fun fields (key, value) ->
         List.append (List.filter (fun (name, _) -> name != key) fields) [(key, value)]
       )
-      (object_entries payload)
-  object_json merged
+      (JsonObject.fields payload)
+  JsonObject.object_of_pairs merged
 
 type alias ChainState = {
   payload : String
@@ -307,7 +304,7 @@ let tool_output ok original message result =
 patched_keys : Contract.HookDecision -> List String
 let patched_keys decision =
   match decision.patch_json with
-  | Some patch -> object_entries patch |> List.map (fun (key, _) -> key)
+  | Some patch -> JsonObject.fields patch |> List.map (fun (key, _) -> key)
   | None -> []
 
 stop_chain : ChainState -> Contract.HookDecision -> ChainResult

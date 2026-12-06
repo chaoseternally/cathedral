@@ -2,7 +2,6 @@
 /// validation are Flick rules; SQLite persistence stays a primitive.
 module Cathedral.Core.Api.Roles exposing (handle, handle_by_id)
 
-import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -11,23 +10,45 @@ import Cathedral.Core.Roles as Roles
 type alias RolesBody = { roles : List Ffi.RoleData }
   deriving Schema
 
-type alias DeletedBody = { deleted : String }
-  deriving Schema
+type alias RoleRequest = {
+  id : Option String
+  name : Option String
+  provider : Option String
+  model : Option String
+  thinking : Option String
+  policy_overrides : Option (List Contract.RolePolicyOverride)
+} deriving Schema
 
-decode_role : String -> Ffi.RoleData
+role_request_json : PureCodec Json RoleRequest
+let role_request_json =
+  ignore_extra_fields
+    (codec RoleRequest.schema {
+      id = optional_field "id" String.json
+      name = optional_field "name" String.json
+      provider = optional_field "provider" String.json
+      model = optional_field "model" String.json
+      thinking = optional_field "thinking" String.json
+      policy_overrides = optional_field
+        "policy_overrides"
+        (Codec.list (Codec.json Contract.RolePolicyOverride.schema))
+    })
+
+to_ffi_override : Contract.RolePolicyOverride -> Ffi.RolePolicyOverride
+let to_ffi_override override = {
+  effect = Contract.EffectKind.value override.effect
+  level = Contract.PermissionLevel.value override.level
+}
+
+decode_role : String -> Option Ffi.RoleData
 let decode_role body =
-  let fields = Http.pairs (Ffi.json_object body)
-  let overrides =
-    Option.with_default
-      []
-      (Http.field (Schema.list Ffi.RolePolicyOverride.schema) "policy_overrides" fields)
-  ({
-    id = Option.with_default "" (Http.field Schema.string "id" fields)
-    name = Option.with_default "" (Http.field Schema.string "name" fields)
-    provider = Option.with_default "" (Http.field Schema.string "provider" fields)
-    model = Option.with_default "" (Http.field Schema.string "model" fields)
-    thinking = Option.with_default "" (Http.field Schema.string "thinking" fields)
-    policy_overrides = overrides
+  Http.decode_codec role_request_json body
+  |> Option.map (fun request -> {
+    id = Option.with_default "" request.id
+    name = Option.with_default "" request.name
+    provider = Option.with_default "" request.provider
+    model = Option.with_default "" request.model
+    thinking = Option.with_default "" request.thinking
+    policy_overrides = List.map to_ffi_override (Option.with_default [] request.policy_overrides)
   })
 
 list_roles : Ffi.Daemon -> Option Contract.HttpResponse
@@ -38,10 +59,10 @@ let list_roles daemon =
 
 create_role : Ffi.Daemon -> Contract.HttpRequest -> Option Contract.HttpResponse
 let create_role daemon request =
-  if Http.valid request.body |> not then
-    Http.error_response 400 "invalid json"
-  else
-    match Roles.prepare (Ffi.new_id "role") (decode_role request.body) with
+  match decode_role request.body with
+  | None -> Http.error_response 400 "invalid json"
+  | Some decoded ->
+    match Roles.prepare (Ffi.new_id "role") decoded with
     | Err message -> Http.error_response 400 message
     | Ok role ->
       match Ffi.upsert_role daemon role with
@@ -64,5 +85,5 @@ let handle_by_id daemon request id =
     else
       match Ffi.delete_role daemon id with
       | Err message -> Http.error_response 500 message
-      | Ok _ -> Http.json_response 200 DeletedBody.schema ({ deleted = id })
+      | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = id })
   | _ -> Http.method_not_allowed

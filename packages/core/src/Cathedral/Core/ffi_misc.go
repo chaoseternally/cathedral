@@ -94,18 +94,6 @@ func ffiDeleteMCP(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Valu
 	return flickrt.Ok(flickrt.Unit)
 }
 
-func ffiJSONStringList(_ *flickrt.Fiber, rawVal flickrt.Value) flickrt.Value {
-	out := []string{}
-	if err := json.Unmarshal([]byte(flickrt.AsString(rawVal)), &out); err != nil {
-		return flickrt.Err(err.Error())
-	}
-	values := make([]flickrt.Value, 0, len(out))
-	for _, item := range out {
-		values = append(values, item)
-	}
-	return flickrt.Ok(values)
-}
-
 func ffiListCrons(_ *flickrt.Fiber, daemonVal, refreshVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	_ = refreshVal

@@ -38,7 +38,7 @@ suite "Cathedral.Core.Router" {
   }
   test "validate_model rejects an unselected model" {
     let check : Router.ModelCheck = { provider = ""; model = ""; found = false; context_limit = 0 }
-    expect (Router.validate_model check) |> to.equal "model is not selected"
+    expect (Router.validate_model check) |> to.equal (Err "model is not selected")
   }
 
   test "validate_model rejects a model missing from the catalog" {
@@ -48,7 +48,8 @@ suite "Cathedral.Core.Router" {
       found = false
       context_limit = 0
     }
-    expect (Router.validate_model check) |> to.equal "model opencode-go/ghost is not available"
+    expect (Router.validate_model check)
+    |> to.equal (Err "model opencode-go/ghost is not available")
   }
 
   test "validate_model rejects a model without a context window" {
@@ -59,7 +60,7 @@ suite "Cathedral.Core.Router" {
       context_limit = 0
     }
     expect (Router.validate_model check)
-    |> to.equal "model opencode-go/ds4.1 has no known context window"
+    |> to.equal (Err "model opencode-go/ds4.1 has no known context window")
   }
 
   test "validate_model accepts a known model with a window" {
@@ -69,7 +70,7 @@ suite "Cathedral.Core.Router" {
       found = true
       context_limit = 128000
     }
-    expect (Router.validate_model check) |> to.equal ""
+    expect (Router.validate_model check) |> to.equal (Ok ())
   }
 
   test "choose_thinking keeps a supported remembered mode" {

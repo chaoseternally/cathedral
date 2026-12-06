@@ -10,7 +10,6 @@ module Cathedral.Core.Api.ProjectGit exposing (
   handle_commit,
 )
 
-import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -39,6 +38,21 @@ type alias IndexBody = {
   unstaged : List Ffi.GitFileChange
 } deriving Schema
 
+type alias PathRequest = { path : Option String }
+  deriving Schema
+
+path_request_json : PureCodec Json PathRequest
+let path_request_json =
+  ignore_extra_fields (codec PathRequest.schema { path = optional_field "path" String.json })
+
+type alias MessageRequest = { message : Option String }
+  deriving Schema
+
+message_request_json : PureCodec Json MessageRequest
+let message_request_json =
+  ignore_extra_fields
+    (codec MessageRequest.schema { message = optional_field "message" String.json })
+
 /// The two index operations exposed by POST /git/{stage,unstage}.
 type IndexAction = Stage | Unstage
 
@@ -57,14 +71,9 @@ let root_of daemon id handler =
 
 file_error : String -> Option Contract.HttpResponse
 let file_error message =
-  let prefix = "not_found:"
   match Http.classify_error message with
-  | Http.Not_found ->
-    if String.starts_with prefix message then
-      Http.error_response 404 (String.slice (String.length prefix) (String.length message) message)
-    else
-      Http.error_response 400 message
-  | Http.Internal -> Http.error_response 400 message
+  | Http.NotFound text -> Http.error_response 404 text
+  | _ -> Http.error_response 400 message
 
 handle_file : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
 let handle_file daemon request id =
@@ -73,7 +82,7 @@ let handle_file daemon request id =
     root_of daemon id (fun root ->
       match Ffi.read_project_file root (Http.query_param "path" request) with
       | Err message -> file_error message
-      | Ok view -> Http.json_response 200 Ffi.ProjectFileView.schema view
+      | Ok view -> Http.json_response 200 Contract.FileView.schema view
     )
   | _ -> Http.method_not_allowed
 
@@ -173,9 +182,9 @@ let handle_diff daemon request id =
     )
   | _ -> Http.method_not_allowed
 
-index_path : String -> List (String, String) -> Result String String
-let index_path root fields =
-  let raw = String.trim (Option.with_default "" (Http.field Schema.string "path" fields))
+index_path : String -> PathRequest -> Result String String
+let index_path root request =
+  let raw = String.trim (Option.with_default "" request.path)
   let rel = Ffi.normalize_path raw
   if rel == "" || rel == "." then
     Err "path is required"
@@ -208,10 +217,10 @@ let index_at_root root request action =
   if Ffi.is_git_repo root |> not then
     Http.error_response 400 "project is not a git repository"
   else
-    match Http.require_json_fields request |> Result.map_err (fun _ -> "invalid json body") with
-    | Err message -> Http.error_response 400 message
-    | Ok fields ->
-      match index_path root fields with
+    match Http.decode_codec path_request_json request.body with
+    | None -> Http.error_response 400 "invalid json body"
+    | Some body ->
+      match index_path root body with
       | Err message -> Http.error_response 400 message
       | Ok rel -> index_response root action rel
 
@@ -224,14 +233,13 @@ let handle_index daemon request id action =
 
 commit_message : Contract.HttpRequest -> Result String String
 let commit_message request =
-  Http.require_json_fields request
-  |> Result.map_err (fun _ -> "invalid json body")
-  |> Result.bind (fun fields ->
-    match Http.field Schema.string "message" fields with
+  match Http.decode_codec message_request_json request.body with
+  | None -> Err "invalid json body"
+  | Some body ->
+    match body.message with
     | Some message ->
       if String.trim message == "" then Err "commit message is required" else Ok message
     | None -> Err "commit message is required"
-  )
 
 commit_after : String -> String -> Option Contract.HttpResponse
 let commit_after root message =
@@ -243,7 +251,7 @@ let commit_after root message =
     else
       match Ffi.git_commit root message with
       | Err message -> Http.error_response 400 message
-      | Ok result -> Http.json_response 200 Ffi.CommitResult.schema result
+      | Ok result -> Http.json_response 200 Contract.CommitResult.schema result
 
 commit_at_root : String -> Contract.HttpRequest -> Option Contract.HttpResponse
 let commit_at_root root request =

@@ -9,11 +9,11 @@ untagged type ProviderKind =
   | OpenAiCodex = "openai-codex"
   | AgyAcp = "agy-acp"
   | Fake = "fake"
-  deriving Eq, Ord, Show
+  deriving Eq, Ord, Show, Schema
 
 /// Granular permission level for a Flick effect or tool.
 untagged type PermissionLevel = Allow = "allow" | Ask = "ask" | Deny = "deny"
-  deriving Eq, Ord, Show
+  deriving Eq, Ord, Show, Schema
 
 /// Effect categories enforced by Cathedral's PolicyLayer.
 untagged type EffectKind =
@@ -23,35 +23,35 @@ untagged type EffectKind =
   | Net = "net"
   | Mcp = "mcp"
   | Subagent = "subagent"
-  deriving Eq, Ord, Show
+  deriving Eq, Ord, Show, Schema
 
 /// Permission profile bound to a role or session.
 type alias PolicyProfile = {
-  fs_read : String
-  fs_write : String
-  shell : String
-  net : String
-  mcp : String
-  subagent : String
+  fs_read : PermissionLevel
+  fs_write : PermissionLevel
+  shell : PermissionLevel
+  net : PermissionLevel
+  mcp : PermissionLevel
+  subagent : PermissionLevel
   use_bwrap : Bool
 } deriving Schema
 
 /// Default safe policy profile: read allowed, write/shell ask, net denied.
 default_policy : PolicyProfile
 let default_policy = {
-  fs_read = "allow"
-  fs_write = "ask"
-  shell = "ask"
-  net = "deny"
-  mcp = "ask"
-  subagent = "allow"
+  fs_read = Allow
+  fs_write = Ask
+  shell = Ask
+  net = Deny
+  mcp = Ask
+  subagent = Allow
   use_bwrap = true
 }
 
 /// One permission override on top of the default policy.
 type alias RolePolicyOverride = {
-  effect : String
-  level : String
+  effect : EffectKind
+  level : PermissionLevel
 } deriving Schema
 
 /// User-defined role for subagents (list is empty by default; never hardcoded).
@@ -142,15 +142,19 @@ type alias ToolCall = {
 
 /// Wire status of one executed tool call.
 untagged type ToolStatus = ToolOk = "ok" | ToolError = "error" | ToolDenied = "denied"
-  deriving Eq, Ord, Show
+  deriving Eq, Ord, Show, Schema
 
 /// Structured tool execution result fed back to the LLM.
 type alias ToolResult = {
   call_id : String
   name : String
-  status : String
+  status : ToolStatus
   output : String
 } deriving Schema
+
+/// Response of every DELETE route that removed one row.
+type alias DeletedBody = { deleted : String }
+  deriving Schema
 
 /// Health check response returned by GET /api/health.
 type alias HealthResponse = {
@@ -454,7 +458,7 @@ type alias PluginToolDef = {
   plugin_id : String
   name : String
   description : String
-  effect : String
+  effect : EffectKind
   parameters_json : String
 } deriving Schema
 

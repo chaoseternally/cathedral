@@ -17,7 +17,8 @@ import Json
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
-import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.Http as Http
+import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.Plugins as Plugins
 import Cathedral.Core.PluginPorts as PluginPorts
 import Cathedral.Core.PluginRuntime as PluginRuntime
@@ -30,16 +31,6 @@ type alias ExecResult = { ok : Bool; output : String; message : String }
 service ToolPort =
   invoke : String ->{} Result String String
 
-/// Fields of one JSON object as raw text fragments, mirroring Plugins.fl.
-object_fields : String -> List (String, String)
-let object_fields raw =
-  match Json.parse raw with
-  | Err _ -> []
-  | Ok parsed ->
-    match Codec.decode_result (Codec.entries Json.json) parsed with
-    | Ok entries -> List.map (fun (key, value) -> (key, Json.stringify value)) entries
-    | Err _ -> []
-
 /// Accepts either a bare array of definitions or `{ "tools": [ ... ] }`.
 decode_items : String -> List Unknown
 let decode_items raw =
@@ -49,7 +40,7 @@ let decode_items raw =
     match Codec.decode_result (Codec.json (Schema.list Schema.unknown)) parsed with
     | Ok items -> items
     | Err _ ->
-      match Plugins.raw_field "tools" (object_fields raw) with
+      match JsonObject.raw_field "tools" (JsonObject.fields raw) with
       | Some tools_raw ->
         match Json.parse tools_raw with
         | Err _ -> []
@@ -61,8 +52,8 @@ let decode_items raw =
 parameters_of : List (String, String) -> String
 let parameters_of fields =
   Option.with_default
-    (Option.with_default "{}" (Plugins.raw_field "parameters" fields))
-    (Plugins.string_field "parameters_json" fields)
+    (Option.with_default "{}" (JsonObject.raw_field "parameters" fields))
+    (JsonObject.string_field "parameters_json" fields)
 
 valid_parameters : String -> Bool
 let valid_parameters raw =
@@ -94,9 +85,9 @@ let raw_def item =
     match Codec.decode_result (Codec.entries Json.json) item with
     | Ok entries -> List.map (fun (key, value) -> (key, Json.stringify value)) entries
     | Err _ -> []
-  let name = Option.with_default "" (Plugins.string_field "name" fields)
-  let description = Option.with_default "" (Plugins.string_field "description" fields)
-  let effect = Option.with_default "" (Plugins.string_field "effect" fields)
+  let name = Option.with_default "" (JsonObject.string_field "name" fields)
+  let description = Option.with_default "" (JsonObject.string_field "description" fields)
+  let effect = Option.with_default "" (JsonObject.string_field "effect" fields)
   let parameters_json = parameters_of fields
   if not (name_ok name) || not (valid_parameters parameters_json) then
     None
@@ -127,7 +118,7 @@ let parse_defs record raw =
             defs = acc.defs
             errors = List.append acc.errors [(name, message)]
           })
-        | Ok _ ->
+        | Ok effect_kind ->
           ({
             defs =
               List.append acc.defs [
@@ -135,7 +126,7 @@ let parse_defs record raw =
                   plugin_id = record.info.id
                   name = name
                   description = description
-                  effect = String.trim effect
+                  effect = effect_kind
                   parameters_json = parameters_json
                 },
               ]
@@ -181,10 +172,7 @@ let def_named name defs = List.find (_.name == name) defs
 
 builtin_def : Contract.PluginToolDef -> Contract.PluginToolDef
 let builtin_def spec =
-  let effect =
-    Policy.tool_effect spec.name
-    |> Option.map Contract.EffectKind.value
-    |> Option.with_default spec.effect
+  let effect = Option.with_default spec.effect (Policy.tool_effect spec.name)
   {
     plugin_id = spec.plugin_id
     name = spec.name
@@ -265,15 +253,23 @@ let list daemon project_id = resolve daemon project_id (Plugins.discover_records
 find : Ffi.Daemon -> String -> String -> Option Contract.PluginToolDef
 let find daemon project_id name = List.find (_.name == name) (list daemon project_id)
 
+type alias CallParams = {
+  tool : String
+  name : String
+  arguments_json : String
+  session_id : String
+  call_id : String
+} deriving Schema
+
 call_params : String -> String -> String -> String -> String
 let call_params name session_id call_id arguments_json =
-  Hooks.object_json [
-    ("tool", Hooks.quote name),
-    ("name", Hooks.quote name),
-    ("arguments_json", Hooks.quote arguments_json),
-    ("session_id", Hooks.quote session_id),
-    ("call_id", Hooks.quote call_id),
-  ]
+  Http.encode_json CallParams.schema {
+    tool = name
+    name = name
+    arguments_json = arguments_json
+    session_id = session_id
+    call_id = call_id
+  }
 
 first_text : List String -> String
 let first_text values =
@@ -281,26 +277,26 @@ let first_text values =
 
 parse_call_result : String -> Result String ExecResult
 let parse_call_result raw =
-  let fields = Plugins.object_entries raw
+  let fields = JsonObject.fields raw
   if List.is_empty fields then
     Err "invalid tools/call response"
   else
     let ok =
-      match Plugins.raw_field "ok" fields with
+      match JsonObject.raw_field "ok" fields with
       | None -> Ok true
       | Some _ ->
-        match Plugins.bool_field "ok" fields with
+        match JsonObject.bool_field "ok" fields with
         | Some value -> Ok value
         | None -> Err "invalid tools/call response: ok must be a boolean"
     let message =
       first_text [
-        Option.with_default "" (Plugins.string_field "message" fields),
-        Option.with_default "" (Plugins.string_field "error" fields),
+        Option.with_default "" (JsonObject.string_field "message" fields),
+        Option.with_default "" (JsonObject.string_field "error" fields),
       ]
     match ok with
     | Err message -> Err message
     | Ok ok ->
-      match Plugins.string_field "output" fields with
+      match JsonObject.string_field "output" fields with
       | Some output -> Ok ({ ok = ok; output = output; message = message })
       | None -> Err "invalid tools/call response"
 
@@ -371,7 +367,7 @@ let result_record output message = { ok = false; output = output; message = mess
 execute : Ffi.Daemon -> ToolRequest ->{} ExecResult
 let execute daemon request =
   let def = request.def
-  let effect = def.effect
+  let effect = Contract.EffectKind.value def.effect
   match call daemon request with
   | Ok result ->
     let status = if result.ok then "ok" else "error"

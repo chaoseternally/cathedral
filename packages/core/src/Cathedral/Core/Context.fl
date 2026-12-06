@@ -73,12 +73,12 @@ let request_tokens tokens =
 /// Which persisted compaction still covers the active branch. `covered` is
 /// the list of covered message ids in record order; the pick is the index of
 /// the newest record whose covered-through id is on the branch, with its
-/// covered message count. `index = -1` when nothing applies.
+/// covered message count. `None` when nothing applies.
 type alias CompactionQuery = { chain : List String; covered : List String }
 
 type alias CompactionPick = { index : Int; count : Int }
 
-latest_compaction_pick : CompactionQuery -> CompactionPick
+latest_compaction_pick : CompactionQuery -> Option CompactionPick
 let latest_compaction_pick query =
   let candidates =
     List.map_indexed (fun idx covered -> (idx, covered)) query.covered
@@ -86,7 +86,9 @@ let latest_compaction_pick query =
       List.find_index (== covered) query.chain
       |> Option.map ({ index = idx; count = _ + 1 })
     )
-  List.fold_left (if _2.count >= _1.count then _2 else _1) ({ index = -1; count = 0 }) candidates
+  let best =
+    List.fold_left (if _2.count >= _1.count then _2 else _1) ({ index = 0; count = 0 }) candidates
+  if best.count == 0 then None else Some best
 
 /// The summary block appended after the system prompt.
 summary_system_section : String -> String
@@ -327,10 +329,9 @@ let compaction_view chain compactions =
       chain = List.map .message_id chain
       covered = List.map .covered_through_id compactions
     })
-  let pick = latest_compaction_pick query
-  if pick.index < 0 then
-    ({ summary = ""; count = 0 })
-  else
+  match latest_compaction_pick query with
+  | None -> ({ summary = ""; count = 0 })
+  | Some pick ->
     List.get pick.index compactions
     |> Option.map (fun record -> ({ summary = record.summary; count = pick.count }))
     |> Option.with_default ({ summary = ""; count = 0 })

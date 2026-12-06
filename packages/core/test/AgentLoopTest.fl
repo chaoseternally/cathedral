@@ -44,7 +44,7 @@ suite "Cathedral.Core.AgentLoop" {
     let expected_res : Contract.ToolResult = {
       call_id = "call_1"
       name = "read"
-      status = "ok"
+      status = Contract.ToolOk
       output = "contents of justfile"
     }
     expect outcome |> to.equal (Ok ("read:contents of justfile", [expected_res]))
@@ -63,7 +63,7 @@ suite "Cathedral.Core.AgentLoop" {
             AgentLoop.ToolCalls [tc]
           else
             match results with
-            | [r] -> AgentLoop.FinalResponse "handled:\{r.status}"
+            | [r] -> AgentLoop.FinalResponse "handled:\{Contract.ToolStatus.value r.status}"
             | _ -> AgentLoop.FinalResponse "unexpected"
       }
     let runner = Layer.succeed AgentLoop.ToolRunner { run = fun _ -> Ok "should not run" }
@@ -73,7 +73,7 @@ suite "Cathedral.Core.AgentLoop" {
     let expected_res : Contract.ToolResult = {
       call_id = "call_2"
       name = "shell"
-      status = "error"
+      status = Contract.ToolError
       output = "user rejected: rm -rf /tmp/x"
     }
     expect outcome |> to.equal (Ok ("handled:error", [expected_res]))

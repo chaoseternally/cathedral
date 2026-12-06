@@ -9,6 +9,7 @@ import Json
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.JsonObject as JsonObject
 
 /// A discovered plugin plus the directory its relative assets resolve against.
 type alias PluginRecord = {
@@ -19,56 +20,28 @@ type alias PluginRecord = {
 
 type alias Root = { root : String; source : String }
 
-/// Top-level JSON object fields as raw value fragments, in key order.
-object_entries : String -> List (String, String)
-let object_entries text =
-  match Json.parse text with
-  | Err _ -> []
-  | Ok input ->
-    match Codec.decode_result (Codec.entries Json.json) input with
-    | Ok entries -> List.map (fun (key, value) -> (key, Json.stringify value)) entries
-    | Err _ -> []
-
 raw_field : String -> List (String, String) -> Option String
-let raw_field key fields =
-  match List.find (fun (name, _) -> name == key) fields with
-  | Some (_, value) -> Some value
-  | None -> None
+let raw_field = JsonObject.raw_field
 
 decode_field : Schema a -> String -> Option a
-let decode_field schema raw =
-  match Json.parse raw with
-  | Err _ -> None
-  | Ok input -> Codec.decode_result (Codec.json schema) input |> Result.to_option
+let decode_field = JsonObject.decode_field
 
 string_field : String -> List (String, String) -> Option String
-let string_field key fields =
-  match raw_field key fields with
-  | Some raw -> decode_field Schema.string raw
-  | None -> None
+let string_field = JsonObject.string_field
 
 int_field : String -> List (String, String) -> Option Int
-let int_field key fields =
-  match raw_field key fields with
-  | Some raw -> decode_field Schema.int raw
-  | None -> None
+let int_field = JsonObject.int_field
 
 bool_field : String -> List (String, String) -> Option Bool
-let bool_field key fields =
-  match raw_field key fields with
-  | Some raw -> decode_field Schema.bool raw
-  | None -> None
+let bool_field = JsonObject.bool_field
 
 string_list_field : String -> List (String, String) -> List String
-let string_list_field key fields =
-  match raw_field key fields with
-  | Some raw -> Option.with_default [] (decode_field (Schema.list Schema.string) raw)
-  | None -> []
+let string_list_field = JsonObject.string_list_field
 
 nested : String -> List (String, String) -> List (String, String)
 let nested key fields =
   match raw_field key fields with
-  | Some raw -> object_entries raw
+  | Some raw -> JsonObject.fields raw
   | None -> []
 
 has_null : String -> Bool
@@ -313,7 +286,7 @@ let parse_core capabilities manifest_fields =
   match raw_field "core" manifest_fields with
   | None -> { core = None; problem = None }
   | Some raw ->
-    let fields = object_entries raw
+    let fields = JsonObject.fields raw
     let transport = Option.with_default "" (string_field "transport" fields)
     let command = string_list_field "command" fields
     let raw_timeout = Option.with_default default_core_timeout (int_field "timeout_ms" fields)
@@ -336,7 +309,7 @@ let parse_core capabilities manifest_fields =
 
 parse_manifest : String -> String -> Manifest
 let parse_manifest fallback_id raw =
-  let fields = object_entries raw
+  let fields = JsonObject.fields raw
   let id = Option.with_default fallback_id (string_field "id" fields)
   let contributes = nested "contributes" fields
   let ui = nested "ui" contributes

@@ -1,0 +1,93 @@
+/// Pure JSON-object helpers shared by the HTTP, hook and plugin boundaries.
+/// Parsing goes through the standard `Json`/`Codec` modules, never the FFI.
+module Cathedral.Core.JsonObject exposing (..)
+
+import Codec
+import Json
+import Schema
+
+/// Top-level fields of a JSON object as raw value fragments, in object order.
+/// `[]` when the text is not a JSON object.
+fields : String -> List (String, String)
+let fields raw =
+  match parse raw with
+  | Ok entries -> entries
+  | Err _ -> []
+
+/// Top-level fields of a JSON object, or why the text is not one.
+parse : String -> Result String (List (String, String))
+let parse raw =
+  match Json.parse raw with
+  | Err _ -> Err "invalid json"
+  | Ok input ->
+    match Codec.decode_result (Codec.entries Json.json) input with
+    | Err _ -> Err "not a JSON object"
+    | Ok entries -> Ok (List.map (fun (key, value) -> (key, Json.stringify value)) entries)
+
+raw_field : String -> List (String, String) -> Option String
+let raw_field key fields =
+  match List.find (fun (name, _) -> name == key) fields with
+  | Some (_, value) -> Some value
+  | None -> None
+
+/// Decodes one raw JSON fragment with the given schema.
+decode_field : Schema a -> String -> Option a
+let decode_field schema raw =
+  match Json.parse raw with
+  | Err _ -> None
+  | Ok input -> Codec.decode_result (Codec.json schema) input |> Result.to_option
+
+string_field : String -> List (String, String) -> Option String
+let string_field key fields = Option.bind (decode_field Schema.string) (raw_field key fields)
+
+int_field : String -> List (String, String) -> Option Int
+let int_field key fields = Option.bind (decode_field Schema.int) (raw_field key fields)
+
+bool_field : String -> List (String, String) -> Option Bool
+let bool_field key fields = Option.bind (decode_field Schema.bool) (raw_field key fields)
+
+string_list_field : String -> List (String, String) -> List String
+let string_list_field key fields =
+  match raw_field key fields with
+  | Some raw -> Option.with_default [] (decode_field (Schema.list Schema.string) raw)
+  | None -> []
+
+/// A JSON string literal, escaped by the standard string codec.
+quote : String -> String
+let quote text =
+  match Codec.encode_result (Codec.json Schema.string) text with
+  | Ok value -> Json.stringify value
+  | Err _ -> "\"\""
+
+/// An object of arbitrary keys with raw value fragments. This is the single
+/// place dynamic objects (tool arguments, hook payload patches) are built.
+object_of_pairs : List (String, String) -> String
+let object_of_pairs pairs =
+  let body =
+    pairs
+    |> List.map (fun (key, raw) -> "\{quote key}:\{raw}")
+    |> String.join ","
+  "{\{body}}"
+
+/// The empty JSON object as inert data, for defaults.
+unknown_object : Unknown
+let unknown_object =
+  let assert Ok value = Json.parse "{}"
+  value
+
+/// A raw JSON fragment as inert data; invalid text becomes `{}`.
+json_value : String -> Unknown
+let json_value raw = json_value_or unknown_object raw
+
+/// A raw JSON fragment as inert data; invalid text becomes `fallback`.
+json_value_or : Unknown -> String -> Unknown
+let json_value_or fallback raw =
+  match Json.parse raw with
+  | Ok value -> value
+  | Err _ -> fallback
+
+/// The empty JSON array as inert data, for defaults.
+unknown_array : Unknown
+let unknown_array =
+  let assert Ok value = Json.parse "[]"
+  value

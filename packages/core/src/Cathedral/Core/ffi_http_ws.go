@@ -335,22 +335,3 @@ func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) fl
 	<-shutdownDone
 	return flickrt.Unit
 }
-
-// ffiJSONObject flattens a JSON object to [key, rawJson, …], sorted by key.
-// It is the one generic parse: field typing and defaults stay in Flick.
-func ffiJSONObject(_ *flickrt.Fiber, bodyVal flickrt.Value) flickrt.Value {
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(flickrt.AsString(bodyVal)), &object); err != nil {
-		return []flickrt.Value{}
-	}
-	keys := make([]string, 0, len(object))
-	for key := range object {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	out := make([]flickrt.Value, 0, len(keys)*2)
-	for _, key := range keys {
-		out = append(out, key, string(object[key]))
-	}
-	return out
-}

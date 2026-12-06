@@ -32,10 +32,7 @@ let target data provider model =
     (data.provider, if data.model != "" then data.model else last_model data.messages)
 
 session_status : String -> Int
-let session_status message =
-  match Http.classify_error message with
-  | Http.Not_found -> 404
-  | Http.Internal -> 500
+let session_status = Http.ffi_status
 
 target_provider : String -> Context.SessionContextData -> String
 let target_provider = (if String.trim _1 != "" then _1 else _2.provider)
@@ -44,10 +41,18 @@ target_model : String -> Context.SessionContextData -> String
 let target_model = (if String.trim _1 != "" then _1 else _2.model)
 
 compact_status : String -> Int
-let compact_status message =
-  match Http.classify_error message with
-  | Http.Not_found -> 404
-  | Http.Internal -> 409
+let compact_status message = if Http.ffi_status message == 404 then 404 else 409
+
+type alias CompactRequest = { provider : Option String; model : Option String }
+  deriving Schema
+
+compact_request_json : PureCodec Json CompactRequest
+let compact_request_json =
+  ignore_extra_fields
+    (codec CompactRequest.schema {
+      provider = optional_field "provider" String.json
+      model = optional_field "model" String.json
+    })
 
 handle_context :
   Ffi.Daemon -> Contract.HttpRequest -> String ->{Host.Environment} Option Contract.HttpResponse
@@ -153,17 +158,22 @@ handle_compact : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contra
 let handle_compact daemon request session_id =
   match request.method with
   | "POST" ->
-    let fields = Http.pairs (Ffi.json_object request.body)
-    let provider = Option.with_default "" (Http.field Schema.string "provider" fields)
-    let model = Option.with_default "" (Http.field Schema.string "model" fields)
-    let payload =
-      Hooks.object_json [
-        ("session_id", Hooks.quote session_id),
-        ("provider", Hooks.quote provider),
-        ("model", Hooks.quote model),
-        ("auto", Hooks.bool_json false),
-      ]
-    let hook = HookRuntime.run_event daemon "session_before_compact" "" session_id payload
+    let body = Http.decode_codec compact_request_json request.body
+    let provider = body |> Option.bind .provider |> Option.with_default ""
+    let model = body |> Option.bind .model |> Option.with_default ""
+    let payload : Hooks.CompactPayload = {
+      session_id = session_id
+      provider = provider
+      model = model
+      auto = false
+    }
+    let hook =
+      HookRuntime.run_event
+        daemon
+        "session_before_compact"
+        ""
+        session_id
+        (Http.encode_json Hooks.CompactPayload.schema payload)
     match hook.decision.action with
     | Contract.Block ->
       Http.error_response

@@ -42,7 +42,8 @@ suite "Cathedral.Core.PluginTools" {
     let def = List.head defs
     expect (def |> Option.map .plugin_id |> Option.with_default "") |> to.equal "proc"
     expect (def |> Option.map .name |> Option.with_default "") |> to.equal "look"
-    expect (def |> Option.map .effect |> Option.with_default "") |> to.equal "fs_read"
+    expect (def |> Option.map .effect |> Option.with_default Contract.FsRead)
+    |> to.equal Contract.FsRead
   }
 
   test "accepts the {tools:[...]} envelope" {

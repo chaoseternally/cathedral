@@ -18,7 +18,8 @@ module Cathedral.Core.PluginPolicy exposing (
 
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
-import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.Http as Http
+import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.Plugins as Plugins
 import Cathedral.Core.PluginPorts as PluginPorts
 import Cathedral.Core.PluginRuntime as PluginRuntime
@@ -33,7 +34,7 @@ type alias Request = {
   session_id : String
   is_subagent : Bool
   default_decision : String
-}
+} deriving Schema
 
 /// One `policy/decide` exchange. Tests substitute this with Layer.succeed.
 service PolicyProbe =
@@ -79,28 +80,20 @@ let with_decision request decision = {
 }
 
 request_json : Request -> String
-let request_json request =
-  Hooks.object_json [
-    ("tool", Hooks.quote request.tool),
-    ("effect", Hooks.quote request.effect),
-    ("arguments_json", Hooks.quote request.arguments_json),
-    ("session_id", Hooks.quote request.session_id),
-    ("is_subagent", Hooks.bool_json request.is_subagent),
-    ("default_decision", Hooks.quote request.default_decision),
-  ]
+let request_json = Http.encode_json Request.schema
 
 response_verdict : String -> Verdict
 let response_verdict raw =
-  let fields = Plugins.object_entries raw
+  let fields = JsonObject.fields raw
   if List.is_empty fields then
     ({ decision = Policy.Denied; reason = Some "invalid policy response" })
   else
-    match Plugins.string_field "decision" fields with
+    match JsonObject.string_field "decision" fields with
     | Some value ->
       if List.contains (String.trim value) ["allow", "ask", "deny"] then
         ({
           decision = decision_of value
-          reason = Plugins.string_field "reason" fields
+          reason = JsonObject.string_field "reason" fields
         })
       else
         ({ decision = Policy.Denied; reason = Some "invalid policy decision" })

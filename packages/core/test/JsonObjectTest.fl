@@ -1,0 +1,29 @@
+module JsonObjectTest
+
+import Codec
+import Json
+import Schema
+import Cathedral.Core.JsonObject as JsonObject
+import Test exposing (expect, to)
+
+encode : Unknown -> String
+let encode value =
+  match Codec.encode_result (Codec.json Schema.unknown) value with
+  | Ok json -> Json.stringify json
+  | Err _ -> "unencodable"
+
+suite "Cathedral.Core.JsonObject" {
+  test "invalid JSON falls back to the requested container" {
+    expect (encode (JsonObject.json_value "not json")) |> to.equal "{}"
+    expect (encode (JsonObject.json_value_or JsonObject.unknown_array "not json"))
+    |> to.equal "[]"
+  }
+
+  test "valid JSON is kept verbatim, including arrays and null" {
+    expect (encode (JsonObject.json_value_or JsonObject.unknown_array "[1,2]"))
+    |> to.equal "[1,2]"
+    expect (encode (JsonObject.json_value_or JsonObject.unknown_array "{\"a\":1}"))
+    |> to.equal "{\"a\":1}"
+    expect (encode (JsonObject.json_value "null")) |> to.equal "null"
+  }
+}

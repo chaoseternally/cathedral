@@ -19,6 +19,16 @@ type alias BranchBody = { session_id : String; active_head_id : String }
 type alias CancelBody = { session_id : String; cancelled : Bool }
   deriving Schema
 
+type alias BranchRequest = { head_id : Option String }
+  deriving Schema
+
+branch_request_json : PureCodec Json BranchRequest
+let branch_request_json =
+  ignore_extra_fields
+    (codec BranchRequest.schema {
+      head_id = optional_field "head_id" String.json
+    })
+
 handle_branches : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpResponse
 let handle_branches daemon _request session_id =
   match Ffi.get_session daemon session_id with
@@ -39,11 +49,10 @@ handle_branch : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.
 let handle_branch daemon request session_id =
   match request.method with
   | "POST" ->
-    if Http.valid request.body |> not then
-      Http.error_response 400 "invalid json"
-    else
-      let fields = Http.pairs (Ffi.json_object request.body)
-      let head_id = Option.with_default "" (Http.field Schema.string "head_id" fields)
+    match Http.decode_codec branch_request_json request.body with
+    | None -> Http.error_response 400 "invalid json"
+    | Some body ->
+      let head_id = Option.with_default "" body.head_id
       match Ffi.set_session_head daemon session_id head_id with
       | Err message -> Http.error_response 500 message
       | Ok _ ->

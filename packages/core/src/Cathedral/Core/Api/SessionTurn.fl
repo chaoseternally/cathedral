@@ -2,6 +2,7 @@
 /// compaction, the agent loop and persistence are Flick; Go provides transport.
 module Cathedral.Core.Api.SessionTurn exposing (handle)
 
+import Codec
 import Host
 import Schema
 import Cathedral.Contract as Contract
@@ -29,6 +30,43 @@ type alias TurnBody = {
 
 type alias AbortedBody = { session_id : String; cancelled : Bool }
   deriving Schema
+
+type alias StartHookPayload = {
+  session_id : String
+  workspace : String
+  provider : String
+  model : String
+  system_prompt : String
+  content : String
+} deriving Schema
+
+type alias TurnRequest = {
+  content : Option String
+  parent_id : Option String
+} deriving Schema
+
+turn_request_json : PureCodec Json TurnRequest
+let turn_request_json =
+  ignore_extra_fields
+    (codec TurnRequest.schema {
+      content = optional_field "content" String.json
+      parent_id = optional_field "parent_id" String.json
+    })
+
+type alias TooLargeBody = {
+  msg : String
+  forecast_tokens : Int
+  limit_tokens : Int
+  limit_source : String
+} deriving Schema
+
+too_large_json : PureCodec Json TooLargeBody
+let too_large_json = codec TooLargeBody.schema {
+  msg = field "error" String.json
+  forecast_tokens = field "forecast_tokens" Int.json
+  limit_tokens = field "limit_tokens" Int.json
+  limit_source = field "limit_source" String.json
+}
 
 type Prep = Ready Context.ContextSnapshot | TooLarge String Int Int String | Aborted | Failed String
 
@@ -95,14 +133,19 @@ type CompactDecision = CompactBlocked | CompactAllowed String
 
 compact_hook : PrepInput -> Bool ->{} CompactDecision
 let compact_hook input auto =
-  let payload =
-    Hooks.object_json [
-      ("session_id", Hooks.quote input.session_id),
-      ("provider", Hooks.quote input.provider),
-      ("model", Hooks.quote input.model),
-      ("auto", Hooks.bool_json auto),
-    ]
-  let hook = HookRuntime.run_event input.daemon "session_before_compact" "" input.session_id payload
+  let payload : Hooks.CompactPayload = {
+    session_id = input.session_id
+    provider = input.provider
+    model = input.model
+    auto = auto
+  }
+  let hook =
+    HookRuntime.run_event
+      input.daemon
+      "session_before_compact"
+      ""
+      input.session_id
+      (Http.encode_json Hooks.CompactPayload.schema payload)
   match hook.decision.action with
   | Contract.Block -> CompactBlocked
   | _ -> CompactAllowed (Hooks.payload_text "custom_instructions" hook.payload)
@@ -216,13 +259,14 @@ let prepare input =
 
 too_large_response : String -> Int -> Int -> String -> Option Contract.HttpResponse
 let too_large_response message forecast limit source =
-  Some
+  Http.json_response
+    413
+    (Codec.to_schema too_large_json)
     ({
-      status = 413
-      content_type = "application/json; charset=utf-8"
-      cache_control = ""
-      body =
-        "{\"error\":\{Http.json_string message},\"forecast_tokens\":\{forecast},\"limit_tokens\":\{limit},\"limit_source\":\{Http.json_string source}}"
+      msg = message
+      forecast_tokens = forecast
+      limit_tokens = limit
+      limit_source = source
     })
 
 slash_acc : String -> AgentRun.Acc
@@ -283,15 +327,15 @@ let emit_turn_end env content cancelled acc =
       "turn_end"
       ""
       env.session.id
-      (Hooks.object_json [
-        ("session_id", Hooks.quote env.session.id),
-        ("workspace", Hooks.quote (HookRuntime.session_workspace env.daemon env.session.id)),
-        ("provider", Hooks.quote env.provider),
-        ("model", Hooks.quote env.model),
-        ("cancelled", Hooks.bool_json cancelled),
-        ("assistant_content", Hooks.quote content),
-        ("tool_calls_count", Hooks.int_json (List.length acc.logs)),
-      ])
+      (Http.encode_json Hooks.TurnEndPayload.schema {
+        session_id = env.session.id
+        workspace = HookRuntime.session_workspace env.daemon env.session.id
+        provider = env.provider
+        model = env.model
+        cancelled = cancelled
+        assistant_content = content
+        tool_calls_count = List.length acc.logs
+      })
   ()
 
 finish_turn :
@@ -452,13 +496,15 @@ let drop_compacted daemon session_id history =
   match Ffi.session_compactions daemon session_id with
   | Err _ -> history
   | Ok compactions ->
-    let pick =
+    let dropped =
       Context.latest_compaction_pick
         ({
           chain = List.map .id history
           covered = List.map .covered_through_id compactions
         })
-    List.drop pick.count history
+      |> Option.map .count
+      |> Option.with_default 0
+    List.drop dropped history
 
 insert_and_run : StartInput ->{Host.Environment} Option Contract.HttpResponse
 let insert_and_run input =
@@ -564,14 +610,14 @@ let start daemon session info content parent_id =
       "before_agent_start"
       ""
       session.id
-      (Hooks.object_json [
-        ("session_id", Hooks.quote session.id),
-        ("workspace", Hooks.quote (HookRuntime.session_workspace daemon session.id)),
-        ("provider", Hooks.quote session.provider),
-        ("model", Hooks.quote session.model),
-        ("system_prompt", Hooks.quote system_prompt),
-        ("content", Hooks.quote content),
-      ])
+      (Http.encode_json StartHookPayload.schema {
+        session_id = session.id
+        workspace = HookRuntime.session_workspace daemon session.id
+        provider = session.provider
+        model = session.model
+        system_prompt = system_prompt
+        content = content
+      })
   match hook.decision.action with
   | Contract.Block ->
     Http.error_response 403 (Option.with_default "blocked by hook" hook.decision.reason)
@@ -587,12 +633,11 @@ handle :
 let handle daemon request session_id =
   match request.method with
   | "POST" ->
-    if Http.valid request.body |> not then
-      Http.error_response 400 "content is required"
-    else
-      let fields = Http.pairs (Ffi.json_object request.body)
-      let content = Option.with_default "" (Http.field Schema.string "content" fields)
-      let parent_id = Option.with_default "" (Http.field Schema.string "parent_id" fields)
+    match Http.decode_codec turn_request_json request.body with
+    | None -> Http.error_response 400 "content is required"
+    | Some body ->
+      let content = Option.with_default "" body.content
+      let parent_id = Option.with_default "" body.parent_id
       if String.trim content == "" then
         Http.error_response 400 "content is required"
       else
@@ -619,8 +664,6 @@ let with_session daemon session content parent_id =
       found = info.found
       context_limit = info.context_limit
     }
-    let problem = Router.validate_model check
-    if problem != "" then
-      Http.error_response 400 "Модель недоступна: \{problem}"
-    else
-      start daemon session info content parent_id
+    match Router.validate_model check with
+    | Err problem -> Http.error_response 400 "Модель недоступна: \{problem}"
+    | Ok _ -> start daemon session info content parent_id

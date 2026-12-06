@@ -14,6 +14,16 @@ type alias ForkBody = {
   messages : List Ffi.MessageData
 } deriving Schema
 
+type alias ForkRequest = { message_id : Option String }
+  deriving Schema
+
+fork_request_json : PureCodec Json ForkRequest
+let fork_request_json =
+  ignore_extra_fields
+    (codec ForkRequest.schema {
+      message_id = optional_field "message_id" String.json
+    })
+
 find_mapped : String -> List (String, String) -> String
 let find_mapped old_id ids =
   match List.find (fun (old, _) -> old == old_id) ids with
@@ -34,10 +44,10 @@ let fork_compaction forked chain compactions ids now =
         chain = List.map .id chain
         covered = List.map .covered_through_id compactions
       })
-  if pick.count <= 0 then
-    None
-  else
-    match List.get pick.index compactions with
+  match pick with
+  | None -> None
+  | Some picked ->
+    match List.get picked.index compactions with
     | None -> None
     | Some previous ->
       let covered = find_mapped previous.covered_through_id ids
@@ -95,12 +105,10 @@ handle : Ffi.Daemon -> Contract.HttpRequest -> String -> Option Contract.HttpRes
 let handle daemon request session_id =
   match request.method with
   | "POST" ->
-    if Http.valid request.body |> not then
-      Http.error_response 400 "invalid json"
-    else
-      let fields = Http.pairs (Ffi.json_object request.body)
-      let message_id =
-        String.trim (Option.with_default "" (Http.field Schema.string "message_id" fields))
+    match Http.decode_codec fork_request_json request.body with
+    | None -> Http.error_response 400 "invalid json"
+    | Some body ->
+      let message_id = String.trim (Option.with_default "" body.message_id)
       if message_id == "" then
         Http.error_response 400 "message_id is required"
       else
