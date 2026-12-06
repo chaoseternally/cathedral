@@ -6,11 +6,11 @@
         "rust-overlay": "rust-overlay"
       },
       "locked": {
-        "lastModified": 1796330849,
-        "narHash": "sha256-mGfORAcZTE+oMF/lplsv9QsTN7Ma1Te/kLgePY0HXgI=",
+        "lastModified": 1796577737,
+        "narHash": "sha256-IiIGS08KLWNuIWD+GqW2K7YfEGwdXIStjx1lLV6px6A=",
         "ref": "refs/heads/main",
-        "rev": "543296303ecf2bbc3e4b13c34e1e3c5e587f1b81",
-        "revCount": 2267,
+        "rev": "a60148be2dda663c5ce12210803d8056c0f0a08c",
+        "revCount": 2325,
         "type": "git",
         "url": "file:///home/chaos/gits/flick-lang"
       },
