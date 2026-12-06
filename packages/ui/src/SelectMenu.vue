@@ -19,8 +19,6 @@ const props = withDefaults(
   searchPlaceholder?: string;
   searchable?: boolean;
   compact?: boolean;
-  /** Overrides the selected option's hint in the closed trigger. */
-  triggerHint?: string;
 }>(),
 {
   placeholder: 'Выберите',
@@ -29,7 +27,6 @@ const props = withDefaults(
   searchPlaceholder: 'Поиск…',
   searchable: false,
   compact: false,
-  triggerHint: '',
 },
 );
 
@@ -48,7 +45,6 @@ let outsideHandler: ((event: PointerEvent) => void) | null = null;
 
 const showSearch = computed(() => props.searchable || props.options.length > 8);
 const selected = computed(() => props.options.find((option) => option.value === model.value) || null);
-const hint = computed(() => props.triggerHint || selected.value?.hint || '');
 const filtered = computed(() => filterSelectOptions(props.options, query.value));
 
 interface OptionGroup {
@@ -218,12 +214,12 @@ onBeforeUnmount(removeOutside);
       aria-haspopup="listbox"
       :aria-expanded="open"
       :disabled="disabled"
-      :title="title || hint || ''"
+      :title="title || selected?.hint || ''"
       @click="toggle"
       @keydown="onTriggerKey"
     >
       <span class="cm-label">{{ selected ? selected.label : placeholder }}</span>
-      <span v-if="hint" class="cm-hint">{{ hint }}</span>
+      <span v-if="selected?.hint" class="cm-hint">{{ selected.hint }}</span>
       <span class="cm-caret" aria-hidden="true">▾</span>
     </button>
     <Teleport to="body">
@@ -234,7 +230,6 @@ onBeforeUnmount(removeOutside);
         :style="panelStyle"
         @keydown.esc.prevent="close"
       >
-        <slot name="header" />
         <input
           v-if="showSearch"
           ref="searchEl"

@@ -34,6 +34,9 @@ const currentModel = computed(() => {
 const thinkingModes = computed(() =>
   Array.isArray(currentModel.value?.thinking_modes) ? (currentModel.value?.thinking_modes as string[]) : [],
 );
+const thinkingOptions = computed<SelectOption[]>(() =>
+  thinkingModes.value.map((mode) => ({ value: mode, label: mode })),
+);
 
 const thinkingValue = computed(() => {
   const selected = session.value;
@@ -285,36 +288,28 @@ function openContext() {
           Compact
         </CatButton>
         <span class="composer-spacer" />
-        <SelectMenu
-          class="composer-model"
-          :model-value="selectedModelValue"
-          :options="modelOptions"
-          :disabled="!modelOptions.length"
-          placeholder="Модель"
-          title="Модель и режим thinking чата"
-          search-placeholder="Поиск по модели или провайдеру…"
-          :trigger-hint="thinkingValue"
-          @update:model-value="pickModel"
-        >
-          <template v-if="thinkingModes.length" #header>
-            <div class="cm-header composer-thinking">
-              <span class="cm-header-label">Thinking</span>
-              <div class="composer-thinking-modes" role="radiogroup" aria-label="Режим thinking">
-                <button
-                  v-for="mode in thinkingModes"
-                  :key="mode"
-                  type="button"
-                  class="composer-thinking-mode"
-                  :class="{ active: mode === thinkingValue }"
-                  :aria-pressed="mode === thinkingValue"
-                  @click="pickThinking(mode)"
-                >
-                  {{ mode }}
-                </button>
-              </div>
-            </div>
-          </template>
-        </SelectMenu>
+        <span class="composer-pick">
+          <SelectMenu
+            class="composer-model"
+            :model-value="selectedModelValue"
+            :options="modelOptions"
+            :disabled="!modelOptions.length"
+            placeholder="Модель"
+            title="Модель чата"
+            search-placeholder="Поиск по модели или провайдеру…"
+            @update:model-value="pickModel"
+          />
+          <SelectMenu
+            v-if="thinkingModes.length"
+            class="composer-thinking"
+            compact
+            :model-value="thinkingValue"
+            :options="thinkingOptions"
+            placeholder="thinking"
+            title="Режим thinking"
+            @update:model-value="pickThinking"
+          />
+        </span>
         <button
           type="button"
           class="ctx-btn mono"
