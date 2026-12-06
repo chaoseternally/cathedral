@@ -8,6 +8,8 @@ import Host
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Server as Server
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Schema as Schema
 
 read_env : String -> String ->{Host.Environment} String
 let read_env key fallback =
@@ -28,11 +30,15 @@ let main () =
   let workspace = read_env "CATHEDRAL_WORKSPACE" "."
   let fake_llm = read_env "CATHEDRAL_FAKE_LLM" "0" == "1"
   let store = Ffi.open_store db_path
+  let _ =
+    match provide (Db.live store) { Schema.migrate () } with
+    | Ok _ -> ()
+    | Err message -> Ffi.fatal "cathedral schema init failed: \{message}"
   let daemon = Ffi.create_daemon store static_dir workspace fake_llm
   let _ = Ffi.load_crons daemon
   let _ = Ffi.warm_models daemon
   let router = Server.handle_http daemon _
-  let _ = provide (AppLayer.live daemon) { Ffi.serve daemon port router }
+  let _ = provide (AppLayer.live store daemon) { Ffi.serve daemon port router }
   let _ = Ffi.close_acp daemon
   let _ = Ffi.stop_terminals daemon
   ()

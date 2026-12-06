@@ -1,0 +1,53 @@
+/// User-defined role rows. Validation and id/default rules stay in
+/// `Cathedral.Core.Roles`; this module only maps SQL.
+module Cathedral.Core.Storage.Roles exposing (list, upsert, delete)
+
+import Schema
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Storage.Db as Db
+
+overrides_schema : Schema (List Ffi.RolePolicyOverride)
+let overrides_schema = Schema.list Ffi.RolePolicyOverride.schema
+
+decode_overrides : String -> List Ffi.RolePolicyOverride
+let decode_overrides raw = Http.decode overrides_schema raw |> Option.with_default []
+
+encode_overrides : List Ffi.RolePolicyOverride -> String
+let encode_overrides = Http.encode_json overrides_schema
+
+role_of : List (Option String) -> Ffi.RoleData
+let role_of row = {
+  id = Db.cell 0 row
+  name = Db.cell 1 row
+  provider = Db.cell 2 row
+  model = Db.cell 3 row
+  thinking = Db.cell 4 row
+  policy_overrides = decode_overrides (Db.cell 5 row)
+}
+
+role_columns : String
+let role_columns = "SELECT id, name, provider, model, thinking, policy_overrides_json FROM roles"
+
+list : Unit ->{Db.Db} Result String (List Ffi.RoleData)
+let list () =
+  Db.Db.query "\{role_columns} ORDER BY created_at ASC" []
+  |> Result.map (List.map role_of _.rows)
+
+upsert : Ffi.RoleData ->{Db.Db} Result String Unit
+let upsert role =
+  Db.Db.exec
+    "INSERT INTO roles(id, name, provider, model, thinking, policy_overrides_json, created_at) VALUES(?,?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(id) DO UPDATE SET name=excluded.name, provider=excluded.provider, model=excluded.model, thinking=excluded.thinking, policy_overrides_json=excluded.policy_overrides_json"
+    [
+      Db.SqlText role.id,
+      Db.SqlText role.name,
+      Db.SqlText role.provider,
+      Db.SqlText role.model,
+      Db.SqlText role.thinking,
+      Db.SqlText (encode_overrides role.policy_overrides),
+    ]
+  |> Result.map (fun _ -> ())
+
+delete : String ->{Db.Db} Result String Unit
+let delete id =
+  Db.Db.exec "DELETE FROM roles WHERE id = ?" [Db.SqlText id] |> Result.map (fun _ -> ())

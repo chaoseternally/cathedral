@@ -1,0 +1,141 @@
+module StorageTest
+
+import Cathedral.Core.Config as Config
+import Cathedral.Core.Roles as Roles
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Hooks as HookStore
+import Cathedral.Core.Storage.Plugins as PluginStore
+import Cathedral.Core.Storage.Roles as RoleStore
+import Cathedral.Core.Storage.Settings as SettingsStore
+import Test exposing (expect, to)
+
+empty_db :
+  {
+    query : String -> List Db.SqlParam ->{} Result String Db.Rows
+    exec : String -> List Db.SqlParam ->{} Result String Int
+    exec_batch : List Db.Statement ->{} Result String Int
+  }
+let empty_db = {
+  query = fun _ _ -> Ok ({ columns = []; rows = [] })
+  exec = fun _ _ -> Ok 0
+  exec_batch = fun _ -> Ok 0
+}
+
+rows_db :
+  List (List (Option String)) ->
+  {
+    query : String -> List Db.SqlParam ->{} Result String Db.Rows
+    exec : String -> List Db.SqlParam ->{} Result String Int
+    exec_batch : List Db.Statement ->{} Result String Int
+  }
+let rows_db rows = {
+  query = fun _ _ -> Ok ({ columns = []; rows = rows })
+  exec = fun _ _ -> Ok 1
+  exec_batch = fun _ -> Ok 1
+}
+
+test_secret_box :
+  {
+    seal : String ->{} Result String String
+    unseal : String ->{} Result String String
+  }
+let test_secret_box = {
+  seal = (Ok "sealed:\{_}")
+  unseal = (Ok "opened:\{_}")
+}
+
+suite "Cathedral.Core.Storage" {
+  test "roles rows map into RoleData and policy overrides" {
+    let db =
+      rows_db [
+        [
+          Some "role_1",
+          Some "Plan",
+          Some "opencode-go",
+          Some "model-a",
+          Some "high",
+          Some "[{\"effect\":\"fs_write\",\"level\":\"deny\"}]",
+        ],
+      ]
+    let outcome = provide (Layer.succeed Db.Db db) { RoleStore.list () }
+    match outcome with
+    | Err message -> expect message |> to.equal "unexpected error"
+    | Ok loaded ->
+      expect (List.map .id loaded) |> to.equal ["role_1"]
+      expect (List.map .model loaded) |> to.equal ["model-a"]
+      expect (List.map (List.map .effect _.policy_overrides) loaded)
+      |> to.equal [["fs_write"]]
+  }
+
+  test "a malformed policy override column is an empty list" {
+    let db =
+      rows_db [
+        [Some "role_1", Some "Plan", Some "provider", Some "model", Some "", Some "not json"],
+      ]
+    let outcome = provide (Layer.succeed Db.Db db) { RoleStore.list () }
+    expect (Result.map (List.all (List.is_empty _.policy_overrides) _) outcome)
+    |> to.equal (Ok true)
+  }
+
+  test "hook log rows keep duration and exit code" {
+    let db =
+      rows_db [
+        [
+          Some "hlog_1",
+          Some "hook_1",
+          Some "Guard",
+          Some "tool_call",
+          Some "shell",
+          Some "block",
+          Some "42",
+          Some "2",
+          Some "denied",
+          Some "2026-01-01T00:00:00Z",
+        ],
+      ]
+    let outcome = provide (Layer.succeed Db.Db db) { HookStore.list_logs 10 }
+    match outcome with
+    | Err message -> expect message |> to.equal "unexpected error"
+    | Ok logs ->
+      expect (List.map .duration_ms logs) |> to.equal [42]
+      expect (List.map .exit_code logs) |> to.equal [2]
+  }
+
+  test "a secret setting is unsealed and a public one is not" {
+    let secret_db = rows_db [[Some "enc1:cipher"]]
+    let public_db = rows_db [[Some "plain"]]
+    let layer db = Layer.merge (Layer.succeed Db.Db db) (Layer.succeed Db.SecretBox test_secret_box)
+    let secret = provide (layer secret_db) { SettingsStore.get "opencode_go_api_key" }
+    let public = provide (layer public_db) { SettingsStore.get "theme" }
+    expect secret |> to.equal (Ok (Some "opened:enc1:cipher"))
+    expect public |> to.equal (Ok (Some "plain"))
+  }
+
+  test "plugin kv validation runs before any query" {
+    let outcome = provide (Layer.succeed Db.Db empty_db) { PluginStore.kv_get "Bad Id" "key" }
+    expect outcome |> to.equal (Err "invalid plugin id")
+  }
+
+  test "terminal_config is classified as secret, case-insensitively" {
+    expect (Config.is_secret_key "terminal_config") |> to.equal true
+    expect (Config.is_secret_key "OPENCODE_GO_API_KEY") |> to.equal true
+    expect (Config.is_secret_key "theme") |> to.equal false
+  }
+
+  test "role store service maps rows through the same storage" {
+    let db = rows_db [[Some "role_9", Some "Plan", Some "p", Some "m", Some "", Some "[]"]]
+    let store : {
+      list : Unit ->{Db.Db} Result String (List Roles.RoleData)
+      upsert : Roles.RoleData ->{Db.Db} Result String Unit
+      delete : String ->{Db.Db} Result String Unit
+    } = {
+      list = fun () -> RoleStore.list ()
+      upsert = RoleStore.upsert
+      delete = RoleStore.delete
+    }
+    let outcome = provide (Layer.merge
+      (Layer.succeed Db.Db db)
+      (Layer.succeed Roles.RoleStore store)) { Roles.RoleStore.list () }
+    expect (Result.map (List.map .id) outcome) |> to.equal (Ok ["role_9"])
+  }
+}

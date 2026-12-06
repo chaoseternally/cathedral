@@ -5,8 +5,10 @@ import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Mcp as McpStore
 
-type alias McpBody = { servers : List Ffi.McpData }
+type alias McpBody = { servers : List McpStore.McpData }
   deriving Schema
 
 type alias ProbeBody = { server : String; raw : String }
@@ -31,18 +33,18 @@ let mcp_request_json =
       url = optional_field "url" String.json
     })
 
-handle : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
+handle : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
 let handle daemon request =
   match request.method with
   | "GET" ->
-    match Ffi.list_mcp daemon with
+    match McpStore.list () with
     | Err message -> Http.error_response 500 message
     | Ok servers -> Http.json_response 200 McpBody.schema ({ servers = servers })
   | "POST" -> create daemon request
   | _ -> Http.method_not_allowed
 
-create : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
-let create daemon request =
+create : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
+let create _daemon request =
   match Http.decode_codec mcp_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
   | Some body ->
@@ -59,28 +61,28 @@ let create daemon request =
           args = Option.with_default [] body.args
           url = Option.with_default "" body.url
         })
-      match Ffi.upsert_mcp daemon record with
+      match McpStore.upsert record with
       | Err message -> Http.error_response 500 message
-      | Ok _ -> Http.json_response 201 Ffi.McpData.schema record
+      | Ok _ -> Http.json_response 201 McpStore.McpData.schema record
 
-handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
-let handle_by_id daemon request id =
+handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_by_id _daemon request id =
   match request.method with
   | "DELETE" ->
-    match Ffi.delete_mcp daemon id with
+    match McpStore.delete id with
     | Err message -> Http.error_response 500 message
     | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = id })
   | _ -> Http.method_not_allowed
 
-handle_tools : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+handle_tools : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
 let handle_tools daemon request id =
   match request.method with
   | "POST" -> probe daemon id
   | _ -> Http.method_not_allowed
 
-probe : Ffi.Daemon -> String ->{} Option Contract.HttpResponse
-let probe daemon id =
-  match Ffi.list_mcp daemon with
+probe : Ffi.Daemon -> String ->{Db.Db} Option Contract.HttpResponse
+let probe _daemon id =
+  match McpStore.list () with
   | Err message -> Http.error_response 500 message
   | Ok servers ->
     match List.find (_1.id == id && _1.command != "") servers with

@@ -1,0 +1,56 @@
+/// MCP server rows. The `tools/list` probe stays a transport primitive; this
+/// module owns only the CRUD SQL.
+module Cathedral.Core.Storage.Mcp exposing (McpData, list, upsert, delete)
+
+import Codec
+import Schema
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Storage.Db as Db
+
+type alias McpData = {
+  id : String
+  name : String
+  command : String
+  args : List String
+  url : String
+} deriving Schema
+
+args_schema : Schema (List String)
+let args_schema = Schema.list Schema.string
+
+decode_args : String -> List String
+let decode_args raw = Http.decode args_schema raw |> Option.with_default []
+
+encode_args : List String -> String
+let encode_args = Http.encode_json args_schema
+
+record_of : List (Option String) -> McpData
+let record_of row = {
+  id = Db.cell 0 row
+  name = Db.cell 1 row
+  command = Db.cell 2 row
+  args = decode_args (Db.cell 3 row)
+  url = Db.cell 4 row
+}
+
+list : Unit ->{Db.Db} Result String (List McpData)
+let list () =
+  Db.Db.query "SELECT id, name, command, args_json, url FROM mcp_servers ORDER BY created_at ASC" []
+  |> Result.map (List.map record_of _.rows)
+
+upsert : McpData ->{Db.Db} Result String Unit
+let upsert server =
+  Db.Db.exec
+    "INSERT INTO mcp_servers(id, name, command, args_json, url, created_at) VALUES(?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(id) DO UPDATE SET name=excluded.name, command=excluded.command, args_json=excluded.args_json, url=excluded.url"
+    [
+      Db.SqlText server.id,
+      Db.SqlText server.name,
+      Db.SqlText server.command,
+      Db.SqlText (encode_args server.args),
+      Db.SqlText server.url,
+    ]
+  |> Result.map (fun _ -> ())
+
+delete : String ->{Db.Db} Result String Unit
+let delete id =
+  Db.Db.exec "DELETE FROM mcp_servers WHERE id = ?" [Db.SqlText id] |> Result.map (fun _ -> ())

@@ -7,6 +7,8 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.Context as Context
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Settings as SettingsStore
 
 /// The wire shape of the config response; the domain record keeps its own
 /// labels, so JSON keys stay stable regardless of internal naming.
@@ -30,15 +32,15 @@ let to_body config =
     env_override = config.env_override
   })
 
-load_config : Ffi.Daemon ->{Host.Environment} Context.ContextConfig
-let load_config daemon =
+load_config : Ffi.Daemon ->{Db.Db, Db.SecretBox, Host.Environment} Context.ContextConfig
+let load_config _daemon =
   Context.context_config
     ({
-      setting_limit = Ffi.get_setting daemon "context_limit_tokens"
-      setting_ratio = Ffi.get_setting daemon "autocompact_ratio"
-      setting_enabled = Ffi.get_setting daemon "autocompact_enabled"
-      setting_keep = Ffi.get_setting daemon "compaction_keep_messages"
-      setting_reserve = Ffi.get_setting daemon "compaction_reserve_tokens"
+      setting_limit = SettingsStore.get_option "context_limit_tokens"
+      setting_ratio = SettingsStore.get_option "autocompact_ratio"
+      setting_enabled = SettingsStore.get_option "autocompact_enabled"
+      setting_keep = SettingsStore.get_option "compaction_keep_messages"
+      setting_reserve = SettingsStore.get_option "compaction_reserve_tokens"
       env_limit = Host.Environment.env "CATHEDRAL_CONTEXT_LIMIT"
       env_ratio = Host.Environment.env "CATHEDRAL_AUTOCOMPACT_RATIO"
       env_enabled = Host.Environment.env "CATHEDRAL_AUTOCOMPACT_ENABLED"
@@ -76,14 +78,17 @@ let decode_request body =
     reserve_tokens = request.reserve_tokens
   })
 
-save_settings : Ffi.Daemon -> List (String, String) ->{} Result String Unit
-let save_settings daemon settings =
+save_settings : Ffi.Daemon -> List (String, String) ->{Db.Db, Db.SecretBox} Result String Unit
+let save_settings _daemon settings =
   settings
-  |> List.map_effect (fun (key, value) -> Ffi.set_setting daemon key value)
+  |> List.map_effect (fun (key, value) -> SettingsStore.set key value)
   |> Result.all
   |> Result.map (fun _ -> ())
 
-handle : Ffi.Daemon -> Contract.HttpRequest ->{Host.Environment} Option Contract.HttpResponse
+handle :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Db.Db, Db.SecretBox, Host.Environment}
+  Option Contract.HttpResponse
 let handle daemon request =
   match request.method with
   | "GET" -> Http.json_response 200 ConfigBody.schema (to_body (load_config daemon))
@@ -92,7 +97,10 @@ let handle daemon request =
   | "PUT" -> handle_save daemon request
   | _ -> Http.method_not_allowed
 
-handle_save : Ffi.Daemon -> Contract.HttpRequest ->{Host.Environment} Option Contract.HttpResponse
+handle_save :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Db.Db, Db.SecretBox, Host.Environment}
+  Option Contract.HttpResponse
 let handle_save daemon request =
   match decode_request request.body with
   | None -> Http.error_response 400 "invalid json"

@@ -1,0 +1,55 @@
+/// The SQLite schema, in Flick: the idempotent `CREATE` block plus the
+/// seamless `ALTER` migrations that old databases need. Column names, types,
+/// defaults and indexes match the Go schema exactly.
+module Cathedral.Core.Storage.Schema exposing (..)
+
+import Cathedral.Core.Storage.Db as Db
+
+ddl : List String
+let ddl = [
+  "CREATE TABLE IF NOT EXISTS roles ( id TEXT PRIMARY KEY, name TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, system_prompt TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', policy_overrides_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL )",
+  "CREATE TABLE IF NOT EXISTS sessions ( id TEXT PRIMARY KEY, workspace TEXT NOT NULL, title TEXT NOT NULL, role_snapshot_json TEXT NOT NULL DEFAULT '', active_head_id TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL )",
+  "CREATE TABLE IF NOT EXISTS messages ( id TEXT PRIMARY KEY, session_id TEXT NOT NULL, parent_id TEXT NOT NULL DEFAULT '', author TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', content TEXT NOT NULL, tool_calls_json TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE )",
+  "CREATE TABLE IF NOT EXISTS settings ( key TEXT PRIMARY KEY, value TEXT NOT NULL )",
+  "CREATE TABLE IF NOT EXISTS crons ( id TEXT PRIMARY KEY, name TEXT NOT NULL, schedule TEXT NOT NULL, prompt TEXT NOT NULL, role_id TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, last_run_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL )",
+  "CREATE TABLE IF NOT EXISTS jobs ( id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, session_id TEXT NOT NULL DEFAULT '', output TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL )",
+  "CREATE TABLE IF NOT EXISTS subagent_tasks ( id TEXT PRIMARY KEY, session_id TEXT NOT NULL, role_snapshot_json TEXT NOT NULL, prompt TEXT NOT NULL, status TEXT NOT NULL, result_text TEXT NOT NULL DEFAULT '', error_text TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, finished_at TEXT NOT NULL DEFAULT '', delivered INTEGER NOT NULL DEFAULT 0, notification_pending INTEGER NOT NULL DEFAULT 0 )",
+  "CREATE INDEX IF NOT EXISTS idx_subagent_session ON subagent_tasks(session_id, created_at)",
+  "CREATE TABLE IF NOT EXISTS mcp_servers ( id TEXT PRIMARY KEY, name TEXT NOT NULL, command TEXT NOT NULL DEFAULT '', args_json TEXT NOT NULL DEFAULT '[]', url TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL )",
+  "CREATE TABLE IF NOT EXISTS tool_logs ( id TEXT PRIMARY KEY, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, effect_kind TEXT NOT NULL, detail TEXT NOT NULL, output TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL )",
+  "CREATE TABLE IF NOT EXISTS session_compactions ( id TEXT PRIMARY KEY, session_id TEXT NOT NULL, covered_through_id TEXT NOT NULL, summary TEXT NOT NULL, created_at TEXT NOT NULL, FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE )",
+  "CREATE INDEX IF NOT EXISTS idx_session_compactions_session ON session_compactions(session_id, created_at)",
+  "CREATE TABLE IF NOT EXISTS session_usage ( session_id TEXT PRIMARY KEY, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, model TEXT NOT NULL DEFAULT '', measured_at TEXT NOT NULL DEFAULT '', FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE )",
+  "CREATE TABLE IF NOT EXISTS hooks ( id TEXT PRIMARY KEY, name TEXT NOT NULL, event TEXT NOT NULL, match_tool_json TEXT NOT NULL DEFAULT '[]', command_json TEXT NOT NULL, timeout_ms INTEGER NOT NULL DEFAULT 5000, fail_policy TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, priority INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL )",
+  "CREATE INDEX IF NOT EXISTS idx_hooks_event ON hooks(event, priority DESC)",
+  "CREATE TABLE IF NOT EXISTS hook_logs ( id TEXT PRIMARY KEY, hook_id TEXT NOT NULL, hook_name TEXT NOT NULL, event TEXT NOT NULL, tool TEXT NOT NULL DEFAULT '', action TEXT NOT NULL, duration_ms INTEGER NOT NULL DEFAULT 0, exit_code INTEGER NOT NULL DEFAULT 0, error_text TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL )",
+  "CREATE INDEX IF NOT EXISTS idx_hook_logs_created ON hook_logs(created_at DESC)",
+  "CREATE TABLE IF NOT EXISTS plugin_states ( plugin_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL )",
+  "CREATE TABLE IF NOT EXISTS plugin_kv ( plugin_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (plugin_id, key) )",
+  "CREATE INDEX IF NOT EXISTS idx_plugin_kv_plugin ON plugin_kv(plugin_id, key)",
+  "CREATE TABLE IF NOT EXISTS projects ( id TEXT PRIMARY KEY, name TEXT NOT NULL, root_path TEXT NOT NULL UNIQUE, layout_json TEXT NOT NULL DEFAULT '', last_opened_at TEXT NOT NULL )",
+  "CREATE INDEX IF NOT EXISTS idx_projects_last_opened ON projects(last_opened_at DESC)",
+]
+
+/// Old databases lack these columns. Each `ALTER` runs on its own because a
+/// column that already exists is the expected, ignorable outcome.
+migrations : List String
+let migrations = [
+  "ALTER TABLE messages ADD COLUMN thinking TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE messages ADD COLUMN tool_calls_json TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE sessions ADD COLUMN acp_session_id TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE sessions ADD COLUMN provider TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE sessions ADD COLUMN model TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE sessions ADD COLUMN thinking_by_model_json TEXT NOT NULL DEFAULT '{}'",
+  "ALTER TABLE sessions ADD COLUMN acp_synced_head_id TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE roles ADD COLUMN thinking TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE roles ADD COLUMN policy_overrides_json TEXT NOT NULL DEFAULT '[]'",
+]
+
+migrate : Unit ->{Db.Db} Result String Unit
+let migrate () =
+  match Db.Db.exec_batch (List.map Db.statement ddl) with
+  | Err message -> Err message
+  | Ok _ ->
+    let _ = List.map_effect (fun sql -> Db.Db.exec sql [] |> Result.with_default 0) migrations
+    Ok ()

@@ -1,0 +1,196 @@
+/// Hook rows and the hook journal. Rule matching/interpretation stay in
+/// `Cathedral.Core.Hooks`; `.cathedral/hooks.json` is read with the thin file
+/// primitive and parsed here, with the documented defaults.
+module Cathedral.Core.Storage.Hooks exposing (..)
+
+import Codec
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Storage.Db as Db
+
+hook_file_path : String -> String
+let hook_file_path workspace =
+  let root = String.trim workspace
+  if root == "" then ".cathedral/hooks.json" else Ffi.normalize_path "\{root}/.cathedral/hooks.json"
+
+type alias ProjectHook = {
+  id : Option String
+  name : Option String
+  event : Option String
+  match_tool : Option (List String)
+  command : Option (List String)
+  timeout_ms : Option Int
+  fail_policy : Option String
+  enabled : Option Bool
+  priority : Option Int
+} deriving Schema
+
+type alias ProjectHookFile = { hooks : Option (List ProjectHook) }
+  deriving Schema
+
+project_hook_codec : PureCodec Json ProjectHook
+let project_hook_codec =
+  ignore_extra_fields
+    (codec ProjectHook.schema {
+      id = optional_field "id" String.json
+      name = optional_field "name" String.json
+      event = optional_field "event" String.json
+      match_tool = optional_field "match_tool" (Codec.list String.json)
+      command = optional_field "command" (Codec.list String.json)
+      timeout_ms = optional_field "timeout_ms" Int.json
+      fail_policy = optional_field "fail_policy" String.json
+      enabled = optional_field "enabled" Codec.bool
+      priority = optional_field "priority" Int.json
+    })
+
+project_file_codec : PureCodec Json ProjectHookFile
+let project_file_codec =
+  ignore_extra_fields
+    (codec ProjectHookFile.schema {
+      hooks = on_missing
+        (fun () -> None)
+        (field "hooks" (option_as_nullish (Codec.list (ignore_extra_fields project_hook_codec))))
+    })
+
+project_id_of : ProjectHook -> String
+let project_id_of hook =
+  match hook.id with
+  | Some value ->
+    let trimmed = String.trim value
+    if trimmed == "" then "proj:\{Option.with_default "" hook.name}" else trimmed
+  | None -> "proj:\{Option.with_default "" hook.name}"
+
+project_policy : ProjectHook -> String
+let project_policy hook =
+  match hook.fail_policy with
+  | Some policy -> String.trim policy
+  | None -> if Option.with_default "" hook.event == "tool_call" then "closed" else "open"
+
+project_rule : ProjectHook -> Contract.HookRule
+let project_rule hook = {
+  id = project_id_of hook
+  name = Option.with_default "" hook.name
+  event = Option.with_default "" hook.event
+  match_tool = Option.with_default [] hook.match_tool
+  command = Option.with_default [] hook.command
+  timeout_ms = Option.with_default 5000 hook.timeout_ms
+  fail_policy = project_policy hook
+  enabled = Option.with_default true hook.enabled
+  priority = Option.with_default 0 hook.priority
+  source = "project"
+}
+
+/// Rules of `<workspace>/.cathedral/hooks.json`; a missing or unreadable file
+/// contributes no project rules.
+read_project : String ->{} Result String (List Contract.HookRule)
+let read_project workspace =
+  match Ffi.read_text_file (hook_file_path workspace) with
+  | Err _ -> Ok []
+  | Ok raw ->
+    match Http.decode_codec project_file_codec raw with
+    | None -> Err "invalid .cathedral/hooks.json"
+    | Some file -> Ok (List.map project_rule (Option.with_default [] file.hooks))
+
+string_list : String -> List String
+let string_list raw = Http.decode (Schema.list Schema.string) raw |> Option.with_default []
+
+rule_of : List (Option String) -> Contract.HookRule
+let rule_of row = {
+  id = Db.cell 0 row
+  name = Db.cell 1 row
+  event = Db.cell 2 row
+  match_tool = string_list (Db.cell 3 row)
+  command = string_list (Db.cell 4 row)
+  timeout_ms = Db.cell_int 5 row
+  fail_policy = Db.cell 6 row
+  enabled = Db.cell_bool 7 row
+  priority = Db.cell_int 8 row
+  source = "global"
+}
+
+list : Unit ->{Db.Db} Result String (List Contract.HookRule)
+let list () =
+  Db.Db.query
+    "SELECT id, name, event, match_tool_json, command_json, timeout_ms, fail_policy, enabled, priority FROM hooks ORDER BY priority DESC, name ASC"
+    []
+  |> Result.map (List.map rule_of _.rows)
+
+upsert : Contract.HookRule ->{Db.Db} Result String Unit
+let upsert rule =
+  let strings = Schema.list Schema.string
+  Db.Db.exec
+    "INSERT INTO hooks(id, name, event, match_tool_json, command_json, timeout_ms, fail_policy, enabled, priority, created_at) VALUES(?,?,?,?,?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(id) DO UPDATE SET name=excluded.name, event=excluded.event, match_tool_json=excluded.match_tool_json, command_json=excluded.command_json, timeout_ms=excluded.timeout_ms, fail_policy=excluded.fail_policy, enabled=excluded.enabled, priority=excluded.priority"
+    [
+      Db.SqlText rule.id,
+      Db.SqlText rule.name,
+      Db.SqlText rule.event,
+      Db.SqlText (Http.encode_json strings rule.match_tool),
+      Db.SqlText (Http.encode_json strings rule.command),
+      Db.SqlInt rule.timeout_ms,
+      Db.SqlText rule.fail_policy,
+      Db.SqlBool rule.enabled,
+      Db.SqlInt rule.priority,
+    ]
+  |> Result.map (fun _ -> ())
+
+delete : String ->{Db.Db} Result String Unit
+let delete id =
+  Db.Db.exec "DELETE FROM hooks WHERE id = ?" [Db.SqlText id] |> Result.map (fun _ -> ())
+
+insert_statement : String -> Contract.HookExecutionLog -> Db.Statement
+let insert_statement id log =
+  ({
+    sql =
+      "INSERT INTO hook_logs(id, hook_id, hook_name, event, tool, action, duration_ms, exit_code, error_text, created_at) VALUES(?,?,?,?,?,?,?,?,?, COALESCE(NULLIF(?,''), strftime('%Y-%m-%dT%H:%M:%SZ','now')))"
+    params = [
+      Db.SqlText id,
+      Db.SqlText log.hook_id,
+      Db.SqlText log.hook_name,
+      Db.SqlText log.event,
+      Db.SqlText log.tool,
+      Db.SqlText log.action,
+      Db.SqlInt log.duration_ms,
+      Db.SqlInt log.exit_code,
+      Db.SqlText log.error_text,
+      Db.SqlText log.created_at,
+    ]
+  })
+
+retention_statement : Db.Statement
+let retention_statement =
+  Db.statement
+    "DELETE FROM hook_logs WHERE id NOT IN ( SELECT id FROM hook_logs ORDER BY created_at DESC, rowid DESC LIMIT 200 )"
+
+/// Appends one journal row and trims the rolling window to 200 entries in the
+/// same transaction.
+insert_log : Contract.HookExecutionLog ->{Db.Db} Result String Unit
+let insert_log log =
+  let id = if String.trim log.id == "" then Ffi.new_id "hlog" else log.id
+  Db.Db.exec_batch [insert_statement id log, retention_statement]
+  |> Result.map (fun _ -> ())
+
+log_of : List (Option String) -> Contract.HookExecutionLog
+let log_of row = {
+  id = Db.cell 0 row
+  hook_id = Db.cell 1 row
+  hook_name = Db.cell 2 row
+  event = Db.cell 3 row
+  tool = Db.cell 4 row
+  action = Db.cell 5 row
+  duration_ms = Db.cell_int 6 row
+  exit_code = Db.cell_int 7 row
+  error_text = Db.cell 8 row
+  created_at = Db.cell 9 row
+}
+
+clamp_limit : Int -> Int
+let clamp_limit limit = if limit <= 0 then 50 else if limit > 200 then 200 else limit
+
+list_logs : Int ->{Db.Db} Result String (List Contract.HookExecutionLog)
+let list_logs limit =
+  Db.Db.query
+    "SELECT id, hook_id, hook_name, event, tool, action, duration_ms, exit_code, error_text, created_at FROM hook_logs ORDER BY created_at DESC, rowid DESC LIMIT ?"
+    [Db.SqlInt (clamp_limit limit)]
+  |> Result.map (List.map log_of _.rows)

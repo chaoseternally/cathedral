@@ -2,6 +2,7 @@ module RolesTest
 
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Roles as Roles
+import Cathedral.Core.Storage.Db as Db
 import Test exposing (expect, to)
 
 role_data : String -> String -> String -> String -> Ffi.RoleData
@@ -34,15 +35,26 @@ suite "Cathedral.Core.Roles" {
 
   test "lists roles through the RoleStore service" {
     let store : {
-      list : Unit ->{} Result String (List Roles.RoleData)
-      upsert : Roles.RoleData ->{} Result String Unit
-      delete : String ->{} Result String Unit
+      list : Unit ->{Db.Db} Result String (List Roles.RoleData)
+      upsert : Roles.RoleData ->{Db.Db} Result String Unit
+      delete : String ->{Db.Db} Result String Unit
     } = {
       list = fun () -> Ok [role_data "role_1" "opencode-go" "Plan" "m"]
       upsert = fun _ -> Ok ()
       delete = fun _ -> Ok ()
     }
-    let outcome = provide (Layer.succeed Roles.RoleStore store) { Roles.RoleStore.list () }
+    let db : {
+      query : String -> List Db.SqlParam ->{} Result String Db.Rows
+      exec : String -> List Db.SqlParam ->{} Result String Int
+      exec_batch : List Db.Statement ->{} Result String Int
+    } = {
+      query = fun _ _ -> Ok ({ columns = []; rows = [] })
+      exec = fun _ _ -> Ok 0
+      exec_batch = fun _ -> Ok 0
+    }
+    let outcome = provide (Layer.merge
+      (Layer.succeed Db.Db db)
+      (Layer.succeed Roles.RoleStore store)) { Roles.RoleStore.list () }
     expect (Result.map (List.map .id) outcome) |> to.equal (Ok ["role_1"])
   }
 

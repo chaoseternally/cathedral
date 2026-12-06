@@ -6,13 +6,16 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Host
 import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Hooks as HookStore
+import Cathedral.Core.Storage.Projects as ProjectStore
 
-workspace_root : Ffi.Daemon ->{} String
-let workspace_root daemon = Ffi.workspace_root daemon "" |> Result.with_default ""
+workspace_root : Ffi.Daemon ->{Db.Db} String
+let workspace_root daemon = ProjectStore.workspace_root daemon "" |> Result.with_default ""
 
 /// The session stores either a project id, a workspace root path, or the
 /// daemon workspace name; resolve all three, falling back to the daemon root.
-session_workspace : Ffi.Daemon -> String ->{} String
+session_workspace : Ffi.Daemon -> String ->{Db.Db} String
 let session_workspace daemon session_id =
   let fallback = workspace_root daemon
   let hint =
@@ -24,7 +27,7 @@ let session_workspace daemon session_id =
   else if String.starts_with "/" hint && Ffi.path_is_dir hint then
     hint
   else
-    match Ffi.workspace_root daemon hint with
+    match ProjectStore.workspace_root daemon hint with
     | Ok root -> root
     | Err _ -> fallback
 
@@ -43,14 +46,14 @@ let log_of_run run = {
 }
 
 /// Loads global and project rules, runs the chain and journals every attempt.
-evaluate : Ffi.Daemon -> Hooks.ChainInput ->{Host.Clock, Hooks.HookRunner} Hooks.ChainResult
+evaluate : Ffi.Daemon -> Hooks.ChainInput ->{Db.Db, Host.Clock, Hooks.HookRunner} Hooks.ChainResult
 let evaluate daemon input =
   let workspace =
     if String.trim input.workspace == "" then workspace_root daemon else input.workspace
   let rules =
     List.append
-      (Ffi.read_project_hooks workspace |> Result.with_default [])
-      (Ffi.list_hooks daemon |> Result.with_default [])
+      (HookStore.read_project workspace |> Result.with_default [])
+      (HookStore.list () |> Result.with_default [])
     |> Hooks.valid_rules
   let result =
     Hooks.run_chain
@@ -62,7 +65,7 @@ let evaluate daemon input =
         session_id = input.session_id
         payload = input.payload
       })
-  let _ = List.map_effect (fun run -> Ffi.insert_hook_log daemon (log_of_run run)) result.runs
+  let _ = List.map_effect (fun run -> HookStore.insert_log (log_of_run run)) result.runs
   result
 
 /// Runs one lifecycle event in the workspace of its session.
@@ -71,7 +74,7 @@ run_event :
   String ->
   String ->
   String ->
-  String ->{Host.Clock, Hooks.HookRunner}
+  String ->{Db.Db, Host.Clock, Hooks.HookRunner}
   Hooks.ChainResult
 let run_event daemon event tool session_id payload =
   evaluate

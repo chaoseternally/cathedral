@@ -35,10 +35,11 @@ import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Roles as Roles
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Storage.Db as Db
 
 handle_http :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore}
+  Contract.HttpRequest ->{Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore}
   Option Contract.HttpResponse
 let handle_http daemon request =
   match String.split "/" request.path with
@@ -58,7 +59,7 @@ sessions_action :
   Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->
-  String ->{Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore}
+  String ->{Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore}
   Option Contract.HttpResponse
 let sessions_action daemon request session_id action =
   match action with
@@ -75,7 +76,7 @@ let sessions_action daemon request session_id action =
 route_api :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  List String ->{Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore}
+  List String ->{Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore}
   Option Contract.HttpResponse
 let route_api daemon request segments =
   match segments with

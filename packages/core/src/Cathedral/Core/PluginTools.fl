@@ -23,6 +23,7 @@ import Cathedral.Core.Plugins as Plugins
 import Cathedral.Core.PluginPorts as PluginPorts
 import Cathedral.Core.PluginRuntime as PluginRuntime
 import Cathedral.Core.Policy as Policy
+import Cathedral.Core.Storage.Db as Db
 
 type alias ExecResult = { ok : Bool; output : String; message : String }
 
@@ -136,7 +137,7 @@ let parse_defs record raw =
     ({ defs = []; errors = [] })
     (decode_items raw)
 
-tools_of : Ffi.Daemon -> String -> Plugins.PluginRecord ->{} List Contract.PluginToolDef
+tools_of : Ffi.Daemon -> String -> Plugins.PluginRecord ->{Db.Db} List Contract.PluginToolDef
 let tools_of daemon project_id record =
   match PluginRuntime.call_cached daemon project_id record "tools/list" "{}" with
   | Err message ->
@@ -157,7 +158,10 @@ let has_tools_binding record =
   | Some core -> List.any (_.port == "tools") core.ports
 
 defs_by_plugin :
-  Ffi.Daemon -> String -> List Plugins.PluginRecord ->{} List (String, List Contract.PluginToolDef)
+  Ffi.Daemon ->
+  String ->
+  List Plugins.PluginRecord ->{Db.Db}
+  List (String, List Contract.PluginToolDef)
 let defs_by_plugin daemon project_id records =
   records
   |> List.filter (_1.info.enabled && Option.is_none _1.info.error_text && has_tools_binding _1)
@@ -216,7 +220,7 @@ let add_unique acc def =
   else
     ({ names = List.append acc.names [def.name]; defs = List.append acc.defs [def] })
 
-resolve : Ffi.Daemon -> String -> List Plugins.PluginRecord ->{} List Contract.PluginToolDef
+resolve : Ffi.Daemon -> String -> List Plugins.PluginRecord ->{Db.Db} List Contract.PluginToolDef
 let resolve daemon project_id records =
   let table = defs_by_plugin daemon project_id records
   let builtins = List.map builtin_def (Ffi.builtin_tools "")
@@ -249,10 +253,10 @@ let resolve daemon project_id records =
 
 /// Every resolved tool (built-ins, wrap additions, override replacements),
 /// sorted by name. Disabled or invalid plugin records never contribute.
-list : Ffi.Daemon -> String ->{} List Contract.PluginToolDef
+list : Ffi.Daemon -> String ->{Db.Db} List Contract.PluginToolDef
 let list daemon project_id = resolve daemon project_id (Plugins.discover_records daemon project_id)
 
-find : Ffi.Daemon -> String -> String ->{} Option Contract.PluginToolDef
+find : Ffi.Daemon -> String -> String ->{Db.Db} Option Contract.PluginToolDef
 let find daemon project_id name = List.find (_.name == name) (list daemon project_id)
 
 type alias CallParams = {
@@ -321,7 +325,7 @@ call_checked :
   String ->
   Plugins.PluginRecord ->
   ToolRequest ->
-  List Plugins.PluginRecord ->{}
+  List Plugins.PluginRecord ->{Db.Db}
   Result String ExecResult
 let call_checked daemon project_id record request records =
   let current = List.find (_.name == request.def.name) (resolve daemon project_id records)
@@ -353,7 +357,7 @@ let call_checked daemon project_id record request records =
 /// The approval may have taken time: the record, its capability and the
 /// current binding owner are re-validated; a vanished or changed owner is
 /// rejected without falling back to a built-in tool.
-call : Ffi.Daemon -> ToolRequest ->{} Result String ExecResult
+call : Ffi.Daemon -> ToolRequest ->{Db.Db} Result String ExecResult
 let call daemon request =
   let project_id = PluginRuntime.session_project daemon request.session_id
   let records = Plugins.discover_records daemon project_id
@@ -366,7 +370,7 @@ let result_record output message = { ok = false; output = output; message = mess
 
 /// Executes one plugin tool with the same log and WS event rules as a
 /// built-in: a `tool_started`/`tool_finished` pair plus the tool journal row.
-execute : Ffi.Daemon -> ToolRequest ->{} ExecResult
+execute : Ffi.Daemon -> ToolRequest ->{Db.Db} ExecResult
 let execute daemon request =
   let def = request.def
   let effect = Contract.EffectKind.value def.effect

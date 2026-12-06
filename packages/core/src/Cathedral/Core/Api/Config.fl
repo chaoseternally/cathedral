@@ -1,6 +1,6 @@
 /// /api/config/export and /api/config/import: secret classification and the
-/// bundle defaults live in Cathedral.Core.Config; gzip/base64/JSON is a
-/// primitive.
+/// bundle defaults live in Cathedral.Core.Config; the `cath1_` document is
+/// `Storage.Bundle` over the thin gzip/base64 primitive.
 module Cathedral.Core.Api.Config exposing (handle_export, handle_import)
 
 import Schema
@@ -8,6 +8,12 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.Config as Config
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Storage.Bundle as Bundle
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Hooks as HookStore
+import Cathedral.Core.Storage.Plugins as PluginStore
+import Cathedral.Core.Storage.Roles as RoleStore
+import Cathedral.Core.Storage.Settings as SettingsStore
 
 type alias ExportBody = { bundle : String; roles_count : Int }
   deriving Schema
@@ -29,78 +35,78 @@ type alias ExportInput = {
   roles : List Ffi.RoleData
   hooks : List Contract.HookRule
   settings : List (String, String)
-  plugin_states : List Ffi.PluginStateData
-  plugin_kv : List Ffi.PluginKvData
+  plugin_states : List PluginStore.PluginStateData
+  plugin_kv : List PluginStore.PluginKvData
   include_secrets : Bool
 }
 
-keep_public_kv : Ffi.PluginKvData -> Bool
+keep_public_kv : PluginStore.PluginKvData -> Bool
 let keep_public_kv row = Config.is_secret_plugin_key row.key |> not
 
-export_plugin_kv : Bool -> List Ffi.PluginKvData -> List Ffi.PluginKvData
+export_plugin_kv : Bool -> List PluginStore.PluginKvData -> List PluginStore.PluginKvData
 let export_plugin_kv = (if _1 then _2 else List.filter keep_public_kv _2)
 
-encode_bundle : ExportInput -> Option Contract.HttpResponse
+encode_bundle : ExportInput ->{} Option Contract.HttpResponse
 let encode_bundle input =
   let split = Config.split_settings input.settings
-  let payload : Ffi.ExportPayload = {
+  let bundle : Bundle.Bundle = {
     version = 1
     default_model = Config.export_default_model input.settings
     theme = Config.export_theme input.settings
     roles = input.roles
     hooks = input.hooks
-    settings = Config.flatten split.public
-    secrets = if input.include_secrets then Config.flatten split.secrets else []
+    settings = split.public
+    secrets = if input.include_secrets then split.secrets else []
     plugin_states = input.plugin_states
     plugin_kv = export_plugin_kv input.include_secrets input.plugin_kv
   }
-  match Ffi.encode_export_bundle payload with
+  match Bundle.encode bundle with
   | Err message -> Http.error_response 500 message
-  | Ok bundle ->
+  | Ok encoded ->
     Http.json_response
       200
       ExportBody.schema
-      ({ bundle = bundle; roles_count = List.length input.roles })
+      ({ bundle = encoded; roles_count = List.length input.roles })
 
-handle_export : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
-let handle_export daemon request =
+handle_export :
+  Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
+let handle_export _daemon request =
   match request.method with
   | "GET" ->
     let params = Http.pairs request.query_pairs
     let include_secrets = Option.with_default "0" (Http.param "include_secrets" params) == "1"
-    let roles_r = Ffi.list_roles daemon
-    let hooks_r = Ffi.list_hooks daemon
-    let flat_r = Ffi.list_settings daemon
-    let plugin_states_r = Ffi.list_plugin_states daemon
-    let plugin_kv_r = Ffi.list_all_plugin_kv daemon
+    let roles_r = RoleStore.list ()
+    let hooks_r = HookStore.list ()
+    let settings_r = SettingsStore.list_all ()
+    let plugin_states_r = PluginStore.list_states ()
+    let plugin_kv_r = PluginStore.kv_list_all ()
     let loaded = do {
       roles <- roles_r
       hooks <- hooks_r
-      flat <- flat_r
+      settings <- settings_r
       plugin_states <- plugin_states_r
       plugin_kv <- plugin_kv_r
-      Ok (roles, hooks, flat, plugin_states, plugin_kv)
+      Ok (roles, hooks, settings, plugin_states, plugin_kv)
     }
     match loaded with
     | Err message -> Http.error_response 500 message
-    | Ok (roles, hooks, flat, plugin_states, plugin_kv) ->
+    | Ok (roles, hooks, settings, plugin_states, plugin_kv) ->
       encode_bundle {
         roles = roles
         hooks = hooks
-        settings = Http.pairs flat
+        settings = settings
         plugin_states = plugin_states
         plugin_kv = plugin_kv
         include_secrets = include_secrets
       }
   | _ -> Http.method_not_allowed
 
-optional_setting : Ffi.Daemon -> String -> String ->{} List (Result String Unit)
-let optional_setting daemon key value =
-  if value == "" then [] else [Ffi.set_setting daemon key value]
+optional_setting : String -> String ->{Db.Db, Db.SecretBox} List (Result String Unit)
+let optional_setting = (if _2 == "" then [] else [SettingsStore.set _1 _2])
 
-apply_plugin_state : Ffi.Daemon -> Ffi.PluginStateData ->{} Result String Unit
+apply_plugin_state : Ffi.Daemon -> PluginStore.PluginStateData ->{Db.Db} Result String Unit
 let apply_plugin_state daemon state =
-  match Ffi.set_plugin_enabled daemon state.plugin_id state.enabled with
+  match PluginStore.set_enabled state.plugin_id state.enabled with
   | Err message -> Err message
   | Ok _ ->
     if state.enabled then
@@ -109,30 +115,30 @@ let apply_plugin_state daemon state =
       let _ = Ffi.stop_plugin_process daemon state.plugin_id
       Ok ()
 
-set_plugin_kv : Ffi.Daemon -> Ffi.PluginKvData ->{} Result String Unit
-let set_plugin_kv = (Ffi.set_plugin_kv_at _1 _2.plugin_id _2.key _2.value _2.updated_at)
+set_plugin_kv : PluginStore.PluginKvData ->{Db.Db} Result String Unit
+let set_plugin_kv row = PluginStore.kv_set_at row.plugin_id row.key row.value row.updated_at
 
-apply_import : Ffi.Daemon -> Ffi.ImportedConfig ->{} Result String Unit
+apply_import : Ffi.Daemon -> Bundle.Bundle ->{Db.Db, Db.SecretBox} Result String Unit
 let apply_import daemon config =
-  let roles = List.map_effect (Ffi.upsert_role daemon) config.roles
-  let hooks = List.map_effect (Ffi.upsert_hook daemon) config.hooks
+  let roles = List.map_effect RoleStore.upsert config.roles
+  let hooks = List.map_effect HookStore.upsert config.hooks
   let model =
     List.append
-      (optional_setting daemon "default_chat_model" config.default_model)
-      (optional_setting daemon "default_model" config.default_model)
-  let theme = optional_setting daemon "theme" config.theme
+      (optional_setting "default_chat_model" config.default_model)
+      (optional_setting "default_model" config.default_model)
+  let theme = optional_setting "theme" config.theme
   let settings =
-    List.append (Http.pairs config.settings) (Http.pairs config.secrets)
+    List.append config.settings config.secrets
     |> List.filter (fun (key, _) -> key != "terminal_config")
-    |> List.map_effect (fun (key, value) -> Ffi.set_setting daemon key value)
+    |> List.map_effect (fun (key, value) -> SettingsStore.set key value)
   let plugin_states = List.map_effect (apply_plugin_state daemon) config.plugin_states
-  let plugin_kv = List.map_effect (set_plugin_kv daemon) config.plugin_kv
+  let plugin_kv = List.map_effect set_plugin_kv config.plugin_kv
   let writes = List.concat [roles, hooks, model, theme, settings, plugin_states, plugin_kv]
   Result.all writes |> Result.map (fun _ -> ())
 
-import_bundle : Ffi.Daemon -> String ->{} Option Contract.HttpResponse
+import_bundle : Ffi.Daemon -> String ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
 let import_bundle daemon bundle =
-  match Ffi.decode_import_bundle bundle with
+  match Bundle.decode bundle with
   | Err message -> Http.error_response 400 message
   | Ok config ->
     match apply_import daemon config with
@@ -143,7 +149,8 @@ let import_bundle daemon bundle =
         ImportBody.schema
         ({ imported_roles = List.length config.roles; theme = config.theme })
 
-handle_import : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
+handle_import :
+  Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
 let handle_import daemon request =
   match request.method with
   | "POST" ->

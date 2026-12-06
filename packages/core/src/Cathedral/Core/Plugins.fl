@@ -10,6 +10,9 @@ import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Plugins as PluginStore
+import Cathedral.Core.Storage.Projects as ProjectStore
 
 /// A discovered plugin plus the directory its relative assets resolve against.
 type alias PluginRecord = {
@@ -49,14 +52,8 @@ let has_null text =
   List.range 0 (String.length text)
   |> List.any (fun index -> String.char_code_at index text == Some 0)
 
-is_id_char : String -> Bool
-let is_id_char char =
-  let code = Option.with_default 0 (String.char_code_at 0 char)
-  (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || char == "_" || char == "-"
-
 valid_id : String -> Bool
-let valid_id id =
-  String.is_non_empty id && (String.length id <= 80) && List.all is_id_char (String.chars id)
+let valid_id = PluginStore.valid_id
 
 /// Rejects absolute paths, `..`, `.`, empty segments and NUL bytes. The Go
 /// primitive repeats the containment check after resolving symlinks.
@@ -382,13 +379,13 @@ let manifest_info project_id source manifest enabled = {
     | None -> []
 }
 
-state_enabled : List Ffi.PluginStateData -> String -> Bool
+state_enabled : List PluginStore.PluginStateData -> String -> Bool
 let state_enabled states id =
   List.find (_.plugin_id == id) states
   |> Option.map .enabled
   |> Option.with_default false
 
-plugin_at : List Ffi.PluginStateData -> String -> Root -> String ->{} Option PluginRecord
+plugin_at : List PluginStore.PluginStateData -> String -> Root -> String ->{} Option PluginRecord
 let plugin_at states project_id route dir_name =
   let root = "\{route.root}/\{dir_name}"
   let manifest_path = "\{root}/plugin.json"
@@ -411,7 +408,7 @@ let add_record found record =
       seen = List.append found.seen [record.info.id]
     })
 
-scan_root : List Ffi.PluginStateData -> String -> Found -> Root ->{} Found
+scan_root : List PluginStore.PluginStateData -> String -> Found -> Root ->{} Found
 let scan_root states project_id found route =
   match Ffi.read_dir route.root with
   | Err _ -> found
@@ -428,10 +425,10 @@ let scan_root states project_id found route =
       found
       entries
 
-roots : Ffi.Daemon -> String ->{} List Root
+roots : Ffi.Daemon -> String ->{Db.Db} List Root
 let roots daemon project_id =
   let workspace =
-    Ffi.workspace_root daemon project_id
+    ProjectStore.workspace_root daemon project_id
     |> Result.to_option
     |> Option.map ([{ root = "\{_}/.cathedral/plugins"; source = "project" }])
     |> Option.with_default []
@@ -444,23 +441,23 @@ let roots daemon project_id =
     |> Option.with_default []
   List.append workspace home
 
-discover_records : Ffi.Daemon -> String ->{} List PluginRecord
+discover_records : Ffi.Daemon -> String ->{Db.Db} List PluginRecord
 let discover_records daemon project_id =
-  let states = Ffi.list_plugin_states daemon |> Result.with_default []
+  let states = PluginStore.list_states () |> Result.with_default []
   List.fold_effect
     (scan_root states project_id)
     ({ records = []; seen = [] })
     (roots daemon project_id)
   |> .records
 
-discover : Ffi.Daemon -> String ->{} List Contract.PluginInfo
+discover : Ffi.Daemon -> String ->{Db.Db} List Contract.PluginInfo
 let discover daemon project_id = List.map .info (discover_records daemon project_id)
 
-find_record : Ffi.Daemon -> String -> String ->{} Option PluginRecord
+find_record : Ffi.Daemon -> String -> String ->{Db.Db} Option PluginRecord
 let find_record daemon project_id id =
   List.find (_.info.id == id) (discover_records daemon project_id)
 
-find_plugin : Ffi.Daemon -> String -> String ->{} Option Contract.PluginInfo
+find_plugin : Ffi.Daemon -> String -> String ->{Db.Db} Option Contract.PluginInfo
 let find_plugin daemon project_id id = Option.map .info (find_record daemon project_id id)
 
 /// Reads one asset strictly inside a discovered plugin directory. The Flick

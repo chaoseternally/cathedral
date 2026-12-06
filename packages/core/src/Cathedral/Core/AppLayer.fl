@@ -18,10 +18,12 @@ import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Roles as Roles
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Roles as StorageRoles
 
 /// Everything the daemon provides once around the HTTP transport.
 type AppServices : ServiceRow
-type let AppServices = {Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore}
+type let AppServices = {Db.Db, Db.SecretBox, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore}
 
 /// Agent turns run hooks and approvals; a missing policy prompt is added.
 type ApprovalGate : ServiceRow -> ServiceRow
@@ -74,21 +76,24 @@ let hook_layer =
   }
   Layer.succeed Hooks.HookRunner runner
 
-role_layer : Ffi.Daemon -> Layer none none {Roles.RoleStore}
-let role_layer daemon =
+role_layer : Layer none none {Roles.RoleStore}
+let role_layer =
   let store : {
-    list : Unit ->{} Result String (List Roles.RoleData)
-    upsert : Roles.RoleData ->{} Result String Unit
-    delete : String ->{} Result String Unit
+    list : Unit ->{Db.Db} Result String (List Roles.RoleData)
+    upsert : Roles.RoleData ->{Db.Db} Result String Unit
+    delete : String ->{Db.Db} Result String Unit
   } = {
-    list = fun () -> Ffi.list_roles daemon
-    upsert = Ffi.upsert_role daemon
-    delete = Ffi.delete_role daemon
+    list = fun () -> StorageRoles.list ()
+    upsert = StorageRoles.upsert
+    delete = StorageRoles.delete
   }
   Layer.succeed Roles.RoleStore store
 
-layer : Ffi.Daemon -> Layer none none AppServices
-let layer daemon = Layer.merge (Layer.merge (approval_layer daemon) hook_layer) (role_layer daemon)
+layer : Ffi.Store -> Ffi.Daemon -> Layer none none AppServices
+let layer store daemon =
+  Layer.merge
+    (Layer.merge (approval_layer daemon) hook_layer)
+    (Layer.merge role_layer (Db.live store))
 
-live : Ffi.Daemon -> Layer none none AppLive
-let live daemon = Layer.merge Host.clock (layer daemon)
+live : Ffi.Store -> Ffi.Daemon -> Layer none none AppLive
+let live store daemon = Layer.merge Host.clock (layer store daemon)

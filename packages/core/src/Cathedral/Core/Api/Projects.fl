@@ -11,6 +11,8 @@ import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Projects as ProjectStore
 
 type alias ProjectsBody = { projects : List Contract.Project }
   deriving Schema
@@ -39,40 +41,40 @@ let layout_request_json =
       layout = optional_field "layout" (Codec.json Schema.unknown)
     })
 
-handle : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
-let handle daemon request =
+handle : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
+let handle _daemon request =
   match request.method with
   | "GET" ->
-    match Ffi.list_projects daemon with
+    match ProjectStore.list () with
     | Err message -> Http.error_response 500 message
     | Ok projects -> Http.json_response 200 ProjectsBody.schema ({ projects = projects })
   | _ -> Http.method_not_allowed
 
-handle_open : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
-let handle_open daemon request =
+handle_open : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
+let handle_open _daemon request =
   match request.method with
   | "POST" ->
     match Http.decode_codec open_request_json request.body with
     | None -> Http.error_response 400 "invalid json body"
     | Some body ->
       let path = Option.with_default "" body.path
-      match Ffi.open_project daemon path with
+      match ProjectStore.open path with
       | Err message -> Http.error_response 400 message
       | Ok project -> Http.json_response 200 Contract.Project.schema project
   | _ -> Http.method_not_allowed
 
-save_layout : Ffi.Daemon -> String -> String ->{} Option Contract.HttpResponse
-let save_layout daemon id raw =
+save_layout : Ffi.Daemon -> String -> String ->{Db.Db} Option Contract.HttpResponse
+let save_layout _daemon id raw =
   if raw != "" && Http.valid raw |> not then
     Http.error_response 400 "layout must be valid JSON"
   else if Http.byte_length raw > 512 * 1024 then
     Http.error_response 400 "layout is too large"
   else
-    match Ffi.save_project_layout daemon id raw with
+    match ProjectStore.save_layout id raw with
     | Err message -> Http.ffi_error message
     | Ok _ -> Http.json_response 200 LayoutBody.schema ({ saved = id; size = Http.byte_length raw })
 
-handle_layout : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+handle_layout : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
 let handle_layout daemon request id =
   match request.method with
   | "PUT" ->
@@ -88,11 +90,11 @@ let handle_layout daemon request id =
       save_layout daemon id raw
   | _ -> Http.method_not_allowed
 
-handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
-let handle_by_id daemon request id =
+handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_by_id _daemon request id =
   match request.method with
   | "DELETE" ->
-    match Ffi.delete_project daemon id with
+    match ProjectStore.delete id with
     | Err message -> Http.ffi_error message
     | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = id })
   | _ -> None

@@ -3,12 +3,13 @@
 module Cathedral.Core.Roles exposing (..)
 
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Db as Db
 
 /// Role persistence through one seam; production and tests share it.
 service RoleStore =
-  list : Unit ->{} Result String (List RoleData)
-  upsert : RoleData ->{} Result String Unit
-  delete : String ->{} Result String Unit
+  list : Unit ->{Db.Db} Result String (List RoleData)
+  upsert : RoleData ->{Db.Db} Result String Unit
+  delete : String ->{Db.Db} Result String Unit
 
 type alias RoleData = Ffi.RoleData
 

@@ -6,6 +6,7 @@ import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Skills as Skills
 
 type alias SkillsBody = { skills : List Ffi.SkillData }
@@ -14,11 +15,11 @@ type alias SkillsBody = { skills : List Ffi.SkillData }
 type alias SkillBody = { name : String; description : String; content : String }
   deriving Schema
 
-handle_collection : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
+handle_collection : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
 let handle_collection daemon _ =
   Http.json_response 200 SkillsBody.schema ({ skills = Skills.discover daemon })
 
-handle_by_name : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+handle_by_name : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
 let handle_by_name daemon _request name =
   match List.find (_.name == name) (Skills.discover daemon) with
   | None -> Http.error_response 404 "skill not found"

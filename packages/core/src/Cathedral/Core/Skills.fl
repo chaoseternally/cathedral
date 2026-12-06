@@ -3,6 +3,8 @@
 module Cathedral.Core.Skills exposing (SkillData, discover, parse_frontmatter, strip_quotes)
 
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Projects as ProjectStore
 
 type alias SkillData = Ffi.SkillData
 
@@ -80,10 +82,10 @@ let scan_root found root =
       found
       entries
 
-roots : Ffi.Daemon ->{} List String
+roots : Ffi.Daemon ->{Db.Db} List String
 let roots daemon =
   let workspace =
-    Ffi.workspace_root daemon ""
+    ProjectStore.workspace_root daemon ""
     |> Result.to_option
     |> Option.map (["\{_}/.cathedral/skills"])
     |> Option.with_default []
@@ -96,6 +98,6 @@ let roots daemon =
     |> Option.with_default []
   List.append workspace home
 
-discover : Ffi.Daemon ->{} List SkillData
+discover : Ffi.Daemon ->{Db.Db} List SkillData
 let discover daemon =
   List.fold_effect scan_root ({ skills = []; seen = [] }) (roots daemon) |> .skills

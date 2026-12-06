@@ -1,0 +1,95 @@
+/// The `cath1_` export/import bundle: one JSON document, gzip-compressed and
+/// base64url-encoded by the thin primitive. Decoding accepts extra fields so a
+/// bundle written by an older release still imports.
+module Cathedral.Core.Storage.Bundle exposing (Bundle, encode, decode)
+
+import Codec
+import Json
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Storage.Plugins as Plugins
+
+type alias Bundle = {
+  version : Int
+  default_model : String
+  theme : String
+  roles : List Ffi.RoleData
+  hooks : List Contract.HookRule
+  settings : List (String, String)
+  secrets : List (String, String)
+  plugin_states : List Plugins.PluginStateData
+  plugin_kv : List Plugins.PluginKvData
+} deriving Schema
+
+bundle_codec : PureCodec Json Bundle
+let bundle_codec =
+  ignore_extra_fields
+    (codec Bundle.schema {
+      version = on_missing (fun () -> 1) (field "version" Int.json)
+      default_model = on_missing (fun () -> "") (field "default_model" String.json)
+      theme = on_missing (fun () -> "") (field "theme" String.json)
+      roles = on_missing
+        (fun () -> [])
+        (field "roles" (Codec.list (ignore_extra_fields (Codec.json Ffi.RoleData.schema))))
+      hooks = on_missing
+        (fun () -> [])
+        (field "hooks" (Codec.list (ignore_extra_fields (Codec.json Contract.HookRule.schema))))
+      settings = on_missing (fun () -> []) (field "settings" (Codec.entries String.json))
+      secrets = on_missing (fun () -> []) (field "secrets" (Codec.entries String.json))
+      plugin_states = on_missing
+        (fun () -> [])
+        (field "plugin_states" (Codec.list (Codec.json Plugins.PluginStateData.schema)))
+      plugin_kv = on_missing
+        (fun () -> [])
+        (field "plugin_kv" (Codec.list (Codec.json Plugins.PluginKvData.schema)))
+    })
+
+encode : Bundle ->{} Result String String
+let encode bundle =
+  match Codec.encode_result bundle_codec bundle with
+  | Err _ -> Err "bundle cannot be encoded"
+  | Ok json ->
+    match Ffi.gzip_b64_encode (Json.stringify json) with
+    | Err message -> Err message
+    | Ok body -> Ok "cath1_\{body}"
+
+global_hook : Contract.HookRule -> Contract.HookRule
+let global_hook hook = {
+  id = hook.id
+  name = hook.name
+  event = hook.event
+  match_tool = hook.match_tool
+  command = hook.command
+  timeout_ms = hook.timeout_ms
+  fail_policy = hook.fail_policy
+  enabled = hook.enabled
+  priority = hook.priority
+  source = "global"
+}
+
+decode : String ->{} Result String Bundle
+let decode raw =
+  let text = String.trim raw
+  if String.starts_with "cath1_" text |> not then
+    Err "bundle must start with cath1_"
+  else
+    match Ffi.gzip_b64_decode (String.slice 6 (String.length text) text) with
+    | Err message -> Err message
+    | Ok json ->
+      match Http.decode_codec bundle_codec json with
+      | None -> Err "invalid bundle json"
+      | Some bundle ->
+        Ok
+          ({
+            version = bundle.version
+            default_model = bundle.default_model
+            theme = bundle.theme
+            roles = bundle.roles
+            hooks = List.map global_hook bundle.hooks
+            settings = bundle.settings
+            secrets = bundle.secrets
+            plugin_states = bundle.plugin_states
+            plugin_kv = bundle.plugin_kv
+          })

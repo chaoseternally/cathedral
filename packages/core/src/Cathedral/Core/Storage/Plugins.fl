@@ -1,0 +1,154 @@
+/// Plugin enablement and per-plugin key/value rows. Discovery, manifest rules
+/// and asset paths live in `Cathedral.Core.Plugins`; here only SQL and the
+/// id/key/size limits shared with the plugin RPC callbacks.
+module Cathedral.Core.Storage.Plugins exposing (..)
+
+import Schema
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Storage.Db as Db
+
+type alias PluginStateData = { plugin_id : String; enabled : Bool }
+  deriving Schema
+
+type alias PluginKvData = {
+  plugin_id : String
+  key : String
+  value : String
+  updated_at : String
+} deriving Schema
+
+kv_max_key_bytes : Int
+let kv_max_key_bytes = 512
+
+kv_max_value_bytes : Int
+let kv_max_value_bytes = 4194304
+
+is_id_char : String -> Bool
+let is_id_char char =
+  let code = Option.with_default 0 (String.char_code_at 0 char)
+  (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || char == "_" || char == "-"
+
+valid_id : String -> Bool
+let valid_id id =
+  String.is_non_empty id && String.length id <= 80 && List.all is_id_char (String.chars id)
+
+has_null : String -> Bool
+let has_null text =
+  List.range 0 (String.length text)
+  |> List.any (fun index -> String.char_code_at index text == Some 0)
+
+validate_key : String -> Result String String
+let validate_key key =
+  if key == "" then
+    Err "plugin kv key is required"
+  else if Http.byte_length key > kv_max_key_bytes then
+    Err "plugin kv key is too long"
+  else if has_null key then
+    Err "plugin kv key contains a NUL byte"
+  else
+    Ok key
+
+validate_scope : String -> String -> Result String Unit
+let validate_scope plugin_id key =
+  if valid_id plugin_id |> not then
+    Err "invalid plugin id"
+  else
+    validate_key key |> Result.map (fun _ -> ())
+
+validate_value : String -> Result String String
+let validate_value value =
+  if Http.byte_length value > kv_max_value_bytes then
+    Err "plugin kv value is too large"
+  else
+    Ok value
+
+list_states : Unit ->{Db.Db} Result String (List PluginStateData)
+let list_states () =
+  Db.Db.query "SELECT plugin_id, enabled FROM plugin_states ORDER BY plugin_id ASC" []
+  |> Result.map
+    (List.map (fun row -> ({ plugin_id = Db.cell 0 row; enabled = Db.cell_bool 1 row })) _.rows)
+
+set_enabled : String -> Bool ->{Db.Db} Result String Unit
+let set_enabled plugin_id enabled =
+  let id = String.trim plugin_id
+  if id == "" then
+    Err "plugin id is required"
+  else
+    Db.Db.exec
+      "INSERT INTO plugin_states(plugin_id, enabled, updated_at) VALUES(?,?, strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(plugin_id) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at"
+      [Db.SqlText id, Db.SqlBool enabled]
+    |> Result.map (fun _ -> ())
+
+kv_get : String -> String ->{Db.Db} Result String (Option String)
+let kv_get plugin_id key =
+  match validate_scope plugin_id key with
+  | Err message -> Err message
+  | Ok _ ->
+    Db.Db.query "SELECT value FROM plugin_kv WHERE plugin_id = ? AND key = ?" [
+      Db.SqlText plugin_id,
+      Db.SqlText key,
+    ]
+    |> Result.map (List.head _.rows |> Option.map (Db.cell 0))
+
+insert_kv : String -> String -> String -> String ->{Db.Db} Result String Unit
+let insert_kv plugin_id key value updated_at =
+  Db.Db.exec
+    "INSERT INTO plugin_kv(plugin_id, key, value, updated_at) VALUES(?,?,?, CASE WHEN ? = '' THEN strftime('%Y-%m-%dT%H:%M:%SZ','now') ELSE ? END) ON CONFLICT(plugin_id, key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at"
+    [
+      Db.SqlText plugin_id,
+      Db.SqlText key,
+      Db.SqlText value,
+      Db.SqlText updated_at,
+      Db.SqlText updated_at,
+    ]
+  |> Result.map (fun _ -> ())
+
+kv_set : String -> String -> String ->{Db.Db} Result String Unit
+let kv_set plugin_id key value =
+  match (validate_scope plugin_id key, validate_value value) with
+  | (Err message, _) -> Err message
+  | (_, Err message) -> Err message
+  | (Ok _, Ok valid) -> insert_kv plugin_id key valid ""
+
+/// Import path: the exported timestamp is preserved.
+kv_set_at : String -> String -> String -> String ->{Db.Db} Result String Unit
+let kv_set_at plugin_id key value updated_at =
+  match (validate_scope plugin_id key, validate_value value) with
+  | (Err message, _) -> Err message
+  | (_, Err message) -> Err message
+  | (Ok _, Ok valid) -> insert_kv plugin_id key valid updated_at
+
+kv_delete : String -> String ->{Db.Db} Result String Unit
+let kv_delete plugin_id key =
+  match validate_scope plugin_id key with
+  | Err message -> Err message
+  | Ok _ ->
+    Db.Db.exec "DELETE FROM plugin_kv WHERE plugin_id = ? AND key = ?" [
+      Db.SqlText plugin_id,
+      Db.SqlText key,
+    ]
+    |> Result.map (fun _ -> ())
+
+kv_row : List (Option String) -> PluginKvData
+let kv_row row = {
+  plugin_id = Db.cell 0 row
+  key = Db.cell 1 row
+  value = Db.cell 2 row
+  updated_at = Db.cell 3 row
+}
+
+kv_columns : String
+let kv_columns = "SELECT plugin_id, key, value, updated_at FROM plugin_kv"
+
+kv_list : String ->{Db.Db} Result String (List PluginKvData)
+let kv_list plugin_id =
+  if valid_id plugin_id |> not then
+    Err "invalid plugin id"
+  else
+    Db.Db.query "\{kv_columns} WHERE plugin_id = ? ORDER BY key ASC" [Db.SqlText plugin_id]
+    |> Result.map (List.map kv_row _.rows)
+
+kv_list_all : Unit ->{Db.Db} Result String (List PluginKvData)
+let kv_list_all () =
+  Db.Db.query "\{kv_columns} ORDER BY plugin_id ASC, key ASC" []
+  |> Result.map (List.map kv_row _.rows)

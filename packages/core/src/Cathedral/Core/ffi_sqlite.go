@@ -156,14 +156,6 @@ type jobRecord struct {
 	UpdatedAt string `json:"updated_at"`
 }
 
-type mcpRecord struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
-	Command string   `json:"command"`
-	Args    []string `json:"args"`
-	URL     string   `json:"url"`
-}
-
 type pendingApproval struct {
 	ID        string    `json:"id"`
 	SessionID string    `json:"session_id"`
@@ -276,173 +268,6 @@ func newSQLiteStore(dbPath string) (*sqliteStore, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	schema := `
-CREATE TABLE IF NOT EXISTS roles (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  provider TEXT NOT NULL,
-  model TEXT NOT NULL,
-  system_prompt TEXT NOT NULL DEFAULT '',
-  thinking TEXT NOT NULL DEFAULT '',
-  policy_overrides_json TEXT NOT NULL DEFAULT '[]',
-  created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS sessions (
-  id TEXT PRIMARY KEY,
-  workspace TEXT NOT NULL,
-  title TEXT NOT NULL,
-  role_snapshot_json TEXT NOT NULL DEFAULT '',
-  active_head_id TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS messages (
-  id TEXT PRIMARY KEY,
-  session_id TEXT NOT NULL,
-  parent_id TEXT NOT NULL DEFAULT '',
-  author TEXT NOT NULL,
-  model TEXT NOT NULL DEFAULT '',
-  thinking TEXT NOT NULL DEFAULT '',
-  content TEXT NOT NULL,
-  tool_calls_json TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL,
-  FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
-);
-CREATE TABLE IF NOT EXISTS settings (
-  key TEXT PRIMARY KEY,
-  value TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS crons (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  schedule TEXT NOT NULL,
-  prompt TEXT NOT NULL,
-  role_id TEXT NOT NULL DEFAULT '',
-  enabled INTEGER NOT NULL DEFAULT 1,
-  last_run_at TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS jobs (
-  id TEXT PRIMARY KEY,
-  kind TEXT NOT NULL,
-  title TEXT NOT NULL,
-  status TEXT NOT NULL,
-  session_id TEXT NOT NULL DEFAULT '',
-  output TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS subagent_tasks (
-  id TEXT PRIMARY KEY,
-  session_id TEXT NOT NULL,
-  role_snapshot_json TEXT NOT NULL,
-  prompt TEXT NOT NULL,
-  status TEXT NOT NULL,
-  result_text TEXT NOT NULL DEFAULT '',
-  error_text TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL,
-  finished_at TEXT NOT NULL DEFAULT '',
-  delivered INTEGER NOT NULL DEFAULT 0,
-  notification_pending INTEGER NOT NULL DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS idx_subagent_session ON subagent_tasks(session_id, created_at);
-CREATE TABLE IF NOT EXISTS mcp_servers (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  command TEXT NOT NULL DEFAULT '',
-  args_json TEXT NOT NULL DEFAULT '[]',
-  url TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS tool_logs (
-  id TEXT PRIMARY KEY,
-  session_id TEXT NOT NULL,
-  tool_name TEXT NOT NULL,
-  effect_kind TEXT NOT NULL,
-  detail TEXT NOT NULL,
-  output TEXT NOT NULL,
-  status TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS session_compactions (
-  id TEXT PRIMARY KEY,
-  session_id TEXT NOT NULL,
-  covered_through_id TEXT NOT NULL,
-  summary TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS idx_session_compactions_session
-  ON session_compactions(session_id, created_at);
-CREATE TABLE IF NOT EXISTS session_usage (
-  session_id TEXT PRIMARY KEY,
-  input_tokens INTEGER NOT NULL DEFAULT 0,
-  output_tokens INTEGER NOT NULL DEFAULT 0,
-  model TEXT NOT NULL DEFAULT '',
-  measured_at TEXT NOT NULL DEFAULT '',
-  FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
-);
-CREATE TABLE IF NOT EXISTS hooks (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  event TEXT NOT NULL,
-  match_tool_json TEXT NOT NULL DEFAULT '[]',
-  command_json TEXT NOT NULL,
-  timeout_ms INTEGER NOT NULL DEFAULT 5000,
-  fail_policy TEXT NOT NULL DEFAULT '',
-  enabled INTEGER NOT NULL DEFAULT 1,
-  priority INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_hooks_event ON hooks(event, priority DESC);
-CREATE TABLE IF NOT EXISTS hook_logs (
-  id TEXT PRIMARY KEY,
-  hook_id TEXT NOT NULL,
-  hook_name TEXT NOT NULL,
-  event TEXT NOT NULL,
-  tool TEXT NOT NULL DEFAULT '',
-  action TEXT NOT NULL,
-  duration_ms INTEGER NOT NULL DEFAULT 0,
-  exit_code INTEGER NOT NULL DEFAULT 0,
-  error_text TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_hook_logs_created ON hook_logs(created_at DESC);
-CREATE TABLE IF NOT EXISTS plugin_states (
-  plugin_id TEXT PRIMARY KEY,
-  enabled INTEGER NOT NULL DEFAULT 0,
-  updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS plugin_kv (
-  plugin_id TEXT NOT NULL,
-  key TEXT NOT NULL,
-  value TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  PRIMARY KEY (plugin_id, key)
-);
-CREATE INDEX IF NOT EXISTS idx_plugin_kv_plugin ON plugin_kv(plugin_id, key);
-CREATE TABLE IF NOT EXISTS projects (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  root_path TEXT NOT NULL UNIQUE,
-  layout_json TEXT NOT NULL DEFAULT '',
-  last_opened_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_projects_last_opened ON projects(last_opened_at DESC);
-`
-	if _, err := db.Exec(schema); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	// Seamless migration for existing v0.1/v0.2 databases without `thinking` / `tool_calls_json` / `acp_session_id` columns
-	_, _ = db.Exec("ALTER TABLE messages ADD COLUMN thinking TEXT NOT NULL DEFAULT ''")
-	_, _ = db.Exec("ALTER TABLE messages ADD COLUMN tool_calls_json TEXT NOT NULL DEFAULT ''")
-	_, _ = db.Exec("ALTER TABLE sessions ADD COLUMN acp_session_id TEXT NOT NULL DEFAULT ''")
-	_, _ = db.Exec("ALTER TABLE sessions ADD COLUMN provider TEXT NOT NULL DEFAULT ''")
-	_, _ = db.Exec("ALTER TABLE sessions ADD COLUMN model TEXT NOT NULL DEFAULT ''")
-	_, _ = db.Exec("ALTER TABLE sessions ADD COLUMN thinking_by_model_json TEXT NOT NULL DEFAULT '{}'")
-	_, _ = db.Exec("ALTER TABLE sessions ADD COLUMN acp_synced_head_id TEXT NOT NULL DEFAULT ''")
-	_, _ = db.Exec("ALTER TABLE roles ADD COLUMN thinking TEXT NOT NULL DEFAULT ''")
-	_, _ = db.Exec("ALTER TABLE roles ADD COLUMN policy_overrides_json TEXT NOT NULL DEFAULT '[]'")
 	_ = os.Chmod(dbPath, 0o600)
 	return &sqliteStore{db: db, masterKey: masterKey}, nil
 }
@@ -505,25 +330,6 @@ func (s *sqliteStore) getRole(id string) (*roleRecord, error) {
 	}
 	r.PolicyOverrides = decodeRoleOverrides(overridesJSON)
 	return &r, nil
-}
-
-func (s *sqliteStore) upsertRole(r roleRecord) error {
-	now := time.Now().UTC().Format(time.RFC3339)
-	if r.PolicyOverrides == nil {
-		r.PolicyOverrides = []roleOverride{}
-	}
-	overrides, _ := json.Marshal(r.PolicyOverrides)
-	_, err := s.db.Exec(
-		`INSERT INTO roles(id, name, provider, model, thinking, policy_overrides_json, created_at) VALUES(?,?,?,?,?,?,?)
-		 ON CONFLICT(id) DO UPDATE SET name=excluded.name, provider=excluded.provider, model=excluded.model, thinking=excluded.thinking, policy_overrides_json=excluded.policy_overrides_json`,
-		r.ID, r.Name, r.Provider, r.Model, r.Thinking, string(overrides), now,
-	)
-	return err
-}
-
-func (s *sqliteStore) deleteRole(id string) error {
-	_, err := s.db.Exec("DELETE FROM roles WHERE id = ?", id)
-	return err
 }
 
 // decodeThinkingMap reads the persisted per-model thinking choices. The raw
@@ -878,11 +684,6 @@ func (s *sqliteStore) setSetting(key, val string) error {
 	return err
 }
 
-func (s *sqliteStore) deleteSetting(key string) error {
-	_, err := s.db.Exec("DELETE FROM settings WHERE key = ?", key)
-	return err
-}
-
 func (s *sqliteStore) listCrons() ([]cronRecord, error) {
 	rows, err := s.db.Query("SELECT id, name, schedule, prompt, role_id, enabled, last_run_at, created_at FROM crons ORDER BY created_at DESC")
 	if err != nil {
@@ -918,23 +719,6 @@ func (s *sqliteStore) upsertCron(c cronRecord) error {
 func (s *sqliteStore) deleteCron(id string) error {
 	_, err := s.db.Exec("DELETE FROM crons WHERE id = ?", id)
 	return err
-}
-
-func (s *sqliteStore) listJobs() ([]jobRecord, error) {
-	rows, err := s.db.Query("SELECT id, kind, title, status, session_id, output, created_at, updated_at FROM jobs ORDER BY created_at DESC LIMIT 50")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []jobRecord{}
-	for rows.Next() {
-		var j jobRecord
-		if err := rows.Scan(&j.ID, &j.Kind, &j.Title, &j.Status, &j.SessionID, &j.Output, &j.CreatedAt, &j.UpdatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, j)
-	}
-	return out, rows.Err()
 }
 
 func (s *sqliteStore) upsertJob(j jobRecord) error {
@@ -1076,44 +860,6 @@ func (s *sqliteStore) deleteSubagentTasks(sessionID string) error {
 	return err
 }
 
-func (s *sqliteStore) listMCP() ([]mcpRecord, error) {
-	rows, err := s.db.Query("SELECT id, name, command, args_json, url FROM mcp_servers ORDER BY created_at ASC")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []mcpRecord{}
-	for rows.Next() {
-		var m mcpRecord
-		var argsJSON string
-		if err := rows.Scan(&m.ID, &m.Name, &m.Command, &argsJSON, &m.URL); err != nil {
-			return nil, err
-		}
-		_ = json.Unmarshal([]byte(argsJSON), &m.Args)
-		if m.Args == nil {
-			m.Args = []string{}
-		}
-		out = append(out, m)
-	}
-	return out, rows.Err()
-}
-
-func (s *sqliteStore) upsertMCP(m mcpRecord) error {
-	argsB, _ := json.Marshal(m.Args)
-	now := time.Now().UTC().Format(time.RFC3339)
-	_, err := s.db.Exec(
-		`INSERT INTO mcp_servers(id, name, command, args_json, url, created_at) VALUES(?,?,?,?,?,?)
-		 ON CONFLICT(id) DO UPDATE SET name=excluded.name, command=excluded.command, args_json=excluded.args_json, url=excluded.url`,
-		m.ID, m.Name, m.Command, string(argsB), m.URL, now,
-	)
-	return err
-}
-
-func (s *sqliteStore) deleteMCP(id string) error {
-	_, err := s.db.Exec("DELETE FROM mcp_servers WHERE id = ?", id)
-	return err
-}
-
 func (s *sqliteStore) logTool(sessionID, tool, effect, detail, output, status string) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, _ = s.db.Exec(
@@ -1122,8 +868,8 @@ func (s *sqliteStore) logTool(sessionID, tool, effect, detail, output, status st
 	)
 }
 
-// ffiOpenStore is the FFI entry point: it opens (and migrates) the SQLite
-// store and hands the opaque handle back to Flick.
+// ffiOpenStore is the FFI entry point: it opens the SQLite store and hands the
+// opaque handle back to Flick. The schema is Flick's (Storage.Schema).
 func ffiOpenStore(_ *flickrt.Fiber, dbPath flickrt.Value) flickrt.Value {
 	store, err := newSQLiteStore(flickrt.AsString(dbPath))
 	if err != nil {
@@ -1133,37 +879,12 @@ func ffiOpenStore(_ *flickrt.Fiber, dbPath flickrt.Value) flickrt.Value {
 	return putHandle(store)
 }
 
-// ffiGetSetting is the thin settings read: host rows in, Option out.
-func ffiGetSetting(_ *flickrt.Fiber, daemonVal, keyVal flickrt.Value) flickrt.Value {
-	value, ok, err := takeDaemon(daemonVal).store.getSetting(flickrt.AsString(keyVal))
-	if err != nil || !ok {
-		return flickrt.None
-	}
-	return flickrt.Some(value)
-}
-
-// ffiSetSetting is the thin settings write: the domain decided the value.
-func ffiSetSetting(_ *flickrt.Fiber, daemonVal, keyVal, valueVal flickrt.Value) flickrt.Value {
-	if err := takeDaemon(daemonVal).store.setSetting(flickrt.AsString(keyVal), flickrt.AsString(valueVal)); err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(flickrt.Unit)
-}
-
 // ============================================================================
 // plugin_kv: per-plugin state shared by RPC callbacks, Flick and Export/Import
 // ============================================================================
 
-// pluginKVRecord is the row shape exposed by Ffi.PluginKvData. The plugin id
-// is always the process-owned id; no caller-supplied id reaches this layer
-// from a plugin process callback.
-type pluginKVRecord struct {
-	PluginID  string `json:"plugin_id"`
-	Key       string `json:"key"`
-	Value     string `json:"value"`
-	UpdatedAt string `json:"updated_at"`
-}
-
+// plugin_kv: the plugin id is always the process-owned id; no caller-supplied
+// id reaches this layer from a plugin process callback.
 func (s *sqliteStore) pluginKVGet(pluginID, key string) (string, bool, error) {
 	var value string
 	err := s.db.QueryRow(
@@ -1201,47 +922,6 @@ func (s *sqliteStore) pluginKVDelete(pluginID, key string) error {
 		pluginID, key,
 	)
 	return err
-}
-
-func (s *sqliteStore) pluginKVList(pluginID string) ([]pluginKVRecord, error) {
-	rows, err := s.db.Query(
-		`SELECT plugin_id, key, value, updated_at
-		   FROM plugin_kv WHERE plugin_id = ? ORDER BY key ASC`,
-		pluginID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []pluginKVRecord{}
-	for rows.Next() {
-		var rec pluginKVRecord
-		if err := rows.Scan(&rec.PluginID, &rec.Key, &rec.Value, &rec.UpdatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, rec)
-	}
-	return out, rows.Err()
-}
-
-func (s *sqliteStore) pluginKVListAll() ([]pluginKVRecord, error) {
-	rows, err := s.db.Query(
-		`SELECT plugin_id, key, value, updated_at
-		   FROM plugin_kv ORDER BY plugin_id ASC, key ASC`,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []pluginKVRecord{}
-	for rows.Next() {
-		var rec pluginKVRecord
-		if err := rows.Scan(&rec.PluginID, &rec.Key, &rec.Value, &rec.UpdatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, rec)
-	}
-	return out, rows.Err()
 }
 
 // pluginEnabled is the admission check for process starts and calls: a

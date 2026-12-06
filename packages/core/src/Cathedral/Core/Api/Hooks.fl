@@ -8,6 +8,9 @@ import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.HooksRuntime as HookRuntime
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Hooks as HookStore
+import Cathedral.Core.Storage.Projects as ProjectStore
 
 type alias HooksBody = { hooks : List Contract.HookRule }
   deriving Schema
@@ -59,47 +62,47 @@ let rule_of request =
       source = "global"
     })
 
-list_all : Ffi.Daemon -> String ->{} List Contract.HookRule
-let list_all daemon workspace =
-  let global = Hooks.valid_rules (Ffi.list_hooks daemon |> Result.with_default [])
-  let project = Hooks.valid_rules (Ffi.read_project_hooks workspace |> Result.with_default [])
+list_all : Ffi.Daemon -> String ->{Db.Db} List Contract.HookRule
+let list_all _daemon workspace =
+  let global = Hooks.valid_rules (HookStore.list () |> Result.with_default [])
+  let project = Hooks.valid_rules (HookStore.read_project workspace |> Result.with_default [])
   List.append global project
 
-handle : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
+handle : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
 let handle daemon request =
   match request.method with
   | "GET" ->
     let workspace =
-      Ffi.workspace_root daemon (Http.query_param "project" request)
+      ProjectStore.workspace_root daemon (Http.query_param "project" request)
       |> Result.with_default (HookRuntime.workspace_root daemon)
     Http.json_response 200 HooksBody.schema ({ hooks = list_all daemon workspace })
   | "POST" -> create daemon request
   | _ -> Http.method_not_allowed
 
-create : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
-let create daemon request =
+create : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
+let create _daemon request =
   match Http.decode_codec hook_rule_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
   | Some request_body ->
     match rule_of request_body with
     | Err message -> Http.error_response 400 message
     | Ok rule ->
-      match Ffi.upsert_hook daemon rule with
+      match HookStore.upsert rule with
       | Err message -> Http.error_response 500 message
       | Ok _ -> Http.json_response 201 Contract.HookRule.schema rule
 
-handle_logs : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
-let handle_logs daemon request =
+handle_logs : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
+let handle_logs _daemon request =
   match request.method with
   | "GET" ->
     let limit = Http.query_param "limit" request |> Int.parse |> Option.with_default 50
-    match Ffi.list_hook_logs daemon limit with
+    match HookStore.list_logs limit with
     | Err message -> Http.error_response 500 message
     | Ok logs -> Http.json_response 200 LogsBody.schema ({ logs = logs })
   | _ -> Http.method_not_allowed
 
-handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
-let handle_by_id daemon request id =
+handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_by_id _daemon request id =
   match request.method with
   | "DELETE" ->
     if String.starts_with "proj:" id then
@@ -107,7 +110,7 @@ let handle_by_id daemon request id =
     else if String.trim id == "" then
       Http.error_response 400 "hook id is required"
     else
-      match Ffi.delete_hook daemon id with
+      match HookStore.delete id with
       | Err message -> Http.error_response 500 message
       | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = id })
   | _ -> Http.method_not_allowed

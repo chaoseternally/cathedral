@@ -7,6 +7,8 @@ import Cathedral.Core.Config as Config
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Router as Router
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Settings as SettingsStore
 
 type alias SavedBody = { saved : String }
   deriving Schema
@@ -33,18 +35,18 @@ let setting_request_json =
       value = optional_field "value" String.json
     })
 
-read_current : Ffi.Daemon ->{} Router.DefaultModel
-let read_current daemon =
+read_current : Ffi.Daemon ->{Db.Db, Db.SecretBox} Router.DefaultModel
+let read_current _daemon =
   ({
     provider =
       Config.first_non_empty [
-        Ffi.get_setting daemon "default_chat_provider",
-        Ffi.get_setting daemon "default_provider",
+        SettingsStore.get_option "default_chat_provider",
+        SettingsStore.get_option "default_provider",
       ]
     model =
       Config.first_non_empty [
-        Ffi.get_setting daemon "default_chat_model",
-        Ffi.get_setting daemon "default_model",
+        SettingsStore.get_option "default_chat_model",
+        SettingsStore.get_option "default_model",
       ]
   })
 
@@ -56,8 +58,8 @@ let decode_request body =
     model = Option.with_default "" request.model
   })
 
-save : Ffi.Daemon -> Router.DefaultModel ->{} Result String Unit
-let save daemon value =
+save : Ffi.Daemon -> Router.DefaultModel ->{Db.Db, Db.SecretBox} Result String Unit
+let save _daemon value =
   let settings = [
     ("default_chat_provider", value.provider),
     ("default_chat_model", value.model),
@@ -65,11 +67,11 @@ let save daemon value =
     ("default_model", value.model),
   ]
   settings
-  |> List.map_effect (fun (key, text) -> Ffi.set_setting daemon key text)
+  |> List.map_effect (fun (key, text) -> SettingsStore.set key text)
   |> Result.all
   |> Result.map (fun _ -> ())
 
-handle : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
+handle : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
 let handle daemon request =
   match request.method with
   | "GET" -> Http.json_response 200 Router.DefaultModel.schema (read_current daemon)
@@ -90,7 +92,8 @@ let handle daemon request =
         | Ok _ -> Http.json_response 200 Router.DefaultModel.schema chosen
   | _ -> Http.method_not_allowed
 
-handle_setting : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
+handle_setting :
+  Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
 let handle_setting daemon request =
   match request.method with
   | "POST" ->
@@ -104,7 +107,7 @@ let handle_setting daemon request =
         Http.error_response 400 "use /api/settings/terminal-config for this key"
       else
         let value = Option.with_default "" body.value
-        match Ffi.set_setting daemon key value with
+        match SettingsStore.set key value with
         | Err message -> Http.error_response 500 message
         | Ok _ ->
           let _ = Ffi.invalidate_model_cache daemon

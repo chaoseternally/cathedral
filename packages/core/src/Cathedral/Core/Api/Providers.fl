@@ -8,6 +8,8 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.Config as Config
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Settings as SettingsStore
 import Cathedral.Core.Providers as Providers
 
 type alias ProviderData = {
@@ -32,16 +34,16 @@ type alias ClearedBody = { cleared : String }
 type alias AuthBody = { auth_url : String }
   deriving Schema
 
-provider_rows : Ffi.Daemon ->{Host.Environment} List ProviderData
-let provider_rows daemon =
+provider_rows : Ffi.Daemon ->{Db.Db, Db.SecretBox, Host.Environment} List ProviderData
+let provider_rows _daemon =
   let (oc_source, oc_hint) =
     Providers.secret_source
       (Host.Environment.env "OPENCODE_GO_API_KEY")
-      (Ffi.get_setting daemon "opencode_go_api_key")
+      (SettingsStore.get_option "opencode_go_api_key")
   let (cx_source, cx_hint) =
     Providers.secret_source
       (Host.Environment.env "OPENAI_CODEX_ACCESS_TOKEN")
-      (Ffi.get_setting daemon "codex_access_token")
+      (SettingsStore.get_option "codex_access_token")
   let opencode_base =
     Config.first_non_empty [
       Host.Environment.env "OPENCODE_GO_BASE_URL",
@@ -49,13 +51,13 @@ let provider_rows daemon =
         (String.replace_all
           "https://api.opencode.ai/v1"
           "https://opencode.ai/zen/go/v1"
-          (Option.with_default "" (Ffi.get_setting daemon "opencode_go_base_url"))),
+          (Option.with_default "" (SettingsStore.get_option "opencode_go_base_url"))),
       Some "https://opencode.ai/zen/go/v1",
     ]
   let codex_base =
     Config.first_non_empty [
       Host.Environment.env "OPENAI_CODEX_BASE_URL",
-      Ffi.get_setting daemon "codex_base_url",
+      SettingsStore.get_option "codex_base_url",
       Some "https://api.openai.com/v1",
     ]
   let agy = Ffi.command_available "agy"
@@ -101,7 +103,10 @@ let fake_provider =
     base_url = ""
   })
 
-handle : Ffi.Daemon -> Contract.HttpRequest ->{Host.Environment} Option Contract.HttpResponse
+handle :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Db.Db, Db.SecretBox, Host.Environment}
+  Option Contract.HttpResponse
 let handle daemon _ =
   let fake = Ffi.is_fake daemon
   let rows = provider_rows daemon
@@ -118,22 +123,22 @@ let handle_codex_oauth_start daemon request =
   | "POST" -> Http.json_response 200 AuthBody.schema ({ auth_url = Ffi.codex_oauth_start daemon })
   | _ -> Http.method_not_allowed
 
-handle_secret : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+handle_secret : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
 let handle_secret daemon request id =
   match request.method with
   | "DELETE" -> clear_secret daemon id
   | _ -> Http.method_not_allowed
 
-clear_secret : Ffi.Daemon -> String ->{} Option Contract.HttpResponse
+clear_secret : Ffi.Daemon -> String ->{Db.Db} Option Contract.HttpResponse
 let clear_secret daemon id =
   match id with
   | "opencode-go" ->
-    let _ = Ffi.delete_setting daemon "opencode_go_api_key"
+    let _ = SettingsStore.delete "opencode_go_api_key"
     let _ = Ffi.invalidate_model_cache daemon
     Http.json_response 200 ClearedBody.schema ({ cleared = id })
   | "openai-codex" ->
-    let _ = Ffi.delete_setting daemon "codex_access_token"
-    let _ = Ffi.delete_setting daemon "codex_refresh_token"
+    let _ = SettingsStore.delete "codex_access_token"
+    let _ = SettingsStore.delete "codex_refresh_token"
     let _ = Ffi.invalidate_model_cache daemon
     Http.json_response 200 ClearedBody.schema ({ cleared = id })
   | _ -> Http.error_response 400 "unknown provider"

@@ -12,7 +12,8 @@ import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Context as Context
 
-/// Open SQLite store, including schema migrations and secret encryption.
+/// Open SQLite store: connection, WAL pragmas, one connection and the secret
+/// master key. The schema is Flick's (`Storage.Schema`).
 /// A handle is an opaque string; Go owns the object behind it.
 opaque type alias Store = String
 
@@ -21,6 +22,48 @@ opaque type alias Daemon = String
 
 open_store : String ->{} Store
 foreign effect open_store from "./ffi_sqlite.go" "ffiOpenStore"
+
+/// One bound SQL parameter; the kind is `"null"`, `"int"`, `"text"` or
+/// `"bool"` and only the matching value is read. `Storage.Db` builds these.
+type alias SqlParamData = {
+  param_kind : String
+  int_value : Int
+  text_value : String
+  bool_value : Bool
+}
+
+/// One statement of a transaction, with its positional parameters.
+type alias DbStatementData = { sql : String; params : List SqlParamData }
+
+/// A SELECT result: column names and rows. `None` is SQL NULL, so NULL never
+/// collapses into the empty string.
+type alias DbRows = { columns : List String; rows : List (List (Option String)) }
+
+db_query : Store -> String -> List SqlParamData ->{} Result String DbRows
+foreign effect db_query from "./ffi_db.go" "ffiDBQuery"
+
+db_exec : Store -> String -> List SqlParamData ->{} Result String Int
+foreign effect db_exec from "./ffi_db.go" "ffiDBExec"
+
+db_exec_batch : Store -> List DbStatementData ->{} Result String Int
+foreign effect db_exec_batch from "./ffi_db.go" "ffiDBExecBatch"
+
+crypto_seal : Store -> String ->{} Result String String
+foreign effect crypto_seal from "./ffi_db.go" "ffiCryptoSeal"
+
+crypto_unseal : Store -> String ->{} Result String String
+foreign effect crypto_unseal from "./ffi_db.go" "ffiCryptoUnseal"
+
+gzip_b64_encode : String ->{} Result String String
+foreign effect gzip_b64_encode from "./ffi_db.go" "ffiGzipB64Encode"
+
+gzip_b64_decode : String ->{} Result String String
+foreign effect gzip_b64_decode from "./ffi_db.go" "ffiGzipB64Decode"
+
+/// Report a startup failure on stderr and exit non-zero: a schema that did not
+/// migrate must never be served.
+fatal : String ->{} Unit
+foreign effect fatal from "./ffi_db.go" "ffiFatal"
 
 create_daemon : Store -> String -> String -> Bool ->{} Daemon
 foreign effect create_daemon from "./ffi_daemon.go" "ffiCreateDaemon"
@@ -34,15 +77,8 @@ foreign effect warm_models from "./ffi_llm.go" "ffiWarmModels"
 is_fake : Daemon ->{} Bool
 foreign effect is_fake from "./ffi_daemon.go" "ffiIsFake"
 
-/// Raw settings rows; the domain rules that interpret them live in Flick.
-get_setting : Daemon -> String ->{} Option String
-foreign effect get_setting from "./ffi_sqlite.go" "ffiGetSetting"
-
-set_setting : Daemon -> String -> String ->{} Result String Unit
-foreign effect set_setting from "./ffi_sqlite.go" "ffiSetSetting"
-
 /// User-defined roles (empty by default). The API prepares ids, defaults and
-/// validation in Flick; these primitives only persist.
+/// validation in Flick; `Cathedral.Core.Storage.Roles` persists them.
 type alias RolePolicyOverride = { effect : String; level : String }
   deriving Schema
 
@@ -58,56 +94,13 @@ type alias RoleData = {
 /// UUID v7 with the caller's prefix. The primitive keeps the time-ordered
 /// layout of v7 and carries the effect of drawing it.
 new_id : String ->{} String
-foreign effect new_id from "./ffi_config.go" "ffiNewID"
-
-list_roles : Daemon ->{} Result String (List RoleData)
-foreign effect list_roles from "./ffi_config.go" "ffiListRoles"
-
-upsert_role : Daemon -> RoleData ->{} Result String Unit
-foreign effect upsert_role from "./ffi_config.go" "ffiUpsertRole"
-
-delete_role : Daemon -> String ->{} Result String Unit
-foreign effect delete_role from "./ffi_config.go" "ffiDeleteRole"
-
-/// Flat [key, value, …] of every setting except the terminal profile, with
-/// secret values decrypted for export/import.
-list_settings : Daemon ->{} Result String (List String)
-foreign effect list_settings from "./ffi_config.go" "ffiListSettings"
+foreign effect new_id from "./ffi_misc.go" "ffiNewID"
 
 invalidate_model_cache : Daemon ->{} Unit
-foreign effect invalidate_model_cache from "./ffi_config.go" "ffiInvalidateModelCache"
+foreign effect invalidate_model_cache from "./ffi_misc.go" "ffiInvalidateModelCache"
 
-type alias ExportPayload = {
-  version : Int
-  default_model : String
-  theme : String
-  roles : List RoleData
-  hooks : List Contract.HookRule
-  settings : List String
-  secrets : List String
-  plugin_states : List PluginStateData
-  plugin_kv : List PluginKvData
-}
-
-encode_export_bundle : ExportPayload -> Result String String
-foreign effect encode_export_bundle from "./ffi_config.go" "ffiEncodeExportBundle"
-
-type alias ImportedConfig = {
-  version : Int
-  default_model : String
-  theme : String
-  roles : List RoleData
-  hooks : List Contract.HookRule
-  settings : List String
-  secrets : List String
-  plugin_states : List PluginStateData
-  plugin_kv : List PluginKvData
-}
-
-decode_import_bundle : String -> Result String ImportedConfig
-foreign effect decode_import_bundle from "./ffi_config.go" "ffiDecodeImportBundle"
-
-/// Project registry rows. Existence and .git are resolved by the primitive.
+/// Project registry rows. Existence and .git are resolved by thin OS
+/// primitives; `Cathedral.Core.Storage.Projects` owns the SQL.
 type alias ProjectData = Contract.Project
 
 type alias FsDir = Contract.FsDir
@@ -126,17 +119,10 @@ type alias DirEntry = { name : String; entry_kind : String; has_children : Bool 
 type alias GitChange = { status : String; path : String }
   deriving Schema
 
-list_projects : Daemon ->{} Result String (List ProjectData)
-foreign effect list_projects from "./ffi_workspace.go" "ffiListProjects"
-
-open_project : Daemon -> String ->{} Result String ProjectData
-foreign effect open_project from "./ffi_workspace.go" "ffiOpenProject"
-
-delete_project : Daemon -> String ->{} Result String Unit
-foreign effect delete_project from "./ffi_workspace.go" "ffiDeleteProject"
-
-save_project_layout : Daemon -> String -> String ->{} Result String Unit
-foreign effect save_project_layout from "./ffi_workspace.go" "ffiSaveProjectLayout"
+/// Canonical project folder (absolute, symlinks resolved) or a user-facing
+/// error; the registry row itself is stored by `Storage.Projects`.
+canonical_project_dir : String ->{} Result String String
+foreign effect canonical_project_dir from "./ffi_workspace.go" "ffiCanonicalProjectDir"
 
 clean_part : Bool -> List String -> String -> List String
 let clean_part absolute stack part =
@@ -163,8 +149,9 @@ let normalize_path path =
 fs_dirs : String ->{} Result String FsDirs
 foreign effect fs_dirs from "./ffi_workspace.go" "ffiFSDirs"
 
-workspace_root : Daemon -> String ->{} Result String String
-foreign effect workspace_root from "./ffi_workspace.go" "ffiWorkspaceRoot"
+/// The daemon's own workspace root, the fallback when no project is selected.
+workspace_dir : Daemon ->{} String
+foreign effect workspace_dir from "./ffi_workspace.go" "ffiWorkspaceDir"
 
 read_dir : String ->{} Result String (List DirEntry)
 foreign effect read_dir from "./ffi_workspace.go" "ffiReadDir"
@@ -519,18 +506,10 @@ foreign effect compact_once from "./ffi_agent.go" "ffiCompactOnce"
 persist_plugin_compaction : Daemon -> String -> String -> String -> Bool ->{} Result String Unit
 foreign effect persist_plugin_compaction from "./ffi_plugin_ports.go" "ffiPersistPluginCompaction"
 
-/// Skills, MCP servers and crons: rows are plumbed by primitives; discovery,
-/// validation and response shaping live in Flick.
+/// Skills and crons: rows are plumbed by primitives; discovery, validation and
+/// response shaping live in Flick. MCP rows live in `Storage.Mcp`.
 type alias SkillData = { name : String; description : String; path : String }
   deriving Schema
-
-type alias McpData = {
-  id : String
-  name : String
-  command : String
-  args : List String
-  url : String
-} deriving Schema
 
 type alias CronData = {
   id : String
@@ -542,15 +521,6 @@ type alias CronData = {
   last_run_at : String
   created_at : String
 } deriving Schema
-
-list_mcp : Daemon ->{} Result String (List McpData)
-foreign effect list_mcp from "./ffi_misc.go" "ffiListMCP"
-
-upsert_mcp : Daemon -> McpData ->{} Result String Unit
-foreign effect upsert_mcp from "./ffi_misc.go" "ffiUpsertMCP"
-
-delete_mcp : Daemon -> String ->{} Result String Unit
-foreign effect delete_mcp from "./ffi_misc.go" "ffiDeleteMCP"
 
 list_crons : Daemon -> String ->{} Result String (List CronData)
 foreign effect list_crons from "./ffi_misc.go" "ffiListCrons"
@@ -578,72 +548,14 @@ type alias HookCommandResult = {
   duration_ms : Int
 } deriving Schema
 
-list_hooks : Daemon ->{} Result String (List Contract.HookRule)
-foreign effect list_hooks from "./ffi_hooks.go" "ffiListHooks"
-
-upsert_hook : Daemon -> Contract.HookRule ->{} Result String Unit
-foreign effect upsert_hook from "./ffi_hooks.go" "ffiUpsertHook"
-
-delete_hook : Daemon -> String ->{} Result String Unit
-foreign effect delete_hook from "./ffi_hooks.go" "ffiDeleteHook"
-
-read_project_hooks : String ->{} Result String (List Contract.HookRule)
-foreign effect read_project_hooks from "./ffi_hooks.go" "ffiReadProjectHooks"
-
-list_hook_logs : Daemon -> Int ->{} Result String (List Contract.HookExecutionLog)
-foreign effect list_hook_logs from "./ffi_hooks.go" "ffiListHookLogs"
-
-insert_hook_log : Daemon -> Contract.HookExecutionLog ->{} Result String Unit
-foreign effect insert_hook_log from "./ffi_hooks.go" "ffiInsertHookLog"
-
 run_hook_command :
   String -> List String -> String -> String -> String -> String -> Int ->{} HookCommandResult
 foreign effect run_hook_command from "./ffi_hooks.go" "ffiRunHookCommand"
 
-/// Plugin enablement rows. Discovery, manifest validation and path rules live
-/// in Cathedral.Core.Plugins; the primitive only persists state and resolves
-/// one asset strictly inside a plugin directory.
-type alias PluginStateData = { plugin_id : String; enabled : Bool }
-  deriving Schema
-
-/// One row of the per-plugin key/value store. `updated_at` is RFC 3339.
-type alias PluginKvData = {
-  plugin_id : String
-  key : String
-  value : String
-  updated_at : String
-} deriving Schema
-
-list_plugin_states : Daemon ->{} Result String (List PluginStateData)
-foreign effect list_plugin_states from "./ffi_plugins.go" "ffiListPluginStates"
-
-set_plugin_enabled : Daemon -> String -> Bool ->{} Result String Unit
-foreign effect set_plugin_enabled from "./ffi_plugins.go" "ffiSetPluginEnabled"
-
+/// One asset strictly inside a plugin directory; discovery, manifest rules and
+/// the enabled state live in `Cathedral.Core.Plugins` and `Storage.Plugins`.
 read_plugin_asset : String -> String ->{} Result String String
 foreign effect read_plugin_asset from "./ffi_plugins.go" "ffiReadPluginAsset"
-
-/// The namespace is the plugin id carried by the caller; a plugin process
-/// callback can only reach its own rows because Go supplies that id.
-plugin_kv_get : Daemon -> String -> String ->{} Result String (Option String)
-foreign effect plugin_kv_get from "./ffi_plugins.go" "ffiPluginKVGet"
-
-plugin_kv_set : Daemon -> String -> String -> String ->{} Result String Unit
-foreign effect plugin_kv_set from "./ffi_plugins.go" "ffiPluginKVSet"
-
-/// Import-only upsert that keeps the exported timestamp instead of stamping
-/// the current time.
-set_plugin_kv_at : Daemon -> String -> String -> String -> String ->{} Result String Unit
-foreign effect set_plugin_kv_at from "./ffi_plugins.go" "ffiSetPluginKVAt"
-
-plugin_kv_delete : Daemon -> String -> String ->{} Result String Unit
-foreign effect plugin_kv_delete from "./ffi_plugins.go" "ffiPluginKVDelete"
-
-plugin_kv_list : Daemon -> String ->{} Result String (List PluginKvData)
-foreign effect plugin_kv_list from "./ffi_plugins.go" "ffiPluginKVList"
-
-list_all_plugin_kv : Daemon ->{} Result String (List PluginKvData)
-foreign effect list_all_plugin_kv from "./ffi_plugins.go" "ffiListAllPluginKV"
 
 /// Configure one core plugin process. The launch is identified by project id,
 /// plugin id, root, command, timeout and capabilities; an identical repeat
@@ -682,9 +594,6 @@ foreign effect command_available from "./ffi_misc.go" "ffiCommandAvailable"
 
 codex_oauth_start : Daemon ->{} String
 foreign effect codex_oauth_start from "./ffi_misc.go" "ffiCodexOAuthStart"
-
-delete_setting : Daemon -> String ->{} Result String Unit
-foreign effect delete_setting from "./ffi_misc.go" "ffiDeleteSetting"
 
 model_catalog_json : Daemon -> Bool -> Bool ->{} ModelCatalogJson
 foreign effect model_catalog_json from "./ffi_misc.go" "ffiModelCatalogJSON"

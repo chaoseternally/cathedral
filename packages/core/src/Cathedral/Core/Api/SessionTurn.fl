@@ -20,6 +20,9 @@ import Cathedral.Core.PluginTools as PluginTools
 import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Router as Router
 import Cathedral.Core.SessionTree as SessionTree
+import Cathedral.Core.Roles as Roles
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Settings as SettingsStore
 import Cathedral.Core.Subagents as Subagents
 
 type alias TurnBody = {
@@ -131,7 +134,7 @@ let over_limit snapshot =
 
 type CompactDecision = CompactBlocked | CompactAllowed String
 
-compact_hook : PrepInput -> Bool ->{Host.Clock, Hooks.HookRunner} CompactDecision
+compact_hook : PrepInput -> Bool ->{Db.Db, Host.Clock, Hooks.HookRunner} CompactDecision
 let compact_hook input auto =
   let payload : Hooks.CompactPayload = {
     session_id = input.session_id
@@ -182,7 +185,7 @@ let compact_request input auto custom =
       auto = auto
     }
 
-run_compaction : PrepInput -> Bool -> String ->{} Result String Unit
+run_compaction : PrepInput -> Bool -> String ->{Db.Db} Result String Unit
 let run_compaction input auto custom =
   match compact_request input auto custom with
   | Err message -> Err message
@@ -190,7 +193,7 @@ let run_compaction input auto custom =
     PluginSessionPorts.run_compaction input.daemon request
     |> Result.map (fun _ -> ())
 
-compact_auto : PrepInput -> Context.ContextSnapshot ->{Host.Clock, Hooks.HookRunner} Prep
+compact_auto : PrepInput -> Context.ContextSnapshot ->{Db.Db, Host.Clock, Hooks.HookRunner} Prep
 let compact_auto input snapshot =
   let enabled =
     input.provider != "agy-acp"
@@ -212,7 +215,8 @@ let compact_auto input snapshot =
   else
     Ready snapshot
 
-after_over_compaction : PrepInput -> Context.ContextSnapshot ->{Host.Clock, Hooks.HookRunner} Prep
+after_over_compaction :
+  PrepInput -> Context.ContextSnapshot ->{Db.Db, Host.Clock, Hooks.HookRunner} Prep
 let after_over_compaction input _snapshot =
   if Ffi.turn_cancelled input.daemon input.session_id then
     Aborted
@@ -229,7 +233,7 @@ let after_over_compaction input _snapshot =
       else
         compact_auto input fresh
 
-compact_over : PrepInput -> Context.ContextSnapshot ->{Host.Clock, Hooks.HookRunner} Prep
+compact_over : PrepInput -> Context.ContextSnapshot ->{Db.Db, Host.Clock, Hooks.HookRunner} Prep
 let compact_over input snapshot =
   if input.provider == "agy-acp" || (over_limit snapshot == false) then
     compact_auto input snapshot
@@ -251,7 +255,7 @@ let compact_over input snapshot =
           snapshot.limit_source
       | Ok _ -> after_over_compaction input snapshot
 
-prepare : PrepInput ->{Host.Clock, Hooks.HookRunner} Prep
+prepare : PrepInput ->{Db.Db, Host.Clock, Hooks.HookRunner} Prep
 let prepare input =
   match snapshot_of input input.content with
   | Err message -> Failed message
@@ -283,7 +287,7 @@ finish_slash :
   String ->
   Ffi.MessageData ->
   List Ffi.MessageData ->
-  String ->{Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  String ->{Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Contract.HttpResponse
 let finish_slash env assistant_id user history content =
   let parsed = AgentRun.slash content |> Option.with_default ({ tool = ""; args = [] })
@@ -319,7 +323,8 @@ let finish_slash env assistant_id user history content =
         reply "Ошибка инструмента: \{log.output}"
   finish_turn env assistant_id user ({ outcome = outcome })
 
-emit_turn_end : TurnEnv -> String -> Bool -> AgentRun.Acc ->{Host.Clock, Hooks.HookRunner} Unit
+emit_turn_end :
+  TurnEnv -> String -> Bool -> AgentRun.Acc ->{Db.Db, Host.Clock, Hooks.HookRunner} Unit
 let emit_turn_end env content cancelled acc =
   let _ =
     HookRuntime.run_event
@@ -342,7 +347,7 @@ finish_turn :
   TurnEnv ->
   String ->
   Ffi.MessageData ->
-  AgentRun.TurnRun ->{Host.Clock, Hooks.HookRunner}
+  AgentRun.TurnRun ->{Db.Db, Host.Clock, Hooks.HookRunner}
   Option Contract.HttpResponse
 let finish_turn env assistant_id user run =
   let (author, content, acc) =
@@ -408,7 +413,7 @@ let to_llm_call call = { id = call.id; name = call.name; arguments = call.argume
 plugin_loop :
   RunInput ->
   List Ffi.MessageData ->
-  String ->{Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  String ->{Db.Db, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   AgentRun.TurnRun
 let plugin_loop input history system_prompt =
   let daemon = input.env.daemon
@@ -457,7 +462,7 @@ let plugin_loop input history system_prompt =
       ({ outcome = AgentRun.Completed acc })
 
 run_turn :
-  RunInput ->{Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  RunInput ->{Db.Db, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Contract.HttpResponse
 let run_turn input =
   match AgentRun.slash input.content with
@@ -517,7 +522,7 @@ let drop_compacted daemon session_id history =
     List.drop dropped history
 
 insert_and_run :
-  StartInput ->{Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  StartInput ->{Db.Db, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Contract.HttpResponse
 let insert_and_run input =
   let parent = if input.parent_id == "" then input.env.session.active_head_id else input.parent_id
@@ -566,7 +571,7 @@ continue_start :
   Ffi.Daemon ->
   Ffi.SessionData ->
   Ffi.ModelInfo ->
-  StartPayload ->{Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  StartPayload ->{Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Contract.HttpResponse
 let continue_start daemon session info payload =
   let env =
@@ -603,16 +608,16 @@ start :
   Ffi.SessionData ->
   Ffi.ModelInfo ->
   String ->
-  String ->{Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  String ->{Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Contract.HttpResponse
 let start daemon session info content parent_id =
   let system_prompt =
     Config.first_non_empty [
-      Ffi.get_setting daemon "system_prompt",
-      Ffi.get_setting daemon "default_system_prompt",
+      SettingsStore.get_option "system_prompt",
+      SettingsStore.get_option "default_system_prompt",
     ]
   let roles =
-    match Ffi.list_roles daemon with
+    match Roles.RoleStore.list () with
     | Ok roles -> roles
     | Err _ -> []
   let system_prompt = "\{system_prompt}\{Subagents.roles_section roles}"
@@ -643,7 +648,7 @@ let start daemon session info content parent_id =
 handle :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  String ->{Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Contract.HttpResponse
 let handle daemon request session_id =
   match request.method with
@@ -666,7 +671,7 @@ with_session :
   Ffi.Daemon ->
   Ffi.SessionData ->
   String ->
-  String ->{Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  String ->{Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Contract.HttpResponse
 let with_session daemon session content parent_id =
   if String.trim session.model == "" then

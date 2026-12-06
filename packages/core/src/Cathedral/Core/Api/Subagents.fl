@@ -7,6 +7,7 @@ import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Roles as Roles
 import Cathedral.Core.Router as Router
 import Cathedral.Core.Subagents as Subagents
@@ -33,7 +34,9 @@ let spawn_request_json =
     })
 
 handle_collection :
-  Ffi.Daemon -> Contract.HttpRequest ->{Host.Clock, Roles.RoleStore} Option Contract.HttpResponse
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Db.Db, Host.Clock, Roles.RoleStore}
+  Option Contract.HttpResponse
 let handle_collection daemon request =
   match request.method with
   | "GET" ->
@@ -46,7 +49,9 @@ let handle_collection daemon request =
   | _ -> Http.method_not_allowed
 
 spawn :
-  Ffi.Daemon -> Contract.HttpRequest ->{Host.Clock, Roles.RoleStore} Option Contract.HttpResponse
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Db.Db, Host.Clock, Roles.RoleStore}
+  Option Contract.HttpResponse
 let spawn daemon request =
   match Http.decode_codec spawn_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
@@ -67,7 +72,11 @@ let spawn daemon request =
         | Ok role -> start daemon session_id prompt role
 
 start :
-  Ffi.Daemon -> String -> String -> Subagents.RoleData ->{Host.Clock} Option Contract.HttpResponse
+  Ffi.Daemon ->
+  String ->
+  String ->
+  Subagents.RoleData ->{Db.Db, Host.Clock}
+  Option Contract.HttpResponse
 let start daemon session_id prompt role =
   let info = Ffi.catalog_model_info daemon role.provider role.model
   let check : Router.ModelCheck = {

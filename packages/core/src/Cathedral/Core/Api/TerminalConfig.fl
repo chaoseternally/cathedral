@@ -5,6 +5,8 @@ module Cathedral.Core.Api.TerminalConfig exposing (handle)
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Settings as SettingsStore
 
 type alias ConfigBody = { config : String }
   deriving Schema
@@ -28,20 +30,20 @@ let max_body_bytes = 6 * max_config_bytes + 1024
 no_store : Option Contract.HttpResponse -> Option Contract.HttpResponse
 let no_store = Http.with_cache_control "no-store"
 
-handle : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
+handle : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
 let handle daemon request =
   if Ffi.terminal_request_allowed request.host request.origin request.tls |> not then
     Http.response 403 "text/plain; charset=utf-8" "" "forbidden terminal origin\n"
   else
     match request.method with
     | "GET" ->
-      let config = Option.with_default "" (Ffi.get_setting daemon config_key)
+      let config = Option.with_default "" (SettingsStore.get_option config_key)
       no_store (Http.json_response 200 ConfigBody.schema ({ config = config }))
     | "POST" -> save daemon request
     | _ -> no_store (Http.error_response 405 "method not allowed")
 
-save : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
-let save daemon request =
+save : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
+let save _daemon request =
   if Http.byte_length request.body > max_body_bytes then
     no_store (Http.error_response 413 "request body too large")
   else
@@ -59,6 +61,6 @@ let save daemon request =
     match payload with
     | Err (status, message) -> no_store (Http.error_response status message)
     | Ok config ->
-      match Ffi.set_setting daemon config_key config with
+      match SettingsStore.set config_key config with
       | Err message -> no_store (Http.error_response 500 message)
       | Ok _ -> no_store (Http.json_response 200 ConfigBody.schema ({ config = config }))

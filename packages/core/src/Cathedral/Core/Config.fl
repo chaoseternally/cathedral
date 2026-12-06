@@ -23,12 +23,16 @@ let first_non_empty values =
   |> List.find (!= "")
   |> Option.with_default ""
 
+/// Matches the encryption rule the store applied before Phase 3: the opaque
+/// terminal profile plus any key/token/verifier/secret, case-insensitively.
 is_secret_key : String -> Bool
 let is_secret_key key =
-  String.contains "key" key
-    || String.contains "token" key
-    || String.contains "verifier" key
-    || String.contains "secret" key
+  let normalized = String.to_lower key
+  normalized == "terminal_config"
+    || String.contains "key" normalized
+    || String.contains "token" normalized
+    || String.contains "verifier" normalized
+    || String.contains "secret" normalized
 
 /// Plugin KV keys are matched case-insensitively and also treat passwords as
 /// secrets; settings classification above keeps its original semantics.

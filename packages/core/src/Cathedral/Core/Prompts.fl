@@ -6,6 +6,8 @@ module Cathedral.Core.Prompts exposing (..)
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Plugins as Plugins
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Projects as ProjectStore
 
 type alias Root = { root : String; source : String }
 
@@ -130,7 +132,7 @@ let scan_root found root =
       found
       entries
 
-plugin_roots : Ffi.Daemon -> String ->{} List Root
+plugin_roots : Ffi.Daemon -> String ->{Db.Db} List Root
 let plugin_roots daemon project_id =
   Plugins.discover_records daemon project_id
   |> List.filter_map (fun record ->
@@ -144,10 +146,10 @@ let plugin_roots daemon project_id =
       None
   )
 
-roots : Ffi.Daemon -> String ->{} List Root
+roots : Ffi.Daemon -> String ->{Db.Db} List Root
 let roots daemon project_id =
   let workspace =
-    Ffi.workspace_root daemon project_id
+    ProjectStore.workspace_root daemon project_id
     |> Result.to_option
     |> Option.map ([{ root = "\{_}/.cathedral/prompts"; source = "project" }])
     |> Option.with_default []
@@ -160,12 +162,12 @@ let roots daemon project_id =
     |> Option.with_default []
   List.concat [workspace, home, plugin_roots daemon project_id]
 
-discover : Ffi.Daemon -> String ->{} List Contract.PromptTemplate
+discover : Ffi.Daemon -> String ->{Db.Db} List Contract.PromptTemplate
 let discover daemon project_id =
   List.fold_effect scan_root ({ prompts = []; seen = [] }) (roots daemon project_id)
   |> .prompts
 
-find : Ffi.Daemon -> String -> String ->{} Option Contract.PromptTemplate
+find : Ffi.Daemon -> String -> String ->{Db.Db} Option Contract.PromptTemplate
 let find daemon project_id name = List.find (_.name == name) (discover daemon project_id)
 
 type alias ArgState = {

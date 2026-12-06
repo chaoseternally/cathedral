@@ -2,8 +2,6 @@ package main
 
 import (
 	"bytes"
-	"database/sql"
-	"errors"
 	"flick.app/flickrt"
 	"io"
 	"io/fs"
@@ -12,99 +10,21 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 )
 
-func projectValue(rec projectRecord) flickrt.Value {
-	return flatRecord(
-		[]string{"id", "name", "root_path", "layout_json", "last_opened_at", "exists", "is_git"},
-		[]flickrt.Value{rec.ID, rec.Name, rec.RootPath, rec.LayoutJSON, rec.LastOpenedAt, rec.Exists, rec.IsGit},
-	)
-}
-
-func ffiListProjects(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	rows, err := d.store.db.Query(
-		"SELECT id, name, root_path, layout_json, last_opened_at FROM projects ORDER BY last_opened_at DESC",
-	)
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	defer rows.Close()
-	projects := []flickrt.Value{}
-	for rows.Next() {
-		rec := projectRecord{}
-		if err := rows.Scan(&rec.ID, &rec.Name, &rec.RootPath, &rec.LayoutJSON, &rec.LastOpenedAt); err != nil {
-			continue
-		}
-		if info, statErr := os.Stat(rec.RootPath); statErr == nil && info.IsDir() {
-			rec.Exists = true
-		}
-		rec.IsGit = rec.Exists && isGitRepo(rec.RootPath)
-		projects = append(projects, projectValue(rec))
-	}
-	return flickrt.Ok(projects)
-}
-
-func ffiOpenProject(_ *flickrt.Fiber, daemonVal, pathVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
+// ffiCanonicalProjectDir is the one path rule of the project picker; the
+// registry row itself is stored by `Storage.Projects`.
+func ffiCanonicalProjectDir(_ *flickrt.Fiber, pathVal flickrt.Value) flickrt.Value {
 	root, err := canonicalProjectDir(flickrt.AsString(pathVal))
 	if err != nil {
 		return flickrt.Err(err.Error())
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	var id string
-	err = d.store.db.QueryRow("SELECT id FROM projects WHERE root_path = ?", root).Scan(&id)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		id = newID("prj")
-		if _, err := d.store.db.Exec(
-			"INSERT INTO projects (id, name, root_path, layout_json, last_opened_at) VALUES (?, ?, ?, '', ?)",
-			id, filepath.Base(root), root, now,
-		); err != nil {
-			return flickrt.Err(err.Error())
-		}
-	case err != nil:
-		return flickrt.Err(err.Error())
-	default:
-		if _, err := d.store.db.Exec(
-			"UPDATE projects SET name = ?, last_opened_at = ? WHERE id = ?",
-			filepath.Base(root), now, id,
-		); err != nil {
-			return flickrt.Err(err.Error())
-		}
-	}
-	rec, err := d.projectRecord(id)
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(projectValue(rec))
+	return flickrt.Ok(root)
 }
 
-func ffiDeleteProject(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
-	res, err := takeDaemon(daemonVal).store.db.Exec("DELETE FROM projects WHERE id = ?", flickrt.AsString(idVal))
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	affected, _ := res.RowsAffected()
-	if affected == 0 {
-		return flickrt.Err("project not found")
-	}
-	return flickrt.Ok(flickrt.Unit)
-}
-
-func ffiSaveProjectLayout(_ *flickrt.Fiber, daemonVal, idVal, layoutVal flickrt.Value) flickrt.Value {
-	res, err := takeDaemon(daemonVal).store.db.Exec(
-		"UPDATE projects SET layout_json = ? WHERE id = ?",
-		flickrt.AsString(layoutVal), flickrt.AsString(idVal),
-	)
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	if affected, _ := res.RowsAffected(); affected == 0 {
-		return flickrt.Err("project not found")
-	}
-	return flickrt.Ok(flickrt.Unit)
+// ffiWorkspaceDir is the daemon's own root, the fallback for an empty project.
+func ffiWorkspaceDir(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
+	return takeDaemon(daemonVal).workspaceDir
 }
 
 func ffiFSDirs(_ *flickrt.Fiber, pathVal flickrt.Value) flickrt.Value {
@@ -158,22 +78,6 @@ func ffiFSDirs(_ *flickrt.Fiber, pathVal flickrt.Value) flickrt.Value {
 		[]flickrt.Value{clean, parent, home, dirs},
 	)
 	return flickrt.Ok(data)
-}
-
-func ffiWorkspaceRoot(_ *flickrt.Fiber, daemonVal, projectVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	id := strings.TrimSpace(flickrt.AsString(projectVal))
-	if id == "" {
-		return flickrt.Ok(d.workspaceDir)
-	}
-	var root string
-	if err := d.store.db.QueryRow("SELECT root_path FROM projects WHERE id = ?", id).Scan(&root); err != nil {
-		return flickrt.Err("unknown project: " + id)
-	}
-	if info, err := os.Stat(root); err != nil || !info.IsDir() {
-		return flickrt.Err("project folder is unavailable: " + root)
-	}
-	return flickrt.Ok(root)
 }
 
 func ffiReadDir(_ *flickrt.Fiber, pathVal flickrt.Value) flickrt.Value {

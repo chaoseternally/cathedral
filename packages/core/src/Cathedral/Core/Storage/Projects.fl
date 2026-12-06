@@ -1,0 +1,117 @@
+/// Recent project registry and per-project layout. Folder canonicalization,
+/// existence and `.git` detection stay thin OS primitives.
+module Cathedral.Core.Storage.Projects exposing (..)
+
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Db as Db
+
+project_of : List (Option String) ->{} Contract.Project
+let project_of row =
+  let root = Db.cell 2 row
+  let exists = Ffi.path_is_dir root
+  ({
+    id = Db.cell 0 row
+    name = Db.cell 1 row
+    root_path = root
+    layout_json = Db.cell 3 row
+    last_opened_at = Db.cell 4 row
+    exists = exists
+    is_git = exists && Ffi.is_git_repo root
+  })
+
+project_columns : String
+let project_columns = "SELECT id, name, root_path, layout_json, last_opened_at FROM projects"
+
+list : Unit ->{Db.Db} Result String (List Contract.Project)
+let list () =
+  match Db.Db.query "\{project_columns} ORDER BY last_opened_at DESC" [] with
+  | Err message -> Err message
+  | Ok rows -> Ok (List.map_effect project_of rows.rows)
+
+get : String ->{Db.Db} Result String (Option Contract.Project)
+let get id =
+  match Db.Db.query "\{project_columns} WHERE id = ?" [Db.SqlText id] with
+  | Err message -> Err message
+  | Ok rows ->
+    match List.head rows.rows with
+    | None -> Ok None
+    | Some row -> Ok (Some (project_of row))
+
+base_name : String -> String
+let base_name root =
+  let segments = String.split "/" root |> List.filter (!= "")
+  List.last segments |> Option.with_default root
+
+id_for_root : String ->{Db.Db} Result String (Option String)
+let id_for_root root =
+  Db.Db.query "SELECT id FROM projects WHERE root_path = ?" [Db.SqlText root]
+  |> Result.map (List.head _.rows |> Option.map (Db.cell 0))
+
+insert_project : String -> String -> String ->{Db.Db} Result String Unit
+let insert_project id name root =
+  Db.Db.exec
+    "INSERT INTO projects(id, name, root_path, layout_json, last_opened_at) VALUES(?,?,?,'', strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    [Db.SqlText id, Db.SqlText name, Db.SqlText root]
+  |> Result.map (fun _ -> ())
+
+touch_project : String -> String -> String ->{Db.Db} Result String Unit
+let touch_project id name root =
+  Db.Db.exec
+    "UPDATE projects SET name = ?, last_opened_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND root_path = ?"
+    [Db.SqlText name, Db.SqlText id, Db.SqlText root]
+  |> Result.map (fun _ -> ())
+
+store_root : String ->{Db.Db} Result String String
+let store_root root =
+  match id_for_root root with
+  | Err message -> Err message
+  | Ok (Some id) -> touch_project id (base_name root) root |> Result.map (fun _ -> id)
+  | Ok None ->
+    let id = Ffi.new_id "prj"
+    insert_project id (base_name root) root |> Result.map (fun _ -> id)
+
+/// Registers the folder (or refreshes its timestamp) and returns the row.
+open : String ->{Db.Db} Result String Contract.Project
+let open path =
+  match Ffi.canonical_project_dir path with
+  | Err message -> Err message
+  | Ok root ->
+    match store_root root with
+    | Err message -> Err message
+    | Ok id ->
+      match get id with
+      | Err message -> Err message
+      | Ok (Some project) -> Ok project
+      | Ok None -> Err "project not found"
+
+delete : String ->{Db.Db} Result String Unit
+let delete id =
+  match Db.Db.exec "DELETE FROM projects WHERE id = ?" [Db.SqlText id] with
+  | Err message -> Err message
+  | Ok affected -> if affected == 0 then Err "project not found" else Ok ()
+
+save_layout : String -> String ->{Db.Db} Result String Unit
+let save_layout id layout =
+  match
+    Db.Db.exec "UPDATE projects SET layout_json = ? WHERE id = ?" [Db.SqlText layout, Db.SqlText id]
+  with
+  | Err message -> Err message
+  | Ok affected -> if affected == 0 then Err "project not found" else Ok ()
+
+/// The selected project's root, the daemon workspace when no project is
+/// selected, and the same user-facing errors the Go handler produced.
+workspace_root : Ffi.Daemon -> String ->{Db.Db} Result String String
+let workspace_root daemon project =
+  let id = String.trim project
+  if id == "" then
+    Ok (Ffi.workspace_dir daemon)
+  else
+    match Db.Db.query "SELECT root_path FROM projects WHERE id = ?" [Db.SqlText id] with
+    | Err message -> Err message
+    | Ok rows ->
+      match List.head rows.rows with
+      | None -> Err "unknown project: \{id}"
+      | Some row ->
+        let root = Db.cell 0 row
+        if Ffi.path_is_dir root then Ok root else Err "project folder is unavailable: \{root}"

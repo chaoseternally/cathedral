@@ -6,6 +6,7 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Roles as Roles
+import Cathedral.Core.Storage.Db as Db
 
 type alias RolesBody = { roles : List Ffi.RoleData }
   deriving Schema
@@ -51,13 +52,14 @@ let decode_role body =
     policy_overrides = List.map to_ffi_override (Option.with_default [] request.policy_overrides)
   })
 
-list_roles : Ffi.Daemon ->{Roles.RoleStore} Option Contract.HttpResponse
+list_roles : Ffi.Daemon ->{Db.Db, Roles.RoleStore} Option Contract.HttpResponse
 let list_roles _daemon =
   match Roles.RoleStore.list () with
   | Err message -> Http.error_response 500 message
   | Ok roles -> Http.json_response 200 RolesBody.schema ({ roles = roles })
 
-create_role : Ffi.Daemon -> Contract.HttpRequest ->{Roles.RoleStore} Option Contract.HttpResponse
+create_role :
+  Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Roles.RoleStore} Option Contract.HttpResponse
 let create_role _daemon request =
   match decode_role request.body with
   | None -> Http.error_response 400 "invalid json"
@@ -69,7 +71,7 @@ let create_role _daemon request =
       | Err message -> Http.error_response 500 message
       | Ok _ -> Http.json_response 201 Ffi.RoleData.schema role
 
-handle : Ffi.Daemon -> Contract.HttpRequest ->{Roles.RoleStore} Option Contract.HttpResponse
+handle : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Roles.RoleStore} Option Contract.HttpResponse
 let handle _daemon request =
   match request.method with
   | "GET" -> list_roles _daemon
@@ -77,7 +79,10 @@ let handle _daemon request =
   | _ -> Http.method_not_allowed
 
 handle_by_id :
-  Ffi.Daemon -> Contract.HttpRequest -> String ->{Roles.RoleStore} Option Contract.HttpResponse
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Roles.RoleStore}
+  Option Contract.HttpResponse
 let handle_by_id _daemon request id =
   match request.method with
   | "DELETE" ->

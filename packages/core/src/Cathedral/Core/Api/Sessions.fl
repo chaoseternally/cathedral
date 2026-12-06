@@ -10,6 +10,9 @@ import Cathedral.Core.Config as Config
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Roles as Roles
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Settings as SettingsStore
 import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Router as Router
 import Cathedral.Core.SessionTree as SessionTree
@@ -77,7 +80,10 @@ let with_model session provider model =
     created_at = session.created_at
   })
 
-create_session : Ffi.Daemon -> Contract.HttpRequest ->{Host.Clock} Option Contract.HttpResponse
+create_session :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Host.Clock, Db.Db, Db.SecretBox}
+  Option Contract.HttpResponse
 let create_session daemon request =
   match Http.decode_codec create_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
@@ -86,13 +92,13 @@ let create_session daemon request =
     let title = String.trim (Option.with_default "" body.title)
     let provider =
       Config.first_non_empty [
-        Ffi.get_setting daemon "default_chat_provider",
-        Ffi.get_setting daemon "default_provider",
+        SettingsStore.get_option "default_chat_provider",
+        SettingsStore.get_option "default_provider",
       ]
     let model =
       Config.first_non_empty [
-        Ffi.get_setting daemon "default_chat_model",
-        Ffi.get_setting daemon "default_model",
+        SettingsStore.get_option "default_chat_model",
+        SettingsStore.get_option "default_model",
       ]
     let (provider, model) = if model == "" then ("", "") else (provider, model)
     let session =
@@ -110,7 +116,10 @@ let create_session daemon request =
     | Err message -> Http.error_response 500 message
     | Ok _ -> Http.json_response 201 Ffi.SessionData.schema session
 
-handle_collection : Ffi.Daemon -> Contract.HttpRequest ->{Host.Clock} Option Contract.HttpResponse
+handle_collection :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Host.Clock, Db.Db, Db.SecretBox}
+  Option Contract.HttpResponse
 let handle_collection daemon request =
   match request.method with
   | "GET" ->
@@ -280,7 +289,7 @@ let messages_body daemon request session =
 handle_messages :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  String ->{Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Contract.HttpResponse
 let handle_messages daemon request session_id =
   match request.method with

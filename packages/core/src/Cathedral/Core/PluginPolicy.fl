@@ -24,6 +24,7 @@ import Cathedral.Core.Plugins as Plugins
 import Cathedral.Core.PluginPorts as PluginPorts
 import Cathedral.Core.PluginRuntime as PluginRuntime
 import Cathedral.Core.Policy as Policy
+import Cathedral.Core.Storage.Db as Db
 
 type alias Verdict = { decision : Policy.Decision; reason : Option String }
 
@@ -135,9 +136,12 @@ let evaluate_verdict request wrap_ids override_id =
 evaluate : Request -> List String -> Option String ->{PolicyProbe} Policy.Decision
 let evaluate request wrap_ids override_id = (evaluate_verdict request wrap_ids override_id).decision
 
-raw_call : Ffi.Daemon -> String -> String -> Request ->{} Result String String
-let raw_call daemon project_id plugin_id request =
-  match Plugins.find_record daemon project_id plugin_id with
+/// One decision call over an already discovered record list, so the
+/// `PolicyProbe` implementation stays free of database effects.
+raw_call_with :
+  Ffi.Daemon -> String -> List Plugins.PluginRecord -> String -> Request ->{} Result String String
+let raw_call_with daemon project_id records plugin_id request =
+  match List.find (_.info.id == plugin_id) records with
   | None -> Err "policy plugin not found: \{plugin_id}"
   | Some record ->
     PluginRuntime.call daemon project_id record "policy/decide" (request_json request)
@@ -150,13 +154,13 @@ let decide_verdict_with_records daemon project_id records request =
   let override = PluginPorts.resolve_override "policy" records |> Option.map .info.id
   let layer =
     Layer.succeed PolicyProbe {
-      ask = raw_call daemon project_id
+      ask = raw_call_with daemon project_id records
     }
   provide layer { evaluate_verdict request wraps override }
 
-decide_verdict : Ffi.Daemon -> String -> Request ->{} Verdict
+decide_verdict : Ffi.Daemon -> String -> Request ->{Db.Db} Verdict
 let decide_verdict daemon project_id request =
   decide_verdict_with_records daemon project_id (Plugins.discover_records daemon project_id) request
 
-decide : Ffi.Daemon -> String -> Request ->{} Policy.Decision
+decide : Ffi.Daemon -> String -> Request ->{Db.Db} Policy.Decision
 let decide daemon project_id request = (decide_verdict daemon project_id request).decision

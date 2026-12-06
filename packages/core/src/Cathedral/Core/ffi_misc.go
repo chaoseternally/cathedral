@@ -16,32 +16,74 @@ import (
 	"time"
 )
 
-func mcpValue(record mcpRecord) flickrt.Value {
-	args := make([]flickrt.Value, 0, len(record.Args))
-	for _, arg := range record.Args {
-		args = append(args, arg)
-	}
-	return flatRecord(
-		[]string{"id", "name", "command", "args", "url"},
-		[]flickrt.Value{record.ID, record.Name, record.Command, args, record.URL},
-	)
+// ffiNewID is the UUID primitive; id shapes stay in Flick.
+func ffiNewID(_ *flickrt.Fiber, prefixVal flickrt.Value) flickrt.Value {
+	return newID(flickrt.AsString(prefixVal))
 }
 
-func mcpFromValue(value flickrt.Value) mcpRecord {
+func ffiInvalidateModelCache(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
+	takeDaemon(daemonVal).invalidateModelCache()
+	return flickrt.Unit
+}
+
+func valuesFromList(value flickrt.Value) []flickrt.Value {
+	switch list := value.(type) {
+	case []flickrt.Value:
+		return list
+	case nil:
+		return nil
+	}
+	return nil
+}
+
+func stringsFromList(value flickrt.Value) []string {
+	switch list := value.(type) {
+	case []string:
+		return list
+	case []flickrt.Value:
+		out := make([]string, 0, len(list))
+		for _, item := range list {
+			out = append(out, flickrt.AsString(item))
+		}
+		return out
+	}
+	return nil
+}
+
+func roleFromValue(value flickrt.Value) roleRecord {
 	rec := flickrt.AsRecord(value)
-	args := []string{}
-	if raw, ok := rec.Lookup("args"); ok {
+	overrides := []roleOverride{}
+	if raw, ok := rec.Lookup("policy_overrides"); ok {
 		for _, item := range valuesFromList(raw) {
-			args = append(args, flickrt.AsString(item))
+			override := flickrt.AsRecord(item)
+			overrides = append(overrides, roleOverride{
+				Effect: flickrt.FieldString(override.Get("effect")),
+				Level:  flickrt.FieldString(override.Get("level")),
+			})
 		}
 	}
-	return mcpRecord{
-		ID:      flickrt.FieldString(rec.Get("id")),
-		Name:    flickrt.FieldString(rec.Get("name")),
-		Command: flickrt.FieldString(rec.Get("command")),
-		Args:    args,
-		URL:     flickrt.FieldString(rec.Get("url")),
+	return roleRecord{
+		ID:              flickrt.FieldString(rec.Get("id")),
+		Name:            flickrt.FieldString(rec.Get("name")),
+		Provider:        flickrt.FieldString(rec.Get("provider")),
+		Model:           flickrt.FieldString(rec.Get("model")),
+		Thinking:        flickrt.FieldString(rec.Get("thinking")),
+		PolicyOverrides: overrides,
 	}
+}
+
+func roleValue(role roleRecord) flickrt.Value {
+	overrides := make([]flickrt.Value, 0, len(role.PolicyOverrides))
+	for _, override := range role.PolicyOverrides {
+		overrides = append(overrides, flatRecord(
+			[]string{"effect", "level"},
+			[]flickrt.Value{override.Effect, override.Level},
+		))
+	}
+	return flatRecord(
+		[]string{"id", "name", "provider", "model", "thinking", "policy_overrides"},
+		[]flickrt.Value{role.ID, role.Name, role.Provider, role.Model, role.Thinking, overrides},
+	)
 }
 
 func cronValue(record cronRecord) flickrt.Value {
@@ -63,35 +105,6 @@ func cronFromValue(value flickrt.Value) cronRecord {
 		LastRunAt: flickrt.FieldString(rec.Get("last_run_at")),
 		CreatedAt: flickrt.FieldString(rec.Get("created_at")),
 	}
-}
-
-func ffiListMCP(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	list, err := d.store.listMCP()
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	out := make([]flickrt.Value, 0, len(list))
-	for _, record := range list {
-		out = append(out, mcpValue(record))
-	}
-	return flickrt.Ok(out)
-}
-
-func ffiUpsertMCP(_ *flickrt.Fiber, daemonVal, recordVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	if err := d.store.upsertMCP(mcpFromValue(recordVal)); err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(flickrt.Unit)
-}
-
-func ffiDeleteMCP(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	if err := d.store.deleteMCP(flickrt.AsString(idVal)); err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(flickrt.Unit)
 }
 
 func ffiListCrons(_ *flickrt.Fiber, daemonVal, refreshVal flickrt.Value) flickrt.Value {
@@ -165,13 +178,6 @@ func ffiCodexOAuthStart(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value
 	}.Encode()
 }
 
-func ffiDeleteSetting(_ *flickrt.Fiber, daemonVal, keyVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	if err := d.store.deleteSetting(flickrt.AsString(keyVal)); err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(flickrt.Unit)
-}
 
 // ffiModelCatalogJSON returns the catalog pieces as JSON text: `errors` is a
 // provider map, which Schema cannot represent, so the route assembles the body.

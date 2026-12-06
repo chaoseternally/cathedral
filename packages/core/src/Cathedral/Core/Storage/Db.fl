@@ -1,0 +1,87 @@
+/// The one database seam: positional SQL with `NULL`/integer/text/bool
+/// parameters and a row set that keeps `NULL` apart from `""`.
+///
+/// Tests replace it with `Layer.succeed Db` and never open SQLite; production
+/// builds it from the store handle and the thin `ffi_db.go` primitives.
+module Cathedral.Core.Storage.Db exposing (..)
+
+import Cathedral.Core.Ffi as Ffi
+
+/// One bound SQL parameter.
+type SqlParam = SqlNull | SqlInt Int | SqlText String | SqlBool Bool
+
+/// One statement of a transaction.
+type alias Statement = { sql : String; params : List SqlParam }
+
+/// A SELECT result: column names and rows; `None` is SQL NULL.
+type alias Rows = Ffi.DbRows
+
+service Db =
+  query : String -> List SqlParam ->{} Result String Rows
+  exec : String -> List SqlParam ->{} Result String Int
+  exec_batch : List Statement ->{} Result String Int
+
+/// AES-256-GCM with the store's master key. `seal` keeps the `enc1:` marker
+/// so databases written by older releases stay readable.
+service SecretBox =
+  seal : String ->{} Result String String
+  unseal : String ->{} Result String String
+
+param_data : SqlParam -> Ffi.SqlParamData
+let param_data param =
+  match param with
+  | SqlNull -> ({ param_kind = "null"; int_value = 0; text_value = ""; bool_value = false })
+  | SqlInt value -> ({ param_kind = "int"; int_value = value; text_value = ""; bool_value = false })
+  | SqlText value ->
+    ({ param_kind = "text"; int_value = 0; text_value = value; bool_value = false })
+  | SqlBool value -> ({ param_kind = "bool"; int_value = 0; text_value = ""; bool_value = value })
+
+statement_data : Statement -> Ffi.DbStatementData
+let statement_data statement =
+  ({ sql = statement.sql; params = List.map param_data statement.params })
+
+db_impl :
+  Ffi.Store ->
+  {
+    query : String -> List SqlParam ->{} Result String Rows
+    exec : String -> List SqlParam ->{} Result String Int
+    exec_batch : List Statement ->{} Result String Int
+  }
+let db_impl store = {
+  query = fun sql params -> Ffi.db_query store sql (List.map param_data params)
+  exec = fun sql params -> Ffi.db_exec store sql (List.map param_data params)
+  exec_batch = fun statements -> Ffi.db_exec_batch store (List.map statement_data statements)
+}
+
+secret_impl :
+  Ffi.Store ->
+  { seal : String ->{} Result String String; unseal : String ->{} Result String String }
+let secret_impl store = {
+  seal = Ffi.crypto_seal store
+  unseal = Ffi.crypto_unseal store
+}
+
+live : Ffi.Store -> Layer none none {Db, SecretBox}
+let live store =
+  Layer.merge (Layer.succeed Db (db_impl store)) (Layer.succeed SecretBox (secret_impl store))
+
+/// A statement without parameters.
+statement : String -> Statement
+let statement sql = ({ sql = sql; params = [] })
+
+/// The raw text of a cell; SQL NULL and the empty string both give `""`.
+cell : Int -> List (Option String) -> String
+let cell index row = List.get index row |> Option.flatten |> Option.with_default ""
+
+/// A cell that keeps NULL (`None`) apart from `""` (`Some ""`).
+cell_option : Int -> List (Option String) -> Option String
+let cell_option index row = List.get index row |> Option.flatten
+
+cell_int : Int -> List (Option String) -> Int
+let cell_int index row = Int.parse (cell index row) |> Option.with_default 0
+
+cell_bool : Int -> List (Option String) -> Bool
+let cell_bool index row = cell index row == "1"
+
+row_count : Result String Int -> Int
+let row_count result = Result.with_default 0 result

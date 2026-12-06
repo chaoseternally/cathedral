@@ -1,0 +1,63 @@
+/// Settings rows. Secret keys (see `Config.is_secret_key`) are sealed with
+/// `SecretBox` before they reach SQLite, and the terminal profile keeps its
+/// dedicated endpoint out of the bulk list.
+module Cathedral.Core.Storage.Settings exposing (get, get_option, set, delete, list_all)
+
+import Cathedral.Core.Config as Config
+import Cathedral.Core.Storage.Db as Db
+
+secret_value : String -> String ->{Db.SecretBox} Result String String
+let secret_value = (if Config.is_secret_key _1 then Db.SecretBox.unseal _2 else Ok _2)
+
+get : String ->{Db.Db, Db.SecretBox} Result String (Option String)
+let get key =
+  match Db.Db.query "SELECT value FROM settings WHERE key = ?" [Db.SqlText key] with
+  | Err message -> Err message
+  | Ok rows ->
+    match List.head rows.rows with
+    | None -> Ok None
+    | Some row ->
+      match secret_value key (Db.cell 0 row) with
+      | Err message -> Err message
+      | Ok value -> Ok (Some value)
+
+/// The optional read `Ffi.get_setting` used to provide: a database failure
+/// and an absent row both mean "not configured".
+get_option : String ->{Db.Db, Db.SecretBox} Option String
+let get_option key = get key |> Result.to_option |> Option.flatten
+
+upsert : String -> String ->{Db.Db} Result String Unit
+let upsert key value =
+  Db.Db.exec
+    "INSERT INTO settings(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+    [Db.SqlText key, Db.SqlText value]
+  |> Result.map (fun _ -> ())
+
+set : String -> String ->{Db.Db, Db.SecretBox} Result String Unit
+let set key value =
+  if Config.is_secret_key key && value != "" then
+    match Db.SecretBox.seal value with
+    | Err message -> Err message
+    | Ok sealed -> upsert key sealed
+  else
+    upsert key value
+
+delete : String ->{Db.Db} Result String Unit
+let delete key =
+  Db.Db.exec "DELETE FROM settings WHERE key = ?" [Db.SqlText key] |> Result.map (fun _ -> ())
+
+decode_row : List (Option String) ->{Db.SecretBox} Result String (String, String)
+let decode_row row =
+  let key = Db.cell 0 row
+  match secret_value key (Db.cell 1 row) with
+  | Err message -> Err message
+  | Ok value -> Ok (key, value)
+
+/// Every setting except the opaque terminal profile, sorted by key.
+list_all : Unit ->{Db.Db, Db.SecretBox} Result String (List (String, String))
+let list_all () =
+  match
+    Db.Db.query "SELECT key, value FROM settings WHERE key <> 'terminal_config' ORDER BY key ASC" []
+  with
+  | Err message -> Err message
+  | Ok rows -> Result.all (List.map_effect decode_row rows.rows)
