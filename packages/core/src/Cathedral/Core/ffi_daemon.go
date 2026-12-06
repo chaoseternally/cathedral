@@ -1636,11 +1636,10 @@ func ffiModelContextLimit(_ *flickrt.Fiber, daemonVal, providerVal, modelVal fli
 	fresh := d.modelCatalogFreshLocked()
 	d.modelsMu.Unlock()
 	if !fresh && provider != "" && d.providerConfigured(provider) {
-		go func() {
-			d.modelsFetchMu.Lock()
-			defer d.modelsFetchMu.Unlock()
-			d.ensureModelCatalog(context.Background())
-		}()
+		// ensureModelCatalog takes modelsFetchMu itself; locking it here as
+		// well deadlocks this goroutine forever and wedges every later
+		// catalog read behind it.
+		go d.ensureModelCatalog(context.Background())
 	}
 	return int32(limit)
 }
