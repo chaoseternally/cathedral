@@ -435,6 +435,88 @@ func (d *cathedralDaemon) streamOpenAICompatStep(
 	)
 }
 
+// thinkingDialect selects the wire shape a provider/model expects for a
+// thinking level. It is transport encoding, not policy: the catalog's
+// thinking_modes still decide what the UI may offer.
+type thinkingDialect int
+
+const (
+	dialectReasoningEffort thinkingDialect = iota
+	dialectDeepSeek
+	dialectQwen
+	dialectOpenRouter
+)
+
+func thinkingDialectFor(provider, model string) thinkingDialect {
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	model = strings.ToLower(strings.TrimSpace(model))
+	switch provider {
+	case "openrouter":
+		return dialectOpenRouter
+	case "deepseek":
+		return dialectDeepSeek
+	case "qwen", "dashscope":
+		return dialectQwen
+	}
+	switch {
+	case strings.Contains(model, "deepseek"):
+		return dialectDeepSeek
+	case strings.Contains(model, "qwen"), strings.Contains(model, "qwq"):
+		return dialectQwen
+	}
+	return dialectReasoningEffort
+}
+
+// supportsOff reports whether the dialect can switch thinking off.
+func (d thinkingDialect) supportsOff() bool { return d != dialectReasoningEffort }
+
+// thinkingBodyFor builds the provider-specific thinking fields. A level the
+// dialect cannot encode yields no fields rather than a rejected request.
+func thinkingBodyFor(provider, model, level string) map[string]any {
+	level = strings.TrimSpace(level)
+	if level == "" {
+		return nil
+	}
+	off := level == "off"
+	switch thinkingDialectFor(provider, model) {
+	case dialectDeepSeek:
+		if off {
+			return map[string]any{"thinking": map[string]any{"type": "disabled"}}
+		}
+		return map[string]any{
+			"thinking":         map[string]any{"type": "enabled"},
+			"reasoning_effort": level,
+		}
+	case dialectQwen:
+		return map[string]any{"enable_thinking": !off}
+	case dialectOpenRouter:
+		if off {
+			return map[string]any{"reasoning": map[string]any{"enabled": false}}
+		}
+		return map[string]any{"reasoning": map[string]any{"effort": level}}
+	default:
+		if off {
+			return nil
+		}
+		return map[string]any{"reasoning_effort": level}
+	}
+}
+
+// thinkingLevelFor resolves the level actually encoded. A dialect without an
+// off switch falls back to the model default instead of sending "off".
+func (d *cathedralDaemon) thinkingLevelFor(ctx context.Context, provider, model, level string) string {
+	level = strings.TrimSpace(level)
+	if level != "off" || thinkingDialectFor(provider, model).supportsOff() {
+		return level
+	}
+	if info, ok := d.findCatalogModel(ctx, provider, model); ok {
+		if fallback := strings.TrimSpace(info.DefaultThinking); fallback != "" && fallback != "off" {
+			return fallback
+		}
+	}
+	return ""
+}
+
 // streamOpenAICompatStepWith sends an already-resolved provider tool payload.
 func (d *cathedralDaemon) streamOpenAICompatStepWith(
 	ctx context.Context,
@@ -468,8 +550,8 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 			msgs[i].ReasoningField = reasoningField
 		}
 	}
-	if thinking != "" {
-		payload["reasoning_effort"] = thinking
+	for key, value := range thinkingBodyFor(provider, model, d.thinkingLevelFor(ctx, provider, model, thinking)) {
+		payload[key] = value
 	}
 	bodyBytes, _ := json.Marshal(payload)
 	endpoint := strings.TrimRight(baseURL, "/") + "/chat/completions"
@@ -1448,6 +1530,9 @@ func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, provider,
 		var meta map[string]any
 		_ = json.Unmarshal(raw, &meta)
 		modes, defaultMode := extractThinkingMeta(meta)
+		if len(modes) > 0 && thinkingDialectFor(provider, m.ID).supportsOff() && !containsString(modes, "off") {
+			modes = append(modes, "off")
+		}
 		recommendedAPI := strings.ToLower(strings.TrimSpace(m.RecommendedAPI))
 		if recommendedAPI == "" && len(m.API) > 0 {
 			_, hasResponses := m.API["responses"]

@@ -295,6 +295,7 @@ let stepCount = 0;
 let responsesStepCount = 0;
 let lastPayload = null;
 let lastResponsesPayload = null;
+let lastDeepseekPayload = null;
 
 function writeSSE(res, obj) {
   res.write("data: " + JSON.stringify(obj) + "\n\n");
@@ -311,6 +312,12 @@ const mockServer = http.createServer((req, res) => {
         limit: { context: 9000, output: 2000 },
         capabilities: { reasoning: { supported: true, effort: ["low", "high"] } },
         api: { "chat-completions": { compatibility: { reasoning_field: "reasoning" } } },
+      }, {
+        id: "deepseek-test",
+        object: "model",
+        limit: { context: 9000, output: 2000 },
+        capabilities: { reasoning: { supported: true, effort: ["low", "high"] } },
+        api: { "chat-completions": { compatibility: { reasoning_field: "reasoning_content" } } },
       }, {
         id: "test-responses-model",
         object: "model",
@@ -380,6 +387,13 @@ const mockServer = http.createServer((req, res) => {
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       const payload = JSON.parse(body);
+      if (payload.model === "deepseek-test") {
+        lastDeepseekPayload = payload;
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        writeSSE(res, { choices: [{ delta: { content: "deepseek ok" } }] });
+        res.end("data: [DONE]\n\n");
+        return;
+      }
       lastPayload = payload;
       stepCount++;
       res.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -658,6 +672,62 @@ mockServer.listen(0, "127.0.0.1", async () => {
           const secondTurn = await secondRes.json();
           if (!secondRes.ok || !secondTurn.assistant_message?.content?.includes("History tool pairs ok")) {
             console.error("Second-turn tool-pair history failed", secondTurn);
+            cleanup();
+            process.exit(1);
+          }
+          const deepSess = await (await fetch(host + "/api/sessions", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ title: "DeepSeek Thinking" }),
+          })).json();
+          await fetch(host + "/api/sessions/" + deepSess.id, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ provider: "opencode-go", model: "deepseek-test" }),
+          });
+          const deepCatalog = await (await fetch(host + "/api/models?refresh=1")).json();
+          const deepModel = (deepCatalog.models || []).find((m) => m.id === "deepseek-test");
+          const setThinking = async (mode) => {
+            const r = await fetch(host + "/api/sessions/" + deepSess.id, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ thinking: mode }),
+            });
+            if (!r.ok) {
+              console.error("DeepSeek thinking patch failed", mode, await r.text());
+              cleanup();
+              process.exit(1);
+            }
+          };
+          const deepTurn = async (text) => {
+            const r = await fetch(host + "/api/sessions/" + deepSess.id + "/messages", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ content: text, provider: "opencode-go", model: "deepseek-test" }),
+            });
+            return r.json();
+          };
+          await setThinking("high");
+          const enabledTurn = await deepTurn("think enabled");
+          const enabledBody =
+            lastDeepseekPayload?.thinking?.type === "enabled" &&
+            lastDeepseekPayload?.reasoning_effort === "high";
+          await setThinking("off");
+          const disabledTurn = await deepTurn("think disabled");
+          const disabledBody =
+            lastDeepseekPayload?.thinking?.type === "disabled" &&
+            lastDeepseekPayload?.reasoning_effort === undefined;
+          const deepOk =
+            enabledBody &&
+            disabledBody &&
+            Array.isArray(deepModel?.thinking_modes) &&
+            deepModel.thinking_modes.join(",") === "low,high,off" &&
+            enabledTurn.assistant_message?.content?.includes("deepseek ok") &&
+            disabledTurn.assistant_message?.content?.includes("deepseek ok");
+          if (!deepOk) {
+            console.error("DeepSeek thinking dialect assertions failed", {
+              deepModel, enabledBody, disabledBody, lastDeepseekPayload, enabledTurn, disabledTurn,
+            });
             cleanup();
             process.exit(1);
           }
