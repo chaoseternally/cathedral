@@ -310,15 +310,18 @@ export function useSessions(deps: SessionsDeps) {
       }
       ids = upload.ids;
     }
+    const previousDraft = drafts.value[sessionId] || '';
+    if (previousDraft.trim() === text.trim()) {
+      const next = { ...drafts.value };
+      delete next[sessionId];
+      drafts.value = next;
+    }
     const sent = await sendMessage(sessionId, text, ids);
     if (sent) {
-      if (drafts.value[sessionId] === text) {
-        const next = { ...drafts.value };
-        delete next[sessionId];
-        drafts.value = next;
-        refreshSessionContext(sessionId).catch(() => {});
-      }
       clearImageDrafts(sessionId);
+      refreshSessionContext(sessionId).catch(() => {});
+    } else if (!drafts.value[sessionId] && previousDraft) {
+      drafts.value = { ...drafts.value, [sessionId]: previousDraft };
     }
     return sent;
   }
