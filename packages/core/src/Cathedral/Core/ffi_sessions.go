@@ -90,6 +90,32 @@ func attachmentFromValue(value flickrt.Value) attachmentRecord {
 	}
 }
 
+func messagePartValue(p messagePartRecord) flickrt.Value {
+	calls := make([]flickrt.Value, 0, len(p.ToolCalls))
+	for _, call := range p.ToolCalls {
+		calls = append(calls, toolCallValue(call))
+	}
+	return flatRecord(
+		[]string{"part_type", "text", "tool_calls"},
+		[]flickrt.Value{p.PartType, p.Text, calls},
+	)
+}
+
+func messagePartFromValue(value flickrt.Value) messagePartRecord {
+	rec := flickrt.AsRecord(value)
+	calls := []toolCallLog{}
+	if raw, ok := rec.Lookup("tool_calls"); ok {
+		for _, item := range valuesFromList(raw) {
+			calls = append(calls, toolCallFromValue(item))
+		}
+	}
+	return messagePartRecord{
+		PartType:  flickrt.FieldString(rec.Get("part_type")),
+		Text:      flickrt.FieldString(rec.Get("text")),
+		ToolCalls: calls,
+	}
+}
+
 func messageValue(m messageRecord) flickrt.Value {
 	calls := make([]flickrt.Value, 0, len(m.ToolCalls))
 	for _, call := range m.ToolCalls {
@@ -99,9 +125,13 @@ func messageValue(m messageRecord) flickrt.Value {
 	for _, item := range m.Attachments {
 		attachments = append(attachments, attachmentValue(item))
 	}
+	parts := make([]flickrt.Value, 0, len(m.Parts))
+	for _, part := range m.Parts {
+		parts = append(parts, messagePartValue(part))
+	}
 	return flatRecord(
-		[]string{"id", "session_id", "parent_id", "author", "model", "thinking", "content", "tool_calls", "attachments", "created_at"},
-		[]flickrt.Value{m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, calls, attachments, m.CreatedAt},
+		[]string{"id", "session_id", "parent_id", "author", "model", "thinking", "content", "tool_calls", "attachments", "parts", "created_at"},
+		[]flickrt.Value{m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, calls, attachments, parts, m.CreatedAt},
 	)
 }
 
@@ -119,6 +149,12 @@ func messageFromValue(value flickrt.Value) messageRecord {
 			attachments = append(attachments, attachmentFromValue(item))
 		}
 	}
+	parts := []messagePartRecord{}
+	if raw, ok := rec.Lookup("parts"); ok {
+		for _, item := range valuesFromList(raw) {
+			parts = append(parts, messagePartFromValue(item))
+		}
+	}
 	return messageRecord{
 		ID:          flickrt.FieldString(rec.Get("id")),
 		SessionID:   flickrt.FieldString(rec.Get("session_id")),
@@ -129,6 +165,7 @@ func messageFromValue(value flickrt.Value) messageRecord {
 		Content:     flickrt.FieldString(rec.Get("content")),
 		ToolCalls:   calls,
 		Attachments: attachments,
+		Parts:       parts,
 		CreatedAt:   flickrt.FieldString(rec.Get("created_at")),
 	}
 }

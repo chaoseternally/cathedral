@@ -8,6 +8,7 @@ import {
   type ApprovalEntry,
 } from '../approvals';
 import type { BackgroundJob, MessageNode, StreamState, SubagentTask, WsEvent } from '../types';
+import { appendTextPart, upsertToolPart } from '../turnParts';
 import { emptyStream } from './useSessions';
 
 export interface LiveFeedDeps {
@@ -27,6 +28,7 @@ interface DeltaBuffer {
   model: string;
   thinking: string;
   content: string;
+  chunks: Array<{ kind: 'thinking' | 'text'; delta: string }>;
 }
 
 /**
@@ -46,12 +48,17 @@ export function useLiveFeed(deps: LiveFeedDeps) {
     const next = { ...deps.streamingBySession.value };
     for (const [sessionId, buffer] of pending) {
       const current = next[sessionId] || emptyStream();
+      let parts = current.parts || [];
+      for (const chunk of buffer.chunks) {
+        parts = appendTextPart(parts, chunk.kind, chunk.delta);
+      }
       next[sessionId] = {
         ...current,
         active: true,
         model: buffer.model || current.model,
         thinking: current.thinking + buffer.thinking,
         content: current.content + buffer.content,
+        parts,
       };
     }
     pending.clear();
@@ -63,9 +70,13 @@ export function useLiveFeed(deps: LiveFeedDeps) {
   }
 
   function enqueue(sessionId: string, delta: string, model: string, kind: 'thinking' | 'content') {
-    const buffer = pending.get(sessionId) || { model: '', thinking: '', content: '' };
+    const buffer = pending.get(sessionId) || { model: '', thinking: '', content: '', chunks: [] };
     buffer.model = model || buffer.model;
     buffer[kind] += delta;
+    const partKind = kind === 'thinking' ? 'thinking' : 'text';
+    const last = buffer.chunks[buffer.chunks.length - 1];
+    if (last && last.kind === partKind) last.delta += delta;
+    else buffer.chunks.push({ kind: partKind, delta });
     pending.set(sessionId, buffer);
     scheduleFlush();
   }
@@ -80,24 +91,25 @@ export function useLiveFeed(deps: LiveFeedDeps) {
 
   function onToolStarted(ev: WsEvent) {
     if (!ev.session_id || !ev.tool) return;
+    if (pending.has(ev.session_id)) flushStreams();
+    const started = {
+      call_id: ev.call_id,
+      tool: ev.tool!,
+      detail: ev.detail || '',
+      arguments: ev.arguments,
+      status: 'running',
+    };
     updateStream(ev.session_id, (current) => ({
       ...current,
       active: true,
-      tools: [
-        ...(current.tools || []),
-        {
-          call_id: ev.call_id,
-          tool: ev.tool!,
-          detail: ev.detail || '',
-          arguments: ev.arguments,
-          status: 'running',
-        },
-      ],
+      tools: [...(current.tools || []), started],
+      parts: upsertToolPart(current.parts || [], started),
     }));
   }
 
   function onToolFinished(ev: WsEvent) {
     if (!ev.session_id || !ev.tool) return;
+    if (pending.has(ev.session_id)) flushStreams();
     updateStream(ev.session_id, (current) => {
       const tools = [...(current.tools || [])];
       const matchIdx = tools.findIndex(
@@ -117,7 +129,7 @@ export function useLiveFeed(deps: LiveFeedDeps) {
       };
       if (matchIdx >= 0) tools[matchIdx] = finished;
       else tools.push(finished);
-      return { ...current, active: true, tools };
+      return { ...current, active: true, tools, parts: upsertToolPart(current.parts || [], finished) };
     });
   }
 

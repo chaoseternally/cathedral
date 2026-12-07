@@ -510,7 +510,7 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 			}
 			if len(chunk.Choices) > 0 {
 				del := chunk.Choices[0].Delta
-				thoughtDelta := firstNonEmpty(del.ReasoningContent, del.Reasoning, del.Thinking)
+				thoughtDelta := firstRawNonEmpty(del.ReasoningContent, del.Reasoning, del.Thinking)
 				if thoughtDelta != "" {
 					stepThought.WriteString(thoughtDelta)
 					onThinking(thoughtDelta)

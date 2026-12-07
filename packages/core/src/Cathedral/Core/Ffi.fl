@@ -313,6 +313,12 @@ type alias ToolCallData = {
   duration_ms : Int
 } deriving Schema
 
+type alias MessagePart = {
+  part_type : String
+  text : String
+  tool_calls : List ToolCallData
+} deriving Schema
+
 type alias AttachmentData = Contract.Attachment
 
 type alias MessageData = {
@@ -325,6 +331,7 @@ type alias MessageData = {
   content : String
   tool_calls : List ToolCallData
   attachments : List AttachmentData
+  parts : List MessagePart
   created_at : String
 } deriving Schema
 

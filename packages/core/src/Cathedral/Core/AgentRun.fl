@@ -58,6 +58,7 @@ type alias Acc = {
   thinking : String
   content : String
   logs : List Ffi.ToolCallData
+  parts : List Ffi.MessagePart
   input_tokens : Int
   output_tokens : Int
 }
@@ -76,12 +77,27 @@ let append_text current next =
   else
     "\{current}\n\{next}"
 
+step_parts : Ffi.LlmStepResult -> List Ffi.MessagePart
+let step_parts step =
+  let thought =
+    if String.trim step.thinking == "" then
+      []
+    else
+      [({ part_type = "thinking"; text = step.thinking; tool_calls = [] })]
+  let text =
+    if String.trim step.content == "" then
+      []
+    else
+      [({ part_type = "text"; text = step.content; tool_calls = [] })]
+  List.append thought text
+
 accumulate : Acc -> Ffi.LlmStepResult -> Acc
 let accumulate acc step =
   ({
     thinking = append_text acc.thinking step.thinking
     content = append_text acc.content step.content
     logs = acc.logs
+    parts = List.append acc.parts (step_parts step)
     input_tokens = if step.input_tokens > 0 then step.input_tokens else acc.input_tokens
     output_tokens = if step.output_tokens > 0 then step.output_tokens else acc.output_tokens
   })
@@ -435,6 +451,7 @@ let step_message input step logs =
     content = step.content
     tool_calls = logs
     attachments = []
+    parts = []
     created_at = ""
   })
 
@@ -506,11 +523,17 @@ let loop_step input tools step_index state =
       AgentLoop.Done (Completed next)
     else
       let calls = run_calls input step.tool_calls
+      let tool_parts =
+        if List.is_empty calls.logs then
+          []
+        else
+          [({ part_type = "tools"; text = ""; tool_calls = calls.logs })]
       let next_acc =
         ({
           thinking = next.thinking
           content = next.content
           logs = List.append next.logs calls.logs
+          parts = List.append next.parts tool_parts
           input_tokens = next.input_tokens
           output_tokens = next.output_tokens
         })
@@ -529,6 +552,7 @@ let run input =
     thinking = ""
     content = ""
     logs = []
+    parts = []
     input_tokens = 0
     output_tokens = 0
   }

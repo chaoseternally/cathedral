@@ -2,10 +2,9 @@
 import { computed, ref } from 'vue';
 import { attachmentUrl } from '../api';
 import { usePluginHost } from '../plugins/context';
-import { renderMarkdown } from '../markdown';
+import { resolveMessageParts } from '../turnParts';
 import type { MessageNode } from '../types';
-import ExecutionGroup from './execution/ExecutionGroup.vue';
-import ReasoningBlock from './execution/ReasoningBlock.vue';
+import TurnParts from './execution/TurnParts.vue';
 import ImageViewer from './ImageViewer.vue';
 
 const props = defineProps<{ message: MessageNode }>();
@@ -13,9 +12,12 @@ const emit = defineEmits<{ fork: [messageId: string] }>();
 const pluginHost = usePluginHost();
 const customRenderer = computed(() => pluginHost.resolveMessageRenderer(props.message.author));
 
-// Parsing Markdown is the expensive part of a chat list; keep it behind a
-// computed so an untouched message is never reparsed while streaming or typing.
-const html = computed(() => (props.message.author === 'assistant' ? renderMarkdown(props.message.content) : ''));
+const parts = computed(() => (props.message.author === 'assistant' ? resolveMessageParts(props.message) : []));
+const errorParts = computed(() =>
+  props.message.author === 'error'
+    ? resolveMessageParts({ ...props.message, content: '' })
+    : [],
+);
 const authorLabel = computed(() =>
   props.message.author === 'user' ? 'Ты' : props.message.author === 'error' ? 'Ошибка' : 'Cathedral',
 );
@@ -56,8 +58,8 @@ function openAttachment(id: string, name: string) {
         </button>
       </span>
     </div>
-    <ReasoningBlock v-if="message.thinking" :text="message.thinking" />
-    <ExecutionGroup v-if="message.tool_calls?.length" :calls="message.tool_calls" :message="message" />
+    <TurnParts v-if="message.author === 'assistant' && parts.length" :parts="parts" :message="message" />
+    <TurnParts v-else-if="message.author === 'error' && errorParts.length" :parts="errorParts" :message="message" />
     <div v-if="attachments.length" class="msg-attachments" aria-label="Изображения">
       <button
         v-for="attachment in attachments"
@@ -76,8 +78,7 @@ function openAttachment(id: string, name: string) {
         />
       </button>
     </div>
-    <div v-if="message.author === 'assistant' && message.content.trim()" class="msg-body md-body" v-html="html" />
-    <div v-else-if="message.author !== 'assistant' && message.content" class="msg-body" style="white-space: pre-wrap">{{ message.content }}</div>
+    <div v-if="message.author !== 'assistant' && message.content" class="msg-body" style="white-space: pre-wrap">{{ message.content }}</div>
   </article>
   <ImageViewer v-if="viewer" :src="viewer.src" :alt="viewer.alt" :name="viewer.name" @close="viewer = null" />
 </template>

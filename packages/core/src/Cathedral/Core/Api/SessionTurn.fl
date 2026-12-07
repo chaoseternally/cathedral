@@ -322,6 +322,7 @@ let slash_acc text = {
   thinking = ""
   content = text
   logs = []
+  parts = []
   input_tokens = 0
   output_tokens = 0
 }
@@ -424,6 +425,7 @@ let finish_turn env assistant_id user run =
       content = content
       tool_calls = acc.logs
       attachments = []
+      parts = acc.parts
       created_at = Ffi.now_rfc3339 ()
     })
   let _ = Ffi.insert_message env.daemon assistant
@@ -450,7 +452,14 @@ let finish_turn env assistant_id user run =
     ({ user_message = user; assistant_message = assistant; cancelled = cancelled })
 
 empty_acc : AgentRun.Acc
-let empty_acc = { thinking = ""; content = ""; logs = []; input_tokens = 0; output_tokens = 0 }
+let empty_acc = {
+  thinking = ""
+  content = ""
+  logs = []
+  parts = []
+  input_tokens = 0
+  output_tokens = 0
+}
 
 to_llm_call : PluginSessionPorts.AgentLoopCall -> Ffi.LlmToolCall
 let to_llm_call call = { id = call.id; name = call.name; arguments = call.arguments }
@@ -498,6 +507,7 @@ let plugin_loop input history system_prompt =
       thinking = result.thinking
       content = result.content
       logs = calls.logs
+      parts = []
       input_tokens = result.input_tokens
       output_tokens = result.output_tokens
     }
@@ -582,6 +592,7 @@ let insert_and_run input =
       content = input.content
       tool_calls = []
       attachments = input.attachments
+      parts = []
       created_at = Ffi.now_rfc3339 ()
     })
   match Ffi.insert_message input.env.daemon user with

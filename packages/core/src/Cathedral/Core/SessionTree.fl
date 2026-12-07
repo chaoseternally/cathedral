@@ -82,6 +82,7 @@ let clone_one next_id forked_id state old =
           content = old.content
           tool_calls = old.tool_calls
           attachments = cloned_attachments.attachments
+          parts = old.parts
           created_at = old.created_at
         }),
       ]

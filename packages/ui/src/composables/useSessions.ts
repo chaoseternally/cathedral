@@ -35,7 +35,7 @@ export interface SessionsDeps {
 
 /** Immutable stream/turn state keyed by session; replaced wholesale on change. */
 export function emptyStream(): StreamState {
-  return { active: false, model: '', thinking: '', content: '', tools: [] };
+  return { active: false, model: '', thinking: '', content: '', tools: [], parts: [] };
 }
 
 export function useSessions(deps: SessionsDeps) {
@@ -273,7 +273,7 @@ export function useSessions(deps: SessionsDeps) {
       created_at: new Date().toISOString(),
     };
     setMessages(sessionId, [...(messagesBySession.value[sessionId] || []), optimisticUser]);
-    setStream(sessionId, { active: true, model, thinking: '', content: '', tools: [] });
+    setStream(sessionId, { active: true, model, thinking: '', content: '', tools: [], parts: [] });
 
     try {
       await api.sendMessage(sessionId, text, model, provider, '', attachmentIds);

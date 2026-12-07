@@ -138,6 +138,17 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
+// firstRawNonEmpty returns the first non-empty string verbatim (preserving
+// leading/trailing spaces and newlines for streamed token deltas).
+func firstRawNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // ============================================================================
 // v0.2: Built-in Tools, Policy Enforcement, Approval Gate & bwrap Sandbox
 // ============================================================================

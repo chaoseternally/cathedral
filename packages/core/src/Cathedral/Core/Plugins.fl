@@ -48,9 +48,7 @@ let nested key fields =
   | None -> []
 
 has_null : String -> Bool
-let has_null text =
-  List.range 0 (String.length text)
-  |> List.any (fun index -> String.char_code_at index text == Some 0)
+let has_null = PluginStore.has_null
 
 valid_id : String -> Bool
 let valid_id = PluginStore.valid_id

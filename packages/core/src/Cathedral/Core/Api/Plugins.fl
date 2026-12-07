@@ -278,13 +278,7 @@ let field_option schema key fields =
 valid_header_value : String -> Bool
 let valid_header_value text =
   let trimmed = String.trim text
-  String.is_non_empty trimmed
-    && List.all
-      (fun char ->
-        let code = Option.with_default 0 (String.char_code_at 0 char)
-        code >= 32 && code != 127
-      )
-      (String.chars trimmed)
+  String.is_non_empty trimmed && List.all (_1 >= " " && _1 != "\u{007f}") (String.chars trimmed)
 
 valid_status : Int -> Bool
 let valid_status status = status >= 200 && status <= 599

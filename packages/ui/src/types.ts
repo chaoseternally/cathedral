@@ -73,6 +73,12 @@ export interface Attachment {
   created_at: string;
 }
 
+export interface MessagePart {
+  part_type: 'thinking' | 'text' | 'tools' | string;
+  text: string;
+  tool_calls: ToolCallLog[];
+}
+
 export interface MessageNode {
   id: string;
   session_id: string;
@@ -83,6 +89,7 @@ export interface MessageNode {
   content: string;
   tool_calls?: ToolCallLog[];
   attachments?: Attachment[];
+  parts?: MessagePart[];
   created_at: string;
 }
 
@@ -112,6 +119,7 @@ export interface StreamState {
   thinking: string;
   content: string;
   tools?: ToolCallLog[];
+  parts?: MessagePart[];
 }
 
 export interface ProviderStatus {

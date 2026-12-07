@@ -67,17 +67,24 @@ type toolCallLog struct {
 	DurationMs int64  `json:"duration_ms,omitempty"`
 }
 
+type messagePartRecord struct {
+	PartType  string        `json:"part_type"`
+	Text      string        `json:"text"`
+	ToolCalls []toolCallLog `json:"tool_calls"`
+}
+
 type messageRecord struct {
-	ID          string             `json:"id"`
-	SessionID   string             `json:"session_id"`
-	ParentID    string             `json:"parent_id"`
-	Author      string             `json:"author"`
-	Model       string             `json:"model"`
-	Thinking    string             `json:"thinking"`
-	Content     string             `json:"content"`
-	ToolCalls   []toolCallLog      `json:"tool_calls,omitempty"`
-	Attachments []attachmentRecord `json:"attachments,omitempty"`
-	CreatedAt   string             `json:"created_at"`
+	ID          string              `json:"id"`
+	SessionID   string              `json:"session_id"`
+	ParentID    string              `json:"parent_id"`
+	Author      string              `json:"author"`
+	Model       string              `json:"model"`
+	Thinking    string              `json:"thinking"`
+	Content     string              `json:"content"`
+	ToolCalls   []toolCallLog       `json:"tool_calls,omitempty"`
+	Attachments []attachmentRecord  `json:"attachments,omitempty"`
+	Parts       []messagePartRecord `json:"parts,omitempty"`
+	CreatedAt   string              `json:"created_at"`
 }
 
 // attachmentRecord is the public metadata stored on a message. Filesystem
@@ -619,9 +626,15 @@ func (s *sqliteStore) insertForkedSession(sess sessionRecord, msgs []messageReco
 				toolCallsJSON = string(b)
 			}
 		}
+		partsJSON := ""
+		if len(m.Parts) > 0 {
+			if b, err := json.Marshal(m.Parts); err == nil {
+				partsJSON = string(b)
+			}
+		}
 		if _, err := tx.Exec(
-			"INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-			m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, encodeAttachments(m.Attachments), m.CreatedAt,
+			"INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, parts_json, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+			m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, encodeAttachments(m.Attachments), partsJSON, m.CreatedAt,
 		); err != nil {
 			return err
 		}
@@ -649,7 +662,7 @@ func (s *sqliteStore) insertForkedSession(sess sessionRecord, msgs []messageReco
 
 func (s *sqliteStore) listMessages(sessionID string) ([]messageRecord, error) {
 	rows, err := s.db.Query(
-		"SELECT id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, created_at FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
+		"SELECT id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, parts_json, created_at FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
 		sessionID,
 	)
 	if err != nil {
@@ -661,7 +674,8 @@ func (s *sqliteStore) listMessages(sessionID string) ([]messageRecord, error) {
 		var m messageRecord
 		var toolCallsJSON string
 		var attachmentsJSON string
-		if err := rows.Scan(&m.ID, &m.SessionID, &m.ParentID, &m.Author, &m.Model, &m.Thinking, &m.Content, &toolCallsJSON, &attachmentsJSON, &m.CreatedAt); err != nil {
+		var partsJSON string
+		if err := rows.Scan(&m.ID, &m.SessionID, &m.ParentID, &m.Author, &m.Model, &m.Thinking, &m.Content, &toolCallsJSON, &attachmentsJSON, &partsJSON, &m.CreatedAt); err != nil {
 			return nil, err
 		}
 		m.Attachments = decodeAttachments(attachmentsJSON)
@@ -669,6 +683,12 @@ func (s *sqliteStore) listMessages(sessionID string) ([]messageRecord, error) {
 			var logs []toolCallLog
 			if json.Unmarshal([]byte(toolCallsJSON), &logs) == nil && len(logs) > 0 {
 				m.ToolCalls = logs
+			}
+		}
+		if partsJSON != "" {
+			var parts []messagePartRecord
+			if json.Unmarshal([]byte(partsJSON), &parts) == nil && len(parts) > 0 {
+				m.Parts = parts
 			}
 		}
 		out = append(out, m)
@@ -683,9 +703,15 @@ func (s *sqliteStore) insertMessage(m messageRecord) error {
 			toolCallsJSON = string(b)
 		}
 	}
+	partsJSON := ""
+	if len(m.Parts) > 0 {
+		if b, err := json.Marshal(m.Parts); err == nil {
+			partsJSON = string(b)
+		}
+	}
 	_, err := s.db.Exec(
-		"INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-		m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, encodeAttachments(m.Attachments), m.CreatedAt,
+		"INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, parts_json, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+		m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, encodeAttachments(m.Attachments), partsJSON, m.CreatedAt,
 	)
 	return err
 }

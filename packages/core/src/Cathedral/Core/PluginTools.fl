@@ -74,12 +74,8 @@ let valid_name name =
     && String.length name <= 64
     && List.all
       (fun char ->
-        let code = Option.with_default 0 (String.char_code_at 0 char)
-        (code >= 97 && code <= 122)
-          || (code >= 65 && code <= 90)
-          || (code >= 48 && code <= 57)
-          || char == "_"
-          || char == "-"
+        String.length char == 1
+          && String.contains char "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
       )
       (String.chars name)
 

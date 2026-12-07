@@ -4,11 +4,9 @@ import { isApprovalActive, approvalAgentFor, approvalBelongsToSession } from '..
 import { buildChatTimeline } from '../chatTimeline';
 import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
-import { renderMarkdown } from '../markdown';
-import type { ToolCallLog } from '../types';
+import type { MessagePart, ToolCallLog } from '../types';
 import ApprovalCard from '../components/ApprovalCard.vue';
-import ExecutionGroup from './execution/ExecutionGroup.vue';
-import ReasoningBlock from './execution/ReasoningBlock.vue';
+import TurnParts from './execution/TurnParts.vue';
 
 const props = defineProps<{ sessionId: string }>();
 const workspace = useWorkspace();
@@ -19,7 +17,7 @@ const { messagesBySession, streamingBySession, approvals, sessions, subagentTask
 
 const messages = computed(() => messagesBySession.value[props.sessionId] || []);
 const stream = computed(() => streamingBySession.value[props.sessionId]);
-const streamHtml = computed(() => (stream.value?.content ? renderMarkdown(stream.value.content) : ''));
+const streamParts = computed<MessagePart[]>(() => stream.value?.parts || []);
 const sessionApprovals = computed(() =>
   approvals.value.filter((approval) =>
     approvalBelongsToSession(approval, props.sessionId, subagentTasks.value),
@@ -135,11 +133,7 @@ function onFork(messageId: string) {
         </strong>
         <span class="mono">{{ streamStatus }}</span>
       </div>
-      <ReasoningBlock v-if="stream.thinking" :text="stream.thinking" live />
-      <ExecutionGroup v-if="streamTools.length" :calls="streamTools" />
-      <div v-if="stream.content" class="msg-body md-body">
-        <div v-html="streamHtml" /><span class="stream-cursor" />
-      </div>
+      <TurnParts v-if="streamParts.length" :parts="streamParts" live />
     </article>
 
     <div v-for="approval in timeline.trailingApprovals" :key="approval.id" class="msg">

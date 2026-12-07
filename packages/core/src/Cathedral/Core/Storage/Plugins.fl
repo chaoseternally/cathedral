@@ -25,17 +25,14 @@ let kv_max_value_bytes = 4194304
 
 is_id_char : String -> Bool
 let is_id_char char =
-  let code = Option.with_default 0 (String.char_code_at 0 char)
-  (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || char == "_" || char == "-"
+  String.length char == 1 && String.contains char "abcdefghijklmnopqrstuvwxyz0123456789_-"
 
 valid_id : String -> Bool
 let valid_id id =
   String.is_non_empty id && String.length id <= 80 && List.all is_id_char (String.chars id)
 
 has_null : String -> Bool
-let has_null text =
-  List.range 0 (String.length text)
-  |> List.any (fun index -> String.char_code_at index text == Some 0)
+let has_null = String.contains "\u{0000}"
 
 validate_key : String -> Result String String
 let validate_key key =

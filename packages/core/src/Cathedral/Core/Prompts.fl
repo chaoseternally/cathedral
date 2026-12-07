@@ -231,9 +231,7 @@ let tokenize_args args =
   walk_tokens { tokens = []; current = ""; quote = ""; started = false } (String.chars args)
 
 is_digit : String -> Bool
-let is_digit char =
-  let code = Option.with_default 0 (String.char_code_at 0 char)
-  code >= 48 && code <= 57
+let is_digit char = String.length char == 1 && String.contains char "0123456789"
 
 take_digits_loop : String -> List String -> (String, List String)
 let rec take_digits_loop digits rest =
