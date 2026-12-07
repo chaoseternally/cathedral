@@ -30,8 +30,15 @@ export type CatIconName =
   | 'sliders'
   | 'folder'
   | 'file-code'
+  | 'file-text'
+  | 'pencil'
+  | 'globe'
+  | 'bot'
   | 'clock'
-  | 'layers';
+  | 'layers'
+  | 'paperclip'
+  | 'at'
+  | 'send';
 
 withDefaults(
   defineProps<{
@@ -167,9 +174,34 @@ withDefaults(
       <path d="M4 2.25h5.25L12.5 5.5v8.25a.75.75 0 0 1-.75.75H4a.75.75 0 0 1-.75-.75V3A.75.75 0 0 1 4 2.25Z" />
       <path d="m6.5 8.5-1.25 1.25L6.5 11M9.5 8.5l1.25 1.25L9.5 11" />
     </template>
+    <template v-else-if="name === 'file-text'">
+      <path d="M4 2.25h5.25L12.5 5.5v8.25a.75.75 0 0 1-.75.75H4a.75.75 0 0 1-.75-.75V3A.75.75 0 0 1 4 2.25Z" />
+      <path d="M6 7.25h4M6 9.5h4M6 11.75h2.5" />
+    </template>
+    <template v-else-if="name === 'pencil'">
+      <path d="m9.75 3.25 3 3M3 13l.75-3 6.5-6.5a1.4 1.4 0 0 1 2 0l.25.25a1.4 1.4 0 0 1 0 2L6 12.25 3 13Z" />
+    </template>
+    <template v-else-if="name === 'globe'">
+      <circle cx="8" cy="8" r="5.75" />
+      <path d="M2.5 8h11M8 2.25c1.6 1.55 2.3 3.55 2.3 5.75S9.6 12.2 8 13.75C6.4 12.2 5.7 10.2 5.7 8S6.4 3.8 8 2.25Z" />
+    </template>
+    <template v-else-if="name === 'bot'">
+      <rect x="3" y="5" width="10" height="7.5" rx="1.75" />
+      <path d="M8 2.5V5M5.5 8.25h.01M10.5 8.25h.01M6 11h4" />
+    </template>
     <template v-else-if="name === 'clock'">
       <circle cx="8" cy="8" r="5.75" />
       <path d="M8 4.75V8l2.25 1.5" />
+    </template>
+    <template v-else-if="name === 'paperclip'">
+      <path d="m10.9 4.55-4.3 4.3a2.05 2.05 0 0 0 2.9 2.9l4.5-4.5a3.35 3.35 0 0 0-4.74-4.74l-5.7 5.7a4.7 4.7 0 0 0 6.65 6.65l4.2-4.2" />
+    </template>
+    <template v-else-if="name === 'at'">
+      <circle cx="8" cy="8" r="2.25" />
+      <path d="M10.25 5.75v3.1a1.8 1.8 0 0 0 3.6 0V8a5.85 5.85 0 1 0-2.3 4.67" />
+    </template>
+    <template v-else-if="name === 'send'">
+      <path d="M8 13V3.5M4.25 7.25 8 3.5l3.75 3.75" />
     </template>
     <template v-else-if="name === 'layers'">
       <path d="M8 2.5 13.75 5.5 8 8.5 2.25 5.5 8 2.5Z" />

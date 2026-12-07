@@ -49,20 +49,43 @@ func sessionFromValue(value flickrt.Value) sessionRecord {
 
 func toolCallValue(call toolCallLog) flickrt.Value {
 	return flatRecord(
-		[]string{"call_id", "tool", "detail", "arguments", "status", "output"},
-		[]flickrt.Value{call.CallID, call.Tool, call.Detail, call.Arguments, call.Status, call.Output},
+		[]string{"call_id", "tool", "detail", "arguments", "status", "output", "duration_ms"},
+		[]flickrt.Value{call.CallID, call.Tool, call.Detail, call.Arguments, call.Status, call.Output, int32(call.DurationMs)},
 	)
 }
 
 func toolCallFromValue(value flickrt.Value) toolCallLog {
 	rec := flickrt.AsRecord(value)
 	return toolCallLog{
-		CallID:    flickrt.FieldString(rec.Get("call_id")),
-		Tool:      flickrt.FieldString(rec.Get("tool")),
-		Detail:    flickrt.FieldString(rec.Get("detail")),
-		Arguments: flickrt.FieldString(rec.Get("arguments")),
-		Status:    flickrt.FieldString(rec.Get("status")),
-		Output:    flickrt.FieldString(rec.Get("output")),
+		CallID:     flickrt.FieldString(rec.Get("call_id")),
+		Tool:       flickrt.FieldString(rec.Get("tool")),
+		Detail:     flickrt.FieldString(rec.Get("detail")),
+		Arguments:  flickrt.FieldString(rec.Get("arguments")),
+		Status:     flickrt.FieldString(rec.Get("status")),
+		Output:     flickrt.FieldString(rec.Get("output")),
+		DurationMs: int64(flickrt.AsInt(rec.Get("duration_ms"))),
+	}
+}
+
+func attachmentValue(a attachmentRecord) flickrt.Value {
+	return flatRecord(
+		[]string{"id", "session_id", "name", "mime", "size", "width", "height", "has_thumbnail", "created_at"},
+		[]flickrt.Value{a.ID, a.SessionID, a.Name, a.Mime, int32(a.Size), int32(a.Width), int32(a.Height), a.HasThumbnail, a.CreatedAt},
+	)
+}
+
+func attachmentFromValue(value flickrt.Value) attachmentRecord {
+	rec := flickrt.AsRecord(value)
+	return attachmentRecord{
+		ID:           flickrt.FieldString(rec.Get("id")),
+		SessionID:    flickrt.FieldString(rec.Get("session_id")),
+		Name:         flickrt.FieldString(rec.Get("name")),
+		Mime:         flickrt.FieldString(rec.Get("mime")),
+		Size:         int64(flickrt.FieldInt(rec.Get("size"))),
+		Width:        int(flickrt.FieldInt(rec.Get("width"))),
+		Height:       int(flickrt.FieldInt(rec.Get("height"))),
+		HasThumbnail: flickrt.AsBool(rec.Get("has_thumbnail")),
+		CreatedAt:    flickrt.FieldString(rec.Get("created_at")),
 	}
 }
 
@@ -71,9 +94,13 @@ func messageValue(m messageRecord) flickrt.Value {
 	for _, call := range m.ToolCalls {
 		calls = append(calls, toolCallValue(call))
 	}
+	attachments := make([]flickrt.Value, 0, len(m.Attachments))
+	for _, item := range m.Attachments {
+		attachments = append(attachments, attachmentValue(item))
+	}
 	return flatRecord(
-		[]string{"id", "session_id", "parent_id", "author", "model", "thinking", "content", "tool_calls", "created_at"},
-		[]flickrt.Value{m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, calls, m.CreatedAt},
+		[]string{"id", "session_id", "parent_id", "author", "model", "thinking", "content", "tool_calls", "attachments", "created_at"},
+		[]flickrt.Value{m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, calls, attachments, m.CreatedAt},
 	)
 }
 
@@ -85,16 +112,23 @@ func messageFromValue(value flickrt.Value) messageRecord {
 			calls = append(calls, toolCallFromValue(item))
 		}
 	}
+	attachments := []attachmentRecord{}
+	if raw, ok := rec.Lookup("attachments"); ok {
+		for _, item := range valuesFromList(raw) {
+			attachments = append(attachments, attachmentFromValue(item))
+		}
+	}
 	return messageRecord{
-		ID:        flickrt.FieldString(rec.Get("id")),
-		SessionID: flickrt.FieldString(rec.Get("session_id")),
-		ParentID:  flickrt.FieldString(rec.Get("parent_id")),
-		Author:    flickrt.FieldString(rec.Get("author")),
-		Model:     flickrt.FieldString(rec.Get("model")),
-		Thinking:  flickrt.FieldString(rec.Get("thinking")),
-		Content:   flickrt.FieldString(rec.Get("content")),
-		ToolCalls: calls,
-		CreatedAt: flickrt.FieldString(rec.Get("created_at")),
+		ID:          flickrt.FieldString(rec.Get("id")),
+		SessionID:   flickrt.FieldString(rec.Get("session_id")),
+		ParentID:    flickrt.FieldString(rec.Get("parent_id")),
+		Author:      flickrt.FieldString(rec.Get("author")),
+		Model:       flickrt.FieldString(rec.Get("model")),
+		Thinking:    flickrt.FieldString(rec.Get("thinking")),
+		Content:     flickrt.FieldString(rec.Get("content")),
+		ToolCalls:   calls,
+		Attachments: attachments,
+		CreatedAt:   flickrt.FieldString(rec.Get("created_at")),
 	}
 }
 
@@ -272,19 +306,42 @@ func ffiCancelTurn(_ *flickrt.Fiber, daemonVal, idVal, waitVal flickrt.Value) fl
 }
 
 // ffiInsertFork persists a fully prepared fork in one transaction.
-func ffiInsertFork(_ *flickrt.Fiber, daemonVal, sessionVal, messagesVal, compactionVal flickrt.Value) flickrt.Value {
+func forkAttachmentFromValue(value flickrt.Value) attachmentRow {
+	rec := flickrt.AsRecord(value)
+	return attachmentRow{
+		Attachment: attachmentRecord{
+			ID:           flickrt.FieldString(rec.Get("id")),
+			SessionID:    flickrt.FieldString(rec.Get("session_id")),
+			Name:         flickrt.FieldString(rec.Get("name")),
+			Mime:         flickrt.FieldString(rec.Get("mime")),
+			Size:         int64(flickrt.FieldInt(rec.Get("size"))),
+			Width:        int(flickrt.FieldInt(rec.Get("width"))),
+			Height:       int(flickrt.FieldInt(rec.Get("height"))),
+			HasThumbnail: flickrt.AsBool(rec.Get("has_thumbnail")),
+			CreatedAt:    flickrt.FieldString(rec.Get("created_at")),
+		},
+		StoragePath:   flickrt.FieldString(rec.Get("storage_path")),
+		ThumbnailPath: flickrt.FieldString(rec.Get("thumbnail_path")),
+	}
+}
+
+func ffiInsertFork(_ *flickrt.Fiber, daemonVal, sessionVal, messagesVal, compactionVal, attachmentsVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	sess := sessionFromValue(sessionVal)
 	messages := []messageRecord{}
 	for _, item := range valuesFromList(messagesVal) {
 		messages = append(messages, messageFromValue(item))
 	}
+	attachments := []attachmentRow{}
+	for _, item := range valuesFromList(attachmentsVal) {
+		attachments = append(attachments, forkAttachmentFromValue(item))
+	}
 	var compaction *compactionRecord
 	if payload, some := optionPayload(compactionVal); some {
 		record := compactionFromValue(payload)
 		compaction = &record
 	}
-	if err := d.store.insertForkedSession(sess, messages, compaction); err != nil {
+	if err := d.store.insertForkedSession(sess, messages, compaction, attachments); err != nil {
 		return flickrt.Err(err.Error())
 	}
 	return flickrt.Ok(flickrt.Unit)
@@ -302,9 +359,13 @@ func ffiCatalogModelInfo(_ *flickrt.Fiber, daemonVal, providerVal, modelVal flic
 	for _, mode := range info.ThinkingModes {
 		modes = append(modes, mode)
 	}
+	supports := flickrt.None
+	if info.SupportsImages != nil {
+		supports = flickrt.Some(*info.SupportsImages)
+	}
 	return flatRecord(
-		[]string{"found", "context_limit", "thinking_modes", "default_thinking"},
-		[]flickrt.Value{found, int32(info.ContextLimit), modes, info.DefaultThinking},
+		[]string{"found", "context_limit", "thinking_modes", "default_thinking", "supports_images"},
+		[]flickrt.Value{found, int32(info.ContextLimit), modes, info.DefaultThinking, supports},
 	)
 }
 
@@ -399,13 +460,15 @@ func ffiExecuteTool(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, nameVal, a
 	name := flickrt.AsString(nameVal)
 	effect := flickrt.AsString(effectVal)
 	detail := flickrt.AsString(detailVal)
+	started := time.Now()
 	out, err := d.executeToolRaw(context.Background(), sessionID, callID, name, argsFromFlat(argsVal), effect, detail)
+	durationMs := time.Since(started).Milliseconds()
 	message := ""
 	if err != nil {
 		message = err.Error()
 	}
 	return flatRecord(
-		[]string{"ok", "output", "message"},
-		[]flickrt.Value{err == nil, out, message},
+		[]string{"ok", "output", "message", "duration_ms"},
+		[]flickrt.Value{err == nil, out, message, int32(durationMs)},
 	)
 }

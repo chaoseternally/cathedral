@@ -37,8 +37,26 @@ cathedral/
 
 ---
 
-## 3. Хранение состояния (SQLite) и Export/Import
+## 3. Глобальный home, хранение состояния (SQLite) и Export/Import
 
+- **Глобальный home `~/.cathedral`** — домашний каталог приложения:
+  `cathedral.db`, `master.key`, а также глобальные `attachments/`, `plugins/`,
+  `prompts/` и `skills/`. Путь разрешается в Go-слое без shell-раскрытия;
+  `CATHEDRAL_DB` по-прежнему полностью переопределяет путь к БД.
+- **Приоритет ресурсов** (первое совпадение имени побеждает):
+  - skills: `~/.cathedral/skills` → `~/.agents/skills` → `<workspace>/.cathedral/skills`;
+  - plugins: `~/.cathedral/plugins` → `<workspace>/.cathedral/plugins`;
+  - prompts: `~/.cathedral/prompts` → `<workspace>/.cathedral/prompts` → плагины;
+  - hooks остаются проектными: `<workspace>/.cathedral/hooks.json`.
+- **Совместимость БД.** Старая БД в `<cwd>/.cathedral/cathedral.db` не
+  переносится и не удаляется автоматически; при запуске без `CATHEDRAL_DB`
+  выводится предупреждение с инструкцией ручного переноса.
+- **Изображения.** Байты лежат в `~/.cathedral/attachments/<session_id>/`,
+  метаданные — в таблице `attachments`; `messages.attachments_json` хранит
+  публичный снимок для дерева сообщений. Лимиты: 10 MiB на файл, 80 MiB и 100
+  изображений на сообщение, тело загрузки — 16 MiB. Vision-возможность модели
+  трёхзначная (`supports_images`), OpenAI получает `image_url`-части, ACP —
+  image-блоки только в текущем промпте, форк копирует файлы независимо.
 - **Единая БД SQLite** хранит:
   - воркспейсы и их настройки;
   - сессии и **дерево сообщений** (каждое сообщение ссылается на `parent_id`, что даёт нативное ветвление/форки в любой точке диалога);

@@ -1,14 +1,15 @@
-import type { SelectOption } from './SelectMenu.vue';
+import type { CatSelectOption } from './ui/CatSelect.vue';
 
-/** Filters model/thinking options by label, value or provider hint. */
-export function filterSelectOptions(options: SelectOption[], query: string): SelectOption[] {
+/** Filters select options by label, value, provider hint, and group. */
+export function filterSelectOptions(options: CatSelectOption[], query: string): CatSelectOption[] {
   const q = query.trim().toLowerCase();
   if (!q) return options;
   return options.filter(
     (option) =>
       option.label.toLowerCase().includes(q) ||
       option.value.toLowerCase().includes(q) ||
-      (option.hint || '').toLowerCase().includes(q),
+      (option.hint || '').toLowerCase().includes(q) ||
+      (option.group || '').toLowerCase().includes(q),
   );
 }
 

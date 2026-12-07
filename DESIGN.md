@@ -11,7 +11,7 @@ Unified UI token layer and reusable Vue 3 component primitives for Cathedral ADE
 
 ## Themes & Token Contract
 
-Defined in `packages/ui/src/ui/tokens.css` under `[data-ds-theme="blooming-dark"]` and `[data-ds-theme="blooming-light"]`, with optional density `[data-ds-density="compact"]`:
+Defined in `packages/ui/src/ui/tokens.css` under `[data-ds-theme="blooming-dark"]` and `[data-ds-theme="blooming-light"]`; compact density `[data-ds-density="compact"]` is selectable in Settings → «Палитра» and persisted locally.
 
 | Role | Token | Blooming Dark | Blooming Light |
 |---|---|---|---|
@@ -31,7 +31,7 @@ Defined in `packages/ui/src/ui/tokens.css` under `[data-ds-theme="blooming-dark"
 
 ## Component Inventory (`packages/ui/src/ui/`)
 
-- `CatIcon` — unified 1.45px-stroke 16×16 SVG icon set (32 icons, no emoji/unicode glyphs).
+- `CatIcon` — unified 1.45px-stroke 16×16 SVG icon set (39 icons, no emoji/unicode glyphs in the primitive).
 - `CatButton` — `primary | secondary | ghost | ok | danger`, `xs | sm | md`, loading, active, disabled, icon-only.
 - `CatBadge` — `neutral | accent | ok | warn | err | info | branch`, status dot, mono mode.
 - `CatKbd` — keyboard shortcut caps.

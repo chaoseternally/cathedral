@@ -1,14 +1,17 @@
 import { ref, shallowRef } from 'vue';
+import { prepareUpload } from '../attachments';
 import { api } from '../api';
 import { errorMessage } from '../lib/errors';
 import type { TabItem } from '../layout';
 import type {
   ContextInfo,
+  ImageDraft,
   MessageNode,
   PendingApproval,
   Session,
   StreamState,
   SubagentTask,
+  UploadProgress,
 } from '../types';
 
 export interface SessionsDeps {
@@ -29,6 +32,8 @@ export function useSessions(deps: SessionsDeps) {
   const sessions = shallowRef<Session[]>([]);
   const messagesBySession = shallowRef<Record<string, MessageNode[]>>({});
   const drafts = ref<Record<string, string>>({});
+  const imageDrafts = shallowRef<Record<string, ImageDraft[]>>({});
+  const uploadProgress = ref<Record<string, UploadProgress>>({});
   const streamingBySession = shallowRef<Record<string, StreamState>>({});
   const contextBySession = shallowRef<Record<string, ContextInfo>>({});
   const pendingApprovals = shallowRef<PendingApproval[]>([]);
@@ -62,14 +67,21 @@ export function useSessions(deps: SessionsDeps) {
     const streams = { ...streamingBySession.value };
     const contexts = { ...contextBySession.value };
     const draftsNext = { ...drafts.value };
+    const imagesNext = { ...imageDrafts.value };
+    const progressNext = { ...uploadProgress.value };
+    for (const draft of imagesNext[sessionId] || []) URL.revokeObjectURL(draft.previewUrl);
     delete messages[sessionId];
     delete streams[sessionId];
     delete contexts[sessionId];
     delete draftsNext[sessionId];
+    delete imagesNext[sessionId];
+    delete progressNext[sessionId];
     messagesBySession.value = messages;
     streamingBySession.value = streams;
     contextBySession.value = contexts;
     drafts.value = draftsNext;
+    imageDrafts.value = imagesNext;
+    uploadProgress.value = progressNext;
     contextRequests.delete(sessionId);
     window.clearTimeout(forecastTimers.get(sessionId));
     forecastTimers.delete(sessionId);
@@ -133,6 +145,77 @@ export function useSessions(deps: SessionsDeps) {
     scheduleForecast(sessionId);
   }
 
+  function setImageDrafts(sessionId: string, items: ImageDraft[]) {
+    imageDrafts.value = { ...imageDrafts.value, [sessionId]: items };
+  }
+
+  function addImageDrafts(sessionId: string, items: ImageDraft[]) {
+    setImageDrafts(sessionId, [...(imageDrafts.value[sessionId] || []), ...items]);
+  }
+
+  function patchImageDraft(sessionId: string, key: string, patch: Partial<ImageDraft>) {
+    const next = (imageDrafts.value[sessionId] || []).map((draft) =>
+      draft.key === key ? { ...draft, ...patch } : draft,
+    );
+    setImageDrafts(sessionId, next);
+  }
+
+  function removeImageDraft(sessionId: string, key: string) {
+    const items = imageDrafts.value[sessionId] || [];
+    const removed = items.find((draft) => draft.key === key);
+    if (removed) {
+      URL.revokeObjectURL(removed.previewUrl);
+      if (removed.attachmentId) api.deleteAttachment(sessionId, removed.attachmentId).catch(() => {});
+    }
+    setImageDrafts(sessionId, items.filter((draft) => draft.key !== key));
+  }
+
+  function clearImageDrafts(sessionId: string) {
+    for (const draft of imageDrafts.value[sessionId] || []) URL.revokeObjectURL(draft.previewUrl);
+    setImageDrafts(sessionId, []);
+    const next = { ...uploadProgress.value };
+    delete next[sessionId];
+    uploadProgress.value = next;
+  }
+
+  async function uploadPendingImages(sessionId: string): Promise<{ ok: boolean; ids: string[] }> {
+    const current = () => imageDrafts.value[sessionId] || [];
+    const pending = current().filter((draft) => !draft.attachmentId);
+    if (pending.length === 0) {
+      return { ok: true, ids: current().map((draft) => draft.attachmentId).filter((id): id is string => Boolean(id)) };
+    }
+    const progress: UploadProgress = { done: 0, total: pending.length, failed: 0 };
+    uploadProgress.value = { ...uploadProgress.value, [sessionId]: { ...progress } };
+    const queue = [...pending];
+    let failed = false;
+
+    const worker = async () => {
+      for (;;) {
+        const draft = queue.shift();
+        if (!draft) return;
+        try {
+          patchImageDraft(sessionId, draft.key, { error: undefined });
+          const payload = await prepareUpload(draft);
+          const uploaded = await api.uploadAttachment(sessionId, payload);
+          patchImageDraft(sessionId, draft.key, { attachmentId: uploaded.id, error: undefined });
+        } catch (error) {
+          failed = true;
+          progress.failed += 1;
+          patchImageDraft(sessionId, draft.key, { error: errorMessage(error) });
+        } finally {
+          progress.done += 1;
+          uploadProgress.value = { ...uploadProgress.value, [sessionId]: { ...progress } };
+        }
+      }
+    };
+
+    await Promise.all([worker(), worker()]);
+    return {
+      ok: !failed,
+      ids: current().map((draft) => draft.attachmentId).filter((id): id is string => Boolean(id)),
+    };
+  }
+
   async function refreshContextsForLoaded() {
     await Promise.all(Object.keys(contextBySession.value).map((id) => refreshSessionContext(id).catch(() => {})));
   }
@@ -157,7 +240,7 @@ export function useSessions(deps: SessionsDeps) {
     }
   }
 
-  async function sendMessage(sessionId: string, text: string): Promise<boolean> {
+  async function sendMessage(sessionId: string, text: string, attachmentIds: readonly string[] = []): Promise<boolean> {
     const session = sessions.value.find((item) => item.id === sessionId);
     const provider = session?.provider || '';
     const model = session?.model || '';
@@ -182,7 +265,7 @@ export function useSessions(deps: SessionsDeps) {
     setStream(sessionId, { active: true, model, thinking: '', content: '', tools: [] });
 
     try {
-      await api.sendMessage(sessionId, text, model, provider);
+      await api.sendMessage(sessionId, text, model, provider, '', attachmentIds);
       flushLiveDeltas();
       if (turnSeqBySession[sessionId] === seq) setStream(sessionId, emptyStream());
       const res = await api.listMessages(sessionId);
@@ -205,12 +288,26 @@ export function useSessions(deps: SessionsDeps) {
   }
 
   async function sendChatMessage(sessionId: string, text: string): Promise<boolean> {
-    const sent = await sendMessage(sessionId, text);
-    if (sent && drafts.value[sessionId] === text) {
-      const next = { ...drafts.value };
-      delete next[sessionId];
-      drafts.value = next;
-      refreshSessionContext(sessionId).catch(() => {});
+    const images = imageDrafts.value[sessionId] || [];
+    if (text.trim().length === 0 && images.length === 0) return false;
+    let ids: string[] = [];
+    if (images.length > 0) {
+      const upload = await uploadPendingImages(sessionId);
+      if (!upload.ok) {
+        deps.showNotice('Часть изображений не загрузилась. Черновик сохранён — можно повторить отправку.');
+        return false;
+      }
+      ids = upload.ids;
+    }
+    const sent = await sendMessage(sessionId, text, ids);
+    if (sent) {
+      if (drafts.value[sessionId] === text) {
+        const next = { ...drafts.value };
+        delete next[sessionId];
+        drafts.value = next;
+        refreshSessionContext(sessionId).catch(() => {});
+      }
+      clearImageDrafts(sessionId);
     }
     return sent;
   }
@@ -361,12 +458,17 @@ export function useSessions(deps: SessionsDeps) {
   function dispose() {
     for (const timer of forecastTimers.values()) window.clearTimeout(timer);
     forecastTimers.clear();
+    for (const items of Object.values(imageDrafts.value)) {
+      for (const draft of items) URL.revokeObjectURL(draft.previewUrl);
+    }
   }
 
   return {
     sessions,
     messagesBySession,
     drafts,
+    imageDrafts,
+    uploadProgress,
     streamingBySession,
     contextBySession,
     pendingApprovals,
@@ -389,6 +491,12 @@ export function useSessions(deps: SessionsDeps) {
     scheduleForecast,
     refreshContextsForLoaded,
     updateDraft,
+    setImageDrafts,
+    addImageDrafts,
+    patchImageDraft,
+    removeImageDraft,
+    clearImageDrafts,
+    uploadPendingImages,
     updateSessionModel,
     updateSessionThinking,
     sendMessage,

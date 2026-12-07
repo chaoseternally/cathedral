@@ -12,6 +12,23 @@ import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Context as Context
 
+/// The global application home (`~/.cathedral`), created with owner-only
+/// permissions, and `~` expansion without a shell. Empty means the OS did not
+/// report a home directory.
+app_home : Unit ->{} String
+foreign effect app_home from "./ffi_misc.go" "ffiAppHome"
+
+user_home : Unit ->{} String
+foreign effect user_home from "./ffi_misc.go" "ffiUserHome"
+
+resolve_home_path : String ->{} String
+foreign effect resolve_home_path from "./ffi_misc.go" "ffiResolveHomePath"
+
+/// Warns when the old working-directory database still exists; it never moves
+/// or deletes it. Startup calls this only when `CATHEDRAL_DB` is unset.
+warn_legacy_db : Unit ->{} Unit
+foreign effect warn_legacy_db from "./ffi_misc.go" "ffiWarnLegacyDB"
+
 /// Open SQLite store: connection, WAL pragmas, one connection and the secret
 /// master key. The schema is Flick's (`Storage.Schema`).
 /// A handle is an opaque string; Go owns the object behind it.
@@ -90,6 +107,28 @@ type alias RoleData = {
   thinking : String
   policy_overrides : List RolePolicyOverride
 } deriving Schema
+
+/// Validated attachment write/read/copy primitives. MIME sniffing, the 10 MiB
+/// per-file limit and the data-URL decode stay at the boundary; ownership,
+/// names and storage paths are decided in Flick.
+type alias AttachmentFileResult = { size : Int; thumbnail_path : String }
+  deriving Schema
+
+write_attachment_file :
+  String -> String -> String -> String -> String ->{} Result String AttachmentFileResult
+foreign effect write_attachment_file from "./ffi_attachments.go" "ffiWriteAttachmentFile"
+
+read_attachment_file : String ->{} Result String String
+foreign effect read_attachment_file from "./ffi_attachments.go" "ffiReadAttachmentFile"
+
+copy_attachment_file : String -> String ->{} Result String Unit
+foreign effect copy_attachment_file from "./ffi_attachments.go" "ffiCopyAttachmentFile"
+
+delete_attachment_file : String ->{} Result String Unit
+foreign effect delete_attachment_file from "./ffi_attachments.go" "ffiDeleteAttachmentFile"
+
+remove_attachment_dir : String ->{} Result String Unit
+foreign effect remove_attachment_dir from "./ffi_attachments.go" "ffiRemoveAttachmentDir"
 
 /// UUID v7 with the caller's prefix. The primitive keeps the time-ordered
 /// layout of v7 and carries the effect of drawing it.
@@ -271,7 +310,10 @@ type alias ToolCallData = {
   arguments : String
   status : String
   output : String
+  duration_ms : Int
 } deriving Schema
+
+type alias AttachmentData = Contract.Attachment
 
 type alias MessageData = {
   id : String
@@ -282,7 +324,24 @@ type alias MessageData = {
   thinking : String
   content : String
   tool_calls : List ToolCallData
+  attachments : List AttachmentData
   created_at : String
+} deriving Schema
+
+/// A forked attachment needs its filesystem destination, which is never part
+/// of the public message contract.
+type alias ForkAttachmentData = {
+  id : String
+  session_id : String
+  name : String
+  mime : String
+  size : Int
+  width : Int
+  height : Int
+  has_thumbnail : Bool
+  created_at : String
+  storage_path : String
+  thumbnail_path : String
 } deriving Schema
 
 type alias CompactionData = {
@@ -307,9 +366,15 @@ type alias ModelInfo = {
   context_limit : Int
   thinking_modes : List String
   default_thinking : String
+  supports_images : Option Bool
 }
 
-type alias ToolRunResult = { ok : Bool; output : String; message : String }
+type alias ToolRunResult = {
+  ok : Bool
+  output : String
+  message : String
+  duration_ms : Int
+}
 
 list_sessions : Daemon ->{} Result String (List SessionData)
 foreign effect list_sessions from "./ffi_sessions.go" "ffiListSessions"
@@ -357,7 +422,12 @@ cancel_turn : Daemon -> String -> Bool ->{} Bool
 foreign effect cancel_turn from "./ffi_sessions.go" "ffiCancelTurn"
 
 insert_fork :
-  Daemon -> SessionData -> List MessageData -> Option CompactionData ->{} Result String Unit
+  Daemon ->
+  SessionData ->
+  List MessageData ->
+  Option CompactionData ->
+  List ForkAttachmentData ->{}
+  Result String Unit
 foreign effect insert_fork from "./ffi_sessions.go" "ffiInsertFork"
 
 /// UTC RFC 3339 with whole seconds, from the host clock.
@@ -400,6 +470,7 @@ type alias SubagentTaskData = {
   result_text : String
   error_text : String
   created_at : String
+  started_at : String
   finished_at : String
 } deriving Schema
 
@@ -495,8 +566,12 @@ foreign effect builtin_tools from "./ffi_agent.go" "ffiBuiltinToolSpecs"
 log_problem : String -> String -> String ->{} Unit
 foreign effect log_problem from "./ffi_agent.go" "ffiPluginLogProblem"
 
-broadcast_tool : Daemon -> String -> String -> String -> String -> String -> String ->{} Unit
-foreign effect broadcast_tool from "./ffi_agent.go" "ffiPluginBroadcastTool"
+broadcast_tool_started : Daemon -> String -> String -> String -> String -> String ->{} Unit
+foreign effect broadcast_tool_started from "./ffi_agent.go" "ffiPluginBroadcastToolStarted"
+
+broadcast_tool_finished :
+  Daemon -> String -> String -> String -> String -> String -> String -> String -> Int ->{} Unit
+foreign effect broadcast_tool_finished from "./ffi_agent.go" "ffiPluginBroadcastToolFinished"
 
 compact_once : Daemon -> String -> String -> String -> Bool -> String ->{} Result String Unit
 foreign effect compact_once from "./ffi_agent.go" "ffiCompactOnce"

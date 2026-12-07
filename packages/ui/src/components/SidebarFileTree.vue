@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted } from 'vue';
 import { useWorkspace } from '../context';
+import type { TreeNode } from '../types';
 
 const workspace = useWorkspace();
 const {
@@ -24,6 +25,15 @@ onMounted(() => {
   ensureTreeIcons();
   void loadTreeDir();
 });
+
+/** File-tree rows are composer attachments; the composer validates the path. */
+function onDragStart(event: DragEvent, node: TreeNode) {
+  const data = event.dataTransfer;
+  if (!data) return;
+  data.setData('application/x-cathedral-path', node.path);
+  data.setData('text/plain', node.path);
+  data.effectAllowed = 'copy';
+}
 </script>
 
 <template>
@@ -42,7 +52,9 @@ onMounted(() => {
         class="list-item tree-row"
         :class="{ 'tree-ignored': row.node.ignored }"
         :style="{ paddingLeft: 8 + row.depth * 14 + 'px' }"
+        draggable="true"
         @click="row.node.kind === 'dir' ? toggleDir(row.node) : openCodeTab(row.node.path)"
+        @dragstart="onDragStart($event, row.node)"
         @contextmenu="openTreeMenu($event, { kind: row.node.kind === 'dir' ? 'dir' : 'file', path: row.node.path })"
       >
         <span class="item-left">

@@ -158,10 +158,7 @@ export function createWorkspace() {
   }
 
   const onKeydown = (e: KeyboardEvent) => {
-    if (projects.pickerOpen.value) {
-      projects.onPickerKey(e);
-      return;
-    }
+    if (projects.pickerOpen.value) return;
     if (e.key === 'Escape' && files.ctxMenu.value) {
       files.closeTreeMenu();
     }

@@ -76,7 +76,13 @@ export function useLiveFeed(deps: LiveFeedDeps) {
       active: true,
       tools: [
         ...(current.tools || []),
-        { call_id: ev.call_id, tool: ev.tool!, detail: ev.detail || '', status: 'running' },
+        {
+          call_id: ev.call_id,
+          tool: ev.tool!,
+          detail: ev.detail || '',
+          arguments: ev.arguments,
+          status: 'running',
+        },
       ],
     }));
   }
@@ -90,12 +96,15 @@ export function useLiveFeed(deps: LiveFeedDeps) {
           (ev.call_id && tool.call_id === ev.call_id) ||
           (!ev.call_id && tool.tool === ev.tool && tool.status === 'running'),
       );
+      const previous = matchIdx >= 0 ? tools[matchIdx] : undefined;
       const finished = {
         call_id: ev.call_id,
         tool: ev.tool!,
-        detail: ev.detail || (matchIdx >= 0 ? tools[matchIdx].detail : ''),
+        detail: ev.detail || previous?.detail || '',
+        arguments: ev.arguments ?? previous?.arguments,
         status: ev.status || 'ok',
         output: ev.output || '',
+        duration_ms: ev.duration_ms,
       };
       if (matchIdx >= 0) tools[matchIdx] = finished;
       else tools.push(finished);

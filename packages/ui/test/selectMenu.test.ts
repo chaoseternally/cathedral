@@ -16,6 +16,11 @@ test('filterSelectOptions searches model name, provider and id', () => {
   assert.equal(filterSelectOptions(options, 'nothing').length, 0);
 });
 
+test('filterSelectOptions searches group names', () => {
+  const grouped = [{ value: 'model', label: 'Model', group: 'Local models' }];
+  assert.deepEqual(filterSelectOptions(grouped, 'local'), grouped);
+});
+
 test('nextActiveIndex wraps in both directions and survives an empty list', () => {
   assert.equal(nextActiveIndex(0, 3, -1), 2);
   assert.equal(nextActiveIndex(2, 3, 1), 0);

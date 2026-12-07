@@ -16,7 +16,7 @@ export interface Role {
   policy_overrides: RoleOverride[];
 }
 
-export type SubagentStatus = 'running' | 'done' | 'failed' | 'cancelled';
+export type SubagentStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
 
 export interface SubagentTask {
   id: string;
@@ -27,6 +27,7 @@ export interface SubagentTask {
   result_text: string;
   error_text: string;
   created_at: string;
+  started_at: string;
   finished_at: string;
 }
 
@@ -52,8 +53,21 @@ export interface ToolCallLog {
   tool: string;
   detail: string;
   arguments?: string;
-  status: 'running' | 'ok' | 'error' | string;
+  status: 'queued' | 'running' | 'ok' | 'error' | 'denied' | 'cancelled' | string;
   output?: string;
+  duration_ms?: number;
+}
+
+export interface Attachment {
+  id: string;
+  session_id: string;
+  name: string;
+  mime: string;
+  size: number;
+  width: number;
+  height: number;
+  has_thumbnail: boolean;
+  created_at: string;
 }
 
 export interface MessageNode {
@@ -65,7 +79,28 @@ export interface MessageNode {
   thinking?: string;
   content: string;
   tool_calls?: ToolCallLog[];
+  attachments?: Attachment[];
   created_at: string;
+}
+
+/** One browser-side image draft; bytes stay local until the user sends. */
+export interface ImageDraft {
+  key: string;
+  file: File;
+  previewUrl: string;
+  name: string;
+  mime: string;
+  size: number;
+  width: number;
+  height: number;
+  attachmentId?: string;
+  error?: string;
+}
+
+export interface UploadProgress {
+  done: number;
+  total: number;
+  failed: number;
 }
 
 export interface StreamState {
@@ -94,6 +129,8 @@ export interface ModelInfo {
   output_limit: number;
   thinking_modes: string[];
   default_thinking?: string;
+  /** true/false when the provider declares vision, absent when unknown. */
+  supports_images?: boolean | null;
 }
 
 export interface GitChange {
@@ -307,6 +344,8 @@ export interface WsEvent {
   detail?: string;
   status?: string;
   output?: string;
+  arguments?: string;
+  duration_ms?: number;
   plugin_id?: string;
   project_id?: string;
   data?: unknown;

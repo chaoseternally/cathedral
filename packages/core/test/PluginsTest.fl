@@ -112,7 +112,7 @@ suite "Cathedral.Core.Plugins" {
     |> to.equal true
   }
 
-  test "first discovered id wins, so project beats global" {
+  test "global discovery wins over a project plugin with the same id" {
     let project = {
       info = {
         id = "demo"
@@ -159,9 +159,21 @@ suite "Cathedral.Core.Plugins" {
       root = "/global/demo"
       core = None
     }
-    let found = Plugins.add_record (Plugins.add_record { records = []; seen = [] } project) global
+    let found = Plugins.add_record (Plugins.add_record { records = []; seen = [] } global) project
     expect (List.length found.records) |> to.equal 1
     expect (List.head found.records |> Option.map .info.source |> Option.with_default "")
-    |> to.equal "project"
+    |> to.equal "global"
+  }
+
+  test "global plugin root is scanned before the project root" {
+    let roots = Plugins.ordered_roots "/work/app" "/home/u"
+    expect (List.map .source roots) |> to.equal ["global", "project"]
+    expect (List.map .root roots)
+    |> to.equal ["/home/u/.cathedral/plugins", "/work/app/.cathedral/plugins"]
+  }
+
+  test "an absent home leaves only the project plugin root" {
+    expect (List.map .source (Plugins.ordered_roots "/work/app" "")) |> to.equal ["project"]
+    expect (Plugins.ordered_roots "" "") |> to.equal []
   }
 }

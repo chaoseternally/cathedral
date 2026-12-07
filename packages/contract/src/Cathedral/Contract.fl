@@ -85,6 +85,21 @@ type alias Session = {
   created_at : String
 } deriving Schema
 
+/// One image attachment owned by a session. The wire type never carries a
+/// filesystem path: binaries live under the global Cathedral home and are
+/// resolved by the daemon.
+type alias Attachment = {
+  id : String
+  session_id : String
+  name : String
+  mime : String
+  size : Int
+  width : Int
+  height : Int
+  has_thumbnail : Bool
+  created_at : String
+} deriving Schema
+
 /// Tree node of a conversation (branching via parent_id).
 type alias MessageNode = {
   id : String
@@ -93,6 +108,7 @@ type alias MessageNode = {
   author : String
   model : String
   content : String
+  attachments : List Attachment
   created_at : String
 } deriving Schema
 
@@ -190,6 +206,8 @@ type alias FsDir = {
 } deriving Schema
 
 /// One entry of GET /api/models; the limits are 0 when the provider reports none.
+/// `supports_images` is three-state: Some true/false when the provider says so,
+/// None when vision support is unknown.
 type alias ModelInfo = {
   id : String
   name : String
@@ -198,6 +216,7 @@ type alias ModelInfo = {
   output_limit : Int
   thinking_modes : List String
   default_thinking : Option String
+  supports_images : Option Bool
 } deriving Schema
 
 /// Persisted auto-compaction settings returned by GET/POST /api/context/config.
@@ -304,6 +323,7 @@ type alias CommitResult = {
 } deriving Schema
 
 untagged type SubagentStatus =
+  | SubagentQueued = "queued"
   | SubagentRunning = "running"
   | SubagentDone = "done"
   | SubagentFailed = "failed"
@@ -311,6 +331,7 @@ untagged type SubagentStatus =
   deriving Eq, Ord, Show, Schema
 
 /// One delegated subagent run, owned by the originating chat session.
+/// `started_at` is empty until an admitted run leaves the queue.
 type alias SubagentTask = {
   id : String
   session_id : String
@@ -320,6 +341,7 @@ type alias SubagentTask = {
   result_text : String
   error_text : String
   created_at : String
+  started_at : String
   finished_at : String
 } deriving Schema
 

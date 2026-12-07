@@ -129,6 +129,10 @@ let context_message message = {
   model = message.model
   tool_calls =
     List.map (fun call -> ({ arguments = call.arguments; output = call.output })) message.tool_calls
+  attachments =
+    List.map
+      (fun item -> ({ mime = item.mime; width = item.width; height = item.height }))
+      message.attachments
 }
 
 active_messages : Ffi.Daemon -> String -> String -> Int ->{} List Ffi.MessageData

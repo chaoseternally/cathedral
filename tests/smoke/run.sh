@@ -53,6 +53,15 @@ fi
 echo "Smoke testing Cathedral at $HOST..."
 hurl --test --variable host="$HOST" tests/smoke/api.hurl
 
+echo "Verifying global home directory, database compatibility and resource precedence..."
+node tests/smoke/home-layout.mjs "$BIN"
+
+echo "Verifying image attachments end-to-end..."
+node tests/smoke/attachments.mjs "$BIN"
+
+echo "Verifying OpenAI vision metadata and image serialization..."
+node tests/smoke/vision.mjs "$BIN"
+
 echo "Verifying chat model selection, thinking and context forecast..."
 node tests/smoke/chat-model.mjs "$HOST" "$BIN"
 
@@ -433,14 +442,18 @@ mockServer.listen(0, "127.0.0.1", async () => {
       const ws = new WebSocket(host.replace("http:", "ws:") + "/ws");
       const started = [];
       const finished = [];
+      const argsSeen = new Set();
+      const durations = [];
       let approved = false;
 
       ws.onmessage = async (ev) => {
         const msg = JSON.parse(ev.data);
         if (msg.type === "tool_started") {
           started.push(msg.call_id || msg.tool);
+          if (msg.arguments) argsSeen.add(msg.call_id || msg.tool);
         } else if (msg.type === "tool_finished") {
           finished.push(msg.call_id || msg.tool);
+          if (typeof msg.duration_ms === "number") durations.push(msg.duration_ms);
         } else if (msg.type === "approval_requested" && msg.approval) {
           approved = true;
           await fetch(host + "/api/approvals/" + msg.approval.id, {
@@ -495,6 +508,10 @@ mockServer.listen(0, "127.0.0.1", async () => {
             started.includes("call_sh_2") &&
             finished.includes("call_read_1") &&
             finished.includes("call_sh_2") &&
+            argsSeen.has("call_read_1") &&
+            argsSeen.has("call_sh_2") &&
+            durations.length === 2 &&
+            durations.every((ms) => ms >= 0) &&
             turn.assistant_message.content.includes("Verified justfile and shell: agent-loop-ok") &&
             turn.assistant_message.thinking.includes("Inspecting workspace via tools.") &&
             Array.isArray(savedAssistant?.tool_calls) &&

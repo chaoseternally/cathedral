@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef, watch } from 'vue';
 import CatIcon from './CatIcon.vue';
+import { filterSelectOptions, nextActiveIndex } from '../selectMenu';
 
 export interface CatSelectOption {
   value: string;
@@ -16,7 +17,9 @@ const props = withDefaults(
     placeholder?: string;
     hint?: string;
     error?: string;
+    title?: string;
     size?: 'sm' | 'md';
+    compact?: boolean;
     searchable?: boolean;
     searchPlaceholder?: string;
     disabled?: boolean;
@@ -26,7 +29,9 @@ const props = withDefaults(
     placeholder: 'Выберите значение',
     hint: '',
     error: '',
+    title: '',
     size: 'md',
+    compact: false,
     searchable: false,
     searchPlaceholder: 'Фильтр…',
     disabled: false,
@@ -35,29 +40,25 @@ const props = withDefaults(
 
 const model = defineModel<string>({ required: true });
 const id = useId();
+const listId = `${id}-list`;
+const errorId = `${id}-error`;
+const hintId = `${id}-hint`;
 const open = ref(false);
 const query = ref('');
 const activeIndex = ref(0);
 const rootEl = useTemplateRef<HTMLElement>('rootEl');
 const panelEl = useTemplateRef<HTMLElement>('panelEl');
 const searchEl = useTemplateRef<HTMLInputElement>('searchEl');
+const listEl = useTemplateRef<HTMLElement>('listEl');
+const teleportTarget = computed(() => rootEl.value?.closest<HTMLDialogElement>('dialog') ?? 'body');
 const panelStyle = ref<Record<string, string>>({});
 const inheritedTheme = ref<string>('blooming-dark');
 let outsideHandler: ((event: PointerEvent) => void) | null = null;
 
-const showSearch = computed(() => props.searchable || props.options.length > 7);
+const showSearch = computed(() => props.searchable || props.options.length > 8);
 const selected = computed(() => props.options.find((opt) => opt.value === model.value) || null);
 
-const filtered = computed(() => {
-  const q = query.value.trim().toLowerCase();
-  if (!q) return props.options;
-  return props.options.filter(
-    (opt) =>
-      opt.label.toLowerCase().includes(q) ||
-      (opt.hint && opt.hint.toLowerCase().includes(q)) ||
-      (opt.group && opt.group.toLowerCase().includes(q)),
-  );
-});
+const filtered = computed(() => filterSelectOptions(props.options, query.value));
 
 const grouped = computed(() => {
   const groups: { name: string | null; items: { option: CatSelectOption; index: number }[] }[] = [];
@@ -69,6 +70,15 @@ const grouped = computed(() => {
   });
   return groups;
 });
+const activeOptionId = computed(() =>
+  filtered.value[activeIndex.value] ? `${id}-option-${activeIndex.value}` : undefined,
+);
+const describedBy = computed(() => (props.error ? errorId : props.hint ? hintId : undefined));
+
+function scrollActiveIntoView() {
+  const option = listEl.value?.querySelector<HTMLElement>(`[data-option-index="${activeIndex.value}"]`);
+  option?.scrollIntoView({ block: 'nearest' });
+}
 
 function detectTheme() {
   const host = rootEl.value?.closest<HTMLElement>('[data-ds-theme], [data-theme]');
@@ -101,10 +111,11 @@ function cleanupListeners() {
   document.removeEventListener('scroll', placePanel, true);
 }
 
-function close() {
+function close(returnFocus = false) {
   open.value = false;
   query.value = '';
   cleanupListeners();
+  if (returnFocus) rootEl.value?.querySelector<HTMLButtonElement>('.cat-select__trigger')?.focus();
 }
 
 function openPanel() {
@@ -112,7 +123,7 @@ function openPanel() {
   detectTheme();
   open.value = true;
   query.value = '';
-  activeIndex.value = Math.max(0, props.options.findIndex((o) => o.value === model.value));
+  activeIndex.value = Math.max(0, props.options.findIndex((option) => option.value === model.value));
   cleanupListeners();
   outsideHandler = (event: PointerEvent) => {
     const target = event.target as Node;
@@ -125,6 +136,7 @@ function openPanel() {
   nextTick(() => {
     placePanel();
     if (showSearch.value) searchEl.value?.focus();
+    scrollActiveIntoView();
   });
 }
 
@@ -133,33 +145,41 @@ function toggle() {
   else openPanel();
 }
 
-function choose(opt: CatSelectOption) {
-  model.value = opt.value;
-  close();
+function choose(option: CatSelectOption) {
+  model.value = option.value;
+  close(true);
 }
 
 function onKey(event: KeyboardEvent) {
   if (props.disabled) return;
-  if (event.key === 'ArrowDown') {
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     event.preventDefault();
     if (!open.value) openPanel();
-    else if (filtered.value.length) activeIndex.value = (activeIndex.value + 1) % filtered.value.length;
-  } else if (event.key === 'ArrowUp') {
-    event.preventDefault();
-    if (!open.value) openPanel();
-    else if (filtered.value.length) activeIndex.value = (activeIndex.value - 1 + filtered.value.length) % filtered.value.length;
+    else if (filtered.value.length) {
+      const delta = event.key === 'ArrowDown' ? 1 : -1;
+      activeIndex.value = nextActiveIndex(activeIndex.value, filtered.value.length, delta);
+      nextTick(scrollActiveIntoView);
+    }
   } else if (event.key === 'Enter') {
     event.preventDefault();
     if (!open.value) openPanel();
     else if (filtered.value[activeIndex.value]) choose(filtered.value[activeIndex.value]);
   } else if (event.key === 'Escape') {
     event.preventDefault();
-    close();
+    close(true);
+  } else if (event.key === ' ' && !open.value) {
+    event.preventDefault();
+    openPanel();
+  } else if (event.key.length === 1 && showSearch.value && !open.value) {
+    event.preventDefault();
+    openPanel();
+    query.value = event.key;
   }
 }
 
 watch(query, () => {
   activeIndex.value = 0;
+  nextTick(scrollActiveIntoView);
 });
 
 onBeforeUnmount(cleanupListeners);
@@ -172,10 +192,16 @@ onBeforeUnmount(cleanupListeners);
       :id="id"
       type="button"
       class="cat-select__trigger"
-      :class="[`cat-select__trigger--${size}`, { 'is-open': open }]"
+      :class="[`cat-select__trigger--${size}`, { 'cat-select__trigger--compact': compact, 'is-open': open }]"
       role="combobox"
       aria-haspopup="listbox"
+      :aria-label="label || title || placeholder"
+      :title="title || selected?.hint || undefined"
       :aria-expanded="open"
+      :aria-controls="listId"
+      :aria-activedescendant="open ? activeOptionId : undefined"
+      :aria-describedby="describedBy"
+      :aria-errormessage="error ? errorId : undefined"
       :disabled="disabled"
       @click="toggle"
       @keydown="onKey"
@@ -186,10 +212,9 @@ onBeforeUnmount(cleanupListeners);
       <span v-if="selected?.hint" class="cat-select__hint ds-mono">{{ selected.hint }}</span>
       <CatIcon name="chevron-down" :size="13" class="cat-select__caret" />
     </button>
-    <p v-if="error" class="cat-field__error">{{ error }}</p>
-    <p v-else-if="hint" class="cat-field__hint">{{ hint }}</p>
-
-    <Teleport to="body">
+    <p v-if="error" :id="errorId" class="cat-field__error">{{ error }}</p>
+    <p v-else-if="hint" :id="hintId" class="cat-field__hint">{{ hint }}</p>
+    <Teleport :to="teleportTarget">
       <div
         v-if="open"
         ref="panelEl"
@@ -206,18 +231,30 @@ onBeforeUnmount(cleanupListeners);
             type="text"
             class="cat-select__search"
             :placeholder="searchPlaceholder"
+            :aria-label="`Поиск: ${label || title || placeholder}`"
+            :aria-controls="listId"
+            :aria-activedescendant="activeOptionId"
             autocomplete="off"
             spellcheck="false"
           />
         </div>
-        <div class="cat-select__list" role="listbox">
+        <div
+          :id="listId"
+          ref="listEl"
+          class="cat-select__list"
+          role="listbox"
+          :aria-label="label || title || placeholder"
+        >
           <template v-for="(group, gIdx) in grouped" :key="group.name ?? gIdx">
             <div v-if="group.name" class="cat-select__group">{{ group.name }}</div>
             <button
               v-for="{ option, index } in group.items"
+              :id="`${id}-option-${index}`"
               :key="option.value"
+              :data-option-index="index"
               type="button"
               role="option"
+              tabindex="-1"
               class="cat-select__opt"
               :class="{ 'is-active': index === activeIndex, 'is-selected': option.value === model }"
               :aria-selected="option.value === model"
@@ -273,6 +310,11 @@ onBeforeUnmount(cleanupListeners);
 .cat-select__trigger--md {
   height: var(--ds-ctrl-md);
   font-size: var(--ds-text-base);
+}
+.cat-select__trigger--compact {
+  height: var(--ds-ctrl-xs);
+  padding-inline: 7px;
+  font-size: var(--ds-text-sm);
 }
 
 .cat-select__trigger:hover:not(:disabled) {

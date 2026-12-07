@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, useTemplateRef, watch } from 'vue';
 import { useWorkspace } from '../context';
+import { CatIcon } from '../ui';
 
 const workspace = useWorkspace();
 const { sessions, activeBranchSessionId, renamingId, renameDraft, openChatTab, removeSession, startRename, cancelRename, commitRename } =
@@ -39,12 +40,28 @@ watch(
       />
     </template>
     <template v-else>
-      <span class="item-left" role="button" tabindex="0" @click="openChatTab(session)" @keydown.enter="openChatTab(session)">
+      <button type="button" class="item-left" @click="openChatTab(session)">
         <span class="dot accent" /><span class="item-label">{{ session.title }}</span>
-      </span>
+      </button>
       <span class="item-actions">
-        <button type="button" class="item-action" title="Переименовать" @click.stop="startRename(session)">✎</button>
-        <button type="button" class="item-action danger" title="Удалить сессию" @click.stop="removeSession(session)">×</button>
+        <button
+          type="button"
+          class="item-action"
+          :aria-label="`Переименовать чат ${session.title}`"
+          :title="`Переименовать чат ${session.title}`"
+          @click.stop="startRename(session)"
+        >
+          <CatIcon name="pencil" :size="12" />
+        </button>
+        <button
+          type="button"
+          class="item-action danger"
+          :aria-label="`Удалить сессию ${session.title}`"
+          :title="`Удалить сессию ${session.title}`"
+          @click.stop="removeSession(session)"
+        >
+          <CatIcon name="close" :size="12" />
+        </button>
       </span>
     </template>
   </div>

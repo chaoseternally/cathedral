@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { nextTick, useTemplateRef } from 'vue';
 import CatIcon, { type CatIconName } from './CatIcon.vue';
 
 export interface CatTabItem {
@@ -20,23 +21,43 @@ const props = withDefaults(
 );
 
 const model = defineModel<string>({ required: true });
+const tabList = useTemplateRef<HTMLDivElement>('tabList');
+
+function focusTab(id: string) {
+  nextTick(() => {
+    const tab = [...(tabList.value?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [])].find(
+      (element) => element.dataset.tabId === id,
+    );
+    tab?.focus();
+  });
+}
 
 function onKeydown(event: KeyboardEvent, index: number) {
-  const enabled = props.items.filter((i) => !i.disabled);
+  const enabled = props.items.filter((item) => !item.disabled);
   if (!enabled.length) return;
+  if (event.key === 'Home' || event.key === 'End') {
+    event.preventDefault();
+    const item = event.key === 'Home' ? enabled[0] : enabled[enabled.length - 1];
+    model.value = item.id;
+    focusTab(item.id);
+    return;
+  }
   if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
   event.preventDefault();
   const delta = event.key === 'ArrowRight' ? 1 : -1;
-  let next = (index + delta + props.items.length) % props.items.length;
-  while (props.items[next]?.disabled) {
+  let next = index;
+  do {
     next = (next + delta + props.items.length) % props.items.length;
-  }
-  model.value = props.items[next].id;
+  } while (props.items[next]?.disabled);
+  const item = props.items[next];
+  if (!item) return;
+  model.value = item.id;
+  focusTab(item.id);
 }
 </script>
 
 <template>
-  <div class="cat-tabs" :class="`cat-tabs--${variant}`" role="tablist">
+  <div ref="tabList" class="cat-tabs" :class="`cat-tabs--${variant}`" role="tablist" aria-orientation="horizontal">
     <button
       v-for="(item, idx) in items"
       :key="item.id"
@@ -44,6 +65,8 @@ function onKeydown(event: KeyboardEvent, index: number) {
       role="tab"
       class="cat-tab"
       :class="{ 'is-active': item.id === model }"
+      :data-tab-id="item.id"
+      :tabindex="item.id === model ? 0 : -1"
       :aria-selected="item.id === model"
       :disabled="item.disabled"
       @click="model = item.id"

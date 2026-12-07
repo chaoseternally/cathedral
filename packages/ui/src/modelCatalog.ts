@@ -12,6 +12,20 @@ export function formatContextTokens(limit: number): string {
   return Math.round(limit / 1000) + 'k';
 }
 
+/** Compact token count for the composer footer: 5300 renders as 5.3k. */
+export function formatTokenCount(count: number): string {
+  if (!Number.isFinite(count) || count <= 0) return '0';
+  if (count < 1000) return String(Math.round(count));
+  if (count < 1_000_000) {
+    const thousands = count / 1000;
+    const digits = thousands >= 100 ? 0 : thousands >= 10 ? 1 : 2;
+    return Number(thousands.toFixed(digits)).toString() + 'k';
+  }
+  const millions = count / 1_000_000;
+  const digits = millions >= 10 ? 0 : 2;
+  return Number(millions.toFixed(digits)).toString() + 'M';
+}
+
 /**
  * Model options grouped by provider in the provider list's order. The group
  * label is the provider's display name, while an unknown provider falls back to

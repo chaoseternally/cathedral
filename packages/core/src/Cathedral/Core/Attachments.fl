@@ -1,0 +1,83 @@
+/// Attachment rules shared by upload, message validation, storage paths and
+/// context estimation. Byte validation stays at the Go FFI boundary; this
+/// module owns the limits, MIME set, extensions and pure arithmetic.
+module Cathedral.Core.Attachments exposing (..)
+
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+
+max_image_bytes : Int
+let max_image_bytes = 10 * 1024 * 1024
+
+max_total_bytes : Int
+let max_total_bytes = 80 * 1024 * 1024
+
+max_count : Int
+let max_count = 100
+
+allowed_mime : String -> Bool
+let allowed_mime mime =
+  List.contains (String.to_lower (String.trim mime)) [
+    "image/gif",
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+  ]
+
+extension : String -> String
+let extension mime =
+  match String.to_lower (String.trim mime) with
+  | "image/png" -> "png"
+  | "image/jpeg" -> "jpg"
+  | "image/gif" -> "gif"
+  | "image/webp" -> "webp"
+  | _ -> "bin"
+
+mime_of_extension : String -> String
+let mime_of_extension path =
+  if String.ends_with ".png" path then
+    "image/png"
+  else if String.ends_with ".jpg" path || String.ends_with ".jpeg" path then
+    "image/jpeg"
+  else if String.ends_with ".gif" path then
+    "image/gif"
+  else if String.ends_with ".webp" path then
+    "image/webp"
+  else
+    "application/octet-stream"
+
+session_dir : String -> String -> String
+let session_dir home session_id = Ffi.normalize_path "\{home}/attachments/\{session_id}"
+
+storage_path : String -> String -> String -> String -> String
+let storage_path home session_id attachment_id mime =
+  "\{session_dir home session_id}/\{attachment_id}.\{extension mime}"
+
+thumbnail_base : String -> String -> String -> String
+let thumbnail_base home session_id attachment_id =
+  "\{session_dir home session_id}/\{attachment_id}_thumbnail"
+
+/// A message is rejected before any model call when it breaks one of the
+/// three documented limits; the browser enforces the same numbers early.
+validate_batch : List Contract.Attachment -> Result String Unit
+let validate_batch attachments =
+  if List.length attachments > max_count then
+    Err "at most 100 images are allowed per message"
+  else
+    let total = List.sum (List.map .size attachments)
+    if total > max_total_bytes then
+      Err "images exceed the 80 MiB aggregate limit"
+    else
+      match List.find (_.size > max_image_bytes) attachments with
+      | Some item -> Err "image \{item.name} exceeds the 10 MiB limit"
+      | None -> Ok ()
+
+/// OpenAI's vision approximation: ~85 tokens plus 170 per 512px tile.
+image_tokens : Int -> Int -> Int
+let image_tokens width height =
+  if width <= 0 || height <= 0 then
+    1000
+  else
+    let tiles_x = (width + 511) / 512
+    let tiles_y = (height + 511) / 512
+    85 + 170 * tiles_x * tiles_y

@@ -1,0 +1,86 @@
+module AttachmentsTest
+
+import Cathedral.Contract as Contract
+import Cathedral.Core.Attachments as Attachments
+import Cathedral.Core.Context as Context
+import Test exposing (expect, to)
+
+attachment : String -> Int -> Contract.Attachment
+let attachment mime size =
+  ({
+    id = "att_1"
+    session_id = "ses_1"
+    name = "image"
+    mime = mime
+    size = size
+    width = 1600
+    height = 900
+    has_thumbnail = false
+    created_at = "2026-01-01T00:00:00Z"
+  })
+
+suite "Cathedral.Core.Attachments" {
+  test "accepts the four image MIME types case-insensitively" {
+    expect
+      (List.all (Attachments.allowed_mime) [
+        "image/gif",
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "IMAGE/PNG",
+      ])
+    |> to.equal true
+    expect (Attachments.allowed_mime "image/svg+xml") |> to.equal false
+    expect (Attachments.allowed_mime "application/pdf") |> to.equal false
+  }
+
+  test "maps MIME types to stable extensions and back" {
+    expect (List.map Attachments.extension ["image/png", "image/jpeg", "image/gif", "image/webp"])
+    |> to.equal ["png", "jpg", "gif", "webp"]
+    expect (Attachments.mime_of_extension "/a/b_thumbnail.webp") |> to.equal "image/webp"
+    expect (Attachments.mime_of_extension "/a/b.jpg") |> to.equal "image/jpeg"
+  }
+
+  test "storage paths are session-scoped and thumbnail names are stable" {
+    expect (Attachments.storage_path "/home/u/.cathedral" "ses_1" "att_2" "image/png")
+    |> to.equal "/home/u/.cathedral/attachments/ses_1/att_2.png"
+    expect (Attachments.thumbnail_base "/home/u/.cathedral" "ses_1" "att_2")
+    |> to.equal "/home/u/.cathedral/attachments/ses_1/att_2_thumbnail"
+  }
+
+  test "batch validation enforces count, per-file and aggregate limits" {
+    let heavy = attachment "image/png" (10 * 1024 * 1024)
+    let not_heavy = attachment "image/png" (10 * 1024 * 1024 + 1)
+    let many = List.repeat 101 heavy
+    let aggregate = List.repeat 9 heavy
+    expect (Attachments.validate_batch []) |> to.equal (Ok ())
+    expect (Attachments.validate_batch [heavy]) |> to.equal (Ok ())
+    expect (Attachments.validate_batch [not_heavy])
+    |> to.equal (Err "image image exceeds the 10 MiB limit")
+    expect (Attachments.validate_batch many)
+    |> to.equal (Err "at most 100 images are allowed per message")
+    expect (Attachments.validate_batch aggregate)
+    |> to.equal (Err "images exceed the 80 MiB aggregate limit")
+  }
+
+  test "image tokens follow the 512px tile approximation" {
+    expect (Attachments.image_tokens 1600 900) |> to.equal (85 + 170 * 4 * 2)
+    expect (Attachments.image_tokens 512 512) |> to.equal 255
+    expect (Attachments.image_tokens 0 0) |> to.equal 1000
+    expect (Context.image_tokens ({ mime = "image/png"; width = 1600; height = 900 }))
+    |> to.equal (85 + 170 * 4 * 2)
+  }
+
+  test "message history tokens include every image attachment" {
+    let message = {
+      message_id = "m"
+      parent_id = ""
+      author = "user"
+      content = ""
+      model = ""
+      tool_calls = []
+      attachments = [{ mime = "image/png"; width = 1600; height = 900 }]
+    }
+    expect (Context.message_tokens message) |> to.equal (8 + 85 + 170 * 4 * 2)
+  }
+}

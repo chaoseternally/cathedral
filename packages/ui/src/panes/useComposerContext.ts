@@ -1,0 +1,356 @@
+import { computed, nextTick, onMounted, ref, watch, type ComputedRef, type Ref } from 'vue';
+import { nextActiveIndex } from '../selectMenu';
+import { loadWorkspaceFiles } from '../composerResources';
+import { errorMessage } from '../lib/errors';
+import {
+  activeMention,
+  extractMentions,
+  insertMention,
+  matchDroppedResource,
+  rankResources,
+  resourceTargets,
+  type ComposerResource,
+  type MentionRange,
+} from '../composerMentions';
+
+export interface ComposerContextOptions {
+  draft: Ref<string>;
+  inputEl: Ref<HTMLTextAreaElement | null>;
+  pickerSearchEl: Ref<HTMLInputElement | null>;
+  projectId: ComputedRef<string>;
+  projectRoot: ComputedRef<string>;
+  sessionId: () => string;
+  updateDraft: (sessionId: string, text: string) => void;
+  showNotice: (text: string) => void;
+  resizeInput: () => void;
+}
+
+/**
+ * Composer-owned context: the workspace resource catalog, @ mention token,
+ * attachment picker and drag-and-drop. Every path is matched against the
+ * daemon's workspace listing before it can become a reference.
+ */
+export function useComposerContext(options: ComposerContextOptions) {
+  const workspaceFiles = ref<string[]>([]);
+  const resourcesLoading = ref(false);
+  const resources = computed(() => resourceTargets(workspaceFiles.value));
+  const resourceByPath = computed(() => {
+    const map = new Map<string, ComposerResource>();
+    for (const resource of resources.value) map.set(resource.path, resource);
+    return map;
+  });
+  const references = computed(() => extractMentions(options.draft.value, resourceByPath.value));
+  let resourcesRequest = 0;
+
+  async function ensureResources(force = false) {
+    const request = ++resourcesRequest;
+    resourcesLoading.value = true;
+    try {
+      const files = await loadWorkspaceFiles(options.projectId.value, force);
+      if (request === resourcesRequest) workspaceFiles.value = files;
+    } catch (err) {
+      if (request === resourcesRequest) {
+        options.showNotice('Не удалось загрузить файлы проекта: ' + errorMessage(err));
+      }
+    } finally {
+      if (request === resourcesRequest) resourcesLoading.value = false;
+    }
+  }
+
+  /* ---------- @ mentions ---------- */
+
+  const mentionRange = ref<MentionRange | null>(null);
+  const mentionIndex = ref(0);
+  const mentionDismissedAt = ref(-1);
+  const mentionMatches = computed(() => rankResources(resources.value, mentionRange.value?.query || '', 10));
+  const mentionVisible = computed(
+    () => Boolean(mentionRange.value) && mentionRange.value!.start !== mentionDismissedAt.value,
+  );
+  const mentionOpen = computed(() => mentionVisible.value && mentionMatches.value.length > 0);
+  const mentionActiveId = computed(() =>
+    mentionOpen.value ? 'composer-mention-' + mentionIndex.value : undefined,
+  );
+
+  watch(mentionMatches, () => {
+    if (mentionIndex.value >= mentionMatches.value.length) mentionIndex.value = 0;
+  });
+
+  function refreshMention() {
+    const input = options.inputEl.value;
+    if (!input) return;
+    const found = activeMention(input.value, input.selectionStart ?? 0);
+    if (!found) {
+      mentionRange.value = null;
+      return;
+    }
+    if (mentionRange.value?.start !== found.start) {
+      mentionDismissedAt.value = -1;
+      mentionIndex.value = 0;
+    }
+    mentionRange.value = found;
+    void ensureResources();
+  }
+
+  function scrollMentionActive() {
+    document.getElementById('composer-mention-' + mentionIndex.value)?.scrollIntoView({ block: 'nearest' });
+  }
+
+  async function chooseMention(resource: ComposerResource) {
+    const input = options.inputEl.value;
+    const range = mentionRange.value;
+    if (!input || !range) return;
+    const next = insertMention(input.value, range, resource.path);
+    mentionRange.value = null;
+    mentionDismissedAt.value = -1;
+    options.updateDraft(options.sessionId(), next.text);
+    await nextTick();
+    input.focus();
+    input.setSelectionRange(next.caret, next.caret);
+    mentionRange.value = null;
+    options.resizeInput();
+  }
+
+  async function startMention() {
+    pickerOpen.value = false;
+    const input = options.inputEl.value;
+    const text = options.draft.value;
+    const caret = input && document.activeElement === input ? input.selectionStart ?? text.length : text.length;
+    const before = text.slice(0, caret);
+    const after = text.slice(caret);
+    const needsSpace = before.length > 0 && !/\s$/.test(before);
+    const insertion = (needsSpace ? ' ' : '') + '@';
+    options.updateDraft(options.sessionId(), before + insertion + after);
+    await nextTick();
+    const nextCaret = before.length + insertion.length;
+    input?.focus();
+    input?.setSelectionRange(nextCaret, nextCaret);
+    options.resizeInput();
+    refreshMention();
+  }
+
+  /* ---------- Attachment picker ---------- */
+
+  const pickerOpen = ref(false);
+  const pickerQuery = ref('');
+  const pickerIndex = ref(0);
+  const pickerMatches = computed(() => rankResources(resources.value, pickerQuery.value, 12));
+
+  watch(pickerMatches, () => {
+    if (pickerIndex.value >= pickerMatches.value.length) pickerIndex.value = 0;
+  });
+
+  function openPicker() {
+    mentionRange.value = null;
+    pickerOpen.value = true;
+    pickerQuery.value = '';
+    pickerIndex.value = 0;
+    void ensureResources();
+    nextTick(() => options.pickerSearchEl.value?.focus());
+  }
+
+  function closePicker() {
+    pickerOpen.value = false;
+    options.inputEl.value?.focus();
+  }
+
+  function onPickerKey(event: KeyboardEvent) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      pickerIndex.value = nextActiveIndex(pickerIndex.value, pickerMatches.value.length, 1);
+      return;
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      pickerIndex.value = nextActiveIndex(pickerIndex.value, pickerMatches.value.length, -1);
+      return;
+    }
+    if (event.key === 'Enter' || event.key === 'Tab') {
+      event.preventDefault();
+      const selected = pickerMatches.value[pickerIndex.value];
+      if (selected) choosePicked(selected);
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closePicker();
+    }
+  }
+
+  function choosePicked(resource: ComposerResource) {
+    insertResourcesAtCaret([resource]);
+    pickerOpen.value = false;
+    nextTick(() => options.inputEl.value?.focus());
+  }
+
+  function insertResourcesAtCaret(items: readonly ComposerResource[]) {
+    if (!items.length) return;
+    const input = options.inputEl.value;
+    const text = options.draft.value;
+    const caret = input && document.activeElement === input ? input.selectionStart ?? text.length : text.length;
+    const before = text.slice(0, caret);
+    const after = text.slice(caret);
+    const lead = before.length > 0 && !/\s$/.test(before) ? ' ' : '';
+    const tokens = items.map((item) => '@' + item.path).join(' ');
+    const trailing = after.length === 0 || !/^\s/.test(after) ? ' ' : '';
+    const insertion = lead + tokens + trailing;
+    options.updateDraft(options.sessionId(), before + insertion + after);
+    const nextCaret = before.length + insertion.length;
+    nextTick(() => {
+      const el = options.inputEl.value;
+      el?.focus();
+      el?.setSelectionRange(nextCaret, nextCaret);
+      mentionRange.value = null;
+      options.resizeInput();
+    });
+  }
+
+  function removeReference(path: string) {
+    const tokens = references.value
+      .filter((entry) => entry.resource.path === path)
+      .sort((a, b) => b.start - a.start);
+    if (!tokens.length) return;
+    let text = options.draft.value;
+    for (const token of tokens) {
+      let start = token.start;
+      let end = token.end;
+      if (text[end] === ' ') end += 1;
+      else if (start > 0 && /\s/.test(text[start - 1])) start -= 1;
+      text = text.slice(0, start) + text.slice(end);
+    }
+    options.updateDraft(options.sessionId(), text);
+    nextTick(options.resizeInput);
+  }
+
+  /* ---------- Drag and drop ---------- */
+
+  const dropActive = ref(false);
+
+  function hasDropPayload(event: DragEvent): boolean {
+    const types = event.dataTransfer?.types;
+    if (!types) return false;
+    return types.includes('Files') || types.includes('application/x-cathedral-path');
+  }
+
+  function onDragOver(event: DragEvent) {
+    if (!hasDropPayload(event)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    dropActive.value = true;
+  }
+
+  function onDragLeave(event: DragEvent) {
+    const box = event.currentTarget as HTMLElement | null;
+    const next = event.relatedTarget as Node | null;
+    if (box && next && box.contains(next)) return;
+    dropActive.value = false;
+  }
+
+  async function onDrop(event: DragEvent) {
+    if (!hasDropPayload(event)) return;
+    event.preventDefault();
+    dropActive.value = false;
+    await ensureResources();
+    const data = event.dataTransfer;
+    const candidates: string[] = [];
+    const custom = data?.getData('application/x-cathedral-path') || '';
+    const plain = data?.getData('text/plain') || '';
+    if (custom) candidates.push(custom);
+    else if (plain) candidates.push(...plain.split('\n'));
+    if (data?.files?.length) {
+      for (const file of Array.from(data.files)) candidates.push(file.name);
+    }
+    const matched: ComposerResource[] = [];
+    for (const candidate of candidates) {
+      const resource = matchDroppedResource(resources.value, candidate, options.projectRoot.value);
+      if (resource && !matched.some((item) => item.path === resource.path)) matched.push(resource);
+    }
+    if (!matched.length) {
+      options.showNotice('Не удалось прикрепить: путь не найден в рабочей области');
+      return;
+    }
+    insertResourcesAtCaret(matched);
+  }
+
+  /* ---------- Keyboard and lifecycle ---------- */
+
+  function onMentionKey(event: KeyboardEvent): boolean {
+    if (!mentionOpen.value) return false;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      mentionIndex.value = nextActiveIndex(mentionIndex.value, mentionMatches.value.length, 1);
+      nextTick(scrollMentionActive);
+      return true;
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      mentionIndex.value = nextActiveIndex(mentionIndex.value, mentionMatches.value.length, -1);
+      nextTick(scrollMentionActive);
+      return true;
+    }
+    if (event.key === 'Tab' || event.key === 'Enter') {
+      event.preventDefault();
+      const selected = mentionMatches.value[mentionIndex.value];
+      if (selected) void chooseMention(selected);
+      return true;
+    }
+    return false;
+  }
+
+  function dismissMention(): boolean {
+    if (!mentionVisible.value) return false;
+    mentionDismissedAt.value = mentionRange.value?.start ?? -1;
+    return true;
+  }
+
+  function resetPanels() {
+    mentionRange.value = null;
+    mentionDismissedAt.value = -1;
+    pickerOpen.value = false;
+    dropActive.value = false;
+  }
+
+  watch(
+    options.projectId,
+    () => {
+      workspaceFiles.value = [];
+      void ensureResources();
+    },
+  );
+  watch(options.draft, () => {
+    mentionDismissedAt.value = -1;
+    nextTick(() => refreshMention());
+  });
+  onMounted(() => {
+    void ensureResources();
+  });
+
+  return {
+    resources,
+    resourcesLoading,
+    references,
+    mentionMatches,
+    mentionVisible,
+    mentionIndex,
+    mentionActiveId,
+    refreshMention,
+    chooseMention,
+    startMention,
+    onMentionKey,
+    dismissMention,
+    pickerOpen,
+    pickerQuery,
+    pickerIndex,
+    pickerMatches,
+    openPicker,
+    closePicker,
+    onPickerKey,
+    choosePicked,
+    insertResourcesAtCaret,
+    removeReference,
+    dropActive,
+    onDragOver,
+    onDragLeave,
+    onDrop,
+    resetPanels,
+  };
+}

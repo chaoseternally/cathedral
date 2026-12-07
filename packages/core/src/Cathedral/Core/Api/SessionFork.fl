@@ -5,8 +5,11 @@ module Cathedral.Core.Api.SessionFork exposing (handle)
 import Host
 import Schema
 import Cathedral.Contract as Contract
+import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Context as Context
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Attachments as AttachmentStore
+import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Http as Http
 import Cathedral.Core.SessionTree as SessionTree
 
@@ -64,16 +67,114 @@ let fork_compaction forked chain compactions ids now =
             created_at = now
           })
 
+type alias CopyContext = {
+  home : String
+  forked_id : String
+  now : String
+  thumbnail_root : String
+}
+
+copy_pair :
+  CopyContext ->
+  List Ffi.ForkAttachmentData ->
+  (String, String) ->{Db.Db}
+  Result String (List Ffi.ForkAttachmentData)
+let copy_pair context acc pair =
+  let (old_id, new_id) = pair
+  match AttachmentStore.get old_id with
+  | Err message -> Err message
+  | Ok None -> Err "not_found: attachment metadata is missing"
+  | Ok (Some old) ->
+    if old.attachment.session_id == "" then
+      Err "not_found: attachment metadata is missing"
+    else
+      let path =
+        "\{Attachments.session_dir context.home context.forked_id}/\{new_id}.\{Attachments.extension old.attachment.mime}"
+      let thumbnail_path =
+        if old.thumbnail_path == "" then
+          ""
+        else
+          "\{context.thumbnail_root}/\{new_id}_thumbnail.\{Attachments.extension (Attachments.mime_of_extension old.thumbnail_path)}"
+      match Ffi.copy_attachment_file old.storage_path path with
+      | Err message -> Err message
+      | Ok _ ->
+        let thumb_copy =
+          if thumbnail_path == "" then
+            Ok ()
+          else
+            Ffi.copy_attachment_file old.thumbnail_path thumbnail_path
+        match thumb_copy with
+        | Err message -> Err message
+        | Ok _ ->
+          Ok
+            (List.append acc [
+              ({
+                id = new_id
+                session_id = context.forked_id
+                name = old.attachment.name
+                mime = old.attachment.mime
+                size = old.attachment.size
+                width = old.attachment.width
+                height = old.attachment.height
+                has_thumbnail = thumbnail_path != ""
+                created_at = context.now
+                storage_path = path
+                thumbnail_path = thumbnail_path
+              }),
+            ])
+
+copy_attachments :
+  CopyContext ->
+  List (String, String) ->
+  List Ffi.ForkAttachmentData ->{Db.Db}
+  Result String (List Ffi.ForkAttachmentData)
+let rec copy_attachments context pairs acc =
+  match List.head pairs with
+  | None -> Ok acc
+  | Some pair ->
+    match copy_pair context acc pair with
+    | Err message -> Err message
+    | Ok next -> copy_attachments context (Option.with_default [] (List.tail pairs)) next
+
+copy_all_attachments :
+  String ->
+  String ->
+  String ->
+  List (String, String) ->{Db.Db}
+  Result String (List Ffi.ForkAttachmentData)
+let copy_all_attachments home forked_id now pairs =
+  copy_attachments
+    ({
+      home = home
+      forked_id = forked_id
+      now = now
+      thumbnail_root = Attachments.session_dir home forked_id
+    })
+    pairs
+    []
+
 persist_fork :
   Ffi.Daemon ->
   Ffi.SessionData ->
   String ->
-  List Ffi.MessageData ->{Host.Clock}
+  List Ffi.MessageData ->{Host.Clock, Db.Db}
   Option Contract.HttpResponse
 let persist_fork daemon session session_id chain =
   let forked_id = Ffi.new_id "ses"
   let now = Ffi.now_rfc3339 ()
-  let (cloned, ids) = SessionTree.clone_messages Ffi.new_id forked_id chain
+  let (cloned, ids, attachment_pairs) = SessionTree.clone_messages Ffi.new_id forked_id chain
+  let home = Ffi.app_home ()
+  let copy =
+    if List.is_empty attachment_pairs then
+      Ok []
+    else if home == "" then
+      Err "cannot resolve the Cathedral home"
+    else
+      copy_all_attachments home forked_id now attachment_pairs
+  let cleanup = fun () ->
+    if List.is_empty attachment_pairs |> not then
+      let _ = Ffi.remove_attachment_dir (Attachments.session_dir home forked_id)
+      ()
   let active_head_id = cloned |> List.last |> Option.map .id |> Option.with_default ""
   let forked =
     ({
@@ -90,12 +191,25 @@ let persist_fork daemon session session_id chain =
     match Ffi.session_compactions daemon session_id with
     | Ok records -> records
     | Err _ -> []
-  match Ffi.insert_fork daemon forked cloned (fork_compaction forked chain compactions ids now) with
-  | Err message -> Http.error_response 500 message
-  | Ok _ -> Http.json_response 201 ForkBody.schema ({ session = forked; messages = cloned })
+  match copy with
+  | Err message ->
+    cleanup ()
+    Http.error_response 500 message
+  | Ok copied ->
+    match
+      Ffi.insert_fork daemon forked cloned (fork_compaction forked chain compactions ids now) copied
+    with
+    | Err message ->
+      cleanup ()
+      Http.error_response 500 message
+    | Ok _ -> Http.json_response 201 ForkBody.schema ({ session = forked; messages = cloned })
 
 create_fork :
-  Ffi.Daemon -> String -> Ffi.SessionData -> String ->{Host.Clock} Option Contract.HttpResponse
+  Ffi.Daemon ->
+  String ->
+  Ffi.SessionData ->
+  String ->{Host.Clock, Db.Db}
+  Option Contract.HttpResponse
 let create_fork daemon session_id session message_id =
   match Ffi.session_messages daemon session_id with
   | Err message -> Http.error_response 500 message
@@ -107,7 +221,8 @@ let create_fork daemon session_id session message_id =
     else
       persist_fork daemon session session_id chain
 
-handle : Ffi.Daemon -> Contract.HttpRequest -> String ->{Host.Clock} Option Contract.HttpResponse
+handle :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{Host.Clock, Db.Db} Option Contract.HttpResponse
 let handle daemon request session_id =
   match request.method with
   | "POST" ->

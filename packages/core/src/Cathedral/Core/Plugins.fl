@@ -425,21 +425,26 @@ let scan_root states project_id found route =
       found
       entries
 
+/// Global plugins win over a project with the same id, so the global root is
+/// scanned first and first-name-wins keeps it.
+ordered_roots : String -> String -> List Root
+let ordered_roots workspace home =
+  let global =
+    if home == "" then [] else [{ root = "\{home}/.cathedral/plugins"; source = "global" }]
+  let project =
+    if workspace == "" then
+      []
+    else
+      [{ root = "\{workspace}/.cathedral/plugins"; source = "project" }]
+  List.concat [global, project]
+
 roots : Ffi.Daemon -> String ->{Db.Db} List Root
 let roots daemon project_id =
   let workspace =
     ProjectStore.workspace_root daemon project_id
     |> Result.to_option
-    |> Option.map ([{ root = "\{_}/.cathedral/plugins"; source = "project" }])
-    |> Option.with_default []
-  let home =
-    Ffi.fs_dirs ""
-    |> Result.to_option
-    |> Option.map .home
-    |> Option.filter (!= "")
-    |> Option.map ([{ root = "\{_}/.cathedral/plugins"; source = "global" }])
-    |> Option.with_default []
-  List.append workspace home
+    |> Option.with_default ""
+  ordered_roots workspace (Ffi.user_home ())
 
 discover_records : Ffi.Daemon -> String ->{Db.Db} List PluginRecord
 let discover_records daemon project_id =

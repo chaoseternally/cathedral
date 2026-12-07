@@ -1,0 +1,178 @@
+/// `/api/sessions/:id/attachments`: upload one image, serve original or
+/// thumbnail, delete. The session id in the URL is always re-checked against
+/// the stored row, so an attachment id from another session is a 404.
+module Cathedral.Core.Api.Attachments exposing (handle_collection, handle_item)
+
+import Codec
+import Host
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Attachments as Attachments
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Storage.Attachments as AttachmentStore
+import Cathedral.Core.Storage.Db as Db
+
+type alias UploadRequest = {
+  name : Option String
+  mime : Option String
+  data_url : Option String
+  thumbnail : Option String
+  width : Option Int
+  height : Option Int
+} deriving Schema
+
+upload_json : PureCodec Json UploadRequest
+let upload_json =
+  ignore_extra_fields
+    (codec UploadRequest.schema {
+      name = optional_field "name" String.json
+      mime = optional_field "mime" String.json
+      data_url = optional_field "data_url" String.json
+      thumbnail = optional_field "thumbnail" String.json
+      width = optional_field "width" Int.json
+      height = optional_field "height" Int.json
+    })
+
+type alias UploadFields = {
+  name : String
+  mime : String
+  data_url : String
+  thumbnail : String
+  width : Int
+  height : Int
+}
+
+decode_upload : String -> Result String UploadFields
+let decode_upload body =
+  match Http.decode_codec upload_json body with
+  | None -> Err "invalid json"
+  | Some request ->
+    let mime = String.to_lower (String.trim (Option.with_default "" request.mime))
+    let data_url = String.trim (Option.with_default "" request.data_url)
+    let thumbnail = String.trim (Option.with_default "" request.thumbnail)
+    let name = String.trim (Option.with_default "" request.name)
+    let width = Int.max 0 (Option.with_default 0 request.width)
+    let height = Int.max 0 (Option.with_default 0 request.height)
+    if Attachments.allowed_mime mime |> not then
+      Err "unsupported image format: use GIF, JPEG, PNG or WebP"
+    else if data_url == "" then
+      Err "image data_url is required"
+    else if String.starts_with "data:" data_url |> not then
+      Err "image data_url must be a base64 data URL"
+    else
+      Ok {
+        name = if name == "" then "image.\{Attachments.extension mime}" else name
+        mime = mime
+        data_url = data_url
+        thumbnail = thumbnail
+        width = width
+        height = height
+      }
+
+cleanup_files : String -> String ->{} Unit
+let cleanup_files path thumbnail_path =
+  let _ = Ffi.delete_attachment_file path
+  let _ = Ffi.delete_attachment_file thumbnail_path
+  ()
+
+upload_with_home :
+  String -> String -> UploadFields ->{Db.Db, Host.Clock} Option Contract.HttpResponse
+let upload_with_home home session_id fields =
+  let attachment_id = Ffi.new_id "att"
+  let path = Attachments.storage_path home session_id attachment_id fields.mime
+  let thumb_base =
+    if fields.thumbnail == "" then "" else Attachments.thumbnail_base home session_id attachment_id
+  match Ffi.write_attachment_file path fields.mime fields.data_url fields.thumbnail thumb_base with
+  | Err message -> Http.ffi_error message
+  | Ok written ->
+    let row : AttachmentStore.AttachmentRow = {
+      attachment = {
+        id = attachment_id
+        session_id = session_id
+        name = fields.name
+        mime = fields.mime
+        size = written.size
+        width = fields.width
+        height = fields.height
+        has_thumbnail = written.thumbnail_path != ""
+        created_at = Ffi.now_rfc3339 ()
+      }
+      storage_path = path
+      thumbnail_path = written.thumbnail_path
+    }
+    match AttachmentStore.insert row with
+    | Err message ->
+      cleanup_files path written.thumbnail_path
+      Http.error_response 500 message
+    | Ok _ -> Http.json_response 201 Contract.Attachment.schema row.attachment
+
+upload :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db, Host.Clock} Option Contract.HttpResponse
+let upload daemon request session_id =
+  match Ffi.get_session daemon session_id with
+  | Err _ -> Http.error_response 404 "session not found"
+  | Ok _ ->
+    match decode_upload request.body with
+    | Err message -> Http.error_response 400 message
+    | Ok fields ->
+      let home = Ffi.app_home ()
+      if home == "" then
+        Http.error_response 500 "cannot resolve the Cathedral home"
+      else
+        upload_with_home home session_id fields
+
+handle_collection :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db, Host.Clock} Option Contract.HttpResponse
+let handle_collection daemon request session_id =
+  match request.method with
+  | "POST" -> upload daemon request session_id
+  | _ -> Http.method_not_allowed
+
+owned_row : String -> String ->{Db.Db} Result String AttachmentStore.AttachmentRow
+let owned_row session_id attachment_id =
+  match AttachmentStore.get attachment_id with
+  | Err message -> Err message
+  | Ok None -> Err "not_found: attachment not found"
+  | Ok (Some row) ->
+    if row.attachment.session_id != session_id then
+      Err "not_found: attachment not found"
+    else
+      Ok row
+
+serve : String -> String ->{} Option Contract.HttpResponse
+let serve content_type path =
+  match Ffi.read_attachment_file path with
+  | Err message -> Http.ffi_error message
+  | Ok body -> Http.response 200 content_type "private, max-age=86400" body
+
+delete : AttachmentStore.AttachmentRow ->{Db.Db} Option Contract.HttpResponse
+let delete row =
+  match AttachmentStore.delete_row row.attachment.id with
+  | Err message -> Http.error_response 500 message
+  | Ok _ ->
+    cleanup_files row.storage_path row.thumbnail_path
+    Http.json_response 200 Contract.DeletedBody.schema ({ deleted = row.attachment.id })
+
+handle_item :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->
+  String ->
+  String ->{Db.Db}
+  Option Contract.HttpResponse
+let handle_item _daemon request session_id attachment_id area =
+  match owned_row session_id attachment_id with
+  | Err message -> Http.ffi_error message
+  | Ok row ->
+    match request.method with
+    | "GET" ->
+      if area == "thumbnail" then
+        if row.thumbnail_path == "" then
+          Http.error_response 404 "attachment has no thumbnail"
+        else
+          serve (Attachments.mime_of_extension row.thumbnail_path) row.thumbnail_path
+      else
+        serve row.attachment.mime row.storage_path
+    | "DELETE" -> delete row
+    | _ -> Http.method_not_allowed

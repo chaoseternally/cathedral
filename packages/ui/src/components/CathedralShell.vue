@@ -9,6 +9,7 @@ const pluginHost = usePluginHost();
 
 const {
   theme,
+  density,
   pickerOpen,
   settingsOpen,
   branchesOpen,
@@ -27,7 +28,12 @@ const splitPaneComponent = computed(() => pluginHost.resolveComponent('builtin:s
 </script>
 
 <template>
-  <div class="app ds-scope" :data-theme="theme" :data-ds-theme="theme">
+  <div
+    class="app ds-scope"
+    :data-theme="theme"
+    :data-ds-theme="theme"
+    :data-ds-density="density === 'compact' ? 'compact' : undefined"
+  >
     <ProjectPickerModal v-if="pickerOpen" />
     <component :is="topbarComponent" />
 

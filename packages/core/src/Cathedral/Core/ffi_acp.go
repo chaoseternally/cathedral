@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flick.app/flickrt"
@@ -124,6 +125,7 @@ type agyACPSession struct {
 	currentThought  string
 	thoughtConfigID string
 	canLoad         bool
+	supportsImages  *bool
 }
 
 func (s *agyACPSession) isAlive() bool {
@@ -301,7 +303,33 @@ func (s *agyACPSession) applySetup(setup acpSessionSetup) {
 	}
 }
 
-func parseACPCatalogModels(result json.RawMessage) ([]modelInfo, error) {
+// acpImageCapability reads agentCapabilities.promptCapabilities.image. A
+// missing field is unknown (nil), never an assumption of support.
+func acpImageCapabilityJSON(raw json.RawMessage) *bool {
+	var result map[string]any
+	if json.Unmarshal(raw, &result) != nil {
+		return nil
+	}
+	return acpImageCapability(result)
+}
+
+func acpImageCapability(result map[string]any) *bool {
+	caps, ok := result["agentCapabilities"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	prompt, ok := caps["promptCapabilities"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	value, ok := prompt["image"].(bool)
+	if !ok {
+		return nil
+	}
+	return &value
+}
+
+func parseACPCatalogModels(result json.RawMessage, supportsImages *bool) ([]modelInfo, error) {
 	var setup acpSessionSetup
 	if err := json.Unmarshal(result, &setup); err != nil {
 		return nil, err
@@ -337,6 +365,7 @@ func parseACPCatalogModels(result json.RawMessage) ([]modelInfo, error) {
 				ContextLimit:    acpFallbackContextLimit,
 				ThinkingModes:   append([]string(nil), modes...),
 				DefaultThinking: defaultMode,
+				SupportsImages:  supportsImages,
 			})
 		}
 		return out, nil
@@ -378,6 +407,7 @@ func parseACPCatalogModels(result json.RawMessage) ([]modelInfo, error) {
 			ContextLimit:    limit,
 			ThinkingModes:   modelModes,
 			DefaultThinking: modelDefault,
+			SupportsImages:  supportsImages,
 		})
 	}
 	return out, nil
@@ -469,6 +499,7 @@ func startAgyACPSession(ctx context.Context, workspaceDir, savedACPSessionID str
 		s.close()
 		return nil, err
 	}
+	s.supportsImages = acpImageCapability(initRes)
 	if caps, ok := initRes["agentCapabilities"].(map[string]any); ok {
 		if loadCap, ok := caps["loadSession"].(bool); ok {
 			s.canLoad = loadCap
@@ -864,8 +895,10 @@ func (d *cathedralDaemon) streamAgyACP(
 	}
 
 	prompt := ""
+	last := messageRecord{}
 	if len(history) > 0 {
-		prompt = history[len(history)-1].Content
+		last = history[len(history)-1]
+		prompt = last.Content
 	}
 
 	persistent := sessionID != "" && strings.HasPrefix(sessionID, "ses_")
@@ -1002,6 +1035,24 @@ func (d *cathedralDaemon) streamAgyACP(
 		}
 	}
 
+	promptBlocks := []map[string]any{}
+	if strings.TrimSpace(fullPrompt) != "" {
+		promptBlocks = append(promptBlocks, map[string]any{"type": "text", "text": fullPrompt})
+	}
+	for _, item := range last.Attachments {
+		data, mime, readErr := d.attachmentBytes(item)
+		if readErr != nil {
+			continue
+		}
+		promptBlocks = append(promptBlocks, map[string]any{
+			"type":     "image",
+			"mimeType": mime,
+			"data":     base64.StdEncoding.EncodeToString(data),
+		})
+	}
+	if len(promptBlocks) == 0 {
+		promptBlocks = append(promptBlocks, map[string]any{"type": "text", "text": ""})
+	}
 	promptID := s.allocID()
 	if err := s.writeRPC(map[string]any{
 		"jsonrpc": "2.0",
@@ -1009,7 +1060,7 @@ func (d *cathedralDaemon) streamAgyACP(
 		"method":  "session/prompt",
 		"params": map[string]any{
 			"sessionId": s.acpSessionID,
-			"prompt":    []map[string]any{{"type": "text", "text": fullPrompt}},
+			"prompt":    promptBlocks,
 		},
 	}); err != nil {
 		if persistent {
