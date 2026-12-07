@@ -214,7 +214,7 @@ function fail(message, extra) {
   const invalidIgnored = await post('/api/tools/run', {
     session_id: workspaceSession.body.id,
     tool: 'read',
-    args: { path: 'AGENTS.md' },
+    args: { path: '.cathedral/hooks.json' },
   });
   if (invalidIgnored.status !== 200) fail('invalid project hook ran at runtime', invalidIgnored);
 

@@ -217,6 +217,18 @@ jsonpath "$.output" contains "Policy.fl"
 POST {{host}}/api/tools/run
 {
   "session_id": "{{session_id}}",
+  "tool": "read",
+  "args": { "path": "justfile", "offset": "2", "limit": "3" }
+}
+HTTP 200
+[Asserts]
+jsonpath "$.output" contains "2: "
+jsonpath "$.output" contains "4: "
+jsonpath "$.output" contains "[showing lines 2-4 of"
+
+POST {{host}}/api/tools/run
+{
+  "session_id": "{{session_id}}",
   "tool": "web_fetch",
   "args": { "url": "https://example.com" }
 }

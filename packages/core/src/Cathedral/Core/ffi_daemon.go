@@ -146,14 +146,28 @@ func (d *cathedralDaemon) resolveSafePath(rel string) (string, error) {
 	return resolveSafePathIn(d.workspaceDir, rel)
 }
 
-// resolveSafePathIn joins a workspace-relative path onto an explicit root and
-// rejects traversal outside it.
+// resolveSafePathIn resolves a relative or workspace-contained absolute path
+// against an explicit root and rejects traversal outside it.
 func resolveSafePathIn(root, rel string) (string, error) {
-	clean := filepath.Clean(rel)
-	if rel == "" || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
+	trimmed := strings.TrimSpace(rel)
+	if trimmed == "" {
 		return "", errors.New("path escapes workspace")
 	}
-	return filepath.Join(root, clean), nil
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", errors.New("path escapes workspace")
+	}
+	var candidate string
+	if filepath.IsAbs(trimmed) {
+		candidate = filepath.Clean(trimmed)
+	} else {
+		candidate = filepath.Clean(filepath.Join(absRoot, trimmed))
+	}
+	relToRoot, err := filepath.Rel(absRoot, candidate)
+	if err != nil || relToRoot == ".." || strings.HasPrefix(relToRoot, ".."+string(filepath.Separator)) || filepath.IsAbs(relToRoot) {
+		return "", errors.New("path escapes workspace")
+	}
+	return candidate, nil
 }
 
 // claimApproval removes one waiting request only if it is still the same row.
@@ -355,6 +369,175 @@ func toolArgsJSON(args map[string]string) string {
 	return "{}"
 }
 
+func (d *cathedralDaemon) workspaceForSession(sessionID string) string {
+	if strings.TrimSpace(sessionID) != "" {
+		if sess, err := d.store.getSession(sessionID); err == nil && sess != nil {
+			if ws := strings.TrimSpace(sess.Workspace); ws != "" {
+				if st, sErr := os.Stat(ws); sErr == nil && st.IsDir() {
+					return ws
+				}
+			}
+		}
+	}
+	return d.workspaceDir
+}
+
+func isBinaryBytes(b []byte) bool {
+	sample := b
+	if len(sample) > 8192 {
+		sample = sample[:8192]
+	}
+	if len(sample) == 0 {
+		return false
+	}
+	if bytes.IndexByte(sample, 0) >= 0 {
+		return true
+	}
+	if !utf8.Valid(sample) {
+		nonPrintable := 0
+		for _, c := range sample {
+			if c < 0x09 || (c > 0x0d && c < 0x20) {
+				nonPrintable++
+			}
+		}
+		return nonPrintable*10 > len(sample)
+	}
+	return false
+}
+
+func parsePositiveInt(raw string, fallback, maxVal int) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	if maxVal > 0 && n > maxVal {
+		return maxVal
+	}
+	return n
+}
+
+func parseBoolArg(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+func readFileWindow(absPath string, offset, limit int) (string, error) {
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		return "", errors.New("path is a directory; use glob to list files")
+	}
+	b, err := os.ReadFile(absPath)
+	if err != nil {
+		return "", err
+	}
+	if isBinaryBytes(b) {
+		return "", fmt.Errorf("binary file (%d bytes), cannot read as text", len(b))
+	}
+	if len(b) == 0 {
+		return "[empty file]", nil
+	}
+	text := strings.ReplaceAll(string(b), "\r\n", "\n")
+	lines := strings.Split(text, "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	total := len(lines)
+	if offset > total {
+		return fmt.Sprintf("[offset %d exceeds file length (%d lines)]", offset, total), nil
+	}
+	startIdx := offset - 1
+	endIdx := startIdx + limit
+	if endIdx > total {
+		endIdx = total
+	}
+	const maxBytes = 32768
+	var buf strings.Builder
+	actualEnd := startIdx
+	truncatedByBytes := false
+	for i := startIdx; i < endIdx; i++ {
+		line := fmt.Sprintf("%d: %s\n", i+1, lines[i])
+		if buf.Len()+len(line) > maxBytes && actualEnd > startIdx {
+			truncatedByBytes = true
+			break
+		}
+		buf.WriteString(line)
+		actualEnd = i + 1
+	}
+	if actualEnd < total || offset > 1 || truncatedByBytes {
+		if actualEnd < total {
+			fmt.Fprintf(&buf, "[showing lines %d-%d of %d; pass offset=%d to read more]", offset, actualEnd, total, actualEnd+1)
+		} else {
+			fmt.Fprintf(&buf, "[showing lines %d-%d of %d]", offset, actualEnd, total)
+		}
+	}
+	return strings.TrimRight(buf.String(), "\n"), nil
+}
+
+func formatEditSnippet(oldText, newText string) string {
+	var buf strings.Builder
+	const maxPreviewLines = 12
+	writeBlock := func(prefix, text string) {
+		lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+		for i, line := range lines {
+			if i >= maxPreviewLines {
+				fmt.Fprintf(&buf, "%s... (%d more lines)\n", prefix, len(lines)-i)
+				break
+			}
+			fmt.Fprintf(&buf, "%s %s\n", prefix, line)
+		}
+	}
+	writeBlock("-", oldText)
+	writeBlock("+", newText)
+	return strings.TrimRight(buf.String(), "\n")
+}
+
+func editFileSnippet(absPath, relPath, oldText, newText string, replaceAll bool) (string, error) {
+	if oldText == "" {
+		return "", errors.New("old text must not be empty")
+	}
+	if oldText == newText {
+		return "", errors.New("old and new text are identical")
+	}
+	b, err := os.ReadFile(absPath)
+	if err != nil {
+		return "", err
+	}
+	if isBinaryBytes(b) {
+		return "", fmt.Errorf("binary file (%d bytes), cannot edit as text", len(b))
+	}
+	orig := string(b)
+	count := strings.Count(orig, oldText)
+	if count == 0 {
+		return "", errors.New("target text not found in file")
+	}
+	if count > 1 && !replaceAll {
+		return "", fmt.Errorf("target text matched %d times; provide more surrounding context or pass replace_all=true", count)
+	}
+	firstPos := strings.Index(orig, oldText)
+	lineNum := 1 + strings.Count(orig[:firstPos], "\n")
+	var updated string
+	if replaceAll {
+		updated = strings.ReplaceAll(orig, oldText, newText)
+	} else {
+		updated = strings.Replace(orig, oldText, newText, 1)
+	}
+	if err := os.WriteFile(absPath, []byte(updated), 0o644); err != nil {
+		return "", err
+	}
+	label := fmt.Sprintf("1 replacement at line %d", lineNum)
+	if replaceAll && count > 1 {
+		label = fmt.Sprintf("%d replacements (first at line %d)", count, lineNum)
+	}
+	return fmt.Sprintf("edited %s (%s)\n%s", relPath, label, formatEditSnippet(oldText, newText)), nil
+}
+
 func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID, name string, args map[string]string, effect, detail string) (string, error) {
 	started := time.Now()
 	argsJSON := toolArgsJSON(args)
@@ -362,63 +545,57 @@ func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID,
 		"type": "tool_started", "session_id": sessionID, "call_id": callID, "tool": name, "detail": detail, "arguments": argsJSON,
 	})
 
+	wsRoot := d.workspaceForSession(sessionID)
 	var out string
 	var err error
 
 	switch name {
 	case "read":
-		p, pErr := d.resolveSafePath(args["path"])
+		p, pErr := resolveSafePathIn(wsRoot, args["path"])
 		if pErr != nil {
 			err = pErr
 		} else {
-			b, rErr := os.ReadFile(p)
-			if rErr != nil {
-				err = rErr
-			} else {
-				if len(b) > 32768 {
-					b = b[:32768]
-				}
-				out = string(b)
-			}
+			offset := parsePositiveInt(args["offset"], 1, 0)
+			limit := parsePositiveInt(args["limit"], 400, 2000)
+			out, err = readFileWindow(p, offset, limit)
 		}
 
 	case "write":
-		p, pErr := d.resolveSafePath(args["path"])
+		p, pErr := resolveSafePathIn(wsRoot, args["path"])
 		if pErr != nil {
 			err = pErr
 		} else {
+			_, statErr := os.Stat(p)
+			existed := statErr == nil
 			_ = os.MkdirAll(filepath.Dir(p), 0o755)
-			if wErr := os.WriteFile(p, []byte(args["content"]), 0o644); wErr != nil {
+			content := args["content"]
+			if wErr := os.WriteFile(p, []byte(content), 0o644); wErr != nil {
 				err = wErr
 			} else {
-				out = fmt.Sprintf("wrote %d bytes to %s", len(args["content"]), args["path"])
+				verb := "created"
+				if existed {
+					verb = "overwrote"
+				}
+				lineCount := 0
+				if len(content) > 0 {
+					lineCount = strings.Count(strings.TrimSuffix(content, "\n"), "\n") + 1
+				}
+				out = fmt.Sprintf("%s %s (%d lines, %d bytes)", verb, args["path"], lineCount, len(content))
 			}
 		}
 
 	case "edit":
-		p, pErr := d.resolveSafePath(args["path"])
+		p, pErr := resolveSafePathIn(wsRoot, args["path"])
 		if pErr != nil {
 			err = pErr
 		} else {
-			b, rErr := os.ReadFile(p)
-			if rErr != nil {
-				err = rErr
-			} else if !strings.Contains(string(b), args["old"]) {
-				err = errors.New("target text not found in file")
-			} else {
-				updated := strings.Replace(string(b), args["old"], args["new"], 1)
-				if wErr := os.WriteFile(p, []byte(updated), 0o644); wErr != nil {
-					err = wErr
-				} else {
-					out = "edited " + args["path"]
-				}
-			}
+			out, err = editFileSnippet(p, args["path"], args["old"], args["new"], parseBoolArg(args["replace_all"]))
 		}
 
 	case "glob":
 		pat := firstNonEmpty(args["pattern"], "**/*")
 		matches := []string{}
-		_ = filepath.WalkDir(d.workspaceDir, func(path string, entry os.DirEntry, wErr error) error {
+		_ = filepath.WalkDir(wsRoot, func(path string, entry os.DirEntry, wErr error) error {
 			if wErr != nil {
 				return nil
 			}
@@ -427,7 +604,7 @@ func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID,
 				return filepath.SkipDir
 			}
 			if !entry.IsDir() {
-				rel, _ := filepath.Rel(d.workspaceDir, path)
+				rel, _ := filepath.Rel(wsRoot, path)
 				if ok, _ := doublestar.PathMatch(pat, filepath.ToSlash(rel)); ok {
 					matches = append(matches, rel)
 					if len(matches) >= 200 {
@@ -445,7 +622,7 @@ func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID,
 			err = errors.New("query is required")
 		} else {
 			hits := []string{}
-			_ = filepath.WalkDir(d.workspaceDir, func(path string, entry os.DirEntry, wErr error) error {
+			_ = filepath.WalkDir(wsRoot, func(path string, entry os.DirEntry, wErr error) error {
 				if wErr != nil {
 					return nil
 				}
@@ -455,8 +632,8 @@ func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID,
 				}
 				if !entry.IsDir() {
 					b, rErr := os.ReadFile(path)
-					if rErr == nil && len(b) < 256*1024 {
-						rel, _ := filepath.Rel(d.workspaceDir, path)
+					if rErr == nil && len(b) < 256*1024 && !isBinaryBytes(b) {
+						rel, _ := filepath.Rel(wsRoot, path)
 						for idx, line := range strings.Split(string(b), "\n") {
 							if strings.Contains(line, q) {
 								hits = append(hits, fmt.Sprintf("%s:%d:%s", rel, idx+1, strings.TrimSpace(line)))
@@ -479,20 +656,20 @@ func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID,
 		if bwrapBin, bErr := exec.LookPath("bwrap"); bErr == nil && pol.UseBwrap && args["no_bwrap"] != "1" {
 			bwrapArgs := []string{"--ro-bind", "/", "/"}
 			if pol.FsWrite != "deny" {
-				bwrapArgs = append(bwrapArgs, "--bind", d.workspaceDir, d.workspaceDir)
+				bwrapArgs = append(bwrapArgs, "--bind", wsRoot, wsRoot)
 			} else if pol.FsRead != "deny" {
-				bwrapArgs = append(bwrapArgs, "--ro-bind", d.workspaceDir, d.workspaceDir)
+				bwrapArgs = append(bwrapArgs, "--ro-bind", wsRoot, wsRoot)
 			}
 			bwrapArgs = append(bwrapArgs,
 				"--dev", "/dev",
 				"--tmpfs", "/tmp",
-				"--chdir", d.workspaceDir,
+				"--chdir", wsRoot,
 				"bash", "-c", cmdStr,
 			)
 			cmd = exec.CommandContext(ctx, bwrapBin, bwrapArgs...)
 		} else {
 			cmd = exec.CommandContext(ctx, "bash", "-c", cmdStr)
-			cmd.Dir = d.workspaceDir
+			cmd.Dir = wsRoot
 		}
 		rawOut, cErr := cmd.CombinedOutput()
 		out = string(rawOut)

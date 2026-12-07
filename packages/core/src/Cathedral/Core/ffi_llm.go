@@ -185,11 +185,13 @@ func builtInOpenAITools() []map[string]any {
 			"type": "function",
 			"function": map[string]any{
 				"name":        "read",
-				"description": "Read a text file from the current workspace.",
+				"description": "Read a text file from the current project workspace with 1-based line numbers. Supports line ranges via offset and limit.",
 				"parameters": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"path": map[string]any{"type": "string", "description": "Relative path to the file inside the workspace."},
+						"path":   map[string]any{"type": "string", "description": "Relative path to the file inside the workspace."},
+						"offset": map[string]any{"type": "integer", "description": "1-based starting line number (default 1)."},
+						"limit":  map[string]any{"type": "integer", "description": "Maximum number of lines to return (default 400, max 2000)."},
 					},
 					"required": []string{"path"},
 				},
@@ -199,7 +201,7 @@ func builtInOpenAITools() []map[string]any {
 			"type": "function",
 			"function": map[string]any{
 				"name":        "write",
-				"description": "Create or overwrite a file in the current workspace.",
+				"description": "Create or overwrite a file in the current project workspace.",
 				"parameters": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -214,13 +216,14 @@ func builtInOpenAITools() []map[string]any {
 			"type": "function",
 			"function": map[string]any{
 				"name":        "edit",
-				"description": "Replace the first occurrence of an exact text snippet in a workspace file.",
+				"description": "Replace an exact text snippet in a workspace file. Fails if `old` matches more than once unless `replace_all` is true.",
 				"parameters": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"path": map[string]any{"type": "string", "description": "Relative path to the file."},
-						"old":  map[string]any{"type": "string", "description": "Exact existing text to replace."},
-						"new":  map[string]any{"type": "string", "description": "Replacement text."},
+						"path":        map[string]any{"type": "string", "description": "Relative path to the file."},
+						"old":         map[string]any{"type": "string", "description": "Exact existing text to replace."},
+						"new":         map[string]any{"type": "string", "description": "Replacement text."},
+						"replace_all": map[string]any{"type": "boolean", "description": "Replace every occurrence instead of requiring a unique match (default false)."},
 					},
 					"required": []string{"path", "old", "new"},
 				},
