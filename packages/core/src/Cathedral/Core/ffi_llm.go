@@ -414,6 +414,12 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 	onThinking func(string),
 	onDelta func(string),
 ) (string, string, []openAIToolCall, error) {
+	if d.modelUsesResponsesAPI(ctx, provider, model) {
+		return d.streamOpenAIResponsesStepWith(
+			ctx, sessionID, provider, baseURL, bearer, model, thinking, msgs, toolPayload, includeTools,
+			onUsage, onThinking, onDelta,
+		)
+	}
 	payload := map[string]any{
 		"model":          model,
 		"stream":         true,
@@ -530,6 +536,330 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 					}
 				}
 			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return stepThought.String(), stepContent.String(), nil, err
+	}
+
+	indices := make([]int, 0, len(toolCallsByIdx))
+	for idx := range toolCallsByIdx {
+		indices = append(indices, idx)
+	}
+	sort.Ints(indices)
+	toolCalls := make([]openAIToolCall, 0, len(indices))
+	for _, idx := range indices {
+		tc := toolCallsByIdx[idx]
+		if tc.Function.Name == "" {
+			continue
+		}
+		if tc.ID == "" {
+			tc.ID = newID("call")
+		}
+		if tc.Type == "" {
+			tc.Type = "function"
+		}
+		toolCalls = append(toolCalls, *tc)
+	}
+	return stepThought.String(), stepContent.String(), toolCalls, nil
+}
+
+func buildOpenAIResponsesInput(msgs []openAIChatMsg) (string, []map[string]any) {
+	var systemParts []string
+	input := make([]map[string]any, 0, len(msgs))
+	for _, m := range msgs {
+		switch m.Role {
+		case "system":
+			if text, ok := m.Content.(string); ok && strings.TrimSpace(text) != "" {
+				systemParts = append(systemParts, text)
+			}
+		case "user":
+			switch c := m.Content.(type) {
+			case string:
+				input = append(input, map[string]any{"role": "user", "content": c})
+			case []map[string]any:
+				parts := make([]map[string]any, 0, len(c))
+				for _, part := range c {
+					kind, _ := part["type"].(string)
+					switch kind {
+					case "text":
+						if text, ok := part["text"].(string); ok {
+							parts = append(parts, map[string]any{"type": "input_text", "text": text})
+						}
+					case "image_url":
+						if img, ok := part["image_url"].(map[string]any); ok {
+							if url, ok := img["url"].(string); ok && url != "" {
+								parts = append(parts, map[string]any{"type": "input_image", "image_url": url})
+							}
+						}
+					}
+				}
+				if len(parts) > 0 {
+					input = append(input, map[string]any{"role": "user", "content": parts})
+				}
+			}
+		case "assistant":
+			if text, ok := m.Content.(string); ok && strings.TrimSpace(text) != "" {
+				input = append(input, map[string]any{"role": "assistant", "content": text})
+			}
+			for _, tc := range m.ToolCalls {
+				if tc.ID == "" || tc.Function.Name == "" {
+					continue
+				}
+				args := tc.Function.Arguments
+				if strings.TrimSpace(args) == "" {
+					args = "{}"
+				}
+				input = append(input, map[string]any{
+					"type":      "function_call",
+					"call_id":   tc.ID,
+					"name":      tc.Function.Name,
+					"arguments": args,
+				})
+			}
+		case "tool":
+			if m.ToolCallID == "" {
+				continue
+			}
+			outStr := ""
+			if text, ok := m.Content.(string); ok {
+				outStr = text
+			} else if m.Content != nil {
+				outStr = fmt.Sprint(m.Content)
+			}
+			input = append(input, map[string]any{
+				"type":    "function_call_output",
+				"call_id": m.ToolCallID,
+				"output":  outStr,
+			})
+		}
+	}
+	return strings.Join(systemParts, "\n\n"), input
+}
+
+func openAIResponsesTools(toolPayload []map[string]any) []map[string]any {
+	tools := make([]map[string]any, 0, len(toolPayload))
+	for _, tool := range toolPayload {
+		fn, _ := tool["function"].(map[string]any)
+		name, _ := fn["name"].(string)
+		if strings.TrimSpace(name) == "" {
+			continue
+		}
+		entry := map[string]any{
+			"type": "function",
+			"name": name,
+		}
+		if desc, ok := fn["description"].(string); ok && desc != "" {
+			entry["description"] = desc
+		}
+		if params, ok := fn["parameters"]; ok && params != nil {
+			entry["parameters"] = params
+		}
+		tools = append(tools, entry)
+	}
+	return tools
+}
+
+// streamOpenAIResponsesStepWith speaks the OpenAI Responses API (/responses)
+// for models that declare recommended_api: "responses" (e.g. subq-savant,
+// gpt-5/6, grok on OpenCode Go) so tool results go as function_call_output
+// instead of failing through a chat-completions proxy translation.
+func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
+	ctx context.Context,
+	sessionID, provider, baseURL, bearer, model, thinking string,
+	msgs []openAIChatMsg,
+	toolPayload []map[string]any,
+	includeTools bool,
+	onUsage func(providerUsage),
+	onThinking func(string),
+	onDelta func(string),
+) (string, string, []openAIToolCall, error) {
+	if onUsage == nil {
+		onUsage = func(providerUsage) {}
+	}
+	if onThinking == nil {
+		onThinking = func(string) {}
+	}
+	if onDelta == nil {
+		onDelta = func(string) {}
+	}
+	instructions, input := buildOpenAIResponsesInput(msgs)
+	payload := map[string]any{
+		"model":  model,
+		"stream": true,
+		"input":  input,
+	}
+	if instructions != "" {
+		payload["instructions"] = instructions
+	}
+	if includeTools {
+		payload["tools"] = openAIResponsesTools(toolPayload)
+		payload["tool_choice"] = "auto"
+	}
+	if thinking != "" {
+		payload["reasoning"] = map[string]any{"effort": thinking}
+	}
+	bodyBytes, _ := json.Marshal(payload)
+	endpoint := strings.TrimRight(baseURL, "/") + "/responses"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return "", "", nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set("User-Agent", "cathedral/0.2.0")
+	if provider == "opencode-go" {
+		sid := firstNonEmpty(sessionID, newID("ses"))
+		req.Header.Set("x-opencode-session", sid)
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", "", nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return "", "", nil, fmt.Errorf("provider HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+	}
+
+	var stepThought strings.Builder
+	var stepContent strings.Builder
+	toolCallsByIdx := map[int]*openAIToolCall{}
+
+	ensureToolCall := func(idx int) *openAIToolCall {
+		acc, ok := toolCallsByIdx[idx]
+		if !ok {
+			acc = &openAIToolCall{Type: "function"}
+			toolCallsByIdx[idx] = acc
+		}
+		return acc
+	}
+
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" || data == "[DONE]" {
+			continue
+		}
+		var ev struct {
+			Type        string `json:"type"`
+			Delta       string `json:"delta"`
+			OutputIndex int    `json:"output_index"`
+			Name        string `json:"name"`
+			Arguments   string `json:"arguments"`
+			Item        *struct {
+				Type      string `json:"type"`
+				ID        string `json:"id"`
+				CallID    string `json:"call_id"`
+				Name      string `json:"name"`
+				Arguments string `json:"arguments"`
+				Content   []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"item"`
+			Response *struct {
+				Usage *struct {
+					InputTokens  int `json:"input_tokens"`
+					OutputTokens int `json:"output_tokens"`
+				} `json:"usage"`
+				Error *struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			} `json:"response"`
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal([]byte(data), &ev) != nil {
+			continue
+		}
+		switch ev.Type {
+		case "response.output_text.delta":
+			if ev.Delta != "" {
+				stepContent.WriteString(ev.Delta)
+				onDelta(ev.Delta)
+			}
+		case "response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.reasoning.delta":
+			if ev.Delta != "" {
+				stepThought.WriteString(ev.Delta)
+				onThinking(ev.Delta)
+			}
+		case "response.output_item.added":
+			if ev.Item != nil && ev.Item.Type == "function_call" {
+				acc := ensureToolCall(ev.OutputIndex)
+				if id := firstNonEmpty(ev.Item.CallID, ev.Item.ID); id != "" {
+					acc.ID = id
+				}
+				if ev.Item.Name != "" {
+					acc.Function.Name = ev.Item.Name
+				}
+				if ev.Item.Arguments != "" {
+					acc.Function.Arguments = ev.Item.Arguments
+				}
+			}
+		case "response.function_call_arguments.delta":
+			if ev.Delta != "" {
+				acc := ensureToolCall(ev.OutputIndex)
+				acc.Function.Arguments += ev.Delta
+			}
+		case "response.function_call_arguments.done":
+			acc := ensureToolCall(ev.OutputIndex)
+			if ev.Name != "" {
+				acc.Function.Name = ev.Name
+			}
+			if ev.Arguments != "" {
+				acc.Function.Arguments = ev.Arguments
+			}
+		case "response.output_item.done":
+			if ev.Item == nil {
+				continue
+			}
+			if ev.Item.Type == "function_call" {
+				acc := ensureToolCall(ev.OutputIndex)
+				if id := firstNonEmpty(ev.Item.CallID, ev.Item.ID); id != "" {
+					acc.ID = id
+				}
+				if ev.Item.Name != "" {
+					acc.Function.Name = ev.Item.Name
+				}
+				if ev.Item.Arguments != "" {
+					acc.Function.Arguments = ev.Item.Arguments
+				}
+			} else if ev.Item.Type == "message" && stepContent.Len() == 0 {
+				for _, part := range ev.Item.Content {
+					if part.Type == "output_text" && part.Text != "" {
+						stepContent.WriteString(part.Text)
+						onDelta(part.Text)
+					}
+				}
+			}
+		case "response.completed", "response.incomplete":
+			if ev.Response != nil && ev.Response.Usage != nil {
+				inTok := ev.Response.Usage.InputTokens
+				outTok := ev.Response.Usage.OutputTokens
+				if inTok > 0 || outTok > 0 {
+					onUsage(providerUsage{InputTokens: inTok, OutputTokens: outTok})
+				}
+			}
+		case "response.failed", "error":
+			msg := ""
+			if ev.Response != nil && ev.Response.Error != nil {
+				msg = ev.Response.Error.Message
+			}
+			if msg == "" && ev.Error != nil {
+				msg = ev.Error.Message
+			}
+			if msg == "" {
+				msg = data
+			}
+			return stepThought.String(), stepContent.String(), nil, fmt.Errorf("provider error: %s", msg)
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -1037,9 +1367,11 @@ func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, provider,
 				Input   int `json:"input"`
 				Output  int `json:"output"`
 			} `json:"limit"`
-			ContextWindow int `json:"context_window"`
-			MaxInput      int `json:"max_input_tokens"`
-			MaxOutput     int `json:"max_output_tokens"`
+			ContextWindow  int                        `json:"context_window"`
+			MaxInput       int                        `json:"max_input_tokens"`
+			MaxOutput      int                        `json:"max_output_tokens"`
+			RecommendedAPI string                     `json:"recommended_api"`
+			API            map[string]json.RawMessage `json:"api"`
 		}
 		if err := json.Unmarshal(raw, &m); err != nil || m.ID == "" {
 			continue
@@ -1047,6 +1379,14 @@ func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, provider,
 		var meta map[string]any
 		_ = json.Unmarshal(raw, &meta)
 		modes, defaultMode := extractThinkingMeta(meta)
+		recommendedAPI := strings.ToLower(strings.TrimSpace(m.RecommendedAPI))
+		if recommendedAPI == "" && len(m.API) > 0 {
+			_, hasResponses := m.API["responses"]
+			_, hasChat := m.API["chat-completions"]
+			if hasResponses && !hasChat {
+				recommendedAPI = "responses"
+			}
+		}
 		info := modelInfo{
 			ID:              m.ID,
 			Name:            firstNonEmpty(m.Name, m.ID),
@@ -1054,6 +1394,7 @@ func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, provider,
 			ThinkingModes:   modes,
 			DefaultThinking: defaultMode,
 			SupportsImages:  extractVisionSupport(meta),
+			RecommendedAPI:  recommendedAPI,
 		}
 		if m.Limit != nil {
 			// `context` is the window; `input` is the narrower per-request cap
@@ -1377,6 +1718,16 @@ func (d *cathedralDaemon) providerConfigured(provider string) bool {
 		return firstNonEmpty(os.Getenv("OPENAI_CODEX_ACCESS_TOKEN"), settings["codex_access_token"]) != ""
 	case "agy-acp", "codex-acp", "opencode-acp":
 		return acpProviderAvailable(provider)
+	}
+	return false
+}
+
+func (d *cathedralDaemon) modelUsesResponsesAPI(ctx context.Context, provider, model string) bool {
+	if model == "" || provider == "fake" || isACPProvider(provider) {
+		return false
+	}
+	if info, ok := d.findCatalogModel(ctx, provider, model); ok {
+		return info.RecommendedAPI == "responses"
 	}
 	return false
 }

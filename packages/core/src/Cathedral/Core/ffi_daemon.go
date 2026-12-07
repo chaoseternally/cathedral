@@ -980,6 +980,17 @@ func (d *cathedralDaemon) summarizeWithProvider(ctx context.Context, provider, m
 	if err != nil {
 		return "", err
 	}
+	if d.modelUsesResponsesAPI(sumCtx, provider, model) {
+		msgs := []openAIChatMsg{
+			{Role: "system", Content: compactionInstructions},
+			{Role: "user", Content: prompt},
+		}
+		_, reply, _, rErr := d.streamOpenAIResponsesStepWith(sumCtx, "", provider, baseURL, bearer, model, "", msgs, nil, false, nil, nil, nil)
+		if rErr != nil {
+			return "", rErr
+		}
+		return strings.TrimSpace(reply), nil
+	}
 	payload := map[string]any{
 		"model":  model,
 		"stream": false,

@@ -292,7 +292,9 @@ const path = require("path");
 
 const bin = process.argv[1];
 let stepCount = 0;
+let responsesStepCount = 0;
 let lastPayload = null;
+let lastResponsesPayload = null;
 
 function writeSSE(res, obj) {
   res.write("data: " + JSON.stringify(obj) + "\n\n");
@@ -308,8 +310,68 @@ const mockServer = http.createServer((req, res) => {
         object: "model",
         limit: { context: 9000, output: 2000 },
         capabilities: { reasoning: { supported: true, effort: ["low", "high"] } },
+      }, {
+        id: "test-responses-model",
+        object: "model",
+        recommended_api: "responses",
+        api: { responses: { base_url: "https://opencode.ai/inference/go/openai/v1" } },
+        limit: { context: 9000, output: 2000 },
+        capabilities: { reasoning: { supported: true, effort: ["low", "high"] } },
       }],
     }));
+    return;
+  }
+  if (req.method === "POST" && req.url === "/v1/responses") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const payload = JSON.parse(body);
+      lastResponsesPayload = payload;
+      responsesStepCount++;
+
+      if (responsesStepCount === 1) {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        const toolNames = (payload.tools || []).map((t) => t.name);
+        if (!payload.stream || !toolNames.includes("shell") || payload.reasoning?.effort !== "high") {
+          writeSSE(res, { type: "response.output_text.delta", delta: "BAD_RESPONSES_STEP1" });
+          writeSSE(res, { type: "response.completed", response: { usage: { input_tokens: 10, output_tokens: 5 } } });
+          res.end();
+          return;
+        }
+        writeSSE(res, { type: "response.reasoning_summary_text.delta", delta: "Running shell via Responses API." });
+        writeSSE(res, {
+          type: "response.output_item.added",
+          output_index: 0,
+          item: { type: "function_call", id: "fc_1", call_id: "call_resp_sh_1", name: "shell", arguments: "{\"command\":" },
+        });
+        writeSSE(res, {
+          type: "response.function_call_arguments.delta",
+          output_index: 0,
+          delta: "\"echo responses-loop-ok\"}",
+        });
+        writeSSE(res, {
+          type: "response.output_item.done",
+          output_index: 0,
+          item: { type: "function_call", id: "fc_1", call_id: "call_resp_sh_1", name: "shell", arguments: "{\"command\":\"echo responses-loop-ok\"}" },
+        });
+        writeSSE(res, { type: "response.completed", response: { usage: { input_tokens: 100, output_tokens: 20 } } });
+        res.end();
+        return;
+      }
+
+      const items = payload.input || [];
+      const fnCall = items.find((i) => i.type === "function_call" && i.call_id === "call_resp_sh_1");
+      const fnOut = items.find((i) => i.type === "function_call_output" && i.call_id === "call_resp_sh_1");
+      if (!fnCall || !fnOut || typeof fnOut.output !== "string" || !fnOut.output.includes("responses-loop-ok")) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "Validation failed: input/3/output: must be string" } }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      writeSSE(res, { type: "response.output_text.delta", delta: "Verified Responses shell: responses-loop-ok" });
+      writeSSE(res, { type: "response.completed", response: { usage: { input_tokens: 200, output_tokens: 30 } } });
+      res.end();
+    });
     return;
   }
   if (req.method === "POST" && req.url === "/v1/chat/completions") {
@@ -498,9 +560,6 @@ mockServer.listen(0, "127.0.0.1", async () => {
           const savedAssistant = (list.messages || []).find((x) => x.id === turn.assistant_message.id);
           const context = await (await fetch(host + "/api/sessions/" + sess.id + "/context")).json();
 
-          clearTimeout(timer);
-          ws.close();
-
           const ok =
             stepCount === 2 &&
             approved &&
@@ -537,7 +596,46 @@ mockServer.listen(0, "127.0.0.1", async () => {
             context.available_tokens === 9000 - context.forecast_tokens;
 
           if (!ok) {
+            clearTimeout(timer);
+            ws.close();
             console.error("OpenAI-compat tool loop assertions failed", { stepCount, approved, started, finished, turn, savedAssistant, context });
+            cleanup();
+            process.exit(1);
+          }
+
+          const respSess = await (await fetch(host + "/api/sessions", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ title: "Responses API Tool Loop" }),
+          })).json();
+          await fetch(host + "/api/sessions/" + respSess.id, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ provider: "opencode-go", model: "test-responses-model", thinking: "high" }),
+          });
+          const respTurn = await (await fetch(host + "/api/sessions/" + respSess.id + "/messages", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              content: "Run echo responses-loop-ok",
+              provider: "opencode-go",
+              model: "test-responses-model",
+            }),
+          })).json();
+
+          clearTimeout(timer);
+          ws.close();
+
+          const responsesOk =
+            responsesStepCount === 2 &&
+            respTurn.assistant_message?.content?.includes("Verified Responses shell: responses-loop-ok") &&
+            respTurn.assistant_message?.thinking?.includes("Running shell via Responses API.") &&
+            Array.isArray(respTurn.assistant_message?.tool_calls) &&
+            respTurn.assistant_message.tool_calls.length === 1 &&
+            respTurn.assistant_message.tool_calls[0].status === "ok" &&
+            lastResponsesPayload?.input?.some((i) => i.type === "function_call_output" && typeof i.output === "string");
+          if (!responsesOk) {
+            console.error("OpenAI Responses API tool loop assertions failed", { responsesStepCount, respTurn, lastResponsesPayload });
             cleanup();
             process.exit(1);
           }
