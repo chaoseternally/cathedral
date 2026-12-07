@@ -698,6 +698,12 @@ func (s *sqliteStore) listMessages(sessionID string) ([]messageRecord, error) {
 }
 
 func (s *sqliteStore) insertMessage(m messageRecord) error {
+	query, args := insertMessageSQL(m)
+	_, err := s.db.Exec(query, args...)
+	return err
+}
+
+func insertMessageSQL(m messageRecord) (string, []any) {
 	toolCallsJSON := ""
 	if len(m.ToolCalls) > 0 {
 		if b, err := json.Marshal(m.ToolCalls); err == nil {
@@ -710,11 +716,54 @@ func (s *sqliteStore) insertMessage(m messageRecord) error {
 			partsJSON = string(b)
 		}
 	}
-	_, err := s.db.Exec(
-		"INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, parts_json, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-		m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, encodeAttachments(m.Attachments), partsJSON, m.CreatedAt,
+	return "INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, parts_json, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+		[]any{m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, encodeAttachments(m.Attachments), partsJSON, m.CreatedAt}
+}
+
+// appendMessageAtHead inserts a message under the session's current active
+// head and moves the head onto it in one transaction. A turn that starts while
+// an older one is still persisting therefore extends the branch instead of
+// forking it, and the new message is visible in the history of the branch the
+// session points at right away.
+func (s *sqliteStore) appendMessageAtHead(m messageRecord) (messageRecord, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return m, err
+	}
+	defer tx.Rollback()
+	var head sql.NullString
+	if err := tx.QueryRow("SELECT active_head_id FROM sessions WHERE id = ?", m.SessionID).Scan(&head); err != nil {
+		return m, err
+	}
+	if m.ParentID == "" {
+		m.ParentID = head.String
+	}
+	query, args := insertMessageSQL(m)
+	if _, err := tx.Exec(query, args...); err != nil {
+		return m, err
+	}
+	if _, err := tx.Exec("UPDATE sessions SET active_head_id = ? WHERE id = ?", m.ID, m.SessionID); err != nil {
+		return m, err
+	}
+	return m, tx.Commit()
+}
+
+// advanceSessionHead moves the active head only while it still points at
+// expected, so a cancelled turn that finishes after the user steered cannot
+// rewind the branch of the turn that already continued it.
+func (s *sqliteStore) advanceSessionHead(id, expected, head string) (bool, error) {
+	res, err := s.db.Exec(
+		"UPDATE sessions SET active_head_id = ? WHERE id = ? AND active_head_id = ?",
+		head, id, expected,
 	)
-	return err
+	if err != nil {
+		return false, err
+	}
+	moved, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return moved > 0, nil
 }
 
 // --- attachments -----------------------------------------------------------

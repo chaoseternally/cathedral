@@ -313,6 +313,7 @@ export interface WsEvent {
     | 'connected'
     | 'thinking_delta'
     | 'token_delta'
+    | 'message_created'
     | 'turn_done'
     | 'turn_cancelled'
     | 'approval_requested'

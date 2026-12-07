@@ -436,11 +436,12 @@ let finish_turn env assistant_id user run =
       Ok ()
   let _ =
     if author == "assistant" then
-      let _ = Ffi.set_session_head env.daemon env.session.id assistant.id
-      if Contract.is_acp_provider env.provider then
-        Ffi.set_acp_synced_head env.daemon env.session.id assistant.id
-      else
-        Ok ()
+      Ffi.advance_session_head env.daemon env.session.id user.id assistant.id
+    else
+      Ok false
+  let _ =
+    if author == "assistant" && Contract.is_acp_provider env.provider then
+      Ffi.set_acp_synced_head env.daemon env.session.id assistant.id
     else
       Ok ()
   let _ = Ffi.broadcast_turn_done env.daemon env.session.id cancelled assistant
@@ -580,12 +581,11 @@ insert_and_run :
   StartInput ->{Db.Db, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Contract.HttpResponse
 let insert_and_run input =
-  let parent = if input.parent_id == "" then input.env.session.active_head_id else input.parent_id
   let user =
     ({
       id = Ffi.new_id "msg"
       session_id = input.env.session.id
-      parent_id = parent
+      parent_id = input.parent_id
       author = "user"
       model = ""
       thinking = ""
@@ -595,14 +595,17 @@ let insert_and_run input =
       parts = []
       created_at = Ffi.now_rfc3339 ()
     })
-  match Ffi.insert_message input.env.daemon user with
+  match Ffi.append_message input.env.daemon user with
   | Err message -> Http.error_response 500 message
-  | Ok _ ->
+  | Ok stored ->
     match Ffi.session_messages input.env.daemon input.env.session.id with
     | Err message -> Http.error_response 500 message
     | Ok all ->
       let history =
-        drop_compacted input.env.daemon input.env.session.id (SessionTree.active_branch all user.id)
+        drop_compacted
+          input.env.daemon
+          input.env.session.id
+          (SessionTree.active_branch all stored.id)
       let assistant_id = Ffi.new_id "msg"
       let _ = Ffi.begin_turn input.env.daemon input.env.session.id assistant_id
       let _ = Ffi.schedule_subagent_delivery input.env.daemon input.env.session.id
@@ -614,7 +617,7 @@ let insert_and_run input =
           system_prompt = input.system_prompt
           snapshot = input.snapshot
           content = input.content
-          user = user
+          user = stored
           history = history
         })
 

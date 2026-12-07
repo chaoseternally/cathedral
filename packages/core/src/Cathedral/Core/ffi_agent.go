@@ -295,6 +295,23 @@ func ffiInsertMessage(_ *flickrt.Fiber, daemonVal, messageVal flickrt.Value) fli
 	return flickrt.Ok(flickrt.Unit)
 }
 
+// ffiAppendMessage appends a message to the session's active branch: the parent
+// defaults to the current head, the head moves onto the new message, and the
+// message is broadcast so the UI shows it the moment it is persisted.
+func ffiAppendMessage(_ *flickrt.Fiber, daemonVal, messageVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	message, err := d.store.appendMessageAtHead(messageFromValue(messageVal))
+	if err != nil {
+		return flickrt.Err(err.Error())
+	}
+	d.hub.broadcast(map[string]any{
+		"type":       "message_created",
+		"session_id": message.SessionID,
+		"message":    message,
+	})
+	return flickrt.Ok(messageValue(message))
+}
+
 func ffiSaveUsage(_ *flickrt.Fiber, daemonVal, sessionVal, modelVal, inputVal, outputVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	err := d.store.saveSessionUsage(sessionUsage{

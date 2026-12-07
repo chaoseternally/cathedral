@@ -849,6 +849,7 @@ const ws = new WebSocket(wsUrl);
 let phase = 0;
 let sessId = "";
 let gotTurnCancelled = false;
+let gotSteerCreated = false;
 let turn1Promise = null;
 let turn2Promise = null;
 let turn3Promise = null;
@@ -878,6 +879,10 @@ ws.onmessage = async (ev) => {
     }).then((r) => r.json());
   } else if (msg.type === "turn_cancelled" && msg.session_id === sessId) {
     gotTurnCancelled = true;
+  } else if (msg.type === "message_created" && msg.session_id === sessId) {
+    // The steered message must reach the history the moment it is persisted,
+    // not only when its turn returns.
+    if (msg.message && msg.message.content === "steer now") gotSteerCreated = true;
   } else if (msg.type === "thinking_delta" && msg.session_id === sessId && phase === 1) {
     phase = 2;
     const cRes = await fetch(host + "/api/sessions/" + sessId + "/cancel", { method: "POST" });
@@ -902,10 +907,25 @@ ws.onmessage = async (ev) => {
       body: JSON.stringify({ content: "steer now", model: "fake-default" }),
     }).then((r) => r.json());
     const [res2, res3] = await Promise.all([turn2Promise, turn3Promise]);
+    const listed = await (await fetch(host + "/api/sessions/" + sessId + "/messages")).json();
     clearTimeout(timer);
     ws.close();
     if (!res2.cancelled || res3.cancelled || !res3.assistant_message.content.includes("steer now")) {
       console.error("Steering assertions failed", { res2, res3 });
+      process.exit(1);
+    }
+    // Steering must extend the branch of the turn it interrupted, not fork it:
+    // the agent turns would otherwise drop out of the active history.
+    if (res3.user_message.parent_id !== res2.assistant_message.id) {
+      console.error("Steer forked the branch", {
+        userParent: res3.user_message.parent_id,
+        assistant: res2.assistant_message.id,
+      });
+      process.exit(1);
+    }
+    const contents = listed.messages.map((m) => m.content).join("\n");
+    if (!gotSteerCreated || !contents.includes("steer now") || !contents.includes("[остановлено")) {
+      console.error("Steer message missing from history", { gotSteerCreated, contents });
       process.exit(1);
     }
     console.log("Turn cancel + on-the-fly steering ok");

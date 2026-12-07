@@ -406,6 +406,11 @@ foreign effect session_compactions from "./ffi_sessions.go" "ffiSessionCompactio
 set_session_head : Daemon -> String -> String ->{} Result String Unit
 foreign effect set_session_head from "./ffi_sessions.go" "ffiSetSessionHead"
 
+/// Moves the head to `head` only while it still sits on `expected`, so a turn
+/// that finished after the user steered cannot rewind the active branch.
+advance_session_head : Daemon -> String -> String -> String ->{} Result String Bool
+foreign effect advance_session_head from "./ffi_sessions.go" "ffiAdvanceSessionHead"
+
 clear_session_usage : Daemon -> String ->{} Result String Unit
 foreign effect clear_session_usage from "./ffi_sessions.go" "ffiClearSessionUsage"
 
@@ -539,6 +544,11 @@ foreign effect llm_step_with_tools from "./ffi_agent.go" "ffiLLMStepWithTools"
 
 insert_message : Daemon -> MessageData ->{} Result String Unit
 foreign effect insert_message from "./ffi_agent.go" "ffiInsertMessage"
+
+/// Inserts a message under the active head, moves the head onto it and
+/// broadcasts `message_created`. Returns the stored message (with its parent).
+append_message : Daemon -> MessageData ->{} Result String MessageData
+foreign effect append_message from "./ffi_agent.go" "ffiAppendMessage"
 
 save_usage : Daemon -> String -> String -> Int -> Int ->{} Result String Unit
 foreign effect save_usage from "./ffi_agent.go" "ffiSaveUsage"

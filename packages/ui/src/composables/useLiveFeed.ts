@@ -19,6 +19,8 @@ export interface LiveFeedDeps {
   refreshApprovals(): void;
   applySubagentTask(task: SubagentTask): void;
   setMessages(sessionId: string, messages: MessageNode[]): void;
+  /** Upserts one message the daemon persisted and pushed over the socket. */
+  applyServerMessage(sessionId: string, message: MessageNode): void;
   refreshSessionContext(sessionId: string): Promise<void>;
   /** Plugin WS frames are namespaced and routed outside the chat feed. */
   onPluginEvent?(event: WsEvent): void;
@@ -39,6 +41,8 @@ interface DeltaBuffer {
 export function useLiveFeed(deps: LiveFeedDeps) {
   const jobs = shallowRef<BackgroundJob[]>([]);
   const pending = new Map<string, DeltaBuffer>();
+  /** The assistant message id of the turn each session is currently streaming. */
+  const streamTurnIds = new Map<string, string>();
   let raf = 0;
   let stopWS: (() => void) | null = null;
 
@@ -150,6 +154,26 @@ export function useLiveFeed(deps: LiveFeedDeps) {
     });
   }
 
+  /**
+   * A turn finished, so its reply is persisted: swap the live bubble for the
+   * real message. Steering needs this — the next turn may already be streaming
+   * when the cancelled one lands, so only the stream this very turn produced is
+   * cleared.
+   */
+  function onTurnDone(ev: WsEvent) {
+    if (!ev.session_id) return;
+    const sessionId = ev.session_id;
+    if (ev.message) deps.applyServerMessage(sessionId, ev.message);
+    const streamingId = streamTurnIds.get(sessionId);
+    streamTurnIds.delete(sessionId);
+    if (streamingId && ev.message && streamingId !== ev.message.id) return;
+    pending.delete(sessionId);
+    deps.streamingBySession.value = {
+      ...deps.streamingBySession.value,
+      [sessionId]: emptyStream(),
+    };
+  }
+
   function handle(ev: WsEvent) {
     if (ev.type.startsWith('plugin:')) {
       try {
@@ -161,9 +185,15 @@ export function useLiveFeed(deps: LiveFeedDeps) {
     }
     if (ev.type === 'connected') {
       deps.refreshApprovals();
+    } else if (ev.type === 'message_created' && ev.session_id && ev.message) {
+      deps.applyServerMessage(ev.session_id, ev.message);
+    } else if (ev.type === 'turn_done') {
+      onTurnDone(ev);
     } else if (ev.type === 'thinking_delta' && ev.session_id && ev.delta) {
+      if (ev.message_id) streamTurnIds.set(ev.session_id, ev.message_id);
       enqueue(ev.session_id, ev.delta, ev.model || '', 'thinking');
     } else if (ev.type === 'token_delta' && ev.session_id && ev.delta) {
+      if (ev.message_id) streamTurnIds.set(ev.session_id, ev.message_id);
       enqueue(ev.session_id, ev.delta, ev.model || '', 'content');
     } else if (ev.type === 'tool_started') {
       onToolStarted(ev);

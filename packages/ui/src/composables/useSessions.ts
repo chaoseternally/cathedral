@@ -80,6 +80,24 @@ export function useSessions(deps: SessionsDeps) {
     messagesBySession.value = { ...messagesBySession.value, [sessionId]: messages };
   }
 
+  /**
+   * Applies one message pushed over the socket. The optimistic bubble of a
+   * user message the server has now persisted is replaced instead of appended,
+   * so steering shows the message once, not twice.
+   */
+  function applyServerMessage(sessionId: string, message: MessageNode) {
+    const current = messagesBySession.value[sessionId];
+    if (!current) return;
+    const next = current.filter((item) => item.id !== message.id);
+    const optimistic =
+      message.author === 'user'
+        ? next.findIndex((item) => item.id.startsWith('tmp_') && item.content === message.content)
+        : -1;
+    if (optimistic >= 0) next.splice(optimistic, 1, message);
+    else next.push(message);
+    setMessages(sessionId, next);
+  }
+
   function setStream(sessionId: string, state: StreamState) {
     streamingBySession.value = { ...streamingBySession.value, [sessionId]: state };
   }
@@ -300,7 +318,14 @@ export function useSessions(deps: SessionsDeps) {
     try {
       await api.sendMessage(sessionId, text, model, provider, '', attachmentIds);
       flushLiveDeltas();
-      if (turnSeqBySession[sessionId] === seq) setStream(sessionId, emptyStream());
+      // A newer send (the user steered) owns the message list now: reloading it
+      // here would drop the optimistic bubble of a message the server has not
+      // persisted yet and hide the steer from the history.
+      if (turnSeqBySession[sessionId] !== seq) {
+        await refreshSessionContext(sessionId);
+        return true;
+      }
+      setStream(sessionId, emptyStream());
       const res = await api.listMessages(sessionId);
       setMessages(sessionId, res.messages);
       await refreshSessionContext(sessionId);
@@ -558,6 +583,7 @@ export function useSessions(deps: SessionsDeps) {
     normalizeSession,
     sessionModelOf,
     setMessages,
+    applyServerMessage,
     setStream,
     dropSessionData,
     refreshSessionContext,

@@ -302,6 +302,22 @@ func ffiSetSessionHead(_ *flickrt.Fiber, daemonVal, idVal, headVal flickrt.Value
 	return flickrt.Ok(flickrt.Unit)
 }
 
+// ffiAdvanceSessionHead moves the head only when it still sits on the expected
+// message: a turn whose user steered away must not pull the branch back to the
+// reply it was cancelled in.
+func ffiAdvanceSessionHead(_ *flickrt.Fiber, daemonVal, idVal, expectedVal, headVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	moved, err := d.store.advanceSessionHead(
+		flickrt.AsString(idVal),
+		flickrt.AsString(expectedVal),
+		flickrt.AsString(headVal),
+	)
+	if err != nil {
+		return flickrt.Err(err.Error())
+	}
+	return flickrt.Ok(moved)
+}
+
 func ffiClearSessionUsage(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	if err := d.store.clearSessionUsage(flickrt.AsString(idVal)); err != nil {

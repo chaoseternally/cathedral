@@ -105,6 +105,7 @@ export function createWorkspace() {
     },
     applySubagentTask: sessions.applySubagentTask,
     setMessages: sessions.setMessages,
+    applyServerMessage: sessions.applyServerMessage,
     refreshSessionContext: sessions.refreshSessionContext,
     onPluginEvent: (event) => pluginEventSink?.(event),
   });
