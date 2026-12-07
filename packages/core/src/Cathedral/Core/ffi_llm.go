@@ -171,12 +171,41 @@ type openAIToolCall struct {
 	Function openAIToolCallFn `json:"function"`
 }
 
+const defaultReasoningField = "reasoning_content"
+
 type openAIChatMsg struct {
-	Role       string           `json:"role"`
-	Content    any              `json:"content"`
-	ToolCalls  []openAIToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string           `json:"tool_call_id,omitempty"`
-	Name       string           `json:"name,omitempty"`
+	Role           string           `json:"role"`
+	Content        any              `json:"content"`
+	ToolCalls      []openAIToolCall `json:"tool_calls,omitempty"`
+	ToolCallID     string           `json:"tool_call_id,omitempty"`
+	Name           string           `json:"name,omitempty"`
+	Reasoning      string           `json:"-"`
+	ReasoningField string           `json:"-"`
+}
+
+// MarshalJSON writes the reasoning field under the provider's catalog name
+// (compatibility.reasoning_field) and omits it when no reasoning was captured.
+// Some providers (DeepSeek) validate the exact value, so an empty replay is
+// never synthesised.
+func (m openAIChatMsg) MarshalJSON() ([]byte, error) {
+	payload := map[string]any{"role": m.Role, "content": m.Content}
+	if len(m.ToolCalls) > 0 {
+		payload["tool_calls"] = m.ToolCalls
+	}
+	if m.ToolCallID != "" {
+		payload["tool_call_id"] = m.ToolCallID
+	}
+	if m.Name != "" {
+		payload["name"] = m.Name
+	}
+	if m.Reasoning != "" {
+		field := strings.TrimSpace(m.ReasoningField)
+		if field == "" {
+			field = defaultReasoningField
+		}
+		payload[field] = m.Reasoning
+	}
+	return json.Marshal(payload)
 }
 
 func builtInOpenAITools() []map[string]any {
@@ -432,6 +461,12 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 	if includeTools {
 		payload["tools"] = toolPayload
 		payload["tool_choice"] = "auto"
+	}
+	reasoningField := d.reasoningFieldFor(ctx, provider, model)
+	for i := range msgs {
+		if msgs[i].Reasoning != "" && msgs[i].ReasoningField == "" {
+			msgs[i].ReasoningField = reasoningField
+		}
 	}
 	if thinking != "" {
 		payload["reasoning_effort"] = thinking
@@ -971,7 +1006,7 @@ func (d *cathedralDaemon) buildOpenAIMessages(systemPrompt string, history []mes
 			}
 			msgs = append(msgs, openAIChatMsg{Role: "user", Content: content})
 		case "assistant":
-			appendToolGroup := func(text string, group []toolCallLog, logged map[string]bool) {
+			appendToolGroup := func(text string, group []toolCallLog, logged map[string]bool, reasoning string) {
 				calls := make([]openAIToolCall, 0, len(group))
 				kept := make([]toolCallLog, 0, len(group))
 				for _, tc := range group {
@@ -1003,7 +1038,7 @@ func (d *cathedralDaemon) buildOpenAIMessages(systemPrompt string, history []mes
 				if trimmed := strings.TrimSpace(text); trimmed != "" {
 					assistantContent = truncateForModel(trimmed, modelMessageLimit)
 				}
-				msgs = append(msgs, openAIChatMsg{Role: "assistant", Content: assistantContent, ToolCalls: calls})
+				msgs = append(msgs, openAIChatMsg{Role: "assistant", Content: assistantContent, ToolCalls: calls, Reasoning: reasoning})
 				for _, tc := range kept {
 					msgs = append(msgs, openAIChatMsg{
 						Role:       "tool",
@@ -1028,7 +1063,7 @@ func (d *cathedralDaemon) buildOpenAIMessages(systemPrompt string, history []mes
 							}
 						}
 					case "tools":
-						appendToolGroup(pendingText, part.ToolCalls, logged)
+						appendToolGroup(pendingText, part.ToolCalls, logged, "")
 						pendingText = ""
 					}
 				}
@@ -1044,9 +1079,9 @@ func (d *cathedralDaemon) buildOpenAIMessages(systemPrompt string, history []mes
 					// In-flight step from AgentRun: text was emitted alongside
 					// tool_calls BEFORE the tools ran, so keep it on the
 					// assistant tool_call message and end the prompt with role:tool.
-					appendToolGroup(content, m.ToolCalls, logged)
+					appendToolGroup(content, m.ToolCalls, logged, m.Thinking)
 				} else {
-					appendToolGroup("", m.ToolCalls, logged)
+					appendToolGroup("", m.ToolCalls, logged, "")
 					if content != "" {
 						msgs = append(msgs, openAIChatMsg{Role: "assistant", Content: truncateForModel(content, modelMessageLimit)})
 					}
@@ -1119,6 +1154,7 @@ func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, pro
 			Role:      "assistant",
 			Content:   assistantContent,
 			ToolCalls: toolCalls,
+			Reasoning: stepThought,
 		})
 
 		for _, tc := range toolCalls {
@@ -1394,9 +1430,20 @@ func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, provider,
 			MaxOutput      int                        `json:"max_output_tokens"`
 			RecommendedAPI string                     `json:"recommended_api"`
 			API            map[string]json.RawMessage `json:"api"`
+			Compatibility  struct {
+				ReasoningField string `json:"reasoning_field"`
+			} `json:"compatibility"`
 		}
 		if err := json.Unmarshal(raw, &m); err != nil || m.ID == "" {
 			continue
+		}
+		var apiCompat struct {
+			Compatibility struct {
+				ReasoningField string `json:"reasoning_field"`
+			} `json:"compatibility"`
+		}
+		if chat, ok := m.API["chat-completions"]; ok {
+			_ = json.Unmarshal(chat, &apiCompat)
 		}
 		var meta map[string]any
 		_ = json.Unmarshal(raw, &meta)
@@ -1417,6 +1464,7 @@ func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, provider,
 			DefaultThinking: defaultMode,
 			SupportsImages:  extractVisionSupport(meta),
 			RecommendedAPI:  recommendedAPI,
+			ReasoningField:  firstNonEmpty(strings.TrimSpace(apiCompat.Compatibility.ReasoningField), strings.TrimSpace(m.Compatibility.ReasoningField)),
 		}
 		if m.Limit != nil {
 			// `context` is the window; `input` is the narrower per-request cap
@@ -1752,6 +1800,15 @@ func (d *cathedralDaemon) modelUsesResponsesAPI(ctx context.Context, provider, m
 		return info.RecommendedAPI == "responses"
 	}
 	return false
+}
+
+func (d *cathedralDaemon) reasoningFieldFor(ctx context.Context, provider, model string) string {
+	if info, ok := d.findCatalogModel(ctx, provider, model); ok {
+		if field := strings.TrimSpace(info.ReasoningField); field != "" {
+			return field
+		}
+	}
+	return defaultReasoningField
 }
 
 // modelContextLimit looks up a fresh provider-reported window, or returns 0

@@ -310,6 +310,7 @@ const mockServer = http.createServer((req, res) => {
         object: "model",
         limit: { context: 9000, output: 2000 },
         capabilities: { reasoning: { supported: true, effort: ["low", "high"] } },
+        api: { "chat-completions": { compatibility: { reasoning_field: "reasoning" } } },
       }, {
         id: "test-responses-model",
         object: "model",
@@ -428,7 +429,10 @@ const mockServer = http.createServer((req, res) => {
         const priorAssistant = msgs.find((m) => m.role === "assistant" && Array.isArray(m.tool_calls) && m.tool_calls.length === 2);
         const priorRead = msgs.find((m) => m.role === "tool" && m.tool_call_id === "call_read_1" && String(m.content || "").includes("check-flick"));
         const priorShell = msgs.find((m) => m.role === "tool" && m.tool_call_id === "call_sh_2" && String(m.content || "").includes("agent-loop-ok"));
-        if (!priorAssistant || !priorRead || !priorShell) {
+        const leakedReasoning = priorAssistant && (
+          "reasoning" in priorAssistant || "reasoning_content" in priorAssistant || "reasoning_text" in priorAssistant
+        );
+        if (!priorAssistant || !priorRead || !priorShell || leakedReasoning) {
           writeSSE(res, { choices: [{ delta: { content: "BAD_PRIOR_TOOL_PAIRS:" + JSON.stringify(msgs) } }] });
           res.end("data: [DONE]\n\n");
           return;
@@ -447,7 +451,10 @@ const mockServer = http.createServer((req, res) => {
       const assistantWithTools = msgs.find((m) => m.role === "assistant" && Array.isArray(m.tool_calls) && m.tool_calls.length === 2);
       const readRes = msgs.find((m) => m.role === "tool" && m.tool_call_id === "call_read_1");
       const shRes = msgs.find((m) => m.role === "tool" && m.tool_call_id === "call_sh_2");
-      if (!assistantWithTools || !readRes?.content?.includes("check-flick") || !shRes?.content?.includes("agent-loop-ok")) {
+      const replayedReasoning =
+        assistantWithTools?.reasoning === "Inspecting workspace via tools." &&
+        assistantWithTools?.reasoning_content === undefined;
+      if (!assistantWithTools || !readRes?.content?.includes("check-flick") || !shRes?.content?.includes("agent-loop-ok") || !replayedReasoning) {
         writeSSE(res, { choices: [{ delta: { content: "BAD_TOOL_RESULTS:" + JSON.stringify(msgs) } }] });
         res.end("data: [DONE]\n\n");
         return;

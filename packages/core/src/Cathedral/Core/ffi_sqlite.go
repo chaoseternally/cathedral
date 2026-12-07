@@ -206,6 +206,7 @@ type modelInfo struct {
 	DefaultThinking string   `json:"default_thinking,omitempty"`
 	SupportsImages  *bool    `json:"supports_images,omitempty"`
 	RecommendedAPI  string   `json:"-"`
+	ReasoningField  string   `json:"-"`
 }
 
 // ============================================================================
