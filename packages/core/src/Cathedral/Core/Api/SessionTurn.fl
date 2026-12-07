@@ -240,7 +240,7 @@ let run_compaction input auto custom =
 compact_auto : PrepInput -> Context.ContextSnapshot ->{Db.Db, Host.Clock, Hooks.HookRunner} Prep
 let compact_auto input snapshot =
   let enabled =
-    input.provider != "agy-acp"
+    (Contract.is_acp_provider input.provider == false)
       && input.parent_id == ""
       && input.config.enabled
       && snapshot.branch_messages > input.config.keep
@@ -279,7 +279,7 @@ let after_over_compaction input _snapshot =
 
 compact_over : PrepInput -> Context.ContextSnapshot ->{Db.Db, Host.Clock, Hooks.HookRunner} Prep
 let compact_over input snapshot =
-  if input.provider == "agy-acp" || (over_limit snapshot == false) then
+  if Contract.is_acp_provider input.provider || (over_limit snapshot == false) then
     compact_auto input snapshot
   else
     match compact_hook input false with
@@ -435,7 +435,7 @@ let finish_turn env assistant_id user run =
   let _ =
     if author == "assistant" then
       let _ = Ffi.set_session_head env.daemon env.session.id assistant.id
-      if env.provider == "agy-acp" then
+      if Contract.is_acp_provider env.provider then
         Ffi.set_acp_synced_head env.daemon env.session.id assistant.id
       else
         Ok ()

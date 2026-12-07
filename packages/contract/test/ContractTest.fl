@@ -77,6 +77,9 @@ suite "Cathedral.Contract" {
     expect (json_of Contract.ProviderKind.schema Contract.OpenAiCodex)
     |> to.equal "\"openai-codex\""
     expect (json_of Contract.ProviderKind.schema Contract.AgyAcp) |> to.equal "\"agy-acp\""
+    expect (json_of Contract.ProviderKind.schema Contract.CodexAcp) |> to.equal "\"codex-acp\""
+    expect (json_of Contract.ProviderKind.schema Contract.OpenCodeAcp)
+    |> to.equal "\"opencode-acp\""
     expect (json_of Contract.ProviderKind.schema Contract.Fake) |> to.equal "\"fake\""
   }
 
@@ -89,6 +92,14 @@ suite "Cathedral.Contract" {
     |> to.equal (Ok Contract.ToolDenied)
     expect (decode_of Contract.ProviderKind.schema "\"agy-acp\"")
     |> to.equal (Ok Contract.AgyAcp)
+    expect (decode_of Contract.ProviderKind.schema "\"codex-acp\"")
+    |> to.equal (Ok Contract.CodexAcp)
+    expect (decode_of Contract.ProviderKind.schema "\"opencode-acp\"")
+    |> to.equal (Ok Contract.OpenCodeAcp)
+    expect (Contract.is_acp_provider "agy-acp") |> to.equal true
+    expect (Contract.is_acp_provider "codex-acp") |> to.equal true
+    expect (Contract.is_acp_provider "opencode-acp") |> to.equal true
+    expect (Contract.is_acp_provider "opencode-go") |> to.equal false
   }
 
   test "the default policy keeps its wire shape" {

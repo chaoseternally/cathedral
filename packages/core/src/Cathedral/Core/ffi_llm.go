@@ -94,8 +94,8 @@ func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, provide
 		}
 		return d.streamOpenAICompat(ctx, sessionID, provider, baseURL, token, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
 
-	case "agy-acp":
-		t, r, err := d.streamAgyACP(ctx, sessionID, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
+	case "agy-acp", "codex-acp", "opencode-acp":
+		t, r, err := d.streamACP(ctx, provider, sessionID, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
 		return t, r, nil, err
 
 	default:
@@ -1066,16 +1066,20 @@ func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, provider,
 	return out, nil
 }
 
-func (d *cathedralDaemon) fetchAgyACPModels(ctx context.Context) ([]modelInfo, error) {
-	agyBin, err := exec.LookPath("agy")
+func (d *cathedralDaemon) fetchACPModels(ctx context.Context, provider string) ([]modelInfo, error) {
+	spec, err := resolveACPLaunch(provider, d.workspaceDir)
 	if err != nil {
 		return nil, nil
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	timeout := 8 * time.Second
+	if spec.isNPX {
+		timeout = 20 * time.Second
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(reqCtx, agyBin, "acp")
-	cmd.Dir = d.workspaceDir
-	cmd.Env = agyACPEnv()
+	cmd := exec.CommandContext(reqCtx, spec.bin, spec.args...)
+	cmd.Dir = spec.cmdDir
+	cmd.Env = spec.env
 	stderrBuf := newBoundedBuffer(4096)
 	cmd.Stderr = stderrBuf
 	stdin, err := cmd.StdinPipe()
@@ -1147,14 +1151,14 @@ func (d *cathedralDaemon) fetchAgyACPModels(ctx context.Context) ([]modelInfo, e
 				}
 				return nil, errors.New(msg)
 			}
-			out, err := parseACPCatalogModels(raw.Result, acpSupportsImages)
+			out, err := parseACPCatalogModels(provider, raw.Result, acpSupportsImages)
 			if err != nil {
 				return nil, err
 			}
 			return out, nil
 		}
 	}
-	msg := "agy acp closed before returning models"
+	msg := provider + " closed before returning models"
 	if se := stderrBuf.String(); se != "" {
 		msg += " (stderr: " + truncateRunes(se, 400) + ")"
 	}
@@ -1215,15 +1219,19 @@ func (d *cathedralDaemon) refreshModelCatalog(ctx context.Context) ([]modelInfo,
 		}()
 	}
 
-	if _, err := exec.LookPath("agy"); err == nil {
+	for _, acpProvider := range acpProviderIDs {
+		if !acpProviderAvailable(acpProvider) {
+			continue
+		}
+		p := acpProvider
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			list, err := d.fetchAgyACPModels(ctx)
+			list, err := d.fetchACPModels(ctx, p)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
-				errs["agy-acp"] = err.Error()
+				errs[p] = err.Error()
 			} else {
 				models = append(models, list...)
 			}
@@ -1367,9 +1375,8 @@ func (d *cathedralDaemon) providerConfigured(provider string) bool {
 		return firstNonEmpty(os.Getenv("OPENCODE_GO_API_KEY"), settings["opencode_go_api_key"]) != ""
 	case "openai-codex":
 		return firstNonEmpty(os.Getenv("OPENAI_CODEX_ACCESS_TOKEN"), settings["codex_access_token"]) != ""
-	case "agy-acp":
-		_, err := exec.LookPath("agy")
-		return err == nil
+	case "agy-acp", "codex-acp", "opencode-acp":
+		return acpProviderAvailable(provider)
 	}
 	return false
 }

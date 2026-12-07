@@ -17,6 +17,101 @@ import (
 	"time"
 )
 
+var acpProviderIDs = []string{"agy-acp", "codex-acp", "opencode-acp"}
+
+func isACPProvider(provider string) bool {
+	switch provider {
+	case "agy-acp", "codex-acp", "opencode-acp":
+		return true
+	default:
+		return false
+	}
+}
+
+type acpLaunchSpec struct {
+	provider string
+	bin      string
+	args     []string
+	cmdDir   string
+	env      []string
+	isNPX    bool
+}
+
+func codexACPEnv(codexBin string) []string {
+	env := os.Environ()
+	if codexBin != "" && os.Getenv("CODEX_PATH") == "" {
+		env = append(env, "CODEX_PATH="+codexBin)
+	}
+	return env
+}
+
+func resolveACPLaunch(provider, workspaceDir string) (acpLaunchSpec, error) {
+	switch provider {
+	case "agy-acp":
+		bin, err := exec.LookPath("agy")
+		if err != nil {
+			return acpLaunchSpec{}, errors.New("agy CLI not found in PATH for agy-acp provider")
+		}
+		return acpLaunchSpec{
+			provider: provider,
+			bin:      bin,
+			args:     []string{"acp"},
+			cmdDir:   workspaceDir,
+			env:      agyACPEnv(),
+		}, nil
+
+	case "opencode-acp":
+		bin, err := exec.LookPath("opencode2")
+		if err != nil {
+			bin, err = exec.LookPath("opencode")
+		}
+		if err != nil {
+			return acpLaunchSpec{}, errors.New("opencode CLI not found in PATH for opencode-acp provider")
+		}
+		return acpLaunchSpec{
+			provider: provider,
+			bin:      bin,
+			args:     []string{"acp"},
+			cmdDir:   workspaceDir,
+			env:      os.Environ(),
+		}, nil
+
+	case "codex-acp":
+		codexBin, _ := exec.LookPath("codex")
+		if bin, err := exec.LookPath("codex-acp"); err == nil {
+			return acpLaunchSpec{
+				provider: provider,
+				bin:      bin,
+				cmdDir:   workspaceDir,
+				env:      codexACPEnv(codexBin),
+			}, nil
+		}
+		if codexBin == "" {
+			return acpLaunchSpec{}, errors.New("codex-acp or codex CLI not found in PATH for codex-acp provider")
+		}
+		npxBin, err := exec.LookPath("npx")
+		if err != nil {
+			return acpLaunchSpec{}, errors.New("codex-acp or npx not found in PATH for codex-acp provider")
+		}
+		return acpLaunchSpec{
+			provider: provider,
+			bin:      npxBin,
+			args:     []string{"-y", "@agentclientprotocol/codex-acp@2.1.1"},
+			cmdDir:   os.TempDir(),
+			env:      codexACPEnv(codexBin),
+			isNPX:    true,
+		}, nil
+
+	default:
+		return acpLaunchSpec{}, fmt.Errorf("unsupported ACP provider: %s", provider)
+	}
+}
+
+func acpProviderAvailable(provider string) bool {
+	_, err := resolveACPLaunch(provider, "")
+	return err == nil
+}
+
 func agyACPEnv() []string {
 	raw := os.Environ()
 	env := make([]string, 0, len(raw))
@@ -113,6 +208,7 @@ func rpcIDMatches(id any, want int) bool {
 
 type agyACPSession struct {
 	mu              sync.Mutex
+	provider        string
 	cmd             *exec.Cmd
 	stdin           io.WriteCloser
 	stderr          *boundedBuffer
@@ -122,6 +218,7 @@ type agyACPSession struct {
 	nextID          int
 	acpSessionID    string
 	currentModel    string
+	modelConfigID   string
 	currentThought  string
 	thoughtConfigID string
 	canLoad         bool
@@ -217,7 +314,7 @@ func (s *agyACPSession) waitForResponse(
 			return nil, ctx.Err()
 		case msg, ok := <-s.msgCh:
 			if !ok {
-				return nil, s.formatError("agy acp exited unexpectedly", nil)
+				return nil, s.formatError(firstNonEmpty(s.provider, "acp")+" exited unexpectedly", nil)
 			}
 			// Agent-to-client request: always reply so agy never hangs waiting for a response.
 			if msg.ID != nil && msg.Method != "" {
@@ -294,7 +391,13 @@ func (s *agyACPSession) applySetup(setup acpSessionSetup) {
 		s.currentModel = strings.TrimSpace(setup.Models.CurrentModelID)
 	}
 	for _, option := range setup.ConfigOptions {
-		if option.Category == "thought_level" || option.ID == "thought_level" {
+		switch {
+		case option.Category == "model" || option.ID == "model":
+			s.modelConfigID = option.ID
+			if text, ok := option.CurrentValue.(string); ok && strings.TrimSpace(text) != "" {
+				s.currentModel = strings.TrimSpace(text)
+			}
+		case option.Category == "thought_level" || option.ID == "thought_level" || option.Category == "reasoning_effort":
 			s.thoughtConfigID = option.ID
 			if text, ok := option.CurrentValue.(string); ok {
 				s.currentThought = strings.TrimSpace(text)
@@ -329,7 +432,7 @@ func acpImageCapability(result map[string]any) *bool {
 	return &value
 }
 
-func parseACPCatalogModels(result json.RawMessage, supportsImages *bool) ([]modelInfo, error) {
+func parseACPCatalogModels(provider string, result json.RawMessage, supportsImages *bool) ([]modelInfo, error) {
 	var setup acpSessionSetup
 	if err := json.Unmarshal(result, &setup); err != nil {
 		return nil, err
@@ -339,7 +442,7 @@ func parseACPCatalogModels(result json.RawMessage, supportsImages *bool) ([]mode
 	var modelOptions []acpConfigEntry
 	for _, option := range setup.ConfigOptions {
 		switch {
-		case option.Category == "thought_level" || option.ID == "thought_level":
+		case option.Category == "thought_level" || option.ID == "thought_level" || option.Category == "reasoning_effort":
 			for _, entry := range flattenACPOptions(option.Options) {
 				if !containsString(modes, entry.Value) {
 					modes = append(modes, entry.Value)
@@ -361,7 +464,7 @@ func parseACPCatalogModels(result json.RawMessage, supportsImages *bool) ([]mode
 			out = append(out, modelInfo{
 				ID:              entry.Value,
 				Name:            firstNonEmpty(entry.Name, entry.Value),
-				Provider:        "agy-acp",
+				Provider:        provider,
 				ContextLimit:    acpFallbackContextLimit,
 				ThinkingModes:   append([]string(nil), modes...),
 				DefaultThinking: defaultMode,
@@ -403,7 +506,7 @@ func parseACPCatalogModels(result json.RawMessage, supportsImages *bool) ([]mode
 		out = append(out, modelInfo{
 			ID:              m.ModelID,
 			Name:            firstNonEmpty(m.Name, m.ModelID),
-			Provider:        "agy-acp",
+			Provider:        provider,
 			ContextLimit:    limit,
 			ThinkingModes:   modelModes,
 			DefaultThinking: modelDefault,
@@ -425,14 +528,14 @@ func extractACPModelID(res map[string]any) string {
 	return ""
 }
 
-func startAgyACPSession(ctx context.Context, workspaceDir, savedACPSessionID string) (*agyACPSession, error) {
-	agyBin, err := exec.LookPath("agy")
+func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessionID string) (*agyACPSession, error) {
+	spec, err := resolveACPLaunch(provider, workspaceDir)
 	if err != nil {
-		return nil, errors.New("agy CLI not found in PATH for agy-acp provider")
+		return nil, err
 	}
-	cmd := exec.Command(agyBin, "acp")
-	cmd.Dir = workspaceDir
-	cmd.Env = agyACPEnv()
+	cmd := exec.Command(spec.bin, spec.args...)
+	cmd.Dir = spec.cmdDir
+	cmd.Env = spec.env
 	stderrBuf := newBoundedBuffer(8192)
 	cmd.Stderr = stderrBuf
 
@@ -449,11 +552,12 @@ func startAgyACPSession(ctx context.Context, workspaceDir, savedACPSessionID str
 	}
 
 	s := &agyACPSession{
-		cmd:    cmd,
-		stdin:  stdin,
-		stderr: stderrBuf,
-		msgCh:  make(chan agyRPCMessage, 128),
-		doneCh: make(chan struct{}),
+		provider: provider,
+		cmd:      cmd,
+		stdin:    stdin,
+		stderr:   stderrBuf,
+		msgCh:    make(chan agyRPCMessage, 128),
+		doneCh:   make(chan struct{}),
 	}
 
 	go func() {
@@ -477,7 +581,11 @@ func startAgyACPSession(ctx context.Context, workspaceDir, savedACPSessionID str
 		close(s.doneCh)
 	}()
 
-	initCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	initTimeout := 15 * time.Second
+	if spec.isNPX {
+		initTimeout = 30 * time.Second
+	}
+	initCtx, cancel := context.WithTimeout(ctx, initTimeout)
 	defer cancel()
 
 	initID := s.allocID()
@@ -492,7 +600,7 @@ func startAgyACPSession(ctx context.Context, workspaceDir, savedACPSessionID str
 		},
 	}); err != nil {
 		s.close()
-		return nil, s.formatError("agy acp initialize write failed", err)
+		return nil, s.formatError(provider+" initialize write failed", err)
 	}
 	initRes, err := s.waitForResponse(initCtx, initID, nil, nil)
 	if err != nil {
@@ -535,7 +643,7 @@ func startAgyACPSession(ctx context.Context, workspaceDir, savedACPSessionID str
 		}
 		if !s.isAlive() {
 			s.close()
-			return nil, s.formatError("agy acp exited during session/load", nil)
+			return nil, s.formatError(provider+" exited during session/load", nil)
 		}
 	}
 
@@ -551,7 +659,7 @@ func startAgyACPSession(ctx context.Context, workspaceDir, savedACPSessionID str
 			},
 		}); err != nil {
 			s.close()
-			return nil, s.formatError("agy acp session/new write failed", err)
+			return nil, s.formatError(provider+" session/new write failed", err)
 		}
 		newRes, err := s.waitForResponse(initCtx, newIDReq, nil, nil)
 		if err != nil {
@@ -569,20 +677,25 @@ func startAgyACPSession(ctx context.Context, workspaceDir, savedACPSessionID str
 		}
 		if s.acpSessionID == "" {
 			s.close()
-			return nil, s.formatError("agy acp session/new returned empty sessionId", nil)
+			return nil, s.formatError(provider+" session/new returned empty sessionId", nil)
 		}
-		s.currentModel = extractACPModelID(newRes)
+		if s.currentModel == "" {
+			s.currentModel = extractACPModelID(newRes)
+		}
 	}
 
 	return s, nil
 }
 
-func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, sessionID string, forceNew bool) (*agyACPSession, error) {
+func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, sessionID string, forceNew bool) (*agyACPSession, error) {
 	d.acpMu.Lock()
 	if existing, ok := d.acpSessions[sessionID]; ok {
-		if !forceNew && existing.isAlive() {
+		if !forceNew && existing.provider == provider && existing.isAlive() {
 			d.acpMu.Unlock()
 			return existing, nil
+		}
+		if existing.provider != provider {
+			forceNew = true
 		}
 		delete(d.acpSessions, sessionID)
 		go existing.close()
@@ -595,14 +708,14 @@ func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, sessionID s
 	} else {
 		_ = d.store.resetSessionACP(sessionID)
 	}
-	s, err := startAgyACPSession(ctx, d.workspaceDir, savedACPID)
+	s, err := startACPSession(ctx, provider, d.workspaceDir, savedACPID)
 	if err != nil {
 		return nil, err
 	}
 	_ = d.store.setSessionACPID(sessionID, s.acpSessionID)
 
 	d.acpMu.Lock()
-	if existing, ok := d.acpSessions[sessionID]; ok && existing.isAlive() {
+	if existing, ok := d.acpSessions[sessionID]; ok && existing.provider == provider && existing.isAlive() {
 		d.acpMu.Unlock()
 		s.close()
 		return existing, nil
@@ -852,9 +965,9 @@ func newACPContextPrefix(systemPrompt string, prior []messageRecord) string {
 	return strings.TrimSpace(b.String())
 }
 
-func (d *cathedralDaemon) streamAgyACP(
+func (d *cathedralDaemon) streamACP(
 	ctx context.Context,
-	sessionID, model, thinking, systemPrompt string,
+	provider, sessionID, model, thinking, systemPrompt string,
 	history []messageRecord,
 	onUsage func(providerUsage),
 	onThinking func(string),
@@ -891,12 +1004,12 @@ func (d *cathedralDaemon) streamAgyACP(
 	var s *agyACPSession
 	var err error
 	if persistent {
-		s, err = d.getOrCreateACPSession(ctx, sessionID, forceNew)
+		s, err = d.getOrCreateACPSession(ctx, provider, sessionID, forceNew)
 		if err != nil {
 			return "", "", err
 		}
 	} else {
-		s, err = startAgyACPSession(ctx, d.workspaceDir, "")
+		s, err = startACPSession(ctx, provider, d.workspaceDir, "")
 		if err != nil {
 			return "", "", err
 		}
@@ -908,7 +1021,7 @@ func (d *cathedralDaemon) streamAgyACP(
 		s.mu.Unlock()
 		d.evictACPSession(sessionID, s)
 		s.close()
-		s, err = d.getOrCreateACPSession(ctx, sessionID, forceNew)
+		s, err = d.getOrCreateACPSession(ctx, provider, sessionID, forceNew)
 		if err != nil {
 			return "", "", err
 		}
@@ -924,30 +1037,56 @@ func (d *cathedralDaemon) streamAgyACP(
 		d.handleACPAgentRequest(rctx, s, sessionID, msg)
 	}
 
-	// Await session/set_model response before sending session/prompt.
+	// Await model change before sending session/prompt. Newer ACP agents (opencode, codex)
+	// expose model selection as a config option; legacy agents use session/set_model.
 	if model != "" && model != s.currentModel {
 		setID := s.allocID()
-		if err := s.writeRPC(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      setID,
-			"method":  "session/set_model",
-			"params": map[string]any{
-				"sessionId": s.acpSessionID,
-				"modelId":   model,
-			},
-		}); err != nil {
+		var req map[string]any
+		var method string
+		if s.modelConfigID != "" {
+			method = "session/set_config_option"
+			req = map[string]any{
+				"jsonrpc": "2.0",
+				"id":      setID,
+				"method":  method,
+				"params": map[string]any{
+					"sessionId": s.acpSessionID,
+					"configId":  s.modelConfigID,
+					"value":     model,
+				},
+			}
+		} else {
+			method = "session/set_model"
+			req = map[string]any{
+				"jsonrpc": "2.0",
+				"id":      setID,
+				"method":  method,
+				"params": map[string]any{
+					"sessionId": s.acpSessionID,
+					"modelId":   model,
+				},
+			}
+		}
+		if err := s.writeRPC(req); err != nil {
 			if persistent {
 				d.evictACPSession(sessionID, s)
 				go s.close()
 			}
-			return "", "", s.formatError("agy acp session/set_model write failed", err)
+			return "", "", s.formatError(provider+" "+method+" write failed", err)
 		}
-		if _, err := s.waitForResponse(ctx, setID, nil, handleAgentReq); err != nil {
+		setRes, err := s.waitForResponse(ctx, setID, nil, handleAgentReq)
+		if err != nil {
 			if !s.isAlive() && persistent {
 				d.evictACPSession(sessionID, s)
 				go s.close()
 			}
 			return "", "", err
+		}
+		if b, mErr := json.Marshal(setRes); mErr == nil {
+			var setup acpSessionSetup
+			if json.Unmarshal(b, &setup) == nil {
+				s.applySetup(setup)
+			}
 		}
 		s.currentModel = model
 	}
@@ -1043,7 +1182,7 @@ func (d *cathedralDaemon) streamAgyACP(
 			d.evictACPSession(sessionID, s)
 			go s.close()
 		}
-		return "", "", s.formatError("agy acp session/prompt write failed", err)
+		return "", "", s.formatError(provider+" session/prompt write failed", err)
 	}
 
 	promptRes, err := s.waitForResponse(ctx, promptID, onUpdate, handleAgentReq)

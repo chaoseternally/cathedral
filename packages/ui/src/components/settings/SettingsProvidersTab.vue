@@ -21,7 +21,20 @@ const {
 } = workspace;
 
 const modelErrorEntries = computed(() => Object.entries(modelErrors.value));
-const agyModelCount = computed(() => availableModels.value.filter((model) => model.provider === 'agy-acp').length);
+
+const acpInstallHints: Record<string, string> = {
+  'agy-acp': 'Установи agy CLI в PATH',
+  'codex-acp': 'Установи codex-acp (или codex + npx) в PATH',
+  'opencode-acp': 'Установи opencode CLI в PATH',
+};
+
+function isAcpProvider(id: string): boolean {
+  return id in acpInstallHints;
+}
+
+function modelCountFor(providerId: string): number {
+  return availableModels.value.filter((model) => model.provider === providerId).length;
+}
 </script>
 
 <template>
@@ -111,11 +124,11 @@ const agyModelCount = computed(() => availableModels.value.filter((model) => mod
       </div>
     </div>
 
-    <div v-else-if="provider.id === 'agy-acp'" class="provider-sub mono">
+    <div v-else-if="isAcpProvider(provider.id)" class="provider-sub mono">
       {{
         provider.configured
-          ? `Подключён локально · найдено моделей: ${agyModelCount}`
-          : 'Установи agy CLI в PATH'
+          ? `Подключён локально · найдено моделей: ${modelCountFor(provider.id)}`
+          : acpInstallHints[provider.id]
       }}
     </div>
   </div>

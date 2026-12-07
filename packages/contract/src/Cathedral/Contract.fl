@@ -8,8 +8,15 @@ untagged type ProviderKind =
   | OpenCodeGo = "opencode-go"
   | OpenAiCodex = "openai-codex"
   | AgyAcp = "agy-acp"
+  | CodexAcp = "codex-acp"
+  | OpenCodeAcp = "opencode-acp"
   | Fake = "fake"
   deriving Eq, Ord, Show, Schema
+
+/// True when the provider id speaks the Agent Client Protocol over stdio.
+is_acp_provider : String -> Bool
+let is_acp_provider provider =
+  provider == "agy-acp" || provider == "codex-acp" || provider == "opencode-acp"
 
 /// Granular permission level for a Flick effect or tool.
 untagged type PermissionLevel = Allow = "allow" | Ask = "ask" | Deny = "deny"

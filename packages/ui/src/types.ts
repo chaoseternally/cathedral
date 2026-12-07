@@ -2,7 +2,7 @@
 
 import type { Approval } from '../.flick/contract/Cathedral/Contract.js';
 
-export type ProviderKind = 'opencode-go' | 'openai-codex' | 'agy-acp' | 'fake';
+export type ProviderKind = 'opencode-go' | 'openai-codex' | 'agy-acp' | 'codex-acp' | 'opencode-acp' | 'fake';
 
 export interface RoleOverride {
   effect: string;

@@ -15,8 +15,11 @@ const logPath = path.join(dir, 'acp.log');
 const PNG_DATA = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lK3V0wAAAABJRU5ErkJggg==';
 fs.mkdirSync(binDir, { recursive: true });
 const mockSource = new URL('./mock-agy.mjs', import.meta.url);
-fs.copyFileSync(mockSource, path.join(binDir, 'agy'));
-fs.chmodSync(path.join(binDir, 'agy'), 0o755);
+for (const name of ['agy', 'codex-acp', 'opencode', 'opencode2']) {
+  const target = path.join(binDir, name);
+  fs.copyFileSync(mockSource, target);
+  fs.chmodSync(target, 0o755);
+}
 fs.writeFileSync(logPath, '');
 
 function fail(message, extra) {
@@ -86,6 +89,10 @@ try {
   expect(Array.isArray(acpModel?.thinking_modes) && acpModel.thinking_modes.join(',') === 'low,high', 'ACP thinking modes parsed', acpModel);
   expect(acpModel?.default_thinking === 'high', 'ACP default thinking parsed', acpModel);
   expect(acpModel?.supports_images === true, 'ACP promptCapabilities.image maps to supports_images', acpModel);
+  const codexModel = (catalog.body.models || []).find((m) => m.provider === 'codex-acp' && m.id === 'codex-acp-pro');
+  expect(codexModel && codexModel.thinking_modes?.join(',') === 'low,high', 'codex-acp models discovered from configOptions', catalog.body.models);
+  const opencodeModel = (catalog.body.models || []).find((m) => m.provider === 'opencode-acp' && m.id === 'opencode-pro');
+  expect(opencodeModel && opencodeModel.thinking_modes?.join(',') === 'low,high', 'opencode-acp models discovered from configOptions', catalog.body.models);
 
   await post('/api/settings/default-model', { provider: 'agy-acp', model: 'test-model' });
   const sessRes = await post('/api/sessions', { title: 'ACP switching' });
@@ -195,7 +202,21 @@ try {
   const po = prompts().find((p) => p.prompt.includes('original acp message'));
   expect(po && po.sessionId === p4.sessionId, 'original branch keeps its ACP session', { expected: p4.sessionId, got: po?.sessionId });
 
-  console.log('ACP switching ok: first context, delta on return, new session after compaction with summary, fork gets its own ACP session, original branch keeps its own');
+  // Switching to opencode-acp and codex-acp starts a fresh process for each ACP provider
+  // and applies configOptions-based model selection.
+  await patch('/api/sessions/' + sessionId, { provider: 'opencode-acp', model: 'opencode-pro' });
+  const ocTurn = await post('/api/sessions/' + sessionId + '/messages', { content: 'opencode acp message' });
+  expect(ocTurn.status === 201 && ocTurn.body.assistant_message.content.includes('opencode ACP response'), 'opencode-acp turn', ocTurn);
+  const pOc = prompts().find((p) => p.prompt.includes('opencode acp message'));
+  expect(pOc && pOc.agent === 'opencode' && pOc.model === 'opencode-pro', 'opencode-acp switched model via configOptions', pOc);
+
+  await patch('/api/sessions/' + sessionId, { provider: 'codex-acp', model: 'codex-acp-pro' });
+  const cxTurn = await post('/api/sessions/' + sessionId + '/messages', { content: 'codex acp message' });
+  expect(cxTurn.status === 201 && cxTurn.body.assistant_message.content.includes('codex-acp ACP response'), 'codex-acp turn', cxTurn);
+  const pCx = prompts().find((p) => p.prompt.includes('codex acp message'));
+  expect(pCx && pCx.agent === 'codex-acp' && pCx.model === 'codex-acp-pro', 'codex-acp switched model via configOptions', pCx);
+
+  console.log('ACP switching ok: agy-acp, codex-acp, opencode-acp, configOptions models, delta on return, compaction, and forks');
 } finally {
   child.kill('SIGTERM');
   await new Promise((resolve) => {

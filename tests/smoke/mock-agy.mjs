@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 // Minimal ACP agent used by smoke tests. It records every prompt and answers
-// enough of the protocol for Cathedral's agy-acp provider to work.
+// enough of the protocol for Cathedral's ACP providers (agy-acp, codex-acp, opencode-acp).
 import fs from 'node:fs';
+import path from 'node:path';
 import readline from 'node:readline';
 
+const rawAgentName = path.basename(process.argv[1] || 'agy');
+const agentName = rawAgentName === 'opencode2' ? 'opencode' : rawAgentName;
+const usesConfigModel = agentName === 'codex-acp' || agentName === 'opencode';
 const logPath = process.env.MOCK_ACP_LOG || '';
 let counter = 0;
 let currentSession = '';
-let currentModel = 'test-model';
+let currentModel = usesConfigModel ? `${agentName}-default` : 'test-model';
 let currentThought = 'high';
 
 function send(payload) {
@@ -23,7 +27,15 @@ function logPrompt(blocks) {
   const prompt = blocks?.[0]?.text || '';
   fs.appendFileSync(
     logPath,
-    JSON.stringify({ pid: process.pid, sessionId: currentSession, model: currentModel, thought: currentThought, prompt, blocks }) + '\n',
+    JSON.stringify({
+      agent: agentName,
+      pid: process.pid,
+      sessionId: currentSession,
+      model: currentModel,
+      thought: currentThought,
+      prompt,
+      blocks,
+    }) + '\n',
   );
 }
 
@@ -45,41 +57,74 @@ for await (const raw of rl) {
       authMethods: [],
     });
   } else if (method === 'session/new') {
-    currentSession = `acp-${process.pid}-${++counter}`;
-    currentModel = 'test-model';
-    respond(msg.id, {
-      sessionId: currentSession,
-      models: {
-        currentModelId: currentModel,
-        availableModels: [
+    currentSession = `${agentName}-${process.pid}-${++counter}`;
+    currentModel = usesConfigModel ? `${agentName}-default` : 'test-model';
+    if (usesConfigModel) {
+      respond(msg.id, {
+        sessionId: currentSession,
+        configOptions: [
           {
-            modelId: 'test-model',
-            name: 'Test ACP',
-            contextWindow: 100000,
-            thinkingModes: ['low', 'high'],
-            defaultThinking: 'high',
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            currentValue: currentModel,
+            options: [
+              { value: `${agentName}-default`, name: `${agentName} Default` },
+              { value: `${agentName}-pro`, name: `${agentName} Pro` },
+            ],
+          },
+          {
+            id: 'effort',
+            name: 'Effort',
+            category: 'thought_level',
+            type: 'select',
+            currentValue: currentThought,
+            options: [
+              { value: 'low', name: 'Low' },
+              { value: 'high', name: 'High' },
+            ],
           },
         ],
-      },
-      configOptions: [
-        {
-          id: 'thought_level',
-          name: 'Thinking Level',
-          category: 'thought_level',
-          type: 'select',
-          currentValue: currentThought,
-          options: [
-            { value: 'low', name: 'Low' },
-            { value: 'high', name: 'High' },
+      });
+    } else {
+      respond(msg.id, {
+        sessionId: currentSession,
+        models: {
+          currentModelId: currentModel,
+          availableModels: [
+            {
+              modelId: 'test-model',
+              name: 'Test ACP',
+              contextWindow: 100000,
+              thinkingModes: ['low', 'high'],
+              defaultThinking: 'high',
+            },
           ],
         },
-      ],
-    });
+        configOptions: [
+          {
+            id: 'thought_level',
+            name: 'Thinking Level',
+            category: 'thought_level',
+            type: 'select',
+            currentValue: currentThought,
+            options: [
+              { value: 'low', name: 'Low' },
+              { value: 'high', name: 'High' },
+            ],
+          },
+        ],
+      });
+    }
   } else if (method === 'session/set_model') {
     currentModel = msg.params?.modelId || currentModel;
     respond(msg.id, { models: { currentModelId: currentModel } });
   } else if (method === 'session/set_config_option') {
-    if (msg.params?.configId === 'thought_level') currentThought = msg.params?.value || currentThought;
+    if (msg.params?.configId === 'model') currentModel = msg.params?.value || currentModel;
+    if (msg.params?.configId === 'thought_level' || msg.params?.configId === 'effort') {
+      currentThought = msg.params?.value || currentThought;
+    }
     respond(msg.id, { configOptions: [] });
   } else if (method === 'session/prompt') {
     const blocks = msg.params?.prompt || [];
@@ -92,7 +137,7 @@ for await (const raw of rl) {
         sessionId: currentSession,
         update: {
           sessionUpdate: 'agent_message_chunk',
-          content: { type: 'text', text: 'ACP response' },
+          content: { type: 'text', text: `${agentName} ACP response` },
         },
       },
     });

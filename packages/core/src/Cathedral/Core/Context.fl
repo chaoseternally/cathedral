@@ -494,7 +494,7 @@ let snapshot input =
   let compacted_count = view.count
   let node_count = node_count_of view.summary tail
   let (limit, limit_source) = resolve_limit input.config input.model_limit
-  let is_acp = input.provider == "agy-acp"
+  let is_acp = Contract.is_acp_provider input.provider
   let draft_tokens = estimate_text_tokens (truncate_for_model model_message_limit input.draft)
   let forecast = forecast_of is_acp measured estimated draft_tokens
   ({

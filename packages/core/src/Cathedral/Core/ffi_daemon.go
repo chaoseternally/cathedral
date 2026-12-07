@@ -966,10 +966,10 @@ func (d *cathedralDaemon) summarizeWithProvider(ctx context.Context, provider, m
 	sumCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 
-	if provider == "agy-acp" {
+	if isACPProvider(provider) {
 		fullPrompt := compactionInstructions + "\n\n" + prompt
 		history := []messageRecord{{ID: "summary", Author: "user", Content: fullPrompt}}
-		_, reply, err := d.streamAgyACP(sumCtx, "", model, "", "", history, nil, func(string) {}, func(string) {})
+		_, reply, err := d.streamACP(sumCtx, provider, "", model, "", "", history, nil, func(string) {}, func(string) {})
 		if err != nil {
 			return "", err
 		}

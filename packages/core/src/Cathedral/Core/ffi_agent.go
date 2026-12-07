@@ -74,8 +74,8 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 	if d.fakeLLM || provider == "fake" || provider == "" {
 		out.Thinking, out.Content, err = d.streamFake(ctx, model, thinking, history, onThinking, onDelta)
 		onUsage(providerUsage{InputTokens: estimateHistoryTokens(history), OutputTokens: estimateTextTokens(out.Content)})
-	} else if provider == "agy-acp" {
-		out.Thinking, out.Content, err = d.streamAgyACP(ctx, sessionID, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
+	} else if isACPProvider(provider) {
+		out.Thinking, out.Content, err = d.streamACP(ctx, provider, sessionID, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
 	} else {
 		baseURL, bearer, credErr := d.openAICompatCredentials(provider)
 		if credErr != nil {
