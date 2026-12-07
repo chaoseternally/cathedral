@@ -42,6 +42,7 @@ button { cursor: pointer; }
   --bg-canvas: var(--ds-bg);
   --bg-rail: var(--ds-bg-panel);
   --border: var(--ds-border);
+  --border-subtle: var(--ds-border-subtle);
   --border-strong: var(--ds-border-strong);
   --text: var(--ds-text);
   --text-muted: var(--ds-text-muted);
@@ -49,9 +50,12 @@ button { cursor: pointer; }
   --accent: var(--ds-accent);
   --accent-fg: var(--ds-accent-fg);
   --accent-soft: var(--ds-accent-soft);
+  --accent-border: var(--ds-accent-border);
   --ok: var(--ds-ok);
   --warn: var(--ds-warn);
   --err: var(--ds-err);
+  --err-soft: var(--ds-err-soft);
+  --err-border: var(--ds-err-border);
   --branch-color: var(--ds-branch);
   --dir-color: var(--ds-info);
   --hunk-color: var(--ds-hunk);

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flick.app/flickrt"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -169,7 +170,7 @@ func (d *cathedralDaemon) requestSubagentCancel(taskID string) (string, error) {
 	}
 	if task == nil {
 		d.subagentMu.Unlock()
-		return "", nil
+		return "", fmt.Errorf("subagent task not found: %s", taskID)
 	}
 	switch task.Status {
 	case "queued":
