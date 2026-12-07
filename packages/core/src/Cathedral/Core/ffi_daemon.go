@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -807,6 +808,20 @@ func (d *cathedralDaemon) runShellTool(ctx context.Context, sessionID, callID, w
 	}
 
 	stream := &shellStreamWriter{daemon: d, sessionID: sessionID, callID: callID}
+	// Kill the whole process group on timeout/cancel; otherwise a background
+	// grandchild (e.g. `sleep`) keeps the pipe open and Run blocks past the
+	// deadline. WaitDelay bounds how long we wait for those pipes to drain.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		if kErr := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); kErr != nil && kErr != syscall.ESRCH {
+			return kErr
+		}
+		return nil
+	}
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Stdout = stream
 	cmd.Stderr = stream
 	cErr := cmd.Run()
