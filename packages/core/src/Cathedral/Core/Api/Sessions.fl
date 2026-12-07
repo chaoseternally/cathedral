@@ -281,7 +281,7 @@ let patch_session daemon request session_id =
 remove_session : Ffi.Daemon -> String ->{} Option Contract.HttpResponse
 let remove_session daemon session_id =
   let _ = Ffi.cancel_subagents daemon session_id
-  let _ = Ffi.cancel_turn daemon session_id true
+  let _ = Ffi.cancel_turn daemon session_id true false
   let _ = Ffi.delete_subagent_tasks daemon session_id
   let _ = Ffi.close_acp_session daemon session_id false
   match Ffi.delete_session daemon session_id with

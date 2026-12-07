@@ -423,7 +423,10 @@ foreign effect delete_subagent_tasks from "./ffi_sessions.go" "ffiDeleteSubagent
 cancel_subagents : Daemon -> String ->{} Result String Unit
 foreign effect cancel_subagents from "./ffi_sessions.go" "ffiCancelSubagents"
 
-cancel_turn : Daemon -> String -> Bool ->{} Bool
+/// Cancels the active turn. `wait` blocks for its persistence window; `steer`
+/// marks a cancellation caused by a new user message rather than the stop
+/// button, so the persisted reply carries no "[остановлено]" marker.
+cancel_turn : Daemon -> String -> Bool -> Bool ->{} Bool
 foreign effect cancel_turn from "./ffi_sessions.go" "ffiCancelTurn"
 
 insert_fork :
@@ -514,6 +517,11 @@ foreign effect end_turn from "./ffi_agent.go" "ffiEndTurn"
 
 turn_cancelled : Daemon -> String ->{} Bool
 foreign effect turn_cancelled from "./ffi_agent.go" "ffiTurnCancelled"
+
+/// True while the turn identified by its assistant message id was cancelled by
+/// a steering message, not by the stop button.
+turn_steered : Daemon -> String ->{} Bool
+foreign effect turn_steered from "./ffi_agent.go" "ffiTurnSteered"
 
 llm_step :
   Daemon ->

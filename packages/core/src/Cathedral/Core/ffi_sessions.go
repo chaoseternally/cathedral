@@ -346,10 +346,11 @@ func ffiCancelSubagents(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickr
 	return flickrt.Ok(flickrt.Unit)
 }
 
-// ffiCancelTurn cancels the active turn; wait asks for its persistence window.
-func ffiCancelTurn(_ *flickrt.Fiber, daemonVal, idVal, waitVal flickrt.Value) flickrt.Value {
+// ffiCancelTurn cancels the active turn; wait asks for its persistence window
+// and steer records that a new user message, not the stop button, caused it.
+func ffiCancelTurn(_ *flickrt.Fiber, daemonVal, idVal, waitVal, steerVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
-	turn, cancelled := d.cancelActiveTurn(flickrt.AsString(idVal))
+	turn, cancelled := d.cancelActiveTurn(flickrt.AsString(idVal), flickrt.AsBool(steerVal))
 	if cancelled && flickrt.AsBool(waitVal) && turn != nil {
 		select {
 		case <-turn.done:

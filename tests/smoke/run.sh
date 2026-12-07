@@ -924,8 +924,21 @@ ws.onmessage = async (ev) => {
       process.exit(1);
     }
     const contents = listed.messages.map((m) => m.content).join("\n");
-    if (!gotSteerCreated || !contents.includes("steer now") || !contents.includes("[остановлено")) {
+    if (!gotSteerCreated || !contents.includes("steer now")) {
       console.error("Steer message missing from history", { gotSteerCreated, contents });
+      process.exit(1);
+    }
+    // A steered-away reply stops at its partial output: the steering message
+    // right after it already says why, so it carries no "[остановлено]" marker.
+    if (res2.assistant_message.content.includes("[остановлено")) {
+      console.error("Steer left a cancel marker", res2.assistant_message.content);
+      process.exit(1);
+    }
+    // The interrupted reply stays above the steering message in the branch, so
+    // its thinking block renders before the message that interrupted it.
+    const order = listed.messages.map((m) => m.id);
+    if (order.indexOf(res2.assistant_message.id) > order.indexOf(res3.user_message.id)) {
+      console.error("Steer message came before the reply it interrupted", order);
       process.exit(1);
     }
     console.log("Turn cancel + on-the-fly steering ok");

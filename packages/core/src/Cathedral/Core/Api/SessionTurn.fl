@@ -389,6 +389,29 @@ let emit_turn_end env content cancelled acc =
       })
   ()
 
+cancelled_content : Bool -> AgentRun.Acc -> String
+let cancelled_content steered acc =
+  if steered then
+    acc.content
+  else if String.trim acc.content == "" then
+    "[остановлено пользователем]"
+  else
+    "\{acc.content}\n\n[остановлено]"
+
+/// Maps a finished turn onto the author, text and counters of the persisted
+/// message. A turn the user steered away from keeps its partial text and gains
+/// no marker: the steering message right after it already says why it stopped.
+outcome_bits : String -> Bool -> AgentRun.TurnOutcome -> (String, String, AgentRun.Acc)
+let outcome_bits provider steered outcome =
+  match outcome with
+  | AgentRun.Completed acc -> ("assistant", acc.content, acc)
+  | AgentRun.Cancelled acc -> ("assistant", cancelled_content steered acc, acc)
+  | AgentRun.Failed acc message -> (
+    "error",
+    "Ошибка провайдера (\{provider}): \{message}",
+    acc,
+  )
+
 finish_turn :
   TurnEnv ->
   String ->
@@ -396,21 +419,8 @@ finish_turn :
   AgentRun.TurnRun ->{Db.Db, Host.Clock, Hooks.HookRunner}
   Option Contract.HttpResponse
 let finish_turn env assistant_id user run =
-  let (author, content, acc) =
-    match run.outcome with
-    | AgentRun.Completed acc -> ("assistant", acc.content, acc)
-    | AgentRun.Cancelled acc -> (
-      "assistant",
-      if String.trim acc.content == "" then
-        "[остановлено пользователем]"
-      else "\{acc.content}\n\n[остановлено]",
-      acc,
-    )
-    | AgentRun.Failed acc message -> (
-      "error",
-      "Ошибка провайдера (\{env.provider}): \{message}",
-      acc,
-    )
+  let steered = Ffi.turn_steered env.daemon assistant_id
+  let (author, content, acc) = outcome_bits env.provider steered run.outcome
   let cancelled =
     match run.outcome with
     | AgentRun.Cancelled _ -> true
@@ -720,7 +730,7 @@ start_loaded :
   List Contract.Attachment ->{Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Contract.HttpResponse
 let start_loaded daemon session_id content parent_id attachments =
-  let _ = Ffi.cancel_turn daemon session_id true
+  let _ = Ffi.cancel_turn daemon session_id true true
   match Ffi.get_session daemon session_id with
   | Err _ -> Http.error_response 404 "session not found"
   | Ok session -> with_session daemon session content parent_id attachments

@@ -31,10 +31,13 @@ import (
 // ============================================================================
 
 type activeTurn struct {
-	id     string
-	ctx    context.Context
+	id string
+	ctx context.Context
 	cancel context.CancelFunc
 	done   chan struct{}
+	// steered marks a cancellation the user caused by sending a new message
+	// instead of pressing stop, so the persisted reply carries no marker.
+	steered bool
 }
 
 type subagentContextKey struct{}
@@ -98,9 +101,12 @@ type cathedralDaemon struct {
 	plugins          *pluginPool
 }
 
-func (d *cathedralDaemon) cancelActiveTurn(sessionID string) (*activeTurn, bool) {
+func (d *cathedralDaemon) cancelActiveTurn(sessionID string, steer bool) (*activeTurn, bool) {
 	d.turnsMu.Lock()
 	turn, ok := d.activeTurns[sessionID]
+	if ok && turn != nil {
+		turn.steered = steer
+	}
 	d.turnsMu.Unlock()
 	if !ok || turn == nil {
 		return nil, false

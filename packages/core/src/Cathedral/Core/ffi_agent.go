@@ -145,6 +145,19 @@ func ffiTurnCancelled(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value) fli
 	return turn != nil && turn.ctx != nil && turn.ctx.Err() != nil
 }
 
+// ffiTurnSteered reports whether the turn that produced assistantID was
+// cancelled because the user steered a new message in, rather than by the stop
+// button. It is keyed by the turn's own message so a newer turn on the same
+// session cannot answer for it.
+func ffiTurnSteered(_ *flickrt.Fiber, daemonVal, messageVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	d.turnsMu.Lock()
+	turn := d.activeTurnsByID[flickrt.AsString(messageVal)]
+	steered := turn != nil && turn.steered
+	d.turnsMu.Unlock()
+	return steered
+}
+
 func ffiLLMStep(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal, providerVal, modelVal, thinkingVal, systemVal, toolsVal, historyVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	sessionID := flickrt.AsString(sessionVal)

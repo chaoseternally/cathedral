@@ -71,5 +71,5 @@ let handle_cancel daemon request session_id =
     Http.json_response
       200
       CancelBody.schema
-      ({ session_id = session_id; cancelled = Ffi.cancel_turn daemon session_id false })
+      ({ session_id = session_id; cancelled = Ffi.cancel_turn daemon session_id false false })
   | _ -> Http.method_not_allowed

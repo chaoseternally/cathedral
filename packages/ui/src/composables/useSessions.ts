@@ -11,6 +11,7 @@ import {
 } from '../approvals';
 import type { ApprovalEntry } from '../approvals';
 import { api } from '../api';
+import { insertMessageByParent } from '../chatTimeline';
 import { errorMessage } from '../lib/errors';
 import type { TabItem } from '../layout';
 import type {
@@ -93,9 +94,12 @@ export function useSessions(deps: SessionsDeps) {
       message.author === 'user'
         ? next.findIndex((item) => item.id.startsWith('tmp_') && item.content === message.content)
         : -1;
-    if (optimistic >= 0) next.splice(optimistic, 1, message);
-    else next.push(message);
-    setMessages(sessionId, next);
+    if (optimistic >= 0) {
+      next.splice(optimistic, 1, message);
+      setMessages(sessionId, next);
+      return;
+    }
+    setMessages(sessionId, insertMessageByParent(next, message));
   }
 
   function setStream(sessionId: string, state: StreamState) {

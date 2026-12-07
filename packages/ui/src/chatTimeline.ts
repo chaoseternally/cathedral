@@ -22,6 +22,25 @@ export function isApprovalLiveInFeed(entry: ApprovalEntry): boolean {
   return LIVE_FEED_PHASES.has(entry.phase);
 }
 
+/**
+ * Puts a message that arrived over the socket at its place in the branch,
+ * directly after the message it answers. A reply the user steered away from can
+ * land once its steering bubble already shows, and its thinking belongs above
+ * that bubble, not below it.
+ */
+export function insertMessageByParent(
+  messages: readonly MessageNode[],
+  message: MessageNode,
+): MessageNode[] {
+  const next = [...messages];
+  const parent = message.parent_id
+    ? next.findIndex((item) => item.id === message.parent_id)
+    : -1;
+  if (parent >= 0 && parent < next.length - 1) next.splice(parent + 1, 0, message);
+  else next.push(message);
+  return next;
+}
+
 function timestampMs(iso: string | undefined): number {
   if (!iso) return Number.POSITIVE_INFINITY;
   const parsed = Date.parse(iso);

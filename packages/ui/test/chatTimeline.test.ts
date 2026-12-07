@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ApprovalEntry } from '../src/approvals.ts';
-import { buildChatTimeline, isApprovalLiveInFeed } from '../src/chatTimeline.ts';
+import {
+  buildChatTimeline,
+  insertMessageByParent,
+  isApprovalLiveInFeed,
+} from '../src/chatTimeline.ts';
 import type { MessageNode } from '../src/types.ts';
 
 function msg(id: string, author: 'user' | 'assistant', created_at: string): MessageNode {
@@ -38,6 +42,39 @@ test('settled approvals do not pile up in the chat feed', () => {
   assert.equal(isApprovalLiveInFeed(apr('a7', 'expired', '2026-12-07T13:20:06Z')), false);
   assert.equal(isApprovalLiveInFeed(apr('a8', 'cancelled', '2026-12-07T13:20:07Z')), false);
   assert.equal(isApprovalLiveInFeed(apr('a9', 'failed', '2026-12-07T13:20:08Z')), false);
+});
+
+test('insertMessageByParent keeps a steered-away reply above the steering bubble', () => {
+  const user: MessageNode = { ...msg('u1', 'user', '2026-12-07T13:20:00Z') };
+  const steer: MessageNode = {
+    ...msg('tmp_1', 'user', '2026-12-07T13:20:05Z'),
+    content: 'steer now',
+  };
+  const interrupted: MessageNode = {
+    ...msg('a1', 'assistant', '2026-12-07T13:20:09Z'),
+    parent_id: 'u1',
+    thinking: 'partial thought',
+  };
+
+  const next = insertMessageByParent([user, steer], interrupted);
+  assert.deepEqual(
+    next.map((m) => m.id),
+    ['u1', 'a1', 'tmp_1'],
+  );
+
+  // A normal reply whose parent is the last message still lands at the end.
+  const appended = insertMessageByParent([user], { ...interrupted, parent_id: 'u1' });
+  assert.deepEqual(
+    appended.map((m) => m.id),
+    ['u1', 'a1'],
+  );
+
+  // An unknown parent never reorders the feed.
+  const unknown = insertMessageByParent([user, steer], { ...interrupted, parent_id: 'missing' });
+  assert.deepEqual(
+    unknown.map((m) => m.id),
+    ['u1', 'tmp_1', 'a1'],
+  );
 });
 
 test('buildChatTimeline interleaves live approvals chronologically and keeps newer ones trailing', () => {
