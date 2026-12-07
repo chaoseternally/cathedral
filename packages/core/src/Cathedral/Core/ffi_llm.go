@@ -276,11 +276,16 @@ func builtInOpenAITools() []map[string]any {
 			"type": "function",
 			"function": map[string]any{
 				"name":        "grep",
-				"description": "Search for a literal substring across workspace text files.",
+				"description": "Search workspace text files for a literal substring or regular expression. Optional glob/path filters narrow the search; binary files are skipped and text files of any size are scanned.",
 				"parameters": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"query": map[string]any{"type": "string", "description": "Substring to search for."},
+						"query":       map[string]any{"type": "string", "description": "Substring (or regex, when regex=true) to search for."},
+						"regex":       map[string]any{"type": "boolean", "description": "Treat query as a Go regular expression (default false)."},
+						"ignore_case": map[string]any{"type": "boolean", "description": "Case-insensitive matching (default false)."},
+						"glob":        map[string]any{"type": "string", "description": "Only search files matching this workspace-relative glob (default '**/*', e.g. 'packages/ui/**/*.ts')."},
+						"path":        map[string]any{"type": "string", "description": "Restrict the search to this file or directory (workspace-relative)."},
+						"max_results": map[string]any{"type": "integer", "description": "Maximum number of matching lines to return (default 200, max 2000)."},
 					},
 					"required": []string{"query"},
 				},
@@ -290,11 +295,12 @@ func builtInOpenAITools() []map[string]any {
 			"type": "function",
 			"function": map[string]any{
 				"name":        "shell",
-				"description": "Run a shell command in the workspace (guarded by policy/approval and bwrap sandbox).",
+				"description": "Run a shell command in the workspace (guarded by policy/approval and bwrap sandbox). Output streams live and the command is killed after the timeout.",
 				"parameters": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"command": map[string]any{"type": "string", "description": "Bash command to execute."},
+						"timeout": map[string]any{"type": "integer", "description": "Seconds before the command is killed (default 300; pass 0 to disable)."},
 					},
 					"required": []string{"command"},
 				},

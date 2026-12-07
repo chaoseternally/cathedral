@@ -318,6 +318,7 @@ export interface WsEvent {
     | 'approval_requested'
     | 'approval_resolved'
     | 'tool_started'
+    | 'tool_output'
     | 'tool_finished'
     | 'job_updated'
     | 'context_compact_started'
@@ -350,6 +351,7 @@ export interface WsEvent {
   detail?: string;
   status?: string;
   output?: string;
+  chunk?: string;
   arguments?: string;
   duration_ms?: number;
   plugin_id?: string;

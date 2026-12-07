@@ -107,6 +107,23 @@ export function useLiveFeed(deps: LiveFeedDeps) {
     }));
   }
 
+  function onToolOutput(ev: WsEvent) {
+    if (!ev.session_id || !ev.chunk) return;
+    updateStream(ev.session_id, (current) => {
+      const tools = [...(current.tools || [])];
+      const matchIdx = tools.findIndex(
+        (tool) =>
+          (ev.call_id && tool.call_id === ev.call_id) ||
+          (!ev.call_id && tool.tool === ev.tool && tool.status === 'running'),
+      );
+      if (matchIdx < 0) return current;
+      const previous = tools[matchIdx];
+      const updated = { ...previous, output: (previous.output || '') + ev.chunk };
+      tools[matchIdx] = updated;
+      return { ...current, tools, parts: upsertToolPart(current.parts || [], updated) };
+    });
+  }
+
   function onToolFinished(ev: WsEvent) {
     if (!ev.session_id || !ev.tool) return;
     if (pending.has(ev.session_id)) flushStreams();
@@ -151,6 +168,8 @@ export function useLiveFeed(deps: LiveFeedDeps) {
     } else if (ev.type === 'tool_started') {
       onToolStarted(ev);
       deps.setApprovalEntries(markToolStarted(deps.approvals.value, ev));
+    } else if (ev.type === 'tool_output') {
+      onToolOutput(ev);
     } else if (ev.type === 'tool_finished') {
       onToolFinished(ev);
       deps.setApprovalEntries(markToolFinished(deps.approvals.value, ev));

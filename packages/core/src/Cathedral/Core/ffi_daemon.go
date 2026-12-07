@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -549,6 +551,277 @@ func editFileSnippet(absPath, relPath, oldText, newText string, replaceAll bool)
 	return fmt.Sprintf("edited %s (%s)\n%s", relPath, label, formatEditSnippet(oldText, newText)), nil
 }
 
+// ----------------------------------------------------------------------------
+// grep: literal or regex search with path/glob filters. Files are streamed
+// line-by-line so size no longer hides matches from the agent.
+// ----------------------------------------------------------------------------
+
+func buildLineMatcher(query string, useRegex, ignoreCase bool) (func(string) bool, error) {
+	if useRegex {
+		expr := query
+		if ignoreCase {
+			expr = "(?i)" + expr
+		}
+		re, err := regexp.Compile(expr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid regex: %w", err)
+		}
+		return re.MatchString, nil
+	}
+	if ignoreCase {
+		needle := strings.ToLower(query)
+		return func(line string) bool { return strings.Contains(strings.ToLower(line), needle) }, nil
+	}
+	return func(line string) bool { return strings.Contains(line, query) }, nil
+}
+
+func skipGrepDir(name string) bool {
+	switch name {
+	case ".git", "node_modules", ".flick", "dist", "build", "target", ".venv", "__pycache__":
+		return true
+	}
+	return false
+}
+
+func (d *cathedralDaemon) grepWorkspace(ctx context.Context, wsRoot string, args map[string]string) (string, error) {
+	query := args["query"]
+	if query == "" {
+		return "", errors.New("query is required")
+	}
+	useRegex := parseBoolArg(args["regex"])
+	ignoreCase := parseBoolArg(args["ignore_case"])
+	matcher, mErr := buildLineMatcher(query, useRegex, ignoreCase)
+	if mErr != nil {
+		return "", mErr
+	}
+	globPat := firstNonEmpty(args["glob"], args["pattern"], "**/*")
+	maxHits := parsePositiveInt(args["max_results"], 200, 2000)
+
+	root := wsRoot
+	if p := strings.TrimSpace(args["path"]); p != "" {
+		rp, pErr := resolveSafePathIn(wsRoot, p)
+		if pErr != nil {
+			return "", pErr
+		}
+		root = rp
+	}
+
+	hits := make([]string, 0, 64)
+	stopped := false
+	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, wErr error) error {
+		if stopped {
+			return filepath.SkipAll
+		}
+		if ctx != nil {
+			select {
+			case <-ctx.Done():
+				stopped = true
+				return filepath.SkipAll
+			default:
+			}
+		}
+		if wErr != nil {
+			return nil
+		}
+		if entry.IsDir() {
+			if skipGrepDir(entry.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, rErr := filepath.Rel(wsRoot, path)
+		if rErr != nil {
+			rel = path
+		}
+		rel = filepath.ToSlash(rel)
+		if ok, _ := doublestar.PathMatch(globPat, rel); !ok {
+			return nil
+		}
+		return grepTextFile(path, rel, matcher, maxHits, &hits, &stopped)
+	})
+	return strings.Join(hits, "\n"), nil
+}
+
+// grepTextFile streams one file line-by-line; returning filepath.SkipAll when
+// the hit budget is exhausted stops the whole walk early.
+func grepTextFile(path, rel string, matcher func(string) bool, maxHits int, hits *[]string, stopped *bool) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	head := make([]byte, 8192)
+	n, _ := f.Read(head)
+	if n > 0 && isBinaryBytes(head[:n]) {
+		return nil
+	}
+	if _, sErr := f.Seek(0, io.SeekStart); sErr != nil {
+		return nil
+	}
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	lineNo := 0
+	for scanner.Scan() {
+		lineNo++
+		line := scanner.Text()
+		if !matcher(line) {
+			continue
+		}
+		*hits = append(*hits, fmt.Sprintf("%s:%d:%s", rel, lineNo, strings.TrimSpace(line)))
+		if len(*hits) >= maxHits {
+			*stopped = true
+			return filepath.SkipAll
+		}
+	}
+	return nil
+}
+
+// ----------------------------------------------------------------------------
+// shell: stream stdout/stderr live over the WS hub and enforce a per-command
+// timeout so long builds cannot make a turn look hung forever.
+// ----------------------------------------------------------------------------
+
+const (
+	defaultShellTimeoutSeconds = 300
+	maxShellStreamBytes        = 8 * 1024 * 1024
+	shellStreamFlushInterval   = 100 * time.Millisecond
+	shellStreamFlushBytes      = 16 * 1024
+)
+
+// shellStreamWriter buffers combined stdout/stderr, broadcasts chunks as they
+// arrive (throttled) and caps the retained output to avoid unbounded memory.
+type shellStreamWriter struct {
+	daemon    *cathedralDaemon
+	sessionID string
+	callID    string
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	pending   []byte
+	last      time.Time
+	dropped   bool
+}
+
+func (w *shellStreamWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	remaining := maxShellStreamBytes - w.buf.Len()
+	if remaining > 0 {
+		if len(p) <= remaining {
+			w.buf.Write(p)
+		} else {
+			w.buf.Write(p[:remaining])
+			w.dropped = true
+		}
+	} else if len(p) > 0 {
+		w.dropped = true
+	}
+	w.pending = append(w.pending, p...)
+	var chunk string
+	if len(w.pending) >= shellStreamFlushBytes || time.Since(w.last) >= shellStreamFlushInterval {
+		chunk = string(w.pending)
+		w.pending = w.pending[:0]
+		w.last = time.Now()
+	}
+	w.mu.Unlock()
+	w.broadcast(chunk)
+	return len(p), nil
+}
+
+// flush delivers any throttled tail so the UI sees the final output promptly.
+func (w *shellStreamWriter) flush() {
+	w.mu.Lock()
+	var chunk string
+	if len(w.pending) > 0 {
+		chunk = string(w.pending)
+		w.pending = w.pending[:0]
+	}
+	w.mu.Unlock()
+	w.broadcast(chunk)
+}
+
+func (w *shellStreamWriter) broadcast(chunk string) {
+	if chunk == "" || w.daemon == nil || w.daemon.hub == nil {
+		return
+	}
+	w.daemon.hub.broadcast(map[string]any{
+		"type": "tool_output", "session_id": w.sessionID, "call_id": w.callID, "tool": "shell", "chunk": chunk,
+	})
+}
+
+func (w *shellStreamWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s := w.buf.String()
+	if w.dropped {
+		s += fmt.Sprintf("\n[output truncated at %d bytes]", maxShellStreamBytes)
+	}
+	return s
+}
+
+func shellTimeoutSeconds(raw string) int {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return defaultShellTimeoutSeconds
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return defaultShellTimeoutSeconds
+	}
+	if n < 0 {
+		return defaultShellTimeoutSeconds
+	}
+	return n // 0 disables the timeout
+}
+
+func (d *cathedralDaemon) runShellTool(ctx context.Context, sessionID, callID, wsRoot string, args map[string]string) (string, error) {
+	cmdStr := args["command"]
+	if strings.TrimSpace(cmdStr) == "" {
+		return "", errors.New("command is required")
+	}
+	timeout := shellTimeoutSeconds(args["timeout"])
+	runCtx := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+		defer cancel()
+	}
+
+	pol := d.activePolicyProfile()
+	var cmd *exec.Cmd
+	if bwrapBin, bErr := exec.LookPath("bwrap"); bErr == nil && pol.UseBwrap && args["no_bwrap"] != "1" {
+		bwrapArgs := []string{"--ro-bind", "/", "/"}
+		if pol.FsWrite != "deny" {
+			bwrapArgs = append(bwrapArgs, "--bind", wsRoot, wsRoot)
+		} else if pol.FsRead != "deny" {
+			bwrapArgs = append(bwrapArgs, "--ro-bind", wsRoot, wsRoot)
+		}
+		bwrapArgs = append(bwrapArgs,
+			"--dev", "/dev",
+			"--tmpfs", "/tmp",
+			"--chdir", wsRoot,
+			"bash", "-c", cmdStr,
+		)
+		cmd = exec.CommandContext(runCtx, bwrapBin, bwrapArgs...)
+	} else {
+		cmd = exec.CommandContext(runCtx, "bash", "-c", cmdStr)
+		cmd.Dir = wsRoot
+	}
+
+	stream := &shellStreamWriter{daemon: d, sessionID: sessionID, callID: callID}
+	cmd.Stdout = stream
+	cmd.Stderr = stream
+	cErr := cmd.Run()
+	stream.flush()
+	out := stream.String()
+
+	if runCtx.Err() == context.DeadlineExceeded {
+		return out, fmt.Errorf("command timed out after %ds\n%s", timeout, out)
+	}
+	if cErr != nil {
+		return out, fmt.Errorf("%w\n%s", cErr, out)
+	}
+	return out, nil
+}
+
 func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID, name string, args map[string]string, effect, detail string) (string, error) {
 	started := time.Now()
 	argsJSON := toolArgsJSON(args)
@@ -628,65 +901,10 @@ func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID,
 		out = strings.Join(matches, "\n")
 
 	case "grep":
-		q := args["query"]
-		if q == "" {
-			err = errors.New("query is required")
-		} else {
-			hits := []string{}
-			_ = filepath.WalkDir(wsRoot, func(path string, entry os.DirEntry, wErr error) error {
-				if wErr != nil {
-					return nil
-				}
-				n := entry.Name()
-				if entry.IsDir() && (n == ".git" || n == "node_modules" || n == ".flick" || n == "dist") {
-					return filepath.SkipDir
-				}
-				if !entry.IsDir() {
-					b, rErr := os.ReadFile(path)
-					if rErr == nil && len(b) < 256*1024 && !isBinaryBytes(b) {
-						rel, _ := filepath.Rel(wsRoot, path)
-						for idx, line := range strings.Split(string(b), "\n") {
-							if strings.Contains(line, q) {
-								hits = append(hits, fmt.Sprintf("%s:%d:%s", rel, idx+1, strings.TrimSpace(line)))
-								if len(hits) >= 100 {
-									return filepath.SkipAll
-								}
-							}
-						}
-					}
-				}
-				return nil
-			})
-			out = strings.Join(hits, "\n")
-		}
+		out, err = d.grepWorkspace(ctx, wsRoot, args)
 
 	case "shell":
-		cmdStr := args["command"]
-		pol := d.activePolicyProfile()
-		var cmd *exec.Cmd
-		if bwrapBin, bErr := exec.LookPath("bwrap"); bErr == nil && pol.UseBwrap && args["no_bwrap"] != "1" {
-			bwrapArgs := []string{"--ro-bind", "/", "/"}
-			if pol.FsWrite != "deny" {
-				bwrapArgs = append(bwrapArgs, "--bind", wsRoot, wsRoot)
-			} else if pol.FsRead != "deny" {
-				bwrapArgs = append(bwrapArgs, "--ro-bind", wsRoot, wsRoot)
-			}
-			bwrapArgs = append(bwrapArgs,
-				"--dev", "/dev",
-				"--tmpfs", "/tmp",
-				"--chdir", wsRoot,
-				"bash", "-c", cmdStr,
-			)
-			cmd = exec.CommandContext(ctx, bwrapBin, bwrapArgs...)
-		} else {
-			cmd = exec.CommandContext(ctx, "bash", "-c", cmdStr)
-			cmd.Dir = wsRoot
-		}
-		rawOut, cErr := cmd.CombinedOutput()
-		out = string(rawOut)
-		if cErr != nil {
-			err = fmt.Errorf("%w\n%s", cErr, out)
-		}
+		out, err = d.runShellTool(ctx, sessionID, callID, wsRoot, args)
 
 	case "web_fetch":
 		req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, args["url"], nil)
