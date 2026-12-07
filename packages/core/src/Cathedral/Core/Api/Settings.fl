@@ -1,5 +1,5 @@
 /// /api/settings/default-model: HTTP shape only; the rule lives in Cathedral.Core.Router.
-module Cathedral.Core.Api.Settings exposing (handle, handle_setting)
+module Cathedral.Core.Api.Settings exposing (handle, handle_policy, handle_setting)
 
 import Schema
 import Cathedral.Contract as Contract
@@ -112,4 +112,17 @@ let handle_setting daemon request =
         | Ok _ ->
           let _ = Ffi.invalidate_model_cache daemon
           Http.json_response 200 SavedBody.schema ({ saved = key })
+  | _ -> Http.method_not_allowed
+
+handle_policy : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
+let handle_policy _daemon request =
+  match request.method with
+  | "GET" -> Http.json_response 200 Contract.PolicyProfile.schema (SettingsStore.policy_profile ())
+  | "POST" ->
+    match Http.decode Contract.PolicyProfile.schema request.body with
+    | None -> Http.error_response 400 "invalid policy profile json"
+    | Some profile ->
+      match SettingsStore.save_policy_profile profile with
+      | Err message -> Http.error_response 500 message
+      | Ok _ -> Http.json_response 200 Contract.PolicyProfile.schema profile
   | _ -> Http.method_not_allowed

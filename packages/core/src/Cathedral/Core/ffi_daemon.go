@@ -204,8 +204,41 @@ func (d *cathedralDaemon) awaitApproval(ctx context.Context, ap *pendingApproval
 	}
 }
 
-func (d *cathedralDaemon) enforcePolicy(ctx context.Context, sessionID, tool, effect, detail string) error {
+func (d *cathedralDaemon) activePolicyProfile() policyProfile {
 	pol := defaultPolicyProfile()
+	settings, err := d.store.getSettings()
+	if err != nil {
+		return pol
+	}
+	raw := strings.TrimSpace(settings["policy_profile"])
+	if raw == "" {
+		return pol
+	}
+	var parsed policyProfile
+	if json.Unmarshal([]byte(raw), &parsed) != nil {
+		return pol
+	}
+	validLevel := func(v, fallback string) string {
+		switch v {
+		case "allow", "ask", "deny":
+			return v
+		default:
+			return fallback
+		}
+	}
+	return policyProfile{
+		FsRead:   validLevel(parsed.FsRead, pol.FsRead),
+		FsWrite:  validLevel(parsed.FsWrite, pol.FsWrite),
+		Shell:    validLevel(parsed.Shell, pol.Shell),
+		Net:      validLevel(parsed.Net, pol.Net),
+		Mcp:      validLevel(parsed.Mcp, pol.Mcp),
+		Subagent: validLevel(parsed.Subagent, pol.Subagent),
+		UseBwrap: parsed.UseBwrap,
+	}
+}
+
+func (d *cathedralDaemon) enforcePolicy(ctx context.Context, sessionID, tool, effect, detail string) error {
+	pol := d.activePolicyProfile()
 	rule := "deny"
 	switch effect {
 	case "fs_read":
@@ -441,16 +474,22 @@ func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID,
 
 	case "shell":
 		cmdStr := args["command"]
+		pol := d.activePolicyProfile()
 		var cmd *exec.Cmd
-		if bwrapBin, bErr := exec.LookPath("bwrap"); bErr == nil && args["no_bwrap"] != "1" {
-			cmd = exec.CommandContext(ctx, bwrapBin,
-				"--ro-bind", "/", "/",
-				"--bind", d.workspaceDir, d.workspaceDir,
+		if bwrapBin, bErr := exec.LookPath("bwrap"); bErr == nil && pol.UseBwrap && args["no_bwrap"] != "1" {
+			bwrapArgs := []string{"--ro-bind", "/", "/"}
+			if pol.FsWrite != "deny" {
+				bwrapArgs = append(bwrapArgs, "--bind", d.workspaceDir, d.workspaceDir)
+			} else if pol.FsRead != "deny" {
+				bwrapArgs = append(bwrapArgs, "--ro-bind", d.workspaceDir, d.workspaceDir)
+			}
+			bwrapArgs = append(bwrapArgs,
 				"--dev", "/dev",
 				"--tmpfs", "/tmp",
 				"--chdir", d.workspaceDir,
 				"bash", "-c", cmdStr,
 			)
+			cmd = exec.CommandContext(ctx, bwrapBin, bwrapArgs...)
 		} else {
 			cmd = exec.CommandContext(ctx, "bash", "-c", cmdStr)
 			cmd.Dir = d.workspaceDir

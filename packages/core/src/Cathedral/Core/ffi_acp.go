@@ -806,6 +806,23 @@ func pickACPPermissionOption(options []any, allowed bool) string {
 	return ""
 }
 
+func acpPolicyRule(pol policyProfile, toolName string) string {
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "read", "search", "grep", "glob", "list":
+		return pol.FsRead
+	case "edit", "write", "delete", "move", "fs_write":
+		return pol.FsWrite
+	case "execute", "shell", "bash", "terminal", "command":
+		return pol.Shell
+	case "fetch", "web", "web_fetch", "net":
+		return pol.Net
+	case "mcp":
+		return pol.Mcp
+	default:
+		return pol.Shell
+	}
+}
+
 func (d *cathedralDaemon) handleACPAgentRequest(ctx context.Context, s *agyACPSession, sessionID string, msg agyRPCMessage) {
 	if msg.Method != "session/request_permission" {
 		_ = s.writeRPC(map[string]any{
@@ -839,7 +856,17 @@ func (d *cathedralDaemon) handleACPAgentRequest(ctx context.Context, s *agyACPSe
 		// Ephemeral calls (e.g. compaction) have no interactive UI session.
 		outcome = map[string]any{"outcome": "cancelled"}
 	} else {
-		allowed, err := d.requestACPPermission(ctx, sessionID, toolName, effect, detail)
+		rule := acpPolicyRule(d.activePolicyProfile(), toolName)
+		var allowed bool
+		var err error
+		switch rule {
+		case "allow":
+			allowed = true
+		case "deny":
+			allowed = false
+		default:
+			allowed, err = d.requestACPPermission(ctx, sessionID, toolName, effect, detail)
+		}
 		if err != nil {
 			outcome = map[string]any{"outcome": "cancelled"}
 		} else if optID := pickACPPermissionOption(options, allowed); optID != "" {

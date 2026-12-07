@@ -22,6 +22,7 @@ import Cathedral.Core.AgentLoop as AgentLoop
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Settings as SettingsStore
 import Cathedral.Core.HooksRuntime as HookRuntime
 import Cathedral.Core.Http as Http
 import Cathedral.Core.JsonObject as JsonObject
@@ -255,21 +256,19 @@ let dispatch_tool run =
       | None -> ""
     deny_hooked run "denied by policy (\{Policy.effect_name run.effect})\{reason}: \{run.detail}"
 
-baseline_decision : Option Contract.EffectKind -> Option Contract.EffectKind -> Policy.Decision
-let baseline_decision builtin plugin =
-  match builtin with
-  | Some effect ->
-    let base = Policy.decide_tool ({ effect = effect; override = None; is_subagent = false })
-    match plugin with
-    | Some other ->
-      PluginPolicy.strictest
-        base
-        (Policy.decide_tool ({ effect = other; override = None; is_subagent = false }))
-    | None -> base
-  | None ->
-    match plugin with
-    | Some effect -> Policy.decide_tool ({ effect = effect; override = None; is_subagent = false })
-    | None -> Policy.Allowed
+baseline_decision :
+  Contract.PolicyProfile ->
+  Option Contract.EffectKind ->
+  Option Contract.EffectKind ->
+  Policy.Decision
+let baseline_decision profile builtin plugin =
+  let decide effect =
+    Policy.decide_tool_with profile ({ effect = effect; override = None; is_subagent = false })
+  match (builtin, plugin) with
+  | (Some effect, Some other) -> PluginPolicy.strictest (decide effect) (decide other)
+  | (Some effect, None) -> decide effect
+  | (None, Some effect) -> decide effect
+  | (None, None) -> Policy.Allowed
 
 run_one :
   RunInput ->
@@ -290,7 +289,8 @@ let run_one input call_id tool arguments args =
     match plugin_effect with
     | Some effect -> Some effect
     | None -> builtin_effect
-  let baseline = baseline_decision builtin_effect plugin_effect
+  let profile = SettingsStore.policy_profile ()
+  let baseline = baseline_decision profile builtin_effect plugin_effect
   match chosen_effect with
   | None ->
     let detail = Policy.tool_detail tool args

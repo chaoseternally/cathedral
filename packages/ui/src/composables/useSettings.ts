@@ -11,6 +11,7 @@ import type {
   HookRule,
   McpServer,
   ModelInfo,
+  PolicyProfile,
   ProviderStatus,
   Role,
   SkillMeta,
@@ -19,6 +20,7 @@ import type {
 export type SettingsTab =
   | 'providers'
   | 'chat'
+  | 'policy'
   | 'roles'
   | 'context'
   | 'sync'
@@ -135,9 +137,22 @@ export function useSettings(deps: SettingsDeps) {
   const compactReserve = ref<number | string>(1024);
   const compactStatus = ref('');
 
+  const policyProfile = ref<PolicyProfile>({
+    fs_read: 'allow',
+    fs_write: 'ask',
+    shell: 'ask',
+    net: 'deny',
+    mcp: 'ask',
+    subagent: 'allow',
+    use_bwrap: true,
+  });
+  const policySaving = ref(false);
+  const policyStatus = ref('');
+
   let rolesLoaded = false;
   let skillsLoaded = false;
   let compactionLoaded = false;
+  let policyLoaded = false;
   let cronsLoaded = false;
   let hooksLoaded = false;
   let roleDefaultsApplied = false;
@@ -332,6 +347,7 @@ export function useSettings(deps: SettingsDeps) {
   function ensureSettingsTab(tab: SettingsTab) {
     settingsTab.value = tab;
     if (tab === 'roles') void loadRoles();
+    else if (tab === 'policy') void loadPolicyProfile();
     else if (tab === 'hooks') void loadHooks();
     else if (tab === 'skills') void loadSkills();
     else if (tab === 'context') void loadCompaction();
@@ -347,6 +363,32 @@ export function useSettings(deps: SettingsDeps) {
 
   function closeSettings() {
     settingsOpen.value = false;
+  }
+
+  async function loadPolicyProfile(force = false) {
+    if (policyLoaded && !force) return;
+    try {
+      policyProfile.value = await api.policyProfile();
+      policyLoaded = true;
+    } catch {
+      // keep current defaults if daemon unavailable
+    }
+  }
+
+  async function savePolicyProfile(next?: PolicyProfile) {
+    const payload = next ? { ...next } : { ...policyProfile.value };
+    policyProfile.value = payload;
+    policySaving.value = true;
+    policyStatus.value = '';
+    try {
+      policyProfile.value = await api.savePolicyProfile(payload);
+      policyLoaded = true;
+      policyStatus.value = 'Сохранено — действует сразу для новых действий';
+    } catch (err) {
+      policyStatus.value = 'Ошибка: ' + errorMessage(err);
+    } finally {
+      policySaving.value = false;
+    }
   }
 
   function applyCompactionConfig(cfg: CompactionConfig) {
@@ -618,6 +660,9 @@ export function useSettings(deps: SettingsDeps) {
     compactKeep,
     compactReserve,
     compactStatus,
+    policyProfile,
+    policySaving,
+    policyStatus,
     defaultModelOptions,
     roleProviderOptions,
     roleModelOptions,
@@ -628,6 +673,8 @@ export function useSettings(deps: SettingsDeps) {
     loadRoles,
     loadSkills,
     loadCompaction,
+    loadPolicyProfile,
+    savePolicyProfile,
     loadCrons,
     loadHooks,
     refreshHookLogs,

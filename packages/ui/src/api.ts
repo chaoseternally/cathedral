@@ -17,6 +17,7 @@ import type {
   PendingApproval,
   PluginInfo,
   PluginPortConflict,
+  PolicyProfile,
   Project,
   PromptTemplate,
   ProviderStatus,
@@ -60,6 +61,12 @@ export const api = {
     jsonFetch<{ provider: string; model: string }>('/api/settings/default-model', {
       method: 'POST',
       body: JSON.stringify({ provider, model }),
+    }),
+  policyProfile: () => jsonFetch<PolicyProfile>('/api/settings/policy'),
+  savePolicyProfile: (profile: PolicyProfile) =>
+    jsonFetch<PolicyProfile>('/api/settings/policy', {
+      method: 'POST',
+      body: JSON.stringify(profile),
     }),
   terminalConfig: () => jsonFetch<TerminalConfigPayload>('/api/settings/terminal-config'),
   saveTerminalConfig: (config: string) =>

@@ -130,6 +130,40 @@ suite "Cathedral.Core.Policy" {
     expect (Policy.decide query) |> to.equal "deny"
   }
 
+  test "decide_tool_with honors yolo and read-only profiles" {
+    let yolo : Contract.PolicyProfile = {
+      fs_read = Contract.Allow
+      fs_write = Contract.Allow
+      shell = Contract.Allow
+      net = Contract.Allow
+      mcp = Contract.Allow
+      subagent = Contract.Allow
+      use_bwrap = true
+    }
+    let readonly : Contract.PolicyProfile = {
+      fs_read = Contract.Allow
+      fs_write = Contract.Deny
+      shell = Contract.Deny
+      net = Contract.Deny
+      mcp = Contract.Deny
+      subagent = Contract.Allow
+      use_bwrap = true
+    }
+    let shell_query : Policy.Query = {
+      effect = Contract.Shell
+      override = None
+      is_subagent = false
+    }
+    let nested_subagent : Policy.Query = {
+      effect = Contract.Subagent
+      override = None
+      is_subagent = true
+    }
+    expect (Policy.decide_tool_with yolo shell_query) |> to.equal Policy.Allowed
+    expect (Policy.decide_tool_with readonly shell_query) |> to.equal Policy.Denied
+    expect (Policy.decide_tool_with yolo nested_subagent) |> to.equal Policy.Denied
+  }
+
   test "tool_effect maps every built-in tool" {
     let effects =
       List.map Policy.tool_effect [

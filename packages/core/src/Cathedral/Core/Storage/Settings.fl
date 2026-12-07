@@ -1,9 +1,20 @@
 /// Settings rows. Secret keys (see `Config.is_secret_key`) are sealed with
 /// `SecretBox` before they reach SQLite, and the terminal profile keeps its
 /// dedicated endpoint out of the bulk list.
-module Cathedral.Core.Storage.Settings exposing (get, get_option, set, delete, list_all)
+module Cathedral.Core.Storage.Settings exposing (
+  get,
+  get_option,
+  get_plain,
+  set,
+  delete,
+  list_all,
+  policy_profile,
+  save_policy_profile,
+)
 
+import Cathedral.Contract as Contract
 import Cathedral.Core.Config as Config
+import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Db as Db
 
 secret_value : String -> String ->{Db.SecretBox} Result String String
@@ -25,6 +36,26 @@ let get key =
 /// and an absent row both mean "not configured".
 get_option : String ->{Db.Db, Db.SecretBox} Option String
 let get_option key = get key |> Result.to_option |> Option.flatten
+
+/// Reads a plain (non-secret) setting without requiring `SecretBox`.
+get_plain : String ->{Db.Db} Option String
+let get_plain key =
+  match Db.Db.query "SELECT value FROM settings WHERE key = ?" [Db.SqlText key] with
+  | Err _ -> None
+  | Ok rows -> List.head rows.rows |> Option.map (Db.cell 0)
+
+/// Reads the user's configured policy profile, falling back to `default_policy`.
+policy_profile : Unit ->{Db.Db} Contract.PolicyProfile
+let policy_profile () =
+  get_plain "policy_profile"
+  |> Option.map (Http.decode Contract.PolicyProfile.schema)
+  |> Option.flatten
+  |> Option.with_default Contract.default_policy
+
+/// Persists the user's policy profile as plain JSON in settings.
+save_policy_profile : Contract.PolicyProfile ->{Db.Db} Result String Unit
+let save_policy_profile profile =
+  upsert "policy_profile" (Http.encode_json Contract.PolicyProfile.schema profile)
 
 upsert : String -> String ->{Db.Db} Result String Unit
 let upsert key value =

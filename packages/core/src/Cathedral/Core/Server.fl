@@ -91,6 +91,7 @@ let route_api daemon request segments =
   | ["", "api", "models"] -> ModelsApi.handle daemon request
   | ["", "api", "settings"] -> SettingsApi.handle_setting daemon request
   | ["", "api", "settings", "default-model"] -> SettingsApi.handle daemon request
+  | ["", "api", "settings", "policy"] -> SettingsApi.handle_policy daemon request
   | ["", "api", "settings", "terminal-config"] -> TerminalConfigApi.handle daemon request
   | ["", "api", "roles"] -> RolesApi.handle daemon request
   | ["", "api", "roles", role_id] -> RolesApi.handle_by_id daemon request role_id

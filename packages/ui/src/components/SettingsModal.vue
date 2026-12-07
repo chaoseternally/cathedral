@@ -6,6 +6,7 @@ import { CatModal } from '../ui';
 import SettingsChatTab from './settings/SettingsChatTab.vue';
 import SettingsContextTab from './settings/SettingsContextTab.vue';
 import SettingsHooksTab from './settings/SettingsHooksTab.vue';
+import SettingsPolicyTab from './settings/SettingsPolicyTab.vue';
 import SettingsProvidersTab from './settings/SettingsProvidersTab.vue';
 import SettingsRolesTab from './settings/SettingsRolesTab.vue';
 import SettingsSkillsTab from './settings/SettingsSkillsTab.vue';
@@ -47,6 +48,14 @@ const pluginSectionComponent = computed(
           </button>
           <button type="button" class="snav-btn" :class="{ active: settingsTab === 'chat' }" @click="ensureSettingsTab('chat')">
             Чат
+          </button>
+          <button
+            type="button"
+            class="snav-btn"
+            :class="{ active: settingsTab === 'policy' }"
+            @click="ensureSettingsTab('policy')"
+          >
+            Права
           </button>
           <button type="button" class="snav-btn" :class="{ active: settingsTab === 'roles' }" @click="ensureSettingsTab('roles')">
             Роли сабагентов
@@ -102,6 +111,7 @@ const pluginSectionComponent = computed(
         <div class="settings-content">
           <SettingsProvidersTab v-if="settingsTab === 'providers'" />
           <SettingsChatTab v-else-if="settingsTab === 'chat'" />
+          <SettingsPolicyTab v-else-if="settingsTab === 'policy'" />
           <SettingsRolesTab v-else-if="settingsTab === 'roles'" />
           <SettingsContextTab v-else-if="settingsTab === 'context'" />
           <SettingsSyncTab v-else-if="settingsTab === 'sync'" />

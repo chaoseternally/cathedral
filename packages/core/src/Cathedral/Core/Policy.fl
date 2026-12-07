@@ -78,20 +78,25 @@ let tool_effect name =
   List.find (fun (tool, _) -> tool == name) tool_effects
   |> Option.map (fun (_, effect) -> effect)
 
-/// The effective permission level: the default profile, an optional role
-/// override, and the subagent rules (ask -> deny, no nested subagents).
-decide_level : Query -> Contract.PermissionLevel
-let decide_level query =
+/// The effective permission level against an explicit base profile, an optional
+/// role override, and the subagent rules (ask -> deny, no nested subagents).
+decide_level_with : Contract.PolicyProfile -> Query -> Contract.PermissionLevel
+let decide_level_with profile query =
   let level =
     match query.override with
     | Some raw -> Contract.PermissionLevel.parse raw |> Result.with_default Contract.Deny
-    | None -> rule_for Contract.default_policy query.effect
+    | None -> rule_for profile query.effect
   if query.is_subagent then
     match query.effect with
     | Contract.Subagent -> Contract.Deny
     | _ -> if level == Contract.Ask then Contract.Deny else level
   else
     level
+
+/// The effective permission level: the default profile, an optional role
+/// override, and the subagent rules (ask -> deny, no nested subagents).
+decide_level : Query -> Contract.PermissionLevel
+let decide_level = decide_level_with Contract.default_policy
 
 /// The runtime decision used by the Go transport as a wire string.
 decide : Query -> String
@@ -101,12 +106,15 @@ let decide query = Contract.PermissionLevel.value (decide_level query)
 type Decision = Allowed | Asked | Denied
   deriving Eq, Show
 
-decide_tool : Query -> Decision
-let decide_tool query =
-  match decide_level query with
+decide_tool_with : Contract.PolicyProfile -> Query -> Decision
+let decide_tool_with profile query =
+  match decide_level_with profile query with
   | Contract.Allow -> Allowed
   | Contract.Ask -> Asked
   | Contract.Deny -> Denied
+
+decide_tool : Query -> Decision
+let decide_tool = decide_tool_with Contract.default_policy
 
 /// Enforces a policy decision for one tool call.
 /// - `Allowed` -> succeeds immediately

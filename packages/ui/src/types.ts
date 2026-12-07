@@ -1,6 +1,7 @@
 // Wire contract types mirroring packages/contract/src/Cathedral/Contract.fl
 
-import type { Approval } from '../.flick/contract/Cathedral/Contract.js';
+import type { Approval, EffectKind, PermissionLevel, PolicyProfile } from '../.flick/contract/Cathedral/Contract.js';
+export type { EffectKind, PermissionLevel, PolicyProfile };
 
 export type ProviderKind = 'opencode-go' | 'openai-codex' | 'agy-acp' | 'codex-acp' | 'opencode-acp' | 'fake';
 

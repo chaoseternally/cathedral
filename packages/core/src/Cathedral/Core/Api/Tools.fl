@@ -15,6 +15,7 @@ import Cathedral.Core.PluginRuntime as PluginRuntime
 import Cathedral.Core.PluginTools as PluginTools
 import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Settings as SettingsStore
 
 type alias ToolOkBody = { tool : String; output : String }
   deriving Schema
@@ -251,16 +252,14 @@ let handle daemon request =
         match plugin_effect with
         | Some effect -> Some effect
         | None -> builtin_effect
+      let profile = SettingsStore.policy_profile ()
+      let decide effect =
+        Policy.decide_tool_with profile { effect = effect; override = None; is_subagent = false }
       let baseline =
         match (builtin_effect, plugin_effect) with
-        | (Some base, Some other) ->
-          PluginPolicy.strictest
-            (Policy.decide_tool { effect = base; override = None; is_subagent = false })
-            (Policy.decide_tool { effect = other; override = None; is_subagent = false })
-        | (Some base, None) ->
-          Policy.decide_tool { effect = base; override = None; is_subagent = false }
-        | (None, Some other) ->
-          Policy.decide_tool { effect = other; override = None; is_subagent = false }
+        | (Some base, Some other) -> PluginPolicy.strictest (decide base) (decide other)
+        | (Some base, None) -> decide base
+        | (None, Some other) -> decide other
         | (None, None) -> Policy.Allowed
       match decode_args raw_args with
       | Err message -> Http.error_response 400 message

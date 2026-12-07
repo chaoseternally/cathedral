@@ -573,6 +573,75 @@ POST {{host}}/api/settings/default-model
 }
 HTTP 200
 
+# 18b. Policy profile settings: default, YOLO (shell runs without approval), Read-only (shell denied), restore default
+GET {{host}}/api/settings/policy
+HTTP 200
+[Asserts]
+jsonpath "$.fs_read" == "allow"
+jsonpath "$.fs_write" == "ask"
+jsonpath "$.shell" == "ask"
+jsonpath "$.net" == "deny"
+jsonpath "$.use_bwrap" == true
+
+POST {{host}}/api/settings/policy
+{
+  "fs_read": "allow",
+  "fs_write": "allow",
+  "shell": "allow",
+  "net": "allow",
+  "mcp": "allow",
+  "subagent": "allow",
+  "use_bwrap": true
+}
+HTTP 200
+[Asserts]
+jsonpath "$.shell" == "allow"
+
+POST {{host}}/api/tools/run
+{
+  "session_id": "{{session_id}}",
+  "tool": "shell",
+  "args": { "command": "echo yolo-policy-ok" }
+}
+HTTP 200
+[Asserts]
+jsonpath "$.output" contains "yolo-policy-ok"
+
+POST {{host}}/api/settings/policy
+{
+  "fs_read": "allow",
+  "fs_write": "deny",
+  "shell": "deny",
+  "net": "deny",
+  "mcp": "deny",
+  "subagent": "allow",
+  "use_bwrap": true
+}
+HTTP 200
+[Asserts]
+jsonpath "$.shell" == "deny"
+
+POST {{host}}/api/tools/run
+{
+  "session_id": "{{session_id}}",
+  "tool": "shell",
+  "args": { "command": "echo should-be-denied" }
+}
+HTTP 403
+
+# Restore default safe policy for the remaining smoke flows.
+POST {{host}}/api/settings/policy
+{
+  "fs_read": "allow",
+  "fs_write": "ask",
+  "shell": "ask",
+  "net": "deny",
+  "mcp": "ask",
+  "subagent": "allow",
+  "use_bwrap": true
+}
+HTTP 200
+
 # 19. Workspace file tree: lazy directory listing, dirs-first sort, ignored flag, traversal guard
 GET {{host}}/api/workspace/tree
 HTTP 200
