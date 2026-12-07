@@ -40,11 +40,18 @@ const streamStatus = computed(() => {
 const scrollEl = useTemplateRef<HTMLElement>('scroll');
 let pinned = true;
 let raf = 0;
+let lastScrollTop = 0;
 
 function onScroll() {
   const el = scrollEl.value;
   if (!el) return;
-  pinned = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+  if (dist < 120) {
+    pinned = true;
+  } else if (el.scrollTop < lastScrollTop) {
+    pinned = false;
+  }
+  lastScrollTop = el.scrollTop;
 }
 
 // Auto-scroll reacts to primitives only: message count and streamed length.
@@ -56,19 +63,43 @@ function scheduleScroll() {
     raf = 0;
     if (!pinned) return;
     const el = scrollEl.value;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    lastScrollTop = el.scrollTop;
   });
 }
 
 watch(
-  () => [
-    messages.value.length,
-    stream.value?.content.length ?? 0,
-    stream.value?.thinking.length ?? 0,
-    streamTools.value.length,
-    sessionApprovals.value.length,
-  ],
-  scheduleScroll,
+  () => props.sessionId,
+  () => {
+    pinned = true;
+    lastScrollTop = 0;
+    scheduleScroll();
+  },
+  { immediate: true, flush: 'post' },
+);
+
+watch(
+  () => {
+    const list = messages.value;
+    const last = list[list.length - 1];
+    const toolsOut = streamTools.value.reduce((acc, call) => acc + (call.output?.length ?? 0), 0);
+    return [
+      list.length,
+      last?.id ?? '',
+      stream.value?.content.length ?? 0,
+      stream.value?.thinking.length ?? 0,
+      streamTools.value.length,
+      toolsOut,
+      sessionApprovals.value.length,
+    ] as const;
+  },
+  ([len, lastId], prev) => {
+    if (prev && len > prev[0] && typeof lastId === 'string' && lastId.startsWith('tmp_')) {
+      pinned = true;
+    }
+    scheduleScroll();
+  },
   { flush: 'post' },
 );
 
@@ -112,7 +143,6 @@ function onFork(messageId: string) {
       <component
         v-if="item.kind === 'message'"
         :is="messageComponent"
-        v-memo="[item.message, messageComponent]"
         :message="item.message"
         @fork="onFork"
       />

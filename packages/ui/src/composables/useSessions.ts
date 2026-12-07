@@ -316,6 +316,7 @@ export function useSessions(deps: SessionsDeps) {
       content: text,
       created_at: new Date().toISOString(),
     };
+    flushLiveDeltas();
     setMessages(sessionId, [...(messagesBySession.value[sessionId] || []), optimisticUser]);
     setStream(sessionId, { active: true, model, thinking: '', content: '', tools: [], parts: [] });
 

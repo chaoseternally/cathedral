@@ -354,7 +354,7 @@ func ffiCancelTurn(_ *flickrt.Fiber, daemonVal, idVal, waitVal, steerVal flickrt
 	if cancelled && flickrt.AsBool(waitVal) && turn != nil {
 		select {
 		case <-turn.done:
-		case <-time.After(2 * time.Second):
+		case <-time.After(5 * time.Second):
 		}
 	}
 	return cancelled
