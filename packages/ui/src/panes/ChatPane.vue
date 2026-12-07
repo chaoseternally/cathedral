@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, useTemplateRef, watch } from 'vue';
 import { isApprovalActive, approvalAgentFor, approvalBelongsToSession } from '../approvals';
+import { buildChatTimeline } from '../chatTimeline';
 import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
 import { renderMarkdown } from '../markdown';
@@ -25,6 +26,7 @@ const sessionApprovals = computed(() =>
   ),
 );
 const waitingForApproval = computed(() => sessionApprovals.value.some(isApprovalActive));
+const timeline = computed(() => buildChatTimeline(messages.value, sessionApprovals.value));
 
 
 const streamTools = computed<ToolCallLog[]>(() => stream.value?.tools || []);
@@ -108,14 +110,22 @@ function onFork(messageId: string) {
       Новая сессия. Напиши задачу ниже.
     </div>
 
-    <component
-      :is="messageComponent"
-      v-for="message in messages"
-      :key="message.id"
-      v-memo="[message, messageComponent]"
-      :message="message"
-      @fork="onFork"
-    />
+    <template v-for="item in timeline.items" :key="item.key">
+      <component
+        v-if="item.kind === 'message'"
+        :is="messageComponent"
+        v-memo="[item.message, messageComponent]"
+        :message="item.message"
+        @fork="onFork"
+      />
+      <div v-else class="msg">
+        <ApprovalCard
+          :approval="item.approval"
+          :agent="approvalAgentFor(item.approval, sessions, subagentTasks)"
+          @resolve="workspace.resolveApproval"
+        />
+      </div>
+    </template>
 
     <article v-if="stream?.active" class="msg">
       <div class="msg-meta">
@@ -132,7 +142,7 @@ function onFork(messageId: string) {
       </div>
     </article>
 
-    <div v-for="approval in sessionApprovals" :key="approval.id" class="msg">
+    <div v-for="approval in timeline.trailingApprovals" :key="approval.id" class="msg">
       <ApprovalCard
         :approval="approval"
         :agent="approvalAgentFor(approval, sessions, subagentTasks)"

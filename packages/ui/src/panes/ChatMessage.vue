@@ -76,8 +76,8 @@ function openAttachment(id: string, name: string) {
         />
       </button>
     </div>
-    <div v-if="message.author === 'assistant'" class="msg-body md-body" v-html="html" />
-    <div v-else-if="message.content" class="msg-body" style="white-space: pre-wrap">{{ message.content }}</div>
+    <div v-if="message.author === 'assistant' && message.content.trim()" class="msg-body md-body" v-html="html" />
+    <div v-else-if="message.author !== 'assistant' && message.content" class="msg-body" style="white-space: pre-wrap">{{ message.content }}</div>
   </article>
   <ImageViewer v-if="viewer" :src="viewer.src" :alt="viewer.alt" :name="viewer.name" @close="viewer = null" />
 </template>
