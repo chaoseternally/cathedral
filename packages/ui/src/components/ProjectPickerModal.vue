@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useWorkspace } from '../context';
-import { CatBadge, CatButton, CatIcon } from '../ui';
+import { CatBadge, CatButton, CatModal } from '../ui';
 
 const workspace = useWorkspace();
 const {
@@ -20,24 +20,28 @@ const {
   forgetProject,
   openProjectPath,
   browseDirs,
+  onPickerKey,
 } = workspace;
 </script>
 
 <template>
-  <div class="picker-backdrop" @mousedown.self="closeProjectPicker">
-    <section class="project-picker" role="dialog" aria-label="Выбор проекта">
-      <header class="picker-head">
-        <strong>Проект</strong>
-        <CatButton variant="ghost" size="xs" icon-only aria-label="Закрыть" title="Закрыть" @click="closeProjectPicker">
-          <CatIcon name="close" :size="14" />
-        </CatButton>
-      </header>
+  <CatModal
+    :open="true"
+    title="Проект"
+    size="lg"
+    class="project-picker-dialog"
+    body-class="project-picker-modal-body"
+    @close="closeProjectPicker"
+  >
+    <div class="project-picker">
       <input
         v-model="pickerFilter"
         class="model-select picker-filter"
         placeholder="Фильтр по имени или пути"
+        aria-label="Фильтр недавних проектов"
         autofocus
         @input="pickerIndex = 0"
+        @keydown.stop="onPickerKey"
       />
       <div class="picker-list">
         <p v-if="!filteredProjects.length" class="picker-empty">Нет недавних проектов</p>
@@ -100,6 +104,6 @@ const {
         </div>
       </div>
       <p v-if="pickerError" class="picker-error">{{ pickerError }}</p>
-    </section>
-  </div>
+    </div>
+  </CatModal>
 </template>

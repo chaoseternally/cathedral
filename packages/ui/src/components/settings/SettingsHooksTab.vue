@@ -144,6 +144,7 @@ function shortError(text: string): string {
         <td style="width: 1%; white-space: nowrap">
           <CatSwitch
             :model-value="hook.enabled"
+            :aria-label="`Включить хук ${hook.name}`"
             :disabled="hook.source !== 'global'"
             @update:model-value="() => toggleHook(hook)"
           />

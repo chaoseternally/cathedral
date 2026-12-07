@@ -1,9 +1,18 @@
 <script setup lang="ts">
 import { useWorkspace } from '../../context';
-import { CatButton, CatIcon } from '../../ui';
+import { CatButton, CatIcon, CatTabs } from '../../ui';
+import type { CatTabItem } from '../../ui/CatTabs.vue';
 
 const workspace = useWorkspace();
-const { theme, themes, applyTheme, openDesignSystem } = workspace;
+const { theme, themes, applyTheme, density, applyDensity, openDesignSystem } = workspace;
+const densityOptions: CatTabItem[] = [
+  { id: 'default', label: 'По умолчанию' },
+  { id: 'compact', label: 'Компактная' },
+];
+
+function updateDensity(value: string) {
+  if (value === 'default' || value === 'compact') applyDensity(value);
+}
 </script>
 
 <template>
@@ -24,6 +33,7 @@ const { theme, themes, applyTheme, openDesignSystem } = workspace;
       type="button"
       class="theme-opt"
       :class="{ active: theme === option.id }"
+      :aria-pressed="theme === option.id"
       @click="applyTheme(option.id)"
     >
       <span>{{ option.name }}</span>
@@ -32,4 +42,11 @@ const { theme, themes, applyTheme, openDesignSystem } = workspace;
       </span>
     </button>
   </div>
+  <div class="settings-section-head">
+    <div>
+      <h3>Плотность интерфейса</h3>
+      <p class="settings-sub">Компактный режим уменьшает высоту общих элементов управления.</p>
+    </div>
+  </div>
+  <CatTabs :model-value="density" :items="densityOptions" variant="segmented" @update:model-value="updateDensity" />
 </template>

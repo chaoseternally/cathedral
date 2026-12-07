@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { onMounted, ref, useId, watch } from 'vue';
 import CatButton from './CatButton.vue';
 import CatIcon from './CatIcon.vue';
 
@@ -10,11 +10,13 @@ const props = withDefaults(
     subtitle?: string;
     size?: 'sm' | 'md' | 'lg';
     theme?: string;
+    bodyClass?: string;
   }>(),
   {
     subtitle: '',
     size: 'md',
     theme: '',
+    bodyClass: '',
   },
 );
 
@@ -23,17 +25,18 @@ const emit = defineEmits<{
 }>();
 
 const dialogEl = ref<HTMLDialogElement | null>(null);
+const titleId = useId();
+const subtitleId = useId();
 
-watch(
-  () => props.open,
-  (isOpen) => {
-    const el = dialogEl.value;
-    if (!el) return;
-    if (isOpen && !el.open) el.showModal();
-    else if (!isOpen && el.open) el.close();
-  },
-  { flush: 'post' },
-);
+function syncDialog() {
+  const el = dialogEl.value;
+  if (!el) return;
+  if (props.open && !el.open) el.showModal();
+  else if (!props.open && el.open) el.close();
+}
+
+onMounted(syncDialog);
+watch(() => props.open, syncDialog, { flush: 'post' });
 
 function onBackdropClick(event: MouseEvent) {
   if (event.target === dialogEl.value) emit('close');
@@ -46,19 +49,21 @@ function onBackdropClick(event: MouseEvent) {
     class="cat-modal ds-scope"
     :class="`cat-modal--${size}`"
     :data-ds-theme="theme || undefined"
+    :aria-labelledby="titleId"
+    :aria-describedby="subtitle ? subtitleId : undefined"
     @cancel.prevent="emit('close')"
     @click="onBackdropClick"
   >
     <div class="cat-modal__head">
       <div class="cat-modal__titles">
-        <h3 class="cat-modal__title">{{ title }}</h3>
-        <p v-if="subtitle" class="cat-modal__sub">{{ subtitle }}</p>
+        <h3 :id="titleId" class="cat-modal__title">{{ title }}</h3>
+        <p v-if="subtitle" :id="subtitleId" class="cat-modal__sub">{{ subtitle }}</p>
       </div>
       <CatButton variant="ghost" size="xs" icon-only aria-label="Закрыть" @click="emit('close')">
         <CatIcon name="close" :size="14" />
       </CatButton>
     </div>
-    <div class="cat-modal__body">
+    <div class="cat-modal__body" :class="bodyClass">
       <slot />
     </div>
     <div v-if="$slots.footer" class="cat-modal__foot">

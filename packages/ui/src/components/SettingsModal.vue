@@ -2,7 +2,7 @@
 import { computed } from 'vue';
 import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
-import { CatButton, CatIcon } from '../ui';
+import { CatModal } from '../ui';
 import SettingsChatTab from './settings/SettingsChatTab.vue';
 import SettingsContextTab from './settings/SettingsContextTab.vue';
 import SettingsHooksTab from './settings/SettingsHooksTab.vue';
@@ -27,15 +27,14 @@ const pluginSectionComponent = computed(
 </script>
 
 <template>
-  <div v-if="settingsOpen" class="modal-backdrop" @click.self="closeSettings">
-    <div class="settings-modal">
-      <div class="modal-head">
-        <strong style="font-size: 13.5px">Настройки</strong>
-        <CatButton variant="ghost" size="xs" icon-only aria-label="Закрыть" @click="closeSettings">
-          <CatIcon name="close" :size="14" />
-        </CatButton>
-      </div>
-
+  <CatModal
+    :open="settingsOpen"
+    title="Настройки"
+    size="lg"
+    class="settings-modal"
+    body-class="settings-modal-body"
+    @close="closeSettings"
+  >
       <div class="settings-shell">
         <nav class="settings-nav" aria-label="Разделы настроек">
           <button
@@ -114,6 +113,5 @@ const pluginSectionComponent = computed(
           <component :is="pluginSectionComponent" v-else />
         </div>
       </div>
-    </div>
-  </div>
+  </CatModal>
 </template>

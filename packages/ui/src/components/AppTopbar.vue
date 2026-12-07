@@ -39,7 +39,7 @@ const widgets = computed(() =>
       </button>
     </div>
     <div class="tb-center">
-      <span v-if="uiNotice" class="tb-notice">{{ uiNotice }}</span>
+      <span class="tb-notice" role="status" aria-live="polite" aria-atomic="true">{{ uiNotice }}</span>
     </div>
     <div class="tb-right">
       <SubagentMonitor />

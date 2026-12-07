@@ -1,6 +1,7 @@
 import { computed, ref, watch } from 'vue';
 
 export type AppTheme = 'blooming-dark' | 'blooming-light';
+export type AppDensity = 'default' | 'compact';
 
 export const THEMES: { id: AppTheme; name: string; swatches: string[] }[] = [
   { id: 'blooming-dark', name: 'Blooming Dark', swatches: ['#0a0b0b', '#181b1e', '#95bcb6', '#8fc185', '#ebeae6'] },
@@ -18,14 +19,24 @@ function loadStoredTheme(): AppTheme {
   }
   return 'blooming-dark';
 }
+const DENSITY_STORAGE_KEY = 'cathedral.density';
+
+function loadStoredDensity(): AppDensity {
+  try {
+    return localStorage.getItem(DENSITY_STORAGE_KEY) === 'compact' ? 'compact' : 'default';
+  } catch {
+    return 'default';
+  }
+}
 
 export interface UiShellDeps {
   onChange(): void;
 }
 
-/** Theme, sidebar visibility/width and the activity-bar tab. */
+/** Theme/density preferences, sidebar visibility/width, and the activity-bar tab. */
 export function useUiShell(deps: UiShellDeps) {
   const theme = ref<AppTheme>(loadStoredTheme());
+  const density = ref<AppDensity>(loadStoredDensity());
   const leftOpen = ref(true);
   const leftWidth = ref(245);
   const leftTab = ref<string>('chats');
@@ -41,6 +52,14 @@ export function useUiShell(deps: UiShellDeps) {
     document.documentElement.dataset.dsTheme = next;
     try {
       localStorage.setItem(THEME_STORAGE_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  }
+  function applyDensity(next: AppDensity) {
+    density.value = next;
+    try {
+      localStorage.setItem(DENSITY_STORAGE_KEY, next);
     } catch {
       // ignore storage errors
     }
@@ -99,6 +118,7 @@ export function useUiShell(deps: UiShellDeps) {
 
   return {
     theme,
+    density,
     themes: THEMES,
     leftOpen,
     leftWidth,
@@ -106,6 +126,7 @@ export function useUiShell(deps: UiShellDeps) {
     sidebarResizing,
     gridCols,
     applyTheme,
+    applyDensity,
     toggleLeft,
     openDesignSystem,
     startLeftResize,
