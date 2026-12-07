@@ -464,7 +464,6 @@ function onKeydown(event: KeyboardEvent) {
     submit();
     return;
   }
-  if (event.key === 'Escape' && isStreaming.value) cancelTurn();
   if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) nextTick(refreshMention);
 }
 
@@ -569,7 +568,7 @@ function openContext() {
           :aria-activedescendant="mentionActiveId"
           :placeholder="
             isStreaming
-              ? 'Steer the agent... (Enter to send, Esc to stop)'
+              ? 'Steer the agent... (Enter to send)'
               : 'Describe a task for your agent... (@ for context)'
           "
           @input="onDraftInput"
@@ -718,7 +717,7 @@ function openContext() {
                 variant="danger"
                 size="sm"
                 icon-only
-                title="Остановить активный ход (Esc)"
+                title="Остановить активный ход"
                 aria-label="Остановить"
                 @click="cancelTurn"
               >
