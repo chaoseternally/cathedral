@@ -134,17 +134,8 @@ const {
   mentionActiveId,
   refreshMention,
   chooseMention,
-  startMention,
   onMentionKey,
   dismissMention,
-  pickerOpen,
-  pickerQuery,
-  pickerIndex,
-  pickerMatches,
-  openPicker,
-  closePicker,
-  onPickerKey,
-  choosePicked,
   insertResourcesAtCaret,
   removeReference,
   dropActive,
@@ -163,11 +154,6 @@ const {
   showNotice: workspace.showNotice,
   resizeInput,
 });
-
-function beginMention() {
-  settingsOpen.value = false;
-  void startMention();
-}
 
 function openImagePicker() {
   if (visionBlocked.value) {
@@ -246,7 +232,6 @@ const autoCompactLocked = computed(() => Boolean(compactionConfig.value.env_over
 
 async function openSettingsPanel() {
   settingsOpen.value = true;
-  pickerOpen.value = false;
   if (compactionLoading.value) return;
   compactionLoading.value = true;
   try {
@@ -326,7 +311,7 @@ function resizeInput() {
   const input = inputEl.value;
   if (!input) return;
   input.style.height = 'auto';
-  input.style.height = Math.min(INPUT_MAX_HEIGHT, Math.max(40, input.scrollHeight)) + 'px';
+  input.style.height = Math.min(INPUT_MAX_HEIGHT, Math.max(52, input.scrollHeight)) + 'px';
 }
 
 watch(draft, () => nextTick(resizeInput));
@@ -444,11 +429,6 @@ function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && settingsOpen.value) {
     event.preventDefault();
     settingsOpen.value = false;
-    return;
-  }
-  if (event.key === 'Escape' && pickerOpen.value) {
-    event.preventDefault();
-    pickerOpen.value = false;
     return;
   }
   if (onMentionKey(event)) return;
@@ -589,38 +569,15 @@ function openContext() {
           :aria-activedescendant="mentionActiveId"
           :placeholder="
             isStreaming
-              ? 'Уточни задачу на лету (Enter — направить, Esc — остановить)...'
-              : 'Опиши задачу агенту (@ — контекст, Enter — отправить, Shift+Enter — перенос)...'
+              ? 'Steer the agent... (Enter to send, Esc to stop)'
+              : 'Describe a task for your agent... (@ for context)'
           "
           @input="onDraftInput"
           @paste="onPaste"
           @keydown="onKeydown"
           @click="refreshMention"
           @select="refreshMention"
-          @focus="pickerOpen = false"
         />
-        <div class="composer-submit">
-          <template v-if="isStreaming">
-            <CatButton v-if="canSteer" variant="primary" size="sm" :title="sendBlockReason" @click="submit">
-              Направить
-            </CatButton>
-            <CatButton variant="danger" size="sm" title="Остановить активный ход (Esc)" @click="cancelTurn">
-              <CatIcon name="stop" :size="13" />
-              Стоп
-            </CatButton>
-          </template>
-          <CatButton
-            v-else
-            variant="primary"
-            size="sm"
-            :disabled="idleDisabled"
-            :loading="idleSending"
-            :title="sendBlockReason"
-            @click="submit"
-          >
-            Отправить
-          </CatButton>
-        </div>
       </div>
 
       <ComposerResourceList
@@ -681,18 +638,7 @@ function openContext() {
             :disabled="visionBlocked"
             @click="openImagePicker"
           >
-            <CatIcon name="paperclip" :size="13" />
-            <span class="composer-tool-label">Image</span>
-          </button>
-          <button
-            type="button"
-            class="composer-tool"
-            title="Добавить @-ссылку на контекст"
-            aria-label="Добавить @-ссылку на контекст"
-            @click="beginMention"
-          >
-            <CatIcon name="at" :size="13" />
-            <span class="composer-tool-label">Контекст</span>
+            <CatIcon name="paperclip" :size="14" />
           </button>
           <button
             type="button"
@@ -702,7 +648,7 @@ function openContext() {
             aria-label="Настройки выполнения"
             @click="toggleSettings"
           >
-            <CatIcon name="sliders" :size="13" />
+            <CatIcon name="sliders" :size="14" />
           </button>
           <CatButton
             v-for="action in composerActions"
@@ -725,8 +671,7 @@ function openContext() {
             Компакт
           </CatButton>
         </div>
-        <span class="composer-spacer" />
-        <span class="composer-pick">
+        <div class="composer-controls">
           <SelectMenu
             class="composer-model"
             :model-value="selectedModelValue"
@@ -747,16 +692,54 @@ function openContext() {
             :title="'Усилие рассуждений: ' + providerLabel"
             @update:model-value="pickThinking"
           />
-        </span>
-        <button
-          type="button"
-          class="ctx-btn mono"
-          :class="{ danger: overLimit, warn: nearLimit }"
-          :title="contextTitle"
-          @click="openContext"
-        >
-          {{ contextLabel }}
-        </button>
+          <button
+            type="button"
+            class="ctx-btn composer-context mono"
+            :class="{ danger: overLimit, warn: nearLimit }"
+            :title="contextTitle"
+            @click="openContext"
+          >
+            <span class="composer-context-label">{{ contextLabel }}</span>
+          </button>
+          <div class="composer-submit">
+            <template v-if="isStreaming">
+              <CatButton
+                variant="primary"
+                size="sm"
+                icon-only
+                :disabled="!canSteer"
+                :title="canSteer ? 'Направить (Enter)' : sendBlockReason || 'Нечего отправлять'"
+                aria-label="Направить"
+                @click="submit"
+              >
+                <CatIcon name="send" :size="15" />
+              </CatButton>
+              <CatButton
+                variant="danger"
+                size="sm"
+                icon-only
+                title="Остановить активный ход (Esc)"
+                aria-label="Остановить"
+                @click="cancelTurn"
+              >
+                <CatIcon name="stop" :size="13" />
+              </CatButton>
+            </template>
+            <CatButton
+              v-else
+              variant="primary"
+              size="sm"
+              icon-only
+              :disabled="idleDisabled"
+              :loading="idleSending"
+              :title="sendBlockReason || 'Отправить (Enter)'"
+              aria-label="Отправить"
+              @click="submit"
+            >
+              <CatIcon v-if="!idleSending" name="send" :size="15" />
+            </CatButton>
+          </div>
+        </div>
       </div>
     </div>
   </div>

@@ -596,18 +596,20 @@ button { cursor: pointer; }
   overflow-x: auto;
 }
 
-/* Composer: Input + Send on top row; Model selector BELOW and LEFT of Send */
+/* Composer: a dominant writing area above one cohesive control strip. */
 .composer-wrap {
   flex: none;
   padding: 6px 20px 14px;
   background: transparent;
+  container-type: inline-size;
+  container-name: composer;
 }
 
 .composer-box {
   max-width: 72ch;
   margin: 0 auto;
   border: 1px solid var(--border-strong);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--bg-elev);
   display: flex;
   flex-direction: column;
@@ -615,27 +617,32 @@ button { cursor: pointer; }
 }
 
 .composer-box:focus-within {
-  border-color: var(--accent);
+  border-color: var(--accent-border);
 }
 
 .composer-top {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 10px 10px 6px 12px;
+  padding: 12px 14px 6px;
 }
 
 .composer-input {
   flex: 1;
+  width: 100%;
+  padding: 0;
   border: none;
   background: transparent;
   resize: none;
   outline: none;
-  min-height: 40px;
+  min-height: 52px;
   max-height: 180px;
   overflow-y: auto;
   color: var(--text);
-  line-height: 1.45;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.composer-input::placeholder {
+  color: var(--text-dim);
 }
 
 .composer-input:focus,
@@ -646,19 +653,27 @@ button { cursor: pointer; }
 .composer-bottom {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  flex-wrap: nowrap;
   gap: 8px;
-  flex-wrap: wrap;
-  padding: 6px 10px 7px 10px;
-  border-top: 1px solid var(--border);
+  padding: 5px 7px;
+  border-top: 1px solid var(--border-subtle);
   background: var(--bg-panel);
 }
 
 .composer-submit {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex: none;
+}
+
+.composer-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 /* Context reference chips above the input. */
@@ -666,7 +681,7 @@ button { cursor: pointer; }
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  padding: 8px 10px 0 12px;
+  padding: 10px 12px 0;
 }
 
 .composer-ref {
@@ -720,38 +735,43 @@ button { cursor: pointer; }
   color: var(--text);
 }
 
-/* Toolbar: attach, @ context, execution settings. */
+/* Control strip: icon actions on the left, compact selectors and send on the right. */
 .composer-tools {
   display: flex;
   align-items: center;
   gap: 3px;
   min-width: 0;
+  flex: none;
 }
 
 .composer-tool {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 7px;
-  border-radius: 5px;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-dim);
-  font-size: 11px;
   cursor: pointer;
 }
 
-.composer-tool:hover {
+.composer-tool:hover:not(:disabled) {
   background: var(--bg-hover);
-  border-color: var(--border);
   color: var(--text);
 }
 
 .composer-tool.active {
   background: var(--bg-active);
-  border-color: var(--border-strong);
+  border-color: var(--border);
   color: var(--text);
+}
+
+.composer-tool:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 /* Mention and attachment result lists. */
@@ -2486,24 +2506,63 @@ button.tree-row:hover {
 .cm-option-hint { flex: none; color: var(--text-dim); font-size: 10px; }
 .cm-empty { padding: 8px; color: var(--text-dim); font-size: 11px; }
 
-/* Joined model+thinking pill: one visual control, two selects side by side. */
-.composer-pick { display: inline-flex; min-width: 0; max-width: 100%; }
-.composer-pick .cm-select:first-child .cm-trigger {
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
-  border-right-width: 0;
+/* Compact selectors: truncate the model name, keep reasoning narrow. */
+.composer-model {
+  width: auto;
+  min-width: 0;
+  max-width: 220px;
+  flex: 1 1 auto;
 }
-.composer-pick .cm-select:last-child .cm-trigger {
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
+.composer-thinking {
+  width: auto;
+  min-width: 0;
+  max-width: 110px;
+  flex: 0 1 auto;
 }
-.composer-pick .cm-select:only-child .cm-trigger {
-  border-radius: 5px;
-  border-right-width: 1px;
+.composer-model .cm-trigger,
+.composer-thinking .cm-trigger {
+  height: 28px;
+  background: transparent;
 }
-.composer-model { width: auto; min-width: 140px; max-width: 280px; flex: 0 1 auto; }
-.composer-thinking { width: auto; min-width: 56px; flex: none; }
-.composer-spacer { flex: 1; }
+.composer-model .cm-trigger:hover:not(:disabled),
+.composer-thinking .cm-trigger:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+.composer-context {
+  flex: none;
+  height: 28px;
+  max-width: 132px;
+  padding: 0 8px;
+  font-size: 10.5px;
+}
+.composer-context-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container composer (max-width: 560px) {
+  .composer-bottom { gap: 6px; padding: 5px 6px; }
+  .composer-top { padding: 10px 12px 4px; }
+  .composer-model { max-width: 170px; }
+  .composer-thinking { max-width: 92px; }
+  .composer-context { display: none; }
+}
+
+@container composer (max-width: 440px) {
+  .composer-model { max-width: 124px; }
+  .composer-thinking { max-width: 76px; }
+  .composer-tools { gap: 1px; }
+  .composer-tool { width: 26px; height: 26px; }
+}
+
+@container composer (max-width: 360px) {
+  .composer-model { max-width: 88px; }
+  .composer-thinking { max-width: 64px; }
+  .composer-controls { gap: 4px; }
+}
+
 .composer-error { color: var(--err); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .btn-compact { height: 24px; padding: 0 8px; font-size: 10.5px; color: var(--warn); border-color: var(--warn); }
 .ctx-btn.danger { color: var(--err); font-weight: 600; }
@@ -2572,7 +2631,7 @@ body { --cm-z: 60; }
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin: 0 0 8px;
+  margin: 10px 12px 0;
 }
 
 .composer-image {
@@ -2640,7 +2699,7 @@ body { --cm-z: 60; }
 }
 
 .composer-vision-warn {
-  margin: 0 0 8px;
+  margin: 8px 12px 0;
   padding: 5px 8px;
   border: 1px solid var(--border);
   border-radius: 5px;
