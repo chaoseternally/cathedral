@@ -128,19 +128,20 @@ export function createWorkspace() {
   });
 
   async function bootstrap() {
-    const [sessionsRes, providersRes, approvalsRes, projectsRes] = await Promise.all([
-      api.listSessions(),
+    const [providersRes, approvalsRes, projectsRes] = await Promise.all([
       api.providers(),
       api.listApprovals(),
       api.listProjects(),
     ]);
-    sessions.setSessions(sessionsRes.sessions);
     settings.applyProviders(providersRes.providers);
     sessions.setApprovals(approvalsRes.approvals);
     projects.projects.value = projectsRes.projects;
 
+    // Chats belong to a workspace, so the project has to be restored before
+    // its chat list is requested; activation loads the project's chats itself.
     const restored = await projects.restoreProject();
     if (!projects.activeProject.value) {
+      await sessions.loadSessions();
       await projects.refreshWorkspaceData();
     }
     if (sessions.sessions.value.length === 0) {

@@ -13,6 +13,7 @@ import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Roles as Roles
 import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Projects as ProjectStore
 import Cathedral.Core.Storage.Settings as SettingsStore
 import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Router as Router
@@ -117,6 +118,31 @@ let create_session daemon request =
     | Err message -> Http.error_response 500 message
     | Ok _ -> Http.json_response 201 Ffi.SessionData.schema session
 
+/// A chat belongs to the workspace it was created in. Legacy rows store the
+/// daemon workspace basename, newer ones store the canonical root path.
+session_in_workspace : String -> String -> Ffi.SessionData -> Bool
+let session_in_workspace root name session =
+  let hint = String.trim session.workspace
+  hint == name || (hint != "" && Ffi.normalize_path hint == Ffi.normalize_path root)
+
+/// `GET /api/sessions` lists the chats of the requested workspace only:
+/// `?project=<id>` selects a project, otherwise the daemon workspace is used.
+sessions_for : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Result String (List Ffi.SessionData)
+let sessions_for daemon request =
+  let project = String.trim (Http.query_param "project" request)
+  let root =
+    if project == "" then
+      Ok (Ffi.workspace_dir daemon)
+    else
+      ProjectStore.workspace_root daemon project
+  let key = if project == "" then Ffi.workspace_name daemon else project
+  match root with
+  | Err message -> Err message
+  | Ok dir -> do {
+    sessions <- Ffi.list_sessions daemon
+    Ok (List.filter (session_in_workspace dir key) sessions)
+  }
+
 handle_collection :
   Ffi.Daemon ->
   Contract.HttpRequest ->{Host.Clock, Db.Db, Db.SecretBox}
@@ -124,7 +150,7 @@ handle_collection :
 let handle_collection daemon request =
   match request.method with
   | "GET" ->
-    match Ffi.list_sessions daemon with
+    match sessions_for daemon request with
     | Err message -> Http.error_response 500 message
     | Ok sessions -> Http.json_response 200 SessionsBody.schema ({ sessions = sessions })
   | "POST" -> create_session daemon request

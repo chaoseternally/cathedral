@@ -3,7 +3,7 @@ import { api } from '../api';
 import { errorMessage } from '../lib/errors';
 import { collectLeaves, type LayoutNode } from '../layout';
 import { parseWorkspaceLayout, serializeWorkspaceLayout } from '../projectLayout';
-import type { FsDir, MessageNode, Project } from '../types';
+import type { FsDir, MessageNode, Project, Session } from '../types';
 
 export interface ProjectsDeps {
   showNotice(text: string): void;
@@ -15,9 +15,13 @@ export interface ProjectsDeps {
   };
   shell: { leftOpen: Ref<boolean>; leftWidth: Ref<number>; leftTab: Ref<string> };
   sessions: {
+    setSessions(list: Session[]): void;
     setMessages(sessionId: string, messages: MessageNode[]): void;
     refreshSessionContext(sessionId: string): Promise<void>;
     refreshSubagentTasks(sessionId?: string): Promise<void>;
+    loadSessions(projectId?: string): Promise<unknown>;
+    createNewChat(): Promise<void>;
+    openChatTab(session: Session): Promise<void>;
   };
   files: {
     resetCaches(): void;
@@ -143,6 +147,9 @@ export function useProjects(deps: ProjectsDeps) {
     activeProject.value = project;
     lastSavedLayout = project.layout_json;
     if (opts.updateUrl !== false) setProjectInUrl(project.id);
+    // Chats are workspace-scoped: the previous project's chat list must not
+    // linger in the sidebar or in a branch selection while the new one loads.
+    deps.sessions.setSessions([]);
     const parsed = parseWorkspaceLayout(project.layout_json);
     if (parsed) {
       const hasTerminal = collectLeaves(parsed.layout).some((leaf) =>
@@ -171,6 +178,8 @@ export function useProjects(deps: ProjectsDeps) {
       .restoreRunningTerminals(project.id, () => activation === projectActivation)
       .catch(() => {});
     await refreshWorkspaceData();
+    await deps.sessions.loadSessions(project.id);
+    if (activation !== projectActivation) return false;
     await loadSessionsForLayout();
     void loadWorkspaceTabsForLayout();
     return Boolean(parsed);
@@ -290,8 +299,10 @@ export function useProjects(deps: ProjectsDeps) {
       if (activeProject.value?.id === project.id) {
         activeProject.value = null;
         setProjectInUrl('');
+        deps.sessions.setSessions([]);
         deps.files.resetCaches();
         deps.git.reset();
+        void deps.sessions.loadSessions().catch(() => {});
       }
     } catch (err) {
       pickerError.value = errorMessage(err);

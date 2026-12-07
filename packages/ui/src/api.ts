@@ -79,7 +79,8 @@ export const api = {
   createRole: (role: Omit<Role, 'id'>) => jsonFetch<Role>('/api/roles', { method: 'POST', body: JSON.stringify(role) }),
   deleteRole: (id: string) => jsonFetch<{ deleted: string }>(`/api/roles/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  listSessions: () => jsonFetch<{ sessions: Session[] }>('/api/sessions'),
+  listSessions: (project = '') =>
+    jsonFetch<{ sessions: Session[] }>(`/api/sessions${projectQuery(project)}`),
   createSession: (title: string, workspace = '') =>
     jsonFetch<Session>('/api/sessions', {
       method: 'POST',

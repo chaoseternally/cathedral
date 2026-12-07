@@ -47,7 +47,18 @@ export function useSessions(deps: SessionsDeps) {
   const streamingBySession = shallowRef<Record<string, StreamState>>({});
   const contextBySession = shallowRef<Record<string, ContextInfo>>({});
   const approvals = shallowRef<ApprovalEntry[]>([]);
-  const pendingApprovals = computed(() => activeApprovals(approvals.value));
+  /**
+   * Chats are workspace-scoped, so requests made by chats of another
+   * workspace stay out of the current sidebar. Subagent requests carry the
+   * task id and belong to the parent chat that spawned them.
+   */
+  const pendingApprovals = computed(() => {
+    const known = new Set(sessions.value.map((session) => session.id));
+    for (const task of subagentTasks.value) {
+      if (known.has(task.session_id)) known.add(task.id);
+    }
+    return activeApprovals(approvals.value).filter((entry) => known.has(entry.session_id));
+  });
   const subagentTasks = shallowRef<SubagentTask[]>([]);
   const branchesOpen = ref(false);
   const branchNodes = shallowRef<MessageNode[]>([]);
@@ -107,6 +118,17 @@ export function useSessions(deps: SessionsDeps) {
 
   function setSessions(list: Session[]) {
     sessions.value = list.map(normalizeSession);
+  }
+
+  /**
+   * Loads the chats of one workspace. The project id is part of the request so
+   * the daemon returns only chats created in that workspace; without an active
+   * project the unfiltered list is used.
+   */
+  async function loadSessions(projectId = ''): Promise<Session[]> {
+    const res = await api.listSessions(projectId);
+    setSessions(res.sessions);
+    return sessions.value;
   }
 
   function addSession(session: Session, position: 'start' | 'end' = 'start') {
@@ -530,6 +552,7 @@ export function useSessions(deps: SessionsDeps) {
     renamingId,
     renameDraft,
     setSessions,
+    loadSessions,
     addSession,
     patchSession,
     normalizeSession,
