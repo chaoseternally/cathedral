@@ -89,6 +89,16 @@ async function waitTask(sessionId, taskId) {
   fail('task did not finish', taskId);
 }
 
+async function waitTerminal(sessionId, taskId) {
+  for (let i = 0; i < 150; i++) {
+    const tasks = await get('/api/subagents?session_id=' + sessionId);
+    const task = (tasks.body.tasks || []).find((item) => item.id === taskId);
+    if (task && ['done', 'failed', 'cancelled'].includes(task.status)) return task;
+    await sleep(100);
+  }
+  fail('task did not reach a terminal state', taskId);
+}
+
 try {
   await startDaemon();
   await post('/api/settings/default-model', { provider: 'fake', model: 'fake-default' });
@@ -186,9 +196,22 @@ try {
   expect(queuedCancel.status === 200 && /cancelled/.test(queuedCancel.body.status || ''), 'queued run cancels', queuedCancel);
   const queuedTask = await get('/api/subagents/' + secondRun.body.id);
   expect(queuedTask.body.status === 'cancelled' && queuedTask.body.error_text === 'cancelled by user', 'queued cancellation persisted', queuedTask.body);
+
+  // promotion: a task left in the queue starts when the slot frees, records
+  // started_at, and finishes without another spawn.
+  const promotedRun = await post('/api/subagents', {
+    session_id: queueSid,
+    role_id: roleId,
+    prompt: 'promoted task',
+  });
+  expect(promotedRun.status === 201 && promotedRun.body.status === 'queued' && promotedRun.body.started_at === '', 'promotion candidate waits', promotedRun);
   await post('/api/subagents/' + firstRun.body.id + '/cancel', {});
   const cancelledFirst = await waitTask(queueSid, firstRun.body.id);
   expect(cancelledFirst.status === 'cancelled', 'running run cancels', cancelledFirst);
+  const promoted = await waitTerminal(queueSid, promotedRun.body.id);
+  expect(promoted.status === 'done', 'queued run promoted and finished', promoted);
+  expect(typeof promoted.started_at === 'string' && promoted.started_at !== '', 'promoted run records started_at', promoted);
+  expect((promoted.result_text || '').includes('[fake:fake-default]'), 'promoted run keeps its result', promoted);
   await del('/api/sessions/' + queueSid);
 
   // daemon restart fails a running task and never restarts it
@@ -235,7 +258,7 @@ try {
   const deletedTasks = await get('/api/subagents?session_id=' + deleteSid);
   expect((deletedTasks.body.tasks || []).length === 0, 'tasks removed with the chat', deletedTasks.body);
 
-  console.log('Subagents ok: role/model validation, admission queue + queued cancel, wait without duplicate turn, one combined notification turn, restart failure, fork isolation, delete cleanup');
+  console.log('Subagents ok: role/model validation, admission queue + queued cancel + promotion, wait without duplicate turn, one combined notification turn, restart failure, fork isolation, delete cleanup');
 } finally {
   await stopDaemon();
   fs.rmSync(dir, { recursive: true, force: true });

@@ -43,7 +43,7 @@ const sessionTitles = computed(() => new Map(sessions.value.map((session) => [se
 const stateLabel = computed(() => {
   if (counts.value.active === 0) return counts.value.finished ? 'простой' : '';
   const parts: string[] = [];
-  if (counts.value.running) parts.push(`${counts.value.running} работает`);
+  if (counts.value.running) parts.push(`${counts.value.running} в работе`);
   if (counts.value.queued) parts.push(`${counts.value.queued} в очереди`);
   return parts.join(' · ');
 });
@@ -71,6 +71,10 @@ const timeline = computed(() => {
   }
   return items;
 });
+
+function sentence(value: string): string {
+  return value ? value.charAt(0).toUpperCase() + value.slice(1) : value;
+}
 
 function parentTitle(task: SubagentTask): string {
   return sessionTitles.value.get(task.session_id) || 'Другой чат';
@@ -150,7 +154,6 @@ function removeOutside() {
   }
   document.removeEventListener('keydown', onPanelKeydown, true);
   window.removeEventListener('resize', placePanel);
-  document.removeEventListener('scroll', placePanel, true);
 }
 
 function addOutside() {
@@ -163,7 +166,6 @@ function addOutside() {
   document.addEventListener('pointerdown', outsideHandler, true);
   document.addEventListener('keydown', onPanelKeydown, true);
   window.addEventListener('resize', placePanel);
-  document.addEventListener('scroll', placePanel, true);
 }
 
 function openPanel() {
@@ -193,27 +195,44 @@ function toggle() {
 let tickTimer = 0;
 let refreshTimer = 0;
 
-function stopTimers() {
+function stopTickTimer() {
   window.clearInterval(tickTimer);
-  window.clearInterval(refreshTimer);
   tickTimer = 0;
+}
+
+function stopRefreshTimer() {
+  window.clearInterval(refreshTimer);
   refreshTimer = 0;
 }
 
+function stopTimers() {
+  stopTickTimer();
+  stopRefreshTimer();
+}
+
 watch(
-  () => counts.value.active,
-  (activeCount) => {
-    stopTimers();
-    if (activeCount <= 0) return;
-    now.value = Date.now();
-    tickTimer = window.setInterval(() => {
-      now.value = Date.now();
-    }, 1000);
+  () => counts.value.active > 0,
+  (hasActive) => {
+    stopRefreshTimer();
+    if (!hasActive) return;
     // WS keeps the store fresh; this poll recovers a missed finish after a
     // short disconnect or a daemon restart.
     refreshTimer = window.setInterval(() => {
       void refreshSubagentTasks();
     }, 10000);
+  },
+  { immediate: true },
+);
+
+watch(
+  () => open.value && counts.value.active > 0,
+  (needsTicks) => {
+    stopTickTimer();
+    if (!needsTicks) return;
+    now.value = Date.now();
+    tickTimer = window.setInterval(() => {
+      now.value = Date.now();
+    }, 1000);
   },
   { immediate: true },
 );
@@ -298,7 +317,12 @@ onBeforeUnmount(() => {
                   <span class="sa-row-line">
                     <span class="sa-name">{{ subagentName(task) }}</span>
                     <span class="sa-status" :class="`sa-status--${executionStatus(task.status).tone}`">
-                      <span class="sa-dot" :class="{ 'sa-dot--pulse': task.status === 'running' }" />
+                      <CatIcon
+                        v-if="executionStatus(task.status).icon"
+                        :name="executionStatus(task.status).icon || 'info'"
+                        :size="10"
+                      />
+                      <span v-else class="sa-dot" :class="{ 'sa-dot--pulse': task.status === 'running' }" />
                       {{ executionStatus(task.status).label }}
                     </span>
                     <span v-if="subagentDurationLabel(task, now)" class="sa-row-time mono">
@@ -372,7 +396,12 @@ onBeforeUnmount(() => {
                 <span>{{ parentTitle(selected) }} › дочерний агент</span>
               </div>
               <span class="sa-status" :class="`sa-status--${executionStatus(selected.status).tone}`">
-                <span class="sa-dot" :class="{ 'sa-dot--pulse': selected.status === 'running' }" />
+                <CatIcon
+                  v-if="executionStatus(selected.status).icon"
+                  :name="executionStatus(selected.status).icon || 'info'"
+                  :size="10"
+                />
+                <span v-else class="sa-dot" :class="{ 'sa-dot--pulse': selected.status === 'running' }" />
                 {{ executionStatus(selected.status).label }}
               </span>
             </div>

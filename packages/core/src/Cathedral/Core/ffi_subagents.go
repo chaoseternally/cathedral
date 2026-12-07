@@ -122,9 +122,18 @@ func (d *cathedralDaemon) startQueuedSubagents() {
 			return
 		}
 		next := d.subagentQueue[0]
+		d.subagentQueue[0] = queuedSubagent{}
 		d.subagentQueue = d.subagentQueue[1:]
+		if len(d.subagentQueue) == 0 {
+			d.subagentQueue = nil
+		}
 		current, err := d.store.getSubagentTask(next.task.ID)
-		if err != nil || current == nil || current.Status != "queued" {
+		if err != nil {
+			d.subagentQueue = append([]queuedSubagent{next}, d.subagentQueue...)
+			d.subagentMu.Unlock()
+			return
+		}
+		if current == nil || current.Status != "queued" {
 			next.cancel()
 			delete(d.subagentCancels, next.task.ID)
 			d.subagentMu.Unlock()
@@ -133,10 +142,9 @@ func (d *cathedralDaemon) startQueuedSubagents() {
 		current.Status = "running"
 		current.StartedAt = time.Now().UTC().Format(time.RFC3339)
 		if err := d.store.updateSubagentTask(*current); err != nil {
-			next.cancel()
-			delete(d.subagentCancels, next.task.ID)
+			d.subagentQueue = append([]queuedSubagent{next}, d.subagentQueue...)
 			d.subagentMu.Unlock()
-			continue
+			return
 		}
 		d.subagentActive++
 		next.task = *current
@@ -150,13 +158,21 @@ func (d *cathedralDaemon) startQueuedSubagents() {
 // removeQueuedLocked drops a task from the admission line. The caller holds
 // subagentMu.
 func (d *cathedralDaemon) removeQueuedLocked(taskID string) {
-	out := d.subagentQueue[:0]
-	for _, queued := range d.subagentQueue {
+	queue := d.subagentQueue
+	out := queue[:0]
+	for _, queued := range queue {
 		if queued.task.ID != taskID {
 			out = append(out, queued)
 		}
 	}
-	d.subagentQueue = out
+	for i := len(out); i < len(queue); i++ {
+		queue[i] = queuedSubagent{}
+	}
+	if len(out) == 0 {
+		d.subagentQueue = nil
+	} else {
+		d.subagentQueue = out
+	}
 }
 
 // requestSubagentCancel stops a running run or cancels a queued one. It is the
@@ -174,20 +190,20 @@ func (d *cathedralDaemon) requestSubagentCancel(taskID string) (string, error) {
 	}
 	switch task.Status {
 	case "queued":
-		d.removeQueuedLocked(taskID)
 		cancel := d.subagentCancels[taskID]
-		delete(d.subagentCancels, taskID)
 		task.Status = "cancelled"
 		task.ErrorText = "cancelled by user"
 		task.FinishedAt = time.Now().UTC().Format(time.RFC3339)
 		task.NotificationPending = !task.Delivered
-		err = d.store.updateSubagentTask(*task)
+		if err := d.store.updateSubagentTask(*task); err != nil {
+			d.subagentMu.Unlock()
+			return "", err
+		}
+		d.removeQueuedLocked(taskID)
+		delete(d.subagentCancels, taskID)
 		d.subagentMu.Unlock()
 		if cancel != nil {
 			cancel()
-		}
-		if err != nil {
-			return "", err
 		}
 		d.hub.broadcast(map[string]any{"type": "subagent_updated", "task": *task})
 		d.hub.broadcast(map[string]any{"type": "subagent_finished", "task": *task})
