@@ -1,12 +1,21 @@
 import { shallowRef, type ShallowRef } from 'vue';
 import { api, connectWS } from '../api';
-import type { BackgroundJob, MessageNode, PendingApproval, StreamState, SubagentTask, WsEvent } from '../types';
+import {
+  markToolFinished,
+  markToolStarted,
+  resolveApproval,
+  upsertApproval,
+  type ApprovalEntry,
+} from '../approvals';
+import type { BackgroundJob, MessageNode, StreamState, SubagentTask, WsEvent } from '../types';
 import { emptyStream } from './useSessions';
 
 export interface LiveFeedDeps {
   showNotice(text: string): void;
   streamingBySession: ShallowRef<Record<string, StreamState>>;
-  pendingApprovals: ShallowRef<PendingApproval[]>;
+  approvals: ShallowRef<ApprovalEntry[]>;
+  setApprovalEntries(list: ApprovalEntry[]): void;
+  refreshApprovals(): void;
   applySubagentTask(task: SubagentTask): void;
   setMessages(sessionId: string, messages: MessageNode[]): void;
   refreshSessionContext(sessionId: string): Promise<void>;
@@ -121,18 +130,24 @@ export function useLiveFeed(deps: LiveFeedDeps) {
       }
       return;
     }
-    if (ev.type === 'thinking_delta' && ev.session_id && ev.delta) {
+    if (ev.type === 'connected') {
+      deps.refreshApprovals();
+    } else if (ev.type === 'thinking_delta' && ev.session_id && ev.delta) {
       enqueue(ev.session_id, ev.delta, ev.model || '', 'thinking');
     } else if (ev.type === 'token_delta' && ev.session_id && ev.delta) {
       enqueue(ev.session_id, ev.delta, ev.model || '', 'content');
     } else if (ev.type === 'tool_started') {
       onToolStarted(ev);
+      deps.setApprovalEntries(markToolStarted(deps.approvals.value, ev));
     } else if (ev.type === 'tool_finished') {
       onToolFinished(ev);
+      deps.setApprovalEntries(markToolFinished(deps.approvals.value, ev));
     } else if (ev.type === 'approval_requested' && ev.approval) {
-      deps.pendingApprovals.value = [...deps.pendingApprovals.value, ev.approval];
+      deps.setApprovalEntries(upsertApproval(deps.approvals.value, ev.approval));
     } else if (ev.type === 'approval_resolved' && ev.id) {
-      deps.pendingApprovals.value = deps.pendingApprovals.value.filter((approval) => approval.id !== ev.id);
+      deps.setApprovalEntries(
+        resolveApproval(deps.approvals.value, ev.id, ev.allow ?? false, ev.reason || 'user'),
+      );
     } else if (ev.type === 'job_updated' && ev.job) {
       const index = jobs.value.findIndex((job) => job.id === ev.job!.id);
       if (index === -1) jobs.value = [ev.job, ...jobs.value];

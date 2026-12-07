@@ -662,31 +662,7 @@ func (d *cathedralDaemon) requestACPPermission(ctx context.Context, sessionID, t
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		ch:        make(chan bool, 1),
 	}
-	d.approvalMu.Lock()
-	d.approvals[ap.ID] = ap
-	d.approvalMu.Unlock()
-
-	defer func() {
-		d.approvalMu.Lock()
-		delete(d.approvals, ap.ID)
-		d.approvalMu.Unlock()
-	}()
-
-	d.hub.broadcast(map[string]any{
-		"type":     "approval_requested",
-		"approval": ap,
-	})
-
-	select {
-	case allowed := <-ap.ch:
-		return allowed, nil
-	case <-ctx.Done():
-		d.hub.broadcast(map[string]any{"type": "approval_resolved", "id": ap.ID, "allow": false})
-		return false, ctx.Err()
-	case <-time.After(5 * time.Minute):
-		d.hub.broadcast(map[string]any{"type": "approval_resolved", "id": ap.ID, "allow": false})
-		return false, errors.New("approval timed out")
-	}
+	return d.awaitApproval(ctx, ap)
 }
 
 func pickACPPermissionOption(options []any, allowed bool) string {

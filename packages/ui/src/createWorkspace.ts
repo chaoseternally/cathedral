@@ -98,7 +98,11 @@ export function createWorkspace() {
   const feed = useLiveFeed({
     showNotice: notices.showNotice,
     streamingBySession: sessions.streamingBySession,
-    pendingApprovals: sessions.pendingApprovals,
+    approvals: sessions.approvals,
+    setApprovalEntries: sessions.setApprovalEntries,
+    refreshApprovals: () => {
+      void sessions.refreshApprovals();
+    },
     applySubagentTask: sessions.applySubagentTask,
     setMessages: sessions.setMessages,
     refreshSessionContext: sessions.refreshSessionContext,
@@ -132,7 +136,7 @@ export function createWorkspace() {
     ]);
     sessions.setSessions(sessionsRes.sessions);
     settings.applyProviders(providersRes.providers);
-    sessions.pendingApprovals.value = approvalsRes.approvals;
+    sessions.setApprovals(approvalsRes.approvals);
     projects.projects.value = projectsRes.projects;
 
     const restored = await projects.restoreProject();

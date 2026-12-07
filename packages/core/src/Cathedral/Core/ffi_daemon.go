@@ -156,6 +156,54 @@ func resolveSafePathIn(root, rel string) (string, error) {
 	return filepath.Join(root, clean), nil
 }
 
+// claimApproval removes one waiting request only if it is still the same row.
+// The caller then owns the outcome and can broadcast it exactly once.
+func (d *cathedralDaemon) claimApproval(id string, ap *pendingApproval) bool {
+	d.approvalMu.Lock()
+	defer d.approvalMu.Unlock()
+	if d.approvals[id] != ap {
+		return false
+	}
+	delete(d.approvals, id)
+	return true
+}
+
+// awaitApproval publishes one request and waits for the user's answer, a
+// cancellation or the five-minute deadline. Resolution, timeout and cancel
+// race on one lock, so a decision is never delivered twice and a late click
+// cannot revive an expired request.
+func (d *cathedralDaemon) awaitApproval(ctx context.Context, ap *pendingApproval) (bool, error) {
+	d.approvalMu.Lock()
+	d.approvals[ap.ID] = ap
+	d.approvalMu.Unlock()
+	defer func() {
+		d.approvalMu.Lock()
+		if d.approvals[ap.ID] == ap {
+			delete(d.approvals, ap.ID)
+		}
+		d.approvalMu.Unlock()
+	}()
+	d.hub.broadcast(map[string]any{"type": "approval_requested", "approval": ap})
+	timer := time.NewTimer(5 * time.Minute)
+	defer timer.Stop()
+	select {
+	case allow := <-ap.ch:
+		return allow, nil
+	case <-ctx.Done():
+		if d.claimApproval(ap.ID, ap) {
+			d.hub.broadcast(map[string]any{"type": "approval_resolved", "id": ap.ID, "allow": false, "reason": "cancelled"})
+			return false, ctx.Err()
+		}
+		return <-ap.ch, nil
+	case <-timer.C:
+		if d.claimApproval(ap.ID, ap) {
+			d.hub.broadcast(map[string]any{"type": "approval_resolved", "id": ap.ID, "allow": false, "reason": "timeout"})
+			return false, errors.New("approval timed out")
+		}
+		return <-ap.ch, nil
+	}
+}
+
 func (d *cathedralDaemon) enforcePolicy(ctx context.Context, sessionID, tool, effect, detail string) error {
 	pol := defaultPolicyProfile()
 	rule := "deny"
@@ -201,34 +249,15 @@ func (d *cathedralDaemon) enforcePolicy(ctx context.Context, sessionID, tool, ef
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		ch:        make(chan bool, 1),
 	}
-	d.approvalMu.Lock()
-	d.approvals[ap.ID] = ap
-	d.approvalMu.Unlock()
-
-	defer func() {
-		d.approvalMu.Lock()
-		delete(d.approvals, ap.ID)
-		d.approvalMu.Unlock()
-	}()
-
-	d.hub.broadcast(map[string]any{
-		"type":     "approval_requested",
-		"approval": ap,
-	})
-
-	select {
-	case allowed := <-ap.ch:
-		if !allowed {
-			d.store.logTool(sessionID, tool, effect, detail, "rejected by user", "denied")
-			return fmt.Errorf("rejected by user: %s", detail)
-		}
-		return nil
-	case <-ctx.Done():
-		d.hub.broadcast(map[string]any{"type": "approval_resolved", "id": ap.ID, "allow": false})
-		return ctx.Err()
-	case <-time.After(5 * time.Minute):
-		return errors.New("approval timed out")
+	allowed, err := d.awaitApproval(ctx, ap)
+	if err != nil {
+		return err
 	}
+	if !allowed {
+		d.store.logTool(sessionID, tool, effect, detail, "rejected by user", "denied")
+		return fmt.Errorf("rejected by user: %s", detail)
+	}
+	return nil
 }
 
 func toolEffectAndDetail(name string, args map[string]string) (string, string) {

@@ -1,5 +1,7 @@
 // Wire contract types mirroring packages/contract/src/Cathedral/Contract.fl
 
+import type { Approval } from '../.flick/contract/Cathedral/Contract.js';
+
 export type ProviderKind = 'opencode-go' | 'openai-codex' | 'agy-acp' | 'fake';
 
 export interface RoleOverride {
@@ -205,14 +207,7 @@ export interface TreeNode {
   has_children: boolean;
 }
 
-export interface PendingApproval {
-  id: string;
-  session_id: string;
-  tool: string;
-  effect: string;
-  detail: string;
-  created_at: string;
-}
+export type PendingApproval = Approval;
 
 export interface ContextInfo {
   session_id: string;
@@ -337,6 +332,8 @@ export interface WsEvent {
   approval?: PendingApproval;
   id?: string;
   allow?: boolean;
+  /** Why the daemon closed a request: user, timeout or cancelled. */
+  reason?: string;
   job?: BackgroundJob;
   task?: SubagentTask;
   call_id?: string;

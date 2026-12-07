@@ -352,14 +352,7 @@ type alias CompactionData = {
   created_at : String
 } deriving Schema
 
-type alias ApprovalData = {
-  id : String
-  session_id : String
-  tool : String
-  effect : String
-  detail : String
-  created_at : String
-} deriving Schema
+type alias ApprovalData = Contract.Approval
 
 type alias ModelInfo = {
   found : Bool

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, useTemplateRef, watch } from 'vue';
+import { isApprovalActive, approvalAgentFor, approvalBelongsToSession } from '../approvals';
 import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
 import { renderMarkdown } from '../markdown';
-import { CatBadge, CatButton, CatIcon } from '../ui';
 import type { ToolCallLog } from '../types';
+import ApprovalCard from '../components/ApprovalCard.vue';
 import ExecutionGroup from './execution/ExecutionGroup.vue';
 import ReasoningBlock from './execution/ReasoningBlock.vue';
 
@@ -13,21 +14,23 @@ const workspace = useWorkspace();
 const pluginHost = usePluginHost();
 const messageComponent = computed(() => pluginHost.resolveComponent('builtin:message-item'));
 const composerComponent = computed(() => pluginHost.resolveComponent('builtin:composer'));
-const { messagesBySession, streamingBySession, pendingApprovals } = workspace;
+const { messagesBySession, streamingBySession, approvals, sessions, subagentTasks } = workspace;
 
 const messages = computed(() => messagesBySession.value[props.sessionId] || []);
 const stream = computed(() => streamingBySession.value[props.sessionId]);
 const streamHtml = computed(() => (stream.value?.content ? renderMarkdown(stream.value.content) : ''));
-const approvals = computed(() =>
-  pendingApprovals.value.filter(
-    (approval) => !approval.session_id || approval.session_id === props.sessionId,
+const sessionApprovals = computed(() =>
+  approvals.value.filter((approval) =>
+    approvalBelongsToSession(approval, props.sessionId, subagentTasks.value),
   ),
 );
+const waitingForApproval = computed(() => sessionApprovals.value.some(isApprovalActive));
 
 
 const streamTools = computed<ToolCallLog[]>(() => stream.value?.tools || []);
 
 const streamStatus = computed(() => {
+  if (waitingForApproval.value) return 'ждёт подтверждения…';
   if (stream.value?.content) return 'печатает…';
   if (streamTools.value.some((call) => call.status === 'running')) return 'выполняет…';
   if (stream.value?.thinking) return 'думает…';
@@ -63,7 +66,7 @@ watch(
     stream.value?.content.length ?? 0,
     stream.value?.thinking.length ?? 0,
     streamTools.value.length,
-    approvals.value.length,
+    sessionApprovals.value.length,
   ],
   scheduleScroll,
   { flush: 'post' },
@@ -129,24 +132,12 @@ function onFork(messageId: string) {
       </div>
     </article>
 
-    <div v-for="approval in approvals" :key="approval.id" class="msg">
-      <div class="approval">
-        <div class="tb-left" style="justify-content: space-between">
-          <strong>Запрос права: {{ approval.tool }} ({{ approval.effect }})</strong>
-          <CatBadge tone="warn" mono>ask</CatBadge>
-        </div>
-        <div class="approval-cmd mono">{{ approval.detail }}</div>
-        <div class="tb-left">
-          <CatButton variant="ok" size="sm" @click="workspace.resolveApproval(approval.id, true)">
-            <CatIcon name="check" :size="13" />
-            Разрешить
-          </CatButton>
-          <CatButton variant="danger" size="sm" @click="workspace.resolveApproval(approval.id, false)">
-            <CatIcon name="close" :size="13" />
-            Отклонить
-          </CatButton>
-        </div>
-      </div>
+    <div v-for="approval in sessionApprovals" :key="approval.id" class="msg">
+      <ApprovalCard
+        :approval="approval"
+        :agent="approvalAgentFor(approval, sessions, subagentTasks)"
+        @resolve="workspace.resolveApproval"
+      />
     </div>
   </div>
 

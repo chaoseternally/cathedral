@@ -1,5 +1,15 @@
-import { ref, shallowRef } from 'vue';
+import { computed, ref, shallowRef } from 'vue';
 import { prepareUpload } from '../attachments';
+import {
+  failApprovalSubmission,
+  markApprovalSubmitting,
+  pendingApprovals as activeApprovals,
+  pruneApprovals,
+  reconcileApprovals,
+  resolveApproval as applyResolution,
+  upsertApproval,
+} from '../approvals';
+import type { ApprovalEntry } from '../approvals';
 import { api } from '../api';
 import { errorMessage } from '../lib/errors';
 import type { TabItem } from '../layout';
@@ -36,7 +46,8 @@ export function useSessions(deps: SessionsDeps) {
   const uploadProgress = ref<Record<string, UploadProgress>>({});
   const streamingBySession = shallowRef<Record<string, StreamState>>({});
   const contextBySession = shallowRef<Record<string, ContextInfo>>({});
-  const pendingApprovals = shallowRef<PendingApproval[]>([]);
+  const approvals = shallowRef<ApprovalEntry[]>([]);
+  const pendingApprovals = computed(() => activeApprovals(approvals.value));
   const subagentTasks = shallowRef<SubagentTask[]>([]);
   const branchesOpen = ref(false);
   const branchNodes = shallowRef<MessageNode[]>([]);
@@ -399,9 +410,44 @@ export function useSessions(deps: SessionsDeps) {
     }
   }
 
+  function setApprovals(list: readonly PendingApproval[]) {
+    approvals.value = pruneApprovals(list.reduce(upsertApproval, [] as ApprovalEntry[]));
+  }
+
+  function setApprovalEntries(list: ApprovalEntry[]) {
+    approvals.value = pruneApprovals(list);
+  }
+
+  /** Re-reads the daemon queue after a reconnect or a stale local card. */
+  async function refreshApprovals() {
+    try {
+      const res = await api.listApprovals();
+      approvals.value = pruneApprovals(reconcileApprovals(approvals.value, res.approvals));
+    } catch {
+      // The WS feed stays authoritative when the daemon is briefly unreachable.
+    }
+  }
+
   async function resolveApproval(id: string, allow: boolean) {
-    await api.resolveApproval(id, allow);
-    pendingApprovals.value = pendingApprovals.value.filter((approval) => approval.id !== id);
+    const entry = approvals.value.find((approval) => approval.id === id);
+    if (!entry || entry.phase !== 'pending') return;
+    approvals.value = markApprovalSubmitting(approvals.value, id, allow);
+    try {
+      const res = await api.resolveApproval(id, allow);
+      // A 200 is the daemon's decision; the WS event is the same fact. Apply it
+      // locally only if the socket has not delivered it yet.
+      if (approvals.value.some((approval) => approval.id === id && approval.phase === 'submitting')) {
+        approvals.value = applyResolution(approvals.value, id, res.allow);
+      }
+    } catch (err) {
+      const message = errorMessage(err);
+      const stale = /approval not found|\b404\b/i.test(message);
+      approvals.value = failApprovalSubmission(approvals.value, id, message, stale);
+      deps.showNotice(
+        stale ? 'Запрос уже закрыт или истёк' : 'Не удалось отправить решение: ' + message,
+      );
+      if (stale) void refreshApprovals();
+    }
   }
 
   async function openBranchesModal() {
@@ -472,6 +518,7 @@ export function useSessions(deps: SessionsDeps) {
     streamingBySession,
     contextBySession,
     pendingApprovals,
+    approvals,
     subagentTasks,
     branchesOpen,
     branchNodes,
@@ -512,6 +559,9 @@ export function useSessions(deps: SessionsDeps) {
     openContextTab,
     compactSession,
     resolveApproval,
+    setApprovals,
+    setApprovalEntries,
+    refreshApprovals,
     openBranchesModal,
     pickBranch,
     refreshSubagentTasks,

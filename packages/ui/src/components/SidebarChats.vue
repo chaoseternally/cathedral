@@ -1,11 +1,21 @@
 <script setup lang="ts">
-import { nextTick, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, useTemplateRef, watch } from 'vue';
 import { useWorkspace } from '../context';
 import { CatIcon } from '../ui';
 
 const workspace = useWorkspace();
-const { sessions, activeBranchSessionId, renamingId, renameDraft, openChatTab, removeSession, startRename, cancelRename, commitRename } =
+const { sessions, activeBranchSessionId, renamingId, renameDraft, openChatTab, removeSession, startRename, cancelRename, commitRename, pendingApprovals, subagentTasks } =
   workspace;
+
+const pendingSessionIds = computed(() => {
+  const ids = new Set<string>();
+  for (const entry of pendingApprovals.value) {
+    const task = subagentTasks.value.find((item) => item.id === entry.session_id);
+    const sessionId = task?.session_id || entry.session_id;
+    if (sessionId) ids.add(sessionId);
+  }
+  return ids;
+});
 
 const renameInput = useTemplateRef<HTMLInputElement | HTMLInputElement[]>('renameInput');
 
@@ -42,6 +52,14 @@ watch(
     <template v-else>
       <button type="button" class="item-left" @click="openChatTab(session)">
         <span class="dot accent" /><span class="item-label">{{ session.title }}</span>
+        <span
+          v-if="pendingSessionIds.has(session.id)"
+          class="dot warn"
+          style="margin-left: auto"
+          role="img"
+          title="Ожидает подтверждения"
+          aria-label="Ожидает подтверждения"
+        />
       </button>
       <span class="item-actions">
         <button

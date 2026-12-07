@@ -582,28 +582,6 @@ button { cursor: pointer; }
   white-space: pre-wrap;
 }
 
-.approval {
-  border: 1px solid var(--warn);
-  border-radius: var(--radius);
-  background: var(--bg-elev);
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.approval.ok { border-color: var(--ok); }
-.approval.err { border-color: var(--err); }
-
-.approval-cmd {
-  padding: 6px 8px;
-  border-radius: 4px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  font-size: 11.5px;
-  overflow-x: auto;
-}
-
 /* Composer: a dominant writing area above one cohesive control strip. */
 .composer-wrap {
   flex: none;

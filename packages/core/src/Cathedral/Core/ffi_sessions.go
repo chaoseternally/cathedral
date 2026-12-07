@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flick.app/flickrt"
 	"path/filepath"
+	"sort"
 	"time"
 )
 
@@ -372,30 +373,42 @@ func ffiCatalogModelInfo(_ *flickrt.Fiber, daemonVal, providerVal, modelVal flic
 func ffiListApprovals(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	d.approvalMu.Lock()
-	list := make([]flickrt.Value, 0, len(d.approvals))
+	waiting := make([]*pendingApproval, 0, len(d.approvals))
 	for _, ap := range d.approvals {
-		list = append(list, approvalValue(ap))
+		waiting = append(waiting, ap)
 	}
 	d.approvalMu.Unlock()
+	sort.Slice(waiting, func(i, j int) bool {
+		if waiting[i].CreatedAt != waiting[j].CreatedAt {
+			return waiting[i].CreatedAt < waiting[j].CreatedAt
+		}
+		return waiting[i].ID < waiting[j].ID
+	})
+	list := make([]flickrt.Value, 0, len(waiting))
+	for _, ap := range waiting {
+		list = append(list, approvalValue(ap))
+	}
 	return list
 }
 
-// ffiResolveApproval fans the user's decision back into the waiting turn.
+// ffiResolveApproval fans the user's decision back into the waiting turn. The
+// row is removed under the lock, so a double click or a second client gets
+// "approval not found" instead of resolving the same request twice.
 func ffiResolveApproval(_ *flickrt.Fiber, daemonVal, idVal, allowVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	id := flickrt.AsString(idVal)
 	allow := flickrt.AsBool(allowVal)
 	d.approvalMu.Lock()
 	ap, ok := d.approvals[id]
+	if ok {
+		delete(d.approvals, id)
+	}
 	d.approvalMu.Unlock()
 	if !ok {
 		return flickrt.Err("approval not found")
 	}
-	select {
-	case ap.ch <- allow:
-	default:
-	}
-	d.hub.broadcast(map[string]any{"type": "approval_resolved", "id": id, "allow": allow})
+	ap.ch <- allow
+	d.hub.broadcast(map[string]any{"type": "approval_resolved", "id": id, "allow": allow, "reason": "user"})
 	return flickrt.Ok(allow)
 }
 
@@ -412,21 +425,11 @@ func ffiRequestApproval(_ *flickrt.Fiber, daemonVal, sessionVal, toolVal, effect
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		ch:        make(chan bool, 1),
 	}
-	d.approvalMu.Lock()
-	d.approvals[ap.ID] = ap
-	d.approvalMu.Unlock()
-	defer func() {
-		d.approvalMu.Lock()
-		delete(d.approvals, ap.ID)
-		d.approvalMu.Unlock()
-	}()
-	d.hub.broadcast(map[string]any{"type": "approval_requested", "approval": ap})
-	select {
-	case allow := <-ap.ch:
-		return flickrt.Ok(allow)
-	case <-time.After(5 * time.Minute):
-		return flickrt.Err("approval timed out")
+	allow, err := d.awaitApproval(context.Background(), ap)
+	if err != nil {
+		return flickrt.Err(err.Error())
 	}
+	return flickrt.Ok(allow)
 }
 
 func ffiLogTool(_ *flickrt.Fiber, daemonVal, sessionVal, toolVal, effectVal, detailVal, outputVal, statusVal flickrt.Value) flickrt.Value {

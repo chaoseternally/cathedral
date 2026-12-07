@@ -168,6 +168,17 @@ type alias ToolResult = {
   output : String
 } deriving Schema
 
+/// One permission request waiting for the user's decision. The queue itself is
+/// daemon memory; this is the wire shape shared by the HTTP API and WS events.
+type alias Approval = {
+  id : String
+  session_id : String
+  tool : String
+  effect : String
+  detail : String
+  created_at : String
+} deriving Schema
+
 /// Response of every DELETE route that removed one row.
 type alias DeletedBody = { deleted : String }
   deriving Schema
