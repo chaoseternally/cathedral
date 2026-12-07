@@ -971,31 +971,39 @@ func (d *cathedralDaemon) buildOpenAIMessages(systemPrompt string, history []mes
 			}
 			msgs = append(msgs, openAIChatMsg{Role: "user", Content: content})
 		case "assistant":
-			logged := map[string]bool{}
-			calls := make([]openAIToolCall, 0, len(m.ToolCalls))
-			kept := make([]toolCallLog, 0, len(m.ToolCalls))
-			for _, tc := range m.ToolCalls {
-				if tc.CallID == "" || logged[tc.CallID] {
-					continue
+			appendToolGroup := func(text string, group []toolCallLog, logged map[string]bool) {
+				calls := make([]openAIToolCall, 0, len(group))
+				kept := make([]toolCallLog, 0, len(group))
+				for _, tc := range group {
+					if tc.CallID == "" || logged[tc.CallID] {
+						continue
+					}
+					arguments := tc.Arguments
+					if strings.TrimSpace(arguments) == "" {
+						arguments = "{}"
+					}
+					calls = append(calls, openAIToolCall{
+						ID:   tc.CallID,
+						Type: "function",
+						Function: openAIToolCallFn{
+							Name:      tc.Tool,
+							Arguments: arguments,
+						},
+					})
+					logged[tc.CallID] = true
+					kept = append(kept, tc)
 				}
-				arguments := tc.Arguments
-				if strings.TrimSpace(arguments) == "" {
-					arguments = "{}"
+				if len(calls) == 0 {
+					if trimmed := strings.TrimSpace(text); trimmed != "" {
+						msgs = append(msgs, openAIChatMsg{Role: "assistant", Content: truncateForModel(trimmed, modelMessageLimit)})
+					}
+					return
 				}
-				calls = append(calls, openAIToolCall{
-					ID:   tc.CallID,
-					Type: "function",
-					Function: openAIToolCallFn{
-						Name:      tc.Tool,
-						Arguments: arguments,
-					},
-				})
-				logged[tc.CallID] = true
-				kept = append(kept, tc)
-			}
-			content := strings.TrimSpace(m.Content)
-			if len(calls) > 0 {
-				msgs = append(msgs, openAIChatMsg{Role: "assistant", Content: nil, ToolCalls: calls})
+				var assistantContent any
+				if trimmed := strings.TrimSpace(text); trimmed != "" {
+					assistantContent = truncateForModel(trimmed, modelMessageLimit)
+				}
+				msgs = append(msgs, openAIChatMsg{Role: "assistant", Content: assistantContent, ToolCalls: calls})
 				for _, tc := range kept {
 					msgs = append(msgs, openAIChatMsg{
 						Role:       "tool",
@@ -1004,8 +1012,44 @@ func (d *cathedralDaemon) buildOpenAIMessages(systemPrompt string, history []mes
 						Content:    truncateForModel(tc.Output, modelToolOutputLimit),
 					})
 				}
-				if content != "" {
-					msgs = append(msgs, openAIChatMsg{Role: "assistant", Content: truncateForModel(content, modelMessageLimit)})
+			}
+
+			logged := map[string]bool{}
+			if len(m.Parts) > 0 {
+				pendingText := ""
+				for _, part := range m.Parts {
+					switch part.PartType {
+					case "text":
+						if trimmed := strings.TrimSpace(part.Text); trimmed != "" {
+							if pendingText != "" {
+								pendingText += "\n" + trimmed
+							} else {
+								pendingText = trimmed
+							}
+						}
+					case "tools":
+						appendToolGroup(pendingText, part.ToolCalls, logged)
+						pendingText = ""
+					}
+				}
+				if pendingText != "" {
+					msgs = append(msgs, openAIChatMsg{Role: "assistant", Content: truncateForModel(pendingText, modelMessageLimit)})
+				}
+				continue
+			}
+
+			content := strings.TrimSpace(m.Content)
+			if len(m.ToolCalls) > 0 {
+				if strings.HasPrefix(m.ID, "step_") {
+					// In-flight step from AgentRun: text was emitted alongside
+					// tool_calls BEFORE the tools ran, so keep it on the
+					// assistant tool_call message and end the prompt with role:tool.
+					appendToolGroup(content, m.ToolCalls, logged)
+				} else {
+					appendToolGroup("", m.ToolCalls, logged)
+					if content != "" {
+						msgs = append(msgs, openAIChatMsg{Role: "assistant", Content: truncateForModel(content, modelMessageLimit)})
+					}
 				}
 			} else if content != "" {
 				msgs = append(msgs, openAIChatMsg{Role: "assistant", Content: truncateForModel(content, modelMessageLimit)})
