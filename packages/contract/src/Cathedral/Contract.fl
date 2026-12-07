@@ -244,6 +244,7 @@ type alias CompactionConfig = {
   autocompact_enabled : Bool
   keep_recent_messages : Int
   reserve_tokens : Int
+  project_instructions : Bool
   env_override : Bool
 } deriving Schema
 

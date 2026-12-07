@@ -118,6 +118,9 @@ async function verifyManagedOverflow(binPath) {
       CATHEDRAL_AUTOCOMPACT_ENABLED: '0',
       CATHEDRAL_COMPACT_KEEP_MESSAGES: '1',
       CATHEDRAL_COMPACTION_RESERVE: '100',
+      // The overflow scenario measures the context budget, so the repo's own
+      // AGENTS.md must not be autoloaded into the prompt.
+      CATHEDRAL_PROJECT_INSTRUCTIONS: '0',
       CATHEDRAL_STATIC_DIR: 'packages/ui/dist',
       CATHEDRAL_WORKSPACE: '.',
     },

@@ -1,0 +1,84 @@
+/// Project instruction files (`AGENTS.md`, `CLAUDE.md`): which files count in a
+/// workspace root, the autoload flag and the system-prompt block they add.
+/// Reading files stays behind `Ffi.read_text_file`; these rules are pure.
+module Cathedral.Core.Instructions exposing (
+  FileData,
+  file_names,
+  setting_key,
+  env_var,
+  candidates,
+  file_name,
+  block_max_chars,
+  parse_flag,
+  enabled,
+  truncate,
+  section,
+)
+
+type alias FileData = { name : String; path : String; content : String }
+
+/// Ordered candidates; the first name is the canonical one, the second is the
+/// Claude Code compatibility alias.
+file_names : List String
+let file_names = ["AGENTS.md", "CLAUDE.md"]
+
+setting_key : String
+let setting_key = "project_instructions"
+
+env_var : String
+let env_var = "CATHEDRAL_PROJECT_INSTRUCTIONS"
+
+/// Candidate paths for a workspace root, in priority order.
+candidates : String -> List String
+let candidates workspace =
+  let root = String.trim workspace
+  if root == "" then [] else List.map ("\{root}/\{_}") file_names
+
+/// The basename of a path, used as the block header.
+file_name : String -> String
+let file_name path =
+  let parts = String.split "/" path |> List.filter (!= "")
+  List.last parts |> Option.with_default path
+
+/// The block is injected into every request, so it is capped instead of
+/// silently eating the context window of a large repository.
+block_max_chars : Int
+let block_max_chars = 32000
+
+/// `1`/`true`/`on`/`yes` and their negatives; anything else is "unset".
+parse_flag : String -> Option Bool
+let parse_flag raw =
+  match String.to_lower (String.trim raw) with
+  | "1" | "true" | "on" | "yes" -> Some true
+  | "0" | "false" | "off" | "no" -> Some false
+  | _ -> None
+
+/// Autoload is on unless the setting or the env override turns it off; the
+/// env override wins so a sandbox or smoke run can disable it globally.
+enabled : Option String -> Option String -> Bool
+let enabled setting env =
+  match Option.bind parse_flag env with
+  | Some value -> value
+  | None -> Option.with_default true (Option.bind parse_flag setting)
+
+truncate : String -> String
+let truncate text =
+  if String.length text <= block_max_chars then
+    text
+  else
+    "\{String.slice 0 block_max_chars text}\n\n[инструкции обрезаны: превышен лимит \{block_max_chars} символов]"
+
+block_header : List FileData -> String
+let block_header files =
+  let names = List.map .name files |> String.join ", "
+  "\n\nИнструкции проекта (автозагружены из репозитория: \{names}). Считай их правилами проекта; при конфликте приоритет у прямых указаний пользователя."
+
+section : List FileData -> String
+let section files =
+  let usable = List.filter (String.trim _.content != "") files
+  if List.is_empty usable then
+    ""
+  else
+    let body =
+      List.fold_left ("\{_1}\n\n===== \{_2.name} =====\n\{String.trim _2.content}") "" usable
+    "\{block_header usable}\{truncate body}"

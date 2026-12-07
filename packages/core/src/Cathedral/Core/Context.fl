@@ -6,6 +6,7 @@ module Cathedral.Core.Context exposing (..)
 import Bytes
 import Cathedral.Contract as Contract
 import Cathedral.Core.Chain as Chain
+import Cathedral.Core.Instructions as Instructions
 
 /// Returns True when the active branch is large enough to compact:
 /// at least 4 messages and total tokens >= limit * ratio_percent / 100.
@@ -138,11 +139,13 @@ type alias ContextConfigInput = {
   setting_enabled : Option String
   setting_keep : Option String
   setting_reserve : Option String
+  setting_instructions : Option String
   env_limit : Option String
   env_ratio : Option String
   env_enabled : Option String
   env_keep : Option String
   env_reserve : Option String
+  env_instructions : Option String
 }
 
 type alias ContextConfig = {
@@ -151,6 +154,7 @@ type alias ContextConfig = {
   enabled : Bool
   keep : Int
   reserve : Int
+  instructions : Bool
   env_override : Bool
   env_limit : Option Int
 } deriving Schema
@@ -236,12 +240,14 @@ let context_config input =
     enabled = enabled_of input.setting_enabled input.env_enabled
     keep = keep_of input.setting_keep input.env_keep
     reserve = reserve_of input.setting_reserve input.env_reserve
+    instructions = Instructions.enabled input.setting_instructions input.env_instructions
     env_override =
       env_present input.env_limit
         || env_present input.env_ratio
         || env_present input.env_enabled
         || env_present input.env_keep
         || env_present input.env_reserve
+        || env_present input.env_instructions
     env_limit = env_positive input.env_limit
   })
 
@@ -252,6 +258,7 @@ type alias ContextConfigRequest = {
   autocompact_enabled : Bool
   keep_recent_messages : Option Int
   reserve_tokens : Option Int
+  project_instructions : Option Bool
 } deriving Schema
 
 validate_context_request : ContextConfigRequest -> Result String Unit
@@ -278,9 +285,13 @@ let context_config_settings request =
     match request.keep_recent_messages with
     | Some keep -> List.append base [("compaction_keep_messages", "\{keep}")]
     | None -> base
-  match request.reserve_tokens with
-  | Some reserve -> List.append with_keep [("compaction_reserve_tokens", "\{reserve}")]
-  | None -> with_keep
+  let with_reserve =
+    match request.reserve_tokens with
+    | Some reserve -> List.append with_keep [("compaction_reserve_tokens", "\{reserve}")]
+    | None -> with_keep
+  match request.project_instructions with
+  | Some value -> List.append with_reserve [(Instructions.setting_key, if value then "1" else "0")]
+  | None -> with_reserve
 
 // ============================================================================
 // Context inspector: branch shape, compaction view and token forecast.

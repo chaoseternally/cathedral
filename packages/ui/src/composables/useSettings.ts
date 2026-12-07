@@ -128,6 +128,7 @@ export function useSettings(deps: SettingsDeps) {
     autocompact_enabled: true,
     keep_recent_messages: 6,
     reserve_tokens: 1024,
+    project_instructions: true,
     env_override: false,
   });
   const compactLimit = ref<number | string>(128000);
@@ -135,6 +136,7 @@ export function useSettings(deps: SettingsDeps) {
   const compactEnabled = ref(true);
   const compactKeep = ref<number | string>(6);
   const compactReserve = ref<number | string>(1024);
+  const projectInstructions = ref(true);
   const compactStatus = ref('');
 
   const policyProfile = ref<PolicyProfile>({
@@ -398,6 +400,7 @@ export function useSettings(deps: SettingsDeps) {
     compactEnabled.value = cfg.autocompact_enabled;
     compactKeep.value = cfg.keep_recent_messages;
     compactReserve.value = cfg.reserve_tokens;
+    projectInstructions.value = cfg.project_instructions ?? true;
   }
 
   async function saveCompaction() {
@@ -417,6 +420,7 @@ export function useSettings(deps: SettingsDeps) {
         autocompact_enabled: compactEnabled.value,
         keep_recent_messages: keep,
         reserve_tokens: reserve,
+        project_instructions: projectInstructions.value,
       });
       applyCompactionConfig(cfg);
       compactStatus.value = 'Сохранено — применяется к новым ходам';
@@ -659,6 +663,7 @@ export function useSettings(deps: SettingsDeps) {
     compactEnabled,
     compactKeep,
     compactReserve,
+    projectInstructions,
     compactStatus,
     policyProfile,
     policySaving,

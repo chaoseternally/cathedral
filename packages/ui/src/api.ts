@@ -183,6 +183,7 @@ export const api = {
     autocompact_enabled: boolean;
     keep_recent_messages: number;
     reserve_tokens: number;
+    project_instructions: boolean;
   }) =>
     jsonFetch<CompactionConfig>('/api/context/config', { method: 'POST', body: JSON.stringify(cfg) }),
   compactSession: (sessionId: string, provider = '', model = '') =>

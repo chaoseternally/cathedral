@@ -1723,6 +1723,7 @@ func (d *cathedralDaemon) runSubagentTask(ctx context.Context, cancel context.Ca
 	}()
 	settings, _ := d.store.getSettings()
 	sysPrompt := firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"])
+	sysPrompt += d.projectInstructionsSection(d.workspaceForSession(task.SessionID))
 	role := task.RoleSnapshot
 	_, reply, _, streamErr := d.streamProvider(
 		ctx, task.ID, role.Provider, role.Model, role.Thinking, sysPrompt,
@@ -1954,15 +1955,21 @@ func (d *cathedralDaemon) runSubagentNotificationTurn(ctx context.Context, turn 
 	}
 	settings, _ := d.store.getSettings()
 	sysPrompt := firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"])
+	sysPrompt += d.projectInstructionsSection(d.workspaceForSession(sessionID))
 	thinking := d.sessionThinking(ctx, sess, sess.Provider, sess.Model)
 	parentID := sess.ActiveHeadID
 	userMsg := messageRecord{
 		ID: newID("msg"), SessionID: sessionID, ParentID: parentID,
 		Author: "user", Content: content.String(), CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
-	if err := d.store.insertMessage(userMsg); err != nil {
+	if userMsg, err = d.store.appendMessageAtHead(userMsg); err != nil {
 		return
 	}
+	d.hub.broadcast(map[string]any{
+		"type":       "message_created",
+		"session_id": sessionID,
+		"message":    userMsg,
+	})
 	chain := d.activeBranchMessages(sessionID, userMsg.ID)
 	compaction, history := d.compactionView(sessionID, chain)
 	sysPrompt = systemPromptWithSummary(sysPrompt, compaction.Summary)
@@ -1988,7 +1995,7 @@ func (d *cathedralDaemon) runSubagentNotificationTurn(ctx context.Context, turn 
 	}
 	_ = d.store.insertMessage(assistant)
 	if author == "assistant" {
-		_ = d.store.setSessionHead(sessionID, assistant.ID)
+		_, _ = d.store.advanceSessionHead(sessionID, userMsg.ID, assistant.ID)
 	}
 	d.hub.broadcast(map[string]any{"type": "turn_done", "session_id": sessionID, "cancelled": false, "message": assistant})
 }
@@ -2029,6 +2036,7 @@ func (d *cathedralDaemon) spawnBackgroundJob(kind, title, prompt, roleID string)
 		provider, model, thinking := "fake", "fake-default", ""
 		settings, _ := d.store.getSettings()
 		sys := firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"])
+		sys += d.projectInstructionsSection(d.workspaceDir)
 		if roleID != "" {
 			if r, _ := d.store.getRole(roleID); r != nil {
 				provider, model, thinking = r.Provider, r.Model, r.Thinking
@@ -2138,6 +2146,7 @@ func ffiSessionContextData(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value
 	}
 	settings, _ := d.store.getSettings()
 	systemPrompt := firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"])
+	systemPrompt += d.projectInstructionsSection(d.workspaceForSession(sessionID))
 
 	messages := make([]flickrt.Value, 0, len(all))
 	for _, message := range all {

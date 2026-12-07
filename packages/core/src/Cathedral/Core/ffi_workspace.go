@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -218,4 +219,82 @@ func ffiGitDiff(_ *flickrt.Fiber, rootVal, relVal flickrt.Value) flickrt.Value {
 	}
 	out, _ := exec.Command("git", args...).Output()
 	return flickrt.Ok(string(out))
+}
+
+// ---------------------------------------------------------------------------
+// Project instruction files (AGENTS.md / CLAUDE.md)
+//
+// The rule mirrors the pure Flick module Cathedral.Core.Instructions (like
+// shouldAutoCompact mirrors Cathedral.Core.Context): AGENTS.md first, then the
+// Claude Code compatibility alias. It lives in this file because the build only
+// bundles Go files that a `foreign effect` declaration points at.
+// ---------------------------------------------------------------------------
+
+var projectInstructionFiles = []string{"AGENTS.md", "CLAUDE.md"}
+
+const (
+	projectInstructionsSetting = "project_instructions"
+	projectInstructionsEnvVar  = "CATHEDRAL_PROJECT_INSTRUCTIONS"
+	projectInstructionsMaxLen  = 32000
+)
+
+func parseInstructionsFlag(raw string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "on", "yes":
+		return true, true
+	case "0", "false", "off", "no":
+		return false, true
+	}
+	return false, false
+}
+
+// projectInstructionsEnabled is on unless the setting or the env override says
+// otherwise; the env override wins so a sandbox run can disable it globally.
+func (d *cathedralDaemon) projectInstructionsEnabled() bool {
+	if value, ok := parseInstructionsFlag(os.Getenv(projectInstructionsEnvVar)); ok {
+		return value
+	}
+	if raw, ok, _ := d.store.getSetting(projectInstructionsSetting); ok {
+		if value, parsed := parseInstructionsFlag(raw); parsed {
+			return value
+		}
+	}
+	return true
+}
+
+func truncateInstructions(body string) string {
+	runes := []rune(body)
+	if len(runes) <= projectInstructionsMaxLen {
+		return body
+	}
+	return string(runes[:projectInstructionsMaxLen]) + "\n\n[инструкции обрезаны: превышен лимит " +
+		strconv.Itoa(projectInstructionsMaxLen) + " символов]"
+}
+
+// projectInstructionsSection renders the block for a workspace root, or "" when
+// the feature is off or no instruction file is readable.
+func (d *cathedralDaemon) projectInstructionsSection(workspace string) string {
+	root := strings.TrimSpace(workspace)
+	if root == "" || !d.projectInstructionsEnabled() {
+		return ""
+	}
+	var body, names []string
+	for _, name := range projectInstructionFiles {
+		raw, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			continue
+		}
+		content := strings.TrimSpace(string(raw))
+		if content == "" {
+			continue
+		}
+		body = append(body, "\n\n===== "+name+" =====\n"+content)
+		names = append(names, name)
+	}
+	if len(body) == 0 {
+		return ""
+	}
+	return "\n\nИнструкции проекта (автозагружены из репозитория: " + strings.Join(names, ", ") +
+		"). Считай их правилами проекта; при конфликте приоритет у прямых указаний пользователя." +
+		truncateInstructions(strings.Join(body, ""))
 }

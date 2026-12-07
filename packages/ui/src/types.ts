@@ -257,6 +257,7 @@ export interface CompactionConfig {
   autocompact_enabled: boolean;
   keep_recent_messages: number;
   reserve_tokens: number;
+  project_instructions: boolean;
   env_override: boolean;
 }
 

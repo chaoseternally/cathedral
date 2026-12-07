@@ -1,0 +1,41 @@
+/// The daemon adapter for project instructions: resolves the session workspace,
+/// reads `AGENTS.md` / `CLAUDE.md` and renders the system-prompt block. The
+/// candidate list, the flag semantics and the truncation are pure rules in
+/// `Cathedral.Core.Instructions`.
+module Cathedral.Core.InstructionsRuntime exposing (section_for_session, files_in)
+
+import Host
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.HooksRuntime as HookRuntime
+import Cathedral.Core.Instructions as Instructions
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Settings as SettingsStore
+
+read_file : String ->{} Option Instructions.FileData
+let read_file path =
+  match Ffi.read_text_file path with
+  | Err _ -> None
+  | Ok content -> Some ({ name = Instructions.file_name path; path = path; content = content })
+
+/// Every readable instruction file of a workspace root, in priority order.
+files_in : String ->{} List Instructions.FileData
+let files_in workspace =
+  List.fold_effect
+    (fun acc path ->
+      match read_file path with
+      | Some file -> List.append acc [file]
+      | None -> acc
+    )
+    []
+    (Instructions.candidates workspace)
+
+/// The block appended to the system prompt of a session, or `""` when the
+/// feature is disabled or the workspace has no instruction files.
+section_for_session : Ffi.Daemon -> String ->{Db.Db, Host.Environment} String
+let section_for_session daemon session_id =
+  let setting = SettingsStore.get_plain Instructions.setting_key
+  let env = Host.Environment.env Instructions.env_var
+  if Instructions.enabled setting env |> not then
+    ""
+  else
+    Instructions.section (files_in (HookRuntime.session_workspace daemon session_id))

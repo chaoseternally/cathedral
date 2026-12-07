@@ -498,7 +498,30 @@ HTTP 200
 jsonpath "$.limit_tokens" == 128000
 jsonpath "$.autocompact_ratio" == 0.8
 jsonpath "$.autocompact_enabled" == true
+jsonpath "$.project_instructions" == true
 jsonpath "$.env_override" == false
+
+POST {{host}}/api/context/config
+{
+  "limit_tokens": 128000,
+  "autocompact_ratio": 0.8,
+  "autocompact_enabled": true,
+  "project_instructions": false
+}
+HTTP 200
+[Asserts]
+jsonpath "$.project_instructions" == false
+
+POST {{host}}/api/context/config
+{
+  "limit_tokens": 128000,
+  "autocompact_ratio": 0.8,
+  "autocompact_enabled": true,
+  "project_instructions": true
+}
+HTTP 200
+[Asserts]
+jsonpath "$.project_instructions" == true
 
 POST {{host}}/api/context/config
 {

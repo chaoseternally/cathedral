@@ -1,0 +1,73 @@
+module InstructionsTest
+
+import Cathedral.Core.Instructions as Instructions
+import Test exposing (expect, to)
+
+suite "Cathedral.Core.Instructions" {
+  test "candidate paths are root AGENTS.md then the CLAUDE.md alias" {
+    expect (Instructions.candidates "/work/app")
+      |> to.equal ["/work/app/AGENTS.md", "/work/app/CLAUDE.md"]
+  }
+
+  test "an empty workspace has no candidates" {
+    expect (Instructions.candidates "  ") |> to.equal []
+  }
+
+  test "the header name is the file basename" {
+    expect (Instructions.file_name "/work/app/AGENTS.md") |> to.equal "AGENTS.md"
+    expect (Instructions.file_name "CLAUDE.md") |> to.equal "CLAUDE.md"
+  }
+
+  test "both spellings are accepted and unknown text is not a flag" {
+    expect (Instructions.parse_flag "1") |> to.equal (Some true)
+    expect (Instructions.parse_flag "ON") |> to.equal (Some true)
+    expect (Instructions.parse_flag "false") |> to.equal (Some false)
+    expect (Instructions.parse_flag " 0 ") |> to.equal (Some false)
+    expect (Instructions.parse_flag "maybe") |> to.equal None
+  }
+
+  test "autoload is on by default and the env override wins" {
+    expect (Instructions.enabled None None) |> to.equal true
+    expect (Instructions.enabled (Some "0") None) |> to.equal false
+    expect (Instructions.enabled (Some "0") (Some "1")) |> to.equal true
+    expect (Instructions.enabled None (Some "off")) |> to.equal false
+  }
+
+  test "no usable file yields no block" {
+    expect (Instructions.section []) |> to.equal ""
+    expect
+      (Instructions.section [({ name = "AGENTS.md"; path = "/w/AGENTS.md"; content = "  \n" })])
+    |> to.equal ""
+  }
+
+  test "the block lists the loaded files and keeps their content" {
+    let block =
+      Instructions.section [
+        ({ name = "AGENTS.md"; path = "/w/AGENTS.md"; content = "Rule A" }),
+        ({ name = "CLAUDE.md"; path = "/w/CLAUDE.md"; content = "Rule B" }),
+      ]
+    expect (String.contains "AGENTS.md, CLAUDE.md" block) |> to.equal true
+    expect (String.contains "===== AGENTS.md =====\nRule A" block) |> to.equal true
+    expect (String.contains "===== CLAUDE.md =====\nRule B" block) |> to.equal true
+  }
+
+  test "a file without content is skipped in the header" {
+    let block =
+      Instructions.section [
+        ({ name = "AGENTS.md"; path = "/w/AGENTS.md"; content = "" }),
+        ({ name = "CLAUDE.md"; path = "/w/CLAUDE.md"; content = "Rule B" }),
+      ]
+    expect (String.contains "из репозитория: CLAUDE.md)" block) |> to.equal true
+  }
+
+  test "an oversized block is truncated with a marker" {
+    let huge = String.repeat (Instructions.block_max_chars + 10) "x"
+    let cut = Instructions.truncate huge
+    expect (String.length cut < String.length huge + 100) |> to.equal true
+    expect (String.contains "инструкции обрезаны" cut) |> to.equal true
+  }
+
+  test "a block within the limit is returned untouched" {
+    expect (Instructions.truncate "short") |> to.equal "short"
+  }
+}

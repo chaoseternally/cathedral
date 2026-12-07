@@ -13,6 +13,7 @@ const {
   compactPercent,
   compactKeep,
   compactReserve,
+  projectInstructions,
   compactStatus,
   saveCompaction,
   fmtTokenCount,
@@ -40,7 +41,7 @@ const budgetLabel = computed(() =>
     style="align-self: flex-start; white-space: normal; height: auto; padding: 4px 9px"
   >
     Активны env-override: CATHEDRAL_CONTEXT_LIMIT / CATHEDRAL_AUTOCOMPACT_RATIO / CATHEDRAL_AUTOCOMPACT_ENABLED /
-    CATHEDRAL_COMPACT_KEEP_MESSAGES / CATHEDRAL_COMPACTION_RESERVE
+    CATHEDRAL_COMPACT_KEEP_MESSAGES / CATHEDRAL_COMPACTION_RESERVE / CATHEDRAL_PROJECT_INSTRUCTIONS
   </CatBadge>
   <CatBadge v-if="selectedModelLimit > 0" tone="neutral" size="md" style="align-self: flex-start">
     Окно контекста выбранной модели: {{ fmtTokenCount(selectedModelLimit) }} токенов — показывается в счётчике чата
@@ -53,6 +54,12 @@ const budgetLabel = computed(() =>
     v-model="compactEnabled"
     label="Авто-компактинг"
     description="Сжимать активную ветку при достижении порога, если в ней ≥ 4 сообщений"
+  />
+
+  <CatSwitch
+    v-model="projectInstructions"
+    label="Автозагрузка инструкций проекта (AGENTS.md / CLAUDE.md)"
+    description="Подмешивать AGENTS.md и CLAUDE.md из корня рабочей папки в системный промпт новых ходов"
   />
 
   <div class="field-grid">

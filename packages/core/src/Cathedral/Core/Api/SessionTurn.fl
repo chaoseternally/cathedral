@@ -15,6 +15,7 @@ import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.HooksRuntime as HookRuntime
 import Cathedral.Core.Http as Http
+import Cathedral.Core.InstructionsRuntime as InstructionsRuntime
 import Cathedral.Core.PluginRuntime as PluginRuntime
 import Cathedral.Core.PluginSessionPorts as PluginSessionPorts
 import Cathedral.Core.PluginTools as PluginTools
@@ -685,6 +686,7 @@ let start daemon session info content ref =
     | Ok roles -> roles
     | Err _ -> []
   let system_prompt = "\{system_prompt}\{Subagents.roles_section roles}"
+  let system_prompt = "\{system_prompt}\{InstructionsRuntime.section_for_session daemon session.id}"
   let hook =
     HookRuntime.run_event
       daemon

@@ -7,6 +7,7 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.Context as Context
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Instructions as Instructions
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Settings as SettingsStore
 
@@ -18,6 +19,7 @@ type alias ConfigBody = {
   autocompact_enabled : Bool
   keep_recent_messages : Int
   reserve_tokens : Int
+  project_instructions : Bool
   env_override : Bool
 } deriving Schema
 
@@ -29,6 +31,7 @@ let to_body config =
     autocompact_enabled = config.enabled
     keep_recent_messages = config.keep
     reserve_tokens = config.reserve
+    project_instructions = config.instructions
     env_override = config.env_override
   })
 
@@ -41,11 +44,13 @@ let load_config _daemon =
       setting_enabled = SettingsStore.get_option "autocompact_enabled"
       setting_keep = SettingsStore.get_option "compaction_keep_messages"
       setting_reserve = SettingsStore.get_option "compaction_reserve_tokens"
+      setting_instructions = SettingsStore.get_option Instructions.setting_key
       env_limit = Host.Environment.env "CATHEDRAL_CONTEXT_LIMIT"
       env_ratio = Host.Environment.env "CATHEDRAL_AUTOCOMPACT_RATIO"
       env_enabled = Host.Environment.env "CATHEDRAL_AUTOCOMPACT_ENABLED"
       env_keep = Host.Environment.env "CATHEDRAL_COMPACT_KEEP_MESSAGES"
       env_reserve = Host.Environment.env "CATHEDRAL_COMPACTION_RESERVE"
+      env_instructions = Host.Environment.env Instructions.env_var
     })
 
 type alias ConfigRequest = {
@@ -54,6 +59,7 @@ type alias ConfigRequest = {
   autocompact_enabled : Option Bool
   keep_recent_messages : Option Int
   reserve_tokens : Option Int
+  project_instructions : Option Bool
 } deriving Schema
 
 config_request_json : PureCodec Json ConfigRequest
@@ -65,6 +71,7 @@ let config_request_json =
       autocompact_enabled = optional_field "autocompact_enabled" Codec.bool
       keep_recent_messages = optional_field "keep_recent_messages" Int.json
       reserve_tokens = optional_field "reserve_tokens" Int.json
+      project_instructions = optional_field "project_instructions" Codec.bool
     })
 
 decode_request : String -> Option Context.ContextConfigRequest
@@ -76,6 +83,7 @@ let decode_request body =
     autocompact_enabled = Option.with_default false request.autocompact_enabled
     keep_recent_messages = request.keep_recent_messages
     reserve_tokens = request.reserve_tokens
+    project_instructions = request.project_instructions
   })
 
 save_settings : Ffi.Daemon -> List (String, String) ->{Db.Db, Db.SecretBox} Result String Unit

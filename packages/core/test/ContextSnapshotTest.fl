@@ -26,6 +26,7 @@ let config =
     enabled = true
     keep = 2
     reserve = 100
+    instructions = true
     env_override = false
     env_limit = None
   })
@@ -92,6 +93,7 @@ suite "Cathedral.Core.Context branch and snapshot" {
         enabled = true
         keep = 2
         reserve = 100
+        instructions = true
         env_override = true
         env_limit = Some 500
       })

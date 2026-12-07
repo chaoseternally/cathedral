@@ -40,6 +40,9 @@ const child = spawn(bin, [], {
     CATHEDRAL_FAKE_LLM: '0',
     CATHEDRAL_STATIC_DIR: 'packages/ui/dist',
     CATHEDRAL_WORKSPACE: '.',
+    // The ACP scenario asserts the exact prompt plumbing, so the repo's own
+    // AGENTS.md must not be autoloaded into the system prompt.
+    CATHEDRAL_PROJECT_INSTRUCTIONS: '0',
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
