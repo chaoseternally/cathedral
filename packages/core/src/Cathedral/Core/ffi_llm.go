@@ -1015,7 +1015,6 @@ func (d *cathedralDaemon) buildOpenAIMessages(systemPrompt string, history []mes
 func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, provider, baseURL, bearer, model, thinking, systemPrompt string, history []messageRecord, onUsage func(providerUsage), onThinking func(string), onDelta func(string)) (string, string, []toolCallLog, error) {
 	msgs := d.buildOpenAIMessages(systemPrompt, history)
 
-	const maxAgentSteps = 12
 	var fullThought strings.Builder
 	var fullContent strings.Builder
 	var toolLogs []toolCallLog
@@ -1035,7 +1034,7 @@ func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, pro
 		}
 	}
 
-	for step := 0; step < maxAgentSteps; step++ {
+	for {
 		needContentSep := fullContent.Len() > 0
 		needThoughtSep := fullThought.Len() > 0
 		stepThought, stepContent, toolCalls, err := d.streamOpenAICompatStep(
@@ -1126,30 +1125,6 @@ func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, pro
 			})
 		}
 	}
-
-	// Step limit reached: request one final summary response without tools.
-	needContentSep := fullContent.Len() > 0
-	needThoughtSep := fullThought.Len() > 0
-	stepThought, stepContent, _, err := d.streamOpenAICompatStep(
-		ctx, sessionID, provider, baseURL, bearer, model, thinking, msgs, false,
-		onUsage,
-		func(t string) {
-			if needThoughtSep {
-				onThinking("\n")
-				needThoughtSep = false
-			}
-			onThinking(t)
-		},
-		func(c string) {
-			if needContentSep {
-				onDelta("\n")
-				needContentSep = false
-			}
-			onDelta(c)
-		},
-	)
-	appendStepText(stepThought, stepContent)
-	return fullThought.String(), fullContent.String(), toolLogs, err
 }
 
 // ============================================================================

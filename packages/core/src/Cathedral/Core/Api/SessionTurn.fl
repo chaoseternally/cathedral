@@ -345,7 +345,7 @@ let finish_slash env assistant_id user history content =
       thinking = ""
       system_prompt = ""
       history = history
-      max_steps = 12
+      max_steps = 0
     })
   let reply text =
     let _ =
@@ -486,7 +486,7 @@ let plugin_loop input history system_prompt =
       thinking = input.thinking
       system_prompt = system_prompt
       history = history
-      max_steps = 12
+      max_steps = 0
     }
     let daemon_cancelled = Ffi.turn_cancelled daemon session_id
     let calls =
@@ -547,7 +547,7 @@ let run_turn input =
             thinking = input.thinking
             system_prompt = system_prompt
             history = built.messages
-            max_steps = 12
+            max_steps = 0
           })
     finish_turn input.env input.assistant_id input.user run
 

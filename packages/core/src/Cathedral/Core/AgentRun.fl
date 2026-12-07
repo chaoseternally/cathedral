@@ -480,7 +480,7 @@ loop_step :
   LoopState ->{Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   AgentLoop.LoopStep LoopState TurnOutcome
 let loop_step input tools step_index state =
-  let with_tools = step_index < input.max_steps
+  let with_tools = input.max_steps <= 0 || step_index < input.max_steps
   let pass = context_pass input state
   match pass.blocked with
   | Some reason -> AgentLoop.Done (Failed state.acc reason)
