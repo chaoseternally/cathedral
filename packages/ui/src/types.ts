@@ -16,7 +16,7 @@ export interface Role {
   policy_overrides: RoleOverride[];
 }
 
-export type SubagentStatus = 'running' | 'done' | 'failed' | 'cancelled';
+export type SubagentStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
 
 export interface SubagentTask {
   id: string;
@@ -27,6 +27,7 @@ export interface SubagentTask {
   result_text: string;
   error_text: string;
   created_at: string;
+  started_at: string;
   finished_at: string;
 }
 

@@ -470,6 +470,7 @@ type alias SubagentTaskData = {
   result_text : String
   error_text : String
   created_at : String
+  started_at : String
   finished_at : String
 } deriving Schema
 

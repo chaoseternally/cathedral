@@ -4,7 +4,7 @@ import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
 import { renderMarkdown } from '../markdown';
 import { CatBadge, CatButton, CatIcon } from '../ui';
-import type { SubagentTask, ToolCallLog } from '../types';
+import type { ToolCallLog } from '../types';
 import ExecutionGroup from './execution/ExecutionGroup.vue';
 import ReasoningBlock from './execution/ReasoningBlock.vue';
 
@@ -13,7 +13,7 @@ const workspace = useWorkspace();
 const pluginHost = usePluginHost();
 const messageComponent = computed(() => pluginHost.resolveComponent('builtin:message-item'));
 const composerComponent = computed(() => pluginHost.resolveComponent('builtin:composer'));
-const { messagesBySession, streamingBySession, pendingApprovals, subagentTasks } = workspace;
+const { messagesBySession, streamingBySession, pendingApprovals } = workspace;
 
 const messages = computed(() => messagesBySession.value[props.sessionId] || []);
 const stream = computed(() => streamingBySession.value[props.sessionId]);
@@ -24,18 +24,6 @@ const approvals = computed(() =>
   ),
 );
 
-function subagentPreview(task: SubagentTask): string {
-  const text = (task.result_text || task.error_text || task.prompt || '').replace(/\s+/g, ' ').trim();
-  return text.length > 90 ? text.slice(0, 90) + '…' : text;
-}
-
-const subagents = computed(() =>
-  subagentTasks.value
-    .filter((task) => task.session_id === props.sessionId)
-    .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
-    .slice(0, 6),
-);
-const runningSubagents = computed(() => subagents.value.filter((task) => task.status === 'running').length);
 
 const streamTools = computed<ToolCallLog[]>(() => stream.value?.tools || []);
 
@@ -164,26 +152,4 @@ function onFork(messageId: string) {
 
   <component :is="composerComponent" :session-id="sessionId" />
 
-  <div v-if="subagents.length" class="subagent-widget">
-      <div class="subagent-widget-head">
-        <strong>Сабагенты</strong>
-        <span class="mono">{{ runningSubagents }} активных</span>
-      </div>
-      <div v-for="task in subagents" :key="task.id" class="subagent-widget-row">
-        <span class="dot" :class="{ warn: task.status === 'running', err: task.status === 'failed' }" />
-        <div class="subagent-widget-info">
-          <span class="mono subagent-widget-title">{{ task.role_snapshot?.name || 'role' }} · {{ task.status }}</span>
-          <span class="subagent-widget-text">{{ subagentPreview(task) }}</span>
-        </div>
-        <button
-          v-if="task.status === 'running'"
-          type="button"
-          class="git-action"
-          title="Остановить сабагента, не прерывая основной ход"
-          @click="workspace.cancelSubagentTask(task.id)"
-        >
-          Стоп
-        </button>
-      </div>
-    </div>
 </template>

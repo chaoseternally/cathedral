@@ -41,6 +41,7 @@ function startDaemon() {
         CATHEDRAL_FAKE_LLM: '1',
         CATHEDRAL_STATIC_DIR: 'packages/ui/dist',
         CATHEDRAL_WORKSPACE: '.',
+        CATHEDRAL_SUBAGENT_LIMIT: '1',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -162,6 +163,34 @@ try {
   const stillMessages = await get('/api/sessions/' + autoSid + '/messages');
   expect((stillMessages.body.messages || []).length === 2, 'no duplicate notification turn', stillMessages.body);
 
+  // admission queue: one slot means the second run waits, exposes started_at,
+  // and can be cancelled before it ever reaches the provider.
+  const queueSession = await post('/api/sessions', { title: 'Sub Queue' });
+  const queueSid = queueSession.body.id;
+  const firstRun = await post('/api/subagents', {
+    session_id: queueSid,
+    role_id: roleId,
+    prompt: 'word '.repeat(500),
+  });
+  expect(firstRun.status === 201 && firstRun.body.status === 'running', 'first run admitted', firstRun);
+  expect(typeof firstRun.body.started_at === 'string' && firstRun.body.started_at !== '', 'admitted run records started_at', firstRun.body);
+  await sleep(40);
+  const secondRun = await post('/api/subagents', {
+    session_id: queueSid,
+    role_id: roleId,
+    prompt: 'word '.repeat(500),
+  });
+  expect(secondRun.status === 201 && secondRun.body.status === 'queued', 'second run waits for a slot', secondRun);
+  expect(secondRun.body.started_at === '', 'queued run has no started_at', secondRun.body);
+  const queuedCancel = await post('/api/subagents/' + secondRun.body.id + '/cancel', {});
+  expect(queuedCancel.status === 200 && /cancelled/.test(queuedCancel.body.status || ''), 'queued run cancels', queuedCancel);
+  const queuedTask = await get('/api/subagents/' + secondRun.body.id);
+  expect(queuedTask.body.status === 'cancelled' && queuedTask.body.error_text === 'cancelled by user', 'queued cancellation persisted', queuedTask.body);
+  await post('/api/subagents/' + firstRun.body.id + '/cancel', {});
+  const cancelledFirst = await waitTask(queueSid, firstRun.body.id);
+  expect(cancelledFirst.status === 'cancelled', 'running run cancels', cancelledFirst);
+  await del('/api/sessions/' + queueSid);
+
   // daemon restart fails a running task and never restarts it
   const restartSession = await post('/api/sessions', { title: 'Sub Restart' });
   const restartSid = restartSession.body.id;
@@ -206,7 +235,7 @@ try {
   const deletedTasks = await get('/api/subagents?session_id=' + deleteSid);
   expect((deletedTasks.body.tasks || []).length === 0, 'tasks removed with the chat', deletedTasks.body);
 
-  console.log('Subagents ok: role/model validation, wait without duplicate turn, one combined notification turn, restart failure, fork isolation, delete cleanup');
+  console.log('Subagents ok: role/model validation, admission queue + queued cancel, wait without duplicate turn, one combined notification turn, restart failure, fork isolation, delete cleanup');
 } finally {
   await stopDaemon();
   fs.rmSync(dir, { recursive: true, force: true });

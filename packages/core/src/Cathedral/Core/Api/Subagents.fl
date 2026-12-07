@@ -120,6 +120,7 @@ let start daemon session_id prompt role =
           result_text = ""
           error_text = ""
           created_at = Ffi.now_rfc3339 ()
+          started_at = ""
           finished_at = ""
         })
       match Ffi.launch_subagent daemon record with

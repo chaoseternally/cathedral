@@ -162,6 +162,7 @@ type subagentTaskRecord struct {
 	ResultText          string     `json:"result_text"`
 	ErrorText           string     `json:"error_text"`
 	CreatedAt           string     `json:"created_at"`
+	StartedAt           string     `json:"started_at"`
 	FinishedAt          string     `json:"finished_at"`
 	Delivered           bool       `json:"-"`
 	NotificationPending bool       `json:"-"`
@@ -832,9 +833,9 @@ func (s *sqliteStore) upsertJob(j jobRecord) error {
 func (s *sqliteStore) createSubagentTask(task subagentTaskRecord) error {
 	snapshot, _ := json.Marshal(task.RoleSnapshot)
 	_, err := s.db.Exec(
-		`INSERT INTO subagent_tasks(id, session_id, role_snapshot_json, prompt, status, result_text, error_text, created_at, finished_at, delivered, notification_pending)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		task.ID, task.SessionID, string(snapshot), task.Prompt, task.Status, task.ResultText, task.ErrorText, task.CreatedAt, task.FinishedAt, boolInt(task.Delivered), boolInt(task.NotificationPending),
+		`INSERT INTO subagent_tasks(id, session_id, role_snapshot_json, prompt, status, result_text, error_text, created_at, started_at, finished_at, delivered, notification_pending)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		task.ID, task.SessionID, string(snapshot), task.Prompt, task.Status, task.ResultText, task.ErrorText, task.CreatedAt, task.StartedAt, task.FinishedAt, boolInt(task.Delivered), boolInt(task.NotificationPending),
 	)
 	return err
 }
@@ -848,8 +849,8 @@ func boolInt(value bool) int {
 
 func (s *sqliteStore) updateSubagentTask(task subagentTaskRecord) error {
 	_, err := s.db.Exec(
-		`UPDATE subagent_tasks SET status = ?, result_text = ?, error_text = ?, finished_at = ?, delivered = ?, notification_pending = ? WHERE id = ?`,
-		task.Status, task.ResultText, task.ErrorText, task.FinishedAt, boolInt(task.Delivered), boolInt(task.NotificationPending), task.ID,
+		`UPDATE subagent_tasks SET status = ?, result_text = ?, error_text = ?, started_at = ?, finished_at = ?, delivered = ?, notification_pending = ? WHERE id = ?`,
+		task.Status, task.ResultText, task.ErrorText, task.StartedAt, task.FinishedAt, boolInt(task.Delivered), boolInt(task.NotificationPending), task.ID,
 	)
 	return err
 }
@@ -858,7 +859,7 @@ func scanSubagentTask(scan func(dest ...any) error) (subagentTaskRecord, error) 
 	var task subagentTaskRecord
 	var snapshotJSON string
 	var delivered, pending int
-	err := scan(&task.ID, &task.SessionID, &snapshotJSON, &task.Prompt, &task.Status, &task.ResultText, &task.ErrorText, &task.CreatedAt, &task.FinishedAt, &delivered, &pending)
+	err := scan(&task.ID, &task.SessionID, &snapshotJSON, &task.Prompt, &task.Status, &task.ResultText, &task.ErrorText, &task.CreatedAt, &task.StartedAt, &task.FinishedAt, &delivered, &pending)
 	if err != nil {
 		return task, err
 	}
@@ -871,7 +872,7 @@ func scanSubagentTask(scan func(dest ...any) error) (subagentTaskRecord, error) 
 	return task, nil
 }
 
-const subagentTaskColumns = "id, session_id, role_snapshot_json, prompt, status, result_text, error_text, created_at, finished_at, delivered, notification_pending"
+const subagentTaskColumns = "id, session_id, role_snapshot_json, prompt, status, result_text, error_text, created_at, started_at, finished_at, delivered, notification_pending"
 
 func (s *sqliteStore) getSubagentTask(id string) (*subagentTaskRecord, error) {
 	task, err := scanSubagentTask(func(dest ...any) error {
@@ -948,7 +949,7 @@ func (s *sqliteStore) markSubagentDelivered(id string) error {
 func (s *sqliteStore) failRunningSubagents(reason string) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, err := s.db.Exec(
-		"UPDATE subagent_tasks SET status = 'failed', error_text = ?, finished_at = ?, notification_pending = 0 WHERE status = 'running'",
+		"UPDATE subagent_tasks SET status = 'failed', error_text = ?, finished_at = ?, notification_pending = 0 WHERE status IN ('queued', 'running')",
 		reason, now,
 	)
 	return err

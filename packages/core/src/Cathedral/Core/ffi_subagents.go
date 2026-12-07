@@ -4,6 +4,7 @@ import (
 	"context"
 	"flick.app/flickrt"
 	"strings"
+	"time"
 )
 
 func subagentTaskFromValue(value flickrt.Value) subagentTaskRecord {
@@ -21,14 +22,15 @@ func subagentTaskFromValue(value flickrt.Value) subagentTaskRecord {
 		ResultText:   flickrt.FieldString(rec.Get("result_text")),
 		ErrorText:    flickrt.FieldString(rec.Get("error_text")),
 		CreatedAt:    flickrt.FieldString(rec.Get("created_at")),
+		StartedAt:    flickrt.FieldString(rec.Get("started_at")),
 		FinishedAt:   flickrt.FieldString(rec.Get("finished_at")),
 	}
 }
 
 func subagentTaskValue(task subagentTaskRecord) flickrt.Value {
 	return flatRecord(
-		[]string{"id", "session_id", "role_snapshot", "prompt", "status", "result_text", "error_text", "created_at", "finished_at"},
-		[]flickrt.Value{task.ID, task.SessionID, roleValue(task.RoleSnapshot), task.Prompt, task.Status, task.ResultText, task.ErrorText, task.CreatedAt, task.FinishedAt},
+		[]string{"id", "session_id", "role_snapshot", "prompt", "status", "result_text", "error_text", "created_at", "started_at", "finished_at"},
+		[]flickrt.Value{task.ID, task.SessionID, roleValue(task.RoleSnapshot), task.Prompt, task.Status, task.ResultText, task.ErrorText, task.CreatedAt, task.StartedAt, task.FinishedAt},
 	)
 }
 
@@ -67,11 +69,10 @@ func ffiGetSubagentTask(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickr
 	return flickrt.Ok(subagentTaskValue(*task))
 }
 
-// launchSubagent persists one prepared task and starts its background run.
-func (d *cathedralDaemon) launchSubagent(task subagentTaskRecord) error {
-	if err := d.store.createSubagentTask(task); err != nil {
-		return err
-	}
+// launchSubagent persists one prepared task and either starts it or leaves it
+// queued until an execution slot frees. The limit keeps a burst of subagents
+// from opening unbounded provider streams.
+func (d *cathedralDaemon) launchSubagent(task subagentTaskRecord) (subagentTaskRecord, error) {
 	ctxRun, cancel := context.WithCancel(context.Background())
 	overrides := map[string]string{}
 	for _, override := range task.RoleSnapshot.PolicyOverrides {
@@ -80,19 +81,136 @@ func (d *cathedralDaemon) launchSubagent(task subagentTaskRecord) error {
 		}
 	}
 	ctxRun = context.WithValue(ctxRun, subagentContextKey{}, &subagentRuntime{taskID: task.ID, overrides: overrides})
+
 	d.subagentMu.Lock()
+	queued := d.subagentActive >= d.subagentLimit
+	if queued {
+		task.Status = "queued"
+	} else {
+		task.Status = "running"
+		task.StartedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	if err := d.store.createSubagentTask(task); err != nil {
+		d.subagentMu.Unlock()
+		cancel()
+		return task, err
+	}
 	d.subagentCancels[task.ID] = cancel
+	if queued {
+		d.subagentQueue = append(d.subagentQueue, queuedSubagent{task: task, ctx: ctxRun, cancel: cancel})
+	} else {
+		d.subagentActive++
+	}
 	d.subagentMu.Unlock()
+
 	d.hub.broadcast(map[string]any{"type": "subagent_started", "task": task})
-	go d.runSubagentTask(ctxRun, cancel, task)
-	return nil
+	if !queued {
+		go d.runSubagentTask(ctxRun, cancel, task)
+	}
+	return task, nil
+}
+
+// startQueuedSubagents admits queued runs in order until the limit is full.
+// Admission and the status transition happen under one lock so a concurrent
+// cancel cannot be overwritten.
+func (d *cathedralDaemon) startQueuedSubagents() {
+	for {
+		d.subagentMu.Lock()
+		if d.subagentActive >= d.subagentLimit || len(d.subagentQueue) == 0 {
+			d.subagentMu.Unlock()
+			return
+		}
+		next := d.subagentQueue[0]
+		d.subagentQueue = d.subagentQueue[1:]
+		current, err := d.store.getSubagentTask(next.task.ID)
+		if err != nil || current == nil || current.Status != "queued" {
+			next.cancel()
+			delete(d.subagentCancels, next.task.ID)
+			d.subagentMu.Unlock()
+			continue
+		}
+		current.Status = "running"
+		current.StartedAt = time.Now().UTC().Format(time.RFC3339)
+		if err := d.store.updateSubagentTask(*current); err != nil {
+			next.cancel()
+			delete(d.subagentCancels, next.task.ID)
+			d.subagentMu.Unlock()
+			continue
+		}
+		d.subagentActive++
+		next.task = *current
+		d.subagentMu.Unlock()
+
+		d.hub.broadcast(map[string]any{"type": "subagent_updated", "task": next.task})
+		go d.runSubagentTask(next.ctx, next.cancel, next.task)
+	}
+}
+
+// removeQueuedLocked drops a task from the admission line. The caller holds
+// subagentMu.
+func (d *cathedralDaemon) removeQueuedLocked(taskID string) {
+	out := d.subagentQueue[:0]
+	for _, queued := range d.subagentQueue {
+		if queued.task.ID != taskID {
+			out = append(out, queued)
+		}
+	}
+	d.subagentQueue = out
+}
+
+// requestSubagentCancel stops a running run or cancels a queued one. It is the
+// single cancellation path for the HTTP and tool callers.
+func (d *cathedralDaemon) requestSubagentCancel(taskID string) (string, error) {
+	d.subagentMu.Lock()
+	task, err := d.store.getSubagentTask(taskID)
+	if err != nil {
+		d.subagentMu.Unlock()
+		return "", err
+	}
+	if task == nil {
+		d.subagentMu.Unlock()
+		return "", nil
+	}
+	switch task.Status {
+	case "queued":
+		d.removeQueuedLocked(taskID)
+		cancel := d.subagentCancels[taskID]
+		delete(d.subagentCancels, taskID)
+		task.Status = "cancelled"
+		task.ErrorText = "cancelled by user"
+		task.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+		task.NotificationPending = !task.Delivered
+		err = d.store.updateSubagentTask(*task)
+		d.subagentMu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		if err != nil {
+			return "", err
+		}
+		d.hub.broadcast(map[string]any{"type": "subagent_updated", "task": *task})
+		d.hub.broadcast(map[string]any{"type": "subagent_finished", "task": *task})
+		d.maybeDeliverSubagentResults(task.SessionID)
+		return "subagent " + taskID + " cancelled", nil
+	case "running":
+		cancel := d.subagentCancels[taskID]
+		d.subagentMu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		return "cancel requested for subagent " + taskID, nil
+	default:
+		status := task.Status
+		d.subagentMu.Unlock()
+		return "subagent " + taskID + " is already " + status, nil
+	}
 }
 
 // ffiLaunchSubagent persists a Flick-prepared task and starts its run.
 func ffiLaunchSubagent(_ *flickrt.Fiber, daemonVal, taskVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
-	task := subagentTaskFromValue(taskVal)
-	if err := d.launchSubagent(task); err != nil {
+	task, err := d.launchSubagent(subagentTaskFromValue(taskVal))
+	if err != nil {
 		return flickrt.Err(err.Error())
 	}
 	return flickrt.Ok(subagentTaskValue(task))
@@ -109,14 +227,9 @@ func ffiCancelSubagent(_ *flickrt.Fiber, daemonVal, sessionVal, idVal flickrt.Va
 	if err != nil || task == nil || task.SessionID != sessionID {
 		return flickrt.Err("subagent task not found: " + taskID)
 	}
-	if task.Status != "running" {
-		return flickrt.Ok("subagent " + task.ID + " is already " + task.Status)
+	message, err := d.requestSubagentCancel(taskID)
+	if err != nil {
+		return flickrt.Err(err.Error())
 	}
-	d.subagentMu.Lock()
-	cancel := d.subagentCancels[taskID]
-	d.subagentMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	return flickrt.Ok("cancel requested for subagent " + taskID)
+	return flickrt.Ok(message)
 }

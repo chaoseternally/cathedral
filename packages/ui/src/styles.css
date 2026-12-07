@@ -319,7 +319,11 @@ button { cursor: pointer; }
 .git-a { color: var(--ok); font-weight: 600; }
 
 .dot { width: 7px; height: 7px; border-radius: 99px; background: var(--ok); flex: none; }
+.dot.run { background: var(--accent); }
+.dot.ok { background: var(--ok); }
 .dot.warn { background: var(--warn); }
+.dot.err { background: var(--err); }
+.dot.idle { background: var(--text-dim); }
 .dot.accent { background: var(--accent); }
 
 .tree-indent { padding-left: 18px; }
@@ -2501,30 +2505,6 @@ button.tree-row:hover {
 .ctx-btn.danger { color: var(--err); font-weight: 600; }
 .ctx-btn.warn { color: var(--warn); }
 body { --cm-z: 60; }
-
-/* ---------- Subagent widget in the chat pane ---------- */
-.subagent-widget {
-  position: absolute;
-  top: 34px;
-  right: 10px;
-  z-index: 20;
-  width: min(340px, calc(100% - 20px));
-  background: var(--bg-elev);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--ds-radius-lg);
-  box-shadow: var(--ds-shadow-popover);
-  padding: 6px 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: 11px;
-}
-.subagent-widget-head { display: flex; justify-content: space-between; color: var(--text-muted); font-size: 10.5px; }
-.subagent-widget-row { display: flex; align-items: flex-start; gap: 6px; }
-.subagent-widget-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.subagent-widget-title { font-size: 10.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.subagent-widget-text { font-size: 10px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dot.err { background: var(--err); }
 
 /* Fixed overlay used by the settings, branches and project-picker dialogs. */
 .modal-backdrop {

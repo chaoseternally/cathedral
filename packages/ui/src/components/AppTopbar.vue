@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
 import { CatButton, CatIcon } from '../ui';
+import SubagentMonitor from './SubagentMonitor.vue';
 
 const workspace = useWorkspace();
 const pluginHost = usePluginHost();
@@ -41,6 +42,7 @@ const widgets = computed(() =>
       <span v-if="uiNotice" class="tb-notice">{{ uiNotice }}</span>
     </div>
     <div class="tb-right">
+      <SubagentMonitor />
       <CatButton variant="secondary" size="xs" @click="openBranchesModal">
         <CatIcon name="branch" :size="13" />
         Ветки

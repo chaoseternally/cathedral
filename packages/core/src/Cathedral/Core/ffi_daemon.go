@@ -41,6 +41,15 @@ type subagentRuntime struct {
 	overrides map[string]string
 }
 
+// queuedSubagent is one admitted-but-not-started run. The context is created
+// at enqueue time so a queued cancellation can stop it before the goroutine
+// exists.
+type queuedSubagent struct {
+	task   subagentTaskRecord
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
 func subagentRuntimeOf(ctx context.Context) *subagentRuntime {
 	if ctx == nil {
 		return nil
@@ -76,6 +85,9 @@ type cathedralDaemon struct {
 	terminalsClosed  bool
 	subagentMu       sync.Mutex
 	subagentCancels  map[string]context.CancelFunc
+	subagentQueue    []queuedSubagent
+	subagentActive   int
+	subagentLimit    int
 	notifyMu         sync.Mutex
 	subagentWaits    map[string]int
 	compactMu        sync.Mutex
@@ -1188,14 +1200,27 @@ func (d *cathedralDaemon) spawnSubagentFromTool(ctx context.Context, sessionID, 
 		ErrorText:    "",
 		CreatedAt:    time.Now().UTC().Format(time.RFC3339),
 	}
-	if err := d.launchSubagent(task); err != nil {
+	launched, err := d.launchSubagent(task)
+	if err != nil {
 		return task, err
 	}
-	return task, nil
+	return launched, nil
 }
 
 func (d *cathedralDaemon) runSubagentTask(ctx context.Context, cancel context.CancelFunc, task subagentTaskRecord) {
 	defer cancel()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if task.StartedAt == "" {
+				task.StartedAt = task.CreatedAt
+			}
+			task.Status = "failed"
+			task.ErrorText = fmt.Sprintf("subagent crashed: %v", recovered)
+			task.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+			task.NotificationPending = !task.Delivered
+			d.completeSubagentTask(task)
+		}
+	}()
 	settings, _ := d.store.getSettings()
 	sysPrompt := firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"])
 	role := task.RoleSnapshot
@@ -1219,17 +1244,30 @@ func (d *cathedralDaemon) runSubagentTask(ctx context.Context, cancel context.Ca
 	} else if strings.TrimSpace(result) == "" {
 		result = "(сабагент завершился без текстового ответа)"
 	}
+	if task.StartedAt == "" {
+		task.StartedAt = task.CreatedAt
+	}
 	task.Status = status
 	task.ResultText = result
 	task.ErrorText = errorText
 	task.FinishedAt = now
 	task.NotificationPending = !task.Delivered
+	d.completeSubagentTask(task)
+}
+
+// completeSubagentTask releases the admission slot and broadcasts the final
+// row exactly once, whether the provider returned, was cancelled, or panicked.
+func (d *cathedralDaemon) completeSubagentTask(task subagentTaskRecord) {
 	_ = d.store.updateSubagentTask(task)
 	d.subagentMu.Lock()
 	delete(d.subagentCancels, task.ID)
+	if d.subagentActive > 0 {
+		d.subagentActive--
+	}
 	d.subagentMu.Unlock()
 	d.hub.broadcast(map[string]any{"type": "subagent_updated", "task": task})
 	d.hub.broadcast(map[string]any{"type": "subagent_finished", "task": task})
+	d.startQueuedSubagents()
 	d.maybeDeliverSubagentResults(task.SessionID)
 }
 
@@ -1274,13 +1312,13 @@ func (d *cathedralDaemon) waitSubagentTasks(ctx context.Context, sessionID strin
 				}
 				continue
 			}
-			if task.Status == "running" || task.NotificationPending {
+			if task.Status == "running" || task.Status == "queued" || task.NotificationPending {
 				selected = append(selected, task)
 			}
 		}
 		allDone := len(selected) > 0
 		for _, task := range selected {
-			if task.Status == "running" {
+			if task.Status == "running" || task.Status == "queued" {
 				allDone = false
 				break
 			}
@@ -1289,7 +1327,7 @@ func (d *cathedralDaemon) waitSubagentTasks(ctx context.Context, sessionID strin
 			parts := []string{}
 			for _, task := range selected {
 				parts = append(parts, subagentTaskSummary(task))
-				if task.Status != "running" {
+				if task.Status != "running" && task.Status != "queued" {
 					_ = d.store.markSubagentDelivered(task.ID)
 				}
 			}
@@ -1324,7 +1362,7 @@ func (d *cathedralDaemon) subagentStatus(sessionID string, ids []string) (string
 			continue
 		}
 		parts = append(parts, subagentTaskSummary(task))
-		if task.Status != "running" {
+		if task.Status != "running" && task.Status != "queued" {
 			_ = d.store.markSubagentDelivered(task.ID)
 		}
 	}
@@ -1343,16 +1381,11 @@ func (d *cathedralDaemon) cancelSubagentByID(ctx context.Context, sessionID, tas
 	if err != nil || task == nil || task.SessionID != sessionID {
 		return "", fmt.Errorf("subagent task not found: %s", taskID)
 	}
-	if task.Status != "running" {
-		return "subagent " + task.ID + " is already " + task.Status, nil
+	message, err := d.requestSubagentCancel(taskID)
+	if err != nil {
+		return "", err
 	}
-	d.subagentMu.Lock()
-	cancel := d.subagentCancels[taskID]
-	d.subagentMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	return "cancel requested for subagent " + taskID, nil
+	return message, nil
 }
 
 // maybeDeliverSubagentResults opens one combined turn with every pending
@@ -1463,11 +1496,15 @@ func (d *cathedralDaemon) runSubagentNotificationTurn(ctx context.Context, turn 
 func (d *cathedralDaemon) cancelSubagentsForSession(sessionID string) {
 	tasks, _ := d.store.listSubagentTasks(sessionID)
 	for _, task := range tasks {
-		if task.Status != "running" {
+		if task.Status != "running" && task.Status != "queued" {
 			continue
 		}
 		d.subagentMu.Lock()
+		if task.Status == "queued" {
+			d.removeQueuedLocked(task.ID)
+		}
 		cancel := d.subagentCancels[task.ID]
+		delete(d.subagentCancels, task.ID)
 		d.subagentMu.Unlock()
 		if cancel != nil {
 			cancel()
@@ -1534,6 +1571,7 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 		acpSessions:     map[string]*agyACPSession{},
 		terminals:       map[string]*ptyTerminal{},
 		subagentCancels: map[string]context.CancelFunc{},
+		subagentLimit:   envIntRange("CATHEDRAL_SUBAGENT_LIMIT", 4, 1, 32),
 		subagentWaits:   map[string]int{},
 		staticDir:       flickrt.AsString(staticVal),
 		workspaceDir:    absWorkspace,
