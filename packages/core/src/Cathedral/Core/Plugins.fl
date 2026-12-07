@@ -493,6 +493,8 @@ let image_type path =
     "image/svg+xml"
   else if String.ends_with ".png" path then
     "image/png"
+  else if String.ends_with ".jpg" path || String.ends_with ".jpeg" path then
+    "image/jpeg"
   else if String.ends_with ".webp" path then
     "image/webp"
   else

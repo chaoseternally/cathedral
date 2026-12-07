@@ -116,6 +116,7 @@ export function createPluginLoader(host: PluginHost, workspace: WorkspaceContext
     } catch (error) {
       setError(entry.pluginId, errorText(error));
     } finally {
+      for (const link of entry.links) link.remove();
       host.deactivatePlugin(entry.pluginId);
     }
   }
