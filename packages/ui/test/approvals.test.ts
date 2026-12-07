@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   approvalAgentFor,
   approvalBelongsToSession,
+  approvalPreviewLabel,
   approvalStatus,
+  approvalTitle,
   canResolveApproval,
   failApprovalSubmission,
   isApprovalActive,
@@ -201,4 +203,20 @@ test('main-session requests show the chat they came from', () => {
   assert.equal(agent.kind, 'main');
   assert.equal(agent.sessionTitle, 'Refactor parser');
   assert.equal(approvalBelongsToSession(entryMain, 'ses-1', []), true);
+});
+
+test('the same card adapts its title and preview label to the request type', () => {
+  const shell = entry('apr-shell');
+  assert.equal(approvalTitle(shell), 'Подтверждение команды');
+  assert.equal(approvalPreviewLabel(shell), 'COMMAND');
+
+  const write = entry('apr-write', { tool: 'write', effect: 'fs_write', detail: 'src/App.vue' });
+  assert.equal(approvalTitle(write), 'Подтверждение записи');
+  assert.equal(approvalPreviewLabel(write), 'PATH');
+
+  const net = entry('apr-net', { tool: 'web_fetch', effect: 'net', detail: 'https://example.com' });
+  assert.equal(approvalPreviewLabel(net), 'URL');
+
+  const mcp = entry('apr-mcp', { tool: 'demo_note', effect: 'mcp', detail: 'note' });
+  assert.equal(approvalPreviewLabel(mcp), 'TOOL');
 });

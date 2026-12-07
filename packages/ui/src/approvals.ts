@@ -282,17 +282,36 @@ export function approvalAgentFor(
 }
 
 const EFFECT_TITLES: Record<string, string> = {
-  shell: 'Выполнение команды',
-  fs_read: 'Чтение файла',
-  fs_write: 'Запись файла',
-  net: 'Сетевой запрос',
-  mcp: 'MCP-инструмент',
-  subagent: 'Сабагент',
-  acp: 'ACP-инструмент',
+  shell: 'Подтверждение команды',
+  fs_read: 'Подтверждение чтения',
+  fs_write: 'Подтверждение записи',
+  net: 'Подтверждение сети',
+  mcp: 'Подтверждение MCP',
+  subagent: 'Подтверждение сабагента',
+  acp: 'Подтверждение ACP',
 };
 
 export function approvalTitle(entry: ApprovalEntry): string {
-  return EFFECT_TITLES[entry.effect] || entry.tool || 'Запрос права';
+  return EFFECT_TITLES[entry.effect] || (entry.tool ? `Подтверждение ${entry.tool}` : 'Подтверждение запроса');
+}
+
+/** Contextual uppercase label above the request detail. */
+export function approvalPreviewLabel(entry: ApprovalEntry): string {
+  if (isCommandApproval(entry)) return 'COMMAND';
+  switch (entry.effect) {
+    case 'fs_read':
+    case 'fs_write':
+      return 'PATH';
+    case 'net':
+      return 'URL';
+    case 'mcp':
+    case 'acp':
+      return 'TOOL';
+    case 'subagent':
+      return 'ROLE';
+    default:
+      return 'DETAIL';
+  }
 }
 
 /** Shell commands deserve a code block; other details are plain text. */

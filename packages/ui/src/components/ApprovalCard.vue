@@ -1,15 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import {
+  approvalPreviewLabel,
   approvalStatus,
   approvalTitle,
   canResolveApproval,
-  isCommandApproval,
   type ApprovalAgent,
   type ApprovalEntry,
 } from '../approvals';
-import { toolDisplay } from '../panes/execution/toolMeta';
-import { CatBadge, CatButton, CatIcon } from '../ui';
+import { CatButton, CatIcon } from '../ui';
 
 const props = defineProps<{
   approval: ApprovalEntry;
@@ -20,79 +19,96 @@ defineEmits<{ resolve: [id: string, allow: boolean] }>();
 
 const status = computed(() => approvalStatus(props.approval));
 const title = computed(() => approvalTitle(props.approval));
-const command = computed(() => isCommandApproval(props.approval));
-const icon = computed(() => toolDisplay(props.approval.tool).icon);
+const previewLabel = computed(() => approvalPreviewLabel(props.approval));
 const busy = computed(() => props.approval.phase === 'submitting');
 const actionable = computed(() => canResolveApproval(props.approval));
 
-const agentLine = computed(() => {
-  const agent = props.agent;
-  if (agent.kind === 'subagent') return `сабагент · из «${agent.sessionTitle}»`;
-  if (agent.sessionTitle) return `сессия · ${agent.sessionTitle}`;
-  return agent.kind === 'unknown' ? 'источник неизвестен' : 'основной агент';
+const actionType = computed(() => {
+  const tool = props.approval.tool;
+  const effect = props.approval.effect;
+  if (tool && effect && tool !== effect) return `${tool} · ${effect}`;
+  return tool || effect || 'tool';
 });
 
-function clock(value: string): string {
-  const date = new Date(value);
-  if (!value || Number.isNaN(date.getTime())) return '';
-  return date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+function shortId(value: string): string {
+  if (!value) return '—';
+  return value.length > 12 ? `${value.slice(0, 10)}…` : value;
 }
+
+const metadata = computed(() => {
+  const parts = [props.agent.name, actionType.value];
+  if (props.agent.kind === 'subagent') parts.push(`задача ${shortId(props.approval.session_id)}`);
+  if (props.agent.sessionId) parts.push(`сессия ${shortId(props.agent.sessionId)}`);
+  if (props.agent.sessionTitle) parts.push(`«${props.agent.sessionTitle}»`);
+  return parts.join(' · ');
+});
+
+const lifecycle = computed(() => {
+  switch (props.approval.phase) {
+    case 'approved':
+      return 'Разрешено · агент продолжает работу';
+    case 'denied':
+      return 'Отклонено';
+    case 'expired':
+      return 'Запрос истёк';
+    case 'cancelled':
+      return 'Запрос отменён';
+    case 'executing':
+      return 'Выполняется…';
+    case 'completed':
+      return 'Выполнено';
+    case 'failed':
+      return 'Ошибка выполнения';
+    default:
+      return status.value.label;
+  }
+});
+
+const hint = computed(() => {
+  if (busy.value) return 'Отправляем решение…';
+  if (actionable.value) return 'Согласование действует только для этого запроса.';
+  return lifecycle.value;
+});
 </script>
 
 <template>
-  <article
-    class="approval-card"
-    :class="[`approval-card--${status.tone}`, `approval-card--${approval.phase}`]"
-    role="group"
-    :aria-label="`${title}: ${status.label}`"
-  >
+  <article class="approval-card" role="group" :aria-label="title">
     <header class="approval-head">
-      <span class="approval-icon" aria-hidden="true"><CatIcon :name="icon" :size="14" /></span>
-      <div class="approval-heading">
-        <strong class="approval-title">{{ title }} · {{ agent.name }}</strong>
-        <span class="approval-agent">{{ agentLine }}</span>
-      </div>
-      <CatBadge :tone="status.tone" dot aria-live="polite">{{ status.label }}</CatBadge>
+      <CatIcon name="shield" :size="14" class="approval-icon" aria-hidden="true" />
+      <strong class="approval-title">{{ title }}</strong>
     </header>
 
-    <div class="approval-meta">
-      <span class="approval-chip mono">{{ approval.effect || approval.tool }}</span>
-      <span v-if="approval.tool && approval.tool !== approval.effect" class="approval-chip mono">
-        {{ approval.tool }}
-      </span>
-      <span v-if="clock(approval.created_at)" class="approval-time mono">
-        {{ clock(approval.created_at) }}
-      </span>
-    </div>
+    <p class="approval-meta" :title="metadata">{{ metadata }}</p>
 
-    <pre v-if="command && approval.detail" class="approval-cmd"><code>{{ approval.detail }}</code></pre>
-    <div v-else-if="approval.detail" class="approval-detail">{{ approval.detail }}</div>
+    <div v-if="approval.detail" class="approval-preview-block">
+      <span class="approval-label">{{ previewLabel }}</span>
+      <pre class="approval-preview"><code>{{ approval.detail }}</code></pre>
+    </div>
 
     <p v-if="approval.error" class="approval-error" role="alert">{{ approval.error }}</p>
 
-    <footer v-if="actionable || busy" class="approval-actions">
-      <CatButton
-        variant="ok"
-        size="sm"
-        :loading="busy && approval.submitted_allow !== false"
-        :disabled="busy"
-        @click="$emit('resolve', approval.id, true)"
-      >
-        <CatIcon v-if="!busy" name="check" :size="13" />
-        Разрешить один раз
-      </CatButton>
-      <CatButton
-        variant="danger"
-        size="sm"
-        :loading="busy && approval.submitted_allow === false"
-        :disabled="busy"
-        @click="$emit('resolve', approval.id, false)"
-      >
-        <CatIcon v-if="!busy" name="close" :size="13" />
-        Отклонить
-      </CatButton>
-      <span v-if="busy" class="approval-hint">Отправляем решение…</span>
-      <span v-else class="approval-hint">Решение применяется только к этому запросу</span>
+    <footer class="approval-foot">
+      <div v-if="actionable || busy" class="approval-actions">
+        <CatButton
+          variant="primary"
+          size="sm"
+          :loading="busy && approval.submitted_allow !== false"
+          :disabled="busy"
+          @click="$emit('resolve', approval.id, true)"
+        >
+          Разрешить один раз
+        </CatButton>
+        <CatButton
+          variant="danger"
+          size="sm"
+          :loading="busy && approval.submitted_allow === false"
+          :disabled="busy"
+          @click="$emit('resolve', approval.id, false)"
+        >
+          Отклонить
+        </CatButton>
+      </div>
+      <p class="approval-hint" aria-live="polite">{{ hint }}</p>
     </footer>
   </article>
 </template>
@@ -103,109 +119,67 @@ function clock(value: string): string {
   flex-direction: column;
   gap: 7px;
   padding: 9px 10px;
-  border: 1px solid var(--ds-warn-border);
+  border: 1px solid var(--ds-border);
   border-radius: var(--radius);
-  background: var(--bg-elev);
+  background: var(--ds-bg-panel);
+  color: var(--ds-text);
   font-size: 12px;
-}
-
-.approval-card--warn {
-  border-color: var(--ds-warn-border);
-  box-shadow: inset 2px 0 0 var(--ds-warn);
-}
-
-.approval-card--ok {
-  border-color: var(--ds-ok-border);
-}
-
-.approval-card--err {
-  border-color: var(--ds-err-border);
-}
-
-.approval-card--accent {
-  border-color: var(--ds-accent-border);
-  box-shadow: inset 2px 0 0 var(--ds-accent);
-}
-
-.approval-card--neutral {
-  border-color: var(--border);
 }
 
 .approval-head {
   display: flex;
-  align-items: flex-start;
-  gap: 7px;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
 }
 
 .approval-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
   flex: none;
-  border: 1px solid var(--border-subtle);
-  border-radius: 5px;
-  background: var(--bg-panel);
-  color: var(--text-muted);
-}
-
-.approval-heading {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-  flex: 1;
+  color: var(--ds-text-dim);
 }
 
 .approval-title {
   overflow: hidden;
-  color: var(--text);
   font-size: 12px;
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.approval-agent {
+.approval-meta {
   overflow: hidden;
-  color: var(--text-dim);
+  margin: 0;
+  color: var(--ds-text-dim);
   font-size: 10px;
+  line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.approval-meta {
+.approval-preview-block {
   display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
 }
 
-.approval-chip {
-  padding: 1px 5px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 4px;
-  background: var(--bg-panel);
-  color: var(--text-muted);
-  font-size: 9.5px;
+.approval-label {
+  color: var(--ds-text-dim);
+  font-family: var(--ds-font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 
-.approval-time {
-  margin-left: auto;
-  color: var(--text-dim);
-  font-size: 9.5px;
-}
-
-.approval-cmd {
+.approval-preview {
   margin: 0;
-  padding: 6px 8px;
+  padding: 7px 9px;
   overflow-x: auto;
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: 4px;
-  background: var(--bg);
-  color: var(--text);
+  background: var(--ds-bg);
+  color: var(--ds-text);
   font-family: var(--ds-font-mono);
   font-size: 11px;
   line-height: 1.45;
@@ -213,20 +187,19 @@ function clock(value: string): string {
   word-break: break-word;
 }
 
-.approval-detail {
-  color: var(--text-muted);
-  font-size: 11px;
-  line-height: 1.45;
-  word-break: break-word;
-}
-
 .approval-error {
   margin: 0;
   padding: 4px 7px;
   border-radius: 4px;
-  background: var(--err-soft);
-  color: var(--err);
+  background: var(--ds-err-soft);
+  color: var(--ds-err);
   font-size: 10.5px;
+}
+
+.approval-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
 }
 
 .approval-actions {
@@ -237,17 +210,9 @@ function clock(value: string): string {
 }
 
 .approval-hint {
-  color: var(--text-dim);
+  margin: 0;
+  color: var(--ds-text-dim);
   font-size: 9.5px;
-}
-
-@media (max-width: 560px) {
-  .approval-hint {
-    display: none;
-  }
-
-  .approval-actions :deep(.cat-btn) {
-    flex: 1;
-  }
+  line-height: 1.4;
 }
 </style>
