@@ -296,6 +296,7 @@ let responsesStepCount = 0;
 let lastPayload = null;
 let lastResponsesPayload = null;
 let lastDeepseekPayload = null;
+let plainStepCount = 0;
 
 function writeSSE(res, obj) {
   res.write("data: " + JSON.stringify(obj) + "\n\n");
@@ -318,6 +319,11 @@ const mockServer = http.createServer((req, res) => {
         limit: { context: 9000, output: 2000 },
         capabilities: { reasoning: { supported: true, effort: ["low", "high"] } },
         api: { "chat-completions": { compatibility: { reasoning_field: "reasoning_content" } } },
+      }, {
+        id: "plain-test",
+        object: "model",
+        limit: { context: 9000, output: 2000 },
+        capabilities: { reasoning: { supported: true, effort: ["low", "high"] } },
       }, {
         id: "test-responses-model",
         object: "model",
@@ -387,6 +393,37 @@ const mockServer = http.createServer((req, res) => {
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       const payload = JSON.parse(body);
+      if (payload.model === "plain-test") {
+        plainStepCount++;
+        const msgs = payload.messages || [];
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        if (plainStepCount === 1) {
+          writeSSE(res, { choices: [{ delta: { reasoning_content: "Plain reasoning." } }] });
+          writeSSE(res, {
+            choices: [{
+              delta: {
+                tool_calls: [{ index: 0, id: "call_plain_1", type: "function", function: { name: "read", arguments: "{\"path\":\"justfile\"}" } }],
+              },
+            }],
+          });
+          res.end("data: [DONE]\n\n");
+          return;
+        }
+        const assistant = msgs.find((m) => m.role === "assistant" && Array.isArray(m.tool_calls) && m.tool_calls.some((t) => t.id === "call_plain_1"));
+        const toolRes = msgs.find((m) => m.role === "tool" && m.tool_call_id === "call_plain_1");
+        const replayed =
+          assistant?.reasoning_content === "Plain reasoning." &&
+          assistant?.reasoning === undefined &&
+          payload.reasoning_effort === "high";
+        if (!replayed || !toolRes || !String(toolRes.content || "").includes("check-flick")) {
+          writeSSE(res, { choices: [{ delta: { content: "BAD_PLAIN_REPLAY:" + JSON.stringify(msgs) } }] });
+          res.end("data: [DONE]\n\n");
+          return;
+        }
+        writeSSE(res, { choices: [{ delta: { content: "plain loop ok" } }] });
+        res.end("data: [DONE]\n\n");
+        return;
+      }
       if (payload.model === "deepseek-test") {
         lastDeepseekPayload = payload;
         res.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -731,6 +768,26 @@ mockServer.listen(0, "127.0.0.1", async () => {
             cleanup();
             process.exit(1);
           }
+          const plainSess = await (await fetch(host + "/api/sessions", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ title: "Plain Reasoning Replay" }),
+          })).json();
+          await fetch(host + "/api/sessions/" + plainSess.id, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ provider: "opencode-go", model: "plain-test", thinking: "high" }),
+          });
+          const plainTurn = await (await fetch(host + "/api/sessions/" + plainSess.id + "/messages", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ content: "run plain loop", provider: "opencode-go", model: "plain-test" }),
+          })).json();
+          if (plainStepCount !== 2 || !plainTurn.assistant_message?.content?.includes("plain loop ok")) {
+            console.error("Default reasoning-field replay assertions failed", { plainStepCount, plainTurn });
+            cleanup();
+            process.exit(1);
+          }
           const cfg = await (await fetch(host + "/api/context/config", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -769,6 +826,7 @@ mockServer.listen(0, "127.0.0.1", async () => {
           }
           console.log("OpenAI-compat SSE tool_call <-> tool_result loop ok (2 steps, 2 tools, approval gate, persisted tool_calls, history pairs across turns)");
           console.log("Model catalog limit ok: window 9000 from /v1/models fills /context and drives auto-compaction, settings stay a fallback");
+          console.log("Reasoning replay ok: default reasoning_content equals step-1 thinking, catalog field name honored, past turns omit it; deepseek thinking enabled/disabled dialect ok");
           cleanup();
           process.exit(0);
         }
