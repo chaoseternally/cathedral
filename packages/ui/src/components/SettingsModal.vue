@@ -2,7 +2,8 @@
 import { computed } from 'vue';
 import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
-import { CatModal } from '../ui';
+import { CatIcon, CatModal } from '../ui';
+import type { CatIconName } from '../ui';
 import SettingsChatTab from './settings/SettingsChatTab.vue';
 import SettingsContextTab from './settings/SettingsContextTab.vue';
 import SettingsHooksTab from './settings/SettingsHooksTab.vue';
@@ -14,6 +15,51 @@ import SettingsSyncTab from './settings/SettingsSyncTab.vue';
 import SettingsTerminalTab from './settings/SettingsTerminalTab.vue';
 import SettingsThemeTab from './settings/SettingsThemeTab.vue';
 import SettingsPluginsTab from './settings/SettingsPluginsTab.vue';
+
+interface SettingsNavItem {
+  id: string;
+  label: string;
+  icon: CatIconName;
+}
+
+interface SettingsNavGroup {
+  heading: string;
+  items: SettingsNavItem[];
+}
+
+const navGroups: SettingsNavGroup[] = [
+  {
+    heading: 'Общие',
+    items: [
+      { id: 'providers', label: 'Провайдеры', icon: 'bot' },
+      { id: 'chat', label: 'Чат', icon: 'chat' },
+      { id: 'context', label: 'Контекст', icon: 'layers' },
+    ],
+  },
+  {
+    heading: 'Агенты',
+    items: [
+      { id: 'policy', label: 'Права', icon: 'shield' },
+      { id: 'roles', label: 'Роли сабагентов', icon: 'users' },
+      { id: 'skills', label: 'Skills & MCP', icon: 'globe' },
+      { id: 'hooks', label: 'Хуки', icon: 'branch' },
+    ],
+  },
+  {
+    heading: 'Интерфейс',
+    items: [
+      { id: 'theme', label: 'Палитра', icon: 'palette' },
+      { id: 'terminal', label: 'Терминал', icon: 'terminal' },
+    ],
+  },
+  {
+    heading: 'Система',
+    items: [
+      { id: 'plugins', label: 'Плагины', icon: 'plug' },
+      { id: 'sync', label: 'Export / Import', icon: 'database' },
+    ],
+  },
+];
 
 const workspace = useWorkspace();
 const pluginHost = usePluginHost();
@@ -36,92 +82,55 @@ const pluginSectionComponent = computed(
     body-class="settings-modal-body"
     @close="closeSettings"
   >
-      <div class="settings-shell">
-        <nav class="settings-nav" aria-label="Разделы настроек">
+    <div class="settings-shell">
+      <nav class="settings-nav" aria-label="Разделы настроек">
+        <div v-for="group in navGroups" :key="group.heading" class="snav-group">
+          <h3 class="snav-heading">{{ group.heading }}</h3>
           <button
+            v-for="item in group.items"
+            :key="item.id"
             type="button"
             class="snav-btn"
-            :class="{ active: settingsTab === 'providers' }"
-            @click="ensureSettingsTab('providers')"
+            :class="{ active: settingsTab === item.id }"
+            :aria-current="settingsTab === item.id ? 'page' : undefined"
+            @click="ensureSettingsTab(item.id)"
           >
-            Провайдеры
+            <CatIcon :name="item.icon" :size="14" class="snav-icon" />
+            <span class="snav-label">{{ item.label }}</span>
           </button>
-          <button type="button" class="snav-btn" :class="{ active: settingsTab === 'chat' }" @click="ensureSettingsTab('chat')">
-            Чат
-          </button>
-          <button
-            type="button"
-            class="snav-btn"
-            :class="{ active: settingsTab === 'policy' }"
-            @click="ensureSettingsTab('policy')"
-          >
-            Права
-          </button>
-          <button type="button" class="snav-btn" :class="{ active: settingsTab === 'roles' }" @click="ensureSettingsTab('roles')">
-            Роли сабагентов
-          </button>
-          <button
-            type="button"
-            class="snav-btn"
-            :class="{ active: settingsTab === 'context' }"
-            @click="ensureSettingsTab('context')"
-          >
-            Контекст
-          </button>
-          <button type="button" class="snav-btn" :class="{ active: settingsTab === 'sync' }" @click="ensureSettingsTab('sync')">
-            Export / Import
-          </button>
-          <button type="button" class="snav-btn" :class="{ active: settingsTab === 'hooks' }" @click="ensureSettingsTab('hooks')">
-            Хуки
-          </button>
-          <button type="button" class="snav-btn" :class="{ active: settingsTab === 'skills' }" @click="ensureSettingsTab('skills')">
-            Skills &amp; MCP
-          </button>
-          <button type="button" class="snav-btn" :class="{ active: settingsTab === 'theme' }" @click="ensureSettingsTab('theme')">
-            Палитра
-          </button>
-          <button
-            type="button"
-            class="snav-btn"
-            :class="{ active: settingsTab === 'terminal' }"
-            @click="ensureSettingsTab('terminal')"
-          >
-            Терминал
-          </button>
-          <button
-            type="button"
-            class="snav-btn"
-            :class="{ active: settingsTab === 'plugins' }"
-            @click="ensureSettingsTab('plugins')"
-          >
-            Плагины
-          </button>
+        </div>
+
+        <div v-if="pluginSections.length" class="snav-group">
+          <h3 class="snav-heading">Расширения</h3>
           <button
             v-for="section in pluginSections"
             :key="section.value.id"
             type="button"
             class="snav-btn"
             :class="{ active: settingsTab === section.value.id }"
+            :aria-current="settingsTab === section.value.id ? 'page' : undefined"
             @click="ensureSettingsTab(section.value.id)"
           >
-            {{ section.value.title }}
+            <CatIcon name="layers" :size="14" class="snav-icon" />
+            <span class="snav-label">{{ section.value.title }}</span>
           </button>
-        </nav>
-
-        <div class="settings-content">
-          <SettingsProvidersTab v-if="settingsTab === 'providers'" />
-          <SettingsChatTab v-else-if="settingsTab === 'chat'" />
-          <SettingsPolicyTab v-else-if="settingsTab === 'policy'" />
-          <SettingsRolesTab v-else-if="settingsTab === 'roles'" />
-          <SettingsContextTab v-else-if="settingsTab === 'context'" />
-          <SettingsSyncTab v-else-if="settingsTab === 'sync'" />
-          <SettingsHooksTab v-else-if="settingsTab === 'hooks'" />
-          <SettingsSkillsTab v-else-if="settingsTab === 'skills'" />
-          <SettingsThemeTab v-else-if="settingsTab === 'theme'" />
-          <SettingsTerminalTab v-else-if="settingsTab === 'terminal'" />
-          <SettingsPluginsTab v-else-if="settingsTab === 'plugins'" />
-          <component :is="pluginSectionComponent" v-else />
         </div>
+      </nav>
+
+      <div class="settings-content">
+        <SettingsProvidersTab v-if="settingsTab === 'providers'" />
+        <SettingsChatTab v-else-if="settingsTab === 'chat'" />
+        <SettingsPolicyTab v-else-if="settingsTab === 'policy'" />
+        <SettingsRolesTab v-else-if="settingsTab === 'roles'" />
+        <SettingsContextTab v-else-if="settingsTab === 'context'" />
+        <SettingsSyncTab v-else-if="settingsTab === 'sync'" />
+        <SettingsHooksTab v-else-if="settingsTab === 'hooks'" />
+        <SettingsSkillsTab v-else-if="settingsTab === 'skills'" />
+        <SettingsThemeTab v-else-if="settingsTab === 'theme'" />
+        <SettingsTerminalTab v-else-if="settingsTab === 'terminal'" />
+        <SettingsPluginsTab v-else-if="settingsTab === 'plugins'" />
+        <component :is="pluginSectionComponent" v-else />
       </div>
+    </div>
   </CatModal>
 </template>

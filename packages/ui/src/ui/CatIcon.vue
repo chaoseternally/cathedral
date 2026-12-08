@@ -38,7 +38,11 @@ export type CatIconName =
   | 'layers'
   | 'paperclip'
   | 'at'
-  | 'send';
+  | 'send'
+  | 'palette'
+  | 'plug'
+  | 'users'
+  | 'database';
 
 withDefaults(
   defineProps<{
@@ -206,6 +210,24 @@ withDefaults(
     <template v-else-if="name === 'layers'">
       <path d="M8 2.5 13.75 5.5 8 8.5 2.25 5.5 8 2.5Z" />
       <path d="M2.25 8.25 8 11.25l5.75-3M2.25 10.75 8 13.75l5.75-3" />
+    </template>
+    <template v-else-if="name === 'palette'">
+      <path d="M8 2.25c-3.2 0-5.75 2.2-5.75 5.35 0 2.6 1.9 4.15 3.9 4.15.85 0 1.35-.5 1.35-1.2 0-.45-.2-.7-.2-1.1 0-.6.5-1.05 1.2-1.05h1.15c2.1 0 3.6-1.55 3.6-3.5 0-1.9-2.3-2.65-5.25-2.65Z" />
+      <circle cx="5.25" cy="6" r=".8" />
+      <circle cx="8" cy="4.75" r=".8" />
+      <circle cx="10.9" cy="6.1" r=".8" />
+    </template>
+    <template v-else-if="name === 'plug'">
+      <path d="M6 2.5v3M10 2.5v3M4.5 5.5h7v2a3.5 3.5 0 0 1-7 0v-2ZM8 11v2.5" />
+    </template>
+    <template v-else-if="name === 'users'">
+      <circle cx="6" cy="5.5" r="2.25" />
+      <path d="M2.25 13c0-2.1 1.7-3.5 3.75-3.5S9.75 10.9 9.75 13" />
+      <path d="M10.25 3.6a2.1 2.1 0 0 1 0 3.8M11.5 9.85c1.4.3 2.25 1.45 2.25 3.15" />
+    </template>
+    <template v-else-if="name === 'database'">
+      <ellipse cx="8" cy="4" rx="5" ry="2" />
+      <path d="M3 4v8c0 1.1 2.25 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.25 2 5 2s5-.9 5-2" />
     </template>
   </svg>
 </template>
