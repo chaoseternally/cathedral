@@ -37,6 +37,8 @@ interface DeltaBuffer {
   firstAt: number;
   /** Provider TTFT stamp carried by the deltas (0 until one arrives). */
   ttftMs: number;
+  /** Tool-call argument characters in this batch (counted for TPS, never rendered). */
+  toolArgsChars: number;
 }
 
 /**
@@ -91,6 +93,7 @@ export function useLiveFeed(deps: LiveFeedDeps) {
         parts,
         first_token_at: current.first_token_at || buffer.firstAt,
         ttft_ms: current.ttft_ms || buffer.ttftMs || undefined,
+        tool_args_chars: (current.tool_args_chars || 0) + buffer.toolArgsChars,
       };
     }
     pending.clear();
@@ -109,7 +112,8 @@ export function useLiveFeed(deps: LiveFeedDeps) {
     ttftMs = 0,
   ) {
     const buffer =
-      pending.get(sessionId) || { model: '', thinking: '', content: '', chunks: [], firstAt: Date.now(), ttftMs: 0 };
+      pending.get(sessionId) ||
+      { model: '', thinking: '', content: '', chunks: [], firstAt: Date.now(), ttftMs: 0, toolArgsChars: 0 };
     buffer.model = model || buffer.model;
     if (!buffer.ttftMs && ttftMs > 0) buffer.ttftMs = ttftMs;
     buffer[kind] += delta;
@@ -117,6 +121,18 @@ export function useLiveFeed(deps: LiveFeedDeps) {
     const last = buffer.chunks[buffer.chunks.length - 1];
     if (last && last.kind === partKind) last.delta += delta;
     else buffer.chunks.push({ kind: partKind, delta });
+    pending.set(sessionId, buffer);
+    scheduleFlush();
+  }
+
+  /** Tool-call argument deltas: counted for TPS and TTFT, never appended to parts. */
+  function enqueueToolArgs(sessionId: string, delta: string, model: string, ttftMs = 0) {
+    const buffer =
+      pending.get(sessionId) ||
+      { model: '', thinking: '', content: '', chunks: [], firstAt: Date.now(), ttftMs: 0, toolArgsChars: 0 };
+    buffer.model = model || buffer.model;
+    if (!buffer.ttftMs && ttftMs > 0) buffer.ttftMs = ttftMs;
+    buffer.toolArgsChars += delta.length;
     pending.set(sessionId, buffer);
     scheduleFlush();
   }
@@ -259,6 +275,9 @@ export function useLiveFeed(deps: LiveFeedDeps) {
     } else if (ev.type === 'token_delta' && ev.session_id && ev.delta) {
       if (ev.message_id) streamTurnIds.set(ev.session_id, ev.message_id);
       enqueue(ev.session_id, ev.delta, ev.model || '', 'content', ev.ttft_ms || 0);
+    } else if (ev.type === 'tool_args_delta' && ev.session_id && ev.delta) {
+      if (ev.message_id) streamTurnIds.set(ev.session_id, ev.message_id);
+      enqueueToolArgs(ev.session_id, ev.delta, ev.model || '', ev.ttft_ms || 0);
     } else if (ev.type === 'tool_started') {
       onToolStarted(ev);
       deps.setApprovalEntries(markToolStarted(deps.approvals.value, ev));

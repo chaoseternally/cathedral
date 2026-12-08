@@ -430,6 +430,7 @@ func (d *cathedralDaemon) streamOpenAICompatStep(
 	onUsage func(providerUsage),
 	onThinking func(string),
 	onDelta func(string),
+	onToolArgs func(string),
 ) (string, string, []openAIToolCall, error) {
 	toolPayload := []map[string]any(nil)
 	if includeTools {
@@ -437,7 +438,7 @@ func (d *cathedralDaemon) streamOpenAICompatStep(
 	}
 	return d.streamOpenAICompatStepWith(
 		ctx, sessionID, provider, baseURL, bearer, model, thinking, msgs, toolPayload, includeTools,
-		onUsage, onThinking, onDelta,
+		onUsage, onThinking, onDelta, onToolArgs,
 	)
 }
 
@@ -533,11 +534,15 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 	onUsage func(providerUsage),
 	onThinking func(string),
 	onDelta func(string),
+	onToolArgs func(string),
 ) (string, string, []openAIToolCall, error) {
+	if onToolArgs == nil {
+		onToolArgs = func(string) {}
+	}
 	if d.modelUsesResponsesAPI(ctx, provider, model) {
 		return d.streamOpenAIResponsesStepWith(
 			ctx, sessionID, provider, baseURL, bearer, model, thinking, msgs, toolPayload, includeTools,
-			onUsage, onThinking, onDelta,
+			onUsage, onThinking, onDelta, onToolArgs,
 		)
 	}
 	payload := map[string]any{
@@ -659,6 +664,10 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 					}
 					if tcDelta.Function.Arguments != "" {
 						acc.Function.Arguments += tcDelta.Function.Arguments
+						onToolArgs(tcDelta.Function.Arguments)
+					} else if tcDelta.Function.Name != "" {
+						// The call name is generated output too, and often the first visible token.
+						onToolArgs(tcDelta.Function.Name)
 					}
 				}
 			}
@@ -799,6 +808,7 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 	onUsage func(providerUsage),
 	onThinking func(string),
 	onDelta func(string),
+	onToolArgs func(string),
 ) (string, string, []openAIToolCall, error) {
 	if onUsage == nil {
 		onUsage = func(providerUsage) {}
@@ -808,6 +818,9 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 	}
 	if onDelta == nil {
 		onDelta = func(string) {}
+	}
+	if onToolArgs == nil {
+		onToolArgs = func(string) {}
 	}
 	instructions, input := buildOpenAIResponsesInput(msgs)
 	payload := map[string]any{
@@ -925,6 +938,7 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 				}
 				if ev.Item.Name != "" {
 					acc.Function.Name = ev.Item.Name
+					onToolArgs(ev.Item.Name)
 				}
 				if ev.Item.Arguments != "" {
 					acc.Function.Arguments = ev.Item.Arguments
@@ -934,6 +948,7 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 			if ev.Delta != "" {
 				acc := ensureToolCall(ev.OutputIndex)
 				acc.Function.Arguments += ev.Delta
+				onToolArgs(ev.Delta)
 			}
 		case "response.function_call_arguments.done":
 			acc := ensureToolCall(ev.OutputIndex)
@@ -1224,6 +1239,7 @@ func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, pro
 				}
 				onDelta(c)
 			},
+			nil,
 		)
 		if err != nil {
 			return fullThought.String(), fullContent.String(), toolLogs, err

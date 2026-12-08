@@ -107,6 +107,16 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 			"type": "token_delta", "session_id": sessionID, "message_id": assistantID, "delta": delta, "model": model, "ttft_ms": stampFirst(delta),
 		})
 	}
+	// Tool-call arguments are generated output too: they stamp TTFT and feed
+	// the live TPS estimate, but never render as message text.
+	onToolArgs := func(delta string) {
+		if delta == "" {
+			return
+		}
+		d.hub.broadcast(map[string]any{
+			"type": "tool_args_delta", "session_id": sessionID, "message_id": assistantID, "delta": delta, "model": model, "ttft_ms": stampFirst(delta),
+		})
+	}
 	onUsage := func(usage providerUsage) {
 		if usage.InputTokens > 0 || usage.OutputTokens > 0 {
 			out.Usage = usage
@@ -143,7 +153,7 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 		}
 		out.Thinking, out.Content, out.Calls, err = d.streamOpenAICompatStepWith(
 			ctx, sessionID, provider, baseURL, bearer, model, thinking, msgs, toolPayload, withTools,
-			onUsage, onThinking, onDelta,
+			onUsage, onThinking, onDelta, onToolArgs,
 		)
 	}
 	if err != nil {

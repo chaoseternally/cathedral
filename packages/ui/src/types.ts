@@ -132,6 +132,8 @@ export interface StreamState {
   first_token_at?: number;
   /** Provider-measured TTFT of the current step, once a delta carried it. */
   ttft_ms?: number;
+  /** Characters of tool-call arguments generated so far; feeds the live TPS estimate, never rendered. */
+  tool_args_chars?: number;
 }
 
 export interface ProviderStatus {
@@ -326,6 +328,7 @@ export interface WsEvent {
     | 'connected'
     | 'thinking_delta'
     | 'token_delta'
+    | 'tool_args_delta'
     | 'message_created'
     | 'turn_done'
     | 'turn_cancelled'

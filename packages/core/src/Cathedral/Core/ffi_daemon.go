@@ -1454,7 +1454,7 @@ func (d *cathedralDaemon) summarizeWithProvider(ctx context.Context, provider, m
 			{Role: "system", Content: compactionInstructions},
 			{Role: "user", Content: prompt},
 		}
-		_, reply, _, rErr := d.streamOpenAIResponsesStepWith(sumCtx, "", provider, baseURL, bearer, model, "", msgs, nil, false, nil, nil, nil)
+		_, reply, _, rErr := d.streamOpenAIResponsesStepWith(sumCtx, "", provider, baseURL, bearer, model, "", msgs, nil, false, nil, nil, nil, nil)
 		if rErr != nil {
 			return "", rErr
 		}

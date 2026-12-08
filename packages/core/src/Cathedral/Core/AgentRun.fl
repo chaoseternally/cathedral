@@ -102,12 +102,19 @@ let step_parts step =
 estimate_tokens : String -> Int
 let estimate_tokens text = if text == "" then 0 else String.length text / 4 + 1
 
+/// Tool-call arguments are generated output: a write-tool call can be most of
+/// a step's tokens while content stays empty.
+tool_args_tokens : Ffi.LlmStepResult -> Int
+let tool_args_tokens step =
+  List.fold_left (fun acc call -> acc + estimate_tokens call.arguments) 0 step.tool_calls
+    + List.fold_left (fun acc log -> acc + estimate_tokens log.arguments) 0 step.tool_logs
+
 step_output_tokens : Ffi.LlmStepResult -> Int
 let step_output_tokens step =
   if step.output_tokens > 0 then
     step.output_tokens
   else
-    estimate_tokens step.thinking + estimate_tokens step.content
+    estimate_tokens step.thinking + estimate_tokens step.content + tool_args_tokens step
 
 accumulate : Acc -> Ffi.LlmStepResult -> Acc
 let accumulate acc step =

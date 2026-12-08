@@ -43,6 +43,16 @@ test('live TPS needs evidence: 1s of generation and a minimum token estimate', (
   assert.ok(ready.tps !== null && Math.abs(ready.tps - 50.5) < 0.01);
 });
 
+test('live TPS counts tool-call argument characters', () => {
+  const callOnly = liveStreamMetrics(stream({ first_token_at: 2000, tool_args_chars: 400 }), 4000);
+  assert.ok(callOnly.tps !== null && Math.abs(callOnly.tps - 50.5) < 0.01);
+  const mixed = liveStreamMetrics(
+    stream({ first_token_at: 2000, thinking: 'a'.repeat(200), content: 'b'.repeat(200), tool_args_chars: 400 }),
+    4000,
+  );
+  assert.ok(mixed.tps !== null && Math.abs(mixed.tps - (51 + 51 + 101) / 2) < 0.01);
+});
+
 test('messageTps divides reported tokens by the full persisted duration', () => {
   assert.equal(messageTps({ duration_ms: 2000, output_tokens: 100 }), 50);
   assert.equal(messageTps({ duration_ms: 0, output_tokens: 100 }), null);

@@ -28,7 +28,10 @@ const LIVE_MIN_GEN_MS = 1000;
 const LIVE_MIN_TOKENS = 8;
 
 export function liveStreamMetrics(
-  stream: Pick<StreamState, 'started_at' | 'first_token_at' | 'ttft_ms' | 'thinking' | 'content'>,
+  stream: Pick<
+    StreamState,
+    'started_at' | 'first_token_at' | 'ttft_ms' | 'thinking' | 'content' | 'tool_args_chars'
+  >,
   nowMs: number,
 ): LiveMetrics {
   const startedAt = stream.started_at || 0;
@@ -41,8 +44,11 @@ export function liveStreamMetrics(
   let tps: number | null = null;
   if (firstAt) {
     const genMs = nowMs - firstAt;
+    const toolArgsChars = stream.tool_args_chars || 0;
     const tokens =
-      estimateStreamTokens(stream.thinking || '') + estimateStreamTokens(stream.content || '');
+      estimateStreamTokens(stream.thinking || '') +
+      estimateStreamTokens(stream.content || '') +
+      (toolArgsChars > 0 ? Math.floor(toolArgsChars / 4) + 1 : 0);
     if (genMs >= LIVE_MIN_GEN_MS && tokens >= LIVE_MIN_TOKENS) {
       tps = (tokens * 1000) / genMs;
     }
