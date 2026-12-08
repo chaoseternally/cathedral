@@ -95,8 +95,8 @@ func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, provide
 		return d.streamOpenAICompat(ctx, sessionID, provider, baseURL, token, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
 
 	case "agy-acp", "codex-acp", "opencode-acp":
-		t, r, err := d.streamACP(ctx, provider, sessionID, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
-		return t, r, nil, err
+		res, err := d.streamACP(ctx, provider, sessionID, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
+		return res.Thinking, res.Content, nil, err
 
 	default:
 		t, r, err := d.streamFake(ctx, model, thinking, history, onThinking, onDelta)
@@ -1562,6 +1562,9 @@ func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, provider,
 			// when a model publishes one.
 			info.ContextLimit = firstNonZero(m.Limit.Context, m.Limit.Input, m.ContextWindow, m.MaxInput)
 			info.OutputLimit = firstNonZero(m.Limit.Output, m.MaxOutput)
+		} else {
+			info.ContextLimit = firstNonZero(m.ContextWindow, m.MaxInput)
+			info.OutputLimit = m.MaxOutput
 		}
 		out = append(out, info)
 	}
@@ -1745,12 +1748,37 @@ func (d *cathedralDaemon) refreshModelCatalog(ctx context.Context) ([]modelInfo,
 	d.modelsMu.Lock()
 	// Settings may have changed while the provider requests were in flight.
 	if generation == d.modelsGeneration {
+		for i := range models {
+			if limit := d.acpModelLimits[models[i].Provider+"::"+models[i].ID]; limit > 0 {
+				models[i].ContextLimit = limit
+			}
+		}
 		d.cachedModels = models
 		d.cachedModErrs = errs
-		d.modelsFetched = time.Now()
+		if len(models) > 0 || len(errs) == 0 {
+			d.modelsFetched = time.Now()
+		}
 	}
 	d.modelsMu.Unlock()
 	return models, errs
+}
+
+func (d *cathedralDaemon) recordModelContextLimit(provider, model string, limit int) {
+	if provider == "" || model == "" || limit <= 0 {
+		return
+	}
+	key := provider + "::" + model
+	d.modelsMu.Lock()
+	if d.acpModelLimits == nil {
+		d.acpModelLimits = map[string]int{}
+	}
+	d.acpModelLimits[key] = limit
+	for i := range d.cachedModels {
+		if d.cachedModels[i].Provider == provider && d.cachedModels[i].ID == model {
+			d.cachedModels[i].ContextLimit = limit
+		}
+	}
+	d.modelsMu.Unlock()
 }
 
 // ensureModelCatalog refreshes the catalog at most once per TTL.
@@ -1763,7 +1791,7 @@ func (d *cathedralDaemon) ensureModelCatalog(ctx context.Context) {
 	if fresh {
 		return
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	_, _ = d.refreshModelCatalog(reqCtx)
 }
@@ -1776,6 +1804,11 @@ func (d *cathedralDaemon) modelCatalogFreshLocked() bool {
 func (d *cathedralDaemon) cachedModelLimit(provider, model string) (limit int, fresh bool) {
 	d.modelsMu.Lock()
 	defer d.modelsMu.Unlock()
+	if provider != "" {
+		if observed := d.acpModelLimits[provider+"::"+model]; observed > 0 {
+			return observed, true
+		}
+	}
 	if !d.modelCatalogFreshLocked() {
 		return 0, false
 	}

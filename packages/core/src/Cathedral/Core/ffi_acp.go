@@ -348,10 +348,18 @@ func (s *agyACPSession) waitForResponse(
 const acpFallbackContextLimit = 200000
 
 type acpConfigEntry struct {
-	Value   string           `json:"value"`
-	Name    string           `json:"name"`
-	Group   string           `json:"group"`
-	Options []acpConfigEntry `json:"options"`
+	Value         string           `json:"value"`
+	Name          string           `json:"name"`
+	Group         string           `json:"group"`
+	ContextWindow int              `json:"contextWindow"`
+	ContextLimit  int              `json:"contextLimit"`
+	Limit         *acpModelLimit   `json:"limit"`
+	Options       []acpConfigEntry `json:"options"`
+}
+
+type acpModelLimit struct {
+	Context int `json:"context"`
+	Input   int `json:"input"`
 }
 
 type acpConfigOption struct {
@@ -461,11 +469,18 @@ func parseACPCatalogModels(provider string, result json.RawMessage, supportsImag
 	if len(modelOptions) > 0 {
 		out := make([]modelInfo, 0, len(modelOptions))
 		for _, entry := range modelOptions {
+			limit := firstNonZero(entry.ContextWindow, entry.ContextLimit)
+			if limit == 0 && entry.Limit != nil {
+				limit = firstNonZero(entry.Limit.Context, entry.Limit.Input)
+			}
+			if limit == 0 {
+				limit = acpFallbackContextLimit
+			}
 			out = append(out, modelInfo{
 				ID:              entry.Value,
 				Name:            firstNonEmpty(entry.Name, entry.Value),
 				Provider:        provider,
-				ContextLimit:    acpFallbackContextLimit,
+				ContextLimit:    limit,
 				ThinkingModes:   append([]string(nil), modes...),
 				DefaultThinking: defaultMode,
 				SupportsImages:  supportsImages,
@@ -476,13 +491,13 @@ func parseACPCatalogModels(provider string, result json.RawMessage, supportsImag
 	out := make([]modelInfo, 0, len(setup.Models.AvailableModels))
 	for _, raw := range setup.Models.AvailableModels {
 		var m struct {
-			ModelID       string `json:"modelId"`
-			Name          string `json:"name"`
-			ContextWindow int    `json:"contextWindow"`
-			ContextLimit  int    `json:"contextLimit"`
-			Limit         *struct {
-				Context int `json:"context"`
-			} `json:"limit"`
+			ModelID       string         `json:"modelId"`
+			Name          string         `json:"name"`
+			ContextWindow int            `json:"contextWindow"`
+			ContextLimit  int            `json:"contextLimit"`
+			SnakeWindow   int            `json:"context_window"`
+			SnakeLimit    int            `json:"context_limit"`
+			Limit         *acpModelLimit `json:"limit"`
 		}
 		if err := json.Unmarshal(raw, &m); err != nil || m.ModelID == "" {
 			continue
@@ -496,9 +511,9 @@ func parseACPCatalogModels(provider string, result json.RawMessage, supportsImag
 		if modelDefault == "" {
 			modelDefault = defaultMode
 		}
-		limit := firstNonZero(m.ContextWindow, m.ContextLimit)
+		limit := firstNonZero(m.ContextWindow, m.ContextLimit, m.SnakeWindow, m.SnakeLimit)
 		if limit == 0 && m.Limit != nil {
-			limit = m.Limit.Context
+			limit = firstNonZero(m.Limit.Context, m.Limit.Input)
 		}
 		if limit == 0 {
 			limit = acpFallbackContextLimit
@@ -883,9 +898,9 @@ func (d *cathedralDaemon) handleACPAgentRequest(ctx context.Context, s *agyACPSe
 	})
 }
 
-func extractACPUsage(m map[string]any) (providerUsage, bool) {
+func extractACPUsage(m map[string]any) (providerUsage, int, bool) {
 	if m == nil {
-		return providerUsage{}, false
+		return providerUsage{}, 0, false
 	}
 	intFrom := func(obj map[string]any, keys ...string) int {
 		for _, k := range keys {
@@ -904,19 +919,327 @@ func extractACPUsage(m map[string]any) (providerUsage, bool) {
 		}
 		return 0
 	}
+	contextSize := intFrom(m, "size", "contextWindow", "contextLimit", "context_window", "context_limit", "maxTokens", "max_tokens")
 	if uObj, ok := m["usage"].(map[string]any); ok {
 		in := intFrom(uObj, "inputTokens", "input_tokens", "promptTokens", "prompt_tokens")
 		out := intFrom(uObj, "outputTokens", "output_tokens", "completionTokens", "completion_tokens")
-		if in > 0 || out > 0 {
-			return providerUsage{InputTokens: in, OutputTokens: out}, true
+		if contextSize == 0 {
+			contextSize = intFrom(uObj, "size", "contextWindow", "contextLimit", "context_window", "context_limit")
+		}
+		if in > 0 || out > 0 || contextSize > 0 {
+			return providerUsage{InputTokens: in, OutputTokens: out}, contextSize, in > 0 || out > 0
 		}
 	}
 	in := intFrom(m, "inputTokens", "input_tokens", "used")
 	out := intFrom(m, "outputTokens", "output_tokens")
-	if in > 0 || out > 0 {
-		return providerUsage{InputTokens: in, OutputTokens: out}, true
+	if in > 0 || out > 0 || contextSize > 0 {
+		return providerUsage{InputTokens: in, OutputTokens: out}, contextSize, in > 0 || out > 0
 	}
-	return providerUsage{}, false
+	return providerUsage{}, 0, false
+}
+
+type acpStreamResult struct {
+	Thinking string
+	Content  string
+	ToolLogs []toolCallLog
+	Parts    []messagePartRecord
+}
+
+type acpToolState struct {
+	log       toolCallLog
+	startedAt time.Time
+	finished  bool
+}
+
+type acpToolTracker struct {
+	daemon    *cathedralDaemon
+	sessionID string
+	order     []string
+	byID      map[string]*acpToolState
+	parts     []messagePartRecord
+}
+
+func newACPToolTracker(d *cathedralDaemon, sessionID string) *acpToolTracker {
+	return &acpToolTracker{
+		daemon:    d,
+		sessionID: sessionID,
+		byID:      map[string]*acpToolState{},
+	}
+}
+
+func (t *acpToolTracker) appendTextPart(partType, delta string) {
+	if delta == "" {
+		return
+	}
+	if n := len(t.parts); n > 0 && t.parts[n-1].PartType == partType {
+		t.parts[n-1].Text += delta
+		return
+	}
+	t.parts = append(t.parts, messagePartRecord{
+		PartType: partType,
+		Text:     delta,
+	})
+}
+
+func (t *acpToolTracker) upsertToolPart(log toolCallLog) {
+	if n := len(t.parts); n > 0 && t.parts[n-1].PartType == "tools" {
+		calls := t.parts[n-1].ToolCalls
+		for i := range calls {
+			if calls[i].CallID == log.CallID {
+				calls[i] = log
+				return
+			}
+		}
+		t.parts[n-1].ToolCalls = append(calls, log)
+		return
+	}
+	t.parts = append(t.parts, messagePartRecord{
+		PartType:  "tools",
+		ToolCalls: []toolCallLog{log},
+	})
+}
+
+func extractACPToolLocation(upd map[string]any) string {
+	locs, ok := upd["locations"].([]any)
+	if !ok || len(locs) == 0 {
+		return ""
+	}
+	first, ok := locs[0].(map[string]any)
+	if !ok {
+		return ""
+	}
+	p, _ := first["path"].(string)
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if line, ok := first["line"].(float64); ok && int(line) > 0 {
+		return fmt.Sprintf("%s:%d", p, int(line))
+	}
+	return p
+}
+
+func extractACPToolArgs(upd map[string]any) string {
+	rawIn, ok := upd["rawInput"]
+	if !ok || rawIn == nil {
+		return ""
+	}
+	if s, ok := rawIn.(string); ok {
+		return strings.TrimSpace(s)
+	}
+	b, err := json.Marshal(rawIn)
+	if err != nil || len(b) == 0 || string(b) == "null" {
+		return ""
+	}
+	return string(b)
+}
+
+func extractACPToolOutput(upd map[string]any) string {
+	var out strings.Builder
+	if blocks, ok := upd["content"].([]any); ok {
+		for _, raw := range blocks {
+			blk, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			bType, _ := blk["type"].(string)
+			switch bType {
+			case "content":
+				if inner, ok := blk["content"].(map[string]any); ok {
+					if txt, ok := inner["text"].(string); ok && txt != "" {
+						if out.Len() > 0 {
+							out.WriteString("\n")
+						}
+						out.WriteString(txt)
+					}
+				}
+			case "diff":
+				p, _ := blk["path"].(string)
+				if p != "" {
+					if out.Len() > 0 {
+						out.WriteString("\n")
+					}
+					out.WriteString("diff: " + p)
+				}
+			case "terminal":
+				if tid, _ := blk["terminalId"].(string); tid != "" {
+					if out.Len() > 0 {
+						out.WriteString("\n")
+					}
+					out.WriteString("terminal: " + tid)
+				}
+			default:
+				if txt, ok := blk["text"].(string); ok && txt != "" {
+					if out.Len() > 0 {
+						out.WriteString("\n")
+					}
+					out.WriteString(txt)
+				}
+			}
+		}
+	}
+	if rawOut, ok := upd["rawOutput"]; ok && rawOut != nil && out.Len() == 0 {
+		switch v := rawOut.(type) {
+		case string:
+			out.WriteString(v)
+		default:
+			if b, err := json.Marshal(v); err == nil && len(b) > 0 && string(b) != "null" && string(b) != "{}" {
+				out.Write(b)
+			}
+		}
+	}
+	return out.String()
+}
+
+func normalizeACPToolStatus(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "completed", "ok", "done", "success":
+		return "ok", true
+	case "failed", "error", "cancelled", "canceled":
+		return "error", true
+	default:
+		return "running", false
+	}
+}
+
+func (t *acpToolTracker) handleToolUpdate(upd map[string]any) {
+	callID, _ := upd["toolCallId"].(string)
+	callID = strings.TrimSpace(callID)
+	if callID == "" {
+		callID = fmt.Sprintf("acp_tool_%d", len(t.order)+1)
+	}
+	kind, _ := upd["kind"].(string)
+	kind = strings.TrimSpace(kind)
+	title, _ := upd["title"].(string)
+	title = strings.TrimSpace(title)
+	loc := extractACPToolLocation(upd)
+	argsJSON := extractACPToolArgs(upd)
+	rawStatus, _ := upd["status"].(string)
+	mappedStatus, isTerminal := normalizeACPToolStatus(rawStatus)
+	newOutput := extractACPToolOutput(upd)
+
+	state, exists := t.byID[callID]
+	if !exists {
+		toolName := firstNonEmpty(kind, "acp")
+		detail := firstNonEmpty(title, loc, toolName)
+		if argsJSON == "" {
+			argsJSON = "{}"
+		}
+		state = &acpToolState{
+			log: toolCallLog{
+				CallID:    callID,
+				Tool:      toolName,
+				Detail:    detail,
+				Arguments: argsJSON,
+				Status:    "running",
+			},
+			startedAt: time.Now(),
+		}
+		t.byID[callID] = state
+		t.order = append(t.order, callID)
+		t.upsertToolPart(state.log)
+		if t.sessionID != "" && t.daemon != nil {
+			t.daemon.hub.broadcast(map[string]any{
+				"type":       "tool_started",
+				"session_id": t.sessionID,
+				"call_id":    state.log.CallID,
+				"tool":       state.log.Tool,
+				"detail":     state.log.Detail,
+				"arguments":  state.log.Arguments,
+			})
+		}
+	} else {
+		if kind != "" && (state.log.Tool == "" || state.log.Tool == "acp") {
+			state.log.Tool = kind
+		}
+		if title != "" {
+			state.log.Detail = title
+		} else if state.log.Detail == "" && loc != "" {
+			state.log.Detail = loc
+		}
+		if argsJSON != "" && (state.log.Arguments == "" || state.log.Arguments == "{}") {
+			state.log.Arguments = argsJSON
+		}
+	}
+
+	if newOutput != "" {
+		prev := state.log.Output
+		if len(newOutput) > 32768 {
+			newOutput = newOutput[:32768] + "\n...[truncated]"
+		}
+		if prev == "" || strings.HasPrefix(newOutput, prev) {
+			delta := strings.TrimPrefix(newOutput, prev)
+			state.log.Output = newOutput
+			if !isTerminal && delta != "" && t.sessionID != "" && t.daemon != nil {
+				t.daemon.hub.broadcast(map[string]any{
+					"type":       "tool_output",
+					"session_id": t.sessionID,
+					"call_id":    state.log.CallID,
+					"tool":       state.log.Tool,
+					"chunk":      delta,
+				})
+			}
+		} else if newOutput != prev {
+			state.log.Output = newOutput
+		}
+	}
+
+	if isTerminal && !state.finished {
+		state.finished = true
+		state.log.Status = mappedStatus
+		state.log.DurationMs = time.Since(state.startedAt).Milliseconds()
+		t.upsertToolPart(state.log)
+		if t.sessionID != "" && t.daemon != nil {
+			t.daemon.hub.broadcast(map[string]any{
+				"type":        "tool_finished",
+				"session_id":  t.sessionID,
+				"call_id":     state.log.CallID,
+				"tool":        state.log.Tool,
+				"detail":      state.log.Detail,
+				"status":      state.log.Status,
+				"output":      state.log.Output,
+				"arguments":   state.log.Arguments,
+				"duration_ms": state.log.DurationMs,
+			})
+		}
+	} else {
+		t.upsertToolPart(state.log)
+	}
+}
+
+func (t *acpToolTracker) finishAll(failed bool) []toolCallLog {
+	out := make([]toolCallLog, 0, len(t.order))
+	fallbackStatus := "ok"
+	if failed {
+		fallbackStatus = "error"
+	}
+	for _, callID := range t.order {
+		state := t.byID[callID]
+		if state == nil {
+			continue
+		}
+		if !state.finished {
+			state.finished = true
+			state.log.Status = fallbackStatus
+			state.log.DurationMs = time.Since(state.startedAt).Milliseconds()
+			t.upsertToolPart(state.log)
+			if t.sessionID != "" && t.daemon != nil {
+				t.daemon.hub.broadcast(map[string]any{
+					"type":        "tool_finished",
+					"session_id":  t.sessionID,
+					"call_id":     state.log.CallID,
+					"tool":        state.log.Tool,
+					"detail":      state.log.Detail,
+					"status":      state.log.Status,
+					"output":      state.log.Output,
+					"arguments":   state.log.Arguments,
+					"duration_ms": state.log.DurationMs,
+				})
+			}
+		}
+		out = append(out, state.log)
+	}
+	return out
 }
 
 // formatACPHistory renders Cathedral messages as plain text context for ACP,
@@ -999,7 +1322,7 @@ func (d *cathedralDaemon) streamACP(
 	onUsage func(providerUsage),
 	onThinking func(string),
 	onDelta func(string),
-) (string, string, error) {
+) (acpStreamResult, error) {
 	if onUsage == nil {
 		onUsage = func(providerUsage) {}
 	}
@@ -1033,12 +1356,12 @@ func (d *cathedralDaemon) streamACP(
 	if persistent {
 		s, err = d.getOrCreateACPSession(ctx, provider, sessionID, forceNew)
 		if err != nil {
-			return "", "", err
+			return acpStreamResult{}, err
 		}
 	} else {
 		s, err = startACPSession(ctx, provider, d.workspaceDir, "")
 		if err != nil {
-			return "", "", err
+			return acpStreamResult{}, err
 		}
 		defer s.close()
 	}
@@ -1050,7 +1373,7 @@ func (d *cathedralDaemon) streamACP(
 		s.close()
 		s, err = d.getOrCreateACPSession(ctx, provider, sessionID, forceNew)
 		if err != nil {
-			return "", "", err
+			return acpStreamResult{}, err
 		}
 		s.mu.Lock()
 	}
@@ -1099,7 +1422,7 @@ func (d *cathedralDaemon) streamACP(
 				d.evictACPSession(sessionID, s)
 				go s.close()
 			}
-			return "", "", s.formatError(provider+" "+method+" write failed", err)
+			return acpStreamResult{}, s.formatError(provider+" "+method+" write failed", err)
 		}
 		setRes, err := s.waitForResponse(ctx, setID, nil, handleAgentReq)
 		if err != nil {
@@ -1107,7 +1430,7 @@ func (d *cathedralDaemon) streamACP(
 				d.evictACPSession(sessionID, s)
 				go s.close()
 			}
-			return "", "", err
+			return acpStreamResult{}, err
 		}
 		if b, mErr := json.Marshal(setRes); mErr == nil {
 			var setup acpSessionSetup
@@ -1136,11 +1459,13 @@ func (d *cathedralDaemon) streamACP(
 			} else if !s.isAlive() && persistent {
 				d.evictACPSession(sessionID, s)
 				go s.close()
-				return "", "", cErr
+				return acpStreamResult{}, cErr
 			}
 		}
 	}
 
+	activeModel := firstNonEmpty(model, s.currentModel)
+	tracker := newACPToolTracker(d, sessionID)
 	var fullThought strings.Builder
 	var full strings.Builder
 	onUpdate := func(params map[string]any) {
@@ -1154,6 +1479,7 @@ func (d *cathedralDaemon) streamACP(
 			if content, ok := upd["content"].(map[string]any); ok {
 				if txt, ok := content["text"].(string); ok && txt != "" {
 					fullThought.WriteString(txt)
+					tracker.appendTextPart("thinking", txt)
 					onThinking(txt)
 				}
 			}
@@ -1163,15 +1489,23 @@ func (d *cathedralDaemon) streamACP(
 					cType, _ := content["type"].(string)
 					if cType == "thinking" {
 						fullThought.WriteString(txt)
+						tracker.appendTextPart("thinking", txt)
 						onThinking(txt)
 					} else {
 						full.WriteString(txt)
+						tracker.appendTextPart("text", txt)
 						onDelta(txt)
 					}
 				}
 			}
+		case "tool_call", "tool_call_update":
+			tracker.handleToolUpdate(upd)
 		case "usage_update":
-			if u, ok := extractACPUsage(upd); ok {
+			u, contextSize, hasUsage := extractACPUsage(upd)
+			if contextSize > 0 && activeModel != "" {
+				d.recordModelContextLimit(provider, activeModel, contextSize)
+			}
+			if hasUsage {
 				onUsage(u)
 			}
 		}
@@ -1209,7 +1543,7 @@ func (d *cathedralDaemon) streamACP(
 			d.evictACPSession(sessionID, s)
 			go s.close()
 		}
-		return "", "", s.formatError(provider+" session/prompt write failed", err)
+		return acpStreamResult{}, s.formatError(provider+" session/prompt write failed", err)
 	}
 
 	promptRes, err := s.waitForResponse(ctx, promptID, onUpdate, handleAgentReq)
@@ -1243,19 +1577,42 @@ func (d *cathedralDaemon) streamACP(
 				d.evictACPSession(sessionID, s)
 				go s.close()
 			}
-			return fullThought.String(), full.String(), ctx.Err()
+			logs := tracker.finishAll(true)
+			return acpStreamResult{
+				Thinking: fullThought.String(),
+				Content:  full.String(),
+				ToolLogs: logs,
+				Parts:    tracker.parts,
+			}, ctx.Err()
 		}
 		if !s.isAlive() && persistent {
 			d.evictACPSession(sessionID, s)
 			go s.close()
 		}
-		return fullThought.String(), full.String(), err
+		logs := tracker.finishAll(true)
+		return acpStreamResult{
+			Thinking: fullThought.String(),
+			Content:  full.String(),
+			ToolLogs: logs,
+			Parts:    tracker.parts,
+		}, err
 	}
 
-	if u, ok := extractACPUsage(promptRes); ok {
-		onUsage(u)
+	if u, contextSize, hasUsage := extractACPUsage(promptRes); hasUsage || contextSize > 0 {
+		if contextSize > 0 && activeModel != "" {
+			d.recordModelContextLimit(provider, activeModel, contextSize)
+		}
+		if hasUsage {
+			onUsage(u)
+		}
 	}
-	return fullThought.String(), full.String(), nil
+	logs := tracker.finishAll(false)
+	return acpStreamResult{
+		Thinking: fullThought.String(),
+		Content:  full.String(),
+		ToolLogs: logs,
+		Parts:    tracker.parts,
+	}, nil
 }
 
 // ffiCloseACP is the FFI entry point for the daemon's ACP teardown.

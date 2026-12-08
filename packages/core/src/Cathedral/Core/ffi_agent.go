@@ -39,10 +39,36 @@ type llmStepData struct {
 	Thinking     string
 	Content      string
 	Calls        []openAIToolCall
+	ToolLogs     []toolCallLog
+	Parts        []messagePartRecord
 	Usage        providerUsage
 	UsageSeen    bool
 	Cancelled    bool
 	ErrorMessage string
+}
+
+func (d *cathedralDaemon) recordSessionUsage(sessionID, model string, usage providerUsage) error {
+	if sessionID == "" || (usage.InputTokens <= 0 && usage.OutputTokens <= 0) {
+		return nil
+	}
+	err := d.store.saveSessionUsage(sessionUsage{
+		SessionID:    sessionID,
+		InputTokens:  usage.InputTokens,
+		OutputTokens: usage.OutputTokens,
+		Model:        model,
+		MeasuredAt:   time.Now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		return err
+	}
+	d.hub.broadcast(map[string]any{
+		"type":          "usage_updated",
+		"session_id":    sessionID,
+		"model":         model,
+		"input_tokens":  usage.InputTokens,
+		"output_tokens": usage.OutputTokens,
+	})
+	return nil
 }
 
 // llmStep performs exactly one provider step and streams its deltas to WS.
@@ -68,6 +94,7 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 		if usage.InputTokens > 0 || usage.OutputTokens > 0 {
 			out.Usage = usage
 			out.UsageSeen = true
+			_ = d.recordSessionUsage(sessionID, model, usage)
 		}
 	}
 	var err error
@@ -75,7 +102,12 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 		out.Thinking, out.Content, err = d.streamFake(ctx, model, thinking, history, onThinking, onDelta)
 		onUsage(providerUsage{InputTokens: estimateHistoryTokens(history), OutputTokens: estimateTextTokens(out.Content)})
 	} else if isACPProvider(provider) {
-		out.Thinking, out.Content, err = d.streamACP(ctx, provider, sessionID, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
+		var res acpStreamResult
+		res, err = d.streamACP(ctx, provider, sessionID, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
+		out.Thinking = res.Thinking
+		out.Content = res.Content
+		out.ToolLogs = res.ToolLogs
+		out.Parts = res.Parts
 	} else {
 		baseURL, bearer, credErr := d.openAICompatCredentials(provider)
 		if credErr != nil {
@@ -158,6 +190,32 @@ func ffiTurnSteered(_ *flickrt.Fiber, daemonVal, messageVal flickrt.Value) flick
 	return steered
 }
 
+func stepResultValue(step llmStepData) flickrt.Value {
+	calls := make([]flickrt.Value, 0, len(step.Calls))
+	for _, call := range step.Calls {
+		calls = append(calls, flatRecord(
+			[]string{"id", "name", "arguments"},
+			[]flickrt.Value{call.ID, call.Function.Name, call.Function.Arguments},
+		))
+	}
+	toolLogs := make([]flickrt.Value, 0, len(step.ToolLogs))
+	for _, log := range step.ToolLogs {
+		toolLogs = append(toolLogs, toolCallValue(log))
+	}
+	parts := make([]flickrt.Value, 0, len(step.Parts))
+	for _, part := range step.Parts {
+		parts = append(parts, messagePartValue(part))
+	}
+	message := step.ErrorMessage
+	if step.Cancelled && message == "" {
+		message = "context canceled"
+	}
+	return flatRecord(
+		[]string{"thinking", "content", "tool_calls", "tool_logs", "parts", "input_tokens", "output_tokens", "cancelled", "message"},
+		[]flickrt.Value{step.Thinking, step.Content, calls, toolLogs, parts, int32(step.Usage.InputTokens), int32(step.Usage.OutputTokens), step.Cancelled, message},
+	)
+}
+
 func ffiLLMStep(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal, providerVal, modelVal, thinkingVal, systemVal, toolsVal, historyVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	sessionID := flickrt.AsString(sessionVal)
@@ -177,21 +235,7 @@ func ffiLLMStep(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal, providerVal
 		flickrt.AsString(providerVal), flickrt.AsString(modelVal), flickrt.AsString(thinkingVal),
 		flickrt.AsString(systemVal), flickrt.AsBool(toolsVal), history, nil, false,
 	)
-	calls := make([]flickrt.Value, 0, len(step.Calls))
-	for _, call := range step.Calls {
-		calls = append(calls, flatRecord(
-			[]string{"id", "name", "arguments"},
-			[]flickrt.Value{call.ID, call.Function.Name, call.Function.Arguments},
-		))
-	}
-	message := step.ErrorMessage
-	if step.Cancelled && message == "" {
-		message = "context canceled"
-	}
-	return flatRecord(
-		[]string{"thinking", "content", "tool_calls", "input_tokens", "output_tokens", "cancelled", "message"},
-		[]flickrt.Value{step.Thinking, step.Content, calls, int32(step.Usage.InputTokens), int32(step.Usage.OutputTokens), step.Cancelled, message},
-	)
+	return stepResultValue(step)
 }
 
 func toolSpecsFromValue(value flickrt.Value) []toolSpec {
@@ -230,21 +274,7 @@ func ffiLLMStepWithTools(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal, pr
 		flickrt.AsString(systemVal), flickrt.AsBool(toolsVal), history,
 		toolSpecsFromValue(specsVal), true,
 	)
-	calls := make([]flickrt.Value, 0, len(step.Calls))
-	for _, call := range step.Calls {
-		calls = append(calls, flatRecord(
-			[]string{"id", "name", "arguments"},
-			[]flickrt.Value{call.ID, call.Function.Name, call.Function.Arguments},
-		))
-	}
-	message := step.ErrorMessage
-	if step.Cancelled && message == "" {
-		message = "context canceled"
-	}
-	return flatRecord(
-		[]string{"thinking", "content", "tool_calls", "input_tokens", "output_tokens", "cancelled", "message"},
-		[]flickrt.Value{step.Thinking, step.Content, calls, int32(step.Usage.InputTokens), int32(step.Usage.OutputTokens), step.Cancelled, message},
-	)
+	return stepResultValue(step)
 }
 
 func ffiBuiltinToolSpecs(_ *flickrt.Fiber, _ flickrt.Value) flickrt.Value {
@@ -327,13 +357,14 @@ func ffiAppendMessage(_ *flickrt.Fiber, daemonVal, messageVal flickrt.Value) fli
 
 func ffiSaveUsage(_ *flickrt.Fiber, daemonVal, sessionVal, modelVal, inputVal, outputVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
-	err := d.store.saveSessionUsage(sessionUsage{
-		SessionID:    flickrt.AsString(sessionVal),
-		InputTokens:  int(flickrt.AsInt(inputVal)),
-		OutputTokens: int(flickrt.AsInt(outputVal)),
-		Model:        flickrt.AsString(modelVal),
-		MeasuredAt:   time.Now().UTC().Format(time.RFC3339),
-	})
+	err := d.recordSessionUsage(
+		flickrt.AsString(sessionVal),
+		flickrt.AsString(modelVal),
+		providerUsage{
+			InputTokens:  int(flickrt.AsInt(inputVal)),
+			OutputTokens: int(flickrt.AsInt(outputVal)),
+		},
+	)
 	if err != nil {
 		return flickrt.Err(err.Error())
 	}

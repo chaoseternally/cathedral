@@ -503,6 +503,8 @@ type alias LlmStepResult = {
   thinking : String
   content : String
   tool_calls : List LlmToolCall
+  tool_logs : List ToolCallData
+  parts : List MessagePart
   input_tokens : Int
   output_tokens : Int
   cancelled : Bool

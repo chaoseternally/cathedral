@@ -130,6 +130,59 @@ for await (const raw of rl) {
     const blocks = msg.params?.prompt || [];
     const prompt = blocks[0]?.text || '';
     logPrompt(blocks);
+    if (prompt.includes('with-tools')) {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: currentSession,
+          update: {
+            sessionUpdate: 'agent_thought_chunk',
+            content: { type: 'text', text: 'checking workspace' },
+          },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: currentSession,
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'tc_1',
+            kind: 'read',
+            title: 'Read README.md',
+            status: 'in_progress',
+            rawInput: { path: 'README.md' },
+          },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: currentSession,
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'tc_1',
+            status: 'completed',
+            content: [{ type: 'content', content: { type: 'text', text: 'hello from readme' } }],
+          },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: currentSession,
+          update: {
+            sessionUpdate: 'usage_update',
+            used: 4200,
+            size: 1000000,
+          },
+        },
+      });
+    }
     send({
       jsonrpc: '2.0',
       method: 'session/update',

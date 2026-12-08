@@ -208,8 +208,14 @@ try {
   // Switching to opencode-acp and codex-acp starts a fresh process for each ACP provider
   // and applies configOptions-based model selection.
   await patch('/api/sessions/' + sessionId, { provider: 'opencode-acp', model: 'opencode-pro' });
-  const ocTurn = await post('/api/sessions/' + sessionId + '/messages', { content: 'opencode acp message' });
+  const ocTurn = await post('/api/sessions/' + sessionId + '/messages', { content: 'opencode acp message with-tools' });
   expect(ocTurn.status === 201 && ocTurn.body.assistant_message.content.includes('opencode ACP response'), 'opencode-acp turn', ocTurn);
+  const ocMsg = ocTurn.body.assistant_message;
+  expect(Array.isArray(ocMsg.tool_calls) && ocMsg.tool_calls.length === 1 && ocMsg.tool_calls[0].tool === 'read' && ocMsg.tool_calls[0].status === 'ok', 'ACP tool_calls persisted', ocMsg);
+  expect(Array.isArray(ocMsg.parts) && ocMsg.parts.map((p) => p.part_type).join(',') === 'thinking,tools,text', 'ACP ordered parts persisted', ocMsg.parts);
+  const ocCtx = await get('/api/sessions/' + sessionId + '/context');
+  expect(ocCtx.status === 200 && ocCtx.body.model_limit_tokens === 1000000, 'ACP usage_update size updates model context window', ocCtx.body);
+  expect(ocCtx.body.measured_tokens > 0, 'ACP usage_update records measured tokens', ocCtx.body);
   const pOc = prompts().find((p) => p.prompt.includes('opencode acp message'));
   expect(pOc && pOc.agent === 'opencode' && pOc.model === 'opencode-pro', 'opencode-acp switched model via configOptions', pOc);
 

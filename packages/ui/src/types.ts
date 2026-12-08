@@ -322,6 +322,7 @@ export interface WsEvent {
     | 'tool_started'
     | 'tool_output'
     | 'tool_finished'
+    | 'usage_updated'
     | 'job_updated'
     | 'context_compact_started'
     | 'context_compacted'
@@ -334,6 +335,8 @@ export interface WsEvent {
   message_id?: string;
   delta?: string;
   model?: string;
+  input_tokens?: number;
+  output_tokens?: number;
   message?: MessageNode;
   summary?: string;
   covered_through_id?: string;

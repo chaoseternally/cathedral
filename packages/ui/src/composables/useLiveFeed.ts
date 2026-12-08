@@ -43,8 +43,28 @@ export function useLiveFeed(deps: LiveFeedDeps) {
   const pending = new Map<string, DeltaBuffer>();
   /** The assistant message id of the turn each session is currently streaming. */
   const streamTurnIds = new Map<string, string>();
+  const contextInFlight = new Set<string>();
+  const contextQueued = new Set<string>();
   let raf = 0;
   let stopWS: (() => void) | null = null;
+
+  function scheduleContextRefresh(sessionId: string) {
+    if (!sessionId) return;
+    if (contextInFlight.has(sessionId)) {
+      contextQueued.add(sessionId);
+      return;
+    }
+    contextInFlight.add(sessionId);
+    deps
+      .refreshSessionContext(sessionId)
+      .catch(() => {})
+      .finally(() => {
+        contextInFlight.delete(sessionId);
+        if (contextQueued.delete(sessionId)) {
+          scheduleContextRefresh(sessionId);
+        }
+      });
+  }
 
   function flushStreams() {
     raf = 0;
@@ -172,6 +192,7 @@ export function useLiveFeed(deps: LiveFeedDeps) {
       ...deps.streamingBySession.value,
       [sessionId]: emptyStream(),
     };
+    scheduleContextRefresh(sessionId);
   }
 
   function handle(ev: WsEvent) {
@@ -203,6 +224,8 @@ export function useLiveFeed(deps: LiveFeedDeps) {
     } else if (ev.type === 'tool_finished') {
       onToolFinished(ev);
       deps.setApprovalEntries(markToolFinished(deps.approvals.value, ev));
+    } else if (ev.type === 'usage_updated' && ev.session_id) {
+      scheduleContextRefresh(ev.session_id);
     } else if (ev.type === 'approval_requested' && ev.approval) {
       deps.setApprovalEntries(upsertApproval(deps.approvals.value, ev.approval));
     } else if (ev.type === 'approval_resolved' && ev.id) {

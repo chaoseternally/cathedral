@@ -275,7 +275,7 @@ const contextForecast = computed(() => {
 const contextLimit = computed(() => {
   const ctx = context.value;
   if (!ctx) return 0;
-  return ctx.model_limit_tokens > 0 ? ctx.model_limit_tokens : ctx.limit_tokens;
+  return ctx.limit_tokens > 0 ? ctx.limit_tokens : ctx.model_limit_tokens;
 });
 const nearLimit = computed(
   () => !overLimit.value && contextLimit.value > 0 && contextForecast.value / contextLimit.value >= 0.9,

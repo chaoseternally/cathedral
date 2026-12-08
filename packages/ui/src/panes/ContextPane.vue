@@ -26,7 +26,7 @@ const used = computed(() => {
 const limit = computed(() => {
   const ctx = context.value;
   if (!ctx) return 0;
-  return ctx.model_limit_tokens > 0 ? ctx.model_limit_tokens : ctx.limit_tokens;
+  return ctx.limit_tokens > 0 ? ctx.limit_tokens : ctx.model_limit_tokens;
 });
 const percent = computed(() => (limit.value > 0 ? (used.value / limit.value) * 100 : 0));
 const percentLabel = computed(() => {

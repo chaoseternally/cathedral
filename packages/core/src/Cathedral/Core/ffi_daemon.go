@@ -81,6 +81,7 @@ type cathedralDaemon struct {
 	modelsFetchMu    sync.Mutex
 	cachedModels     []modelInfo
 	cachedModErrs    map[string]string
+	acpModelLimits   map[string]int
 	modelsFetched    time.Time
 	modelsGeneration uint64
 	staticDir        string
@@ -1435,11 +1436,11 @@ func (d *cathedralDaemon) summarizeWithProvider(ctx context.Context, provider, m
 	if isACPProvider(provider) {
 		fullPrompt := compactionInstructions + "\n\n" + prompt
 		history := []messageRecord{{ID: "summary", Author: "user", Content: fullPrompt}}
-		_, reply, err := d.streamACP(sumCtx, provider, "", model, "", "", history, nil, func(string) {}, func(string) {})
+		res, err := d.streamACP(sumCtx, provider, "", model, "", "", history, nil, func(string) {}, func(string) {})
 		if err != nil {
 			return "", err
 		}
-		return strings.TrimSpace(reply), nil
+		return strings.TrimSpace(res.Content), nil
 	}
 
 	baseURL, bearer, err := d.providerCredentials(provider)
@@ -2083,6 +2084,7 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 		activeTurns:     map[string]*activeTurn{},
 		activeTurnsByID: map[string]*activeTurn{},
 		acpSessions:     map[string]*agyACPSession{},
+		acpModelLimits:  map[string]int{},
 		terminals:       map[string]*ptyTerminal{},
 		subagentCancels: map[string]context.CancelFunc{},
 		subagentLimit:   envIntRange("CATHEDRAL_SUBAGENT_LIMIT", 4, 1, 32),

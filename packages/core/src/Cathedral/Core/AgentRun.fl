@@ -79,24 +79,27 @@ let append_text current next =
 
 step_parts : Ffi.LlmStepResult -> List Ffi.MessagePart
 let step_parts step =
-  let thought =
-    if String.trim step.thinking == "" then
-      []
-    else
-      [({ part_type = "thinking"; text = step.thinking; tool_calls = [] })]
-  let text =
-    if String.trim step.content == "" then
-      []
-    else
-      [({ part_type = "text"; text = step.content; tool_calls = [] })]
-  List.append thought text
+  if List.is_empty step.parts then
+    let thought =
+      if String.trim step.thinking == "" then
+        []
+      else
+        [({ part_type = "thinking"; text = step.thinking; tool_calls = [] })]
+    let text =
+      if String.trim step.content == "" then
+        []
+      else
+        [({ part_type = "text"; text = step.content; tool_calls = [] })]
+    List.append thought text
+  else
+    step.parts
 
 accumulate : Acc -> Ffi.LlmStepResult -> Acc
 let accumulate acc step =
   ({
     thinking = append_text acc.thinking step.thinking
     content = append_text acc.content step.content
-    logs = acc.logs
+    logs = List.append acc.logs step.tool_logs
     parts = List.append acc.parts (step_parts step)
     input_tokens = if step.input_tokens > 0 then step.input_tokens else acc.input_tokens
     output_tokens = if step.output_tokens > 0 then step.output_tokens else acc.output_tokens
