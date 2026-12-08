@@ -131,8 +131,9 @@ type sessionUsage struct {
 
 // providerUsage is one model request as the provider reported it.
 type providerUsage struct {
-	InputTokens  int
-	OutputTokens int
+	InputTokens     int
+	OutputTokens    int
+	CacheReadTokens int
 }
 
 type policyProfile struct {

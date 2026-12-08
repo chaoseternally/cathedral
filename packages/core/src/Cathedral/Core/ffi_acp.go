@@ -1057,17 +1057,19 @@ func extractACPUsage(m map[string]any) (providerUsage, int, bool) {
 	if uObj, ok := m["usage"].(map[string]any); ok {
 		in := intFrom(uObj, "inputTokens", "input_tokens", "promptTokens", "prompt_tokens")
 		out := intFrom(uObj, "outputTokens", "output_tokens", "completionTokens", "completion_tokens")
+		cached := intFrom(uObj, "cachedTokens", "cached_tokens", "cacheReadTokens", "cache_read_tokens", "cacheReadInputTokens", "cache_read_input_tokens")
 		if contextSize == 0 {
 			contextSize = intFrom(uObj, "size", "contextWindow", "contextLimit", "context_window", "context_limit")
 		}
 		if in > 0 || out > 0 || contextSize > 0 {
-			return providerUsage{InputTokens: in, OutputTokens: out}, contextSize, in > 0 || out > 0
+			return providerUsage{InputTokens: in, OutputTokens: out, CacheReadTokens: cached}, contextSize, in > 0 || out > 0
 		}
 	}
 	in := intFrom(m, "inputTokens", "input_tokens", "used")
 	out := intFrom(m, "outputTokens", "output_tokens")
+	cached := intFrom(m, "cachedTokens", "cached_tokens", "cacheReadTokens", "cache_read_tokens")
 	if in > 0 || out > 0 || contextSize > 0 {
-		return providerUsage{InputTokens: in, OutputTokens: out}, contextSize, in > 0 || out > 0
+		return providerUsage{InputTokens: in, OutputTokens: out, CacheReadTokens: cached}, contextSize, in > 0 || out > 0
 	}
 	return providerUsage{}, 0, false
 }

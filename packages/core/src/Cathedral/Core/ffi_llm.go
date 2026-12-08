@@ -605,10 +605,18 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 		}
 		var chunk struct {
 			Usage *struct {
-				PromptTokens     int `json:"prompt_tokens"`
-				CompletionTokens int `json:"completion_tokens"`
-				InputTokens      int `json:"input_tokens"`
-				OutputTokens     int `json:"output_tokens"`
+				PromptTokens        int `json:"prompt_tokens"`
+				CompletionTokens    int `json:"completion_tokens"`
+				InputTokens         int `json:"input_tokens"`
+				OutputTokens        int `json:"output_tokens"`
+				PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
+				CacheReadInputTokens int `json:"cache_read_input_tokens"`
+				PromptTokensDetails *struct {
+					CachedTokens int `json:"cached_tokens"`
+				} `json:"prompt_tokens_details"`
+				InputTokensDetails *struct {
+					CachedTokens int `json:"cached_tokens"`
+				} `json:"input_tokens_details"`
 			} `json:"usage"`
 			Choices []struct {
 				Delta struct {
@@ -632,8 +640,15 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 			if chunk.Usage != nil {
 				input := firstNonZero(chunk.Usage.PromptTokens, chunk.Usage.InputTokens)
 				output := firstNonZero(chunk.Usage.CompletionTokens, chunk.Usage.OutputTokens)
+				cached := firstNonZero(chunk.Usage.PromptCacheHitTokens, chunk.Usage.CacheReadInputTokens)
+				if cached == 0 && chunk.Usage.PromptTokensDetails != nil {
+					cached = chunk.Usage.PromptTokensDetails.CachedTokens
+				}
+				if cached == 0 && chunk.Usage.InputTokensDetails != nil {
+					cached = chunk.Usage.InputTokensDetails.CachedTokens
+				}
 				if input > 0 || output > 0 {
-					onUsage(providerUsage{InputTokens: input, OutputTokens: output})
+					onUsage(providerUsage{InputTokens: input, OutputTokens: output, CacheReadTokens: cached})
 				}
 			}
 			if len(chunk.Choices) > 0 {
@@ -838,6 +853,9 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 	if thinking != "" {
 		payload["reasoning"] = map[string]any{"effort": thinking}
 	}
+	if sessionID != "" {
+		payload["prompt_cache_key"] = sessionID
+	}
 	bodyBytes, _ := json.Marshal(payload)
 	endpoint := strings.TrimRight(baseURL, "/") + "/responses"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
@@ -905,8 +923,11 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 			} `json:"item"`
 			Response *struct {
 				Usage *struct {
-					InputTokens  int `json:"input_tokens"`
-					OutputTokens int `json:"output_tokens"`
+					InputTokens        int `json:"input_tokens"`
+					OutputTokens       int `json:"output_tokens"`
+					InputTokensDetails *struct {
+						CachedTokens int `json:"cached_tokens"`
+					} `json:"input_tokens_details"`
 				} `json:"usage"`
 				Error *struct {
 					Message string `json:"message"`
@@ -985,8 +1006,12 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 			if ev.Response != nil && ev.Response.Usage != nil {
 				inTok := ev.Response.Usage.InputTokens
 				outTok := ev.Response.Usage.OutputTokens
+				cached := 0
+				if ev.Response.Usage.InputTokensDetails != nil {
+					cached = ev.Response.Usage.InputTokensDetails.CachedTokens
+				}
 				if inTok > 0 || outTok > 0 {
-					onUsage(providerUsage{InputTokens: inTok, OutputTokens: outTok})
+					onUsage(providerUsage{InputTokens: inTok, OutputTokens: outTok, CacheReadTokens: cached})
 				}
 			}
 		case "response.failed", "error":

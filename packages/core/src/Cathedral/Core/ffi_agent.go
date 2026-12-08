@@ -66,11 +66,12 @@ func (d *cathedralDaemon) recordSessionUsage(sessionID, model string, usage prov
 		return err
 	}
 	d.hub.broadcast(map[string]any{
-		"type":          "usage_updated",
-		"session_id":    sessionID,
-		"model":         model,
-		"input_tokens":  usage.InputTokens,
-		"output_tokens": usage.OutputTokens,
+		"type":              "usage_updated",
+		"session_id":        sessionID,
+		"model":             model,
+		"input_tokens":      usage.InputTokens,
+		"output_tokens":     usage.OutputTokens,
+		"cache_read_tokens": usage.CacheReadTokens,
 	})
 	return nil
 }
