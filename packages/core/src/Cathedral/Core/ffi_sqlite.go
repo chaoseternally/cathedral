@@ -122,11 +122,12 @@ type compactionRecord struct {
 
 // sessionUsage is the provider-reported usage of the last model request.
 type sessionUsage struct {
-	SessionID    string `json:"session_id"`
-	InputTokens  int    `json:"input_tokens"`
-	OutputTokens int    `json:"output_tokens"`
-	Model        string `json:"model"`
-	MeasuredAt   string `json:"measured_at"`
+	SessionID       string `json:"session_id"`
+	InputTokens     int    `json:"input_tokens"`
+	OutputTokens    int    `json:"output_tokens"`
+	CacheReadTokens int    `json:"cache_read_tokens"`
+	Model           string `json:"model"`
+	MeasuredAt      string `json:"measured_at"`
 }
 
 // providerUsage is one model request as the provider reported it.
@@ -525,14 +526,15 @@ func (s *sqliteStore) listCompactions(sessionID string) ([]compactionRecord, err
 
 func (s *sqliteStore) saveSessionUsage(u sessionUsage) error {
 	_, err := s.db.Exec(
-		`INSERT INTO session_usage(session_id, input_tokens, output_tokens, model, measured_at)
-		 VALUES(?,?,?,?,?)
+		`INSERT INTO session_usage(session_id, input_tokens, output_tokens, cache_read_tokens, model, measured_at)
+		 VALUES(?,?,?,?,?,?)
 		 ON CONFLICT(session_id) DO UPDATE SET
 		   input_tokens = excluded.input_tokens,
 		   output_tokens = excluded.output_tokens,
+		   cache_read_tokens = excluded.cache_read_tokens,
 		   model = excluded.model,
 		   measured_at = excluded.measured_at`,
-		u.SessionID, u.InputTokens, u.OutputTokens, u.Model, u.MeasuredAt,
+		u.SessionID, u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.Model, u.MeasuredAt,
 	)
 	return err
 }
@@ -540,9 +542,9 @@ func (s *sqliteStore) saveSessionUsage(u sessionUsage) error {
 func (s *sqliteStore) getSessionUsage(sessionID string) (sessionUsage, bool, error) {
 	var u sessionUsage
 	err := s.db.QueryRow(
-		"SELECT session_id, input_tokens, output_tokens, model, measured_at FROM session_usage WHERE session_id = ?",
+		"SELECT session_id, input_tokens, output_tokens, cache_read_tokens, model, measured_at FROM session_usage WHERE session_id = ?",
 		sessionID,
-	).Scan(&u.SessionID, &u.InputTokens, &u.OutputTokens, &u.Model, &u.MeasuredAt)
+	).Scan(&u.SessionID, &u.InputTokens, &u.OutputTokens, &u.CacheReadTokens, &u.Model, &u.MeasuredAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return sessionUsage{}, false, nil
 	}

@@ -2301,8 +2301,8 @@ func ffiSessionContextData(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value
 		))
 	}
 	usageRecord := flatRecord(
-		[]string{"input_tokens", "output_tokens", "measured_at"},
-		[]flickrt.Value{int32(usage.InputTokens), int32(usage.OutputTokens), usage.MeasuredAt},
+		[]string{"input_tokens", "output_tokens", "cache_read_tokens", "measured_at"},
+		[]flickrt.Value{int32(usage.InputTokens), int32(usage.OutputTokens), int32(usage.CacheReadTokens), usage.MeasuredAt},
 	)
 	data := flatRecord(
 		[]string{"session_id", "active_head_id", "provider", "model", "system_prompt", "messages", "compactions", "usage"},

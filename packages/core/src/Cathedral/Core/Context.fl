@@ -326,7 +326,12 @@ let image_tokens image =
 
 type alias ContextCompaction = { covered_through_id : String; summary : String }
 
-type alias ContextUsage = { input_tokens : Int; output_tokens : Int; measured_at : String }
+type alias ContextUsage = {
+  input_tokens : Int
+  output_tokens : Int
+  cache_read_tokens : Int
+  measured_at : String
+}
 
 type alias SessionContextData = {
   session_id : String
@@ -448,6 +453,7 @@ type alias ContextSnapshot = {
   measured_tokens : Int
   measured_input_tokens : Int
   measured_output_tokens : Int
+  measured_cache_read_tokens : Int
   measured_at : String
   compacted_count : Int
   summary : String
@@ -525,6 +531,7 @@ let snapshot input =
     measured_tokens = measured
     measured_input_tokens = data.usage.input_tokens
     measured_output_tokens = data.usage.output_tokens
+    measured_cache_read_tokens = data.usage.cache_read_tokens
     measured_at = data.usage.measured_at
     compacted_count = compacted_count
     summary = view.summary

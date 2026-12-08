@@ -262,6 +262,7 @@ type alias ContextInfo = {
   measured_tokens : Int
   measured_input_tokens : Int
   measured_output_tokens : Int
+  measured_cache_read_tokens : Int
   measured_at : Option String
   compacted_count : Int
   summary : Option String

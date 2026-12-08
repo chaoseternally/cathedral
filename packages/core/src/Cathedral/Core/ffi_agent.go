@@ -56,11 +56,12 @@ func (d *cathedralDaemon) recordSessionUsage(sessionID, model string, usage prov
 		return nil
 	}
 	err := d.store.saveSessionUsage(sessionUsage{
-		SessionID:    sessionID,
-		InputTokens:  usage.InputTokens,
-		OutputTokens: usage.OutputTokens,
-		Model:        model,
-		MeasuredAt:   time.Now().UTC().Format(time.RFC3339),
+		SessionID:       sessionID,
+		InputTokens:     usage.InputTokens,
+		OutputTokens:    usage.OutputTokens,
+		CacheReadTokens: usage.CacheReadTokens,
+		Model:           model,
+		MeasuredAt:      time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
 		return err
