@@ -700,6 +700,9 @@ foreign effect command_available from "./ffi_misc.go" "ffiCommandAvailable"
 codex_oauth_start : Daemon ->{} String
 foreign effect codex_oauth_start from "./ffi_misc.go" "ffiCodexOAuthStart"
 
+fetch_providers_usage : Bool -> String -> String ->{} String
+foreign effect fetch_providers_usage from "./ffi_usage.go" "ffiFetchProvidersUsage"
+
 model_catalog_json : Daemon -> Bool -> Bool ->{} ModelCatalogJson
 foreign effect model_catalog_json from "./ffi_misc.go" "ffiModelCatalogJSON"
 

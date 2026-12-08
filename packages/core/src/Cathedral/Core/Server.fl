@@ -20,6 +20,7 @@ import Cathedral.Core.Api.ProjectGit as ProjectGitApi
 import Cathedral.Core.Api.Projects as ProjectsApi
 import Cathedral.Core.Api.Prompts as PromptsApi
 import Cathedral.Core.Api.Providers as ProvidersApi
+import Cathedral.Core.Api.ProvidersUsage as ProvidersUsageApi
 import Cathedral.Core.Api.Roles as RolesApi
 import Cathedral.Core.Api.SessionBranches as SessionBranchesApi
 import Cathedral.Core.Api.SessionContext as SessionContextApi
@@ -139,6 +140,7 @@ let route_api daemon request segments =
   | ["", "api", "workspace", "git"] -> WorkspaceApi.handle_git daemon request
   | ["", "api", "workspace", "diff"] -> WorkspaceApi.handle_diff daemon request
   | ["", "api", "providers"] -> ProvidersApi.handle daemon request
+  | ["", "api", "providers", "usage"] -> ProvidersUsageApi.handle daemon request
   | ["", "api", "providers", "codex", "oauth", "start"] ->
     ProvidersApi.handle_codex_oauth_start daemon request
   | ["", "api", "providers", provider_id, "secret"] ->

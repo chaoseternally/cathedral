@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useWorkspace } from '../../context';
+import { formatResetCountdown, usagePaceTone, useProviderUsage } from '../../composables/useProviderUsage';
 import { CatBadge, CatButton, CatIcon, CatInput } from '../../ui';
+import UsageMeter from '../UsageMeter.vue';
 
 const workspace = useWorkspace();
 const {
@@ -35,6 +37,13 @@ function isAcpProvider(id: string): boolean {
 function modelCountFor(providerId: string): number {
   return availableModels.value.filter((model) => model.provider === providerId).length;
 }
+
+const { usageList, usageLoading, nowSec, refreshProviderUsage } = useProviderUsage();
+
+function usageFor(providerId: string) {
+  const mapped = providerId === 'openai-codex' ? 'codex-acp' : providerId;
+  return usageList.value.find((u) => u.provider === mapped) ?? null;
+}
 </script>
 
 <template>
@@ -43,10 +52,16 @@ function modelCountFor(providerId: string): number {
       <h3>Провайдеры моделей</h3>
       <p class="settings-sub">Ключи шифруются локально (AES-256-GCM, 0600) и никогда не отдаются обратно в браузер.</p>
     </div>
-    <CatButton variant="secondary" size="sm" :loading="modelsLoading" @click="refreshModels(true)">
-      <CatIcon v-if="!modelsLoading" name="refresh" :size="13" />
-      {{ modelsLoading ? 'Обновление…' : 'Обновить модели' }}
-    </CatButton>
+    <div class="card-actions">
+      <CatButton variant="secondary" size="sm" :loading="usageLoading" @click="refreshProviderUsage(true)">
+        <CatIcon v-if="!usageLoading" name="refresh" :size="13" />
+        {{ usageLoading ? 'Лимиты…' : 'Обновить лимиты' }}
+      </CatButton>
+      <CatButton variant="secondary" size="sm" :loading="modelsLoading" @click="refreshModels(true)">
+        <CatIcon v-if="!modelsLoading" name="refresh" :size="13" />
+        {{ modelsLoading ? 'Обновление…' : 'Обновить модели' }}
+      </CatButton>
+    </div>
   </div>
 
   <CatBadge v-if="providerStatusMsg" tone="ok" size="md" style="align-self: flex-start">{{ providerStatusMsg }}</CatBadge>
@@ -130,6 +145,30 @@ function modelCountFor(providerId: string): number {
           ? `Подключён локально · найдено моделей: ${modelCountFor(provider.id)}`
           : acpInstallHints[provider.id]
       }}
+    </div>
+
+    <div
+      v-if="provider.configured && usageFor(provider.id)"
+      class="provider-usage-block"
+      style="margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px"
+    >
+      <template v-if="usageFor(provider.id)?.status === 'ready'">
+        <div
+          v-for="win in usageFor(provider.id)?.windows"
+          :key="win.id"
+          style="display: flex; align-items: center; justify-content: space-between; gap: 10px"
+        >
+          <span class="provider-sub">{{ win.label }}</span>
+          <UsageMeter
+            :remaining="win.remaining_percent"
+            :countdown="formatResetCountdown(win.resets_at, nowSec)"
+            :tone="usagePaceTone(win, nowSec)"
+          />
+        </div>
+      </template>
+      <div v-else-if="usageFor(provider.id)?.message" class="provider-sub mono">
+        Лимиты: {{ usageFor(provider.id)?.message }}
+      </div>
     </div>
   </div>
 </template>

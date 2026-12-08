@@ -1,0 +1,38 @@
+/// /api/providers/usage: provider subscription quota windows.
+module Cathedral.Core.Api.ProvidersUsage exposing (handle)
+
+import Host
+import Cathedral.Contract as Contract
+import Cathedral.Core.Config as Config
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Settings as SettingsStore
+
+resolve_opencode_creds : () ->{Db.Db, Db.SecretBox, Host.Environment} (String, String)
+let resolve_opencode_creds () =
+  let key =
+    Config.first_non_empty [
+      Host.Environment.env "OPENCODE_GO_API_KEY",
+      SettingsStore.get_option "opencode_go_api_key",
+    ]
+  let base =
+    Config.first_non_empty [
+      Host.Environment.env "OPENCODE_GO_BASE_URL",
+      SettingsStore.get_option "opencode_go_base_url",
+      Some "https://opencode.ai/zen/go/v1",
+    ]
+  (key, base)
+
+handle :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Db.Db, Db.SecretBox, Host.Environment}
+  Option Contract.HttpResponse
+let handle _daemon request =
+  match request.method with
+  | "GET" ->
+    let refresh = Http.query_param "refresh" request == "1"
+    let (oc_key, oc_base) = resolve_opencode_creds ()
+    let raw = Ffi.fetch_providers_usage refresh oc_key oc_base
+    Http.raw_json_response 200 raw
+  | _ -> Http.method_not_allowed

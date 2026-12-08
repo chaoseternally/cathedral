@@ -146,6 +146,30 @@ export interface ProviderStatus {
   base_url?: string;
 }
 
+export interface ProviderUsageWindow {
+  id: string;
+  label: string;
+  short_label: string;
+  used_percent: number;
+  remaining_percent: number;
+  period_seconds: number;
+  resets_at: number;
+  limited: boolean;
+}
+
+export interface ProviderUsageStatus {
+  provider: string;
+  name: string;
+  status: 'ready' | 'unavailable' | 'unconfigured';
+  message: string;
+  checked_at: number;
+  windows: ProviderUsageWindow[];
+}
+
+export interface ProvidersUsageResponse {
+  providers: ProviderUsageStatus[];
+}
+
 export interface ModelInfo {
   id: string;
   name: string;

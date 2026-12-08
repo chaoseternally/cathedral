@@ -21,6 +21,7 @@ import type {
   Project,
   PromptTemplate,
   ProviderStatus,
+  ProvidersUsageResponse,
   Role,
   Session,
   SkillMeta,
@@ -51,6 +52,8 @@ export const api = {
       `/api/models${refresh ? '?refresh=1' : ''}`,
     ),
   providers: () => jsonFetch<{ fake_llm: boolean; encrypted: boolean; providers: ProviderStatus[] }>('/api/providers'),
+  providerUsage: (refresh = false) =>
+    jsonFetch<ProvidersUsageResponse>(refresh ? '/api/providers/usage?refresh=1' : '/api/providers/usage'),
   clearProviderSecret: (providerId: string) =>
     jsonFetch<{ cleared: string }>(`/api/providers/${encodeURIComponent(providerId)}/secret`, { method: 'DELETE' }),
   codexOAuthStart: () => jsonFetch<{ auth_url: string }>('/api/providers/codex/oauth/start', { method: 'POST' }),

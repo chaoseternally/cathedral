@@ -4,6 +4,7 @@ import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
 import { CatButton, CatIcon } from '../ui';
 import ApprovalCenter from './ApprovalCenter.vue';
+import ProviderUsageBar from './ProviderUsageBar.vue';
 import SubagentMonitor from './SubagentMonitor.vue';
 
 const workspace = useWorkspace();
@@ -43,6 +44,7 @@ const widgets = computed(() =>
       <span class="tb-notice" role="status" aria-live="polite" aria-atomic="true">{{ uiNotice }}</span>
     </div>
     <div class="tb-right">
+      <ProviderUsageBar />
       <ApprovalCenter />
       <SubagentMonitor />
       <CatButton variant="secondary" size="xs" @click="openBranchesModal">
