@@ -317,7 +317,7 @@ let messages_body daemon request session =
       if all_flag == "1" || session.active_head_id == "" then
         all
       else
-        SessionTree.active_branch all session.active_head_id
+        SessionTree.active_branch_with_errors all session.active_head_id
     Http.json_response 200 MessagesBody.schema ({ messages = messages })
 
 handle_messages :

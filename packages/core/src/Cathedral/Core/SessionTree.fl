@@ -1,6 +1,12 @@
 /// Pure session-tree rules: active branch, fork chain and message cloning.
 /// The transport only supplies rows; ids and parent links are decided here.
-module Cathedral.Core.SessionTree exposing (MessageData, active_branch, chain_to, clone_messages)
+module Cathedral.Core.SessionTree exposing (
+  MessageData,
+  active_branch,
+  active_branch_with_errors,
+  chain_to,
+  clone_messages,
+)
 
 import Cathedral.Core.Chain as Chain
 import Cathedral.Core.Ffi as Ffi
@@ -14,6 +20,17 @@ let chain_to all target = Chain.chain .id .parent_id all target
 
 active_branch : List Ffi.MessageData -> String -> List Ffi.MessageData
 let active_branch all head = if head == "" then all else chain_to all head
+
+/// Display branch: the root..head chain plus any `error` messages attached
+/// directly to `head` (errors do not advance `active_head_id`, so they would
+/// otherwise vanish when reloading the message list).
+active_branch_with_errors : List Ffi.MessageData -> String -> List Ffi.MessageData
+let active_branch_with_errors all head =
+  if head == "" then
+    all
+  else
+    let errors = List.filter (_1.author == "error" && _1.parent_id == head) all
+    List.append (chain_to all head) errors
 
 type alias CloneState = {
   messages : List Ffi.MessageData

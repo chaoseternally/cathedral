@@ -42,6 +42,19 @@ suite "Cathedral.Core.SessionTree" {
     expect (SessionTree.chain_to all "ghost") |> to.equal []
   }
 
+  test "active_branch_with_errors keeps errors attached to head and drops older ones" {
+    let with_errors =
+      List.append all [
+        message "e_old" "a" "error",
+        message "e_head" "c" "error",
+        message "other" "c" "assistant",
+      ]
+    expect (List.map .id (SessionTree.active_branch_with_errors with_errors "c"))
+    |> to.equal ["a", "b", "c", "e_head"]
+    expect (List.map .id (SessionTree.active_branch with_errors "c"))
+    |> to.equal ["a", "b", "c"]
+  }
+
   test "cloning remaps parents into the new session" {
     let (cloned, ids, pairs) =
       SessionTree.clone_messages (fun _ -> "fresh") "ses_fork" (SessionTree.chain_to all "c")
