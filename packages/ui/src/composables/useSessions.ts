@@ -402,6 +402,13 @@ export function useSessions(deps: SessionsDeps) {
     );
     addSession(session);
     await openChatTab(session);
+    // Without a configured default model a new chat starts model-less, which
+    // disables the composer. Inherit the model of the most recent chat that
+    // has one so a second session is immediately sendable.
+    if (!session.model) {
+      const source = sessions.value.find((item) => item.id !== session.id && item.model);
+      if (source) await updateSessionModel(session.id, source.provider, source.model);
+    }
   }
 
   async function removeSession(session: Session) {

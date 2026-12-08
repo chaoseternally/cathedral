@@ -115,7 +115,7 @@ const hasImages = computed(() => images.value.length > 0);
 const visionState = computed(() => visionStateFor(currentModel.value?.supports_images));
 const visionBlocked = computed(() => visionState.value === 'no');
 const canSend = computed(
-  () => (draft.value.trim().length > 0 || hasImages.value) && !sendBlockReason.value && !visionBlocked.value,
+  () => !sendBlockReason.value && (draft.value.trim().length > 0 || (hasImages.value && !visionBlocked.value)),
 );
 const canSteer = computed(() => isStreaming.value && canSend.value);
 const idleDisabled = computed(() => !canSend.value || idleSending.value);
