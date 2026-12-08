@@ -463,15 +463,17 @@ let find_record daemon project_id id =
 find_plugin : Ffi.Daemon -> String -> String ->{Db.Db} Option Contract.PluginInfo
 let find_plugin daemon project_id id = Option.map .info (find_record daemon project_id id)
 
-/// Reads one asset strictly inside a discovered plugin directory. The Flick
-/// validator runs first; Go repeats containment after resolving symlinks.
-read_asset : PluginRecord -> String -> String ->{} Result String String
-let read_asset record area path =
+/// Resolves one asset strictly inside a discovered plugin directory to its
+/// path; the transport streams the file, so a font or an image is never read as
+/// text. The Flick validator runs first; Go repeats containment after resolving
+/// symlinks.
+asset_path : PluginRecord -> String -> String ->{} Result String String
+let asset_path record area path =
   match validate_relative_path path with
   | Err message -> Err message
   | Ok relative ->
     let root = if area == "ui" then "\{record.root}/ui" else record.root
-    Ffi.read_plugin_asset root relative
+    Ffi.plugin_asset_path root relative
 
 code_type : String -> String
 let code_type path =

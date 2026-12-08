@@ -142,9 +142,10 @@ let owned_row session_id attachment_id =
 
 serve : String -> String ->{} Option Contract.HttpResponse
 let serve content_type path =
-  match Ffi.read_attachment_file path with
-  | Err message -> Http.ffi_error message
-  | Ok body -> Http.response 200 content_type "private, max-age=86400" body
+  if Ffi.file_exists path then
+    Http.file_response 200 content_type "private, max-age=86400" path
+  else
+    Http.error_response 404 "attachment file is missing"
 
 delete : AttachmentStore.AttachmentRow ->{Db.Db} Option Contract.HttpResponse
 let delete row =

@@ -38,7 +38,7 @@ let listen_line address =
 serve :
   Ffi.Daemon ->
   String ->
-  Float ->{Async, Host.Console, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore; Http.ServerError.ServeError, PlatformError.PlatformError}
+  Float ->{Async, Host.Console, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, Http.Platform.HttpPlatform; Http.ServerError.ServeError, PlatformError.PlatformError}
   Unit
 let serve daemon static_dir port =
   let handler = HttpTransport.handler daemon static_dir

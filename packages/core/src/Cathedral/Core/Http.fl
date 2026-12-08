@@ -119,6 +119,20 @@ let response status content_type cache_control body =
       content_type = content_type
       cache_control = cache_control
       body = body
+      body_file = None
+    })
+
+/// A body the transport streams from a file: an image or a font must not travel
+/// as text, whose UTF-8 encoding would rewrite its bytes.
+file_response : Int -> String -> String -> String -> Option Contract.HttpResponse
+let file_response status content_type cache_control path =
+  Some
+    ({
+      status = status
+      content_type = content_type
+      cache_control = cache_control
+      body = ""
+      body_file = Some path
     })
 
 with_cache_control : String -> Option Contract.HttpResponse -> Option Contract.HttpResponse
@@ -132,6 +146,7 @@ let with_cache_control value response =
         content_type = record.content_type
         cache_control = value
         body = record.body
+        body_file = record.body_file
       })
 
 raw_json_response : Int -> String -> Option Contract.HttpResponse
@@ -142,6 +157,7 @@ let raw_json_response status body =
       content_type = "application/json; charset=utf-8"
       cache_control = ""
       body = body
+      body_file = None
     })
 
 error_with_output : Int -> String -> String -> Option Contract.HttpResponse
@@ -163,6 +179,7 @@ let method_not_allowed =
       content_type = "text/plain; charset=utf-8"
       cache_control = ""
       body = "method not allowed\n"
+      body_file = None
     })
 
 byte_length : String -> Int

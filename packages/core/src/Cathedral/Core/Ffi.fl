@@ -119,8 +119,10 @@ write_attachment_file :
   String -> String -> String -> String -> String ->{} Result String AttachmentFileResult
 foreign effect write_attachment_file from "./ffi_attachments.go" "ffiWriteAttachmentFile"
 
-read_attachment_file : String ->{} Result String String
-foreign effect read_attachment_file from "./ffi_attachments.go" "ffiReadAttachmentFile"
+/// Whether a stored file is still on disk; a message keeps its row when the
+/// file under the global home has been removed by hand or with its session.
+file_exists : String ->{} Bool
+foreign effect file_exists from "./ffi_attachments.go" "ffiFileExists"
 
 copy_attachment_file : String -> String ->{} Result String Unit
 foreign effect copy_attachment_file from "./ffi_attachments.go" "ffiCopyAttachmentFile"
@@ -648,10 +650,12 @@ run_hook_command :
   String -> List String -> String -> String -> String -> String -> Int ->{} HookCommandResult
 foreign effect run_hook_command from "./ffi_hooks.go" "ffiRunHookCommand"
 
-/// One asset strictly inside a plugin directory; discovery, manifest rules and
-/// the enabled state live in `Cathedral.Core.Plugins` and `Storage.Plugins`.
-read_plugin_asset : String -> String ->{} Result String String
-foreign effect read_plugin_asset from "./ffi_plugins.go" "ffiReadPluginAsset"
+/// The resolved path of one asset strictly inside a plugin directory; discovery,
+/// manifest rules and the enabled state live in `Cathedral.Core.Plugins` and
+/// `Storage.Plugins`. The transport streams the file, so a plugin's fonts and
+/// images are never loaded as text.
+plugin_asset_path : String -> String ->{} Result String String
+foreign effect plugin_asset_path from "./ffi_plugins.go" "ffiPluginAssetPath"
 
 /// Configure one core plugin process. The launch is identified by project id,
 /// plugin id, root, command, timeout and capabilities; an identical repeat

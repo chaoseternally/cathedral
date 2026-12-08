@@ -46,21 +46,18 @@ func validatePluginKVScope(pluginID, key string) error {
 	return nil
 }
 
-// ffiReadPluginAsset resolves one client-supplied relative path strictly
-// inside the plugin directory. filepath.EvalSymlinks runs on both sides so a
-// symlink inside the plugin cannot point outside it.
-func ffiReadPluginAsset(_ *flickrt.Fiber, rootVal, relVal flickrt.Value) flickrt.Value {
+// ffiPluginAssetPath resolves one client-supplied relative path strictly inside
+// the plugin directory. filepath.EvalSymlinks runs on both sides so a symlink
+// inside the plugin cannot point outside it; the file itself is streamed by the
+// HTTP transport, never read as text.
+func ffiPluginAssetPath(_ *flickrt.Fiber, rootVal, relVal flickrt.Value) flickrt.Value {
 	root := strings.TrimSpace(flickrt.AsString(rootVal))
 	rel := strings.TrimSpace(flickrt.AsString(relVal))
 	target, err := resolvePluginAsset(root, rel)
 	if err != nil {
 		return flickrt.Err(err.Error())
 	}
-	data, err := os.ReadFile(target)
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(string(data))
+	return flickrt.Ok(target)
 }
 
 func resolvePluginAsset(root, rel string) (string, error) {

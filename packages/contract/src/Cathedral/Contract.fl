@@ -404,6 +404,10 @@ type alias HttpResponse = {
   content_type : String
   cache_control : String
   body : String
+  /// A file body: the transport streams it from disk, so binary data (images,
+  /// fonts) never goes through the text body's UTF-8 encoding and never has to
+  /// be held in memory whole. `body` stays empty then.
+  body_file : Option String
 }
 
 /// Lifecycle events an external command hook can subscribe to.

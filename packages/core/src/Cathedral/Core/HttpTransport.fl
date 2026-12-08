@@ -12,12 +12,14 @@ import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.Http as Http
 import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Roles as Roles
 import Cathedral.Core.Server as Server
 import Cathedral.Core.Storage.Db as Db
 import Http.Headers as Headers
 import Http.Method as Method
+import Http.Platform as Platform
 import Http.ServerError exposing (HttpServerError)
 import Http.ServerRequest as ServerRequest
 import Http.ServerResponse as ServerResponse
@@ -51,15 +53,22 @@ let request_of req =
     body = ServerRequest.text req
   }
 
-/// One contract response, encoded as the runtime's response.
-response_of : Contract.HttpResponse -> ServerResponse.ServerResponse
+/// One contract response, encoded as the runtime's response. A file body goes
+/// through `Http.Platform.file`, which streams it from disk: a text body would
+/// be UTF-8 encoded, which rewrites the bytes of an image.
+response_of :
+  Contract.HttpResponse ->{Async, Platform.HttpPlatform; PlatformError.PlatformError}
+  ServerResponse.ServerResponse
 let response_of resp =
+  let options = {
+    ...ServerResponse.defaults
+    status = Some resp.status
+    contentType = Some resp.content_type
+  }
   let base =
-    ServerResponse.text resp.body {
-      ...ServerResponse.defaults
-      status = Some resp.status
-      contentType = Some resp.content_type
-    }
+    match resp.body_file with
+    | Some path -> Platform.file { ...Platform.file_options; response = options } path
+    | None -> ServerResponse.text resp.body options
   if resp.cache_control == "" then
     base
   else
@@ -144,12 +153,43 @@ let static_fallback static_handler request =
   | Some serve -> serve request
   | None -> ServerResponse.text "not found\n" { ...ServerResponse.defaults; status = Some 404 }
 
+/// The largest body a route accepts: an upload carries a base64 image and its
+/// thumbnail, every other route is a small JSON document.
+max_body_bytes : String -> Int
+let max_body_bytes path =
+  if String.starts_with "/api/sessions/" path && String.contains "/attachments" path then
+    16 * 1024 * 1024
+  else
+    4 * 1024 * 1024
+
+/// A declared body over the route's limit is refused before the runtime reads
+/// it, so an oversized upload cannot buffer the whole body first.
+request_too_large : ServerRequest.ServerRequest -> Bool
+let request_too_large request =
+  let path = url_path (ServerRequest.url request)
+  match Headers.get "content-length" (ServerRequest.headers request) with
+  | None -> false
+  | Some raw ->
+    match Int.parse (String.trim raw) with
+    | None -> false
+    | Some size -> size > max_body_bytes path
+
+/// A contract error response, never `None` in practice, as the runtime's own.
+error_response_of :
+  Int ->
+  String ->{Async, Platform.HttpPlatform; PlatformError.PlatformError}
+  ServerResponse.ServerResponse
+let error_response_of status message =
+  match Http.error_response status message with
+  | Some resp -> response_of resp
+  | None -> ServerResponse.text "" { ...ServerResponse.defaults; status = Some status }
+
 /// The per-request handler `Http.Server.serve` runs: the WebSockets, then the
 /// existing router, then the built SPA. `static_dir` of `""` disables static.
 handler :
   Ffi.Daemon ->
   String ->{Async; PlatformError.PlatformError}
-  (ServerRequest.ServerRequest ->{Async, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore; HttpServerError, WebSocket.WebSocketError}
+  (ServerRequest.ServerRequest ->{Async, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, Platform.HttpPlatform; HttpServerError, WebSocket.WebSocketError, PlatformError.PlatformError}
     ServerResponse.ServerResponse)
 let handler daemon static_dir =
   let static_handler =
@@ -163,6 +203,8 @@ let handler daemon static_dir =
     | None ->
       if request_is_ws request then
         ServerResponse.websocket (ws_on_socket daemon)
+      else if request_too_large request then
+        error_response_of 413 "request body is too large"
       else
         match Server.handle_http daemon (request_of request) with
         | Some resp -> response_of resp

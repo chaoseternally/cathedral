@@ -187,9 +187,9 @@ let handle_asset daemon request target =
     match PluginCore.find_record daemon project target.plugin_id with
     | None -> Http.error_response 404 "plugin not found"
     | Some record ->
-      match PluginCore.read_asset record target.area target.path with
+      match PluginCore.asset_path record target.area target.path with
       | Err message -> Http.error_response 400 message
-      | Ok body -> Http.response 200 (PluginCore.content_type target.path) "no-store" body
+      | Ok path -> Http.file_response 200 (PluginCore.content_type target.path) "no-store" path
 
 /// One proxy request: the plugin sees the subpath after its `/api` mount,
 /// while the original method, query pairs and raw body are forwarded.

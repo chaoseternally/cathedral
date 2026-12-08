@@ -155,19 +155,19 @@ func ffiWriteAttachmentFile(_ *flickrt.Fiber, pathVal, mimeVal, dataVal, thumbna
 	))
 }
 
-func ffiReadAttachmentFile(_ *flickrt.Fiber, pathVal flickrt.Value) flickrt.Value {
+// ffiFileExists reports whether a stored attachment file is still on disk. The
+// transport streams the file itself; this only lets a request answer 404 before
+// it asks the platform for a file that is gone.
+func ffiFileExists(_ *flickrt.Fiber, pathVal flickrt.Value) flickrt.Value {
 	path := strings.TrimSpace(flickrt.AsString(pathVal))
 	if path == "" {
-		return flickrt.Err("not_found: attachment file is missing")
+		return false
 	}
-	data, err := os.ReadFile(path)
+	info, err := os.Stat(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return flickrt.Err("not_found: attachment file is missing")
-		}
-		return flickrt.Err("attachment read failed: " + err.Error())
+		return false
 	}
-	return flickrt.Ok(string(data))
+	return !info.IsDir()
 }
 
 func ffiCopyAttachmentFile(_ *flickrt.Fiber, srcVal, dstVal flickrt.Value) flickrt.Value {
