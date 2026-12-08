@@ -229,6 +229,28 @@ try {
   const pOc = prompts().find((p) => p.prompt.includes('opencode acp message'));
   expect(pOc && pOc.agent === 'opencode' && pOc.model === 'opencode-pro', 'opencode-acp switched model via configOptions', pOc);
 
+  // A provider-native background subagent answers with a running receipt, the
+  // parent step ends, and the continuation arrives later on the same connection.
+  const bgTurn = await post('/api/sessions/' + sessionId + '/messages', { content: 'background subagent run' });
+  expect(bgTurn.status === 201, 'background subagent turn', bgTurn);
+  const bgMsg = bgTurn.body.assistant_message;
+  expect(
+    bgMsg.content.includes('holding for background') && bgMsg.content.includes('parent continuation'),
+    'parent continues after the subagent report',
+    bgMsg,
+  );
+  expect(
+    !bgMsg.content.includes('child says hi') && !bgMsg.content.includes('<subagent'),
+    'child output stays out of the parent answer',
+    bgMsg,
+  );
+  const bgTask = (bgMsg.tool_calls || []).find((call) => call.detail === 'bg scout' || call.tool === 'agent');
+  expect(
+    bgTask && bgTask.status === 'ok' && bgTask.output.includes('child says hi'),
+    'background subagent task visible with the child summary',
+    bgMsg.tool_calls,
+  );
+
   await patch('/api/sessions/' + sessionId, { provider: 'codex-acp', model: 'codex-acp-pro' });
   const cxTurn = await post('/api/sessions/' + sessionId + '/messages', { content: 'codex acp message' });
   expect(cxTurn.status === 201 && cxTurn.body.assistant_message.content.includes('codex-acp ACP response'), 'codex-acp turn', cxTurn);

@@ -189,6 +189,13 @@ function fmt(n: number | undefined): string {
         <div class="thinking-body" style="white-space: pre-wrap">{{ block.content }}</div>
       </div>
     </details>
+    <details v-if="context?.system_prompt" class="thinking-block" style="margin-top: 12px">
+      <summary>
+        <span>Системный промпт</span>
+        <span class="mono">{{ fmt(context.system_prompt.length) }} симв. · {{ fmt(context.system_tokens) }} tok</span>
+      </summary>
+      <div class="thinking-body" style="white-space: pre-wrap">{{ context.system_prompt }}</div>
+    </details>
     <details v-if="context?.summary" class="thinking-block" style="margin-top: 12px">
       <summary>
         <span>Сводка сжатого контекста</span>

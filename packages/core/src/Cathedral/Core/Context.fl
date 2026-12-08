@@ -443,6 +443,7 @@ type alias SnapshotInput = {
 type alias ContextSnapshot = {
   session_id : String
   active_head_id : String
+  system_prompt : String
   node_count : Int
   branch_messages : Int
   system_tokens : Int
@@ -507,6 +508,11 @@ let snapshot input =
       system_prompt_tokens data.system_prompt,
       estimate_text_tokens (summary_system_section view.summary),
     )
+  let prompt_base =
+    match input.assembled with
+    | Some assembled -> assembled.system_prompt
+    | None -> system_prompt_with_summary data.system_prompt view.summary
+  let system_prompt = "\{prompt_base}\{render_extra_blocks input.extra_blocks}"
   let history = history_tokens tail
   let blocks = extra_blocks_tokens input.extra_blocks
   let estimated = system + 480 + summary + history + blocks + input.config.reserve
@@ -521,6 +527,7 @@ let snapshot input =
   ({
     session_id = data.session_id
     active_head_id = data.active_head_id
+    system_prompt = system_prompt
     node_count = node_count
     branch_messages = List.length chain
     system_tokens = system

@@ -22,6 +22,10 @@ function respond(id, result) {
   send({ jsonrpc: '2.0', id, result });
 }
 
+function notify(sessionId, update) {
+  send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update } });
+}
+
 // Agents like agy acp announce the model window with a usage_update right
 // after session/new or a model/thinking config switch, before any prompt.
 function announceUsage(size) {
@@ -147,6 +151,59 @@ for await (const raw of rl) {
     const blocks = msg.params?.prompt || [];
     const prompt = blocks[0]?.text || '';
     logPrompt(blocks);
+    if (prompt.trimEnd().endsWith('background subagent run')) {
+      // A background subagent: the tool call answers with a running receipt,
+      // the parent ends its step, then the child reports and the parent
+      // continues without a new session/prompt.
+      const child = `ses_child_${process.pid}`;
+      notify(currentSession, {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'bg_1',
+        kind: 'agent',
+        title: 'bg scout',
+        status: 'in_progress',
+        rawInput: { agent: 'explore', description: 'bg scout', prompt: 'look around', background: true },
+      });
+      notify(currentSession, {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'bg_1',
+        status: 'completed',
+        content: [
+          { type: 'content', content: { type: 'text', text: JSON.stringify({ sessionID: child, status: 'running' }) } },
+        ],
+      });
+      notify(currentSession, {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'holding for background' },
+      });
+      respond(msg.id, { stopReason: 'end_turn', usage: { inputTokens: 5, outputTokens: 2 } });
+      setTimeout(
+        () =>
+          notify(child, {
+            sessionUpdate: 'agent_message_chunk',
+            _meta: { 'opencode/child-session': { id: child, title: 'bg scout' } },
+            content: { type: 'text', text: ' child says hi' },
+          }),
+        100,
+      );
+      setTimeout(
+        () =>
+          notify(currentSession, {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: `<subagent sessionID="${child}" state="completed">` },
+          }),
+        250,
+      );
+      setTimeout(
+        () =>
+          notify(currentSession, {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: ' parent continuation' },
+          }),
+        350,
+      );
+      continue;
+    }
     if (prompt.includes('with-tools')) {
       send({
         jsonrpc: '2.0',

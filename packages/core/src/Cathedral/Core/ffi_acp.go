@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -1106,6 +1107,72 @@ func (s *agyACPSession) drainUpdates(timeout time.Duration, onUpdate func(map[st
 	_, _ = s.waitForResponse(ctx, -1, onUpdate, nil)
 }
 
+// awaitBackgroundSettle keeps consuming session/update frames after the prompt
+// response while provider-native subagents still run. It ends when pending
+// reports nothing open and the connection has been quiet for settle, when
+// nothing arrives for idleCap, or when ctx ends.
+func (s *agyACPSession) awaitBackgroundSettle(
+	ctx context.Context,
+	settle time.Duration,
+	idleCap time.Duration,
+	pending func() bool,
+	onIdle func(),
+	onUpdate func(map[string]any),
+	onAgentReq func(context.Context, agyRPCMessage),
+) error {
+	if pending == nil || !pending() {
+		return nil
+	}
+	timer := time.NewTimer(settle)
+	defer timer.Stop()
+	lastAt := time.Now()
+	reset := func() {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(settle)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			if !pending() {
+				return nil
+			}
+			if time.Since(lastAt) >= idleCap {
+				if onIdle != nil {
+					onIdle()
+				}
+				return nil
+			}
+			timer.Reset(settle)
+		case msg, ok := <-s.msgCh:
+			if !ok {
+				return s.formatError(firstNonEmpty(s.provider, "acp")+" exited while waiting for background subagents", nil)
+			}
+			lastAt = time.Now()
+			if msg.ID != nil && msg.Method != "" {
+				if onAgentReq != nil {
+					onAgentReq(ctx, msg)
+				} else {
+					_ = s.writeRPC(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      msg.ID,
+						"error":   map[string]any{"code": -32601, "message": "method not supported: " + msg.Method},
+					})
+				}
+			} else if msg.Method == "session/update" && onUpdate != nil {
+				onUpdate(msg.Params)
+			}
+			reset()
+		}
+	}
+}
+
 func (s *agyACPSession) noteUsageSize(params map[string]any) int {
 	upd, ok := params["update"].(map[string]any)
 	if !ok {
@@ -1135,19 +1202,183 @@ type acpToolState struct {
 }
 
 type acpToolTracker struct {
-	daemon    *cathedralDaemon
-	sessionID string
-	order     []string
-	byID      map[string]*acpToolState
-	parts     []messagePartRecord
+	daemon        *cathedralDaemon
+	sessionID     string
+	order         []string
+	byID          map[string]*acpToolState
+	parts         []messagePartRecord
+	tasks         []*acpTaskState
+	taskByCall    map[string]*acpTaskState
+	taskBySession map[string]*acpTaskState
+	orphanText    map[string]string
 }
 
 func newACPToolTracker(d *cathedralDaemon, sessionID string) *acpToolTracker {
 	return &acpToolTracker{
-		daemon:    d,
-		sessionID: sessionID,
-		byID:      map[string]*acpToolState{},
+		daemon:        d,
+		sessionID:     sessionID,
+		byID:          map[string]*acpToolState{},
+		taskByCall:    map[string]*acpTaskState{},
+		taskBySession: map[string]*acpTaskState{},
+		orphanText:    map[string]string{},
 	}
+}
+
+// acpTaskState tracks a provider-native subagent call. A background subagent
+// answers at once but keeps working on the same ACP connection, so its tool
+// call stays open after the prompt response.
+type acpTaskState struct {
+	callID     string
+	sessionID  string
+	title      string
+	background bool
+	ended      bool
+	status     string
+	summary    strings.Builder
+}
+
+func (t *acpToolTracker) taskForCall(callID string) *acpTaskState {
+	return t.taskByCall[callID]
+}
+
+func (t *acpToolTracker) startTask(callID, title string, background bool) *acpTaskState {
+	task := &acpTaskState{callID: callID, title: title, background: background}
+	t.tasks = append(t.tasks, task)
+	t.taskByCall[callID] = task
+	return task
+}
+
+func (t *acpToolTracker) bindTaskSession(task *acpTaskState, sessionID string) {
+	if task == nil || sessionID == "" || task.sessionID == sessionID {
+		return
+	}
+	task.sessionID = sessionID
+	t.taskBySession[sessionID] = task
+	if orphan := t.orphanText[sessionID]; orphan != "" {
+		delete(t.orphanText, sessionID)
+		task.summary.WriteString(orphan)
+	}
+}
+
+func (t *acpToolTracker) hasOpenBackground() bool {
+	for _, task := range t.tasks {
+		if task.background && !task.ended {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *acpToolTracker) releaseBackground(status, note string) {
+	for _, task := range t.tasks {
+		if !task.background || task.ended {
+			continue
+		}
+		if note != "" {
+			task.summary.WriteString("\n[" + note + "]")
+		}
+		t.endTask(task, status)
+	}
+}
+
+// endTask closes a provider-native subagent call once, with the child's
+// summary as the tool output.
+func (t *acpToolTracker) endTask(task *acpTaskState, status string) {
+	if task == nil || task.ended {
+		return
+	}
+	task.ended = true
+	task.status = status
+	state := t.byID[task.callID]
+	if state == nil || state.finished {
+		return
+	}
+	state.finished = true
+	state.log.Status = status
+	state.log.Output = task.summary.String()
+	state.log.DurationMs = time.Since(state.startedAt).Milliseconds()
+	t.upsertToolAnywhere(state.log)
+	if t.sessionID == "" || t.daemon == nil {
+		return
+	}
+	t.daemon.hub.broadcast(map[string]any{
+		"type":        "tool_finished",
+		"session_id":  t.sessionID,
+		"call_id":     state.log.CallID,
+		"tool":        state.log.Tool,
+		"detail":      state.log.Detail,
+		"status":      state.log.Status,
+		"output":      state.log.Output,
+		"arguments":   state.log.Arguments,
+		"duration_ms": state.log.DurationMs,
+	})
+}
+
+// appendChildText routes a subagent's own stream into its task summary instead
+// of the parent answer.
+func (t *acpToolTracker) appendChildText(sessionID, text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	task := t.taskBySession[sessionID]
+	if task == nil {
+		t.orphanText[sessionID] += text
+		return
+	}
+	if task.ended {
+		return
+	}
+	task.summary.WriteString(text)
+	state := t.byID[task.callID]
+	if state == nil {
+		return
+	}
+	state.log.Output = task.summary.String()
+	t.upsertToolAnywhere(state.log)
+	if t.sessionID == "" || t.daemon == nil {
+		return
+	}
+	t.daemon.hub.broadcast(map[string]any{
+		"type":       "tool_output",
+		"session_id": t.sessionID,
+		"call_id":    state.log.CallID,
+		"tool":       state.log.Tool,
+		"chunk":      text,
+	})
+}
+
+func (t *acpToolTracker) handleChildToolUpdate(sessionID string, upd map[string]any) {
+	task := t.taskBySession[sessionID]
+	if task == nil || task.ended {
+		return
+	}
+	title, _ := upd["title"].(string)
+	status, _ := upd["status"].(string)
+	line := strings.TrimSpace(title)
+	if line == "" {
+		return
+	}
+	if strings.TrimSpace(status) != "" {
+		line += " (" + strings.TrimSpace(status) + ")"
+	}
+	t.appendChildText(sessionID, "\n→ "+line)
+}
+
+// upsertToolAnywhere updates a call's part wherever it sits: child output can
+// arrive after a text part was appended.
+func (t *acpToolTracker) upsertToolAnywhere(log toolCallLog) {
+	for i := range t.parts {
+		if t.parts[i].PartType != "tools" {
+			continue
+		}
+		for j := range t.parts[i].ToolCalls {
+			if t.parts[i].ToolCalls[j].CallID == log.CallID {
+				t.parts[i].ToolCalls[j] = log
+				return
+			}
+		}
+	}
+	t.upsertToolPart(log)
 }
 
 func (t *acpToolTracker) appendTextPart(partType, delta string) {
@@ -1285,7 +1516,133 @@ func normalizeACPToolStatus(raw string) (string, bool) {
 	}
 }
 
-func (t *acpToolTracker) handleToolUpdate(upd map[string]any) {
+var (
+	acpSessionIDPattern  = regexp.MustCompile(`"sessionID"\s*:\s*"(ses_[^"]+)"`)
+	acpBackgroundProse   = regexp.MustCompile(`working in the background\s*\(\s*sessionID:\s*(ses_[^\s)]+)`)
+	acpBackgroundLine    = regexp.MustCompile(`(?:^|\n)\s*sessionID:\s*(ses_\S+)`)
+	acpSubagentNotify    = regexp.MustCompile(`<subagent\b[^>]*\bsessionID="(ses_[^"]+)"[^>]*\bstate="(completed|failed|error|cancelled)"`)
+	acpSubagentFailed    = regexp.MustCompile(`Subagent failed \(sessionID:\s*(ses_[^)]+)\)`)
+	acpSubagentCancelled = regexp.MustCompile(`Subagent cancelled \(sessionID:\s*(ses_[^)]+)\)`)
+)
+
+// acpChildSessionID tells which child session an ACP update belongs to. OpenCode
+// tags child updates in _meta and names child tool calls "<session>:<call>".
+func acpChildSessionID(params, upd map[string]any, root string) string {
+	if params != nil {
+		if sid, _ := params["sessionId"].(string); strings.TrimSpace(sid) != "" && strings.TrimSpace(sid) != root {
+			return strings.TrimSpace(sid)
+		}
+	}
+	if meta, ok := upd["_meta"].(map[string]any); ok {
+		switch child := meta["opencode/child-session"].(type) {
+		case map[string]any:
+			if id, _ := child["id"].(string); strings.TrimSpace(id) != "" {
+				return strings.TrimSpace(id)
+			}
+		case string:
+			if strings.TrimSpace(child) != "" {
+				return strings.TrimSpace(child)
+			}
+		}
+	}
+	if callID, _ := upd["toolCallId"].(string); strings.HasPrefix(callID, "ses_") {
+		if i := strings.Index(callID, ":"); i > 0 {
+			return callID[:i]
+		}
+	}
+	return ""
+}
+
+// acpSubagentInput reads the call that starts a subagent: rawInput carries the
+// agent name and, for a background one, the background flag.
+func acpSubagentInput(upd map[string]any) (string, string, bool) {
+	raw, ok := upd["rawInput"]
+	if !ok || raw == nil {
+		return "", "", false
+	}
+	var obj map[string]any
+	switch v := raw.(type) {
+	case map[string]any:
+		obj = v
+	case string:
+		if json.Unmarshal([]byte(v), &obj) != nil {
+			return "", "", false
+		}
+	default:
+		b, err := json.Marshal(v)
+		if err != nil || json.Unmarshal(b, &obj) != nil {
+			return "", "", false
+		}
+	}
+	agent, _ := obj["agent"].(string)
+	agent = strings.TrimSpace(agent)
+	if agent == "" {
+		return "", "", false
+	}
+	description, _ := obj["description"].(string)
+	background, _ := obj["background"].(bool)
+	return agent, strings.TrimSpace(description), background
+}
+
+// acpBackgroundSession reads the receipt of a background subagent: a JSON
+// {"sessionID","status":"running"} or the prose "working in the background".
+func acpBackgroundSession(output string) string {
+	if output == "" {
+		return ""
+	}
+	if m := acpSessionIDPattern.FindStringSubmatch(output); m != nil &&
+		strings.Contains(output, `"status"`) && strings.Contains(output, `"running"`) {
+		return m[1]
+	}
+	if m := acpBackgroundProse.FindStringSubmatch(output); m != nil {
+		return m[1]
+	}
+	if m := acpBackgroundLine.FindStringSubmatch(output); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+type acpSubagentEnd struct {
+	Session string
+	Status  string
+}
+
+// acpSubagentEnds reads the later notify that a subagent finished.
+func acpSubagentEnds(text string) []acpSubagentEnd {
+	if !strings.Contains(text, "subagent") && !strings.Contains(text, "Subagent") {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := []acpSubagentEnd{}
+	push := func(session, status string) {
+		if seen[session] {
+			return
+		}
+		seen[session] = true
+		out = append(out, acpSubagentEnd{Session: session, Status: status})
+	}
+	for _, m := range acpSubagentNotify.FindAllStringSubmatch(text, -1) {
+		status := "ok"
+		if m[2] != "completed" {
+			status = "error"
+		}
+		push(m[1], status)
+	}
+	for _, m := range acpSubagentFailed.FindAllStringSubmatch(text, -1) {
+		push(m[1], "error")
+	}
+	for _, m := range acpSubagentCancelled.FindAllStringSubmatch(text, -1) {
+		push(m[1], "error")
+	}
+	return out
+}
+
+func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession string) {
+	if childSession != "" {
+		t.handleChildToolUpdate(childSession, upd)
+		return
+	}
 	callID, _ := upd["toolCallId"].(string)
 	callID = strings.TrimSpace(callID)
 	if callID == "" {
@@ -1345,6 +1702,34 @@ func (t *acpToolTracker) handleToolUpdate(upd map[string]any) {
 		}
 	}
 
+	task := t.taskForCall(callID)
+	if agent, description, background := acpSubagentInput(upd); agent != "" {
+		if task == nil {
+			task = t.startTask(callID, firstNonEmpty(description, title, agent), background)
+		} else if background {
+			task.background = true
+		}
+	}
+	if session := acpBackgroundSession(newOutput); session != "" {
+		if task == nil {
+			task = t.startTask(callID, firstNonEmpty(title, "subagent"), true)
+		}
+		task.background = true
+		t.bindTaskSession(task, session)
+		// The receipt is protocol metadata, not the subagent's answer.
+		newOutput = ""
+	}
+	for _, end := range acpSubagentEnds(newOutput) {
+		if ended := t.taskBySession[end.Session]; ended != nil {
+			t.endTask(ended, end.Status)
+		}
+	}
+	if task != nil && task.background && !task.ended {
+		// A background subagent answers at once and keeps working: the receipt
+		// is not the end of the task.
+		isTerminal = false
+	}
+
 	if newOutput != "" {
 		prev := state.log.Output
 		if len(newOutput) > 32768 {
@@ -1369,6 +1754,10 @@ func (t *acpToolTracker) handleToolUpdate(upd map[string]any) {
 
 	if isTerminal && !state.finished {
 		state.finished = true
+		if task != nil {
+			task.ended = true
+			task.status = mappedStatus
+		}
 		state.log.Status = mappedStatus
 		state.log.DurationMs = time.Since(state.startedAt).Milliseconds()
 		t.upsertToolPart(state.log)
@@ -1589,23 +1978,38 @@ func (d *cathedralDaemon) streamACP(
 			return
 		}
 		updType, _ := upd["sessionUpdate"].(string)
+		child := acpChildSessionID(params, upd, s.acpSessionID)
 		switch updType {
 		case "agent_thought_chunk":
 			if content, ok := upd["content"].(map[string]any); ok {
 				if txt, ok := content["text"].(string); ok && txt != "" {
-					fullThought.WriteString(txt)
-					tracker.appendTextPart("thinking", txt)
-					onThinking(txt)
+					if child != "" {
+						tracker.appendChildText(child, txt)
+					} else {
+						fullThought.WriteString(txt)
+						tracker.appendTextPart("thinking", txt)
+						onThinking(txt)
+					}
 				}
 			}
 		case "agent_message_chunk", "":
 			if content, ok := upd["content"].(map[string]any); ok {
 				if txt, ok := content["text"].(string); ok && txt != "" {
 					cType, _ := content["type"].(string)
-					if cType == "thinking" {
+					if child != "" {
+						tracker.appendChildText(child, txt)
+					} else if cType == "thinking" {
 						fullThought.WriteString(txt)
 						tracker.appendTextPart("thinking", txt)
 						onThinking(txt)
+					} else if ends := acpSubagentEnds(txt); len(ends) > 0 {
+						// The agent wraps up a subagent: close its task, do not
+						// append the notify to the parent answer.
+						for _, end := range ends {
+							if task := tracker.taskBySession[end.Session]; task != nil {
+								tracker.endTask(task, end.Status)
+							}
+						}
 					} else {
 						full.WriteString(txt)
 						tracker.appendTextPart("text", txt)
@@ -1614,7 +2018,7 @@ func (d *cathedralDaemon) streamACP(
 				}
 			}
 		case "tool_call", "tool_call_update":
-			tracker.handleToolUpdate(upd)
+			tracker.handleToolUpdate(upd, child)
 		case "usage_update":
 			d.acpUsageUpdate(provider, activeModel, params, onUsage)
 		}
@@ -1796,6 +2200,61 @@ func (d *cathedralDaemon) streamACP(
 			onUsage(u)
 		}
 	}
+
+	// A background subagent answers at once and keeps working on this same
+	// connection; the prompt response is the end of the parent step, not of the
+	// children. Keep reading until every child reported and the wire went quiet,
+	// so the continuation the agent starts afterwards lands in this answer.
+	if tracker.hasOpenBackground() {
+		const settle = 2 * time.Second
+		const idleCap = time.Minute
+		holdCtx, holdCancel := context.WithTimeout(ctx, 20*time.Minute)
+		holdErr := s.awaitBackgroundSettle(
+			holdCtx,
+			settle,
+			idleCap,
+			tracker.hasOpenBackground,
+			func() {
+				tracker.releaseBackground("ok", "no completion notify; released after inactivity")
+			},
+			onUpdate,
+			handleAgentReq,
+		)
+		holdCancel()
+		if holdErr != nil {
+			if ctx.Err() != nil {
+				_ = s.writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/cancel",
+					"params":  map[string]any{"sessionId": s.acpSessionID},
+				})
+				logs := tracker.finishAll(true)
+				return acpStreamResult{
+					Thinking: fullThought.String(),
+					Content:  full.String(),
+					ToolLogs: logs,
+					Parts:    tracker.parts,
+				}, ctx.Err()
+			}
+			if errors.Is(holdErr, context.DeadlineExceeded) {
+				tracker.releaseBackground("error", "background subagent did not finish within 20 minutes")
+				full.WriteString("\n\n[фоновые задачи не завершились за 20 минут]")
+			} else {
+				if persistent {
+					d.evictACPSession(sessionID, s)
+					go s.close()
+				}
+				logs := tracker.finishAll(true)
+				return acpStreamResult{
+					Thinking: fullThought.String(),
+					Content:  full.String(),
+					ToolLogs: logs,
+					Parts:    tracker.parts,
+				}, holdErr
+			}
+		}
+	}
+
 	logs := tracker.finishAll(false)
 	return acpStreamResult{
 		Thinking: fullThought.String(),

@@ -252,6 +252,7 @@ type alias CompactionConfig = {
 type alias ContextInfo = {
   session_id : String
   active_head_id : String
+  system_prompt : String
   node_count : Int
   branch_messages : Int
   system_tokens : Int

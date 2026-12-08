@@ -259,6 +259,7 @@ export type PendingApproval = Approval;
 export interface ContextInfo {
   session_id: string;
   active_head_id: string;
+  system_prompt: string;
   node_count: number;
   branch_messages: number;
   system_tokens: number;
