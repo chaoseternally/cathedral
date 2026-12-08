@@ -57,7 +57,8 @@ const isStreaming = computed(() => Boolean(stream.value?.active));
 const inputEl = ref<HTMLTextAreaElement | null>(null);
 const pickerSearchEl = ref<HTMLInputElement | null>(null);
 const imageInput = ref<HTMLInputElement | null>(null);
-const idleSending = ref(false);
+const idleSendingBySession = ref<Record<string, boolean>>({});
+const idleSending = computed(() => Boolean(idleSendingBySession.value[props.sessionId]));
 
 /* ---------- Model, reasoning and send guard ---------- */
 
@@ -418,10 +419,13 @@ function submit() {
     void workspace.sendChatMessage(props.sessionId, text);
     return;
   }
-  if (idleSending.value) return;
-  idleSending.value = true;
-  void workspace.sendChatMessage(props.sessionId, text).finally(() => {
-    idleSending.value = false;
+  const targetSessionId = props.sessionId;
+  if (idleSendingBySession.value[targetSessionId]) return;
+  idleSendingBySession.value = { ...idleSendingBySession.value, [targetSessionId]: true };
+  void workspace.sendChatMessage(targetSessionId, text).finally(() => {
+    const next = { ...idleSendingBySession.value };
+    delete next[targetSessionId];
+    idleSendingBySession.value = next;
   });
 }
 
