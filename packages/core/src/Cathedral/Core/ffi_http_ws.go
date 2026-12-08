@@ -1,51 +1,38 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"flick.app/flickrt"
-	"fmt"
-	"github.com/coder/websocket"
-	"io"
-	"net"
-	"net/http"
-	"net/url"
-	"os"
-	"os/signal"
-	"path/filepath"
-	"sort"
-	"strings"
 	"sync"
-	"syscall"
-	"time"
 )
 
 // ============================================================================
-// WebSocket Hub (github.com/coder/websocket)
+// WebSocket Hub (runtime WebSockets)
 // ============================================================================
 
-type wsClient struct {
-	conn *websocket.Conn
-	mu   sync.Mutex
-}
-
-func (c *wsClient) sendText(ctx context.Context, payload []byte) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	return c.conn.Write(wctx, websocket.MessageText, payload)
-}
-
+// wsHub fans server events out to every connected UI. A socket is the
+// runtime's `Http.WebSocket` handle (`flickrt.WebSocketSendText` sends on it);
+// the `/ws` route registers it, and the broadcast drops it when it closes.
 type wsHub struct {
 	mu      sync.Mutex
-	clients map[*wsClient]struct{}
+	clients map[flickrt.Value]struct{}
 }
 
 func newWSHub() *wsHub {
-	return &wsHub{clients: map[*wsClient]struct{}{}}
+	return &wsHub{clients: map[flickrt.Value]struct{}{}}
+}
+
+func (h *wsHub) add(sock flickrt.Value) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.clients[sock] = struct{}{}
+}
+
+func (h *wsHub) remove(sock flickrt.Value) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.clients, sock)
 }
 
 func (h *wsHub) broadcast(event any) {
@@ -55,12 +42,22 @@ func (h *wsHub) broadcast(event any) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for c := range h.clients {
-		if err := c.sendText(context.Background(), b); err != nil {
-			_ = c.conn.Close(websocket.StatusGoingAway, "write failed")
-			delete(h.clients, c)
+	for sock := range h.clients {
+		if !h.sendText(sock, string(b)) {
+			delete(h.clients, sock)
 		}
 	}
+}
+
+// sendText sends one text frame; a socket that closed is dropped by the caller.
+func (h *wsHub) sendText(sock flickrt.Value, text string) (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	flickrt.WebSocketSendText(nil, sock, text)
+	return true
 }
 
 // broadcastPluginEvent wraps plugin process output in the only frame a plugin
@@ -94,83 +91,9 @@ func (h *wsHub) broadcastPluginEvent(pluginID, projectID, event string, data jso
 	return nil
 }
 
-func (h *wsHub) handleWS(w http.ResponseWriter, r *http.Request) {
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // local daemon may be reached via Vite dev proxy
-	})
-	if err != nil {
-		return
-	}
-	client := &wsClient{conn: conn}
-	h.mu.Lock()
-	h.clients[client] = struct{}{}
-	h.mu.Unlock()
-
-	defer func() {
-		h.mu.Lock()
-		delete(h.clients, client)
-		h.mu.Unlock()
-		_ = conn.Close(websocket.StatusNormalClosure, "")
-	}()
-
-	_ = client.sendText(r.Context(), []byte(`{"type":"connected"}`))
-
-	for {
-		if _, _, err := conn.Read(r.Context()); err != nil {
-			return
-		}
-	}
-}
-
-func (d *cathedralDaemon) staticHandler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if d.staticDir == "" {
-			http.NotFound(w, r)
-			return
-		}
-		clean := filepath.Clean(strings.TrimPrefix(r.URL.Path, "/"))
-		target := filepath.Join(d.staticDir, clean)
-		if info, err := os.Stat(target); err == nil && !info.IsDir() {
-			http.ServeFile(w, r, target)
-			return
-		}
-		index := filepath.Join(d.staticDir, "index.html")
-		if _, err := os.Stat(index); err == nil {
-			http.ServeFile(w, r, index)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"cathedral": "core running; build packages/ui to serve SPA"})
-	})
-}
-
-func withCORS(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
-		if origin != "" {
-			if u, err := url.Parse(origin); err == nil {
-				host := u.Hostname()
-				if host == "127.0.0.1" || host == "localhost" || host == "::1" {
-					w.Header().Set("Access-Control-Allow-Origin", origin)
-					w.Header().Set("Vary", "Origin")
-				}
-			}
-		}
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-// httpDomainCall is one request handed to the Flick router; the worker owns
-// the daemon fiber so the router's effectful primitives see a live fiber.
-type httpDomainCall struct {
-	request flickrt.Value
-	reply   chan flickrt.Value
-}
+// ============================================================================
+// Flick record / option adapters (shared by the FFI layer)
+// ============================================================================
 
 // mapRecord adapts a flat map to a Flick record argument.
 type mapRecord struct {
@@ -213,135 +136,18 @@ func optionPayload(v flickrt.Value) (flickrt.Value, bool) {
 	return flickrt.UnwrapSome(v), true
 }
 
-func applyFlick(fb *flickrt.Fiber, fn, arg flickrt.Value) flickrt.Value {
-	var result flickrt.Value
-	switch f := fn.(type) {
-	case func(flickrt.Value) flickrt.Value:
-		result = f(arg)
-	case func(*flickrt.Fiber, flickrt.Value) flickrt.Value:
-		result = f(fb, arg)
-	default:
-		panic("cathedral: HTTP router is not a function")
-	}
-	// An effectful router returns a task; run it in the daemon fiber.
-	if task, ok := result.(flickrt.Eff); ok {
-		return task(fb)
-	}
-	return result
+// ============================================================================
+// WebSocket registration FFI
+// ============================================================================
+
+// ffiRegisterWSocket adds a connected UI socket to the hub.
+func ffiRegisterWSocket(_ *flickrt.Fiber, daemonVal, socketVal flickrt.Value) flickrt.Value {
+	takeDaemon(daemonVal).hub.add(socketVal)
+	return flickrt.Unit
 }
 
-// ffiServe is the single transport entry point: every HTTP request goes to
-// the Flick router first. A `Some` response is written here; `None` falls
-// back to the legacy Go mux until that domain is migrated.
-func ffiServe(fb *flickrt.Fiber, daemonVal, portVal, routerVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	port := flickrt.AsString(portVal)
-
-	fallback := http.NewServeMux()
-	fallback.HandleFunc("/ws", d.hub.handleWS)
-	fallback.HandleFunc("/api/projects/", d.handleProjectSubroutes)
-	fallback.HandleFunc("/api/terminals/", d.handleTerminalSubroutes)
-	fallback.HandleFunc("/ws/terminals/", d.handleTerminalWS)
-	fallback.Handle("/", d.staticHandler())
-
-	// Flick handlers run concurrently against the shared daemon fiber: a long
-	// tool run or approval wait must not stall the transport. Primitives touch
-	// no fiber-local state, and the store serializes on one connection.
-	slots := make(chan struct{}, 16)
-
-	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/ws" || strings.HasPrefix(r.URL.Path, "/ws/") {
-			fallback.ServeHTTP(w, r)
-			return
-		}
-		// Image uploads carry a base64 data URL plus a thumbnail; every other
-		// route keeps the small JSON limit.
-		limit := int64(4 << 20)
-		if strings.HasPrefix(r.URL.Path, "/api/sessions/") && strings.Contains(r.URL.Path, "/attachments") {
-			limit = 16 << 20
-		}
-		body, _ := io.ReadAll(io.LimitReader(r.Body, limit+1))
-		if int64(len(body)) > limit {
-			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body is too large"})
-			return
-		}
-		// The transport owns query decoding; Flick receives flat pairs.
-		query := r.URL.Query()
-		queryKeys := make([]string, 0, len(query))
-		for key := range query {
-			queryKeys = append(queryKeys, key)
-		}
-		sort.Strings(queryKeys)
-		queryPairs := make([]flickrt.Value, 0, len(queryKeys)*2)
-		for _, key := range queryKeys {
-			for _, value := range query[key] {
-				queryPairs = append(queryPairs, key, value)
-			}
-		}
-		request := flatRecord(
-			[]string{"method", "path", "host", "origin", "tls", "query", "query_pairs", "body"},
-			[]flickrt.Value{r.Method, r.URL.Path, r.Host, r.Header.Get("Origin"), r.TLS != nil, r.URL.RawQuery, queryPairs, string(body)},
-		)
-		reply := make(chan flickrt.Value, 1)
-		slots <- struct{}{}
-		go func(request flickrt.Value) {
-			defer func() { <-slots }()
-			reply <- applyFlick(fb, routerVal, request)
-		}(request)
-		response := <-reply
-		payloadValue, some := optionPayload(response)
-		if !some {
-			r.Body = io.NopCloser(bytes.NewReader(body))
-			r.ContentLength = int64(len(body))
-			fallback.ServeHTTP(w, r)
-			return
-		}
-		payload := flickrt.AsRecord(payloadValue)
-		status := flickrt.FieldInt(payload.Get("status"))
-		contentType := flickrt.FieldString(payload.Get("content_type"))
-		if contentType == "" {
-			contentType = "application/json; charset=utf-8"
-		}
-		w.Header().Set("Content-Type", contentType)
-		if cacheControl := flickrt.FieldString(payload.Get("cache_control")); cacheControl != "" {
-			w.Header().Set("Cache-Control", cacheControl)
-		}
-		w.WriteHeader(int(status))
-		_, _ = w.Write([]byte(flickrt.FieldString(payload.Get("body"))))
-	})
-
-	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "cathedral listen failed: %v\n", err)
-		os.Exit(1)
-	}
-
-	srv := &http.Server{Handler: withCORS(root)}
-	fmt.Printf("CATHEDRAL_LISTEN=http://%s\n", ln.Addr().String())
-	_ = os.Stdout.Sync()
-
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	defer signal.Stop(sigCh)
-	shutdownDone := make(chan struct{})
-	go func() {
-		<-sigCh
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		defer close(shutdownDone)
-		// Live plugin RPCs can hold request handlers; close them before
-		// Shutdown waits on in-flight work.
-		d.stopPlugins()
-		_ = srv.Shutdown(ctx)
-		d.stopTerminals()
-	}()
-
-	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		fmt.Fprintf(os.Stderr, "cathedral server error: %v\n", err)
-		d.stopPlugins()
-		d.stopTerminals()
-		os.Exit(1)
-	}
-	<-shutdownDone
+// ffiUnregisterWSocket removes a socket the `/ws` handler served.
+func ffiUnregisterWSocket(_ *flickrt.Fiber, daemonVal, socketVal flickrt.Value) flickrt.Value {
+	takeDaemon(daemonVal).hub.remove(socketVal)
 	return flickrt.Unit
 }

@@ -7,9 +7,13 @@ import ConfigProvider
 import Host
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Core.Ffi as Ffi
-import Cathedral.Core.Server as Server
+import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.HttpTransport as HttpTransport
+import Cathedral.Core.Policy as Policy
+import Cathedral.Core.Roles as Roles
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Schema as Schema
+import Http.Server as HttpServer
 
 read_env : String -> String ->{Host.Environment} String
 let read_env key fallback =
@@ -22,9 +26,40 @@ let read_env key fallback =
   with
   | Config.ConfigError _ -> fallback
 
-main : Unit ->{Host.Environment} Unit
+listen_line : HttpServer.Address -> String
+let listen_line address =
+  match address with
+  | HttpServer.TcpAddress host port ->
+    "CATHEDRAL_LISTEN=http://" ++ host ++ ":" ++ show (Int.truncate port)
+  | HttpServer.UnixAddress path -> "CATHEDRAL_LISTEN=" ++ path
+
+/// Serves until the process is stopped: the server's scope closes on interrupt,
+/// which shuts the server down gracefully before teardown runs.
+serve :
+  Ffi.Daemon ->
+  String ->
+  Float ->{Async, Host.Console, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore; Http.ServerError.ServeError, PlatformError.PlatformError}
+  Unit
+let serve daemon static_dir port =
+  let handler = HttpTransport.handler daemon static_dir
+  scope {
+    let options : HttpServer.ServeOptions = {
+      host = "127.0.0.1"
+      port = port
+      gracefulShutdownTimeout = None
+    }
+    let server = HttpServer.serve options handler
+    Platform.stdout_line (listen_line (HttpServer.address server))
+    Effect.never ()
+  }
+
+main : Unit ->{Host.Environment, Host.Console, Async} Unit
 let main () =
-  let port = read_env "CATHEDRAL_PORT" "8787"
+  let port =
+    read_env "CATHEDRAL_PORT" "8787"
+    |> Int.parse
+    |> Option.with_default 8787
+    |> Int.to_float
   let home = Ffi.app_home ()
   let explicit_db = read_env "CATHEDRAL_DB" ""
   let db_path =
@@ -46,8 +81,11 @@ let main () =
   let daemon = Ffi.create_daemon store static_dir workspace fake_llm
   let _ = Ffi.load_crons daemon
   let _ = Ffi.warm_models daemon
-  let router = Server.handle_http daemon _
-  let _ = provide (AppLayer.live store daemon) { Ffi.serve daemon port router }
+  let _ = provide (Layer.merge (AppLayer.live store daemon) HttpServer.layer_services) {
+    try serve daemon static_dir port with
+    | Http.ServerError.ServeError e -> Ffi.fatal ("cannot serve: " ++ show e)
+    | PlatformError.PlatformError e -> Ffi.fatal ("cannot read static files: " ++ show e)
+  }
   let _ = Ffi.close_acp daemon
   let _ = Ffi.stop_terminals daemon
   ()

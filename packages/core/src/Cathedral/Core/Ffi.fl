@@ -9,6 +9,7 @@ module Cathedral.Core.Ffi exposing (..)
 import DateTime
 import Host
 import Schema
+import Http.WebSocket
 import Cathedral.Contract as Contract
 import Cathedral.Core.Context as Context
 
@@ -695,8 +696,11 @@ foreign effect model_catalog_json from "./ffi_misc.go" "ffiModelCatalogJSON"
 
 /// One entry point: the router returns `Some` for a migrated route and
 /// `None` to fall back to the legacy Go handler.
-serve : Daemon -> String -> (Contract.HttpRequest ->{r} Option Contract.HttpResponse) ->{r} Unit
-foreign effect serve from "./ffi_http_ws.go" "ffiServe"
+register_ws_socket : Daemon -> Http.WebSocket.WebSocket ->{} Unit
+foreign effect register_ws_socket from "./ffi_http_ws.go" "ffiRegisterWSocket"
+
+unregister_ws_socket : Daemon -> Http.WebSocket.WebSocket ->{} Unit
+foreign effect unregister_ws_socket from "./ffi_http_ws.go" "ffiUnregisterWSocket"
 
 close_acp : Daemon ->{} Unit
 foreign effect close_acp from "./ffi_acp.go" "ffiCloseACP"

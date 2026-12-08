@@ -1,0 +1,108 @@
+/// The Flick-side HTTP transport. The runtime's `Http.Server` runs each request
+/// in a fiber of its own; this module adapts its request and response types to
+/// the daemon's existing `Contract.HttpRequest`/`HttpResponse` router, serves
+/// the UI's WebSocket, and falls back to the built SPA for every other path.
+module Cathedral.Core.HttpTransport exposing (handler)
+
+import Host
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.Policy as Policy
+import Cathedral.Core.Roles as Roles
+import Cathedral.Core.Server as Server
+import Cathedral.Core.Storage.Db as Db
+import Http.Headers as Headers
+import Http.Method as Method
+import Http.ServerError exposing (HttpServerError)
+import Http.ServerRequest as ServerRequest
+import Http.ServerResponse as ServerResponse
+import Http.StaticServer as StaticServer
+import Http.UrlParams as UrlParams
+import Http.WebSocket as WebSocket
+import PlatformError
+
+/// One runtime request, decoded into the daemon's contract. The body is read
+/// last so the pure reads happen first.
+request_of : ServerRequest.ServerRequest ->{Async; HttpServerError} Contract.HttpRequest
+let request_of req =
+  let raw_url = ServerRequest.url req
+  let (path, query) =
+    match String.split "?" raw_url with
+    | [path, query] -> (path, query)
+    | _ -> (raw_url, "")
+  let headers = ServerRequest.headers req
+  let pairs = UrlParams.to_list (ServerRequest.search_params req)
+  {
+    method = Method.to_string (ServerRequest.method req)
+    path = path
+    host = Option.with_default "" (Headers.get "Host" headers)
+    origin = Option.with_default "" (Headers.get "Origin" headers)
+    tls = false
+    query = query
+    query_pairs = List.flat_map (fun (key, value) -> [key, value]) pairs
+    body = ServerRequest.text req
+  }
+
+/// One contract response, encoded as the runtime's response.
+response_of : Contract.HttpResponse -> ServerResponse.ServerResponse
+let response_of resp =
+  let base =
+    ServerResponse.text resp.body {
+      ...ServerResponse.defaults
+      status = Some resp.status
+      contentType = Some resp.content_type
+    }
+  if resp.cache_control == "" then
+    base
+  else
+    ServerResponse.set_header "Cache-Control" resp.cache_control base
+
+/// Whether this is the UI's WebSocket handshake.
+request_is_ws : ServerRequest.ServerRequest -> Bool
+let request_is_ws req =
+  ServerRequest.url req == "/ws" && Method.to_string (ServerRequest.method req) == "GET"
+
+/// Serves one UI socket: register it, announce it, then read until the peer
+/// closes, at which point it leaves the hub.
+ws_on_socket : Ffi.Daemon -> WebSocket.WebSocket ->{Async; WebSocket.WebSocketError} Unit
+let ws_on_socket daemon ws =
+  let _ = Ffi.register_ws_socket daemon ws
+  let _ = WebSocket.send_text ws "{\"type\":\"connected\"}"
+  loop : Unit ->{Async; WebSocket.WebSocketError} Unit
+  let rec loop () =
+    match WebSocket.receive ws with
+    | None -> Ffi.unregister_ws_socket daemon ws
+    | Some _ -> loop ()
+  loop ()
+
+/// The SPA fallback for a request the router did not answer.
+static_fallback :
+  Option (ServerRequest.ServerRequest ->{Async; HttpServerError} ServerResponse.ServerResponse) ->
+  ServerRequest.ServerRequest ->{Async; HttpServerError}
+  ServerResponse.ServerResponse
+let static_fallback static_handler request =
+  match static_handler with
+  | Some serve -> serve request
+  | None -> ServerResponse.text "not found\n" { ...ServerResponse.defaults; status = Some 404 }
+
+/// The per-request handler `Http.Server.serve` runs: the WebSocket, then the
+/// existing router, then the built SPA. `static_dir` of `""` disables static.
+handler :
+  Ffi.Daemon ->
+  String ->{Async; PlatformError.PlatformError}
+  (ServerRequest.ServerRequest ->{Async, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore; HttpServerError, WebSocket.WebSocketError}
+    ServerResponse.ServerResponse)
+let handler daemon static_dir =
+  let static_handler =
+    if static_dir == "" then
+      None
+    else
+      Some (StaticServer.make { ...StaticServer.static_options static_dir; spa = true })
+  fun request ->
+    if request_is_ws request then
+      ServerResponse.websocket (ws_on_socket daemon)
+    else
+      match Server.handle_http daemon (request_of request) with
+      | Some resp -> response_of resp
+      | None -> static_fallback static_handler request
