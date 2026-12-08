@@ -1621,6 +1621,7 @@ func (d *cathedralDaemon) fetchACPModels(ctx context.Context, provider string) (
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	sentNew := false
 	var acpSupportsImages *bool
+	usageSize := 0
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
@@ -1628,10 +1629,25 @@ func (d *cathedralDaemon) fetchACPModels(ctx context.Context, provider string) (
 		}
 		var raw struct {
 			ID     float64         `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
 			Result json.RawMessage `json:"result"`
 			Error  *agyRPCError    `json:"error"`
 		}
 		if json.Unmarshal([]byte(line), &raw) != nil {
+			continue
+		}
+		if raw.Method == "session/update" {
+			var frame struct {
+				Update map[string]any `json:"update"`
+			}
+			if json.Unmarshal(raw.Params, &frame) == nil {
+				if kind, _ := frame.Update["sessionUpdate"].(string); kind == "usage_update" {
+					if _, size, _ := extractACPUsage(frame.Update); size > usageSize {
+						usageSize = size
+					}
+				}
+			}
 			continue
 		}
 		if int(raw.ID) == 1 && !sentNew {
@@ -1659,6 +1675,23 @@ func (d *cathedralDaemon) fetchACPModels(ctx context.Context, provider string) (
 			out, err := parseACPCatalogModels(provider, raw.Result, acpSupportsImages)
 			if err != nil {
 				return nil, err
+			}
+			if usageSize > 0 {
+				current := acpSetupCurrentModel(raw.Result)
+				for i := range out {
+					if current == "" || out[i].ID == current {
+						out[i].ContextLimit = usageSize
+					}
+				}
+			}
+			// Remove the probe session so agents with persistent storage do not
+			// accumulate an empty session per catalog refresh.
+			if sessionID := acpSetupSessionID(raw.Result); sessionID != "" {
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0", "id": 3, "method": "session/delete",
+					"params": map[string]any{"sessionId": sessionID},
+				})
+				time.Sleep(50 * time.Millisecond)
 			}
 			return out, nil
 		}
@@ -1748,9 +1781,29 @@ func (d *cathedralDaemon) refreshModelCatalog(ctx context.Context) ([]modelInfo,
 	d.modelsMu.Lock()
 	// Settings may have changed while the provider requests were in flight.
 	if generation == d.modelsGeneration {
+		goLimits := map[string]int{}
+		for _, m := range models {
+			if m.Provider == "opencode-go" && m.ContextLimit > 0 {
+				goLimits[m.ID] = m.ContextLimit
+			}
+		}
 		for i := range models {
+			if !isACPProvider(models[i].Provider) {
+				continue
+			}
 			if limit := d.acpModelLimits[models[i].Provider+"::"+models[i].ID]; limit > 0 {
 				models[i].ContextLimit = limit
+				continue
+			}
+			// An ACP agent that omits a numeric window can usually be backed by
+			// the same model served through opencode-go; keep the conservative
+			// fallback only when nothing matches.
+			if inherited := inheritOpencodeLimit(models[i].ID, goLimits); inherited > 0 {
+				models[i].ContextLimit = inherited
+				continue
+			}
+			if models[i].ContextLimit <= 0 {
+				models[i].ContextLimit = acpFallbackContextLimit
 			}
 		}
 		d.cachedModels = models
@@ -1763,6 +1816,23 @@ func (d *cathedralDaemon) refreshModelCatalog(ctx context.Context) ([]modelInfo,
 	return models, errs
 }
 
+func inheritOpencodeLimit(id string, goLimits map[string]int) int {
+	if limit := goLimits[id]; limit > 0 {
+		return limit
+	}
+	if trimmed := strings.TrimPrefix(id, "opencode-go/"); trimmed != id {
+		if limit := goLimits[trimmed]; limit > 0 {
+			return limit
+		}
+	}
+	if idx := strings.LastIndex(id, "/"); idx >= 0 {
+		if limit := goLimits[id[idx+1:]]; limit > 0 {
+			return limit
+		}
+	}
+	return 0
+}
+
 func (d *cathedralDaemon) recordModelContextLimit(provider, model string, limit int) {
 	if provider == "" || model == "" || limit <= 0 {
 		return
@@ -1772,6 +1842,7 @@ func (d *cathedralDaemon) recordModelContextLimit(provider, model string, limit 
 	if d.acpModelLimits == nil {
 		d.acpModelLimits = map[string]int{}
 	}
+	changed := d.acpModelLimits[key] != limit
 	d.acpModelLimits[key] = limit
 	for i := range d.cachedModels {
 		if d.cachedModels[i].Provider == provider && d.cachedModels[i].ID == model {
@@ -1779,6 +1850,9 @@ func (d *cathedralDaemon) recordModelContextLimit(provider, model string, limit 
 		}
 	}
 	d.modelsMu.Unlock()
+	if changed {
+		_ = d.store.saveModelContextLimit(provider, model, limit)
+	}
 }
 
 // ensureModelCatalog refreshes the catalog at most once per TTL.

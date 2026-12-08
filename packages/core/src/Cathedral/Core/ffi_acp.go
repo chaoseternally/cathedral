@@ -223,6 +223,7 @@ type agyACPSession struct {
 	thoughtConfigID string
 	canLoad         bool
 	supportsImages  *bool
+	lastUsageSize   int
 }
 
 func (s *agyACPSession) isAlive() bool {
@@ -543,6 +544,34 @@ func extractACPModelID(res map[string]any) string {
 	return ""
 }
 
+// acpSetupCurrentModel reads the selected model from a session/new or
+// session/load result, for both the models map and configOptions shapes.
+func acpSetupCurrentModel(result json.RawMessage) string {
+	var setup acpSessionSetup
+	if json.Unmarshal(result, &setup) != nil {
+		return ""
+	}
+	if cur := strings.TrimSpace(setup.Models.CurrentModelID); cur != "" {
+		return cur
+	}
+	for _, option := range setup.ConfigOptions {
+		if option.Category == "model" || option.ID == "model" {
+			if text, ok := option.CurrentValue.(string); ok {
+				return strings.TrimSpace(text)
+			}
+		}
+	}
+	return ""
+}
+
+func acpSetupSessionID(result json.RawMessage) string {
+	var setup acpSessionSetup
+	if json.Unmarshal(result, &setup) != nil {
+		return ""
+	}
+	return strings.TrimSpace(setup.SessionID)
+}
+
 func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessionID string) (*agyACPSession, error) {
 	spec, err := resolveACPLaunch(provider, workspaceDir)
 	if err != nil {
@@ -628,6 +657,7 @@ func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessio
 			s.canLoad = loadCap
 		}
 	}
+	captureUsage := func(params map[string]any) { s.noteUsageSize(params) }
 
 	// If we have a persisted ACP session ID and the agent supports session/load,
 	// try restoring it first (ignoring historical session/update replay).
@@ -643,7 +673,7 @@ func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessio
 				"mcpServers": []any{},
 			},
 		}); err == nil {
-			if loadRes, lErr := s.waitForResponse(initCtx, loadID, nil, nil); lErr == nil {
+			if loadRes, lErr := s.waitForResponse(initCtx, loadID, captureUsage, nil); lErr == nil {
 				s.acpSessionID = savedACPSessionID
 				if b, mErr := json.Marshal(loadRes); mErr == nil {
 					var setup acpSessionSetup
@@ -654,6 +684,7 @@ func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessio
 				if s.currentModel == "" {
 					s.currentModel = extractACPModelID(loadRes)
 				}
+				s.drainUpdates(250*time.Millisecond, captureUsage)
 			}
 		}
 		if !s.isAlive() {
@@ -676,11 +707,12 @@ func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessio
 			s.close()
 			return nil, s.formatError(provider+" session/new write failed", err)
 		}
-		newRes, err := s.waitForResponse(initCtx, newIDReq, nil, nil)
+		newRes, err := s.waitForResponse(initCtx, newIDReq, captureUsage, nil)
 		if err != nil {
 			s.close()
 			return nil, err
 		}
+		s.drainUpdates(250*time.Millisecond, captureUsage)
 		if b, mErr := json.Marshal(newRes); mErr == nil {
 			var setup acpSessionSetup
 			if json.Unmarshal(b, &setup) == nil {
@@ -700,6 +732,105 @@ func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessio
 	}
 
 	return s, nil
+}
+
+// selectACPModel applies a model through the agent's preferred RPC and drains
+// the trailing usage_update so the window is learned before the first prompt.
+func selectACPModel(ctx context.Context, s *agyACPSession, model string, onUpdate func(map[string]any)) error {
+	id := s.allocID()
+	var req map[string]any
+	if s.modelConfigID != "" {
+		req = map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id,
+			"method":  "session/set_config_option",
+			"params": map[string]any{
+				"sessionId": s.acpSessionID,
+				"configId":  s.modelConfigID,
+				"value":     model,
+			},
+		}
+	} else {
+		req = map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id,
+			"method":  "session/set_model",
+			"params": map[string]any{
+				"sessionId": s.acpSessionID,
+				"modelId":   model,
+			},
+		}
+	}
+	if err := s.writeRPC(req); err != nil {
+		return err
+	}
+	res, err := s.waitForResponse(ctx, id, onUpdate, nil)
+	if err != nil {
+		return err
+	}
+	if b, mErr := json.Marshal(res); mErr == nil {
+		var setup acpSessionSetup
+		if json.Unmarshal(b, &setup) == nil {
+			s.applySetup(setup)
+		}
+	}
+	s.currentModel = model
+	return nil
+}
+
+// warmACPSession starts an ACP process for an existing session and selects its
+// model in the background so the window can reach the UI before the first turn.
+func (d *cathedralDaemon) warmACPSession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	sess, err := d.store.getSession(sessionID)
+	if err != nil || sess == nil || !isACPProvider(sess.Provider) || sess.Model == "" {
+		return
+	}
+	provider, model := sess.Provider, sess.Model
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		s, err := d.getOrCreateACPSession(ctx, provider, sessionID, false)
+		if err != nil {
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if !s.isAlive() {
+			return
+		}
+		active := func() string { return firstNonEmpty(model, s.currentModel) }
+		onUpdate := func(params map[string]any) {
+			size := d.acpUsageUpdate(provider, active(), params, func(u providerUsage) {
+				_ = d.recordSessionUsage(sessionID, active(), u)
+			})
+			if size > s.lastUsageSize {
+				s.lastUsageSize = size
+			}
+		}
+		if model != s.currentModel {
+			_ = selectACPModel(ctx, s, model, onUpdate)
+		}
+		s.drainUpdates(250*time.Millisecond, onUpdate)
+		if s.lastUsageSize > 0 {
+			d.broadcastModelLimit(sessionID, provider, active(), s.lastUsageSize)
+		}
+	}()
+}
+
+func (d *cathedralDaemon) broadcastModelLimit(sessionID, provider, model string, limit int) {
+	if sessionID == "" || limit <= 0 {
+		return
+	}
+	d.hub.broadcast(map[string]any{
+		"type":               "context_updated",
+		"session_id":         sessionID,
+		"provider":           provider,
+		"model":              model,
+		"model_limit_tokens": limit,
+	})
 }
 
 func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, sessionID string, forceNew bool) (*agyACPSession, error) {
@@ -728,6 +859,9 @@ func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, s
 		return nil, err
 	}
 	_ = d.store.setSessionACPID(sessionID, s.acpSessionID)
+	if s.lastUsageSize > 0 && s.currentModel != "" {
+		d.recordModelContextLimit(provider, s.currentModel, s.lastUsageSize)
+	}
 
 	d.acpMu.Lock()
 	if existing, ok := d.acpSessions[sessionID]; ok && existing.provider == provider && existing.isAlive() {
@@ -936,6 +1070,53 @@ func extractACPUsage(m map[string]any) (providerUsage, int, bool) {
 		return providerUsage{InputTokens: in, OutputTokens: out}, contextSize, in > 0 || out > 0
 	}
 	return providerUsage{}, 0, false
+}
+
+// acpUsageUpdate returns the model window carried by a session/update frame
+// and forwards any token counters to the caller's usage callback.
+func (d *cathedralDaemon) acpUsageUpdate(provider, model string, params map[string]any, onUsage func(providerUsage)) int {
+	upd, ok := params["update"].(map[string]any)
+	if !ok {
+		return 0
+	}
+	if kind, _ := upd["sessionUpdate"].(string); kind != "usage_update" {
+		return 0
+	}
+	usage, size, hasUsage := extractACPUsage(upd)
+	if size > 0 {
+		d.recordModelContextLimit(provider, model, size)
+	}
+	if hasUsage && onUsage != nil {
+		onUsage(usage)
+	}
+	return size
+}
+
+// drainUpdates reads trailing session/update frames for up to timeout. Some
+// ACP agents (agy acp) emit usage_update just after the RPC reply, so the
+// caller waits briefly to learn the window before the first turn.
+func (s *agyACPSession) drainUpdates(timeout time.Duration, onUpdate func(map[string]any)) {
+	if s == nil || onUpdate == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	_, _ = s.waitForResponse(ctx, -1, onUpdate, nil)
+}
+
+func (s *agyACPSession) noteUsageSize(params map[string]any) int {
+	upd, ok := params["update"].(map[string]any)
+	if !ok {
+		return 0
+	}
+	if kind, _ := upd["sessionUpdate"].(string); kind != "usage_update" {
+		return 0
+	}
+	_, size, _ := extractACPUsage(upd)
+	if size > s.lastUsageSize {
+		s.lastUsageSize = size
+	}
+	return size
 }
 
 type acpStreamResult struct {
@@ -1326,6 +1507,14 @@ func (d *cathedralDaemon) streamACP(
 	if onUsage == nil {
 		onUsage = func(providerUsage) {}
 	}
+	maxUsageTotal := 0
+	rawOnUsage := onUsage
+	onUsage = func(u providerUsage) {
+		if total := u.InputTokens + u.OutputTokens; total > maxUsageTotal {
+			maxUsageTotal = total
+		}
+		rawOnUsage(u)
+	}
 	if onThinking == nil {
 		onThinking = func(string) {}
 	}
@@ -1387,6 +1576,48 @@ func (d *cathedralDaemon) streamACP(
 		d.handleACPAgentRequest(rctx, s, sessionID, msg)
 	}
 
+	activeModel := firstNonEmpty(model, s.currentModel)
+	tracker := newACPToolTracker(d, sessionID)
+	var fullThought strings.Builder
+	var full strings.Builder
+	var onUpdate func(map[string]any)
+	onUpdate = func(params map[string]any) {
+		upd, ok := params["update"].(map[string]any)
+		if !ok {
+			return
+		}
+		updType, _ := upd["sessionUpdate"].(string)
+		switch updType {
+		case "agent_thought_chunk":
+			if content, ok := upd["content"].(map[string]any); ok {
+				if txt, ok := content["text"].(string); ok && txt != "" {
+					fullThought.WriteString(txt)
+					tracker.appendTextPart("thinking", txt)
+					onThinking(txt)
+				}
+			}
+		case "agent_message_chunk", "":
+			if content, ok := upd["content"].(map[string]any); ok {
+				if txt, ok := content["text"].(string); ok && txt != "" {
+					cType, _ := content["type"].(string)
+					if cType == "thinking" {
+						fullThought.WriteString(txt)
+						tracker.appendTextPart("thinking", txt)
+						onThinking(txt)
+					} else {
+						full.WriteString(txt)
+						tracker.appendTextPart("text", txt)
+						onDelta(txt)
+					}
+				}
+			}
+		case "tool_call", "tool_call_update":
+			tracker.handleToolUpdate(upd)
+		case "usage_update":
+			d.acpUsageUpdate(provider, activeModel, params, onUsage)
+		}
+	}
+
 	// Await model change before sending session/prompt. Newer ACP agents (opencode, codex)
 	// expose model selection as a config option; legacy agents use session/set_model.
 	if model != "" && model != s.currentModel {
@@ -1424,7 +1655,7 @@ func (d *cathedralDaemon) streamACP(
 			}
 			return acpStreamResult{}, s.formatError(provider+" "+method+" write failed", err)
 		}
-		setRes, err := s.waitForResponse(ctx, setID, nil, handleAgentReq)
+		setRes, err := s.waitForResponse(ctx, setID, onUpdate, handleAgentReq)
 		if err != nil {
 			if !s.isAlive() && persistent {
 				d.evictACPSession(sessionID, s)
@@ -1439,6 +1670,9 @@ func (d *cathedralDaemon) streamACP(
 			}
 		}
 		s.currentModel = model
+		// Agents emit usage_update right after the reply, so pick up the window
+		// the selected model reports before the first prompt.
+		s.drainUpdates(250*time.Millisecond, onUpdate)
 	}
 
 	// Thinking is an ACP config option (category thought_level), not a model ID.
@@ -1454,59 +1688,13 @@ func (d *cathedralDaemon) streamACP(
 				"value":     thinking,
 			},
 		}); err == nil {
-			if _, cErr := s.waitForResponse(ctx, configID, nil, handleAgentReq); cErr == nil {
+			if _, cErr := s.waitForResponse(ctx, configID, onUpdate, handleAgentReq); cErr == nil {
 				s.currentThought = thinking
+				s.drainUpdates(250*time.Millisecond, onUpdate)
 			} else if !s.isAlive() && persistent {
 				d.evictACPSession(sessionID, s)
 				go s.close()
 				return acpStreamResult{}, cErr
-			}
-		}
-	}
-
-	activeModel := firstNonEmpty(model, s.currentModel)
-	tracker := newACPToolTracker(d, sessionID)
-	var fullThought strings.Builder
-	var full strings.Builder
-	onUpdate := func(params map[string]any) {
-		upd, ok := params["update"].(map[string]any)
-		if !ok {
-			return
-		}
-		updType, _ := upd["sessionUpdate"].(string)
-		switch updType {
-		case "agent_thought_chunk":
-			if content, ok := upd["content"].(map[string]any); ok {
-				if txt, ok := content["text"].(string); ok && txt != "" {
-					fullThought.WriteString(txt)
-					tracker.appendTextPart("thinking", txt)
-					onThinking(txt)
-				}
-			}
-		case "agent_message_chunk", "":
-			if content, ok := upd["content"].(map[string]any); ok {
-				if txt, ok := content["text"].(string); ok && txt != "" {
-					cType, _ := content["type"].(string)
-					if cType == "thinking" {
-						fullThought.WriteString(txt)
-						tracker.appendTextPart("thinking", txt)
-						onThinking(txt)
-					} else {
-						full.WriteString(txt)
-						tracker.appendTextPart("text", txt)
-						onDelta(txt)
-					}
-				}
-			}
-		case "tool_call", "tool_call_update":
-			tracker.handleToolUpdate(upd)
-		case "usage_update":
-			u, contextSize, hasUsage := extractACPUsage(upd)
-			if contextSize > 0 && activeModel != "" {
-				d.recordModelContextLimit(provider, activeModel, contextSize)
-			}
-			if hasUsage {
-				onUsage(u)
 			}
 		}
 	}
@@ -1602,7 +1790,7 @@ func (d *cathedralDaemon) streamACP(
 		if contextSize > 0 && activeModel != "" {
 			d.recordModelContextLimit(provider, activeModel, contextSize)
 		}
-		if hasUsage {
+		if hasUsage && (maxUsageTotal == 0 || u.InputTokens+u.OutputTokens >= maxUsageTotal) {
 			onUsage(u)
 		}
 	}

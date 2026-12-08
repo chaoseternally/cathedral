@@ -861,6 +861,42 @@ func (s *sqliteStore) setSetting(key, val string) error {
 	return err
 }
 
+// loadModelContextLimits restores the windows learned from ACP agents so a
+// restart does not lose them. The key matches the in-memory acpModelLimits map.
+func (s *sqliteStore) loadModelContextLimits() map[string]int {
+	out := map[string]int{}
+	if s == nil {
+		return out
+	}
+	rows, err := s.db.Query("SELECT provider, model, context_limit FROM model_context_limits WHERE context_limit > 0")
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var provider, model string
+		var limit int
+		if err := rows.Scan(&provider, &model, &limit); err != nil {
+			return out
+		}
+		if provider != "" && model != "" && limit > 0 {
+			out[provider+"::"+model] = limit
+		}
+	}
+	return out
+}
+
+func (s *sqliteStore) saveModelContextLimit(provider, model string, limit int) error {
+	if s == nil || provider == "" || model == "" || limit <= 0 {
+		return nil
+	}
+	_, err := s.db.Exec(
+		"INSERT INTO model_context_limits(provider, model, context_limit, updated_at) VALUES(?,?,?,?) ON CONFLICT(provider, model) DO UPDATE SET context_limit=excluded.context_limit, updated_at=excluded.updated_at",
+		provider, model, limit, time.Now().UTC().Format(time.RFC3339),
+	)
+	return err
+}
+
 func (s *sqliteStore) listCrons() ([]cronRecord, error) {
 	rows, err := s.db.Query("SELECT id, name, schedule, prompt, role_id, enabled, last_run_at, created_at FROM crons ORDER BY created_at DESC")
 	if err != nil {

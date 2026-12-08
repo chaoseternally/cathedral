@@ -31,8 +31,8 @@ import (
 // ============================================================================
 
 type activeTurn struct {
-	id string
-	ctx context.Context
+	id     string
+	ctx    context.Context
 	cancel context.CancelFunc
 	done   chan struct{}
 	// steered marks a cancellation the user caused by sending a new message
@@ -2086,7 +2086,7 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 		activeTurns:     map[string]*activeTurn{},
 		activeTurnsByID: map[string]*activeTurn{},
 		acpSessions:     map[string]*agyACPSession{},
-		acpModelLimits:  map[string]int{},
+		acpModelLimits:  store.loadModelContextLimits(),
 		terminals:       map[string]*ptyTerminal{},
 		terminalWS:      map[flickrt.Value]*terminalSub{},
 		subagentCancels: map[string]context.CancelFunc{},

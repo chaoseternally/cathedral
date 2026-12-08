@@ -478,7 +478,11 @@ let node_count_of summary tail = List.length tail + (if String.trim summary == "
 
 forecast_of : Bool -> Int -> Int -> Int -> Int
 let forecast_of is_acp measured estimated draft =
-  if is_acp && measured > 0 then measured + draft else estimated + draft
+  if is_acp then
+    if measured > 0 then measured + draft else estimated + draft
+  else
+    let base = if measured > estimated then measured else estimated
+    base + draft
 
 available_of : Int -> Int -> Int
 let available_of limit forecast = if limit - forecast < 0 then 0 else limit - forecast

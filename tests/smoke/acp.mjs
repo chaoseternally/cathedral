@@ -208,6 +208,16 @@ try {
   // Switching to opencode-acp and codex-acp starts a fresh process for each ACP provider
   // and applies configOptions-based model selection.
   await patch('/api/sessions/' + sessionId, { provider: 'opencode-acp', model: 'opencode-pro' });
+  let warmCtx = null;
+  for (let i = 0; i < 60; i++) {
+    const probed = await get('/api/sessions/' + sessionId + '/context');
+    if (probed.status === 200 && probed.body.model_limit_tokens === 1000000) {
+      warmCtx = probed.body;
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  expect(warmCtx && warmCtx.model_limit_tokens === 1000000, 'ACP window is learned before the first prompt', warmCtx);
   const ocTurn = await post('/api/sessions/' + sessionId + '/messages', { content: 'opencode acp message with-tools' });
   expect(ocTurn.status === 201 && ocTurn.body.assistant_message.content.includes('opencode ACP response'), 'opencode-acp turn', ocTurn);
   const ocMsg = ocTurn.body.assistant_message;

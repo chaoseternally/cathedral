@@ -107,6 +107,7 @@ export function createWorkspace() {
     setMessages: sessions.setMessages,
     applyServerMessage: sessions.applyServerMessage,
     refreshSessionContext: sessions.refreshSessionContext,
+    contextBySession: sessions.contextBySession,
     onPluginEvent: (event) => pluginEventSink?.(event),
   });
 

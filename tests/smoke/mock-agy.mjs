@@ -22,6 +22,20 @@ function respond(id, result) {
   send({ jsonrpc: '2.0', id, result });
 }
 
+// Agents like agy acp announce the model window with a usage_update right
+// after session/new or a model/thinking config switch, before any prompt.
+function announceUsage(size) {
+  send({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: { sessionId: currentSession, update: { sessionUpdate: 'usage_update', used: 0, size } },
+  });
+}
+
+function modelWindow() {
+  return usesConfigModel ? 1000000 : 100000;
+}
+
 function logPrompt(blocks) {
   if (!logPath) return;
   const prompt = blocks?.[0]?.text || '';
@@ -117,15 +131,18 @@ for await (const raw of rl) {
         ],
       });
     }
+    announceUsage(modelWindow());
   } else if (method === 'session/set_model') {
     currentModel = msg.params?.modelId || currentModel;
     respond(msg.id, { models: { currentModelId: currentModel } });
+    announceUsage(modelWindow());
   } else if (method === 'session/set_config_option') {
     if (msg.params?.configId === 'model') currentModel = msg.params?.value || currentModel;
     if (msg.params?.configId === 'thought_level' || msg.params?.configId === 'effort') {
       currentThought = msg.params?.value || currentThought;
     }
     respond(msg.id, { configOptions: [] });
+    announceUsage(modelWindow());
   } else if (method === 'session/prompt') {
     const blocks = msg.params?.prompt || [];
     const prompt = blocks[0]?.text || '';

@@ -7,7 +7,7 @@ import {
   upsertApproval,
   type ApprovalEntry,
 } from '../approvals';
-import type { BackgroundJob, MessageNode, StreamState, SubagentTask, WsEvent } from '../types';
+import type { BackgroundJob, ContextInfo, MessageNode, StreamState, SubagentTask, WsEvent } from '../types';
 import { appendTextPart, upsertToolPart } from '../turnParts';
 import { emptyStream } from './useSessions';
 
@@ -22,6 +22,8 @@ export interface LiveFeedDeps {
   /** Upserts one message the daemon persisted and pushed over the socket. */
   applyServerMessage(sessionId: string, message: MessageNode): void;
   refreshSessionContext(sessionId: string): Promise<void>;
+  /** Live context snapshot, updated optimistically from usage frames. */
+  contextBySession?: ShallowRef<Record<string, ContextInfo>>;
   /** Plugin WS frames are namespaced and routed outside the chat feed. */
   onPluginEvent?(event: WsEvent): void;
 }
@@ -195,6 +197,33 @@ export function useLiveFeed(deps: LiveFeedDeps) {
     scheduleContextRefresh(sessionId);
   }
 
+  function applyUsageEvent(ev: WsEvent) {
+    const store = deps.contextBySession;
+    if (!store) return;
+    const prev = store.value[ev.session_id!];
+    if (!prev) return;
+    const input = ev.input_tokens ?? prev.measured_input_tokens;
+    const output = ev.output_tokens ?? prev.measured_output_tokens;
+    const measured = input + output;
+    const limit = ev.model_limit_tokens ?? prev.model_limit_tokens;
+    const forecast =
+      ev.model_limit_tokens !== undefined && measured === 0
+        ? prev.forecast_tokens
+        : measured + (prev.draft_tokens || 0);
+    store.value = {
+      ...store.value,
+      [ev.session_id!]: {
+        ...prev,
+        measured_input_tokens: input,
+        measured_output_tokens: output,
+        measured_tokens: measured > 0 ? measured : prev.measured_tokens,
+        total_tokens: measured > 0 ? measured : prev.total_tokens,
+        forecast_tokens: forecast,
+        model_limit_tokens: limit,
+      },
+    };
+  }
+
   function handle(ev: WsEvent) {
     if (ev.type.startsWith('plugin:')) {
       try {
@@ -225,6 +254,10 @@ export function useLiveFeed(deps: LiveFeedDeps) {
       onToolFinished(ev);
       deps.setApprovalEntries(markToolFinished(deps.approvals.value, ev));
     } else if (ev.type === 'usage_updated' && ev.session_id) {
+      applyUsageEvent(ev);
+      scheduleContextRefresh(ev.session_id);
+    } else if (ev.type === 'context_updated' && ev.session_id) {
+      applyUsageEvent(ev);
       scheduleContextRefresh(ev.session_id);
     } else if (ev.type === 'approval_requested' && ev.approval) {
       deps.setApprovalEntries(upsertApproval(deps.approvals.value, ev.approval));

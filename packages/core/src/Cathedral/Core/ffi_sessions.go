@@ -243,9 +243,13 @@ func ffiRenameSession(_ *flickrt.Fiber, daemonVal, idVal, titleVal flickrt.Value
 
 func ffiUpdateSessionModel(_ *flickrt.Fiber, daemonVal, idVal, providerVal, modelVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
-	if err := d.store.updateSessionModel(flickrt.AsString(idVal), flickrt.AsString(providerVal), flickrt.AsString(modelVal)); err != nil {
+	sessionID := flickrt.AsString(idVal)
+	if err := d.store.updateSessionModel(sessionID, flickrt.AsString(providerVal), flickrt.AsString(modelVal)); err != nil {
 		return flickrt.Err(err.Error())
 	}
+	// ACP windows arrive from the agent, so start the process now and learn the
+	// selected model's window before the first message is sent.
+	d.warmACPSession(sessionID)
 	return flickrt.Ok(flickrt.Unit)
 }
 

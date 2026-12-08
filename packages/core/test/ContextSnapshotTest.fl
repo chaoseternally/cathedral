@@ -62,6 +62,13 @@ suite "Cathedral.Core.Context branch and snapshot" {
     expect view.summary |> to.equal "S"
   }
 
+  test "forecast tracks the larger of measured and estimate for managed providers" {
+    expect (Context.forecast_of false 500 200 10) |> to.equal 510
+    expect (Context.forecast_of false 100 200 10) |> to.equal 210
+    expect (Context.forecast_of true 0 200 10) |> to.equal 210
+    expect (Context.forecast_of true 500 200 10) |> to.equal 510
+  }
+
   test "snapshot reports the live tail, the model window and the draft" {
     let chain = [message "a" "" "user", message "b" "a" "assistant", message "c" "b" "user"]
     let snapshot =
