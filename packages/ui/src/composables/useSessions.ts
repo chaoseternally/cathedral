@@ -318,7 +318,15 @@ export function useSessions(deps: SessionsDeps) {
     };
     flushLiveDeltas();
     setMessages(sessionId, [...(messagesBySession.value[sessionId] || []), optimisticUser]);
-    setStream(sessionId, { active: true, model, thinking: '', content: '', tools: [], parts: [] });
+    setStream(sessionId, {
+      active: true,
+      model,
+      thinking: '',
+      content: '',
+      tools: [],
+      parts: [],
+      started_at: Date.now(),
+    });
 
     try {
       await api.sendMessage(sessionId, text, model, provider, '', attachmentIds);

@@ -91,6 +91,12 @@ export interface MessageNode {
   attachments?: Attachment[];
   parts?: MessagePart[];
   created_at: string;
+  /** Time from request start to the first streamed token, when the daemon measured it. */
+  ttft_ms?: number;
+  /** Total provider-step time of the turn (tool execution excluded); TPS divides output_tokens by this. */
+  duration_ms?: number;
+  /** Tokens the provider reported generating for this turn (0 when unreported). */
+  output_tokens?: number;
 }
 
 /** One browser-side image draft; bytes stay local until the user sends. */
@@ -120,6 +126,12 @@ export interface StreamState {
   content: string;
   tools?: ToolCallLog[];
   parts?: MessagePart[];
+  /** Epoch ms when the UI dispatched the turn; the floor for live TTFT. */
+  started_at?: number;
+  /** Epoch ms of the first streamed delta of this turn. */
+  first_token_at?: number;
+  /** Provider-measured TTFT of the current step, once a delta carried it. */
+  ttft_ms?: number;
 }
 
 export interface ProviderStatus {
@@ -336,6 +348,7 @@ export interface WsEvent {
   message_id?: string;
   delta?: string;
   model?: string;
+  ttft_ms?: number;
   input_tokens?: number;
   output_tokens?: number;
   model_limit_tokens?: number;

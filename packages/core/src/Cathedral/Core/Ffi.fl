@@ -336,6 +336,9 @@ type alias MessageData = {
   attachments : List AttachmentData
   parts : List MessagePart
   created_at : String
+  ttft_ms : Int
+  duration_ms : Int
+  output_tokens : Int
 } deriving Schema
 
 /// A forked attachment needs its filesystem destination, which is never part
@@ -512,6 +515,8 @@ type alias LlmStepResult = {
   output_tokens : Int
   cancelled : Bool
   message : String
+  ttft_ms : Int
+  duration_ms : Int
 }
 
 begin_turn : Daemon -> String -> String ->{} Unit

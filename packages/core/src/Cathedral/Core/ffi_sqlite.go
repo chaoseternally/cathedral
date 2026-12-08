@@ -74,17 +74,20 @@ type messagePartRecord struct {
 }
 
 type messageRecord struct {
-	ID          string              `json:"id"`
-	SessionID   string              `json:"session_id"`
-	ParentID    string              `json:"parent_id"`
-	Author      string              `json:"author"`
-	Model       string              `json:"model"`
-	Thinking    string              `json:"thinking"`
-	Content     string              `json:"content"`
-	ToolCalls   []toolCallLog       `json:"tool_calls,omitempty"`
-	Attachments []attachmentRecord  `json:"attachments,omitempty"`
-	Parts       []messagePartRecord `json:"parts,omitempty"`
-	CreatedAt   string              `json:"created_at"`
+	ID           string              `json:"id"`
+	SessionID    string              `json:"session_id"`
+	ParentID     string              `json:"parent_id"`
+	Author       string              `json:"author"`
+	Model        string              `json:"model"`
+	Thinking     string              `json:"thinking"`
+	Content      string              `json:"content"`
+	ToolCalls    []toolCallLog       `json:"tool_calls,omitempty"`
+	Attachments  []attachmentRecord  `json:"attachments,omitempty"`
+	Parts        []messagePartRecord `json:"parts,omitempty"`
+	CreatedAt    string              `json:"created_at"`
+	TtftMs       int                 `json:"ttft_ms,omitempty"`
+	DurationMs   int                 `json:"duration_ms,omitempty"`
+	OutputTokens int                 `json:"output_tokens,omitempty"`
 }
 
 // attachmentRecord is the public metadata stored on a message. Filesystem
@@ -634,8 +637,8 @@ func (s *sqliteStore) insertForkedSession(sess sessionRecord, msgs []messageReco
 			}
 		}
 		if _, err := tx.Exec(
-			"INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, parts_json, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-			m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, encodeAttachments(m.Attachments), partsJSON, m.CreatedAt,
+			"INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, parts_json, created_at, ttft_ms, duration_ms, output_tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, encodeAttachments(m.Attachments), partsJSON, m.CreatedAt, m.TtftMs, m.DurationMs, m.OutputTokens,
 		); err != nil {
 			return err
 		}
@@ -663,7 +666,7 @@ func (s *sqliteStore) insertForkedSession(sess sessionRecord, msgs []messageReco
 
 func (s *sqliteStore) listMessages(sessionID string) ([]messageRecord, error) {
 	rows, err := s.db.Query(
-		"SELECT id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, parts_json, created_at FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
+		"SELECT id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, parts_json, created_at, ttft_ms, duration_ms, output_tokens FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
 		sessionID,
 	)
 	if err != nil {
@@ -676,7 +679,7 @@ func (s *sqliteStore) listMessages(sessionID string) ([]messageRecord, error) {
 		var toolCallsJSON string
 		var attachmentsJSON string
 		var partsJSON string
-		if err := rows.Scan(&m.ID, &m.SessionID, &m.ParentID, &m.Author, &m.Model, &m.Thinking, &m.Content, &toolCallsJSON, &attachmentsJSON, &partsJSON, &m.CreatedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.SessionID, &m.ParentID, &m.Author, &m.Model, &m.Thinking, &m.Content, &toolCallsJSON, &attachmentsJSON, &partsJSON, &m.CreatedAt, &m.TtftMs, &m.DurationMs, &m.OutputTokens); err != nil {
 			return nil, err
 		}
 		m.Attachments = decodeAttachments(attachmentsJSON)
@@ -716,8 +719,8 @@ func insertMessageSQL(m messageRecord) (string, []any) {
 			partsJSON = string(b)
 		}
 	}
-	return "INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, parts_json, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-		[]any{m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, encodeAttachments(m.Attachments), partsJSON, m.CreatedAt}
+	return "INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, parts_json, created_at, ttft_ms, duration_ms, output_tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		[]any{m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, encodeAttachments(m.Attachments), partsJSON, m.CreatedAt, m.TtftMs, m.DurationMs, m.OutputTokens}
 }
 
 // appendMessageAtHead inserts a message under the session's current active

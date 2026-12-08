@@ -17,6 +17,9 @@ let message id parent author =
     attachments = []
     parts = []
     created_at = "2026-01-01T00:00:00Z"
+    ttft_ms = 0
+    duration_ms = 0
+    output_tokens = 0
   })
 
 all : List SessionTree.MessageData

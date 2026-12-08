@@ -130,8 +130,8 @@ func messageValue(m messageRecord) flickrt.Value {
 		parts = append(parts, messagePartValue(part))
 	}
 	return flatRecord(
-		[]string{"id", "session_id", "parent_id", "author", "model", "thinking", "content", "tool_calls", "attachments", "parts", "created_at"},
-		[]flickrt.Value{m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, calls, attachments, parts, m.CreatedAt},
+		[]string{"id", "session_id", "parent_id", "author", "model", "thinking", "content", "tool_calls", "attachments", "parts", "created_at", "ttft_ms", "duration_ms", "output_tokens"},
+		[]flickrt.Value{m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, calls, attachments, parts, m.CreatedAt, int32(m.TtftMs), int32(m.DurationMs), int32(m.OutputTokens)},
 	)
 }
 
@@ -156,17 +156,20 @@ func messageFromValue(value flickrt.Value) messageRecord {
 		}
 	}
 	return messageRecord{
-		ID:          flickrt.FieldString(rec.Get("id")),
-		SessionID:   flickrt.FieldString(rec.Get("session_id")),
-		ParentID:    flickrt.FieldString(rec.Get("parent_id")),
-		Author:      flickrt.FieldString(rec.Get("author")),
-		Model:       flickrt.FieldString(rec.Get("model")),
-		Thinking:    flickrt.FieldString(rec.Get("thinking")),
-		Content:     flickrt.FieldString(rec.Get("content")),
-		ToolCalls:   calls,
-		Attachments: attachments,
-		Parts:       parts,
-		CreatedAt:   flickrt.FieldString(rec.Get("created_at")),
+		ID:           flickrt.FieldString(rec.Get("id")),
+		SessionID:    flickrt.FieldString(rec.Get("session_id")),
+		ParentID:     flickrt.FieldString(rec.Get("parent_id")),
+		Author:       flickrt.FieldString(rec.Get("author")),
+		Model:        flickrt.FieldString(rec.Get("model")),
+		Thinking:     flickrt.FieldString(rec.Get("thinking")),
+		Content:      flickrt.FieldString(rec.Get("content")),
+		ToolCalls:    calls,
+		Attachments:  attachments,
+		Parts:        parts,
+		CreatedAt:    flickrt.FieldString(rec.Get("created_at")),
+		TtftMs:       int(flickrt.FieldInt(rec.Get("ttft_ms"))),
+		DurationMs:   int(flickrt.FieldInt(rec.Get("duration_ms"))),
+		OutputTokens: int(flickrt.FieldInt(rec.Get("output_tokens"))),
 	}
 }
 

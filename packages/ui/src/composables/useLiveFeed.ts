@@ -33,6 +33,10 @@ interface DeltaBuffer {
   thinking: string;
   content: string;
   chunks: Array<{ kind: 'thinking' | 'text'; delta: string }>;
+  /** Epoch ms the first delta of this batch was enqueued. */
+  firstAt: number;
+  /** Provider TTFT stamp carried by the deltas (0 until one arrives). */
+  ttftMs: number;
 }
 
 /**
@@ -85,6 +89,8 @@ export function useLiveFeed(deps: LiveFeedDeps) {
         thinking: current.thinking + buffer.thinking,
         content: current.content + buffer.content,
         parts,
+        first_token_at: current.first_token_at || buffer.firstAt,
+        ttft_ms: current.ttft_ms || buffer.ttftMs || undefined,
       };
     }
     pending.clear();
@@ -95,9 +101,17 @@ export function useLiveFeed(deps: LiveFeedDeps) {
     if (!raf) raf = requestAnimationFrame(flushStreams);
   }
 
-  function enqueue(sessionId: string, delta: string, model: string, kind: 'thinking' | 'content') {
-    const buffer = pending.get(sessionId) || { model: '', thinking: '', content: '', chunks: [] };
+  function enqueue(
+    sessionId: string,
+    delta: string,
+    model: string,
+    kind: 'thinking' | 'content',
+    ttftMs = 0,
+  ) {
+    const buffer =
+      pending.get(sessionId) || { model: '', thinking: '', content: '', chunks: [], firstAt: Date.now(), ttftMs: 0 };
     buffer.model = model || buffer.model;
+    if (!buffer.ttftMs && ttftMs > 0) buffer.ttftMs = ttftMs;
     buffer[kind] += delta;
     const partKind = kind === 'thinking' ? 'thinking' : 'text';
     const last = buffer.chunks[buffer.chunks.length - 1];
@@ -241,10 +255,10 @@ export function useLiveFeed(deps: LiveFeedDeps) {
       onTurnDone(ev);
     } else if (ev.type === 'thinking_delta' && ev.session_id && ev.delta) {
       if (ev.message_id) streamTurnIds.set(ev.session_id, ev.message_id);
-      enqueue(ev.session_id, ev.delta, ev.model || '', 'thinking');
+      enqueue(ev.session_id, ev.delta, ev.model || '', 'thinking', ev.ttft_ms || 0);
     } else if (ev.type === 'token_delta' && ev.session_id && ev.delta) {
       if (ev.message_id) streamTurnIds.set(ev.session_id, ev.message_id);
-      enqueue(ev.session_id, ev.delta, ev.model || '', 'content');
+      enqueue(ev.session_id, ev.delta, ev.model || '', 'content', ev.ttft_ms || 0);
     } else if (ev.type === 'tool_started') {
       onToolStarted(ev);
       deps.setApprovalEntries(markToolStarted(deps.approvals.value, ev));

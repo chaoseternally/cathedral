@@ -45,6 +45,10 @@ type llmStepData struct {
 	UsageSeen    bool
 	Cancelled    bool
 	ErrorMessage string
+	// Step wall-clock timings: TtftMs is request-start to the first streamed
+	// delta (thinking, text or tool args), DurationMs is the whole step.
+	TtftMs     int64
+	DurationMs int64
 }
 
 func (d *cathedralDaemon) recordSessionUsage(sessionID, model string, usage providerUsage) error {
@@ -80,14 +84,27 @@ type toolSpec struct {
 
 func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, provider, model, thinking, systemPrompt string, withTools bool, history []messageRecord, tools []toolSpec, resolved bool) llmStepData {
 	var out llmStepData
+	startedAt := time.Now()
+	var firstDeltaAt time.Time
+	// stampFirst records the first non-empty delta of any kind; TTFT counts
+	// thinking and tool-argument deltas too, not just visible text.
+	stampFirst := func(delta string) int64 {
+		if delta == "" {
+			return 0
+		}
+		if firstDeltaAt.IsZero() {
+			firstDeltaAt = time.Now()
+		}
+		return max(int64(1), firstDeltaAt.Sub(startedAt).Milliseconds())
+	}
 	onThinking := func(delta string) {
 		d.hub.broadcast(map[string]any{
-			"type": "thinking_delta", "session_id": sessionID, "message_id": assistantID, "delta": delta, "model": model,
+			"type": "thinking_delta", "session_id": sessionID, "message_id": assistantID, "delta": delta, "model": model, "ttft_ms": stampFirst(delta),
 		})
 	}
 	onDelta := func(delta string) {
 		d.hub.broadcast(map[string]any{
-			"type": "token_delta", "session_id": sessionID, "message_id": assistantID, "delta": delta, "model": model,
+			"type": "token_delta", "session_id": sessionID, "message_id": assistantID, "delta": delta, "model": model, "ttft_ms": stampFirst(delta),
 		})
 	}
 	onUsage := func(usage providerUsage) {
@@ -112,6 +129,7 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 		baseURL, bearer, credErr := d.openAICompatCredentials(provider)
 		if credErr != nil {
 			out.ErrorMessage = credErr.Error()
+			out.DurationMs = time.Since(startedAt).Milliseconds()
 			return out
 		}
 		msgs := d.buildOpenAIMessages(systemPrompt, history)
@@ -133,6 +151,11 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 	}
 	if ctx.Err() != nil {
 		out.Cancelled = true
+	}
+	out.DurationMs = time.Since(startedAt).Milliseconds()
+	if !firstDeltaAt.IsZero() {
+		// A sub-millisecond first delta (local/fake providers) still counts as measured.
+		out.TtftMs = max(int64(1), firstDeltaAt.Sub(startedAt).Milliseconds())
 	}
 	return out
 }
@@ -211,8 +234,8 @@ func stepResultValue(step llmStepData) flickrt.Value {
 		message = "context canceled"
 	}
 	return flatRecord(
-		[]string{"thinking", "content", "tool_calls", "tool_logs", "parts", "input_tokens", "output_tokens", "cancelled", "message"},
-		[]flickrt.Value{step.Thinking, step.Content, calls, toolLogs, parts, int32(step.Usage.InputTokens), int32(step.Usage.OutputTokens), step.Cancelled, message},
+		[]string{"thinking", "content", "tool_calls", "tool_logs", "parts", "input_tokens", "output_tokens", "cancelled", "message", "ttft_ms", "duration_ms"},
+		[]flickrt.Value{step.Thinking, step.Content, calls, toolLogs, parts, int32(step.Usage.InputTokens), int32(step.Usage.OutputTokens), step.Cancelled, message, int32(step.TtftMs), int32(step.DurationMs)},
 	)
 }
 

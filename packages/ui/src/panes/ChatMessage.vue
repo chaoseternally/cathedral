@@ -3,8 +3,10 @@ import { computed, ref } from 'vue';
 import { attachmentUrl } from '../api';
 import { usePluginHost } from '../plugins/context';
 import { resolveMessageParts } from '../turnParts';
+import { formatTps, messageTps } from '../streamMetrics';
 import type { MessageNode } from '../types';
 import TurnParts from './execution/TurnParts.vue';
+import { formatDuration } from './execution/toolMeta';
 import ImageViewer from './ImageViewer.vue';
 
 const props = defineProps<{ message: MessageNode }>();
@@ -22,6 +24,18 @@ const authorLabel = computed(() =>
   props.message.author === 'user' ? 'Ты' : props.message.author === 'error' ? 'Ошибка' : 'Cathedral',
 );
 const attachments = computed(() => props.message.attachments ?? []);
+
+/** Persisted TPS/TTFT of a finished turn; empty on legacy/user/error messages without daemon timings. */
+const messageMetrics = computed(() => {
+  if (props.message.author !== 'assistant') return '';
+  const parts: string[] = [];
+  const tps = messageTps(props.message);
+  if (tps !== null) parts.push(formatTps(tps));
+  if (props.message.ttft_ms && props.message.ttft_ms > 0) {
+    parts.push(`TTFT ${formatDuration(props.message.ttft_ms)}`);
+  }
+  return parts.join(' · ');
+});
 const viewer = ref<{ src: string; alt: string; name: string } | null>(null);
 
 function openAttachment(id: string, name: string) {
@@ -43,10 +57,10 @@ function openAttachment(id: string, name: string) {
         <span v-if="message.model" class="mono"> · {{ message.model }}</span>
       </strong>
       <span class="msg-meta-right">
-        <span class="mono"
-          >{{ message.author === 'error' ? 'не в контексте · ' : ''
-          }}{{ message.created_at.slice(11, 16) }}</span
-        >
+        <span class="mono">
+          <template v-if="messageMetrics">{{ messageMetrics }} · </template>
+          {{ message.author === 'error' ? 'не в контексте · ' : '' }}{{ message.created_at.slice(11, 16) }}
+        </span>
         <button
           v-if="message.author !== 'error'"
           type="button"

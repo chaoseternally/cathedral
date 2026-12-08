@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, useTemplateRef, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue';
 import { isApprovalActive, approvalAgentFor, approvalBelongsToSession } from '../approvals';
 import { buildChatTimeline } from '../chatTimeline';
 import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
+import { formatTps, liveStreamMetrics } from '../streamMetrics';
 import type { MessagePart, ToolCallLog } from '../types';
 import ApprovalCard from '../components/ApprovalCard.vue';
 import TurnParts from './execution/TurnParts.vue';
+import { formatDuration } from './execution/toolMeta';
 
 const props = defineProps<{ sessionId: string }>();
 const workspace = useWorkspace();
@@ -35,6 +37,36 @@ const streamStatus = computed(() => {
   if (streamTools.value.some((call) => call.status === 'running')) return 'выполняет…';
   if (stream.value?.thinking) return 'думает…';
   return 'ожидание…';
+});
+
+/** 2 Hz clock that exists only while a turn streams, so the live TPS/TTFT label stays fresh without rendering when idle. */
+const nowMs = ref(Date.now());
+let metricTimer: ReturnType<typeof setInterval> | undefined;
+watch(
+  () => stream.value?.active,
+  (active) => {
+    if (active && !metricTimer) {
+      nowMs.value = Date.now();
+      metricTimer = setInterval(() => {
+        nowMs.value = Date.now();
+      }, 500);
+    } else if (!active && metricTimer) {
+      clearInterval(metricTimer);
+      metricTimer = undefined;
+    }
+  },
+  { immediate: true },
+);
+
+const streamMetricsLabel = computed(() => {
+  const current = stream.value;
+  if (!current?.active) return '';
+  const metrics = liveStreamMetrics(current, nowMs.value);
+  const parts: string[] = [];
+  if (metrics.ttftMs !== null) parts.push(`TTFT ${formatDuration(metrics.ttftMs)}`);
+  else if (metrics.elapsedMs > 0) parts.push(formatDuration(metrics.elapsedMs));
+  if (metrics.tps !== null) parts.push(formatTps(metrics.tps));
+  return parts.join(' · ');
 });
 
 const scrollEl = useTemplateRef<HTMLElement>('scroll');
@@ -105,6 +137,7 @@ watch(
 
 onBeforeUnmount(() => {
   if (raf) cancelAnimationFrame(raf);
+  if (metricTimer) clearInterval(metricTimer);
 });
 
 async function onChatClick(event: MouseEvent) {
@@ -161,7 +194,10 @@ function onFork(messageId: string) {
           Cathedral
           <span v-if="stream.model" class="mono"> · {{ stream.model }}</span>
         </strong>
-        <span class="mono">{{ streamStatus }}</span>
+        <span class="mono"
+          >{{ streamStatus
+          }}<template v-if="streamMetricsLabel"> · {{ streamMetricsLabel }}</template></span
+        >
       </div>
       <TurnParts v-if="streamParts.length" :parts="streamParts" live />
     </article>

@@ -61,6 +61,9 @@ type alias Acc = {
   parts : List Ffi.MessagePart
   input_tokens : Int
   output_tokens : Int
+  ttft_ms : Int
+  duration_ms : Int
+  gen_output_tokens : Int
 }
 
 /// How a turn ended; the payload is always the work done up to that point.
@@ -94,6 +97,18 @@ let step_parts step =
   else
     step.parts
 
+/// Rough token estimate for steps whose provider reported no usage at all;
+/// mirrors the Go-side len/4 heuristic used for the fake provider.
+estimate_tokens : String -> Int
+let estimate_tokens text = if text == "" then 0 else String.length text / 4 + 1
+
+step_output_tokens : Ffi.LlmStepResult -> Int
+let step_output_tokens step =
+  if step.output_tokens > 0 then
+    step.output_tokens
+  else
+    estimate_tokens step.thinking + estimate_tokens step.content
+
 accumulate : Acc -> Ffi.LlmStepResult -> Acc
 let accumulate acc step =
   ({
@@ -103,6 +118,9 @@ let accumulate acc step =
     parts = List.append acc.parts (step_parts step)
     input_tokens = if step.input_tokens > 0 then step.input_tokens else acc.input_tokens
     output_tokens = if step.output_tokens > 0 then step.output_tokens else acc.output_tokens
+    ttft_ms = if acc.ttft_ms > 0 then acc.ttft_ms else step.ttft_ms
+    duration_ms = acc.duration_ms + step.duration_ms
+    gen_output_tokens = acc.gen_output_tokens + step_output_tokens step
   })
 
 truncate_output : String -> String
@@ -456,6 +474,9 @@ let step_message input step logs =
     attachments = []
     parts = []
     created_at = ""
+    ttft_ms = step.ttft_ms
+    duration_ms = step.duration_ms
+    output_tokens = step_output_tokens step
   })
 
 type alias LoopState = { transcript : List Ffi.MessageData; acc : Acc }
@@ -539,6 +560,9 @@ let loop_step input tools step_index state =
           parts = List.append next.parts tool_parts
           input_tokens = next.input_tokens
           output_tokens = next.output_tokens
+          ttft_ms = next.ttft_ms
+          duration_ms = next.duration_ms
+          gen_output_tokens = next.gen_output_tokens
         })
       if calls.cancelled then
         AgentLoop.Done (Cancelled next_acc)
@@ -558,6 +582,9 @@ let run input =
     parts = []
     input_tokens = 0
     output_tokens = 0
+    ttft_ms = 0
+    duration_ms = 0
+    gen_output_tokens = 0
   }
   let tools = available_tools input.daemon input.session_id
   ({
