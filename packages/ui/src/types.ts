@@ -245,6 +245,7 @@ export interface ContextInfo {
   measured_tokens: number;
   measured_input_tokens: number;
   measured_output_tokens: number;
+  measured_cache_read_tokens?: number;
   measured_at?: string;
   compacted_count: number;
   summary?: string;
@@ -354,6 +355,7 @@ export interface WsEvent {
   ttft_ms?: number;
   input_tokens?: number;
   output_tokens?: number;
+  cache_read_tokens?: number;
   model_limit_tokens?: number;
   message?: MessageNode;
   summary?: string;

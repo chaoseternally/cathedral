@@ -52,7 +52,9 @@ const measuredLabel = computed(() => {
   const ctx = context.value;
   if (!ctx) return '—';
   if (ctx.measured_tokens > 0) {
-    return fmt(ctx.measured_tokens) + ' tok (' + fmt(ctx.measured_input_tokens) + ' in + ' + fmt(ctx.measured_output_tokens) + ' out)';
+    const cached = ctx.measured_cache_read_tokens ?? 0;
+    const cachedPart = cached > 0 ? ', ' + fmt(cached) + ' cached' : '';
+    return fmt(ctx.measured_tokens) + ' tok (' + fmt(ctx.measured_input_tokens) + ' in' + cachedPart + ' + ' + fmt(ctx.measured_output_tokens) + ' out)';
   }
   if (ctx.branch_messages <= 0) return 'запросов ещё не было';
   return 'провайдер не отдал usage';

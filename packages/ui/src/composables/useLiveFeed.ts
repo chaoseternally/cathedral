@@ -234,6 +234,7 @@ export function useLiveFeed(deps: LiveFeedDeps) {
     if (!prev) return;
     const input = ev.input_tokens ?? prev.measured_input_tokens;
     const output = ev.output_tokens ?? prev.measured_output_tokens;
+    const cacheRead = ev.cache_read_tokens ?? prev.measured_cache_read_tokens;
     const measured = input + output;
     const limit = ev.model_limit_tokens ?? prev.model_limit_tokens;
     const forecast =
@@ -246,6 +247,7 @@ export function useLiveFeed(deps: LiveFeedDeps) {
         ...prev,
         measured_input_tokens: input,
         measured_output_tokens: output,
+        measured_cache_read_tokens: cacheRead,
         measured_tokens: measured > 0 ? measured : prev.measured_tokens,
         total_tokens: measured > 0 ? measured : prev.total_tokens,
         forecast_tokens: forecast,
