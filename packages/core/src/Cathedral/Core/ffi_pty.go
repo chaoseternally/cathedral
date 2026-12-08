@@ -3,17 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"flick.app/flickrt"
 	"fmt"
-	"github.com/coder/websocket"
 	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
-	"net"
-	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"sort"
@@ -339,181 +334,195 @@ func (d *cathedralDaemon) stopTerminals() {
 	wg.Wait()
 }
 
-// The terminal provides a host shell, so unlike the other local API routes it
-// accepts only loopback Host values and same-origin browser requests.
-func terminalLocalRequest(r *http.Request) bool {
-	host, _, err := net.SplitHostPort(r.Host)
-	if err != nil {
-		host = strings.Trim(r.Host, "[]")
-	}
-	ip := net.ParseIP(host)
-	if !strings.EqualFold(host, "localhost") && !ip.IsLoopback() {
-		return false
-	}
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return true
-	}
-	u, err := url.Parse(origin)
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	return err == nil && u.Scheme == scheme && strings.EqualFold(u.Host, r.Host)
+// terminalValue encodes one terminal's public metadata for Flick.
+func terminalValue(t terminalInfo) flickrt.Value {
+	return flatRecord(
+		[]string{"terminal_id", "project_id", "root", "status", "exit_code", "cols", "rows", "buffered_bytes", "created_at"},
+		[]flickrt.Value{t.TerminalID, t.ProjectID, t.Root, t.Status, int32(t.ExitCode), int32(t.Cols), int32(t.Rows), int32(t.Buffered), t.CreatedAt},
+	)
 }
 
-func (d *cathedralDaemon) handleProjectTerminals(w http.ResponseWriter, r *http.Request, projectID string) {
-	if !terminalLocalRequest(r) {
-		http.Error(w, "forbidden terminal origin", http.StatusForbidden)
-		return
+// byteListValue encodes raw bytes as the Flick `List Int` WebSocketSendBytes reads.
+func byteListValue(b []byte) []flickrt.Value {
+	out := make([]flickrt.Value, len(b))
+	for i, x := range b {
+		out[i] = int32(x)
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodPost {
-		w.Header().Set("Allow", "GET, POST")
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-		return
-	}
-	var root string
-	err := d.store.db.QueryRowContext(r.Context(), "SELECT root_path FROM projects WHERE id = ?", projectID).Scan(&root)
-	if errors.Is(err, sql.ErrNoRows) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown project: " + projectID})
-		return
-	}
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	if r.Method == http.MethodGet {
-		writeJSON(w, http.StatusOK, map[string]any{"terminals": d.listTerminals(projectID)})
-		return
-	}
-	if info, err := os.Stat(root); err != nil || !info.IsDir() {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "project folder is unavailable: " + root})
-		return
-	}
-	term, err := d.startTerminal(projectID, root)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to start shell: " + err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, term.info())
+	return out
 }
 
-func (d *cathedralDaemon) handleTerminalSubroutes(w http.ResponseWriter, r *http.Request) {
-	if !terminalLocalRequest(r) {
-		http.Error(w, "forbidden terminal origin", http.StatusForbidden)
-		return
+// wsSendText sends one text frame; a closed socket fails instead of panicking.
+func wsSendText(socket flickrt.Value, text string) (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	flickrt.WebSocketSendText(nil, socket, text)
+	return true
+}
+
+// wsSendBytes sends one binary frame; a closed socket fails instead of panicking.
+func wsSendBytes(socket flickrt.Value, data []byte) (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	flickrt.WebSocketSendBytes(nil, socket, byteListValue(data))
+	return true
+}
+
+// ffiStartTerminal starts an interactive shell in a project and returns its info.
+func ffiStartTerminal(_ *flickrt.Fiber, daemonVal, projectIDVal, rootVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	term, err := d.startTerminal(flickrt.AsString(projectIDVal), flickrt.AsString(rootVal))
+	if err != nil {
+		return flickrt.Err(err.Error())
 	}
-	id := strings.TrimPrefix(r.URL.Path, "/api/terminals/")
-	if r.Method != http.MethodHead && r.Method != http.MethodDelete {
-		w.Header().Set("Allow", "HEAD, DELETE")
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-		return
+	return flickrt.Ok(terminalValue(term.info()))
+}
+
+// ffiListTerminals returns the running terminals of one project.
+func ffiListTerminals(_ *flickrt.Fiber, daemonVal, projectIDVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	terms := d.listTerminals(flickrt.AsString(projectIDVal))
+	out := make([]flickrt.Value, 0, len(terms))
+	for _, term := range terms {
+		out = append(out, terminalValue(term))
 	}
+	return out
+}
+
+// ffiTerminalExists reports whether a terminal id is still live.
+func ffiTerminalExists(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	d.terminalsMu.Lock()
+	_, ok := d.terminals[flickrt.AsString(idVal)]
+	d.terminalsMu.Unlock()
+	return ok
+}
+
+// ffiCloseTerminal stops and forgets one terminal.
+func ffiCloseTerminal(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	id := flickrt.AsString(idVal)
 	d.terminalsMu.Lock()
 	term := d.terminals[id]
-	if r.Method == http.MethodDelete && term != nil {
+	if term != nil {
 		delete(d.terminals, id)
 	}
 	d.terminalsMu.Unlock()
 	if term == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "terminal not found"})
-		return
-	}
-	if r.Method == http.MethodHead {
-		w.WriteHeader(http.StatusOK)
-		return
+		return flickrt.Err("terminal not found")
 	}
 	term.terminate()
-	writeJSON(w, http.StatusOK, map[string]string{"closed": id})
+	return flickrt.Ok(flickrt.Unit)
 }
 
-// A ready frame and exactly one binary snapshot precede live output.
-func (d *cathedralDaemon) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
-	if !terminalLocalRequest(r) {
-		http.Error(w, "forbidden terminal origin", http.StatusForbidden)
-		return
-	}
-	id := strings.TrimPrefix(r.URL.Path, "/ws/terminals/")
+// ffiRegisterTerminalWS attaches one UI socket to a terminal: it sends the
+// ready frame and snapshot, then a goroutine forwards live output and the exit
+// frame. The Flick handler reads input and resize frames.
+func ffiRegisterTerminalWS(_ *flickrt.Fiber, daemonVal, idVal, socketVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	id := flickrt.AsString(idVal)
 	d.terminalsMu.Lock()
 	term := d.terminals[id]
 	d.terminalsMu.Unlock()
 	if term == nil {
-		http.Error(w, "terminal not found", http.StatusNotFound)
-		return
+		return flickrt.Err("terminal not found")
 	}
-	conn, err := websocket.Accept(w, r, nil)
-	if err != nil {
-		return
-	}
-	defer conn.CloseNow()
-
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
+	ctx, cancel := context.WithCancel(context.Background())
 	sub := &terminalSub{ch: make(chan terminalEvent, 128), cancel: cancel}
 	ready, snapshot, exited, exitCode := term.subscribe(sub)
-	defer func() {
+	cleanup := func() {
 		term.mu.Lock()
 		delete(term.subs, sub)
 		term.mu.Unlock()
-	}()
-
-	write := func(kind websocket.MessageType, payload []byte) error {
-		writeCtx, writeCancel := context.WithTimeout(ctx, 5*time.Second)
-		defer writeCancel()
-		return conn.Write(writeCtx, kind, payload)
+		d.terminalWSMu.Lock()
+		delete(d.terminalWS, socketVal)
+		d.terminalWSMu.Unlock()
 	}
-	finish := func(code int) {
-		payload, _ := json.Marshal(terminalExitFrame{Type: "exit", Code: code})
-		if write(websocket.MessageText, payload) == nil {
-			_ = conn.Close(websocket.StatusNormalClosure, "")
-		}
-	}
-	payload, _ := json.Marshal(ready)
-	if write(websocket.MessageText, payload) != nil || write(websocket.MessageBinary, snapshot) != nil {
-		return
+	readyPayload, _ := json.Marshal(ready)
+	if !wsSendText(socketVal, string(readyPayload)) || !wsSendBytes(socketVal, snapshot) {
+		cleanup()
+		return flickrt.Ok(flickrt.Unit)
 	}
 	if exited {
-		finish(exitCode)
-		return
+		payload, _ := json.Marshal(terminalExitFrame{Type: "exit", Code: exitCode})
+		wsSendText(socketVal, string(payload))
+		cleanup()
+		return flickrt.Ok(flickrt.Unit)
 	}
-
+	d.terminalWSMu.Lock()
+	d.terminalWS[socketVal] = sub
+	d.terminalWSMu.Unlock()
 	go func() {
-		defer cancel()
+		defer cleanup()
 		for {
-			kind, data, err := conn.Read(ctx)
-			if err != nil {
+			select {
+			case <-ctx.Done():
 				return
-			}
-			if kind == websocket.MessageBinary {
-				if len(data) > 0 {
-					_ = term.ptmx.SetWriteDeadline(time.Now().Add(time.Second))
-					if _, err := term.ptmx.Write(data); err != nil {
-						return
-					}
+			case ev := <-sub.ch:
+				if ev.exit {
+					payload, _ := json.Marshal(terminalExitFrame{Type: "exit", Code: ev.code})
+					wsSendText(socketVal, string(payload))
+					return
 				}
-				continue
-			}
-			var frame terminalSizeFrame
-			if json.Unmarshal(data, &frame) == nil && frame.Type == "resize" {
-				term.resize(frame.Cols, frame.Rows)
+				if !wsSendBytes(socketVal, ev.binary) {
+					return
+				}
 			}
 		}
 	}()
+	return flickrt.Ok(flickrt.Unit)
+}
 
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case ev := <-sub.ch:
-			if ev.exit {
-				finish(ev.code)
-				return
-			}
-			if write(websocket.MessageBinary, ev.binary) != nil {
-				return
-			}
-		}
+// ffiUnregisterTerminalWS stops forwarding output to a socket the handler ends.
+func ffiUnregisterTerminalWS(_ *flickrt.Fiber, daemonVal, socketVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	d.terminalWSMu.Lock()
+	sub := d.terminalWS[socketVal]
+	delete(d.terminalWS, socketVal)
+	d.terminalWSMu.Unlock()
+	if sub != nil {
+		sub.cancel()
 	}
+	return flickrt.Unit
+}
+
+// ffiTerminalWrite forwards binary input to the shell's standard input.
+func ffiTerminalWrite(_ *flickrt.Fiber, daemonVal, idVal, dataVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	d.terminalsMu.Lock()
+	term := d.terminals[flickrt.AsString(idVal)]
+	d.terminalsMu.Unlock()
+	if term == nil {
+		return flickrt.Unit
+	}
+	items := valuesFromList(dataVal)
+	if len(items) == 0 {
+		return flickrt.Unit
+	}
+	buf := make([]byte, 0, len(items))
+	for _, item := range items {
+		buf = append(buf, byte(flickrt.AsInt(item)))
+	}
+	_ = term.ptmx.SetWriteDeadline(time.Now().Add(time.Second))
+	_, _ = term.ptmx.Write(buf)
+	return flickrt.Unit
+}
+
+// ffiTerminalResize resizes the shell's window.
+func ffiTerminalResize(_ *flickrt.Fiber, daemonVal, idVal, colsVal, rowsVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	d.terminalsMu.Lock()
+	term := d.terminals[flickrt.AsString(idVal)]
+	d.terminalsMu.Unlock()
+	if term != nil {
+		term.resize(int(flickrt.AsInt(colsVal)), int(flickrt.AsInt(rowsVal)))
+	}
+	return flickrt.Unit
 }
 
 // ffiStopTerminals is the FFI entry point for the daemon's PTY teardown.

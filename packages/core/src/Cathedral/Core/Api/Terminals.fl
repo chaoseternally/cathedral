@@ -1,0 +1,74 @@
+/// /api/projects/:id/terminals and /api/terminals/:id: the PTY terminal
+/// lifecycle. The shell process and its WebSocket stream are Go primitives;
+/// this module owns the HTTP contract and the loopback origin guard.
+module Cathedral.Core.Api.Terminals exposing (handle_project, handle_item)
+
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Projects as ProjectStore
+
+/// The untagged status a plain FFI string stands for.
+terminal_status : String -> Contract.TerminalStatus
+let terminal_status status =
+  if status == "exited" then Contract.TerminalExited else Contract.TerminalRunning
+
+/// One FFI row, typed into the shared contract.
+terminal_of : Ffi.TerminalInfoData -> Contract.TerminalInfo
+let terminal_of data = {
+  terminal_id = data.terminal_id
+  project_id = data.project_id
+  root = data.root
+  status = terminal_status data.status
+  exit_code = data.exit_code
+  cols = data.cols
+  rows = data.rows
+  buffered_bytes = data.buffered_bytes
+  created_at = data.created_at
+}
+
+/// The terminal provides a host shell, so it answers only loopback hosts and
+/// same-origin browser requests.
+allowed : Contract.HttpRequest ->{} Bool
+let allowed request = Ffi.terminal_request_allowed request.host request.origin request.tls
+
+/// `GET` lists and `POST` starts the shells of one project.
+handle_project : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_project daemon request project_id =
+  if allowed request |> not then
+    Http.error_response 403 "forbidden terminal origin"
+  else
+    match request.method with
+    | "GET" ->
+      let terminals = Ffi.list_terminals daemon project_id
+      Http.json_response
+        200
+        Contract.TerminalList.schema
+        ({ terminals = List.map terminal_of terminals })
+    | "POST" ->
+      match ProjectStore.workspace_root daemon project_id with
+      | Err message -> Http.ffi_error message
+      | Ok root ->
+        match Ffi.start_terminal daemon project_id root with
+        | Err message -> Http.ffi_error message
+        | Ok info -> Http.json_response 200 Contract.TerminalInfo.schema (terminal_of info)
+    | _ -> Http.method_not_allowed
+
+/// `HEAD` reports liveness and `DELETE` stops one shell.
+handle_item : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+let handle_item daemon request terminal_id =
+  if allowed request |> not then
+    Http.error_response 403 "forbidden terminal origin"
+  else
+    match request.method with
+    | "HEAD" ->
+      if Ffi.terminal_exists daemon terminal_id then
+        Http.response 200 "application/json; charset=utf-8" "" ""
+      else
+        Http.error_response 404 "terminal not found"
+    | "DELETE" ->
+      match Ffi.close_terminal daemon terminal_id with
+      | Err message -> Http.ffi_error message
+      | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = terminal_id })
+    | _ -> Http.method_not_allowed

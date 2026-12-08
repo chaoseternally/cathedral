@@ -90,6 +90,8 @@ type cathedralDaemon struct {
 	terminalsMu      sync.Mutex
 	terminals        map[string]*ptyTerminal
 	terminalsClosed  bool
+	terminalWSMu     sync.Mutex
+	terminalWS       map[flickrt.Value]*terminalSub
 	subagentMu       sync.Mutex
 	subagentCancels  map[string]context.CancelFunc
 	subagentQueue    []queuedSubagent
@@ -2086,6 +2088,7 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 		acpSessions:     map[string]*agyACPSession{},
 		acpModelLimits:  map[string]int{},
 		terminals:       map[string]*ptyTerminal{},
+		terminalWS:      map[flickrt.Value]*terminalSub{},
 		subagentCancels: map[string]context.CancelFunc{},
 		subagentLimit:   envIntRange("CATHEDRAL_SUBAGENT_LIMIT", 4, 1, 32),
 		subagentWaits:   map[string]int{},

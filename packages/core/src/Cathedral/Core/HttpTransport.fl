@@ -1,10 +1,14 @@
 /// The Flick-side HTTP transport. The runtime's `Http.Server` runs each request
 /// in a fiber of its own; this module adapts its request and response types to
 /// the daemon's existing `Contract.HttpRequest`/`HttpResponse` router, serves
-/// the UI's WebSocket, and falls back to the built SPA for every other path.
+/// the UI's WebSocket and the PTY terminal stream, and falls back to the built
+/// SPA for every other path.
 module Cathedral.Core.HttpTransport exposing (handler)
 
+import Codec
 import Host
+import Json
+import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
@@ -22,24 +26,27 @@ import Http.UrlParams as UrlParams
 import Http.WebSocket as WebSocket
 import PlatformError
 
+/// The path of a request URL, without its query.
+url_path : String -> String
+let url_path raw_url =
+  match String.split "?" raw_url with
+  | [path, _] -> path
+  | _ -> raw_url
+
 /// One runtime request, decoded into the daemon's contract. The body is read
 /// last so the pure reads happen first.
 request_of : ServerRequest.ServerRequest ->{Async; HttpServerError} Contract.HttpRequest
 let request_of req =
   let raw_url = ServerRequest.url req
-  let (path, query) =
-    match String.split "?" raw_url with
-    | [path, query] -> (path, query)
-    | _ -> (raw_url, "")
   let headers = ServerRequest.headers req
   let pairs = UrlParams.to_list (ServerRequest.search_params req)
   {
     method = Method.to_string (ServerRequest.method req)
-    path = path
+    path = url_path raw_url
     host = Option.with_default "" (Headers.get "Host" headers)
     origin = Option.with_default "" (Headers.get "Origin" headers)
     tls = false
-    query = query
+    query = Option.with_default "" (List.get 1 (String.split "?" raw_url))
     query_pairs = List.flat_map (fun (key, value) -> [key, value]) pairs
     body = ServerRequest.text req
   }
@@ -63,6 +70,36 @@ request_is_ws : ServerRequest.ServerRequest -> Bool
 let request_is_ws req =
   ServerRequest.url req == "/ws" && Method.to_string (ServerRequest.method req) == "GET"
 
+/// The terminal id a request to `/ws/terminals/<id>` names, if it is one.
+terminal_ws_target : ServerRequest.ServerRequest -> Option String
+let terminal_ws_target req =
+  if Method.to_string (ServerRequest.method req) == "GET" then
+    match String.split "/" (url_path (ServerRequest.url req)) with
+    | ["", "ws", "terminals", terminal_id] -> Some terminal_id
+    | _ -> None
+  else
+    None
+
+/// A client resize frame: `{"type":"resize","cols":N,"rows":M}`.
+type alias ResizeFrame = { frame_type : String; cols : Int; rows : Int }
+  deriving Schema
+
+resize_json : PureCodec Json ResizeFrame
+let resize_json = codec ResizeFrame.schema {
+  frame_type = field "type" String.json
+  cols = field "cols" Int.json
+  rows = field "rows" Int.json
+}
+
+resize_of : String -> Option (Int, Int)
+let resize_of text =
+  match Json.parse text with
+  | Err _ -> None
+  | Ok json ->
+    match Codec.decode_result resize_json json with
+    | Err _ -> None
+    | Ok frame -> if frame.frame_type == "resize" then Some (frame.cols, frame.rows) else None
+
 /// Serves one UI socket: register it, announce it, then read until the peer
 /// closes, at which point it leaves the hub.
 ws_on_socket : Ffi.Daemon -> WebSocket.WebSocket ->{Async; WebSocket.WebSocketError} Unit
@@ -76,6 +113,27 @@ let ws_on_socket daemon ws =
     | Some _ -> loop ()
   loop ()
 
+/// Serves one terminal stream: Go forwards output and exit, this fiber reads
+/// binary input and resize frames.
+terminal_ws : Ffi.Daemon -> String -> WebSocket.WebSocket ->{Async; WebSocket.WebSocketError} Unit
+let terminal_ws daemon terminal_id ws =
+  match Ffi.register_terminal_ws daemon terminal_id ws with
+  | Err _ -> ()
+  | Ok _ ->
+    loop : Unit ->{Async; WebSocket.WebSocketError} Unit
+    let rec loop () =
+      match WebSocket.receive ws with
+      | None -> Ffi.unregister_terminal_ws daemon ws
+      | Some (WebSocket.Binary bytes) ->
+        Ffi.terminal_write daemon terminal_id bytes
+        loop ()
+      | Some (WebSocket.Text text) ->
+        match resize_of text with
+        | Some (cols, rows) -> Ffi.terminal_resize daemon terminal_id cols rows
+        | None -> ()
+        loop ()
+    loop ()
+
 /// The SPA fallback for a request the router did not answer.
 static_fallback :
   Option (ServerRequest.ServerRequest ->{Async; HttpServerError} ServerResponse.ServerResponse) ->
@@ -86,7 +144,7 @@ let static_fallback static_handler request =
   | Some serve -> serve request
   | None -> ServerResponse.text "not found\n" { ...ServerResponse.defaults; status = Some 404 }
 
-/// The per-request handler `Http.Server.serve` runs: the WebSocket, then the
+/// The per-request handler `Http.Server.serve` runs: the WebSockets, then the
 /// existing router, then the built SPA. `static_dir` of `""` disables static.
 handler :
   Ffi.Daemon ->
@@ -100,9 +158,12 @@ let handler daemon static_dir =
     else
       Some (StaticServer.make { ...StaticServer.static_options static_dir; spa = true })
   fun request ->
-    if request_is_ws request then
-      ServerResponse.websocket (ws_on_socket daemon)
-    else
-      match Server.handle_http daemon (request_of request) with
-      | Some resp -> response_of resp
-      | None -> static_fallback static_handler request
+    match terminal_ws_target request with
+    | Some terminal_id -> ServerResponse.websocket (terminal_ws daemon terminal_id)
+    | None ->
+      if request_is_ws request then
+        ServerResponse.websocket (ws_on_socket daemon)
+      else
+        match Server.handle_http daemon (request_of request) with
+        | Some resp -> response_of resp
+        | None -> static_fallback static_handler request

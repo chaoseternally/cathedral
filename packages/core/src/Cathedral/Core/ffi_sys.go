@@ -4,7 +4,6 @@ import (
 	"errors"
 	"flick.app/flickrt"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,22 +74,7 @@ func (d *cathedralDaemon) projectRecord(id string) (projectRecord, error) {
 	return rec, nil
 }
 
-// handleProjectSubroutes is the remaining Go fallback: terminals need the
-// request Origin/headers, so only that action still lives here.
-func (d *cathedralDaemon) handleProjectSubroutes(w http.ResponseWriter, r *http.Request) {
-	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/projects/"), "/")
-	parts := strings.SplitN(rest, "/", 2)
-	id := parts[0]
-	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "project id is required"})
-		return
-	}
-	if len(parts) == 2 && parts[1] == "terminals" {
-		d.handleProjectTerminals(w, r, id)
-		return
-	}
-	writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-}
+// handleProjectSubroutes is gone: terminals are served by the Flick router now.
 
 // ffiLoadCrons is the FFI entry point for cron startup after the daemon
 // exists; the scheduler itself stays in this file.

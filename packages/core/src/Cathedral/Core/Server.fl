@@ -29,6 +29,7 @@ import Cathedral.Core.Api.Settings as SettingsApi
 import Cathedral.Core.Api.Skills as SkillsApi
 import Cathedral.Core.Api.Subagents as SubagentsApi
 import Cathedral.Core.Api.TerminalConfig as TerminalConfigApi
+import Cathedral.Core.Api.Terminals as TerminalsApi
 import Cathedral.Core.Api.Tools as ToolsApi
 import Cathedral.Core.Api.Workspace as WorkspaceApi
 import Cathedral.Core.Ffi as Ffi
@@ -107,6 +108,9 @@ let route_api daemon request segments =
     ProjectGitApi.handle_file daemon request project_id
   | ["", "api", "projects", project_id, "git", action] ->
     project_git_action daemon request project_id action
+  | ["", "api", "projects", project_id, "terminals"] ->
+    TerminalsApi.handle_project daemon request project_id
+  | ["", "api", "terminals", terminal_id] -> TerminalsApi.handle_item daemon request terminal_id
   | ["", "api", "approvals"] -> ApprovalsApi.handle_list daemon request
   | ["", "api", "approvals", approval_id] -> ApprovalsApi.handle_resolve daemon request approval_id
   | ["", "api", "tools", "run"] -> ToolsApi.handle daemon request

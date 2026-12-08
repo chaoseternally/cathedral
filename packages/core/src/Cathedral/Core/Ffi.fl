@@ -694,8 +694,7 @@ foreign effect codex_oauth_start from "./ffi_misc.go" "ffiCodexOAuthStart"
 model_catalog_json : Daemon -> Bool -> Bool ->{} ModelCatalogJson
 foreign effect model_catalog_json from "./ffi_misc.go" "ffiModelCatalogJSON"
 
-/// One entry point: the router returns `Some` for a migrated route and
-/// `None` to fall back to the legacy Go handler.
+/// One runtime WebSocket the `/ws` hub fans events out to.
 register_ws_socket : Daemon -> Http.WebSocket.WebSocket ->{} Unit
 foreign effect register_ws_socket from "./ffi_http_ws.go" "ffiRegisterWSocket"
 
@@ -704,6 +703,44 @@ foreign effect unregister_ws_socket from "./ffi_http_ws.go" "ffiUnregisterWSocke
 
 close_acp : Daemon ->{} Unit
 foreign effect close_acp from "./ffi_acp.go" "ffiCloseACP"
+
+/// One terminal's public metadata; `status` stays a plain string at the FFI
+/// boundary and is typed by the API layer.
+type alias TerminalInfoData = {
+  terminal_id : String
+  project_id : String
+  root : String
+  status : String
+  exit_code : Int
+  cols : Int
+  rows : Int
+  buffered_bytes : Int
+  created_at : String
+} deriving Schema
+
+start_terminal : Daemon -> String -> String ->{} Result String TerminalInfoData
+foreign effect start_terminal from "./ffi_pty.go" "ffiStartTerminal"
+
+list_terminals : Daemon -> String ->{} List TerminalInfoData
+foreign effect list_terminals from "./ffi_pty.go" "ffiListTerminals"
+
+terminal_exists : Daemon -> String ->{} Bool
+foreign effect terminal_exists from "./ffi_pty.go" "ffiTerminalExists"
+
+close_terminal : Daemon -> String ->{} Result String Unit
+foreign effect close_terminal from "./ffi_pty.go" "ffiCloseTerminal"
+
+register_terminal_ws : Daemon -> String -> Http.WebSocket.WebSocket ->{} Result String Unit
+foreign effect register_terminal_ws from "./ffi_pty.go" "ffiRegisterTerminalWS"
+
+unregister_terminal_ws : Daemon -> Http.WebSocket.WebSocket ->{} Unit
+foreign effect unregister_terminal_ws from "./ffi_pty.go" "ffiUnregisterTerminalWS"
+
+terminal_write : Daemon -> String -> List Int ->{} Unit
+foreign effect terminal_write from "./ffi_pty.go" "ffiTerminalWrite"
+
+terminal_resize : Daemon -> String -> Int -> Int ->{} Unit
+foreign effect terminal_resize from "./ffi_pty.go" "ffiTerminalResize"
 
 stop_terminals : Daemon ->{} Unit
 foreign effect stop_terminals from "./ffi_pty.go" "ffiStopTerminals"
