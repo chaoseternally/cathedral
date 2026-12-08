@@ -604,7 +604,7 @@ func (d *cathedralDaemon) grepWorkspace(ctx context.Context, wsRoot string, args
 	if mErr != nil {
 		return "", mErr
 	}
-	globPat := firstNonEmpty(args["glob"], args["pattern"], "**/*")
+	globPat := firstNonEmpty(args["glob"], "**/*")
 	maxHits := parsePositiveInt(args["max_results"], 200, 2000)
 
 	root := wsRoot
@@ -846,6 +846,107 @@ func (d *cathedralDaemon) runShellTool(ctx context.Context, sessionID, callID, w
 	return out, nil
 }
 
+type toolArgSpec struct {
+	required []string
+	optional []string
+	aliases  map[string]string
+}
+
+var builtInToolSpecs = map[string]toolArgSpec{
+	"read": {
+		required: []string{"path"},
+		optional: []string{"offset", "limit"},
+		aliases: map[string]string{
+			"file_path": "path",
+			"filePath":  "path",
+		},
+	},
+	"write": {
+		required: []string{"path", "content"},
+		aliases: map[string]string{
+			"file_path": "path",
+			"filePath":  "path",
+		},
+	},
+	"edit": {
+		required: []string{"path", "old", "new"},
+		optional: []string{"replace_all"},
+		aliases: map[string]string{
+			"file_path":  "path",
+			"filePath":   "path",
+			"old_string": "old",
+			"oldString":  "old",
+			"new_string": "new",
+			"newString":  "new",
+			"replaceAll": "replace_all",
+		},
+	},
+	"glob": {
+		required: []string{"pattern"},
+		aliases: map[string]string{
+			"file_path": "path",
+			"filePath":  "path",
+		},
+	},
+	"grep": {
+		required: []string{"query"},
+		optional: []string{"regex", "ignore_case", "glob", "path", "max_results"},
+		aliases: map[string]string{
+			"pattern":   "query",
+			"file_path": "path",
+			"filePath":  "path",
+		},
+	},
+}
+
+func formatExpectedParams(spec toolArgSpec) string {
+	if len(spec.optional) == 0 {
+		return fmt.Sprintf("expected: %s", strings.Join(spec.required, ", "))
+	}
+	return fmt.Sprintf("expected: %s, optional: %s", strings.Join(spec.required, ", "), strings.Join(spec.optional, ", "))
+}
+
+func normalizeToolArgs(tool string, raw map[string]string) (map[string]string, error) {
+	spec, ok := builtInToolSpecs[tool]
+	if !ok {
+		return raw, nil
+	}
+	norm := make(map[string]string, len(raw))
+	for k, v := range raw {
+		norm[k] = v
+	}
+	for alias, canonical := range spec.aliases {
+		val, hasAlias := norm[alias]
+		if !hasAlias {
+			continue
+		}
+		if cur, hasCanonical := norm[canonical]; !hasCanonical || cur == "" {
+			norm[canonical] = val
+		}
+		delete(norm, alias)
+	}
+
+	allowed := make(map[string]bool, len(spec.required)+len(spec.optional))
+	for _, k := range spec.required {
+		allowed[k] = true
+	}
+	for _, k := range spec.optional {
+		allowed[k] = true
+	}
+	for k := range norm {
+		if !allowed[k] {
+			return nil, fmt.Errorf("unknown parameter %q for tool %q (%s)", k, tool, formatExpectedParams(spec))
+		}
+	}
+	for _, k := range spec.required {
+		val, exists := norm[k]
+		if !exists || (k != "new" && k != "content" && strings.TrimSpace(val) == "") || (k == "old" && val == "") {
+			return nil, fmt.Errorf("missing required parameter %q (%s)", k, formatExpectedParams(spec))
+		}
+	}
+	return norm, nil
+}
+
 func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID, name string, args map[string]string, effect, detail string) (string, error) {
 	started := time.Now()
 	argsJSON := toolArgsJSON(args)
@@ -857,75 +958,87 @@ func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID,
 	var out string
 	var err error
 
+	execName := name
 	switch name {
-	case "read":
-		p, pErr := resolveSafePathIn(wsRoot, args["path"])
-		if pErr != nil {
-			err = pErr
+	case "read", "write", "edit", "glob", "grep":
+		normArgs, normErr := normalizeToolArgs(name, args)
+		if normErr != nil {
+			err = normErr
+			execName = ""
 		} else {
-			offset := parsePositiveInt(args["offset"], 1, 0)
-			limit := parsePositiveInt(args["limit"], 400, 2000)
-			out, err = readFileWindow(p, offset, limit)
+			args = normArgs
 		}
+	}
 
-	case "write":
-		p, pErr := resolveSafePathIn(wsRoot, args["path"])
-		if pErr != nil {
-			err = pErr
-		} else {
-			_, statErr := os.Stat(p)
-			existed := statErr == nil
-			_ = os.MkdirAll(filepath.Dir(p), 0o755)
-			content := args["content"]
-			if wErr := os.WriteFile(p, []byte(content), 0o644); wErr != nil {
-				err = wErr
+	switch execName {
+		case "read":
+			p, pErr := resolveSafePathIn(wsRoot, args["path"])
+			if pErr != nil {
+				err = pErr
 			} else {
-				verb := "created"
-				if existed {
-					verb = "overwrote"
-				}
-				lineCount := 0
-				if len(content) > 0 {
-					lineCount = strings.Count(strings.TrimSuffix(content, "\n"), "\n") + 1
-				}
-				out = fmt.Sprintf("%s %s (%d lines, %d bytes)", verb, args["path"], lineCount, len(content))
+				offset := parsePositiveInt(args["offset"], 1, 0)
+				limit := parsePositiveInt(args["limit"], 400, 2000)
+				out, err = readFileWindow(p, offset, limit)
 			}
-		}
 
-	case "edit":
-		p, pErr := resolveSafePathIn(wsRoot, args["path"])
-		if pErr != nil {
-			err = pErr
-		} else {
-			out, err = editFileSnippet(p, args["path"], args["old"], args["new"], parseBoolArg(args["replace_all"]))
-		}
+		case "write":
+			p, pErr := resolveSafePathIn(wsRoot, args["path"])
+			if pErr != nil {
+				err = pErr
+			} else {
+				_, statErr := os.Stat(p)
+				existed := statErr == nil
+				_ = os.MkdirAll(filepath.Dir(p), 0o755)
+				content := args["content"]
+				if wErr := os.WriteFile(p, []byte(content), 0o644); wErr != nil {
+					err = wErr
+				} else {
+					verb := "created"
+					if existed {
+						verb = "overwrote"
+					}
+					lineCount := 0
+					if len(content) > 0 {
+						lineCount = strings.Count(strings.TrimSuffix(content, "\n"), "\n") + 1
+					}
+					out = fmt.Sprintf("%s %s (%d lines, %d bytes)", verb, args["path"], lineCount, len(content))
+				}
+			}
 
-	case "glob":
-		pat := firstNonEmpty(args["pattern"], "**/*")
-		matches := []string{}
-		_ = filepath.WalkDir(wsRoot, func(path string, entry os.DirEntry, wErr error) error {
-			if wErr != nil {
-				return nil
+		case "edit":
+			p, pErr := resolveSafePathIn(wsRoot, args["path"])
+			if pErr != nil {
+				err = pErr
+			} else {
+				out, err = editFileSnippet(p, args["path"], args["old"], args["new"], parseBoolArg(args["replace_all"]))
 			}
-			n := entry.Name()
-			if entry.IsDir() && (n == ".git" || n == "node_modules" || n == ".flick" || n == "dist") {
-				return filepath.SkipDir
-			}
-			if !entry.IsDir() {
-				rel, _ := filepath.Rel(wsRoot, path)
-				if ok, _ := doublestar.PathMatch(pat, filepath.ToSlash(rel)); ok {
-					matches = append(matches, rel)
-					if len(matches) >= 200 {
-						return filepath.SkipAll
+
+		case "glob":
+			pat := args["pattern"]
+			matches := []string{}
+			_ = filepath.WalkDir(wsRoot, func(path string, entry os.DirEntry, wErr error) error {
+				if wErr != nil {
+					return nil
+				}
+				n := entry.Name()
+				if entry.IsDir() && (n == ".git" || n == "node_modules" || n == ".flick" || n == "dist") {
+					return filepath.SkipDir
+				}
+				if !entry.IsDir() {
+					rel, _ := filepath.Rel(wsRoot, path)
+					if ok, _ := doublestar.PathMatch(pat, filepath.ToSlash(rel)); ok {
+						matches = append(matches, rel)
+						if len(matches) >= 200 {
+							return filepath.SkipAll
+						}
 					}
 				}
-			}
-			return nil
-		})
-		out = strings.Join(matches, "\n")
+				return nil
+			})
+			out = strings.Join(matches, "\n")
 
-	case "grep":
-		out, err = d.grepWorkspace(ctx, wsRoot, args)
+		case "grep":
+			out, err = d.grepWorkspace(ctx, wsRoot, args)
 
 	case "shell":
 		out, err = d.runShellTool(ctx, sessionID, callID, wsRoot, args)
