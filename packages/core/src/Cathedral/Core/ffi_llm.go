@@ -181,6 +181,7 @@ type openAIChatMsg struct {
 	Name           string           `json:"name,omitempty"`
 	Reasoning      string           `json:"-"`
 	ReasoningField string           `json:"-"`
+	CacheControl   map[string]any   `json:"-"`
 }
 
 // MarshalJSON writes the reasoning field under the provider's catalog name
@@ -204,6 +205,9 @@ func (m openAIChatMsg) MarshalJSON() ([]byte, error) {
 			field = defaultReasoningField
 		}
 		payload[field] = m.Reasoning
+	}
+	if len(m.CacheControl) > 0 {
+		payload["cache_control"] = m.CacheControl
 	}
 	return json.Marshal(payload)
 }
@@ -559,6 +563,15 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 	for i := range msgs {
 		if msgs[i].Reasoning != "" && msgs[i].ReasoningField == "" {
 			msgs[i].ReasoningField = reasoningField
+		}
+	}
+	if provider == "opencode-go" && strings.Contains(strings.ToLower(model), "claude") && len(msgs) > 0 {
+		ephemeral := map[string]any{"type": "ephemeral"}
+		if msgs[0].Role == "system" {
+			msgs[0].CacheControl = ephemeral
+		}
+		if len(msgs) > 1 {
+			msgs[len(msgs)-1].CacheControl = ephemeral
 		}
 	}
 	for key, value := range thinkingBodyFor(provider, model, d.thinkingLevelFor(ctx, provider, model, thinking)) {
