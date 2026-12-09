@@ -1,0 +1,8 @@
+# Written by `flick install`; do not edit it by hand.
+version = 1
+
+[[backend]]
+id = "flick/go"
+version = "0.3.0"
+sha256 = "3a476644b79a4f2fb902483e31fcc5f86d9c1c6a3e51c7837c9745965bc70103"
+url = "https://github.com/bondiano/flick-lang/releases/download/backend-go-v0.3.0/component.wasm"
