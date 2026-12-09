@@ -407,6 +407,12 @@ type alias ContextInfo = {
   forecast_tokens : Int
   over_limit : Bool
   available_tokens : Int
+  /// Tokens of the skills attached to the pending turn (full `SKILL.md`).
+  skills_tokens : Int
+  /// Tokens of the resolved `@` references attached to the pending turn.
+  references_tokens : Int
+  /// Tokens of the text attachments attached to the pending turn.
+  text_attachments_tokens : Int
 } deriving Schema
 
 /// Read view of one project file; binary files carry no text content and

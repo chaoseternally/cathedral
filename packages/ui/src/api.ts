@@ -3,6 +3,7 @@ import type {
   AttachmentKind,
   BackgroundJob,
   CompactionConfig,
+  ContextEstimateRequest,
   ContextInfo,
   CronJob,
   FileView,
@@ -206,6 +207,17 @@ export const api = {
     const suffix = query.toString() ? '?' + query.toString() : '';
     return jsonFetch<ContextInfo>(`/api/sessions/${encodeURIComponent(sessionId)}/context${suffix}`);
   },
+  /**
+   * Forecasts the next turn including everything pending: skill bodies,
+   * resolved `@` references and text attachments (uploaded ids and draft
+   * byte lengths). The daemon resolves each addition exactly as a send
+   * would, so the meter cannot drift from the turn it predicts.
+   */
+  sessionContextEstimate: (sessionId: string, estimate: ContextEstimateRequest) =>
+    jsonFetch<ContextInfo>(`/api/sessions/${encodeURIComponent(sessionId)}/context/estimate`, {
+      method: 'POST',
+      body: JSON.stringify(estimate),
+    }),
   compactionConfig: () => jsonFetch<CompactionConfig>('/api/context/config'),
   saveCompactionConfig: (cfg: {
     limit_tokens: number;

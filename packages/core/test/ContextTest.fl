@@ -82,6 +82,28 @@ suite "Cathedral.Core.Context" {
     expect (two - one) |> to.equal (Context.estimate_text_tokens large.content + 8)
   }
 
+  test "an empty reference block costs no tokens and a missing file block still counts" {
+    let missing : Contract.ReferenceSnapshot = {
+      reference_kind = Contract.File
+      target = "gone.txt"
+      status = Contract.RefMissing
+      bytes = 43
+      content = "<file path=\"gone.txt\" status=\"missing\"/>"
+    }
+    let empty : Contract.ReferenceSnapshot = {
+      reference_kind = Contract.File
+      target = "empty.txt"
+      status = Contract.RefOk
+      bytes = 0
+      content = ""
+    }
+    expect (Context.references_tokens [empty]) |> to.equal 0
+    expect (Context.references_tokens [missing])
+    |> to.equal (Context.estimate_text_tokens missing.content + 8)
+    expect (Context.references_tokens [missing, empty])
+    |> to.equal (Context.estimate_text_tokens missing.content + 8)
+  }
+
   test "skills are appended after the base prompt as one active_skills section" {
     let skill : Contract.SkillSnapshot = {
       name = "plan"

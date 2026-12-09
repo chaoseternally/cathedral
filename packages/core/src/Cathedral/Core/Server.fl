@@ -53,10 +53,10 @@ let handle_http daemon request =
     AttachmentsApi.handle_collection daemon request session_id
   | ["", "api", "sessions", session_id, "attachments", attachment_id] ->
     AttachmentsApi.handle_item daemon request session_id attachment_id ""
-  | ["", "api", "sessions", session_id, "attachments", attachment_id, "thumbnail"] ->
-    AttachmentsApi.handle_item daemon request session_id attachment_id "thumbnail"
-  | ["", "api", "sessions", session_id, "attachments", attachment_id, "text"] ->
-    AttachmentsApi.handle_item daemon request session_id attachment_id "text"
+  | ["", "api", "sessions", session_id, "attachments", attachment_id, area] ->
+    attachments_item daemon request session_id attachment_id area
+  | ["", "api", "sessions", session_id, "context", "estimate"] ->
+    SessionContextApi.handle_context_estimate daemon request session_id
   | ["", "api", "sessions", session_id, action] -> sessions_action daemon request session_id action
   | segments ->
     match PluginsApi.asset_target segments with
@@ -65,6 +65,21 @@ let handle_http daemon request =
       match PluginsApi.api_target segments with
       | Some target -> PluginsApi.handle_api daemon request target
       | None -> route_api daemon request segments
+
+/// One attachment sub-resource (`thumbnail` or `text`); anything else is not
+/// a route this daemon serves.
+attachments_item :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->
+  String ->
+  String ->{Db.Db}
+  Option Contract.HttpResponse
+let attachments_item daemon request session_id attachment_id area =
+  match area with
+  | "thumbnail" -> AttachmentsApi.handle_item daemon request session_id attachment_id "thumbnail"
+  | "text" -> AttachmentsApi.handle_item daemon request session_id attachment_id "text"
+  | _ -> None
 
 sessions_action :
   Ffi.Daemon ->

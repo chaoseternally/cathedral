@@ -1,8 +1,10 @@
-/// /api/sessions/:id/context and /compact. The router supplies the session
-/// id; the Context Inspector arithmetic is Cathedral.Core.Context.
+/// /api/sessions/:id/context (and its /estimate POST), /references and
+/// /compact. The router supplies the session id; the Context Inspector
+/// arithmetic is Cathedral.Core.Context.
 module Cathedral.Core.Api.SessionContext exposing (
   handle_compact,
   handle_context,
+  handle_context_estimate,
   handle_references,
 )
 
@@ -10,12 +12,15 @@ import Host
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.Context as ContextApi
+import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Context as Context
 import Cathedral.Core.ContextResolver as ContextResolver
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.HooksRuntime as HookRuntime
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Skills as Skills
+import Cathedral.Core.Storage.Attachments as AttachmentStore
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.PluginSessionPorts as PluginSessionPorts
 import Cathedral.Core.SessionTree as SessionTree
@@ -105,6 +110,82 @@ let compact_request_json =
       model = optional_field "model" String.json
     })
 
+/// Everything the pending turn adds on top of the stored history: the draft
+/// text, the full bodies of the attached skills, the resolved `@` references
+/// and the text attachments (uploaded rows and not-yet-uploaded draft bytes).
+type alias PendingForecast = {
+  provider : String
+  model : String
+  draft : String
+  skills : List Contract.SkillSnapshot
+  references : List Contract.ReferenceSnapshot
+  text_attachments : List Context.ContextAttachment
+}
+
+/// The shared forecast: stored history (including each turn's persisted
+/// skills and references) plus the pending additions, against the budget of
+/// the requested or session provider/model.
+forecast_response :
+  Ffi.Daemon ->
+  String ->
+  PendingForecast ->{Db.Db, Db.SecretBox, Host.Environment}
+  Option Contract.HttpResponse
+let forecast_response daemon session_id pending =
+  match Ffi.session_context_data daemon session_id with
+  | Err message -> Http.error_response (session_status message) message
+  | Ok data ->
+    let (target_provider, target_model) = target data pending.provider pending.model
+    let config = ContextApi.load_config daemon
+    let model_limit = Ffi.model_context_limit daemon target_provider target_model
+    let chain = Context.active_chain data.active_head_id data.messages
+    let view = Context.compaction_view chain data.compactions
+    let messages =
+      match Ffi.session_messages daemon session_id with
+      | Err _ -> []
+      | Ok all ->
+        SessionTree.active_branch all data.active_head_id
+        |> List.drop view.count
+    let build_request = {
+      session_id = session_id
+      provider = target_provider
+      model = target_model
+      system_prompt = data.system_prompt
+      summary = view.summary
+      messages = messages
+    }
+    let built = PluginSessionPorts.build_context daemon build_request
+    let extra_blocks =
+      match built with
+      | Ok resolved -> resolved.extra_blocks
+      | Err _ -> []
+    let assembled =
+      match built with
+      | Ok resolved ->
+        if resolved.plugin_applied then
+          Some {
+            system_prompt = resolved.system_prompt
+            messages = List.map context_message resolved.messages
+          }
+        else
+          None
+      | Err _ -> None
+    let snapshot =
+      Context.snapshot
+        ({
+          data = data
+          config = config
+          model_limit = model_limit
+          provider = target_provider
+          model = target_model
+          draft = pending.draft
+          extra_blocks = extra_blocks
+          assembled = assembled
+          skills = pending.skills
+          references = pending.references
+          text_attachments = pending.text_attachments
+        })
+    Http.json_response 200 Context.ContextSnapshot.schema snapshot
+
 handle_context :
   Ffi.Daemon ->
   Contract.HttpRequest ->
@@ -113,63 +194,197 @@ handle_context :
 let handle_context daemon request session_id =
   match request.method with
   | "GET" ->
-    match Ffi.session_context_data daemon session_id with
-    | Err message -> Http.error_response (session_status message) message
-    | Ok data ->
-      let params = Http.pairs request.query_pairs
-      let provider = String.trim (Option.with_default "" (Http.param "provider" params))
-      let model = String.trim (Option.with_default "" (Http.param "model" params))
-      let draft = Option.with_default "" (Http.param "draft" params)
-      let (target_provider, target_model) = target data provider model
-      let config = ContextApi.load_config daemon
-      let model_limit = Ffi.model_context_limit daemon target_provider target_model
-      let chain = Context.active_chain data.active_head_id data.messages
-      let view = Context.compaction_view chain data.compactions
-      let messages =
-        match Ffi.session_messages daemon session_id with
-        | Err _ -> []
-        | Ok all ->
-          SessionTree.active_branch all data.active_head_id
-          |> List.drop view.count
-      let build_request = {
-        session_id = session_id
-        provider = target_provider
-        model = target_model
-        system_prompt = data.system_prompt
-        summary = view.summary
-        messages = messages
-      }
-      let built = PluginSessionPorts.build_context daemon build_request
-      let extra_blocks =
-        match built with
-        | Ok resolved -> resolved.extra_blocks
-        | Err _ -> []
-      let assembled =
-        match built with
-        | Ok resolved ->
-          if resolved.plugin_applied then
-            Some {
-              system_prompt = resolved.system_prompt
-              messages = List.map context_message resolved.messages
-            }
-          else
-            None
-        | Err _ -> None
-      let snapshot =
-        Context.snapshot
-          ({
-            data = data
-            config = config
-            model_limit = model_limit
-            provider = target_provider
-            model = target_model
-            draft = draft
-            extra_blocks = extra_blocks
-            assembled = assembled
-            // Pending skills are turn state: only POST /messages forecasts them.
-            skills = []
-          })
-      Http.json_response 200 Context.ContextSnapshot.schema snapshot
+    let params = Http.pairs request.query_pairs
+    let provider = String.trim (Option.with_default "" (Http.param "provider" params))
+    let model = String.trim (Option.with_default "" (Http.param "model" params))
+    let draft = Option.with_default "" (Http.param "draft" params)
+    forecast_response
+      daemon
+      session_id
+      ({
+        provider = provider
+        model = model
+        draft = draft
+        skills = []
+        references = []
+        text_attachments = []
+      })
+  | _ -> Http.method_not_allowed
+
+/// One not-yet-uploaded text draft as the composer measures it: its UTF-8
+/// byte length (or, for API callers that carry the paste itself, its body).
+type alias EstimateTextAttachment = { bytes : Option Int; content : Option String }
+  deriving Schema
+
+estimate_text_json : PureCodec Json EstimateTextAttachment
+let estimate_text_json =
+  ignore_extra_fields
+    (codec EstimateTextAttachment.schema {
+      bytes = optional_field "bytes" Int.json
+      content = optional_field "content" String.json
+    })
+
+/// POST /api/sessions/:id/context/estimate body. Every field is optional:
+/// an absent field is an empty pending addition, so `{}` forecasts exactly
+/// what the GET variant forecasts.
+type alias EstimateRequest = {
+  provider : Option String
+  model : Option String
+  draft : Option String
+  skills : Option (List String)
+  references : Option (List Contract.ContextRefInput)
+  refs : Option (List Contract.ContextRefInput)
+  text_attachment_ids : Option (List String)
+  text_attachments : Option (List EstimateTextAttachment)
+} deriving Schema
+
+estimate_request_json : PureCodec Json EstimateRequest
+let estimate_request_json =
+  ignore_extra_fields
+    (codec EstimateRequest.schema {
+      provider = optional_field "provider" String.json
+      model = optional_field "model" String.json
+      draft = optional_field "draft" String.json
+      skills = optional_field "skills" (Codec.list String.json)
+      references = optional_field "references" (Codec.list ref_input_json)
+      refs = optional_field "refs" (Codec.list ref_input_json)
+      text_attachment_ids = optional_field "text_attachment_ids" (Codec.list String.json)
+      text_attachments = optional_field "text_attachments" (Codec.list estimate_text_json)
+    })
+
+unique_ids : List String -> List String
+let unique_ids ids =
+  List.fold_left
+    (fun acc id ->
+      let value = String.trim id
+      if value == "" || List.contains value acc then acc else List.append acc [value]
+    )
+    []
+    ids
+
+context_attachment_of : Contract.Attachment -> Context.ContextAttachment
+let context_attachment_of item = {
+  mime = item.mime
+  width = item.width
+  height = item.height
+  size = item.size
+  attachment_kind = item.attachment_kind
+}
+
+/// Already-uploaded text attachments of this session, in request order and
+/// deduplicated. An id from another session (or a missing row) is a 404,
+/// exactly like an attachment send; image rows named here are not text
+/// attachments and contribute nothing.
+load_text_rows :
+  String ->
+  List String ->
+  List Context.ContextAttachment ->{Db.Db}
+  Result String (List Context.ContextAttachment)
+let rec load_text_rows session_id ids acc =
+  match List.head ids with
+  | None -> Ok acc
+  | Some id ->
+    match AttachmentStore.get id with
+    | Err message -> Err message
+    | Ok None -> Err "not_found: attachment not found"
+    | Ok (Some row) ->
+      if row.attachment.session_id != session_id then
+        Err "not_found: attachment not found"
+      else if row.attachment.attachment_kind == Contract.Text then
+        load_text_rows
+          session_id
+          (List.drop 1 ids)
+          (List.append acc [context_attachment_of row.attachment])
+      else
+        load_text_rows session_id (List.drop 1 ids) acc
+
+load_text_attachments :
+  String -> List String ->{Db.Db} Result String (List Context.ContextAttachment)
+let load_text_attachments session_id ids = load_text_rows session_id (unique_ids ids) []
+
+/// One not-yet-uploaded draft: the composer already counted its bytes, so an
+/// explicit `bytes` wins; a body sent instead is measured in UTF-8 bytes.
+draft_text_attachment : EstimateTextAttachment -> Context.ContextAttachment
+let draft_text_attachment draft =
+  let size =
+    match draft.bytes with
+    | Some bytes -> Int.max 0 bytes
+    | None -> Http.byte_length (Option.with_default "" draft.content)
+  ({
+    mime = Attachments.text_mime
+    width = 0
+    height = 0
+    size = size
+    attachment_kind = Contract.Text
+  })
+
+/// Resolves every pending addition of one estimate request. Skills come
+/// back as full bodies, references as resolved blocks, and text attachments
+/// as uploaded rows followed by not-yet-uploaded draft bytes. The first
+/// failure (a deleted skill, a bad reference kind, an unknown attachment)
+/// stops the whole estimate, so a forecast never silently drops a chip.
+make_pending :
+  EstimateRequest ->
+  List Contract.SkillSnapshot ->
+  List Contract.ReferenceSnapshot ->
+  List Context.ContextAttachment ->
+  PendingForecast
+let make_pending body skills references uploaded =
+  let drafts = List.map draft_text_attachment (Option.with_default [] body.text_attachments)
+  ({
+    provider = String.trim (Option.with_default "" body.provider)
+    model = String.trim (Option.with_default "" body.model)
+    draft = Option.with_default "" body.draft
+    skills = skills
+    references = references
+    text_attachments = List.append uploaded drafts
+  })
+
+resolve_refs_and_texts :
+  Ffi.Daemon ->
+  Ffi.SessionData ->
+  EstimateRequest ->
+  List Contract.SkillSnapshot ->{Db.Db}
+  Result String PendingForecast
+let resolve_refs_and_texts daemon session body skills =
+  let root =
+    if String.trim session.workspace == "" then Ffi.workspace_dir daemon else session.workspace
+  let inputs =
+    List.append (Option.with_default [] body.references) (Option.with_default [] body.refs)
+  let uploaded_result =
+    load_text_attachments session.id (Option.with_default [] body.text_attachment_ids)
+  do {
+    references <- ContextResolver.resolve daemon root inputs
+    uploaded <- uploaded_result
+    Ok (make_pending body skills references uploaded)
+  }
+
+resolve_pending :
+  Ffi.Daemon -> Ffi.SessionData -> EstimateRequest ->{Db.Db} Result String PendingForecast
+let resolve_pending daemon session body =
+  match Skills.resolve daemon (Option.with_default [] body.skills) with
+  | Err message -> Err message
+  | Ok skills -> resolve_refs_and_texts daemon session body skills
+
+/// POST /api/sessions/:id/context/estimate forecasts the next turn without
+/// starting one.
+handle_context_estimate :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Db.SecretBox, Host.Environment}
+  Option Contract.HttpResponse
+let handle_context_estimate daemon request session_id =
+  match request.method with
+  | "POST" ->
+    match Http.decode_codec estimate_request_json request.body with
+    | None -> Http.error_response 400 "invalid json"
+    | Some body ->
+      match Ffi.get_session daemon session_id with
+      | Err _ -> Http.error_response 404 "session not found"
+      | Ok session ->
+        match resolve_pending daemon session body with
+        | Err message -> Http.ffi_error message
+        | Ok pending -> forecast_response daemon session_id pending
   | _ -> Http.method_not_allowed
 
 context_message : Ffi.MessageData -> Context.ContextMessage
@@ -179,6 +394,7 @@ let context_message message = {
   author = message.author
   content = message.content
   model = message.model
+  context = message.context
   tool_calls =
     List.map (fun call -> ({ arguments = call.arguments; output = call.output })) message.tool_calls
   attachments =

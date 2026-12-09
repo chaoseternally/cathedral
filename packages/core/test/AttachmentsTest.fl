@@ -154,6 +154,7 @@ suite "Cathedral.Core.Attachments" {
           attachment_kind = Contract.Image
         }),
       ]
+      context = None
     }
     expect (Context.message_tokens message) |> to.equal (8 + 85 + 170 * 4 * 2)
   }
@@ -185,6 +186,7 @@ suite "Cathedral.Core.Attachments" {
           attachment_kind = Contract.Text
         }),
       ]
+      context = None
     }
     expect (Attachments.text_tokens 20000) |> to.equal 5001
     expect (Attachments.text_tokens 0) |> to.equal 0

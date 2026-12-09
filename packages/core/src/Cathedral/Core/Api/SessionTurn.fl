@@ -156,6 +156,11 @@ type alias PrepInput = {
   config : Context.ContextConfig
   /// Snapshotted skills of this turn, counted before the provider is called.
   skills : List Contract.SkillSnapshot
+  /// Resolved `@` references of this turn; the over-limit and auto-compact
+  /// decisions below must see them or a huge file could slip past the budget.
+  references : List Contract.ReferenceSnapshot
+  /// Text attachments of this turn (uploaded rows), measured by stored size.
+  text_attachments : List Context.ContextAttachment
 }
 
 type alias TurnEnv = {
@@ -205,6 +210,8 @@ let snapshot_of input draft =
           extra_blocks = []
           assembled = None
           skills = input.skills
+          references = input.references
+          text_attachments = input.text_attachments
         }))
 
 over_limit : Context.ContextSnapshot -> Bool
@@ -692,6 +699,23 @@ type alias StartPayload = {
   references : List Contract.ReferenceSnapshot
 }
 
+/// The uploaded text attachments of the pending turn in the shape the
+/// forecast measures. Image rows are not text: they travel as vision parts
+/// and keep their existing (unforecast) handling.
+pending_text_attachments : List Contract.Attachment -> List Context.ContextAttachment
+let pending_text_attachments attachments =
+  List.map
+    (fun item ->
+      ({
+        mime = item.mime
+        width = item.width
+        height = item.height
+        size = item.size
+        attachment_kind = item.attachment_kind
+      })
+    )
+    (List.filter (_.attachment_kind == Contract.Text) attachments)
+
 continue_start :
   Ffi.Daemon ->
   Ffi.SessionData ->
@@ -711,6 +735,8 @@ let continue_start daemon session info payload =
       parent_id = payload.parent_id
       config = ContextApi.load_config daemon
       skills = payload.skills
+      references = payload.references
+      text_attachments = pending_text_attachments payload.attachments
     })
   let thinking = AgentRun.thinking_for session info
   match prepare prep_input with

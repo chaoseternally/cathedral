@@ -66,6 +66,7 @@ const {
   removeTextDraft,
   addSkillDraft,
   removeSkillDraft,
+  setReferenceDrafts,
   streamingBySession,
   sessions,
   availableModels,
@@ -445,6 +446,18 @@ function resizeInput() {
 }
 
 watch(draft, () => nextTick(resizeInput));
+
+/**
+ * The token meter must price the resolved `@` blocks, not just the typed
+ * draft: mirror every change of the extracted references (adding, removing
+ * or the catalog resolving a token) into the session store, which re-runs
+ * the debounced forecast with them.
+ */
+watch(
+  payloads,
+  (next) => setReferenceDrafts(props.sessionId, next),
+  { deep: true },
+);
 watch(
   () => props.sessionId,
   () => {

@@ -319,6 +319,10 @@ type alias ContextMessage = {
   model : String
   tool_calls : List ContextToolCall
   attachments : List ContextAttachment
+  /// The structured context the turn was sent with (snapshotted skills and
+  /// resolved `@` references). It travels with the message to the provider,
+  /// so the forecast counts it exactly like the provider receives it.
+  context : Option Contract.MessageContextSnapshot
 }
 
 /// OpenAI vision approximation: ~85 tokens + 170 per 512px tile. Unknown
@@ -410,6 +414,7 @@ let message_tokens message =
       + 8
       + calls
       + images
+      + context_tokens message.context
 
 history_tokens : List ContextMessage -> Int
 let history_tokens history = List.sum (List.map message_tokens history)
@@ -471,6 +476,29 @@ let skills_tokens skills =
   else
     List.sum (List.map (estimate_text_tokens _.content + 8) skills)
 
+/// Tokens of one resolved `@` reference block plus its framing. An empty
+/// block costs nothing: it never reaches a provider.
+reference_tokens : Contract.ReferenceSnapshot -> Int
+let reference_tokens reference =
+  if String.trim reference.content == "" then 0 else estimate_text_tokens reference.content + 8
+
+/// Tokens of every resolved `@` reference of a turn.
+references_tokens : List Contract.ReferenceSnapshot -> Int
+let references_tokens references = List.sum (List.map reference_tokens references)
+
+/// Tokens of the structured context one stored turn carries: its snapshotted
+/// skills and resolved references. Both are replayed to the provider verbatim
+/// in later turns, so the history forecast has to count them here.
+context_tokens : Option Contract.MessageContextSnapshot -> Int
+let context_tokens snapshot =
+  skills_tokens (Contract.skills_of snapshot) + references_tokens (Contract.references_of snapshot)
+
+/// Tokens of the text attachments attached to the pending turn but not yet
+/// part of any stored message: already-uploaded rows and not-yet-uploaded
+/// draft bytes alike. They are measured like stored text attachments.
+text_attachments_tokens : List ContextAttachment -> Int
+let text_attachments_tokens attachments = List.sum (List.map attachment_tokens attachments)
+
 /// Appends the skill section to a base prompt, separated by one blank line.
 prompt_with_skills : String -> List Contract.SkillSnapshot -> String
 let prompt_with_skills base skills =
@@ -493,6 +521,12 @@ type alias SnapshotInput = {
   assembled : Option AssembledContext
   /// Skills attached to the pending turn; counted in the forecast before send.
   skills : List Contract.SkillSnapshot
+  /// Resolved `@` references attached to the pending turn.
+  references : List Contract.ReferenceSnapshot
+  /// Text attachments attached to the pending turn: already-uploaded rows
+  /// (measured by their stored size) and not-yet-uploaded drafts (measured
+  /// by their byte length).
+  text_attachments : List ContextAttachment
 }
 
 type alias ContextSnapshot = {
@@ -529,6 +563,10 @@ type alias ContextSnapshot = {
   extra_blocks_tokens : Int
   /// Tokens of the skills attached to the pending turn.
   skills_tokens : Int
+  /// Tokens of the resolved `@` references attached to the pending turn.
+  references_tokens : Int
+  /// Tokens of the text attachments attached to the pending turn.
+  text_attachments_tokens : Int
 } deriving Schema
 
 resolve_limit : ContextConfig -> Int -> (Int, String)
@@ -540,13 +578,18 @@ let resolve_limit config model_limit =
 node_count_of : String -> List ContextMessage -> Int
 let node_count_of summary tail = List.length tail + (if String.trim summary == "" then 0 else 1)
 
+/// The next request's size: the larger of the measured last request and the
+/// estimated base, plus everything the pending turn adds on top of the stored
+/// history (draft text, skills, references and text attachments). Pending
+/// additions are never folded into the measured number they are added to, so
+/// they cannot be hidden by it.
 forecast_of : Bool -> Int -> Int -> Int -> Int
-let forecast_of is_acp measured estimated draft =
+let forecast_of is_acp measured estimated pending =
   if is_acp then
-    if measured > 0 then measured + draft else estimated + draft
+    if measured > 0 then measured + pending else estimated + pending
   else
     let base = if measured > estimated then measured else estimated
-    base + draft
+    base + pending
 
 available_of : Int -> Int -> Int
 let available_of limit forecast = if limit - forecast < 0 then 0 else limit - forecast
@@ -583,12 +626,16 @@ let snapshot input =
   let history = history_tokens parts.tail
   let blocks = extra_blocks_tokens input.extra_blocks
   let skills = skills_tokens input.skills
-  let estimated = system + 480 + summary + history + blocks + skills + input.config.reserve
+  let references = references_tokens input.references
+  let text_attachments = text_attachments_tokens input.text_attachments
+  let base = system + 480 + summary + history + blocks + input.config.reserve
+  let estimated = base + skills
   let measured = data.usage.input_tokens + data.usage.output_tokens
   let (limit, limit_source) = resolve_limit input.config input.model_limit
   let is_acp = Contract.is_acp_provider input.provider
   let draft_tokens = estimate_text_tokens (truncate_for_model model_message_limit input.draft)
-  let forecast = forecast_of is_acp measured estimated draft_tokens
+  let pending = skills + draft_tokens + references + text_attachments
+  let forecast = forecast_of is_acp measured base pending
   ({
     session_id = data.session_id
     active_head_id = data.active_head_id
@@ -623,4 +670,6 @@ let snapshot input =
     extra_blocks = input.extra_blocks
     extra_blocks_tokens = blocks
     skills_tokens = skills
+    references_tokens = references
+    text_attachments_tokens = text_attachments
   })

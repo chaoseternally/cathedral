@@ -17,6 +17,11 @@ const extraBlocks = computed(() => {
 const extraBlocksTokens = computed(() =>
   typeof context.value?.extra_blocks_tokens === 'number' ? context.value.extra_blocks_tokens : 0,
 );
+const pendingTokens = computed(() => ({
+  skills: context.value?.skills_tokens || 0,
+  references: context.value?.references_tokens || 0,
+  texts: context.value?.text_attachments_tokens || 0,
+}));
 
 const used = computed(() => {
   const ctx = context.value;
@@ -134,6 +139,18 @@ function fmt(n: number | undefined): string {
       <tr>
         <td>System + SKILL.md</td>
         <td>{{ fmt(context?.system_tokens) }} tok</td>
+      </tr>
+      <tr v-if="pendingTokens.skills">
+        <td>Черновик: скиллы (полный SKILL.md)</td>
+        <td>{{ fmt(pendingTokens.skills) }} tok</td>
+      </tr>
+      <tr v-if="pendingTokens.references">
+        <td>Черновик: ссылки @ (файлы, папки, сессии)</td>
+        <td>{{ fmt(pendingTokens.references) }} tok</td>
+      </tr>
+      <tr v-if="pendingTokens.texts">
+        <td>Черновик: текстовые вложения</td>
+        <td>{{ fmt(pendingTokens.texts) }} tok</td>
       </tr>
       <tr>
         <td>Tools + MCP schemas</td>

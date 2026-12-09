@@ -1401,6 +1401,11 @@ func estimateAttachmentTokens(item attachmentRecord) int {
 	return estimateImageTokens(item.Width, item.Height)
 }
 
+// estimateMessageTokens mirrors Context.message_tokens: the stored turn's
+// snapshotted skills and resolved `@` references are replayed to the provider
+// verbatim on later turns, so they count here exactly like their text does.
+// Without them the auto-compaction forecast would under-read every turn that
+// used skills or references.
 func estimateMessageTokens(m messageRecord) int {
 	total := estimateTextTokens(truncateForModel(m.Content, modelMessageLimit)) + 8
 	for _, tc := range m.ToolCalls {
@@ -1408,6 +1413,16 @@ func estimateMessageTokens(m messageRecord) int {
 	}
 	for _, item := range m.Attachments {
 		total += estimateAttachmentTokens(item)
+	}
+	if m.Context != nil {
+		for _, skill := range m.Context.Skills {
+			total += estimateTextTokens(skill.Content) + 8
+		}
+		for _, ref := range m.Context.References {
+			if strings.TrimSpace(ref.Content) != "" {
+				total += estimateTextTokens(ref.Content) + 8
+			}
+		}
 	}
 	return total
 }
@@ -2305,8 +2320,8 @@ func ffiSessionContextData(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value
 			))
 		}
 		messages = append(messages, flatRecord(
-			[]string{"message_id", "parent_id", "author", "content", "model", "tool_calls", "attachments"},
-			[]flickrt.Value{message.ID, message.ParentID, message.Author, message.Content, message.Model, calls, attachments},
+			[]string{"message_id", "parent_id", "author", "content", "model", "tool_calls", "attachments", "context"},
+			[]flickrt.Value{message.ID, message.ParentID, message.Author, message.Content, message.Model, calls, attachments, messageContextValue(message.Context)},
 		))
 	}
 	compactRecords := make([]flickrt.Value, 0, len(compactions))

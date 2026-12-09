@@ -71,6 +71,9 @@ node tests/smoke/skills.mjs "$BIN"
 echo "Verifying @ file/dir/session references, provider delivery and security..."
 node tests/smoke/references.mjs "$BIN"
 
+echo "Verifying unified context forecast (pending skills, @ refs, text attachments, over-limit, auto-compact)..."
+node tests/smoke/context-forecast.mjs "$BIN"
+
 echo "Verifying chat model selection, thinking and context forecast..."
 node tests/smoke/chat-model.mjs "$HOST" "$BIN"
 

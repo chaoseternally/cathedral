@@ -13,6 +13,7 @@ import type { ApprovalEntry } from '../approvals';
 import { api } from '../api';
 import { insertMessageByParent } from '../chatTimeline';
 import { attachSkill, detachSkill } from '../composerSkills';
+import { buildContextEstimate, sameReferencePayloads } from '../contextForecast';
 import { errorMessage } from '../lib/errors';
 import type { TabItem } from '../layout';
 import { TEXT_ATTACHMENT_KIND } from '../textAttachments';
@@ -51,6 +52,12 @@ export function useSessions(deps: SessionsDeps) {
   const textDrafts = shallowRef<Record<string, TextDraft[]>>({});
   /** Skill names attached to the next turn of each session, in pick order. */
   const skillDrafts = shallowRef<Record<string, string[]>>({});
+  /**
+   * `@` reference payloads of the next turn, mirrored from the composer
+   * (which derives them from the draft text). The forecast reads them here;
+   * the composer owns the text they were extracted from.
+   */
+  const referenceDrafts = shallowRef<Record<string, ContextRefPayload[]>>({});
   const uploadProgress = ref<Record<string, UploadProgress>>({});
   const streamingBySession = shallowRef<Record<string, StreamState>>({});
   const contextBySession = shallowRef<Record<string, ContextInfo>>({});
@@ -121,6 +128,7 @@ export function useSessions(deps: SessionsDeps) {
     const imagesNext = { ...imageDrafts.value };
     const textsNext = { ...textDrafts.value };
     const skillsNext = { ...skillDrafts.value };
+    const referencesNext = { ...referenceDrafts.value };
     const progressNext = { ...uploadProgress.value };
     for (const draft of imagesNext[sessionId] || []) URL.revokeObjectURL(draft.previewUrl);
     delete messages[sessionId];
@@ -130,6 +138,7 @@ export function useSessions(deps: SessionsDeps) {
     delete imagesNext[sessionId];
     delete textsNext[sessionId];
     delete skillsNext[sessionId];
+    delete referencesNext[sessionId];
     delete progressNext[sessionId];
     messagesBySession.value = messages;
     streamingBySession.value = streams;
@@ -138,6 +147,7 @@ export function useSessions(deps: SessionsDeps) {
     imageDrafts.value = imagesNext;
     textDrafts.value = textsNext;
     skillDrafts.value = skillsNext;
+    referenceDrafts.value = referencesNext;
     uploadProgress.value = progressNext;
     contextRequests.delete(sessionId);
     window.clearTimeout(forecastTimers.get(sessionId));
@@ -187,7 +197,21 @@ export function useSessions(deps: SessionsDeps) {
     const request = Symbol();
     contextRequests.set(sessionId, request);
     try {
-      const ctx = await api.sessionContext(sessionId, provider, model, draft);
+      // The forecast must price the whole pending turn, not just the typed
+      // text: attached skills, resolved `@` references and text attachments
+      // (uploaded ids and not-yet-uploaded draft bytes) all travel with the
+      // send, so all of them are sent to the estimate endpoint here.
+      const ctx = await api.sessionContextEstimate(
+        sessionId,
+        buildContextEstimate({
+          provider,
+          model,
+          draft,
+          skills: skillDrafts.value[sessionId] || [],
+          references: referenceDrafts.value[sessionId] || [],
+          textDrafts: textDrafts.value[sessionId] || [],
+        }),
+      );
       if (contextRequests.get(sessionId) === request) {
         contextBySession.value = { ...contextBySession.value, [sessionId]: ctx };
       }
@@ -248,6 +272,7 @@ export function useSessions(deps: SessionsDeps) {
 
   function setTextDrafts(sessionId: string, items: TextDraft[]) {
     textDrafts.value = { ...textDrafts.value, [sessionId]: items };
+    scheduleForecast(sessionId);
   }
 
   function addTextDraft(sessionId: string, item: TextDraft) {
@@ -282,6 +307,23 @@ export function useSessions(deps: SessionsDeps) {
 
   function setSkillDrafts(sessionId: string, names: string[]) {
     skillDrafts.value = { ...skillDrafts.value, [sessionId]: names };
+    scheduleForecast(sessionId);
+  }
+
+  /**
+   * Mirrors the composer's `@` payloads for the forecast. The composer
+   * pushes on every change of the extracted mentions (including the first
+   * catalog load that makes a draft token resolvable); an unchanged list is
+   * a no-op so ordinary typing does not re-price the same references.
+   */
+  function setReferenceDrafts(sessionId: string, references: readonly ContextRefPayload[]) {
+    const current = referenceDrafts.value[sessionId] || [];
+    if (sameReferencePayloads(current, references)) return;
+    referenceDrafts.value = {
+      ...referenceDrafts.value,
+      [sessionId]: references.map((ref) => ({ kind: ref.kind, target: ref.target })),
+    };
+    scheduleForecast(sessionId);
   }
 
   /** Attaches one skill to the next turn; a repeated pick is a no-op. */
@@ -699,6 +741,8 @@ export function useSessions(deps: SessionsDeps) {
     addSkillDraft,
     removeSkillDraft,
     clearSkillDrafts,
+    referenceDrafts,
+    setReferenceDrafts,
     uploadProgress,
     streamingBySession,
     contextBySession,

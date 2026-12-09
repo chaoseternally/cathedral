@@ -345,6 +345,28 @@ export interface ContextInfo {
   /** Injected by the context_builder ports; absent on older daemons. */
   extra_blocks?: PluginContextBlock[];
   extra_blocks_tokens?: number;
+  /** Tokens of the skills attached to the pending turn (full `SKILL.md`). */
+  skills_tokens?: number;
+  /** Tokens of the resolved `@` references attached to the pending turn. */
+  references_tokens?: number;
+  /** Tokens of the text attachments attached to the pending turn. */
+  text_attachments_tokens?: number;
+}
+
+/**
+ * The pending turn as the composer forecasts it before sending. Every field
+ * is optional: an absent one forecasts as empty. Uploaded text attachments
+ * travel by id; drafts that were never uploaded travel by byte length, so
+ * forecasting a large paste never re-sends its body.
+ */
+export interface ContextEstimateRequest {
+  provider?: string;
+  model?: string;
+  draft?: string;
+  skills?: string[];
+  references?: ContextRefPayload[];
+  text_attachment_ids?: string[];
+  text_attachments?: { bytes: number }[];
 }
 
 export interface CompactionConfig {
