@@ -1638,11 +1638,16 @@ func acpSubagentEnds(text string) []acpSubagentEnd {
 	return out
 }
 
-func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession string) {
+// handleToolUpdate folds one tool_call/tool_call_update frame into the
+// tracker. It reports whether the frame is a checkpoint-worthy milestone —
+// a call starting, finishing, or a subagent task closing — as opposed to an
+// intermediate output chunk, which the caller only checkpoints throttled.
+func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession string) bool {
 	if childSession != "" {
 		t.handleChildToolUpdate(childSession, upd)
-		return
+		return false
 	}
+	significant := false
 	callID, _ := upd["toolCallId"].(string)
 	callID = strings.TrimSpace(callID)
 	if callID == "" {
@@ -1677,6 +1682,7 @@ func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession strin
 		}
 		t.byID[callID] = state
 		t.order = append(t.order, callID)
+		significant = true
 		t.upsertToolPart(state.log)
 		if t.sessionID != "" && t.daemon != nil {
 			t.daemon.hub.broadcast(map[string]any{
@@ -1706,6 +1712,7 @@ func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession strin
 	if agent, description, background := acpSubagentInput(upd); agent != "" {
 		if task == nil {
 			task = t.startTask(callID, firstNonEmpty(description, title, agent), background)
+			significant = true
 		} else if background {
 			task.background = true
 		}
@@ -1713,6 +1720,7 @@ func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession strin
 	if session := acpBackgroundSession(newOutput); session != "" {
 		if task == nil {
 			task = t.startTask(callID, firstNonEmpty(title, "subagent"), true)
+			significant = true
 		}
 		task.background = true
 		t.bindTaskSession(task, session)
@@ -1720,7 +1728,8 @@ func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession strin
 		newOutput = ""
 	}
 	for _, end := range acpSubagentEnds(newOutput) {
-		if ended := t.taskBySession[end.Session]; ended != nil {
+		if ended := t.taskBySession[end.Session]; ended != nil && !ended.ended {
+			significant = true
 			t.endTask(ended, end.Status)
 		}
 	}
@@ -1753,6 +1762,7 @@ func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession strin
 	}
 
 	if isTerminal && !state.finished {
+		significant = true
 		state.finished = true
 		if task != nil {
 			task.ended = true
@@ -1777,6 +1787,7 @@ func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession strin
 	} else {
 		t.upsertToolPart(state.log)
 	}
+	return significant
 }
 
 // snapshotLogs returns the calls in start order without closing any of them,
@@ -2179,8 +2190,9 @@ func (d *cathedralDaemon) streamACP(
 				}
 			}
 		case "tool_call", "tool_call_update":
-			tracker.handleToolUpdate(upd, child)
-			checkpointACP(true)
+			// Only starts/finishes force a checkpoint; intermediate output
+			// chunks ride the throttled path instead of fsyncing per chunk.
+			checkpointACP(tracker.handleToolUpdate(upd, child))
 		case "usage_update":
 			d.acpUsageUpdate(provider, activeModel, params, onUsage)
 		}

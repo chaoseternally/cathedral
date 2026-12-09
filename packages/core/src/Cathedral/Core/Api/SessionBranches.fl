@@ -6,6 +6,7 @@ import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
+import Cathedral.Core.SessionTree as SessionTree
 
 type alias BranchesBody = {
   session_id : String
@@ -36,7 +37,7 @@ let handle_branches daemon _request session_id =
   | Ok session ->
     let nodes =
       match Ffi.session_messages daemon session_id with
-      | Ok messages -> messages
+      | Ok messages -> SessionTree.visible_messages messages
       | Err _ -> []
     ({
       session_id = session_id
@@ -53,15 +54,22 @@ let handle_branch daemon request session_id =
     | None -> Http.error_response 400 "invalid json"
     | Some body ->
       let head_id = Option.with_default "" body.head_id
-      match Ffi.set_session_head daemon session_id head_id with
-      | Err message -> Http.error_response 500 message
-      | Ok _ ->
-        let _ = Ffi.clear_session_usage daemon session_id
-        let _ = Ffi.close_acp_session daemon session_id true
-        Http.json_response
-          200
-          BranchBody.schema
-          ({ session_id = session_id; active_head_id = head_id })
+      let streaming_head =
+        match Ffi.session_messages daemon session_id with
+        | Ok messages -> List.any (_1.id == head_id && _1.status == "streaming") messages
+        | Err _ -> false
+      if streaming_head then
+        Http.error_response 400 "cannot switch to a streaming message"
+      else
+        match Ffi.set_session_head daemon session_id head_id with
+        | Err message -> Http.error_response 500 message
+        | Ok _ ->
+          let _ = Ffi.clear_session_usage daemon session_id
+          let _ = Ffi.close_acp_session daemon session_id true
+          Http.json_response
+            200
+            BranchBody.schema
+            ({ session_id = session_id; active_head_id = head_id })
   | _ -> Http.method_not_allowed
 
 handle_cancel : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse

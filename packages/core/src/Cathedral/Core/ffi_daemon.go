@@ -2219,10 +2219,29 @@ func (d *cathedralDaemon) runSubagentNotificationTurn(ctx context.Context, turn 
 	author := "assistant"
 	text := reply
 	finalStatus := "done"
+	cancelled := false
 	if streamErr != nil {
-		author = "error"
-		finalStatus = "error"
-		text = "Ошибка доставки результатов сабагентов: " + streamErr.Error()
+		if errors.Is(streamErr, context.Canceled) || errors.Is(streamErr, context.DeadlineExceeded) || ctx.Err() != nil {
+			// A cancelled delivery (stop button or graceful shutdown) keeps
+			// the accumulated reply as a cancelled assistant message, like a
+			// regular turn, instead of discarding it behind an error row.
+			finalStatus = "cancelled"
+			cancelled = true
+			d.turnsMu.Lock()
+			steered := turn.steered
+			d.turnsMu.Unlock()
+			if !steered {
+				if strings.TrimSpace(text) == "" {
+					text = "[остановлено пользователем]"
+				} else {
+					text = text + "\n\n[остановлено]"
+				}
+			}
+		} else {
+			author = "error"
+			finalStatus = "error"
+			text = "Ошибка доставки результатов сабагентов: " + streamErr.Error()
+		}
 	}
 	assistant := messageRecord{
 		ID: turn.id, SessionID: sessionID, ParentID: userMsg.ID, Author: author,
@@ -2242,7 +2261,7 @@ func (d *cathedralDaemon) runSubagentNotificationTurn(ctx context.Context, turn 
 	if author == "assistant" {
 		_, _ = d.store.advanceSessionHead(sessionID, userMsg.ID, assistant.ID)
 	}
-	d.hub.broadcast(map[string]any{"type": "turn_done", "session_id": sessionID, "cancelled": false, "message": assistant})
+	d.hub.broadcast(map[string]any{"type": "turn_done", "session_id": sessionID, "cancelled": cancelled, "message": assistant})
 }
 
 func (d *cathedralDaemon) cancelSubagentsForSession(sessionID string) {

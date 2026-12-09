@@ -8,8 +8,8 @@ fmt:
     @if [ -f flick.toml ]; then flick fmt; fi
     @if command -v nixfmt >/dev/null 2>&1; then nixfmt flake.nix; fi
 
-# Слой 1: вся детерминированная валидация (Flick + контракт + Vue UI + инварианты)
-check: check-flick check-ui check-invariants
+# Слой 1: вся детерминированная валидация (Flick + контракт + Go + Vue UI + инварианты)
+check: check-flick check-go check-ui check-invariants
 
 check-invariants:
     node --test tests/invariants.test.mjs
@@ -22,6 +22,13 @@ check-flick:
     else \
         echo "flick.toml not yet scaffolded (skipping check-flick)"; \
     fi
+
+# Go-юниттесты FFI-примитивов: flick build не копирует *_test.go в dist, поэтому
+# тесты кладутся рядом со сгенерированным модулем и запускаются через go test.
+check-go:
+    @flick build --package core
+    @cp packages/core/src/Cathedral/Core/*_test.go packages/core/dist/go/main/
+    @cd packages/core/dist/go/main && GOFLAGS=-mod=mod go test -count=1 .
 
 check-ui:
     @if [ -f packages/ui/package.json ]; then \

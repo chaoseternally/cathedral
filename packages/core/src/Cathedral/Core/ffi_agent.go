@@ -264,11 +264,8 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 		// A sub-millisecond first delta (local/fake providers) still counts as measured.
 		out.TtftMs = max(int64(1), firstDeltaAt.Sub(startedAt).Milliseconds())
 	}
-	if streamBase != nil {
-		// Persist the finished step now; Flick checkpoints the accumulated
-		// totals again before tools and at finish_turn.
-		d.checkpointStreaming(streamBase, out.Thinking, out.Content, stepPartRecords(out.Thinking, out.Content), nil)
-	}
+	// No final checkpoint here: Flick accumulates the step and checkpoints
+	// the totals (with ttft/duration metrics) immediately on return.
 	return out
 }
 
