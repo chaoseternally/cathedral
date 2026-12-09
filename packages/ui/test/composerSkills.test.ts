@@ -114,6 +114,19 @@ test('missing skills are reported for the chip warning', () => {
   assert.deepEqual(missingSkillNames(['review'], entries), ['review']);
 });
 
+test('rankSlashEntries returns all matching skills by default so the palette can scroll', () => {
+  const many = Array.from({ length: 15 }, (_, index) => ({
+    name: `skill-${String(index + 1).padStart(2, '0')}`,
+    description: 'Skill',
+    source: 'global',
+    location: `g/${index + 1}/SKILL.md`,
+  }));
+  const all = slashEntries(many, []);
+  assert.equal(rankSlashEntries(all, '').length, 15);
+  assert.equal(rankSlashEntries(all, 'skill').length, 15);
+  assert.equal(rankSlashEntries(all, '', 5).length, 5);
+});
+
 test('the badge falls back to local for an empty source', () => {
   const entry: SlashEntry = { kind: 'prompt', name: 'x', description: '', source: '' };
   assert.equal(slashSourceBadge(entry), 'local');

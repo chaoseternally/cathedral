@@ -522,7 +522,7 @@ const paletteEntries = computed<SlashEntry[]>(() =>
 const slashMatches = computed(() => {
   const range = slashRange.value;
   if (!range) return [];
-  return rankSlashEntries(availableEntries(paletteEntries.value, range), range.query, 8);
+  return rankSlashEntries(availableEntries(paletteEntries.value, range), range.query);
 });
 const slashOpen = computed(
   () => Boolean(slashRange.value) && slashMatches.value.length > 0 && !slashDismissed.value,
@@ -531,6 +531,13 @@ const slashActiveId = computed(() => (slashOpen.value ? 'composer-slash-' + slas
 
 watch(slashMatches, () => {
   if (slashIndex.value >= slashMatches.value.length) slashIndex.value = 0;
+});
+
+watch(slashIndex, (index) => {
+  if (!slashOpen.value) return;
+  void nextTick(() => {
+    document.getElementById('composer-slash-' + index)?.scrollIntoView({ block: 'nearest' });
+  });
 });
 
 /** Recomputes the `/` token from the live caret, like the @ mention refresh. */

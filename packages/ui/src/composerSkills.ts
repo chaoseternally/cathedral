@@ -100,17 +100,16 @@ function scoreEntry(entry: SlashEntry, needle: string): number {
 export function rankSlashEntries(
   entries: readonly SlashEntry[],
   query: string,
-  limit = 8,
+  limit = Infinity,
 ): SlashEntry[] {
   const needle = query.trim().toLowerCase();
   if (!needle) {
-    return [...entries]
-      .sort(
-        (a, b) =>
-          (a.kind === b.kind ? 0 : a.kind === 'skill' ? -1 : 1) ||
-          a.name.localeCompare(b.name),
-      )
-      .slice(0, limit);
+    const sorted = [...entries].sort(
+      (a, b) =>
+        (a.kind === b.kind ? 0 : a.kind === 'skill' ? -1 : 1) ||
+        a.name.localeCompare(b.name),
+    );
+    return Number.isFinite(limit) && limit >= 0 ? sorted.slice(0, limit) : sorted;
   }
   const scored: { entry: SlashEntry; score: number }[] = [];
   for (const entry of entries) {
@@ -123,7 +122,8 @@ export function rankSlashEntries(
       a.entry.name.length - b.entry.name.length ||
       a.entry.name.localeCompare(b.entry.name),
   );
-  return scored.slice(0, limit).map((row) => row.entry);
+  const ranked = scored.map((row) => row.entry);
+  return Number.isFinite(limit) && limit >= 0 ? ranked.slice(0, limit) : ranked;
 }
 
 /**
