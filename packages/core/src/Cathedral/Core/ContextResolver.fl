@@ -1,0 +1,623 @@
+/// Resolution of the composer's `@` references: one workspace file, one
+/// bounded workspace directory or another Cathedral session. Every boundary,
+/// cap and rendering rule is pure (and unit-tested); filesystem, git and
+/// SQLite access stays behind the Ffi and Storage primitives.
+module Cathedral.Core.ContextResolver exposing (
+  ConversationEntry,
+  DirCounts,
+  DirFile,
+  DirLimits,
+  DirWalk,
+  FileSlice,
+  SessionExchange,
+  SessionSlice,
+  conversation_entries,
+  counts_of,
+  dedupe_inputs,
+  dir_block,
+  dir_limits,
+  dir_walk,
+  empty_walk,
+  file_block,
+  file_fits,
+  file_limit,
+  first_request,
+  latest_exchange,
+  no_counts,
+  resolve,
+  resolve_dir,
+  resolve_file,
+  resolve_session,
+  session_block,
+  session_part_limit,
+  truncate_part,
+  within_depth,
+)
+
+import Bytes
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.SessionTree as SessionTree
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Projects as ProjectStore
+import Cathedral.Core.Workspace as Workspace
+
+/// Bounds of one `@dir` reference. They are exported so the smoke tests can
+/// assert the same numbers the resolver enforces.
+type alias DirLimits = {
+  max_depth : Int
+  max_files : Int
+  max_file_bytes : Int
+  max_total_bytes : Int
+  max_dirs : Int
+}
+
+dir_limits : DirLimits
+let dir_limits = {
+  max_depth = 4
+  max_files = 25
+  max_file_bytes = 65536
+  max_total_bytes = 204800
+  max_dirs = 64
+}
+
+/// One `@file` read cap, identical to the project viewer's 1 MiB.
+file_limit : Int
+let file_limit = 1048576
+
+/// Per-part cap of a `@session` excerpt, in characters. Exceeding it leaves an
+/// explicit marker: an excerpt is shortened, never silently cut.
+session_part_limit : Int
+let session_part_limit = 8000
+
+/// One turn may reference at most this many targets: resolution reads files and
+/// other sessions, so an unbounded list would be a cheap denial of service.
+max_references : Int
+let max_references = 32
+
+/// Shortens one part of a block with an explicit marker of what was cut.
+truncate_part : Int -> String -> String
+let truncate_part limit text =
+  if String.length text <= limit then
+    text
+  else
+    "\{String.slice 0 limit text}\n…[сокращено: \{String.length text} символов, показано \{limit}]"
+
+/// One block attribute. Quotes and newlines would break the markup the model
+/// receives, so a target is flattened instead of escaped.
+flat_attr : String -> String
+let flat_attr raw = String.replace_all "\"" "'" (String.replace_all "\n" " " (String.trim raw))
+
+bytes_of : String -> Int
+let bytes_of text = Bytes.length (Bytes.encode_utf8 text)
+
+snapshot :
+  Contract.ContextRefKind ->
+  String ->
+  Contract.ContextRefStatus ->
+  String ->{}
+  Contract.ReferenceSnapshot
+let snapshot ref_kind target status content =
+  ({
+    reference_kind = ref_kind
+    target = target
+    status = status
+    bytes = bytes_of content
+    content = content
+  })
+
+missing_block : String -> String -> String -> String
+let missing_block tag attribute target =
+  let clean = flat_attr target
+  "<\{tag} \{attribute}=\"\{clean}\" status=\"missing\"/>"
+
+missing_snapshot :
+  Contract.ContextRefKind -> String -> String -> String ->{} Contract.ReferenceSnapshot
+let missing_snapshot ref_kind tag attribute target =
+  snapshot ref_kind target Contract.RefMissing (missing_block tag attribute target)
+
+/// A workspace target with `.`/`..` and repeated separators resolved. An empty
+/// result means the reference pointed at the root itself, which no block can
+/// stand for.
+workspace_target : String -> String
+let workspace_target raw =
+  let normalized = Ffi.normalize_path (String.trim raw)
+  if normalized == "." || normalized == "" then "" else normalized
+
+// ============================================================================
+// @file
+// ============================================================================
+
+type alias FileSlice = { path : String; content : String; truncated : Bool; binary : Bool }
+
+/// One `<file>` block, exactly as the provider receives it. A binary file is
+/// named but never inlined; a truncated one says how much was shown.
+file_block : FileSlice -> String
+let file_block slice =
+  let path = flat_attr slice.path
+  if slice.binary then
+    "<file path=\"\{path}\" status=\"binary\"/>"
+  else
+    let body = String.trim_end slice.content
+    let size = bytes_of body
+    let truncated = if slice.truncated then " truncated=\"true\"" else ""
+    let notice = if slice.truncated then "\n…[файл усечён: показаны первые \{size} байт]" else ""
+    "<file path=\"\{path}\" bytes=\"\{size}\"\{truncated}>\n\{body}\{notice}\n</file>"
+
+resolve_file : String -> String ->{} Contract.ReferenceSnapshot
+let resolve_file root raw =
+  let target = workspace_target raw
+  if target == "" then
+    missing_snapshot Contract.File "file" "path" (String.trim raw)
+  else
+    match Ffi.read_context_file root target file_limit with
+    | Err _ -> missing_snapshot Contract.File "file" "path" target
+    | Ok view ->
+      let slice = {
+        path = target
+        content = view.content
+        truncated = view.truncated
+        binary = view.is_binary
+      }
+      let status =
+        if view.is_binary then
+          Contract.RefMissing
+        else if view.truncated then
+          Contract.RefTruncated
+        else
+          Contract.RefOk
+      snapshot Contract.File target status (file_block slice)
+
+// ============================================================================
+// @dir
+// ============================================================================
+
+type alias DirFile = { path : String; content : String; truncated : Bool }
+
+/// Everything the directory bounds left out. Counted, never dropped silently.
+type alias DirCounts = { omitted : Int; binary : Int; symlinks : Int; ignored : Int }
+
+no_counts : DirCounts
+let no_counts = { omitted = 0; binary = 0; symlinks = 0; ignored = 0 }
+
+counts_of : Int -> Int -> Int -> Int -> DirCounts
+let counts_of omitted binary symlinks ignored =
+  ({ omitted = omitted; binary = binary; symlinks = symlinks; ignored = ignored })
+
+skipped : DirCounts -> DirCounts
+let skipped counts = counts_of (counts.omitted + 1) counts.binary counts.symlinks counts.ignored
+
+/// One bounded directory walk: what was included and, explicitly, what was not.
+type alias DirWalk = {
+  files : List DirFile
+  shown_bytes : Int
+  counts : DirCounts
+  dirs : Int
+  full : Bool
+}
+
+empty_walk : DirWalk
+let empty_walk = { files = []; shown_bytes = 0; counts = no_counts; dirs = 0; full = false }
+
+dir_walk : List DirFile -> Int -> DirCounts -> Int -> Bool -> DirWalk
+let dir_walk files shown counts dirs full =
+  ({ files = files; shown_bytes = shown; counts = counts; dirs = dirs; full = full })
+
+rel_path : String -> String -> String
+let rel_path = (if _1 == "" then _2 else "\{_1}/\{_2}")
+
+/// Whether another level may be descended into. A `max_depth` of 4 keeps the
+/// walk within four directory levels below the referenced folder.
+within_depth : DirLimits -> Int -> Bool
+let within_depth limits depth = depth < limits.max_depth
+
+/// Whether one more file of `size` bytes still fits the file-count, per-file
+/// and total byte budgets of one `@dir` reference.
+file_fits : DirLimits -> DirWalk -> Int -> Bool
+let file_fits limits walk size =
+  size <= limits.max_file_bytes
+    && List.length walk.files < limits.max_files
+    && walk.shown_bytes + size <= limits.max_total_bytes
+
+notice_line : String -> Int -> String
+let notice_line = (if _2 <= 0 then "" else "…[\{_1}: \{_2}]")
+
+/// Reads one candidate file within the per-file, per-directory and total caps.
+/// A skipped file is always counted, never dropped silently.
+add_file : String -> String -> DirLimits -> DirWalk -> Ffi.DirEntry ->{} DirWalk
+let add_file root rel limits walk entry =
+  let path = rel_path rel entry.name
+  if walk.full then
+    dir_walk walk.files walk.shown_bytes (skipped walk.counts) walk.dirs walk.full
+  else
+    match Ffi.read_context_file root path limits.max_file_bytes with
+    | Err _ -> dir_walk walk.files walk.shown_bytes (skipped walk.counts) walk.dirs walk.full
+    | Ok view ->
+      let size = bytes_of view.content
+      if view.is_binary then
+        dir_walk
+          walk.files
+          walk.shown_bytes
+          (counts_of
+            walk.counts.omitted
+            (walk.counts.binary + 1)
+            walk.counts.symlinks
+            walk.counts.ignored)
+          walk.dirs
+          walk.full
+      else if file_fits limits walk size |> not then
+        dir_walk walk.files walk.shown_bytes (skipped walk.counts) walk.dirs walk.full
+      else
+        let files =
+          List.append walk.files [
+            { path = path; content = view.content; truncated = view.truncated },
+          ]
+        let full = List.length files >= limits.max_files
+        dir_walk files (walk.shown_bytes + size) walk.counts walk.dirs full
+
+bump_symlinks : DirWalk -> DirWalk
+let bump_symlinks walk =
+  dir_walk
+    walk.files
+    walk.shown_bytes
+    (counts_of
+      walk.counts.omitted
+      walk.counts.binary
+      (walk.counts.symlinks + 1)
+      walk.counts.ignored)
+    walk.dirs
+    walk.full
+
+bump_ignored : DirWalk -> DirWalk
+let bump_ignored walk =
+  dir_walk
+    walk.files
+    walk.shown_bytes
+    (counts_of
+      walk.counts.omitted
+      walk.counts.binary
+      walk.counts.symlinks
+      (walk.counts.ignored + 1))
+    walk.dirs
+    walk.full
+
+child_dirs : String -> List String -> List Ffi.DirEntry -> List Ffi.DirEntry
+let child_dirs rel ignored entries =
+  List.filter
+    (fun entry ->
+      entry.entry_kind == "dir"
+        && (List.contains entry.name Workspace.ignore_dirs |> not)
+        && (List.contains (rel_path rel entry.name) ignored |> not)
+    )
+    entries
+
+type alias WalkCtx = { root : String; rel : String; depth : Int; limits : DirLimits }
+
+fold_entry : WalkCtx -> List String -> DirWalk -> Ffi.DirEntry ->{} DirWalk
+let fold_entry ctx ignored acc entry =
+  let path = rel_path ctx.rel entry.name
+  if entry.entry_kind == "symlink" then
+    bump_symlinks acc
+  else if entry.entry_kind == "dir" then
+    if List.contains entry.name Workspace.ignore_dirs || List.contains path ignored then
+      bump_ignored acc
+    else
+      acc
+  else if List.contains path ignored then
+    bump_ignored acc
+  else
+    add_file ctx.root ctx.rel ctx.limits acc entry
+
+rec {
+  /// Walks one directory level: files are folded in place, ignored names and
+  /// `Workspace.ignore_dirs` are skipped, symlinks are never followed, then the
+  /// remaining child directories are visited until the depth/directory budget
+  /// is reached. Everything skipped after the file budget is counted as omitted.
+  walk_dir : WalkCtx -> DirWalk ->{} DirWalk
+  let walk_dir ctx walk =
+    if walk.dirs >= ctx.limits.max_dirs then
+      walk
+    else
+      match Ffi.resolve_workspace_path ctx.root ctx.rel with
+      | Err _ -> walk
+      | Ok abs ->
+        match Ffi.read_dir abs with
+        | Err _ -> walk
+        | Ok entries ->
+          let sorted = List.sort_with (String.to_lower _.name) entries
+          let paths = List.map (rel_path ctx.rel _.name) sorted
+          let ignored =
+            match Ffi.git_ignored ctx.root paths with
+            | Ok list -> list
+            | Err _ -> []
+          let here = dir_walk walk.files walk.shown_bytes walk.counts (walk.dirs + 1) walk.full
+          let folded = List.fold_effect (fold_entry ctx ignored) here sorted
+          let dirs = child_dirs ctx.rel ignored sorted
+          if within_depth ctx.limits ctx.depth |> not then
+            folded
+          else
+            List.fold_effect (descend ctx) folded dirs
+
+  descend : WalkCtx -> DirWalk -> Ffi.DirEntry ->{} DirWalk
+  let descend ctx acc entry =
+    walk_dir
+      ({
+        root = ctx.root
+        rel = rel_path ctx.rel entry.name
+        depth = ctx.depth + 1
+        limits = ctx.limits
+      })
+      acc
+}
+
+/// One `<dir>` block: a compact tree, the included excerpts and an explicit
+/// notice of everything the bounds left out.
+dir_block : String -> DirWalk -> String
+let dir_block path walk =
+  let tree = String.join "\n" (List.map .path walk.files)
+  let bodies =
+    String.join
+      "\n"
+      (List.map
+        (fun file ->
+          file_block {
+            path = file.path
+            content = file.content
+            truncated = file.truncated
+            binary = false
+          }
+        )
+        walk.files)
+  let notes =
+    [
+      notice_line "пропущено файлов (лимиты dir)" walk.counts.omitted,
+      notice_line "бинарных файлов пропущено" walk.counts.binary,
+      notice_line "симлинков пропущено" walk.counts.symlinks,
+      notice_line "игнорируемых путей пропущено" walk.counts.ignored,
+    ]
+    |> List.filter (!= "")
+  let sections = List.filter (!= "") [tree, bodies, String.join "\n" notes] |> String.join "\n"
+  let clean = flat_attr path
+  let count = List.length walk.files
+  let header = "<dir path=\"\{clean}\" files=\"\{count}\" bytes=\"\{walk.shown_bytes}\">"
+  if sections == "" then "\{header}\n</dir>" else "\{header}\n\{sections}\n</dir>"
+
+resolve_dir : String -> String ->{} Contract.ReferenceSnapshot
+let resolve_dir root raw =
+  let target = workspace_target raw
+  if target == "" then
+    missing_snapshot Contract.Dir "dir" "path" (String.trim raw)
+  else
+    match Ffi.resolve_workspace_path root target with
+    | Err _ -> missing_snapshot Contract.Dir "dir" "path" target
+    | Ok abs ->
+      if Ffi.path_is_dir abs |> not then
+        missing_snapshot Contract.Dir "dir" "path" target
+      else
+        let walk =
+          walk_dir ({ root = root; rel = target; depth = 0; limits = dir_limits }) empty_walk
+        let status =
+          if walk.counts.omitted > 0
+            || walk.counts.binary > 0
+            || walk.counts.symlinks > 0
+            || walk.counts.ignored > 0 then
+            Contract.RefTruncated
+          else
+            Contract.RefOk
+        snapshot Contract.Dir target status (dir_block target walk)
+
+// ============================================================================
+// @session
+// ============================================================================
+
+/// One user or assistant message of another session. Tool calls, attachments
+/// and the session's own context snapshot are dropped at this boundary, so no
+/// tool log or secret can travel through a `@session` reference.
+type alias ConversationEntry = { author : String; content : String }
+
+conversation_entries : List Ffi.MessageData -> List ConversationEntry
+let conversation_entries messages =
+  List.filter_map
+    (fun message ->
+      if message.author == "user" then
+        Some ({ author = "user"; content = message.content })
+      else if message.author == "assistant" then
+        Some ({ author = "assistant"; content = message.content })
+      else
+        None
+    )
+    messages
+
+/// The original user request: the first `user` message of the branch.
+first_request : List ConversationEntry -> String
+let first_request entries =
+  entries
+  |> List.find (_.author == "user")
+  |> Option.map .content
+  |> Option.with_default ""
+
+type alias SessionExchange = { user : String; assistant : String }
+
+/// The latest user message and the assistant reply that follows it. `None`
+/// when the branch holds no user message at all.
+latest_exchange : List ConversationEntry -> Option SessionExchange
+let latest_exchange entries =
+  let indexed = List.map_indexed (fun index entry -> (index, entry)) entries
+  match List.find_last (fun (_, entry) -> entry.author == "user") indexed with
+  | None -> None
+  | Some (index, user) ->
+    let reply = List.drop (index + 1) entries |> List.find (_.author == "assistant")
+    Some
+      ({
+        user = user.content
+        assistant = reply |> Option.map .content |> Option.with_default ""
+      })
+
+type alias SessionSlice = {
+  session_id : String
+  title : String
+  workspace : String
+  updated_at : String
+  original : String
+  exchange : Option SessionExchange
+  summary : String
+}
+
+/// One `<session>` block: metadata, the original request and the latest
+/// exchange (or the compaction summary when no post-compaction reply exists).
+session_block : SessionSlice -> String
+let session_block slice =
+  let id = flat_attr slice.session_id
+  let title = flat_attr slice.title
+  let workspace = flat_attr slice.workspace
+  let updated = flat_attr slice.updated_at
+  let header =
+    "<session id=\"\{id}\" title=\"\{title}\" workspace=\"\{workspace}\" updated_at=\"\{updated}\">"
+  let original =
+    if String.trim slice.original == "" then
+      ""
+    else
+      let body = truncate_part session_part_limit slice.original
+      "<original_request>\n\{body}\n</original_request>"
+  let exchange =
+    match slice.exchange with
+    | Some value ->
+      let question = truncate_part session_part_limit value.user
+      let reply =
+        if String.trim value.assistant == "" then
+          "…[ответа нет]"
+        else
+          truncate_part session_part_limit value.assistant
+      "<latest_exchange>\n<user>\n\{question}\n</user>\n<assistant>\n\{reply}\n</assistant>\n</latest_exchange>"
+    | None ->
+      if String.trim slice.summary == "" then
+        ""
+      else
+        let summary = truncate_part session_part_limit slice.summary
+        "<compaction_summary>\n\{summary}\n</compaction_summary>"
+  let body = List.filter (!= "") [original, exchange] |> String.join "\n"
+  if body == "" then "\{header}\n</session>" else "\{header}\n\{body}\n</session>"
+
+same_root : String -> String -> Bool
+let same_root left right =
+  Ffi.normalize_path (String.trim left) == Ffi.normalize_path (String.trim right)
+
+/// A session may be referenced only from a workspace the daemon can reach:
+/// its own root or one of the registered projects.
+accessible_workspace : Ffi.Daemon -> String ->{Db.Db} Bool
+let accessible_workspace daemon workspace =
+  let target = String.trim workspace
+  if target == "" then
+    true
+  else if same_root target (Ffi.workspace_dir daemon) then
+    true
+  else
+    match ProjectStore.list () with
+    | Err _ -> false
+    | Ok projects -> List.any (_1.exists && same_root _1.root_path target) projects
+
+/// An inaccessible session is reported exactly like a missing one: the block
+/// never reveals that a session with that id exists somewhere else.
+resolve_session : Ffi.Daemon -> String ->{Db.Db} Contract.ReferenceSnapshot
+let resolve_session daemon raw =
+  let target = String.trim raw
+  if target == "" then
+    snapshot Contract.Session "" Contract.RefMissing (missing_block "session" "id" "")
+  else
+    match Ffi.get_session daemon target with
+    | Err _ ->
+      snapshot Contract.Session target Contract.RefMissing (missing_block "session" "id" target)
+    | Ok session ->
+      if accessible_workspace daemon session.workspace |> not then
+        snapshot Contract.Session target Contract.RefMissing (missing_block "session" "id" target)
+      else
+        let messages =
+          match Ffi.session_messages daemon target with
+          | Ok list -> list
+          | Err _ -> []
+        let branch = SessionTree.active_branch messages session.active_head_id
+        let entries = conversation_entries branch
+        let compactions =
+          match Ffi.session_compactions daemon target with
+          | Ok list -> list
+          | Err _ -> []
+        let summary = compactions |> List.last |> Option.map .summary |> Option.with_default ""
+        let updated_at =
+          branch |> List.last |> Option.map .created_at |> Option.with_default session.created_at
+        let slice = {
+          session_id = target
+          title = session.title
+          workspace = session.workspace
+          updated_at = updated_at
+          original = first_request entries
+          exchange = latest_exchange entries
+          summary = summary
+        }
+        snapshot Contract.Session target Contract.RefOk (session_block slice)
+
+// ============================================================================
+// Resolution entry point
+// ============================================================================
+
+type alias ResolvedInput = { reference_kind : Contract.ContextRefKind; target : String }
+
+already_listed : List ResolvedInput -> Contract.ContextRefKind -> String -> Bool
+let already_listed found parsed target =
+  List.any (_1.reference_kind == parsed && _1.target == target) found
+
+dedupe_kind : List ResolvedInput -> Contract.ContextRefInput -> Result String (List ResolvedInput)
+let dedupe_kind found input =
+  let target = String.trim input.target
+  if target == "" then
+    Ok found
+  else
+    match Contract.context_ref_kind_of input.ref_kind with
+    | None -> Err "bad_request: unknown reference kind '\{input.ref_kind}'"
+    | Some parsed ->
+      if already_listed found parsed target then
+        Ok found
+      else
+        Ok (List.append found [{ reference_kind = parsed; target = target }])
+
+dedupe_step :
+  Result String (List ResolvedInput) ->
+  Contract.ContextRefInput ->
+  Result String (List ResolvedInput)
+let dedupe_step acc input =
+  match acc with
+  | Err message -> Err message
+  | Ok found -> dedupe_kind found input
+
+/// Requested references in request order, deduplicated by (kind, target). A
+/// blank target is ignored: the composer sends it for a bare `@`.
+dedupe_inputs : List Contract.ContextRefInput -> Result String (List ResolvedInput)
+let dedupe_inputs =
+  (fun inputs ->
+    if List.length inputs > max_references then
+      Err "bad_request: too many references (max \{max_references})"
+    else
+      List.fold_left dedupe_step (Ok []) inputs
+  )
+
+resolve_one : Ffi.Daemon -> String -> ResolvedInput ->{Db.Db} Contract.ReferenceSnapshot
+let resolve_one daemon root input =
+  if input.reference_kind == Contract.Session then
+    resolve_session daemon input.target
+  else if input.reference_kind == Contract.Dir then
+    resolve_dir root input.target
+  else
+    resolve_file root input.target
+
+/// Resolves every reference of one turn against the session workspace. A
+/// missing or inaccessible target becomes a `missing` snapshot instead of a
+/// failed send: the draft is preserved, the model is told what was unavailable
+/// and the UI can flag the chip.
+resolve :
+  Ffi.Daemon ->
+  String ->
+  List Contract.ContextRefInput ->{Db.Db}
+  Result String (List Contract.ReferenceSnapshot)
+let resolve daemon root inputs =
+  match dedupe_inputs inputs with
+  | Err message -> Err message
+  | Ok wanted -> Ok (List.map_effect (resolve_one daemon root) wanted)

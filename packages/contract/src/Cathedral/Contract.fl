@@ -173,10 +173,52 @@ type alias SkillSnapshot = {
   content : String
 } deriving Schema
 
-/// The structured context persisted on a user message: what the user attached
-/// beyond the text they typed. Empty `skills` means the turn used none.
-type alias MessageContextSnapshot = { skills : List SkillSnapshot }
+/// Where a `@` reference points: one workspace file, one workspace directory
+/// (rendered as a bounded tree + excerpts) or another Cathedral session.
+untagged type ContextRefKind = File = "file" | Dir = "dir" | Session = "session"
+  deriving Eq, Ord, Show, Schema
+
+/// Parses a wire kind; an unknown kind is `None` so a caller can reject it
+/// instead of silently resolving something the user never asked for.
+context_ref_kind_of : String -> Option ContextRefKind
+let context_ref_kind_of raw =
+  match ContextRefKind.parse (String.to_lower (String.trim raw)) with
+  | Ok parsed -> Some parsed
+  | Err _ -> None
+
+/// One `@` reference of a pending turn, exactly as the composer sends it.
+/// `target` is a workspace-relative path for files/dirs and a session id for
+/// sessions; resolution happens on the daemon so the text is never trusted.
+/// The field is called `ref_kind` because bare `kind` is a reserved word
+/// (the same precedent as `Attachment.attachment_kind`); its wire key is `kind`.
+type alias ContextRefInput = { ref_kind : String; target : String }
   deriving Schema
+
+/// How a reference resolved at send time. `missing` and `truncated` are
+/// recorded instead of being dropped: the model is told what could not be read.
+untagged type ContextRefStatus = RefOk = "ok" | RefMissing = "missing" | RefTruncated = "truncated"
+  deriving Eq, Ord, Show, Schema
+
+/// One resolved `@` reference snapshotted next to the message that used it.
+/// `content` is the rendered `<file>`/`<dir>`/`<session>` block exactly as the
+/// provider receives it, so retries and forks stay reproducible even after the
+/// target was edited, moved or deleted.
+type alias ReferenceSnapshot = {
+  reference_kind : ContextRefKind
+  target : String
+  status : ContextRefStatus
+  /// UTF-8 byte length of `content`; used by the token meter and the viewer.
+  bytes : Int
+  content : String
+} deriving Schema
+
+/// The structured context persisted on a user message: what the user attached
+/// beyond the text they typed. Empty `skills` and `references` mean the turn
+/// used neither.
+type alias MessageContextSnapshot = {
+  skills : List SkillSnapshot
+  references : List ReferenceSnapshot
+} deriving Schema
 
 /// Skills of an optional snapshot, so callers never match on the option twice.
 skills_of : Option MessageContextSnapshot -> List SkillSnapshot
@@ -184,6 +226,13 @@ let skills_of context =
   match context with
   | None -> []
   | Some snapshot -> snapshot.skills
+
+/// Resolved `@` references of an optional snapshot.
+references_of : Option MessageContextSnapshot -> List ReferenceSnapshot
+let references_of context =
+  match context with
+  | None -> []
+  | Some snapshot -> snapshot.references
 
 /// Tree node of a conversation (branching via parent_id).
 type alias MessageNode = {

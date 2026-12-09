@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"flick.app/flickrt"
 	"io"
 	"io/fs"
@@ -152,12 +153,53 @@ func ffiWalkFiles(_ *flickrt.Fiber, rootVal, ignoresVal, limitVal flickrt.Value)
 	return flickrt.Ok(files)
 }
 
+// ffiResolveWorkspacePath is the one path rule of every workspace read: the
+// relative path must stay inside the root lexically *and* after symlinks are
+// resolved, so a link planted in the workspace can never expose a host file.
 func ffiResolveWorkspacePath(_ *flickrt.Fiber, rootVal, relVal flickrt.Value) flickrt.Value {
-	abs, err := resolveSafePathIn(flickrt.AsString(rootVal), flickrt.AsString(relVal))
+	root := flickrt.AsString(rootVal)
+	abs, err := resolveSafePathIn(root, flickrt.AsString(relVal))
 	if err != nil {
 		return flickrt.Err(err.Error())
 	}
+	if err := evalSymlinksWithin(root, abs); err != nil {
+		return flickrt.Err(err.Error())
+	}
 	return flickrt.Ok(abs)
+}
+
+// evalSymlinksWithin resolves every symlink on the way to abs and verifies that
+// the real target is still inside root. Components that do not exist yet are
+// appended lexically, so a workspace path whose leaf is missing (a deleted file
+// being unstaged, a file about to be created) is judged by its deepest existing
+// ancestor instead of being rejected outright.
+func evalSymlinksWithin(root, abs string) error {
+	cleanedRoot := filepath.Clean(root)
+	realRoot, err := filepath.EvalSymlinks(cleanedRoot)
+	if err != nil {
+		realRoot = cleanedRoot
+	}
+	current := filepath.Clean(abs)
+	missing := ""
+	for {
+		resolved, resolveErr := filepath.EvalSymlinks(current)
+		if resolveErr == nil {
+			target := resolved
+			if missing != "" {
+				target = filepath.Join(resolved, missing)
+			}
+			if target != realRoot && !strings.HasPrefix(target, realRoot+string(os.PathSeparator)) {
+				return errors.New("path escapes workspace")
+			}
+			return nil
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return errors.New("path escapes workspace")
+		}
+		missing = filepath.Join(filepath.Base(current), missing)
+		current = parent
+	}
 }
 
 // gitIgnored asks git which of the given workspace-relative paths are excluded

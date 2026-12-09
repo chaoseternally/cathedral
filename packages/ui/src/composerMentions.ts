@@ -4,13 +4,32 @@
  * the source of truth, so a mention is always a real workspace path.
  */
 
-export type ResourceKind = 'file' | 'dir';
+export type ResourceKind = 'file' | 'dir' | 'session';
 
 export interface ComposerResource {
+  /** The token after `@`: a workspace path, or `ses:<session id>`. */
   path: string;
   name: string;
   kind: ResourceKind;
+  /** Session resources only: the id the daemon resolves. */
+  sessionId?: string;
+  /** Session title, shown as the primary label. */
+  title?: string;
+  /** Session workspace, shown as metadata. */
+  workspace?: string;
+  /** Session created_at, shown as a relative age. */
+  updatedAt?: string;
+  /** `recent` marks the Recent section of the empty-query picker. */
+  group?: 'recent' | '';
+  /** Resolution state from the daemon preflight; absent while unknown. */
+  status?: 'ok' | 'missing' | 'truncated';
 }
+
+/** Session references are addressed as `@ses:<id>` in the composer text. */
+export const SESSION_TOKEN_PREFIX = 'ses:';
+
+/** Recent references remembered per project, newest first. */
+export const RECENT_LIMIT = 5;
 
 export interface MentionRange {
   /** Index of the `@` that starts the token. */
@@ -241,3 +260,176 @@ export function matchDroppedResource(
   const byName = resources.filter((resource) => resource.name === path);
   return byName.length === 1 ? byName[0] : null;
 }
+
+/* ---------- session references ---------- */
+
+export interface SessionReferenceSource {
+  id: string;
+  title: string;
+  workspace: string;
+  created_at: string;
+}
+
+/**
+ * Sessions other than the composer's own become `@ses:<id>` targets. The
+ * current chat is excluded: referencing itself would only duplicate its own
+ * history.
+ */
+export function sessionResources(
+  sessions: readonly SessionReferenceSource[],
+  excludeId = '',
+): ComposerResource[] {
+  return sessions
+    .filter((session) => session.id && session.id !== excludeId)
+    .map((session) => {
+      const title = (session.title || '').trim() || session.id;
+      return {
+        path: SESSION_TOKEN_PREFIX + session.id,
+        name: title,
+        kind: 'session' as const,
+        sessionId: session.id,
+        title,
+        workspace: session.workspace || '',
+        updatedAt: session.created_at || '',
+      };
+    });
+}
+
+/** Stable identity of one reference: its kind plus the daemon target. */
+export function referenceKey(resource: ComposerResource): string {
+  return resource.kind + ':' + (resource.kind === 'session' ? resource.sessionId || resource.path : resource.path);
+}
+
+/** The session id of a session resource, empty for files and directories. */
+export function sessionIdOf(resource: ComposerResource): string {
+  if (resource.kind !== 'session') return '';
+  return resource.sessionId || resource.path.slice(SESSION_TOKEN_PREFIX.length);
+}
+
+/**
+ * One reference as the daemon receives it: a kind and a target. The text the
+ * user typed is never parsed for this, so a renamed or deleted target cannot
+ * turn into a different reference.
+ */
+export interface ReferencePayload {
+  kind: ResourceKind;
+  target: string;
+}
+
+/** Deduplicated reference payloads in first-mention order. */
+export function referencePayloads(
+  mentions: readonly ExtractedMention[],
+): ReferencePayload[] {
+  const seen = new Set<string>();
+  const payloads: ReferencePayload[] = [];
+  for (const mention of mentions) {
+    const resource = mention.resource;
+    const target = resource.kind === 'session' ? sessionIdOf(resource) : resource.path;
+    if (!target) continue;
+    const key = resource.kind + ':' + target;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    payloads.push({ kind: resource.kind, target });
+  }
+  return payloads;
+}
+
+/** Recently referenced items that still exist in the current catalog. */
+export function recentResources(
+  resources: readonly ComposerResource[],
+  keys: readonly string[],
+): ComposerResource[] {
+  const byKey = new Map(resources.map((resource) => [referenceKey(resource), resource]));
+  const found: ComposerResource[] = [];
+  for (const key of keys) {
+    const hit = byKey.get(key);
+    if (!hit) continue;
+    if (found.some((item) => referenceKey(item) === key)) continue;
+    found.push({ ...hit, group: 'recent' });
+  }
+  return found;
+}
+
+/**
+ * One ranked list for every reference kind: with an empty query the Recent
+ * group comes first, otherwise results are fuzzy-ranked across files,
+ * directories and sessions.
+ */
+export function rankUnified(
+  resources: readonly ComposerResource[],
+  query: string,
+  limit = 10,
+  recentKeys: readonly string[] = [],
+): ComposerResource[] {
+  const needle = query.trim();
+  if (needle) return rankResources(resources, needle, limit);
+  const recent = recentResources(resources, recentKeys).slice(0, RECENT_LIMIT);
+  const recentKeysSet = new Set(recent.map(referenceKey));
+  const rest = rankResources(
+    resources.filter((resource) => !recentKeysSet.has(referenceKey(resource))),
+    '',
+    Math.max(0, limit - recent.length),
+  );
+  return [...recent, ...rest];
+}
+
+/** Short relative age of a session, used in the picker metadata. */
+export function relativeAge(iso: string, now = Date.now()): string {
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return '';
+  const seconds = Math.max(0, Math.round((now - at) / 1000));
+  if (seconds < 60) return 'только что';
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return minutes + ' мин назад';
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return hours + ' ч назад';
+  const days = Math.round(hours / 24);
+  if (days < 30) return days + ' дн назад';
+  const months = Math.round(days / 30);
+  if (months < 12) return months + ' мес назад';
+  return Math.round(months / 12) + ' г назад';
+}
+
+/** Right-aligned metadata of one picker row. */
+export function resourceMeta(resource: ComposerResource, now = Date.now()): string {
+  if (resource.kind === 'file') return 'файл';
+  if (resource.kind === 'dir') return 'папка';
+  const parts = ['сессия'];
+  const age = relativeAge(resource.updatedAt || '', now);
+  if (age) parts.push(age);
+  const workspace = (resource.workspace || '').replace(/\/+$/, '');
+  if (workspace) parts.push(workspace.slice(workspace.lastIndexOf('/') + 1) || workspace);
+  return parts.join(' · ');
+}
+
+/* ---------- recent references (localStorage) ---------- */
+
+const RECENT_STORAGE_PREFIX = 'cathedral.recentRefs.';
+
+/** Remembered reference keys of one project, newest first. */
+export function loadRecentReferences(projectId: string): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_STORAGE_PREFIX + (projectId || ''));
+    const parsed: unknown = JSON.parse(raw || '[]');
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === 'string');
+  } catch {
+    return [];
+  }
+}
+
+/** Moves one reference to the front of the project's recent list. */
+export function rememberReference(projectId: string, resource: ComposerResource): string[] {
+  const key = referenceKey(resource);
+  const next = [key, ...loadRecentReferences(projectId).filter((item) => item !== key)].slice(
+    0,
+    RECENT_LIMIT,
+  );
+  try {
+    localStorage.setItem(RECENT_STORAGE_PREFIX + (projectId || ''), JSON.stringify(next));
+  } catch {
+    // A blocked localStorage only costs the Recent section, never a reference.
+  }
+  return next;
+}
+

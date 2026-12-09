@@ -1163,6 +1163,50 @@ func (d *cathedralDaemon) userAttachments(attachments []attachmentRecord) (strin
 	return blocks, images
 }
 
+// referenceBlocks renders the resolved `@` references of one user turn. The
+// content is the snapshotted block the turn saw, so a retry or a fork replays
+// the same text and nothing is dropped by the chat truncation cap.
+func referenceBlocks(ctx *messageContext) string {
+	if ctx == nil || len(ctx.References) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(ctx.References))
+	for _, ref := range ctx.References {
+		if strings.TrimSpace(ref.Content) == "" {
+			continue
+		}
+		parts = append(parts, ref.Content)
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// attachedContextBlock wraps resolved references and text attachments in one
+// explicit `<attached_context>` section of the user turn: the model can tell
+// the user's own words from context the composer attached for it.
+func attachedContextBlock(parts ...string) string {
+	kept := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if strings.TrimSpace(part) != "" {
+			kept = append(kept, part)
+		}
+	}
+	if len(kept) == 0 {
+		return ""
+	}
+	return "<attached_context>\n" + strings.Join(kept, "\n\n") + "\n</attached_context>"
+}
+
+// joinTurnText appends an attached-context block to the user's own text.
+func joinTurnText(content, block string) string {
+	if block == "" {
+		return content
+	}
+	if content == "" {
+		return block
+	}
+	return content + "\n\n" + block
+}
+
 func (d *cathedralDaemon) buildOpenAIMessages(systemPrompt string, history []messageRecord) []openAIChatMsg {
 	msgs := []openAIChatMsg{}
 	if strings.TrimSpace(systemPrompt) != "" {
@@ -1173,13 +1217,7 @@ func (d *cathedralDaemon) buildOpenAIMessages(systemPrompt string, history []mes
 		case "user":
 			content := truncateForModel(m.Content, modelMessageLimit)
 			blocks, images := d.userAttachments(m.Attachments)
-			if blocks != "" {
-				if content != "" {
-					content += "\n\n" + blocks
-				} else {
-					content = blocks
-				}
-			}
+			content = joinTurnText(content, attachedContextBlock(referenceBlocks(m.Context), blocks))
 			if len(images) > 0 {
 				parts := []map[string]any{}
 				if content != "" {

@@ -17,7 +17,7 @@ import {
   validateImageFile,
   visionStateFor,
 } from '../attachments';
-import { matchDroppedResource } from '../composerMentions';
+import { matchDroppedResource, sessionIdOf } from '../composerMentions';
 import {
   activeSlash,
   availableEntries,
@@ -39,12 +39,14 @@ import {
   TEXT_ATTACHMENT_MIME,
 } from '../textAttachments';
 import type { ImageDraft, SkillMeta, TextDraft } from '../types';
+import type { ComposerResource, ExtractedMention, ResourceKind } from '../composerMentions';
 import type { SelectOption } from '../SelectMenu.vue';
 import SelectMenu from '../SelectMenu.vue';
 import { CatButton, CatIcon, CatSwitch } from '../ui';
 import { modelKey, parseModelKey } from '../lib/modelKey';
 import { errorMessage } from '../lib/errors';
 import ComposerResourceList from './ComposerResourceList.vue';
+import ContextReferenceModal from '../components/ContextReferenceModal.vue';
 import TextAttachmentModal from '../components/TextAttachmentModal.vue';
 import SkillViewerModal from '../components/SkillViewerModal.vue';
 import { useComposerContext } from './useComposerContext';
@@ -166,6 +168,10 @@ const {
   resources,
   resourcesLoading,
   references,
+  payloads,
+  referenceStatusLoading,
+  referenceWarning,
+  statusOf,
   mentionMatches,
   mentionVisible,
   mentionIndex,
@@ -188,11 +194,49 @@ const {
   pickerSearchEl,
   projectId,
   projectRoot,
+  sessions: computed(() => workspace.sessions.value),
   sessionId: () => props.sessionId,
   updateDraft: (sessionId, text) => workspace.updateDraft(sessionId, text),
   showNotice: workspace.showNotice,
   resizeInput,
 });
+
+/** One reference chip opens the exact block the provider would receive. */
+const referenceView = ref<{ kind: ResourceKind; target: string; label: string } | null>(null);
+
+function referenceIcon(resource: ComposerResource): 'file-code' | 'folder' | 'message-square' {
+  if (resource.kind === 'dir') return 'folder';
+  if (resource.kind === 'session') return 'message-square';
+  return 'file-code';
+}
+
+function referenceLabel(resource: ComposerResource): string {
+  return resource.kind === 'session' ? resource.title || resource.name : resource.path;
+}
+
+function referenceKindLabel(resource: ComposerResource): string {
+  if (resource.kind === 'dir') return 'папка';
+  if (resource.kind === 'session') return 'сессия';
+  return 'файл';
+}
+
+function referenceWarningText(resource: ComposerResource): string {
+  const status = statusOf(resource);
+  if (status === 'missing') {
+    return 'Цель недоступна: файл, папка или сессия удалены, перемещены или вне рабочей области';
+  }
+  if (status === 'truncated') return 'Прочитано частично: действуют лимиты размера и глубины';
+  return '';
+}
+
+function openReference(entry: ExtractedMention) {
+  const resource = entry.resource;
+  referenceView.value = {
+    kind: resource.kind,
+    target: resource.kind === 'session' ? sessionIdOf(resource) : resource.path,
+    label: referenceLabel(resource),
+  };
+}
 
 function openImagePicker() {
   if (visionBlocked.value) {
@@ -588,13 +632,13 @@ function submit() {
     const now = Date.now();
     if (lastSteer.text === text && now - lastSteer.at < 1200) return;
     lastSteer = { text, at: now };
-    void workspace.sendChatMessage(props.sessionId, text);
+    void workspace.sendChatMessage(props.sessionId, text, payloads.value);
     return;
   }
   const targetSessionId = props.sessionId;
   if (idleSendingBySession.value[targetSessionId]) return;
   idleSendingBySession.value = { ...idleSendingBySession.value, [targetSessionId]: true };
-  void workspace.sendChatMessage(targetSessionId, text).finally(() => {
+  void workspace.sendChatMessage(targetSessionId, text, payloads.value).finally(() => {
     const next = { ...idleSendingBySession.value };
     delete next[targetSessionId];
     idleSendingBySession.value = next;
@@ -809,21 +853,52 @@ function openContext() {
           v-for="entry in references"
           :key="entry.resource.path"
           class="composer-ref"
-          :title="entry.resource.path"
+          :class="{
+            missing: statusOf(entry.resource) === 'missing',
+            partial: statusOf(entry.resource) === 'truncated',
+          }"
+          :title="referenceWarningText(entry.resource) || referenceLabel(entry.resource)"
         >
-          <CatIcon :name="entry.resource.kind === 'dir' ? 'folder' : 'file-code'" :size="12" />
-          <span class="composer-ref-path mono">{{ entry.resource.path }}</span>
-          <span class="composer-ref-kind">{{ entry.resource.kind === 'dir' ? 'папка' : 'файл' }}</span>
+          <button
+            type="button"
+            class="composer-ref-open"
+            :aria-label="'Открыть ' + referenceLabel(entry.resource)"
+            @click="openReference(entry)"
+          >
+            <CatIcon
+              :name="
+                statusOf(entry.resource) === 'missing' || statusOf(entry.resource) === 'truncated'
+                  ? 'warn'
+                  : referenceIcon(entry.resource)
+              "
+              :size="12"
+            />
+            <span class="composer-ref-path mono">{{ referenceLabel(entry.resource) }}</span>
+            <span class="composer-ref-kind">{{ referenceKindLabel(entry.resource) }}</span>
+          </button>
           <button
             type="button"
             class="composer-ref-remove"
-            :aria-label="'Убрать ' + entry.resource.path"
+            :aria-label="'Убрать ' + referenceLabel(entry.resource)"
             @click="removeReference(entry.resource.path)"
           >
             <CatIcon name="close" :size="11" />
           </button>
         </span>
+        <span v-if="referenceWarning && !referenceStatusLoading" class="composer-ref-warning">
+          Часть ссылок недоступна — модель получит явную пометку.
+        </span>
       </div>
+
+      <ContextReferenceModal
+        v-if="referenceView"
+        :open="Boolean(referenceView)"
+        :session-id="sessionId"
+        :kind="referenceView.kind"
+        :target="referenceView.target"
+        :label="referenceView.label"
+        @close="referenceView = null"
+      />
 
       <div class="composer-top">
         <textarea

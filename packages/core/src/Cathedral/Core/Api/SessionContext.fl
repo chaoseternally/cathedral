@@ -1,12 +1,17 @@
 /// /api/sessions/:id/context and /compact. The router supplies the session
 /// id; the Context Inspector arithmetic is Cathedral.Core.Context.
-module Cathedral.Core.Api.SessionContext exposing (handle_context, handle_compact)
+module Cathedral.Core.Api.SessionContext exposing (
+  handle_compact,
+  handle_context,
+  handle_references,
+)
 
 import Host
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.Context as ContextApi
 import Cathedral.Core.Context as Context
+import Cathedral.Core.ContextResolver as ContextResolver
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.HooksRuntime as HookRuntime
@@ -17,6 +22,51 @@ import Cathedral.Core.SessionTree as SessionTree
 
 type alias CompactStartBody = { status : String; session_id : String }
   deriving Schema
+
+type alias ReferenceRequest = { references : Option (List Contract.ContextRefInput) }
+  deriving Schema
+
+ref_input_json : PureCodec Json Contract.ContextRefInput
+let ref_input_json = codec Contract.ContextRefInput.schema {
+  ref_kind = field "kind" String.json
+  target = field "target" String.json
+}
+
+reference_request_json : PureCodec Json ReferenceRequest
+let reference_request_json =
+  ignore_extra_fields
+    (codec ReferenceRequest.schema {
+      references = optional_field "references" (Codec.list ref_input_json)
+    })
+
+type alias ReferencesBody = { references : List Contract.ReferenceSnapshot }
+  deriving Schema
+
+/// POST /api/sessions/:id/references resolves the composer's pending `@`
+/// references without starting a turn, so a chip can show `missing` /
+/// `truncated` and a session chip can preview the exact excerpt.
+handle_references :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_references daemon request session_id =
+  match request.method with
+  | "POST" ->
+    match Http.decode_codec reference_request_json request.body with
+    | None -> Http.error_response 400 "invalid json"
+    | Some body ->
+      match Ffi.get_session daemon session_id with
+      | Err _ -> Http.error_response 404 "session not found"
+      | Ok session ->
+        let inputs = Option.with_default [] body.references
+        let root =
+          if String.trim session.workspace == "" then
+            Ffi.workspace_dir daemon
+          else
+            session.workspace
+        match ContextResolver.resolve daemon root inputs with
+        | Err message -> Http.ffi_error message
+        | Ok references ->
+          Http.json_response 200 ReferencesBody.schema ({ references = references })
+  | _ -> Http.method_not_allowed
 
 last_model : List Context.ContextMessage -> String
 let last_model messages =

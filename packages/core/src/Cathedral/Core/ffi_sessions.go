@@ -119,7 +119,7 @@ func messagePartFromValue(value flickrt.Value) messagePartRecord {
 }
 
 func messageContextValue(ctx *messageContext) flickrt.Value {
-	if ctx == nil || len(ctx.Skills) == 0 {
+	if ctx.isEmpty() {
 		return flickrt.None
 	}
 	skills := make([]flickrt.Value, 0, len(ctx.Skills))
@@ -129,7 +129,17 @@ func messageContextValue(ctx *messageContext) flickrt.Value {
 			[]flickrt.Value{skill.Name, skill.Source, skill.Location, int32(skill.Bytes), skill.Content},
 		))
 	}
-	return flickrt.Some(flatRecord([]string{"skills"}, []flickrt.Value{skills}))
+	references := make([]flickrt.Value, 0, len(ctx.References))
+	for _, ref := range ctx.References {
+		references = append(references, flatRecord(
+			[]string{"reference_kind", "target", "status", "bytes", "content"},
+			[]flickrt.Value{ref.Kind, ref.Target, ref.Status, int32(ref.Bytes), ref.Content},
+		))
+	}
+	return flickrt.Some(flatRecord(
+		[]string{"skills", "references"},
+		[]flickrt.Value{skills, references},
+	))
 }
 
 func messageContextFromValue(value flickrt.Value) *messageContext {
@@ -153,7 +163,19 @@ func messageContextFromValue(value flickrt.Value) *messageContext {
 			})
 		}
 	}
-	if len(ctx.Skills) == 0 {
+	if raw, ok := rec.Lookup("references"); ok {
+		for _, item := range valuesFromList(raw) {
+			ref := flickrt.AsRecord(item)
+			ctx.References = append(ctx.References, referenceSnapshot{
+				Kind:    flickrt.FieldString(ref.Get("reference_kind")),
+				Target:  flickrt.FieldString(ref.Get("target")),
+				Status:  flickrt.FieldString(ref.Get("status")),
+				Bytes:   int64(flickrt.FieldInt(ref.Get("bytes"))),
+				Content: flickrt.FieldString(ref.Get("content")),
+			})
+		}
+	}
+	if ctx.isEmpty() {
 		return nil
 	}
 	return ctx

@@ -68,6 +68,9 @@ node tests/smoke/text-attachment.mjs "$BIN"
 echo "Verifying skill discovery, delivery and snapshots..."
 node tests/smoke/skills.mjs "$BIN"
 
+echo "Verifying @ file/dir/session references, provider delivery and security..."
+node tests/smoke/references.mjs "$BIN"
+
 echo "Verifying chat model selection, thinking and context forecast..."
 node tests/smoke/chat-model.mjs "$HOST" "$BIN"
 

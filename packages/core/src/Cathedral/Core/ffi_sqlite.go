@@ -102,10 +102,28 @@ type skillSnapshot struct {
 	Content  string `json:"content"`
 }
 
+// referenceSnapshot is one resolved `@` reference exactly as the turn that
+// used it saw it. `Content` is the rendered block the provider received, so a
+// retry or a fork replays the same text after the target changed on disk.
+type referenceSnapshot struct {
+	Kind    string `json:"reference_kind"`
+	Target  string `json:"target"`
+	Status  string `json:"status"`
+	Bytes   int64  `json:"bytes"`
+	Content string `json:"content"`
+}
+
 // messageContext is the structured context of a user message, persisted as
-// `messages.context_json`. An empty skill list means the turn activated none.
+// `messages.context_json`. Empty skill and reference lists mean the turn used
+// neither.
 type messageContext struct {
-	Skills []skillSnapshot `json:"skills,omitempty"`
+	Skills     []skillSnapshot     `json:"skills,omitempty"`
+	References []referenceSnapshot `json:"references,omitempty"`
+}
+
+// isEmpty reports whether a snapshot carries nothing worth persisting.
+func (c *messageContext) isEmpty() bool {
+	return c == nil || (len(c.Skills) == 0 && len(c.References) == 0)
 }
 
 // attachmentRecord is the public metadata stored on a message. Filesystem
@@ -635,7 +653,7 @@ func encodeAttachments(attachments []attachmentRecord) string {
 }
 
 func encodeMessageContext(ctx *messageContext) string {
-	if ctx == nil || len(ctx.Skills) == 0 {
+	if ctx.isEmpty() {
 		return ""
 	}
 	b, err := json.Marshal(ctx)
@@ -651,6 +669,9 @@ func decodeMessageContext(raw string) *messageContext {
 	}
 	var ctx messageContext
 	if json.Unmarshal([]byte(raw), &ctx) != nil {
+		return nil
+	}
+	if ctx.isEmpty() {
 		return nil
 	}
 	return &ctx

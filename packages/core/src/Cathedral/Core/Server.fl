@@ -76,6 +76,7 @@ let sessions_action daemon request session_id action =
   match action with
   | "messages" -> SessionsApi.handle_messages daemon request session_id
   | "context" -> SessionContextApi.handle_context daemon request session_id
+  | "references" -> SessionContextApi.handle_references daemon request session_id
   | "compact" -> SessionContextApi.handle_compact daemon request session_id
   | "branches" -> SessionBranchesApi.handle_branches daemon request session_id
   | "branch" -> SessionBranchesApi.handle_branch daemon request session_id

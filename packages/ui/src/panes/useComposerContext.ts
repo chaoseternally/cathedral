@@ -1,16 +1,25 @@
 import { computed, nextTick, onMounted, ref, watch, type ComputedRef, type Ref } from 'vue';
 import { nextActiveIndex } from '../selectMenu';
 import { loadWorkspaceFiles } from '../composerResources';
+import { api } from '../api';
 import { errorMessage } from '../lib/errors';
 import {
   activeMention,
   extractMentions,
   insertMention,
+  loadRecentReferences,
   matchDroppedResource,
   rankResources,
+  rankUnified,
+  referenceKey,
+  referencePayloads,
+  rememberReference,
   resourceTargets,
+  sessionResources,
   type ComposerResource,
   type MentionRange,
+  type ReferencePayload,
+  type SessionReferenceSource,
 } from '../composerMentions';
 
 export interface ComposerContextOptions {
@@ -19,6 +28,8 @@ export interface ComposerContextOptions {
   pickerSearchEl: Ref<HTMLInputElement | null>;
   projectId: ComputedRef<string>;
   projectRoot: ComputedRef<string>;
+  /** Other chats offerable as `@ses:<id>` references. */
+  sessions: ComputedRef<readonly SessionReferenceSource[]>;
   sessionId: () => string;
   updateDraft: (sessionId: string, text: string) => void;
   showNotice: (text: string) => void;
@@ -28,18 +39,24 @@ export interface ComposerContextOptions {
 /**
  * Composer-owned context: the workspace resource catalog, @ mention token,
  * attachment picker and drag-and-drop. Every path is matched against the
- * daemon's workspace listing before it can become a reference.
+ * daemon's workspace listing before it can become a reference; sessions come
+ * from the chat list and are resolved server-side when the turn is sent.
  */
 export function useComposerContext(options: ComposerContextOptions) {
   const workspaceFiles = ref<string[]>([]);
   const resourcesLoading = ref(false);
-  const resources = computed(() => resourceTargets(workspaceFiles.value));
+  const recentKeys = ref<string[]>([]);
+  const resources = computed(() => [
+    ...resourceTargets(workspaceFiles.value),
+    ...sessionResources(options.sessions.value, options.sessionId()),
+  ]);
   const resourceByPath = computed(() => {
     const map = new Map<string, ComposerResource>();
     for (const resource of resources.value) map.set(resource.path, resource);
     return map;
   });
   const references = computed(() => extractMentions(options.draft.value, resourceByPath.value));
+  const payloads = computed<ReferencePayload[]>(() => referencePayloads(references.value));
   let resourcesRequest = 0;
 
   async function ensureResources(force = false) {
@@ -62,7 +79,9 @@ export function useComposerContext(options: ComposerContextOptions) {
   const mentionRange = ref<MentionRange | null>(null);
   const mentionIndex = ref(0);
   const mentionDismissedAt = ref(-1);
-  const mentionMatches = computed(() => rankResources(resources.value, mentionRange.value?.query || '', 10));
+  const mentionMatches = computed(() =>
+    rankUnified(resources.value, mentionRange.value?.query || '', 10, recentKeys.value),
+  );
   const mentionVisible = computed(
     () => Boolean(mentionRange.value) && mentionRange.value!.start !== mentionDismissedAt.value,
   );
@@ -102,6 +121,7 @@ export function useComposerContext(options: ComposerContextOptions) {
     const next = insertMention(input.value, range, resource.path);
     mentionRange.value = null;
     mentionDismissedAt.value = -1;
+    recentKeys.value = rememberReference(options.projectId.value, resource);
     options.updateDraft(options.sessionId(), next.text);
     await nextTick();
     input.focus();
@@ -184,6 +204,7 @@ export function useComposerContext(options: ComposerContextOptions) {
 
   function insertResourcesAtCaret(items: readonly ComposerResource[]) {
     if (!items.length) return;
+    for (const item of items) recentKeys.value = rememberReference(options.projectId.value, item);
     const input = options.inputEl.value;
     const text = options.draft.value;
     const caret = input && document.activeElement === input ? input.selectionStart ?? text.length : text.length;
@@ -240,6 +261,62 @@ export function useComposerContext(options: ComposerContextOptions) {
     options.updateDraft(options.sessionId(), text);
     nextTick(options.resizeInput);
   }
+
+  /* ---------- Reference resolution preflight ---------- */
+
+  /**
+   * Resolution state of every attached reference, keyed by kind and target.
+   * The daemon resolves each one exactly as a turn would, so a deleted file or
+   * an inaccessible session is flagged on its chip before the user sends.
+   */
+  const referenceStatus = ref<Record<string, 'ok' | 'missing' | 'truncated'>>({});
+  const referenceStatusLoading = ref(false);
+  let referenceStatusTimer: ReturnType<typeof setTimeout> | undefined;
+  let referenceStatusRequest = 0;
+
+  function statusKey(resource: ComposerResource): string {
+    return resource.kind + ':' + (resource.kind === 'session' ? resource.sessionId || '' : resource.path);
+  }
+
+  function statusOf(resource: ComposerResource): 'ok' | 'missing' | 'truncated' | '' {
+    return referenceStatus.value[statusKey(resource)] || '';
+  }
+
+  async function refreshReferenceStatus() {
+    const wanted = payloads.value;
+    if (!wanted.length) {
+      referenceStatus.value = {};
+      return;
+    }
+    const request = ++referenceStatusRequest;
+    referenceStatusLoading.value = true;
+    try {
+      const res = await api.resolveReferences(options.sessionId(), wanted);
+      if (request !== referenceStatusRequest) return;
+      const next: Record<string, 'ok' | 'missing' | 'truncated'> = {};
+      for (const item of res.references || []) {
+        next[item.reference_kind + ':' + item.target] = item.status;
+      }
+      referenceStatus.value = next;
+    } catch {
+      if (request === referenceStatusRequest) referenceStatus.value = {};
+    } finally {
+      if (request === referenceStatusRequest) referenceStatusLoading.value = false;
+    }
+  }
+
+  /** True when at least one attached target is gone or only partially read. */
+  const referenceWarning = computed(() =>
+    references.value.some((entry) => {
+      const status = statusOf(entry.resource);
+      return status === 'missing' || status === 'truncated';
+    }),
+  );
+
+  watch(payloads, () => {
+    window.clearTimeout(referenceStatusTimer);
+    referenceStatusTimer = window.setTimeout(() => void refreshReferenceStatus(), 350);
+  });
 
   /* ---------- Drag and drop ---------- */
 
@@ -333,6 +410,8 @@ export function useComposerContext(options: ComposerContextOptions) {
     options.projectId,
     () => {
       workspaceFiles.value = [];
+      recentKeys.value = loadRecentReferences(options.projectId.value);
+      referenceStatus.value = {};
       void ensureResources();
     },
   );
@@ -341,6 +420,7 @@ export function useComposerContext(options: ComposerContextOptions) {
     nextTick(() => refreshMention());
   });
   onMounted(() => {
+    recentKeys.value = loadRecentReferences(options.projectId.value);
     void ensureResources();
   });
 
@@ -348,6 +428,12 @@ export function useComposerContext(options: ComposerContextOptions) {
     resources,
     resourcesLoading,
     references,
+    payloads,
+    referenceStatus,
+    referenceStatusLoading,
+    referenceWarning,
+    statusOf,
+    refreshReferenceStatus,
     mentionMatches,
     mentionVisible,
     mentionIndex,

@@ -107,7 +107,7 @@ const allIcons: CatIconName[] = [
   'info', 'copy', 'eye', 'eye-off', 'sun', 'moon',
   'play', 'stop', 'refresh', 'sparkles', 'shield', 'chevron-down',
   'arrow-left', 'arrow-right', 'split', 'sliders', 'folder', 'file-code',
-  'file-text', 'pencil', 'globe', 'bot', 'clock', 'layers',
+  'file-text', 'message-square', 'pencil', 'globe', 'bot', 'clock', 'layers',
   'paperclip', 'at', 'send', 'palette', 'plug', 'users', 'database',
 ];
 

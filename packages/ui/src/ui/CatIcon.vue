@@ -31,6 +31,7 @@ export type CatIconName =
   | 'folder'
   | 'file-code'
   | 'file-text'
+  | 'message-square'
   | 'pencil'
   | 'globe'
   | 'bot'
@@ -181,6 +182,9 @@ withDefaults(
     <template v-else-if="name === 'file-text'">
       <path d="M4 2.25h5.25L12.5 5.5v8.25a.75.75 0 0 1-.75.75H4a.75.75 0 0 1-.75-.75V3A.75.75 0 0 1 4 2.25Z" />
       <path d="M6 7.25h4M6 9.5h4M6 11.75h2.5" />
+    </template>
+    <template v-else-if="name === 'message-square'">
+      <path d="M2.5 3.25h11a.75.75 0 0 1 .75.75v6.25a.75.75 0 0 1-.75.75H6.5l-3 2.5v-2.5h-1a.75.75 0 0 1-.75-.75V4a.75.75 0 0 1 .75-.75Z" />
     </template>
     <template v-else-if="name === 'pencil'">
       <path d="m9.75 3.25 3 3M3 13l.75-3 6.5-6.5a1.4 1.4 0 0 1 2 0l.25.25a1.4 1.4 0 0 1 0 2L6 12.25 3 13Z" />

@@ -1895,6 +1895,12 @@ func (d *cathedralDaemon) formatACPHistory(history []messageRecord) string {
 				parts = append(parts, d.attachmentBlockForHistory(item))
 			}
 		}
+		// Resolved `@` references travel with their message, exactly as
+		// snapshotted: a re-sync after compaction or a fork must keep the file,
+		// directory and session context the turn was sent with.
+		if refs := attachedContextBlock(referenceBlocks(m.Context)); refs != "" {
+			parts = append(parts, refs)
+		}
 		// Skills of earlier turns travel with their message too: a retry after a
 		// compaction or a fork must keep the instructions the turn was given.
 		// The snapshot is replayed verbatim, whatever the file on disk says now.
@@ -2008,25 +2014,26 @@ func (d *cathedralDaemon) streamACP(
 		last = history[len(history)-1]
 		prompt = last.Content
 	}
-	// Text attachments belong to the request text: ACP receives them as part of
-	// the same text block, whole and untruncated. Only real images become image
-	// blocks.
+	// Text attachments and resolved `@` references belong to the request text:
+	// ACP receives them as part of the same text block, whole and untruncated.
+	// Only real images become image blocks.
 	promptImages := []attachmentRecord{}
+	attachmentBlocks := []string{}
 	for _, item := range last.Attachments {
 		if item.isTextAttachment() {
 			block := attachmentOmitted(item)
 			if data, _, readErr := d.attachmentBytes(item); readErr == nil {
 				block = attachmentBlock(item, string(data))
 			}
-			if strings.TrimSpace(prompt) == "" {
-				prompt = block
-			} else {
-				prompt = prompt + "\n\n" + block
-			}
+			attachmentBlocks = append(attachmentBlocks, block)
 			continue
 		}
 		promptImages = append(promptImages, item)
 	}
+	prompt = joinTurnText(
+		prompt,
+		attachedContextBlock(referenceBlocks(last.Context), strings.Join(attachmentBlocks, "\n\n")),
+	)
 
 	persistent := sessionID != "" && strings.HasPrefix(sessionID, "ses_")
 	watermark := ""

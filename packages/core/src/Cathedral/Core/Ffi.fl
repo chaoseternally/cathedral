@@ -270,6 +270,11 @@ foreign effect project_root from "./ffi_git.go" "ffiProjectRoot"
 read_project_file : String -> String ->{} Result String ProjectFileView
 foreign effect read_project_file from "./ffi_git.go" "ffiReadProjectFile"
 
+/// Reads one workspace file for an `@file`/`@dir` reference: the same
+/// symlink-checked boundary as the project viewer, with an explicit byte cap.
+read_context_file : String -> String -> Int ->{} Result String ProjectFileView
+foreign effect read_context_file from "./ffi_git.go" "ffiReadContextFile"
+
 git_status : String ->{} Result String GitStatus
 foreign effect git_status from "./ffi_git.go" "ffiGitStatus"
 

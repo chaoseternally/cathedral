@@ -14,6 +14,8 @@ import type {
   HookRule,
   McpServer,
   MessageNode,
+  ReferenceSnapshot,
+  ContextRefPayload,
   ModelInfo,
   PendingApproval,
   PluginInfo,
@@ -118,6 +120,7 @@ export const api = {
     parentId = '',
     attachmentIds: readonly string[] = [],
     skills: readonly string[] = [],
+    references: readonly ContextRefPayload[] = [],
   ) =>
     jsonFetch<{ user_message: MessageNode; assistant_message: MessageNode; cancelled?: boolean }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/messages`,
@@ -132,8 +135,20 @@ export const api = {
           // Skills are resolved by the daemon before the turn starts; the UI
           // only ever sends the names the palette offered.
           ...(skills.length ? { skills: [...skills] } : {}),
+          // `@` references travel structurally: the daemon resolves each
+          // target against the workspace and snapshots the result on the turn.
+          ...(references.length ? { references: references.map((ref) => ({ ...ref })) } : {}),
         }),
       },
+    ),
+  /**
+   * Resolves pending `@` references without starting a turn. The composer uses
+   * it to flag a missing target on its chip and to preview a session excerpt.
+   */
+  resolveReferences: (sessionId: string, references: readonly ContextRefPayload[]) =>
+    jsonFetch<{ references: ReferenceSnapshot[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/references`,
+      { method: 'POST', body: JSON.stringify({ references: references.map((ref) => ({ ...ref })) }) },
     ),
   /**
    * Images send a base64 `data_url`; text attachments send raw UTF-8 `content`

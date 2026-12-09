@@ -18,6 +18,7 @@ import type { TabItem } from '../layout';
 import { TEXT_ATTACHMENT_KIND } from '../textAttachments';
 import type {
   ContextInfo,
+  ContextRefPayload,
   ImageDraft,
   MessageNode,
   PendingApproval,
@@ -392,6 +393,7 @@ export function useSessions(deps: SessionsDeps) {
     text: string,
     attachmentIds: readonly string[] = [],
     skills: readonly string[] = [],
+    references: readonly ContextRefPayload[] = [],
   ): Promise<boolean> {
     const session = sessions.value.find((item) => item.id === sessionId);
     const provider = session?.provider || '';
@@ -426,7 +428,7 @@ export function useSessions(deps: SessionsDeps) {
     });
 
     try {
-      await api.sendMessage(sessionId, text, model, provider, '', attachmentIds, skills);
+      await api.sendMessage(sessionId, text, model, provider, '', attachmentIds, skills, references);
       flushLiveDeltas();
       // A newer send (the user steered) owns the message list now: reloading it
       // here would drop the optimistic bubble of a message the server has not
@@ -455,7 +457,11 @@ export function useSessions(deps: SessionsDeps) {
     }
   }
 
-  async function sendChatMessage(sessionId: string, text: string): Promise<boolean> {
+  async function sendChatMessage(
+    sessionId: string,
+    text: string,
+    references: readonly ContextRefPayload[] = [],
+  ): Promise<boolean> {
     const images = imageDrafts.value[sessionId] || [];
     const texts = textDrafts.value[sessionId] || [];
     const skills = skillDrafts.value[sessionId] || [];
@@ -478,7 +484,7 @@ export function useSessions(deps: SessionsDeps) {
       delete next[sessionId];
       drafts.value = next;
     }
-    const sent = await sendMessage(sessionId, text, ids, skills);
+    const sent = await sendMessage(sessionId, text, ids, skills, references);
     if (sent) {
       clearImageDrafts(sessionId);
       clearTextDrafts(sessionId);

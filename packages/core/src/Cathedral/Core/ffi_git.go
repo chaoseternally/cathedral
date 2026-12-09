@@ -95,6 +95,21 @@ func ffiReadProjectFile(_ *flickrt.Fiber, rootVal, relVal flickrt.Value) flickrt
 	return flickrt.Ok(projectFileValue(view))
 }
 
+// ffiReadContextFile is the `@file`/`@dir` reader: the same symlink-checked,
+// binary-detecting path rule as the project viewer, but with an explicit byte
+// cap so a directory walk can hold many excerpts without reading whole files.
+func ffiReadContextFile(_ *flickrt.Fiber, rootVal, relVal, limitVal flickrt.Value) flickrt.Value {
+	limit := int64(flickrt.AsInt(limitVal))
+	view, err := readCappedFile(flickrt.AsString(rootVal), flickrt.AsString(relVal), limit)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return flickrt.Err("not_found:" + err.Error())
+		}
+		return flickrt.Err(err.Error())
+	}
+	return flickrt.Ok(projectFileValue(view))
+}
+
 func ffiGitStatus(_ *flickrt.Fiber, rootVal flickrt.Value) flickrt.Value {
 	head, staged, unstaged := readGitStatusAt(flickrt.AsString(rootVal))
 	return flickrt.Ok(gitStatusValue(head, staged, unstaged))
@@ -274,6 +289,16 @@ func resolveProjectFile(root, rel string) (string, error) {
 }
 
 func readProjectFile(root, rel string) (projectFileView, error) {
+	return readCappedFile(root, rel, projectFileLimit)
+}
+
+// readCappedFile reads at most `limit` bytes of one regular file inside root.
+// The caller sees `truncated` and `is_binary` instead of a silent cut, so a
+// `@file` reference can report exactly what happened to the model.
+func readCappedFile(root, rel string, limit int64) (projectFileView, error) {
+	if limit <= 0 || limit > projectFileLimit {
+		limit = projectFileLimit
+	}
 	view := projectFileView{Path: filepath.ToSlash(filepath.Clean(rel))}
 	abs, err := resolveProjectFile(root, rel)
 	if err != nil {
@@ -292,7 +317,7 @@ func readProjectFile(root, rel string) (projectFileView, error) {
 		return view, err
 	}
 	defer f.Close()
-	buf := make([]byte, projectFileLimit)
+	buf := make([]byte, limit)
 	n, readErr := io.ReadFull(f, buf)
 	if readErr != nil && !errors.Is(readErr, io.ErrUnexpectedEOF) && !errors.Is(readErr, io.EOF) {
 		return view, readErr

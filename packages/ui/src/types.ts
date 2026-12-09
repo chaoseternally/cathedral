@@ -3,10 +3,13 @@
 import type {
   Approval,
   AttachmentKind,
+  ContextRefKind,
+  ContextRefStatus,
   EffectKind,
   MessageContextSnapshot,
   PermissionLevel,
   PolicyProfile,
+  ReferenceSnapshot,
   SkillDetail,
   SkillSnapshot,
   SkillSource,
@@ -14,14 +17,26 @@ import type {
 } from '../.flick/contract/Cathedral/Contract.js';
 export type {
   AttachmentKind,
+  ContextRefKind,
+  ContextRefStatus,
   EffectKind,
   MessageContextSnapshot,
   PermissionLevel,
   PolicyProfile,
+  ReferenceSnapshot,
   SkillDetail,
   SkillSnapshot,
   SkillSource,
 };
+
+/**
+ * One `@` reference as the composer sends it. The daemon resolves the target
+ * server-side, so the UI never sends file or session content itself.
+ */
+export interface ContextRefPayload {
+  kind: ContextRefKind;
+  target: string;
+}
 
 export type ProviderKind = 'opencode-go' | 'openai-codex' | 'agy-acp' | 'codex-acp' | 'opencode-acp' | 'fake';
 

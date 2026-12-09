@@ -1,0 +1,186 @@
+module ContextResolverTest
+
+import Cathedral.Contract as Contract
+import Cathedral.Core.ContextResolver as Resolver
+import Test exposing (expect, to)
+
+input : String -> String -> Contract.ContextRefInput
+let input ref_kind target = ({ ref_kind = ref_kind; target = target })
+
+entry : String -> String -> Resolver.ConversationEntry
+let entry author content = ({ author = author; content = content })
+
+slice : String -> String -> Bool -> Resolver.FileSlice
+let slice path content truncated =
+  ({ path = path; content = content; truncated = truncated; binary = false })
+
+dir_file : String -> String -> Resolver.DirFile
+let dir_file path content = ({ path = path; content = content; truncated = false })
+
+suite "Cathedral.Core.ContextResolver" {
+  test "dedupe keeps request order and drops repeats of the same kind and target" {
+    let inputs = [
+      input "file" "src/a.ts",
+      input "dir" "src/a.ts",
+      input "file" " src/a.ts ",
+      input "session" "ses_1",
+      input "session" "ses_1",
+    ]
+    match Resolver.dedupe_inputs inputs with
+    | Err message -> expect message |> to.equal "unreachable"
+    | Ok found ->
+      expect (List.map .target found) |> to.equal ["src/a.ts", "src/a.ts", "ses_1"]
+      expect (List.map .reference_kind found)
+      |> to.equal [Contract.File, Contract.Dir, Contract.Session]
+  }
+
+  test "a blank target is ignored and an unknown kind is a bad_request" {
+    match Resolver.dedupe_inputs [input "file" "", input "file" "   "] with
+    | Err message -> expect message |> to.equal "unreachable"
+    | Ok found -> expect (List.length found) |> to.equal 0
+    match Resolver.dedupe_inputs [input "model" "x"] with
+    | Ok _ -> expect "accepted" |> to.equal "bad_request: unknown reference kind 'model'"
+    | Err message -> expect message |> to.equal "bad_request: unknown reference kind 'model'"
+  }
+
+  test "an oversized reference list is rejected before any read" {
+    let many = List.map (input "file" "f\{_}.txt") (List.range 0 40)
+    match Resolver.dedupe_inputs many with
+    | Ok _ -> expect "accepted" |> to.equal "bad_request: too many references (max 32)"
+    | Err message -> expect message |> to.equal "bad_request: too many references (max 32)"
+  }
+
+  test "a file block carries the whole body and marks a truncated read" {
+    let whole = Resolver.file_block (slice "src/a.ts" "let a = 1\n" false)
+    expect (String.contains "let a = 1" whole) |> to.equal true
+    expect (String.starts_with "<file path=\"src/a.ts\"" whole) |> to.equal true
+    expect (String.ends_with "</file>" whole) |> to.equal true
+    let cut = Resolver.file_block (slice "src/a.ts" "head" true)
+    expect (String.contains "truncated=\"true\"" cut) |> to.equal true
+    expect (String.contains "файл усечён" cut) |> to.equal true
+  }
+
+  test "a binary file is named but never inlined" {
+    let block =
+      Resolver.file_block ({ path = "img.bin"; content = ""; truncated = false; binary = true })
+    expect block |> to.equal "<file path=\"img.bin\" status=\"binary\"/>"
+  }
+
+  test "quote and newline in a target cannot break the block markup" {
+    let block = Resolver.file_block (slice "a\"b\nc" "body" false)
+    expect (String.contains "path=\"a'b c\"" block) |> to.equal true
+  }
+
+  test "directory caps: 25 files, 64 KiB per file, 200 KiB total, depth 4" {
+    let limits = Resolver.dir_limits
+    expect limits.max_files |> to.equal 25
+    expect limits.max_file_bytes |> to.equal 65536
+    expect limits.max_total_bytes |> to.equal 204800
+    expect limits.max_depth |> to.equal 4
+    expect (Resolver.within_depth limits 0) |> to.equal true
+    expect (Resolver.within_depth limits 3) |> to.equal true
+    expect (Resolver.within_depth limits 4) |> to.equal false
+    let empty = Resolver.empty_walk
+    expect (Resolver.file_fits limits empty 65536) |> to.equal true
+    expect (Resolver.file_fits limits empty 65537) |> to.equal false
+    let full = Resolver.dir_walk (List.repeat 25 (dir_file "f" "x")) 0 Resolver.no_counts 1 false
+    expect (Resolver.file_fits limits full 1) |> to.equal false
+    let near_total = Resolver.dir_walk [] 200000 Resolver.no_counts 1 false
+    expect (Resolver.file_fits limits near_total 4800) |> to.equal true
+    expect (Resolver.file_fits limits near_total 4801) |> to.equal false
+  }
+
+  test "a directory block lists the tree, the excerpts and every omission" {
+    let walk =
+      Resolver.dir_walk
+        [dir_file "src/a.ts" "let a = 1", dir_file "src/lib/b.ts" "export const b = 2"]
+        24
+        (Resolver.counts_of 3 2 1 4)
+        2
+        true
+    let block = Resolver.dir_block "src" walk
+    expect (String.starts_with "<dir path=\"src\" files=\"2\" bytes=\"24\">" block)
+    |> to.equal true
+    expect (String.contains "src/lib/b.ts" block) |> to.equal true
+    expect (String.contains "export const b = 2" block) |> to.equal true
+    expect (String.contains "пропущено файлов (лимиты dir): 3" block) |> to.equal true
+    expect (String.contains "бинарных файлов пропущено: 2" block) |> to.equal true
+    expect (String.contains "симлинков пропущено: 1" block) |> to.equal true
+    expect (String.contains "игнорируемых путей пропущено: 4" block) |> to.equal true
+  }
+
+  test "an empty directory block has no notices to report" {
+    let walk = Resolver.dir_walk [] 0 Resolver.no_counts 1 false
+    expect (Resolver.dir_block "empty" walk)
+    |> to.equal "<dir path=\"empty\" files=\"0\" bytes=\"0\">\n</dir>"
+  }
+
+  test "session extraction keeps the first request and the latest user/assistant exchange" {
+    let entries = [
+      entry "user" "first request",
+      entry "assistant" "first answer",
+      entry "user" "second request",
+      entry "assistant" "second answer",
+    ]
+    expect (Resolver.first_request entries) |> to.equal "first request"
+    match Resolver.latest_exchange entries with
+    | None -> expect "none" |> to.equal "second request"
+    | Some exchange ->
+      expect exchange.user |> to.equal "second request"
+      expect exchange.assistant |> to.equal "second answer"
+  }
+
+  test "a trailing user message without a reply yields an empty assistant part" {
+    let entries = [entry "user" "first request", entry "user" "second request"]
+    match Resolver.latest_exchange entries with
+    | None -> expect "none" |> to.equal "second request"
+    | Some exchange ->
+      expect exchange.user |> to.equal "second request"
+      expect exchange.assistant |> to.equal ""
+  }
+
+  test "a session block carries metadata, the original request and the exchange" {
+    let block =
+      Resolver.session_block {
+        session_id = "ses_1"
+        title = "Refactor auth"
+        workspace = "/work/app"
+        updated_at = "2025-01-02T03:04:05Z"
+        original = "first request"
+        exchange = Some { user = "second request"; assistant = "second answer" }
+        summary = ""
+      }
+    expect (String.contains "id=\"ses_1\"" block) |> to.equal true
+    expect (String.contains "title=\"Refactor auth\"" block) |> to.equal true
+    expect (String.contains "workspace=\"/work/app\"" block) |> to.equal true
+    expect (String.contains "<original_request>" block) |> to.equal true
+    expect (String.contains "first request" block) |> to.equal true
+    expect (String.contains "<user>" block) |> to.equal true
+    expect (String.contains "second answer" block) |> to.equal true
+    expect (String.contains "<compaction_summary>" block) |> to.equal false
+  }
+
+  test "a compacted session without a live exchange falls back to the summary" {
+    let block =
+      Resolver.session_block {
+        session_id = "ses_2"
+        title = "Old chat"
+        workspace = "/w"
+        updated_at = "2025-02-02T00:00:00Z"
+        original = ""
+        exchange = None
+        summary = "compacted goal"
+      }
+    expect (String.contains "<latest_exchange>" block) |> to.equal false
+    expect (String.contains "<compaction_summary>" block) |> to.equal true
+    expect (String.contains "compacted goal" block) |> to.equal true
+  }
+
+  test "a long session part is shortened with an explicit marker, never silently" {
+    let long = String.repeat 9000 "x"
+    let short = Resolver.truncate_part 8000 long
+    expect (String.contains "…[сокращено: 9000 символов, показано 8000]" short) |> to.equal true
+    expect (Resolver.truncate_part 8000 "short") |> to.equal "short"
+    expect Resolver.session_part_limit |> to.equal 8000
+  }
+}
