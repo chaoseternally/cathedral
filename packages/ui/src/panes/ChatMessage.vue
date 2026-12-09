@@ -12,6 +12,7 @@ import TurnParts from './execution/TurnParts.vue';
 import { formatDuration } from './execution/toolMeta';
 import ImageViewer from './ImageViewer.vue';
 import TextAttachmentModal from '../components/TextAttachmentModal.vue';
+import SkillViewerModal from '../components/SkillViewerModal.vue';
 
 const props = defineProps<{ message: MessageNode }>();
 const emit = defineEmits<{ fork: [messageId: string] }>();
@@ -34,6 +35,22 @@ const attachments = computed(() =>
 const textAttachments = computed(() =>
   (props.message.attachments ?? []).filter((item) => item.attachment_kind === TEXT_ATTACHMENT_KIND),
 );
+
+/**
+ * Skills the turn activated, snapshotted on the message itself: the badge stays
+ * reproducible for retries and forks even if the skill file changed since.
+ */
+const turnSkills = computed(() => props.message.context?.skills ?? []);
+const skillViewer = ref<{
+  name: string;
+  source: string;
+  location: string;
+  content: string;
+} | null>(null);
+
+function openSkill(skill: { name: string; source: string; location: string; content: string }) {
+  skillViewer.value = { ...skill };
+}
 
 /** Persisted TPS/TTFT of a finished turn; empty on legacy/user/error messages without daemon timings. */
 const messageMetrics = computed(() => {
@@ -122,9 +139,32 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
         <span v-if="attachment.line_count">{{ attachment.line_count }} строк</span>
       </button>
     </div>
+    <div v-if="turnSkills.length" class="msg-skills" aria-label="Скиллы хода">
+      <button
+        v-for="skill in turnSkills"
+        :key="skill.name"
+        type="button"
+        class="msg-skill"
+        :title="skill.location || skill.name"
+        @click="openSkill(skill)"
+      >
+        <CatIcon name="sparkles" :size="12" />
+        <span class="mono">Skill: {{ skill.name }}</span>
+        <span class="msg-skill-source">{{ skill.source }}</span>
+      </button>
+    </div>
     <div v-if="message.author !== 'assistant' && message.content" class="msg-body" style="white-space: pre-wrap">{{ message.content }}</div>
   </article>
   <ImageViewer v-if="viewer" :src="viewer.src" :alt="viewer.alt" :name="viewer.name" @close="viewer = null" />
+  <SkillViewerModal
+    v-if="skillViewer"
+    :open="Boolean(skillViewer)"
+    :name="skillViewer.name"
+    :source="skillViewer.source"
+    :location="skillViewer.location"
+    :content="skillViewer.content"
+    @close="skillViewer = null"
+  />
   <TextAttachmentModal
     v-if="textViewer"
     :open="Boolean(textViewer)"

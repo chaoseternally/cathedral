@@ -25,6 +25,7 @@ import type {
   ProvidersUsageResponse,
   Role,
   Session,
+  SkillDetail,
   SkillMeta,
   SubagentTask,
   TerminalInfo,
@@ -116,6 +117,7 @@ export const api = {
     provider = '',
     parentId = '',
     attachmentIds: readonly string[] = [],
+    skills: readonly string[] = [],
   ) =>
     jsonFetch<{ user_message: MessageNode; assistant_message: MessageNode; cancelled?: boolean }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/messages`,
@@ -127,6 +129,9 @@ export const api = {
           provider,
           parent_id: parentId,
           ...(attachmentIds.length ? { attachment_ids: [...attachmentIds] } : {}),
+          // Skills are resolved by the daemon before the turn starts; the UI
+          // only ever sends the names the palette offered.
+          ...(skills.length ? { skills: [...skills] } : {}),
         }),
       },
     ),
@@ -228,6 +233,7 @@ export const api = {
     jsonFetch<{ logs: HookExecutionLog[] }>(`/api/hooks/logs?limit=${limit}`),
 
   listSkills: () => jsonFetch<{ skills: SkillMeta[] }>('/api/skills'),
+  skill: (name: string) => jsonFetch<SkillDetail>(`/api/skills/${encodeURIComponent(name)}`),
 
   listPlugins: (projectId = '') =>
     jsonFetch<PluginListResponse>(

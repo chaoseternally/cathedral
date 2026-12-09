@@ -12,6 +12,7 @@ const { skills, mcpServers } = workspace;
       <h3>Skills &amp; MCP</h3>
       <p class="settings-sub">
         Скиллы читаются из <code>.cathedral/skills/*/SKILL.md</code> и <code>~/.agents/skills/</code>.
+        Глобальные перекрывают <code>~/.agents</code>, а те — проектные.
       </p>
     </div>
   </div>
@@ -27,6 +28,7 @@ const { skills, mcpServers } = workspace;
       <tr v-for="skill in skills" :key="skill.name">
         <td>{{ skill.name }}</td>
         <td>{{ skill.description.slice(0, 46) }}</td>
+        <td>{{ skill.source }}</td>
       </tr>
     </table>
   </div>

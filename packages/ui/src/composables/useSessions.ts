@@ -12,6 +12,7 @@ import {
 import type { ApprovalEntry } from '../approvals';
 import { api } from '../api';
 import { insertMessageByParent } from '../chatTimeline';
+import { attachSkill, detachSkill } from '../composerSkills';
 import { errorMessage } from '../lib/errors';
 import type { TabItem } from '../layout';
 import { TEXT_ATTACHMENT_KIND } from '../textAttachments';
@@ -47,6 +48,8 @@ export function useSessions(deps: SessionsDeps) {
   const drafts = ref<Record<string, string>>({});
   const imageDrafts = shallowRef<Record<string, ImageDraft[]>>({});
   const textDrafts = shallowRef<Record<string, TextDraft[]>>({});
+  /** Skill names attached to the next turn of each session, in pick order. */
+  const skillDrafts = shallowRef<Record<string, string[]>>({});
   const uploadProgress = ref<Record<string, UploadProgress>>({});
   const streamingBySession = shallowRef<Record<string, StreamState>>({});
   const contextBySession = shallowRef<Record<string, ContextInfo>>({});
@@ -116,6 +119,7 @@ export function useSessions(deps: SessionsDeps) {
     const draftsNext = { ...drafts.value };
     const imagesNext = { ...imageDrafts.value };
     const textsNext = { ...textDrafts.value };
+    const skillsNext = { ...skillDrafts.value };
     const progressNext = { ...uploadProgress.value };
     for (const draft of imagesNext[sessionId] || []) URL.revokeObjectURL(draft.previewUrl);
     delete messages[sessionId];
@@ -124,6 +128,7 @@ export function useSessions(deps: SessionsDeps) {
     delete draftsNext[sessionId];
     delete imagesNext[sessionId];
     delete textsNext[sessionId];
+    delete skillsNext[sessionId];
     delete progressNext[sessionId];
     messagesBySession.value = messages;
     streamingBySession.value = streams;
@@ -131,6 +136,7 @@ export function useSessions(deps: SessionsDeps) {
     drafts.value = draftsNext;
     imageDrafts.value = imagesNext;
     textDrafts.value = textsNext;
+    skillDrafts.value = skillsNext;
     uploadProgress.value = progressNext;
     contextRequests.delete(sessionId);
     window.clearTimeout(forecastTimers.get(sessionId));
@@ -273,6 +279,27 @@ export function useSessions(deps: SessionsDeps) {
     setTextDrafts(sessionId, []);
   }
 
+  function setSkillDrafts(sessionId: string, names: string[]) {
+    skillDrafts.value = { ...skillDrafts.value, [sessionId]: names };
+  }
+
+  /** Attaches one skill to the next turn; a repeated pick is a no-op. */
+  function addSkillDraft(sessionId: string, name: string) {
+    setSkillDrafts(sessionId, attachSkill(skillDrafts.value[sessionId] || [], name));
+  }
+
+  function removeSkillDraft(sessionId: string, name: string) {
+    setSkillDrafts(sessionId, detachSkill(skillDrafts.value[sessionId] || [], name));
+  }
+
+  /**
+   * Skills are turn-scoped: a failed send keeps them so the retry still carries
+   * the same instructions, so only a successful send clears them.
+   */
+  function clearSkillDrafts(sessionId: string) {
+    setSkillDrafts(sessionId, []);
+  }
+
   async function uploadPendingTexts(sessionId: string): Promise<{ ok: boolean; ids: string[] }> {
     const current = () => textDrafts.value[sessionId] || [];
     const uploadIds = () =>
@@ -360,7 +387,12 @@ export function useSessions(deps: SessionsDeps) {
     }
   }
 
-  async function sendMessage(sessionId: string, text: string, attachmentIds: readonly string[] = []): Promise<boolean> {
+  async function sendMessage(
+    sessionId: string,
+    text: string,
+    attachmentIds: readonly string[] = [],
+    skills: readonly string[] = [],
+  ): Promise<boolean> {
     const session = sessions.value.find((item) => item.id === sessionId);
     const provider = session?.provider || '';
     const model = session?.model || '';
@@ -394,7 +426,7 @@ export function useSessions(deps: SessionsDeps) {
     });
 
     try {
-      await api.sendMessage(sessionId, text, model, provider, '', attachmentIds);
+      await api.sendMessage(sessionId, text, model, provider, '', attachmentIds, skills);
       flushLiveDeltas();
       // A newer send (the user steered) owns the message list now: reloading it
       // here would drop the optimistic bubble of a message the server has not
@@ -426,6 +458,7 @@ export function useSessions(deps: SessionsDeps) {
   async function sendChatMessage(sessionId: string, text: string): Promise<boolean> {
     const images = imageDrafts.value[sessionId] || [];
     const texts = textDrafts.value[sessionId] || [];
+    const skills = skillDrafts.value[sessionId] || [];
     if (text.trim().length === 0 && images.length === 0 && texts.length === 0) return false;
     let ids: string[] = [];
     if (images.length > 0 || texts.length > 0) {
@@ -445,10 +478,11 @@ export function useSessions(deps: SessionsDeps) {
       delete next[sessionId];
       drafts.value = next;
     }
-    const sent = await sendMessage(sessionId, text, ids);
+    const sent = await sendMessage(sessionId, text, ids, skills);
     if (sent) {
       clearImageDrafts(sessionId);
       clearTextDrafts(sessionId);
+      clearSkillDrafts(sessionId);
       refreshSessionContext(sessionId).catch(() => {});
     } else if (!drafts.value[sessionId] && previousDraft) {
       drafts.value = { ...drafts.value, [sessionId]: previousDraft };
@@ -655,6 +689,10 @@ export function useSessions(deps: SessionsDeps) {
     drafts,
     imageDrafts,
     textDrafts,
+    skillDrafts,
+    addSkillDraft,
+    removeSkillDraft,
+    clearSkillDrafts,
     uploadProgress,
     streamingBySession,
     contextBySession,

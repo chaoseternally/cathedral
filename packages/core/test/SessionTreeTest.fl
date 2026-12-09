@@ -15,6 +15,7 @@ let message id parent author =
     content = id
     tool_calls = []
     attachments = []
+    context = None
     parts = []
     created_at = "2026-01-01T00:00:00Z"
     ttft_ms = 0

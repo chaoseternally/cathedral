@@ -1822,6 +1822,36 @@ const (
 	acpHistoryPrefixRunes     = 60000
 )
 
+// skillBlocks renders the skills a turn activated as explicit blocks. The body
+// is the complete SKILL.md snapshot: skills are never truncated by the chat
+// message cap, and the caller only bounds the whole ACP prefix, visibly.
+func skillBlocks(skills []skillSnapshot) string {
+	if len(skills) == 0 {
+		return ""
+	}
+	blocks := make([]string, 0, len(skills))
+	for _, skill := range skills {
+		blocks = append(blocks, fmt.Sprintf(
+			"<skill name=%q source=%q location=%q bytes=\"%d\">\n%s\n</skill>",
+			skill.Name, skill.Source, skill.Location, skill.Bytes, skill.Content,
+		))
+	}
+	return strings.Join(blocks, "\n")
+}
+
+// skillSection wraps the turn's skills in the same `<active_skills>` section
+// the OpenAI system prompt carries, so every provider sees one format.
+func skillSection(ctx *messageContext) string {
+	if ctx == nil {
+		return ""
+	}
+	blocks := skillBlocks(ctx.Skills)
+	if blocks == "" {
+		return ""
+	}
+	return "<active_skills>\n" + blocks + "\n</active_skills>"
+}
+
 // attachmentBlockForHistory renders one stored text attachment for the ACP
 // history prefix. A body that does not fit the per-attachment budget is cut
 // with an explicit marker: silently dropping an attached paste would hide
@@ -1865,6 +1895,12 @@ func (d *cathedralDaemon) formatACPHistory(history []messageRecord) string {
 				parts = append(parts, d.attachmentBlockForHistory(item))
 			}
 		}
+		// Skills of earlier turns travel with their message too: a retry after a
+		// compaction or a fork must keep the instructions the turn was given.
+		// The snapshot is replayed verbatim, whatever the file on disk says now.
+		if skills := skillSection(m.Context); skills != "" {
+			parts = append(parts, skills)
+		}
 		if len(parts) == 0 {
 			continue
 		}
@@ -1875,11 +1911,20 @@ func (d *cathedralDaemon) formatACPHistory(history []messageRecord) string {
 	return strings.TrimSpace(b.String())
 }
 
+// acpContextPrefix is the text sent ahead of the current request. HasSystem
+// tells the caller whether the turn's system prompt (and therefore its skills)
+// already traveled inside the prefix, so the two are never sent twice.
+type acpContextPrefix struct {
+	Text      string
+	ForceNew  bool
+	HasSystem bool
+}
+
 // buildACPContextPrompt decides how much history to transfer to ACP. With a
 // watermark in the current branch only the delta is sent; a missing or
 // compacted-away watermark opens a fresh ACP session with the active context
 // (including the Cathedral summary carried by systemPrompt).
-func (d *cathedralDaemon) buildACPContextPrompt(systemPrompt string, history []messageRecord, watermark string) (string, bool) {
+func (d *cathedralDaemon) buildACPContextPrompt(systemPrompt string, history []messageRecord, watermark string) acpContextPrefix {
 	prior := history
 	if len(prior) > 0 {
 		prior = prior[:len(prior)-1]
@@ -1898,17 +1943,25 @@ func (d *cathedralDaemon) buildACPContextPrompt(systemPrompt string, history []m
 				delta = delta[:len(delta)-1]
 			}
 			if len(delta) == 0 {
-				return "", false
+				return acpContextPrefix{}
 			}
 			prefix := "=== Контекст Cathedral с прошлой синхронизации ACP ===\n" + d.formatACPHistory(delta)
-			return truncateRunes(prefix, acpHistoryPrefixRunes), false
+			return acpContextPrefix{Text: truncateRunes(prefix, acpHistoryPrefixRunes)}
 		}
-		return truncateRunes(d.newACPContextPrefix(systemPrompt, prior), acpHistoryPrefixRunes), true
+		return acpContextPrefix{
+			Text:      truncateRunes(d.newACPContextPrefix(systemPrompt, prior), acpHistoryPrefixRunes),
+			ForceNew:  true,
+			HasSystem: true,
+		}
 	}
 	if len(prior) == 0 {
-		return strings.TrimSpace(systemPrompt), false
+		return acpContextPrefix{Text: strings.TrimSpace(systemPrompt), HasSystem: true}
 	}
-	return truncateRunes(d.newACPContextPrefix(systemPrompt, prior), acpHistoryPrefixRunes), true
+	return acpContextPrefix{
+		Text:      truncateRunes(d.newACPContextPrefix(systemPrompt, prior), acpHistoryPrefixRunes),
+		ForceNew:  true,
+		HasSystem: true,
+	}
 }
 
 func (d *cathedralDaemon) newACPContextPrefix(systemPrompt string, prior []messageRecord) string {
@@ -1980,11 +2033,24 @@ func (d *cathedralDaemon) streamACP(
 	if persistent {
 		_, watermark = d.store.getSessionACPState(sessionID)
 	}
-	contextPrefix, forceNew := d.buildACPContextPrompt(systemPrompt, history, watermark)
+	prefix := d.buildACPContextPrompt(systemPrompt, history, watermark)
+	contextPrefix := prefix.Text
+	// The turn's own skills travel with the request. When the prefix already
+	// carries the system prompt they are inside it; a watermark-based delta
+	// excludes it, so the active turn would otherwise reach the agent without
+	// the instructions it was started with.
+	if skills := skillSection(last.Context); skills != "" && !prefix.HasSystem {
+		if strings.TrimSpace(contextPrefix) == "" {
+			contextPrefix = skills
+		} else {
+			contextPrefix = contextPrefix + "\n\n" + skills
+		}
+	}
 	fullPrompt := prompt
 	if strings.TrimSpace(contextPrefix) != "" {
 		fullPrompt = contextPrefix + "\n\n=== Текущий запрос ===\n" + prompt
 	}
+	forceNew := prefix.ForceNew
 
 	var s *agyACPSession
 	var err error

@@ -1,7 +1,12 @@
 module SkillsTest
 
+import Cathedral.Contract as Contract
 import Cathedral.Core.Skills as Skills
 import Test exposing (expect, to)
+
+skill : String -> Contract.SkillSource -> String -> Contract.SkillSummary
+let skill name source location =
+  ({ name = name; description = ""; source = source; location = location })
 
 suite "Cathedral.Core.Skills" {
   test "front matter overrides the directory name and strips quotes" {
@@ -20,18 +25,19 @@ suite "Cathedral.Core.Skills" {
   test "skill roots run global Cathedral, agents compatibility, then project" {
     expect (Skills.roots_for "/home/u" "/work/app")
       |> to.equal [
-        "/home/u/.cathedral/skills",
-        "/home/u/.agents/skills",
-        "/work/app/.cathedral/skills",
+        { source = Contract.Global; path = "/home/u/.cathedral/skills" },
+        { source = Contract.Agents; path = "/home/u/.agents/skills" },
+        { source = Contract.Project; path = "/work/app/.cathedral/skills" },
       ]
   }
 
   test "a missing home or workspace drops only that root" {
-    expect (Skills.roots_for "" "/work/app") |> to.equal ["/work/app/.cathedral/skills"]
+    expect (Skills.roots_for "" "/work/app")
+    |> to.equal [{ source = Contract.Project; path = "/work/app/.cathedral/skills" }]
     expect (Skills.roots_for "/home/u" "")
     |> to.equal [
-      "/home/u/.cathedral/skills",
-      "/home/u/.agents/skills",
+      { source = Contract.Global; path = "/home/u/.cathedral/skills" },
+      { source = Contract.Agents; path = "/home/u/.agents/skills" },
     ]
   }
 
@@ -39,5 +45,50 @@ suite "Cathedral.Core.Skills" {
     expect (Skills.strip_quotes "\"a b\"") |> to.equal "a b"
     expect (Skills.strip_quotes "a\"b") |> to.equal "a\"b"
     expect (Skills.strip_quotes "  'x'  ") |> to.equal "x"
+  }
+
+  test "a skill name is one path segment" {
+    expect (Skills.valid_name "go-backend") |> to.equal true
+    expect (Skills.valid_name "  audit  ") |> to.equal true
+    expect (Skills.valid_name "") |> to.equal false
+    expect (Skills.valid_name "  ") |> to.equal false
+    expect (Skills.valid_name ".") |> to.equal false
+    expect (Skills.valid_name "..") |> to.equal false
+    expect (Skills.valid_name "../secrets") |> to.equal false
+    expect (Skills.valid_name "nested/skill") |> to.equal false
+    expect (Skills.valid_name "windows\\skill") |> to.equal false
+  }
+
+  test "resolution keeps request order and deduplicates names" {
+    let available = [
+      skill "plan" Contract.Global "/h/.cathedral/skills/plan/SKILL.md",
+      skill "audit" Contract.Project "/w/.cathedral/skills/audit/SKILL.md",
+    ]
+    match Skills.resolve_names available ["audit", "plan", "audit"] with
+    | Err message -> expect message |> to.equal "unreachable"
+    | Ok found ->
+      expect (List.map .name found) |> to.equal ["audit", "plan"]
+      expect (List.map .source found) |> to.equal [Contract.Project, Contract.Global]
+  }
+
+  test "an empty request resolves to no skills instead of every skill" {
+    let available = [skill "plan" Contract.Global "/h/.cathedral/skills/plan/SKILL.md"]
+    match Skills.resolve_names available ["", "  "] with
+    | Err message -> expect message |> to.equal "unreachable"
+    | Ok found -> expect (List.length found) |> to.equal 0
+  }
+
+  test "a missing skill is a hard not_found error" {
+    let available = [skill "plan" Contract.Global "/h/.cathedral/skills/plan/SKILL.md"]
+    match Skills.resolve_names available ["missing"] with
+    | Ok _ -> expect "resolved" |> to.equal "not_found: Skill 'missing' not found"
+    | Err message -> expect message |> to.equal "not_found: Skill 'missing' not found"
+  }
+
+  test "a traversal name is rejected before lookup" {
+    let available = [skill "plan" Contract.Global "/h/.cathedral/skills/plan/SKILL.md"]
+    match Skills.resolve_names available ["../etc/passwd"] with
+    | Ok _ -> expect "resolved" |> to.equal "bad_request: invalid skill name '../etc/passwd'"
+    | Err message -> expect message |> to.equal "bad_request: invalid skill name '../etc/passwd'"
   }
 }

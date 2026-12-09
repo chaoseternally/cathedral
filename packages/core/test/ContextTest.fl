@@ -1,5 +1,6 @@
 module ContextTest
 
+import Cathedral.Contract as Contract
 import Cathedral.Core.Context as Context
 import Test exposing (expect, to)
 
@@ -34,5 +35,65 @@ suite "Cathedral.Core.Context" {
 
   test "falls back to the configured limit for unknown models" {
     expect (Context.resolve_context_limit 0 128000) |> to.equal 128000
+  }
+
+  test "a skill block carries the whole SKILL.md, even past the chat cap" {
+    let body = String.repeat (Context.model_message_limit + 5000) "x"
+    let skill : Contract.SkillSnapshot = {
+      name = "go-backend"
+      source = Contract.Project
+      location = "/w/.cathedral/skills/go-backend/SKILL.md"
+      bytes = Context.estimate_text_tokens body * 4
+      content = body
+    }
+    let block = Context.skill_block skill
+    expect (String.contains body block) |> to.equal true
+    expect (String.contains "...[truncated]" block) |> to.equal false
+    expect (String.starts_with "<skill name=\"go-backend\" source=\"project\"" block)
+    |> to.equal true
+    expect (String.ends_with "</skill>" block) |> to.equal true
+  }
+
+  test "a turn without skills keeps its prompt and its token count unchanged" {
+    expect (Context.skills_section []) |> to.equal ""
+    expect (Context.skills_tokens []) |> to.equal 0
+    expect (Context.prompt_with_skills "base" []) |> to.equal "base"
+  }
+
+  test "skill tokens count every body once and grow with the content" {
+    let small : Contract.SkillSnapshot = {
+      name = "a"
+      source = Contract.Global
+      location = "a/SKILL.md"
+      bytes = 8
+      content = "12345678"
+    }
+    let large : Contract.SkillSnapshot = {
+      name = "b"
+      source = Contract.Agents
+      location = "b/SKILL.md"
+      bytes = 80
+      content = "1234567812345678123456781234567812345678123456781234567812345678"
+    }
+    let one = Context.skills_tokens [small]
+    let two = Context.skills_tokens [small, large]
+    expect one |> to.equal (Context.estimate_text_tokens "12345678" + 8)
+    expect (two > one) |> to.equal true
+    expect (two - one) |> to.equal (Context.estimate_text_tokens large.content + 8)
+  }
+
+  test "skills are appended after the base prompt as one active_skills section" {
+    let skill : Contract.SkillSnapshot = {
+      name = "plan"
+      source = Contract.Project
+      location = "plan/SKILL.md"
+      bytes = 5
+      content = "hello"
+    }
+    let prompt = Context.prompt_with_skills "base" [skill]
+    expect (String.starts_with "base\n\n<active_skills>" prompt) |> to.equal true
+    expect (String.contains "<skill name=\"plan\"" prompt) |> to.equal true
+    expect (Context.prompt_with_skills "" [skill] |> String.starts_with "<active_skills>")
+    |> to.equal true
   }
 }

@@ -82,6 +82,7 @@ suite "Cathedral.Core.Context branch and snapshot" {
           draft = "1234567890"
           extra_blocks = []
           assembled = None
+          skills = []
         })
     expect snapshot.node_count |> to.equal 2
     expect snapshot.branch_messages |> to.equal 3
@@ -115,6 +116,7 @@ suite "Cathedral.Core.Context branch and snapshot" {
           draft = ""
           extra_blocks = []
           assembled = None
+          skills = []
         })
     expect snapshot.limit_tokens |> to.equal 500
     expect snapshot.limit_source |> to.equal "env"
@@ -146,6 +148,7 @@ suite "Cathedral.Core.Context branch and snapshot" {
               system_prompt = "S"
               messages = [assembled_message]
             }
+          skills = []
         })
     expect snapshot.summary_tokens |> to.equal 0
     expect snapshot.history_tokens |> to.equal (Context.message_tokens assembled_message)

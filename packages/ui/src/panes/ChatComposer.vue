@@ -19,13 +19,26 @@ import {
 } from '../attachments';
 import { matchDroppedResource } from '../composerMentions';
 import {
+  activeSlash,
+  availableEntries,
+  missingSkillNames,
+  rankSlashEntries,
+  removeSlashToken,
+  skillChipLabel,
+  slashEntries,
+  slashSourceBadge,
+  type SlashEntry,
+  type SlashRange,
+} from '../composerSkills';
+import { loadSkills } from '../composerResources';
+import {
   MAX_INLINE_BYTES,
   inspectPaste,
   textAttachmentLabel,
   textAttachmentName,
   TEXT_ATTACHMENT_MIME,
 } from '../textAttachments';
-import type { ImageDraft, TextDraft } from '../types';
+import type { ImageDraft, SkillMeta, TextDraft } from '../types';
 import type { SelectOption } from '../SelectMenu.vue';
 import SelectMenu from '../SelectMenu.vue';
 import { CatButton, CatIcon, CatSwitch } from '../ui';
@@ -33,6 +46,7 @@ import { modelKey, parseModelKey } from '../lib/modelKey';
 import { errorMessage } from '../lib/errors';
 import ComposerResourceList from './ComposerResourceList.vue';
 import TextAttachmentModal from '../components/TextAttachmentModal.vue';
+import SkillViewerModal from '../components/SkillViewerModal.vue';
 import { useComposerContext } from './useComposerContext';
 
 const props = defineProps<{ sessionId: string }>();
@@ -42,11 +56,14 @@ const {
   drafts,
   imageDrafts,
   textDrafts,
+  skillDrafts,
   uploadProgress,
   addImageDrafts,
   removeImageDraft,
   addTextDraft,
   removeTextDraft,
+  addSkillDraft,
+  removeSkillDraft,
   streamingBySession,
   sessions,
   availableModels,
@@ -123,6 +140,7 @@ const sendBlockReason = computed(() => {
 });
 const images = computed<ImageDraft[]>(() => imageDrafts.value[props.sessionId] || []);
 const texts = computed<TextDraft[]>(() => textDrafts.value[props.sessionId] || []);
+const attachedSkills = computed<string[]>(() => skillDrafts.value[props.sessionId] || []);
 const uploadState = computed(() => uploadProgress.value[props.sessionId]);
 const hasImages = computed(() => images.value.length > 0);
 /** The paste hint names the most recent converted paste. */
@@ -388,15 +406,21 @@ watch(
   () => {
     resetPanels();
     settingsOpen.value = false;
+    slashRange.value = null;
     nextTick(resizeInput);
   },
 );
-onMounted(() => nextTick(resizeInput));
+watch(projectId, () => void ensureSkills(true));
+onMounted(() => {
+  nextTick(resizeInput);
+  void ensureSkills();
+});
 
 function onDraftInput(event: Event) {
   const input = event.target as HTMLTextAreaElement;
   workspace.updateDraft(props.sessionId, input.value);
   resizeInput();
+  refreshSlash();
 }
 
 /* ---------- Slash commands and plugin actions ---------- */
@@ -404,41 +428,122 @@ function onDraftInput(event: Event) {
 const composerActions = computed(() =>
   [...pluginHost.composerActions.value].sort((a, b) => a.order - b.order || a.seq - b.seq),
 );
-const slashQuery = computed<string | null>(() => {
-  const text = draft.value;
-  if (!text.startsWith('/')) return null;
-  const rest = text.slice(1);
-  if (/\s/.test(rest)) return null;
-  return rest.toLowerCase();
-});
-const slashMatches = computed(() => {
-  if (slashQuery.value === null) return [];
-  return [...pluginHost.slashCommands.value]
-    .filter((entry) => entry.value.name.toLowerCase().startsWith(slashQuery.value!))
-    .sort((a, b) => a.value.name.localeCompare(b.value.name))
-    .slice(0, 8);
-});
+
+/* ---------- `/` palette: skills and prompt commands ---------- */
+
+/** Discovered skills for the palette; refreshed when the project changes. */
+const skills = ref<SkillMeta[]>([]);
+let skillsRequest = 0;
+
+async function ensureSkills(force = false) {
+  const request = ++skillsRequest;
+  try {
+    const found = await loadSkills(projectId.value, force);
+    if (request === skillsRequest) skills.value = found;
+  } catch {
+    // A workspace without skills is normal; the palette then lists prompts only.
+  }
+}
+
+const skillViewer = ref<SkillMeta | null>(null);
+
+/** `/` opens a palette only at the start of a line. */
+const slashRange = ref<SlashRange | null>(null);
 const slashDismissed = ref(false);
 const slashIndex = ref(0);
-const slashOpen = computed(() => slashMatches.value.length > 0 && !slashDismissed.value);
 
-watch(slashQuery, () => {
-  slashDismissed.value = false;
-  slashIndex.value = 0;
+const paletteEntries = computed<SlashEntry[]>(() =>
+  slashEntries(
+    skills.value,
+    pluginHost.slashCommands.value.map((entry) => ({
+      name: entry.value.name,
+      description: entry.value.description,
+      source: entry.value.source,
+    })),
+  ),
+);
+const slashMatches = computed(() => {
+  const range = slashRange.value;
+  if (!range) return [];
+  return rankSlashEntries(availableEntries(paletteEntries.value, range), range.query, 8);
 });
+const slashOpen = computed(
+  () => Boolean(slashRange.value) && slashMatches.value.length > 0 && !slashDismissed.value,
+);
+const slashActiveId = computed(() => (slashOpen.value ? 'composer-slash-' + slashIndex.value : undefined));
+
+watch(slashMatches, () => {
+  if (slashIndex.value >= slashMatches.value.length) slashIndex.value = 0;
+});
+
+/** Recomputes the `/` token from the live caret, like the @ mention refresh. */
+function refreshSlash() {
+  const input = inputEl.value;
+  const text = draft.value;
+  const caret = input && document.activeElement === input ? input.selectionStart ?? text.length : text.length;
+  const found = activeSlash(text, caret);
+  if (!found) {
+    slashRange.value = null;
+    return;
+  }
+  if (slashRange.value?.start !== found.start || slashRange.value?.query !== found.query) {
+    slashDismissed.value = false;
+    slashIndex.value = 0;
+  }
+  slashRange.value = found;
+  void ensureSkills();
+}
+
+const attachedSkillGaps = computed(() =>
+  missingSkillNames(attachedSkills.value, paletteEntries.value),
+);
 
 function projectIdForActions(): string {
   return workspace.activeProject.value?.id || '';
 }
 
-async function completeCommand(entry: SlotEntry<SlashCommandContribution>) {
-  workspace.updateDraft(props.sessionId, `/${entry.value.name} `);
+/** Opens the read-only viewer for one attached skill. */
+function openSkill(name: string) {
+  const known = skills.value.find((skill) => skill.name === name);
+  skillViewer.value =
+    known ||
+    ({ name, description: '', source: 'project', location: '' } as SkillMeta);
+}
+
+function promptCommand(name: string): SlotEntry<SlashCommandContribution> | undefined {
+  return pluginHost.slashCommands.value.find((entry) => entry.value.name === name);
+}
+
+/** Replaces the `/query` token in place and leaves the caret after it. */
+async function replaceSlashToken(insertion: string) {
+  const text = draft.value;
+  const range = slashRange.value;
+  const next = range ? removeSlashToken(text, range) : { text: '', caret: 0 };
+  const merged = next.text.slice(0, next.caret) + insertion + next.text.slice(next.caret);
+  slashRange.value = null;
   slashDismissed.value = true;
+  workspace.updateDraft(props.sessionId, merged);
   await nextTick();
   const input = inputEl.value;
   if (!input) return;
   input.focus();
-  input.setSelectionRange(input.value.length, input.value.length);
+  const caret = next.caret + insertion.length;
+  input.setSelectionRange(caret, caret);
+  resizeInput();
+}
+
+/**
+ * Picking a skill attaches a chip and removes `/query` from the textarea: a
+ * skill is turn-level instruction, so it must not sit in the message the user
+ * writes. Picking a prompt keeps the `/name ` token that submit() executes.
+ */
+async function chooseSlashEntry(entry: SlashEntry) {
+  if (entry.kind === 'skill') {
+    addSkillDraft(props.sessionId, entry.name);
+    await replaceSlashToken('');
+    return;
+  }
+  await replaceSlashToken(`/${entry.name} `);
 }
 
 async function runCommand(entry: SlotEntry<SlashCommandContribution>, args: string) {
@@ -473,8 +578,8 @@ function submit() {
   const text = draft.value.trim();
   if (text.startsWith('/')) {
     const match = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text);
-    const command = match && pluginHost.slashCommands.value.find((entry) => entry.value.name === match[1]);
-    if (command) {
+    const command = match ? promptCommand(match[1]) : undefined;
+    if (command && match) {
       void runCommand(command, match[2] || '');
       return;
     }
@@ -521,7 +626,7 @@ function onKeydown(event: KeyboardEvent) {
     if (event.key === 'Tab' || event.key === 'Enter') {
       event.preventDefault();
       const selected = slashMatches.value[slashIndex.value];
-      if (selected) void completeCommand(selected);
+      if (selected) void chooseSlashEntry(selected);
       return;
     }
     if (event.key === 'Escape') {
@@ -535,7 +640,10 @@ function onKeydown(event: KeyboardEvent) {
     submit();
     return;
   }
-  if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) nextTick(refreshMention);
+  if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+    nextTick(refreshMention);
+    nextTick(refreshSlash);
+  }
 }
 
 function pickModel(key: string) {
@@ -637,6 +745,48 @@ function openContext() {
           </button>
         </span>
       </div>
+      <div v-if="attachedSkills.length" class="composer-skills" aria-label="Активированные скиллы">
+        <span
+          v-for="name in attachedSkills"
+          :key="name"
+          class="composer-skill"
+          :class="{ missing: attachedSkillGaps.includes(name) }"
+          :title="
+            attachedSkillGaps.includes(name)
+              ? 'Скилл не найден на диске: отправка будет отклонена'
+              : 'Открыть ' + name
+          "
+        >
+          <button
+            type="button"
+            class="composer-skill-open"
+            :aria-label="'Открыть ' + skillChipLabel(name)"
+            @click="openSkill(name)"
+          >
+            <CatIcon name="sparkles" :size="12" />
+            <span class="composer-skill-name mono">{{ skillChipLabel(name) }}</span>
+          </button>
+          <button
+            type="button"
+            class="composer-ref-remove"
+            :aria-label="'Убрать ' + skillChipLabel(name)"
+            @click="removeSkillDraft(sessionId, name)"
+          >
+            <CatIcon name="close" :size="11" />
+          </button>
+        </span>
+      </div>
+
+      <SkillViewerModal
+        v-if="skillViewer"
+        :open="Boolean(skillViewer)"
+        :name="skillViewer.name"
+        :description="skillViewer.description"
+        :source="skillViewer.source"
+        :location="skillViewer.location"
+        @close="skillViewer = null"
+      />
+
       <TextAttachmentModal
         v-if="pasteViewer"
         :open="Boolean(pasteViewer)"
@@ -683,7 +833,7 @@ function openContext() {
           rows="1"
           aria-label="Сообщение агенту"
           aria-autocomplete="list"
-          :aria-activedescendant="mentionActiveId"
+          :aria-activedescendant="mentionActiveId || slashActiveId"
           :placeholder="
             isStreaming
               ? 'Steer the agent... (Enter to send)'
@@ -692,8 +842,8 @@ function openContext() {
           @input="onDraftInput"
           @paste="onPaste"
           @keydown="onKeydown"
-          @click="refreshMention"
-          @select="refreshMention"
+          @click="refreshMention(); refreshSlash()"
+          @select="refreshMention(); refreshSlash()"
         />
       </div>
 
@@ -707,6 +857,32 @@ function openContext() {
         @hover="mentionIndex = $event"
         @pick="chooseMention"
       />
+
+      <div
+        v-if="slashOpen"
+        id="composer-slash"
+        class="composer-slash"
+        role="listbox"
+        aria-label="Скиллы и команды"
+      >
+        <button
+          v-for="(entry, index) in slashMatches"
+          :id="'composer-slash-' + index"
+          :key="entry.kind + ':' + entry.name"
+          type="button"
+          class="composer-slash-item"
+          :class="{ active: index === slashIndex }"
+          role="option"
+          :aria-selected="index === slashIndex"
+          @mouseenter="slashIndex = index"
+          @mousedown.prevent="chooseSlashEntry(entry)"
+        >
+          <CatIcon :name="entry.kind === 'skill' ? 'sparkles' : 'file-text'" :size="13" />
+          <span class="composer-slash-name mono">/{{ entry.name }}</span>
+          <span class="composer-slash-desc">{{ entry.description }}</span>
+          <span class="composer-slash-badge mono">{{ slashSourceBadge(entry) }}</span>
+        </button>
+      </div>
 
       <div v-if="settingsOpen" class="composer-settings" aria-label="Настройки выполнения">
         <div class="composer-settings-head">

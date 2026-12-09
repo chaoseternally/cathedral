@@ -7,7 +7,7 @@
     "contract": "flick build --quiet --project ../contract --target js --declarations --out-dir \"$PWD/.flick/contract\"",
     "dev": "pnpm contract && node scripts/sync-material-icons.mjs && vite",
     "build": "pnpm contract && node scripts/sync-material-icons.mjs && vite build",
-    "check": "pnpm contract && vue-tsc --noEmit && node --test test/projectLayout.test.ts test/terminalConfig.test.ts test/terminalPalette.test.ts test/diffReview.test.ts test/selectMenu.test.ts test/modelCatalog.test.ts test/composerMentions.test.ts test/pluginHost.test.ts test/toolMeta.test.ts test/attachments.test.ts test/textAttachments.test.ts test/subagents.test.ts test/approvals.test.ts test/chatTimeline.test.ts test/turnParts.test.ts test/streamMetrics.test.ts"
+    "check": "pnpm contract && vue-tsc --noEmit && node --test test/projectLayout.test.ts test/terminalConfig.test.ts test/terminalPalette.test.ts test/diffReview.test.ts test/selectMenu.test.ts test/modelCatalog.test.ts test/composerMentions.test.ts test/composerSkills.test.ts test/pluginHost.test.ts test/toolMeta.test.ts test/attachments.test.ts test/textAttachments.test.ts test/subagents.test.ts test/approvals.test.ts test/chatTimeline.test.ts test/turnParts.test.ts test/streamMetrics.test.ts"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",

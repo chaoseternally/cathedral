@@ -479,6 +479,7 @@ let step_message input step logs =
     content = step.content
     tool_calls = logs
     attachments = []
+    context = None
     parts = []
     created_at = ""
     ttft_ms = step.ttft_ms

@@ -116,6 +116,8 @@ let handle_context daemon request session_id =
             draft = draft
             extra_blocks = extra_blocks
             assembled = assembled
+            // Pending skills are turn state: only POST /messages forecasts them.
+            skills = []
           })
       Http.json_response 200 Context.ContextSnapshot.schema snapshot
   | _ -> Http.method_not_allowed

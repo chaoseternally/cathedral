@@ -23,6 +23,7 @@ import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Router as Router
 import Cathedral.Core.SessionTree as SessionTree
 import Cathedral.Core.Roles as Roles
+import Cathedral.Core.Skills as Skills
 import Cathedral.Core.Storage.Attachments as AttachmentStore
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Settings as SettingsStore
@@ -50,6 +51,9 @@ type alias TurnRequest = {
   content : Option String
   parent_id : Option String
   attachment_ids : Option (List String)
+  /// Skills activated for this turn; the full `SKILL.md` is snapshotted on the
+  /// user message before the provider is called.
+  skills : Option (List String)
 } deriving Schema
 
 turn_request_json : PureCodec Json TurnRequest
@@ -59,6 +63,7 @@ let turn_request_json =
       content = optional_field "content" String.json
       parent_id = optional_field "parent_id" String.json
       attachment_ids = optional_field "attachment_ids" (Codec.list String.json)
+      skills = optional_field "skills" (Codec.list String.json)
     })
 
 unique_ids : List String -> List String
@@ -100,6 +105,11 @@ let load_attachments session_id daemon raw_ids =
     | Err message -> Err message
     | Ok _ -> Ok attachments
 
+/// The structured context of a user message: skills when the turn used any,
+/// `None` otherwise, so a plain turn serializes exactly as before.
+context_snapshot : List Contract.SkillSnapshot -> Option Contract.MessageContextSnapshot
+let context_snapshot skills = if List.is_empty skills then None else Some ({ skills = skills })
+
 type alias TooLargeBody = {
   msg : String
   forecast_tokens : Int
@@ -125,6 +135,8 @@ type alias PrepInput = {
   content : String
   parent_id : String
   config : Context.ContextConfig
+  /// Snapshotted skills of this turn, counted before the provider is called.
+  skills : List Contract.SkillSnapshot
 }
 
 type alias TurnEnv = {
@@ -153,6 +165,7 @@ type alias StartInput = {
   content : String
   parent_id : String
   attachments : List Contract.Attachment
+  skills : List Contract.SkillSnapshot
 }
 
 snapshot_of : PrepInput -> String ->{} Result String Context.ContextSnapshot
@@ -171,6 +184,7 @@ let snapshot_of input draft =
           draft = draft
           extra_blocks = []
           assembled = None
+          skills = input.skills
         }))
 
 over_limit : Context.ContextSnapshot -> Bool
@@ -439,6 +453,7 @@ let finish_turn env assistant_id user run =
       content = content
       tool_calls = acc.logs
       attachments = []
+      context = None
       parts = acc.parts
       created_at = Ffi.now_rfc3339 ()
       ttft_ms = acc.ttft_ms
@@ -615,6 +630,7 @@ let insert_and_run input =
       content = input.content
       tool_calls = []
       attachments = input.attachments
+      context = context_snapshot input.skills
       parts = []
       created_at = Ffi.now_rfc3339 ()
       ttft_ms = 0
@@ -652,6 +668,7 @@ type alias StartPayload = {
   parent_id : String
   system_prompt : String
   attachments : List Contract.Attachment
+  skills : List Contract.SkillSnapshot
 }
 
 continue_start :
@@ -672,6 +689,7 @@ let continue_start daemon session info payload =
       content = payload.content
       parent_id = payload.parent_id
       config = ContextApi.load_config daemon
+      skills = payload.skills
     })
   let thinking = AgentRun.thinking_for session info
   match prepare prep_input with
@@ -684,23 +702,32 @@ let continue_start daemon session info payload =
       ({
         env = env
         thinking = thinking
-        system_prompt = payload.system_prompt
+        // Skills are part of the turn's system context, never of the user text:
+        // history therefore shows exactly what the user typed.
+        system_prompt = Context.prompt_with_skills payload.system_prompt payload.skills
         snapshot = snapshot
         content = payload.content
         parent_id = payload.parent_id
         attachments = payload.attachments
+        skills = payload.skills
       })
 
-type alias StartRef = { parent_id : String; attachments : List Contract.Attachment }
+/// Everything one turn carries besides the session and the model: the user
+/// text, the reply parent, and the attachments and skills it activates.
+type alias StartRef = {
+  content : String
+  parent_id : String
+  attachments : List Contract.Attachment
+  skills : List Contract.SkillSnapshot
+}
 
 start :
   Ffi.Daemon ->
   Ffi.SessionData ->
   Ffi.ModelInfo ->
-  String ->
   StartRef ->{Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Contract.HttpResponse
-let start daemon session info content ref =
+let start daemon session info ref =
   let system_prompt =
     Config.first_non_empty [
       SettingsStore.get_option "system_prompt",
@@ -724,7 +751,7 @@ let start daemon session info content ref =
         provider = session.provider
         model = session.model
         system_prompt = system_prompt
-        content = content
+        content = ref.content
       })
   match hook.decision.action with
   | Contract.Block ->
@@ -735,20 +762,52 @@ let start daemon session info content ref =
       parent_id = ref.parent_id
       system_prompt = Hooks.payload_text "system_prompt" hook.payload
       attachments = ref.attachments
+      skills = ref.skills
     }
 
 start_loaded :
   Ffi.Daemon ->
   String ->
-  String ->
-  String ->
-  List Contract.Attachment ->{Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  StartRef ->{Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Contract.HttpResponse
-let start_loaded daemon session_id content parent_id attachments =
+let start_loaded daemon session_id ref =
   let _ = Ffi.cancel_turn daemon session_id true true
   match Ffi.get_session daemon session_id with
   | Err _ -> Http.error_response 404 "session not found"
-  | Ok session -> with_session daemon session content parent_id attachments
+  | Ok session -> with_session daemon session ref
+
+/// Resolves the turn's attachments and skills, then starts it. Both are read
+/// before anything is persisted, so a rejected send leaves the chat untouched.
+send_turn :
+  Ffi.Daemon ->
+  String ->
+  TurnRequest ->{Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  Option Contract.HttpResponse
+let send_turn daemon session_id body =
+  let content = Option.with_default "" body.content
+  let parent_id = Option.with_default "" body.parent_id
+  let ids = Option.with_default [] body.attachment_ids
+  let skill_names = Option.with_default [] body.skills
+  match load_attachments session_id daemon ids with
+  | Err message -> Http.ffi_error message
+  | Ok attachments ->
+    // A skill deleted or mistyped before send aborts the turn: the composer
+    // keeps the draft so the user can remove the chip and retry.
+    match Skills.resolve daemon skill_names with
+    | Err message -> Http.ffi_error message
+    | Ok skills ->
+      if String.trim content == "" && List.is_empty attachments then
+        Http.error_response 400 "content is required"
+      else
+        start_loaded
+          daemon
+          session_id
+          ({
+            content = content
+            parent_id = parent_id
+            attachments = attachments
+            skills = skills
+          })
 
 handle :
   Ffi.Daemon ->
@@ -760,34 +819,22 @@ let handle daemon request session_id =
   | "POST" ->
     match Http.decode_codec turn_request_json request.body with
     | None -> Http.error_response 400 "content is required"
-    | Some body ->
-      let content = Option.with_default "" body.content
-      let parent_id = Option.with_default "" body.parent_id
-      let ids = Option.with_default [] body.attachment_ids
-      match load_attachments session_id daemon ids with
-      | Err message -> Http.ffi_error message
-      | Ok attachments ->
-        if String.trim content == "" && List.is_empty attachments then
-          Http.error_response 400 "content is required"
-        else
-          start_loaded daemon session_id content parent_id attachments
+    | Some body -> send_turn daemon session_id body
   | _ -> Http.method_not_allowed
 
 with_session :
   Ffi.Daemon ->
   Ffi.SessionData ->
-  String ->
-  String ->
-  List Contract.Attachment ->{Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  StartRef ->{Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Contract.HttpResponse
-let with_session daemon session content parent_id attachments =
+let with_session daemon session ref =
   if String.trim session.model == "" then
     Http.error_response 400 "Сначала выберите модель для этого чата."
   else
     let info = Ffi.catalog_model_info daemon session.provider session.model
     // Text attachments are plain prompt text: a text-only model accepts them,
     // only real vision parts are gated by the model's image support.
-    let has_images = List.any Attachments.is_image attachments
+    let has_images = List.any Attachments.is_image ref.attachments
     let vision_blocked =
       match info.supports_images with
       | Some false -> has_images
@@ -803,5 +850,4 @@ let with_session daemon session content parent_id attachments =
     else
       match Router.validate_model check with
       | Err problem -> Http.error_response 400 "Модель недоступна: \{problem}"
-      | Ok _ ->
-        start daemon session info content { parent_id = parent_id; attachments = attachments }
+      | Ok _ -> start daemon session info ref

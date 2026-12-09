@@ -129,6 +129,62 @@ let attachment_kind_of raw =
 is_text_attachment : Attachment -> Bool
 let is_text_attachment attachment = attachment.attachment_kind == Text
 
+/// Where a skill was discovered. The declaration order is also the precedence
+/// order: a global skill shadows an `agents` one, which shadows a project one.
+untagged type SkillSource = Global = "global" | Agents = "agents" | Project = "project"
+  deriving Eq, Ord, Show, Schema
+
+/// The source of a raw string, defaulting to the project root. Rows written by
+/// an older daemon carry no source and are project skills, because that is the
+/// only root the first implementation scanned.
+skill_source_of : String -> SkillSource
+let skill_source_of raw =
+  match SkillSource.parse (String.to_lower (String.trim raw)) with
+  | Ok parsed -> parsed
+  | Err _ -> Project
+
+/// One discovered skill as listed by GET /api/skills.
+type alias SkillSummary = {
+  name : String
+  description : String
+  source : SkillSource
+  /// The `SKILL.md` path, shown in the viewer so the user can find the file.
+  location : String
+} deriving Schema
+
+/// One skill with its complete `SKILL.md` body (never truncated).
+type alias SkillDetail = {
+  name : String
+  description : String
+  source : SkillSource
+  location : String
+  content : String
+} deriving Schema
+
+/// One skill exactly as a turn saw it. The complete body is snapshotted next to
+/// the message, so a retry or a fork stays reproducible after the file on disk
+/// was edited or deleted.
+type alias SkillSnapshot = {
+  name : String
+  source : SkillSource
+  location : String
+  /// UTF-8 byte length of `content`, used by the token meter and the viewer.
+  bytes : Int
+  content : String
+} deriving Schema
+
+/// The structured context persisted on a user message: what the user attached
+/// beyond the text they typed. Empty `skills` means the turn used none.
+type alias MessageContextSnapshot = { skills : List SkillSnapshot }
+  deriving Schema
+
+/// Skills of an optional snapshot, so callers never match on the option twice.
+skills_of : Option MessageContextSnapshot -> List SkillSnapshot
+let skills_of context =
+  match context with
+  | None -> []
+  | Some snapshot -> snapshot.skills
+
 /// Tree node of a conversation (branching via parent_id).
 type alias MessageNode = {
   id : String
@@ -138,6 +194,7 @@ type alias MessageNode = {
   model : String
   content : String
   attachments : List Attachment
+  context : Option MessageContextSnapshot
   created_at : String
 } deriving Schema
 

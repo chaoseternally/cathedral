@@ -4,10 +4,24 @@ import type {
   Approval,
   AttachmentKind,
   EffectKind,
+  MessageContextSnapshot,
   PermissionLevel,
   PolicyProfile,
+  SkillDetail,
+  SkillSnapshot,
+  SkillSource,
+  SkillSummary,
 } from '../.flick/contract/Cathedral/Contract.js';
-export type { AttachmentKind, EffectKind, PermissionLevel, PolicyProfile };
+export type {
+  AttachmentKind,
+  EffectKind,
+  MessageContextSnapshot,
+  PermissionLevel,
+  PolicyProfile,
+  SkillDetail,
+  SkillSnapshot,
+  SkillSource,
+};
 
 export type ProviderKind = 'opencode-go' | 'openai-codex' | 'agy-acp' | 'codex-acp' | 'opencode-acp' | 'fake';
 
@@ -99,6 +113,8 @@ export interface MessageNode {
   content: string;
   tool_calls?: ToolCallLog[];
   attachments?: Attachment[];
+  /** Snapshotted skills of a user turn; absent on plain, assistant and error rows. */
+  context?: MessageContextSnapshot | null;
   parts?: MessagePart[];
   created_at: string;
   /** Time from request start to the first streamed token, when the daemon measured it. */
@@ -326,11 +342,8 @@ export interface CompactionConfig {
   env_override: boolean;
 }
 
-export interface SkillMeta {
-  name: string;
-  description: string;
-  path: string;
-}
+/** One discovered skill; the shape is the shared contract's `SkillSummary`. */
+export type SkillMeta = SkillSummary;
 
 export type {
   HookExecutionLog,

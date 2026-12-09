@@ -342,6 +342,8 @@ type alias MessageData = {
   content : String
   tool_calls : List ToolCallData
   attachments : List AttachmentData
+  /// Snapshotted skills of a user turn; `None` on assistant and error rows.
+  context : Option Contract.MessageContextSnapshot
   parts : List MessagePart
   created_at : String
   ttft_ms : Int
@@ -619,10 +621,9 @@ foreign effect compact_once from "./ffi_agent.go" "ffiCompactOnce"
 persist_plugin_compaction : Daemon -> String -> String -> String -> Bool ->{} Result String Unit
 foreign effect persist_plugin_compaction from "./ffi_plugin_ports.go" "ffiPersistPluginCompaction"
 
-/// Skills and crons: rows are plumbed by primitives; discovery, validation and
-/// response shaping live in Flick. MCP rows live in `Storage.Mcp`.
-type alias SkillData = { name : String; description : String; path : String }
-  deriving Schema
+/// Skills: discovery, resolution and snapshotting live in Cathedral.Core.Skills;
+/// the FFI only reads the files the rules point at.
+type alias SkillData = Contract.SkillSummary
 
 type alias CronData = {
   id : String

@@ -1,13 +1,20 @@
-/// Skill discovery rules: the two roots, SKILL.md front matter and the
-/// first-name-wins dedupe. Filesystem reads are Ffi primitives.
+/// Skill discovery rules: the three roots, SKILL.md front matter, the
+/// first-name-wins dedupe and the snapshot taken by a turn. Filesystem reads
+/// are Ffi primitives; every rule here is pure so it is unit-tested directly.
 module Cathedral.Core.Skills exposing (
   SkillData,
   discover,
   parse_frontmatter,
-  strip_quotes,
+  resolve,
+  resolve_names,
   roots_for,
+  snapshot_of,
+  strip_quotes,
+  valid_name,
 )
 
+import Bytes
+import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Projects as ProjectStore
@@ -50,16 +57,64 @@ let parse_frontmatter fallback_name content =
     ({ name = fallback_name; description = "" })
     (String.split "\n" content)
 
+/// A skill name is one path segment: it can never traverse out of a skills
+/// root or select a nested file, and `/api/skills/:name` can never read a path
+/// the discovery rules did not produce.
+valid_name : String -> Bool
+let valid_name raw =
+  let name = String.trim raw
+  name != ""
+    && name != "."
+    && name != ".."
+    && (String.contains "/" name |> not)
+    && (String.contains "\\" name |> not)
+    && (String.contains "\u{0}" name |> not)
+
+/// One discovery root: where it is and which source it stands for.
+type alias SkillRoot = { source : Contract.SkillSource; path : String }
+
+/// Ordered roots, highest priority first: the global Cathedral harness, the
+/// `~/.agents/skills` compatibility root, then the project directory.
+roots_for : String -> String -> List SkillRoot
+let roots_for home workspace =
+  let global =
+    if home == "" then [] else [{ source = Contract.Global; path = "\{home}/.cathedral/skills" }]
+  let agents =
+    if home == "" then [] else [{ source = Contract.Agents; path = "\{home}/.agents/skills" }]
+  let project =
+    if workspace == "" then
+      []
+    else
+      [{ source = Contract.Project; path = "\{workspace}/.cathedral/skills" }]
+  List.concat [global, agents, project]
+
+roots : Ffi.Daemon ->{Db.Db} List SkillRoot
+let roots daemon =
+  let workspace =
+    ProjectStore.workspace_root daemon ""
+    |> Result.to_option
+    |> Option.with_default ""
+  roots_for (Ffi.user_home ()) workspace
+
 type alias Found = { skills : List SkillData; seen : List String }
 
-skill_at : String -> String ->{} Option SkillData
+skill_at : SkillRoot -> String ->{} Option SkillData
 let skill_at root dir_name =
-  let path = "\{root}/\{dir_name}/SKILL.md"
-  match Ffi.read_text_file path with
+  let location = "\{root.path}/\{dir_name}/SKILL.md"
+  match Ffi.read_text_file location with
   | Err _ -> None
   | Ok content ->
     let meta = parse_frontmatter dir_name content
-    Some ({ name = meta.name; description = meta.description; path = path })
+    if valid_name meta.name then
+      Some
+        ({
+          name = meta.name
+          description = meta.description
+          source = root.source
+          location = location
+        })
+    else
+      None
 
 add_skill : Found -> SkillData -> Found
 let add_skill found skill =
@@ -71,14 +126,14 @@ let add_skill found skill =
       seen = List.append found.seen [skill.name]
     })
 
-scan_root : Found -> String ->{} Found
+scan_root : Found -> SkillRoot ->{} Found
 let scan_root found root =
-  match Ffi.read_dir root with
+  match Ffi.read_dir root.path with
   | Err _ -> found
   | Ok entries ->
     List.fold_effect
       (fun acc entry ->
-        if entry.entry_kind != "dir" then
+        if entry.entry_kind != "dir" || (valid_name entry.name |> not) then
           acc
         else
           match skill_at root entry.name with
@@ -88,23 +143,71 @@ let scan_root found root =
       found
       entries
 
-/// Ordered roots, highest priority first: the global Cathedral harness, the
-/// `~/.agents/skills` compatibility root, then the project directory.
-roots_for : String -> String -> List String
-let roots_for home workspace =
-  let global = if home == "" then [] else ["\{home}/.cathedral/skills"]
-  let agents = if home == "" then [] else ["\{home}/.agents/skills"]
-  let project = if workspace == "" then [] else ["\{workspace}/.cathedral/skills"]
-  List.concat [global, agents, project]
-
-roots : Ffi.Daemon ->{Db.Db} List String
-let roots daemon =
-  let workspace =
-    ProjectStore.workspace_root daemon ""
-    |> Result.to_option
-    |> Option.with_default ""
-  roots_for (Ffi.user_home ()) workspace
-
 discover : Ffi.Daemon ->{Db.Db} List SkillData
 let discover daemon =
   List.fold_effect scan_root ({ skills = []; seen = [] }) (roots daemon) |> .skills
+
+/// The requested names in request order, deduplicated and trimmed. An empty
+/// request resolves to an empty list instead of every skill on disk.
+unique_names : List String -> List String
+let unique_names names =
+  List.fold_left
+    (fun acc raw ->
+      let name = String.trim raw
+      if name == "" || List.contains name acc then acc else List.append acc [name]
+    )
+    []
+    names
+
+/// Maps requested names onto discovered skills without touching the disk: a
+/// name that discovery did not produce is a hard error, so a deleted or
+/// mistyped skill never becomes a silently empty turn.
+resolve_names : List SkillData -> List String -> Result String (List SkillData)
+let resolve_names available requested =
+  List.fold_left
+    (fun acc name ->
+      match acc with
+      | Err message -> Err message
+      | Ok found ->
+        if valid_name name |> not then
+          Err "bad_request: invalid skill name '\{name}'"
+        else
+          match List.find (_.name == name) available with
+          | Some skill -> Ok (List.append found [skill])
+          | None -> Err "not_found: Skill '\{name}' not found"
+    )
+    (Ok [])
+    (unique_names requested)
+
+/// The complete `SKILL.md` body of one discovered skill, snapshotted for the
+/// message that activated it. Bytes are UTF-8 length, matching the token meter.
+snapshot_of : SkillData ->{} Result String Contract.SkillSnapshot
+let snapshot_of skill =
+  match Ffi.read_text_file skill.location with
+  | Err message -> Err "not_found: Skill '\{skill.name}' not found (\{message})"
+  | Ok content ->
+    Ok
+      ({
+        name = skill.name
+        source = skill.source
+        location = skill.location
+        bytes = Bytes.length (Bytes.encode_utf8 content)
+        content = content
+      })
+
+snapshot_all :
+  List SkillData -> List Contract.SkillSnapshot ->{} Result String (List Contract.SkillSnapshot)
+let rec snapshot_all skills acc =
+  match List.head skills with
+  | None -> Ok acc
+  | Some skill ->
+    match snapshot_of skill with
+    | Err message -> Err message
+    | Ok snapshot -> snapshot_all (List.drop 1 skills) (List.append acc [snapshot])
+
+/// Resolves the names of one turn into snapshots, deduplicated in request order.
+resolve : Ffi.Daemon -> List String ->{Db.Db} Result String (List Contract.SkillSnapshot)
+let resolve daemon names =
+  match resolve_names (discover daemon) names with
+  | Err message -> Err message
+  | Ok skills -> snapshot_all skills []

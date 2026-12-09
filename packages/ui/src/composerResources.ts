@@ -1,4 +1,5 @@
 import { api } from './api';
+import type { SkillMeta } from './types';
 
 /**
  * Flat workspace file list shared by every mounted composer. The list is a
@@ -35,4 +36,40 @@ export async function loadWorkspaceFiles(projectId = '', force = false): Promise
 export function invalidateWorkspaceFiles(projectId?: string): void {
   if (projectId === undefined) cache.clear();
   else cache.delete(projectId);
+}
+
+/**
+ * Discovered skills, cached per project. Discovery scans three roots on every
+ * call, so the composer keeps one listing per project for a short while instead
+ * of shelling out to the filesystem on each keystroke.
+ */
+interface SkillsCacheEntry {
+  skills: SkillMeta[];
+  at: number;
+}
+
+const skillsCache = new Map<string, SkillsCacheEntry>();
+const skillsPending = new Map<string, Promise<SkillMeta[]>>();
+
+export async function loadSkills(projectId = '', force = false): Promise<SkillMeta[]> {
+  const key = projectId || '';
+  const hit = skillsCache.get(key);
+  if (!force && hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.skills;
+  const inflight = skillsPending.get(key);
+  if (!force && inflight) return inflight;
+  const request = api
+    .listSkills()
+    .then((res) => {
+      const skills = Array.isArray(res.skills) ? res.skills : [];
+      skillsCache.set(key, { skills, at: Date.now() });
+      return skills;
+    })
+    .finally(() => skillsPending.delete(key));
+  skillsPending.set(key, request);
+  return request;
+}
+
+export function invalidateSkills(projectId?: string): void {
+  if (projectId === undefined) skillsCache.clear();
+  else skillsCache.delete(projectId);
 }

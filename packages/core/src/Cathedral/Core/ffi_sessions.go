@@ -118,6 +118,47 @@ func messagePartFromValue(value flickrt.Value) messagePartRecord {
 	}
 }
 
+func messageContextValue(ctx *messageContext) flickrt.Value {
+	if ctx == nil || len(ctx.Skills) == 0 {
+		return flickrt.None
+	}
+	skills := make([]flickrt.Value, 0, len(ctx.Skills))
+	for _, skill := range ctx.Skills {
+		skills = append(skills, flatRecord(
+			[]string{"name", "source", "location", "bytes", "content"},
+			[]flickrt.Value{skill.Name, skill.Source, skill.Location, int32(skill.Bytes), skill.Content},
+		))
+	}
+	return flickrt.Some(flatRecord([]string{"skills"}, []flickrt.Value{skills}))
+}
+
+func messageContextFromValue(value flickrt.Value) *messageContext {
+	if flickrt.IsNone(value) {
+		return nil
+	}
+	if !flickrt.IsSome(value) {
+		return nil
+	}
+	rec := flickrt.AsRecord(flickrt.UnwrapSome(value))
+	ctx := &messageContext{}
+	if raw, ok := rec.Lookup("skills"); ok {
+		for _, item := range valuesFromList(raw) {
+			skill := flickrt.AsRecord(item)
+			ctx.Skills = append(ctx.Skills, skillSnapshot{
+				Name:     flickrt.FieldString(skill.Get("name")),
+				Source:   flickrt.FieldString(skill.Get("source")),
+				Location: flickrt.FieldString(skill.Get("location")),
+				Bytes:    int64(flickrt.FieldInt(skill.Get("bytes"))),
+				Content:  flickrt.FieldString(skill.Get("content")),
+			})
+		}
+	}
+	if len(ctx.Skills) == 0 {
+		return nil
+	}
+	return ctx
+}
+
 func messageValue(m messageRecord) flickrt.Value {
 	calls := make([]flickrt.Value, 0, len(m.ToolCalls))
 	for _, call := range m.ToolCalls {
@@ -132,8 +173,8 @@ func messageValue(m messageRecord) flickrt.Value {
 		parts = append(parts, messagePartValue(part))
 	}
 	return flatRecord(
-		[]string{"id", "session_id", "parent_id", "author", "model", "thinking", "content", "tool_calls", "attachments", "parts", "created_at", "ttft_ms", "duration_ms", "output_tokens"},
-		[]flickrt.Value{m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, calls, attachments, parts, m.CreatedAt, int32(m.TtftMs), int32(m.DurationMs), int32(m.OutputTokens)},
+		[]string{"id", "session_id", "parent_id", "author", "model", "thinking", "content", "tool_calls", "attachments", "context", "parts", "created_at", "ttft_ms", "duration_ms", "output_tokens"},
+		[]flickrt.Value{m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, calls, attachments, messageContextValue(m.Context), parts, m.CreatedAt, int32(m.TtftMs), int32(m.DurationMs), int32(m.OutputTokens)},
 	)
 }
 
@@ -157,6 +198,10 @@ func messageFromValue(value flickrt.Value) messageRecord {
 			parts = append(parts, messagePartFromValue(item))
 		}
 	}
+	context := (*messageContext)(nil)
+	if raw, ok := rec.Lookup("context"); ok {
+		context = messageContextFromValue(raw)
+	}
 	return messageRecord{
 		ID:           flickrt.FieldString(rec.Get("id")),
 		SessionID:    flickrt.FieldString(rec.Get("session_id")),
@@ -167,6 +212,7 @@ func messageFromValue(value flickrt.Value) messageRecord {
 		Content:      flickrt.FieldString(rec.Get("content")),
 		ToolCalls:    calls,
 		Attachments:  attachments,
+		Context:      context,
 		Parts:        parts,
 		CreatedAt:    flickrt.FieldString(rec.Get("created_at")),
 		TtftMs:       int(flickrt.FieldInt(rec.Get("ttft_ms"))),

@@ -446,6 +446,42 @@ type alias AssembledContext = {
   messages : List ContextMessage
 }
 
+/// One `<skill>` block, exactly as the model receives it. The body is the
+/// complete `SKILL.md`: skills are never truncated by the 16 000-byte message
+/// cap, and overflow is handled by the normal budget/compaction rules.
+skill_block : Contract.SkillSnapshot -> String
+let skill_block skill =
+  "<skill name=\"\{skill.name}\" source=\"\{Contract.SkillSource.value skill.source}\" location=\"\{skill.location}\" bytes=\"\{skill.bytes}\">\n\{skill.content}\n</skill>"
+
+/// The `<active_skills>` section of a turn's system prompt; empty without
+/// skills, so a plain turn keeps the prompt byte-identical to before.
+skills_section : List Contract.SkillSnapshot -> String
+let skills_section skills =
+  if List.is_empty skills then
+    ""
+  else
+    let blocks = String.join "\n" (List.map skill_block skills)
+    "<active_skills>\n\{blocks}\n</active_skills>"
+
+/// Tokens of the snapshotted skill bodies plus their block framing.
+skills_tokens : List Contract.SkillSnapshot -> Int
+let skills_tokens skills =
+  if List.is_empty skills then
+    0
+  else
+    List.sum (List.map (estimate_text_tokens _.content + 8) skills)
+
+/// Appends the skill section to a base prompt, separated by one blank line.
+prompt_with_skills : String -> List Contract.SkillSnapshot -> String
+let prompt_with_skills base skills =
+  let section = skills_section skills
+  if section == "" then
+    base
+  else if String.trim base == "" then
+    section
+  else
+    "\{base}\n\n\{section}"
+
 type alias SnapshotInput = {
   data : SessionContextData
   config : ContextConfig
@@ -455,6 +491,8 @@ type alias SnapshotInput = {
   draft : String
   extra_blocks : List ExtraBlock
   assembled : Option AssembledContext
+  /// Skills attached to the pending turn; counted in the forecast before send.
+  skills : List Contract.SkillSnapshot
 }
 
 type alias ContextSnapshot = {
@@ -489,6 +527,8 @@ type alias ContextSnapshot = {
   available_tokens : Int
   extra_blocks : List ExtraBlock
   extra_blocks_tokens : Int
+  /// Tokens of the skills attached to the pending turn.
+  skills_tokens : Int
 } deriving Schema
 
 resolve_limit : ContextConfig -> Int -> (Int, String)
@@ -511,28 +551,39 @@ let forecast_of is_acp measured estimated draft =
 available_of : Int -> Int -> Int
 let available_of limit forecast = if limit - forecast < 0 then 0 else limit - forecast
 
+/// The tail, its token split and the base prompt: an externally assembled
+/// context already folded the compaction summary into its own prompt.
+type alias PromptView = { tail : List ContextMessage; system : Int; summary : Int; base : String }
+
+prompt_view : SnapshotInput -> CompactionView -> List ContextMessage -> PromptView
+let prompt_view input view chain =
+  match input.assembled with
+  | Some assembled ->
+    ({
+      tail = assembled.messages
+      system = system_prompt_tokens assembled.system_prompt
+      summary = 0
+      base = assembled.system_prompt
+    })
+  | None ->
+    ({
+      tail = List.drop view.count chain
+      system = system_prompt_tokens input.data.system_prompt
+      summary = estimate_text_tokens (summary_system_section view.summary)
+      base = system_prompt_with_summary input.data.system_prompt view.summary
+    })
+
 snapshot : SnapshotInput -> ContextSnapshot
 let snapshot input =
   let data = input.data
   let chain = active_chain data.active_head_id data.messages
   let view = compaction_view chain data.compactions
-  let (tail, system, summary, prompt_base) =
-    match input.assembled with
-    | Some assembled -> (
-      assembled.messages,
-      system_prompt_tokens assembled.system_prompt,
-      0,
-      assembled.system_prompt,
-    )
-    | None -> (
-      List.drop view.count chain,
-      system_prompt_tokens data.system_prompt,
-      estimate_text_tokens (summary_system_section view.summary),
-      system_prompt_with_summary data.system_prompt view.summary,
-    )
-  let history = history_tokens tail
+  let parts = prompt_view input view chain
+  let (system, summary, prompt_base) = (parts.system, parts.summary, parts.base)
+  let history = history_tokens parts.tail
   let blocks = extra_blocks_tokens input.extra_blocks
-  let estimated = system + 480 + summary + history + blocks + input.config.reserve
+  let skills = skills_tokens input.skills
+  let estimated = system + 480 + summary + history + blocks + skills + input.config.reserve
   let measured = data.usage.input_tokens + data.usage.output_tokens
   let (limit, limit_source) = resolve_limit input.config input.model_limit
   let is_acp = Contract.is_acp_provider input.provider
@@ -541,8 +592,9 @@ let snapshot input =
   ({
     session_id = data.session_id
     active_head_id = data.active_head_id
-    system_prompt = "\{prompt_base}\{render_extra_blocks input.extra_blocks}"
-    node_count = node_count_of view.summary tail
+    system_prompt =
+      "\{prompt_with_skills prompt_base input.skills}\{render_extra_blocks input.extra_blocks}"
+    node_count = node_count_of view.summary parts.tail
     branch_messages = List.length chain
     system_tokens = system
     tools_tokens = 480
@@ -570,4 +622,5 @@ let snapshot input =
     available_tokens = available_of limit forecast
     extra_blocks = input.extra_blocks
     extra_blocks_tokens = blocks
+    skills_tokens = skills
   })

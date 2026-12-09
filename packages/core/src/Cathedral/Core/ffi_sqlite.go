@@ -83,11 +83,29 @@ type messageRecord struct {
 	Content      string              `json:"content"`
 	ToolCalls    []toolCallLog       `json:"tool_calls,omitempty"`
 	Attachments  []attachmentRecord  `json:"attachments,omitempty"`
+	Context      *messageContext     `json:"context,omitempty"`
 	Parts        []messagePartRecord `json:"parts,omitempty"`
 	CreatedAt    string              `json:"created_at"`
 	TtftMs       int                 `json:"ttft_ms,omitempty"`
 	DurationMs   int                 `json:"duration_ms,omitempty"`
 	OutputTokens int                 `json:"output_tokens,omitempty"`
+}
+
+// skillSnapshot is one SKILL.md exactly as the turn that activated it saw it.
+// The body is complete: skills are never truncated, so a snapshot is the same
+// text the provider received, even after the file on disk changed or vanished.
+type skillSnapshot struct {
+	Name     string `json:"name"`
+	Source   string `json:"source"`
+	Location string `json:"location"`
+	Bytes    int64  `json:"bytes"`
+	Content  string `json:"content"`
+}
+
+// messageContext is the structured context of a user message, persisted as
+// `messages.context_json`. An empty skill list means the turn activated none.
+type messageContext struct {
+	Skills []skillSnapshot `json:"skills,omitempty"`
 }
 
 // attachmentRecord is the public metadata stored on a message. Filesystem
@@ -616,6 +634,28 @@ func encodeAttachments(attachments []attachmentRecord) string {
 	return string(b)
 }
 
+func encodeMessageContext(ctx *messageContext) string {
+	if ctx == nil || len(ctx.Skills) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(ctx)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func decodeMessageContext(raw string) *messageContext {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var ctx messageContext
+	if json.Unmarshal([]byte(raw), &ctx) != nil {
+		return nil
+	}
+	return &ctx
+}
+
 func decodeAttachments(raw string) []attachmentRecord {
 	if strings.TrimSpace(raw) == "" {
 		return nil
@@ -654,8 +694,8 @@ func (s *sqliteStore) insertForkedSession(sess sessionRecord, msgs []messageReco
 			}
 		}
 		if _, err := tx.Exec(
-			"INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, parts_json, created_at, ttft_ms, duration_ms, output_tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-			m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, encodeAttachments(m.Attachments), partsJSON, m.CreatedAt, m.TtftMs, m.DurationMs, m.OutputTokens,
+			"INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, context_json, parts_json, created_at, ttft_ms, duration_ms, output_tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, encodeAttachments(m.Attachments), encodeMessageContext(m.Context), partsJSON, m.CreatedAt, m.TtftMs, m.DurationMs, m.OutputTokens,
 		); err != nil {
 			return err
 		}
@@ -683,7 +723,7 @@ func (s *sqliteStore) insertForkedSession(sess sessionRecord, msgs []messageReco
 
 func (s *sqliteStore) listMessages(sessionID string) ([]messageRecord, error) {
 	rows, err := s.db.Query(
-		"SELECT id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, parts_json, created_at, ttft_ms, duration_ms, output_tokens FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
+		"SELECT id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, context_json, parts_json, created_at, ttft_ms, duration_ms, output_tokens FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
 		sessionID,
 	)
 	if err != nil {
@@ -695,11 +735,13 @@ func (s *sqliteStore) listMessages(sessionID string) ([]messageRecord, error) {
 		var m messageRecord
 		var toolCallsJSON string
 		var attachmentsJSON string
+		var contextJSON string
 		var partsJSON string
-		if err := rows.Scan(&m.ID, &m.SessionID, &m.ParentID, &m.Author, &m.Model, &m.Thinking, &m.Content, &toolCallsJSON, &attachmentsJSON, &partsJSON, &m.CreatedAt, &m.TtftMs, &m.DurationMs, &m.OutputTokens); err != nil {
+		if err := rows.Scan(&m.ID, &m.SessionID, &m.ParentID, &m.Author, &m.Model, &m.Thinking, &m.Content, &toolCallsJSON, &attachmentsJSON, &contextJSON, &partsJSON, &m.CreatedAt, &m.TtftMs, &m.DurationMs, &m.OutputTokens); err != nil {
 			return nil, err
 		}
 		m.Attachments = decodeAttachments(attachmentsJSON)
+		m.Context = decodeMessageContext(contextJSON)
 		if toolCallsJSON != "" {
 			var logs []toolCallLog
 			if json.Unmarshal([]byte(toolCallsJSON), &logs) == nil && len(logs) > 0 {
@@ -736,8 +778,8 @@ func insertMessageSQL(m messageRecord) (string, []any) {
 			partsJSON = string(b)
 		}
 	}
-	return "INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, parts_json, created_at, ttft_ms, duration_ms, output_tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-		[]any{m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, encodeAttachments(m.Attachments), partsJSON, m.CreatedAt, m.TtftMs, m.DurationMs, m.OutputTokens}
+	return "INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, context_json, parts_json, created_at, ttft_ms, duration_ms, output_tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		[]any{m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, encodeAttachments(m.Attachments), encodeMessageContext(m.Context), partsJSON, m.CreatedAt, m.TtftMs, m.DurationMs, m.OutputTokens}
 }
 
 // appendMessageAtHead inserts a message under the session's current active
