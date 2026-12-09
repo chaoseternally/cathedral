@@ -86,6 +86,15 @@ foreign effect fatal from "./ffi_db.go" "ffiFatal"
 create_daemon : Store -> String -> String -> Bool ->{} Daemon
 foreign effect create_daemon from "./ffi_daemon.go" "ffiCreateDaemon"
 
+/// Graceful shutdown: cancel every active turn and wait briefly (~2s) for
+/// their final checkpoint flush before the store is closed.
+cancel_all_turns : Daemon ->{} Unit
+foreign effect cancel_all_turns from "./ffi_daemon.go" "ffiCancelAllTurns"
+
+/// Close the SQLite connection so the WAL finishes cleanly on shutdown.
+close_store : Store ->{} Unit
+foreign effect close_store from "./ffi_sqlite.go" "ffiCloseStore"
+
 load_crons : Daemon ->{} Unit
 foreign effect load_crons from "./ffi_sys.go" "ffiLoadCrons"
 
@@ -354,6 +363,10 @@ type alias MessageData = {
   ttft_ms : Int
   duration_ms : Int
   output_tokens : Int
+  /// Turn lifecycle: `"streaming"` for a live checkpointed draft, then
+  /// `"done"` / `"cancelled"` / `"error"`, or `"interrupted"` when crash
+  /// recovery settled a draft the previous process left behind.
+  status : String
 } deriving Schema
 
 /// A forked attachment needs its filesystem destination, which is never part
@@ -579,6 +592,12 @@ foreign effect llm_step_with_tools from "./ffi_agent.go" "ffiLLMStepWithTools"
 
 insert_message : Daemon -> MessageData ->{} Result String Unit
 foreign effect insert_message from "./ffi_agent.go" "ffiInsertMessage"
+
+/// Checkpoint write: inserts the turn's assistant draft on first use and
+/// refreshes its accumulated fields on every later checkpoint, including the
+/// final done/cancelled/error write. The draft never moves the active head.
+upsert_message : Daemon -> MessageData ->{} Result String Unit
+foreign effect upsert_message from "./ffi_agent.go" "ffiUpsertMessage"
 
 /// Inserts a message under the active head, moves the head onto it and
 /// broadcasts `message_created`. Returns the stored message (with its parent).

@@ -54,7 +54,7 @@ func fakeModels() []modelInfo {
 
 func fakeModelInfo() modelInfo { return fakeModels()[0] }
 
-func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, provider, model, thinking, systemPrompt string, history []messageRecord, onUsage func(providerUsage), onThinking func(string), onDelta func(string)) (string, string, []toolCallLog, error) {
+func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, assistantID, provider, model, thinking, systemPrompt string, history []messageRecord, onUsage func(providerUsage), onThinking func(string), onDelta func(string)) (string, string, []toolCallLog, error) {
 	if onThinking == nil {
 		onThinking = func(string) {}
 	}
@@ -95,7 +95,7 @@ func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, provide
 		return d.streamOpenAICompat(ctx, sessionID, provider, baseURL, token, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
 
 	case "agy-acp", "codex-acp", "opencode-acp":
-		res, err := d.streamACP(ctx, provider, sessionID, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
+		res, err := d.streamACP(ctx, provider, sessionID, assistantID, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
 		return res.Thinking, res.Content, nil, err
 
 	default:

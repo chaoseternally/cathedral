@@ -138,6 +138,12 @@ export interface MessageNode {
   duration_ms?: number;
   /** Tokens the provider reported generating for this turn (0 when unreported). */
   output_tokens?: number;
+  /**
+   * Turn lifecycle: `done` for settled messages, `interrupted` when crash
+   * recovery settled a checkpointed draft after a restart, plus `cancelled`
+   * and `error`. Absent on rows written before the field existed.
+   */
+  status?: 'streaming' | 'done' | 'interrupted' | 'cancelled' | 'error' | string;
 }
 
 /** One browser-side image draft; bytes stay local until the user sends. */

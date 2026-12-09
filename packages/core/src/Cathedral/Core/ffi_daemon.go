@@ -124,6 +124,46 @@ func (d *cathedralDaemon) cancelActiveTurn(sessionID string, steer bool) (*activ
 	return turn, true
 }
 
+// cancelAllActiveTurns cancels every live turn for graceful shutdown and
+// waits up to timeout in total for their finish_turn flush to land, so the
+// final checkpoint of each turn is persisted before the store closes.
+func (d *cathedralDaemon) cancelAllActiveTurns(timeout time.Duration) {
+	d.turnsMu.Lock()
+	sessionIDs := make([]string, 0, len(d.activeTurns))
+	for id := range d.activeTurns {
+		sessionIDs = append(sessionIDs, id)
+	}
+	d.turnsMu.Unlock()
+	var turns []*activeTurn
+	for _, id := range sessionIDs {
+		if turn, ok := d.cancelActiveTurn(id, false); ok && turn != nil {
+			turns = append(turns, turn)
+		}
+	}
+	if len(turns) == 0 || timeout <= 0 {
+		return
+	}
+	deadline := time.Now().Add(timeout)
+	for _, turn := range turns {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return
+		}
+		select {
+		case <-turn.done:
+		case <-time.After(remaining):
+			return
+		}
+	}
+}
+
+// ffiCancelAllTurns is the shutdown FFI: cancel all active turns and give
+// them a short window (~2s) to flush their final checkpoint.
+func ffiCancelAllTurns(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
+	takeDaemon(daemonVal).cancelAllActiveTurns(2 * time.Second)
+	return flickrt.Unit
+}
+
 func newID(prefix string) string {
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -1098,13 +1138,25 @@ func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID,
 // v0.2: Branching, Context Inspector & Compaction
 // ============================================================================
 
+// visibleMessages drops live streaming drafts: they are checkpointed
+// progress, not finished history, and must not enter any completed branch.
+func visibleMessages(all []messageRecord) []messageRecord {
+	out := make([]messageRecord, 0, len(all))
+	for _, m := range all {
+		if normalizeMessageStatus(m.Status) != "streaming" {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 func (d *cathedralDaemon) activeBranchMessages(sessionID, headID string) []messageRecord {
 	all, err := d.store.listMessages(sessionID)
 	if err != nil || len(all) == 0 {
 		return []messageRecord{}
 	}
 	if headID == "" {
-		return all
+		return visibleMessages(all)
 	}
 	byID := make(map[string]messageRecord, len(all))
 	for _, m := range all {
@@ -1125,7 +1177,7 @@ func (d *cathedralDaemon) activeBranchMessages(sessionID, headID string) []messa
 	for i, j := 0, len(chain)-1; i < j; i, j = i+1, j-1 {
 		chain[i], chain[j] = chain[j], chain[i]
 	}
-	return chain
+	return visibleMessages(chain)
 }
 
 const (
@@ -1581,7 +1633,7 @@ func (d *cathedralDaemon) summarizeWithProvider(ctx context.Context, provider, m
 	if isACPProvider(provider) {
 		fullPrompt := compactionInstructions + "\n\n" + prompt
 		history := []messageRecord{{ID: "summary", Author: "user", Content: fullPrompt}}
-		res, err := d.streamACP(sumCtx, provider, "", model, "", "", history, nil, func(string) {}, func(string) {})
+		res, err := d.streamACP(sumCtx, provider, "", "", model, "", "", history, nil, func(string) {}, func(string) {})
 		if err != nil {
 			return "", err
 		}
@@ -1878,7 +1930,7 @@ func (d *cathedralDaemon) runSubagentTask(ctx context.Context, cancel context.Ca
 	sysPrompt += d.projectInstructionsSection(d.workspaceForSession(task.SessionID))
 	role := task.RoleSnapshot
 	_, reply, _, streamErr := d.streamProvider(
-		ctx, task.ID, role.Provider, role.Model, role.Thinking, sysPrompt,
+		ctx, task.ID, "", role.Provider, role.Model, role.Thinking, sysPrompt,
 		[]messageRecord{{Author: "user", Content: task.Prompt}},
 		nil, nil, nil,
 	)
@@ -2096,7 +2148,7 @@ func (d *cathedralDaemon) runSubagentNotificationTurn(ctx context.Context, turn 
 		_ = d.store.insertMessage(messageRecord{
 			ID: newID("msg"), SessionID: sessionID, ParentID: sess.ActiveHeadID,
 			Author: "error", Content: "Не удалось доставить результаты сабагентов: " + err.Error(),
-			CreatedAt: time.Now().UTC().Format(time.RFC3339),
+			CreatedAt: time.Now().UTC().Format(time.RFC3339), Status: "error",
 		})
 		return
 	}
@@ -2112,7 +2164,7 @@ func (d *cathedralDaemon) runSubagentNotificationTurn(ctx context.Context, turn 
 	parentID := sess.ActiveHeadID
 	userMsg := messageRecord{
 		ID: newID("msg"), SessionID: sessionID, ParentID: parentID,
-		Author: "user", Content: content.String(), CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		Author: "user", Content: content.String(), CreatedAt: time.Now().UTC().Format(time.RFC3339), Status: "done",
 	}
 	if userMsg, err = d.store.appendMessageAtHead(userMsg); err != nil {
 		return
@@ -2122,30 +2174,71 @@ func (d *cathedralDaemon) runSubagentNotificationTurn(ctx context.Context, turn 
 		"session_id": sessionID,
 		"message":    userMsg,
 	})
+	// Live draft, checkpointed as the summary turn streams (inside streamACP
+	// for ACP providers, throttled below for native ones) so a crash keeps
+	// the partial delivery instead of losing it with the process.
+	draft := messageRecord{
+		ID: turn.id, SessionID: sessionID, ParentID: userMsg.ID, Author: "assistant",
+		Model: sess.Model, CreatedAt: time.Now().UTC().Format(time.RFC3339), Status: "streaming",
+	}
+	_ = d.store.upsertMessage(draft)
 	chain := d.activeBranchMessages(sessionID, userMsg.ID)
 	compaction, history := d.compactionView(sessionID, chain)
 	sysPrompt = systemPromptWithSummary(sysPrompt, compaction.Summary)
-	_, reply, _, streamErr := d.streamProvider(
-		ctx, sessionID, sess.Provider, sess.Model, thinking, sysPrompt, history,
+	var notifyThinking, notifyContent strings.Builder
+	var lastNotifyCheckpoint time.Time
+	notifyCheckpoint := func() {
+		if isACPProvider(sess.Provider) {
+			return
+		}
+		now := time.Now()
+		if !lastNotifyCheckpoint.IsZero() && now.Sub(lastNotifyCheckpoint) < turnCheckpointInterval {
+			return
+		}
+		lastNotifyCheckpoint = now
+		d.checkpointStreaming(&draft, notifyThinking.String(), notifyContent.String(), stepPartRecords(notifyThinking.String(), notifyContent.String()), nil)
+	}
+	thinkingText, reply, _, streamErr := d.streamProvider(
+		ctx, sessionID, turn.id, sess.Provider, sess.Model, thinking, sysPrompt, history,
 		nil,
 		func(delta string) {
 			d.hub.broadcast(map[string]any{"type": "thinking_delta", "session_id": sessionID, "message_id": turn.id, "delta": delta})
+			if delta != "" {
+				notifyThinking.WriteString(delta)
+				notifyCheckpoint()
+			}
 		},
 		func(delta string) {
 			d.hub.broadcast(map[string]any{"type": "token_delta", "session_id": sessionID, "message_id": turn.id, "delta": delta})
+			if delta != "" {
+				notifyContent.WriteString(delta)
+				notifyCheckpoint()
+			}
 		},
 	)
 	author := "assistant"
 	text := reply
+	finalStatus := "done"
 	if streamErr != nil {
 		author = "error"
+		finalStatus = "error"
 		text = "Ошибка доставки результатов сабагентов: " + streamErr.Error()
 	}
 	assistant := messageRecord{
 		ID: turn.id, SessionID: sessionID, ParentID: userMsg.ID, Author: author,
-		Model: sess.Model, Content: text, CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		Model: sess.Model, Content: text, CreatedAt: time.Now().UTC().Format(time.RFC3339), Status: finalStatus,
 	}
-	_ = d.store.insertMessage(assistant)
+	if saved, ok, saveErr := d.store.getMessage(turn.id); saveErr == nil && ok {
+		// The final write must not wipe what streaming checkpoints already
+		// persisted (ACP tool parts/logs, streamed thinking).
+		assistant.Parts = saved.Parts
+		assistant.ToolCalls = saved.ToolCalls
+		assistant.Thinking = saved.Thinking
+	}
+	if thinkingText != "" {
+		assistant.Thinking = thinkingText
+	}
+	_ = d.store.upsertMessage(assistant)
 	if author == "assistant" {
 		_, _ = d.store.advanceSessionHead(sessionID, userMsg.ID, assistant.ID)
 	}
@@ -2194,7 +2287,7 @@ func (d *cathedralDaemon) spawnBackgroundJob(kind, title, prompt, roleID string)
 				provider, model, thinking = r.Provider, r.Model, r.Thinking
 			}
 		}
-		_, out, _, err := d.streamProvider(context.Background(), job.ID, provider, model, thinking, sys, []messageRecord{{Author: "user", Content: prompt}}, nil, nil, nil)
+		_, out, _, err := d.streamProvider(context.Background(), job.ID, "", provider, model, thinking, sys, []messageRecord{{Author: "user", Content: prompt}}, nil, nil, nil)
 		if err != nil {
 			job.Status = "failed"
 			job.Output = err.Error()
@@ -2214,6 +2307,7 @@ func (d *cathedralDaemon) spawnBackgroundJob(kind, title, prompt, roleID string)
 func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVal flickrt.Value) flickrt.Value {
 	store := takeStore(storeVal)
 	_ = store.failRunningSubagents("daemon restarted")
+	_ = store.recoverInterruptedTurns()
 
 	workspace := flickrt.AsString(workspaceVal)
 	absWorkspace, err := filepath.Abs(workspace)
@@ -2305,6 +2399,9 @@ func ffiSessionContextData(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value
 
 	messages := make([]flickrt.Value, 0, len(all))
 	for _, message := range all {
+		if normalizeMessageStatus(message.Status) == "streaming" {
+			continue
+		}
 		calls := make([]flickrt.Value, 0, len(message.ToolCalls))
 		for _, call := range message.ToolCalls {
 			calls = append(calls, flatRecord(

@@ -36,6 +36,7 @@ type alias RunInput = {
   daemon : Ffi.Daemon
   session_id : String
   assistant_id : String
+  parent_id : String
   provider : String
   model : String
   thinking : String
@@ -129,6 +130,38 @@ let accumulate acc step =
     duration_ms = acc.duration_ms + step.duration_ms
     gen_output_tokens = acc.gen_output_tokens + step_output_tokens step
   })
+
+/// Incremental checkpoint: upserts the accumulated totals onto the turn's
+/// streaming draft so a crash keeps everything finished so far. The draft
+/// never moves `active_head_id`; only finish_turn does.
+checkpoint_turn :
+  RunInput -> Acc -> List Ffi.ToolCallData -> List Ffi.MessagePart ->{Host.Clock} Unit
+let checkpoint_turn input acc logs parts =
+  let _ =
+    Ffi.upsert_message
+      input.daemon
+      ({
+        id = input.assistant_id
+        session_id = input.session_id
+        parent_id = input.parent_id
+        author = "assistant"
+        model = input.model
+        thinking = acc.thinking
+        content = acc.content
+        tool_calls = logs
+        attachments = []
+        context = None
+        parts = parts
+        created_at = Ffi.now_rfc3339 ()
+        ttft_ms = acc.ttft_ms
+        duration_ms = acc.duration_ms
+        output_tokens = acc.gen_output_tokens
+        status = "streaming"
+      })
+  ()
+
+checkpoint_acc : RunInput -> Acc ->{Host.Clock} Unit
+let checkpoint_acc = (checkpoint_turn _1 _2 _2.logs _2.parts)
 
 truncate_output : String -> String
 let truncate_output output =
@@ -455,17 +488,35 @@ let run_call input call =
         })
     | Ok flat -> Some (run_one input call.id call.name call.arguments (Http.pairs flat))
 
-/// Every call runs until the turn is cancelled, so the log list is built in
-/// one traversal instead of re-appending to it after each call.
-run_calls :
+/// Calls run one by one against `acc` (the totals before this batch): after
+/// each finished call the draft is checkpointed with that call included, so
+/// a long batch — a slow `shell`, say — loses nothing already completed.
+run_calls_from :
   RunInput ->
+  Acc ->
+  List Ffi.ToolCallData ->
   List Ffi.LlmToolCall ->{Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   CallsState
-let run_calls input calls =
-  ({
-    logs = List.get_somes (List.map_effect (run_call input) calls)
-    cancelled = Ffi.turn_cancelled input.daemon input.session_id
-  })
+let rec run_calls_from input acc logs calls =
+  match List.head calls with
+  | None -> ({ logs = logs; cancelled = Ffi.turn_cancelled input.daemon input.session_id })
+  | Some call ->
+    match run_call input call with
+    | None -> ({ logs = logs; cancelled = true })
+    | Some log ->
+      let next_logs = List.append logs [log]
+      let parts =
+        List.append acc.parts [({ part_type = "tools"; text = ""; tool_calls = next_logs })]
+      let _ = checkpoint_turn input acc (List.append acc.logs next_logs) parts
+      run_calls_from input acc next_logs (List.drop 1 calls)
+
+/// Every call runs until the turn is cancelled, checkpointing after each one.
+run_calls :
+  RunInput ->
+  Acc ->
+  List Ffi.LlmToolCall ->{Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  CallsState
+let run_calls input acc calls = run_calls_from input acc [] calls
 
 step_message : RunInput -> Ffi.LlmStepResult -> List Ffi.ToolCallData ->{} Ffi.MessageData
 let step_message input step logs =
@@ -485,6 +536,7 @@ let step_message input step logs =
     ttft_ms = step.ttft_ms
     duration_ms = step.duration_ms
     output_tokens = step_output_tokens step
+    status = "done"
   })
 
 type alias LoopState = { transcript : List Ffi.MessageData; acc : Acc }
@@ -547,6 +599,7 @@ let loop_step input tools step_index state =
         tools
         pass.transcript
     let next = accumulate state.acc step
+    let _ = checkpoint_acc input next
     if step.cancelled then
       AgentLoop.Done (Cancelled next)
     else if step.message != "" then
@@ -554,7 +607,7 @@ let loop_step input tools step_index state =
     else if List.is_empty step.tool_calls || not with_tools then
       AgentLoop.Done (Completed next)
     else
-      let calls = run_calls input step.tool_calls
+      let calls = run_calls input next step.tool_calls
       let tool_parts =
         if List.is_empty calls.logs then
           []

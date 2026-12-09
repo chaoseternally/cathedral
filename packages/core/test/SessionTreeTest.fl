@@ -3,8 +3,8 @@ module SessionTreeTest
 import Cathedral.Core.SessionTree as SessionTree
 import Test exposing (expect, to)
 
-message : String -> String -> String -> SessionTree.MessageData
-let message id parent author =
+message_with_status : String -> String -> String -> String -> SessionTree.MessageData
+let message_with_status id parent author status =
   ({
     id = id
     session_id = "ses_1"
@@ -21,7 +21,11 @@ let message id parent author =
     ttft_ms = 0
     duration_ms = 0
     output_tokens = 0
+    status = status
   })
+
+message : String -> String -> String -> SessionTree.MessageData
+let message id parent author = message_with_status id parent author "done"
 
 all : List SessionTree.MessageData
 let all = [
@@ -56,6 +60,32 @@ suite "Cathedral.Core.SessionTree" {
     |> to.equal ["a", "b", "c"]
   }
 
+  test "streaming drafts stay out of every completed branch" {
+    let with_draft = List.append all [message_with_status "draft" "c" "assistant" "streaming"]
+    expect (List.map .id (SessionTree.active_branch with_draft "c"))
+    |> to.equal ["a", "b", "c"]
+    expect (List.map .id (SessionTree.active_branch with_draft ""))
+    |> to.equal ["a", "b", "c"]
+    expect (List.map .id (SessionTree.active_branch_with_errors with_draft ""))
+    |> to.equal ["a", "b", "c"]
+    expect (List.map .id (SessionTree.visible_messages with_draft))
+    |> to.equal ["a", "b", "c"]
+  }
+
+  test "an interrupted message is part of the branch again" {
+    let recovered = List.append all [message_with_status "x" "c" "assistant" "interrupted"]
+    expect (List.map .id (SessionTree.active_branch recovered "x"))
+    |> to.equal ["a", "b", "c", "x"]
+    expect (List.map .id (SessionTree.active_branch_with_errors recovered "x"))
+    |> to.equal ["a", "b", "c", "x"]
+  }
+
+  test "cloning a streaming draft settles it as interrupted" {
+    let chain = [message_with_status "s" "" "assistant" "streaming"]
+    let (cloned, _, _) = SessionTree.clone_messages (fun _ -> "fresh") "ses_fork" chain
+    expect (List.map .status cloned) |> to.equal ["interrupted"]
+  }
+
   test "cloning remaps parents into the new session" {
     let (cloned, ids, pairs) =
       SessionTree.clone_messages (fun _ -> "fresh") "ses_fork" (SessionTree.chain_to all "c")
@@ -64,6 +94,7 @@ suite "Cathedral.Core.SessionTree" {
     expect (List.map .parent_id (List.drop 1 cloned)) |> to.equal ["fresh", "fresh"]
     expect (List.all (_.session_id == "ses_fork") cloned) |> to.equal true
     expect (List.map .content cloned) |> to.equal ["a", "b", "c"]
+    expect (List.map .status cloned) |> to.equal ["done", "done", "done"]
     expect (List.length pairs) |> to.equal 0
   }
 }

@@ -7,6 +7,7 @@ import (
 	"flick.app/flickrt"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -77,6 +78,72 @@ func (d *cathedralDaemon) recordSessionUsage(sessionID, model string, usage prov
 	return nil
 }
 
+// turnCheckpointInterval throttles the streaming checkpoints written while a
+// provider step is still generating: frequent enough that a crash loses at
+// most a couple of seconds of text, sparse enough that SQLite stays idle.
+const turnCheckpointInterval = 1500 * time.Millisecond
+
+// appendTurnText mirrors AgentRun.append_text: the same newline join Flick
+// applies when it accumulates a step into the turn totals.
+func appendTurnText(current, next string) string {
+	if strings.TrimSpace(next) == "" {
+		return current
+	}
+	if strings.TrimSpace(current) == "" {
+		return next
+	}
+	return current + "\n" + next
+}
+
+// stepPartRecords mirrors AgentRun.step_parts for a native step that carried
+// no parts of its own.
+func stepPartRecords(thinking, content string) []messagePartRecord {
+	parts := []messagePartRecord{}
+	if strings.TrimSpace(thinking) != "" {
+		parts = append(parts, messagePartRecord{PartType: "thinking", Text: thinking})
+	}
+	if strings.TrimSpace(content) != "" {
+		parts = append(parts, messagePartRecord{PartType: "text", Text: content})
+	}
+	return parts
+}
+
+// streamingBase snapshots the live draft row a turn started with. Checkpoint
+// merges always build on this snapshot (taken once per step), never on the
+// row a previous throttled checkpoint just wrote, so step text is never
+// counted twice and earlier steps are never overwritten.
+func (d *cathedralDaemon) streamingBase(assistantID string) *messageRecord {
+	if d == nil || d.store == nil || assistantID == "" {
+		return nil
+	}
+	rec, ok, err := d.store.getMessage(assistantID)
+	if err != nil || !ok || strings.TrimSpace(rec.Status) != "streaming" {
+		return nil
+	}
+	return &rec
+}
+
+// checkpointStreaming upserts the draft as base plus one step's progress so
+// far: prior thinking/content/parts/logs survive, the new text appends.
+func (d *cathedralDaemon) checkpointStreaming(base *messageRecord, stepThinking, stepContent string, stepParts []messagePartRecord, stepLogs []toolCallLog) {
+	if d == nil || d.store == nil || base == nil || base.ID == "" {
+		return
+	}
+	rec := *base
+	rec.Thinking = appendTurnText(base.Thinking, stepThinking)
+	rec.Content = appendTurnText(base.Content, stepContent)
+	parts := make([]messagePartRecord, 0, len(base.Parts)+len(stepParts))
+	parts = append(parts, base.Parts...)
+	parts = append(parts, stepParts...)
+	rec.Parts = parts
+	logs := make([]toolCallLog, 0, len(base.ToolCalls)+len(stepLogs))
+	logs = append(logs, base.ToolCalls...)
+	logs = append(logs, stepLogs...)
+	rec.ToolCalls = logs
+	rec.Status = "streaming"
+	_ = d.store.upsertMessage(rec)
+}
+
 // llmStep performs exactly one provider step and streams its deltas to WS.
 type toolSpec struct {
 	Name           string
@@ -99,15 +166,43 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 		}
 		return max(int64(1), firstDeltaAt.Sub(startedAt).Milliseconds())
 	}
+	// Native/fake steps checkpoint their own deltas onto the draft; ACP steps
+	// checkpoint from inside streamACP, where the tool parts live, so the two
+	// never write competing shapes over the same row.
+	var streamBase *messageRecord
+	if !isACPProvider(provider) {
+		streamBase = d.streamingBase(assistantID)
+	}
+	var stepThinkingBuf, stepContentBuf strings.Builder
+	var lastCheckpoint time.Time
+	maybeCheckpoint := func() {
+		if streamBase == nil {
+			return
+		}
+		now := time.Now()
+		if !lastCheckpoint.IsZero() && now.Sub(lastCheckpoint) < turnCheckpointInterval {
+			return
+		}
+		lastCheckpoint = now
+		d.checkpointStreaming(streamBase, stepThinkingBuf.String(), stepContentBuf.String(), stepPartRecords(stepThinkingBuf.String(), stepContentBuf.String()), nil)
+	}
 	onThinking := func(delta string) {
 		d.hub.broadcast(map[string]any{
 			"type": "thinking_delta", "session_id": sessionID, "message_id": assistantID, "delta": delta, "model": model, "ttft_ms": stampFirst(delta),
 		})
+		if delta != "" {
+			stepThinkingBuf.WriteString(delta)
+			maybeCheckpoint()
+		}
 	}
 	onDelta := func(delta string) {
 		d.hub.broadcast(map[string]any{
 			"type": "token_delta", "session_id": sessionID, "message_id": assistantID, "delta": delta, "model": model, "ttft_ms": stampFirst(delta),
 		})
+		if delta != "" {
+			stepContentBuf.WriteString(delta)
+			maybeCheckpoint()
+		}
 	}
 	// Tool-call arguments are generated output too: they stamp TTFT and feed
 	// the live TPS estimate, but never render as message text.
@@ -132,7 +227,7 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 		onUsage(providerUsage{InputTokens: estimateHistoryTokens(history), OutputTokens: estimateTextTokens(out.Content)})
 	} else if isACPProvider(provider) {
 		var res acpStreamResult
-		res, err = d.streamACP(ctx, provider, sessionID, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
+		res, err = d.streamACP(ctx, provider, sessionID, assistantID, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
 		out.Thinking = res.Thinking
 		out.Content = res.Content
 		out.ToolLogs = res.ToolLogs
@@ -168,6 +263,11 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 	if !firstDeltaAt.IsZero() {
 		// A sub-millisecond first delta (local/fake providers) still counts as measured.
 		out.TtftMs = max(int64(1), firstDeltaAt.Sub(startedAt).Milliseconds())
+	}
+	if streamBase != nil {
+		// Persist the finished step now; Flick checkpoints the accumulated
+		// totals again before tools and at finish_turn.
+		d.checkpointStreaming(streamBase, out.Thinking, out.Content, stepPartRecords(out.Thinking, out.Content), nil)
 	}
 	return out
 }
@@ -368,6 +468,17 @@ func ffiPluginBroadcastToolFinished(_ *flickrt.Fiber, daemonVal, sessionVal, cal
 func ffiInsertMessage(_ *flickrt.Fiber, daemonVal, messageVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	if err := d.store.insertMessage(messageFromValue(messageVal)); err != nil {
+		return flickrt.Err(err.Error())
+	}
+	return flickrt.Ok(flickrt.Unit)
+}
+
+// ffiUpsertMessage is the checkpoint write: it inserts the turn's draft on
+// first use and refreshes the accumulated fields on every later checkpoint,
+// including the final done/cancelled/error write in finish_turn.
+func ffiUpsertMessage(_ *flickrt.Fiber, daemonVal, messageVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	if err := d.store.upsertMessage(messageFromValue(messageVal)); err != nil {
 		return flickrt.Err(err.Error())
 	}
 	return flickrt.Ok(flickrt.Unit)

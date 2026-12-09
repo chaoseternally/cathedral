@@ -89,6 +89,21 @@ type messageRecord struct {
 	TtftMs       int                 `json:"ttft_ms,omitempty"`
 	DurationMs   int                 `json:"duration_ms,omitempty"`
 	OutputTokens int                 `json:"output_tokens,omitempty"`
+	// Status is the turn lifecycle: streaming (a live draft checkpointed into
+	// the DB), done, interrupted (recovered after a crash), cancelled or error.
+	// Rows written before the column existed read as "done".
+	Status string `json:"status"`
+}
+
+// normalizeMessageStatus maps legacy/empty statuses to "done" and passes the
+// known lifecycle values through untouched.
+func normalizeMessageStatus(status string) string {
+	switch strings.TrimSpace(status) {
+	case "streaming", "done", "interrupted", "cancelled", "error":
+		return strings.TrimSpace(status)
+	default:
+		return "done"
+	}
 }
 
 // skillSnapshot is one SKILL.md exactly as the turn that activated it saw it.
@@ -350,7 +365,9 @@ func newSQLiteStore(dbPath string) (*sqliteStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	dsn := dbPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"
+	// synchronous(FULL) makes every committed checkpoint fsync the WAL, so a
+	// power loss cannot take checkpointed turn progress with it.
+	dsn := dbPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=synchronous(FULL)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -715,8 +732,8 @@ func (s *sqliteStore) insertForkedSession(sess sessionRecord, msgs []messageReco
 			}
 		}
 		if _, err := tx.Exec(
-			"INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, context_json, parts_json, created_at, ttft_ms, duration_ms, output_tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-			m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, encodeAttachments(m.Attachments), encodeMessageContext(m.Context), partsJSON, m.CreatedAt, m.TtftMs, m.DurationMs, m.OutputTokens,
+			"INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, context_json, parts_json, created_at, ttft_ms, duration_ms, output_tokens, status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, encodeAttachments(m.Attachments), encodeMessageContext(m.Context), partsJSON, m.CreatedAt, m.TtftMs, m.DurationMs, m.OutputTokens, normalizeMessageStatus(m.Status),
 		); err != nil {
 			return err
 		}
@@ -742,9 +759,63 @@ func (s *sqliteStore) insertForkedSession(sess sessionRecord, msgs []messageReco
 	return tx.Commit()
 }
 
+const messageColumns = "id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, context_json, parts_json, created_at, ttft_ms, duration_ms, output_tokens, status"
+
+type messageScanRow struct {
+	record          messageRecord
+	toolCallsJSON   string
+	attachmentsJSON string
+	contextJSON     string
+	partsJSON       string
+}
+
+func (r *messageScanRow) finish() messageRecord {
+	m := r.record
+	m.Status = normalizeMessageStatus(m.Status)
+	m.Attachments = decodeAttachments(r.attachmentsJSON)
+	m.Context = decodeMessageContext(r.contextJSON)
+	if r.toolCallsJSON != "" {
+		var logs []toolCallLog
+		if json.Unmarshal([]byte(r.toolCallsJSON), &logs) == nil && len(logs) > 0 {
+			m.ToolCalls = logs
+		}
+	}
+	if r.partsJSON != "" {
+		var parts []messagePartRecord
+		if json.Unmarshal([]byte(r.partsJSON), &parts) == nil && len(parts) > 0 {
+			m.Parts = parts
+		}
+	}
+	return m
+}
+
+func scanMessageRow(scan func(dest ...any) error) (messageRecord, error) {
+	var row messageScanRow
+	err := scan(&row.record.ID, &row.record.SessionID, &row.record.ParentID, &row.record.Author, &row.record.Model, &row.record.Thinking, &row.record.Content, &row.toolCallsJSON, &row.attachmentsJSON, &row.contextJSON, &row.partsJSON, &row.record.CreatedAt, &row.record.TtftMs, &row.record.DurationMs, &row.record.OutputTokens, &row.record.Status)
+	if err != nil {
+		return messageRecord{}, err
+	}
+	return row.finish(), nil
+}
+
+// getMessage reads one message by id; the second result is false when no such
+// row exists. Streaming checkpoints snapshot the live draft through it.
+func (s *sqliteStore) getMessage(id string) (messageRecord, bool, error) {
+	m, err := scanMessageRow(func(dest ...any) error {
+		return s.db.QueryRow("SELECT "+messageColumns+" FROM messages WHERE id = ?", id).Scan(dest...)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return messageRecord{}, false, nil
+	}
+	if err != nil {
+		return messageRecord{}, false, err
+	}
+	return m, true, nil
+}
+
 func (s *sqliteStore) listMessages(sessionID string) ([]messageRecord, error) {
 	rows, err := s.db.Query(
-		"SELECT id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, context_json, parts_json, created_at, ttft_ms, duration_ms, output_tokens FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
+		"SELECT "+messageColumns+" FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
 		sessionID,
 	)
 	if err != nil {
@@ -753,27 +824,9 @@ func (s *sqliteStore) listMessages(sessionID string) ([]messageRecord, error) {
 	defer rows.Close()
 	out := []messageRecord{}
 	for rows.Next() {
-		var m messageRecord
-		var toolCallsJSON string
-		var attachmentsJSON string
-		var contextJSON string
-		var partsJSON string
-		if err := rows.Scan(&m.ID, &m.SessionID, &m.ParentID, &m.Author, &m.Model, &m.Thinking, &m.Content, &toolCallsJSON, &attachmentsJSON, &contextJSON, &partsJSON, &m.CreatedAt, &m.TtftMs, &m.DurationMs, &m.OutputTokens); err != nil {
+		m, err := scanMessageRow(rows.Scan)
+		if err != nil {
 			return nil, err
-		}
-		m.Attachments = decodeAttachments(attachmentsJSON)
-		m.Context = decodeMessageContext(contextJSON)
-		if toolCallsJSON != "" {
-			var logs []toolCallLog
-			if json.Unmarshal([]byte(toolCallsJSON), &logs) == nil && len(logs) > 0 {
-				m.ToolCalls = logs
-			}
-		}
-		if partsJSON != "" {
-			var parts []messagePartRecord
-			if json.Unmarshal([]byte(partsJSON), &parts) == nil && len(parts) > 0 {
-				m.Parts = parts
-			}
 		}
 		out = append(out, m)
 	}
@@ -799,8 +852,158 @@ func insertMessageSQL(m messageRecord) (string, []any) {
 			partsJSON = string(b)
 		}
 	}
-	return "INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, context_json, parts_json, created_at, ttft_ms, duration_ms, output_tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-		[]any{m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, encodeAttachments(m.Attachments), encodeMessageContext(m.Context), partsJSON, m.CreatedAt, m.TtftMs, m.DurationMs, m.OutputTokens}
+	return "INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, context_json, parts_json, created_at, ttft_ms, duration_ms, output_tokens, status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		[]any{m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, encodeAttachments(m.Attachments), encodeMessageContext(m.Context), partsJSON, m.CreatedAt, m.TtftMs, m.DurationMs, m.OutputTokens, normalizeMessageStatus(m.Status)}
+}
+
+// upsertMessageSQL is the checkpoint write: the first call inserts the live
+// draft, later calls refresh only the fields a turn accumulates. Identity
+// fields (session, parent, created_at, attachments, context) stay as first
+// written so a checkpoint can never reparent a message.
+func upsertMessageSQL(m messageRecord) (string, []any) {
+	query, args := insertMessageSQL(m)
+	query += " ON CONFLICT(id) DO UPDATE SET author=excluded.author, model=excluded.model, thinking=excluded.thinking, content=excluded.content, tool_calls_json=excluded.tool_calls_json, parts_json=excluded.parts_json, ttft_ms=excluded.ttft_ms, duration_ms=excluded.duration_ms, output_tokens=excluded.output_tokens, status=excluded.status"
+	return query, args
+}
+
+func (s *sqliteStore) upsertMessage(m messageRecord) error {
+	query, args := upsertMessageSQL(m)
+	_, err := s.db.Exec(query, args...)
+	return err
+}
+
+// close flushes and closes the SQLite connection so a graceful shutdown
+// finishes the WAL cleanly instead of leaving it to the next open.
+func (s *sqliteStore) close() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+const interruptedToolOutput = "interrupted: daemon restarted"
+
+// interruptRunningCalls closes every unfinished call in place: a call with no
+// terminal status yet (empty or "running") becomes an error carrying the
+// interruption marker when it produced no output of its own.
+func interruptRunningCalls(calls []toolCallLog) {
+	for i := range calls {
+		if st := strings.TrimSpace(calls[i].Status); st == "" || st == "running" {
+			calls[i].Status = "error"
+			if strings.TrimSpace(calls[i].Output) == "" {
+				calls[i].Output = interruptedToolOutput
+			}
+		}
+	}
+}
+
+func marshalToolCalls(calls []toolCallLog) string {
+	if len(calls) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(calls)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func marshalParts(parts []messagePartRecord) string {
+	if len(parts) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(parts)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func hasMessageProgress(m messageRecord, toolCallsJSON, partsJSON string) bool {
+	if strings.TrimSpace(m.Content) != "" || strings.TrimSpace(m.Thinking) != "" {
+		return true
+	}
+	for _, raw := range []string{toolCallsJSON, partsJSON} {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed != "" && trimmed != "[]" && trimmed != "null" {
+			return true
+		}
+	}
+	return false
+}
+
+// recoverInterruptedTurns settles drafts a crashed process left behind, in
+// one transaction: a draft with progress becomes "interrupted" (its running
+// tool calls closed as errors) and takes over the head when the head still
+// sits on its parent, so it rejoins the branch and the next turn's context;
+// an empty draft is deleted without touching the head.
+func (s *sqliteStore) recoverInterruptedTurns() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.Query("SELECT " + messageColumns + " FROM messages WHERE status = 'streaming'")
+	if err != nil {
+		return err
+	}
+	var drafts []messageScanRow
+	for rows.Next() {
+		var row messageScanRow
+		if err := rows.Scan(&row.record.ID, &row.record.SessionID, &row.record.ParentID, &row.record.Author, &row.record.Model, &row.record.Thinking, &row.record.Content, &row.toolCallsJSON, &row.attachmentsJSON, &row.contextJSON, &row.partsJSON, &row.record.CreatedAt, &row.record.TtftMs, &row.record.DurationMs, &row.record.OutputTokens, &row.record.Status); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		drafts = append(drafts, row)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+
+	for _, row := range drafts {
+		m := row.record
+		if !hasMessageProgress(m, row.toolCallsJSON, row.partsJSON) {
+			if _, err := tx.Exec("DELETE FROM messages WHERE id = ?", m.ID); err != nil {
+				return err
+			}
+			continue
+		}
+		var calls []toolCallLog
+		if strings.TrimSpace(row.toolCallsJSON) != "" {
+			_ = json.Unmarshal([]byte(row.toolCallsJSON), &calls)
+		}
+		interruptRunningCalls(calls)
+		var parts []messagePartRecord
+		if strings.TrimSpace(row.partsJSON) != "" {
+			_ = json.Unmarshal([]byte(row.partsJSON), &parts)
+		}
+		for i := range parts {
+			if parts[i].PartType == "tools" {
+				interruptRunningCalls(parts[i].ToolCalls)
+			}
+		}
+		if _, err := tx.Exec(
+			"UPDATE messages SET status = 'interrupted', tool_calls_json = ?, parts_json = ? WHERE id = ?",
+			marshalToolCalls(calls), marshalParts(parts), m.ID,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(
+			"UPDATE sessions SET active_head_id = ? WHERE id = ? AND active_head_id = ?",
+			m.ID, m.SessionID, m.ParentID,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // appendMessageAtHead inserts a message under the session's current active
@@ -821,6 +1024,7 @@ func (s *sqliteStore) appendMessageAtHead(m messageRecord) (messageRecord, error
 	if m.ParentID == "" {
 		m.ParentID = head.String
 	}
+	m.Status = normalizeMessageStatus(m.Status)
 	query, args := insertMessageSQL(m)
 	if _, err := tx.Exec(query, args...); err != nil {
 		return m, err
@@ -1174,6 +1378,16 @@ func ffiOpenStore(_ *flickrt.Fiber, dbPath flickrt.Value) flickrt.Value {
 		os.Exit(1)
 	}
 	return putHandle(store)
+}
+
+// ffiCloseStore is the graceful-shutdown counterpart of ffiOpenStore: it
+// closes the connection so the WAL is finished cleanly on exit.
+func ffiCloseStore(_ *flickrt.Fiber, storeVal flickrt.Value) flickrt.Value {
+	store := takeStore(storeVal)
+	if err := store.close(); err != nil {
+		fmt.Fprintf(os.Stderr, "cathedral sqlite close failed: %v\n", err)
+	}
+	return flickrt.Unit
 }
 
 // ============================================================================

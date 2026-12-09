@@ -418,6 +418,18 @@ button { cursor: pointer; }
 
 .msg-fork:hover { color: var(--accent); border-color: var(--border-strong); background: var(--bg-hover); }
 
+.msg-status-badge {
+  height: 18px;
+  padding: 0 7px;
+  font-size: 10.5px;
+  line-height: 18px;
+  border: 1px solid var(--warn);
+  border-radius: 4px;
+  background: var(--bg-elev);
+  color: var(--warn);
+  white-space: nowrap;
+}
+
 .md-body > :first-child { margin-top: 0; }
 .md-body > :last-child { margin-bottom: 0; }
 .md-body p { margin: 0 0 8px; }

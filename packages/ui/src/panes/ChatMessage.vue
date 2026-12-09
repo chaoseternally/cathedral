@@ -89,6 +89,9 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
         <span v-if="message.model" class="mono"> · {{ message.model }}</span>
       </strong>
       <span class="msg-meta-right">
+        <span v-if="message.status === 'interrupted'" class="msg-status-badge" title="Ответ прерван перезапуском или сбоем демона">
+          Прервано
+        </span>
         <span class="mono">
           <template v-if="messageMetrics">{{ messageMetrics }} · </template>
           {{ message.author === 'error' ? 'не в контексте · ' : '' }}{{ message.created_at.slice(11, 16) }}

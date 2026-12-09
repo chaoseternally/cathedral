@@ -1779,6 +1779,18 @@ func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession strin
 	}
 }
 
+// snapshotLogs returns the calls in start order without closing any of them,
+// for a streaming checkpoint mid-turn.
+func (t *acpToolTracker) snapshotLogs() []toolCallLog {
+	out := make([]toolCallLog, 0, len(t.order))
+	for _, callID := range t.order {
+		if state := t.byID[callID]; state != nil {
+			out = append(out, state.log)
+		}
+	}
+	return out
+}
+
 func (t *acpToolTracker) finishAll(failed bool) []toolCallLog {
 	out := make([]toolCallLog, 0, len(t.order))
 	fallbackStatus := "ok"
@@ -1984,7 +1996,7 @@ func (d *cathedralDaemon) newACPContextPrefix(systemPrompt string, prior []messa
 
 func (d *cathedralDaemon) streamACP(
 	ctx context.Context,
-	provider, sessionID, model, thinking, systemPrompt string,
+	provider, sessionID, assistantID, model, thinking, systemPrompt string,
 	history []messageRecord,
 	onUsage func(providerUsage),
 	onThinking func(string),
@@ -2099,6 +2111,22 @@ func (d *cathedralDaemon) streamACP(
 	tracker := newACPToolTracker(d, sessionID)
 	var fullThought strings.Builder
 	var full strings.Builder
+	// Checkpointing writes go through the store while this call holds s.mu;
+	// the exec is synchronous and short, and never calls back into ACP, so
+	// the single SQLite connection cannot deadlock against the session lock.
+	acpBase := d.streamingBase(assistantID)
+	var lastACPCheckpoint time.Time
+	checkpointACP := func(force bool) {
+		if acpBase == nil {
+			return
+		}
+		now := time.Now()
+		if !force && !lastACPCheckpoint.IsZero() && now.Sub(lastACPCheckpoint) < turnCheckpointInterval {
+			return
+		}
+		lastACPCheckpoint = now
+		d.checkpointStreaming(acpBase, fullThought.String(), full.String(), append([]messagePartRecord{}, tracker.parts...), tracker.snapshotLogs())
+	}
 	var onUpdate func(map[string]any)
 	onUpdate = func(params map[string]any) {
 		upd, ok := params["update"].(map[string]any)
@@ -2118,6 +2146,7 @@ func (d *cathedralDaemon) streamACP(
 						tracker.appendTextPart("thinking", txt)
 						onThinking(txt)
 					}
+					checkpointACP(false)
 				}
 			}
 		case "agent_message_chunk", "":
@@ -2126,10 +2155,12 @@ func (d *cathedralDaemon) streamACP(
 					cType, _ := content["type"].(string)
 					if child != "" {
 						tracker.appendChildText(child, txt)
+						checkpointACP(false)
 					} else if cType == "thinking" {
 						fullThought.WriteString(txt)
 						tracker.appendTextPart("thinking", txt)
 						onThinking(txt)
+						checkpointACP(false)
 					} else if ends := acpSubagentEnds(txt); len(ends) > 0 {
 						// The agent wraps up a subagent: close its task, do not
 						// append the notify to the parent answer.
@@ -2138,15 +2169,18 @@ func (d *cathedralDaemon) streamACP(
 								tracker.endTask(task, end.Status)
 							}
 						}
+						checkpointACP(true)
 					} else {
 						full.WriteString(txt)
 						tracker.appendTextPart("text", txt)
 						onDelta(txt)
+						checkpointACP(false)
 					}
 				}
 			}
 		case "tool_call", "tool_call_update":
 			tracker.handleToolUpdate(upd, child)
+			checkpointACP(true)
 		case "usage_update":
 			d.acpUsageUpdate(provider, activeModel, params, onUsage)
 		}
@@ -2300,6 +2334,7 @@ func (d *cathedralDaemon) streamACP(
 				go s.close()
 			}
 			logs := tracker.finishAll(true)
+			checkpointACP(true)
 			return acpStreamResult{
 				Thinking: fullThought.String(),
 				Content:  full.String(),
@@ -2312,6 +2347,7 @@ func (d *cathedralDaemon) streamACP(
 			go s.close()
 		}
 		logs := tracker.finishAll(true)
+		checkpointACP(true)
 		return acpStreamResult{
 			Thinking: fullThought.String(),
 			Content:  full.String(),
@@ -2357,6 +2393,7 @@ func (d *cathedralDaemon) streamACP(
 					"params":  map[string]any{"sessionId": s.acpSessionID},
 				})
 				logs := tracker.finishAll(true)
+				checkpointACP(true)
 				return acpStreamResult{
 					Thinking: fullThought.String(),
 					Content:  full.String(),
@@ -2373,6 +2410,7 @@ func (d *cathedralDaemon) streamACP(
 					go s.close()
 				}
 				logs := tracker.finishAll(true)
+				checkpointACP(true)
 				return acpStreamResult{
 					Thinking: fullThought.String(),
 					Content:  full.String(),
@@ -2384,6 +2422,7 @@ func (d *cathedralDaemon) streamACP(
 	}
 
 	logs := tracker.finishAll(false)
+	checkpointACP(true)
 	return acpStreamResult{
 		Thinking: fullThought.String(),
 		Content:  full.String(),

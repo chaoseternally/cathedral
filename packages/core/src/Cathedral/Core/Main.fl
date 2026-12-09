@@ -86,7 +86,12 @@ let main () =
     | Http.ServerError.ServeError e -> Ffi.fatal ("cannot serve: " ++ show e)
     | PlatformError.PlatformError e -> Ffi.fatal ("cannot read static files: " ++ show e)
   }
+  // Graceful shutdown: cancel live turns first and let their final
+  // checkpoint flush land, then close transports, and the store last so
+  // the WAL is finished cleanly.
+  let _ = Ffi.cancel_all_turns daemon
   let _ = Ffi.close_acp daemon
   let _ = Ffi.stop_terminals daemon
   let _ = Ffi.stop_watcher daemon
+  let _ = Ffi.close_store store
   ()

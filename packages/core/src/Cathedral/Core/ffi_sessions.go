@@ -195,8 +195,8 @@ func messageValue(m messageRecord) flickrt.Value {
 		parts = append(parts, messagePartValue(part))
 	}
 	return flatRecord(
-		[]string{"id", "session_id", "parent_id", "author", "model", "thinking", "content", "tool_calls", "attachments", "context", "parts", "created_at", "ttft_ms", "duration_ms", "output_tokens"},
-		[]flickrt.Value{m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, calls, attachments, messageContextValue(m.Context), parts, m.CreatedAt, int32(m.TtftMs), int32(m.DurationMs), int32(m.OutputTokens)},
+		[]string{"id", "session_id", "parent_id", "author", "model", "thinking", "content", "tool_calls", "attachments", "context", "parts", "created_at", "ttft_ms", "duration_ms", "output_tokens", "status"},
+		[]flickrt.Value{m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, calls, attachments, messageContextValue(m.Context), parts, m.CreatedAt, int32(m.TtftMs), int32(m.DurationMs), int32(m.OutputTokens), normalizeMessageStatus(m.Status)},
 	)
 }
 
@@ -224,6 +224,10 @@ func messageFromValue(value flickrt.Value) messageRecord {
 	if raw, ok := rec.Lookup("context"); ok {
 		context = messageContextFromValue(raw)
 	}
+	status := ""
+	if raw, ok := rec.Lookup("status"); ok {
+		status = flickrt.FieldString(raw)
+	}
 	return messageRecord{
 		ID:           flickrt.FieldString(rec.Get("id")),
 		SessionID:    flickrt.FieldString(rec.Get("session_id")),
@@ -240,6 +244,7 @@ func messageFromValue(value flickrt.Value) messageRecord {
 		TtftMs:       int(flickrt.FieldInt(rec.Get("ttft_ms"))),
 		DurationMs:   int(flickrt.FieldInt(rec.Get("duration_ms"))),
 		OutputTokens: int(flickrt.FieldInt(rec.Get("output_tokens"))),
+		Status:       status,
 	}
 }
 
