@@ -88,4 +88,5 @@ let main () =
   }
   let _ = Ffi.close_acp daemon
   let _ = Ffi.stop_terminals daemon
+  let _ = Ffi.stop_watcher daemon
   ()

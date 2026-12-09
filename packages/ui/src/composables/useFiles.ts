@@ -69,10 +69,13 @@ export function useFiles(deps: FilesDeps) {
     return url;
   }
 
-  async function loadTreeDir(dirPath = '', force = false) {
+  async function loadTreeDir(dirPath = '', force = false, opts: { silent?: boolean } = {}) {
     const key = dirPath || '';
     if (!force && (treeChildren.value[key] || treeLoading.value[key])) return;
-    treeLoading.value = { ...treeLoading.value, [key]: true };
+    const showLoading = !(opts.silent && Array.isArray(treeChildren.value[key]));
+    if (showLoading) {
+      treeLoading.value = { ...treeLoading.value, [key]: true };
+    }
     const nextErrors = { ...treeError.value };
     delete nextErrors[key];
     treeError.value = nextErrors;
@@ -80,11 +83,15 @@ export function useFiles(deps: FilesDeps) {
       const res = await api.workspaceTree(key, deps.activeProjectId());
       treeChildren.value = { ...treeChildren.value, [key]: res.nodes };
     } catch (err) {
-      treeError.value = { ...treeError.value, [key]: errorMessage(err) };
+      if (!opts.silent) {
+        treeError.value = { ...treeError.value, [key]: errorMessage(err) };
+      }
     } finally {
-      const nextLoading = { ...treeLoading.value };
-      delete nextLoading[key];
-      treeLoading.value = nextLoading;
+      if (showLoading) {
+        const nextLoading = { ...treeLoading.value };
+        delete nextLoading[key];
+        treeLoading.value = nextLoading;
+      }
     }
   }
 
@@ -230,19 +237,26 @@ export function useFiles(deps: FilesDeps) {
     return projectId;
   }
 
-  async function fetchCode(projectId: string, path: string) {
-    fileLoading.value = { ...fileLoading.value, [path]: true };
+  async function fetchCode(projectId: string, path: string, opts: { silent?: boolean } = {}) {
+    const showLoading = !(opts.silent && Boolean(fileViews.value[path]));
+    if (showLoading) {
+      fileLoading.value = { ...fileLoading.value, [path]: true };
+    }
     fileErrors.value = { ...fileErrors.value, [path]: '' };
     try {
       const res = await api.projectFile(projectId, path);
       if (deps.activeProjectId() !== projectId) return;
       fileViews.value = { ...fileViews.value, [path]: res };
     } catch (err) {
-      fileErrors.value = { ...fileErrors.value, [path]: errorMessage(err) };
+      if (!opts.silent) {
+        fileErrors.value = { ...fileErrors.value, [path]: errorMessage(err) };
+      }
     } finally {
-      const next = { ...fileLoading.value };
-      delete next[path];
-      fileLoading.value = next;
+      if (showLoading) {
+        const next = { ...fileLoading.value };
+        delete next[path];
+        fileLoading.value = next;
+      }
     }
   }
 
@@ -258,9 +272,12 @@ export function useFiles(deps: FilesDeps) {
     await fetchCode(projectId, path);
   }
 
-  async function loadDiff(projectId: string, scope: string, path: string) {
+  async function loadDiff(projectId: string, scope: string, path: string, opts: { silent?: boolean } = {}) {
     const key = scope + ':' + path;
-    diffLoading.value = { ...diffLoading.value, [key]: true };
+    const showLoading = !(opts.silent && Boolean(diffFiles.value[key]));
+    if (showLoading) {
+      diffLoading.value = { ...diffLoading.value, [key]: true };
+    }
     diffErrors.value = { ...diffErrors.value, [key]: '' };
     try {
       const res = await api.projectGitDiff(projectId, scope, path);
@@ -268,11 +285,15 @@ export function useFiles(deps: FilesDeps) {
       diffFiles.value = { ...diffFiles.value, [key]: res.files };
       diffTruncated.value = { ...diffTruncated.value, [key]: res.truncated };
     } catch (err) {
-      diffErrors.value = { ...diffErrors.value, [key]: errorMessage(err) };
+      if (!opts.silent) {
+        diffErrors.value = { ...diffErrors.value, [key]: errorMessage(err) };
+      }
     } finally {
-      const next = { ...diffLoading.value };
-      delete next[key];
-      diffLoading.value = next;
+      if (showLoading) {
+        const next = { ...diffLoading.value };
+        delete next[key];
+        diffLoading.value = next;
+      }
     }
   }
 
@@ -290,10 +311,13 @@ export function useFiles(deps: FilesDeps) {
     await loadDiff(projectId, scope, path);
   }
 
-  async function loadFullDiff() {
+  async function loadFullDiff(opts: { silent?: boolean } = {}) {
     const projectId = deps.activeProjectId();
     if (!projectId) return;
-    fullDiffLoading.value = true;
+    const showLoading = !(opts.silent && fullDiffFiles.value.length > 0);
+    if (showLoading) {
+      fullDiffLoading.value = true;
+    }
     fullDiffError.value = '';
     try {
       const res = await api.projectGitDiff(projectId, 'all');
@@ -301,9 +325,13 @@ export function useFiles(deps: FilesDeps) {
       fullDiffFiles.value = res.files;
       fullDiffTruncated.value = res.truncated;
     } catch (err) {
-      fullDiffError.value = errorMessage(err);
+      if (!opts.silent) {
+        fullDiffError.value = errorMessage(err);
+      }
     } finally {
-      fullDiffLoading.value = false;
+      if (showLoading) {
+        fullDiffLoading.value = false;
+      }
     }
   }
 

@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, onMounted } from 'vue';
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue';
 import { api } from './api';
 import { collectLeaves, findLeaf } from './layout';
 import { modelKey } from './lib/modelKey';
@@ -94,6 +94,128 @@ export function createWorkspace() {
   currentProjectId = () => projects.activeProject.value?.id || '';
   currentProjectRoot = () => projects.activeProject.value?.root_path || '';
 
+  function openWorkspaceFileTargets(): string[] {
+    const seen = new Set<string>();
+    for (const leaf of collectLeaves(layout.layoutRoot.value)) {
+      for (const tab of leaf.tabs) {
+        if ((tab.kind === 'code' || tab.kind === 'diff') && tab.filePath) {
+          seen.add(tab.filePath);
+        }
+      }
+    }
+    return [...seen].sort();
+  }
+
+  function refreshExpandedTreeDirs(targetDirs?: string[]) {
+    const dirs = targetDirs
+      ? targetDirs.filter((d) => d === '' || files.expandedDirs.value.has(d))
+      : ['', ...files.expandedDirs.value];
+    for (const dir of dirs) {
+      if (Array.isArray(files.treeChildren.value[dir]) || (dir === '' && shell.leftTab.value === 'files')) {
+        void files.loadTreeDir(dir, true, { silent: true });
+      }
+    }
+  }
+
+  function refreshOpenTabsSilent(opts: {
+    refreshCode: boolean;
+    refreshDiffs: boolean;
+    changedFiles?: Set<string>;
+  }) {
+    const projectId = currentProjectId();
+    if (!projectId) return;
+    const seen = new Set<string>();
+    for (const leaf of collectLeaves(layout.layoutRoot.value)) {
+      for (const tab of leaf.tabs) {
+        if (tab.kind === 'code' && tab.filePath && opts.refreshCode) {
+          if (opts.changedFiles && !opts.changedFiles.has(tab.filePath)) continue;
+          const key = 'code:' + tab.filePath;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          void files.fetchCode(projectId, tab.filePath, { silent: true });
+        } else if (tab.kind === 'diff' && tab.filePath && opts.refreshDiffs) {
+          if (opts.changedFiles && !opts.changedFiles.has(tab.filePath)) continue;
+          const scope = tab.scope || 'unstaged';
+          const key = 'diff:' + scope + ':' + tab.filePath;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          void files.loadDiff(projectId, scope, tab.filePath, { silent: true });
+        } else if (tab.kind === 'full-diff' && opts.refreshDiffs && !seen.has('full-diff')) {
+          seen.add('full-diff');
+          void files.loadFullDiff({ silent: true });
+        }
+      }
+    }
+  }
+
+  let watchTimer: number | undefined;
+  let lastFocusRefreshAt = 0;
+
+  function sendWorkspaceWatch() {
+    const projectId = currentProjectId();
+    if (!projectId) {
+      feed.send({ type: 'watch_workspace', project_id: '', dirs: [], files: [] });
+      return;
+    }
+    const dirs = ['', ...files.expandedDirs.value].sort();
+    const watchedFiles = openWorkspaceFileTargets();
+    feed.send({
+      type: 'watch_workspace',
+      project_id: projectId,
+      dirs,
+      files: watchedFiles,
+    });
+  }
+
+  function scheduleWorkspaceWatch() {
+    window.clearTimeout(watchTimer);
+    watchTimer = window.setTimeout(sendWorkspaceWatch, 50);
+  }
+
+  function handleWorkspaceChanged(ev: WsEvent) {
+    if (!ev.project_id || ev.project_id !== currentProjectId()) return;
+    if (ev.git_changed) {
+      void git.refreshGitStatus({ silent: true });
+    }
+    if (Array.isArray(ev.dirs) && ev.dirs.length > 0) {
+      refreshExpandedTreeDirs(ev.dirs);
+    }
+    const changedFiles = Array.isArray(ev.files) && ev.files.length > 0 ? new Set(ev.files) : undefined;
+    if (changedFiles) {
+      refreshOpenTabsSilent({
+        refreshCode: true,
+        refreshDiffs: false,
+        changedFiles,
+      });
+    }
+    if (ev.git_changed || changedFiles) {
+      refreshOpenTabsSilent({
+        refreshCode: false,
+        refreshDiffs: true,
+        changedFiles: ev.git_changed ? undefined : changedFiles,
+      });
+    }
+  }
+
+  function refreshAllOpenWorkspaceSilent(includeCode: boolean) {
+    if (!currentProjectId()) return;
+    void git.refreshGitStatus({ silent: true });
+    refreshExpandedTreeDirs();
+    refreshOpenTabsSilent({ refreshCode: includeCode, refreshDiffs: true });
+  }
+
+  const watchSignature = computed(() => {
+    const projectId = currentProjectId();
+    if (!projectId) return '';
+    return JSON.stringify({
+      projectId,
+      dirs: ['', ...files.expandedDirs.value].sort(),
+      files: openWorkspaceFileTargets(),
+    });
+  });
+
+  watch(watchSignature, () => scheduleWorkspaceWatch());
+
   let pluginEventSink: ((event: WsEvent) => void) | undefined;
   const feed = useLiveFeed({
     showNotice: notices.showNotice,
@@ -109,6 +231,9 @@ export function createWorkspace() {
     refreshSessionContext: sessions.refreshSessionContext,
     contextBySession: sessions.contextBySession,
     onPluginEvent: (event) => pluginEventSink?.(event),
+    onConnected: () => sendWorkspaceWatch(),
+    onWorkspaceChanged: handleWorkspaceChanged,
+    onTurnDone: () => refreshAllOpenWorkspaceSilent(true),
   });
 
   /** App.vue wires this to the plugin host once it exists. */
@@ -182,18 +307,30 @@ export function createWorkspace() {
   };
 
   const onWindowClick = () => files.closeTreeMenu();
+  const onFocusOrVisible = () => {
+    if (document.visibilityState === 'hidden') return;
+    const now = Date.now();
+    if (now - lastFocusRefreshAt < 2000) return;
+    lastFocusRefreshAt = now;
+    refreshAllOpenWorkspaceSilent(true);
+  };
 
   function init() {
     shell.applyTheme(shell.theme.value);
     window.addEventListener('keydown', onKeydown);
     window.addEventListener('click', onWindowClick);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
     feed.start();
     bootstrap().catch((err) => notices.showNotice('Ошибка загрузки: ' + String(err)));
   }
 
   function dispose() {
+    window.clearTimeout(watchTimer);
     window.removeEventListener('keydown', onKeydown);
     window.removeEventListener('click', onWindowClick);
+    window.removeEventListener('focus', onFocusOrVisible);
+    document.removeEventListener('visibilitychange', onFocusOrVisible);
     feed.stop();
     pluginEventSink = undefined;
     sessions.dispose();

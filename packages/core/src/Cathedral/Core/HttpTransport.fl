@@ -109,6 +109,51 @@ let resize_of text =
     | Err _ -> None
     | Ok frame -> if frame.frame_type == "resize" then Some (frame.cols, frame.rows) else None
 
+/// A client workspace watch subscription frame.
+type alias WatchFrame = {
+  frame_type : String
+  project_id : String
+  dirs : Option (List String)
+  files : Option (List String)
+} deriving Schema
+
+watch_json : PureCodec Json WatchFrame
+let watch_json = codec WatchFrame.schema {
+  frame_type = field "type" String.json
+  project_id = field "project_id" String.json
+  dirs = optional_field "dirs" (Codec.list String.json)
+  files = optional_field "files" (Codec.list String.json)
+}
+
+type alias WatchRequest = {
+  project_id : String
+  dirs : List String
+  files : List String
+}
+
+watch_of : String -> Option WatchRequest
+let watch_of text =
+  match Json.parse text with
+  | Err _ -> None
+  | Ok json ->
+    match Codec.decode_result watch_json json with
+    | Err _ -> None
+    | Ok frame ->
+      if frame.frame_type == "watch_workspace" then
+        Some {
+          project_id = frame.project_id
+          dirs = Option.with_default [] frame.dirs
+          files = Option.with_default [] frame.files
+        }
+      else
+        None
+
+handle_ws_text : Ffi.Daemon -> WebSocket.WebSocket -> String ->{} Unit
+let handle_ws_text daemon ws text =
+  match watch_of text with
+  | Some req -> Ffi.watch_workspace daemon ws req.project_id req.dirs req.files
+  | None -> ()
+
 /// Serves one UI socket: register it, announce it, then read until the peer
 /// closes, at which point it leaves the hub.
 ws_on_socket : Ffi.Daemon -> WebSocket.WebSocket ->{Async; WebSocket.WebSocketError} Unit
@@ -119,6 +164,9 @@ let ws_on_socket daemon ws =
   let rec loop () =
     match WebSocket.receive ws with
     | None -> Ffi.unregister_ws_socket daemon ws
+    | Some (WebSocket.Text text) ->
+      handle_ws_text daemon ws text
+      loop ()
     | Some _ -> loop ()
   loop ()
 

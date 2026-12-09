@@ -25,7 +25,8 @@ export function useGit(deps: GitDeps) {
     () => stagedFiles.value.length > 0 && gitCommitMessage.value.trim().length > 0 && !gitBusy.value,
   );
 
-  async function refreshGitStatus() {
+  async function refreshGitStatus(opts: { silent?: boolean } = {}) {
+    if (opts.silent && gitBusy.value) return;
     const project = deps.activeProject();
     if (!project) {
       gitStatus.value = null;
@@ -40,6 +41,7 @@ export function useGit(deps: GitDeps) {
       isGitRepo.value = res.is_git;
       gitError.value = '';
     } catch (err) {
+      if (opts.silent) return;
       gitStatus.value = null;
       isGitRepo.value = false;
       deps.showNotice('Ошибка Git: ' + errorMessage(err));

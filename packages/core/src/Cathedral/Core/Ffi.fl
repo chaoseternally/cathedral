@@ -713,6 +713,13 @@ foreign effect register_ws_socket from "./ffi_http_ws.go" "ffiRegisterWSocket"
 unregister_ws_socket : Daemon -> Http.WebSocket.WebSocket ->{} Unit
 foreign effect unregister_ws_socket from "./ffi_http_ws.go" "ffiUnregisterWSocket"
 
+watch_workspace :
+  Daemon -> Http.WebSocket.WebSocket -> String -> List String -> List String ->{} Unit
+foreign effect watch_workspace from "./ffi_watcher.go" "ffiWatchWorkspace"
+
+stop_watcher : Daemon ->{} Unit
+foreign effect stop_watcher from "./ffi_watcher.go" "ffiStopWatcher"
+
 close_acp : Daemon ->{} Unit
 foreign effect close_acp from "./ffi_acp.go" "ffiCloseACP"
 

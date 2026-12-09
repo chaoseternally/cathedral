@@ -1,5 +1,5 @@
 import { shallowRef, type ShallowRef } from 'vue';
-import { api, connectWS } from '../api';
+import { api, connectWS, type WsConnection } from '../api';
 import {
   markToolFinished,
   markToolStarted,
@@ -26,6 +26,9 @@ export interface LiveFeedDeps {
   contextBySession?: ShallowRef<Record<string, ContextInfo>>;
   /** Plugin WS frames are namespaced and routed outside the chat feed. */
   onPluginEvent?(event: WsEvent): void;
+  onConnected?(): void;
+  onWorkspaceChanged?(event: WsEvent): void;
+  onTurnDone?(event: WsEvent): void;
 }
 
 interface DeltaBuffer {
@@ -54,7 +57,7 @@ export function useLiveFeed(deps: LiveFeedDeps) {
   const contextInFlight = new Set<string>();
   const contextQueued = new Set<string>();
   let raf = 0;
-  let stopWS: (() => void) | null = null;
+  let wsConn: WsConnection | null = null;
 
   function scheduleContextRefresh(sessionId: string) {
     if (!sessionId) return;
@@ -267,10 +270,14 @@ export function useLiveFeed(deps: LiveFeedDeps) {
     }
     if (ev.type === 'connected') {
       deps.refreshApprovals();
+      deps.onConnected?.();
+    } else if (ev.type === 'workspace_changed') {
+      deps.onWorkspaceChanged?.(ev);
     } else if (ev.type === 'message_created' && ev.session_id && ev.message) {
       deps.applyServerMessage(ev.session_id, ev.message);
     } else if (ev.type === 'turn_done') {
       onTurnDone(ev);
+      deps.onTurnDone?.(ev);
     } else if (ev.type === 'thinking_delta' && ev.session_id && ev.delta) {
       if (ev.message_id) streamTurnIds.set(ev.session_id, ev.message_id);
       enqueue(ev.session_id, ev.delta, ev.model || '', 'thinking', ev.ttft_ms || 0);
@@ -326,16 +333,20 @@ export function useLiveFeed(deps: LiveFeedDeps) {
   }
 
   function start() {
-    stopWS = connectWS(handle);
+    wsConn = connectWS(handle);
   }
 
   function stop() {
-    stopWS?.();
-    stopWS = null;
+    wsConn?.stop();
+    wsConn = null;
     if (raf) cancelAnimationFrame(raf);
     raf = 0;
     pending.clear();
   }
 
-  return { jobs, start, stop, flushStreams };
+  function send(data: unknown): boolean {
+    return wsConn?.send(data) ?? false;
+  }
+
+  return { jobs, start, stop, send, flushStreams };
 }

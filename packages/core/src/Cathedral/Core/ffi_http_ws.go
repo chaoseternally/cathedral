@@ -148,6 +148,8 @@ func ffiRegisterWSocket(_ *flickrt.Fiber, daemonVal, socketVal flickrt.Value) fl
 
 // ffiUnregisterWSocket removes a socket the `/ws` handler served.
 func ffiUnregisterWSocket(_ *flickrt.Fiber, daemonVal, socketVal flickrt.Value) flickrt.Value {
-	takeDaemon(daemonVal).hub.remove(socketVal)
+	d := takeDaemon(daemonVal)
+	d.hub.remove(socketVal)
+	d.watcher.removeSocket(socketVal)
 	return flickrt.Unit
 }

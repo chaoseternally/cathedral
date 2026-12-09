@@ -372,6 +372,7 @@ export interface WsEvent {
     | 'subagent_started'
     | 'subagent_updated'
     | 'subagent_finished'
+    | 'workspace_changed'
     | `plugin:${string}`;
   session_id?: string;
   message_id?: string;
@@ -406,6 +407,9 @@ export interface WsEvent {
   duration_ms?: number;
   plugin_id?: string;
   project_id?: string;
+  git_changed?: boolean;
+  dirs?: string[];
+  files?: string[];
   data?: unknown;
 }
 

@@ -412,7 +412,12 @@ export function attachmentUrl(sessionId: string, attachmentId: string, thumbnail
   );
 }
 
-export function connectWS(onEvent: (ev: WsEvent) => void): () => void {
+export interface WsConnection {
+  stop(): void;
+  send(data: unknown): boolean;
+}
+
+export function connectWS(onEvent: (ev: WsEvent) => void): WsConnection {
   let closed = false;
   let ws: WebSocket | null = null;
   let timer: number | undefined;
@@ -434,9 +439,16 @@ export function connectWS(onEvent: (ev: WsEvent) => void): () => void {
   };
   open();
 
-  return () => {
-    closed = true;
-    if (timer) clearTimeout(timer);
-    ws?.close();
+  return {
+    stop() {
+      closed = true;
+      if (timer) clearTimeout(timer);
+      ws?.close();
+    },
+    send(data: unknown) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+      ws.send(JSON.stringify(data));
+      return true;
+    },
   };
 }

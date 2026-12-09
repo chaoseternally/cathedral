@@ -102,6 +102,7 @@ type cathedralDaemon struct {
 	compactMu        sync.Mutex
 	compacting       map[string]bool
 	plugins          *pluginPool
+	watcher          *workspaceWatcher
 }
 
 func (d *cathedralDaemon) cancelActiveTurn(sessionID string, steer bool) (*activeTurn, bool) {
@@ -2210,6 +2211,7 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 		fakeLLM:         flickrt.AsBool(fakeVal),
 	}
 	d.plugins = newPluginPool(d)
+	d.watcher = newWorkspaceWatcher(d)
 	return putHandle(d)
 }
 
