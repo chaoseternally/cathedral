@@ -10,7 +10,7 @@ let ddl = [
   "CREATE TABLE IF NOT EXISTS roles ( id TEXT PRIMARY KEY, name TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, system_prompt TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', policy_overrides_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL )",
   "CREATE TABLE IF NOT EXISTS sessions ( id TEXT PRIMARY KEY, workspace TEXT NOT NULL, title TEXT NOT NULL, role_snapshot_json TEXT NOT NULL DEFAULT '', active_head_id TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL )",
   "CREATE TABLE IF NOT EXISTS messages ( id TEXT PRIMARY KEY, session_id TEXT NOT NULL, parent_id TEXT NOT NULL DEFAULT '', author TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', content TEXT NOT NULL, tool_calls_json TEXT NOT NULL DEFAULT '', attachments_json TEXT NOT NULL DEFAULT '', parts_json TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, ttft_ms INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE )",
-  "CREATE TABLE IF NOT EXISTS attachments ( id TEXT PRIMARY KEY, session_id TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL DEFAULT 0, width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0, storage_path TEXT NOT NULL, thumbnail_path TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE )",
+  "CREATE TABLE IF NOT EXISTS attachments ( id TEXT PRIMARY KEY, session_id TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL DEFAULT 0, width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0, storage_path TEXT NOT NULL, thumbnail_path TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'image', line_count INTEGER NOT NULL DEFAULT 0, FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE )",
   "CREATE INDEX IF NOT EXISTS idx_attachments_session ON attachments(session_id, created_at)",
   "CREATE TABLE IF NOT EXISTS settings ( key TEXT PRIMARY KEY, value TEXT NOT NULL )",
   "CREATE TABLE IF NOT EXISTS crons ( id TEXT PRIMARY KEY, name TEXT NOT NULL, schedule TEXT NOT NULL, prompt TEXT NOT NULL, role_id TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, last_run_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL )",
@@ -54,6 +54,8 @@ let migrations = [
   "ALTER TABLE roles ADD COLUMN policy_overrides_json TEXT NOT NULL DEFAULT '[]'",
   "ALTER TABLE subagent_tasks ADD COLUMN started_at TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE session_usage ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE attachments ADD COLUMN kind TEXT NOT NULL DEFAULT 'image'",
+  "ALTER TABLE attachments ADD COLUMN line_count INTEGER NOT NULL DEFAULT 0",
 ]
 migrate : Unit ->{Db.Db} Result String Unit
 let migrate () =

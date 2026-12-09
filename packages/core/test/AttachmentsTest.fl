@@ -5,8 +5,8 @@ import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Context as Context
 import Test exposing (expect, to)
 
-attachment : String -> Int -> Contract.Attachment
-let attachment mime size =
+image : String -> Int -> Contract.Attachment
+let image mime size =
   ({
     id = "att_1"
     session_id = "ses_1"
@@ -17,6 +17,24 @@ let attachment mime size =
     height = 900
     has_thumbnail = false
     created_at = "2026-01-01T00:00:00Z"
+    attachment_kind = Contract.Image
+    line_count = 0
+  })
+
+text : String -> Int -> Int -> Contract.Attachment
+let text name size line_count =
+  ({
+    id = "att_2"
+    session_id = "ses_1"
+    name = name
+    mime = "text/plain"
+    size = size
+    width = 0
+    height = 0
+    has_thumbnail = false
+    created_at = "2026-01-01T00:00:00Z"
+    attachment_kind = Contract.Text
+    line_count = line_count
   })
 
 suite "Cathedral.Core.Attachments" {
@@ -32,25 +50,30 @@ suite "Cathedral.Core.Attachments" {
     |> to.equal true
     expect (Attachments.allowed_mime "image/svg+xml") |> to.equal false
     expect (Attachments.allowed_mime "application/pdf") |> to.equal false
+    expect (Attachments.allowed_mime "text/plain") |> to.equal false
   }
 
   test "maps MIME types to stable extensions and back" {
     expect (List.map Attachments.extension ["image/png", "image/jpeg", "image/gif", "image/webp"])
     |> to.equal ["png", "jpg", "gif", "webp"]
+    expect (Attachments.extension "text/plain") |> to.equal "txt"
     expect (Attachments.mime_of_extension "/a/b_thumbnail.webp") |> to.equal "image/webp"
     expect (Attachments.mime_of_extension "/a/b.jpg") |> to.equal "image/jpeg"
+    expect (Attachments.mime_of_extension "/a/b.txt") |> to.equal "text/plain"
   }
 
   test "storage paths are session-scoped and thumbnail names are stable" {
     expect (Attachments.storage_path "/home/u/.cathedral" "ses_1" "att_2" "image/png")
     |> to.equal "/home/u/.cathedral/attachments/ses_1/att_2.png"
+    expect (Attachments.storage_path "/home/u/.cathedral" "ses_1" "att_3" "text/plain")
+    |> to.equal "/home/u/.cathedral/attachments/ses_1/att_3.txt"
     expect (Attachments.thumbnail_base "/home/u/.cathedral" "ses_1" "att_2")
     |> to.equal "/home/u/.cathedral/attachments/ses_1/att_2_thumbnail"
   }
 
   test "batch validation enforces count, per-file and aggregate limits" {
-    let heavy = attachment "image/png" (10 * 1024 * 1024)
-    let not_heavy = attachment "image/png" (10 * 1024 * 1024 + 1)
+    let heavy = image "image/png" (10 * 1024 * 1024)
+    let not_heavy = image "image/png" (10 * 1024 * 1024 + 1)
     let many = List.repeat 101 heavy
     let aggregate = List.repeat 9 heavy
     expect (Attachments.validate_batch []) |> to.equal (Ok ())
@@ -58,16 +81,47 @@ suite "Cathedral.Core.Attachments" {
     expect (Attachments.validate_batch [not_heavy])
     |> to.equal (Err "image image exceeds the 10 MiB limit")
     expect (Attachments.validate_batch many)
-    |> to.equal (Err "at most 100 images are allowed per message")
+    |> to.equal (Err "at most 100 attachments are allowed per message")
     expect (Attachments.validate_batch aggregate)
-    |> to.equal (Err "images exceed the 80 MiB aggregate limit")
+    |> to.equal (Err "attachments exceed the 80 MiB aggregate limit")
+  }
+
+  test "the attachment kind is an enum with one storage fallback" {
+    expect (Contract.AttachmentKind.parse "text") |> to.equal (Ok Contract.Text)
+    expect (Contract.AttachmentKind.parse "image") |> to.equal (Ok Contract.Image)
+    expect (Contract.AttachmentKind.value Contract.Text) |> to.equal "text"
+    expect (Contract.AttachmentKind.all) |> to.equal [Contract.Image, Contract.Text]
+    expect (Contract.attachment_kind_of "text") |> to.equal Contract.Text
+    expect (Contract.attachment_kind_of " TEXT ") |> to.equal Contract.Text
+    // Rows and snapshots from before the split carry no kind: they are images.
+    expect (Contract.attachment_kind_of "") |> to.equal Contract.Image
+    expect (Contract.attachment_kind_of "binary") |> to.equal Contract.Image
+  }
+
+  test "text attachments use the 2 MiB cap instead of the image cap" {
+    let big = text "pasted-1.txt" (2 * 1024 * 1024) 10
+    let too_big = text "pasted-2.txt" (2 * 1024 * 1024 + 1) 10
+    expect (Attachments.validate_batch [big]) |> to.equal (Ok ())
+    expect (Attachments.validate_batch [too_big])
+    |> to.equal (Err "text attachment pasted-2.txt exceeds the 2 MiB limit")
+    expect (Attachments.is_text big) |> to.equal true
+    expect (Attachments.is_image big) |> to.equal false
+    expect (Attachments.is_image (image "image/png" 10)) |> to.equal true
   }
 
   test "image tokens follow the 512px tile approximation" {
     expect (Attachments.image_tokens 1600 900) |> to.equal (85 + 170 * 4 * 2)
     expect (Attachments.image_tokens 512 512) |> to.equal 255
     expect (Attachments.image_tokens 0 0) |> to.equal 1000
-    expect (Context.image_tokens ({ mime = "image/png"; width = 1600; height = 900 }))
+    expect
+      (Context.image_tokens
+        ({
+          mime = "image/png"
+          width = 1600
+          height = 900
+          size = 0
+          attachment_kind = Contract.Image
+        }))
     |> to.equal (85 + 170 * 4 * 2)
   }
 
@@ -79,8 +133,39 @@ suite "Cathedral.Core.Attachments" {
       content = ""
       model = ""
       tool_calls = []
-      attachments = [{ mime = "image/png"; width = 1600; height = 900 }]
+      attachments = [
+        ({
+          mime = "image/png"
+          width = 1600
+          height = 900
+          size = 4096
+          attachment_kind = Contract.Image
+        }),
+      ]
     }
     expect (Context.message_tokens message) |> to.equal (8 + 85 + 170 * 4 * 2)
+  }
+
+  test "text attachment tokens are measured in bytes, never as image tiles" {
+    let message = {
+      message_id = "m"
+      parent_id = ""
+      author = "user"
+      content = ""
+      model = ""
+      tool_calls = []
+      attachments = [
+        ({
+          mime = "text/plain"
+          width = 0
+          height = 0
+          size = 20000
+          attachment_kind = Contract.Text
+        }),
+      ]
+    }
+    expect (Attachments.text_tokens 20000) |> to.equal 5001
+    expect (Attachments.text_tokens 0) |> to.equal 0
+    expect (Context.message_tokens message) |> to.equal (8 + 5001)
   }
 }

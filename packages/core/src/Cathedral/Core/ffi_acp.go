@@ -1919,6 +1919,25 @@ func (d *cathedralDaemon) streamACP(
 		last = history[len(history)-1]
 		prompt = last.Content
 	}
+	// Text attachments belong to the request text: ACP receives them as part of
+	// the same text block, whole and untruncated. Only real images become image
+	// blocks.
+	promptImages := []attachmentRecord{}
+	for _, item := range last.Attachments {
+		if item.isTextAttachment() {
+			data, _, readErr := d.attachmentBytes(item)
+			if readErr != nil {
+				continue
+			}
+			if strings.TrimSpace(prompt) == "" {
+				prompt = attachmentBlock(item, string(data))
+			} else {
+				prompt = prompt + "\n\n" + attachmentBlock(item, string(data))
+			}
+			continue
+		}
+		promptImages = append(promptImages, item)
+	}
 
 	persistent := sessionID != "" && strings.HasPrefix(sessionID, "ses_")
 	watermark := ""
@@ -2109,7 +2128,7 @@ func (d *cathedralDaemon) streamACP(
 	if strings.TrimSpace(fullPrompt) != "" {
 		promptBlocks = append(promptBlocks, map[string]any{"type": "text", "text": fullPrompt})
 	}
-	for _, item := range last.Attachments {
+	for _, item := range promptImages {
 		data, mime, readErr := d.attachmentBytes(item)
 		if readErr != nil {
 			continue

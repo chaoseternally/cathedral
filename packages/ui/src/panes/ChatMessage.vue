@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { attachmentUrl } from '../api';
+import { attachmentTextUrl, attachmentUrl } from '../api';
+import { formatBytes } from '../attachments';
+import { TEXT_ATTACHMENT_KIND } from '../textAttachments';
+import { CatIcon } from '../ui';
 import { usePluginHost } from '../plugins/context';
 import { resolveMessageParts } from '../turnParts';
 import { formatTps, messageTps } from '../streamMetrics';
@@ -8,6 +11,7 @@ import type { MessageNode } from '../types';
 import TurnParts from './execution/TurnParts.vue';
 import { formatDuration } from './execution/toolMeta';
 import ImageViewer from './ImageViewer.vue';
+import TextAttachmentModal from '../components/TextAttachmentModal.vue';
 
 const props = defineProps<{ message: MessageNode }>();
 const emit = defineEmits<{ fork: [messageId: string] }>();
@@ -23,7 +27,13 @@ const errorParts = computed(() =>
 const authorLabel = computed(() =>
   props.message.author === 'user' ? 'Ты' : props.message.author === 'error' ? 'Ошибка' : 'Cathedral',
 );
-const attachments = computed(() => props.message.attachments ?? []);
+const attachments = computed(() =>
+  (props.message.attachments ?? []).filter((item) => item.attachment_kind !== TEXT_ATTACHMENT_KIND),
+);
+/** Text attachments are chips that open the stored text, never vision parts. */
+const textAttachments = computed(() =>
+  (props.message.attachments ?? []).filter((item) => item.attachment_kind === TEXT_ATTACHMENT_KIND),
+);
 
 /** Persisted TPS/TTFT of a finished turn; empty on legacy/user/error messages without daemon timings. */
 const messageMetrics = computed(() => {
@@ -37,9 +47,14 @@ const messageMetrics = computed(() => {
   return parts.join(' · ');
 });
 const viewer = ref<{ src: string; alt: string; name: string } | null>(null);
+const textViewer = ref<{ name: string; src: string; bytes: number; lines: number } | null>(null);
 
 function openAttachment(id: string, name: string) {
   viewer.value = { src: attachmentUrl(props.message.session_id, id), alt: name, name };
+}
+
+function openTextAttachment(id: string, name: string, bytes: number, lines: number) {
+  textViewer.value = { name, src: attachmentTextUrl(props.message.session_id, id), bytes, lines };
 }
 </script>
 
@@ -92,7 +107,31 @@ function openAttachment(id: string, name: string) {
         />
       </button>
     </div>
+    <div v-if="textAttachments.length" class="msg-text-attachments" aria-label="Текстовые вложения">
+      <button
+        v-for="attachment in textAttachments"
+        :key="attachment.id"
+        type="button"
+        class="msg-text-attachment"
+        :title="attachment.name"
+        @click="openTextAttachment(attachment.id, attachment.name, attachment.size, attachment.line_count || 0)"
+      >
+        <CatIcon name="file-text" :size="12" />
+        <span class="mono">{{ attachment.name }}</span>
+        <span>{{ formatBytes(attachment.size) }}</span>
+        <span v-if="attachment.line_count">{{ attachment.line_count }} строк</span>
+      </button>
+    </div>
     <div v-if="message.author !== 'assistant' && message.content" class="msg-body" style="white-space: pre-wrap">{{ message.content }}</div>
   </article>
   <ImageViewer v-if="viewer" :src="viewer.src" :alt="viewer.alt" :name="viewer.name" @close="viewer = null" />
+  <TextAttachmentModal
+    v-if="textViewer"
+    :open="Boolean(textViewer)"
+    :name="textViewer.name"
+    :src="textViewer.src"
+    :bytes="textViewer.bytes"
+    :lines="textViewer.lines"
+    @close="textViewer = null"
+  />
 </template>

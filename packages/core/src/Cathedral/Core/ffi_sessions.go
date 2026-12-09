@@ -70,8 +70,8 @@ func toolCallFromValue(value flickrt.Value) toolCallLog {
 
 func attachmentValue(a attachmentRecord) flickrt.Value {
 	return flatRecord(
-		[]string{"id", "session_id", "name", "mime", "size", "width", "height", "has_thumbnail", "created_at"},
-		[]flickrt.Value{a.ID, a.SessionID, a.Name, a.Mime, int32(a.Size), int32(a.Width), int32(a.Height), a.HasThumbnail, a.CreatedAt},
+		[]string{"id", "session_id", "name", "mime", "size", "width", "height", "has_thumbnail", "created_at", "attachment_kind", "line_count"},
+		[]flickrt.Value{a.ID, a.SessionID, a.Name, a.Mime, int32(a.Size), int32(a.Width), int32(a.Height), a.HasThumbnail, a.CreatedAt, a.Kind, int32(a.LineCount)},
 	)
 }
 
@@ -87,6 +87,8 @@ func attachmentFromValue(value flickrt.Value) attachmentRecord {
 		Height:       int(flickrt.FieldInt(rec.Get("height"))),
 		HasThumbnail: flickrt.AsBool(rec.Get("has_thumbnail")),
 		CreatedAt:    flickrt.FieldString(rec.Get("created_at")),
+		Kind:         flickrt.FieldString(rec.Get("attachment_kind")),
+		LineCount:    int(flickrt.FieldInt(rec.Get("line_count"))),
 	}
 }
 
@@ -381,6 +383,8 @@ func forkAttachmentFromValue(value flickrt.Value) attachmentRow {
 			Height:       int(flickrt.FieldInt(rec.Get("height"))),
 			HasThumbnail: flickrt.AsBool(rec.Get("has_thumbnail")),
 			CreatedAt:    flickrt.FieldString(rec.Get("created_at")),
+			Kind:         flickrt.FieldString(rec.Get("attachment_kind")),
+			LineCount:    int(flickrt.FieldInt(rec.Get("line_count"))),
 		},
 		StoragePath:   flickrt.FieldString(rec.Get("storage_path")),
 		ThumbnailPath: flickrt.FieldString(rec.Get("thumbnail_path")),

@@ -2286,8 +2286,8 @@ func ffiSessionContextData(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value
 		attachments := make([]flickrt.Value, 0, len(message.Attachments))
 		for _, item := range message.Attachments {
 			attachments = append(attachments, flatRecord(
-				[]string{"mime", "width", "height"},
-				[]flickrt.Value{item.Mime, int32(item.Width), int32(item.Height)},
+				[]string{"mime", "width", "height", "size", "attachment_kind"},
+				[]flickrt.Value{item.Mime, int32(item.Width), int32(item.Height), int32(item.Size), item.Kind},
 			))
 		}
 		messages = append(messages, flatRecord(

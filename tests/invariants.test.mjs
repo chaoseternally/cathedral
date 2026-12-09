@@ -71,7 +71,7 @@ test('tests/ never run git config user.name or user.email', () => {
 test('packages/ui/src/types.ts imports shared contract types instead of redeclaring them', () => {
   const typesTs = fs.readFileSync(path.join(root, 'packages/ui/src/types.ts'), 'utf8');
   assert.match(typesTs, /from '\.\.\/\.flick\/contract\/Cathedral\/Contract\.js'/);
-  for (const shared of ['Approval', 'EffectKind', 'PermissionLevel', 'PolicyProfile']) {
+  for (const shared of ['Approval', 'AttachmentKind', 'EffectKind', 'PermissionLevel', 'PolicyProfile']) {
     assert.equal(
       new RegExp(`export (type|interface) ${shared}\\b`).test(typesTs),
       false,

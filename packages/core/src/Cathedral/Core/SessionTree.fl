@@ -64,6 +64,8 @@ let rec clone_attachments next_id forked_id acc attachments =
       height = old.height
       has_thumbnail = old.has_thumbnail
       created_at = old.created_at
+      attachment_kind = old.attachment_kind
+      line_count = old.line_count
     }
     clone_attachments
       next_id

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 // ============================================================================
@@ -20,6 +22,10 @@ import (
 // ============================================================================
 
 const maxAttachmentBytes = 10 << 20
+
+// maxTextAttachmentBytes is the hard cap for a single pasted text attachment.
+// A larger paste is rejected instead of being truncated.
+const maxTextAttachmentBytes = 2 << 20
 
 func sniffImageMIME(data []byte) string {
 	switch {
@@ -152,6 +158,88 @@ func ffiWriteAttachmentFile(_ *flickrt.Fiber, pathVal, mimeVal, dataVal, thumbna
 	return flickrt.Ok(flatRecord(
 		[]string{"size", "thumbnail_path"},
 		[]flickrt.Value{int32(len(data)), thumbnailBase},
+	))
+}
+
+// decodeTextPayload turns either raw UTF-8 text or a text/plain data URL into
+// bytes. Raw content wins because the composer sends it that way; the data URL
+// form exists for clients that already hold base64.
+func decodeTextPayload(content, dataURL string) ([]byte, error) {
+	if content != "" {
+		return []byte(content), nil
+	}
+	text := strings.TrimSpace(dataURL)
+	if text == "" {
+		return nil, errors.New("bad_request: text attachment content is required")
+	}
+	declared, data, err := decodeImageDataURL(text)
+	if err != nil {
+		return nil, err
+	}
+	if declared != "" && declared != "text/plain" {
+		return nil, errors.New("bad_request: text attachment data URL must be text/plain")
+	}
+	return data, nil
+}
+
+// validateTextBytes rejects binary payloads before anything is written: NUL
+// bytes, invalid UTF-8 and a high ratio of control characters cannot be text a
+// model should read. Nothing is truncated or normalized.
+func validateTextBytes(data []byte) error {
+	if len(data) == 0 {
+		return errors.New("bad_request: text attachment is empty")
+	}
+	if len(data) > maxTextAttachmentBytes {
+		return errors.New("bad_request: text attachment exceeds the 2 MiB limit")
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return errors.New("bad_request: text attachment contains binary data (NUL bytes)")
+	}
+	if !utf8.Valid(data) {
+		return errors.New("bad_request: text attachment is not valid UTF-8")
+	}
+	controls := 0
+	for _, b := range data {
+		if b < 0x20 && b != '\t' && b != '\n' && b != '\r' {
+			controls++
+		}
+	}
+	if controls >= 8 && controls*20 > len(data) {
+		return errors.New("bad_request: text attachment contains binary control bytes")
+	}
+	return nil
+}
+
+// countLines follows the editor convention: a trailing newline still opens one
+// more (empty) line.
+func countLines(data []byte) int {
+	if len(data) == 0 {
+		return 0
+	}
+	return bytes.Count(data, []byte("\n")) + 1
+}
+
+// ffiWriteTextAttachmentFile stores one pasted text attachment. The bytes are
+// written verbatim (line endings included); the result carries the stored size
+// and line count so Flick can persist the same numbers the composer showed.
+func ffiWriteTextAttachmentFile(_ *flickrt.Fiber, pathVal, contentVal, dataURLVal flickrt.Value) flickrt.Value {
+	path := strings.TrimSpace(flickrt.AsString(pathVal))
+	if path == "" {
+		return flickrt.Err("bad_request: attachment path is required")
+	}
+	data, err := decodeTextPayload(flickrt.AsString(contentVal), flickrt.AsString(dataURLVal))
+	if err != nil {
+		return flickrt.Err(err.Error())
+	}
+	if err := validateTextBytes(data); err != nil {
+		return flickrt.Err(err.Error())
+	}
+	if err := writeOwnerFile(path, data); err != nil {
+		return flickrt.Err("attachment write failed: " + err.Error())
+	}
+	return flickrt.Ok(flatRecord(
+		[]string{"size", "line_count"},
+		[]flickrt.Value{int32(len(data)), int32(countLines(data))},
 	))
 }
 

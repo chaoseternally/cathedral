@@ -23,6 +23,8 @@ let attachment_of row =
     height = Db.cell_int 6 row
     has_thumbnail = false
     created_at = Db.cell 9 row
+    attachment_kind = Contract.attachment_kind_of (Db.cell 10 row)
+    line_count = Db.cell_int 11 row
   })
 
 row_of : List (Option String) -> AttachmentRow
@@ -41,6 +43,8 @@ let row_of row =
       height = attachment.height
       has_thumbnail = thumbnail != ""
       created_at = attachment.created_at
+      attachment_kind = attachment.attachment_kind
+      line_count = attachment.line_count
     }
     storage_path = storage
     thumbnail_path = thumbnail
@@ -48,7 +52,7 @@ let row_of row =
 
 columns : String
 let columns =
-  "SELECT id, session_id, name, mime, size, width, height, storage_path, thumbnail_path, created_at FROM attachments"
+  "SELECT id, session_id, name, mime, size, width, height, storage_path, thumbnail_path, created_at, kind, line_count FROM attachments"
 
 get : String ->{Db.Db} Result String (Option AttachmentRow)
 let get id =
@@ -59,7 +63,7 @@ let get id =
 insert : AttachmentRow ->{Db.Db} Result String Unit
 let insert row =
   Db.Db.exec
-    "INSERT INTO attachments(id, session_id, name, mime, size, width, height, storage_path, thumbnail_path, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)"
+    "INSERT INTO attachments(id, session_id, name, mime, size, width, height, storage_path, thumbnail_path, created_at, kind, line_count) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
     [
       Db.SqlText row.attachment.id,
       Db.SqlText row.attachment.session_id,
@@ -71,6 +75,8 @@ let insert row =
       Db.SqlText row.storage_path,
       Db.SqlText row.thumbnail_path,
       Db.SqlText row.attachment.created_at,
+      Db.SqlText (Contract.AttachmentKind.value row.attachment.attachment_kind),
+      Db.SqlInt row.attachment.line_count,
     ]
   |> Result.map (fun _ -> ())
 

@@ -1,6 +1,6 @@
 /// Attachment rules shared by upload, message validation, storage paths and
 /// context estimation. Byte validation stays at the Go FFI boundary; this
-/// module owns the limits, MIME set, extensions and pure arithmetic.
+/// module owns the limits, MIME sets, extensions and pure arithmetic.
 module Cathedral.Core.Attachments exposing (..)
 
 import Cathedral.Contract as Contract
@@ -9,11 +9,21 @@ import Cathedral.Core.Ffi as Ffi
 max_image_bytes : Int
 let max_image_bytes = 10 * 1024 * 1024
 
+/// A single pasted text attachment: large enough to keep the composer light,
+/// small enough that the daemon never has to stream it.
+max_text_bytes : Int
+let max_text_bytes = 2 * 1024 * 1024
+
 max_total_bytes : Int
 let max_total_bytes = 80 * 1024 * 1024
 
 max_count : Int
 let max_count = 100
+
+/// Text attachments are always stored as plain UTF-8 text; the file name
+/// carries the hint about the content, never the MIME type.
+text_mime : String
+let text_mime = "text/plain"
 
 allowed_mime : String -> Bool
 let allowed_mime mime =
@@ -24,6 +34,14 @@ let allowed_mime mime =
     "image/webp",
   ]
 
+is_text : Contract.Attachment -> Bool
+let is_text attachment = Contract.is_text_attachment attachment
+
+is_image : Contract.Attachment -> Bool
+let is_image attachment = attachment.attachment_kind == Contract.Image
+
+/// File extension for a MIME type: images keep their own suffix, text
+/// attachments are always `.txt` because the stored bytes are plain UTF-8.
 extension : String -> String
 let extension mime =
   match String.to_lower (String.trim mime) with
@@ -31,6 +49,7 @@ let extension mime =
   | "image/jpeg" -> "jpg"
   | "image/gif" -> "gif"
   | "image/webp" -> "webp"
+  | "text/plain" -> "txt"
   | _ -> "bin"
 
 mime_of_extension : String -> String
@@ -43,6 +62,8 @@ let mime_of_extension path =
     "image/gif"
   else if String.ends_with ".webp" path then
     "image/webp"
+  else if String.ends_with ".txt" path then
+    "text/plain"
   else
     "application/octet-stream"
 
@@ -58,19 +79,23 @@ let thumbnail_base home session_id attachment_id =
   "\{session_dir home session_id}/\{attachment_id}_thumbnail"
 
 /// A message is rejected before any model call when it breaks one of the
-/// three documented limits; the browser enforces the same numbers early.
+/// documented limits; the browser enforces the same numbers early. Text and
+/// image attachments have their own per-file caps.
 validate_batch : List Contract.Attachment -> Result String Unit
 let validate_batch attachments =
   if List.length attachments > max_count then
-    Err "at most 100 images are allowed per message"
+    Err "at most 100 attachments are allowed per message"
   else
     let total = List.sum (List.map .size attachments)
     if total > max_total_bytes then
-      Err "images exceed the 80 MiB aggregate limit"
+      Err "attachments exceed the 80 MiB aggregate limit"
     else
-      match List.find (_.size > max_image_bytes) attachments with
-      | Some item -> Err "image \{item.name} exceeds the 10 MiB limit"
-      | None -> Ok ()
+      match List.find (_.size > max_text_bytes) (List.filter is_text attachments) with
+      | Some item -> Err "text attachment \{item.name} exceeds the 2 MiB limit"
+      | None ->
+        match List.find (_.size > max_image_bytes) (List.filter is_image attachments) with
+        | Some item -> Err "image \{item.name} exceeds the 10 MiB limit"
+        | None -> Ok ()
 
 /// OpenAI's vision approximation: ~85 tokens plus 170 per 512px tile.
 image_tokens : Int -> Int -> Int
@@ -81,3 +106,9 @@ let image_tokens width height =
     let tiles_x = (width + 511) / 512
     let tiles_y = (height + 511) / 512
     85 + 170 * tiles_x * tiles_y
+
+/// Tokens of a stored text attachment: the same 4-bytes-per-token estimate the
+/// context forecast uses for plain text. Text is never measured with the image
+/// tile approximation.
+text_tokens : Int -> Int
+let text_tokens size = if size <= 0 then 0 else size / 4 + 1

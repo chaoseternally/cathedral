@@ -1,6 +1,7 @@
-/// `/api/sessions/:id/attachments`: upload one image, serve original or
-/// thumbnail, delete. The session id in the URL is always re-checked against
-/// the stored row, so an attachment id from another session is a 404.
+/// `/api/sessions/:id/attachments`: upload one image or one pasted text file,
+/// serve the original (or the thumbnail / text body), delete. The session id in
+/// the URL is always re-checked against the stored row, so an attachment id from
+/// another session is a 404.
 module Cathedral.Core.Api.Attachments exposing (handle_collection, handle_item)
 
 import Codec
@@ -14,8 +15,10 @@ import Cathedral.Core.Storage.Attachments as AttachmentStore
 import Cathedral.Core.Storage.Db as Db
 
 type alias UploadRequest = {
+  attachment_kind : Option String
   name : Option String
   mime : Option String
+  content : Option String
   data_url : Option String
   thumbnail : Option String
   width : Option Int
@@ -26,8 +29,10 @@ upload_json : PureCodec Json UploadRequest
 let upload_json =
   ignore_extra_fields
     (codec UploadRequest.schema {
+      attachment_kind = optional_field "kind" String.json
       name = optional_field "name" String.json
       mime = optional_field "mime" String.json
+      content = optional_field "content" String.json
       data_url = optional_field "data_url" String.json
       thumbnail = optional_field "thumbnail" String.json
       width = optional_field "width" Int.json
@@ -35,26 +40,65 @@ let upload_json =
     })
 
 type alias UploadFields = {
+  attachment_kind : Contract.AttachmentKind
   name : String
   mime : String
+  content : String
   data_url : String
   thumbnail : String
   width : Int
   height : Int
 }
 
+/// Absent or unknown kinds keep the historical behaviour: an upload without a
+/// valid kind is an image, because that is all the composer could send before.
+upload_kind : Option String -> Contract.AttachmentKind
+let upload_kind raw = Contract.attachment_kind_of (Option.with_default "" raw)
+
+text_fields : String -> String -> String -> UploadFields
+let text_fields name content data_url =
+  ({
+    attachment_kind = Contract.Text
+    name = if name == "" then "pasted.txt" else name
+    mime = Attachments.text_mime
+    content = content
+    data_url = data_url
+    thumbnail = ""
+    width = 0
+    height = 0
+  })
+
+/// A text upload carries either raw UTF-8 `content` (what the composer sends)
+/// or a base64 `data_url`. The bytes are validated at the FFI boundary.
+decode_text_upload : String -> String -> String -> String -> Result String UploadFields
+let decode_text_upload name mime content data_url =
+  if mime != "" && mime != Attachments.text_mime then
+    Err "unsupported text attachment format: use text/plain"
+  else if String.trim content != "" then
+    Ok (text_fields name content "")
+  else if data_url == "" then
+    Err "text attachment content is required"
+  else if String.starts_with "data:" data_url then
+    Ok (text_fields name "" data_url)
+  else
+    Err "text attachment data_url must be a base64 data URL"
+
 decode_upload : String -> Result String UploadFields
 let decode_upload body =
   match Http.decode_codec upload_json body with
   | None -> Err "invalid json"
   | Some request ->
+    let attachment_kind = upload_kind request.attachment_kind
     let mime = String.to_lower (String.trim (Option.with_default "" request.mime))
+    let content = Option.with_default "" request.content
     let data_url = String.trim (Option.with_default "" request.data_url)
     let thumbnail = String.trim (Option.with_default "" request.thumbnail)
     let name = String.trim (Option.with_default "" request.name)
     let width = Int.max 0 (Option.with_default 0 request.width)
     let height = Int.max 0 (Option.with_default 0 request.height)
-    if Attachments.allowed_mime mime |> not then
+    if attachment_kind == Contract.Text then
+      decode_text_upload name mime content data_url
+    else if Attachments.allowed_mime mime |> not then
       Err "unsupported image format: use GIF, JPEG, PNG or WebP"
     else if data_url == "" then
       Err "image data_url is required"
@@ -62,8 +106,10 @@ let decode_upload body =
       Err "image data_url must be a base64 data URL"
     else
       Ok {
+        attachment_kind = Contract.Image
         name = if name == "" then "image.\{Attachments.extension mime}" else name
         mime = mime
+        content = ""
         data_url = data_url
         thumbnail = thumbnail
         width = width
@@ -76,36 +122,98 @@ let cleanup_files path thumbnail_path =
   let _ = Ffi.delete_attachment_file thumbnail_path
   ()
 
+/// The freshly written file: what the upload route needs to persist a row.
+type alias StoredFile = {
+  size : Int
+  line_count : Int
+  width : Int
+  height : Int
+  thumbnail_path : String
+}
+
+type alias PersistInput = {
+  session_id : String
+  fields : UploadFields
+  attachment_id : String
+  storage_path : String
+  stored : StoredFile
+}
+
+persist : PersistInput ->{Db.Db, Host.Clock} Option Contract.HttpResponse
+let persist input =
+  let fields = input.fields
+  let stored = input.stored
+  let row : AttachmentStore.AttachmentRow = {
+    attachment = {
+      id = input.attachment_id
+      session_id = input.session_id
+      name = fields.name
+      mime = fields.mime
+      size = stored.size
+      width = stored.width
+      height = stored.height
+      has_thumbnail = stored.thumbnail_path != ""
+      created_at = Ffi.now_rfc3339 ()
+      attachment_kind = fields.attachment_kind
+      line_count = stored.line_count
+    }
+    storage_path = input.storage_path
+    thumbnail_path = stored.thumbnail_path
+  }
+  match AttachmentStore.insert row with
+  | Err message ->
+    cleanup_files input.storage_path stored.thumbnail_path
+    Http.error_response 500 message
+  | Ok _ -> Http.json_response 201 Contract.Attachment.schema row.attachment
+
 upload_with_home :
   String -> String -> UploadFields ->{Db.Db, Host.Clock} Option Contract.HttpResponse
 let upload_with_home home session_id fields =
   let attachment_id = Ffi.new_id "att"
   let path = Attachments.storage_path home session_id attachment_id fields.mime
-  let thumb_base =
-    if fields.thumbnail == "" then "" else Attachments.thumbnail_base home session_id attachment_id
-  match Ffi.write_attachment_file path fields.mime fields.data_url fields.thumbnail thumb_base with
-  | Err message -> Http.ffi_error message
-  | Ok written ->
-    let row : AttachmentStore.AttachmentRow = {
-      attachment = {
-        id = attachment_id
-        session_id = session_id
-        name = fields.name
-        mime = fields.mime
-        size = written.size
-        width = fields.width
-        height = fields.height
-        has_thumbnail = written.thumbnail_path != ""
-        created_at = Ffi.now_rfc3339 ()
-      }
-      storage_path = path
-      thumbnail_path = written.thumbnail_path
-    }
-    match AttachmentStore.insert row with
-    | Err message ->
-      cleanup_files path written.thumbnail_path
-      Http.error_response 500 message
-    | Ok _ -> Http.json_response 201 Contract.Attachment.schema row.attachment
+  if fields.attachment_kind == Contract.Text then
+    match Ffi.write_text_attachment_file path fields.content fields.data_url with
+    | Err message -> Http.ffi_error message
+    | Ok written ->
+      persist
+        ({
+          session_id = session_id
+          fields = fields
+          attachment_id = attachment_id
+          storage_path = path
+          stored = {
+            size = written.size
+            line_count = written.line_count
+            width = 0
+            height = 0
+            thumbnail_path = ""
+          }
+        })
+  else
+    let thumb_base =
+      if fields.thumbnail == "" then
+        ""
+      else
+        Attachments.thumbnail_base home session_id attachment_id
+    match
+      Ffi.write_attachment_file path fields.mime fields.data_url fields.thumbnail thumb_base
+    with
+    | Err message -> Http.ffi_error message
+    | Ok written ->
+      persist
+        ({
+          session_id = session_id
+          fields = fields
+          attachment_id = attachment_id
+          storage_path = path
+          stored = {
+            size = written.size
+            line_count = 0
+            width = fields.width
+            height = fields.height
+            thumbnail_path = written.thumbnail_path
+          }
+        })
 
 upload :
   Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db, Host.Clock} Option Contract.HttpResponse
@@ -147,6 +255,18 @@ let serve content_type path =
   else
     Http.error_response 404 "attachment file is missing"
 
+/// Text bodies are always served as UTF-8: the daemon stores the pasted bytes
+/// verbatim, line endings included.
+text_content_type : String
+let text_content_type = "text/plain; charset=utf-8"
+
+serve_text : AttachmentStore.AttachmentRow ->{} Option Contract.HttpResponse
+let serve_text row =
+  if row.attachment.attachment_kind == Contract.Text then
+    serve text_content_type row.storage_path
+  else
+    Http.error_response 404 "attachment has no text body"
+
 delete : AttachmentStore.AttachmentRow ->{Db.Db} Option Contract.HttpResponse
 let delete row =
   match AttachmentStore.delete_row row.attachment.id with
@@ -173,6 +293,10 @@ let handle_item _daemon request session_id attachment_id area =
           Http.error_response 404 "attachment has no thumbnail"
         else
           serve (Attachments.mime_of_extension row.thumbnail_path) row.thumbnail_path
+      else if area == "text" then
+        serve_text row
+      else if row.attachment.attachment_kind == Contract.Text then
+        serve_text row
       else
         serve row.attachment.mime row.storage_path
     | "DELETE" -> delete row

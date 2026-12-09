@@ -1116,6 +1116,47 @@ func (d *cathedralDaemon) attachmentDataURL(item attachmentRecord) (string, erro
 	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data), nil
 }
 
+// attachmentBlock renders one stored text attachment as an explicit block. The
+// body is never truncated (only the newline right before the closing tag is
+// dropped): a paste the user attached is context the model must see whole,
+// unlike plain chat history.
+func attachmentBlock(item attachmentRecord, text string) string {
+	return fmt.Sprintf(
+		"<attachment name=%q mime=\"%s\" size=\"%d\" lines=\"%d\">\n%s\n</attachment>",
+		item.Name, item.Mime, item.Size, item.LineCount, strings.TrimRight(text, "\n"),
+	)
+}
+
+// userAttachments returns the text attachment blocks of one user turn and the
+// vision parts that must travel separately. Images stay vision parts; text
+// attachments become explicit blocks and are never gated by image support.
+func (d *cathedralDaemon) userAttachments(attachments []attachmentRecord) (string, []map[string]any) {
+	blocks := ""
+	images := []map[string]any{}
+	for _, item := range attachments {
+		if item.isTextAttachment() {
+			data, _, err := d.attachmentBytes(item)
+			if err != nil {
+				continue
+			}
+			if blocks != "" {
+				blocks += "\n\n"
+			}
+			blocks += attachmentBlock(item, string(data))
+			continue
+		}
+		url, err := d.attachmentDataURL(item)
+		if err != nil {
+			continue
+		}
+		images = append(images, map[string]any{
+			"type":      "image_url",
+			"image_url": map[string]any{"url": url},
+		})
+	}
+	return blocks, images
+}
+
 func (d *cathedralDaemon) buildOpenAIMessages(systemPrompt string, history []messageRecord) []openAIChatMsg {
 	msgs := []openAIChatMsg{}
 	if strings.TrimSpace(systemPrompt) != "" {
@@ -1125,25 +1166,22 @@ func (d *cathedralDaemon) buildOpenAIMessages(systemPrompt string, history []mes
 		switch m.Author {
 		case "user":
 			content := truncateForModel(m.Content, modelMessageLimit)
-			if len(m.Attachments) > 0 {
+			blocks, images := d.userAttachments(m.Attachments)
+			if blocks != "" {
+				if content != "" {
+					content += "\n\n" + blocks
+				} else {
+					content = blocks
+				}
+			}
+			if len(images) > 0 {
 				parts := []map[string]any{}
 				if content != "" {
 					parts = append(parts, map[string]any{"type": "text", "text": content})
 				}
-				for _, item := range m.Attachments {
-					url, err := d.attachmentDataURL(item)
-					if err != nil {
-						continue
-					}
-					parts = append(parts, map[string]any{
-						"type":      "image_url",
-						"image_url": map[string]any{"url": url},
-					})
-				}
-				if len(parts) > 0 {
-					msgs = append(msgs, openAIChatMsg{Role: "user", Content: parts})
-					continue
-				}
+				parts = append(parts, images...)
+				msgs = append(msgs, openAIChatMsg{Role: "user", Content: parts})
+				continue
 			}
 			msgs = append(msgs, openAIChatMsg{Role: "user", Content: content})
 		case "assistant":

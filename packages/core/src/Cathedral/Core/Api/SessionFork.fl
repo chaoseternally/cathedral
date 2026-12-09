@@ -118,6 +118,8 @@ let copy_pair context acc pair =
                 height = old.attachment.height
                 has_thumbnail = thumbnail_path != ""
                 created_at = context.now
+                attachment_kind = old.attachment.attachment_kind
+                line_count = old.attachment.line_count
                 storage_path = path
                 thumbnail_path = thumbnail_path
               }),

@@ -131,7 +131,15 @@ let context_message message = {
     List.map (fun call -> ({ arguments = call.arguments; output = call.output })) message.tool_calls
   attachments =
     List.map
-      (fun item -> ({ mime = item.mime; width = item.width; height = item.height }))
+      (fun item ->
+        ({
+          mime = item.mime
+          width = item.width
+          height = item.height
+          size = item.size
+          attachment_kind = item.attachment_kind
+        })
+      )
       message.attachments
 }
 

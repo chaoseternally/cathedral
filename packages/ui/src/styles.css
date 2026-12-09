@@ -2619,6 +2619,76 @@ button.tree-row:hover {
   font-size: 11px;
 }
 
+/* Converted large pastes: one compact chip per text attachment. */
+.composer-text-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 12px 0;
+}
+
+.composer-text-attachment {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 4px 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+}
+
+.composer-text-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.composer-text-open:hover .composer-text-name {
+  text-decoration: underline;
+}
+
+.composer-text-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+.composer-text-action,
+.composer-paste-undo {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10px;
+  cursor: pointer;
+  text-decoration: underline dotted;
+}
+
+.composer-text-action:hover,
+.composer-paste-undo:hover {
+  color: var(--text);
+}
+
+.composer-paste-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
 .composer-vision-warn {
   margin: 8px 12px 0;
   padding: 5px 8px;
@@ -2638,6 +2708,31 @@ button.tree-row:hover {
   flex-wrap: wrap;
   gap: 6px;
   margin: 6px 0;
+}
+
+.msg-text-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+}
+
+.msg-text-attachment {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.msg-text-attachment:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
 }
 
 .msg-attachment {

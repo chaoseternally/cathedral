@@ -18,13 +18,21 @@ import {
   visionStateFor,
 } from '../attachments';
 import { matchDroppedResource } from '../composerMentions';
-import type { ImageDraft } from '../types';
+import {
+  MAX_INLINE_BYTES,
+  inspectPaste,
+  textAttachmentLabel,
+  textAttachmentName,
+  TEXT_ATTACHMENT_MIME,
+} from '../textAttachments';
+import type { ImageDraft, TextDraft } from '../types';
 import type { SelectOption } from '../SelectMenu.vue';
 import SelectMenu from '../SelectMenu.vue';
 import { CatButton, CatIcon, CatSwitch } from '../ui';
 import { modelKey, parseModelKey } from '../lib/modelKey';
 import { errorMessage } from '../lib/errors';
 import ComposerResourceList from './ComposerResourceList.vue';
+import TextAttachmentModal from '../components/TextAttachmentModal.vue';
 import { useComposerContext } from './useComposerContext';
 
 const props = defineProps<{ sessionId: string }>();
@@ -33,9 +41,12 @@ const pluginHost = usePluginHost();
 const {
   drafts,
   imageDrafts,
+  textDrafts,
   uploadProgress,
   addImageDrafts,
   removeImageDraft,
+  addTextDraft,
+  removeTextDraft,
   streamingBySession,
   sessions,
   availableModels,
@@ -111,12 +122,20 @@ const sendBlockReason = computed(() => {
   return '';
 });
 const images = computed<ImageDraft[]>(() => imageDrafts.value[props.sessionId] || []);
+const texts = computed<TextDraft[]>(() => textDrafts.value[props.sessionId] || []);
 const uploadState = computed(() => uploadProgress.value[props.sessionId]);
 const hasImages = computed(() => images.value.length > 0);
+/** The paste hint names the most recent converted paste. */
+const lastPaste = computed<TextDraft | null>(() => texts.value[texts.value.length - 1] || null);
+const pasteViewer = ref<TextDraft | null>(null);
 const visionState = computed(() => visionStateFor(currentModel.value?.supports_images));
 const visionBlocked = computed(() => visionState.value === 'no');
 const canSend = computed(
-  () => !sendBlockReason.value && (draft.value.trim().length > 0 || (hasImages.value && !visionBlocked.value)),
+  () =>
+    !sendBlockReason.value &&
+    (draft.value.trim().length > 0 ||
+      texts.value.length > 0 ||
+      (hasImages.value && !visionBlocked.value)),
 );
 const canSteer = computed(() => isStreaming.value && canSend.value);
 const idleDisabled = computed(() => !canSend.value || idleSending.value);
@@ -138,6 +157,7 @@ const {
   onMentionKey,
   dismissMention,
   insertResourcesAtCaret,
+  insertTextAtCaret,
   removeReference,
   dropActive,
   onDragOver,
@@ -205,13 +225,45 @@ function onImageInput(event: Event) {
   void addImageFiles(files);
 }
 
+/** Converts a large clipboard paste into a text attachment. */
+function addPastedText(text: string) {
+  const inspection = inspectPaste(text);
+  if (inspection.problem) {
+    workspace.showNotice(inspection.problem);
+    return;
+  }
+  const draft: TextDraft = {
+    key: crypto.randomUUID(),
+    name: textAttachmentName(text, texts.value.map((item) => item.name)),
+    mime: TEXT_ATTACHMENT_MIME,
+    content: text,
+    bytes: inspection.bytes,
+    lines: inspection.lines,
+  };
+  addTextDraft(props.sessionId, draft);
+}
+
 function onPaste(event: ClipboardEvent) {
   const items = Array.from(event.clipboardData?.items || []);
   const files = items
     .filter((item) => item.kind === 'file')
     .map((item) => item.getAsFile())
     .filter((file): file is File => Boolean(file));
-  if (files.length === 0) return;
+  if (files.length === 0) {
+    // Large plain-text pastes become attachments instead of freezing the
+    // textarea; anything below the thresholds stays native inline text. A
+    // rejected paste (binary, above 2 MiB) is swallowed with a notice instead
+    // of being dumped into the input.
+    const clipText = event.clipboardData?.getData('text/plain') || '';
+    if (clipText) {
+      const inspection = inspectPaste(clipText);
+      if (inspection.large || inspection.problem) {
+        event.preventDefault();
+        addPastedText(clipText);
+      }
+    }
+    return;
+  }
   const imageFiles = files.filter((file) => file.type.startsWith('image/'));
   if (imageFiles.length > 0) {
     event.preventDefault();
@@ -222,6 +274,21 @@ function onPaste(event: ClipboardEvent) {
   const resource = matchDroppedResource(resources.value, files[0].name, projectRoot.value);
   if (resource) insertResourcesAtCaret([resource]);
   else workspace.showNotice('Only images are supported for clipboard paste.');
+}
+
+/* ---------- Text attachments (converted pastes) ---------- */
+
+function openTextDraft(draft: TextDraft) {
+  pasteViewer.value = draft;
+}
+
+function inlineTextDraft(draft: TextDraft) {
+  if (draft.bytes > MAX_INLINE_BYTES) {
+    workspace.showNotice('Вставка больше 64 KiB — оставьте её вложением.');
+    return;
+  }
+  removeTextDraft(props.sessionId, draft.key);
+  insertTextAtCaret(draft.content);
 }
 
 /* ---------- Compaction settings popover ---------- */
@@ -533,6 +600,53 @@ function openContext() {
           {{ uploadState.done }}/{{ uploadState.total }}<template v-if="uploadState.failed"> · {{ uploadState.failed }} с ошибкой</template>
         </span>
       </div>
+      <div v-if="texts.length" class="composer-text-attachments" aria-label="Текстовые вложения">
+        <span v-for="draft in texts" :key="draft.key" class="composer-text-attachment">
+          <button
+            type="button"
+            class="composer-text-open"
+            :title="'Открыть ' + draft.name"
+            @click="openTextDraft(draft)"
+          >
+            <CatIcon name="file-text" :size="12" />
+            <span class="composer-text-name mono">{{ textAttachmentLabel(draft.name, draft.bytes, draft.lines) }}</span>
+          </button>
+          <button
+            type="button"
+            class="composer-text-action"
+            title="Встроить обратно в текст"
+            @click="inlineTextDraft(draft)"
+          >
+            Встроить
+          </button>
+          <span v-if="draft.attachmentId" class="composer-image-state ok">готово</span>
+          <span v-else-if="draft.error" class="composer-image-state error" :title="draft.error">ошибка</span>
+          <button
+            type="button"
+            class="composer-image-remove"
+            :aria-label="'Убрать ' + draft.name"
+            @click="removeTextDraft(sessionId, draft.key)"
+          >
+            <CatIcon name="close" :size="11" />
+          </button>
+        </span>
+        <span v-if="lastPaste" class="composer-paste-hint">
+          Вставка преобразована во вложение
+          <button type="button" class="composer-paste-undo" @click="inlineTextDraft(lastPaste)">
+            Встроить вместо вложения
+          </button>
+        </span>
+      </div>
+      <TextAttachmentModal
+        v-if="pasteViewer"
+        :open="Boolean(pasteViewer)"
+        :name="pasteViewer.name"
+        :content="pasteViewer.content"
+        :bytes="pasteViewer.bytes"
+        :lines="pasteViewer.lines"
+        @close="pasteViewer = null"
+      />
+
       <div v-if="visionBlocked && hasImages" class="composer-vision-warn danger">
         Эта модель не поддерживает изображения.
       </div>

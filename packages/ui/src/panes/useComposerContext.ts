@@ -204,8 +204,28 @@ export function useComposerContext(options: ComposerContextOptions) {
     });
   }
 
-  function removeReference(path: string) {
-    const tokens = references.value
+  /**
+   * Inserts free text at the caret. Used when a converted paste is unwrapped
+   * back into the input ("Встроить обратно").
+   */
+  function insertTextAtCaret(text: string) {
+    if (!text) return;
+    const input = options.inputEl.value;
+    const current = options.draft.value;
+    const caret = input && document.activeElement === input ? input.selectionStart ?? current.length : current.length;
+    const before = current.slice(0, caret);
+    const after = current.slice(caret);
+    options.updateDraft(options.sessionId(), before + text + after);
+    const nextCaret = before.length + text.length;
+    nextTick(() => {
+      const el = options.inputEl.value;
+      el?.focus();
+      el?.setSelectionRange(nextCaret, nextCaret);
+      options.resizeInput();
+    });
+  }
+
+  function removeReference(path: string) {    const tokens = references.value
       .filter((entry) => entry.resource.path === path)
       .sort((a, b) => b.start - a.start);
     if (!tokens.length) return;
@@ -346,6 +366,7 @@ export function useComposerContext(options: ComposerContextOptions) {
     onPickerKey,
     choosePicked,
     insertResourcesAtCaret,
+    insertTextAtCaret,
     removeReference,
     dropActive,
     onDragOver,

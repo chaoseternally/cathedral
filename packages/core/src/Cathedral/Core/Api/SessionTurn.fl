@@ -785,7 +785,9 @@ let with_session daemon session content parent_id attachments =
     Http.error_response 400 "Сначала выберите модель для этого чата."
   else
     let info = Ffi.catalog_model_info daemon session.provider session.model
-    let has_images = List.is_empty attachments |> not
+    // Text attachments are plain prompt text: a text-only model accepts them,
+    // only real vision parts are gated by the model's image support.
+    let has_images = List.any Attachments.is_image attachments
     let vision_blocked =
       match info.supports_images with
       | Some false -> has_images

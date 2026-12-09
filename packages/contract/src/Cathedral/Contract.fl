@@ -92,9 +92,15 @@ type alias Session = {
   created_at : String
 } deriving Schema
 
-/// One image attachment owned by a session. The wire type never carries a
-/// filesystem path: binaries live under the global Cathedral home and are
-/// resolved by the daemon.
+/// How an attachment travels to a model: images become vision parts, text
+/// attachments (large pastes) become explicit `<attachment>` blocks in the user
+/// turn and are never gated by a model's image support.
+untagged type AttachmentKind = Image = "image" | Text = "text"
+  deriving Eq, Ord, Show, Schema
+
+/// One attachment owned by a session: an image or a stored text file. The wire
+/// type never carries a filesystem path: bytes live under the global Cathedral
+/// home and are resolved by the daemon.
 type alias Attachment = {
   id : String
   session_id : String
@@ -105,7 +111,23 @@ type alias Attachment = {
   height : Int
   has_thumbnail : Bool
   created_at : String
+  /// Named `attachment_kind` because bare `kind` is a reserved Flick word.
+  attachment_kind : AttachmentKind
+  /// Lines of stored text, 0 for images.
+  line_count : Int
 } deriving Schema
+
+/// Rows and snapshots written before the text/image split carry no kind; they
+/// are images, because nothing else could be uploaded back then.
+attachment_kind_of : String -> AttachmentKind
+let attachment_kind_of raw =
+  match AttachmentKind.parse (String.to_lower (String.trim raw)) with
+  | Ok parsed -> parsed
+  | Err _ -> Image
+
+/// True when the attachment is a stored text file rather than a vision part.
+is_text_attachment : Attachment -> Bool
+let is_text_attachment attachment = attachment.attachment_kind == Text
 
 /// Tree node of a conversation (branching via parent_id).
 type alias MessageNode = {

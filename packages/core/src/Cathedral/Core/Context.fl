@@ -301,7 +301,15 @@ let context_config_settings request =
 
 type alias ContextToolCall = { arguments : String; output : String }
 
-type alias ContextImage = { mime : String; width : Int; height : Int }
+/// One attachment of a branch message, as the forecast sees it: an image
+/// measured in vision tiles or a stored text file measured in bytes.
+type alias ContextAttachment = {
+  mime : String
+  width : Int
+  height : Int
+  size : Int
+  attachment_kind : Contract.AttachmentKind
+}
 
 type alias ContextMessage = {
   message_id : String
@@ -310,12 +318,12 @@ type alias ContextMessage = {
   content : String
   model : String
   tool_calls : List ContextToolCall
-  attachments : List ContextImage
+  attachments : List ContextAttachment
 }
 
 /// OpenAI vision approximation: ~85 tokens + 170 per 512px tile. Unknown
 /// dimensions fall back to 1000 tokens rather than pretending precision.
-image_tokens : ContextImage -> Int
+image_tokens : ContextAttachment -> Int
 let image_tokens image =
   if image.width <= 0 || image.height <= 0 then
     1000
@@ -323,6 +331,15 @@ let image_tokens image =
     let tiles_x = (image.width + 511) / 512
     let tiles_y = (image.height + 511) / 512
     85 + 170 * tiles_x * tiles_y
+
+/// Text attachments are plain prompt text and are measured like text, never
+/// with the image tile approximation.
+attachment_tokens : ContextAttachment -> Int
+let attachment_tokens attachment =
+  if attachment.attachment_kind == Contract.Text then
+    if attachment.size <= 0 then 0 else attachment.size / 4 + 1
+  else
+    image_tokens attachment
 
 type alias ContextCompaction = { covered_through_id : String; summary : String }
 
@@ -388,7 +405,7 @@ let message_tokens message =
     0
   else
     let calls = List.sum (List.map tool_call_tokens message.tool_calls)
-    let images = List.sum (List.map image_tokens message.attachments)
+    let images = List.sum (List.map attachment_tokens message.attachments)
     estimate_text_tokens (truncate_for_model model_message_limit message.content)
       + 8
       + calls

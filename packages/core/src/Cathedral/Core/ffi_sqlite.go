@@ -102,6 +102,11 @@ type attachmentRecord struct {
 	Height       int    `json:"height"`
 	HasThumbnail bool   `json:"has_thumbnail"`
 	CreatedAt    string `json:"created_at"`
+	// Kind is "image" or "text"; snapshots written before the split carry an
+	// empty kind and read as images. The JSON key matches the contract field
+	// (`kind` alone is a reserved Flick word).
+	Kind      string `json:"attachment_kind,omitempty"`
+	LineCount int    `json:"line_count,omitempty"`
 }
 
 type attachmentRow struct {
@@ -109,6 +114,15 @@ type attachmentRow struct {
 	StoragePath   string
 	ThumbnailPath string
 }
+
+// attachmentKindText mirrors Contract.AttachmentKind.Text. Normalizing and
+// validating the kind stays in Flick (Contract.attachment_kind_of); Go only
+// needs the literal to decide how a turn serializes.
+const attachmentKindText = "text"
+
+// isTextAttachment reports whether the stored attachment is a pasted text file
+// rather than a vision part.
+func (a attachmentRecord) isTextAttachment() bool { return a.Kind == attachmentKindText }
 
 // compactionRecord is a persisted summary of a prefix of one session branch.
 // It never changes the message tree: the live feed and fork points stay intact.
@@ -648,10 +662,10 @@ func (s *sqliteStore) insertForkedSession(sess sessionRecord, msgs []messageReco
 	}
 	for _, item := range attachments {
 		if _, err := tx.Exec(
-			"INSERT INTO attachments(id, session_id, name, mime, size, width, height, storage_path, thumbnail_path, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+			"INSERT INTO attachments(id, session_id, name, mime, size, width, height, storage_path, thumbnail_path, created_at, kind, line_count) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
 			item.Attachment.ID, item.Attachment.SessionID, item.Attachment.Name, item.Attachment.Mime,
 			item.Attachment.Size, item.Attachment.Width, item.Attachment.Height, item.StoragePath,
-			item.ThumbnailPath, item.Attachment.CreatedAt,
+			item.ThumbnailPath, item.Attachment.CreatedAt, item.Attachment.Kind, item.Attachment.LineCount,
 		); err != nil {
 			return err
 		}
@@ -776,10 +790,10 @@ func (s *sqliteStore) advanceSessionHead(id, expected, head string) (bool, error
 
 func (s *sqliteStore) insertAttachment(item attachmentRow) error {
 	_, err := s.db.Exec(
-		"INSERT INTO attachments(id, session_id, name, mime, size, width, height, storage_path, thumbnail_path, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+		"INSERT INTO attachments(id, session_id, name, mime, size, width, height, storage_path, thumbnail_path, created_at, kind, line_count) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
 		item.Attachment.ID, item.Attachment.SessionID, item.Attachment.Name, item.Attachment.Mime,
 		item.Attachment.Size, item.Attachment.Width, item.Attachment.Height, item.StoragePath,
-		item.ThumbnailPath, item.Attachment.CreatedAt,
+		item.ThumbnailPath, item.Attachment.CreatedAt, item.Attachment.Kind, item.Attachment.LineCount,
 	)
 	return err
 }
@@ -787,12 +801,13 @@ func (s *sqliteStore) insertAttachment(item attachmentRow) error {
 func (s *sqliteStore) getAttachment(id string) (attachmentRow, error) {
 	var item attachmentRow
 	err := s.db.QueryRow(
-		"SELECT id, session_id, name, mime, size, width, height, storage_path, thumbnail_path, created_at FROM attachments WHERE id = ?",
+		"SELECT id, session_id, name, mime, size, width, height, storage_path, thumbnail_path, created_at, kind, line_count FROM attachments WHERE id = ?",
 		id,
 	).Scan(
 		&item.Attachment.ID, &item.Attachment.SessionID, &item.Attachment.Name, &item.Attachment.Mime,
 		&item.Attachment.Size, &item.Attachment.Width, &item.Attachment.Height,
 		&item.StoragePath, &item.ThumbnailPath, &item.Attachment.CreatedAt,
+		&item.Attachment.Kind, &item.Attachment.LineCount,
 	)
 	if err != nil {
 		return item, err

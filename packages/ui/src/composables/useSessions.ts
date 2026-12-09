@@ -14,6 +14,7 @@ import { api } from '../api';
 import { insertMessageByParent } from '../chatTimeline';
 import { errorMessage } from '../lib/errors';
 import type { TabItem } from '../layout';
+import { TEXT_ATTACHMENT_KIND } from '../textAttachments';
 import type {
   ContextInfo,
   ImageDraft,
@@ -22,6 +23,7 @@ import type {
   Session,
   StreamState,
   SubagentTask,
+  TextDraft,
   UploadProgress,
 } from '../types';
 
@@ -44,6 +46,7 @@ export function useSessions(deps: SessionsDeps) {
   const messagesBySession = shallowRef<Record<string, MessageNode[]>>({});
   const drafts = ref<Record<string, string>>({});
   const imageDrafts = shallowRef<Record<string, ImageDraft[]>>({});
+  const textDrafts = shallowRef<Record<string, TextDraft[]>>({});
   const uploadProgress = ref<Record<string, UploadProgress>>({});
   const streamingBySession = shallowRef<Record<string, StreamState>>({});
   const contextBySession = shallowRef<Record<string, ContextInfo>>({});
@@ -112,6 +115,7 @@ export function useSessions(deps: SessionsDeps) {
     const contexts = { ...contextBySession.value };
     const draftsNext = { ...drafts.value };
     const imagesNext = { ...imageDrafts.value };
+    const textsNext = { ...textDrafts.value };
     const progressNext = { ...uploadProgress.value };
     for (const draft of imagesNext[sessionId] || []) URL.revokeObjectURL(draft.previewUrl);
     delete messages[sessionId];
@@ -119,12 +123,14 @@ export function useSessions(deps: SessionsDeps) {
     delete contexts[sessionId];
     delete draftsNext[sessionId];
     delete imagesNext[sessionId];
+    delete textsNext[sessionId];
     delete progressNext[sessionId];
     messagesBySession.value = messages;
     streamingBySession.value = streams;
     contextBySession.value = contexts;
     drafts.value = draftsNext;
     imageDrafts.value = imagesNext;
+    textDrafts.value = textsNext;
     uploadProgress.value = progressNext;
     contextRequests.delete(sessionId);
     window.clearTimeout(forecastTimers.get(sessionId));
@@ -231,6 +237,65 @@ export function useSessions(deps: SessionsDeps) {
     const next = { ...uploadProgress.value };
     delete next[sessionId];
     uploadProgress.value = next;
+  }
+
+  function setTextDrafts(sessionId: string, items: TextDraft[]) {
+    textDrafts.value = { ...textDrafts.value, [sessionId]: items };
+  }
+
+  function addTextDraft(sessionId: string, item: TextDraft) {
+    setTextDrafts(sessionId, [...(textDrafts.value[sessionId] || []), item]);
+  }
+
+  function patchTextDraft(sessionId: string, key: string, patch: Partial<TextDraft>) {
+    setTextDrafts(
+      sessionId,
+      (textDrafts.value[sessionId] || []).map((draft) => (draft.key === key ? { ...draft, ...patch } : draft)),
+    );
+  }
+
+  /**
+   * Removes one text attachment. An already-uploaded file is deleted on the
+   * server too, so a removed chip never leaves orphaned bytes behind.
+   */
+  function removeTextDraft(sessionId: string, key: string) {
+    const items = textDrafts.value[sessionId] || [];
+    const removed = items.find((draft) => draft.key === key);
+    if (removed?.attachmentId) api.deleteAttachment(sessionId, removed.attachmentId).catch(() => {});
+    setTextDrafts(sessionId, items.filter((draft) => draft.key !== key));
+  }
+
+  /**
+   * Drops the drafts after a successful send. Uploaded files stay: the message
+   * that was just persisted references them.
+   */
+  function clearTextDrafts(sessionId: string) {
+    setTextDrafts(sessionId, []);
+  }
+
+  async function uploadPendingTexts(sessionId: string): Promise<{ ok: boolean; ids: string[] }> {
+    const current = () => textDrafts.value[sessionId] || [];
+    const uploadIds = () =>
+      current().map((draft) => draft.attachmentId).filter((id): id is string => Boolean(id));
+    const pending = current().filter((draft) => !draft.attachmentId);
+    if (pending.length === 0) return { ok: true, ids: uploadIds() };
+    let failed = false;
+    for (const draft of pending) {
+      try {
+        patchTextDraft(sessionId, draft.key, { error: undefined });
+        const uploaded = await api.uploadAttachment(sessionId, {
+          kind: TEXT_ATTACHMENT_KIND,
+          name: draft.name,
+          mime: draft.mime,
+          content: draft.content,
+        });
+        patchTextDraft(sessionId, draft.key, { attachmentId: uploaded.id, error: undefined });
+      } catch (error) {
+        failed = true;
+        patchTextDraft(sessionId, draft.key, { error: errorMessage(error) });
+      }
+    }
+    return { ok: !failed, ids: uploadIds() };
   }
 
   async function uploadPendingImages(sessionId: string): Promise<{ ok: boolean; ids: string[] }> {
@@ -360,15 +425,19 @@ export function useSessions(deps: SessionsDeps) {
 
   async function sendChatMessage(sessionId: string, text: string): Promise<boolean> {
     const images = imageDrafts.value[sessionId] || [];
-    if (text.trim().length === 0 && images.length === 0) return false;
+    const texts = textDrafts.value[sessionId] || [];
+    if (text.trim().length === 0 && images.length === 0 && texts.length === 0) return false;
     let ids: string[] = [];
-    if (images.length > 0) {
-      const upload = await uploadPendingImages(sessionId);
-      if (!upload.ok) {
-        deps.showNotice('Часть изображений не загрузилась. Черновик сохранён — можно повторить отправку.');
+    if (images.length > 0 || texts.length > 0) {
+      // Both kinds are uploaded before the turn; ids already obtained on a
+      // previous attempt are reused, so a retry never duplicates a file.
+      const imagesUpload = images.length > 0 ? await uploadPendingImages(sessionId) : { ok: true, ids: [] };
+      const textsUpload = texts.length > 0 ? await uploadPendingTexts(sessionId) : { ok: true, ids: [] };
+      if (!imagesUpload.ok || !textsUpload.ok) {
+        deps.showNotice('Часть вложений не загрузилась. Черновик сохранён — можно повторить отправку.');
         return false;
       }
-      ids = upload.ids;
+      ids = [...imagesUpload.ids, ...textsUpload.ids];
     }
     const previousDraft = drafts.value[sessionId] || '';
     if (previousDraft.trim() === text.trim()) {
@@ -379,6 +448,7 @@ export function useSessions(deps: SessionsDeps) {
     const sent = await sendMessage(sessionId, text, ids);
     if (sent) {
       clearImageDrafts(sessionId);
+      clearTextDrafts(sessionId);
       refreshSessionContext(sessionId).catch(() => {});
     } else if (!drafts.value[sessionId] && previousDraft) {
       drafts.value = { ...drafts.value, [sessionId]: previousDraft };
@@ -584,6 +654,7 @@ export function useSessions(deps: SessionsDeps) {
     messagesBySession,
     drafts,
     imageDrafts,
+    textDrafts,
     uploadProgress,
     streamingBySession,
     contextBySession,
@@ -616,6 +687,12 @@ export function useSessions(deps: SessionsDeps) {
     removeImageDraft,
     clearImageDrafts,
     uploadPendingImages,
+    setTextDrafts,
+    addTextDraft,
+    patchTextDraft,
+    removeTextDraft,
+    clearTextDrafts,
+    uploadPendingTexts,
     updateSessionModel,
     updateSessionThinking,
     sendMessage,

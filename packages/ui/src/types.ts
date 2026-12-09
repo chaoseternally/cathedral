@@ -1,7 +1,13 @@
 // Wire contract types mirroring packages/contract/src/Cathedral/Contract.fl
 
-import type { Approval, EffectKind, PermissionLevel, PolicyProfile } from '../.flick/contract/Cathedral/Contract.js';
-export type { EffectKind, PermissionLevel, PolicyProfile };
+import type {
+  Approval,
+  AttachmentKind,
+  EffectKind,
+  PermissionLevel,
+  PolicyProfile,
+} from '../.flick/contract/Cathedral/Contract.js';
+export type { AttachmentKind, EffectKind, PermissionLevel, PolicyProfile };
 
 export type ProviderKind = 'opencode-go' | 'openai-codex' | 'agy-acp' | 'codex-acp' | 'opencode-acp' | 'fake';
 
@@ -71,6 +77,10 @@ export interface Attachment {
   height: number;
   has_thumbnail: boolean;
   created_at: string;
+  /** `image` for vision parts, `text` for a large paste stored as a file. */
+  attachment_kind?: AttachmentKind;
+  /** Lines of stored text; 0 for images. */
+  line_count?: number;
 }
 
 export interface MessagePart {
@@ -109,6 +119,21 @@ export interface ImageDraft {
   size: number;
   width: number;
   height: number;
+  attachmentId?: string;
+  error?: string;
+}
+
+/**
+ * One browser-side text attachment (a converted large paste). The text stays in
+ * memory until the user sends; `attachmentId` appears after the upload.
+ */
+export interface TextDraft {
+  key: string;
+  name: string;
+  mime: string;
+  content: string;
+  bytes: number;
+  lines: number;
   attachmentId?: string;
   error?: string;
 }

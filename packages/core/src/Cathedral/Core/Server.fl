@@ -55,6 +55,8 @@ let handle_http daemon request =
     AttachmentsApi.handle_item daemon request session_id attachment_id ""
   | ["", "api", "sessions", session_id, "attachments", attachment_id, "thumbnail"] ->
     AttachmentsApi.handle_item daemon request session_id attachment_id "thumbnail"
+  | ["", "api", "sessions", session_id, "attachments", attachment_id, "text"] ->
+    AttachmentsApi.handle_item daemon request session_id attachment_id "text"
   | ["", "api", "sessions", session_id, action] -> sessions_action daemon request session_id action
   | segments ->
     match PluginsApi.asset_target segments with

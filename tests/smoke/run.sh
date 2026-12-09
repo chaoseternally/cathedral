@@ -62,6 +62,9 @@ node tests/smoke/attachments.mjs "$BIN"
 echo "Verifying OpenAI vision metadata and image serialization..."
 node tests/smoke/vision.mjs "$BIN"
 
+echo "Verifying text attachments (large pastes) end-to-end..."
+node tests/smoke/text-attachment.mjs "$BIN"
+
 echo "Verifying chat model selection, thinking and context forecast..."
 node tests/smoke/chat-model.mjs "$HOST" "$BIN"
 

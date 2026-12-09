@@ -1,5 +1,6 @@
 import type {
   Attachment,
+  AttachmentKind,
   BackgroundJob,
   CompactionConfig,
   ContextInfo,
@@ -129,15 +130,21 @@ export const api = {
         }),
       },
     ),
+  /**
+   * Images send a base64 `data_url`; text attachments send raw UTF-8 `content`
+   * with `kind: "text"`. The daemon validates both at the FFI boundary.
+   */
   uploadAttachment: (
     sessionId: string,
     payload: {
       name: string;
-      mime: string;
-      data_url: string;
-      thumbnail: string;
-      width: number;
-      height: number;
+      mime?: string;
+      kind?: AttachmentKind;
+      content?: string;
+      data_url?: string;
+      thumbnail?: string;
+      width?: number;
+      height?: number;
     },
   ) =>
     jsonFetch<Attachment>(`/api/sessions/${encodeURIComponent(sessionId)}/attachments`, {
@@ -402,6 +409,13 @@ function projectQuery(project: string, extra = ''): string {
   if (project) parts.push('project=' + encodeURIComponent(project));
   if (extra) parts.push(extra);
   return parts.length ? '?' + parts.join('&') : '';
+}
+
+/** The stored text body of a text attachment (UTF-8). */
+export function attachmentTextUrl(sessionId: string, attachmentId: string): string {
+  return (
+    `/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}/text`
+  );
 }
 
 /** Original or thumbnail URL; both are re-authorized against the session. */

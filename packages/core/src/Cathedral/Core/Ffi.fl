@@ -119,6 +119,14 @@ write_attachment_file :
   String -> String -> String -> String -> String ->{} Result String AttachmentFileResult
 foreign effect write_attachment_file from "./ffi_attachments.go" "ffiWriteAttachmentFile"
 
+/// `text/plain` attachments: the boundary enforces UTF-8, the absence of NUL
+/// bytes, the 2 MiB per-file cap and counts the stored lines.
+type alias TextAttachmentResult = { size : Int; line_count : Int }
+  deriving Schema
+
+write_text_attachment_file : String -> String -> String ->{} Result String TextAttachmentResult
+foreign effect write_text_attachment_file from "./ffi_attachments.go" "ffiWriteTextAttachmentFile"
+
 /// Whether a stored file is still on disk; a message keeps its row when the
 /// file under the global home has been removed by hand or with its session.
 file_exists : String ->{} Bool
@@ -353,6 +361,8 @@ type alias ForkAttachmentData = {
   height : Int
   has_thumbnail : Bool
   created_at : String
+  attachment_kind : Contract.AttachmentKind
+  line_count : Int
   storage_path : String
   thumbnail_path : String
 } deriving Schema
