@@ -499,27 +499,24 @@ let snapshot input =
   let data = input.data
   let chain = active_chain data.active_head_id data.messages
   let view = compaction_view chain data.compactions
-  let baseline_tail = List.drop view.count chain
-  let (tail, system, summary) =
+  let (tail, system, summary, prompt_base) =
     match input.assembled with
-    | Some assembled -> (assembled.messages, system_prompt_tokens assembled.system_prompt, 0)
+    | Some assembled -> (
+      assembled.messages,
+      system_prompt_tokens assembled.system_prompt,
+      0,
+      assembled.system_prompt,
+    )
     | None -> (
-      baseline_tail,
+      List.drop view.count chain,
       system_prompt_tokens data.system_prompt,
       estimate_text_tokens (summary_system_section view.summary),
+      system_prompt_with_summary data.system_prompt view.summary,
     )
-  let prompt_base =
-    match input.assembled with
-    | Some assembled -> assembled.system_prompt
-    | None -> system_prompt_with_summary data.system_prompt view.summary
-  let system_prompt = "\{prompt_base}\{render_extra_blocks input.extra_blocks}"
   let history = history_tokens tail
   let blocks = extra_blocks_tokens input.extra_blocks
   let estimated = system + 480 + summary + history + blocks + input.config.reserve
   let measured = data.usage.input_tokens + data.usage.output_tokens
-  let total = if measured > 0 then measured else estimated
-  let compacted_count = view.count
-  let node_count = node_count_of view.summary tail
   let (limit, limit_source) = resolve_limit input.config input.model_limit
   let is_acp = Contract.is_acp_provider input.provider
   let draft_tokens = estimate_text_tokens (truncate_for_model model_message_limit input.draft)
@@ -527,8 +524,8 @@ let snapshot input =
   ({
     session_id = data.session_id
     active_head_id = data.active_head_id
-    system_prompt = system_prompt
-    node_count = node_count
+    system_prompt = "\{prompt_base}\{render_extra_blocks input.extra_blocks}"
+    node_count = node_count_of view.summary tail
     branch_messages = List.length chain
     system_tokens = system
     tools_tokens = 480
@@ -540,10 +537,10 @@ let snapshot input =
     measured_output_tokens = data.usage.output_tokens
     measured_cache_read_tokens = data.usage.cache_read_tokens
     measured_at = data.usage.measured_at
-    compacted_count = compacted_count
+    compacted_count = view.count
     summary = view.summary
     reserve_tokens = input.config.reserve
-    total_tokens = total
+    total_tokens = if measured > 0 then measured else estimated
     limit_tokens = limit
     limit_source = limit_source
     model_limit_tokens = input.model_limit

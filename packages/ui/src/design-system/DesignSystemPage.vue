@@ -108,7 +108,7 @@ const allIcons: CatIconName[] = [
   'play', 'stop', 'refresh', 'sparkles', 'shield', 'chevron-down',
   'arrow-left', 'arrow-right', 'split', 'sliders', 'folder', 'file-code',
   'file-text', 'pencil', 'globe', 'bot', 'clock', 'layers',
-  'paperclip', 'at', 'send',
+  'paperclip', 'at', 'send', 'palette', 'plug', 'users', 'database',
 ];
 
 // Interactive playground states
