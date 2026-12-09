@@ -1127,6 +1127,12 @@ func attachmentBlock(item attachmentRecord, text string) string {
 	)
 }
 
+// attachmentOmitted marks a text attachment whose stored body is gone. The turn
+// still records that the user attached something instead of dropping it silently.
+func attachmentOmitted(item attachmentRecord) string {
+	return fmt.Sprintf("<attachment name=%q omitted=\"файл недоступен\"/>", item.Name)
+}
+
 // userAttachments returns the text attachment blocks of one user turn and the
 // vision parts that must travel separately. Images stay vision parts; text
 // attachments become explicit blocks and are never gated by image support.
@@ -1135,14 +1141,14 @@ func (d *cathedralDaemon) userAttachments(attachments []attachmentRecord) (strin
 	images := []map[string]any{}
 	for _, item := range attachments {
 		if item.isTextAttachment() {
-			data, _, err := d.attachmentBytes(item)
-			if err != nil {
-				continue
+			block := attachmentOmitted(item)
+			if data, _, err := d.attachmentBytes(item); err == nil {
+				block = attachmentBlock(item, string(data))
 			}
 			if blocks != "" {
 				blocks += "\n\n"
 			}
-			blocks += attachmentBlock(item, string(data))
+			blocks += block
 			continue
 		}
 		url, err := d.attachmentDataURL(item)

@@ -1387,13 +1387,27 @@ func estimateImageTokens(width, height int) int {
 	return 85 + 170*tilesX*tilesY
 }
 
+// estimateAttachmentTokens mirrors Context.attachment_tokens: a text attachment
+// is prompt text measured in stored bytes, an image is measured in vision
+// tiles. Text attachments carry no dimensions, so the tile rule must never see
+// them.
+func estimateAttachmentTokens(item attachmentRecord) int {
+	if item.isTextAttachment() {
+		if item.Size <= 0 {
+			return 0
+		}
+		return int(item.Size)/4 + 1
+	}
+	return estimateImageTokens(item.Width, item.Height)
+}
+
 func estimateMessageTokens(m messageRecord) int {
 	total := estimateTextTokens(truncateForModel(m.Content, modelMessageLimit)) + 8
 	for _, tc := range m.ToolCalls {
 		total += estimateTextTokens(tc.Arguments) + estimateTextTokens(truncateForModel(tc.Output, modelToolOutputLimit)) + 8
 	}
 	for _, item := range m.Attachments {
-		total += estimateImageTokens(item.Width, item.Height)
+		total += estimateAttachmentTokens(item)
 	}
 	return total
 }

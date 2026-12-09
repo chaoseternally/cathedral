@@ -1814,9 +1814,37 @@ func (t *acpToolTracker) finishAll(failed bool) []toolCallLog {
 	return out
 }
 
+// Rune budgets of the ACP context prefix. The whole prefix is bounded because
+// ACP only receives text, but a bound must always be visible in the text.
+const (
+	acpHistoryMessageRunes    = 6000
+	acpHistoryAttachmentRunes = 6000
+	acpHistoryPrefixRunes     = 60000
+)
+
+// attachmentBlockForHistory renders one stored text attachment for the ACP
+// history prefix. A body that does not fit the per-attachment budget is cut
+// with an explicit marker: silently dropping an attached paste would hide
+// context the user deliberately provided.
+func (d *cathedralDaemon) attachmentBlockForHistory(item attachmentRecord) string {
+	data, _, err := d.attachmentBytes(item)
+	if err != nil {
+		return attachmentOmitted(item)
+	}
+	runes := []rune(string(data))
+	if len(runes) > acpHistoryAttachmentRunes {
+		return attachmentBlock(item, string(runes[:acpHistoryAttachmentRunes])+
+			fmt.Sprintf("\n…[вложение усечено: %d из %d символов]", acpHistoryAttachmentRunes, len(runes)))
+	}
+	return attachmentBlock(item, string(runes))
+}
+
 // formatACPHistory renders Cathedral messages as plain text context for ACP,
-// which otherwise only receives the current prompt.
-func formatACPHistory(history []messageRecord) string {
+// which otherwise only receives the current prompt. Text attachments of earlier
+// turns travel with their message: they are part of the prompt the provider saw
+// and must survive a session re-sync (compaction, branch switch, fork). Images
+// are not replayed, because ACP only carries images for the active turn.
+func (d *cathedralDaemon) formatACPHistory(history []messageRecord) string {
 	var b strings.Builder
 	for _, m := range history {
 		if m.Author == "error" {
@@ -1828,12 +1856,20 @@ func formatACPHistory(history []messageRecord) string {
 		} else if role == "assistant" {
 			role = "Ассистент"
 		}
-		content := strings.TrimSpace(m.Content)
-		if content == "" {
+		parts := []string{}
+		if content := strings.TrimSpace(m.Content); content != "" {
+			parts = append(parts, truncateRunes(content, acpHistoryMessageRunes))
+		}
+		for _, item := range m.Attachments {
+			if item.isTextAttachment() {
+				parts = append(parts, d.attachmentBlockForHistory(item))
+			}
+		}
+		if len(parts) == 0 {
 			continue
 		}
 		b.WriteString("[" + role + "]\n")
-		b.WriteString(truncateRunes(content, 6000))
+		b.WriteString(strings.Join(parts, "\n\n"))
 		b.WriteString("\n\n")
 	}
 	return strings.TrimSpace(b.String())
@@ -1843,7 +1879,7 @@ func formatACPHistory(history []messageRecord) string {
 // watermark in the current branch only the delta is sent; a missing or
 // compacted-away watermark opens a fresh ACP session with the active context
 // (including the Cathedral summary carried by systemPrompt).
-func buildACPContextPrompt(systemPrompt string, history []messageRecord, watermark string) (string, bool) {
+func (d *cathedralDaemon) buildACPContextPrompt(systemPrompt string, history []messageRecord, watermark string) (string, bool) {
 	prior := history
 	if len(prior) > 0 {
 		prior = prior[:len(prior)-1]
@@ -1864,18 +1900,18 @@ func buildACPContextPrompt(systemPrompt string, history []messageRecord, waterma
 			if len(delta) == 0 {
 				return "", false
 			}
-			prefix := "=== Контекст Cathedral с прошлой синхронизации ACP ===\n" + formatACPHistory(delta)
-			return truncateRunes(prefix, 60000), false
+			prefix := "=== Контекст Cathedral с прошлой синхронизации ACP ===\n" + d.formatACPHistory(delta)
+			return truncateRunes(prefix, acpHistoryPrefixRunes), false
 		}
-		return truncateRunes(newACPContextPrefix(systemPrompt, prior), 60000), true
+		return truncateRunes(d.newACPContextPrefix(systemPrompt, prior), acpHistoryPrefixRunes), true
 	}
 	if len(prior) == 0 {
 		return strings.TrimSpace(systemPrompt), false
 	}
-	return truncateRunes(newACPContextPrefix(systemPrompt, prior), 60000), true
+	return truncateRunes(d.newACPContextPrefix(systemPrompt, prior), acpHistoryPrefixRunes), true
 }
 
-func newACPContextPrefix(systemPrompt string, prior []messageRecord) string {
+func (d *cathedralDaemon) newACPContextPrefix(systemPrompt string, prior []messageRecord) string {
 	var b strings.Builder
 	if strings.TrimSpace(systemPrompt) != "" {
 		b.WriteString("=== Системные инструкции Cathedral ===\n")
@@ -1883,7 +1919,7 @@ func newACPContextPrefix(systemPrompt string, prior []messageRecord) string {
 		b.WriteString("\n\n")
 	}
 	b.WriteString("=== Активный контекст Cathedral (передача в новую ACP-сессию) ===\n")
-	b.WriteString(formatACPHistory(prior))
+	b.WriteString(d.formatACPHistory(prior))
 	return strings.TrimSpace(b.String())
 }
 
@@ -1925,14 +1961,14 @@ func (d *cathedralDaemon) streamACP(
 	promptImages := []attachmentRecord{}
 	for _, item := range last.Attachments {
 		if item.isTextAttachment() {
-			data, _, readErr := d.attachmentBytes(item)
-			if readErr != nil {
-				continue
+			block := attachmentOmitted(item)
+			if data, _, readErr := d.attachmentBytes(item); readErr == nil {
+				block = attachmentBlock(item, string(data))
 			}
 			if strings.TrimSpace(prompt) == "" {
-				prompt = attachmentBlock(item, string(data))
+				prompt = block
 			} else {
-				prompt = prompt + "\n\n" + attachmentBlock(item, string(data))
+				prompt = prompt + "\n\n" + block
 			}
 			continue
 		}
@@ -1944,7 +1980,7 @@ func (d *cathedralDaemon) streamACP(
 	if persistent {
 		_, watermark = d.store.getSessionACPState(sessionID)
 	}
-	contextPrefix, forceNew := buildACPContextPrompt(systemPrompt, history, watermark)
+	contextPrefix, forceNew := d.buildACPContextPrompt(systemPrompt, history, watermark)
 	fullPrompt := prompt
 	if strings.TrimSpace(contextPrefix) != "" {
 		fullPrompt = contextPrefix + "\n\n=== Текущий запрос ===\n" + prompt

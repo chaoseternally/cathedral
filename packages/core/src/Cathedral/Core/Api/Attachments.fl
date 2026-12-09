@@ -69,13 +69,15 @@ let text_fields name content data_url =
   })
 
 /// A text upload carries either raw UTF-8 `content` (what the composer sends)
-/// or a base64 `data_url`. The bytes are validated at the FFI boundary.
-decode_text_upload : String -> String -> String -> String -> Result String UploadFields
+/// or a base64 `data_url`. Presence of `content` is decided by the JSON field,
+/// not by its text: a paste of only whitespace or newlines is real content, so
+/// the empty-body, NUL and 2 MiB checks stay at the FFI boundary.
+decode_text_upload : String -> String -> Option String -> String -> Result String UploadFields
 let decode_text_upload name mime content data_url =
   if mime != "" && mime != Attachments.text_mime then
     Err "unsupported text attachment format: use text/plain"
-  else if String.trim content != "" then
-    Ok (text_fields name content "")
+  else if Option.is_some content then
+    Ok (text_fields name (Option.with_default "" content) data_url)
   else if data_url == "" then
     Err "text attachment content is required"
   else if String.starts_with "data:" data_url then
@@ -90,14 +92,13 @@ let decode_upload body =
   | Some request ->
     let attachment_kind = upload_kind request.attachment_kind
     let mime = String.to_lower (String.trim (Option.with_default "" request.mime))
-    let content = Option.with_default "" request.content
     let data_url = String.trim (Option.with_default "" request.data_url)
     let thumbnail = String.trim (Option.with_default "" request.thumbnail)
     let name = String.trim (Option.with_default "" request.name)
     let width = Int.max 0 (Option.with_default 0 request.width)
     let height = Int.max 0 (Option.with_default 0 request.height)
     if attachment_kind == Contract.Text then
-      decode_text_upload name mime content data_url
+      decode_text_upload name mime request.content data_url
     else if Attachments.allowed_mime mime |> not then
       Err "unsupported image format: use GIF, JPEG, PNG or WebP"
     else if data_url == "" then

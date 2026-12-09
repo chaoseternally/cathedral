@@ -75,46 +75,46 @@ const openaiPort = await new Promise((resolve) => {
   mockOpenAI.listen(0, '127.0.0.1', () => resolve(mockOpenAI.address().port));
 });
 
-const child = spawn(bin, [], {
-  env: {
-    ...process.env,
-    PATH: acpBin + ':' + (process.env.PATH || ''),
-    MOCK_ACP_LOG: acpLog,
-    OPENCODE_GO_BASE_URL: `http://127.0.0.1:${openaiPort}/v1`,
-    OPENCODE_GO_API_KEY: 'test-key',
-    HOME: home,
-    CATHEDRAL_DB: path.join(root, 'text.db'),
-    CATHEDRAL_PORT: '0',
-    CATHEDRAL_FAKE_LLM: '0',
-    CATHEDRAL_STATIC_DIR: path.resolve('packages/ui/dist'),
-    CATHEDRAL_WORKSPACE: workspace,
-    CATHEDRAL_PROJECT_INSTRUCTIONS: '0',
-  },
-  stdio: ['ignore', 'pipe', 'pipe'],
-});
+/** Env every daemon of this scenario shares; each start only varies the rest. */
+const baseEnv = {
+  ...process.env,
+  PATH: acpBin + ':' + (process.env.PATH || ''),
+  MOCK_ACP_LOG: acpLog,
+  OPENCODE_GO_BASE_URL: `http://127.0.0.1:${openaiPort}/v1`,
+  OPENCODE_GO_API_KEY: 'test-key',
+  HOME: home,
+  CATHEDRAL_PORT: '0',
+  CATHEDRAL_STATIC_DIR: path.resolve('packages/ui/dist'),
+  CATHEDRAL_WORKSPACE: workspace,
+  CATHEDRAL_PROJECT_INSTRUCTIONS: '0',
+};
 
-function cleanup() {
-  child.kill('SIGTERM');
-  mockOpenAI.close();
-  fs.rmSync(root, { recursive: true, force: true });
-}
+const daemons = [];
 
-try {
-  let buf = '';
-  const host = await new Promise((resolve, reject) => {
+/** Starts one daemon with its own database and waits for its listen address. */
+function startDaemon(extraEnv) {
+  const child = spawn(bin, [], {
+    env: { ...baseEnv, CATHEDRAL_DB: path.join(root, `text-${daemons.length + 1}.db`), ...extraEnv },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  daemons.push(child);
+  return new Promise((resolve, reject) => {
+    let buf = '';
     const timer = setTimeout(() => reject(new Error('daemon start timeout: ' + buf)), 12000);
     const capture = (chunk) => {
       buf += chunk.toString();
       const match = buf.match(/^CATHEDRAL_LISTEN=(http:\/\/[^\s]+)/m);
       if (match) {
         clearTimeout(timer);
-        resolve(match[1]);
+        resolve({ host: match[1], child });
       }
     };
     child.stdout.on('data', capture);
     child.stderr.on('data', capture);
   });
+}
 
+function clientFor(host) {
   const j = async (url, init) => {
     const res = await fetch(host + url, init);
     const type = res.headers.get('content-type') || '';
@@ -125,6 +125,53 @@ try {
     j(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
   const patch = (url, payload) =>
     j(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  return { j, post, patch };
+}
+
+function cleanup() {
+  for (const child of daemons) child.kill('SIGTERM');
+  mockOpenAI.close();
+  fs.rmSync(root, { recursive: true, force: true });
+}
+
+/**
+ * The daemon's own forecast (auto-compaction and the fake provider) must measure
+ * a text attachment in bytes. The vision tile rule would report ~1000 tokens for
+ * every text attachment, because text carries no width or height.
+ */
+async function verifyTokenEstimate() {
+  const { host } = await startDaemon({ CATHEDRAL_FAKE_LLM: '1' });
+  const { j, post, patch } = clientFor(host);
+  const created = await post('/api/sessions', { title: 'Token estimate' });
+  if (created.status !== 201) fail('token-estimate session failed', created);
+  const sessionId = created.body.id;
+  const configured = await patch('/api/sessions/' + sessionId, { provider: 'fake', model: 'fake-default' });
+  if (configured.status !== 200) fail('fake model selection failed', configured);
+
+  const bytes = 400_000;
+  const uploaded = await post('/api/sessions/' + sessionId + '/attachments', {
+    kind: 'text',
+    name: 'big.txt',
+    content: 'x'.repeat(bytes),
+  });
+  if (uploaded.status !== 201) fail('large text upload failed', uploaded);
+  const turn = await post('/api/sessions/' + sessionId + '/messages', {
+    content: 'estimate me',
+    attachment_ids: [uploaded.body.id],
+  });
+  if (turn.status !== 201) fail('fake turn with a text attachment failed', turn);
+
+  const ctx = await j('/api/sessions/' + sessionId + '/context');
+  const expected = Math.floor(bytes / 4) + 1;
+  const measured = ctx.body.measured_input_tokens || 0;
+  if (measured < expected * 0.9) {
+    fail('the daemon forecast did not measure the text attachment in bytes', { measured, expected });
+  }
+}
+
+try {
+  const { host } = await startDaemon({ CATHEDRAL_FAKE_LLM: '0' });
+  const { j, post, patch } = clientFor(host);
   const acpPrompts = () =>
     fs
       .readFileSync(acpLog, 'utf8')
@@ -172,6 +219,36 @@ try {
   });
   const crlfServed = await j('/api/sessions/' + sessionId + '/attachments/' + crlfUpload.body.id + '/text');
   if (crlfServed.body !== crlf) fail('CRLF line endings were normalized', crlfServed.body);
+
+  // A paste of only whitespace/newlines is still content: presence is decided by
+  // the JSON field, so the empty-body check belongs to the FFI boundary.
+  const blank = '\n'.repeat(400) + '   ';
+  const blankUpload = await post('/api/sessions/' + sessionId + '/attachments', {
+    kind: 'text',
+    name: 'pasted-blank.txt',
+    content: blank,
+  });
+  if (blankUpload.status !== 201) fail('a whitespace-only paste was rejected as empty', blankUpload);
+  if (blankUpload.body.size !== Buffer.byteLength(blank, 'utf8')) fail('blank paste size is wrong', blankUpload.body);
+  const blankServed = await j('/api/sessions/' + sessionId + '/attachments/' + blankUpload.body.id + '/text');
+  if (blankServed.body !== blank) fail('blank paste was trimmed', JSON.stringify(blankServed.body));
+
+  // The same body may arrive base64-encoded; the stored bytes must match.
+  const encoded = await post('/api/sessions/' + sessionId + '/attachments', {
+    kind: 'text',
+    name: 'pasted-encoded.txt',
+    data_url: 'data:text/plain;base64,' + Buffer.from(crlf, 'utf8').toString('base64'),
+  });
+  if (encoded.status !== 201) fail('data_url text upload failed', encoded);
+  const encodedServed = await j('/api/sessions/' + sessionId + '/attachments/' + encoded.body.id + '/text');
+  if (encodedServed.body !== crlf) fail('data_url text body did not round-trip', encodedServed.body);
+
+  const emptyBody = await post('/api/sessions/' + sessionId + '/attachments', {
+    kind: 'text',
+    name: 'pasted-empty.txt',
+    content: '',
+  });
+  if (emptyBody.status !== 400) fail('an explicit empty body was accepted', emptyBody);
 
   const nul = await post('/api/sessions/' + sessionId + '/attachments', {
     kind: 'text',
@@ -292,14 +369,47 @@ try {
   const forkedBody = await j('/api/sessions/' + fork.body.session.id + '/attachments/' + forkedAttachment.id + '/text');
   if (forkedBody.body !== LONG_TEXT) fail('forked text is not independent', forkedBody.body?.length);
 
+  // A fresh ACP session (no watermark, as after a fork) replays the history
+  // prefix: text attachments of earlier turns must travel with their messages.
+  // Forking the last attached message keeps both the small and the long paste in
+  // the inherited chain.
+  const lastAttached = (history.body.messages || [])
+    .filter((message) => message.author === 'user' && (message.attachments || []).length > 0)
+    .pop();
+  if (!lastAttached) fail('no attached user message to fork for the re-sync check', history.body);
+  const resyncFork = await post('/api/sessions/' + sessionId + '/fork', { message_id: lastAttached.id });
+  if (resyncFork.status !== 201) fail('fork for the ACP re-sync failed', resyncFork);
+  await patch('/api/sessions/' + resyncFork.body.session.id, { provider: 'agy-acp', model: 'test-model' });
+  const resyncTurn = await post('/api/sessions/' + resyncFork.body.session.id + '/messages', {
+    content: 'resync after fork',
+  });
+  if (resyncTurn.status !== 201) fail('ACP turn after fork failed', resyncTurn);
+  const resyncPrompt = acpPrompts().find((entry) => entry.prompt.includes('resync after fork'));
+  if (!resyncPrompt) fail('the ACP re-sync prompt was not recorded', acpPrompts());
+  if (!/Активный контекст Cathedral/.test(resyncPrompt.prompt)) {
+    fail('the fork did not open a fresh ACP session with context', resyncPrompt.prompt.slice(0, 300));
+  }
+  if (!resyncPrompt.prompt.includes('<attachment name="pasted-2.txt"') ||
+      !resyncPrompt.prompt.includes('line one\r\nline two')) {
+    fail('the history prefix dropped a text attachment of an earlier turn', resyncPrompt.prompt.slice(-400));
+  }
+  if (!resyncPrompt.prompt.includes('FIRST-PASTE-LINE')) {
+    fail('the history prefix dropped the long paste instead of bounding it', resyncPrompt.prompt.slice(-400));
+  }
+  if (!/…\[вложение усечено: 6000 из \d+ символов\]/.test(resyncPrompt.prompt)) {
+    fail('a bounded history attachment must carry an explicit truncation marker', resyncPrompt.prompt.slice(-400));
+  }
+
   /* ---------- removal ---------- */
 
   const removed = await j('/api/sessions/' + sessionId + '/attachments/' + attachment.id, { method: 'DELETE' });
   if (removed.status !== 200) fail('text attachment delete failed', removed);
   if (fs.existsSync(stored)) fail('deleted text attachment left its bytes behind', stored);
 
+  await verifyTokenEstimate();
+
   console.log(
-    'Text attachments ok: upload metadata (kind, line count), UTF-8/CRLF preserved, NUL and 2 MiB rejected, session-scoped, OpenAI block untruncated, retry reuses the id, ACP text block, fork copies the file, delete cleans up',
+    'Text attachments ok: upload metadata (kind, line count), UTF-8/CRLF preserved, whitespace-only accepted, NUL and 2 MiB rejected, session-scoped, OpenAI block untruncated, retry reuses the id, ACP text block, ACP re-sync replays attachments, daemon tokens measured in bytes, fork copies the file, delete cleans up',
   );
   cleanup();
   process.exit(0);
