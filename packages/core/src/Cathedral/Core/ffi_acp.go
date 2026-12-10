@@ -210,6 +210,7 @@ func rpcIDMatches(id any, want int) bool {
 type agyACPSession struct {
 	mu              sync.Mutex
 	provider        string
+	workspaceDir    string
 	cmd             *exec.Cmd
 	stdin           io.WriteCloser
 	stderr          *boundedBuffer
@@ -597,8 +598,9 @@ func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessio
 	}
 
 	s := &agyACPSession{
-		provider: provider,
-		cmd:      cmd,
+		provider:     provider,
+		workspaceDir: workspaceDir,
+		cmd:          cmd,
 		stdin:    stdin,
 		stderr:   stderrBuf,
 		msgCh:    make(chan agyRPCMessage, 128),
@@ -835,13 +837,14 @@ func (d *cathedralDaemon) broadcastModelLimit(sessionID, provider, model string,
 }
 
 func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, sessionID string, forceNew bool) (*agyACPSession, error) {
+	workspaceDir := d.workspaceForSession(sessionID)
 	d.acpMu.Lock()
 	if existing, ok := d.acpSessions[sessionID]; ok {
-		if !forceNew && existing.provider == provider && existing.isAlive() {
+		if !forceNew && existing.provider == provider && existing.workspaceDir == workspaceDir && existing.isAlive() {
 			d.acpMu.Unlock()
 			return existing, nil
 		}
-		if existing.provider != provider {
+		if existing.provider != provider || existing.workspaceDir != workspaceDir {
 			forceNew = true
 		}
 		delete(d.acpSessions, sessionID)
@@ -855,7 +858,7 @@ func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, s
 	} else {
 		_ = d.store.resetSessionACP(sessionID)
 	}
-	s, err := startACPSession(ctx, provider, d.workspaceDir, savedACPID)
+	s, err := startACPSession(ctx, provider, workspaceDir, savedACPID)
 	if err != nil {
 		return nil, err
 	}
@@ -865,7 +868,7 @@ func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, s
 	}
 
 	d.acpMu.Lock()
-	if existing, ok := d.acpSessions[sessionID]; ok && existing.provider == provider && existing.isAlive() {
+	if existing, ok := d.acpSessions[sessionID]; ok && existing.provider == provider && existing.workspaceDir == workspaceDir && existing.isAlive() {
 		d.acpMu.Unlock()
 		s.close()
 		return existing, nil
@@ -2090,7 +2093,7 @@ func (d *cathedralDaemon) streamACP(
 			return acpStreamResult{}, err
 		}
 	} else {
-		s, err = startACPSession(ctx, provider, d.workspaceDir, "")
+		s, err = startACPSession(ctx, provider, d.workspaceForSession(sessionID), "")
 		if err != nil {
 			return acpStreamResult{}, err
 		}

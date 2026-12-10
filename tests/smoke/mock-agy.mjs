@@ -11,6 +11,7 @@ const usesConfigModel = agentName === 'codex-acp' || agentName === 'opencode';
 const logPath = process.env.MOCK_ACP_LOG || '';
 let counter = 0;
 let currentSession = '';
+let sessionCwd = '';
 let currentModel = usesConfigModel ? `${agentName}-default` : 'test-model';
 let currentThought = 'high';
 
@@ -48,6 +49,8 @@ function logPrompt(blocks) {
     JSON.stringify({
       agent: agentName,
       pid: process.pid,
+      cwd: process.cwd(),
+      sessionCwd,
       sessionId: currentSession,
       model: currentModel,
       thought: currentThought,
@@ -76,6 +79,7 @@ for await (const raw of rl) {
     });
   } else if (method === 'session/new') {
     currentSession = `${agentName}-${process.pid}-${++counter}`;
+    sessionCwd = msg.params?.cwd || '';
     currentModel = usesConfigModel ? `${agentName}-default` : 'test-model';
     if (usesConfigModel) {
       respond(msg.id, {

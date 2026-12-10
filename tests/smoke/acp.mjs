@@ -257,6 +257,18 @@ try {
   const pCx = prompts().find((p) => p.prompt.includes('codex acp message'));
   expect(pCx && pCx.agent === 'codex-acp' && pCx.model === 'codex-acp-pro', 'codex-acp switched model via configOptions', pCx);
 
+  // A session bound to a project directory spawns its ACP provider in that
+  // directory (both process cwd and session/new cwd), not the daemon launch pwd.
+  const projectDir = path.join(dir, 'project-a');
+  fs.mkdirSync(projectDir, { recursive: true });
+  const projSess = await post('/api/sessions', { title: 'Project ACP', workspace: projectDir });
+  expect(projSess.status === 201, 'create project ACP session', projSess);
+  const projTurn = await post('/api/sessions/' + projSess.body.id + '/messages', { content: 'project dir acp message' });
+  expect(projTurn.status === 201 && projTurn.body.assistant_message.content.includes('ACP response'), 'project ACP turn', projTurn);
+  const pProj = prompts().find((p) => p.prompt.includes('project dir acp message'));
+  expect(pProj && pProj.cwd === fs.realpathSync(projectDir), 'ACP process spawned in project dir', pProj);
+  expect(pProj && pProj.sessionCwd === projectDir, 'ACP session/new received project dir cwd', pProj);
+
   console.log('ACP switching ok: agy-acp, codex-acp, opencode-acp, configOptions models, delta on return, compaction, and forks');
 } finally {
   child.kill('SIGTERM');
