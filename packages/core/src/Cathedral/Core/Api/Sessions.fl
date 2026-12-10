@@ -22,8 +22,13 @@ import Cathedral.Core.SessionTree as SessionTree
 type alias SessionsBody = { sessions : List Ffi.SessionData }
   deriving Schema
 
-type alias MessagesBody = { messages : List Ffi.MessageData }
-  deriving Schema
+/// `active_turn` carries the live streaming draft when a turn is running,
+/// so a reopened or reconnected chat re-attaches to it instead of waiting
+/// for `turn_done`; `None` once the turn has settled into `messages`.
+type alias MessagesBody = {
+  messages : List Ffi.MessageData
+  active_turn : Option Ffi.MessageData
+} deriving Schema
 
 type alias CreateRequest = { title : Option String; workspace : Option String }
   deriving Schema
@@ -309,6 +314,10 @@ let handle_by_id daemon request session_id =
 messages_body :
   Ffi.Daemon -> Contract.HttpRequest -> Ffi.SessionData ->{} Option Contract.HttpResponse
 let messages_body daemon request session =
+  // A streaming draft with no live turn behind it is an orphan: settle it
+  // (interrupted, or deleted when empty) before listing, so it rejoins the
+  // visible history instead of staying hidden forever.
+  let _ = Ffi.repair_orphan_streaming daemon session.id
   match Ffi.session_messages daemon session.id with
   | Err message -> Http.error_response 500 message
   | Ok all ->
@@ -318,7 +327,8 @@ let messages_body daemon request session =
         SessionTree.visible_messages all
       else
         SessionTree.active_branch_with_errors all session.active_head_id
-    Http.json_response 200 MessagesBody.schema ({ messages = messages })
+    let active_turn = Ffi.active_turn_message daemon session.id
+    Http.json_response 200 MessagesBody.schema ({ messages = messages; active_turn = active_turn })
 
 handle_messages :
   Ffi.Daemon ->

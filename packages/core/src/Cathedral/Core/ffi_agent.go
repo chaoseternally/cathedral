@@ -281,10 +281,10 @@ func ffiBeginTurn(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal flickrt.Va
 	return flickrt.Unit
 }
 
-func ffiEndTurn(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	sessionID := flickrt.AsString(sessionVal)
-	messageID := flickrt.AsString(messageVal)
+// endTurnByID unregisters the turn that produced messageID and closes its
+// done channel exactly once; later calls for the same turn are no-ops, so
+// finish_turn and the detached-turn supervisor may both run it.
+func (d *cathedralDaemon) endTurnByID(sessionID, messageID string) {
 	d.turnsMu.Lock()
 	turn := d.activeTurnsByID[messageID]
 	if turn != nil {
@@ -298,6 +298,163 @@ func ffiEndTurn(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal flickrt.Valu
 		turn.cancel()
 		close(turn.done)
 	}
+}
+
+func ffiEndTurn(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal flickrt.Value) flickrt.Value {
+	takeDaemon(daemonVal).endTurnByID(flickrt.AsString(sessionVal), flickrt.AsString(messageVal))
+	return flickrt.Unit
+}
+
+// settleFailedTurn is the supervisor's guarantee for a detached turn that
+// ended without finish_turn (panic, defect, or interruption by a closing
+// daemon scope): the turn is unregistered so `done` closes for any waiter,
+// and a still-streaming draft is settled as interrupted instead of being
+// left behind forever. A row finish_turn already settled is untouched.
+func (d *cathedralDaemon) settleFailedTurn(sessionID, assistantID string) {
+	d.endTurnByID(sessionID, assistantID)
+	if d.store != nil {
+		_ = d.store.recoverStreamingMessage(assistantID)
+	}
+}
+
+// ffiSpawnDetachedTurn runs the Flick turn callback as a child of the
+// daemon-lived server scope (the owner evidence the request fiber carries
+// from `HttpServer.serve`), never of the request fiber: cancelling the HTTP
+// request cannot interrupt it, while a closing server scope still does, and
+// then the supervisor settles the turn. Without such an owner (direct calls
+// in tests) it falls back to running inline in the caller's fiber. Returns
+// whether the turn was detached.
+func ffiSpawnDetachedTurn(fb *flickrt.Fiber, daemonVal, sessionVal, messageVal, callbackVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	sessionID := flickrt.AsString(sessionVal)
+	assistantID := flickrt.AsString(messageVal)
+	task := flickrt.Eff(func(child *flickrt.Fiber) flickrt.Value {
+		applied := flickrt.Apply2(child, callbackVal, sessionID, assistantID)
+		if _, isTask := applied.(flickrt.Eff); isTask {
+			return flickrt.Run(child, applied)
+		}
+		return applied
+	})
+	detached := false
+	func() {
+		defer func() { _ = recover() }()
+		owner := flickrt.ReadOwnerEvidence(fb)
+		if _, noOwner := owner.(flickrt.UnitType); noOwner {
+			return
+		}
+		supervisor := flickrt.Fn(func(_ *flickrt.Fiber, _ flickrt.Value) flickrt.Value {
+			d.settleFailedTurn(sessionID, assistantID)
+			return flickrt.Unit
+		})
+		_ = flickrt.FiberSpawn(fb, owner, supervisor, task)
+		detached = true
+	}()
+	if detached {
+		return true
+	}
+	_ = flickrt.Run(fb, task)
+	return false
+}
+
+// waitTurnSlice waits up to ms milliseconds for the turn producing
+// assistantID to end and reports whether it has; a turn that is not
+// registered (already ended, or never began) counts as done.
+func (d *cathedralDaemon) waitTurnSlice(assistantID string, ms int) bool {
+	if ms <= 0 {
+		ms = 250
+	}
+	d.turnsMu.Lock()
+	turn := d.activeTurnsByID[assistantID]
+	d.turnsMu.Unlock()
+	if turn == nil {
+		return true
+	}
+	select {
+	case <-turn.done:
+		return true
+	case <-time.After(time.Duration(ms) * time.Millisecond):
+		return false
+	}
+}
+
+// ffiWaitTurnSlice waits up to ms milliseconds for the turn producing
+// assistantID to end and reports whether it has. The Flick caller loops on
+// it, so an interrupted request fiber notices at the next slice boundary
+// while the detached turn itself keeps running.
+func ffiWaitTurnSlice(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal, msVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	_ = flickrt.AsString(sessionVal)
+	return d.waitTurnSlice(flickrt.AsString(messageVal), int(flickrt.AsInt(msVal)))
+}
+
+// activeTurnMessage returns the session's live streaming draft, when the
+// active turn's row is still streaming.
+func (d *cathedralDaemon) activeTurnMessage(sessionID string) (messageRecord, bool) {
+	d.turnsMu.Lock()
+	turn := d.activeTurns[sessionID]
+	d.turnsMu.Unlock()
+	if turn == nil || d.store == nil {
+		return messageRecord{}, false
+	}
+	rec, ok, err := d.store.getMessage(turn.id)
+	if err != nil || !ok || normalizeMessageStatus(rec.Status) != "streaming" {
+		return messageRecord{}, false
+	}
+	return rec, true
+}
+
+// ffiActiveTurnMessage returns the live streaming draft of the session's
+// active turn, or None when no turn is running or its draft has settled.
+func ffiActiveTurnMessage(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value) flickrt.Value {
+	rec, ok := takeDaemon(daemonVal).activeTurnMessage(flickrt.AsString(sessionVal))
+	if !ok {
+		return flickrt.None
+	}
+	return flickrt.Some(messageValue(rec))
+}
+
+// repairOrphanStreaming settles streaming drafts of the session whose turn
+// is no longer live (the detached runner died without its supervisor
+// running, or an older bug orphaned the row) with the same rules as crash
+// recovery, so a draft can never stay invisible-but-streaming forever. A
+// live turn's draft is never touched.
+func (d *cathedralDaemon) repairOrphanStreaming(sessionID string) {
+	if d.store == nil {
+		return
+	}
+	d.turnsMu.Lock()
+	liveID := ""
+	if turn := d.activeTurns[sessionID]; turn != nil {
+		liveID = turn.id
+	}
+	d.turnsMu.Unlock()
+	msgs, err := d.store.listMessages(sessionID)
+	if err != nil {
+		return
+	}
+	for _, m := range msgs {
+		if normalizeMessageStatus(m.Status) == "streaming" && m.ID != liveID {
+			_ = d.store.recoverStreamingMessage(m.ID)
+		}
+	}
+}
+
+func ffiRepairOrphanStreaming(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value) flickrt.Value {
+	takeDaemon(daemonVal).repairOrphanStreaming(flickrt.AsString(sessionVal))
+	return flickrt.Unit
+}
+
+// ffiArmTurnCancelFinalizer registers graceful-shutdown cancellation of every
+// active turn on the caller's (the server scope's) owner: when that scope
+// closes, detached turns are cancelled through their Go contexts and given a
+// short window to flush their final checkpoint before the store closes.
+func ffiArmTurnCancelFinalizer(fb *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	finalizer := flickrt.Eff(func(_ *flickrt.Fiber) flickrt.Value {
+		d.cancelAllActiveTurns(2 * time.Second)
+		return flickrt.Unit
+	})
+	flickrt.AddFinalizer(fb, finalizer)
 	return flickrt.Unit
 }
 

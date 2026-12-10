@@ -231,7 +231,20 @@ export function createWorkspace() {
     refreshSessionContext: sessions.refreshSessionContext,
     contextBySession: sessions.contextBySession,
     onPluginEvent: (event) => pluginEventSink?.(event),
-    onConnected: () => sendWorkspaceWatch(),
+    onConnected: () => {
+      sendWorkspaceWatch();
+      // Turns run detached on the daemon, so a reconnect must re-attach
+      // every open chat to its active turn (or notice it already settled).
+      const seen = new Set<string>();
+      for (const leaf of collectLeaves(layout.layoutRoot.value)) {
+        for (const tab of leaf.tabs) {
+          if (tab.kind === 'chat' && tab.sessionId && !seen.has(tab.sessionId)) {
+            seen.add(tab.sessionId);
+            void sessions.syncSessionMessages(tab.sessionId).catch(() => {});
+          }
+        }
+      }
+    },
     onWorkspaceChanged: handleWorkspaceChanged,
     onTurnDone: () => refreshAllOpenWorkspaceSilent(true),
   });
@@ -242,6 +255,7 @@ export function createWorkspace() {
   }
 
   sessions.bindFlushDeltas(feed.flushStreams);
+  sessions.bindStreamControls(feed.bindStreamTurn, feed.clearStreamBuffer);
 
   const defaultChatSessionId = computed(() => {
     const pane = findLeaf(layout.layoutRoot.value, layout.activePaneId.value);

@@ -19,6 +19,20 @@ import (
 	"time"
 )
 
+// ffiPercentDecode unescapes one URL path segment string (`%XX`, UTF-8
+// aware); malformed escapes or a bare `+` keep their literal meaning
+// (`+` is data in a path, not a space). The raw request URI reaches Flick
+// still escaped, so route ids like `proj:block-env` (%3A) must be decoded
+// before prefix checks and lookups see them.
+func ffiPercentDecode(_ *flickrt.Fiber, valueVal flickrt.Value) flickrt.Value {
+	raw := flickrt.AsString(valueVal)
+	decoded, err := url.PathUnescape(raw)
+	if err != nil {
+		return raw
+	}
+	return decoded
+}
+
 // ffiUserHome is the OS home used to compose resource roots; ffiAppHome adds
 // the `.cathedral` segment and creates it.
 func ffiUserHome(_ *flickrt.Fiber, _ flickrt.Value) flickrt.Value {

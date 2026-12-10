@@ -40,12 +40,23 @@ import Cathedral.Core.Roles as Roles
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Db as Db
 
+/// Percent-decodes each path segment (see `handle_http`).
+decode_segments : List String ->{} List String
+let rec decode_segments parts =
+  match parts with
+  | [] -> []
+  | [head, ...tail] -> List.append [Ffi.percent_decode head] (decode_segments tail)
+
 handle_http :
   Ffi.Daemon ->
   Contract.HttpRequest ->{Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore}
   Option Contract.HttpResponse
 let handle_http daemon request =
-  match String.split "/" request.path with
+  // Decode per segment, after splitting: `%2F` inside an id stays data
+  // (a skill named `../secrets` reaches validation as one segment and is
+  // refused there), while `%3A` in a hook id reaches the `proj:` guard.
+  let segments = decode_segments (String.split "/" request.path)
+  match segments with
   | ["", "api", "sessions"] -> SessionsApi.handle_collection daemon request
   | ["", "api", "sessions", ""] -> Http.error_response 404 "not found"
   | ["", "api", "sessions", session_id] -> SessionsApi.handle_by_id daemon request session_id

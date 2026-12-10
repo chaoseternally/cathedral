@@ -77,6 +77,9 @@ node tests/smoke/context-forecast.mjs "$BIN"
 echo "Verifying chat model selection, thinking and context forecast..."
 node tests/smoke/chat-model.mjs "$HOST" "$BIN"
 
+echo "Verifying detached turn execution (async 202, active_turn hydration, abort survival)..."
+node tests/smoke/detached-turn.mjs "$HOST"
+
 echo "Verifying ACP context switching, compaction and forks..."
 node tests/smoke/acp.mjs "$BIN"
 

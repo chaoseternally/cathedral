@@ -36,6 +36,16 @@ type alias TurnBody = {
   cancelled : Bool
 } deriving Schema
 
+/// The `202 Accepted` answer of an async turn: the user message is already
+/// persisted and the assistant draft is streaming in the background; the
+/// WebSocket `turn_done` event (or a later `GET .../messages`) carries the
+/// settled reply.
+type alias AcceptedBody = {
+  user_message : Ffi.MessageData
+  assistant_id : String
+  status : String
+} deriving Schema
+
 type alias AbortedBody = { session_id : String; cancelled : Bool }
   deriving Schema
 
@@ -58,6 +68,10 @@ type alias TurnRequest = {
   /// `@` references of this turn; each is resolved once against the session
   /// workspace and snapshotted on the same user message.
   references : Option (List Contract.ContextRefInput)
+  /// Detach the turn from this HTTP request: answer `202` once the draft is
+  /// streaming and let the turn finish in the background. Absent/false keeps
+  /// the synchronous wait-and-answer behaviour for API clients.
+  async_turn : Option Bool
 } deriving Schema
 
 ref_input_json : PureCodec Json Contract.ContextRefInput
@@ -75,6 +89,7 @@ let turn_request_json =
       attachment_ids = optional_field "attachment_ids" (Codec.list String.json)
       skills = optional_field "skills" (Codec.list String.json)
       references = optional_field "references" (Codec.list ref_input_json)
+      async_turn = optional_field "async" Codec.bool
     })
 
 unique_ids : List String -> List String
@@ -191,6 +206,10 @@ type alias StartInput = {
   attachments : List Contract.Attachment
   skills : List Contract.SkillSnapshot
   references : List Contract.ReferenceSnapshot
+  /// Answer `202` right after the draft starts and run the turn detached
+  /// from this request; otherwise wait for the detached turn and answer
+  /// with the settled reply, exactly as the synchronous API always did.
+  async_turn : Bool
 }
 
 snapshot_of : PrepInput -> String ->{} Result String Context.ContextSnapshot
@@ -690,6 +709,81 @@ let start_draft env assistant_id user =
       })
   ()
 
+/// Polls the detached turn's completion slice until `finish_turn` (or the
+/// supervisor settling a failed child) closes it. Each slice is a foreign
+/// call, so a request fiber interrupted by a lost connection notices at the
+/// boundary and abandons the wait — the background turn keeps running.
+wait_turn_done : Ffi.Daemon -> String -> String ->{} Unit
+let rec wait_turn_done daemon session_id assistant_id =
+  if Ffi.wait_turn_slice daemon session_id assistant_id 250 then
+    ()
+  else
+    wait_turn_done daemon session_id assistant_id
+
+/// The synchronous `201` answer built from the settled row the detached
+/// turn persisted, so sync and async runs produce identical replies.
+final_turn_response : TurnEnv -> Ffi.MessageData -> String ->{} Option Contract.HttpResponse
+let final_turn_response env user assistant_id =
+  match Ffi.session_messages env.daemon env.session.id with
+  | Err message -> Http.error_response 500 message
+  | Ok all ->
+    match List.find (_.id == assistant_id) all with
+    | None -> Http.error_response 500 "assistant message missing"
+    | Some assistant ->
+      Http.json_response
+        201
+        TurnBody.schema
+        ({
+          user_message = user
+          assistant_message = assistant
+          cancelled = assistant.status == "cancelled"
+        })
+
+/// Starts the prepared turn detached from the HTTP request and answers:
+/// `202` immediately for async callers, or waits for the background turn
+/// and answers `201` with the settled reply for synchronous ones. The
+/// user message and the streaming draft are already persisted by the
+/// caller, so either answer leaves a consistent history behind.
+launch_turn :
+  StartInput ->
+  Ffi.MessageData ->
+  List Ffi.MessageData ->
+  String ->{Db.Db, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  Option Contract.HttpResponse
+let launch_turn input stored history assistant_id =
+  let run_input = {
+    env = input.env
+    assistant_id = assistant_id
+    thinking = input.thinking
+    system_prompt = input.system_prompt
+    snapshot = input.snapshot
+    content = input.content
+    user = stored
+    history = history
+  }
+  // The turn runs detached from this HTTP request: losing the connection
+  // (tab closed, reload, drop) can no longer interrupt it mid-flight or
+  // strand the streaming draft. `finish_turn` inside `run_turn` persists
+  // and broadcasts the settled reply; the supervisor in the Go spawn
+  // settles the row if the child dies first.
+  let _detached =
+    Ffi.spawn_detached_turn
+      input.env.daemon
+      input.env.session.id
+      assistant_id
+      (fun _session_id _assistant_id ->
+        let _response = run_turn run_input
+        ()
+      )
+  if input.async_turn then
+    Http.json_response
+      202
+      AcceptedBody.schema
+      ({ user_message = stored; assistant_id = assistant_id; status = "streaming" })
+  else
+    let _ = wait_turn_done input.env.daemon input.env.session.id assistant_id
+    final_turn_response input.env stored assistant_id
+
 insert_and_run :
   StartInput ->{Db.Db, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Contract.HttpResponse
@@ -728,17 +822,7 @@ let insert_and_run input =
       let _ = Ffi.begin_turn input.env.daemon input.env.session.id assistant_id
       let _ = start_draft input.env assistant_id stored
       let _ = Ffi.schedule_subagent_delivery input.env.daemon input.env.session.id
-      run_turn
-        ({
-          env = input.env
-          assistant_id = assistant_id
-          thinking = input.thinking
-          system_prompt = input.system_prompt
-          snapshot = input.snapshot
-          content = input.content
-          user = stored
-          history = history
-        })
+      launch_turn input stored history assistant_id
 
 type alias StartPayload = {
   content : String
@@ -747,6 +831,7 @@ type alias StartPayload = {
   attachments : List Contract.Attachment
   skills : List Contract.SkillSnapshot
   references : List Contract.ReferenceSnapshot
+  async_turn : Bool
 }
 
 /// The uploaded text attachments of the pending turn in the shape the
@@ -808,6 +893,7 @@ let continue_start daemon session info payload =
         attachments = payload.attachments
         skills = payload.skills
         references = payload.references
+        async_turn = payload.async_turn
       })
 
 /// Everything one turn carries besides the session and the model: the user
@@ -819,6 +905,7 @@ type alias StartRef = {
   attachments : List Contract.Attachment
   skills : List Contract.SkillSnapshot
   references : List Contract.ReferenceSnapshot
+  async_turn : Bool
 }
 
 start :
@@ -864,6 +951,7 @@ let start daemon session info ref =
       attachments = ref.attachments
       skills = ref.skills
       references = ref.references
+      async_turn = ref.async_turn
     }
 
 start_loaded :
@@ -891,6 +979,7 @@ let start_loaded daemon session_id ref inputs =
         attachments = ref.attachments
         skills = ref.skills
         references = references
+        async_turn = ref.async_turn
       }
 
 /// Resolves the turn's attachments, skills and `@` references, then starts it.
@@ -927,6 +1016,7 @@ let send_turn daemon session_id body =
             attachments = attachments
             skills = skills
             references = []
+            async_turn = Option.with_default false body.async_turn
           })
           reference_inputs
 
@@ -940,7 +1030,14 @@ let handle daemon request session_id =
   | "POST" ->
     match Http.decode_codec turn_request_json request.body with
     | None -> Http.error_response 400 "content is required"
-    | Some body -> send_turn daemon session_id body
+    | Some body ->
+      let query_async = Http.query_param "async" request
+      let body =
+        if query_async == "1" || query_async == "true" then
+          ({ ...body; async_turn = Some true })
+        else
+          body
+      send_turn daemon session_id body
   | _ -> Http.method_not_allowed
 
 with_session :

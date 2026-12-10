@@ -43,6 +43,11 @@ serve :
 let serve daemon static_dir port =
   let handler = HttpTransport.handler daemon static_dir
   scope {
+    // Detached turns are children of this scope: when it closes, cancel
+    // them through their Go contexts and let their final checkpoint flush
+    // before the store closes (the post-serve cancel in `main` is a
+    // backstop for anything still registered by then).
+    let _ = Ffi.arm_turn_cancel_finalizer daemon
     let options : HttpServer.ServeOptions = {
       host = "127.0.0.1"
       port = port

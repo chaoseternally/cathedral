@@ -110,7 +110,7 @@ export const api = {
   deleteSession: (id: string) =>
     jsonFetch<{ deleted: string }>(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   listMessages: (sessionId: string, all = false) =>
-    jsonFetch<{ messages: MessageNode[] }>(
+    jsonFetch<{ messages: MessageNode[]; active_turn?: MessageNode | null }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/messages${all ? '?all=1' : ''}`,
     ),
   sendMessage: (
@@ -123,7 +123,12 @@ export const api = {
     skills: readonly string[] = [],
     references: readonly ContextRefPayload[] = [],
   ) =>
-    jsonFetch<{ user_message: MessageNode; assistant_message: MessageNode; cancelled?: boolean }>(
+    // `async: true` detaches the turn from this request: the daemon
+    // answers 202 as soon as the streaming draft exists and finishes the
+    // turn in the background, so closing the tab or losing the connection
+    // can no longer kill the run. A synchronous fallback daemon answers
+    // 201 with the settled reply instead; both shapes are accepted.
+    jsonFetch<SendMessageResponse>(
       `/api/sessions/${encodeURIComponent(sessionId)}/messages`,
       {
         method: 'POST',
@@ -131,6 +136,7 @@ export const api = {
           content,
           model,
           provider,
+          async: true,
           parent_id: parentId,
           ...(attachmentIds.length ? { attachment_ids: [...attachmentIds] } : {}),
           // Skills are resolved by the daemon before the turn starts; the UI
@@ -377,6 +383,19 @@ export const api = {
     if (!res.ok && res.status !== 404) throw new Error(`${res.status} ${await res.text()}`);
   },
 };
+
+/**
+ * `202 Accepted` carries `user_message` + `assistant_id` + `status` while
+ * the turn streams detached; a synchronous `201` carries the settled
+ * `assistant_message` instead.
+ */
+export interface SendMessageResponse {
+  user_message: MessageNode;
+  assistant_message?: MessageNode;
+  assistant_id?: string;
+  status?: string;
+  cancelled?: boolean;
+}
 
 /** `/api/plugins`: discovery plus enabled override conflicts when the daemon reports them. */
 export interface PluginListResponse {

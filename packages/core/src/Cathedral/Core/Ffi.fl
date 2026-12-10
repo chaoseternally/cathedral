@@ -25,6 +25,12 @@ foreign effect user_home from "./ffi_misc.go" "ffiUserHome"
 resolve_home_path : String ->{} String
 foreign effect resolve_home_path from "./ffi_misc.go" "ffiResolveHomePath"
 
+/// Percent-decodes a URL path (`%3A` → `:`); malformed escapes pass through
+/// unchanged. The transport applies it to the request path so route ids
+/// arrive decoded.
+percent_decode : String ->{} String
+foreign effect percent_decode from "./ffi_misc.go" "ffiPercentDecode"
+
 /// Warns when the old working-directory database still exists; it never moves
 /// or deletes it. Startup calls this only when `CATHEDRAL_DB` is unset.
 warn_legacy_db : Unit ->{} Unit
@@ -562,6 +568,35 @@ foreign effect turn_cancelled from "./ffi_agent.go" "ffiTurnCancelled"
 /// a steering message, not by the stop button.
 turn_steered : Daemon -> String ->{} Bool
 foreign effect turn_steered from "./ffi_agent.go" "ffiTurnSteered"
+
+/// Runs the turn callback (session id, assistant id) as a child of the
+/// daemon-lived server scope instead of the calling request fiber, so a
+/// cancelled HTTP request can never interrupt the turn; the supervisor
+/// settles the draft if the child ends without `finish_turn`. Returns
+/// whether the turn was detached (false means it ran inline to completion).
+spawn_detached_turn :
+  (forall r. Daemon -> String -> String -> (String -> String ->{r} Unit) ->{r} Bool)
+foreign effect spawn_detached_turn from "./ffi_agent.go" "ffiSpawnDetachedTurn"
+
+/// Waits up to the given milliseconds for the turn producing the assistant
+/// message to end; the caller loops on it.
+wait_turn_slice : Daemon -> String -> String -> Int ->{} Bool
+foreign effect wait_turn_slice from "./ffi_agent.go" "ffiWaitTurnSlice"
+
+/// The live streaming draft of the session's active turn, for re-attaching
+/// a reopened chat; `None` when no turn is running.
+active_turn_message : Daemon -> String ->{} Option MessageData
+foreign effect active_turn_message from "./ffi_agent.go" "ffiActiveTurnMessage"
+
+/// Settles a streaming draft whose turn is no longer live, with the same
+/// rules as crash recovery; a live turn's draft is never touched.
+repair_orphan_streaming : Daemon -> String ->{} Unit
+foreign effect repair_orphan_streaming from "./ffi_agent.go" "ffiRepairOrphanStreaming"
+
+/// Registers graceful-shutdown cancellation of every active turn on the
+/// calling scope's owner (the server scope, before the server starts).
+arm_turn_cancel_finalizer : Daemon ->{} Unit
+foreign effect arm_turn_cancel_finalizer from "./ffi_agent.go" "ffiArmTurnCancelFinalizer"
 
 llm_step :
   Daemon ->

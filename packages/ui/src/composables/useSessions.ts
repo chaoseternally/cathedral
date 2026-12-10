@@ -1,4 +1,5 @@
 import { computed, ref, shallowRef } from 'vue';
+import { emptyStream, hydratedStream } from '../activeTurn';
 import { prepareUpload } from '../attachments';
 import {
   failApprovalSubmission,
@@ -40,9 +41,7 @@ export interface SessionsDeps {
 }
 
 /** Immutable stream/turn state keyed by session; replaced wholesale on change. */
-export function emptyStream(): StreamState {
-  return { active: false, model: '', thinking: '', content: '', tools: [], parts: [] };
-}
+export { emptyStream };
 
 export function useSessions(deps: SessionsDeps) {
   const sessions = shallowRef<Session[]>([]);
@@ -91,6 +90,20 @@ export function useSessions(deps: SessionsDeps) {
     flushLiveDeltas = flush;
   }
 
+  // Live-feed stream controls, wired by createWorkspace once the feed
+  // exists: hydration drops the feed's buffered deltas and binds the
+  // bubble to the detached turn id it resumes.
+  let bindStreamTurn: (sessionId: string, messageId: string) => void = () => {};
+  let clearStreamBuffer: (sessionId: string) => void = () => {};
+
+  function bindStreamControls(
+    bind: (sessionId: string, messageId: string) => void,
+    clear: (sessionId: string) => void,
+  ) {
+    bindStreamTurn = bind;
+    clearStreamBuffer = clear;
+  }
+
   function setMessages(sessionId: string, messages: MessageNode[]) {
     messagesBySession.value = { ...messagesBySession.value, [sessionId]: messages };
   }
@@ -118,6 +131,33 @@ export function useSessions(deps: SessionsDeps) {
 
   function setStream(sessionId: string, state: StreamState) {
     streamingBySession.value = { ...streamingBySession.value, [sessionId]: state };
+  }
+
+  /**
+   * Re-attaches the live bubble to the daemon's active turn (or clears it
+   * when the turn settled while this client was away). Buffered deltas are
+   * dropped rather than flushed: the persisted draft already contains
+   * everything checkpointed, and replaying the buffer on top of it would
+   * duplicate text and tool calls.
+   */
+  function applyActiveTurn(sessionId: string, activeTurn: MessageNode | null | undefined) {
+    const current = streamingBySession.value[sessionId];
+    const next = hydratedStream(current, activeTurn ?? null, current?.started_at);
+    if (activeTurn) {
+      clearStreamBuffer(sessionId);
+      bindStreamTurn(sessionId, activeTurn.id);
+    } else if (current?.active) {
+      clearStreamBuffer(sessionId);
+    }
+    setStream(sessionId, next);
+  }
+
+  /** Reloads one chat from the daemon and re-attaches any detached turn. */
+  async function syncSessionMessages(sessionId: string) {
+    const res = await api.listMessages(sessionId);
+    setMessages(sessionId, res.messages);
+    applyActiveTurn(sessionId, res.active_turn ?? null);
+    await refreshSessionContext(sessionId);
   }
 
   function dropSessionData(sessionId: string) {
@@ -470,7 +510,7 @@ export function useSessions(deps: SessionsDeps) {
     });
 
     try {
-      await api.sendMessage(sessionId, text, model, provider, '', attachmentIds, skills, references);
+      const res = await api.sendMessage(sessionId, text, model, provider, '', attachmentIds, skills, references);
       flushLiveDeltas();
       // A newer send (the user steered) owns the message list now: reloading it
       // here would drop the optimistic bubble of a message the server has not
@@ -479,14 +519,64 @@ export function useSessions(deps: SessionsDeps) {
         await refreshSessionContext(sessionId);
         return true;
       }
-      setStream(sessionId, emptyStream());
-      const res = await api.listMessages(sessionId);
-      setMessages(sessionId, res.messages);
-      await refreshSessionContext(sessionId);
+      if (res.assistant_message) {
+        // Synchronous fallback (a daemon that ran the turn inline): the
+        // reply is already settled, so reload and clear the bubble.
+        setStream(sessionId, emptyStream());
+        const listed = await api.listMessages(sessionId);
+        setMessages(sessionId, listed.messages);
+        applyActiveTurn(sessionId, listed.active_turn ?? null);
+        await refreshSessionContext(sessionId);
+        return true;
+      }
+      // 202 Accepted: the turn keeps running detached on the daemon and the
+      // WebSocket `turn_done` finalizes the live bubble. Keep the stream
+      // active — resetting it here is what used to blank a running turn.
+      if (res.user_message) {
+        const current = messagesBySession.value[sessionId] || [];
+        if (!current.some((message) => message.id === res.user_message.id)) {
+          const userMessage = res.user_message;
+          setMessages(
+            sessionId,
+            current.map((message) => (message.id === tmpId ? userMessage : message)),
+          );
+        }
+      }
+      if (res.assistant_id) bindStreamTurn(sessionId, res.assistant_id);
+      if (!streamingBySession.value[sessionId]?.active) {
+        setStream(sessionId, {
+          active: true,
+          model,
+          thinking: '',
+          content: '',
+          tools: [],
+          parts: [],
+          started_at: Date.now(),
+        });
+      }
       return true;
     } catch (err) {
       flushLiveDeltas();
-      if (turnSeqBySession[sessionId] === seq) setStream(sessionId, emptyStream());
+      if (turnSeqBySession[sessionId] === seq) {
+        // The request may have failed after the daemon started the turn
+        // (connection lost mid-send): the detached turn is still running
+        // there, so re-read the authoritative state and re-attach instead
+        // of dropping the optimistic bubble and the live stream.
+        try {
+          const listed = await api.listMessages(sessionId);
+          const persisted = (listed.messages || []).some(
+            (message) => message.author === 'user' && message.content === text,
+          );
+          if (persisted) {
+            setMessages(sessionId, listed.messages);
+            applyActiveTurn(sessionId, listed.active_turn ?? null);
+            return true;
+          }
+        } catch {
+          // fall through to the refusal path below
+        }
+        setStream(sessionId, emptyStream());
+      }
       // Sending was refused before the backend persisted anything: drop the
       // optimistic bubble and keep the draft so the user can retry.
       setMessages(
@@ -550,9 +640,7 @@ export function useSessions(deps: SessionsDeps) {
     deps.openTab({ id: 'chat:' + session.id, kind: 'chat', title: session.title, sessionId: session.id });
     activeBranchSessionId.value = session.id;
     void refreshSubagentTasks(session.id);
-    const res = await api.listMessages(session.id);
-    setMessages(session.id, res.messages);
-    await refreshSessionContext(session.id);
+    await syncSessionMessages(session.id);
   }
 
   async function createNewChat() {
@@ -688,9 +776,7 @@ export function useSessions(deps: SessionsDeps) {
     const sessionId = activeBranchSessionId.value;
     await api.switchBranch(sessionId, headId);
     activeBranchHead.value = headId;
-    const res = await api.listMessages(sessionId);
-    setMessages(sessionId, res.messages);
-    await refreshSessionContext(sessionId);
+    await syncSessionMessages(sessionId);
   }
 
   async function refreshSubagentTasks(sessionId = '') {
@@ -764,6 +850,9 @@ export function useSessions(deps: SessionsDeps) {
     setMessages,
     applyServerMessage,
     setStream,
+    applyActiveTurn,
+    syncSessionMessages,
+    bindStreamControls,
     dropSessionData,
     refreshSessionContext,
     scheduleForecast,

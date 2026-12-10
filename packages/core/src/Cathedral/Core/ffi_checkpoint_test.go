@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The checkpoint/recovery tests run against a real SQLite file with the same
@@ -346,5 +348,152 @@ func TestMessageStatusDefaultsToDone(t *testing.T) {
 	}
 	if got, _ := findMessage(t, store, "msg_old"); got.Status != "done" {
 		t.Fatalf("blank status reads as %q, want done", got.Status)
+	}
+}
+
+// --- Detached turn lifecycle: active-turn hydration, orphan repair and the
+// supervisor settle that guarantees `end_turn` for background turns. ---
+
+func newTurnTestDaemon(store *sqliteStore) *cathedralDaemon {
+	return &cathedralDaemon{
+		store:           store,
+		activeTurns:     map[string]*activeTurn{},
+		activeTurnsByID: map[string]*activeTurn{},
+	}
+}
+
+func registerLiveTurn(d *cathedralDaemon, sessionID, assistantID string) *activeTurn {
+	ctx, cancel := context.WithCancel(context.Background())
+	turn := &activeTurn{id: assistantID, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	d.turnsMu.Lock()
+	d.activeTurns[sessionID] = turn
+	d.activeTurnsByID[assistantID] = turn
+	d.turnsMu.Unlock()
+	return turn
+}
+
+func TestActiveTurnMessageReturnsLiveDraft(t *testing.T) {
+	store := newCheckpointTestStore(t)
+	seedCheckpointSession(t, store, "msg_user")
+	if err := store.upsertMessage(draftMessage("streaming", "half-way")); err != nil {
+		t.Fatalf("seed draft: %v", err)
+	}
+	d := newTurnTestDaemon(store)
+
+	if _, ok := d.activeTurnMessage("ses_1"); ok {
+		t.Fatal("no live turn must report no active turn")
+	}
+	registerLiveTurn(d, "ses_1", "msg_asst")
+	rec, ok := d.activeTurnMessage("ses_1")
+	if !ok || rec.ID != "msg_asst" || rec.Content != "half-way" || rec.Status != "streaming" {
+		t.Fatalf("live draft not returned: ok=%v rec=%+v", ok, rec)
+	}
+
+	// Once the draft settles, it is ordinary history, not an active turn.
+	settled := draftMessage("done", "finished")
+	if err := store.upsertMessage(settled); err != nil {
+		t.Fatalf("settle draft: %v", err)
+	}
+	if _, ok := d.activeTurnMessage("ses_1"); ok {
+		t.Fatal("settled draft must not report as an active turn")
+	}
+}
+
+func TestRepairOrphanStreamingSettlesOrphanOnly(t *testing.T) {
+	store := newCheckpointTestStore(t)
+	seedCheckpointSession(t, store, "msg_user")
+	d := newTurnTestDaemon(store)
+
+	orphan := draftMessage("streaming", "orphaned progress")
+	orphan.ID = "msg_orphan"
+	if err := store.upsertMessage(orphan); err != nil {
+		t.Fatalf("seed orphan: %v", err)
+	}
+	live := draftMessage("streaming", "still running")
+	if err := store.upsertMessage(live); err != nil {
+		t.Fatalf("seed live draft: %v", err)
+	}
+	registerLiveTurn(d, "ses_1", "msg_asst")
+
+	d.repairOrphanStreaming("ses_1")
+
+	gotOrphan, ok := findMessage(t, store, "msg_orphan")
+	if !ok || gotOrphan.Status != "interrupted" {
+		t.Fatalf("orphan must settle as interrupted, got ok=%v status=%q", ok, gotOrphan.Status)
+	}
+	if gotLive, _ := findMessage(t, store, "msg_asst"); gotLive.Status != "streaming" {
+		t.Fatalf("live draft must stay streaming, got %q", gotLive.Status)
+	}
+}
+
+func TestWaitTurnSliceReportsCompletion(t *testing.T) {
+	store := newCheckpointTestStore(t)
+	seedCheckpointSession(t, store, "msg_user")
+	d := newTurnTestDaemon(store)
+
+	if !d.waitTurnSlice("msg_missing", 10) {
+		t.Fatal("an unregistered turn counts as done")
+	}
+	turn := registerLiveTurn(d, "ses_1", "msg_asst")
+	if d.waitTurnSlice("msg_asst", 20) {
+		t.Fatal("a running turn must not report done")
+	}
+	d.endTurnByID("ses_1", "msg_asst")
+	select {
+	case <-turn.done:
+	default:
+		t.Fatal("endTurnByID must close the turn's done channel")
+	}
+	if !d.waitTurnSlice("msg_asst", 10) {
+		t.Fatal("an ended turn must report done")
+	}
+	// Idempotent: a second end (supervisor after finish_turn) must not panic.
+	d.endTurnByID("ses_1", "msg_asst")
+}
+
+func TestSettleFailedTurnInterruptsDraftAndUnregisters(t *testing.T) {
+	store := newCheckpointTestStore(t)
+	seedCheckpointSession(t, store, "msg_user")
+	draft := draftMessage("streaming", "partial")
+	draft.ToolCalls = []toolCallLog{{CallID: "call_run", Tool: "shell", Status: "running"}}
+	if err := store.upsertMessage(draft); err != nil {
+		t.Fatalf("seed draft: %v", err)
+	}
+	d := newTurnTestDaemon(store)
+	registerLiveTurn(d, "ses_1", "msg_asst")
+
+	d.settleFailedTurn("ses_1", "msg_asst")
+
+	got, ok := findMessage(t, store, "msg_asst")
+	if !ok || got.Status != "interrupted" {
+		t.Fatalf("failed detached turn must settle interrupted, got ok=%v status=%q", ok, got.Status)
+	}
+	if len(got.ToolCalls) != 1 || got.ToolCalls[0].Status != "error" {
+		t.Fatalf("running call must close as error: %+v", got.ToolCalls)
+	}
+	sess, err := store.getSession("ses_1")
+	if err != nil || sess == nil || sess.ActiveHeadID != "msg_asst" {
+		t.Fatalf("settled draft must take over the head from its parent: %+v err=%v", sess, err)
+	}
+	if !d.waitTurnSlice("msg_asst", 10) {
+		t.Fatal("settled turn must report done to waiters")
+	}
+
+	// Settling twice (supervisor + a late finish path) stays harmless.
+	d.settleFailedTurn("ses_1", "msg_asst")
+	if got, _ := findMessage(t, store, "msg_asst"); got.Status != "interrupted" {
+		t.Fatalf("second settle changed the row: %q", got.Status)
+	}
+}
+
+func TestWaitTurnSliceTimesOutPromptly(t *testing.T) {
+	d := newTurnTestDaemon(newCheckpointTestStore(t))
+	registerLiveTurn(d, "ses_1", "msg_asst")
+	started := time.Now()
+	if d.waitTurnSlice("msg_asst", 30) {
+		t.Fatal("running turn reported done")
+	}
+	if elapsed := time.Since(started); elapsed < 25*time.Millisecond || elapsed > 2*time.Second {
+		t.Fatalf("slice wait out of bounds: %v", elapsed)
 	}
 }

@@ -348,5 +348,20 @@ export function useLiveFeed(deps: LiveFeedDeps) {
     return wsConn?.send(data) ?? false;
   }
 
-  return { jobs, start, stop, send, flushStreams };
+  /** Binds the live bubble to a detached turn id (hydration after a reload). */
+  function bindStreamTurn(sessionId: string, messageId: string) {
+    if (sessionId && messageId) streamTurnIds.set(sessionId, messageId);
+  }
+
+  /**
+   * Drops buffered deltas and the turn binding for a session without
+   * flushing: hydration replaces the bubble wholesale from the persisted
+   * draft, so replaying stale buffered deltas on top would duplicate text.
+   */
+  function clearStreamBuffer(sessionId: string) {
+    pending.delete(sessionId);
+    streamTurnIds.delete(sessionId);
+  }
+
+  return { jobs, start, stop, send, flushStreams, bindStreamTurn, clearStreamBuffer };
 }

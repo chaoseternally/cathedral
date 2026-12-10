@@ -1006,6 +1006,59 @@ func (s *sqliteStore) recoverInterruptedTurns() error {
 	return tx.Commit()
 }
 
+// recoverStreamingMessage settles one orphaned streaming draft with the same
+// rules as recoverInterruptedTurns: progress becomes "interrupted" (running
+// tool calls closed as errors) and takes over the head when the head still
+// sits on its parent; an empty draft is deleted. Settled rows and missing
+// ids are left alone, so callers may run it unconditionally after a turn
+// ends without finish_turn.
+func (s *sqliteStore) recoverStreamingMessage(id string) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	rec, ok, err := s.getMessage(id)
+	if err != nil || !ok {
+		return err
+	}
+	if normalizeMessageStatus(rec.Status) != "streaming" {
+		return nil
+	}
+	hasProgress := strings.TrimSpace(rec.Content) != "" || strings.TrimSpace(rec.Thinking) != "" ||
+		len(rec.ToolCalls) > 0 || len(rec.Parts) > 0
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if !hasProgress {
+		if _, err := tx.Exec("DELETE FROM messages WHERE id = ? AND status = 'streaming'", id); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	calls := rec.ToolCalls
+	interruptRunningCalls(calls)
+	parts := rec.Parts
+	for i := range parts {
+		if parts[i].PartType == "tools" {
+			interruptRunningCalls(parts[i].ToolCalls)
+		}
+	}
+	if _, err := tx.Exec(
+		"UPDATE messages SET status = 'interrupted', tool_calls_json = ?, parts_json = ? WHERE id = ? AND status = 'streaming'",
+		marshalToolCalls(calls), marshalParts(parts), id,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(
+		"UPDATE sessions SET active_head_id = ? WHERE id = ? AND active_head_id = ?",
+		id, rec.SessionID, rec.ParentID,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // appendMessageAtHead inserts a message under the session's current active
 // head and moves the head onto it in one transaction. A turn that starts while
 // an older one is still persisting therefore extends the branch instead of
