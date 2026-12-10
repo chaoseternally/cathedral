@@ -224,6 +224,8 @@ type agyACPSession struct {
 	currentThought  string
 	thoughtConfigID string
 	canLoad         bool
+	loaded          bool
+	prompted        bool
 	supportsImages  *bool
 	lastUsageSize   int
 }
@@ -678,6 +680,7 @@ func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessio
 		}); err == nil {
 			if loadRes, lErr := s.waitForResponse(initCtx, loadID, captureUsage, nil); lErr == nil {
 				s.acpSessionID = savedACPSessionID
+				s.loaded = true
 				if b, mErr := json.Marshal(loadRes); mErr == nil {
 					var setup acpSessionSetup
 					if json.Unmarshal(b, &setup) == nil {
@@ -795,7 +798,7 @@ func (d *cathedralDaemon) warmACPSession(sessionID string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		s, err := d.getOrCreateACPSession(ctx, provider, sessionID, false)
+		s, _, err := d.getOrCreateACPSession(ctx, provider, sessionID, false)
 		if err != nil {
 			return
 		}
@@ -836,13 +839,14 @@ func (d *cathedralDaemon) broadcastModelLimit(sessionID, provider, model string,
 	})
 }
 
-func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, sessionID string, forceNew bool) (*agyACPSession, error) {
+func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, sessionID string, forceNew bool) (*agyACPSession, bool, error) {
 	workspaceDir := d.workspaceForSession(sessionID)
 	d.acpMu.Lock()
 	if existing, ok := d.acpSessions[sessionID]; ok {
 		if !forceNew && existing.provider == provider && existing.workspaceDir == workspaceDir && existing.isAlive() {
+			reused := existing.loaded || existing.prompted
 			d.acpMu.Unlock()
-			return existing, nil
+			return existing, reused, nil
 		}
 		if existing.provider != provider || existing.workspaceDir != workspaceDir {
 			forceNew = true
@@ -860,7 +864,7 @@ func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, s
 	}
 	s, err := startACPSession(ctx, provider, workspaceDir, savedACPID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	_ = d.store.setSessionACPID(sessionID, s.acpSessionID)
 	if s.lastUsageSize > 0 && s.currentModel != "" {
@@ -869,13 +873,15 @@ func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, s
 
 	d.acpMu.Lock()
 	if existing, ok := d.acpSessions[sessionID]; ok && existing.provider == provider && existing.workspaceDir == workspaceDir && existing.isAlive() {
+		reused := existing.loaded || existing.prompted
 		d.acpMu.Unlock()
 		s.close()
-		return existing, nil
+		return existing, reused, nil
 	}
 	d.acpSessions[sessionID] = s
+	reused := s.loaded
 	d.acpMu.Unlock()
-	return s, nil
+	return s, reused, nil
 }
 
 func (d *cathedralDaemon) evictACPSession(sessionID string, target *agyACPSession) {
@@ -1948,18 +1954,49 @@ func (d *cathedralDaemon) formatACPHistory(history []messageRecord) string {
 // already traveled inside the prefix, so the two are never sent twice.
 type acpContextPrefix struct {
 	Text      string
-	ForceNew  bool
 	HasSystem bool
 }
 
-// buildACPContextPrompt decides how much history to transfer to ACP. With a
-// watermark in the current branch only the delta is sent; a missing or
-// compacted-away watermark opens a fresh ACP session with the active context
-// (including the Cathedral summary carried by systemPrompt).
-func (d *cathedralDaemon) buildACPContextPrompt(systemPrompt string, history []messageRecord, watermark string) acpContextPrefix {
+// acpForceNew reports whether the persisted ACP session must be discarded
+// before this turn. A watermark that vanished from the active branch (after
+// compaction or a branch switch) forces a fresh ACP session; a missing
+// watermark with prior history only forces a new session when there is no
+// persisted ACP session to resume (e.g. a fork or non-ACP history), so an
+// interrupted first turn can still resume its saved ACP session via session/load.
+func acpForceNew(history []messageRecord, watermark, savedACPID string) bool {
+	if watermark != "" {
+		for _, m := range history {
+			if m.ID == watermark {
+				return false
+			}
+		}
+		return true
+	}
+	priorLen := len(history)
+	if priorLen > 0 {
+		priorLen--
+	}
+	return priorLen > 0 && strings.TrimSpace(savedACPID) == ""
+}
+
+// buildACPContextPrompt decides how much history to transfer to ACP once we
+// know whether the ACP session was actually resumed (`reused`) or freshly
+// created (`!reused`). A fresh session (including a fallback from a failed
+// session/load or an unprompted warmed session) always receives the full
+// active context; a resumed session only receives the delta after watermark.
+func (d *cathedralDaemon) buildACPContextPrompt(systemPrompt string, history []messageRecord, watermark string, reused bool) acpContextPrefix {
 	prior := history
 	if len(prior) > 0 {
 		prior = prior[:len(prior)-1]
+	}
+	if !reused {
+		if len(prior) == 0 {
+			return acpContextPrefix{Text: strings.TrimSpace(systemPrompt), HasSystem: true}
+		}
+		return acpContextPrefix{
+			Text:      truncateRunes(d.newACPContextPrefix(systemPrompt, prior), acpHistoryPrefixRunes),
+			HasSystem: true,
+		}
 	}
 	if watermark != "" {
 		index := -1
@@ -1982,18 +2019,12 @@ func (d *cathedralDaemon) buildACPContextPrompt(systemPrompt string, history []m
 		}
 		return acpContextPrefix{
 			Text:      truncateRunes(d.newACPContextPrefix(systemPrompt, prior), acpHistoryPrefixRunes),
-			ForceNew:  true,
 			HasSystem: true,
 		}
 	}
-	if len(prior) == 0 {
-		return acpContextPrefix{Text: strings.TrimSpace(systemPrompt), HasSystem: true}
-	}
-	return acpContextPrefix{
-		Text:      truncateRunes(d.newACPContextPrefix(systemPrompt, prior), acpHistoryPrefixRunes),
-		ForceNew:  true,
-		HasSystem: true,
-	}
+	// Resumed via session/load before the first watermark landed (e.g. after an
+	// interrupted first turn): the ACP session already holds its prior turn.
+	return acpContextPrefix{}
 }
 
 func (d *cathedralDaemon) newACPContextPrefix(systemPrompt string, prior []messageRecord) string {
@@ -2062,33 +2093,17 @@ func (d *cathedralDaemon) streamACP(
 	)
 
 	persistent := sessionID != "" && strings.HasPrefix(sessionID, "ses_")
-	watermark := ""
+	savedACPID, watermark := "", ""
 	if persistent {
-		_, watermark = d.store.getSessionACPState(sessionID)
+		savedACPID, watermark = d.store.getSessionACPState(sessionID)
 	}
-	prefix := d.buildACPContextPrompt(systemPrompt, history, watermark)
-	contextPrefix := prefix.Text
-	// The turn's own skills travel with the request. When the prefix already
-	// carries the system prompt they are inside it; a watermark-based delta
-	// excludes it, so the active turn would otherwise reach the agent without
-	// the instructions it was started with.
-	if skills := skillSection(last.Context); skills != "" && !prefix.HasSystem {
-		if strings.TrimSpace(contextPrefix) == "" {
-			contextPrefix = skills
-		} else {
-			contextPrefix = contextPrefix + "\n\n" + skills
-		}
-	}
-	fullPrompt := prompt
-	if strings.TrimSpace(contextPrefix) != "" {
-		fullPrompt = contextPrefix + "\n\n=== Текущий запрос ===\n" + prompt
-	}
-	forceNew := prefix.ForceNew
+	forceNew := acpForceNew(history, watermark, savedACPID)
 
 	var s *agyACPSession
+	var reused bool
 	var err error
 	if persistent {
-		s, err = d.getOrCreateACPSession(ctx, provider, sessionID, forceNew)
+		s, reused, err = d.getOrCreateACPSession(ctx, provider, sessionID, forceNew)
 		if err != nil {
 			return acpStreamResult{}, err
 		}
@@ -2105,13 +2120,31 @@ func (d *cathedralDaemon) streamACP(
 		s.mu.Unlock()
 		d.evictACPSession(sessionID, s)
 		s.close()
-		s, err = d.getOrCreateACPSession(ctx, provider, sessionID, forceNew)
+		s, reused, err = d.getOrCreateACPSession(ctx, provider, sessionID, forceNew)
 		if err != nil {
 			return acpStreamResult{}, err
 		}
 		s.mu.Lock()
 	}
 	defer s.mu.Unlock()
+
+	prefix := d.buildACPContextPrompt(systemPrompt, history, watermark, reused)
+	contextPrefix := prefix.Text
+	// The turn's own skills travel with the request. When the prefix already
+	// carries the system prompt they are inside it; a watermark-based delta
+	// excludes it, so the active turn would otherwise reach the agent without
+	// the instructions it was started with.
+	if skills := skillSection(last.Context); skills != "" && !prefix.HasSystem {
+		if strings.TrimSpace(contextPrefix) == "" {
+			contextPrefix = skills
+		} else {
+			contextPrefix = contextPrefix + "\n\n" + skills
+		}
+	}
+	fullPrompt := prompt
+	if strings.TrimSpace(contextPrefix) != "" {
+		fullPrompt = contextPrefix + "\n\n=== Текущий запрос ===\n" + prompt
+	}
 
 	if s.stderr != nil {
 		s.stderr.Reset()
@@ -2316,6 +2349,7 @@ func (d *cathedralDaemon) streamACP(
 		}
 		return acpStreamResult{}, s.formatError(provider+" session/prompt write failed", err)
 	}
+	s.prompted = true
 
 	promptRes, err := s.waitForResponse(ctx, promptID, onUpdate, handleAgentReq)
 	if err != nil {
