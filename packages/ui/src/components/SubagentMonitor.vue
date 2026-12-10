@@ -241,15 +241,22 @@ function onVisibilityChange() {
   if (!document.hidden) void refreshSubagentTasks();
 }
 
+/** The per-chat status widget asks the global monitor to open (e.g. from ChatPane). */
+function onOpenRequest() {
+  if (!open.value) openPanel();
+}
+
 onMounted(() => {
   void refreshSubagentTasks();
   document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('cathedral:open-subagents', onOpenRequest);
 });
 
 onBeforeUnmount(() => {
   stopTimers();
   removeOutside();
   document.removeEventListener('visibilitychange', onVisibilityChange);
+  window.removeEventListener('cathedral:open-subagents', onOpenRequest);
 });
 </script>
 
@@ -494,8 +501,8 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 24px;
-  padding: 0 8px;
+  height: 28px;
+  padding: 0 9px;
   border-radius: var(--radius);
   border: 1px solid var(--border);
   background: var(--bg-elev);

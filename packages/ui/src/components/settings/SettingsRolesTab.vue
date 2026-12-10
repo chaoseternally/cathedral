@@ -73,16 +73,72 @@ const {
     title="Ролей пока нет"
     description="Добавьте роль выше, чтобы делегировать задачи сабагентам с нужным провайдером и моделью."
   />
-  <div
-    v-for="role in roles"
-    :key="role.id"
-    class="provider-card"
-    style="flex-direction: row; align-items: center; justify-content: space-between"
-  >
-    <div class="mono" style="font-size: 12px">
-      <strong>{{ role.name }}</strong> · {{ providerName(role.provider) }} / {{ modelName(role.provider, role.model)
-      }}<template v-if="role.thinking"> · thinking={{ role.thinking }}</template>
+  <div v-if="roles.length" class="role-list">
+    <div v-for="role in roles" :key="role.id" class="role-row">
+      <div class="role-row-main">
+        <strong class="role-row-name">{{ role.name }}</strong>
+        <span class="role-row-meta mono">
+          {{ providerName(role.provider) }} / {{ modelName(role.provider, role.model) }}
+          <template v-if="role.thinking"> · thinking: {{ role.thinking }}</template>
+        </span>
+      </div>
+      <CatButton
+        variant="ghost"
+        size="xs"
+        icon-only
+        class="role-del-btn"
+        title="Удалить роль"
+        aria-label="Удалить роль"
+        @click="removeRole(role.id)"
+      >
+        <CatIcon name="trash" :size="13" />
+      </CatButton>
     </div>
-    <CatButton variant="danger" size="xs" @click="removeRole(role.id)">Удалить</CatButton>
   </div>
 </template>
+
+<style scoped>
+.role-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--ds-border);
+  border-radius: var(--ds-radius-md);
+  background: var(--ds-bg-panel);
+  overflow: hidden;
+}
+
+.role-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--ds-border-subtle);
+}
+
+.role-row:last-child {
+  border-bottom: 0;
+}
+
+.role-row-main {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.role-row-name {
+  font-size: var(--ds-text-base);
+  color: var(--ds-text);
+}
+
+.role-row-meta {
+  font-size: var(--ds-text-xs);
+  color: var(--ds-text-muted);
+}
+
+.role-del-btn:hover {
+  color: var(--ds-err);
+}
+</style>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useWorkspace } from '../../context';
-import { CatBadge, CatButton, CatInput, CatSwitch } from '../../ui';
+import { CatButton, CatInput, CatSwitch } from '../../ui';
 
 const workspace = useWorkspace();
 const {
@@ -22,7 +22,7 @@ const {
 const budgetLabel = computed(() =>
   selectedModelLimit.value > 0
     ? fmtTokenCount(selectedModelLimit.value) + ' (окно модели)'
-    : Math.round(compactionConfig.value.limit_tokens / 1000) + 'k (настройка)',
+    : Math.round(compactionConfig.value.limit_tokens / 1000) + 'k (запасной лимит)',
 );
 </script>
 
@@ -34,41 +34,45 @@ const budgetLabel = computed(() =>
     </div>
   </div>
 
-  <CatBadge
-    v-if="compactionConfig.env_override"
-    tone="warn"
-    size="md"
-    style="align-self: flex-start; white-space: normal; height: auto; padding: 4px 9px"
-  >
-    Активны env-override: CATHEDRAL_CONTEXT_LIMIT / CATHEDRAL_AUTOCOMPACT_RATIO / CATHEDRAL_AUTOCOMPACT_ENABLED /
-    CATHEDRAL_COMPACT_KEEP_MESSAGES / CATHEDRAL_COMPACTION_RESERVE / CATHEDRAL_PROJECT_INSTRUCTIONS
-  </CatBadge>
-  <CatBadge v-if="selectedModelLimit > 0" tone="neutral" size="md" style="align-self: flex-start">
-    Окно контекста выбранной модели: {{ fmtTokenCount(selectedModelLimit) }} токенов — показывается в счётчике чата
-  </CatBadge>
-  <CatBadge v-else-if="selectedModelKey" tone="neutral" size="md" style="align-self: flex-start">
-    Провайдер не сообщил окно модели — счётчик покажет только расход
-  </CatBadge>
+  <div v-if="compactionConfig.env_override" class="settings-callout-note">
+    <strong>Переопределено через env:</strong>
+    <span class="mono">
+      CATHEDRAL_CONTEXT_LIMIT / CATHEDRAL_AUTOCOMPACT_RATIO / CATHEDRAL_AUTOCOMPACT_ENABLED /
+      CATHEDRAL_COMPACT_KEEP_MESSAGES / CATHEDRAL_COMPACTION_RESERVE / CATHEDRAL_PROJECT_INSTRUCTIONS
+    </span>
+  </div>
 
-  <CatSwitch
-    v-model="compactEnabled"
-    label="Авто-компактинг"
-    description="Сжимать активную ветку при достижении порога, если в ней ≥ 4 сообщений"
-  />
+  <div v-if="selectedModelLimit > 0" class="settings-meta-bar">
+    <span>Окно контекста выбранной модели</span>
+    <strong class="mono">{{ fmtTokenCount(selectedModelLimit) }} токенов</strong>
+  </div>
+  <div v-else-if="selectedModelKey" class="settings-meta-bar">
+    <span>Окно контекста модели</span>
+    <span>Провайдер не сообщил — счётчик покажет только расход</span>
+  </div>
 
-  <CatSwitch
-    v-model="projectInstructions"
-    label="Автозагрузка инструкций проекта (AGENTS.md / CLAUDE.md)"
-    description="Подмешивать AGENTS.md и CLAUDE.md из корня рабочей папки в системный промпт новых ходов"
-  />
+  <div class="ctx-switches">
+    <CatSwitch
+      v-model="compactEnabled"
+      label="Авто-компактинг"
+      description="Сжимать активную ветку при достижении порога, если в ней ≥ 4 сообщений"
+    />
 
-  <div class="field-grid">
+    <CatSwitch
+      v-model="projectInstructions"
+      label="Автозагрузка инструкций проекта (AGENTS.md / CLAUDE.md)"
+      description="Подмешивать инструкции из корня рабочей папки в системный промпт новых ходов"
+    />
+  </div>
+
+  <div class="field-grid--2">
     <CatInput
       :model-value="compactLimit"
       type="number"
       size="sm"
       mono
-      label="Запасной лимит контекста (токенов)"
+      suffix="ток."
+      label="Запасной лимит контекста"
       :min="1000"
       :max="2000000"
       :step="1000"
@@ -79,7 +83,8 @@ const budgetLabel = computed(() =>
       type="number"
       size="sm"
       mono
-      label="Порог авто-компактинга (%)"
+      suffix="%"
+      label="Порог авто-компактинга"
       :min="1"
       :max="100"
       :step="5"
@@ -90,6 +95,7 @@ const budgetLabel = computed(() =>
       type="number"
       size="sm"
       mono
+      suffix="сообщ."
       label="Свежих сообщений дословно"
       :min="2"
       :max="40"
@@ -101,7 +107,8 @@ const budgetLabel = computed(() =>
       type="number"
       size="sm"
       mono
-      label="Резерв на ответ (токенов)"
+      suffix="ток."
+      label="Резерв на ответ"
       :min="0"
       :max="1000000"
       :step="256"
@@ -109,15 +116,39 @@ const budgetLabel = computed(() =>
     />
   </div>
 
-  <div class="card-actions">
+  <div class="ctx-footer">
     <CatButton variant="primary" size="sm" @click="saveCompaction">Сохранить</CatButton>
-    <span v-if="compactStatus" style="margin-left: auto; font-size: 12px; color: var(--ok)">{{ compactStatus }}</span>
+    <span v-if="compactStatus" class="ctx-status">{{ compactStatus }}</span>
+    <span v-else class="ctx-summary mono">
+      {{ budgetLabel }} · {{ Math.round(compactionConfig.autocompact_ratio * 100) }}% · хвост
+      {{ compactionConfig.keep_recent_messages }} · резерв {{ compactionConfig.reserve_tokens }}
+    </span>
   </div>
-
-  <p class="settings-sub">
-    Бюджет компактинга: {{ budgetLabel }} токенов · порог
-    {{ Math.round(compactionConfig.autocompact_ratio * 100) }}% · хвост
-    {{ compactionConfig.keep_recent_messages }} сообщ. · резерв {{ compactionConfig.reserve_tokens }} ток. ·
-    {{ compactionConfig.autocompact_enabled ? 'включён' : 'выключен' }}
-  </p>
 </template>
+
+<style scoped>
+.ctx-switches {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ctx-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.ctx-status {
+  font-size: var(--ds-text-sm);
+  color: var(--ds-ok);
+}
+
+.ctx-summary {
+  font-size: var(--ds-text-xs);
+  color: var(--ds-text-dim);
+}
+</style>

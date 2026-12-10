@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { onMounted } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useWorkspace } from '../context';
 import type { TreeNode } from '../types';
+import { CatIcon, CatInput } from '../ui';
 
 const workspace = useWorkspace();
 const {
@@ -10,6 +11,10 @@ const {
   treeError,
   treeStatus,
   ctxMenu,
+  defaultChatSessionId,
+  drafts,
+  updateDraft,
+  showNotice,
   ensureTreeIcons,
   loadTreeDir,
   toggleDir,
@@ -20,6 +25,28 @@ const {
   copyTreePath,
   openCodeTab,
 } = workspace;
+
+function mentionInChat(path: string) {
+  const sid = defaultChatSessionId.value;
+  if (!sid) {
+    showNotice('Откройте чат, чтобы добавить файл в контекст.');
+    return;
+  }
+  const current = drafts.value[sid] || '';
+  const sep = current && !/\s$/.test(current) ? ' ' : '';
+  updateDraft(sid, `${current}${sep}@${path} `);
+  document.querySelector<HTMLTextAreaElement>('.composer-input')?.focus();
+}
+
+const filter = ref('');
+
+const visibleRows = computed(() => {
+  const q = filter.value.trim().toLowerCase();
+  if (!q) return treeView.value;
+  return treeView.value.filter(
+    (row) => row.type === 'node' && (row.node.name.toLowerCase().includes(q) || row.node.path.toLowerCase().includes(q)),
+  );
+});
 
 onMounted(() => {
   ensureTreeIcons();
@@ -39,27 +66,46 @@ function onDragStart(event: DragEvent, node: TreeNode) {
 
 <template>
   <div class="tree" @contextmenu="openTreeMenu($event, null)">
+    <div class="tree-filter">
+      <CatInput
+        v-model="filter"
+        type="search"
+        size="sm"
+        clearable
+        placeholder="Фильтр файлов…"
+        aria-label="Фильтр файлов в дереве"
+      />
+    </div>
     <div v-if="treeStatus" class="tree-status mono">{{ treeStatus }}</div>
-    <template v-if="treeView.length === 0 && !treeLoading['']">
+    <template v-if="visibleRows.length === 0 && !treeLoading['']">
       <div v-if="treeError['']" class="tree-row tree-state tree-err" @click="loadTreeDir('', true)">
         Ошибка: {{ treeError[''] }} — повторить
       </div>
-      <div v-else class="tree-row tree-state">Пусто</div>
+      <div v-else class="tree-row tree-state">{{ filter.trim() ? 'Совпадений нет' : 'Пусто' }}</div>
     </template>
-    <template v-for="row in treeView" :key="row.key">
-      <button
+    <template v-for="row in visibleRows" :key="row.key">
+      <div
         v-if="row.type === 'node'"
-        type="button"
         class="list-item tree-row"
         :class="{ 'tree-ignored': row.node.ignored }"
-        :style="{ paddingLeft: 8 + row.depth * 14 + 'px' }"
+        :style="{ paddingLeft: 8 + (filter.trim() ? 0 : row.depth * 14) + 'px' }"
         draggable="true"
-        @click="row.node.kind === 'dir' ? toggleDir(row.node) : openCodeTab(row.node.path)"
         @dragstart="onDragStart($event, row.node)"
         @contextmenu="openTreeMenu($event, { kind: row.node.kind === 'dir' ? 'dir' : 'file', path: row.node.path })"
       >
-        <span class="item-left">
-          <span class="tree-caret mono">{{ row.caret }}</span>
+        <button
+          type="button"
+          class="item-left"
+          :title="row.node.path"
+          @click="row.node.kind === 'dir' ? toggleDir(row.node) : openCodeTab(row.node.path)"
+        >
+          <span class="tree-caret" aria-hidden="true">
+            <CatIcon
+              v-if="row.node.kind === 'dir'"
+              :name="row.expanded ? 'chevron-down' : 'chevron-right'"
+              :size="11"
+            />
+          </span>
           <img
             class="tree-icon"
             :src="row.icon"
@@ -71,8 +117,17 @@ function onDragStart(event: DragEvent, node: TreeNode) {
             draggable="false"
           />
           <span class="item-label mono" :class="{ 'tree-dir': row.node.kind === 'dir' }">{{ row.node.name }}</span>
-        </span>
-      </button>
+        </button>
+        <button
+          type="button"
+          class="tree-mention-btn"
+          :title="'Упомянуть @' + row.node.path + ' в чате'"
+          :aria-label="'Упомянуть @' + row.node.path + ' в чате'"
+          @click.stop="mentionInChat(row.node.path)"
+        >
+          <CatIcon name="at" :size="11" />
+        </button>
+      </div>
       <div
         v-else-if="row.type === 'loading'"
         class="tree-row tree-state"
@@ -108,3 +163,49 @@ function onDragStart(event: DragEvent, node: TreeNode) {
     </template>
   </div>
 </template>
+
+<style scoped>
+.tree-filter {
+  padding: 0 2px 6px;
+}
+
+.tree-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--ds-text-dim);
+}
+
+.tree-row .item-left {
+  cursor: pointer;
+}
+
+.tree-mention-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ds-radius-xs);
+  background: transparent;
+  color: var(--ds-text-dim);
+  opacity: 0;
+  cursor: pointer;
+}
+
+.tree-row:hover .tree-mention-btn,
+.tree-row:focus-within .tree-mention-btn {
+  opacity: 1;
+}
+
+.tree-mention-btn:hover {
+  background: var(--ds-bg-active);
+  color: var(--ds-accent);
+}
+</style>

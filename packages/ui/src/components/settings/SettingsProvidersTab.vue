@@ -64,13 +64,12 @@ function usageFor(providerId: string) {
     </div>
   </div>
 
-  <CatBadge v-if="providerStatusMsg" tone="ok" size="md" style="align-self: flex-start">{{ providerStatusMsg }}</CatBadge>
-  <div v-if="modelErrorEntries.length" class="provider-card" style="border-color: var(--err)">
+  <div v-if="providerStatusMsg" class="settings-status-ok">{{ providerStatusMsg }}</div>
+  <div v-if="modelErrorEntries.length" class="provider-card provider-card--err">
     <div
       v-for="[provider, error] in modelErrorEntries"
       :key="provider"
-      class="mono"
-      style="font-size: 11.5px; color: var(--err)"
+      class="mono provider-err-line"
     >
       {{ provider }}: {{ error }}
     </div>
@@ -150,13 +149,12 @@ function usageFor(providerId: string) {
     <div
       v-if="provider.configured && usageFor(provider.id)"
       class="provider-usage-block"
-      style="margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px"
     >
       <template v-if="usageFor(provider.id)?.status === 'ready'">
         <div
           v-for="win in usageFor(provider.id)?.windows"
           :key="win.id"
-          style="display: flex; align-items: center; justify-content: space-between; gap: 10px"
+          class="provider-usage-row"
         >
           <span class="provider-sub">{{ win.label }}</span>
           <UsageMeter
@@ -172,3 +170,36 @@ function usageFor(providerId: string) {
     </div>
   </div>
 </template>
+
+<style scoped>
+.settings-status-ok {
+  font-size: var(--ds-text-sm);
+  color: var(--ds-ok);
+}
+
+.provider-card--err {
+  border-color: var(--ds-err-border);
+  background: var(--ds-err-soft);
+}
+
+.provider-err-line {
+  font-size: var(--ds-text-xs);
+  color: var(--ds-err);
+}
+
+.provider-usage-block {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ds-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.provider-usage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+</style>

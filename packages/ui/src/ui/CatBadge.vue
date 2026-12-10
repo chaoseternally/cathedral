@@ -28,6 +28,7 @@ withDefaults(
 .cat-badge {
   display: inline-flex;
   align-items: center;
+  flex: none;
   gap: 5px;
   border-radius: var(--ds-radius-pill);
   border: 1px solid var(--ds-border);

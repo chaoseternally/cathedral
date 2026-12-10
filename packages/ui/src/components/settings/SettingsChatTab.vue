@@ -29,7 +29,7 @@ const { defaultModelKey, defaultModelOptions, defaultSaving, defaultStatus, avai
 
   <div class="card-actions">
     <CatButton variant="primary" size="sm" :loading="defaultSaving" @click="saveDefaultModel">Сохранить</CatButton>
-    <span v-if="defaultStatus" style="margin-left: auto; font-size: 12px; color: var(--ok)">{{ defaultStatus }}</span>
+    <span v-if="defaultStatus" class="settings-status-ok">{{ defaultStatus }}</span>
   </div>
 
   <p class="settings-sub">
@@ -37,3 +37,11 @@ const { defaultModelKey, defaultModelOptions, defaultSaving, defaultStatus, avai
     композер нового чата остаётся пустым до первого выбора.
   </p>
 </template>
+
+<style scoped>
+.settings-status-ok {
+  margin-left: auto;
+  font-size: var(--ds-text-sm);
+  color: var(--ds-ok);
+}
+</style>

@@ -13,6 +13,11 @@ export function useNotices() {
     }, 5000);
   }
 
+  function dismissNotice() {
+    window.clearTimeout(timer);
+    uiNotice.value = '';
+  }
+
   function dispose() {
     window.clearTimeout(timer);
     uiNotice.value = '';
@@ -20,5 +25,5 @@ export function useNotices() {
 
   onBeforeUnmount(dispose);
 
-  return { uiNotice, showNotice, dispose };
+  return { uiNotice, showNotice, dismissNotice, dispose };
 }

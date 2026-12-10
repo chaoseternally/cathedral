@@ -87,10 +87,28 @@ function onBackdropClick(event: MouseEvent) {
 .cat-modal[open] {
   display: flex;
   flex-direction: column;
+  animation: cat-modal-in 180ms var(--ds-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+@keyframes cat-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .cat-modal::backdrop {
   background: var(--ds-backdrop);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cat-modal[open] {
+    animation: none;
+  }
 }
 
 .cat-modal--sm {

@@ -4,11 +4,12 @@
  * Every reference is validated against the daemon's workspace file listing.
  */
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
 import type { ComposerActionContribution, SlashCommandContribution, SlotEntry } from '../plugins/types';
 import { buildModelOptions, formatContextTokens, formatTokenCount } from '../modelCatalog';
+import { isSubagentActive, subagentName } from '../subagents';
 import {
   createDraftImage,
   draftLimitError,
@@ -41,7 +42,7 @@ import {
 import type { ImageDraft, SkillMeta, TextDraft } from '../types';
 import type { ComposerResource, ExtractedMention, ResourceKind } from '../composerMentions';
 import type { SelectOption } from '../SelectMenu.vue';
-import SelectMenu from '../SelectMenu.vue';
+import { filterSelectOptions } from '../selectMenu';
 import { CatButton, CatIcon, CatSwitch } from '../ui';
 import { modelKey, parseModelKey } from '../lib/modelKey';
 import { errorMessage } from '../lib/errors';
@@ -72,6 +73,7 @@ const {
   availableModels,
   providers,
   contextBySession,
+  subagentTasks,
   messagesBySession,
   compactionConfig,
   compactEnabled,
@@ -116,9 +118,6 @@ const modelTitle = computed(() => {
 const thinkingModes = computed(() =>
   Array.isArray(currentModel.value?.thinking_modes) ? (currentModel.value?.thinking_modes as string[]) : [],
 );
-const thinkingOptions = computed<SelectOption[]>(() =>
-  thinkingModes.value.map((mode) => ({ value: mode, label: mode })),
-);
 const thinkingValue = computed(() => {
   const selected = session.value;
   const model = currentModel.value;
@@ -146,8 +145,6 @@ const texts = computed<TextDraft[]>(() => textDrafts.value[props.sessionId] || [
 const attachedSkills = computed<string[]>(() => skillDrafts.value[props.sessionId] || []);
 const uploadState = computed(() => uploadProgress.value[props.sessionId]);
 const hasImages = computed(() => images.value.length > 0);
-/** The paste hint names the most recent converted paste. */
-const lastPaste = computed<TextDraft | null>(() => texts.value[texts.value.length - 1] || null);
 const pasteViewer = ref<TextDraft | null>(null);
 const visionState = computed(() => visionStateFor(currentModel.value?.supports_images));
 const visionBlocked = computed(() => visionState.value === 'no');
@@ -357,12 +354,57 @@ function inlineTextDraft(draft: TextDraft) {
 /* ---------- Compaction settings popover ---------- */
 
 const settingsOpen = ref(false);
+const settingsLoading = ref(false);
 const compactionLoading = ref(false);
 const compactionSaving = ref(false);
 const autoCompactLocked = computed(() => Boolean(compactionConfig.value.env_override));
+const settingsTriggerEl = ref<HTMLButtonElement | null>(null);
+const settingsPanelEl = ref<HTMLElement | null>(null);
+const settingsPanelStyle = ref<Record<string, string>>({});
+
+function placeSettingsPanel() {
+  const rect = settingsTriggerEl.value?.getBoundingClientRect();
+  if (!rect) return;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const width = Math.min(340, vw - 16);
+  const left = Math.min(Math.max(8, rect.left), vw - width - 8);
+  const above = rect.top - 8;
+  const below = vh - rect.bottom - 8;
+  const openUp = above >= below;
+  settingsPanelStyle.value = openUp
+    ? { left: `${left}px`, width: `${width}px`, bottom: `${vh - rect.top + 6}px`, top: 'auto' }
+    : { left: `${left}px`, width: `${width}px`, top: `${rect.bottom + 6}px`, bottom: 'auto' };
+}
+
+let settingsOutside: ((event: PointerEvent) => void) | null = null;
+
+function cleanupSettingsPanel() {
+  if (settingsOutside) {
+    document.removeEventListener('pointerdown', settingsOutside, true);
+    settingsOutside = null;
+  }
+  window.removeEventListener('resize', placeSettingsPanel);
+  window.removeEventListener('scroll', placeSettingsPanel, true);
+}
+
+function closeSettingsPanel(restoreFocus = false) {
+  settingsOpen.value = false;
+  cleanupSettingsPanel();
+  if (restoreFocus) settingsTriggerEl.value?.focus();
+}
 
 async function openSettingsPanel() {
   settingsOpen.value = true;
+  settingsOutside = (event: PointerEvent) => {
+    const target = event.target as Node;
+    if (settingsTriggerEl.value?.contains(target) || settingsPanelEl.value?.contains(target)) return;
+    closeSettingsPanel();
+  };
+  document.addEventListener('pointerdown', settingsOutside, true);
+  window.addEventListener('resize', placeSettingsPanel);
+  window.addEventListener('scroll', placeSettingsPanel, true);
+  void nextTick(placeSettingsPanel);
   if (compactionLoading.value) return;
   compactionLoading.value = true;
   try {
@@ -373,7 +415,7 @@ async function openSettingsPanel() {
 }
 
 function toggleSettings() {
-  if (settingsOpen.value) settingsOpen.value = false;
+  if (settingsOpen.value) closeSettingsPanel();
   else void openSettingsPanel();
 }
 
@@ -393,7 +435,7 @@ async function setAutoCompact(enabled: boolean) {
   }
 }
 
-/* ---------- Context usage ---------- */
+/* ---------- Context usage & active subagents (compact footer indicators) ---------- */
 
 const context = computed(() => contextBySession.value[props.sessionId]);
 const overLimit = computed(() => Boolean(context.value?.over_limit));
@@ -408,41 +450,66 @@ const contextLimit = computed(() => {
   if (!ctx) return 0;
   return ctx.limit_tokens > 0 ? ctx.limit_tokens : ctx.model_limit_tokens;
 });
-const nearLimit = computed(
-  () => !overLimit.value && contextLimit.value > 0 && contextForecast.value / contextLimit.value >= 0.9,
+const contextPercent = computed(() =>
+  contextLimit.value > 0 ? (contextForecast.value / contextLimit.value) * 100 : 0,
 );
-const contextLabel = computed(() => {
-  const ctx = context.value;
-  if (!ctx) return (messagesBySession.value[props.sessionId] || []).length + ' msg · Контекст';
-  const forecast = formatTokenCount(contextForecast.value);
-  const limit = formatContextTokens(contextLimit.value);
-  return limit ? `${forecast} / ${limit} tok` : `~${forecast} tok`;
+const contextPercentLabel = computed(() => {
+  const percent = contextPercent.value;
+  if (percent <= 0) return '0%';
+  if (percent < 0.1) return '<0,1%';
+  return Math.round(percent) + '%';
 });
+const contextBarWidth = computed(() =>
+  contextPercent.value <= 0 ? '0%' : Math.max(2, Math.min(100, contextPercent.value)) + '%',
+);
+const contextCompactLabel = computed(() => {
+  const limit = formatContextTokens(contextLimit.value);
+  const forecast = formatTokenCount(contextForecast.value);
+  return limit ? `${forecast}/${limit} · ${contextPercentLabel.value}` : `~${forecast}`;
+});
+const contextNear = computed(() => !overLimit.value && contextPercent.value >= 90);
 const contextTitle = computed(() => {
   const ctx = context.value;
-  if (!ctx) return 'Прогноз контекста ещё не загружен';
-  const limit = contextLimit.value;
+  if (!ctx) return 'Контекст диалога';
   const source =
     ctx.limit_source === 'model' ? 'окно модели' : ctx.limit_source === 'env' ? 'env-лимит' : 'лимит настроек';
   const base = `Прогноз следующей отправки: ${contextForecast.value.toLocaleString('ru-RU')}${
-    limit ? ' / ' + limit.toLocaleString('ru-RU') + ' (' + source + ')' : ''
+    contextLimit.value ? ' / ' + contextLimit.value.toLocaleString('ru-RU') + ' (' + source + ')' : ''
   } токенов`;
   if (overLimit.value) {
-    return base + (isAcp.value ? ' · превышение: ACP управляет контекстом' : ' · превышение: отправка запустит сжатие');
+    return base + (ctx.is_acp ? ' · превышение: ACP управляет контекстом' : ' · превышение: отправка запустит сжатие');
   }
-  if (nearLimit.value) return base + ' · близко к лимиту';
-  return base;
+  return contextNear.value ? base + ' · близко к лимиту' : base;
 });
+
+const activeSubagents = computed(() =>
+  subagentTasks.value.filter(
+    (task) => task.session_id === props.sessionId && isSubagentActive(task.status),
+  ),
+);
+const subagentsLabel = computed(() => {
+  const tasks = activeSubagents.value;
+  const names = tasks.map((task) => subagentName(task)).join(', ');
+  return `${tasks.length} · ${names}`;
+});
+
+function openSubagentMonitor() {
+  window.dispatchEvent(new Event('cathedral:open-subagents'));
+}
+
+const hasAnyChips = computed(
+  () => hasImages.value || texts.value.length > 0 || attachedSkills.value.length > 0 || references.value.length > 0,
+);
 
 /* ---------- Draft and input ---------- */
 
-const INPUT_MAX_HEIGHT = 180;
+const INPUT_MAX_HEIGHT = 160;
 
 function resizeInput() {
   const input = inputEl.value;
   if (!input) return;
   input.style.height = 'auto';
-  input.style.height = Math.min(INPUT_MAX_HEIGHT, Math.max(52, input.scrollHeight)) + 'px';
+  input.style.height = Math.min(INPUT_MAX_HEIGHT, Math.max(36, input.scrollHeight)) + 'px';
 }
 
 watch(draft, () => nextTick(resizeInput));
@@ -462,7 +529,7 @@ watch(
   () => props.sessionId,
   () => {
     resetPanels();
-    settingsOpen.value = false;
+    closeSettingsPanel();
     slashRange.value = null;
     nextTick(resizeInput);
   },
@@ -668,7 +735,7 @@ function submit() {
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && settingsOpen.value) {
     event.preventDefault();
-    settingsOpen.value = false;
+    closeSettingsPanel(true);
     return;
   }
   if (onMentionKey(event)) return;
@@ -719,16 +786,120 @@ function pickThinking(mode: string) {
   void workspace.updateSessionThinking(props.sessionId, mode);
 }
 
+/* ---------- Combined model + thinking picker ----------
+   One closed field shows "модель · усилие" (no context window — that lives in
+   the context pane); opening it reveals both pickers side by side. Selecting
+   a model keeps the panel open so thinking can follow; picking a thinking
+   mode closes it. */
+const modelPickerOpen = ref(false);
+const modelQuery = ref('');
+const modelTriggerEl = ref<HTMLButtonElement | null>(null);
+const modelPanelEl = ref<HTMLElement | null>(null);
+const modelSearchEl = ref<HTMLInputElement | null>(null);
+const modelPanelStyle = ref<Record<string, string>>({});
+
+const modelTriggerLabel = computed(() => {
+  const model = currentModel.value;
+  const base = model ? model.name || model.id : session.value?.model || 'Модель';
+  return thinkingModes.value.length && thinkingValue.value ? `${base} · ${thinkingValue.value}` : base;
+});
+const modelTriggerTitle = computed(() =>
+  thinkingModes.value.length && thinkingValue.value
+    ? `${modelTitle.value} · усилие: ${thinkingValue.value}`
+    : modelTitle.value,
+);
+const filteredModels = computed(() => filterSelectOptions(modelOptions.value, modelQuery.value));
+const groupedModels = computed(() => {
+  const groups: { name: string | null; items: SelectOption[] }[] = [];
+  for (const option of filteredModels.value) {
+    const name = option.group || null;
+    const last = groups[groups.length - 1];
+    if (!last || last.name !== name) groups.push({ name, items: [option] });
+    else last.items.push(option);
+  }
+  return groups;
+});
+
+function placeModelPanel() {
+  const rect = modelTriggerEl.value?.getBoundingClientRect();
+  if (!rect) return;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const width = Math.min(520, vw - 16);
+  const left = Math.min(Math.max(8, rect.left), vw - width - 8);
+  const above = rect.top - 8;
+  const below = vh - rect.bottom - 8;
+  const openUp = above >= below;
+  const maxH = Math.max(160, Math.min(340, openUp ? above : below));
+  modelPanelStyle.value = openUp
+    ? { left: `${left}px`, width: `${width}px`, bottom: `${vh - rect.top + 6}px`, top: 'auto', maxHeight: `${maxH}px` }
+    : { left: `${left}px`, width: `${width}px`, top: `${rect.bottom + 6}px`, bottom: 'auto', maxHeight: `${maxH}px` };
+}
+
+let modelPickerOutside: ((event: PointerEvent) => void) | null = null;
+function onModelPickerKey(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeModelPicker(true);
+  }
+}
+function cleanupModelPicker() {
+  if (modelPickerOutside) {
+    document.removeEventListener('pointerdown', modelPickerOutside, true);
+    modelPickerOutside = null;
+  }
+  document.removeEventListener('keydown', onModelPickerKey, true);
+  window.removeEventListener('resize', placeModelPanel);
+  window.removeEventListener('scroll', placeModelPanel, true);
+}
+function closeModelPicker(restoreFocus = false) {
+  modelPickerOpen.value = false;
+  modelQuery.value = '';
+  cleanupModelPicker();
+  if (restoreFocus) modelTriggerEl.value?.focus();
+}
+function toggleModelPicker() {
+  if (modelPickerOpen.value) {
+    closeModelPicker();
+    return;
+  }
+  if (!modelOptions.value.length) return;
+  modelPickerOpen.value = true;
+  modelQuery.value = '';
+  modelPickerOutside = (event: PointerEvent) => {
+    const target = event.target as Node;
+    if (modelTriggerEl.value?.contains(target) || modelPanelEl.value?.contains(target)) return;
+    closeModelPicker();
+  };
+  document.addEventListener('pointerdown', modelPickerOutside, true);
+  document.addEventListener('keydown', onModelPickerKey, true);
+  window.addEventListener('resize', placeModelPanel);
+  window.addEventListener('scroll', placeModelPanel, true);
+  void nextTick(() => {
+    placeModelPanel();
+    modelSearchEl.value?.focus();
+  });
+}
+onBeforeUnmount(() => {
+  cleanupModelPicker();
+  cleanupSettingsPanel();
+});
+
+function chooseModel(key: string) {
+  pickModel(key);
+  modelQuery.value = '';
+}
+function chooseThinking(mode: string) {
+  pickThinking(mode);
+  closeModelPicker(true);
+}
+
 function cancelTurn() {
   void workspace.cancelTurn(props.sessionId);
 }
 
 function compact() {
   void workspace.compactSession(props.sessionId);
-}
-
-function openContext() {
-  void workspace.openContextTab(props.sessionId);
 }
 </script>
 
@@ -752,28 +923,29 @@ function openContext() {
         @change="onImageInput"
       />
 
-      <div v-if="hasImages" class="composer-images" aria-label="Изображения к отправке">
-        <div v-for="draft in images" :key="draft.key" class="composer-image" :title="draft.name">
-          <img :src="draft.previewUrl" :alt="draft.name" />
-          <span class="composer-image-meta mono">{{ draft.name }} · {{ formatBytes(draft.size) }}</span>
-          <span v-if="draft.attachmentId" class="composer-image-state ok">готово</span>
-          <span v-else-if="draft.error" class="composer-image-state error" :title="draft.error">ошибка</span>
-          <span v-else class="composer-image-state">ожидает отправки</span>
-          <button
-            type="button"
-            class="composer-image-remove"
-            :aria-label="'Убрать ' + draft.name"
-            @click="removeImageDraft(sessionId, draft.key)"
-          >
-            <CatIcon name="close" :size="11" />
-          </button>
-        </div>
+      <div v-if="hasAnyChips" class="composer-chips">
+        <template v-for="draft in images" :key="'img:' + draft.key">
+          <div class="composer-image" :title="draft.name">
+            <img :src="draft.previewUrl" :alt="draft.name" />
+            <span class="composer-image-meta mono">{{ draft.name }} · {{ formatBytes(draft.size) }}</span>
+            <span v-if="draft.attachmentId" class="composer-image-state ok">готово</span>
+            <span v-else-if="draft.error" class="composer-image-state error" :title="draft.error">ошибка</span>
+            <span v-else class="composer-image-state">ждёт</span>
+            <button
+              type="button"
+              class="composer-image-remove"
+              :aria-label="'Убрать ' + draft.name"
+              @click="removeImageDraft(sessionId, draft.key)"
+            >
+              <CatIcon name="close" :size="11" />
+            </button>
+          </div>
+        </template>
         <span v-if="uploadState && uploadState.total" class="composer-upload-progress mono">
           {{ uploadState.done }}/{{ uploadState.total }}<template v-if="uploadState.failed"> · {{ uploadState.failed }} с ошибкой</template>
         </span>
-      </div>
-      <div v-if="texts.length" class="composer-text-attachments" aria-label="Текстовые вложения">
-        <span v-for="draft in texts" :key="draft.key" class="composer-text-attachment">
+
+        <span v-for="draft in texts" :key="'txt:' + draft.key" class="composer-text-attachment">
           <button
             type="button"
             class="composer-text-open"
@@ -795,24 +967,17 @@ function openContext() {
           <span v-else-if="draft.error" class="composer-image-state error" :title="draft.error">ошибка</span>
           <button
             type="button"
-            class="composer-image-remove"
+            class="composer-ref-remove"
             :aria-label="'Убрать ' + draft.name"
             @click="removeTextDraft(sessionId, draft.key)"
           >
             <CatIcon name="close" :size="11" />
           </button>
         </span>
-        <span v-if="lastPaste" class="composer-paste-hint">
-          Вставка преобразована во вложение
-          <button type="button" class="composer-paste-undo" @click="inlineTextDraft(lastPaste)">
-            Встроить вместо вложения
-          </button>
-        </span>
-      </div>
-      <div v-if="attachedSkills.length" class="composer-skills" aria-label="Активированные скиллы">
+
         <span
           v-for="name in attachedSkills"
-          :key="name"
+          :key="'skill:' + name"
           class="composer-skill"
           :class="{ missing: attachedSkillGaps.includes(name) }"
           :title="
@@ -839,39 +1004,10 @@ function openContext() {
             <CatIcon name="close" :size="11" />
           </button>
         </span>
-      </div>
 
-      <SkillViewerModal
-        v-if="skillViewer"
-        :open="Boolean(skillViewer)"
-        :name="skillViewer.name"
-        :description="skillViewer.description"
-        :source="skillViewer.source"
-        :location="skillViewer.location"
-        @close="skillViewer = null"
-      />
-
-      <TextAttachmentModal
-        v-if="pasteViewer"
-        :open="Boolean(pasteViewer)"
-        :name="pasteViewer.name"
-        :content="pasteViewer.content"
-        :bytes="pasteViewer.bytes"
-        :lines="pasteViewer.lines"
-        @close="pasteViewer = null"
-      />
-
-      <div v-if="visionBlocked && hasImages" class="composer-vision-warn danger">
-        Эта модель не поддерживает изображения.
-      </div>
-      <div v-else-if="visionState === 'unknown' && hasImages" class="composer-vision-warn">
-        Vision support has not been confirmed for this model.
-      </div>
-
-      <div v-if="references.length" class="composer-refs" aria-label="Прикреплённый контекст">
         <span
           v-for="entry in references"
-          :key="entry.resource.path"
+          :key="'ref:' + entry.resource.path"
           class="composer-ref"
           :class="{
             missing: statusOf(entry.resource) === 'missing',
@@ -906,8 +1042,35 @@ function openContext() {
           </button>
         </span>
         <span v-if="referenceWarning && !referenceStatusLoading" class="composer-ref-warning">
-          Часть ссылок недоступна — модель получит явную пометку.
+          Часть ссылок недоступна
         </span>
+      </div>
+
+      <SkillViewerModal
+        v-if="skillViewer"
+        :open="Boolean(skillViewer)"
+        :name="skillViewer.name"
+        :description="skillViewer.description"
+        :source="skillViewer.source"
+        :location="skillViewer.location"
+        @close="skillViewer = null"
+      />
+
+      <TextAttachmentModal
+        v-if="pasteViewer"
+        :open="Boolean(pasteViewer)"
+        :name="pasteViewer.name"
+        :content="pasteViewer.content"
+        :bytes="pasteViewer.bytes"
+        :lines="pasteViewer.lines"
+        @close="pasteViewer = null"
+      />
+
+      <div v-if="visionBlocked && hasImages" class="composer-vision-warn danger">
+        Эта модель не поддерживает изображения.
+      </div>
+      <div v-else-if="visionState === 'unknown' && hasImages" class="composer-vision-warn">
+        Поддержка изображений для этой модели не подтверждена.
       </div>
 
       <ContextReferenceModal
@@ -931,8 +1094,8 @@ function openContext() {
           :aria-activedescendant="mentionActiveId || slashActiveId"
           :placeholder="
             isStreaming
-              ? 'Steer the agent... (Enter to send)'
-              : 'Describe a task for your agent... (@ for context)'
+              ? 'Направить агента… (Enter — отправить)'
+              : 'Опишите задачу для агента… (@ — контекст, / — скиллы и команды)'
           "
           @input="onDraftInput"
           @paste="onPaste"
@@ -979,40 +1142,49 @@ function openContext() {
         </button>
       </div>
 
-      <div v-if="settingsOpen" class="composer-settings" aria-label="Настройки выполнения">
-        <div class="composer-settings-head">
-          <strong>Настройки выполнения</strong>
-          <button type="button" class="composer-ref-remove" aria-label="Закрыть настройки" @click="settingsOpen = false">
-            <CatIcon name="close" :size="12" />
-          </button>
+      <Teleport to="body">
+        <div
+          v-if="settingsOpen"
+          ref="settingsPanelEl"
+          class="composer-settings-popover ds-scope"
+          :style="settingsPanelStyle"
+          role="dialog"
+          aria-label="Настройки выполнения"
+        >
+          <div class="composer-settings-head">
+            <strong>Настройки выполнения</strong>
+            <button type="button" class="composer-ref-remove" aria-label="Закрыть настройки" @click="closeSettingsPanel(true)">
+              <CatIcon name="close" :size="12" />
+            </button>
+          </div>
+          <div v-if="currentModel" class="composer-settings-row">
+            <span>Модель</span>
+            <span class="mono">{{ modelTitle }}</span>
+          </div>
+          <div class="composer-settings-row">
+            <span>Режим прав</span>
+            <span class="mono">политика демона</span>
+          </div>
+          <CatSwitch
+            v-if="!compactionLoading"
+            :model-value="compactEnabled"
+            label="Авто-сжатие контекста"
+            description="Сжимать ветку при достижении порога"
+            :disabled="autoCompactLocked || compactionSaving"
+            @update:model-value="setAutoCompact"
+          />
+          <div v-else class="composer-settings-note">Загрузка настроек…</div>
+          <div v-if="autoCompactLocked" class="composer-settings-note">
+            Переопределено env — переключатель заблокирован.
+          </div>
+          <div class="composer-settings-row">
+            <span>{{ isAcp ? 'ACP управляет контекстом сам' : 'Сжать контекст сейчас' }}</span>
+            <CatButton v-if="!isAcp" variant="secondary" size="xs" :disabled="!context" @click="compact">
+              Компакт
+            </CatButton>
+          </div>
         </div>
-        <div v-if="currentModel" class="composer-settings-row">
-          <span>Модель</span>
-          <span class="mono">{{ modelTitle }}</span>
-        </div>
-        <div class="composer-settings-row">
-          <span>Режим прав</span>
-          <span class="mono">политика демона</span>
-        </div>
-        <CatSwitch
-          v-if="!compactionLoading"
-          :model-value="compactEnabled"
-          label="Авто-сжатие контекста"
-          description="Глобальная настройка: сжимать ветку при достижении порога"
-          :disabled="autoCompactLocked || compactionSaving"
-          @update:model-value="setAutoCompact"
-        />
-        <div v-else class="composer-settings-note">Загрузка настроек…</div>
-        <div v-if="autoCompactLocked" class="composer-settings-note">
-          Переопределено env — переключатель заблокирован.
-        </div>
-        <div class="composer-settings-row">
-          <span>{{ isAcp ? 'ACP управляет контекстом сам' : 'Сжать контекст сейчас' }}</span>
-          <CatButton v-if="!isAcp" variant="secondary" size="xs" :disabled="!context" @click="compact">
-            Компакт
-          </CatButton>
-        </div>
-      </div>
+      </Teleport>
 
       <div v-if="sendBlockReason" class="composer-error-line mono">{{ sendBlockReason }}</div>
 
@@ -1026,14 +1198,16 @@ function openContext() {
             :disabled="visionBlocked"
             @click="openImagePicker"
           >
-            <CatIcon name="paperclip" :size="14" />
+            <CatIcon name="paperclip" :size="16" />
           </button>
           <button
+            ref="settingsTriggerEl"
             type="button"
             class="composer-tool"
             :class="{ active: settingsOpen }"
             title="Настройки выполнения"
             aria-label="Настройки выполнения"
+            :aria-expanded="settingsOpen"
             @click="toggleSettings"
           >
             <CatIcon name="sliders" :size="14" />
@@ -1058,37 +1232,108 @@ function openContext() {
           >
             Компакт
           </CatButton>
+          <button
+            v-if="context"
+            type="button"
+            class="composer-ctx-btn mono"
+            :class="{ warn: contextNear, danger: overLimit }"
+            :title="contextTitle"
+            :aria-label="'Контекст диалога: ' + contextCompactLabel + '. Открыть панель контекста'"
+            @click="workspace.openContextTab(sessionId)"
+          >
+            <span class="chat-status-meter" aria-hidden="true"><span :style="{ width: contextBarWidth }" /></span>
+            <span>{{ contextCompactLabel }}</span>
+          </button>
+          <button
+            v-if="activeSubagents.length"
+            type="button"
+            class="composer-sub-btn"
+            :title="'Активные субагенты: ' + subagentsLabel"
+            @click="openSubagentMonitor"
+          >
+            <span class="msg-live-dot" aria-hidden="true" />
+            <CatIcon name="bot" :size="12" />
+            <span class="mono">{{ activeSubagents.length }}</span>
+          </button>
         </div>
         <div class="composer-controls">
-          <SelectMenu
-            class="composer-model"
-            :model-value="selectedModelValue"
-            :options="modelOptions"
-            :disabled="!modelOptions.length"
-            placeholder="Модель"
-            :title="modelTitle"
-            search-placeholder="Поиск по модели или провайдеру…"
-            @update:model-value="pickModel"
-          />
-          <SelectMenu
-            v-if="thinkingModes.length"
-            class="composer-thinking"
-            compact
-            :model-value="thinkingValue"
-            :options="thinkingOptions"
-            placeholder="Reasoning"
-            :title="'Усилие рассуждений: ' + providerLabel"
-            @update:model-value="pickThinking"
-          />
-          <button
-            type="button"
-            class="ctx-btn composer-context mono"
-            :class="{ danger: overLimit, warn: nearLimit }"
-            :title="contextTitle"
-            @click="openContext"
-          >
-            <span class="composer-context-label">{{ contextLabel }}</span>
-          </button>
+          <div class="composer-model">
+            <button
+              ref="modelTriggerEl"
+              type="button"
+              class="model-picker-trigger"
+              :disabled="!modelOptions.length"
+              :title="modelTriggerTitle"
+              :aria-expanded="modelPickerOpen"
+              aria-haspopup="dialog"
+              aria-label="Модель и усилие рассуждения"
+              @click="toggleModelPicker"
+            >
+              <span class="model-picker-trigger-label">{{ modelTriggerLabel }}</span>
+              <CatIcon name="chevron-down" :size="13" class="model-picker-caret" :class="{ 'is-open': modelPickerOpen }" />
+            </button>
+            <Teleport to="body">
+              <div
+                v-if="modelPickerOpen"
+                ref="modelPanelEl"
+                class="model-picker-panel ds-scope"
+                :style="modelPanelStyle"
+                role="dialog"
+                aria-label="Модель и усилие рассуждения"
+              >
+                <div class="model-picker-models">
+                  <div class="model-picker-search">
+                    <CatIcon name="search" :size="13" />
+                    <input
+                      ref="modelSearchEl"
+                      v-model="modelQuery"
+                      type="text"
+                      placeholder="Поиск по модели или провайдеру…"
+                      aria-label="Поиск по модели или провайдеру"
+                      autocomplete="off"
+                      spellcheck="false"
+                    />
+                  </div>
+                  <div class="model-picker-list">
+                    <template v-for="(group, gIdx) in groupedModels" :key="group.name ?? gIdx">
+                      <div v-if="group.name" class="model-picker-group">{{ group.name }}</div>
+                      <button
+                        v-for="option in group.items"
+                        :key="option.value"
+                        type="button"
+                        class="model-picker-opt"
+                        :class="{ 'is-selected': option.value === selectedModelValue }"
+                        :aria-selected="option.value === selectedModelValue"
+                        role="option"
+                        @click="chooseModel(option.value)"
+                      >
+                        <span class="model-picker-opt-label">{{ option.label }}</span>
+                        <span v-if="option.hint" class="model-picker-opt-hint ds-mono">{{ option.hint }}</span>
+                        <CatIcon v-if="option.value === selectedModelValue" name="check" :size="13" class="model-picker-opt-check" />
+                      </button>
+                    </template>
+                    <div v-if="!filteredModels.length" class="model-picker-empty">Ничего не найдено</div>
+                  </div>
+                </div>
+                <div v-if="thinkingModes.length" class="model-picker-thinking">
+                  <div class="model-picker-group">Усилие рассуждения</div>
+                  <button
+                    v-for="mode in thinkingModes"
+                    :key="mode"
+                    type="button"
+                    class="model-picker-opt"
+                    :class="{ 'is-selected': mode === thinkingValue }"
+                    :aria-selected="mode === thinkingValue"
+                    role="option"
+                    @click="chooseThinking(mode)"
+                  >
+                    <span class="model-picker-opt-label">{{ mode }}</span>
+                    <CatIcon v-if="mode === thinkingValue" name="check" :size="13" class="model-picker-opt-check" />
+                  </button>
+                </div>
+              </div>
+            </Teleport>
+          </div>
           <div class="composer-submit">
             <template v-if="isStreaming">
               <CatButton
@@ -1132,3 +1377,237 @@ function openContext() {
     </div>
   </div>
 </template>
+
+<style scoped>
+.model-picker-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--ds-radius-sm);
+  border: 1px solid var(--ds-border-subtle);
+  background: transparent;
+  color: var(--ds-text-muted);
+  font-size: var(--ds-text-sm);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--ds-dur-fast) var(--ds-ease), background-color var(--ds-dur-fast) var(--ds-ease), color var(--ds-dur-fast) var(--ds-ease);
+}
+
+.model-picker-trigger:hover:not(:disabled) {
+  border-color: var(--ds-border);
+  background: var(--ds-bg-hover);
+  color: var(--ds-text);
+}
+
+.composer-ctx-btn,
+.composer-sub-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: var(--ds-radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ds-text-dim);
+  font-size: 10.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--ds-dur-fast) var(--ds-ease), border-color var(--ds-dur-fast) var(--ds-ease), color var(--ds-dur-fast) var(--ds-ease);
+}
+
+.composer-ctx-btn:hover,
+.composer-sub-btn:hover {
+  background: var(--ds-bg-hover);
+  border-color: var(--ds-border);
+  color: var(--ds-text);
+}
+
+.composer-ctx-btn.warn {
+  color: var(--ds-warn);
+}
+
+.composer-ctx-btn.danger {
+  color: var(--ds-err);
+}
+
+.composer-ctx-btn.warn .chat-status-meter > span {
+  background: var(--ds-warn);
+}
+
+.composer-ctx-btn.danger .chat-status-meter > span {
+  background: var(--ds-err);
+}
+
+.composer-sub-btn {
+  color: var(--ds-accent);
+}
+
+.composer-settings-popover {
+  position: fixed;
+  z-index: 2000;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--ds-radius-lg);
+  border: 1px solid var(--ds-border-strong);
+  background: var(--ds-bg-elev);
+  box-shadow: var(--ds-shadow-popover);
+  color: var(--ds-text);
+  font-size: var(--ds-text-xs);
+}
+
+.model-picker-trigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.model-picker-trigger-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-picker-caret {
+  flex: none;
+  color: var(--ds-text-dim);
+  transition: transform var(--ds-dur-fast) var(--ds-ease);
+}
+
+.model-picker-caret.is-open {
+  transform: rotate(180deg);
+}
+
+.model-picker-panel {
+  position: fixed;
+  z-index: 2000;
+  display: flex;
+  overflow: hidden;
+  border-radius: var(--ds-radius-lg);
+  border: 1px solid var(--ds-border-strong);
+  background: var(--ds-bg-elev);
+  box-shadow: var(--ds-shadow-popover);
+  color: var(--ds-text);
+  font-size: var(--ds-text-sm);
+}
+
+.model-picker-models {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.model-picker-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--ds-border);
+  background: var(--ds-bg-panel);
+  color: var(--ds-text-dim);
+}
+
+.model-picker-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ds-text);
+  font-size: var(--ds-text-sm);
+  outline: none;
+}
+
+.model-picker-list {
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+}
+
+.model-picker-thinking {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: none;
+  width: 172px;
+  padding: 4px;
+  overflow-y: auto;
+  border-left: 1px solid var(--ds-border);
+  background: var(--ds-bg-panel);
+}
+
+.model-picker-group {
+  padding: 6px 8px 3px;
+  font-size: var(--ds-text-xs);
+  font-weight: 600;
+  color: var(--ds-text-dim);
+}
+
+.model-picker-opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--ds-radius-sm);
+  background: transparent;
+  color: var(--ds-text-muted);
+  font-size: var(--ds-text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.model-picker-opt:hover {
+  background: var(--ds-bg-hover);
+  color: var(--ds-text);
+}
+
+.model-picker-opt.is-selected {
+  color: var(--ds-text);
+  font-weight: 500;
+}
+
+.model-picker-opt-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-picker-opt-hint {
+  flex: none;
+  font-size: var(--ds-text-xs);
+  color: var(--ds-text-dim);
+}
+
+.model-picker-opt-check {
+  flex: none;
+  color: var(--ds-accent);
+}
+
+.model-picker-empty {
+  padding: 12px 8px;
+  text-align: center;
+  font-size: var(--ds-text-sm);
+  color: var(--ds-text-dim);
+}
+
+@media (max-width: 560px) {
+  .model-picker-thinking {
+    width: 132px;
+  }
+}
+</style>

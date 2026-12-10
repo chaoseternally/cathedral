@@ -47,7 +47,7 @@ function renderCodeBlock(lang: string, code: string): string {
   return (
     '<div class="md-code">' +
     `<div class="md-code-head"><span class="mono">${label}</span>` +
-    '<button type="button" class="md-copy" title="Копировать код">Copy</button></div>' +
+    '<button type="button" class="md-copy" title="Копировать код">Копировать</button></div>' +
     `<pre><code>${escapeHtml(code)}</code></pre>` +
     '</div>'
   );

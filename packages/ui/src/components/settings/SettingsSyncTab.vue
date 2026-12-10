@@ -35,6 +35,14 @@ watch(includeSecrets, () => {
       Скопировать строку
     </CatButton>
     <CatButton variant="primary" size="sm" @click="applyImport">Импортировать</CatButton>
-    <span v-if="syncStatus" style="margin-left: auto; font-size: 12px; color: var(--ok)">{{ syncStatus }}</span>
+    <span v-if="syncStatus" class="settings-status-ok">{{ syncStatus }}</span>
   </div>
 </template>
+
+<style scoped>
+.settings-status-ok {
+  margin-left: auto;
+  font-size: var(--ds-text-sm);
+  color: var(--ds-ok);
+}
+</style>

@@ -106,9 +106,9 @@ function fmt(n: number | undefined): string {
 </script>
 
 <template>
-  <div class="pane-scroll" style="max-width: 68ch; margin: 0 auto; width: 100%; padding: 20px">
-    <div class="sec-row">
-      <strong style="color: var(--text); font-size: 14px">Контекст: {{ session?.title }}</strong>
+  <div class="pane-scroll ctx-pane">
+    <div class="ctx-title-row">
+      <strong>Контекст: {{ session?.title }}</strong>
       <span
         class="mono"
         :title="
@@ -120,7 +120,14 @@ function fmt(n: number | undefined): string {
         {{ headerLabel }} · {{ percentLabel }}
       </span>
     </div>
-    <div class="ctx-bar">
+    <div
+      class="ctx-bar"
+      role="progressbar"
+      :aria-valuenow="Math.round(percent)"
+      aria-valuemin="0"
+      aria-valuemax="100"
+      :aria-label="'Заполнение контекста: ' + percentLabel"
+    >
       <div :style="barStyle" />
     </div>
     <table class="kv mono">
@@ -220,7 +227,7 @@ function fmt(n: number | undefined): string {
       </summary>
       <div class="thinking-body">{{ context.summary }}</div>
     </details>
-    <div style="margin-top: 14px; display: flex; gap: 8px">
+    <div class="ctx-actions">
       <CatButton variant="primary" size="sm" @click="workspace.compactSession(sessionId)">Сжать контекст</CatButton>
       <CatButton variant="secondary" size="sm" @click="workspace.openBranchesModal()">
         <CatIcon name="branch" :size="13" />

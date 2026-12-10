@@ -23,16 +23,17 @@ const output = computed(() => props.call.output || '');
     <summary>
       <span class="exec-icon"><CatIcon :name="display.icon" :size="13" /></span>
       <span class="exec-name">{{ display.label }}</span>
-      <span v-if="call.detail" class="exec-detail" :title="call.detail">
+      <span v-if="call.detail" class="exec-detail mono" :title="call.detail">
         <span v-if="display.prefix" class="exec-detail-prefix">{{ display.prefix }}</span>{{ call.detail }}
       </span>
       <span class="exec-tail">
         <span v-if="duration" class="exec-duration mono">{{ duration }}</span>
-        <span class="exec-status" :class="`exec-status--${status.tone}`">
+        <span v-if="status.state !== 'completed'" class="exec-state-tag" :class="`exec-state-tag--${status.tone}`">
           <span v-if="status.state === 'running'" class="exec-pulse" aria-hidden="true" />
           <CatIcon v-else-if="status.icon" :name="status.icon" :size="11" />
-          {{ status.label }}
+          <span>{{ status.label }}</span>
         </span>
+        <CatIcon name="chevron-down" :size="11" class="exec-chevron" aria-hidden="true" />
       </span>
     </summary>
 
@@ -52,7 +53,7 @@ const output = computed(() => props.call.output || '');
 
 <style scoped>
 .exec-call {
-  border-top: 1px solid var(--border-subtle, var(--border));
+  border-top: 1px solid var(--ds-border-subtle);
   font-size: 12px;
 }
 
@@ -64,12 +65,29 @@ const output = computed(() => props.call.output || '');
   display: flex;
   align-items: center;
   gap: 7px;
-  min-height: 27px;
+  min-height: 28px;
   padding: 3px 10px;
   cursor: pointer;
   user-select: none;
   list-style: none;
-  color: var(--text-muted);
+  color: var(--ds-text-muted);
+  transition: background-color var(--ds-dur-fast) var(--ds-ease);
+}
+
+.exec-chevron {
+  flex: none;
+  color: var(--ds-text-dim);
+  opacity: 0.65;
+  transition: transform 140ms ease, opacity 120ms ease;
+}
+
+.exec-call > summary:hover .exec-chevron,
+.exec-call[open] .exec-chevron {
+  opacity: 1;
+}
+
+.exec-call[open] .exec-chevron {
+  transform: rotate(180deg);
 }
 
 .exec-call > summary::-webkit-details-marker {
@@ -77,26 +95,30 @@ const output = computed(() => props.call.output || '');
 }
 
 .exec-call > summary:hover {
-  background: var(--bg-hover);
+  background: var(--ds-bg-hover);
 }
 
 .exec-icon {
   display: inline-flex;
   flex: none;
-  color: var(--text-dim);
+  color: var(--ds-text-dim);
+}
+
+.exec-call--running .exec-icon {
+  color: var(--ds-accent);
 }
 
 .exec-call--failed .exec-icon {
-  color: var(--err);
+  color: var(--ds-err);
 }
 
 .exec-name {
   flex: none;
-  max-width: 40%;
+  max-width: 38%;
   overflow: hidden;
-  font-family: "Geist Mono Variable", ui-monospace, monospace;
   font-size: 11.5px;
-  color: var(--text);
+  font-weight: 500;
+  color: var(--ds-text);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -107,54 +129,51 @@ const output = computed(() => props.call.output || '');
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-dim);
+  color: var(--ds-text-dim);
   font-size: 11px;
 }
 
 .exec-detail-prefix {
-  color: var(--text-muted);
+  color: var(--ds-text-muted);
 }
 
 .exec-tail {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex: none;
   margin-left: auto;
 }
 
 .exec-duration {
-  color: var(--text-dim);
+  color: var(--ds-text-dim);
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
 }
 
-.exec-status {
+.exec-state-tag {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   font-size: 10.5px;
+  font-weight: 550;
   white-space: nowrap;
 }
 
-.exec-status--run {
-  color: var(--accent);
+.exec-state-tag--run {
+  color: var(--ds-accent);
 }
 
-.exec-status--ok {
-  color: var(--ok);
+.exec-state-tag--err {
+  color: var(--ds-err);
 }
 
-.exec-status--err {
-  color: var(--err);
+.exec-state-tag--warn {
+  color: var(--ds-warn);
 }
 
-.exec-status--warn {
-  color: var(--warn);
-}
-
-.exec-status--idle {
-  color: var(--text-dim);
+.exec-state-tag--idle {
+  color: var(--ds-text-dim);
 }
 
 .exec-pulse {
@@ -166,24 +185,19 @@ const output = computed(() => props.call.output || '');
 }
 
 @keyframes exec-pulse {
-  0%,
-  100% {
-    opacity: 0.35;
-  }
-  50% {
-    opacity: 1;
-  }
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
 }
 
 .exec-body {
   padding: 7px 10px 9px;
-  background: var(--bg);
-  border-top: 1px solid var(--border-subtle, var(--border));
+  background: var(--ds-bg-inset);
+  border-top: 1px solid var(--ds-border-subtle);
 }
 
 .exec-section-label {
   margin: 0 0 4px;
-  color: var(--text-dim);
+  color: var(--ds-text-dim);
   font-size: 10px;
   letter-spacing: 0.03em;
   text-transform: uppercase;
@@ -198,10 +212,10 @@ const output = computed(() => props.call.output || '');
   max-height: 260px;
   overflow: auto;
   padding: 6px 8px;
-  border: 1px solid var(--border-subtle, var(--border));
-  border-radius: 4px;
-  background: var(--bg-panel);
-  color: var(--text-muted);
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: var(--ds-radius-xs);
+  background: var(--ds-bg-panel);
+  color: var(--ds-text-muted);
   font-size: 11px;
   line-height: 1.45;
   white-space: pre-wrap;
@@ -210,12 +224,12 @@ const output = computed(() => props.call.output || '');
 }
 
 .exec-pre--error {
-  border-color: var(--err);
-  color: var(--text);
+  border-color: var(--ds-err-border);
+  color: var(--ds-text);
 }
 
 .exec-empty {
-  color: var(--text-dim);
+  color: var(--ds-text-dim);
   font-size: 11px;
 }
 

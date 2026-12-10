@@ -29,20 +29,21 @@ const clamped = computed(() => Math.max(0, Math.min(100, Math.round(props.remain
   display: inline-flex;
   align-items: center;
   min-width: 92px;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--ds-radius-sm);
   border: 1px solid var(--border);
-  background: var(--bg-2);
+  background: var(--bg-elev);
   overflow: hidden;
   font-size: 11px;
   line-height: 1;
 }
 
 .usage-meter.compact {
-  min-width: 74px;
-  height: 18px;
-  font-size: 10.5px;
+  min-width: 72px;
+  height: var(--ds-ctrl-xs);
+  border-radius: var(--ds-radius-md);
+  font-size: 11px;
 }
 
 .usage-meter-fill {
@@ -68,12 +69,12 @@ const clamped = computed(() => Math.max(0, Math.min(100, Math.round(props.remain
   gap: 4px;
   width: 100%;
   justify-content: space-between;
-  color: var(--fg-1);
+  color: var(--text);
   white-space: nowrap;
 }
 
 .usage-meter-time {
-  color: var(--fg-2);
+  color: var(--text-muted);
   font-size: 10px;
 }
 </style>

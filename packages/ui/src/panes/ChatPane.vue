@@ -7,6 +7,7 @@ import { usePluginHost } from '../plugins/context';
 import { formatTps, liveStreamMetrics } from '../streamMetrics';
 import type { MessagePart, ToolCallLog } from '../types';
 import ApprovalCard from '../components/ApprovalCard.vue';
+import { CatIcon, CatKbd } from '../ui';
 import TurnParts from './execution/TurnParts.vue';
 import { formatDuration } from './execution/toolMeta';
 
@@ -70,6 +71,7 @@ const streamMetricsLabel = computed(() => {
 });
 
 const scrollEl = useTemplateRef<HTMLElement>('scroll');
+const showJump = ref(false);
 let pinned = true;
 let raf = 0;
 let lastScrollTop = 0;
@@ -84,6 +86,28 @@ function onScroll() {
     pinned = false;
   }
   lastScrollTop = el.scrollTop;
+  showJump.value = !pinned && dist > 240;
+}
+
+function scrollToBottom() {
+  const el = scrollEl.value;
+  if (!el) return;
+  pinned = true;
+  showJump.value = false;
+  el.scrollTop = el.scrollHeight;
+  lastScrollTop = el.scrollTop;
+}
+
+const starters = [
+  { icon: 'search' as const, label: 'Разобраться в проекте', draft: 'Изучи этот проект: структура, ключевые модули и как его запустить. ' },
+  { icon: 'file-text' as const, label: 'Написать план задачи', draft: 'Составь план решения моей задачи, прежде чем писать код: ' },
+  { icon: 'git' as const, label: 'Посмотреть изменения', draft: 'Посмотри текущие изменения в git и кратко суммируй их. ' },
+];
+
+function insertStarter(text: string) {
+  workspace.updateDraft(props.sessionId, text);
+  const scope = scrollEl.value?.closest('.chat-pane-wrap');
+  scope?.querySelector<HTMLTextAreaElement>('.composer-input')?.focus();
 }
 
 // Auto-scroll reacts to primitives only: message count and streamed length.
@@ -153,7 +177,7 @@ async function onChatClick(event: MouseEvent) {
     button.textContent = 'Не удалось';
   }
   window.setTimeout(() => {
-    button.textContent = 'Copy';
+    button.textContent = 'Копировать';
   }, 1200);
 }
 
@@ -163,13 +187,30 @@ function onFork(messageId: string) {
 </script>
 
 <template>
+  <div class="chat-pane-wrap">
+  <div class="chat-scroll-wrap">
   <div ref="scroll" class="chat-scroll" @scroll.passive="onScroll" @click="onChatClick">
-    <div
-      v-if="!messages.length && !stream?.active"
-      class="msg"
-      style="margin-top: 40px; text-align: center; color: var(--text-muted)"
-    >
-      Новая сессия. Напиши задачу ниже.
+    <div v-if="!messages.length && !stream?.active" class="chat-empty">
+      <span class="chat-empty__icon"><CatIcon name="sparkles" :size="22" /></span>
+      <h2>Новая сессия</h2>
+      <p>Опиши задачу внизу — агент прочитает проект, внесёт правки и покажет diff на ревью.</p>
+      <div class="chat-empty__starters">
+        <button
+          v-for="starter in starters"
+          :key="starter.label"
+          type="button"
+          class="chat-empty__starter"
+          @click="insertStarter(starter.draft)"
+        >
+          <CatIcon :name="starter.icon" :size="13" />
+          {{ starter.label }}
+        </button>
+      </div>
+      <div class="chat-empty__keys">
+        <span><CatKbd>@</CatKbd> контекст из проекта</span>
+        <span><CatKbd>/</CatKbd> скиллы и команды</span>
+        <span><CatKbd>Alt+B</CatKbd> ветки диалога</span>
+      </div>
     </div>
 
     <template v-for="item in timeline.items" :key="item.key">
@@ -188,12 +229,15 @@ function onFork(messageId: string) {
       </div>
     </template>
 
-    <article v-if="stream?.active" class="msg">
+    <article v-if="stream?.active" class="msg msg-assistant">
       <div class="msg-meta">
-        <strong>
-          Cathedral
-          <span v-if="stream.model" class="mono"> · {{ stream.model }}</span>
-        </strong>
+        <span class="msg-author">
+          <span class="msg-live-dot" aria-hidden="true" />
+          <strong>
+            Cathedral
+            <span v-if="stream.model" class="mono"> · {{ stream.model }}</span>
+          </strong>
+        </span>
         <span class="mono"
           >{{ streamStatus
           }}<template v-if="streamMetricsLabel"> · {{ streamMetricsLabel }}</template></span
@@ -211,6 +255,13 @@ function onFork(messageId: string) {
     </div>
   </div>
 
+  <button v-if="showJump" type="button" class="chat-jump" @click="scrollToBottom">
+    <CatIcon name="chevron-down" :size="13" />
+    К последнему сообщению
+  </button>
+  </div>
+
   <component :is="composerComponent" :session-id="sessionId" />
+  </div>
 
 </template>

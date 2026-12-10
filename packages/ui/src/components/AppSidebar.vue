@@ -29,8 +29,8 @@ const title = computed(
 <template>
   <aside class="pane b-r">
     <div class="pane-head">
-      <strong style="color: var(--text)">{{ title }}</strong>
-      <CatButton v-if="leftTab === 'chats'" variant="secondary" size="xs" @click="createNewChat">
+      <strong class="pane-title">{{ title }}</strong>
+      <CatButton v-if="leftTab === 'chats'" variant="secondary" size="xs" title="Новый чат" @click="createNewChat">
         <CatIcon name="plus" :size="12" />
         Новый
       </CatButton>

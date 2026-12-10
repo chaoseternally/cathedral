@@ -191,9 +191,24 @@ withDefaults(
   color: var(--ds-err-fg);
 }
 
+.cat-btn:focus-visible {
+  outline: 2px solid var(--ds-border-focus);
+  outline-offset: 2px;
+}
+
+.cat-btn:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
 .cat-btn:disabled {
   opacity: 0.48;
   cursor: not-allowed;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cat-btn:active:not(:disabled) {
+    transform: none;
+  }
 }
 
 .cat-btn__spinner {

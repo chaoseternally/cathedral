@@ -26,7 +26,8 @@
   /* Ink (WCAG AA+ on all surface steps) */
   --ds-text: #ebeae6;
   --ds-text-muted: #a4abb3;
-  --ds-text-dim: #79828c;
+  /* Lightened from #79828c: the old dim fell to 4.43:1 on --ds-bg-elev. */
+  --ds-text-dim: #8b95a1;
   --ds-text-inverse: #091110;
 
   /* Signature Accent — Blooming Celadon */
@@ -68,6 +69,7 @@
   --ds-hunk: #82a8a3;
 
   /* Floating Elevation (offset + soft blur, never zero-offset glow) */
+  --ds-shadow-raised: 0 6px 18px rgba(0, 0, 0, 0.36), 0 1px 3px rgba(0, 0, 0, 0.28);
   --ds-shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.32);
   --ds-shadow-dialog: 0 20px 56px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.36);
   --ds-backdrop: rgba(6, 7, 8, 0.68);
@@ -94,7 +96,8 @@
   /* Ink (WCAG AA+ on all surface steps) */
   --ds-text: #16191b;
   --ds-text-muted: #495158;
-  --ds-text-dim: #616971;
+  /* Darkened from #616971 for ≥5:1 on every warm-stone surface step. */
+  --ds-text-dim: #59616a;
   --ds-text-inverse: #f7faf9;
 
   /* Signature Accent — Deepened Blooming Pine-Sage */
@@ -136,6 +139,7 @@
   --ds-hunk: #2d6a63;
 
   /* Floating Elevation */
+  --ds-shadow-raised: 0 6px 18px rgba(22, 25, 27, 0.10), 0 1px 3px rgba(22, 25, 27, 0.06);
   --ds-shadow-popover: 0 10px 26px rgba(22, 25, 27, 0.12), 0 2px 6px rgba(22, 25, 27, 0.06);
   --ds-shadow-dialog: 0 20px 52px rgba(22, 25, 27, 0.18), 0 4px 12px rgba(22, 25, 27, 0.08);
   --ds-backdrop: rgba(22, 25, 27, 0.38);
@@ -168,29 +172,30 @@
   --ds-space-6: 24px;
   --ds-space-8: 32px;
 
-  /* Control Heights (overridable by density) */
-  --ds-ctrl-xs: 24px;
-  --ds-ctrl-sm: 28px;
-  --ds-ctrl-md: 34px;
+  /* Control Heights (overridable by density) — 28px floor for pointer targets */
+  --ds-ctrl-xs: 28px;
+  --ds-ctrl-sm: 32px;
+  --ds-ctrl-md: 36px;
 
-  /* Radii */
-  --ds-radius-xs: 3px;
-  --ds-radius-sm: 4px;
-  --ds-radius-md: 6px;
-  --ds-radius-lg: 8px;
-  --ds-radius-xl: 12px;
+  /* Radii: cards/dialogs live at lg/xl, small controls at sm/md */
+  --ds-radius-xs: 4px;
+  --ds-radius-sm: 6px;
+  --ds-radius-md: 8px;
+  --ds-radius-lg: 12px;
+  --ds-radius-xl: 16px;
   --ds-radius-pill: 999px;
 
-  /* Motion (instant, tactile, state-only) */
+  /* Motion (instant, tactile, state-only; one authored dialog entrance) */
   --ds-dur-fast: 110ms;
   --ds-dur-base: 160ms;
   --ds-ease: cubic-bezier(0.2, 0, 0, 1);
+  --ds-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 [data-ds-density="compact"] {
-  --ds-ctrl-xs: 22px;
-  --ds-ctrl-sm: 25px;
-  --ds-ctrl-md: 30px;
+  --ds-ctrl-xs: 24px;
+  --ds-ctrl-sm: 28px;
+  --ds-ctrl-md: 32px;
 }
 
 /* ---------- Browser Surface Discipline ---------- */

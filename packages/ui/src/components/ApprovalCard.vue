@@ -72,10 +72,16 @@ const hint = computed(() => {
 </script>
 
 <template>
-  <article class="approval-card" role="group" :aria-label="title">
+  <article
+    class="approval-card"
+    :class="[`approval-card--${approval.phase}`, { 'approval-card--actionable': actionable }]"
+    role="group"
+    :aria-label="title"
+  >
     <header class="approval-head">
-      <CatIcon name="shield" :size="14" class="approval-icon" aria-hidden="true" />
+      <span class="approval-icon-chip"><CatIcon name="shield" :size="14" aria-hidden="true" /></span>
       <strong class="approval-title">{{ title }}</strong>
+      <span v-if="!actionable && !busy" class="approval-status" :class="`approval-status--${approval.phase}`">{{ lifecycle }}</span>
     </header>
 
     <p class="approval-meta" :title="metadata">{{ metadata }}</p>
@@ -117,40 +123,79 @@ const hint = computed(() => {
 .approval-card {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 9px 10px;
-  border: 1px solid var(--ds-border);
-  border-radius: var(--radius);
-  background: var(--ds-bg-panel);
+  gap: 8px;
+  padding: 12px 13px;
+  border: 1px solid var(--ds-warn-border);
+  border-radius: var(--ds-radius-lg);
+  background: var(--ds-warn-soft);
   color: var(--ds-text);
-  font-size: 12px;
+  font-size: 12.5px;
+  box-shadow: var(--ds-shadow-raised);
+}
+
+/* Resolved requests recede: the decision is made, the record stays quiet. */
+.approval-card:not(.approval-card--actionable):not(.approval-card--submitting):not(.approval-card--executing) {
+  border-color: var(--ds-border);
+  background: var(--ds-bg-panel);
+  box-shadow: none;
 }
 
 .approval-head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 
-.approval-icon {
+.approval-icon-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
   flex: none;
+  border-radius: 8px;
+  border: 1px solid var(--ds-warn-border);
+  background: var(--ds-bg-elev);
+  color: var(--ds-warn);
+}
+
+.approval-card:not(.approval-card--actionable):not(.approval-card--submitting):not(.approval-card--executing) .approval-icon-chip {
+  border-color: var(--ds-border);
   color: var(--ds-text-dim);
 }
 
 .approval-title {
   overflow: hidden;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.005em;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.approval-status {
+  flex: none;
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 99px;
+  border: 1px solid var(--ds-border);
+  background: var(--ds-bg-elev);
+  color: var(--ds-text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.approval-status--approved { border-color: var(--ds-ok-border); color: var(--ds-ok); }
+.approval-status--denied,
+.approval-status--failed { border-color: var(--ds-err-border); color: var(--ds-err); }
+
 .approval-meta {
   overflow: hidden;
   margin: 0;
-  color: var(--ds-text-dim);
-  font-size: 10px;
+  color: var(--ds-text-muted);
+  font-size: 11px;
   line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -211,8 +256,8 @@ const hint = computed(() => {
 
 .approval-hint {
   margin: 0;
-  color: var(--ds-text-dim);
-  font-size: 9.5px;
-  line-height: 1.4;
+  color: var(--ds-text-muted);
+  font-size: 10.5px;
+  line-height: 1.45;
 }
 </style>

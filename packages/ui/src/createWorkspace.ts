@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, onMounted, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { api } from './api';
 import { collectLeaves, findLeaf } from './layout';
 import { modelKey } from './lib/modelKey';
@@ -303,8 +303,28 @@ export function createWorkspace() {
     settings.refreshModels(false).catch(() => {});
   }
 
+  const commandPaletteOpen = ref(false);
+
+  function openCommandPalette() {
+    commandPaletteOpen.value = true;
+  }
+
+  function closeCommandPalette() {
+    commandPaletteOpen.value = false;
+  }
+
   const onKeydown = (e: KeyboardEvent) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      commandPaletteOpen.value = !commandPaletteOpen.value;
+      return;
+    }
     if (projects.pickerOpen.value) return;
+    if (e.key === 'Escape' && commandPaletteOpen.value) {
+      e.preventDefault();
+      commandPaletteOpen.value = false;
+      return;
+    }
     if (e.key === 'Escape' && files.ctxMenu.value) {
       files.closeTreeMenu();
     }
@@ -367,6 +387,9 @@ export function createWorkspace() {
     ...settings,
     ...projects,
     defaultChatSessionId,
+    commandPaletteOpen,
+    openCommandPalette,
+    closeCommandPalette,
     setPluginEventSink,
     init,
     dispose,

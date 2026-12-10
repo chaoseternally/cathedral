@@ -24,6 +24,7 @@ export type CatIconName =
   | 'sparkles'
   | 'shield'
   | 'chevron-down'
+  | 'chevron-right'
   | 'arrow-left'
   | 'arrow-right'
   | 'split'
@@ -43,7 +44,9 @@ export type CatIconName =
   | 'palette'
   | 'plug'
   | 'users'
-  | 'database';
+  | 'database'
+  | 'trash'
+  | 'command';
 
 withDefaults(
   defineProps<{
@@ -92,8 +95,14 @@ withDefaults(
       <path d="m4.75 6.25 2.25 1.75-2.25 1.75M8.25 9.75h3" />
     </template>
     <template v-else-if="name === 'settings'">
-      <circle cx="8" cy="8" r="2.25" />
-      <path d="M8 2v1.5M8 12.5V14M2 8h1.5M12.5 8H14M3.76 3.76l1.06 1.06M11.18 11.18l1.06 1.06M12.24 3.76l-1.06 1.06M4.82 11.18l-1.06 1.06" />
+      <!-- Real cog (Feather settings, 24-grid scaled into 16): the previous
+           circle-with-spokes read as a sun, not a gear. -->
+      <g transform="translate(1.33 1.33) scale(0.5556)" stroke-width="2.6">
+        <circle cx="12" cy="12" r="3" />
+        <path
+          d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
+        />
+      </g>
     </template>
     <template v-else-if="name === 'search'">
       <circle cx="7" cy="7" r="4.5" />
@@ -156,6 +165,9 @@ withDefaults(
     <template v-else-if="name === 'chevron-down'">
       <path d="m4 6 4 4 4-4" />
     </template>
+    <template v-else-if="name === 'chevron-right'">
+      <path d="m6 4 4 4-4 4" />
+    </template>
     <template v-else-if="name === 'arrow-left'">
       <path d="M12.5 8h-9M7 4.25 3.25 8 7 11.75" />
     </template>
@@ -202,7 +214,11 @@ withDefaults(
       <path d="M8 4.75V8l2.25 1.5" />
     </template>
     <template v-else-if="name === 'paperclip'">
-      <path d="m10.9 4.55-4.3 4.3a2.05 2.05 0 0 0 2.9 2.9l4.5-4.5a3.35 3.35 0 0 0-4.74-4.74l-5.7 5.7a4.7 4.7 0 0 0 6.65 6.65l4.2-4.2" />
+      <!-- Inset: the outer arc bulges to y≈16.2 in the 16-grid, so the bottom
+           was clipped by the viewBox at any display size. -->
+      <g transform="translate(0.85 0.3) scale(0.9)" stroke-width="1.6">
+        <path d="m10.9 4.55-4.3 4.3a2.05 2.05 0 0 0 2.9 2.9l4.5-4.5a3.35 3.35 0 0 0-4.74-4.74l-5.7 5.7a4.7 4.7 0 0 0 6.65 6.65l4.2-4.2" />
+      </g>
     </template>
     <template v-else-if="name === 'at'">
       <circle cx="8" cy="8" r="2.25" />
@@ -232,6 +248,12 @@ withDefaults(
     <template v-else-if="name === 'database'">
       <ellipse cx="8" cy="4" rx="5" ry="2" />
       <path d="M3 4v8c0 1.1 2.25 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.25 2 5 2s5-.9 5-2" />
+    </template>
+    <template v-else-if="name === 'trash'">
+      <path d="M2.75 4.25h10.5M6 4.25V2.75h4v1.5M4.25 4.25l.65 9a1 1 0 0 0 1 .92h4.2a1 1 0 0 0 1-.92l.65-9" />
+    </template>
+    <template v-else-if="name === 'command'">
+      <path d="M5.5 5.5H4a1.5 1.5 0 1 1 1.5-1.5v8A1.5 1.5 0 1 1 4 10.5h8a1.5 1.5 0 1 1-1.5 1.5V4A1.5 1.5 0 1 1 12 5.5H5.5Z" />
     </template>
   </svg>
 </template>

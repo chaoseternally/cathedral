@@ -66,6 +66,24 @@ const messageMetrics = computed(() => {
 const viewer = ref<{ src: string; alt: string; name: string } | null>(null);
 const textViewer = ref<{ name: string; src: string; bytes: number; lines: number } | null>(null);
 
+const copied = ref(false);
+let copyTimer: number | undefined;
+
+async function copyMessage() {
+  const text = props.message.content || '';
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    copied.value = true;
+    window.clearTimeout(copyTimer);
+    copyTimer = window.setTimeout(() => {
+      copied.value = false;
+    }, 1400);
+  } catch {
+    // ignore clipboard failures
+  }
+}
+
 function openAttachment(id: string, name: string) {
   viewer.value = { src: attachmentUrl(props.message.session_id, id), alt: name, name };
 }
@@ -81,13 +99,19 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
   <article
     v-else
     class="msg"
-    :class="{ 'msg-user': message.author === 'user', 'msg-error': message.author === 'error' }"
+    :class="{
+      'msg-user': message.author === 'user',
+      'msg-error': message.author === 'error',
+      'msg-assistant': message.author === 'assistant',
+    }"
   >
     <div class="msg-meta">
-      <strong>
-        {{ authorLabel }}
-        <span v-if="message.model" class="mono"> · {{ message.model }}</span>
-      </strong>
+      <span class="msg-author">
+        <strong>
+          {{ authorLabel }}
+          <span v-if="message.model" class="mono"> · {{ message.model }}</span>
+        </strong>
+      </span>
       <span class="msg-meta-right">
         <span v-if="message.status === 'interrupted'" class="msg-status-badge" title="Ответ прерван перезапуском или сбоем демона">
           Прервано
@@ -97,13 +121,25 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
           {{ message.author === 'error' ? 'не в контексте · ' : '' }}{{ message.created_at.slice(11, 16) }}
         </span>
         <button
+          v-if="message.content"
+          type="button"
+          class="msg-fork"
+          :title="copied ? 'Скопировано' : 'Копировать сообщение'"
+          :aria-label="copied ? 'Скопировано' : 'Копировать сообщение'"
+          @click.stop="copyMessage"
+        >
+          <CatIcon :name="copied ? 'check' : 'copy'" :size="11" />
+        </button>
+        <button
           v-if="message.author !== 'error'"
           type="button"
           class="msg-fork"
           title="Ответвить диалог от этого сообщения"
+          aria-label="Ответвить диалог от этого сообщения"
           @click.stop="emit('fork', message.id)"
         >
-          Fork
+          <CatIcon name="branch" :size="11" />
+          Ответвить
         </button>
       </span>
     </div>
@@ -152,7 +188,7 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
         @click="openSkill(skill)"
       >
         <CatIcon name="sparkles" :size="12" />
-        <span class="mono">Skill: {{ skill.name }}</span>
+        <span class="mono">Скилл: {{ skill.name }}</span>
         <span class="msg-skill-source">{{ skill.source }}</span>
       </button>
     </div>

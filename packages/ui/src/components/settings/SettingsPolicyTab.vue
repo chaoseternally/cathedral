@@ -94,10 +94,6 @@ const activePresetId = computed(() => {
   return found ? found.id : 'custom';
 });
 
-const isYoloLike = computed(
-  () => policyProfile.value.shell === 'allow' && policyProfile.value.fs_write === 'allow',
-);
-
 function applyPreset(preset: PolicyPreset) {
   policyProfile.value = {
     ...preset.profile,
@@ -145,15 +141,6 @@ function setEffectLevel(key: EffectKey, level: PermissionLevel) {
     </button>
   </div>
 
-  <CatBadge
-    v-if="isYoloLike"
-    tone="warn"
-    size="md"
-    style="align-self: flex-start; white-space: normal; height: auto; padding: 4px 9px"
-  >
-    Запись файлов и shell выполняются без подтверждения. Рекомендуется оставлять песочницу bwrap включённой.
-  </CatBadge>
-
   <div class="policy-rules">
     <div v-for="eff in EFFECTS" :key="eff.key" class="policy-rule-row">
       <div class="policy-rule-meta">
@@ -188,7 +175,7 @@ function setEffectLevel(key: EffectKey, level: PermissionLevel) {
 
   <div class="card-actions">
     <CatButton variant="primary" size="sm" :loading="policySaving" @click="savePolicyProfile()">Сохранить</CatButton>
-    <span v-if="policyStatus" style="margin-left: auto; font-size: 12px; color: var(--ok)">{{ policyStatus }}</span>
+    <span v-if="policyStatus" class="settings-save-status">{{ policyStatus }}</span>
   </div>
 </template>
 
@@ -204,26 +191,28 @@ function setEffectLevel(key: EffectKey, level: PermissionLevel) {
   flex-direction: column;
   gap: 4px;
   padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--bg-soft);
-  color: var(--text);
+  border-radius: var(--ds-radius-md);
+  border: 1px solid var(--ds-border);
+  background: var(--ds-bg-panel);
+  color: var(--ds-text);
   text-align: left;
   cursor: pointer;
+  transition: border-color var(--ds-dur-fast) var(--ds-ease), background-color var(--ds-dur-fast) var(--ds-ease);
 }
 
 .policy-preset-card:hover {
-  border-color: var(--border-strong, var(--accent));
+  border-color: var(--ds-border-strong);
+  background: var(--ds-bg-hover);
 }
 
 .policy-preset-card.active {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 10%, var(--bg-soft));
+  border-color: var(--ds-accent-border);
+  background: var(--ds-accent-soft);
 }
 
 .policy-preset-card.danger.active {
-  border-color: var(--warn, #d97706);
-  background: color-mix(in srgb, var(--warn, #d97706) 12%, var(--bg-soft));
+  border-color: var(--ds-warn-border);
+  background: var(--ds-warn-soft);
 }
 
 .policy-preset-head {
@@ -234,20 +223,24 @@ function setEffectLevel(key: EffectKey, level: PermissionLevel) {
 }
 
 .policy-preset-title {
-  font-size: 13px;
+  font-size: var(--ds-text-base);
   font-weight: 600;
 }
 
 .policy-preset-hint {
-  font-size: 11px;
-  line-height: 1.35;
-  color: var(--muted);
+  font-size: var(--ds-text-xs);
+  line-height: 1.4;
+  color: var(--ds-text-muted);
 }
 
 .policy-rules {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  flex: none;
+  border: 1px solid var(--ds-border);
+  border-radius: var(--ds-radius-md);
+  background: var(--ds-bg-panel);
+  overflow: hidden;
 }
 
 .policy-rule-row {
@@ -255,10 +248,12 @@ function setEffectLevel(key: EffectKey, level: PermissionLevel) {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--bg-soft);
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--ds-border-subtle);
+}
+
+.policy-rule-row:last-child {
+  border-bottom: 0;
 }
 
 .policy-rule-meta {
@@ -269,31 +264,34 @@ function setEffectLevel(key: EffectKey, level: PermissionLevel) {
 }
 
 .policy-rule-label {
-  font-size: 13px;
+  font-size: var(--ds-text-base);
   font-weight: 500;
+  color: var(--ds-text);
 }
 
 .policy-rule-desc {
-  font-size: 11px;
-  color: var(--muted);
+  font-size: var(--ds-text-xs);
+  color: var(--ds-text-dim);
 }
 
 .policy-segmented {
   display: inline-flex;
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  border: 1px solid var(--ds-border-strong);
+  border-radius: var(--ds-radius-sm);
+  background: var(--ds-bg);
   overflow: hidden;
   flex-shrink: 0;
 }
 
 .policy-seg-btn {
-  padding: 4px 9px;
-  font-size: 11px;
+  padding: 5px 10px;
+  font-size: var(--ds-text-xs);
   border: none;
-  border-right: 1px solid var(--border);
+  border-right: 1px solid var(--ds-border);
   background: transparent;
-  color: var(--muted);
+  color: var(--ds-text-muted);
   cursor: pointer;
+  transition: background-color var(--ds-dur-fast) var(--ds-ease), color var(--ds-dur-fast) var(--ds-ease);
 }
 
 .policy-seg-btn:last-child {
@@ -301,24 +299,34 @@ function setEffectLevel(key: EffectKey, level: PermissionLevel) {
 }
 
 .policy-seg-btn:hover {
-  color: var(--text);
+  color: var(--ds-text);
+  background: var(--ds-bg-hover);
 }
 
 .policy-seg-btn.active {
   font-weight: 600;
-  color: var(--text);
-  background: var(--bg-elevated, var(--bg));
+  color: var(--ds-text);
+  background: var(--ds-bg-elev);
 }
 
 .policy-seg-btn.allow.active {
-  color: var(--ok);
+  color: var(--ds-ok);
+  background: var(--ds-ok-soft);
 }
 
 .policy-seg-btn.ask.active {
-  color: var(--warn, #d97706);
+  color: var(--ds-warn);
+  background: var(--ds-warn-soft);
 }
 
 .policy-seg-btn.deny.active {
-  color: var(--err, #dc2626);
+  color: var(--ds-err);
+  background: var(--ds-err-soft);
+}
+
+.settings-save-status {
+  margin-left: auto;
+  font-size: var(--ds-text-sm);
+  color: var(--ds-ok);
 }
 </style>

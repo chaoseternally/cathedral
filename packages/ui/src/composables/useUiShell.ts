@@ -43,7 +43,7 @@ export function useUiShell(deps: UiShellDeps) {
   const sidebarResizing = ref(false);
 
   const gridCols = computed(() =>
-    leftOpen.value ? `44px ${leftWidth.value}px 1px minmax(320px, 1fr)` : '44px minmax(320px, 1fr)',
+    leftOpen.value ? `48px ${leftWidth.value}px 1px minmax(0, 1fr)` : '48px minmax(0, 1fr)',
   );
 
   function applyTheme(next: AppTheme) {

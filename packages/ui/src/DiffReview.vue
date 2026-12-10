@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import { api } from './api';
+import { CatButton, CatIcon, CatTextarea } from './ui';
 import {
   FILE_HEADER_HEIGHT,
   buildDiffCommentMessage,
@@ -166,6 +167,18 @@ function editComment(comment: DiffComment, event: Event) {
   emit('update-comment', comment.id, value);
 }
 
+function fileDiffStats(file: DiffFile): { add: number; del: number } {
+  let add = 0;
+  let del = 0;
+  for (const hunk of file.hunks || []) {
+    for (const line of hunk.lines || []) {
+      if (line.startsWith('+')) add++;
+      else if (line.startsWith('-')) del++;
+    }
+  }
+  return { add, del };
+}
+
 function rowKey(section: DiffSection, row: DiffRow, index: number): string {
   return section.fileIndex + ':' + row.kind + ':' + row.hunkIndex + ':' + index;
 }
@@ -242,7 +255,14 @@ onBeforeUnmount(() => {
         <template v-if="files.length > 1"> · файлов: {{ files.length }}</template>
       </span>
       <span class="tb-left">
-        <button v-if="files.some((f) => collapsedFiles[fileDiffKey(f.path, f.diff_scope)])" type="button" class="btn" style="height:22px;font-size:11px" @click="collapsedFiles = {}">Развернуть все</button>
+        <CatButton
+          v-if="files.some((f) => collapsedFiles[fileDiffKey(f.path, f.diff_scope)])"
+          variant="secondary"
+          size="xs"
+          @click="collapsedFiles = {}"
+        >
+          Развернуть все
+        </CatButton>
         <span v-if="truncated" class="file-meta warn">diff усечён</span>
       </span>
     </div>
@@ -265,27 +285,33 @@ onBeforeUnmount(() => {
               :title="collapsedFiles[fileDiffKey(section.file.path, section.file.diff_scope)] ? 'Развернуть файл' : 'Свернуть файл'"
               @click="toggleFile(section.file)"
             >
-              {{ collapsedFiles[fileDiffKey(section.file.path, section.file.diff_scope)] ? '▸' : '▾' }}
+              <CatIcon
+                :name="collapsedFiles[fileDiffKey(section.file.path, section.file.diff_scope)] ? 'chevron-right' : 'chevron-down'"
+                :size="12"
+              />
             </button>
             <span class="vd-path mono" :title="section.file.path">{{ section.file.path }}</span>
             <span v-if="section.file.old_path" class="vd-rename mono" :title="section.file.old_path">← {{ section.file.old_path }}</span>
-            <span class="vd-scope mono">{{ section.file.diff_scope === 'staged' ? 'Staged' : 'Unstaged' }}</span>
+            <span class="vd-scope mono">{{ section.file.diff_scope === 'staged' ? 'В индексе' : 'Изменения' }}</span>
+            <span v-if="!section.file.is_binary" class="vd-stats mono">
+              <span v-if="fileDiffStats(section.file).add" class="vd-stat-add">+{{ fileDiffStats(section.file).add }}</span>
+              <span v-if="fileDiffStats(section.file).del" class="vd-stat-del">−{{ fileDiffStats(section.file).del }}</span>
+            </span>
             <span v-if="section.file.is_binary" class="vd-badge">binary</span>
             <span v-if="section.file.size" class="vd-meta mono">{{ formatBytes(section.file.size) }}</span>
             <span class="vd-spacer" />
             <span v-if="commentCount(comments, section.file.path, section.file.diff_scope)" class="vd-count">
               комментариев: {{ commentCount(comments, section.file.path, section.file.diff_scope) }}
             </span>
-            <button
+            <CatButton
               v-if="variant === 'full'"
-              type="button"
-              class="btn"
-              style="height:22px;font-size:11px"
+              variant="ghost"
+              size="xs"
               @click="emit('open-diff', section.file.path, section.file.diff_scope)"
             >
               Diff
-            </button>
-            <button type="button" class="btn" style="height:22px;font-size:11px" @click="emit('open-code', section.file.path)">Оригинал</button>
+            </CatButton>
+            <CatButton variant="secondary" size="xs" @click="emit('open-code', section.file.path)">Оригинал</CatButton>
           </div>
 
           <div
@@ -328,12 +354,14 @@ onBeforeUnmount(() => {
     <div v-if="compose" class="diff-compose">
       <div class="diff-compose-head mono">
         <span>{{ compose.file.path }} · hunk {{ compose.hunk.index + 1 }}</span>
-        <button type="button" class="tab-close" @click="compose = null">×</button>
+        <CatButton variant="ghost" size="xs" icon-only aria-label="Закрыть" @click="compose = null">
+          <CatIcon name="close" :size="12" />
+        </CatButton>
       </div>
       <pre class="compose-snippet mono">{{ hunkSnippet(compose.hunk, 6) }}</pre>
-      <textarea v-model="compose.text" class="diff-textarea mono" placeholder="Комментарий к блоку diff…" rows="3" />
+      <CatTextarea v-model="compose.text" :rows="3" mono placeholder="Комментарий к блоку diff…" />
       <div class="diff-compose-actions">
-        <button type="button" class="btn btn-primary" :disabled="!compose.text.trim()" @click="addComment">Добавить комментарий</button>
+        <CatButton variant="primary" size="sm" :disabled="!compose.text.trim()" @click="addComment">Добавить комментарий</CatButton>
       </div>
     </div>
 
@@ -356,7 +384,9 @@ onBeforeUnmount(() => {
           </div>
           <textarea :value="comment.text" class="diff-textarea mono" rows="2" @change="editComment(comment, $event)" />
           <div class="tray-item-actions">
-            <button type="button" class="tab-close" title="Удалить комментарий" @click="emit('delete-comment', comment.id)">×</button>
+            <CatButton variant="ghost" size="xs" icon-only title="Удалить комментарий" aria-label="Удалить комментарий" @click="emit('delete-comment', comment.id)">
+              <CatIcon name="trash" :size="12" />
+            </CatButton>
           </div>
         </div>
       </div>
@@ -365,24 +395,42 @@ onBeforeUnmount(() => {
         <span v-else-if="staleCount" class="stale-hint">
           Изменились блоки: {{ staleCount }}. Отправка возможна только с исходным фрагментом после подтверждения.
         </span>
-        <button
-          type="button"
-          class="btn btn-primary"
+        <CatButton
+          variant="primary"
+          size="sm"
           :disabled="sending || !targetSessionId"
           @click="sendComments(false)"
         >
           {{ sending ? 'Проверка…' : 'Отправить агенту' }}
-        </button>
-        <button
+        </CatButton>
+        <CatButton
           v-if="staleCount"
-          type="button"
-          class="btn"
+          variant="secondary"
+          size="sm"
           :disabled="sending || !targetSessionId"
           @click="sendComments(true)"
         >
           Отправить с исходным фрагментом
-        </button>
+        </CatButton>
       </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.vd-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  flex: none;
+}
+
+.vd-stat-add {
+  color: var(--ds-ok);
+}
+
+.vd-stat-del {
+  color: var(--ds-err);
+}
+</style>

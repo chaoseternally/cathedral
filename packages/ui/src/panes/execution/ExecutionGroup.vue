@@ -23,10 +23,15 @@ const extraIcons = computed(() => {
   return Math.max(0, seen.size - uniqueIcons.value.length);
 });
 
-// Rows stay visible (compact) and only the group can be folded away. The
-// group opens itself when a call starts running; finishing never collapses it
-// under the user, so tool events cannot shift the conversation layout.
-const expanded = ref(props.calls.length > 0);
+const READ_ONLY_TOOLS = new Set(['read', 'glob', 'grep', 'list']);
+
+const isQuietReadOnly = computed(() =>
+  props.calls.length > 0 &&
+  status.value.state === 'completed' &&
+  props.calls.every((call) => READ_ONLY_TOOLS.has(call.tool)),
+);
+
+const expanded = ref(props.calls.length > 0 && !isQuietReadOnly.value);
 watch(
   () => props.calls.some((call) => call.status === 'running'),
   (running) => {
@@ -47,16 +52,16 @@ watch(
         <CatIcon v-for="icon in uniqueIcons" :key="icon" :name="icon" :size="12" />
         <span v-if="extraIcons" class="exec-group-more">+{{ extraIcons }}</span>
       </span>
-      <span class="exec-group-title">Выполнение</span>
-      <span class="exec-group-count">{{ countLabel }}</span>
+      <span class="exec-group-title">{{ countLabel }}</span>
       <span class="exec-group-tail">
         <span v-if="total" class="exec-group-duration mono">{{ total }}</span>
-        <span class="exec-status" :class="`exec-status--${status.tone}`">
+        <span v-if="status.state !== 'completed'" class="exec-status" :class="`exec-status--${status.tone}`">
           <span v-if="status.state === 'running'" class="exec-pulse" aria-hidden="true" />
           <CatIcon v-else-if="status.icon" :name="status.icon" :size="11" />
           {{ status.label }}
         </span>
-        <CatIcon name="chevron-down" :size="13" class="exec-chevron" :class="{ 'exec-chevron--open': expanded }" />
+        <CatIcon v-else name="check" :size="12" class="exec-done-ico" aria-label="Выполнено" />
+        <CatIcon name="chevron-down" :size="12" class="exec-chevron" :class="{ 'exec-chevron--open': expanded }" />
       </span>
     </button>
     <div v-show="expanded" class="exec-group-body">
@@ -72,75 +77,72 @@ watch(
 
 <style scoped>
 .exec-group {
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg-panel);
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: var(--ds-radius-md);
+  background: var(--ds-bg-panel);
   overflow: hidden;
   font-size: 12px;
 }
 
 .exec-group--running {
-  box-shadow: inset 2px 0 0 var(--accent);
+  border-color: var(--ds-accent-border);
 }
 
 .exec-group--failed {
-  box-shadow: inset 2px 0 0 var(--err);
+  border-color: var(--ds-err-border);
 }
 
 .exec-group--cancelled {
-  box-shadow: inset 2px 0 0 var(--warn);
+  border-color: var(--ds-warn-border);
 }
 
 .exec-group-head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   width: 100%;
   min-width: 0;
-  padding: 5px 10px;
+  min-height: 30px;
+  padding: 4px 10px;
   border: 0;
-  background: var(--bg-elev);
-  color: var(--text-muted);
+  background: transparent;
+  color: var(--ds-text-muted);
   text-align: left;
   cursor: pointer;
+  transition: background-color var(--ds-dur-fast) var(--ds-ease);
 }
 
 .exec-group-head:hover {
-  background: var(--bg-hover);
+  background: var(--ds-bg-hover);
+  color: var(--ds-text);
 }
 
 .exec-group-icons {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   flex: none;
-  color: var(--text-dim);
+  color: var(--ds-text-dim);
 }
 
 .exec-group-more {
   font-size: 9.5px;
-  color: var(--text-dim);
+  color: var(--ds-text-dim);
 }
 
 .exec-group-title {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
-  color: var(--text);
+  color: var(--ds-text-muted);
   font-size: 11.5px;
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.exec-group-count {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-dim);
-  font-size: 10.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.exec-group-head:hover .exec-group-title {
+  color: var(--ds-text);
 }
 
 .exec-group-tail {
@@ -152,13 +154,18 @@ watch(
 }
 
 .exec-group-duration {
-  color: var(--text-dim);
+  color: var(--ds-text-dim);
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
 }
 
+.exec-done-ico {
+  color: var(--ds-ok);
+  opacity: 0.8;
+}
+
 .exec-chevron {
-  color: var(--text-dim);
+  color: var(--ds-text-dim);
   transition: transform 120ms ease;
 }
 
@@ -167,35 +174,42 @@ watch(
 }
 
 .exec-group-body {
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--ds-border-subtle);
+  background: var(--ds-bg);
 }
 
 .exec-status {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  padding: 1px 7px;
+  border-radius: var(--ds-radius-pill);
+  border: 1px solid var(--ds-border);
   font-size: 10.5px;
+  font-weight: 550;
   white-space: nowrap;
 }
 
 .exec-status--run {
-  color: var(--accent);
-}
-
-.exec-status--ok {
-  color: var(--ok);
+  color: var(--ds-accent);
+  border-color: var(--ds-accent-border);
+  background: var(--ds-accent-soft);
 }
 
 .exec-status--err {
-  color: var(--err);
+  color: var(--ds-err);
+  border-color: var(--ds-err-border);
+  background: var(--ds-err-soft);
 }
 
 .exec-status--warn {
-  color: var(--warn);
+  color: var(--ds-warn);
+  border-color: var(--ds-warn-border);
+  background: var(--ds-warn-soft);
 }
 
 .exec-status--idle {
-  color: var(--text-dim);
+  color: var(--ds-text-dim);
 }
 
 .exec-pulse {
@@ -207,23 +221,12 @@ watch(
 }
 
 @keyframes exec-pulse {
-  0%,
-  100% {
-    opacity: 0.35;
-  }
-  50% {
-    opacity: 1;
-  }
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .exec-chevron {
-    transition: none;
-  }
-
-  .exec-pulse {
-    animation: none;
-    opacity: 0.8;
-  }
+  .exec-chevron { transition: none; }
+  .exec-pulse { animation: none; opacity: 0.8; }
 }
 </style>

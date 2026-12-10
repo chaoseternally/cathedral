@@ -11,6 +11,7 @@ const props = withDefaults(
     error?: string;
     size?: 'sm' | 'md';
     mono?: boolean;
+    suffix?: string;
     disabled?: boolean;
     clearable?: boolean;
     autocomplete?: string;
@@ -26,6 +27,7 @@ const props = withDefaults(
     error: '',
     size: 'md',
     mono: false,
+    suffix: '',
     disabled: false,
     clearable: false,
     autocomplete: 'off',
@@ -54,7 +56,7 @@ const resolvedType = computed(() => {
       <input
         :id="id"
         class="cat-input-el"
-        :class="{ 'ds-mono': mono }"
+        :class="{ 'ds-mono': mono, 'ds-tnum': type === 'number' }"
         :type="resolvedType"
         :value="model"
         :placeholder="placeholder"
@@ -68,6 +70,7 @@ const resolvedType = computed(() => {
         spellcheck="false"
         @input="model = ($event.target as HTMLInputElement).value"
       />
+      <span v-if="suffix" class="cat-input-shell__suffix ds-mono">{{ suffix }}</span>
       <button
         v-if="clearable && model !== '' && !disabled"
         type="button"
@@ -172,6 +175,24 @@ const resolvedType = computed(() => {
 
 .cat-input-el:disabled {
   cursor: not-allowed;
+}
+
+.cat-input-el[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+.cat-input-el[type="number"]::-webkit-inner-spin-button,
+.cat-input-el[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.cat-input-shell__suffix {
+  flex: none;
+  font-size: var(--ds-text-xs);
+  color: var(--ds-text-dim);
+  user-select: none;
 }
 
 .cat-input-shell__btn {

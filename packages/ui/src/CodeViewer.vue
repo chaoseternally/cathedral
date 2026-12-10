@@ -3,6 +3,7 @@ import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRe
 import type { FileView } from './types';
 import { ROW_HEIGHT, formatBytes } from './diffReview';
 import type { Token } from './highlight';
+import { CatButton } from './ui';
 
 const props = defineProps<{
   path: string;
@@ -123,7 +124,7 @@ onBeforeUnmount(() => {
       <span class="file-banner-path">{{ path }}</span>
       <span class="tb-left">
         <span v-if="view" class="file-meta">{{ formatBytes(view.size) }}<template v-if="view.truncated"> · прочитано частично</template></span>
-        <button type="button" class="btn" style="height:24px;font-size:11.5px" @click="emit('open-diff', path)">Открыть Diff</button>
+        <CatButton variant="secondary" size="xs" @click="emit('open-diff', path)">Открыть Diff</CatButton>
       </span>
     </div>
 

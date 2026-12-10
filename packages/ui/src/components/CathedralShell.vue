@@ -2,7 +2,8 @@
 import { computed } from 'vue';
 import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
-import { BranchesModal, ProjectPickerModal, SettingsModal, TerminalPane } from '../lazy';
+import { BranchesModal, CommandPalette, ProjectPickerModal, SettingsModal, TerminalPane } from '../lazy';
+import { CatIcon } from '../ui';
 
 const workspace = useWorkspace();
 const pluginHost = usePluginHost();
@@ -13,6 +14,10 @@ const {
   pickerOpen,
   settingsOpen,
   branchesOpen,
+  commandPaletteOpen,
+  closeCommandPalette,
+  uiNotice,
+  dismissNotice,
   leftOpen,
   gridCols,
   layoutRoot,
@@ -57,7 +62,66 @@ const splitPaneComponent = computed(() => pluginHost.resolveComponent('builtin:s
       </div>
     </div>
 
+    <div v-if="uiNotice" class="cat-toast" role="status" aria-live="polite" aria-atomic="true">
+      <CatIcon name="info" :size="14" class="cat-toast__icon" />
+      <span class="cat-toast__text">{{ uiNotice }}</span>
+      <button type="button" class="cat-toast__close" aria-label="Скрыть уведомление" @click="dismissNotice">
+        <CatIcon name="close" :size="12" />
+      </button>
+    </div>
+
+    <CommandPalette v-if="commandPaletteOpen" @close="closeCommandPalette" />
     <SettingsModal v-if="settingsOpen" />
     <BranchesModal v-if="branchesOpen" />
   </div>
 </template>
+
+<style scoped>
+.cat-toast {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 1800;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 8px 10px 8px 12px;
+  border-radius: var(--ds-radius-lg);
+  border: 1px solid var(--ds-border-strong);
+  background: var(--ds-bg-elev);
+  box-shadow: var(--ds-shadow-popover);
+  color: var(--ds-text);
+  font-size: var(--ds-text-sm);
+}
+
+.cat-toast__icon {
+  flex: none;
+  color: var(--ds-warn);
+}
+
+.cat-toast__text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cat-toast__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border: 0;
+  border-radius: var(--ds-radius-sm);
+  background: transparent;
+  color: var(--ds-text-dim);
+  cursor: pointer;
+}
+
+.cat-toast__close:hover {
+  background: var(--ds-bg-hover);
+  color: var(--ds-text);
+}
+</style>

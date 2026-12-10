@@ -1,11 +1,61 @@
 <script setup lang="ts">
-import { computed, nextTick, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue';
 import { useWorkspace } from '../context';
-import { CatIcon } from '../ui';
+import type { Session } from '../types';
+import { CatIcon, CatInput } from '../ui';
 
 const workspace = useWorkspace();
-const { sessions, activeBranchSessionId, renamingId, renameDraft, openChatTab, removeSession, startRename, cancelRename, commitRename, pendingApprovals, subagentTasks } =
-  workspace;
+const {
+  sessions,
+  streamingBySession,
+  activeBranchSessionId,
+  renamingId,
+  renameDraft,
+  openChatTab,
+  removeSession,
+  startRename,
+  cancelRename,
+  commitRename,
+  pendingApprovals,
+  subagentTasks,
+} = workspace;
+
+const filter = ref('');
+
+const visibleSessions = computed(() => {
+  const q = filter.value.trim().toLowerCase();
+  if (!q) return sessions.value;
+  return sessions.value.filter(
+    (session) =>
+      session.title.toLowerCase().includes(q) ||
+      (session.model || '').toLowerCase().includes(q),
+  );
+});
+
+function dateGroupLabel(iso?: string): string {
+  if (!iso) return 'Чаты';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return 'Чаты';
+  const now = new Date();
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startDay = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const diffDays = Math.floor((startToday - startDay) / 86_400_000);
+  if (diffDays <= 0) return 'Сегодня';
+  if (diffDays === 1) return 'Вчера';
+  if (diffDays <= 7) return 'На этой неделе';
+  return 'Ранее';
+}
+
+const groupedSessions = computed(() => {
+  const groups: { label: string; items: Session[] }[] = [];
+  for (const session of visibleSessions.value) {
+    const label = dateGroupLabel(session.created_at);
+    const last = groups[groups.length - 1];
+    if (!last || last.label !== label) groups.push({ label, items: [session] });
+    else last.items.push(session);
+  }
+  return groups;
+});
 
 const pendingSessionIds = computed(() => {
   const ids = new Set<string>();
@@ -16,6 +66,10 @@ const pendingSessionIds = computed(() => {
   }
   return ids;
 });
+
+function isStreaming(sessionId: string): boolean {
+  return Boolean(streamingBySession.value[sessionId]?.active);
+}
 
 const renameInput = useTemplateRef<HTMLInputElement | HTMLInputElement[]>('renameInput');
 
@@ -32,55 +86,109 @@ watch(
 </script>
 
 <template>
-  <div
-    v-for="session in sessions"
-    :key="session.id"
-    class="list-item chat-item"
-    :class="{ active: session.id === activeBranchSessionId }"
-  >
-    <template v-if="renamingId === session.id">
-      <input
-        ref="renameInput"
-        v-model="renameDraft"
-        class="rename-input"
-        @click.stop
-        @keydown.enter.prevent="commitRename(session)"
-        @keydown.esc.prevent="cancelRename"
-        @blur="cancelRename"
-      />
-    </template>
-    <template v-else>
-      <button type="button" class="item-left" @click="openChatTab(session)">
-        <span class="dot accent" /><span class="item-label">{{ session.title }}</span>
-        <span
-          v-if="pendingSessionIds.has(session.id)"
-          class="dot warn"
-          style="margin-left: auto"
-          role="img"
-          title="Ожидает подтверждения"
-          aria-label="Ожидает подтверждения"
-        />
-      </button>
-      <span class="item-actions">
-        <button
-          type="button"
-          class="item-action"
-          :aria-label="`Переименовать чат ${session.title}`"
-          :title="`Переименовать чат ${session.title}`"
-          @click.stop="startRename(session)"
-        >
-          <CatIcon name="pencil" :size="12" />
-        </button>
-        <button
-          type="button"
-          class="item-action danger"
-          :aria-label="`Удалить сессию ${session.title}`"
-          :title="`Удалить сессию ${session.title}`"
-          @click.stop="removeSession(session)"
-        >
-          <CatIcon name="close" :size="12" />
-        </button>
-      </span>
-    </template>
+  <div v-if="!sessions.length" class="sidebar-empty">
+    <span class="pane-empty__icon"><CatIcon name="chat" :size="18" /></span>
+    <strong>Чатов пока нет</strong>
+    <span>Нажми «Новый», чтобы начать диалог с агентом.</span>
   </div>
+  <template v-else>
+    <div v-if="sessions.length > 3" class="sidebar-search">
+      <CatInput
+        v-model="filter"
+        type="search"
+        size="sm"
+        clearable
+        placeholder="Поиск чатов…"
+        aria-label="Поиск чатов"
+      />
+    </div>
+    <div v-if="!visibleSessions.length" class="sidebar-empty">
+      <span>Ничего не найдено</span>
+    </div>
+    <template v-for="group in groupedSessions" :key="group.label">
+      <div v-if="groupedSessions.length > 1 || group.label !== 'Чаты'" class="sec-row">
+        <span>{{ group.label }}</span>
+        <span class="mono">{{ group.items.length }}</span>
+      </div>
+      <div
+        v-for="session in group.items"
+        :key="session.id"
+        class="list-item chat-item"
+        :class="{ active: session.id === activeBranchSessionId }"
+      >
+        <template v-if="renamingId === session.id">
+          <input
+            ref="renameInput"
+            v-model="renameDraft"
+            class="rename-input"
+            @click.stop
+            @keydown.enter.prevent="commitRename(session)"
+            @keydown.esc.prevent="cancelRename"
+            @blur="cancelRename"
+          />
+        </template>
+        <template v-else>
+          <button type="button" class="item-left" :title="session.title" @click="openChatTab(session)">
+            <span
+              class="dot"
+              :class="isStreaming(session.id) ? 'run chat-dot-live' : session.id === activeBranchSessionId ? 'accent' : 'idle'"
+            />
+            <span class="item-main">
+              <span class="item-title">{{ session.title }}</span>
+              <span class="item-sub mono">
+                {{ session.model || session.provider || 'модель не выбрана' }}
+                <template v-if="session.created_at"> · {{ session.created_at.slice(11, 16) }}</template>
+              </span>
+            </span>
+            <span
+              v-if="pendingSessionIds.has(session.id)"
+              class="dot warn"
+              role="img"
+              title="Ожидает подтверждения"
+              aria-label="Ожидает подтверждения"
+            />
+          </button>
+          <span class="item-actions">
+            <button
+              type="button"
+              class="item-action"
+              :aria-label="`Переименовать чат ${session.title}`"
+              :title="`Переименовать чат ${session.title}`"
+              @click.stop="startRename(session)"
+            >
+              <CatIcon name="pencil" :size="12" />
+            </button>
+            <button
+              type="button"
+              class="item-action danger"
+              :aria-label="`Удалить сессию ${session.title}`"
+              :title="`Удалить сессию ${session.title}`"
+              @click.stop="removeSession(session)"
+            >
+              <CatIcon name="trash" :size="12" />
+            </button>
+          </span>
+        </template>
+      </div>
+    </template>
+  </template>
 </template>
+
+<style scoped>
+.sidebar-search {
+  padding: 0 2px 6px;
+}
+
+.chat-dot-live {
+  animation: chat-dot-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes chat-dot-pulse {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-dot-live { animation: none; }
+}
+</style>
