@@ -132,6 +132,9 @@ func ffiWalkFiles(_ *flickrt.Fiber, rootVal, ignoresVal, limitVal flickrt.Value)
 		ignores[name] = true
 	}
 	limit := int(flickrt.AsInt(limitVal))
+	if files, ok := gitWalkFiles(root, ignores, limit); ok {
+		return flickrt.Ok(files)
+	}
 	files := []flickrt.Value{}
 	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -151,6 +154,41 @@ func ffiWalkFiles(_ *flickrt.Fiber, rootVal, ignoresVal, limitVal flickrt.Value)
 		return nil
 	})
 	return flickrt.Ok(files)
+}
+
+func gitWalkFiles(root string, ignores map[string]bool, limit int) ([]flickrt.Value, bool) {
+	cmd := exec.Command("git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, false
+	}
+	files := []flickrt.Value{}
+	for _, raw := range bytes.Split(out, []byte{0}) {
+		if len(raw) == 0 {
+			continue
+		}
+		rel := filepath.ToSlash(string(raw))
+		if hasIgnoredSegment(rel, ignores) {
+			continue
+		}
+		files = append(files, rel)
+		if limit > 0 && len(files) >= limit {
+			break
+		}
+	}
+	return files, true
+}
+
+func hasIgnoredSegment(rel string, ignores map[string]bool) bool {
+	if len(ignores) == 0 {
+		return false
+	}
+	for _, part := range strings.Split(rel, "/") {
+		if ignores[part] {
+			return true
+		}
+	}
+	return false
 }
 
 // ffiResolveWorkspacePath is the one path rule of every workspace read: the

@@ -70,7 +70,7 @@ let handle_files daemon request =
   match request.method with
   | "GET" ->
     with_root daemon request (fun root ->
-      match Ffi.walk_files root Workspace.ignore_dirs 300 with
+      match Ffi.walk_files root Workspace.ignore_dirs 5000 with
       | Err message -> Http.error_response 500 message
       | Ok files -> Http.json_response 200 FilesBody.schema ({ files = files })
     )

@@ -9,6 +9,7 @@ import {
   insertMention,
   loadRecentReferences,
   matchDroppedResource,
+  normalizeDroppedPath,
   rankResources,
   rankUnified,
   referenceKey,
@@ -44,12 +45,18 @@ export interface ComposerContextOptions {
  */
 export function useComposerContext(options: ComposerContextOptions) {
   const workspaceFiles = ref<string[]>([]);
+  const extraResources = ref<ComposerResource[]>([]);
   const resourcesLoading = ref(false);
   const recentKeys = ref<string[]>([]);
-  const resources = computed(() => [
-    ...resourceTargets(workspaceFiles.value),
-    ...sessionResources(options.sessions.value, options.sessionId()),
-  ]);
+  const resources = computed(() => {
+    const base = [
+      ...resourceTargets(workspaceFiles.value),
+      ...sessionResources(options.sessions.value, options.sessionId()),
+    ];
+    if (!extraResources.value.length) return base;
+    const seen = new Set(base.map((item) => item.path));
+    return [...base, ...extraResources.value.filter((item) => !seen.has(item.path))];
+  });
   const resourceByPath = computed(() => {
     const map = new Map<string, ComposerResource>();
     for (const resource of resources.value) map.set(resource.path, resource);
@@ -342,6 +349,58 @@ export function useComposerContext(options: ComposerContextOptions) {
     dropActive.value = false;
   }
 
+  function matchDropCandidates(candidates: readonly string[]): ComposerResource[] {
+    const matched: ComposerResource[] = [];
+    for (const candidate of candidates) {
+      const resource = matchDroppedResource(resources.value, candidate, options.projectRoot.value);
+      if (resource && !matched.some((item) => item.path === resource.path)) matched.push(resource);
+    }
+    return matched;
+  }
+
+  async function resolveExplicitDrop(
+    candidates: readonly string[],
+    explicitKind: 'file' | 'dir' | '',
+  ): Promise<ComposerResource[]> {
+    const paths: string[] = [];
+    for (const candidate of candidates) {
+      const path = normalizeDroppedPath(candidate, options.projectRoot.value);
+      if (path && !paths.includes(path)) paths.push(path);
+    }
+    if (!paths.length) return [];
+    const wanted = paths.flatMap((target) =>
+      explicitKind
+        ? [{ kind: explicitKind, target }]
+        : [
+            { kind: 'file' as const, target },
+            { kind: 'dir' as const, target },
+          ],
+    );
+    try {
+      const res = await api.resolveReferences(options.sessionId(), wanted);
+      const resolved: ComposerResource[] = [];
+      for (const item of res.references || []) {
+        if (item.status === 'missing') continue;
+        if (item.reference_kind !== 'file' && item.reference_kind !== 'dir') continue;
+        if (resolved.some((entry) => entry.path === item.target)) continue;
+        const idx = item.target.lastIndexOf('/');
+        resolved.push({
+          path: item.target,
+          name: idx >= 0 ? item.target.slice(idx + 1) : item.target,
+          kind: item.reference_kind,
+        });
+      }
+      if (resolved.length) {
+        const seen = new Set(extraResources.value.map((entry) => entry.path));
+        const additions = resolved.filter((entry) => !seen.has(entry.path));
+        if (additions.length) extraResources.value = [...extraResources.value, ...additions];
+      }
+      return resolved;
+    } catch {
+      return [];
+    }
+  }
+
   async function onDrop(event: DragEvent) {
     if (!hasDropPayload(event)) return;
     event.preventDefault();
@@ -350,16 +409,23 @@ export function useComposerContext(options: ComposerContextOptions) {
     const data = event.dataTransfer;
     const candidates: string[] = [];
     const custom = data?.getData('application/x-cathedral-path') || '';
+    const customKindRaw = data?.getData('application/x-cathedral-kind') || '';
+    const customKind = customKindRaw === 'dir' || customKindRaw === 'file' ? customKindRaw : '';
     const plain = data?.getData('text/plain') || '';
-    if (custom) candidates.push(custom);
-    else if (plain) candidates.push(...plain.split('\n'));
+    const textCandidates: string[] = [];
+    if (custom) textCandidates.push(custom);
+    else if (plain) textCandidates.push(...plain.split('\n'));
+    candidates.push(...textCandidates);
     if (data?.files?.length) {
       for (const file of Array.from(data.files)) candidates.push(file.name);
     }
-    const matched: ComposerResource[] = [];
-    for (const candidate of candidates) {
-      const resource = matchDroppedResource(resources.value, candidate, options.projectRoot.value);
-      if (resource && !matched.some((item) => item.path === resource.path)) matched.push(resource);
+    let matched = matchDropCandidates(candidates);
+    if (!matched.length && candidates.length) {
+      await ensureResources(true);
+      matched = matchDropCandidates(candidates);
+    }
+    if (!matched.length && textCandidates.length) {
+      matched = await resolveExplicitDrop(textCandidates, custom ? customKind : '');
     }
     if (!matched.length) {
       options.showNotice('Не удалось прикрепить: путь не найден в рабочей области');
@@ -410,6 +476,7 @@ export function useComposerContext(options: ComposerContextOptions) {
     options.projectId,
     () => {
       workspaceFiles.value = [];
+      extraResources.value = [];
       recentKeys.value = loadRecentReferences(options.projectId.value);
       referenceStatus.value = {};
       void ensureResources();

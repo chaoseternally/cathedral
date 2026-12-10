@@ -31,6 +31,7 @@ function onDragStart(event: DragEvent, node: TreeNode) {
   const data = event.dataTransfer;
   if (!data) return;
   data.setData('application/x-cathedral-path', node.path);
+  data.setData('application/x-cathedral-kind', node.kind === 'dir' ? 'dir' : 'file');
   data.setData('text/plain', node.path);
   data.effectAllowed = 'copy';
 }
