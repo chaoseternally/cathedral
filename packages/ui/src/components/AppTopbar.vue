@@ -45,7 +45,7 @@ function toggleTheme() {
       >
         <CatIcon name="split" :size="15" />
       </CatButton>
-      <span class="brand-mark"><span class="brand-mark__dot" aria-hidden="true" />cathedral</span>
+      <span class="brand-mark">cathedral</span>
       <button
         type="button"
         class="project-trigger"
