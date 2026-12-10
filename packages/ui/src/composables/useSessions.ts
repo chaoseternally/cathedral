@@ -82,6 +82,7 @@ export function useSessions(deps: SessionsDeps) {
   const renameDraft = ref('');
 
   const contextRequests = new Map<string, symbol>();
+  const syncRequests = new Map<string, symbol>();
   const forecastTimers = new Map<string, number>();
   const turnSeqBySession: Record<string, number> = {};
   let flushLiveDeltas = () => {};
@@ -152,11 +153,23 @@ export function useSessions(deps: SessionsDeps) {
     setStream(sessionId, next);
   }
 
-  /** Reloads one chat from the daemon and re-attaches any detached turn. */
+  /**
+   * Reloads one chat from the daemon and re-attaches any detached turn.
+   * Concurrent syncs (WS reconnect racing layout restore after an F5) are
+   * sequenced: only the latest request applies its snapshot, so a stale
+   * response resolving last cannot rewind the live bubble.
+   */
   async function syncSessionMessages(sessionId: string) {
-    const res = await api.listMessages(sessionId);
-    setMessages(sessionId, res.messages);
-    applyActiveTurn(sessionId, res.active_turn ?? null);
+    const request = Symbol();
+    syncRequests.set(sessionId, request);
+    try {
+      const res = await api.listMessages(sessionId);
+      if (syncRequests.get(sessionId) !== request) return;
+      setMessages(sessionId, res.messages);
+      applyActiveTurn(sessionId, res.active_turn ?? null);
+    } finally {
+      if (syncRequests.get(sessionId) === request) syncRequests.delete(sessionId);
+    }
     await refreshSessionContext(sessionId);
   }
 
@@ -190,6 +203,7 @@ export function useSessions(deps: SessionsDeps) {
     referenceDrafts.value = referencesNext;
     uploadProgress.value = progressNext;
     contextRequests.delete(sessionId);
+    syncRequests.delete(sessionId);
     window.clearTimeout(forecastTimers.get(sessionId));
     forecastTimers.delete(sessionId);
   }

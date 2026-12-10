@@ -123,12 +123,9 @@ func (d *cathedralDaemon) streamingBase(assistantID string) *messageRecord {
 	return &rec
 }
 
-// checkpointStreaming upserts the draft as base plus one step's progress so
+// mergedStreamingDraft builds the draft as base plus one step's progress so
 // far: prior thinking/content/parts/logs survive, the new text appends.
-func (d *cathedralDaemon) checkpointStreaming(base *messageRecord, stepThinking, stepContent string, stepParts []messagePartRecord, stepLogs []toolCallLog) {
-	if d == nil || d.store == nil || base == nil || base.ID == "" {
-		return
-	}
+func mergedStreamingDraft(base *messageRecord, stepThinking, stepContent string, stepParts []messagePartRecord, stepLogs []toolCallLog) messageRecord {
 	rec := *base
 	rec.Thinking = appendTurnText(base.Thinking, stepThinking)
 	rec.Content = appendTurnText(base.Content, stepContent)
@@ -141,6 +138,79 @@ func (d *cathedralDaemon) checkpointStreaming(base *messageRecord, stepThinking,
 	logs = append(logs, stepLogs...)
 	rec.ToolCalls = logs
 	rec.Status = "streaming"
+	return rec
+}
+
+// cloneMessageRecord deep-copies the slices a live snapshot shares with the
+// producer (tracker parts, DB base snapshot), so later producer mutations
+// cannot rewrite a snapshot a reconnecting client is reading.
+func cloneMessageRecord(rec messageRecord) messageRecord {
+	out := rec
+	if rec.ToolCalls != nil {
+		out.ToolCalls = append([]toolCallLog(nil), rec.ToolCalls...)
+	}
+	if rec.Attachments != nil {
+		out.Attachments = append([]attachmentRecord(nil), rec.Attachments...)
+	}
+	if rec.Parts != nil {
+		out.Parts = make([]messagePartRecord, len(rec.Parts))
+		for i, part := range rec.Parts {
+			out.Parts[i] = part
+			if part.ToolCalls != nil {
+				out.Parts[i].ToolCalls = append([]toolCallLog(nil), part.ToolCalls...)
+			}
+		}
+	}
+	return out
+}
+
+func (d *cathedralDaemon) turnByID(messageID string) *activeTurn {
+	if d == nil || messageID == "" {
+		return nil
+	}
+	d.turnsMu.Lock()
+	defer d.turnsMu.Unlock()
+	return d.activeTurnsByID[messageID]
+}
+
+// publishLiveDraft stores a deep copy of the draft on its live turn, ahead
+// of any DB checkpoint. No-op when no turn is registered for the message
+// (subagent steps, compaction drafts, unit-test daemons).
+func (d *cathedralDaemon) publishLiveDraft(rec *messageRecord) {
+	if rec == nil || rec.ID == "" {
+		return
+	}
+	turn := d.turnByID(rec.ID)
+	if turn == nil {
+		return
+	}
+	cloned := cloneMessageRecord(*rec)
+	turn.liveMu.Lock()
+	turn.live = &cloned
+	turn.liveMu.Unlock()
+}
+
+// publishStreaming merges base + step progress and publishes it as the live
+// snapshot without touching the DB. Called on every delta so the snapshot
+// served on reconnect never lags the last broadcast delta.
+func (d *cathedralDaemon) publishStreaming(base *messageRecord, stepThinking, stepContent string, stepParts []messagePartRecord, stepLogs []toolCallLog) {
+	if d == nil || base == nil || base.ID == "" {
+		return
+	}
+	rec := mergedStreamingDraft(base, stepThinking, stepContent, stepParts, stepLogs)
+	d.publishLiveDraft(&rec)
+}
+
+// checkpointStreaming upserts the draft as base plus one step's progress so
+// far: prior thinking/content/parts/logs survive, the new text appends. The
+// merged draft is also published live, so the checkpoint doubles as the
+// freshest snapshot point.
+func (d *cathedralDaemon) checkpointStreaming(base *messageRecord, stepThinking, stepContent string, stepParts []messagePartRecord, stepLogs []toolCallLog) {
+	if d == nil || d.store == nil || base == nil || base.ID == "" {
+		return
+	}
+	rec := mergedStreamingDraft(base, stepThinking, stepContent, stepParts, stepLogs)
+	d.publishLiveDraft(&rec)
 	_ = d.store.upsertMessage(rec)
 }
 
@@ -192,6 +262,7 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 		})
 		if delta != "" {
 			stepThinkingBuf.WriteString(delta)
+			d.publishStreaming(streamBase, stepThinkingBuf.String(), stepContentBuf.String(), stepPartRecords(stepThinkingBuf.String(), stepContentBuf.String()), nil)
 			maybeCheckpoint()
 		}
 	}
@@ -201,6 +272,7 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 		})
 		if delta != "" {
 			stepContentBuf.WriteString(delta)
+			d.publishStreaming(streamBase, stepThinkingBuf.String(), stepContentBuf.String(), stepPartRecords(stepThinkingBuf.String(), stepContentBuf.String()), nil)
 			maybeCheckpoint()
 		}
 	}
@@ -387,8 +459,21 @@ func ffiWaitTurnSlice(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal, msVal
 	return d.waitTurnSlice(flickrt.AsString(messageVal), int(flickrt.AsInt(msVal)))
 }
 
+// liveSnapshot returns the turn's latest published draft copy, if any.
+func (t *activeTurn) liveSnapshot() (messageRecord, bool) {
+	t.liveMu.Lock()
+	defer t.liveMu.Unlock()
+	if t.live == nil {
+		return messageRecord{}, false
+	}
+	return *t.live, true
+}
+
 // activeTurnMessage returns the session's live streaming draft, when the
-// active turn's row is still streaming.
+// active turn's row is still streaming. The in-memory snapshot published on
+// the last delta wins over the throttled DB checkpoint (a reload must not
+// lag behind what was already broadcast); identity fields stay with the DB
+// row, which checkpoints never reparent.
 func (d *cathedralDaemon) activeTurnMessage(sessionID string) (messageRecord, bool) {
 	d.turnsMu.Lock()
 	turn := d.activeTurns[sessionID]
@@ -399,6 +484,15 @@ func (d *cathedralDaemon) activeTurnMessage(sessionID string) (messageRecord, bo
 	rec, ok, err := d.store.getMessage(turn.id)
 	if err != nil || !ok || normalizeMessageStatus(rec.Status) != "streaming" {
 		return messageRecord{}, false
+	}
+	if live, ok := turn.liveSnapshot(); ok && normalizeMessageStatus(live.Status) == "streaming" {
+		live.SessionID = rec.SessionID
+		live.ParentID = rec.ParentID
+		live.Author = rec.Author
+		live.Attachments = rec.Attachments
+		live.Context = rec.Context
+		live.CreatedAt = rec.CreatedAt
+		return live, true
 	}
 	return rec, true
 }
@@ -621,8 +715,12 @@ func ffiPluginBroadcastToolFinished(_ *flickrt.Fiber, daemonVal, sessionVal, cal
 
 func ffiInsertMessage(_ *flickrt.Fiber, daemonVal, messageVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
-	if err := d.store.insertMessage(messageFromValue(messageVal)); err != nil {
+	rec := messageFromValue(messageVal)
+	if err := d.store.insertMessage(rec); err != nil {
 		return flickrt.Err(err.Error())
+	}
+	if normalizeMessageStatus(rec.Status) == "streaming" {
+		d.publishLiveDraft(&rec)
 	}
 	return flickrt.Ok(flickrt.Unit)
 }
@@ -632,8 +730,14 @@ func ffiInsertMessage(_ *flickrt.Fiber, daemonVal, messageVal flickrt.Value) fli
 // including the final done/cancelled/error write in finish_turn.
 func ffiUpsertMessage(_ *flickrt.Fiber, daemonVal, messageVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
-	if err := d.store.upsertMessage(messageFromValue(messageVal)); err != nil {
+	rec := messageFromValue(messageVal)
+	if err := d.store.upsertMessage(rec); err != nil {
 		return flickrt.Err(err.Error())
+	}
+	// Flick checkpoints between provider steps land here; publishing keeps
+	// the live snapshot at least as fresh as the DB during tool execution.
+	if normalizeMessageStatus(rec.Status) == "streaming" {
+		d.publishLiveDraft(&rec)
 	}
 	return flickrt.Ok(flickrt.Unit)
 }

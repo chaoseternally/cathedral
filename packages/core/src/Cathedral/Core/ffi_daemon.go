@@ -35,6 +35,12 @@ type activeTurn struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	done   chan struct{}
+	// live is the latest merged streaming draft, published on every delta
+	// ahead of the throttled DB checkpoint, so a reload/reconnect snapshot
+	// has no gap behind the last broadcast delta. Guarded by liveMu; the
+	// stored record is never mutated after publication.
+	liveMu sync.Mutex
+	live   *messageRecord
 	// steered marks a cancellation the user caused by sending a new message
 	// instead of pressing stop, so the persisted reply carries no marker.
 	steered bool

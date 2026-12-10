@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -396,6 +397,111 @@ func TestActiveTurnMessageReturnsLiveDraft(t *testing.T) {
 	}
 	if _, ok := d.activeTurnMessage("ses_1"); ok {
 		t.Fatal("settled draft must not report as an active turn")
+	}
+}
+
+func TestPublishStreamingOverlaysLiveSnapshotWithoutDBWrite(t *testing.T) {
+	store := newCheckpointTestStore(t)
+	seedCheckpointSession(t, store, "msg_user")
+	d := newTurnTestDaemon(store)
+	registerLiveTurn(d, "ses_1", "msg_asst")
+
+	prior := draftMessage("streaming", "step one")
+	prior.Parts = []messagePartRecord{{PartType: "text", Text: "step one"}}
+	prior.ToolCalls = []toolCallLog{{CallID: "call_1", Tool: "read", Status: "ok", Output: "ok"}}
+	if err := store.upsertMessage(prior); err != nil {
+		t.Fatalf("seed prior checkpoint: %v", err)
+	}
+
+	base := d.streamingBase("msg_asst")
+	if base == nil {
+		t.Fatal("streaming base snapshot missing")
+	}
+	// Publish the next step's progress without a DB checkpoint: a reload
+	// snapshot must already contain it, while the row stays untouched.
+	d.publishStreaming(base, "thought two", "step two", stepPartRecords("thought two", "step two"), nil)
+
+	row, _, err := store.getMessage("msg_asst")
+	if err != nil {
+		t.Fatalf("get row: %v", err)
+	}
+	if row.Content != "step one" {
+		t.Fatalf("publish must not write the DB, row content = %q", row.Content)
+	}
+
+	got, ok := d.activeTurnMessage("ses_1")
+	if !ok {
+		t.Fatal("live snapshot must be returned as the active turn")
+	}
+	if got.Content != "step one\nstep two" || got.Thinking != "thought two" {
+		t.Fatalf("snapshot merge lost progress: content=%q thinking=%q", got.Content, got.Thinking)
+	}
+	if len(got.Parts) != 3 {
+		t.Fatalf("snapshot parts = %d, want prior part plus step parts: %+v", len(got.Parts), got.Parts)
+	}
+	if len(got.ToolCalls) != 1 || got.ToolCalls[0].CallID != "call_1" {
+		t.Fatalf("prior tool logs must survive the snapshot: %+v", got.ToolCalls)
+	}
+	if got.ParentID != prior.ParentID || got.CreatedAt != prior.CreatedAt || got.SessionID != prior.SessionID {
+		t.Fatalf("identity fields must stay with the DB row: %+v", got)
+	}
+}
+
+func TestPublishLiveDraftCloneIsolation(t *testing.T) {
+	store := newCheckpointTestStore(t)
+	seedCheckpointSession(t, store, "msg_user")
+	d := newTurnTestDaemon(store)
+	turn := registerLiveTurn(d, "ses_1", "msg_asst")
+
+	rec := draftMessage("streaming", "original")
+	rec.ToolCalls = []toolCallLog{{CallID: "call_1", Tool: "read", Status: "ok", Output: "orig"}}
+	rec.Parts = []messagePartRecord{{PartType: "tools", ToolCalls: []toolCallLog{{CallID: "call_1", Tool: "read", Status: "ok", Output: "orig"}}}}
+	d.publishLiveDraft(&rec)
+
+	// Producer-side mutation after publication must not rewrite the snapshot.
+	rec.Content = "mutated"
+	rec.ToolCalls[0].Output = "mutated"
+	rec.Parts[0].ToolCalls[0].Output = "mutated"
+
+	snap, ok := turn.liveSnapshot()
+	if !ok {
+		t.Fatal("snapshot missing")
+	}
+	if snap.Content != "original" || snap.ToolCalls[0].Output != "orig" || snap.Parts[0].ToolCalls[0].Output != "orig" {
+		t.Fatalf("published snapshot mutated through shared slices: %+v", snap)
+	}
+}
+
+func TestPublishLiveDraftConcurrentPublishAndRead(t *testing.T) {
+	store := newCheckpointTestStore(t)
+	seedCheckpointSession(t, store, "msg_user")
+	d := newTurnTestDaemon(store)
+	turn := registerLiveTurn(d, "ses_1", "msg_asst")
+	if err := store.upsertMessage(draftMessage("streaming", "seed")); err != nil {
+		t.Fatalf("seed draft: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for worker := 0; worker < 4; worker++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				rec := draftMessage("streaming", "progress")
+				rec.Parts = []messagePartRecord{{PartType: "text", Text: "progress"}}
+				d.publishLiveDraft(&rec)
+				_, _ = turn.liveSnapshot()
+				_, _ = d.activeTurnMessage("ses_1")
+			}
+		}()
+	}
+	wg.Wait()
+
+	final := draftMessage("streaming", "final")
+	d.publishLiveDraft(&final)
+	snap, ok := turn.liveSnapshot()
+	if !ok || snap.Content != "final" {
+		t.Fatalf("final snapshot = %+v ok=%v, want final publish", snap, ok)
 	}
 }
 

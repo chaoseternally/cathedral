@@ -2167,6 +2167,9 @@ func (d *cathedralDaemon) streamACP(
 		if acpBase == nil {
 			return
 		}
+		// Publish on every update so a reconnect snapshot has no gap behind
+		// the last broadcast chunk; the DB write stays throttled below.
+		d.publishStreaming(acpBase, fullThought.String(), full.String(), append([]messagePartRecord{}, tracker.parts...), tracker.snapshotLogs())
 		now := time.Now()
 		if !force && !lastACPCheckpoint.IsZero() && now.Sub(lastACPCheckpoint) < turnCheckpointInterval {
 			return

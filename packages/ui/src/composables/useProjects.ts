@@ -3,7 +3,7 @@ import { api } from '../api';
 import { errorMessage } from '../lib/errors';
 import { collectLeaves, type LayoutNode } from '../layout';
 import { parseWorkspaceLayout, serializeWorkspaceLayout } from '../projectLayout';
-import type { FsDir, MessageNode, Project, Session } from '../types';
+import type { FsDir, Project, Session } from '../types';
 
 export interface ProjectsDeps {
   showNotice(text: string): void;
@@ -16,8 +16,7 @@ export interface ProjectsDeps {
   shell: { leftOpen: Ref<boolean>; leftWidth: Ref<number>; leftTab: Ref<string> };
   sessions: {
     setSessions(list: Session[]): void;
-    setMessages(sessionId: string, messages: MessageNode[]): void;
-    refreshSessionContext(sessionId: string): Promise<void>;
+    syncSessionMessages(sessionId: string): Promise<void>;
     refreshSubagentTasks(sessionId?: string): Promise<void>;
     loadSessions(projectId?: string): Promise<unknown>;
     createNewChat(): Promise<void>;
@@ -98,9 +97,9 @@ export function useProjects(deps: ProjectsDeps) {
     await Promise.all(
       [...sessionIds].map(async (sessionId) => {
         try {
-          const res = await api.listMessages(sessionId);
-          deps.sessions.setMessages(sessionId, res.messages);
-          deps.sessions.refreshSessionContext(sessionId).catch(() => {});
+          // syncSessionMessages also re-attaches the active turn: after an F5
+          // the restored tab must resume the streaming draft, not just history.
+          await deps.sessions.syncSessionMessages(sessionId);
           deps.sessions.refreshSubagentTasks(sessionId).catch(() => {});
         } catch {
           // a tab may reference a deleted session; leave it empty
