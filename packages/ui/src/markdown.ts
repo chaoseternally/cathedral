@@ -86,15 +86,73 @@ const FENCE_CLOSE = /^\s{0,3}(`{3,}|~{3,})\s*$/;
 const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
 const HR = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/;
 const QUOTE = /^\s{0,3}>\s?/;
-const UL = /^\s{0,3}[-*+]\s+(.*)$/;
-const OL = /^\s{0,3}\d{1,9}[.)]\s+(.*)$/;
+const UL_ITEM = /^(\s*)[-*+](\s+)(.*)$/;
+const OL_ITEM = /^(\s*)(\d{1,9})[.)](\s+)(.*)$/;
+
+interface ListItemMatch {
+  ordered: boolean;
+  indent: number;
+  number: number;
+  content: string;
+  /** Column where this item's content starts (indent + marker + following spaces). */
+  contentColumn: number;
+}
+
+function parseListItem(line: string): ListItemMatch | null {
+  const ul = UL_ITEM.exec(line);
+  if (ul) {
+    return {
+      ordered: false,
+      indent: ul[1].length,
+      number: 0,
+      content: ul[3],
+      contentColumn: ul[1].length + 1 + ul[2].length,
+    };
+  }
+  const ol = OL_ITEM.exec(line);
+  if (ol) {
+    return {
+      ordered: true,
+      indent: ol[1].length,
+      number: Number.parseInt(ol[2], 10),
+      content: ol[4],
+      contentColumn: ol[1].length + ol[2].length + 1 + ol[3].length,
+    };
+  }
+  return null;
+}
+
+function leadingIndent(line: string): number {
+  let indent = 0;
+  while (indent < line.length && (line[indent] === ' ' || line[indent] === '\t')) indent += 1;
+  return indent;
+}
+
+function dedent(line: string, columns: number): string {
+  let strip = 0;
+  while (strip < line.length && strip < columns && (line[strip] === ' ' || line[strip] === '\t')) strip += 1;
+  return line.slice(strip);
+}
+
+/** Same-list items may wobble by a space of indentation; deeper means nested. */
+function isSiblingItem(item: ListItemMatch, baseIndent: number, ordered: boolean): boolean {
+  return item.ordered === ordered && Math.abs(item.indent - baseIndent) <= 1;
+}
+
+function renderListItem(itemLines: string[]): string {
+  const html = renderBlocks(itemLines.join('\n')).trim();
+  const soleParagraph = /^<p>([\s\S]*)<\/p>$/.exec(html);
+  // A greedy match over multiple paragraphs would strip the outer tags and
+  // leave the markup unbalanced, so only unwrap a single paragraph.
+  return soleParagraph && !soleParagraph[1].includes('</p>') ? soleParagraph[1] : html;
+}
 
 function startsBlock(lines: string[], i: number): boolean {
   const line = lines[i];
   if (!line || !line.trim()) return true;
   if (FENCE_OPEN.test(line)) return true;
   if (HEADING.test(line) || HR.test(line) || QUOTE.test(line)) return true;
-  if (UL.test(line) || OL.test(line)) return true;
+  if (parseListItem(line)) return true;
   if (line.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) return true;
   return false;
 }
@@ -168,18 +226,81 @@ function renderBlocks(source: string): string {
       continue;
     }
 
-    const orderedMatch = OL.exec(line);
-    const unorderedMatch = orderedMatch ? null : UL.exec(line);
-    if (orderedMatch || unorderedMatch) {
-      const ordered = Boolean(orderedMatch);
-      const items: string[] = [];
+    const firstItem = parseListItem(line);
+    if (firstItem) {
+      const ordered = firstItem.ordered;
+      const baseIndent = firstItem.indent;
+      const items: string[][] = [[firstItem.content]];
+      let contentColumn = firstItem.contentColumn;
+      i += 1;
+
       while (i < lines.length) {
-        const match = ordered ? OL.exec(lines[i]) : UL.exec(lines[i]);
-        if (!match) break;
-        items.push(`<li>${renderInline(match[1])}</li>`);
+        const current = lines[i];
+
+        if (!current.trim()) {
+          // A blank line does not end the list when the next line is a sibling
+          // item (loose list, e.g. "1. …\n\n2. …") or belongs to the current
+          // item (nested list / indented continuation after a blank).
+          let nextIndex = i + 1;
+          while (nextIndex < lines.length && !lines[nextIndex].trim()) nextIndex += 1;
+          if (nextIndex >= lines.length) break;
+          const nextItem = parseListItem(lines[nextIndex]);
+          if (nextItem && isSiblingItem(nextItem, baseIndent, ordered)) {
+            items.push([nextItem.content]);
+            contentColumn = nextItem.contentColumn;
+            i = nextIndex + 1;
+            continue;
+          }
+          const belongsToItem = nextItem
+            ? nextItem.indent > baseIndent + 1
+            : leadingIndent(lines[nextIndex]) > baseIndent;
+          if (!belongsToItem) break;
+          items[items.length - 1].push('');
+          i = nextIndex;
+          continue;
+        }
+
+        const item = parseListItem(current);
+        if (item && isSiblingItem(item, baseIndent, ordered)) {
+          items.push([item.content]);
+          contentColumn = item.contentColumn;
+          i += 1;
+          continue;
+        }
+        if (item && item.indent > baseIndent + 1) {
+          // Nested list belonging to the current item.
+          items[items.length - 1].push(dedent(current, contentColumn));
+          i += 1;
+          continue;
+        }
+        if (item) break;
+        if (leadingIndent(current) > baseIndent) {
+          // Indented continuation (extra paragraph, fenced code, …) of the item.
+          items[items.length - 1].push(dedent(current, contentColumn));
+          i += 1;
+          continue;
+        }
+        if (startsBlock(lines, i)) break;
+        // Lazy paragraph continuation belongs to the current item.
+        items[items.length - 1].push(current);
         i += 1;
       }
-      out.push(ordered ? `<ol>${items.join('')}</ol>` : `<ul>${items.join('')}</ul>`);
+
+      const renderedItems = items
+        .map((itemLines) => {
+          const task = /^\[( |x|X)\]\s+(.*)$/.exec(itemLines[0] || '');
+          let checkbox = '';
+          let linesForItem = itemLines;
+          if (task) {
+            linesForItem = [task[2], ...itemLines.slice(1)];
+            checkbox = `<input type="checkbox" disabled${task[1].toLowerCase() === 'x' ? ' checked' : ''}> `;
+          }
+          const cls = checkbox ? ' class="md-task"' : '';
+          return `<li${cls}>${checkbox}${renderListItem(linesForItem)}</li>`;
+        })
+        .join('');
+      const startAttr = ordered && firstItem.number !== 1 ? ` start="${firstItem.number}"` : '';
+      out.push(ordered ? `<ol${startAttr}>${renderedItems}</ol>` : `<ul>${renderedItems}</ul>`);
       continue;
     }
 

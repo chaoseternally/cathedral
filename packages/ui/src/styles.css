@@ -713,6 +713,11 @@ button { cursor: pointer; }
 .md-body h4, .md-body h5, .md-body h6 { font-size: 13px; }
 .md-body ul, .md-body ol { margin: 4px 0 8px; padding-left: 20px; }
 .md-body li { margin: 2px 0; }
+.md-body li > p { margin: 0 0 4px; }
+.md-body li > p:last-child { margin-bottom: 0; }
+.md-body li > ul:last-child, .md-body li > ol:last-child { margin-bottom: 0; }
+.md-body li.md-task { list-style: none; }
+.md-body li.md-task input { vertical-align: -1px; margin: 0 4px 0 0; }
 .md-body blockquote {
   margin: 6px 0;
   padding: 2px 10px;
