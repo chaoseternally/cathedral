@@ -257,6 +257,15 @@ let builtin_specs = [
   },
   {
     plugin_id = ""
+    name = "use_skill"
+    description =
+      "Load the full SKILL.md instructions of one available skill by name. The prompt carries only the skill catalog (names and descriptions); call this to read a skill's complete instructions on demand."
+    effect = Contract.FsRead
+    parameters_json =
+      "{\"properties\":{\"name\":{\"description\":\"Name of the skill from the available skills catalog.\",\"type\":\"string\"}},\"required\":[\"name\"],\"type\":\"object\"}"
+  },
+  {
+    plugin_id = ""
     name = "subagent_spawn"
     description =
       "Start a background subagent with an existing role. Returns immediately; use subagent_wait to collect its result."

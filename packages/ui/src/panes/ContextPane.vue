@@ -215,7 +215,7 @@ function fmt(n: number | undefined): string {
     </details>
     <details v-if="context?.system_prompt" class="thinking-block" style="margin-top: 12px">
       <summary>
-        <span>Системный промпт</span>
+        <span>Собранный системный промпт (фактический, с базовым промптом и каталогом навыков)</span>
         <span class="mono">{{ fmt(context.system_prompt.length) }} симв. · {{ fmt(context.system_tokens) }} tok</span>
       </summary>
       <div class="thinking-body" style="white-space: pre-wrap">{{ context.system_prompt }}</div>

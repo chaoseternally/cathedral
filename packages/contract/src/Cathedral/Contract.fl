@@ -62,7 +62,10 @@ type alias RolePolicyOverride = {
 } deriving Schema
 
 /// User-defined role for subagents (list is empty by default; never hardcoded).
-/// Global/project instructions, MCP and skills live outside the role.
+/// `prompt` is the role's own specialization text (layer 2 of the assembled
+/// system prompt, right after the immutable Cathedral base prompt); absent
+/// means the role adds no text of its own. Global/project instructions, MCP
+/// and skills live outside the role.
 type alias Role = {
   id : String
   name : String
@@ -70,6 +73,7 @@ type alias Role = {
   model : String
   thinking : Option String
   policy_overrides : List RolePolicyOverride
+  prompt : Option String
 } deriving Schema
 
 /// One remembered thinking mode for a model (HashMap is not Schema-derivable,

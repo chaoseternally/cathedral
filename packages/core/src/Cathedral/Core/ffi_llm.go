@@ -54,6 +54,9 @@ func fakeModels() []modelInfo {
 func fakeModelInfo() modelInfo { return fakeModels()[0] }
 
 func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, assistantID, provider, model, thinking, systemPrompt string, history []messageRecord, onUsage func(providerUsage), onThinking func(string), onDelta func(string)) (string, string, []toolCallLog, error) {
+	// Go-built paths (subagent runs, deliveries, jobs) get the same
+	// guarantee as the native loop: the base prompt always leads.
+	systemPrompt = withCathedralBasePrompt(systemPrompt)
 	if onThinking == nil {
 		onThinking = func(string) {}
 	}
@@ -320,6 +323,20 @@ func builtInOpenAITools() []map[string]any {
 						"url": map[string]any{"type": "string", "description": "URL to fetch."},
 					},
 					"required": []string{"url"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "use_skill",
+				"description": "Load the full SKILL.md instructions of one available skill by name. The prompt carries only the skill catalog (names and descriptions); call this to read a skill's complete instructions on demand.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"name": map[string]any{"type": "string", "description": "Name of the skill from the available skills catalog."},
+					},
+					"required": []string{"name"},
 				},
 			},
 		},

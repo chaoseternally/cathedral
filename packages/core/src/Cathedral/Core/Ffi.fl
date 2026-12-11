@@ -97,6 +97,7 @@ type alias RoleData = {
   model : String
   thinking : String
   policy_overrides : List RolePolicyOverride
+  prompt : String
 } deriving Schema
 
 /// Attachment files are Flick functions over the std `FileSystem` service

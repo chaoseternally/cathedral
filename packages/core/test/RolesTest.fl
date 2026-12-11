@@ -14,6 +14,7 @@ let role_data id provider name model =
     model = model
     thinking = ""
     policy_overrides = []
+    prompt = ""
   })
 
 suite "Cathedral.Core.Roles" {

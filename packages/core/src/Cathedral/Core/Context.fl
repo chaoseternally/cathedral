@@ -5,6 +5,7 @@ module Cathedral.Core.Context exposing (..)
 
 import Bytes
 import Cathedral.Contract as Contract
+import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.Chain as Chain
 import Cathedral.Core.Instructions as Instructions
 
@@ -519,6 +520,10 @@ type alias SnapshotInput = {
   draft : String
   extra_blocks : List ExtraBlock
   assembled : Option AssembledContext
+  /// The layer-5 skill catalog text (names and descriptions, never bodies)
+  /// of the available skills. Ignored when `assembled` is present: an
+  /// externally assembled prompt already carries its catalog.
+  skill_catalog : String
   /// Skills attached to the pending turn; counted in the forecast before send.
   skills : List Contract.SkillSnapshot
   /// Resolved `@` references attached to the pending turn.
@@ -602,19 +607,39 @@ prompt_view : SnapshotInput -> CompactionView -> List ContextMessage -> PromptVi
 let prompt_view input view chain =
   match input.assembled with
   | Some assembled ->
+    let base = AgentContext.ensure_base assembled.system_prompt
     ({
       tail = assembled.messages
-      system = system_prompt_tokens assembled.system_prompt
+      system = system_prompt_tokens base
       summary = 0
-      base = assembled.system_prompt
+      base = base
     })
   | None ->
+    let base = AgentContext.ensure_base input.data.system_prompt
     ({
       tail = List.drop view.count chain
-      system = system_prompt_tokens input.data.system_prompt
+      system = system_prompt_tokens base + estimate_text_tokens input.skill_catalog
       summary = estimate_text_tokens (summary_system_section view.summary)
-      base = system_prompt_with_summary input.data.system_prompt view.summary
+      base = base
     })
+
+/// The prompt the inspector displays: the one the provider actually
+/// receives, in spec layer order. The stored/assembled base (already
+/// leading with the Cathedral base prompt) gains the skill catalog
+/// (layer 5, names and descriptions only — skipped for an assembled
+/// prompt, which carries its own), the explicitly attached skill bodies,
+/// and finally the dynamic layer: the compaction summary (unless an
+/// assembled prompt folded it in) and the context-builder blocks.
+snapshot_prompt : SnapshotInput -> PromptView -> CompactionView -> String
+let snapshot_prompt input parts view =
+  let assembled_present = Option.is_some input.assembled
+  let with_catalog =
+    if assembled_present then
+      parts.base
+    else
+      AgentContext.append_section parts.base input.skill_catalog
+  let dynamic_summary = if assembled_present then "" else summary_system_section view.summary
+  "\{prompt_with_skills with_catalog input.skills}\{dynamic_summary}\{render_extra_blocks input.extra_blocks}"
 
 snapshot : SnapshotInput -> ContextSnapshot
 let snapshot input =
@@ -622,7 +647,7 @@ let snapshot input =
   let chain = active_chain data.active_head_id data.messages
   let view = compaction_view chain data.compactions
   let parts = prompt_view input view chain
-  let (system, summary, prompt_base) = (parts.system, parts.summary, parts.base)
+  let (system, summary) = (parts.system, parts.summary)
   let history = history_tokens parts.tail
   let blocks = extra_blocks_tokens input.extra_blocks
   let skills = skills_tokens input.skills
@@ -630,6 +655,7 @@ let snapshot input =
   let text_attachments = text_attachments_tokens input.text_attachments
   let base = system + 480 + summary + history + blocks + input.config.reserve
   let estimated = base + skills
+  let assembled_prompt = snapshot_prompt input parts view
   let measured = data.usage.input_tokens + data.usage.output_tokens
   let (limit, limit_source) = resolve_limit input.config input.model_limit
   let is_acp = Contract.is_acp_provider input.provider
@@ -639,8 +665,7 @@ let snapshot input =
   ({
     session_id = data.session_id
     active_head_id = data.active_head_id
-    system_prompt =
-      "\{prompt_with_skills prompt_base input.skills}\{render_extra_blocks input.extra_blocks}"
+    system_prompt = assembled_prompt
     node_count = node_count_of view.summary parts.tail
     branch_messages = List.length chain
     system_tokens = system

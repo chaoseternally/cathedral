@@ -12,6 +12,7 @@ let role id name =
     model = "fake-default"
     thinking = ""
     policy_overrides = []
+    prompt = ""
   })
 
 roles : List Subagents.RoleData

@@ -110,6 +110,7 @@ let start daemon session_id prompt role =
           model = role.model
           thinking = thinking.mode
           policy_overrides = role.policy_overrides
+          prompt = role.prompt
         })
       let record =
         ({

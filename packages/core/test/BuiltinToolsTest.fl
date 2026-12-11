@@ -4,7 +4,9 @@ import FileSystem
 import Http.Client as HttpClient
 import Http.FetchClient as FetchClient
 import Path
+import Cathedral.Contract as Contract
 import Cathedral.Core.BuiltinTools as Tools
+import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Storage.Fs as Fs
 import Test exposing (expect, to)
 
@@ -101,6 +103,18 @@ suite "Cathedral.Core.BuiltinTools normalize" {
     |> to.equal (Ok [("content", ""), ("path", "b.txt")])
     expect (Tools.normalize_tool_args "glob" [])
     |> to.equal (Err "missing required parameter \"pattern\" (expected: pattern)")
+  }
+
+  test "use_skill takes a required name and reads like other fs tools" {
+    expect (Tools.normalize_tool_args "use_skill" [("name", "plan")])
+    |> to.equal (Ok [("name", "plan")])
+    expect (Tools.normalize_tool_args "use_skill" [("skill", "plan")])
+    |> to.equal (Ok [("name", "plan")])
+    expect (Tools.normalize_tool_args "use_skill" [])
+    |> to.equal (Err "missing required parameter \"name\" (expected: name)")
+    expect (Tools.is_flick_tool "use_skill") |> to.equal true
+    expect (Policy.tool_effect "use_skill") |> to.equal (Some Contract.FsRead)
+    expect (Policy.tool_detail "use_skill" [("name", "plan")]) |> to.equal "plan"
   }
 
   test "web_fetch is never normalized" {

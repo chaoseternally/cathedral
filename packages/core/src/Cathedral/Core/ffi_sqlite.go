@@ -34,6 +34,7 @@ type roleRecord struct {
 	Model           string         `json:"model"`
 	Thinking        string         `json:"thinking"`
 	PolicyOverrides []roleOverride `json:"policy_overrides"`
+	Prompt          string         `json:"prompt"`
 	CreatedAt       string         `json:"created_at"`
 }
 
@@ -409,7 +410,7 @@ func decodeRoleOverrides(raw string) []roleOverride {
 }
 
 func (s *sqliteStore) listRoles() ([]roleRecord, error) {
-	rows, err := s.db.Query("SELECT id, name, provider, model, thinking, policy_overrides_json FROM roles ORDER BY created_at ASC")
+	rows, err := s.db.Query("SELECT id, name, provider, model, thinking, policy_overrides_json, system_prompt FROM roles ORDER BY created_at ASC")
 	if err != nil {
 		return nil, err
 	}
@@ -418,7 +419,7 @@ func (s *sqliteStore) listRoles() ([]roleRecord, error) {
 	for rows.Next() {
 		var r roleRecord
 		var overridesJSON string
-		if err := rows.Scan(&r.ID, &r.Name, &r.Provider, &r.Model, &r.Thinking, &overridesJSON); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &r.Provider, &r.Model, &r.Thinking, &overridesJSON, &r.Prompt); err != nil {
 			return nil, err
 		}
 		r.PolicyOverrides = decodeRoleOverrides(overridesJSON)
@@ -430,8 +431,8 @@ func (s *sqliteStore) listRoles() ([]roleRecord, error) {
 func (s *sqliteStore) getRole(id string) (*roleRecord, error) {
 	var r roleRecord
 	var overridesJSON string
-	err := s.db.QueryRow("SELECT id, name, provider, model, thinking, policy_overrides_json FROM roles WHERE id = ?", id).
-		Scan(&r.ID, &r.Name, &r.Provider, &r.Model, &r.Thinking, &overridesJSON)
+	err := s.db.QueryRow("SELECT id, name, provider, model, thinking, policy_overrides_json, system_prompt FROM roles WHERE id = ?", id).
+		Scan(&r.ID, &r.Name, &r.Provider, &r.Model, &r.Thinking, &overridesJSON, &r.Prompt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

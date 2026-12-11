@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useWorkspace } from '../../context';
 import SelectMenu from '../../SelectMenu.vue';
-import { CatButton, CatEmptyState, CatIcon, CatInput } from '../../ui';
+import { CatButton, CatEmptyState, CatIcon, CatInput, CatTextarea } from '../../ui';
 
 const workspace = useWorkspace();
 const {
@@ -10,6 +10,7 @@ const {
   newRoleProvider,
   newRoleModel,
   newRoleThinking,
+  newRolePrompt,
   roleProviderOptions,
   roleModelOptions,
   roleThinkingOptions,
@@ -67,6 +68,14 @@ const {
       <CatIcon name="plus" :size="14" />
     </CatButton>
   </div>
+  <CatTextarea
+    v-model="newRolePrompt"
+    class="role-prompt"
+    :rows="2"
+    placeholder="Промпт роли (необязательно): специализация сабагента после базового промпта Cathedral"
+    title="Промпт роли"
+    aria-label="Промпт роли"
+  />
   <CatEmptyState
     v-if="!roles.length"
     icon="sparkles"
@@ -80,6 +89,7 @@ const {
         <span class="role-row-meta mono">
           {{ providerName(role.provider) }} / {{ modelName(role.provider, role.model) }}
           <template v-if="role.thinking"> · thinking: {{ role.thinking }}</template>
+          <template v-if="role.prompt"> · промпт роли задан</template>
         </span>
       </div>
       <CatButton
@@ -98,6 +108,10 @@ const {
 </template>
 
 <style scoped>
+.role-prompt {
+  margin-top: 8px;
+}
+
 .role-list {
   display: flex;
   flex-direction: column;

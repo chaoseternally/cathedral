@@ -19,6 +19,7 @@ type alias RoleRequest = {
   model : Option String
   thinking : Option String
   policy_overrides : Option (List Contract.RolePolicyOverride)
+  prompt : Option String
 } deriving Schema
 
 role_request_json : PureCodec Json RoleRequest
@@ -33,6 +34,7 @@ let role_request_json =
       policy_overrides = optional_field
         "policy_overrides"
         (Codec.list (Codec.json Contract.RolePolicyOverride.schema))
+      prompt = optional_field "prompt" String.json
     })
 
 to_ffi_override : Contract.RolePolicyOverride -> Ffi.RolePolicyOverride
@@ -51,6 +53,7 @@ let decode_role body =
     model = Option.with_default "" request.model
     thinking = Option.with_default "" request.thinking
     policy_overrides = List.map to_ffi_override (Option.with_default [] request.policy_overrides)
+    prompt = Option.with_default "" request.prompt
   })
 
 list_roles : Ffi.Daemon ->{Db.Db, Roles.RoleStore} Option Contract.HttpResponse

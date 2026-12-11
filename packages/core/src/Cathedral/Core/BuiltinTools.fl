@@ -17,9 +17,11 @@ import Http.ClientResponse as HttpResp
 import Http.Method as Method
 import Path
 import RegExp
+import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.Skills as Skills
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Fs as Fs
 import Cathedral.Core.Storage.Sessions as SessionStore
@@ -29,10 +31,13 @@ import Cathedral.Core.Storage.Sessions as SessionStore
 type alias ExecResult = { ok : Bool; output : String; message : String; duration_ms : Int }
 
 /// The tools executed here instead of through the Go dispatcher.
+/// `use_skill` is one of them: it loads a skill's full `SKILL.md` on
+/// demand (see `use_skill_tool`), the catalog in the prompt carries only
+/// names and descriptions.
 flick_tools : List String
-let flick_tools = ["read", "write", "edit", "glob", "grep", "web_fetch"]
+let flick_tools = ["read", "write", "edit", "glob", "grep", "web_fetch", "use_skill"]
 
-/// Whether `tool` is one of the six Flick-executed tools.
+/// Whether `tool` is one of the Flick-executed tools.
 is_flick_tool : String -> Bool
 let is_flick_tool tool = List.contains tool flick_tools
 
@@ -117,6 +122,13 @@ let spec_of tool =
         required = ["query"]
         optional = ["regex", "ignore_case", "glob", "path", "max_results"]
         aliases = [("pattern", "query"), ("file_path", "path"), ("filePath", "path")]
+      })
+  | "use_skill" ->
+    Some
+      ({
+        required = ["name"]
+        optional = []
+        aliases = [("skill", "name")]
       })
   | _ -> None
 
@@ -753,8 +765,36 @@ let web_fetch_tool args =
   | Err message -> Err message
   | Ok response -> web_fetch_body response
 
+/// The full `SKILL.md` body of the named snapshot, or a `not_found` error.
+/// Pure over already-resolved snapshots so the tool's contract is testable
+/// without a filesystem; `use_skill_tool` feeds it `Skills.resolve`.
+use_skill_from : List Contract.SkillSnapshot -> String -> Result String String
+let use_skill_from snapshots name =
+  let wanted = String.trim name
+  match List.find (_.name == wanted) snapshots with
+  | Some snapshot -> Ok snapshot.content
+  | None -> Err "not_found: Skill '\{wanted}' not found"
+
+/// Loads one discovered skill's complete `SKILL.md` for the `use_skill`
+/// tool. The name must be a single path segment and must name a discovered
+/// skill; anything else is an error, never a guessed path.
+use_skill_tool :
+  Ffi.Daemon ->
+  List (String, String) ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Result String String
+let use_skill_tool daemon args =
+  let name = arg_of "name" args
+  if Skills.valid_name name |> not then
+    Err "bad_request: invalid skill name '\{name}'"
+  else
+    match Skills.resolve daemon [String.trim name] with
+    | Err message -> Err message
+    | Ok snapshots -> use_skill_from snapshots name
+
 /// Runs one of the six tools against an explicit workspace root.
 /// `web_fetch` was never arg-normalized in Go and is not normalized here.
+/// `use_skill` needs the daemon's skill discovery, so `execute_flick`
+/// routes it to `use_skill_tool` before this function.
 run_tool :
   String ->
   String ->
@@ -772,6 +812,7 @@ let run_tool ws tool args =
     | "glob" -> glob_tool ws norm
     | "grep" -> grep_tool ws norm
     | "web_fetch" -> web_fetch_tool norm
+    | "use_skill" -> Err "use_skill loads through the daemon skill discovery"
     | _ -> Err "unknown tool: \{tool}"
 
 /// The broadcast/log JSON of the raw arguments, as the old Go
@@ -811,7 +852,7 @@ type alias Call = {
 /// with the log/broadcast wrapper the Go dispatcher used to own; every
 /// other tool delegates to `Ffi.execute_tool` untouched.
 execute :
-  Call ->{Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async}
+  Call ->{Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async, Host.Environment}
   ExecResult
 let execute call =
   if is_flick_tool call.tool then
@@ -828,8 +869,19 @@ let execute call =
         call.detail
     ({ ok = raw.ok; output = raw.output; message = raw.message; duration_ms = raw.duration_ms })
 
+/// Routes one call: `use_skill` loads through the daemon's skill
+/// discovery, the workspace tools run against the explicit root.
+run_call_tool :
+  Ffi.Daemon ->
+  String ->
+  String ->
+  List (String, String) ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Db.Db}
+  Result String String
+let run_call_tool daemon ws tool args =
+  if tool == "use_skill" then use_skill_tool daemon args else run_tool ws tool args
+
 execute_flick :
-  Call ->{Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async}
+  Call ->{Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async, Host.Environment}
   ExecResult
 let execute_flick call =
   let started = Host.Clock.current_time_millis ()
@@ -843,7 +895,7 @@ let execute_flick call =
       call.detail
       arguments
   let ws = workspace_for_session call.daemon call.session_id
-  let result = run_tool ws call.tool call.args
+  let result = run_call_tool call.daemon ws call.tool call.args
   let duration_ms = Int.truncate (Host.Clock.current_time_millis () - started)
   match result with
   | Ok output ->

@@ -24,10 +24,12 @@ let role_of row = {
   model = Db.cell 3 row
   thinking = Db.cell 4 row
   policy_overrides = decode_overrides (Db.cell 5 row)
+  prompt = Db.cell 6 row
 }
 
 role_columns : String
-let role_columns = "SELECT id, name, provider, model, thinking, policy_overrides_json FROM roles"
+let role_columns =
+  "SELECT id, name, provider, model, thinking, policy_overrides_json, system_prompt FROM roles"
 
 list : Unit ->{Db.Db} Result String (List Ffi.RoleData)
 let list () =
@@ -37,7 +39,7 @@ let list () =
 upsert : Ffi.RoleData ->{Db.Db} Result String Unit
 let upsert role =
   Db.Db.exec
-    "INSERT INTO roles(id, name, provider, model, thinking, policy_overrides_json, created_at) VALUES(?,?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(id) DO UPDATE SET name=excluded.name, provider=excluded.provider, model=excluded.model, thinking=excluded.thinking, policy_overrides_json=excluded.policy_overrides_json"
+    "INSERT INTO roles(id, name, provider, model, thinking, policy_overrides_json, system_prompt, created_at) VALUES(?,?,?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(id) DO UPDATE SET name=excluded.name, provider=excluded.provider, model=excluded.model, thinking=excluded.thinking, policy_overrides_json=excluded.policy_overrides_json, system_prompt=excluded.system_prompt"
     [
       Db.SqlText role.id,
       Db.SqlText role.name,
@@ -45,6 +47,7 @@ let upsert role =
       Db.SqlText role.model,
       Db.SqlText role.thinking,
       Db.SqlText (encode_overrides role.policy_overrides),
+      Db.SqlText role.prompt,
     ]
   |> Result.map (fun _ -> ())
 
