@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"flick.app/flickrt"
 	"path/filepath"
 	"sort"
@@ -391,16 +390,17 @@ func ffiResolveApproval(_ *flickrt.Fiber, daemonVal, idVal, allowVal flickrt.Val
 // answers or five minutes pass.
 func ffiRequestApproval(_ *flickrt.Fiber, daemonVal, sessionVal, toolVal, effectVal, detailVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
+	sessionID := flickrt.AsString(sessionVal)
 	ap := &pendingApproval{
 		ID:        newID("apr"),
-		SessionID: flickrt.AsString(sessionVal),
+		SessionID: sessionID,
 		Tool:      flickrt.AsString(toolVal),
 		Effect:    flickrt.AsString(effectVal),
 		Detail:    flickrt.AsString(detailVal),
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		ch:        make(chan bool, 1),
 	}
-	allow, err := d.awaitApproval(context.Background(), ap)
+	allow, err := d.awaitApproval(d.activeTurnContext(sessionID), ap)
 	if err != nil {
 		return flickrt.Err(err.Error())
 	}
@@ -427,7 +427,7 @@ func ffiExecuteTool(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, nameVal, a
 	effect := flickrt.AsString(effectVal)
 	detail := flickrt.AsString(detailVal)
 	started := time.Now()
-	out, err := d.executeToolRaw(context.Background(), sessionID, callID, name, argsFromFlat(argsVal), effect, detail)
+	out, err := d.executeToolRaw(d.activeTurnContext(sessionID), sessionID, callID, name, argsFromFlat(argsVal), effect, detail)
 	durationMs := time.Since(started).Milliseconds()
 	message := ""
 	if err != nil {
