@@ -6,6 +6,8 @@
  * string is safe for `v-html`. Kept tiny on purpose (T440-friendly).
  */
 
+import { highlightLine, normalizeHighlightLanguage } from './highlight';
+
 const ESCAPES: Record<string, string> = {
   '&': '&amp;',
   '<': '&lt;',
@@ -35,14 +37,40 @@ export function parseFileCitation(inner: string): { path: string; line?: number 
   return { path, line: line && Number.isFinite(line) && line > 0 ? line : undefined };
 }
 
+/** Parses a `data-file-line` attribute value into a 1-based line number. */
+export function parseFileLineAttr(value: string | undefined | null): number | undefined {
+  if (!value) return undefined;
+  const line = Number.parseInt(value, 10);
+  return Number.isFinite(line) && line > 0 ? line : undefined;
+}
+
+const WORD_CHAR = /[A-Za-z0-9_]/;
+
+/**
+ * Underscore emphasis must not fire inside snake_case identifiers such as
+ * `foo_bar_baz`: the opening marker may not follow a word character and the
+ * closing marker may not be followed by one.
+ */
+function underscoreEmphasisOk(safe: string, offset: number, match: string, markerLength: number): boolean {
+  const before = offset > 0 ? safe[offset - 1] : '';
+  const after = safe[offset + match.length] || '';
+  if (WORD_CHAR.test(before) || WORD_CHAR.test(after)) return false;
+  const inner = match.slice(markerLength, -markerLength);
+  return inner.length > 0 && !/^\s|\s$/.test(inner);
+}
+
 /**
  * Inline formatting over already-escaped text. Code spans are matched first
- * so their contents are never touched by emphasis/link rules.
+ * so their contents are never touched by emphasis/link rules. Escaped
+ * backticks (\`) render literally and never open a code span.
  */
 function renderInline(raw: string): string {
   const safe = escapeHtml(raw);
-  const re = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(~~[^~\n]+~~)|(\*[^*\n]+\*)|(\[([^\]\n]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\))/g;
-  return safe.replace(re, (match) => {
+  const re =
+    /(\\`)|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(__[^\s_](?:[^\n]*?[^\s_])?__)|(~~[^~\n]+~~)|(\*[^*\n]+\*)|(_[^_\n]+_)|(\[([^\]\n]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\))/g;
+  return safe.replace(re, (match, escapedTick, ...rest) => {
+    const offset = Number(rest[rest.length - 2]);
+    if (escapedTick) return '`';
     if (match.startsWith('`')) {
       const inner = match.slice(1, -1);
       const cite = parseFileCitation(inner);
@@ -53,8 +81,16 @@ function renderInline(raw: string): string {
       return `<code>${inner}</code>`;
     }
     if (match.startsWith('**')) return `<strong>${match.slice(2, -2)}</strong>`;
+    if (match.startsWith('__')) {
+      if (!underscoreEmphasisOk(safe, offset, match, 2)) return match;
+      return `<strong>${match.slice(2, -2)}</strong>`;
+    }
     if (match.startsWith('~~')) return `<del>${match.slice(2, -2)}</del>`;
     if (match.startsWith('*')) return `<em>${match.slice(1, -1)}</em>`;
+    if (match.startsWith('_')) {
+      if (!underscoreEmphasisOk(safe, offset, match, 1)) return match;
+      return `<em>${match.slice(1, -1)}</em>`;
+    }
     const link = /^\[([^\]]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)$/.exec(match);
     if (link) {
       return `<a href="${link[2]}" target="_blank" rel="noopener noreferrer">${link[1]}</a>`;
@@ -63,13 +99,34 @@ function renderInline(raw: string): string {
   });
 }
 
+/** Upper bounds keep streaming re-renders cheap on huge pasted blocks. */
+const HIGHLIGHT_MAX_CHARS = 20000;
+const HIGHLIGHT_MAX_LINES = 400;
+
+function highlightCode(code: string, canonicalLang: string): string {
+  if (canonicalLang === 'plain') return escapeHtml(code);
+  const lines = code.split('\n');
+  if (code.length > HIGHLIGHT_MAX_CHARS || lines.length > HIGHLIGHT_MAX_LINES) {
+    return escapeHtml(code);
+  }
+  return lines
+    .map((line) =>
+      highlightLine(line, canonicalLang)
+        .map((tok) => (tok.kind === 'plain' ? escapeHtml(tok.text) : `<span class="tok-${tok.kind}">${escapeHtml(tok.text)}</span>`))
+        .join(''),
+    )
+    .join('\n');
+}
+
 function renderCodeBlock(lang: string, code: string): string {
   const label = lang ? escapeHtml(lang) : 'code';
+  const canonical = normalizeHighlightLanguage(lang);
+  const langAttr = canonical !== 'plain' ? ` data-lang="${canonical}"` : '';
   return (
     '<div class="md-code">' +
     `<div class="md-code-head"><span class="mono">${label}</span>` +
     '<button type="button" class="md-copy" title="Копировать код">Копировать</button></div>' +
-    `<pre><code>${escapeHtml(code)}</code></pre>` +
+    `<pre><code${langAttr}>${highlightCode(code, canonical)}</code></pre>` +
     '</div>'
   );
 }

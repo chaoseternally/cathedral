@@ -1,7 +1,7 @@
 import { computed, ref, shallowRef } from 'vue';
 import { api } from '../api';
 import { errorMessage } from '../lib/errors';
-import type { TabItem } from '../layout';
+import { codeTabItem, type TabItem } from '../layout';
 import { loadTreeIcons, treeIconUrl, type PreparedManifest } from '../treeIcons';
 import type { DiffComment, DiffFile, FileView, TreeNode } from '../types';
 
@@ -260,15 +260,10 @@ export function useFiles(deps: FilesDeps) {
     }
   }
 
-  async function openCodeTab(path: string) {
+  async function openCodeTab(path: string, line?: number) {
     const projectId = requireProject('смотреть файлы');
     if (!projectId) return;
-    deps.openTab({
-      id: 'code:' + path,
-      kind: 'code',
-      title: path.split('/').pop() || path,
-      filePath: path,
-    });
+    deps.openTab(codeTabItem(path, line));
     await fetchCode(projectId, path);
   }
 

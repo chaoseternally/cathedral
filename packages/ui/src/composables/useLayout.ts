@@ -68,6 +68,12 @@ export function useLayout(deps: LayoutDeps) {
     for (const pane of leaves) {
       const existing = pane.tabs.find((tab) => tab.id === spec.id);
       if (existing) {
+        // Re-opening a tab (e.g. another citation into the same file) retargets
+        // it instead of silently keeping the first spec.
+        if (spec.filePath) existing.filePath = spec.filePath;
+        if (spec.sessionId) existing.sessionId = spec.sessionId;
+        if (spec.scope) existing.scope = spec.scope;
+        if (spec.line !== undefined) existing.line = spec.line;
         pane.activeTabId = existing.id;
         activePaneId.value = pane.id;
         deps.focusTerminal(existing.terminalId ? { terminalId: existing.terminalId, origin } : undefined);

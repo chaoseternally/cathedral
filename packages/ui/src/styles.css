@@ -766,6 +766,11 @@ button { cursor: pointer; }
 .md-copy:hover { color: var(--accent); border-color: var(--border-strong); }
 .md-code pre { margin: 0; padding: 8px 10px; overflow-x: auto; font-size: 11.5px; line-height: 1.45; }
 .md-body .md-code code { background: none; border: 0; padding: 0; font-size: inherit; }
+.md-body .md-code .tok-kw { color: var(--accent); font-weight: 600; }
+.md-body .md-code .tok-type { color: var(--ok); }
+.md-body .md-code .tok-str { color: var(--hunk-color, var(--ok)); }
+.md-body .md-code .tok-num { color: var(--warn); }
+.md-body .md-code .tok-com { color: var(--text-dim); font-style: italic; }
 
 /* ---------- Sidebar session actions & fork note ---------- */
 .chat-item .item-left { cursor: pointer; }
@@ -2669,6 +2674,16 @@ button.tree-row:hover {
 
 .cv-text { white-space: pre; }
 
+.cv-row-target {
+  background: var(--bg-hover, var(--bg-panel));
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.cv-row-target .cv-ln {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .code-empty {
   flex: 1;
   display: flex;
@@ -3301,6 +3316,64 @@ button.tree-row:hover {
   font-size: 9.5px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
+}
+
+.msg-references {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+}
+
+.msg-reference {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.msg-reference:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.msg-reference--missing {
+  border-color: var(--err);
+}
+
+.msg-reference-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.msg-reference-kind,
+.msg-reference-status {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--text-dim);
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.msg-reference-status--missing {
+  border-color: var(--err);
+  color: var(--err);
+}
+
+.msg-reference-status--truncated {
+  border-color: var(--warn);
+  color: var(--warn);
 }
 
 .msg-attachment {

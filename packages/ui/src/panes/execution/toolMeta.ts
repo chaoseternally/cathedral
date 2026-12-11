@@ -214,7 +214,20 @@ export function extractFilePath(call: ToolCallLog): string {
   if (call.arguments) {
     try {
       const parsed = JSON.parse(call.arguments) as Record<string, unknown>;
-      for (const key of ['path', 'Path', 'TargetFile', 'AbsolutePath', 'file_path', 'filePath']) {
+      for (const key of [
+        'path',
+        'Path',
+        'TargetFile',
+        'AbsolutePath',
+        'file_path',
+        'filePath',
+        'destination',
+        'DestinationPath',
+        'newPath',
+        'new_path',
+        'targetPath',
+        'target_path',
+      ]) {
         if (typeof parsed[key] === 'string' && parsed[key].trim()) {
           return parsed[key].trim();
         }
@@ -297,6 +310,101 @@ export function formatDuration(ms?: number): string {
 
 export function totalDuration(calls: ToolCallLog[]): number {
   return calls.reduce((sum, call) => sum + (call.duration_ms && call.duration_ms > 0 ? call.duration_ms : 0), 0);
+}
+
+export type FileChangeOperation = 'edited' | 'written' | 'deleted' | 'moved';
+
+export interface FileChangeSummary {
+  path: string;
+  added: number;
+  removed: number;
+  edits: number;
+  operation: FileChangeOperation;
+  /** Russian badge shown when no diff line counts are available. */
+  operationLabel: string;
+}
+
+const OPERATION_LABELS: Record<FileChangeOperation, string> = {
+  edited: 'Изменён',
+  written: 'Записан',
+  deleted: 'Удалён',
+  moved: 'Перемещён',
+};
+
+/** Classifies a write/edit tool name into the badge shown in the changes bar. */
+export function fileChangeOperation(call: ToolCallLog): FileChangeOperation | null {
+  const low = (call.tool || '').trim().toLowerCase();
+  if (
+    low === 'delete' ||
+    low === 'delete_file' ||
+    low === 'remove' ||
+    low === 'remove_file' ||
+    low === 'rm'
+  ) {
+    return 'deleted';
+  }
+  if (low === 'move' || low === 'move_file' || low === 'rename' || low === 'rename_file') {
+    return 'moved';
+  }
+  const visual = toolVisual(call.tool);
+  if (visual === 'write') return 'written';
+  if (visual === 'edit') return 'edited';
+  return null;
+}
+
+function moveDestination(call: ToolCallLog): string {
+  if (!call.arguments) return '';
+  try {
+    const parsed = JSON.parse(call.arguments) as Record<string, unknown>;
+    for (const key of ['destination', 'DestinationPath', 'dest', 'to', 'newPath', 'new_path', 'targetPath', 'target_path']) {
+      const value = parsed[key];
+      if (typeof value === 'string' && value.trim()) return value.trim();
+    }
+  } catch {
+    // ignore non-JSON args
+  }
+  return '';
+}
+
+const OPERATION_PRIORITY: Record<FileChangeOperation, number> = {
+  edited: 0,
+  written: 1,
+  moved: 2,
+  deleted: 3,
+};
+
+/**
+ * Aggregates edit/write/delete/move calls per file for the turn changes bar.
+ * Both `edit` and `write` visuals count; deletes and moves are keyed by
+ * their destination (for moves) so the bar can badge them even when the
+ * runtime produced no diff lines.
+ */
+export function summarizeFileChanges(calls: readonly ToolCallLog[]): FileChangeSummary[] {
+  const byPath = new Map<string, FileChangeSummary>();
+  for (const call of calls) {
+    const operation = fileChangeOperation(call);
+    if (!operation) continue;
+    const path = (operation === 'moved' ? moveDestination(call) : '') || extractFilePath(call);
+    if (!path) continue;
+    let entry = byPath.get(path);
+    if (!entry) {
+      entry = { path, added: 0, removed: 0, edits: 0, operation, operationLabel: OPERATION_LABELS[operation] };
+      byPath.set(path, entry);
+    }
+    entry.edits += 1;
+    if (OPERATION_PRIORITY[operation] > OPERATION_PRIORITY[entry.operation]) {
+      entry.operation = operation;
+      entry.operationLabel = OPERATION_LABELS[operation];
+    }
+    const diffLines = extractDiffLines(call);
+    if (diffLines) {
+      for (const line of diffLines) {
+        if (line.kind === 'add') entry.added += 1;
+        else if (line.kind === 'del') entry.removed += 1;
+      }
+    }
+  }
+  return Array.from(byPath.values());
 }
 
 /** Pretty-print a tool call's JSON arguments; raw text stays readable. */

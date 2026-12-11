@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useWorkspace } from '../../context';
-import { renderMarkdownBlocks } from '../../markdown';
+import { parseFileLineAttr, renderMarkdownBlocks } from '../../markdown';
 
 const props = defineProps<{
   text: string;
@@ -22,7 +22,7 @@ function onClick(event: MouseEvent | KeyboardEvent) {
   if (!path) return;
   event.preventDefault();
   event.stopPropagation();
-  void workspace.openCodeTab(path);
+  void workspace.openCodeTab(path, parseFileLineAttr(target.dataset.fileLine));
 }
 </script>
 

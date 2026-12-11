@@ -10,6 +10,7 @@ import {
   isCommentStale,
   makeDiffComment,
   rowsInWindow,
+  scrollTopForLine,
   sectionsInWindow,
 } from '../src/diffReview.ts';
 import type { DiffComment, DiffFile } from '../src/types.ts';
@@ -33,6 +34,15 @@ function diffFile(overrides: Partial<DiffFile> = {}): DiffFile {
     ...overrides,
   };
 }
+
+test('scrollTopForLine targets a 1-based line and clamps to the file', () => {
+  assert.equal(scrollTopForLine(1, 100), 0);
+  assert.equal(scrollTopForLine(12, 100), 11 * ROW_HEIGHT);
+  assert.equal(scrollTopForLine(500, 100), 99 * ROW_HEIGHT);
+  assert.equal(scrollTopForLine(undefined, 100), 0);
+  assert.equal(scrollTopForLine(0, 100), 0);
+  assert.equal(scrollTopForLine(5, 0), 0);
+});
 
 test('buildDiffLayout numbers hunk lines for old and new sides', () => {
   const layout = buildDiffLayout([diffFile()]);
