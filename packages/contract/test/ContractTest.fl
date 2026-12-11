@@ -29,6 +29,7 @@ suite "Cathedral.Contract" {
       model = "ds4.1-flash"
       thinking = None
       policy_overrides = []
+      prompt = None
     }
     expect (Contract.validate_role role) |> to.equal (Ok role)
   }
@@ -41,6 +42,7 @@ suite "Cathedral.Contract" {
       model = "ds4.1-flash"
       thinking = None
       policy_overrides = []
+      prompt = None
     }
     expect (Contract.validate_role role) |> to.equal (Err "role name cannot be empty")
   }
@@ -53,6 +55,7 @@ suite "Cathedral.Contract" {
       model = "codex-5.3"
       thinking = None
       policy_overrides = []
+      prompt = None
     }
     expect (Contract.resolve_target (Some role) "ds4.1-flash")
     |> to.equal ("openai-codex", "codex-5.3")

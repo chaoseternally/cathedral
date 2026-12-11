@@ -10,6 +10,7 @@ import Path
 import FileSystem
 import Http.Client as HttpClient
 import Cathedral.Contract as Contract
+import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.AgentRun as AgentRun
 import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Api.Context as ContextApi
@@ -234,6 +235,7 @@ let snapshot_of input draft =
           draft = draft
           extra_blocks = []
           assembled = None
+          skill_catalog = ""
           skills = input.skills
           references = input.references
           text_attachments = input.text_attachments
@@ -687,11 +689,20 @@ let run_turn input =
         plugin_applied = false
       }
     let blocks = Context.render_extra_blocks built.extra_blocks
-    let system_prompt =
-      if String.trim blocks == "" then built.system_prompt else "\{built.system_prompt}\{blocks}"
+    // The context-builder ran above; whatever it returned, the immutable
+    // base prompt leads the final prompt for both the native loop and the
+    // plugin `agent_loop` override (which receives this exact text).
+    let final_prompt =
+      AgentContext.ensure_base
+        (
+          if String.trim blocks == "" then
+            built.system_prompt
+          else
+            "\{built.system_prompt}\{blocks}"
+        )
     let run =
       match PluginSessionPorts.agent_loop_override input.env.daemon input.env.session.id with
-      | Some _ -> plugin_loop input built.messages system_prompt
+      | Some _ -> plugin_loop input built.messages final_prompt
       | None ->
         AgentRun.run
           ({
@@ -702,7 +713,7 @@ let run_turn input =
             provider = input.env.provider
             model = input.env.model
             thinking = input.thinking
-            system_prompt = system_prompt
+            system_prompt = final_prompt
             history = built.messages
             max_steps = 0
           })
@@ -959,7 +970,7 @@ start :
   StartRef ->{Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
   Option Contract.HttpResponse
 let start daemon session info ref =
-  let system_prompt =
+  let configured_prompt =
     Config.first_non_empty [
       SettingsStore.get_option "system_prompt",
       SettingsStore.get_option "default_system_prompt",
@@ -968,8 +979,27 @@ let start daemon session info ref =
     match Roles.RoleStore.list () with
     | Ok roles -> roles
     | Err _ -> []
-  let system_prompt = "\{system_prompt}\{Subagents.roles_section roles}"
-  let system_prompt = "\{system_prompt}\{InstructionsRuntime.section_for_session daemon session.id}"
+  // Spec layer order for the mutable prompt the `before_agent_start` hook
+  // may rewrite (the immutable base prompt is added afterwards and cannot
+  // be stripped by the hook): the configured global system prompt occupies
+  // the role-prompt slot of a main session, the subagent-roles listing is
+  // the capability layer, then the project context (workspace path, then
+  // AGENTS.md / CLAUDE.md), then the skill catalog (names and descriptions
+  // only — full SKILL.md bodies load through `use_skill`). The dynamic
+  // layer (compaction summary, plugin blocks) joins in `run_turn`.
+  let workspace = HookRuntime.session_workspace daemon session.id
+  let project_context =
+    AgentContext.append_section
+      (if String.trim workspace == "" then "" else "Workspace root: \{workspace}")
+      (InstructionsRuntime.section_for_session daemon session.id)
+  let layers : AgentContext.Layers = {
+    role_prompt = configured_prompt
+    capability_instructions = Subagents.roles_section roles
+    project_context = project_context
+    skill_catalog = AgentContext.skill_catalog_section (Skills.discover daemon)
+    dynamic_context = ""
+  }
+  let system_prompt = AgentContext.layers_text layers
   let hook =
     HookRuntime.run_event
       daemon

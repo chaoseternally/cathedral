@@ -1,0 +1,122 @@
+module AgentContextTest
+
+import Cathedral.Contract as Contract
+import Cathedral.Core.AgentContext as AgentContext
+import Cathedral.Core.BuiltinTools as Tools
+import Test exposing (expect, to)
+
+count_occurrences : String -> String -> Int
+let count_occurrences needle text = List.length (String.split needle text) - 1
+
+summary : String -> String -> Contract.SkillSummary
+let summary name description =
+  ({
+    name = name
+    description = description
+    source = Contract.Project
+    location = "/w/.cathedral/skills/\{name}/SKILL.md"
+  })
+
+suite "Cathedral.Core.AgentContext base prompt" {
+  test "the base prompt is the exact immutable Cathedral text" {
+    expect
+      (String.starts_with "You are an agent running inside Cathedral." AgentContext.base_prompt)
+    |> to.equal true
+    expect
+      (String.contains
+        "Never bypass Cathedral permissions, approvals, sandboxing, or workspace boundaries."
+        AgentContext.base_prompt)
+    |> to.equal true
+    expect (String.ends_with "do not retry through another route." AgentContext.base_prompt)
+    |> to.equal true
+  }
+
+  test "ensure_base prepends the base prompt to a hook-stripped prompt" {
+    let ensured = AgentContext.ensure_base "hook replacement only"
+    expect (String.starts_with AgentContext.base_prompt ensured) |> to.equal true
+    expect (String.contains "hook replacement only" ensured) |> to.equal true
+    expect (count_occurrences AgentContext.base_prompt ensured) |> to.equal 1
+  }
+
+  test "ensure_base is idempotent and restores a moved base prompt to the front" {
+    let moved = AgentContext.ensure_base "custom tail\n\n\{AgentContext.base_prompt}"
+    expect (String.starts_with AgentContext.base_prompt moved) |> to.equal true
+    expect (count_occurrences AgentContext.base_prompt moved) |> to.equal 1
+    expect (AgentContext.ensure_base moved) |> to.equal moved
+    expect (AgentContext.ensure_base "") |> to.equal AgentContext.base_prompt
+  }
+}
+
+suite "Cathedral.Core.AgentContext layer assembly" {
+  test "assemble orders base, role, capability, project, catalog, dynamic" {
+    let layers : AgentContext.Layers = {
+      role_prompt = "ROLE"
+      capability_instructions = "CAPABILITY"
+      project_context = "PROJECT"
+      skill_catalog = "CATALOG"
+      dynamic_context = "DYNAMIC"
+    }
+    expect (AgentContext.assemble layers)
+    |> to.equal "\{AgentContext.base_prompt}\n\nROLE\n\nCAPABILITY\n\nPROJECT\n\nCATALOG\n\nDYNAMIC"
+  }
+
+  test "empty layers are skipped without leaving gaps" {
+    let layers : AgentContext.Layers = {
+      role_prompt = ""
+      capability_instructions = "  "
+      project_context = "PROJECT"
+      skill_catalog = ""
+      dynamic_context = "DYNAMIC"
+    }
+    expect (AgentContext.assemble layers)
+    |> to.equal "\{AgentContext.base_prompt}\n\nPROJECT\n\nDYNAMIC"
+    expect (AgentContext.layers_text layers) |> to.equal "PROJECT\n\nDYNAMIC"
+  }
+}
+
+suite "Cathedral.Core.AgentContext skill catalog and use_skill" {
+  test "the catalog carries names and descriptions, never SKILL.md bodies" {
+    let catalog =
+      AgentContext.skill_catalog_section [
+        summary "plan" "Writes plans",
+        summary "audit" "",
+      ]
+    expect (String.contains "<available_skills>" catalog) |> to.equal true
+    expect (String.contains "- plan: Writes plans" catalog) |> to.equal true
+    expect (String.contains "- audit\n" catalog) |> to.equal true
+    expect (String.contains "use_skill" catalog) |> to.equal true
+    // A selected skill's body lives in its snapshot, not in any summary:
+    // building the catalog from summaries cannot leak it.
+    let snapshot : Contract.SkillSnapshot = {
+      name = "audit"
+      source = Contract.Project
+      location = "/w/.cathedral/skills/audit/SKILL.md"
+      bytes = 15
+      content = "SECRET-BODY-XYZ"
+    }
+    expect (String.contains snapshot.content catalog) |> to.equal false
+    expect (AgentContext.skill_catalog_section []) |> to.equal ""
+  }
+
+  test "use_skill_from returns exactly the requested skill body" {
+    let snapshots : List Contract.SkillSnapshot = [
+      {
+        name = "plan"
+        source = Contract.Project
+        location = "plan/SKILL.md"
+        bytes = 11
+        content = "PLAN-BODY-1"
+      },
+      {
+        name = "audit"
+        source = Contract.Project
+        location = "audit/SKILL.md"
+        bytes = 13
+        content = "AUDIT-BODY-22"
+      },
+    ]
+    expect (Tools.use_skill_from snapshots "audit") |> to.equal (Ok "AUDIT-BODY-22")
+    expect (Tools.use_skill_from snapshots "missing")
+    |> to.equal (Err "not_found: Skill 'missing' not found")
+  }
+}

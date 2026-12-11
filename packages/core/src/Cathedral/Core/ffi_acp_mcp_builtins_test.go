@@ -97,7 +97,7 @@ func TestACPMcpBuiltinToolsExecute(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"read", "write", "edit", "glob", "grep", "web_fetch", "shell", "subagent_spawn"} {
+	for _, want := range []string{"read", "write", "edit", "glob", "grep", "web_fetch", "shell", "use_skill", "subagent_spawn"} {
 		if !names[want] {
 			t.Fatalf("tools/list missing %q (have %v)", want, names)
 		}

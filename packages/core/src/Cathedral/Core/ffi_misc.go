@@ -57,6 +57,7 @@ func roleFromValue(value flickrt.Value) roleRecord {
 		Model:           flickrt.FieldString(rec.Get("model")),
 		Thinking:        flickrt.FieldString(rec.Get("thinking")),
 		PolicyOverrides: overrides,
+		Prompt:          flickrt.FieldString(rec.Get("prompt")),
 	}
 }
 
@@ -69,8 +70,8 @@ func roleValue(role roleRecord) flickrt.Value {
 		))
 	}
 	return flatRecord(
-		[]string{"id", "name", "provider", "model", "thinking", "policy_overrides"},
-		[]flickrt.Value{role.ID, role.Name, role.Provider, role.Model, role.Thinking, overrides},
+		[]string{"id", "name", "provider", "model", "thinking", "policy_overrides", "prompt"},
+		[]flickrt.Value{role.ID, role.Name, role.Provider, role.Model, role.Thinking, overrides, role.Prompt},
 	)
 }
 

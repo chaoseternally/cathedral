@@ -245,6 +245,9 @@ type toolSpec struct {
 }
 
 func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, provider, model, thinking, systemPrompt string, withTools bool, history []messageRecord, tools []toolSpec, resolved bool) llmStepData {
+	// Last line of defence: the immutable base prompt leads every native
+	// and ACP step prompt, whatever the caller or a hook assembled.
+	systemPrompt = withCathedralBasePrompt(systemPrompt)
 	var out llmStepData
 	startedAt := time.Now()
 	var firstDeltaAt time.Time

@@ -10,6 +10,7 @@ import Schema
 import FileSystem
 import Path
 import Cathedral.Contract as Contract
+import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.Context as Context
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Storage.Messages as MessageStore
@@ -138,7 +139,8 @@ let apply_context override wraps request =
 
 resolved_context : ContextBuildRequest -> Bool -> ContextBuildResult -> ResolvedContext
 let resolved_context request plugin_applied result = {
-  system_prompt = Option.with_default request.system_prompt result.system_prompt
+  system_prompt =
+    AgentContext.ensure_base (Option.with_default request.system_prompt result.system_prompt)
   messages = Option.with_default request.messages result.messages
   extra_blocks = Option.with_default [] result.extra_blocks
   plugin_applied = plugin_applied
@@ -442,4 +444,8 @@ let run_agent_loop daemon request =
             |> Result.from_option "invalid agent_loop/run response"
           )
       }
+      // Extensions receive the final prompt through this contract and must
+      // keep it: the immutable base prompt is restored as the leading
+      // layer before the request crosses the plugin boundary.
+      let request = { ...request; system_prompt = AgentContext.ensure_base request.system_prompt }
       provide (Layer.succeed AgentLoopRunner runner) { run_agent_loop_with request }

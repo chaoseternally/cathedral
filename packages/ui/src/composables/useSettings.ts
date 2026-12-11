@@ -115,6 +115,7 @@ export function useSettings(deps: SettingsDeps) {
   const newRoleProvider = ref('opencode-go');
   const newRoleModel = ref('');
   const newRoleThinking = ref('');
+  const newRolePrompt = ref('');
   const opencodeBaseUrl = ref('');
   const opencodeKey = ref('');
   const codexToken = ref('');
@@ -656,11 +657,13 @@ export function useSettings(deps: SettingsDeps) {
       model: newRoleModel.value.trim(),
       thinking: newRoleThinking.value.trim() || undefined,
       policy_overrides: [],
+      prompt: newRolePrompt.value.trim() || undefined,
     });
     roles.value = [...roles.value, created];
     newRoleName.value = '';
     newRoleModel.value = '';
     newRoleThinking.value = '';
+    newRolePrompt.value = '';
   }
 
   async function removeRole(id: string) {
@@ -747,6 +750,7 @@ export function useSettings(deps: SettingsDeps) {
     newRoleProvider,
     newRoleModel,
     newRoleThinking,
+    newRolePrompt,
     opencodeBaseUrl,
     opencodeKey,
     codexToken,

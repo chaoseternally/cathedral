@@ -14,6 +14,7 @@ import Schema
 import Path
 import FileSystem
 import Cathedral.Contract as Contract
+import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.Api.Context as ContextApi
 import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Context as Context
@@ -130,6 +131,21 @@ type alias PendingForecast = {
   text_attachments : List Context.ContextAttachment
 }
 
+/// The inspector mirrors the real turn assembly (`SessionTurn.start`):
+/// the stored prompt (global setting + project context) gains the
+/// immutable base prompt and the layer-5 skill catalog before the
+/// context-builder sees it, so the snapshot shows the actual assembled
+/// prompt, catalog included. Returns the catalog and the build prompt.
+inspector_prompt :
+  Ffi.Daemon ->
+  Context.SessionContextData ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  (String, String)
+let inspector_prompt daemon data =
+  let skill_catalog = AgentContext.skill_catalog_section (Skills.discover daemon)
+  let build_prompt =
+    AgentContext.append_section (AgentContext.ensure_base data.system_prompt) skill_catalog
+  (skill_catalog, build_prompt)
+
 /// The shared forecast: stored history (including each turn's persisted
 /// skills and references) plus the pending additions, against the budget of
 /// the requested or session provider/model.
@@ -153,11 +169,12 @@ let forecast_response daemon session_id pending =
       | Ok all ->
         SessionTree.active_branch all data.active_head_id
         |> List.drop view.count
+    let (skill_catalog, build_prompt) = inspector_prompt daemon data
     let build_request = {
       session_id = session_id
       provider = target_provider
       model = target_model
-      system_prompt = data.system_prompt
+      system_prompt = build_prompt
       summary = view.summary
       messages = messages
     }
@@ -188,6 +205,7 @@ let forecast_response daemon session_id pending =
           draft = pending.draft
           extra_blocks = extra_blocks
           assembled = assembled
+          skill_catalog = skill_catalog
           skills = pending.skills
           references = pending.references
           text_attachments = pending.text_attachments

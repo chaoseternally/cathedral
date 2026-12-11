@@ -396,6 +396,13 @@ func acpMcpBuiltinSchemas() []mcpToolSchema {
 				"timeout": intProp("Seconds before the command is killed (default 300; 0 disables)."),
 			}, "command"),
 		},
+		{
+			Name:        "use_skill",
+			Description: "Load the full SKILL.md instructions of one available skill by name. The prompt carries only the skill catalog (names and descriptions); call this to read a skill's complete instructions on demand.",
+			InputSchema: obj(map[string]any{
+				"name": strProp("Name of the skill from the available skills catalog."),
+			}, "name"),
+		},
 	}
 }
 
@@ -1117,6 +1124,12 @@ var builtInToolSpecs = map[string]toolArgSpec{
 			"filePath":  "path",
 		},
 	},
+	"use_skill": {
+		required: []string{"name"},
+		aliases: map[string]string{
+			"skill": "name",
+		},
+	},
 }
 
 func formatExpectedParams(spec toolArgSpec) string {
@@ -1167,9 +1180,10 @@ func normalizeToolArgs(tool string, raw map[string]string) (map[string]string, e
 	return norm, nil
 }
 
-// runBuiltinToolGo executes one of the six builtin tools against wsRoot.
-// Returns handled=false for any other tool name so the caller keeps its
-// existing dispatch (shell, subagent_*).
+// runBuiltinToolGo executes one of the six builtin tools (plus `use_skill`,
+// which loads a skill's full SKILL.md from the discovery roots) against
+// wsRoot. Returns handled=false for any other tool name so the caller keeps
+// its existing dispatch (shell, subagent_*).
 func (d *cathedralDaemon) runBuiltinToolGo(ctx context.Context, wsRoot, name string, args map[string]string) (out string, err error, handled bool) {
 	// web_fetch was never arg-normalized (matching BuiltinTools.run_tool).
 	if name != "web_fetch" {
@@ -1184,6 +1198,10 @@ func (d *cathedralDaemon) runBuiltinToolGo(ctx context.Context, wsRoot, name str
 	}
 
 	switch name {
+	case "use_skill":
+		out, err = loadSkillContent(wsRoot, args["name"])
+		return out, err, true
+
 	case "read":
 		p, pErr := resolveSafePathIn(wsRoot, args["path"])
 		if pErr != nil {

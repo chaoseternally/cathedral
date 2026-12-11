@@ -26,4 +26,5 @@ let prepare generated_id role =
         model = role.model
         thinking = role.thinking
         policy_overrides = role.policy_overrides
+        prompt = role.prompt
       })

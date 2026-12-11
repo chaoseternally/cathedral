@@ -22,6 +22,7 @@ import Path
 import FileSystem
 import Http.Client as HttpClient
 import Cathedral.Contract as Contract
+import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.AgentLoop as AgentLoop
 import Cathedral.Core.BuiltinTools as BuiltinTools
 import Cathedral.Core.Ffi as Ffi
@@ -587,7 +588,10 @@ let context_pass input state =
       ""
       input.session_id
       (Http.encode_json ContextPayload.schema payload)
-  let system_prompt = Hooks.payload_text "system_prompt" hook.payload
+  // The context hook may rewrite the mutable layers, but it can never
+  // strip or move the immutable Cathedral base prompt: it is restored
+  // as the leading layer after the hook runs.
+  let system_prompt = AgentContext.ensure_base (Hooks.payload_text "system_prompt" hook.payload)
   let transcript =
     Option.with_default
       state.transcript

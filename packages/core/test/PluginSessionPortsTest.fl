@@ -1,5 +1,6 @@
 module PluginSessionPortsTest
 
+import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.PluginSessionPorts as Ports
 import Test exposing (expect, to)
 
@@ -169,6 +170,17 @@ suite "Cathedral.Core.PluginSessionPorts" {
       Ports.run_agent_loop_with request
     }
     expect (Result.map .content result) |> to.equal (Ok "ses")
+  }
+
+  test "resolved context restores the base prompt a builder stripped" {
+    let resolved = Ports.resolved_context request false (answer "builder text")
+    expect (String.starts_with AgentContext.base_prompt resolved.system_prompt)
+    |> to.equal true
+    expect (String.contains "builder text" resolved.system_prompt) |> to.equal true
+    let kept =
+      Ports.resolved_context request false (answer "\{AgentContext.base_prompt}\n\nbuilder text")
+    expect kept.system_prompt
+    |> to.equal "\{AgentContext.base_prompt}\n\nbuilder text"
   }
 
   test "context/build accepts omitted optionals and rejects wrong types" {

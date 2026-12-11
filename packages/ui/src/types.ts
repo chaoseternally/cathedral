@@ -52,6 +52,8 @@ export interface Role {
   model: string;
   thinking?: string;
   policy_overrides: RoleOverride[];
+  /** Role specialization text (layer 2 of the assembled prompt, after the Cathedral base prompt). */
+  prompt?: string;
 }
 
 export type SubagentStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
