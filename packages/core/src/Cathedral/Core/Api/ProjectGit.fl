@@ -3,6 +3,7 @@
 module Cathedral.Core.Api.ProjectGit exposing (
   IndexAction(..),
   diff_scope,
+  handle_branches,
   handle_file,
   handle_status,
   handle_diff,
@@ -311,4 +312,25 @@ handle_commit :
 let handle_commit daemon request id =
   match request.method with
   | "POST" -> root_of daemon id (commit_at_root _ request)
+  | _ -> Http.method_not_allowed
+
+/// GET /api/projects/:id/git/branches: local branch names for the worktree
+/// base picker, plus the current branch.
+handle_branches :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_branches daemon request id =
+  match request.method with
+  | "GET" ->
+    root_of daemon id (fun root ->
+      match Ffi.worktree_branches root with
+      | Err message -> Http.error_response 400 message
+      | Ok branches ->
+        Http.json_response
+          200
+          Contract.WorktreeBranches.schema
+          ({ branches = branches; current = Ffi.worktree_current_branch root })
+    )
   | _ -> Http.method_not_allowed

@@ -132,6 +132,10 @@ let session_fixture = {
   thinking_by_model = []
   active_head_id = "msg_asst"
   created_at = "2026-01-01T00:00:03Z"
+  worktree_path = ""
+  worktree_branch = ""
+  base_branch = ""
+  source_workspace = ""
 }
 
 suite "Cathedral.Core.Storage" {
@@ -238,6 +242,10 @@ suite "Cathedral.Core.Storage" {
       Some "{\"model-b\":\"high\",\"model-a\":\"low\"}",
       Some "msg_user",
       Some "2026-01-01T00:00:00Z",
+      Some "",
+      Some "",
+      Some "",
+      Some "",
     ]
     let outcome = provide (Layer.succeed Db.Db (rows_db [row])) { SessionStore.list_sessions () }
     match outcome with

@@ -1,0 +1,147 @@
+/// Pure git-worktree naming and validation rules for isolated chat sessions.
+/// The git runs themselves are Go primitives (`ffi_worktree.go`); paths,
+/// branch names and merge-strategy parsing live here so they are unit-tested
+/// in Flick without a repository.
+module Cathedral.Core.Worktree exposing (
+  branch_name_for_session,
+  can_discard_without_force,
+  can_enable_worktree,
+  default_auto_commit_message,
+  default_squash_message,
+  merge_strategy_of,
+  normalize_base_branch,
+  resolve_base_branch,
+  sanitize_segment,
+  valid_branch_name,
+  worktree_path_for,
+)
+
+/// Branch/path-safe characters only (`[A-Za-z0-9._-]`); everything else is
+/// dropped, which keeps generated names valid git refs and path segments.
+segment_char_ok : String -> Bool
+let segment_char_ok char =
+  String.length char == 1
+    && List.contains
+      char
+      (String.chars "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")
+
+sanitize_chars : List String -> List String -> List String
+let rec sanitize_chars chars acc =
+  match chars with
+  | [] -> List.reverse acc
+  | [char, ...rest] ->
+    if segment_char_ok char then
+      sanitize_chars rest (List.append [char] acc)
+    else
+      sanitize_chars rest acc
+
+/// A session/project id rendered as one safe path or branch segment: unsafe
+/// characters are dropped and leading dots removed, so the result can never
+/// be `.`/`..` or escape its parent directory.
+drop_leading_dots : String -> String
+let rec drop_leading_dots text =
+  if String.starts_with "." text then
+    drop_leading_dots (String.slice 1 (String.length text) text)
+  else
+    text
+
+sanitize_segment : String -> String
+let sanitize_segment raw =
+  let cleaned = String.join "" (sanitize_chars (String.chars (String.trim raw)) [])
+  drop_leading_dots cleaned
+
+/// The short id of a `ses_<uuid>` session id (its first 8 safe characters),
+/// or the whole sanitized id when it has no prefix.
+short_session_id : String -> String
+let short_session_id session_id =
+  let body =
+    if String.starts_with "ses_" session_id then
+      String.slice 4 (String.length session_id) session_id
+    else
+      session_id
+  let clean = sanitize_segment body
+  let len = String.length clean
+  // UUIDv7 leads with a timestamp, so the head alone would collide for
+  // sessions created in the same minute; the tail carries the random bits.
+  if len > 12 then String.slice 0 4 clean ++ String.slice (len - 8) len clean else clean
+
+/// `cathedral/<short-id>`: unique per session because the id is.
+branch_name_for_session : String -> String
+let branch_name_for_session session_id =
+  let short = short_session_id session_id
+  if short == "" then "cathedral/session" else "cathedral/\{short}"
+
+/** `<app_home>/worktrees/<project_key>/<session_id>` — inside the Cathedral
+data directory, never inside the project folder. Both key segments are
+sanitized; an empty project key becomes `default`. */
+worktree_path_for : String -> String -> String -> String
+let worktree_path_for app_home project_key session_id =
+  let key = sanitize_segment project_key
+  let key = if key == "" then "default" else key
+  let sid = sanitize_segment session_id
+  "\{app_home}/worktrees/\{key}/\{sid}"
+
+/// An explicitly requested base branch, else the current branch, else `HEAD`.
+normalize_base_branch : String -> String -> String
+let normalize_base_branch requested current =
+  let wanted = String.trim requested
+  let current = String.trim current
+  if wanted != "" then wanted else if current != "" then current else "HEAD"
+
+/// A requested base must be an existing local branch when the branch list is
+/// known; `HEAD` (detached) and empty requests always resolve.
+resolve_base_branch : String -> List String -> String -> Result String String
+let resolve_base_branch requested branches current =
+  let wanted = String.trim requested
+  let base = normalize_base_branch wanted current
+  if wanted != ""
+    && wanted != "HEAD"
+    && not (List.is_empty branches)
+    && not (List.contains wanted branches) then
+    Err "base branch \{wanted} not found"
+  else if (valid_branch_name base |> not) && base != "HEAD" then
+    Err "invalid base branch \{base}"
+  else
+    Ok base
+
+/// Conservative git branch-name check for user-supplied base branches.
+valid_branch_name : String -> Bool
+let valid_branch_name branch =
+  let name = String.trim branch
+  let forbidden = [" ", "~", "^", ":", "?", "*", "[", "\\", ".."]
+  let has_forbidden = List.any (String.contains _ name) forbidden
+  let bad_dot =
+    String.starts_with "." name
+      || String.ends_with "." name
+      || String.ends_with "/" name
+      || String.contains "/." name
+      || String.contains "//" name
+      || String.ends_with ".lock" name
+  name != ""
+    && not (String.starts_with "-" name)
+    && not (String.starts_with "/" name)
+    && not has_forbidden
+    && not bad_dot
+
+/** The two merge strategies the API accepts; anything else is rejected with
+the exact wire candidates. */
+merge_strategy_of : String -> Result String String
+let merge_strategy_of raw =
+  match String.to_lower (String.trim raw) with
+  | "merge" -> Ok "merge"
+  | "squash" -> Ok "squash"
+  | _ -> Err "strategy must be merge or squash"
+
+default_auto_commit_message : String
+let default_auto_commit_message = "Cathedral: auto-commit worktree changes"
+
+default_squash_message : String -> String
+let default_squash_message branch = "Merge worktree branch \{branch} (squash)"
+
+/// Enabling a worktree after creation is only safe before the first message.
+can_enable_worktree : Bool -> Bool
+let can_enable_worktree has_messages = not has_messages
+
+/// Without `force`, discard refuses while anything would be lost.
+can_discard_without_force : Int -> Int -> Bool
+let can_discard_without_force dirty_files ahead_commits = dirty_files <= 0 && ahead_commits <= 0

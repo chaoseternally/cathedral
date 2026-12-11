@@ -94,6 +94,46 @@ type alias Session = {
   thinking_by_model : List ThinkingChoice
   active_head_id : Option String
   created_at : String
+  /// Git worktree isolation (empty strings for ordinary chats). When
+  /// `worktree_path` is set, `workspace` carries the worktree directory and
+  /// `source_workspace` the project's real root.
+  worktree_path : String
+  worktree_branch : String
+  base_branch : String
+  source_workspace : String
+} deriving Schema
+
+/// GET /api/sessions/:id/worktree/status: dirty/ahead counters of the
+/// isolated worktree against its base branch.
+type alias WorktreeStatus = {
+  enabled : Bool
+  worktree_path : String
+  worktree_branch : String
+  base_branch : String
+  source_workspace : String
+  dirty_files : Int
+  dirty_file_paths : List String
+  ahead_commits : Int
+  conflicts_hint : Option String
+} deriving Schema
+
+/// Result of POST /api/sessions/:id/worktree/{merge,discard}.
+type alias WorktreeActionResult = {
+  ok : Bool
+  message : String
+  dirty : Bool
+  dirty_files : Int
+  ahead_commits : Int
+  source_dirty_files : Int
+  conflict_files : List String
+  conflicts_hint : Option String
+  requires_force : Bool
+} deriving Schema
+
+/// GET /api/projects/:id/git/branches: local branches and the current one.
+type alias WorktreeBranches = {
+  branches : List String
+  current : String
 } deriving Schema
 
 /// How an attachment travels to a model: images become vision parts, text

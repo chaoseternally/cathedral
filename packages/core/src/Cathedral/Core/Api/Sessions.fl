@@ -2,6 +2,7 @@
 /// `session_id`; model validation is Router, branch/fork rules are SessionTree.
 module Cathedral.Core.Api.Sessions exposing (handle_collection, handle_by_id, handle_messages)
 
+import Codec
 import Crypto
 import Host
 import Schema
@@ -25,6 +26,7 @@ import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Router as Router
 import Cathedral.Core.SessionTree as SessionTree
+import Cathedral.Core.Worktree as Worktree
 import Cathedral.Core.Storage.Attachments as AttachmentStore
 
 type alias SessionsBody = { sessions : List Ffi.SessionData }
@@ -38,8 +40,12 @@ type alias MessagesBody = {
   active_turn : Option Ffi.MessageData
 } deriving Schema
 
-type alias CreateRequest = { title : Option String; workspace : Option String }
-  deriving Schema
+type alias CreateRequest = {
+  title : Option String
+  workspace : Option String
+  use_worktree : Option Bool
+  base_branch : Option String
+} deriving Schema
 
 create_request_json : PureCodec Json CreateRequest
 let create_request_json =
@@ -47,6 +53,8 @@ let create_request_json =
     (codec CreateRequest.schema {
       title = optional_field "title" String.json
       workspace = optional_field "workspace" String.json
+      use_worktree = optional_field "use_worktree" Codec.bool
+      base_branch = optional_field "base_branch" String.json
     })
 
 type alias PatchRequest = {
@@ -70,73 +78,162 @@ session_error : String -> Option Contract.HttpResponse
 let session_error = Http.ffi_error
 
 with_title : Ffi.SessionData -> String -> Ffi.SessionData
-let with_title session title =
-  ({
-    id = session.id
-    workspace = session.workspace
-    title = title
-    provider = session.provider
-    model = session.model
-    thinking_by_model = session.thinking_by_model
-    active_head_id = session.active_head_id
-    created_at = session.created_at
-  })
+let with_title session title = { ...session; title = title }
 
 with_model : Ffi.SessionData -> String -> String -> Ffi.SessionData
-let with_model session provider model =
+let with_model session provider model = { ...session; provider = provider; model = model }
+
+/// The real project root a new worktree is created from: the requested
+/// workspace when it is a path, otherwise the daemon workspace.
+source_root_for : Ffi.Daemon -> String ->{Path.Path} String
+let source_root_for daemon workspace =
+  let root = String.trim workspace
+  if root == "" || root == Ffi.workspace_name daemon then
+    Ffi.workspace_dir daemon
+  else if String.starts_with "/" root then
+    Paths.clean root
+  else
+    Ffi.workspace_dir daemon
+
+/// The `<data>/worktrees/<key>/<session>` segment key: the registered
+/// project id when the root is known, else its folder name.
+project_key_for : String ->{Db.Db} String
+let project_key_for source =
+  match ProjectStore.id_for_root source with
+  | Ok (Some id) -> id
+  | _ -> ProjectStore.base_name source
+
+blank_session :
+  Ffi.Daemon ->
+  String ->
+  String ->
+  String ->
+  String ->{Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox}
+  Ffi.SessionData
+let blank_session daemon workspace title provider model =
   ({
-    id = session.id
-    workspace = session.workspace
-    title = session.title
+    id = Ffi.new_id "ses"
+    workspace = if workspace == "" then Ffi.workspace_name daemon else workspace
+    title = if title == "" then "Новая сессия" else title
     provider = provider
     model = model
-    thinking_by_model = session.thinking_by_model
-    active_head_id = session.active_head_id
-    created_at = session.created_at
+    thinking_by_model = []
+    active_head_id = ""
+    created_at = Ffi.now_rfc3339 ()
+    worktree_path = ""
+    worktree_branch = ""
+    base_branch = ""
+    source_workspace = ""
   })
+
+insert_plain : Ffi.SessionData ->{Db.Db} Option Contract.HttpResponse
+let insert_plain session =
+  match SessionStore.create_session session with
+  | Err message -> Http.error_response 500 message
+  | Ok _ -> Http.json_response 201 Ffi.SessionData.schema session
+
+insert_worktree :
+  String -> String -> String -> Ffi.SessionData ->{Db.Db} Option Contract.HttpResponse
+let insert_worktree source dest branch session =
+  let isolated = {
+    ...session
+    workspace = dest
+    worktree_path = dest
+    worktree_branch = branch
+    base_branch = session.base_branch
+    source_workspace = source
+  }
+  match SessionStore.create_session isolated with
+  | Err message ->
+    let _ = Ffi.worktree_remove source dest branch
+    Http.error_response 500 message
+  | Ok _ -> Http.json_response 201 Ffi.SessionData.schema isolated
+
+create_worktree_from :
+  String ->
+  String ->
+  Ffi.SessionData ->{Db.Db, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let create_worktree_from source base session =
+  let home = Paths.app_home ()
+  if home == "" then
+    Http.error_response 500 "cannot resolve the Cathedral home"
+  else
+    let dest = Worktree.worktree_path_for home (project_key_for source) session.id
+    let branch = Worktree.branch_name_for_session session.id
+    let named = { ...session; base_branch = base }
+    match Ffi.worktree_create source dest branch base with
+    | Err message -> Http.error_response 400 message
+    | Ok _ -> insert_worktree source dest branch named
+
+create_worktree_session :
+  Ffi.Daemon ->
+  CreateRequest ->
+  Ffi.SessionData ->{Db.Db, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let create_worktree_session daemon body session =
+  let workspace = String.trim (Option.with_default "" body.workspace)
+  let source = source_root_for daemon workspace
+  match Ffi.worktree_branches source with
+  | Err message -> Http.error_response 400 message
+  | Ok branches -> create_with_base source branches body session
+
+create_with_base :
+  String ->
+  List String ->
+  CreateRequest ->
+  Ffi.SessionData ->{Db.Db, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let create_with_base source branches body session =
+  let requested = String.trim (Option.with_default "" body.base_branch)
+  let current = Ffi.worktree_current_branch source
+  match Worktree.resolve_base_branch requested branches current with
+  | Err message -> Http.error_response 400 message
+  | Ok base -> create_worktree_from source base session
+
+create_from_body :
+  Ffi.Daemon ->
+  CreateRequest ->{Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let create_from_body daemon body =
+  let workspace = String.trim (Option.with_default "" body.workspace)
+  let title = String.trim (Option.with_default "" body.title)
+  let provider =
+    Config.first_non_empty [
+      SettingsStore.get_option "default_chat_provider",
+      SettingsStore.get_option "default_provider",
+    ]
+  let model =
+    Config.first_non_empty [
+      SettingsStore.get_option "default_chat_model",
+      SettingsStore.get_option "default_model",
+    ]
+  let (provider, model) = if model == "" then ("", "") else (provider, model)
+  let session = blank_session daemon workspace title provider model
+  if Option.with_default false body.use_worktree then
+    create_worktree_session daemon body session
+  else
+    insert_plain session
 
 create_session :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox}
+  Contract.HttpRequest ->{Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let create_session daemon request =
   match Http.decode_codec create_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
-  | Some body ->
-    let workspace = String.trim (Option.with_default "" body.workspace)
-    let title = String.trim (Option.with_default "" body.title)
-    let provider =
-      Config.first_non_empty [
-        SettingsStore.get_option "default_chat_provider",
-        SettingsStore.get_option "default_provider",
-      ]
-    let model =
-      Config.first_non_empty [
-        SettingsStore.get_option "default_chat_model",
-        SettingsStore.get_option "default_model",
-      ]
-    let (provider, model) = if model == "" then ("", "") else (provider, model)
-    let session =
-      ({
-        id = Ffi.new_id "ses"
-        workspace = if workspace == "" then Ffi.workspace_name daemon else workspace
-        title = if title == "" then "Новая сессия" else title
-        provider = provider
-        model = model
-        thinking_by_model = []
-        active_head_id = ""
-        created_at = Ffi.now_rfc3339 ()
-      })
-    match SessionStore.create_session session with
-    | Err message -> Http.error_response 500 message
-    | Ok _ -> Http.json_response 201 Ffi.SessionData.schema session
+  | Some body -> create_from_body daemon body
 
 /// A chat belongs to the workspace it was created in. Legacy rows store the
 /// daemon workspace basename, newer ones store the canonical root path.
 session_in_workspace : String -> String -> Ffi.SessionData ->{Path.Path} Bool
 let session_in_workspace root name session =
-  let hint = String.trim session.workspace
-  hint == name || (hint != "" && Paths.clean hint == Paths.clean root)
+  let matches hint =
+    let hint = String.trim hint
+    hint == name || (hint != "" && Paths.clean hint == Paths.clean root)
+  // A worktree-isolated chat keeps listing under its project: its workspace
+  // is the worktree directory, its source_workspace is the project root.
+  matches session.workspace || matches session.source_workspace
 
 /// `GET /api/sessions` lists the chats of the requested workspace only:
 /// `?project=<id>` selects a project, otherwise the daemon workspace is used.
@@ -163,7 +260,7 @@ let sessions_for daemon request =
 
 handle_collection :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_collection daemon request =
   match request.method with
@@ -310,6 +407,16 @@ let remove_session daemon session_id =
   let _ = Ffi.cancel_turn daemon session_id true false
   let _ = SessionStore.delete_subagent_tasks session_id
   let _ = Ffi.close_acp_session daemon session_id true
+  // Deleting an isolated chat removes its worktree and cathedral/* branch
+  // (best-effort: a missing worktree must not block the row deletion).
+  let _ =
+    match SessionStore.get_session session_id with
+    | Ok session ->
+      if session.worktree_path != "" then
+        let _ =
+          Ffi.worktree_remove session.source_workspace session.worktree_path session.worktree_branch
+        ()
+    | Err _ -> ()
   match SessionStore.delete_session session_id with
   | Err message -> session_error message
   | Ok _ ->

@@ -187,13 +187,24 @@ let persist_fork _daemon session session_id chain =
   let forked =
     ({
       id = forked_id
-      workspace = session.workspace
+      // A fork is a new chat, not the same isolation: it lands back in the
+      // source workspace (when the parent was worktree-isolated) instead of
+      // sharing the parent's worktree directory.
+      workspace =
+        if session.worktree_path != "" && session.source_workspace != "" then
+          session.source_workspace
+        else
+          session.workspace
       title = "\{session.title} · fork"
       provider = session.provider
       model = session.model
       thinking_by_model = session.thinking_by_model
       active_head_id = active_head_id
       created_at = now
+      worktree_path = ""
+      worktree_branch = ""
+      base_branch = ""
+      source_workspace = ""
     })
   let compactions =
     match MessageStore.session_compactions session_id with

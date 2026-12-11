@@ -420,7 +420,21 @@ func newSQLiteStore(dbPath string) (*sqliteStore, error) {
 	if err := store.ensureSessionQueueSchema(); err != nil {
 		return nil, err
 	}
+	if err := store.ensureSessionWorktreeColumns(); err != nil {
+		return nil, err
+	}
 	return store, nil
+}
+
+// ensureSessionWorktreeColumns adds the git-worktree columns to sessions on
+// older databases (duplicate-column errors are the expected no-op). Flick's
+// Schema migration carries the same ALTERs; this keeps Go-side readers
+// (checkpoint tests, future primitives) safe before it runs.
+func (s *sqliteStore) ensureSessionWorktreeColumns() error {
+	for _, col := range []string{"worktree_path", "worktree_branch", "base_branch", "source_workspace"} {
+		_, _ = s.db.Exec("ALTER TABLE sessions ADD COLUMN " + col + " TEXT NOT NULL DEFAULT ''")
+	}
+	return nil
 }
 
 // ensureSessionQueueSchema creates the queue table/index if missing. A

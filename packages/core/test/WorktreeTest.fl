@@ -1,0 +1,83 @@
+module WorktreeTest
+
+import Cathedral.Core.Worktree as Worktree
+import Test exposing (expect, to)
+
+suite "Cathedral.Core.Worktree naming" {
+  test "branch name is cathedral/<short id> and a valid ref" {
+    expect (Worktree.branch_name_for_session "ses_018c2f3a-1234-7000-8000-00000000abcd")
+    |> to.equal "cathedral/018c0000abcd"
+    expect (Worktree.valid_branch_name (Worktree.branch_name_for_session "ses_018c2f3a-x"))
+    |> to.equal true
+    expect (Worktree.branch_name_for_session "") |> to.equal "cathedral/session"
+  }
+
+  test "sanitize_segment drops path separators and leading dots" {
+    expect (Worktree.sanitize_segment "../etc/passwd") |> to.equal "etcpasswd"
+    expect (Worktree.sanitize_segment "a/b c\\d") |> to.equal "abcd"
+    expect (Worktree.sanitize_segment ".hidden") |> to.equal "hidden"
+    expect (Worktree.sanitize_segment "prj_abc-1") |> to.equal "prj_abc-1"
+  }
+
+  test "worktree path lives under the cathedral home worktrees dir" {
+    expect (Worktree.worktree_path_for "/home/u/.cathedral" "prj_1" "ses_2")
+    |> to.equal "/home/u/.cathedral/worktrees/prj_1/ses_2"
+    expect (Worktree.worktree_path_for "/h" "" "ses_2")
+    |> to.equal "/h/worktrees/default/ses_2"
+    expect (Worktree.worktree_path_for "/h" "../evil" "ses_2")
+    |> to.equal "/h/worktrees/evil/ses_2"
+  }
+}
+
+suite "Cathedral.Core.Worktree base branches" {
+  test "empty base falls back to current branch, then HEAD" {
+    expect (Worktree.normalize_base_branch "" "main") |> to.equal "main"
+    expect (Worktree.normalize_base_branch " dev " "main") |> to.equal "dev"
+    expect (Worktree.normalize_base_branch "" "") |> to.equal "HEAD"
+  }
+
+  test "a requested base must exist in the branch list" {
+    expect (Worktree.resolve_base_branch "dev" ["main", "dev"] "main") |> to.equal (Ok "dev")
+    expect (Worktree.resolve_base_branch "nope" ["main"] "main")
+    |> to.equal (Err "base branch nope not found")
+    expect (Worktree.resolve_base_branch "" ["main"] "main") |> to.equal (Ok "main")
+    expect (Worktree.resolve_base_branch "" [] "") |> to.equal (Ok "HEAD")
+  }
+
+  test "invalid branch names are rejected" {
+    expect (Worktree.valid_branch_name "feat/x") |> to.equal true
+    expect (Worktree.valid_branch_name "bad name") |> to.equal false
+    expect (Worktree.valid_branch_name "-x") |> to.equal false
+    expect (Worktree.valid_branch_name "a..b") |> to.equal false
+    expect (Worktree.valid_branch_name "") |> to.equal false
+    expect (Worktree.valid_branch_name "a.lock") |> to.equal false
+  }
+}
+
+suite "Cathedral.Core.Worktree lifecycle guards" {
+  test "merge strategies are merge or squash only" {
+    expect (Worktree.merge_strategy_of "merge") |> to.equal (Ok "merge")
+    expect (Worktree.merge_strategy_of " SQUASH ") |> to.equal (Ok "squash")
+    expect (Worktree.merge_strategy_of "rebase")
+    |> to.equal (Err "strategy must be merge or squash")
+    expect (Worktree.merge_strategy_of "") |> to.equal (Err "strategy must be merge or squash")
+  }
+
+  test "worktree can only be enabled before the first message" {
+    expect (Worktree.can_enable_worktree false) |> to.equal true
+    expect (Worktree.can_enable_worktree true) |> to.equal false
+  }
+
+  test "discard without force needs a clean, fully merged worktree" {
+    expect (Worktree.can_discard_without_force 0 0) |> to.equal true
+    expect (Worktree.can_discard_without_force 1 0) |> to.equal false
+    expect (Worktree.can_discard_without_force 0 2) |> to.equal false
+  }
+
+  test "default messages name the branch" {
+    expect (Worktree.default_squash_message "cathedral/abc")
+    |> to.equal "Merge worktree branch cathedral/abc (squash)"
+    expect (Worktree.default_auto_commit_message)
+    |> to.equal "Cathedral: auto-commit worktree changes"
+  }
+}
