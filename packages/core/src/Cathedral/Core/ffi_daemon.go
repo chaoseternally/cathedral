@@ -133,6 +133,19 @@ func (d *cathedralDaemon) cancelActiveTurn(sessionID string, steer bool) (*activ
 	return turn, true
 }
 
+// activeTurnContext returns the live turn's context for sessionID, or
+// context.Background() when no turn is active for the session. Turn-scoped
+// FFI helpers (approvals, tool execution) must use it instead of
+// Background so cancelling or steering a turn promptly unblocks them.
+func (d *cathedralDaemon) activeTurnContext(sessionID string) context.Context {
+	d.turnsMu.Lock()
+	defer d.turnsMu.Unlock()
+	if turn := d.activeTurns[sessionID]; turn != nil && turn.ctx != nil {
+		return turn.ctx
+	}
+	return context.Background()
+}
+
 // cancelAllActiveTurns cancels every live turn for graceful shutdown and
 // waits up to timeout in total for their finish_turn flush to land, so the
 // final checkpoint of each turn is persisted before the store closes.
