@@ -1,6 +1,11 @@
 /// /api/mcp: MCP server rows. The tools/list probe stays a transport fallback.
 module Cathedral.Core.Api.Mcp exposing (handle, handle_by_id, handle_tools)
 
+import ChildProcess
+import Duration
+import Effect
+import Host
+import PlatformError
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -74,13 +79,46 @@ let handle_by_id _daemon request id =
     | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = id })
   | _ -> Http.method_not_allowed
 
-handle_tools : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+handle_tools :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Host.Process, Async}
+  Option Contract.HttpResponse
 let handle_tools daemon request id =
   match request.method with
   | "POST" -> probe daemon id
   | _ -> Http.method_not_allowed
 
-probe : Ffi.Daemon -> String ->{Db.Db} Option Contract.HttpResponse
+/// One `tools/list` probe: stdin carries `initialize` then `tools/list`
+/// (newline-delimited, then closed), stdout is read to EOF and capped at
+/// 128 KiB. The 10s ceiling is a race: whichever of the read and
+/// sleep-then-kill finishes first wins, mirroring the old context kill —
+/// a killed server's read ends with whatever it already wrote.
+probe_command : String -> List String ->{Host.Process, Async; PlatformError.PlatformError} String
+let probe_command command args =
+  let body =
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"cathedral\",\"version\":\"0.2.0\"}}}"
+      ++ "\n"
+      ++ "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}"
+      ++ "\n"
+  let cmd =
+    ChildProcess.make command args
+    |> ChildProcess.set_stdin body
+  let ceiling =
+    Duration.seconds 10.0
+    |> Result.with_default Duration.zero
+  scope s {
+    let child = ChildProcess.spawn cmd
+    let read = task { ChildProcess.output_string child }
+    let timed_out = task {
+      Effect.sleep ceiling
+      ChildProcess.kill child
+      ""
+    }
+    String.slice 0 (128 * 1024) (Effect.race_all_first [read, timed_out])
+  }
+
+probe : Ffi.Daemon -> String ->{Db.Db, Host.Process, Async} Option Contract.HttpResponse
 let probe _daemon id =
   match McpStore.list () with
   | Err message -> Http.error_response 500 message
@@ -88,6 +126,8 @@ let probe _daemon id =
     match List.find (_1.id == id && _1.command != "") servers with
     | None -> Http.error_response 404 "mcp server not found"
     | Some server ->
-      match Ffi.mcp_tools_probe server.command server.args with
-      | Err message -> Http.error_response 502 message
-      | Ok raw -> Http.json_response 200 ProbeBody.schema ({ server = server.name; raw = raw })
+      try
+        let raw = probe_command server.command server.args
+        Http.json_response 200 ProbeBody.schema ({ server = server.name; raw = raw })
+      with
+      | PlatformError.PlatformError reason -> Http.error_response 502 (show reason)

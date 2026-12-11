@@ -10,6 +10,8 @@ import DateTime
 import Host
 import Schema
 import Http.WebSocket
+import Http.Url as Url
+import Net
 import Cathedral.Contract as Contract
 import Cathedral.Core.Context as Context
 
@@ -593,9 +595,6 @@ llm_step_with_tools :
   LlmStepResult
 foreign effect llm_step_with_tools from "./acp_stream.go" "ffiLLMStepWithTools"
 
-insert_message : Daemon -> MessageData ->{} Result String Unit
-foreign effect insert_message from "./ffi_agent.go" "ffiInsertMessage"
-
 /// Checkpoint write: inserts the turn's assistant draft on first use and
 /// refreshes its accumulated fields on every later checkpoint, including the
 /// final done/cancelled/error write. The draft never moves the active head.
@@ -624,14 +623,6 @@ foreign effect schedule_subagent_delivery from "./ffi_agent.go" "ffiScheduleSuba
 
 broadcast_tool_error : Daemon -> String -> String -> String -> String -> String ->{} Unit
 foreign effect broadcast_tool_error from "./ffi_agent.go" "ffiBroadcastToolError"
-
-/// Built-in tool definitions and the plugin `tools/*` transport seam. The
-/// resolved, typed projections and gating stay in Cathedral.Core.PluginTools.
-builtin_tools : String ->{} List Contract.PluginToolDef
-foreign effect builtin_tools from "./ffi_agent.go" "ffiBuiltinToolSpecs"
-
-log_problem : String -> String -> String ->{} Unit
-foreign effect log_problem from "./ffi_agent.go" "ffiPluginLogProblem"
 
 broadcast_tool_started : Daemon -> String -> String -> String -> String -> String ->{} Unit
 foreign effect broadcast_tool_started from "./acp_tracker.go" "ffiPluginBroadcastToolStarted"
@@ -719,17 +710,60 @@ foreign effect stop_plugin_process from "./ffi_plugin_rpc.go" "ffiStopPluginProc
 
 type alias ModelCatalogJson = { models_json : String; errors_json : String; cached : Bool }
 
-terminal_request_allowed : String -> String -> Bool ->{} Bool
-foreign effect terminal_request_allowed from "./ffi_misc.go" "ffiTerminalRequestAllowed"
+/// The terminal origin guard, pure: loopback host only (`localhost` or a
+/// loopback IP, with or without a port / brackets), and a browser Origin
+/// must be same-scheme and same-host. The `tls` flag only picks the scheme;
+/// callers pass the transport's reality (currently always plain HTTP).
+terminal_host_only : String -> String
+let terminal_host_only host =
+  if String.starts_with "[" host then
+    match String.split "]" host with
+    | [inside, ..._] -> String.slice 1 (String.length inside) inside
+    | [] -> host
+  else
+    match String.split ":" host with
+    | [name, _port] -> name
+    | _ -> host
 
-mcp_tools_probe : String -> List String ->{} Result String String
-foreign effect mcp_tools_probe from "./ffi_misc.go" "ffiMCPToolsProbe"
+terminal_loopback : String -> Bool
+let terminal_loopback host =
+  let host_only = terminal_host_only host
+  String.to_lower host_only == "localhost"
+    || (
+      match Net.parse_ip host_only with
+      | Err _ -> false
+      | Ok ip ->
+        let text = Net.format_ip ip
+        String.starts_with "127." text || text == "::1"
+    )
+
+terminal_origin_ok : String -> String -> Bool -> Bool
+let terminal_origin_ok host origin tls =
+  match Url.from_string origin with
+  | Err _ -> false
+  | Ok parsed ->
+    match String.split "://" (Url.href parsed) with
+    | [scheme, rest] ->
+      let origin_host =
+        rest
+        |> String.split "/"
+        |> List.head
+        |> Option.with_default rest
+      let expected = if tls then "https" else "http"
+      scheme == expected && String.to_lower origin_host == String.to_lower host
+    | _ -> false
+
+terminal_request_allowed : String -> String -> Bool -> Bool
+let terminal_request_allowed host origin tls =
+  if terminal_loopback host |> not then
+    false
+  else if origin == "" then
+    true
+  else
+    terminal_origin_ok host origin tls
 
 command_available : String ->{} Bool
 foreign effect command_available from "./ffi_misc.go" "ffiCommandAvailable"
-
-codex_oauth_start : Daemon ->{} String
-foreign effect codex_oauth_start from "./ffi_misc.go" "ffiCodexOAuthStart"
 
 fetch_providers_usage : Bool -> String -> String ->{} String
 foreign effect fetch_providers_usage from "./ffi_usage.go" "ffiFetchProvidersUsage"

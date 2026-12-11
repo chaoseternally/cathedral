@@ -11,6 +11,7 @@ module Cathedral.Core.AppLayer exposing (
   live,
 )
 
+import Crypto
 import FileSystem
 import Host
 import Path
@@ -40,10 +41,12 @@ type SubagentServices : ServiceRow
 type let SubagentServices = {Host.Clock} + {-Policy.PolicyPrompt | AgentServices}
 
 /// The app layer plus the host clock its timestamps need, the std `Path`
-/// service its path cleaning needs and the std `FileSystem` service its
-/// filesystem reads go through.
+/// service its path cleaning needs, the std `FileSystem` service its
+/// filesystem reads go through and the std `Crypto` service its PKCE
+/// randomness and digests go through.
 type AppLive : ServiceRow
-type let AppLive = {Host.Clock, Path.Path, FileSystem.FileSystem} + AppServices
+type let AppLive =
+  {Host.Clock, Path.Path, FileSystem.FileSystem, Crypto.Crypto, Host.Process} + AppServices
 
 approval_layer : Ffi.Daemon -> Layer none none {Policy.PolicyPrompt}
 let approval_layer daemon =
@@ -101,4 +104,8 @@ let layer store daemon =
 
 live : Ffi.Store -> Ffi.Daemon -> Layer none none AppLive
 let live store daemon =
-  Layer.merge (Layer.merge (Layer.merge Host.clock Path.layer) FileSystem.node) (layer store daemon)
+  Layer.merge
+    (Layer.merge
+      (Layer.merge (Layer.merge Host.clock Path.layer) FileSystem.node)
+      (Layer.merge Crypto.system Host.process))
+    (layer store daemon)

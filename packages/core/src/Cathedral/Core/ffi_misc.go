@@ -2,21 +2,15 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"flick.app/flickrt"
 	"fmt"
 	"github.com/robfig/cron/v3"
-	"io"
-	"net"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 // ffiPercentDecode unescapes one URL path segment string (`%XX`, UTF-8
@@ -240,24 +234,6 @@ func ffiCommandAvailable(_ *flickrt.Fiber, nameVal flickrt.Value) flickrt.Value 
 	return err == nil
 }
 
-// ffiCodexOAuthStart creates and stores the PKCE verifier, returning the URL.
-func ffiCodexOAuthStart(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	raw := make([]byte, 32)
-	_, _ = rand.Read(raw)
-	verifier := base64.RawURLEncoding.EncodeToString(raw)
-	sum := sha256.Sum256([]byte(verifier))
-	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
-	_ = d.store.setSetting("codex_pkce_verifier", verifier)
-	return "https://auth.openai.com/oauth/authorize?" + url.Values{
-		"response_type":         {"code"},
-		"code_challenge":        {challenge},
-		"code_challenge_method": {"S256"},
-		"scope":                 {"openid profile email offline_access"},
-	}.Encode()
-}
-
-
 // ffiModelCatalogJSON returns the catalog pieces as JSON text: `errors` is a
 // provider map, which Schema cannot represent, so the route assembles the body.
 func ffiModelCatalogJSON(_ *flickrt.Fiber, daemonVal, refreshVal, includeLiveVal flickrt.Value) flickrt.Value {
@@ -299,53 +275,4 @@ func ffiModelCatalogJSON(_ *flickrt.Fiber, daemonVal, refreshVal, includeLiveVal
 		[]string{"models_json", "errors_json", "cached"},
 		[]flickrt.Value{modelsJSON, errorsJSON, cached},
 	)
-}
-
-// ffiTerminalRequestAllowed is the terminal origin guard: loopback host only,
-// and a browser Origin must match the request host.
-func ffiTerminalRequestAllowed(_ *flickrt.Fiber, hostVal, originVal, tlsVal flickrt.Value) flickrt.Value {
-	host := flickrt.AsString(hostVal)
-	origin := flickrt.AsString(originVal)
-	hostOnly, _, err := net.SplitHostPort(host)
-	if err != nil {
-		hostOnly = strings.Trim(host, "[]")
-	}
-	ip := net.ParseIP(hostOnly)
-	if !strings.EqualFold(hostOnly, "localhost") && !ip.IsLoopback() {
-		return false
-	}
-	if origin == "" {
-		return true
-	}
-	u, err := url.Parse(origin)
-	scheme := "http"
-	if flickrt.AsBool(tlsVal) {
-		scheme = "https"
-	}
-	return err == nil && u.Scheme == scheme && strings.EqualFold(u.Host, host)
-}
-
-// ffiMCPToolsProbe runs the initialize + tools/list exchange for one server.
-func ffiMCPToolsProbe(_ *flickrt.Fiber, commandVal, argsVal flickrt.Value) flickrt.Value {
-	args := []string{}
-	for _, item := range valuesFromList(argsVal) {
-		args = append(args, flickrt.AsString(item))
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, flickrt.AsString(commandVal), args...)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	stdout, _ := cmd.StdoutPipe()
-	if err := cmd.Start(); err != nil {
-		return flickrt.Err(err.Error())
-	}
-	_, _ = io.WriteString(stdin, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"cathedral","version":"0.2.0"}}}`+"\n")
-	_, _ = io.WriteString(stdin, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`+"\n")
-	_ = stdin.Close()
-	raw, _ := io.ReadAll(io.LimitReader(stdout, 128*1024))
-	_ = cmd.Wait()
-	return flickrt.Ok(string(raw))
 }

@@ -3,6 +3,7 @@
 /// each `Cathedral.Core.Api.*` module the parameters extracted in the pattern.
 module Cathedral.Core.Server exposing (handle_http)
 
+import Crypto
 import Host
 import Path
 import FileSystem
@@ -51,7 +52,7 @@ let rec decode_segments parts =
 
 handle_http :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async}
   Option Contract.HttpResponse
 let handle_http daemon request =
   // Decode per segment, after splitting: `%2F` inside an id stays data
@@ -116,7 +117,7 @@ let sessions_action daemon request session_id action =
 route_api :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  List String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Async}
+  List String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async}
   Option Contract.HttpResponse
 let route_api daemon request segments =
   match segments with

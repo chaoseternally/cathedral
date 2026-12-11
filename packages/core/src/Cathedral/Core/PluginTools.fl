@@ -14,6 +14,7 @@ module Cathedral.Core.PluginTools exposing (
 
 import Codec
 import Host
+import Log
 import Json
 import Schema
 import FileSystem
@@ -33,6 +34,13 @@ type alias ExecResult = {
   output : String
   message : String
   duration_ms : Int
+}
+
+/// Plugin problem reporting on the std logger (stderr at warn level), the
+/// same line the old Go primitive wrote.
+log_problem : String -> String -> String ->{} Unit
+let log_problem plugin_id name message = provide Log.console {
+  Log.warn ("plugin \{plugin_id} tool \{name}: \{message}")
 }
 
 /// The single `tools/call` transport seam. Production provides a layer that
@@ -145,14 +153,12 @@ tools_of : Ffi.Daemon -> String -> Plugins.PluginRecord ->{Db.Db} List Contract.
 let tools_of daemon project_id record =
   match PluginRuntime.call_cached daemon project_id record "tools/list" "{}" with
   | Err message ->
-    let _ = Ffi.log_problem record.info.id "tools/list" message
+    let _ = log_problem record.info.id "tools/list" message
     []
   | Ok raw ->
     let scan = parse_defs record raw
     let _ =
-      List.map_effect
-        (fun (name, message) -> Ffi.log_problem record.info.id name message)
-        scan.errors
+      List.map_effect (fun (name, message) -> log_problem record.info.id name message) scan.errors
     scan.defs
 
 has_tools_binding : Plugins.PluginRecord -> Bool
@@ -179,6 +185,108 @@ let defs_of table plugin_id =
 
 def_named : String -> List Contract.PluginToolDef -> Option Contract.PluginToolDef
 let def_named name defs = List.find (_.name == name) defs
+
+/// Built-in tool specs as pure data: the provider payload keeps its own Go
+/// copy for the LLM step, while tool resolution reads this literal. The
+/// `parameters_json` bytes match what Go's `json.Marshal` produced for the
+/// same schema (sorted keys, compact), so resolution output is unchanged.
+builtin_specs : List Contract.PluginToolDef
+let builtin_specs = [
+  {
+    plugin_id = ""
+    name = "read"
+    description =
+      "Read a text file from the current project workspace with 1-based line numbers. Supports line ranges via offset and limit."
+    effect = Contract.FsRead
+    parameters_json =
+      "{\"properties\":{\"limit\":{\"description\":\"Maximum number of lines to return (default 400, max 2000).\",\"type\":\"integer\"},\"offset\":{\"description\":\"1-based starting line number (default 1).\",\"type\":\"integer\"},\"path\":{\"description\":\"Relative path to the file inside the workspace.\",\"type\":\"string\"}},\"required\":[\"path\"],\"type\":\"object\"}"
+  },
+  {
+    plugin_id = ""
+    name = "write"
+    description = "Create or overwrite a file in the current project workspace."
+    effect = Contract.FsWrite
+    parameters_json =
+      "{\"properties\":{\"content\":{\"description\":\"Full file contents.\",\"type\":\"string\"},\"path\":{\"description\":\"Relative path to write.\",\"type\":\"string\"}},\"required\":[\"path\",\"content\"],\"type\":\"object\"}"
+  },
+  {
+    plugin_id = ""
+    name = "edit"
+    description =
+      "Replace an exact text snippet in a workspace file. Fails if `old` matches more than once unless `replace_all` is true."
+    effect = Contract.FsWrite
+    parameters_json =
+      "{\"properties\":{\"new\":{\"description\":\"Replacement text.\",\"type\":\"string\"},\"old\":{\"description\":\"Exact existing text to replace.\",\"type\":\"string\"},\"path\":{\"description\":\"Relative path to the file.\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace every occurrence instead of requiring a unique match (default false).\",\"type\":\"boolean\"}},\"required\":[\"path\",\"old\",\"new\"],\"type\":\"object\"}"
+  },
+  {
+    plugin_id = ""
+    name = "glob"
+    description =
+      "Find workspace files matching a glob pattern (e.g. '**/*.fl' or 'packages/ui/**/*')."
+    effect = Contract.FsRead
+    parameters_json =
+      "{\"properties\":{\"pattern\":{\"description\":\"Glob pattern relative to workspace root.\",\"type\":\"string\"}},\"required\":[\"pattern\"],\"type\":\"object\"}"
+  },
+  {
+    plugin_id = ""
+    name = "grep"
+    description =
+      "Search workspace text files for a literal substring or regular expression. Optional glob/path filters narrow the search; binary files are skipped and text files of any size are scanned."
+    effect = Contract.FsRead
+    parameters_json =
+      "{\"properties\":{\"glob\":{\"description\":\"Only search files matching this workspace-relative glob (default '**/*', e.g. 'packages/ui/**/*.ts').\",\"type\":\"string\"},\"ignore_case\":{\"description\":\"Case-insensitive matching (default false).\",\"type\":\"boolean\"},\"max_results\":{\"description\":\"Maximum number of matching lines to return (default 200, max 2000).\",\"type\":\"integer\"},\"path\":{\"description\":\"Restrict the search to this file or directory (workspace-relative).\",\"type\":\"string\"},\"query\":{\"description\":\"Substring (or regex, when regex=true) to search for.\",\"type\":\"string\"},\"regex\":{\"description\":\"Treat query as a Go regular expression (default false).\",\"type\":\"boolean\"}},\"required\":[\"query\"],\"type\":\"object\"}"
+  },
+  {
+    plugin_id = ""
+    name = "shell"
+    description =
+      "Run a shell command in the workspace (guarded by policy/approval and bwrap sandbox). Output streams live and the command is killed after the timeout."
+    effect = Contract.Shell
+    parameters_json =
+      "{\"properties\":{\"command\":{\"description\":\"Bash command to execute.\",\"type\":\"string\"},\"timeout\":{\"description\":\"Seconds before the command is killed (default 300; pass 0 to disable).\",\"type\":\"integer\"}},\"required\":[\"command\"],\"type\":\"object\"}"
+  },
+  {
+    plugin_id = ""
+    name = "web_fetch"
+    description = "Fetch text content from an HTTP/HTTPS URL (guarded by net policy)."
+    effect = Contract.Net
+    parameters_json =
+      "{\"properties\":{\"url\":{\"description\":\"URL to fetch.\",\"type\":\"string\"}},\"required\":[\"url\"],\"type\":\"object\"}"
+  },
+  {
+    plugin_id = ""
+    name = "subagent_spawn"
+    description =
+      "Start a background subagent with an existing role. Returns immediately; use subagent_wait to collect its result."
+    effect = Contract.Subagent
+    parameters_json =
+      "{\"properties\":{\"prompt\":{\"description\":\"Self-contained assignment and facts for the subagent.\",\"type\":\"string\"},\"role\":{\"description\":\"Existing role id or name.\",\"type\":\"string\"}},\"required\":[\"role\",\"prompt\"],\"type\":\"object\"}"
+  },
+  {
+    plugin_id = ""
+    name = "subagent_wait"
+    description = "Wait for subagent tasks in this chat and return their status and last message."
+    effect = Contract.Subagent
+    parameters_json =
+      "{\"properties\":{\"task_ids\":{\"description\":\"Comma-separated task ids; empty waits for all.\",\"type\":\"string\"}},\"type\":\"object\"}"
+  },
+  {
+    plugin_id = ""
+    name = "subagent_cancel"
+    description = "Cancel a running subagent task."
+    effect = Contract.Subagent
+    parameters_json =
+      "{\"properties\":{\"task_id\":{\"description\":\"Task id to stop.\",\"type\":\"string\"}},\"required\":[\"task_id\"],\"type\":\"object\"}"
+  },
+  {
+    plugin_id = ""
+    name = "subagent_status"
+    description = "List recent subagent tasks of this chat with status and results."
+    effect = Contract.Subagent
+    parameters_json =
+      "{\"properties\":{\"task_ids\":{\"description\":\"Comma-separated task ids; empty lists all.\",\"type\":\"string\"}},\"type\":\"object\"}"
+  },
+]
 
 builtin_def : Contract.PluginToolDef -> Contract.PluginToolDef
 let builtin_def spec =
@@ -227,7 +335,7 @@ let add_unique acc def =
 resolve : Ffi.Daemon -> String -> List Plugins.PluginRecord ->{Db.Db} List Contract.PluginToolDef
 let resolve daemon project_id records =
   let table = defs_by_plugin daemon project_id records
-  let builtins = List.map builtin_def (Ffi.builtin_tools "")
+  let builtins = List.map builtin_def builtin_specs
   let overridden =
     builtins
     |> List.map (fun spec -> Option.with_default spec (override_def records table spec.name))
@@ -243,7 +351,7 @@ let resolve daemon project_id records =
         List.fold_effect
           (fun inner def ->
             if List.contains def.name inner.names then
-              let _ = Ffi.log_problem record.info.id def.name "wrap tool name collides; skipped"
+              let _ = log_problem record.info.id def.name "wrap tool name collides; skipped"
               inner
             else
               add_unique inner def

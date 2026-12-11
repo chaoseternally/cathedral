@@ -4,6 +4,7 @@ module Cathedral.Core.Main exposing (main)
 
 import Config
 import ConfigProvider
+import Crypto
 import FileSystem
 import Host
 import Cathedral.Core.AppLayer as AppLayer
@@ -40,7 +41,7 @@ let listen_line address =
 serve :
   Ffi.Daemon ->
   String ->
-  Float ->{Path.Path, Async, Host.Console, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Http.Platform.HttpPlatform; Http.ServerError.ServeError, PlatformError.PlatformError}
+  Float ->{Path.Path, Async, Host.Console, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Http.Platform.HttpPlatform; Http.ServerError.ServeError, PlatformError.PlatformError}
   Unit
 let serve daemon static_dir port =
   let handler = HttpTransport.handler daemon static_dir

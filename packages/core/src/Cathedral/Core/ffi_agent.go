@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flick.app/flickrt"
-	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -638,26 +636,6 @@ func toolSpecsFromValue(value flickrt.Value) []toolSpec {
 }
 
 
-func ffiBuiltinToolSpecs(_ *flickrt.Fiber, _ flickrt.Value) flickrt.Value {
-	out := []flickrt.Value{}
-	for _, tool := range builtInOpenAITools() {
-		fn, _ := tool["function"].(map[string]any)
-		name, _ := fn["name"].(string)
-		description, _ := fn["description"].(string)
-		raw, _ := json.Marshal(fn["parameters"])
-		out = append(out, flatRecord(
-			[]string{"plugin_id", "name", "description", "effect", "parameters_json"},
-			[]flickrt.Value{"", name, description, "", string(raw)},
-		))
-	}
-	return out
-}
-
-func ffiPluginLogProblem(_ *flickrt.Fiber, pluginVal, nameVal, messageVal flickrt.Value) flickrt.Value {
-	fmt.Fprintf(os.Stderr, "plugin %s tool %s: %s\n", flickrt.AsString(pluginVal), flickrt.AsString(nameVal), flickrt.AsString(messageVal))
-	return flickrt.Unit
-}
-
 // ffiPluginBroadcastToolFinished emits the finished half of the same pair, so
 // plugin tools share the UI, duration and log rules with built-ins.
 func ffiPluginBroadcastToolFinished(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, toolVal, detailVal, statusVal, outputVal, argumentsVal, durationVal flickrt.Value) flickrt.Value {
@@ -674,18 +652,6 @@ func ffiPluginBroadcastToolFinished(_ *flickrt.Fiber, daemonVal, sessionVal, cal
 		"type": "tool_finished", "session_id": sessionID, "call_id": callID, "tool": tool, "detail": detail, "status": status, "output": output, "arguments": arguments, "duration_ms": durationMs,
 	})
 	return flickrt.Unit
-}
-
-func ffiInsertMessage(_ *flickrt.Fiber, daemonVal, messageVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	rec := messageFromValue(messageVal)
-	if err := d.store.insertMessage(rec); err != nil {
-		return flickrt.Err(err.Error())
-	}
-	if normalizeMessageStatus(rec.Status) == "streaming" {
-		d.publishLiveDraft(&rec)
-	}
-	return flickrt.Ok(flickrt.Unit)
 }
 
 // ffiUpsertMessage is the checkpoint write: it inserts the turn's draft on

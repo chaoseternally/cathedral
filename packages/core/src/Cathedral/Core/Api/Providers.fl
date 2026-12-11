@@ -2,6 +2,8 @@
 /// precedence and masking are Flick; crypto and PATH checks are primitives.
 module Cathedral.Core.Api.Providers exposing (handle, handle_codex_oauth_start, handle_secret)
 
+import Bytes
+import Crypto
 import Host
 import Schema
 import Cathedral.Contract as Contract
@@ -134,10 +136,23 @@ let handle daemon _ =
     ({ fake_llm = fake; encrypted = true; providers = all })
 
 handle_codex_oauth_start :
-  Ffi.Daemon -> Contract.HttpRequest ->{Host.Environment} Option Contract.HttpResponse
-let handle_codex_oauth_start daemon request =
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, Db.SecretBox, Async}
+  Option Contract.HttpResponse
+let handle_codex_oauth_start _daemon request =
   match request.method with
-  | "POST" -> Http.json_response 200 AuthBody.schema ({ auth_url = Ffi.codex_oauth_start daemon })
+  | "POST" ->
+    try
+      let verifier = Bytes.to_base64url (Crypto.random_bytes 32)
+      let challenge = Bytes.to_base64url (Crypto.digest Crypto.Sha256 (Bytes.from_string verifier))
+      let _ = SettingsStore.set "codex_pkce_verifier" verifier
+      let auth_url =
+        "https://auth.openai.com/oauth/authorize?code_challenge="
+          ++ challenge
+          ++ "&code_challenge_method=S256&response_type=code&scope=openid+profile+email+offline_access"
+      Http.json_response 200 AuthBody.schema ({ auth_url = auth_url })
+    with
+    | Crypto.CryptoError message -> Http.error_response 500 message
   | _ -> Http.method_not_allowed
 
 handle_secret : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
