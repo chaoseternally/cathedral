@@ -1,0 +1,828 @@
+/// Git through the std `ChildProcess` service: `git status`/`diff` parsing
+/// (the old `ffi_git.go`/`ffi_workspace.go` primitives, ported 1-в-1), index
+/// and commit operations, the capped project diff and the `walk_files` /
+/// `git_ignored` helpers. Error texts keep the old `runGit` wording: the
+/// trimmed stderr of the failed command, or `exit status N` when it is empty.
+module Cathedral.Core.Git exposing (..)
+
+import BigInt
+import Bytes
+import ChildProcess
+import Crypto
+import FileSystem
+import Host
+import Path
+import PlatformError
+import Stream
+import Cathedral.Contract as Contract
+import Cathedral.Core.Paths as Paths
+import Cathedral.Core.Storage.Fs as Fs
+
+/// One status entry as the API renders it (`old_path` empty when the entry is
+/// not a rename/copy).
+type alias GitFileChange = {
+  status : String
+  path : String
+  old_path : String
+  untracked : Bool
+} deriving Schema
+
+type alias GitStatus = {
+  head : String
+  staged : List GitFileChange
+  unstaged : List GitFileChange
+}
+
+type alias DiffHunk = Contract.DiffHunk
+
+type alias DiffFile = {
+  path : String
+  old_path : String
+  diff_scope : String
+  is_binary : Bool
+  size : Int
+  truncated : Bool
+  preamble : List String
+  hunks : List DiffHunk
+} deriving Schema
+
+type alias ProjectDiffResult = { truncated : Bool; files : List DiffFile }
+
+/// The stdout of one git run (capped at the requested byte limit) and whether
+/// anything past the cap was dropped.
+type alias GitOutput = { stdout : String; truncated : Bool }
+
+project_diff_limit : Int
+let project_diff_limit = 4194304
+
+// ============================================================================
+// Running git
+// ============================================================================
+
+type alias RunAcc = {
+  out_chunks : List (List Int)
+  err_chunks : List (List Int)
+  seen : Int
+  truncated : Bool
+}
+
+run_step : Int -> RunAcc -> Result (List Int) (List Int) -> RunAcc
+let run_step max_out acc chunk =
+  match chunk with
+  | Err bytes -> ({ ...acc; err_chunks = List.append [bytes] acc.err_chunks })
+  | Ok bytes ->
+    let count = List.length bytes
+    if max_out <= 0 then
+      ({ ...acc; out_chunks = List.append [bytes] acc.out_chunks; seen = acc.seen + count })
+    else if acc.seen >= max_out then
+      ({ ...acc; seen = acc.seen + count; truncated = true })
+    else if acc.seen + count > max_out then
+      ({
+        ...acc
+        out_chunks = List.append [List.take (max_out - acc.seen) bytes] acc.out_chunks
+        seen = acc.seen + count
+        truncated = true
+      })
+    else
+      ({ ...acc; out_chunks = List.append [bytes] acc.out_chunks; seen = acc.seen + count })
+
+acc_bytes : List (List Int) -> List Int
+let acc_bytes chunks = List.reverse chunks |> List.flat_map identity
+
+acc_text : List (List Int) -> String
+let acc_text chunks =
+  acc_bytes chunks
+  |> Bytes.to_string
+  |> Option.with_default ""
+
+git_exit_result : Int -> RunAcc -> Result String GitOutput
+let git_exit_result code acc =
+  if code == 0 then
+    Ok ({ stdout = acc_text acc.out_chunks; truncated = acc.truncated })
+  else
+    let message = String.trim (acc_text acc.err_chunks)
+    if message == "" then Err "exit status \{code}" else Err message
+
+/// Runs `git <args>` in `root` with `LC_ALL=C` and `GIT_OPTIONAL_LOCKS=0`,
+/// feeding `stdin_text` to its stdin and then closing it. Stdout is capped at
+/// the first `max_out` bytes (`<= 0` means unbounded) with the dropped tail
+/// reported through `truncated`; a non-zero exit fails with the trimmed
+/// stderr text, exactly as the old `runGit` did.
+run_git : String -> Int -> String -> List String ->{Host.Process, Async} Result String GitOutput
+let run_git root max_out stdin_text args =
+  let base =
+    ChildProcess.make "git" args
+    |> ChildProcess.set_cwd root
+    |> ChildProcess.set_env [("LC_ALL", "C"), ("GIT_OPTIONAL_LOCKS", "0")]
+  let command = if stdin_text == "" then base else ChildProcess.set_stdin stdin_text base
+  scope {
+    match
+      (
+        try Ok (ChildProcess.spawn command) with
+        | PlatformError.PlatformError reason ->
+          Err (Fs.platform_error_text (PlatformError.PlatformError reason))
+      )
+    with
+    | Err text -> Err text
+    | Ok child ->
+      let merged = Stream.merge_result (ChildProcess.stderr child) (ChildProcess.stdout child)
+      let initial = { out_chunks = []; err_chunks = []; seen = 0; truncated = false }
+      match
+        (
+          try Ok (Stream.run_fold initial (run_step max_out) merged) with
+          | PlatformError.PlatformError reason ->
+            Err (Fs.platform_error_text (PlatformError.PlatformError reason))
+        )
+      with
+      | Err text -> Err text
+      | Ok acc ->
+        match
+          (
+            try Ok (ChildProcess.wait child) with
+            | PlatformError.PlatformError reason ->
+              Err (Fs.platform_error_text (PlatformError.PlatformError reason))
+          )
+        with
+        | Err text -> Err text
+        | Ok code -> git_exit_result code acc
+  }
+
+/// The stdout of a git run whose failure the caller ignores (empty on error),
+/// as the old `cmd.Output()` wrappers behaved.
+run_git_text : String -> List String ->{Host.Process, Async} String
+let run_git_text root args =
+  match run_git root 0 "" args with
+  | Ok output -> output.stdout
+  | Err _ -> ""
+
+/// `git status --porcelain` verbatim, for `Cathedral.Core.Workspace`.
+git_porcelain : String ->{Host.Process, Async} String
+let git_porcelain root = run_git_text root ["status", "--porcelain"]
+
+/// `git diff [-- <clean rel>]` verbatim, for the workspace diff route.
+git_diff_text : String -> String ->{Host.Process, Path.Path, Async} String
+let git_diff_text root rel =
+  let trimmed = String.trim rel
+  let args = if trimmed == "" then ["diff"] else ["diff", "--", Paths.clean trimmed]
+  run_git_text root args
+
+// ============================================================================
+// Path unquoting (git's C-style quoting in status/diff output)
+// ============================================================================
+
+is_octal : String -> Bool
+let is_octal char =
+  char == "0"
+    || char == "1"
+    || char == "2"
+    || char == "3"
+    || char == "4"
+    || char == "5"
+    || char == "6"
+    || char == "7"
+
+digit_at : String -> String -> Int
+let digit_at alphabet char =
+  Option.with_default (-1) (List.find_index (== char) (String.chars alphabet))
+
+digit_value : String -> Int
+let digit_value char =
+  let dec = digit_at "0123456789" char
+  if dec >= 0 then
+    dec
+  else
+    let hex = digit_at "abcdef" (String.to_lower char)
+    if hex >= 0 then hex + 10 else digit_at "ABCDEF" char + 10
+
+decode_quoted_bytes : List Int -> Option String
+let decode_quoted_bytes bytes =
+  match Bytes.from_list bytes with
+  | Ok packed -> Bytes.decode_utf8 packed
+  | Err _ -> None
+
+/// Unquotes one git path token the way Go's `strconv.Unquote` did: C escapes
+/// and octal byte escapes; anything malformed passes through unchanged.
+unquote_git_path : String -> String
+let unquote_git_path token =
+  let trimmed = String.trim token
+  if String.length trimmed >= 2 && String.starts_with "\"" trimmed then
+    Option.with_default trimmed (unquote_body (String.chars trimmed))
+  else
+    trimmed
+
+unquote_body : List String -> Option String
+let rec unquote_body chars =
+  match chars with
+  | ["\"", ...rest] -> unquote_go [] rest
+  | _ -> None
+
+escape_byte : String -> Option Int
+let escape_byte escaped =
+  match escaped with
+  | "a" -> Some 7
+  | "b" -> Some 8
+  | "f" -> Some 12
+  | "n" -> Some 10
+  | "r" -> Some 13
+  | "t" -> Some 9
+  | "v" -> Some 11
+  | "\\" -> Some 92
+  | "\"" -> Some 34
+  | _ -> None
+
+rec {
+  unquote_go : List Int -> List String -> Option String
+  let unquote_go bytes chars =
+    match chars with
+    | [] -> None
+    | ["\"", ...rest] -> if List.is_empty rest then decode_quoted_bytes bytes else None
+    | ["\\", ...rest] -> unquote_escape bytes rest
+    | [char, ...rest] -> unquote_go (List.append bytes (Bytes.from_string char)) rest
+
+  unquote_escape : List Int -> List String -> Option String
+  let unquote_escape bytes chars =
+    match chars with
+    | [] -> None
+    | [escaped, ...rest] ->
+      match escape_byte escaped with
+      | Some byte -> unquote_go (List.append bytes [byte]) rest
+      | None -> unquote_escape_rest bytes escaped rest
+  unquote_hex : List Int -> List String -> Option String
+  let unquote_hex bytes chars =
+    match chars with
+    | [hi, lo, ...after] ->
+      let hv = digit_value hi
+      let lv = digit_value lo
+      if hv < 0 || hv > 15 || lv < 0 || lv > 15 then
+        None
+      else
+        unquote_go (List.append bytes [hv * 16 + lv]) after
+    | _ -> None
+
+  unquote_escape_rest : List Int -> String -> List String -> Option String
+  let unquote_escape_rest bytes escaped rest =
+    if is_octal escaped then
+      let (value, after) = octal_value (digit_value escaped) rest 1
+      if value > 255 then None else unquote_go (List.append bytes [value]) after
+    else if escaped == "x" then
+      unquote_hex bytes rest
+    else
+      None
+}
+
+/// Up to three octal digits (the first is already consumed) form one byte.
+octal_value : Int -> List String -> Int -> (Int, List String)
+let rec octal_value value chars taken =
+  if taken >= 3 then
+    (value, chars)
+  else
+    match chars with
+    | [char, ...rest] ->
+      if is_octal char then
+        octal_value (value * 8 + digit_value char) rest (taken + 1)
+      else
+        (value, chars)
+    | [] -> (value, chars)
+
+/// Splits the two path tokens of a `diff --git` line, honouring git's C-style
+/// quoting, as `splitGitTokens` did.
+split_git_tokens : String -> List String
+let split_git_tokens text = split_tokens_go (String.chars text) []
+
+split_tokens_go : List String -> List String -> List String
+let rec split_tokens_go chars acc =
+  let rest = drop_spaces chars
+  match rest with
+  | [] -> List.reverse acc
+  | _ ->
+    let (token, remainder) = take_token rest
+    split_tokens_go remainder (List.append [token] acc)
+
+drop_spaces : List String -> List String
+let rec drop_spaces chars =
+  match chars with
+  | [" ", ...rest] -> drop_spaces rest
+  | _ -> chars
+
+take_token : List String -> (String, List String)
+let take_token chars =
+  match chars with
+  | ["\"", ..._rest] -> take_quoted_token chars
+  | _ -> take_plain_token chars []
+
+take_plain_token : List String -> List String -> (String, List String)
+let rec take_plain_token chars acc =
+  match chars with
+  | [] -> (String.join "" (List.reverse acc), [])
+  | [char, ...rest] ->
+    if char == " " then
+      (String.join "" (List.reverse acc), chars)
+    else
+      take_plain_token rest (List.append [char] acc)
+
+take_quoted_token : List String -> (String, List String)
+let take_quoted_token chars =
+  match chars with
+  | [open_quote, ...rest] -> quoted_token_go [open_quote] rest
+  | [] -> ("", [])
+
+quoted_token_go : List String -> List String -> (String, List String)
+let rec quoted_token_go acc chars =
+  match chars with
+  | [] -> (String.join "" (List.reverse acc), [])
+  | [char, ...rest] ->
+    if char == "\\" then
+      match rest with
+      | [] -> (String.join "" (List.reverse (List.append [char] acc)), [])
+      | [next, ...after] -> quoted_token_go (List.append [next, char] acc) after
+    else if char == "\"" then
+      (String.join "" (List.reverse (List.append [char] acc)), rest)
+    else
+      quoted_token_go (List.append [char] acc) rest
+
+diff_side_path : String -> String
+let diff_side_path side =
+  let unquoted = unquote_git_path side
+  if unquoted == "" || unquoted == "/dev/null" then
+    ""
+  else if String.starts_with "a/" unquoted || String.starts_with "b/" unquoted then
+    String.slice 2 (String.length unquoted) unquoted
+  else
+    unquoted
+
+strip_prefix : String -> String -> String
+let strip_prefix prefix text = String.slice (String.length prefix) (String.length text) text
+
+// ============================================================================
+// Hunk hashes
+// ============================================================================
+
+hex_digit : Int -> String
+let hex_digit digit = String.slice digit (digit + 1) "0123456789abcdef"
+
+hex_encode : List Int -> String
+let rec hex_encode bytes =
+  match bytes with
+  | [] -> ""
+  | [byte, ...rest] ->
+    let high = byte / 16
+    let low = byte - high * 16
+    "\{hex_digit high}\{hex_digit low}\{hex_encode rest}"
+
+/// The stable content hash of one hunk: hex SHA-256 of
+/// `path`, the header and the joined lines, NUL-separated — as `hashHunk` did.
+hash_hunk : String -> String -> List String ->{Crypto.Crypto, Async} String
+let hash_hunk path header lines =
+  let payload = "\{path}\u{0}\{header}\u{0}\{String.join "\n" lines}"
+  let digest =
+    try Crypto.digest Crypto.Sha256 (Bytes.from_string payload) with
+    | Crypto.CryptoError _ -> []
+  hex_encode digest
+
+// ============================================================================
+// `git status --porcelain=v1 -z`
+// ============================================================================
+
+/// Parses the `-z` porcelain format: an entry is `XY <path>\0`, with the old
+/// path in the next NUL-separated part for renames and copies.
+parse_status_z : String -> (List GitFileChange, List GitFileChange)
+let parse_status_z raw = parse_status_go (String.split "\u{0}" raw) [] []
+
+status_staged : String -> String -> String -> Option GitFileChange
+let status_staged x path old_path =
+  if x != " " && x != "?" && x != "!" then
+    Some ({ status = x; path = path; old_path = old_path; untracked = false })
+  else
+    None
+
+status_unstaged : String -> String -> String -> String -> Option GitFileChange
+let status_unstaged x y path old_path =
+  if x == "?" && y == "?" then
+    Some ({ status = "??"; path = path; old_path = ""; untracked = true })
+  else if y != " " && y != "!" then
+    Some ({ status = y; path = path; old_path = old_path; untracked = false })
+  else
+    None
+
+append_option_change : List GitFileChange -> Option GitFileChange -> List GitFileChange
+let append_option_change changes change =
+  match change with
+  | Some entry -> List.append changes [entry]
+  | None -> changes
+
+status_old_path : String -> String -> List String -> (String, List String)
+let status_old_path x y rest =
+  if x == "R" || x == "C" || y == "R" || y == "C" then
+    match rest with
+    | [old, ...after] -> (old, after)
+    | [] -> ("", [])
+  else
+    ("", rest)
+
+parse_status_go :
+  List String ->
+  List GitFileChange ->
+  List GitFileChange ->
+  (List GitFileChange, List GitFileChange)
+let rec parse_status_go parts staged unstaged =
+  match parts with
+  | [] -> (staged, unstaged)
+  | [entry, ...rest] ->
+    if String.length entry < 3 then
+      parse_status_go rest staged unstaged
+    else
+      let x = String.slice 0 1 entry
+      let y = String.slice 1 2 entry
+      let path = String.slice 3 (String.length entry) entry
+      let (old_path, rest_after) = status_old_path x y rest
+      let staged_next = append_option_change staged (status_staged x path old_path)
+      let unstaged_next = append_option_change unstaged (status_unstaged x y path old_path)
+      parse_status_go rest_after staged_next unstaged_next
+
+// ============================================================================
+// Unified diff parsing
+// ============================================================================
+
+type alias DiffState = {
+  files : List DiffFile
+  cur : Option DiffFile
+  old_side : String
+  new_side : String
+  hunk : Option DiffHunk
+}
+
+diff_flush_hunk : DiffState ->{Crypto.Crypto, Async} DiffState
+let diff_flush_hunk state =
+  match (state.cur, state.hunk) with
+  | (Some cur, Some hunk) ->
+    let hash = hash_hunk cur.path hunk.header hunk.lines
+    let hashed = { ...hunk; hunk_hash = hash }
+    let next_cur = { ...cur; hunks = List.append cur.hunks [hashed] }
+    { ...state; cur = Some next_cur; hunk = None }
+  | _ -> state
+
+diff_flush_file : DiffState ->{Crypto.Crypto, Async} DiffState
+let diff_flush_file state =
+  match diff_flush_hunk state with
+  | flushed ->
+    match flushed.cur with
+    | None -> flushed
+    | Some cur ->
+      let path =
+        if cur.path != "" then
+          cur.path
+        else if flushed.new_side != "" then
+          flushed.new_side
+        else
+          flushed.old_side
+      let old_path =
+        if cur.old_path == "" && flushed.old_side != "" && flushed.old_side != path then
+          flushed.old_side
+        else
+          cur.old_path
+      let finished = { ...cur; path = path; old_path = old_path }
+      { ...flushed; files = List.append flushed.files [finished]; cur = None; hunk = None }
+
+diff_start_hunk : DiffState -> String ->{Crypto.Crypto, Async} DiffState
+let diff_start_hunk state line =
+  match diff_flush_hunk state with
+  | flushed ->
+    match flushed.cur with
+    | Some current ->
+      let hunk = {
+        index = List.length current.hunks
+        header = line
+        hunk_hash = ""
+        lines = []
+      }
+      { ...flushed; hunk = Some hunk }
+    | None -> flushed
+
+diff_step : String -> DiffState -> String ->{Crypto.Crypto, Async} DiffState
+let diff_step mode state line =
+  if String.starts_with "diff --git " line then
+    match diff_flush_file state with
+    | flushed ->
+      let tokens = split_git_tokens (strip_prefix "diff --git " line)
+      let (old_side, new_side) =
+        match tokens with
+        | [first, second] -> (diff_side_path first, diff_side_path second)
+        | _ -> ("", "")
+      let fresh = {
+        path = ""
+        old_path = ""
+        diff_scope = mode
+        is_binary = false
+        size = 0
+        truncated = false
+        preamble = []
+        hunks = []
+      }
+      { ...flushed; cur = Some fresh; old_side = old_side; new_side = new_side; hunk = None }
+  else
+    match state.cur with
+    | None -> state
+    | Some cur ->
+      if String.starts_with "@@" line then
+        diff_start_hunk state line
+      else
+        match state.hunk with
+        | Some hunk -> {
+          ...state
+          hunk = Some ({ ...hunk; lines = List.append hunk.lines [line] })
+        }
+        | None -> diff_preamble_line state cur line
+
+diff_preamble_line : DiffState -> DiffFile -> String -> DiffState
+let diff_preamble_line state cur line =
+  let with_preamble = { ...cur; preamble = List.append cur.preamble [line] }
+  let updated =
+    if String.starts_with "rename from " line then
+      ({ ...with_preamble; old_path = unquote_git_path (strip_prefix "rename from " line) })
+    else if String.starts_with "rename to " line then
+      ({ ...with_preamble; path = unquote_git_path (strip_prefix "rename to " line) })
+    else if String.starts_with "Binary files " line || String.starts_with "GIT binary patch" line then
+      ({ ...with_preamble; is_binary = true })
+    else
+      with_preamble
+  let next_state = { ...state; cur = Some updated }
+  if String.starts_with "--- " line then
+    let side = diff_side_path (strip_prefix "--- " line)
+    if side == "" then next_state else ({ ...next_state; old_side = side })
+  else if String.starts_with "+++ " line then
+    let side = diff_side_path (strip_prefix "+++ " line)
+    if side == "" then next_state else ({ ...next_state; new_side = side })
+  else
+    next_state
+
+/// Turns raw `git diff` output into per-file hunks with stable content
+/// hashes, line-based exactly as the old `parseUnifiedDiff` was.
+parse_unified_diff : String -> String ->{Crypto.Crypto, Async} List DiffFile
+let parse_unified_diff raw mode =
+  let initial = { files = []; cur = None; old_side = ""; new_side = ""; hunk = None }
+  let folded = List.fold_effect (diff_step mode) initial (String.lines raw)
+  match diff_flush_file folded with
+  | finished -> finished.files
+
+/// Renders an untracked file as an added file without mutating the index,
+/// exactly as `syntheticUntrackedDiff` did.
+synthetic_untracked_diff :
+  String -> String ->{Crypto.Crypto, FileSystem.FileSystem, Path.Path, Async} DiffFile
+let synthetic_untracked_diff root rel =
+  match Fs.read_project_file root rel with
+  | Err _ ->
+    ({
+      path = rel
+      old_path = ""
+      diff_scope = "unstaged"
+      is_binary = false
+      size = 0
+      truncated = false
+      preamble = ["new file mode 100644"]
+      hunks = []
+    })
+  | Ok view ->
+    let base = {
+      path = rel
+      old_path = ""
+      diff_scope = "unstaged"
+      is_binary = false
+      size = view.size
+      truncated = view.truncated
+      preamble = ["new file mode 100644"]
+      hunks = []
+    }
+    if view.is_binary then
+      ({
+        ...base
+        is_binary = true
+        preamble = List.append base.preamble ["Binary files /dev/null and b/\{rel} differ"]
+      })
+    else
+      synthetic_hunk base view.content
+
+synthetic_hunk : DiffFile -> String ->{Crypto.Crypto, Async} DiffFile
+let synthetic_hunk base content =
+  let split = String.split "\n" content
+  let lines =
+    match List.last split with
+    | Some "" -> List.take (List.length split - 1) split
+    | _ -> split
+  if List.is_empty lines then
+    base
+  else
+    let body = List.map ("+\{_}") lines
+    let header = "@@ -0,0 +1,\{List.length lines} @@"
+    let hash = hash_hunk base.path header body
+    let hunk = { index = 0; header = header; hunk_hash = hash; lines = body }
+    { ...base; hunks = [hunk] }
+
+// ============================================================================
+// Status, index, commit, project diff
+// ============================================================================
+
+/// The head line and the parsed `-z` status; command failures read as empty,
+/// as `readGitStatusAt` ignored them.
+git_status : String ->{Host.Process, Async} GitStatus
+let git_status root =
+  let head =
+    match run_git root 4096 "" ["rev-parse", "--verify", "--short", "HEAD"] with
+    | Ok output -> String.trim output.stdout
+    | Err _ -> ""
+  let (staged, unstaged) =
+    match run_git root 8388608 "" ["status", "--porcelain=v1", "-z", "--untracked-files=all"] with
+    | Ok output -> parse_status_z output.stdout
+    | Err _ -> ([], [])
+  ({ head = head; staged = staged; unstaged = unstaged })
+
+/// Stage or unstage one path, with the pre-first-commit fallback of the old
+/// `ffiGitIndex`: when `restore --staged` fails and HEAD is empty, the path
+/// leaves the index through `rm --cached`.
+git_index : String -> String -> String ->{Host.Process, Async} Result String Unit
+let git_index root action rel =
+  if action == "stage" then
+    match run_git root 1048576 "" ["add", "--", rel] with
+    | Ok _ -> Ok ()
+    | Err message -> Err message
+  else
+    match run_git root 1048576 "" ["restore", "--staged", "--", rel] with
+    | Ok _ -> Ok ()
+    | Err _ ->
+      let head =
+        match run_git root 1024 "" ["rev-parse", "--verify", "HEAD"] with
+        | Ok output -> String.trim output.stdout
+        | Err _ -> ""
+      let fallback_args =
+        if head == "" then
+          ["rm", "--cached", "--ignore-unmatch", "--", rel]
+        else
+          ["reset", "-q", "HEAD", "--", rel]
+      match run_git root 1048576 "" fallback_args with
+      | Ok _ -> Ok ()
+      | Err message -> Err message
+
+/// Commits the index with `message` and reports the short HEAD plus the
+/// trimmed commit output (with the old truncation marker past 1 MiB).
+git_commit : String -> String ->{Host.Process, Async} Result String Contract.CommitResult
+let git_commit root message =
+  match run_git root 1048576 "" ["commit", "-m", message] with
+  | Err text -> Err text
+  | Ok output ->
+    let sha =
+      match run_git root 1024 "" ["rev-parse", "--short", "HEAD"] with
+      | Ok rev -> String.trim rev.stdout
+      | Err _ -> ""
+    let trimmed = String.trim output.stdout
+    let text_output = if output.truncated then "\{trimmed}\n[output truncated]" else trimmed
+    Ok ({ commit = sha; output = text_output })
+
+diff_collect :
+  String ->
+  String ->
+  List String ->
+  List String ->
+  (List DiffFile, Bool) ->{Host.Process, Crypto.Crypto, Async}
+  (List DiffFile, Bool)
+let diff_collect root mode extra path_args acc =
+  let args = List.append ["diff", "--no-color", "--no-ext-diff"] (List.append extra path_args)
+  match run_git root project_diff_limit "" args with
+  | Err _ -> acc
+  | Ok output ->
+    let (files, truncated) = acc
+    match parse_unified_diff output.stdout mode with
+    | parsed ->
+      let parsed_next = if output.truncated then mark_last_truncated parsed else parsed
+      (List.append files parsed_next, truncated || output.truncated)
+
+mark_last_truncated : List DiffFile -> List DiffFile
+let mark_last_truncated files =
+  match List.last files with
+  | None -> files
+  | Some _last ->
+    let prefix = List.take (List.length files - 1) files
+    let last = Option.with_default empty_diff_file (List.last files)
+    List.append prefix [{ ...last; truncated = true }]
+
+empty_diff_file : DiffFile
+let empty_diff_file = {
+  path = ""
+  old_path = ""
+  diff_scope = ""
+  is_binary = false
+  size = 0
+  truncated = false
+  preamble = []
+  hunks = []
+}
+
+with_file_sizes : String -> List DiffFile ->{FileSystem.FileSystem, Async, Path.Path} List DiffFile
+let with_file_sizes root files = List.map_effect (diff_size root) files
+
+diff_size : String -> DiffFile ->{FileSystem.FileSystem, Async, Path.Path} DiffFile
+let diff_size root file =
+  let target = Path.join [root, file.path]
+  match Fs.attempt (fun () -> FileSystem.stat target) with
+  | Ok info -> ({ ...file; size = info.size |> BigInt.to_number |> Int.truncate })
+  | Err _ -> file
+
+/// One scope (`staged`, `unstaged` or `all`) of the project diff: the capped
+/// `git diff` output per scope plus synthetic diffs for untracked files.
+project_diff :
+  String ->
+  String ->
+  String ->{Host.Process, Crypto.Crypto, FileSystem.FileSystem, Path.Path, Async}
+  ProjectDiffResult
+let project_diff root mode rel =
+  let path_args = if rel == "" then [] else ["--", rel]
+  let want_staged = mode == "staged" || mode == "all"
+  let want_unstaged = mode == "unstaged" || mode == "all"
+  let after_staged =
+    if want_staged then
+      diff_collect root "staged" ["--cached"] path_args ([], false)
+    else
+      ([], false)
+  let after_unstaged =
+    if want_unstaged then diff_unstaged root rel path_args after_staged else after_staged
+  let (files, truncated) = after_unstaged
+  ({ truncated = truncated; files = with_file_sizes root files })
+
+diff_unstaged :
+  String ->
+  String ->
+  List String ->
+  (List DiffFile, Bool) ->{Host.Process, Crypto.Crypto, FileSystem.FileSystem, Path.Path, Async}
+  (List DiffFile, Bool)
+let diff_unstaged root rel path_args acc =
+  let collected = diff_collect root "unstaged" [] path_args acc
+  let status = git_status root
+  List.fold_effect (diff_untracked_step root rel) collected status.unstaged
+
+diff_untracked_step :
+  String ->
+  String ->
+  (List DiffFile, Bool) ->
+  GitFileChange ->{Crypto.Crypto, FileSystem.FileSystem, Path.Path, Async}
+  (List DiffFile, Bool)
+let diff_untracked_step root rel acc change =
+  let (files, truncated) = acc
+  if change.untracked && (rel == "" || change.path == rel) then
+    let file = synthetic_untracked_diff root change.path
+    (List.append files [file], truncated || file.truncated)
+  else
+    acc
+
+// ============================================================================
+// Ignored paths and the file walk
+// ============================================================================
+
+/// Which of `rels` git excludes through `.gitignore`, sorted; outside a
+/// repository (or on any failure) nothing is ignored, as `gitIgnored` did.
+git_ignored : String -> List String ->{Host.Process, Async} List String
+let git_ignored root rels =
+  if List.is_empty rels then
+    []
+  else
+    let stdin_text = String.join "\n" rels
+    match run_git root 0 stdin_text ["check-ignore", "--stdin"] with
+    | Ok output -> parse_ignored output.stdout
+    | Err _ -> []
+
+parse_ignored : String -> List String
+let parse_ignored stdout =
+  let trimmed = String.trim_end stdout
+  String.split "\n" trimmed
+  |> List.filter (!= "")
+  |> List.dedupe
+  |> List.sort_with identity
+
+has_ignored_segment : List String -> String -> Bool
+let has_ignored_segment ignores rel =
+  if List.is_empty ignores then false else List.any (List.contains _ ignores) (String.split "/" rel)
+
+/// The NUL-separated `git ls-files` output, minus ignored segments and the
+/// limit; an error outside a repository, as `gitWalkFiles` reported.
+parse_ls_files : List String -> Int -> String -> List String
+let parse_ls_files ignores limit raw =
+  let entries =
+    String.split "\u{0}" raw
+    |> List.filter (!= "")
+    |> List.filter (fun rel -> has_ignored_segment ignores rel |> not)
+  if limit > 0 then List.take limit entries else entries
+
+git_walk_files : String -> List String -> Int ->{Host.Process, Async} Result String (List String)
+let git_walk_files root ignores limit =
+  match run_git root 0 "" ["ls-files", "-z", "--cached", "--others", "--exclude-standard"] with
+  | Err _ -> Err "not a git repository"
+  | Ok output -> Ok (parse_ls_files ignores limit output.stdout)
+
+/// Every workspace file up to the limit: the git branch when the root is a
+/// repository, the recursive std walk otherwise.
+walk_files :
+  String ->
+  List String ->
+  Int ->{Host.Process, FileSystem.FileSystem, Async, Path.Path}
+  Result String (List String)
+let walk_files root ignores limit =
+  match git_walk_files root ignores limit with
+  | Ok files -> Ok files
+  | Err _ -> Ok (Fs.fallback_walk root ignores limit)

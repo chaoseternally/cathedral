@@ -1,9 +1,9 @@
 /// Filesystem rules on the std `FileSystem` service: the operations the Go
 /// workspace primitives used to own (stat, read, directory listing, canonical
-/// paths and workspace containment) plus the `walk_files` fallback. The one
-/// remaining Go piece is the git branch of `walk_files` (`git ls-files`),
-/// reached through `Ffi.git_walk_files`; everything else is Flick over the
-/// service provided by `AppLayer.live`.
+/// paths and workspace containment), the capped project/context file reads
+/// and the `walk_files` fallback (the git branch lives in
+/// `Cathedral.Core.Git`). Everything is Flick over the service provided by
+/// `AppLayer.live`.
 ///
 /// Error texts keep the wording the Go primitives produced, because they are
 /// part of the visible API contract: `platform_error_text` renders a std
@@ -11,9 +11,14 @@
 /// file or directory`), and the domain failures keep their exact strings.
 module Cathedral.Core.Storage.Fs exposing (..)
 
+import BigInt
+import Bytes
+import ByteSize
 import FileSystem
 import Path
 import PlatformError
+import Stream
+import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Paths as Paths
 
@@ -288,6 +293,125 @@ let resolve_workspace_path root rel =
       | Err _ -> Err "path escapes workspace"
       | Ok _ -> Ok candidate
 
+/// The byte cap of one project-file read (1 MiB), as the Go primitive held it.
+project_file_limit : Int
+let project_file_limit = 1048576
+
+/// A missing target keeps the `not_found:` prefix the HTTP classifier turns
+/// into a 404 with the bare Go-shaped text.
+wrap_failure : PlatformError.PlatformError -> String
+let wrap_failure failure =
+  let text = platform_error_text failure
+  if is_not_found failure then "not_found:\{text}" else text
+
+decode_bytes : List Int -> Option String
+let decode_bytes bytes =
+  match Bytes.from_list bytes with
+  | Ok packed -> Bytes.decode_utf8 packed
+  | Err _ -> None
+
+/// The text of the capped bytes: valid UTF-8 as-is, or — only when the cap
+/// cut the file — the longest prefix that still decodes (the cap may have
+/// split a multi-byte character). `None` means binary.
+decode_capped : List Int -> Bool -> Option String
+let decode_capped bytes truncated =
+  match decode_bytes bytes with
+  | Some text -> Some text
+  | None -> if truncated then decode_trimmed bytes (List.length bytes) 3 else None
+
+decode_trimmed : List Int -> Int -> Int -> Option String
+let rec decode_trimmed bytes length tries =
+  if tries <= 0 || length <= 0 then
+    None
+  else
+    match decode_bytes (List.take (length - 1) bytes) with
+    | Some text -> Some text
+    | None -> decode_trimmed bytes (length - 1) (tries - 1)
+
+/// Reads at most `limit + 1` bytes of the resolved file through
+/// `Stream.read_file`, so a huge file is never loaded whole.
+capped_bytes :
+  String -> Int ->{FileSystem.FileSystem, Async} Result PlatformError.PlatformError (List Int)
+let capped_bytes resolved limit =
+  let options = {
+    bytesToRead = ByteSize.bytes (Int.to_float (limit + 1))
+    chunkSize = None
+    offset = None
+  }
+  attempt (fun () -> Stream.run_fold [] List.append (Stream.read_file options resolved))
+
+/// One capped, confinement-checked workspace file view: exactly the old
+/// `readCappedFile` — `path is required` for an empty path, escapes refused
+/// by `resolve_workspace_path`, `not_found:` + the `lstat` text for a
+/// missing leaf, `not a regular file` otherwise. Binary means a NUL byte
+/// in the shown bytes or invalid UTF-8; `truncated` is kept from the stat
+/// size (as the Go read-full count reported it).
+read_capped_file :
+  String ->
+  String ->
+  Int ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String Contract.FileView
+let read_capped_file root rel limit_raw =
+  let limit =
+    if limit_raw <= 0 || limit_raw > project_file_limit then project_file_limit else limit_raw
+  let view_path = Paths.clean rel
+  if String.trim rel == "" then
+    Err "path is required"
+  else
+    match resolve_workspace_path root rel with
+    | Err message -> Err message
+    | Ok candidate -> read_resolved_file view_path candidate limit
+
+read_resolved_file :
+  String ->
+  String ->
+  Int ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String Contract.FileView
+let read_resolved_file view_path candidate limit =
+  match attempt (fun () -> FileSystem.real_path candidate) with
+  | Err failure -> Err (wrap_failure failure)
+  | Ok resolved ->
+    match attempt (fun () -> FileSystem.stat resolved) with
+    | Err failure -> Err (wrap_failure failure)
+    | Ok info ->
+      if info.type_ != FileSystem.RegularFile then
+        Err "not a regular file"
+      else
+        let size = info.size |> BigInt.to_number |> Int.truncate
+        let truncated = size > limit
+        match capped_bytes resolved limit with
+        | Err failure -> Err (wrap_failure failure)
+        | Ok all_bytes -> Ok (capped_view view_path (List.take limit all_bytes) size truncated)
+
+capped_view : String -> List Int -> Int -> Bool -> Contract.FileView
+let capped_view view_path bytes size truncated =
+  let base = {
+    path = view_path
+    content = ""
+    is_binary = false
+    size = size
+    truncated = truncated
+  }
+  if List.any (== 0) bytes then
+    ({ ...base; is_binary = true })
+  else
+    match decode_capped bytes truncated with
+    | Some text -> { ...base; content = text }
+    | None -> { ...base; is_binary = true }
+
+/// The project viewer read, capped at the project file limit.
+read_project_file :
+  String -> String ->{FileSystem.FileSystem, Async, Path.Path} Result String Contract.FileView
+let read_project_file root rel = read_capped_file root rel project_file_limit
+
+/// The `@file`/`@dir` read with an explicit byte cap.
+read_context_file :
+  String ->
+  String ->
+  Int ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String Contract.FileView
+let read_context_file root rel limit = read_capped_file root rel limit
+
 /// One client-supplied asset strictly inside a plugin directory: the lexical
 /// escape checks first, then the symlink-resolved target must still be
 /// inside, and the asset itself may not be a directory.
@@ -361,16 +485,5 @@ let fallback_walk root ignores limit =
   | Err _ -> []
   | Ok paths -> List.fold_effect (walk_step root ignores limit) [] paths
 
-/// Every workspace file up to the limit: the git branch (`git ls-files`
-/// through `Ffi.git_walk_files`, which respects `.gitignore`) when the root
-/// is a repository, the recursive std walk otherwise. A failed git listing
-/// falls back to the walk, as the Go primitive did.
-walk_files :
-  String ->
-  List String ->
-  Int ->{FileSystem.FileSystem, Async, Path.Path}
-  Result String (List String)
-let walk_files root ignores limit =
-  match Ffi.git_walk_files root ignores limit with
-  | Ok files -> Ok files
-  | Err _ -> Ok (fallback_walk root ignores limit)
+/// Every workspace file up to the limit lives in `Cathedral.Core.Git`
+/// (`Git.walk_files`: the `git ls-files` branch over this fallback).

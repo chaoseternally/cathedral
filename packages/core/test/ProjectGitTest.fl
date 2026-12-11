@@ -1,7 +1,9 @@
 module ProjectGitTest
 
+import Crypto
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.ProjectGit as ProjectGit
+import Cathedral.Core.Git as Git
 import Test exposing (expect, to)
 
 request : List String -> Contract.HttpRequest
@@ -17,6 +19,21 @@ let request query_pairs =
     body = ""
   })
 
+diff_sample : String
+let diff_sample =
+  "diff --git a/src/a.txt b/src/a.txt\n"
+    ++ "index 1111111..2222222 100644\n"
+    ++ "--- a/src/a.txt\n"
+    ++ "+++ b/src/a.txt\n"
+    ++ "@@ -1,2 +1,2 @@\n"
+    ++ "-old\n"
+    ++ "+new\n"
+    ++ " ctx\n"
+    ++ "diff --git a/old.txt b/new.txt\n"
+    ++ "similarity index 90%\n"
+    ++ "rename from old.txt\n"
+    ++ "rename to new.txt\n"
+
 suite "Cathedral.Core.Api.ProjectGit" {
   test "an omitted scope means unstaged" {
     expect (ProjectGit.diff_scope (request [])) |> to.equal (Ok "unstaged")
@@ -30,5 +47,144 @@ suite "Cathedral.Core.Api.ProjectGit" {
   test "an unknown scope is rejected" {
     expect (ProjectGit.diff_scope (request ["scope", "oops"]))
       |> to.equal (Err "scope must be staged, unstaged or all")
+  }
+}
+
+suite "Cathedral.Core.Git.parse_status_z" {
+  test "staged, unstaged, untracked and ignored entries split like porcelain -z" {
+    let raw =
+      "M  staged.txt\u{0} M work.txt\u{0}MM both.txt\u{0}?? fresh.txt\u{0}!! ignored.txt\u{0}"
+    let (staged, unstaged) = Git.parse_status_z raw
+    expect staged
+    |> to.equal [
+      ({ status = "M"; path = "staged.txt"; old_path = ""; untracked = false }),
+      ({ status = "M"; path = "both.txt"; old_path = ""; untracked = false }),
+    ]
+    expect unstaged
+    |> to.equal [
+      ({ status = "M"; path = "work.txt"; old_path = ""; untracked = false }),
+      ({ status = "M"; path = "both.txt"; old_path = ""; untracked = false }),
+      ({ status = "??"; path = "fresh.txt"; old_path = ""; untracked = true }),
+    ]
+  }
+
+  test "a rename consumes the next NUL part as its old path" {
+    let raw = "R  new.txt\u{0}old.txt\u{0} M other.txt\u{0}"
+    let (staged, unstaged) = Git.parse_status_z raw
+    expect staged
+    |> to.equal [
+      ({ status = "R"; path = "new.txt"; old_path = "old.txt"; untracked = false }),
+    ]
+    expect unstaged
+    |> to.equal [
+      ({ status = "M"; path = "other.txt"; old_path = ""; untracked = false }),
+    ]
+  }
+
+  test "empty and short fragments are skipped" {
+    let (staged, unstaged) = Git.parse_status_z "\u{0}\u{0}x\u{0}"
+    expect staged |> to.equal []
+    expect unstaged |> to.equal []
+  }
+}
+
+suite "Cathedral.Core.Git.parse_ls_files" {
+  test "ignored segments are dropped and the limit cuts in order" {
+    let raw = "src/main.ts\u{0}src/untracked.ts\u{0}debug.log\u{0}dist/bundle.js\u{0}"
+    let files = Git.parse_ls_files ["dist"] 2 raw
+    expect files |> to.equal ["src/main.ts", "src/untracked.ts"]
+  }
+
+  test "a non-positive limit keeps everything" {
+    let raw = "a.txt\u{0}b/c.txt\u{0}"
+    expect (Git.parse_ls_files [] 0 raw) |> to.equal ["a.txt", "b/c.txt"]
+  }
+}
+
+suite "Cathedral.Core.Git.parse_unified_diff" {
+  test "files, preamble, hunks and the content hash match the Go parser" {
+    let files = provide Crypto.system { Git.parse_unified_diff diff_sample "unstaged" }
+    expect (List.length files) |> to.equal 2
+    let first = Option.with_default Git.empty_diff_file (List.head files)
+    expect first.path |> to.equal "src/a.txt"
+    expect first.old_path |> to.equal ""
+    expect first.diff_scope |> to.equal "unstaged"
+    expect first.is_binary |> to.equal false
+    expect first.preamble
+    |> to.equal [
+      "index 1111111..2222222 100644",
+      "--- a/src/a.txt",
+      "+++ b/src/a.txt",
+    ]
+    expect first.hunks
+    |> to.equal [
+      ({
+        index = 0
+        header = "@@ -1,2 +1,2 @@"
+        hunk_hash = "6a05f2f11772f051a1c150500059aed48e6d2bc3a29772f5bac62433c9b3da00"
+        lines = ["-old", "+new", " ctx"]
+      }),
+    ]
+    let second = Option.with_default Git.empty_diff_file (List.get 1 files)
+    expect second.path |> to.equal "new.txt"
+    expect second.old_path |> to.equal "old.txt"
+    expect second.hunks |> to.equal []
+  }
+
+  test "a binary preamble marks the file binary" {
+    let raw = "diff --git a/img.png b/img.png\nBinary files a/img.png and b/img.png differ\n"
+    let files = provide Crypto.system { Git.parse_unified_diff raw "staged" }
+    let first = Option.with_default Git.empty_diff_file (List.head files)
+    expect first.is_binary |> to.equal true
+    expect first.path |> to.equal "img.png"
+  }
+
+  test "quoted paths with spaces survive tokenising and unquoting" {
+    let raw =
+      "diff --git \"a/sp ace.txt\" \"b/sp ace.txt\"\n"
+        ++ "--- \"a/sp ace.txt\"\n"
+        ++ "+++ \"b/sp ace.txt\"\n"
+        ++ "@@ -1 +1 @@\n"
+        ++ "-x\n"
+        ++ "+y\n"
+    let files = provide Crypto.system { Git.parse_unified_diff raw "unstaged" }
+    let first = Option.with_default Git.empty_diff_file (List.head files)
+    expect first.path |> to.equal "sp ace.txt"
+  }
+
+  test "nothing before the first diff --git line is kept" {
+    let files = provide Crypto.system { Git.parse_unified_diff "noise\nmore noise\n" "all" }
+    expect files |> to.equal []
+  }
+}
+
+suite "Cathedral.Core.Git paths" {
+  test "unquote_git_path decodes C escapes and octal UTF-8 bytes" {
+    expect (Git.unquote_git_path "\"plain.txt\"") |> to.equal "plain.txt"
+    expect (Git.unquote_git_path "\"a/\\303\\251.txt\"") |> to.equal "a/é.txt"
+    expect (Git.unquote_git_path "\"tab\\there.txt\"") |> to.equal "tab\there.txt"
+    expect (Git.unquote_git_path "plain.txt") |> to.equal "plain.txt"
+    expect (Git.unquote_git_path "\"unterminated") |> to.equal "\"unterminated"
+  }
+
+  test "diff_side_path strips the a/ b/ prefixes and /dev/null" {
+    expect (Git.diff_side_path "a/x/y.txt") |> to.equal "x/y.txt"
+    expect (Git.diff_side_path "b/x/y.txt") |> to.equal "x/y.txt"
+    expect (Git.diff_side_path "/dev/null") |> to.equal ""
+    expect (Git.diff_side_path "") |> to.equal ""
+  }
+
+  test "split_git_tokens honours quoted tokens" {
+    expect (Git.split_git_tokens "a/x.txt b/y.txt") |> to.equal ["a/x.txt", "b/y.txt"]
+    expect (Git.split_git_tokens "\"a/x y.txt\" \"b/x y.txt\"")
+    |> to.equal ["\"a/x y.txt\"", "\"b/x y.txt\""]
+  }
+}
+
+suite "Cathedral.Core.Git ignore parsing" {
+  test "check-ignore lines are deduped and sorted" {
+    expect (Git.parse_ignored "b.log\na.log\nb.log\n\n")
+    |> to.equal ["a.log", "b.log"]
+    expect (Git.parse_ignored "") |> to.equal []
   }
 }

@@ -55,7 +55,7 @@ type alias ReferencesBody = { references : List Contract.ReferenceSnapshot }
 handle_references :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  String ->{Host.Process, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_references daemon request session_id =
   match request.method with
@@ -349,7 +349,7 @@ resolve_refs_and_texts :
   Ffi.Daemon ->
   Ffi.SessionData ->
   EstimateRequest ->
-  List Contract.SkillSnapshot ->{Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  List Contract.SkillSnapshot ->{Host.Process, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String PendingForecast
 let resolve_refs_and_texts daemon session body skills =
   let root =
@@ -367,7 +367,7 @@ let resolve_refs_and_texts daemon session body skills =
 resolve_pending :
   Ffi.Daemon ->
   Ffi.SessionData ->
-  EstimateRequest ->{Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  EstimateRequest ->{Host.Process, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String PendingForecast
 let resolve_pending daemon session body =
   match Skills.resolve daemon (Option.with_default [] body.skills) with
@@ -379,7 +379,7 @@ let resolve_pending daemon session body =
 handle_context_estimate :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, FileSystem.FileSystem, Async}
+  String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Host.Environment, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_context_estimate daemon request session_id =
   match request.method with

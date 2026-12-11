@@ -99,7 +99,7 @@ sessions_action :
   Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->
-  String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Async}
+  String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Host.Process, Crypto.Crypto, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let sessions_action daemon request session_id action =
   match action with
@@ -183,7 +183,7 @@ project_git_action :
   Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->
-  String ->{Path.Path, FileSystem.FileSystem, Async}
+  String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let project_git_action daemon request project_id action =
   match action with

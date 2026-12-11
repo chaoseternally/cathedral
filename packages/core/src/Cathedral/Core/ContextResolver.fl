@@ -39,6 +39,8 @@ import FileSystem
 import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Git as Git
+import Host
 import Cathedral.Core.Paths as Paths
 import Cathedral.Core.SessionTree as SessionTree
 import Cathedral.Core.Storage.Db as Db
@@ -148,13 +150,14 @@ let file_block slice =
     let notice = if slice.truncated then "\n…[файл усечён: показаны первые \{size} байт]" else ""
     "<file path=\"\{path}\" bytes=\"\{size}\"\{truncated}>\n\{body}\{notice}\n</file>"
 
-resolve_file : String -> String ->{Path.Path} Contract.ReferenceSnapshot
+resolve_file :
+  String -> String ->{FileSystem.FileSystem, Async, Path.Path} Contract.ReferenceSnapshot
 let resolve_file root raw =
   let target = workspace_target raw
   if target == "" then
     missing_snapshot Contract.File "file" "path" (String.trim raw)
   else
-    match Ffi.read_context_file root target file_limit with
+    match Fs.read_context_file root target file_limit with
     | Err _ -> missing_snapshot Contract.File "file" "path" target
     | Ok view ->
       let slice = {
@@ -228,13 +231,19 @@ let notice_line = (if _2 <= 0 then "" else "…[\{_1}: \{_2}]")
 
 /// Reads one candidate file within the per-file, per-directory and total caps.
 /// A skipped file is always counted, never dropped silently.
-add_file : String -> String -> DirLimits -> DirWalk -> Ffi.DirEntry ->{} DirWalk
+add_file :
+  String ->
+  String ->
+  DirLimits ->
+  DirWalk ->
+  Ffi.DirEntry ->{FileSystem.FileSystem, Async, Path.Path}
+  DirWalk
 let add_file root rel limits walk entry =
   let path = rel_path rel entry.name
   if walk.full then
     dir_walk walk.files walk.shown_bytes (skipped walk.counts) walk.dirs walk.full
   else
-    match Ffi.read_context_file root path limits.max_file_bytes with
+    match Fs.read_context_file root path limits.max_file_bytes with
     | Err _ -> dir_walk walk.files walk.shown_bytes (skipped walk.counts) walk.dirs walk.full
     | Ok view ->
       let size = bytes_of view.content
@@ -297,7 +306,12 @@ let child_dirs rel ignored entries =
 
 type alias WalkCtx = { root : String; rel : String; depth : Int; limits : DirLimits }
 
-fold_entry : WalkCtx -> List String -> DirWalk -> Ffi.DirEntry ->{} DirWalk
+fold_entry :
+  WalkCtx ->
+  List String ->
+  DirWalk ->
+  Ffi.DirEntry ->{FileSystem.FileSystem, Async, Path.Path}
+  DirWalk
 let fold_entry ctx ignored acc entry =
   let path = rel_path ctx.rel entry.name
   if entry.entry_kind == "symlink" then
@@ -317,7 +331,7 @@ rec {
   /// `Workspace.ignore_dirs` are skipped, symlinks are never followed, then the
   /// remaining child directories are visited until the depth/directory budget
   /// is reached. Everything skipped after the file budget is counted as omitted.
-  walk_dir : WalkCtx -> DirWalk ->{FileSystem.FileSystem, Async, Path.Path} DirWalk
+  walk_dir : WalkCtx -> DirWalk ->{Host.Process, FileSystem.FileSystem, Async, Path.Path} DirWalk
   let walk_dir ctx walk =
     if walk.dirs >= ctx.limits.max_dirs then
       walk
@@ -330,10 +344,7 @@ rec {
         | Ok entries ->
           let sorted = List.sort_with (String.to_lower _.name) entries
           let paths = List.map (rel_path ctx.rel _.name) sorted
-          let ignored =
-            match Ffi.git_ignored ctx.root paths with
-            | Ok list -> list
-            | Err _ -> []
+          let ignored = Git.git_ignored ctx.root paths
           let here = dir_walk walk.files walk.shown_bytes walk.counts (walk.dirs + 1) walk.full
           let folded = List.fold_effect (fold_entry ctx ignored) here sorted
           let dirs = child_dirs ctx.rel ignored sorted
@@ -342,7 +353,11 @@ rec {
           else
             List.fold_effect (descend ctx) folded dirs
 
-  descend : WalkCtx -> DirWalk -> Ffi.DirEntry ->{FileSystem.FileSystem, Async, Path.Path} DirWalk
+  descend :
+    WalkCtx ->
+    DirWalk ->
+    Ffi.DirEntry ->{Host.Process, FileSystem.FileSystem, Async, Path.Path}
+    DirWalk
   let descend ctx acc entry =
     walk_dir
       ({
@@ -387,7 +402,9 @@ let dir_block path walk =
   if sections == "" then "\{header}\n</dir>" else "\{header}\n\{sections}\n</dir>"
 
 resolve_dir :
-  String -> String ->{Path.Path, FileSystem.FileSystem, Async} Contract.ReferenceSnapshot
+  String ->
+  String ->{Host.Process, Path.Path, FileSystem.FileSystem, Async}
+  Contract.ReferenceSnapshot
 let resolve_dir root raw =
   let target = workspace_target raw
   if target == "" then
@@ -609,7 +626,7 @@ let dedupe_inputs =
 resolve_one :
   Ffi.Daemon ->
   String ->
-  ResolvedInput ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  ResolvedInput ->{Host.Process, Db.Db, Path.Path, FileSystem.FileSystem, Async}
   Contract.ReferenceSnapshot
 let resolve_one daemon root input =
   if input.reference_kind == Contract.Session then
@@ -626,7 +643,7 @@ let resolve_one daemon root input =
 resolve :
   Ffi.Daemon ->
   String ->
-  List Contract.ContextRefInput ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  List Contract.ContextRefInput ->{Host.Process, Db.Db, Path.Path, FileSystem.FileSystem, Async}
   Result String (List Contract.ReferenceSnapshot)
 let resolve daemon root inputs =
   match dedupe_inputs inputs with

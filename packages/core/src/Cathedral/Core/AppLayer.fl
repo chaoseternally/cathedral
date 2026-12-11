@@ -46,7 +46,7 @@ type let SubagentServices = {Host.Clock} + {-Policy.PolicyPrompt | AgentServices
 /// randomness and digests go through.
 type AppLive : ServiceRow
 type let AppLive =
-  {Host.Clock, Path.Path, FileSystem.FileSystem, Crypto.Crypto, Host.Process} + AppServices
+<  {Host.Clock, Path.Path, FileSystem.FileSystem, Crypto.Crypto, Host.Process} + AppServices
 
 approval_layer : Ffi.Daemon -> Layer none none {Policy.PolicyPrompt}
 let approval_layer daemon =
@@ -106,6 +106,6 @@ live : Ffi.Store -> Ffi.Daemon -> Layer none none AppLive
 let live store daemon =
   Layer.merge
     (Layer.merge
-      (Layer.merge (Layer.merge Host.clock Path.layer) FileSystem.node)
+<      (Layer.merge (Layer.merge Host.clock Path.layer) FileSystem.node)
       (Layer.merge Crypto.system Host.process))
     (layer store daemon)

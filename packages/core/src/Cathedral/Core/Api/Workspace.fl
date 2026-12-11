@@ -1,6 +1,6 @@
 /// /api/workspace/*: path rules, tree ordering and porcelain parsing in Flick;
 /// filesystem traversal goes through `Cathedral.Core.Storage.Fs` and git
-/// process calls stay primitives.
+/// through `Cathedral.Core.Git`.
 module Cathedral.Core.Api.Workspace exposing (
   handle_files,
   handle_tree,
@@ -15,7 +15,9 @@ import Schema
 import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Git as Git
 import Cathedral.Core.Http as Http
+import Host
 import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Fs as Fs
@@ -63,7 +65,8 @@ let tree_body_json = codec TreeBody.schema {
 with_root :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  (String ->{Db.Db, Path.Path, FileSystem.FileSystem, Async} Option Contract.HttpResponse) ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  (String ->{Db.Db, Host.Process, Path.Path, FileSystem.FileSystem, Async}
+    Option Contract.HttpResponse) ->{Db.Db, Host.Process, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let with_root daemon request handler =
   match ProjectStore.workspace_root daemon (Http.query_param "project" request) with
@@ -72,13 +75,13 @@ let with_root daemon request handler =
 
 handle_files :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{Db.Db, Host.Process, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_files daemon request =
   match request.method with
   | "GET" ->
     with_root daemon request (fun root ->
-      match Fs.walk_files root Workspace.ignore_dirs 5000 with
+      match Git.walk_files root Workspace.ignore_dirs 5000 with
       | Err message -> Http.error_response 500 message
       | Ok files -> Http.json_response 200 FilesBody.schema ({ files = files })
     )
@@ -96,19 +99,20 @@ let to_node entry = {
   has_children = entry.has_children
 }
 
-tree_response : String -> String -> List Ffi.DirEntry ->{} Option Contract.HttpResponse
+tree_response :
+  String -> String -> List Ffi.DirEntry ->{Host.Process, Async} Option Contract.HttpResponse
 let tree_response root rel entries =
   let rels = List.map (if rel == "" then _1.name else "\{rel}/\{_1.name}") entries
-  let ignored =
-    match Ffi.git_ignored root rels with
-    | Ok paths -> paths
-    | Err _ -> []
+  let ignored = Git.git_ignored root rels
   Http.json_response
     200
     (Codec.to_schema tree_body_json)
     ({ path = rel; nodes = List.map to_node (Workspace.tree_entries rel entries ignored) })
 
-tree_of : String -> String ->{FileSystem.FileSystem, Async, Path.Path} Option Contract.HttpResponse
+tree_of :
+  String ->
+  String ->{Host.Process, FileSystem.FileSystem, Async, Path.Path}
+  Option Contract.HttpResponse
 let tree_of root rel =
   match resolve_dir root rel with
   | Err _ -> Http.error_response 400 "path escapes workspace"
@@ -122,7 +126,7 @@ let tree_of root rel =
 
 handle_tree :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{Db.Db, Host.Process, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_tree daemon request =
   match request.method with
@@ -147,7 +151,7 @@ let file_response root rel =
 
 handle_file :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{Db.Db, Host.Process, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_file daemon request =
   match request.method with
@@ -160,16 +164,13 @@ let handle_file daemon request =
 
 handle_git :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{Db.Db, Host.Process, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_git daemon request =
   match request.method with
   | "GET" ->
     with_root daemon request (fun root ->
-      let raw =
-        match Ffi.git_porcelain root with
-        | Ok text -> text
-        | Err _ -> ""
+      let raw = Git.git_porcelain root
       Http.json_response
         200
         GitBody.schema
@@ -179,15 +180,14 @@ let handle_git daemon request =
 
 handle_diff :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{Db.Db, Host.Process, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_diff daemon request =
   match request.method with
   | "GET" ->
     with_root daemon request (fun root ->
       let rel = Http.query_param "path" request
-      match Ffi.git_diff root rel with
-      | Err message -> Http.error_response 500 message
-      | Ok diff -> Http.json_response 200 DiffBody.schema ({ path = rel; diff = diff })
+      let diff = Git.git_diff_text root rel
+      Http.json_response 200 DiffBody.schema ({ path = rel; diff = diff })
     )
   | _ -> Http.method_not_allowed

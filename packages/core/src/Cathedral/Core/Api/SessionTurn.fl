@@ -977,7 +977,7 @@ start_loaded :
   Ffi.Daemon ->
   String ->
   StartRef ->
-  List Contract.ContextRefInput ->{Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async}
+  List Contract.ContextRefInput ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let start_loaded daemon session_id ref inputs =
   let _ = Ffi.cancel_turn daemon session_id true true
@@ -1007,7 +1007,7 @@ let start_loaded daemon session_id ref inputs =
 send_turn :
   Ffi.Daemon ->
   String ->
-  TurnRequest ->{Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async}
+  TurnRequest ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let send_turn daemon session_id body =
   let content = Option.with_default "" body.content
@@ -1042,7 +1042,7 @@ let send_turn daemon session_id body =
 handle :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async}
+  String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle daemon request session_id =
   match request.method with

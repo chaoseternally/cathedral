@@ -3,6 +3,7 @@
 module Cathedral.Core.Main exposing (main)
 
 import Config
+import Crypto
 import ConfigProvider
 import Crypto
 import FileSystem

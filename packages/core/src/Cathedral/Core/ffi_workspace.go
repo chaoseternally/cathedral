@@ -1,14 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"flick.app/flickrt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -16,118 +12,6 @@ import (
 // ffiWorkspaceDir is the daemon's own root, the fallback for an empty project.
 func ffiWorkspaceDir(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
 	return takeDaemon(daemonVal).workspaceDir
-}
-
-func ffiGitIgnored(_ *flickrt.Fiber, rootVal, relsVal flickrt.Value) flickrt.Value {
-	root := flickrt.AsString(rootVal)
-	rels := stringsFromList(relsVal)
-	ignored := gitIgnored(root, rels)
-	out := make([]flickrt.Value, 0, len(ignored))
-	keys := make([]string, 0, len(ignored))
-	for key := range ignored {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		out = append(out, key)
-	}
-	return flickrt.Ok(out)
-}
-
-// ffiGitWalkFiles is only the git branch of the workspace file walk
-// (`git ls-files`, which respects .gitignore). Outside a git repository it
-// fails, and `Storage.Fs.walk_files` falls back to its recursive std walk.
-func ffiGitWalkFiles(_ *flickrt.Fiber, rootVal, ignoresVal, limitVal flickrt.Value) flickrt.Value {
-	root := flickrt.AsString(rootVal)
-	ignores := map[string]bool{}
-	for _, name := range stringsFromList(ignoresVal) {
-		ignores[name] = true
-	}
-	limit := int(flickrt.AsInt(limitVal))
-	files, ok := gitWalkFiles(root, ignores, limit)
-	if !ok {
-		return flickrt.Err("not a git repository")
-	}
-	return flickrt.Ok(files)
-}
-
-func gitWalkFiles(root string, ignores map[string]bool, limit int) ([]flickrt.Value, bool) {
-	cmd := exec.Command("git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, false
-	}
-	files := []flickrt.Value{}
-	for _, raw := range bytes.Split(out, []byte{0}) {
-		if len(raw) == 0 {
-			continue
-		}
-		rel := filepath.ToSlash(string(raw))
-		if hasIgnoredSegment(rel, ignores) {
-			continue
-		}
-		files = append(files, rel)
-		if limit > 0 && len(files) >= limit {
-			break
-		}
-	}
-	return files, true
-}
-
-func hasIgnoredSegment(rel string, ignores map[string]bool) bool {
-	if len(ignores) == 0 {
-		return false
-	}
-	for _, part := range strings.Split(rel, "/") {
-		if ignores[part] {
-			return true
-		}
-	}
-	return false
-}
-
-// gitIgnored asks git which of the given workspace-relative paths are excluded
-// by .gitignore. Outside a git repository nothing is ignored.
-func gitIgnored(root string, rels []string) map[string]bool {
-	out := map[string]bool{}
-	if len(rels) == 0 {
-		return out
-	}
-	stdout := &bytes.Buffer{}
-	cmd := exec.Command("git", "-C", root, "check-ignore", "--stdin")
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return out
-	}
-	cmd.Stdout = stdout
-	if err := cmd.Start(); err != nil {
-		return out
-	}
-	_, _ = io.WriteString(stdin, strings.Join(rels, "\n"))
-	_ = stdin.Close()
-	_ = cmd.Wait()
-	for _, line := range strings.Split(strings.TrimRight(stdout.String(), "\n"), "\n") {
-		if line != "" {
-			out[line] = true
-		}
-	}
-	return out
-}
-
-func ffiGitPorcelain(_ *flickrt.Fiber, rootVal flickrt.Value) flickrt.Value {
-	out, _ := exec.Command("git", "-C", flickrt.AsString(rootVal), "status", "--porcelain").Output()
-	return flickrt.Ok(string(out))
-}
-
-func ffiGitDiff(_ *flickrt.Fiber, rootVal, relVal flickrt.Value) flickrt.Value {
-	root := flickrt.AsString(rootVal)
-	rel := strings.TrimSpace(flickrt.AsString(relVal))
-	args := []string{"-C", root, "diff"}
-	if rel != "" {
-		args = append(args, "--", filepath.Clean(rel))
-	}
-	out, _ := exec.Command("git", args...).Output()
-	return flickrt.Ok(string(out))
 }
 
 // ---------------------------------------------------------------------------
