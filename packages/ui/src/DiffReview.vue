@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import { api } from './api';
-import { CatButton, CatIcon, CatTextarea } from './ui';
+import { CatButton, CatIcon, CatSelect, CatTextarea } from './ui';
+import type { CatSelectOption } from './ui';
 import {
   FILE_HEADER_HEIGHT,
   buildDiffCommentMessage,
@@ -49,6 +50,9 @@ const viewport = ref(600);
 const highlighter = shallowRef<{ languageForPath(path: string): string; highlightLine(line: string, lang: string): Token[] } | null>(null);
 const compose = ref<{ file: DiffFile; hunk: DiffHunk; text: string } | null>(null);
 const targetSessionId = ref(props.defaultSessionId || props.sessions[0]?.id || '');
+const sessionOptions = computed<CatSelectOption[]>(() =>
+  props.sessions.map((session) => ({ value: session.id, label: session.title || session.id })),
+);
 const sending = ref(false);
 const sendError = ref('');
 const staleIds = ref<Record<string, boolean>>({});
@@ -370,10 +374,15 @@ onBeforeUnmount(() => {
         <strong>Комментарии к diff ({{ comments.length }})</strong>
         <label class="tray-target">
           <span>Чат назначения</span>
-          <select v-model="targetSessionId" class="model-select">
-            <option v-if="!sessions.length" value="" disabled>Нет чатов</option>
-            <option v-for="session in sessions" :key="session.id" :value="session.id">{{ session.title || session.id }}</option>
-          </select>
+          <CatSelect
+            v-model="targetSessionId"
+            :options="sessionOptions"
+            size="sm"
+            compact
+            placeholder="Нет чатов"
+            :disabled="!sessions.length"
+            class="tray-target-select"
+          />
         </label>
       </div>
       <div class="tray-list">

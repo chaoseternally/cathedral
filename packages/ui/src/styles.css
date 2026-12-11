@@ -2849,6 +2849,7 @@ button.tree-row:hover {
 .tray-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; }
 .tray-target { display: flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: 11px; }
 .tray-target .model-select { height: 24px; max-width: 220px; }
+.tray-target-select { width: 220px; max-width: 220px; }
 
 .tray-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .tray-item { border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 8px; background: var(--bg-elev); }

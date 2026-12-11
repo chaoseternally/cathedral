@@ -43,7 +43,8 @@ import type { ImageDraft, SkillMeta, TextDraft } from '../types';
 import type { ComposerResource, ExtractedMention, ResourceKind } from '../composerMentions';
 import type { SelectOption } from '../SelectMenu.vue';
 import { filterSelectOptions } from '../selectMenu';
-import { CatButton, CatIcon, CatSwitch } from '../ui';
+import { CatButton, CatIcon, CatSelect, CatSwitch } from '../ui';
+import type { CatSelectOption } from '../ui';
 import { modelKey, parseModelKey } from '../lib/modelKey';
 import { errorMessage } from '../lib/errors';
 import ComposerResourceList from './ComposerResourceList.vue';
@@ -830,8 +831,15 @@ const acpExtraConfigs = computed(() =>
   ),
 );
 
-function onAcpModeChange(event: Event) {
-  const val = (event.target as HTMLSelectElement).value;
+const acpModeOptions = computed<CatSelectOption[]>(() =>
+  acpModes.value.map((mode) => ({ value: mode.id, label: mode.name || mode.id })),
+);
+
+function acpConfigOptions(opt: (typeof acpExtraConfigs.value)[number]): CatSelectOption[] {
+  return (opt.options ?? []).map((choice) => ({ value: choice.value, label: choice.name || choice.value }));
+}
+
+function onAcpModeChange(val: string) {
   if (val) void workspace.setAcpMode(props.sessionId, val);
 }
 
@@ -839,8 +847,7 @@ function toggleAcpBoolConfig(configId: string, current: unknown) {
   void workspace.setAcpConfig(props.sessionId, configId, !Boolean(current));
 }
 
-function onAcpSelectConfig(configId: string, event: Event) {
-  const val = (event.target as HTMLSelectElement).value;
+function onAcpSelectConfig(configId: string, val: string) {
   void workspace.setAcpConfig(props.sessionId, configId, val);
 }
 
@@ -1417,18 +1424,17 @@ function compact() {
           </button>
         </div>
         <div class="composer-controls">
-          <select
-            v-if="acpModes.length"
-            class="composer-acp-select mono"
-            :value="acpCurrentMode"
-            title="Режим ACP-агента"
-            aria-label="Режим ACP-агента"
-            @change="onAcpModeChange"
-          >
-            <option v-for="mode in acpModes" :key="mode.id" :value="mode.id">
-              {{ mode.name || mode.id }}
-            </option>
-          </select>
+          <span v-if="acpModes.length" class="composer-acp-select-wrap mono">
+            <CatSelect
+              :options="acpModeOptions"
+              :model-value="acpCurrentMode"
+              size="sm"
+              compact
+              title="Режим ACP-агента"
+              :placeholder="acpCurrentMode || 'Режим'"
+              @update:model-value="onAcpModeChange"
+            />
+          </span>
           <template v-for="opt in acpExtraConfigs" :key="opt.id">
             <button
               v-if="opt.type === 'boolean' || typeof opt.currentValue === 'boolean'"
@@ -1440,17 +1446,17 @@ function compact() {
             >
               {{ opt.name || opt.id }}: {{ opt.currentValue ? 'on' : 'off' }}
             </button>
-            <select
-              v-else-if="opt.options && opt.options.length"
-              class="composer-acp-select mono"
-              :value="String(opt.currentValue ?? '')"
-              :title="opt.name || opt.id"
-              @change="onAcpSelectConfig(opt.id, $event)"
-            >
-              <option v-for="choice in opt.options" :key="choice.value" :value="choice.value">
-                {{ choice.name || choice.value }}
-              </option>
-            </select>
+            <span v-else-if="opt.options && opt.options.length" class="composer-acp-select-wrap mono">
+              <CatSelect
+                :options="acpConfigOptions(opt)"
+                :model-value="String(opt.currentValue ?? '')"
+                size="sm"
+                compact
+                :title="opt.name || opt.id"
+                :placeholder="String(opt.currentValue ?? '')"
+                @update:model-value="(val) => onAcpSelectConfig(opt.id, val)"
+              />
+            </span>
           </template>
           <div class="composer-model">
             <button
@@ -1694,7 +1700,6 @@ function compact() {
   color: var(--text);
 }
 
-.composer-acp-select,
 .composer-acp-toggle {
   height: 26px;
   padding: 0 8px;
@@ -1707,10 +1712,31 @@ function compact() {
   max-width: 130px;
 }
 
-.composer-acp-select:hover,
 .composer-acp-toggle:hover {
   color: var(--text);
   border-color: var(--border-strong);
+}
+
+/* Design-system picker tuned to the composer row's 26px controls; the
+   dropdown panel itself is CatSelect's shared ds-scope popover. */
+.composer-acp-select-wrap {
+  max-width: 130px;
+  min-width: 0;
+}
+
+.composer-acp-select-wrap :deep(.cat-select__trigger) {
+  height: 26px;
+  padding-inline: 8px;
+  border-color: var(--border-subtle);
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.composer-acp-select-wrap :deep(.cat-select__trigger:hover:not(:disabled)) {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--bg);
 }
 
 .composer-acp-toggle.active {
