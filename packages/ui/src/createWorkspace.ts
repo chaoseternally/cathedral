@@ -262,7 +262,11 @@ export function createWorkspace() {
       }
     },
     onWorkspaceChanged: handleWorkspaceChanged,
-    onTurnDone: () => refreshAllOpenWorkspaceSilent(true),
+    onTurnDone: (ev) => {
+      // A settled turn may have added a sibling reply to the tree.
+      if (ev.session_id) void sessions.refreshBranchNodes(ev.session_id);
+      refreshAllOpenWorkspaceSilent(true);
+    },
   });
 
   /** App.vue wires this to the plugin host once it exists. */

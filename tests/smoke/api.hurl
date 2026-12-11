@@ -163,6 +163,9 @@ POST {{host}}/api/sessions/{{session_id}}/messages
   "content": "ping cathedral"
 }
 HTTP 201
+[Captures]
+regen_user: jsonpath "$.user_message.id"
+regen_assistant: jsonpath "$.assistant_message.id"
 [Asserts]
 jsonpath "$.user_message.content" == "ping cathedral"
 jsonpath "$.assistant_message.model" == "fake-default"
@@ -241,6 +244,39 @@ GET {{host}}/api/sessions/{{session_id}}/branches
 HTTP 200
 [Asserts]
 jsonpath "$.nodes" count == 2
+
+# Regenerate by assistant id replays the same user row (no duplicate) and
+# lands the new reply as a sibling; by user id it does the same again.
+POST {{host}}/api/sessions/{{session_id}}/regenerate
+{
+  "message_id": "{{regen_assistant}}"
+}
+HTTP 201
+[Asserts]
+jsonpath "$.user_message.id" == "{{regen_user}}"
+jsonpath "$.assistant_message.parent_id" == "{{regen_user}}"
+jsonpath "$.assistant_message.model" == "fake-default"
+
+POST {{host}}/api/sessions/{{session_id}}/regenerate
+{
+  "user_message_id": "{{regen_user}}"
+}
+HTTP 201
+[Asserts]
+jsonpath "$.user_message.id" == "{{regen_user}}"
+
+GET {{host}}/api/sessions/{{session_id}}/branches
+HTTP 200
+[Asserts]
+jsonpath "$.nodes" count == 4
+jsonpath "$.nodes[0].id" == "{{regen_user}}"
+jsonpath "$.nodes[0].author" == "user"
+
+GET {{host}}/api/sessions/{{session_id}}/messages
+HTTP 200
+[Asserts]
+jsonpath "$.messages" count == 2
+jsonpath "$.messages[0].id" == "{{regen_user}}"
 
 GET {{host}}/api/sessions/{{session_id}}/context
 HTTP 200

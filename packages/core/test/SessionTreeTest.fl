@@ -80,6 +80,36 @@ suite "Cathedral.Core.SessionTree" {
     |> to.equal ["a", "b", "c", "x"]
   }
 
+  test "regenerating an assistant reply replays its parent user message" {
+    // A second assistant sibling (a previous regeneration) resolves to the
+    // same user row: the endpoint must not create a duplicate user message.
+    let with_sibling = List.append all [message "b2" "a" "assistant"]
+    expect (Option.map .id (SessionTree.regenerate_user_for with_sibling "b2"))
+    |> to.equal (Some "a")
+    expect (Option.map .id (SessionTree.regenerate_user_for with_sibling "b"))
+    |> to.equal (Some "a")
+  }
+
+  test "regenerating by user id replays that user message itself" {
+    expect (Option.map .id (SessionTree.regenerate_user_for all "c"))
+    |> to.equal (Some "c")
+    expect (Option.map .author (SessionTree.regenerate_user_for all "c"))
+    |> to.equal (Some "user")
+  }
+
+  test "regenerating an error row replays the nearest user ancestor" {
+    let with_error = List.append all [message "e1" "b" "error"]
+    expect (Option.map .id (SessionTree.regenerate_user_for with_error "e1"))
+    |> to.equal (Some "a")
+  }
+
+  test "regenerating a streaming draft or an unknown id resolves to nothing" {
+    let with_draft = List.append all [message_with_status "draft" "c" "assistant" "streaming"]
+    expect (SessionTree.regenerate_user_for with_draft "draft") |> to.equal None
+    expect (SessionTree.regenerate_user_for all "ghost") |> to.equal None
+    expect (SessionTree.regenerate_user_for all "") |> to.equal None
+  }
+
   test "cloning a streaming draft settles it as interrupted" {
     let chain = [message_with_status "s" "" "assistant" "streaming"]
     let (cloned, _, _) = SessionTree.clone_messages (fun _ -> "fresh") "ses_fork" chain

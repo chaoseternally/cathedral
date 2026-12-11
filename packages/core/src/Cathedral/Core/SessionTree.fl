@@ -6,6 +6,7 @@ module Cathedral.Core.SessionTree exposing (
   active_branch_with_errors,
   chain_to,
   clone_messages,
+  regenerate_user_for,
   visible_messages,
 )
 
@@ -39,6 +40,21 @@ let active_branch_with_errors all head =
   else
     let errors = List.filter (_1.author == "error" && _1.parent_id == head) all
     List.append (visible_messages (chain_to all head)) errors
+
+/// The user message a regeneration of `target_id` replays: the target itself
+/// when it is a user row, otherwise the nearest user ancestor on its chain
+/// (an assistant reply, or an `error` row attached to the head). Streaming
+/// drafts are invisible here, so regenerating a live turn resolves to `None`
+/// exactly like an unknown id.
+regenerate_user_for : List Ffi.MessageData -> String -> Option Ffi.MessageData
+let regenerate_user_for all target_id =
+  match List.find (_.id == target_id) (visible_messages all) with
+  | None -> None
+  | Some target ->
+    List.fold_left
+      (if _2.author == "user" then Some _2 else _1)
+      None
+      (visible_messages (chain_to all target.id))
 
 type alias CloneState = {
   messages : List Ffi.MessageData

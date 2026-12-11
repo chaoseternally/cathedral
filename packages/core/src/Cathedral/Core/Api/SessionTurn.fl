@@ -1,6 +1,6 @@
 /// POST /api/sessions/:id/messages: the turn shell. Context preparation,
 /// compaction, the agent loop and persistence are Flick; Go provides transport.
-module Cathedral.Core.Api.SessionTurn exposing (handle)
+module Cathedral.Core.Api.SessionTurn exposing (handle, handle_regenerate)
 
 import Crypto
 import Codec
@@ -96,6 +96,24 @@ let turn_request_json =
       attachment_ids = optional_field "attachment_ids" (Codec.list String.json)
       skills = optional_field "skills" (Codec.list String.json)
       references = optional_field "references" (Codec.list ref_input_json)
+      async_turn = optional_field "async" Codec.bool
+    })
+
+/// `POST /api/sessions/:id/regenerate`: replay the user message behind
+/// `message_id` (an assistant reply to be replaced) without persisting a
+/// duplicate user row. `user_message_id` is accepted as an explicit alias.
+type alias RegenerateRequest = {
+  message_id : Option String
+  user_message_id : Option String
+  async_turn : Option Bool
+} deriving Schema
+
+regenerate_request_json : PureCodec Json RegenerateRequest
+let regenerate_request_json =
+  ignore_extra_fields
+    (codec RegenerateRequest.schema {
+      message_id = optional_field "message_id" String.json
+      user_message_id = optional_field "user_message_id" String.json
       async_turn = optional_field "async" Codec.bool
     })
 
@@ -210,6 +228,9 @@ type alias StartInput = {
   snapshot : Context.ContextSnapshot
   content : String
   parent_id : String
+  /// Regeneration replays this already-persisted user message instead of
+  /// inserting a duplicate; empty on a normal send.
+  existing_user_id : String
   attachments : List Contract.Attachment
   skills : List Contract.SkillSnapshot
   references : List Contract.ReferenceSnapshot
@@ -841,43 +862,51 @@ insert_and_run :
   StartInput ->{Path.Path, Db.Db, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
   Option Contract.HttpResponse
 let insert_and_run input =
-  let user =
-    ({
-      id = Ffi.new_id "msg"
-      session_id = input.env.session.id
-      parent_id = input.parent_id
-      author = "user"
-      model = ""
-      thinking = ""
-      content = input.content
-      tool_calls = []
-      attachments = input.attachments
-      context = context_snapshot input.skills input.references
-      parts = []
-      created_at = Ffi.now_rfc3339 ()
-      ttft_ms = 0
-      duration_ms = 0
-      output_tokens = 0
-      status = "done"
-    })
-  match MessageStore.append_message user with
-  | Err message -> Http.error_response 500 message
-  | Ok stored ->
-    let _ = Ffi.broadcast_message_created input.env.daemon stored
+  let proceed stored all =
+    let history =
+      drop_compacted input.env.daemon input.env.session.id (SessionTree.active_branch all stored.id)
+    let assistant_id = Ffi.new_id "msg"
+    let _ = HookRuntime.drain_pending_turn_end input.env.daemon
+    let _ = Ffi.begin_turn input.env.daemon input.env.session.id assistant_id
+    let _ = start_draft input.env assistant_id stored
+    let _ = Ffi.schedule_subagent_delivery input.env.daemon input.env.session.id
+    launch_turn input stored history assistant_id
+  if input.existing_user_id != "" then
+    // Regeneration: the user row was switched onto the head by the caller and
+    // is replayed as-is — no duplicate user message, no `message_created`.
     match MessageStore.session_messages input.env.session.id with
     | Err message -> Http.error_response 500 message
     | Ok all ->
-      let history =
-        drop_compacted
-          input.env.daemon
-          input.env.session.id
-          (SessionTree.active_branch all stored.id)
-      let assistant_id = Ffi.new_id "msg"
-      let _ = HookRuntime.drain_pending_turn_end input.env.daemon
-      let _ = Ffi.begin_turn input.env.daemon input.env.session.id assistant_id
-      let _ = start_draft input.env assistant_id stored
-      let _ = Ffi.schedule_subagent_delivery input.env.daemon input.env.session.id
-      launch_turn input stored history assistant_id
+      match List.find (_.id == input.existing_user_id) all with
+      | None -> Http.error_response 404 "user message not found"
+      | Some stored -> proceed stored all
+  else
+    let user =
+      ({
+        id = Ffi.new_id "msg"
+        session_id = input.env.session.id
+        parent_id = input.parent_id
+        author = "user"
+        model = ""
+        thinking = ""
+        content = input.content
+        tool_calls = []
+        attachments = input.attachments
+        context = context_snapshot input.skills input.references
+        parts = []
+        created_at = Ffi.now_rfc3339 ()
+        ttft_ms = 0
+        duration_ms = 0
+        output_tokens = 0
+        status = "done"
+      })
+    match MessageStore.append_message user with
+    | Err message -> Http.error_response 500 message
+    | Ok stored ->
+      let _ = Ffi.broadcast_message_created input.env.daemon stored
+      match MessageStore.session_messages input.env.session.id with
+      | Err message -> Http.error_response 500 message
+      | Ok all -> proceed stored all
 
 type alias StartPayload = {
   content : String
@@ -887,6 +916,7 @@ type alias StartPayload = {
   skills : List Contract.SkillSnapshot
   references : List Contract.ReferenceSnapshot
   async_turn : Bool
+  existing_user_id : String
 }
 
 /// The uploaded text attachments of the pending turn in the shape the
@@ -949,6 +979,7 @@ let continue_start daemon session info payload =
         skills = payload.skills
         references = payload.references
         async_turn = payload.async_turn
+        existing_user_id = payload.existing_user_id
       })
 
 /// Everything one turn carries besides the session and the model: the user
@@ -961,6 +992,7 @@ type alias StartRef = {
   skills : List Contract.SkillSnapshot
   references : List Contract.ReferenceSnapshot
   async_turn : Bool
+  existing_user_id : String
 }
 
 start :
@@ -1026,6 +1058,7 @@ let start daemon session info ref =
       skills = ref.skills
       references = ref.references
       async_turn = ref.async_turn
+      existing_user_id = ref.existing_user_id
     }
 
 start_loaded :
@@ -1054,6 +1087,7 @@ let start_loaded daemon session_id ref inputs =
         skills = ref.skills
         references = references
         async_turn = ref.async_turn
+        existing_user_id = ref.existing_user_id
       }
 
 /// Resolves the turn's attachments, skills and `@` references, then starts it.
@@ -1091,6 +1125,7 @@ let send_turn daemon session_id body =
             skills = skills
             references = []
             async_turn = Option.with_default false body.async_turn
+            existing_user_id = ""
           })
           reference_inputs
 
@@ -1112,6 +1147,138 @@ let handle daemon request session_id =
         else
           body
       send_turn daemon session_id body
+  | _ -> Http.method_not_allowed
+
+regenerate_target_id : RegenerateRequest -> String
+let regenerate_target_id body =
+  let from_message = String.trim (Option.with_default "" body.message_id)
+  let from_user = String.trim (Option.with_default "" body.user_message_id)
+  if from_message != "" then from_message else from_user
+
+regenerate_async : Contract.HttpRequest -> RegenerateRequest -> Bool
+let regenerate_async request body =
+  let query_async = Http.query_param "async" request
+  Option.with_default false body.async_turn || query_async == "1" || query_async == "true"
+
+lookup_regenerate_user :
+  List Ffi.MessageData -> String -> Result (Option Contract.HttpResponse) Ffi.MessageData
+let lookup_regenerate_user all target_id =
+  match List.find (_.id == target_id) all with
+  | None -> Err (Http.error_response 404 "message not found")
+  | Some found ->
+    if found.status == "streaming" then
+      Err (Http.error_response 400 "cannot regenerate a streaming message")
+    else
+      match SessionTree.regenerate_user_for all target_id with
+      | None -> Err (Http.error_response 400 "message has no user parent")
+      | Some user -> Ok user
+
+switch_head_for_regenerate :
+  Ffi.Daemon -> String -> Ffi.MessageData ->{Db.Db} Result (Option Contract.HttpResponse) Unit
+let switch_head_for_regenerate daemon session_id user =
+  match SessionStore.set_session_head session_id user.id with
+  | Err message -> Err (Http.error_response 500 message)
+  | Ok _ ->
+    let _ = SessionStore.clear_session_usage session_id
+    let _ = Ffi.close_acp_session daemon session_id true
+    Ok ()
+
+/// The model checks `with_session` performs, run before the head moves: a
+/// regeneration refused for an unavailable model must leave the branch as-is.
+regenerate_model_problem :
+  Ffi.Daemon -> Ffi.SessionData -> Ffi.MessageData ->{} Option Contract.HttpResponse
+let regenerate_model_problem daemon session user =
+  if String.trim session.model == "" then
+    Http.error_response 400 "Сначала выберите модель для этого чата."
+  else
+    let info = Ffi.catalog_model_info daemon session.provider session.model
+    let vision_blocked =
+      match info.supports_images with
+      | Some false -> List.any Attachments.is_image user.attachments
+      | _ -> false
+    let check : Router.ModelCheck = {
+      provider = session.provider
+      model = session.model
+      found = info.found
+      context_limit = info.context_limit
+    }
+    if vision_blocked then
+      Http.error_response 400 "Модель не поддерживает изображения."
+    else
+      match Router.validate_model check with
+      | Err problem -> Http.error_response 400 "Модель недоступна: \{problem}"
+      | Ok _ -> None
+
+regenerate_replay :
+  Ffi.Daemon ->
+  Ffi.SessionData ->
+  Ffi.MessageData ->
+  Bool ->{Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  Option Contract.HttpResponse
+let regenerate_replay daemon session user async_turn =
+  match regenerate_model_problem daemon session user with
+  | Some response -> Some response
+  | None ->
+    match switch_head_for_regenerate daemon session.id user with
+    | Err response -> response
+    | Ok _ ->
+      with_session daemon session {
+        content = user.content
+        parent_id = user.parent_id
+        attachments = user.attachments
+        skills = Contract.skills_of user.context
+        references = Contract.references_of user.context
+        async_turn = async_turn
+        existing_user_id = user.id
+      }
+
+regenerate_messages :
+  Ffi.Daemon ->
+  Ffi.SessionData ->
+  String ->
+  Bool ->{Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  Option Contract.HttpResponse
+let regenerate_messages daemon session target_id async_turn =
+  match MessageStore.session_messages session.id with
+  | Err message -> Http.error_response 500 message
+  | Ok all ->
+    match lookup_regenerate_user all target_id with
+    | Err response -> response
+    | Ok user -> regenerate_replay daemon session user async_turn
+
+regenerate_session :
+  Ffi.Daemon ->
+  String ->
+  String ->
+  Bool ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  Option Contract.HttpResponse
+let regenerate_session daemon session_id target_id async_turn =
+  let _ = Ffi.cancel_turn daemon session_id true true
+  match SessionStore.get_session session_id with
+  | Err _ -> Http.error_response 404 "session not found"
+  | Ok session -> regenerate_messages daemon session target_id async_turn
+
+/// Regenerates the reply to an existing user message: the head is switched
+/// onto that message (closing the ACP session, as a branch switch does), its
+/// snapshotted attachments/skills/references are replayed, and the new
+/// assistant row lands as a sibling of the previous reply. The user row
+/// itself is never duplicated.
+handle_regenerate :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  Option Contract.HttpResponse
+let handle_regenerate daemon request session_id =
+  match request.method with
+  | "POST" ->
+    match Http.decode_codec regenerate_request_json request.body with
+    | None -> Http.error_response 400 "message_id is required"
+    | Some body ->
+      let target_id = regenerate_target_id body
+      if target_id == "" then
+        Http.error_response 400 "message_id is required"
+      else
+        regenerate_session daemon session_id target_id (regenerate_async request body)
   | _ -> Http.method_not_allowed
 
 with_session :

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, ref } from 'vue';
+import { computed, inject, nextTick, onMounted, ref, useTemplateRef } from 'vue';
 import { attachmentTextUrl, attachmentUrl } from '../api';
 import { formatBytes } from '../attachments';
 import { TEXT_ATTACHMENT_KIND } from '../textAttachments';
@@ -7,6 +7,7 @@ import { CatIcon } from '../ui';
 import { usePluginHost } from '../plugins/context';
 import { resolveMessageParts } from '../turnParts';
 import { formatTps, messageTps } from '../streamMetrics';
+import { variantPosition } from '../branches';
 import { workspaceKey } from '../context';
 import type { MessageNode, ReferenceSnapshot } from '../types';
 import {
@@ -68,6 +69,91 @@ function openSkill(skill: { name: string; source: string; location: string; cont
  * for retries and forks even if the target changed since.
  */
 const workspace = inject(workspaceKey, null);
+
+/**
+ * Tree variants (`< k / N >`), Edit & Resend and Regenerate. All three act on
+ * the session tree through the workspace and stay disabled while a turn
+ * streams: switching the head mid-turn would strand the live draft.
+ */
+const actionBusy = ref(false);
+const branchNodes = computed(() => workspace?.branchNodesBySession.value[props.message.session_id] ?? []);
+const variant = computed(() => variantPosition(branchNodes.value, props.message.id));
+const controlsDisabled = computed(
+  () =>
+    Boolean(workspace?.streamingBySession.value[props.message.session_id]?.active) ||
+    props.message.status === 'streaming' ||
+    actionBusy.value,
+);
+
+onMounted(() => {
+  if (workspace && branchNodes.value.length === 0) {
+    void workspace.refreshBranchNodes(props.message.session_id);
+  }
+});
+
+const editing = ref(false);
+const editDraft = ref('');
+const editInput = useTemplateRef<HTMLTextAreaElement>('editInput');
+const canSubmitEdit = computed(
+  () => editDraft.value.trim().length > 0 || (props.message.attachments?.length ?? 0) > 0,
+);
+
+function startEdit() {
+  if (controlsDisabled.value || props.message.author !== 'user') return;
+  editDraft.value = props.message.content || '';
+  editing.value = true;
+  void nextTick(() => editInput.value?.focus());
+}
+
+function cancelEdit() {
+  if (actionBusy.value) return;
+  editing.value = false;
+}
+
+async function submitEdit() {
+  if (controlsDisabled.value || !workspace || !canSubmitEdit.value) return;
+  actionBusy.value = true;
+  try {
+    const sent = await workspace.editAndResendMessage(
+      props.message.session_id,
+      props.message,
+      editDraft.value,
+    );
+    if (sent) editing.value = false;
+  } finally {
+    actionBusy.value = false;
+  }
+}
+
+function onEditKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    cancelEdit();
+  } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+    event.preventDefault();
+    void submitEdit();
+  }
+}
+
+async function switchVariantBy(offset: number) {
+  if (controlsDisabled.value || !workspace) return;
+  actionBusy.value = true;
+  try {
+    await workspace.switchVariant(props.message.session_id, props.message.id, offset);
+  } finally {
+    actionBusy.value = false;
+  }
+}
+
+async function regenerate() {
+  if (controlsDisabled.value || !workspace) return;
+  actionBusy.value = true;
+  try {
+    await workspace.regenerateMessage(props.message.session_id, props.message.id);
+  } finally {
+    actionBusy.value = false;
+  }
+}
 const turnReferences = computed<readonly ReferenceSnapshot[]>(() => props.message.context?.references ?? []);
 const referenceViewer = ref<ReferenceSnapshot | null>(null);
 
@@ -163,6 +249,57 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
           <template v-if="messageMetrics">{{ messageMetrics }} · </template>
           {{ message.author === 'error' ? 'не в контексте · ' : '' }}{{ message.created_at.slice(11, 16) }}
         </span>
+        <span
+          v-if="variant && variant.total > 1 && message.author !== 'error'"
+          class="msg-variant"
+          :aria-label="`Вариант ${variant.index} из ${variant.total}`"
+        >
+          <button
+            type="button"
+            class="msg-variant-btn"
+            title="Предыдущий вариант"
+            aria-label="Предыдущий вариант"
+            :disabled="controlsDisabled || variant.index <= 1"
+            @click.stop="switchVariantBy(-1)"
+          >
+            &lt;
+          </button>
+          <span class="mono">{{ variant.index }} / {{ variant.total }}</span>
+          <button
+            type="button"
+            class="msg-variant-btn"
+            title="Следующий вариант"
+            aria-label="Следующий вариант"
+            :disabled="controlsDisabled || variant.index >= variant.total"
+            @click.stop="switchVariantBy(1)"
+          >
+            &gt;
+          </button>
+        </span>
+        <button
+          v-if="message.author === 'user' && !editing"
+          type="button"
+          class="msg-fork"
+          title="Редактировать и отправить заново"
+          aria-label="Редактировать и отправить заново"
+          :disabled="controlsDisabled"
+          @click.stop="startEdit"
+        >
+          <CatIcon name="pencil" :size="11" />
+          Редактировать
+        </button>
+        <button
+          v-if="message.author === 'assistant'"
+          type="button"
+          class="msg-fork"
+          title="Перегенерировать ответ"
+          aria-label="Перегенерировать ответ"
+          :disabled="controlsDisabled"
+          @click.stop="regenerate"
+        >
+          <CatIcon name="refresh" :size="11" />
+          Регенерировать
+        </button>
         <button
           v-if="message.content"
           type="button"
@@ -260,7 +397,38 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
         >{{ referenceStatusLabel(reference) }}</span>
       </button>
     </div>
-    <div v-if="message.author !== 'assistant' && message.content" class="msg-body" style="white-space: pre-wrap">{{ message.content }}</div>
+    <div v-if="editing" class="msg-edit">
+      <textarea
+        ref="editInput"
+        v-model="editDraft"
+        class="msg-edit-input"
+        rows="4"
+        aria-label="Редактировать сообщение"
+        :disabled="actionBusy"
+        @keydown="onEditKeydown"
+        @click.stop
+      />
+      <div class="msg-edit-actions">
+        <span class="msg-edit-hint mono">Ctrl/Cmd+Enter — отправить · Esc — отмена</span>
+        <button
+          type="button"
+          class="msg-fork"
+          :disabled="actionBusy"
+          @click.stop="cancelEdit"
+        >
+          Отмена
+        </button>
+        <button
+          type="button"
+          class="msg-fork"
+          :disabled="actionBusy || !canSubmitEdit"
+          @click.stop="submitEdit"
+        >
+          Отправить
+        </button>
+      </div>
+    </div>
+    <div v-else-if="message.author !== 'assistant' && message.content" class="msg-body" style="white-space: pre-wrap">{{ message.content }}</div>
   </article>
   <ImageViewer v-if="viewer" :src="viewer.src" :alt="viewer.alt" :name="viewer.name" @close="viewer = null" />
   <SkillViewerModal
