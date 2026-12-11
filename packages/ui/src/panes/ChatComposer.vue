@@ -52,6 +52,7 @@ import ContextReferenceModal from '../components/ContextReferenceModal.vue';
 import TextAttachmentModal from '../components/TextAttachmentModal.vue';
 import SkillViewerModal from '../components/SkillViewerModal.vue';
 import { useComposerContext } from './useComposerContext';
+import { shouldSubmitOnEnter, type QueuedSend } from '../composables/useSessions';
 
 const props = defineProps<{ sessionId: string }>();
 const workspace = useWorkspace();
@@ -69,6 +70,7 @@ const {
   addSkillDraft,
   removeSkillDraft,
   setReferenceDrafts,
+  queuedBySession,
   streamingBySession,
   sessions,
   availableModels,
@@ -391,7 +393,6 @@ function inlineTextDraft(draft: TextDraft) {
 /* ---------- Compaction settings popover ---------- */
 
 const settingsOpen = ref(false);
-const settingsLoading = ref(false);
 const compactionLoading = ref(false);
 const compactionSaving = ref(false);
 const autoCompactLocked = computed(() => Boolean(compactionConfig.value.env_override));
@@ -759,15 +760,30 @@ function runAction(action: SlotEntry<ComposerActionContribution>) {
 
 /* ---------- Submit and keys ---------- */
 
-let lastSteer = { text: '', at: 0 };
+let lastSteer = { signature: '', at: 0 };
 
-interface QueuedSend {
-  text: string;
-  payloads: typeof payloads.value;
+// The queue itself lives in useSessions so it survives this pane unmounting
+// and drains from the store when a turn finishes; the composer only renders
+// it and forwards the per-item actions.
+const queuedSends = computed<QueuedSend[]>(() => queuedBySession.value[props.sessionId] || []);
+
+function queuedItemLabel(item: QueuedSend): string {
+  if (item.text) return item.text;
+  const parts = [
+    ...item.images.map((draft) => draft.name),
+    ...item.texts.map((draft) => draft.name),
+    ...item.skills.map((name) => '/' + name),
+  ];
+  return parts.join(' · ') || 'Вложение без текста';
 }
 
-const queuedBySession = ref<Record<string, QueuedSend>>({});
-const queuedSend = computed(() => queuedBySession.value[props.sessionId] ?? null);
+function queuedItemMeta(item: QueuedSend): string {
+  const parts: string[] = [];
+  if (item.images.length) parts.push(`изображений: ${item.images.length}`);
+  if (item.texts.length) parts.push(`вложений: ${item.texts.length}`);
+  if (item.skills.length) parts.push(`скиллов: ${item.skills.length}`);
+  return parts.join(' · ');
+}
 
 const acpRetryLabel = computed(() => {
   const retry = workspace.retryBySession.value[props.sessionId];
@@ -779,41 +795,19 @@ const acpRetryLabel = computed(() => {
   return text;
 });
 
-function clearQueuedSend(sessionId = props.sessionId) {
-  if (!queuedBySession.value[sessionId]) return;
-  const next = { ...queuedBySession.value };
-  delete next[sessionId];
-  queuedBySession.value = next;
+function sendQueuedNow(id: string) {
+  lastSteer = { signature: queuedSends.value.find((item) => item.id === id)?.text || '', at: Date.now() };
+  void workspace.sendQueuedNow(props.sessionId, id);
 }
 
-function sendQueuedNow() {
-  const item = queuedSend.value;
-  if (!item) return;
-  const targetSessionId = props.sessionId;
-  clearQueuedSend(targetSessionId);
-  const now = Date.now();
-  lastSteer = { text: item.text, at: now };
-  void workspace.sendChatMessage(targetSessionId, item.text, item.payloads);
-}
-
-function editQueuedSend() {
-  const item = queuedSend.value;
-  if (!item) return;
-  clearQueuedSend(props.sessionId);
-  workspace.updateDraft(props.sessionId, item.text);
+function editQueuedSend(id: string) {
+  if (!workspace.editQueuedSend(props.sessionId, id)) return;
   nextTick(() => inputEl.value?.focus());
 }
 
-watch(isStreaming, (streaming, wasStreaming) => {
-  if (wasStreaming && !streaming) {
-    const item = queuedBySession.value[props.sessionId];
-    if (item) {
-      const targetSessionId = props.sessionId;
-      clearQueuedSend(targetSessionId);
-      void workspace.sendChatMessage(targetSessionId, item.text, item.payloads);
-    }
-  }
-});
+function cancelQueuedSend(id: string) {
+  workspace.removeQueuedSend(props.sessionId, id);
+}
 
 const acpControls = computed(() => workspace.acpControlsBySession.value[props.sessionId]);
 const acpModes = computed(() => acpControls.value?.modes ?? []);
@@ -863,14 +857,20 @@ function submit() {
     }
   }
   if (isStreaming.value) {
-    if (!text) return;
+    // Queue instead of steering now: the store snapshots text, references,
+    // images, text attachments and skills, then clears the composer. An
+    // attachment-only send (empty text) queues the same way.
+    const signature = [
+      text,
+      ...images.value.map((draft) => 'img:' + draft.key),
+      ...texts.value.map((draft) => 'txt:' + draft.key),
+      ...attachedSkills.value.map((name) => 'skill:' + name),
+      ...payloads.value.map((ref) => 'ref:' + ref.kind + ':' + ref.target),
+    ].join('|');
     const now = Date.now();
-    if (lastSteer.text === text && now - lastSteer.at < 1200) return;
-    queuedBySession.value = {
-      ...queuedBySession.value,
-      [props.sessionId]: { text, payloads: [...payloads.value] },
-    };
-    workspace.updateDraft(props.sessionId, '');
+    if (lastSteer.signature === signature && now - lastSteer.at < 1200) return;
+    lastSteer = { signature, at: now };
+    workspace.enqueueCurrentSend(props.sessionId, text, payloads.value);
     return;
   }
   const targetSessionId = props.sessionId;
@@ -884,6 +884,9 @@ function submit() {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  // While an IME composition is running, Enter confirms the candidate —
+  // it must never submit, pick a slash entry, or dismiss a palette.
+  if (event.isComposing || event.keyCode === 229) return;
   if (event.key === 'Escape' && settingsOpen.value) {
     event.preventDefault();
     closeSettingsPanel(true);
@@ -917,7 +920,7 @@ function onKeydown(event: KeyboardEvent) {
       return;
     }
   }
-  if (event.key === 'Enter' && !event.shiftKey) {
+  if (shouldSubmitOnEnter(event)) {
     event.preventDefault();
     submit();
     return;
@@ -1056,18 +1059,21 @@ function compact() {
 
 <template>
   <div class="composer-wrap">
-    <div v-if="queuedSend" class="composer-queued">
-      <span class="composer-queued__badge mono">В очереди</span>
-      <span class="composer-queued__text" :title="queuedSend.text">{{ queuedSend.text }}</span>
-      <button type="button" class="composer-queued__btn composer-queued__btn--primary" @click="sendQueuedNow">
-        Отправить сейчас
-      </button>
-      <button type="button" class="composer-queued__btn" @click="editQueuedSend">
-        Править
-      </button>
-      <button type="button" class="composer-queued__btn" @click="clearQueuedSend()">
-        Отменить
-      </button>
+    <div v-if="queuedSends.length" class="composer-queued">
+      <div v-for="item in queuedSends" :key="item.id" class="composer-queued__row">
+        <span class="composer-queued__badge mono">В очереди</span>
+        <span class="composer-queued__text" :title="queuedItemLabel(item)">{{ queuedItemLabel(item) }}</span>
+        <span v-if="queuedItemMeta(item)" class="composer-queued__meta mono">{{ queuedItemMeta(item) }}</span>
+        <button
+          type="button"
+          class="composer-queued__btn composer-queued__btn--primary"
+          @click="sendQueuedNow(item.id)"
+        >
+          Отправить сейчас
+        </button>
+        <button type="button" class="composer-queued__btn" @click="editQueuedSend(item.id)">Править</button>
+        <button type="button" class="composer-queued__btn" @click="cancelQueuedSend(item.id)">Отменить</button>
+      </div>
     </div>
 
     <div v-if="acpRetryLabel" class="composer-vision-warn mono">{{ acpRetryLabel }}</div>
@@ -1261,7 +1267,7 @@ function compact() {
           :aria-activedescendant="mentionActiveId || slashActiveId"
           :placeholder="
             isStreaming
-              ? 'Направить агента… (Enter — отправить)'
+              ? 'Добавить в очередь… (Enter — в очередь)'
               : 'Опишите задачу для агента… (@ — контекст, / — скиллы и команды)'
           "
           @input="onDraftInput"
@@ -1542,8 +1548,8 @@ function compact() {
                 size="sm"
                 icon-only
                 :disabled="!canSteer"
-                :title="canSteer ? 'Направить (Enter)' : sendBlockReason || 'Нечего отправлять'"
-                aria-label="Направить"
+                :title="canSteer ? 'Добавить в очередь (Enter)' : sendBlockReason || 'Нечего отправлять'"
+                aria-label="Добавить в очередь"
                 @click="submit"
               >
                 <CatIcon name="send" :size="15" />
@@ -1655,9 +1661,22 @@ function compact() {
   border-radius: var(--ds-radius-md);
   background: var(--bg-elev);
   display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.composer-queued__row {
+  display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  min-width: 0;
+}
+
+.composer-queued__meta {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: 10.5px;
 }
 
 .composer-queued__badge {

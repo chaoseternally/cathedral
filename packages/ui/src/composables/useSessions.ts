@@ -1,4 +1,4 @@
-import { computed, ref, shallowRef } from 'vue';
+import { computed, ref, shallowRef, watch } from 'vue';
 import { emptyStream, hydratedStream } from '../activeTurn';
 import { prepareUpload } from '../attachments';
 import {
@@ -65,6 +65,193 @@ export function upsertAcpChild(
   return next;
 }
 
+/** One message queued while a turn streams, with everything it carried. */
+export interface QueuedSend {
+  id: string;
+  text: string;
+  payloads: ContextRefPayload[];
+  images: ImageDraft[];
+  texts: TextDraft[];
+  skills: string[];
+}
+
+export type QueuedSendInput = Omit<QueuedSend, 'id'> & { id?: string };
+
+/**
+ * Enter submits unless Shift is held or an IME composition is in progress:
+ * the keyCode 229 sentinel covers browsers that report the composing key
+ * that way, where `isComposing` alone is not reliable.
+ */
+export function shouldSubmitOnEnter(event: {
+  key: string;
+  shiftKey?: boolean;
+  isComposing?: boolean;
+  keyCode?: number;
+}): boolean {
+  return event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229;
+}
+
+export const COMPOSER_DRAFT_STORAGE_PREFIX = 'cathedral:composer-drafts:v1:';
+/** Text attachments larger than this are kept in memory only, never persisted. */
+export const MAX_PERSISTED_TEXT_CONTENT_BYTES = 512 * 1024;
+
+export interface PersistedQueuedSend {
+  id: string;
+  text: string;
+  payloads: ContextRefPayload[];
+  skills: string[];
+  texts: TextDraft[];
+  images: Array<{ key: string; name: string; mime: string; size: number; width: number; height: number; attachmentId: string }>;
+}
+
+export interface PersistedSessionDraft {
+  v: 1;
+  text: string;
+  skills: string[];
+  texts: TextDraft[];
+  queued: PersistedQueuedSend[];
+}
+
+/** Returns the persistable copy of a text draft, or null when it is too large to store safely. */
+export function serializePersistedTextDraft(draft: TextDraft): TextDraft | null {
+  const content = typeof draft.content === 'string' ? draft.content : '';
+  const approxBytes = typeof draft.bytes === 'number' ? draft.bytes : content.length;
+  if (approxBytes > MAX_PERSISTED_TEXT_CONTENT_BYTES || content.length > MAX_PERSISTED_TEXT_CONTENT_BYTES) {
+    // An already-uploaded attachment can be re-sent by id after a reload, so
+    // its metadata is worth keeping even when the body is not.
+    if (!draft.attachmentId) return null;
+    return {
+      key: draft.key,
+      name: draft.name,
+      mime: draft.mime,
+      content: '',
+      bytes: draft.bytes,
+      lines: draft.lines,
+      attachmentId: draft.attachmentId,
+    };
+  }
+  const copy: TextDraft = {
+    key: draft.key,
+    name: draft.name,
+    mime: draft.mime,
+    content,
+    bytes: draft.bytes,
+    lines: draft.lines,
+  };
+  if (draft.attachmentId) copy.attachmentId = draft.attachmentId;
+  return copy;
+}
+
+function serializePersistedQueuedSend(item: QueuedSend): PersistedQueuedSend {
+  return {
+    id: item.id,
+    text: item.text,
+    payloads: item.payloads.map((ref) => ({ kind: ref.kind, target: ref.target })),
+    skills: [...item.skills],
+    texts: item.texts.map(serializePersistedTextDraft).filter((draft): draft is TextDraft => Boolean(draft)),
+    // Image bytes (File objects) cannot survive a reload; only an already
+    // uploaded image can be restored, by attachment id.
+    images: item.images
+      .filter((draft) => Boolean(draft.attachmentId))
+      .map((draft) => ({
+        key: draft.key,
+        name: draft.name,
+        mime: draft.mime,
+        size: draft.size,
+        width: draft.width,
+        height: draft.height,
+        attachmentId: draft.attachmentId as string,
+      })),
+  };
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function parsePersistedTextDraft(value: unknown): TextDraft | null {
+  const record = asRecord(value);
+  if (!record || typeof record.key !== 'string' || typeof record.name !== 'string') return null;
+  const content = typeof record.content === 'string' ? record.content : '';
+  return {
+    key: record.key,
+    name: record.name,
+    mime: typeof record.mime === 'string' ? record.mime : 'text/plain',
+    content,
+    bytes: typeof record.bytes === 'number' ? record.bytes : content.length,
+    lines: typeof record.lines === 'number' ? record.lines : content.split('\n').length,
+    ...(typeof record.attachmentId === 'string' ? { attachmentId: record.attachmentId } : {}),
+  };
+}
+
+function restoredImageDraft(meta: PersistedQueuedSend['images'][number]): ImageDraft {
+  let file: File;
+  try {
+    file = new File([], meta.name, { type: meta.mime });
+  } catch {
+    file = {} as File;
+  }
+  return {
+    key: meta.key,
+    file,
+    previewUrl: '',
+    name: meta.name,
+    mime: meta.mime,
+    size: meta.size,
+    width: meta.width,
+    height: meta.height,
+    attachmentId: meta.attachmentId,
+  };
+}
+
+function parsePersistedQueuedSend(value: unknown): QueuedSend | null {
+  const record = asRecord(value);
+  if (!record || typeof record.id !== 'string') return null;
+  const payloads: ContextRefPayload[] = [];
+  if (Array.isArray(record.payloads)) {
+    for (const raw of record.payloads) {
+      const ref = asRecord(raw);
+      if (ref && typeof ref.kind === 'string' && typeof ref.target === 'string') {
+        payloads.push({ kind: ref.kind as ContextRefPayload['kind'], target: ref.target });
+      }
+    }
+  }
+  const images: ImageDraft[] = [];
+  if (Array.isArray(record.images)) {
+    for (const raw of record.images) {
+      const image = asRecord(raw);
+      if (
+        image &&
+        typeof image.key === 'string' &&
+        typeof image.name === 'string' &&
+        typeof image.attachmentId === 'string'
+      ) {
+        images.push(
+          restoredImageDraft({
+            key: image.key,
+            name: image.name,
+            mime: typeof image.mime === 'string' ? image.mime : 'image/png',
+            size: typeof image.size === 'number' ? image.size : 0,
+            width: typeof image.width === 'number' ? image.width : 0,
+            height: typeof image.height === 'number' ? image.height : 0,
+            attachmentId: image.attachmentId,
+          }),
+        );
+      }
+    }
+  }
+  return {
+    id: record.id,
+    text: typeof record.text === 'string' ? record.text : '',
+    payloads,
+    skills: Array.isArray(record.skills) ? record.skills.filter((name): name is string => typeof name === 'string') : [],
+    texts: Array.isArray(record.texts)
+      ? record.texts.map(parsePersistedTextDraft).filter((draft): draft is TextDraft => Boolean(draft))
+      : [],
+    images,
+  };
+}
+
 export function useSessions(deps: SessionsDeps) {
   const sessions = shallowRef<Session[]>([]);
   const messagesBySession = shallowRef<Record<string, MessageNode[]>>({});
@@ -79,6 +266,8 @@ export function useSessions(deps: SessionsDeps) {
    * the composer owns the text they were extracted from.
    */
   const referenceDrafts = shallowRef<Record<string, ContextRefPayload[]>>({});
+  /** Messages queued while a turn streams, per session, in submit order. */
+  const queuedBySession = shallowRef<Record<string, QueuedSend[]>>({});
   const uploadProgress = ref<Record<string, UploadProgress>>({});
   const streamingBySession = shallowRef<Record<string, StreamState>>({});
   const contextBySession = shallowRef<Record<string, ContextInfo>>({});
@@ -117,6 +306,130 @@ export function useSessions(deps: SessionsDeps) {
 
   const contextRequests = new Map<string, symbol>();
   const syncRequests = new Map<string, symbol>();
+  const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const drainingSessions = new Set<string>();
+
+  function draftStorage(): Storage | null {
+    try {
+      return (globalThis as { localStorage?: Storage }).localStorage ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function setTimer(callback: () => void, delay: number): ReturnType<typeof setTimeout> {
+    const host = typeof window !== 'undefined' ? window : globalThis;
+    return host.setTimeout(callback, delay) as ReturnType<typeof setTimeout>;
+  }
+
+  function clearTimer(timer: ReturnType<typeof setTimeout> | undefined) {
+    const host = typeof window !== 'undefined' ? window : globalThis;
+    host.clearTimeout(timer as never);
+  }
+
+  function buildPersistedDraft(sessionId: string): PersistedSessionDraft | null {
+    const text = drafts.value[sessionId] || '';
+    const skills = [...(skillDrafts.value[sessionId] || [])];
+    const texts = (textDrafts.value[sessionId] || [])
+      .map(serializePersistedTextDraft)
+      .filter((draft): draft is TextDraft => Boolean(draft));
+    const queued = (queuedBySession.value[sessionId] || []).map(serializePersistedQueuedSend);
+    if (!text && skills.length === 0 && texts.length === 0 && queued.length === 0) return null;
+    return { v: 1, text, skills, texts, queued };
+  }
+
+  function persistDraftsForSession(sessionId: string) {
+    const storage = draftStorage();
+    if (!storage) return;
+    const key = COMPOSER_DRAFT_STORAGE_PREFIX + sessionId;
+    const payload = buildPersistedDraft(sessionId);
+    try {
+      if (!payload) storage.removeItem(key);
+      else storage.setItem(key, JSON.stringify(payload));
+    } catch {
+      // Quota or private-mode failures must never break typing: drop the
+      // persisted copy and keep the in-memory draft.
+      try {
+        storage.removeItem(key);
+      } catch {
+        // storage is unavailable; drafts simply stay in memory
+      }
+    }
+  }
+
+  function schedulePersistedDraft(sessionId: string) {
+    if (!sessionId) return;
+    clearTimer(persistTimers.get(sessionId));
+    persistTimers.set(
+      sessionId,
+      setTimer(() => {
+        persistTimers.delete(sessionId);
+        persistDraftsForSession(sessionId);
+      }, 300),
+    );
+  }
+
+  function flushPersistedDrafts(sessionId?: string) {
+    if (sessionId) {
+      clearTimer(persistTimers.get(sessionId));
+      persistTimers.delete(sessionId);
+      persistDraftsForSession(sessionId);
+      return;
+    }
+    for (const pending of [...persistTimers.keys()]) {
+      clearTimer(persistTimers.get(pending));
+      persistTimers.delete(pending);
+      persistDraftsForSession(pending);
+    }
+  }
+
+  function hydratePersistedDrafts() {
+    const storage = draftStorage();
+    if (!storage) return;
+    const nextDrafts: Record<string, string> = {};
+    const nextTexts: Record<string, TextDraft[]> = {};
+    const nextSkills: Record<string, string[]> = {};
+    const nextQueued: Record<string, QueuedSend[]> = {};
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (!key || !key.startsWith(COMPOSER_DRAFT_STORAGE_PREFIX)) continue;
+      const sessionId = key.slice(COMPOSER_DRAFT_STORAGE_PREFIX.length);
+      if (!sessionId) continue;
+      let parsed: { v: 1; text: string; skills: string[]; texts: TextDraft[]; queued: QueuedSend[] } | null = null;
+      try {
+        const raw = storage.getItem(key);
+        const record = raw ? asRecord(JSON.parse(raw)) : null;
+        if (record && record.v === 1) {
+          parsed = {
+            v: 1,
+            text: typeof record.text === 'string' ? record.text : '',
+            skills: Array.isArray(record.skills)
+              ? record.skills.filter((name): name is string => typeof name === 'string')
+              : [],
+            texts: Array.isArray(record.texts)
+              ? record.texts.map(parsePersistedTextDraft).filter((draft): draft is TextDraft => Boolean(draft))
+              : [],
+            queued: Array.isArray(record.queued)
+              ? record.queued.map(parsePersistedQueuedSend).filter((item): item is QueuedSend => Boolean(item))
+              : [],
+          };
+        }
+      } catch {
+        parsed = null;
+      }
+      if (!parsed) continue;
+      if (parsed.text) nextDrafts[sessionId] = parsed.text;
+      if (parsed.texts.length) nextTexts[sessionId] = parsed.texts;
+      if (parsed.skills.length) nextSkills[sessionId] = parsed.skills;
+      if (parsed.queued.length) nextQueued[sessionId] = parsed.queued;
+    }
+    if (Object.keys(nextDrafts).length) drafts.value = { ...drafts.value, ...nextDrafts };
+    if (Object.keys(nextTexts).length) textDrafts.value = { ...textDrafts.value, ...nextTexts };
+    if (Object.keys(nextSkills).length) skillDrafts.value = { ...skillDrafts.value, ...nextSkills };
+    if (Object.keys(nextQueued).length) queuedBySession.value = { ...queuedBySession.value, ...nextQueued };
+  }
+
+  hydratePersistedDrafts();
   const forecastTimers = new Map<string, number>();
   const turnSeqBySession: Record<string, number> = {};
   let flushLiveDeltas = () => {};
@@ -219,6 +532,7 @@ export function useSessions(deps: SessionsDeps) {
     const textsNext = { ...textDrafts.value };
     const skillsNext = { ...skillDrafts.value };
     const referencesNext = { ...referenceDrafts.value };
+    const queuedNext = { ...queuedBySession.value };
     const progressNext = { ...uploadProgress.value };
     const acpChildrenNext = { ...acpChildrenBySession.value };
     const acpCommandsNext = { ...acpCommandsBySession.value };
@@ -234,6 +548,7 @@ export function useSessions(deps: SessionsDeps) {
     delete textsNext[sessionId];
     delete skillsNext[sessionId];
     delete referencesNext[sessionId];
+    delete queuedNext[sessionId];
     delete progressNext[sessionId];
     delete acpChildrenNext[sessionId];
     delete acpCommandsNext[sessionId];
@@ -248,6 +563,7 @@ export function useSessions(deps: SessionsDeps) {
     textDrafts.value = textsNext;
     skillDrafts.value = skillsNext;
     referenceDrafts.value = referencesNext;
+    queuedBySession.value = queuedNext;
     uploadProgress.value = progressNext;
     acpChildrenBySession.value = acpChildrenNext;
     acpCommandsBySession.value = acpCommandsNext;
@@ -256,6 +572,14 @@ export function useSessions(deps: SessionsDeps) {
     acpElicitationsBySession.value = acpElicitationsNext;
     contextRequests.delete(sessionId);
     syncRequests.delete(sessionId);
+    clearTimer(persistTimers.get(sessionId));
+    persistTimers.delete(sessionId);
+    drainingSessions.delete(sessionId);
+    try {
+      draftStorage()?.removeItem(COMPOSER_DRAFT_STORAGE_PREFIX + sessionId);
+    } catch {
+      // best-effort cleanup; a stale entry is pruned on the next persist
+    }
     window.clearTimeout(forecastTimers.get(sessionId));
     forecastTimers.delete(sessionId);
   }
@@ -341,10 +665,12 @@ export function useSessions(deps: SessionsDeps) {
     drafts.value = { ...drafts.value, [sessionId]: text };
     // Only the edited session's forecast is stale; no deep watcher needed.
     scheduleForecast(sessionId);
+    schedulePersistedDraft(sessionId);
   }
 
   function setImageDrafts(sessionId: string, items: ImageDraft[]) {
     imageDrafts.value = { ...imageDrafts.value, [sessionId]: items };
+    schedulePersistedDraft(sessionId);
   }
 
   function addImageDrafts(sessionId: string, items: ImageDraft[]) {
@@ -379,6 +705,7 @@ export function useSessions(deps: SessionsDeps) {
   function setTextDrafts(sessionId: string, items: TextDraft[]) {
     textDrafts.value = { ...textDrafts.value, [sessionId]: items };
     scheduleForecast(sessionId);
+    schedulePersistedDraft(sessionId);
   }
 
   function addTextDraft(sessionId: string, item: TextDraft) {
@@ -414,6 +741,7 @@ export function useSessions(deps: SessionsDeps) {
   function setSkillDrafts(sessionId: string, names: string[]) {
     skillDrafts.value = { ...skillDrafts.value, [sessionId]: names };
     scheduleForecast(sessionId);
+    schedulePersistedDraft(sessionId);
   }
 
   /**
@@ -681,6 +1009,7 @@ export function useSessions(deps: SessionsDeps) {
       const next = { ...drafts.value };
       delete next[sessionId];
       drafts.value = next;
+      schedulePersistedDraft(sessionId);
     }
     const sent = await sendMessage(sessionId, text, ids, skills, references);
     if (sent) {
@@ -690,9 +1019,248 @@ export function useSessions(deps: SessionsDeps) {
       refreshSessionContext(sessionId).catch(() => {});
     } else if (!drafts.value[sessionId] && previousDraft) {
       drafts.value = { ...drafts.value, [sessionId]: previousDraft };
+      schedulePersistedDraft(sessionId);
     }
     return sent;
   }
+
+  function newQueuedId(): string {
+    try {
+      if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+    } catch {
+      // fall through to the timestamp id
+    }
+    return 'queued_' + Date.now() + '_' + Math.floor(Math.random() * 1e9);
+  }
+
+  function copyQueuedInput(input: QueuedSendInput): QueuedSend {
+    return {
+      id: input.id || newQueuedId(),
+      text: input.text,
+      payloads: input.payloads.map((ref) => ({ kind: ref.kind, target: ref.target })),
+      images: [...input.images],
+      texts: [...input.texts],
+      skills: [...input.skills],
+    };
+  }
+
+  /** Appends one send to the session's queue; earlier items are kept. */
+  function enqueueQueuedSend(sessionId: string, input: QueuedSendInput): QueuedSend {
+    const item = copyQueuedInput(input);
+    queuedBySession.value = {
+      ...queuedBySession.value,
+      [sessionId]: [...(queuedBySession.value[sessionId] || []), item],
+    };
+    schedulePersistedDraft(sessionId);
+    return item;
+  }
+
+  /**
+   * Snapshots the composer's current drafts into the queue and clears the
+   * composer for the next message. Clearing goes through the plain setters,
+   * not `clearImageDrafts`: queued images keep their preview URLs and any
+   * uploaded files stay referenced by the queued item.
+   */
+  function enqueueCurrentSend(
+    sessionId: string,
+    text: string,
+    payloads: readonly ContextRefPayload[] = [],
+  ): QueuedSend {
+    const item = enqueueQueuedSend(sessionId, {
+      text,
+      payloads: [...payloads],
+      images: imageDrafts.value[sessionId] || [],
+      texts: textDrafts.value[sessionId] || [],
+      skills: skillDrafts.value[sessionId] || [],
+    });
+    updateDraft(sessionId, '');
+    setImageDrafts(sessionId, []);
+    setTextDrafts(sessionId, []);
+    setSkillDrafts(sessionId, []);
+    return item;
+  }
+
+  function removeQueuedSend(sessionId: string, id: string) {
+    const current = queuedBySession.value[sessionId] || [];
+    const nextItems = current.filter((item) => item.id !== id);
+    if (nextItems.length === current.length) return;
+    const next = { ...queuedBySession.value };
+    if (nextItems.length) next[sessionId] = nextItems;
+    else delete next[sessionId];
+    queuedBySession.value = next;
+    schedulePersistedDraft(sessionId);
+  }
+
+  function clearQueuedSends(sessionId: string) {
+    if (!queuedBySession.value[sessionId]) return;
+    const next = { ...queuedBySession.value };
+    delete next[sessionId];
+    queuedBySession.value = next;
+    schedulePersistedDraft(sessionId);
+  }
+
+  function takeQueuedSend(sessionId: string, id?: string): QueuedSend | null {
+    const current = queuedBySession.value[sessionId] || [];
+    const item = id ? current.find((entry) => entry.id === id) : current[0];
+    if (!item) return null;
+    removeQueuedSend(sessionId, item.id);
+    return item;
+  }
+
+  function requeueFront(sessionId: string, item: QueuedSend) {
+    queuedBySession.value = {
+      ...queuedBySession.value,
+      [sessionId]: [item, ...(queuedBySession.value[sessionId] || [])],
+    };
+    schedulePersistedDraft(sessionId);
+  }
+
+  /**
+   * Uploads one queued item's own attachments and sends it with its own
+   * skills/references. The live composer drafts belong to a later message
+   * and are never consumed here.
+   */
+  async function dispatchQueuedItem(sessionId: string, item: QueuedSend): Promise<boolean> {
+    if (!item.text.trim() && item.images.length === 0 && item.texts.length === 0) return false;
+    if (item.texts.some((draft) => !draft.attachmentId)) {
+      let failed = false;
+      for (const draft of item.texts) {
+        if (draft.attachmentId) continue;
+        try {
+          draft.error = undefined;
+          const uploaded = await api.uploadAttachment(sessionId, {
+            kind: TEXT_ATTACHMENT_KIND,
+            name: draft.name,
+            mime: draft.mime,
+            content: draft.content,
+          });
+          draft.attachmentId = uploaded.id;
+        } catch (error) {
+          failed = true;
+          draft.error = errorMessage(error);
+        }
+      }
+      if (failed) {
+        deps.showNotice('Часть вложений не загрузилась. Сообщение осталось в очереди — можно повторить отправку.');
+        return false;
+      }
+    }
+    if (item.images.some((draft) => !draft.attachmentId)) {
+      let failed = false;
+      for (const draft of item.images) {
+        if (draft.attachmentId) continue;
+        try {
+          draft.error = undefined;
+          const payload = await prepareUpload(draft);
+          const uploaded = await api.uploadAttachment(sessionId, payload);
+          draft.attachmentId = uploaded.id;
+        } catch (error) {
+          failed = true;
+          draft.error = errorMessage(error);
+        }
+      }
+      if (failed) {
+        deps.showNotice('Часть вложений не загрузилась. Сообщение осталось в очереди — можно повторить отправку.');
+        return false;
+      }
+    }
+    const ids = [
+      ...item.images.map((draft) => draft.attachmentId).filter((id): id is string => Boolean(id)),
+      ...item.texts.map((draft) => draft.attachmentId).filter((id): id is string => Boolean(id)),
+    ];
+    const sent = await sendMessage(sessionId, item.text, ids, item.skills, item.payloads);
+    if (sent) {
+      for (const draft of item.images) {
+        if (draft.previewUrl) {
+          try {
+            URL.revokeObjectURL(draft.previewUrl);
+          } catch {
+            // preview already gone
+          }
+        }
+      }
+      refreshSessionContext(sessionId).catch(() => {});
+    }
+    return sent;
+  }
+
+  /** Sends one queued item right away (steering the running turn); a failed send returns it to the queue front. */
+  async function sendQueuedNow(sessionId: string, id?: string): Promise<boolean> {
+    const item = takeQueuedSend(sessionId, id);
+    if (!item) return false;
+    const sent = await dispatchQueuedItem(sessionId, item);
+    if (!sent) requeueFront(sessionId, item);
+    return sent;
+  }
+
+  /**
+   * Restores one queued item into the composer: its text (ahead of anything
+   * typed since), attachments and skills become the live drafts again.
+   */
+  function editQueuedSend(sessionId: string, id: string): QueuedSend | null {
+    const item = takeQueuedSend(sessionId, id);
+    if (!item) return null;
+    setImageDrafts(sessionId, [...(imageDrafts.value[sessionId] || []), ...item.images]);
+    setTextDrafts(sessionId, [...(textDrafts.value[sessionId] || []), ...item.texts]);
+    const skills = [...(skillDrafts.value[sessionId] || [])];
+    for (const name of item.skills) if (!skills.includes(name)) skills.push(name);
+    setSkillDrafts(sessionId, skills);
+    const current = drafts.value[sessionId] || '';
+    const merged = !current.trim() ? item.text : item.text ? `${item.text}\n${current}` : current;
+    updateDraft(sessionId, merged);
+    return item;
+  }
+
+  /**
+   * Sends queued items one per finished turn. A dispatch that starts a
+   * detached turn makes the stream active, so the loop stops and the
+   * stream watcher resumes it when that turn ends; a synchronously settled
+   * send leaves the stream inactive and the loop continues to the next item.
+   */
+  async function drainQueuedSends(sessionId: string): Promise<void> {
+    if (drainingSessions.has(sessionId)) return;
+    if (streamingBySession.value[sessionId]?.active) return;
+    if (!(queuedBySession.value[sessionId] || []).length) return;
+    drainingSessions.add(sessionId);
+    try {
+      while (
+        (queuedBySession.value[sessionId] || []).length > 0 &&
+        !streamingBySession.value[sessionId]?.active
+      ) {
+        const item = takeQueuedSend(sessionId);
+        if (!item) break;
+        const sent = await dispatchQueuedItem(sessionId, item);
+        if (!sent) {
+          requeueFront(sessionId, item);
+          break;
+        }
+      }
+    } finally {
+      drainingSessions.delete(sessionId);
+    }
+  }
+
+  // A turn finishing (`active: true -> false`) releases the next queued
+  // message. Living here, not in the composer pane, keeps the queue alive
+  // across pane/tab unmounts.
+  let previousStreamingActive: Record<string, boolean> = {};
+  const stopDrainWatch = watch(
+    streamingBySession,
+    (next) => {
+      const sessionIds = new Set([...Object.keys(previousStreamingActive), ...Object.keys(next)]);
+      const previous = previousStreamingActive;
+      previousStreamingActive = {};
+      for (const sessionId of sessionIds) {
+        previousStreamingActive[sessionId] = Boolean(next[sessionId]?.active);
+      }
+      for (const sessionId of sessionIds) {
+        if (previous[sessionId] && !next[sessionId]?.active && (queuedBySession.value[sessionId] || []).length) {
+          void drainQueuedSends(sessionId);
+        }
+      }
+    },
+    { flush: 'post' },
+  );
 
   async function cancelTurn(sessionId: string) {
     try {
@@ -1024,6 +1592,10 @@ export function useSessions(deps: SessionsDeps) {
   }
 
   function dispose() {
+    stopDrainWatch();
+    flushPersistedDrafts();
+    for (const timer of persistTimers.values()) clearTimer(timer);
+    persistTimers.clear();
     for (const timer of forecastTimers.values()) window.clearTimeout(timer);
     forecastTimers.clear();
     for (const items of Object.values(imageDrafts.value)) {
@@ -1089,6 +1661,16 @@ export function useSessions(deps: SessionsDeps) {
     removeTextDraft,
     clearTextDrafts,
     uploadPendingTexts,
+    setSkillDrafts,
+    queuedBySession,
+    enqueueQueuedSend,
+    enqueueCurrentSend,
+    removeQueuedSend,
+    clearQueuedSends,
+    sendQueuedNow,
+    editQueuedSend,
+    drainQueuedSends,
+    flushPersistedDrafts,
     updateSessionModel,
     updateSessionThinking,
     sendMessage,
