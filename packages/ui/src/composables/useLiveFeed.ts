@@ -78,6 +78,8 @@ export interface LiveFeedDeps {
   onConnected?(): void;
   onWorkspaceChanged?(event: WsEvent): void;
   onTurnDone?(event: WsEvent): void;
+  /** The persistent session queue changed on the daemon. */
+  onQueueUpdated?(event: WsEvent): void;
 }
 
 interface DeltaBuffer {
@@ -489,6 +491,8 @@ export function useLiveFeed(deps: LiveFeedDeps) {
       deps.onConnected?.();
     } else if (ev.type === 'workspace_changed') {
       deps.onWorkspaceChanged?.(ev);
+    } else if (ev.type === 'queue_updated' && ev.session_id) {
+      deps.onQueueUpdated?.(ev);
     } else if (ev.type === 'message_created' && ev.session_id && ev.message) {
       deps.applyServerMessage(ev.session_id, ev.message);
     } else if (ev.type === 'turn_done') {

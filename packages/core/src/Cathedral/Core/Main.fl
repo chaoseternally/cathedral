@@ -9,6 +9,7 @@ import ConfigProvider
 import Crypto
 import FileSystem
 import Host
+import Cathedral.Core.Api.SessionTurn as TurnApi
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
@@ -57,6 +58,13 @@ let serve daemon static_dir port =
     // before the store closes (the post-serve cancel in `main` is a
     // backstop for anything still registered by then).
     let _ = Ffi.arm_turn_cancel_finalizer daemon
+    // The detached-turn supervisor runs this drain after every turn
+    // settles: a pending steer launches first, then the persistent
+    // queue head after a completed turn.
+    let _ =
+      Ffi.register_turn_drain daemon (fun session_id assistant_id ->
+        TurnApi.drain_after_turn daemon session_id assistant_id
+      )
     let options : HttpServer.ServeOptions = {
       host = "127.0.0.1"
       port = port

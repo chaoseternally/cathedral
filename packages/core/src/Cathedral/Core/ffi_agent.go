@@ -452,10 +452,25 @@ func ffiSpawnDetachedTurn(fb *flickrt.Fiber, daemonVal, sessionVal, messageVal, 
 	assistantID := flickrt.AsString(messageVal)
 	task := flickrt.Eff(func(child *flickrt.Fiber) flickrt.Value {
 		applied := flickrt.Apply2(child, callbackVal, sessionID, assistantID)
+		result := applied
 		if _, isTask := applied.(flickrt.Eff); isTask {
-			return flickrt.Run(child, applied)
+			result = flickrt.Run(child, applied)
 		}
-		return applied
+		// The registered Flick drain (pending steer first, then the
+		// persistent queue after a completed turn) launches the next turn
+		// now that this one has finalized — inside this same detached
+		// fiber, whose environment just ran the turn. (The supervisor
+		// above only fires on failure, so it cannot drive the drain.)
+		// Running it here keeps SessionTurn free of a static call cycle:
+		// drain -> send_turn -> ... -> launch_turn -> drain.
+		if cb := d.turnDrainCallbackValue(); cb != nil {
+			drained := flickrt.Apply2(child, cb, sessionID, assistantID)
+			if _, isTask := drained.(flickrt.Eff); isTask {
+				return flickrt.Run(child, drained)
+			}
+			return drained
+		}
+		return result
 	})
 	detached := false
 	func() {
@@ -468,7 +483,7 @@ func ffiSpawnDetachedTurn(fb *flickrt.Fiber, daemonVal, sessionVal, messageVal, 
 			d.settleFailedTurn(sessionID, assistantID)
 			return flickrt.Unit
 		})
-		_ = flickrt.FiberSpawn(fb, owner, supervisor, task)
+			_ = flickrt.FiberSpawn(fb, owner, supervisor, task)
 		detached = true
 	}()
 	if detached {
@@ -476,6 +491,22 @@ func ffiSpawnDetachedTurn(fb *flickrt.Fiber, daemonVal, sessionVal, messageVal, 
 	}
 	_ = flickrt.Run(fb, task)
 	return false
+}
+
+func (d *cathedralDaemon) turnDrainCallbackValue() flickrt.Value {
+	d.turnsMu.Lock()
+	defer d.turnsMu.Unlock()
+	return d.turnDrainCallback
+}
+
+// ffiRegisterTurnDrain stores the Flick post-turn drain callback
+// (session id, assistant id) -> Unit; see turnDrainCallback.
+func ffiRegisterTurnDrain(_ *flickrt.Fiber, daemonVal, callbackVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	d.turnsMu.Lock()
+	d.turnDrainCallback = callbackVal
+	d.turnsMu.Unlock()
+	return flickrt.Unit
 }
 
 // waitTurnSlice waits up to ms milliseconds for the turn producing

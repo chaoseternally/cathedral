@@ -139,7 +139,8 @@ let set_session_thinking id model mode =
       ]
       |> Result.map (fun _ -> ())
 
-/// Deleting a session drops its tool journal first; a missing session is
+/// Deleting a session drops its tool journal and its queued sends first
+/// (the queue table also carries ON DELETE CASCADE); a missing session is
 /// the domain error and leaves the journal alone.
 delete_session : String ->{Db.Db} Result String Unit
 let delete_session id =
@@ -149,6 +150,7 @@ let delete_session id =
     if affected == 0 then
       Err "session not found"
     else
+      let _ = Db.Db.exec "DELETE FROM session_queue WHERE session_id = ?" [Db.SqlText id]
       Db.Db.exec "DELETE FROM tool_logs WHERE session_id = ?" [Db.SqlText id]
       |> Result.map (fun _ -> ())
 

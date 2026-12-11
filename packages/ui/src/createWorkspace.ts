@@ -267,6 +267,9 @@ export function createWorkspace() {
       if (ev.session_id) void sessions.refreshBranchNodes(ev.session_id);
       refreshAllOpenWorkspaceSilent(true);
     },
+    onQueueUpdated: (event) => {
+      if (event.session_id) sessions.applyQueueUpdated(event.session_id, event.items);
+    },
   });
 
   /** App.vue wires this to the plugin host once it exists. */

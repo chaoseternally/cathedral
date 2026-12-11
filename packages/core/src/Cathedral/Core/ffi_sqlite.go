@@ -225,6 +225,42 @@ func defaultPolicyProfile() policyProfile {
 	}
 }
 
+// sessionQueueRecord is one message queued while a turn streams. It is
+// persisted on the daemon so the queue drains after the HTTP client that
+// enqueued it is long gone. `references` rides the same JSON shape as the
+// turn request (`kind`/`target`); the Flick storage layer encodes it.
+type sessionQueueRecord struct {
+	ID            string   `json:"id"`
+	SessionID     string   `json:"session_id"`
+	Position      int      `json:"position"`
+	Content       string   `json:"content"`
+	AttachmentIDs []string `json:"attachment_ids"`
+	Skills        []string `json:"skills"`
+	References    []struct {
+		Kind   string `json:"kind"`
+		Target string `json:"target"`
+	} `json:"references"`
+	CreatedAt string `json:"created_at"`
+}
+
+// sessionQueueDDL is the queue table. The Flick schema
+// (Storage.Schema) carries the identical statement; it is also executed
+// here so Go-side queue users (tests, drain helpers) never race startup
+// ordering. IF NOT EXISTS keeps both paths idempotent.
+const sessionQueueDDL = `CREATE TABLE IF NOT EXISTS session_queue (
+	id TEXT PRIMARY KEY,
+	session_id TEXT NOT NULL,
+	position INTEGER NOT NULL DEFAULT 0,
+	content TEXT NOT NULL DEFAULT '',
+	attachment_ids_json TEXT NOT NULL DEFAULT '[]',
+	skills_json TEXT NOT NULL DEFAULT '[]',
+	references_json TEXT NOT NULL DEFAULT '[]',
+	created_at TEXT NOT NULL,
+	FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+)`
+
+const sessionQueueIndexDDL = `CREATE INDEX IF NOT EXISTS idx_session_queue_session ON session_queue(session_id, position, created_at)`
+
 type cronRecord struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
@@ -380,7 +416,190 @@ func newSQLiteStore(dbPath string) (*sqliteStore, error) {
 	}
 	db.SetMaxOpenConns(1)
 	_ = os.Chmod(dbPath, 0o600)
-	return &sqliteStore{db: db, masterKey: masterKey}, nil
+	store := &sqliteStore{db: db, masterKey: masterKey}
+	if err := store.ensureSessionQueueSchema(); err != nil {
+		return nil, err
+	}
+	return store, nil
+}
+
+// ensureSessionQueueSchema creates the queue table/index if missing. A
+// foreign key to a not-yet-created sessions table is legal in SQLite, so
+// this is safe before Flick's schema migration runs.
+func (s *sqliteStore) ensureSessionQueueSchema() error {
+	if _, err := s.db.Exec(sessionQueueDDL); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(sessionQueueIndexDDL)
+	return err
+}
+
+func decodeQueueStringList(raw string) []string {
+	out := []string{}
+	_ = json.Unmarshal([]byte(strings.TrimSpace(raw)), &out)
+	if out == nil {
+		return []string{}
+	}
+	return out
+}
+
+func encodeQueueStringList(values []string) string {
+	if values == nil {
+		values = []string{}
+	}
+	b, err := json.Marshal(values)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+type sessionQueueRef struct {
+	Kind   string `json:"kind"`
+	Target string `json:"target"`
+}
+
+const sessionQueueColumns = "id, session_id, position, content, attachment_ids_json, skills_json, references_json, created_at"
+
+func scanSessionQueueRow(scan func(dest ...any) error) (sessionQueueRecord, error) {
+	var rec sessionQueueRecord
+	var attachmentsJSON, skillsJSON, refsJSON string
+	err := scan(&rec.ID, &rec.SessionID, &rec.Position, &rec.Content,
+		&attachmentsJSON, &skillsJSON, &refsJSON, &rec.CreatedAt)
+	if err != nil {
+		return rec, err
+	}
+	rec.AttachmentIDs = decodeQueueStringList(attachmentsJSON)
+	rec.Skills = decodeQueueStringList(skillsJSON)
+	var refs []sessionQueueRef
+	_ = json.Unmarshal([]byte(strings.TrimSpace(refsJSON)), &refs)
+	rec.References = []struct {
+		Kind   string `json:"kind"`
+		Target string `json:"target"`
+	}{}
+	for _, ref := range refs {
+		rec.References = append(rec.References, struct {
+			Kind   string `json:"kind"`
+			Target string `json:"target"`
+		}{Kind: ref.Kind, Target: ref.Target})
+	}
+	return rec, nil
+}
+
+func encodeQueueReferences(refs []struct {
+	Kind   string `json:"kind"`
+	Target string `json:"target"`
+}) string {
+	out := make([]sessionQueueRef, 0, len(refs))
+	for _, ref := range refs {
+		out = append(out, sessionQueueRef{Kind: ref.Kind, Target: ref.Target})
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+// listSessionQueueItems returns one session's queued sends in drain order.
+func (s *sqliteStore) listSessionQueueItems(sessionID string) ([]sessionQueueRecord, error) {
+	if err := s.ensureSessionQueueSchema(); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(
+		"SELECT "+sessionQueueColumns+" FROM session_queue WHERE session_id = ? ORDER BY position ASC, created_at ASC, rowid ASC",
+		sessionID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []sessionQueueRecord{}
+	for rows.Next() {
+		rec, err := scanSessionQueueRow(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// enqueueSessionQueueItem appends one item at the tail position (unless the
+// caller pinned one) and returns the stored row.
+func (s *sqliteStore) enqueueSessionQueueItem(rec sessionQueueRecord) (sessionQueueRecord, error) {
+	if err := s.ensureSessionQueueSchema(); err != nil {
+		return rec, err
+	}
+	if rec.ID == "" {
+		rec.ID = newID("queue")
+	}
+	if rec.CreatedAt == "" {
+		rec.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	if rec.Position == 0 {
+		var next int
+		err := s.db.QueryRow(
+			"SELECT COALESCE(MAX(position), 0) + 1 FROM session_queue WHERE session_id = ?", rec.SessionID,
+		).Scan(&next)
+		if err != nil {
+			return rec, err
+		}
+		rec.Position = next
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO session_queue(id, session_id, position, content, attachment_ids_json, skills_json, references_json, created_at)
+		 VALUES(?,?,?,?,?,?,?,?)`,
+		rec.ID, rec.SessionID, rec.Position, rec.Content,
+		encodeQueueStringList(rec.AttachmentIDs), encodeQueueStringList(rec.Skills),
+		encodeQueueReferences(rec.References), rec.CreatedAt,
+	)
+	if err != nil {
+		return rec, err
+	}
+	return scanSessionQueueRow(func(dest ...any) error {
+		return s.db.QueryRow("SELECT "+sessionQueueColumns+" FROM session_queue WHERE id = ?", rec.ID).Scan(dest...)
+	})
+}
+
+// deleteSessionQueueItem removes one item; the bool reports affected rows.
+func (s *sqliteStore) deleteSessionQueueItem(sessionID, id string) (bool, error) {
+	if err := s.ensureSessionQueueSchema(); err != nil {
+		return false, err
+	}
+	res, err := s.db.Exec("DELETE FROM session_queue WHERE session_id = ? AND id = ?", sessionID, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// takeFirstSessionQueueItem atomically removes and returns the head item.
+func (s *sqliteStore) takeFirstSessionQueueItem(sessionID string) (sessionQueueRecord, bool, error) {
+	if err := s.ensureSessionQueueSchema(); err != nil {
+		return sessionQueueRecord{}, false, err
+	}
+	items, err := s.listSessionQueueItems(sessionID)
+	if err != nil || len(items) == 0 {
+		return sessionQueueRecord{}, false, err
+	}
+	head := items[0]
+	deleted, err := s.deleteSessionQueueItem(sessionID, head.ID)
+	if err != nil || !deleted {
+		return sessionQueueRecord{}, false, err
+	}
+	return head, true, nil
+}
+
+// clearSessionQueue drops every queued item of a session (session deletion
+// also relies on ON DELETE CASCADE; this is the explicit counterpart).
+func (s *sqliteStore) clearSessionQueue(sessionID string) error {
+	if err := s.ensureSessionQueueSchema(); err != nil {
+		return err
+	}
+	_, err := s.db.Exec("DELETE FROM session_queue WHERE session_id = ?", sessionID)
+	return err
 }
 
 func (s *sqliteStore) getSessionACPID(sessionID string) string {

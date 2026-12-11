@@ -30,6 +30,7 @@ import Cathedral.Core.Api.SessionBtw as SessionBtwApi
 import Cathedral.Core.Api.SessionBranches as SessionBranchesApi
 import Cathedral.Core.Api.SessionContext as SessionContextApi
 import Cathedral.Core.Api.SessionFork as SessionForkApi
+import Cathedral.Core.Api.SessionQueue as SessionQueueApi
 import Cathedral.Core.Api.SessionTurn as TurnApi
 import Cathedral.Core.Api.Sessions as SessionsApi
 import Cathedral.Core.Api.Settings as SettingsApi
@@ -77,6 +78,14 @@ let handle_http daemon request =
   | ["", "api", "sessions", session_id, "btw"] -> SessionBtwApi.handle daemon request session_id
   | ["", "api", "sessions", session_id, "btw", "cancel"] ->
     SessionBtwApi.handle_cancel daemon request session_id
+  | ["", "api", "sessions", session_id, "queue"] ->
+    SessionQueueApi.handle_collection daemon request session_id
+  | ["", "api", "sessions", session_id, "queue", item_id] ->
+    SessionQueueApi.handle_item daemon request session_id item_id
+  | ["", "api", "sessions", session_id, "queue", item_id, "promote"] ->
+    SessionQueueApi.handle_promote daemon request session_id item_id
+  | ["", "api", "sessions", session_id, "steer"] ->
+    TurnApi.handle_steer daemon request session_id
   | ["", "api", "sessions", session_id, action] -> sessions_action daemon request session_id action
   | segments -> route_non_session daemon request segments
 

@@ -5,7 +5,7 @@ import test from 'node:test';
 // The composables use bundler-style extensionless imports; register a resolve
 // hook before importing them so plain `node --test` can load the sources.
 register('./ts-extension-hooks.mjs', import.meta.url);
-const { useSessions, shouldSubmitOnEnter, COMPOSER_DRAFT_STORAGE_PREFIX } =
+const { useSessions, shouldSubmitOnEnter, isSteerShortcut, COMPOSER_DRAFT_STORAGE_PREFIX } =
   await import('../src/composables/useSessions.ts');
 type Sessions = ReturnType<typeof useSessions>;
 
@@ -79,22 +79,128 @@ interface SentBody {
   content: string;
   attachment_ids?: string[];
   skills?: string[];
-  references?: Array<{ kind: string; target: string }>;
+  references?: Array<{ kind?: string; ref_kind?: string; target: string }>;
+}
+
+interface FakeQueueItem {
+  id: string;
+  session_id: string;
+  position: number;
+  content: string;
+  attachment_ids: string[];
+  skills: string[];
+  references: Array<{ ref_kind: string; target: string }>;
+  created_at: string;
+}
+
+/**
+ * An in-memory stand-in for the daemon's persistent queue + steer routes.
+ * Queue items are stored exactly like the server stores them (references
+ * with the `ref_kind` spelling) and shared across `useSessions` instances,
+ * which is what makes the reload test meaningful.
+ */
+class FakeQueueServer {
+  items: FakeQueueItem[] = [];
+  posted: SentBody[] = [];
+  promoted: string[] = [];
+  steered: SentBody[] = [];
+  deleted: string[] = [];
+  patched: string[] = [];
+  private seq = 0;
+  private uploads = 0;
+
+  itemForWire(item: FakeQueueItem) {
+    return { ...item, references: item.references.map((ref) => ({ ...ref })) };
+  }
+
+  handle(url: string, init?: RequestInit): unknown | null {
+    const method = init?.method || 'GET';
+    const body = (() => {
+      try {
+        return JSON.parse(String(init?.body || '{}')) as SentBody;
+      } catch {
+        return {} as SentBody;
+      }
+    })();
+    const queueMatch = url.match(/\/queue(?:\/([^/?]+))?(?:\/promote)?(?:\?|$)/);
+    if (url.includes('/attachments') && method === 'POST') {
+      this.uploads += 1;
+      return { id: 'att_uploaded_' + this.uploads, name: 'upload', mime: 'text/plain', size: 1 };
+    }
+    if (url.includes('/queue/') && url.endsWith('/promote') && method === 'POST') {
+      const id = queueMatch?.[1];
+      if (!id) return null;
+      this.items = this.items.filter((item) => item.id !== id);
+      this.promoted.push(id);
+      return { session_id: 'ses_1', status: 'steering', assistant_id: 'msg_asst_current' };
+    }
+    if (url.includes('/queue/') && method === 'PATCH') {
+      const id = queueMatch?.[1];
+      const item = this.items.find((entry) => entry.id === id);
+      if (!item || !id) return null;
+      if (body.content !== undefined) item.content = body.content;
+      if (body.attachment_ids) item.attachment_ids = [...body.attachment_ids];
+      if (body.skills) item.skills = [...body.skills];
+      if (body.references) {
+        item.references = body.references.map((ref) => ({
+          ref_kind: ref.kind || ref.ref_kind || 'file',
+          target: ref.target,
+        }));
+      }
+      this.patched.push(id);
+      return { item: this.itemForWire(item) };
+    }
+    if (url.includes('/queue/') && method === 'DELETE') {
+      const id = queueMatch?.[1];
+      if (!id) return null;
+      this.items = this.items.filter((item) => item.id !== id);
+      this.deleted.push(id);
+      return { deleted: id };
+    }
+    if (url.includes('/queue') && method === 'POST') {
+      this.posted.push(body);
+      this.seq += 1;
+      const item: FakeQueueItem = {
+        id: 'queue_' + this.seq,
+        session_id: 'ses_1',
+        position: this.seq,
+        content: body.content,
+        attachment_ids: [...(body.attachment_ids || [])],
+        skills: [...(body.skills || [])],
+        references: (body.references || []).map((ref) => ({
+          ref_kind: ref.kind || ref.ref_kind || 'file',
+          target: ref.target,
+        })),
+        created_at: '2026-01-01T00:00:00Z',
+      };
+      this.items.push(item);
+      return { item: this.itemForWire(item) };
+    }
+    if (url.includes('/queue') && method === 'GET') {
+      return { session_id: 'ses_1', items: this.items.map((item) => this.itemForWire(item)) };
+    }
+    if (url.includes('/steer') && method === 'POST') {
+      this.steered.push(body);
+      return { session_id: 'ses_1', status: 'steering', assistant_id: 'msg_asst_current' };
+    }
+    void queueMatch;
+    return null;
+  }
 }
 
 function installFetch(sent: SentBody[], detach = true) {
+  const server = new FakeQueueServer();
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
     const href = String(url);
-    const respond = (payload: unknown) =>
+    const respond = (payload: unknown, status = 200) =>
       ({
-        ok: true,
-        status: 200,
+        ok: status >= 200 && status < 300,
+        status,
         json: async () => payload,
         text: async () => JSON.stringify(payload),
       }) as Response;
-    if (href.includes('/attachments')) {
-      return respond({ id: 'att_uploaded_1', name: 'upload', mime: 'text/plain', size: 1 });
-    }
+    const queued = server.handle(href, init);
+    if (queued !== null) return respond(queued);
     if (href.includes('/messages') && init?.method === 'POST') {
       const body = JSON.parse(String(init.body || '{}')) as SentBody;
       sent.push(body);
@@ -134,9 +240,13 @@ function installFetch(sent: SentBody[], detach = true) {
         },
       });
     }
+    if (href.includes('/messages') && href.includes('GET') === false && !init?.method) {
+      return respond({ messages: [] });
+    }
     if (href.includes('/messages')) return respond({ messages: [] });
     return respond({});
   }) as typeof fetch;
+  return server;
 }
 
 async function waitFor(predicate: () => boolean, label: string) {
@@ -167,8 +277,21 @@ test('Enter submits only outside IME composition and without Shift', () => {
   assert.equal(shouldSubmitOnEnter({ key: 'a' }), false);
 });
 
-test('multi-item queue keeps every item with its text, payloads, attachments and skills', () => {
+test('Cmd/Ctrl+Enter is the steer shortcut, plain Enter is not', () => {
+  assert.equal(isSteerShortcut({ key: 'Enter', metaKey: true }), true);
+  assert.equal(isSteerShortcut({ key: 'Enter', ctrlKey: true }), true);
+  assert.equal(isSteerShortcut({ key: 'Enter', ctrlKey: true, shiftKey: true }), true);
+  assert.equal(isSteerShortcut({ key: 'Enter' }), false);
+  assert.equal(isSteerShortcut({ key: 'Enter', shiftKey: true }), false);
+  assert.equal(isSteerShortcut({ key: 'Enter', metaKey: true, isComposing: true }), false);
+  assert.equal(isSteerShortcut({ key: 'Enter', metaKey: true, keyCode: 229 }), false);
+  assert.equal(isSteerShortcut({ key: 'a', metaKey: true }), false);
+});
+
+test('multi-item queue keeps every item on the server with its text, payloads, attachments and skills', async () => {
   const storage = installGlobals();
+  const sent: SentBody[] = [];
+  const server = installFetch(sent);
   const sessions = makeSessions();
   seedSession(sessions);
   try {
@@ -185,37 +308,49 @@ test('multi-item queue keeps every item with its text, payloads, attachments and
         size: 1,
         width: 10,
         height: 10,
+        // Pre-uploaded: the node test env has no image decoding for prepareUpload.
+        attachmentId: 'att_img_preset',
       } as never,
     ]);
-    const first = sessions.enqueueCurrentSend('ses_1', 'first @file.txt', [
+    const ok = await sessions.enqueueCurrentSend('ses_1', 'first @file.txt', [
       { kind: 'file', target: 'file.txt' } as never,
     ]);
+    assert.equal(ok, true);
 
-    // The composer is cleared for the next message; the queued item is intact.
+    // The composer is cleared for the next message; the server item carries
+    // uploaded attachment ids, skills and references.
     assert.equal(sessions.drafts.value['ses_1'], '');
     assert.deepEqual(sessions.textDrafts.value['ses_1'], []);
     assert.deepEqual(sessions.skillDrafts.value['ses_1'], []);
     assert.deepEqual(sessions.imageDrafts.value['ses_1'], []);
-    assert.equal(first.text, 'first @file.txt');
-    assert.deepEqual(first.payloads, [{ kind: 'file', target: 'file.txt' }]);
-    assert.equal(first.texts[0]?.content, 'pasted body');
-    assert.deepEqual(first.skills, ['review']);
-    assert.equal(first.images[0]?.name, 'shot.png');
+    assert.equal(server.posted.length, 1);
+    assert.equal(server.posted[0]?.content, 'first @file.txt');
+    assert.deepEqual(server.posted[0]?.skills, ['review']);
+    assert.deepEqual(server.posted[0]?.references, [{ kind: 'file', target: 'file.txt' }]);
+    assert.equal(server.posted[0]?.attachment_ids?.length, 2, 'text + image uploads precede the queue POST');
+    const first = sessions.queuedBySession.value['ses_1']?.[0];
+    assert.equal(first?.text, 'first @file.txt');
+    assert.deepEqual(first?.payloads, [{ kind: 'file', target: 'file.txt' }]);
+    assert.equal(first?.texts[0]?.content, 'pasted body');
+    assert.deepEqual(first?.skills, ['review']);
+    assert.equal(first?.images[0]?.name, 'shot.png');
 
     sessions.updateDraft('ses_1', 'second');
     sessions.setSkillDrafts('ses_1', ['ship']);
-    const second = sessions.enqueueCurrentSend('ses_1', 'second');
+    assert.equal(await sessions.enqueueCurrentSend('ses_1', 'second'), true);
+    await waitFor(() => (sessions.queuedBySession.value['ses_1'] || []).length === 2, 'second item mirrored');
 
     const queue = sessions.queuedBySession.value['ses_1'] || [];
     assert.equal(queue.length, 2, 'second submit must not overwrite the first');
     assert.deepEqual(
       queue.map((item) => item.id),
-      [first.id, second.id],
+      [first?.id, queue[1]?.id],
     );
     assert.equal(queue[0]?.text, 'first @file.txt');
     assert.deepEqual(queue[0]?.skills, ['review']);
     assert.equal(queue[1]?.text, 'second');
     assert.deepEqual(queue[1]?.skills, ['ship']);
+    assert.equal(sent.length, 0, 'queueing never starts a turn by itself');
   } finally {
     sessions.dispose();
     globalThis.fetch = originalFetch;
@@ -223,27 +358,29 @@ test('multi-item queue keeps every item with its text, payloads, attachments and
   }
 });
 
-test('attachment-only messages can be queued and are sent with their attachments', async () => {
+test('attachment-only messages can be queued and promoted to a steer', async () => {
   const storage = installGlobals();
   const sent: SentBody[] = [];
-  installFetch(sent);
+  const server = installFetch(sent);
   const sessions = makeSessions();
   seedSession(sessions);
   try {
     sessions.setTextDrafts('ses_1', [textDraft() as never]);
     sessions.setSkillDrafts('ses_1', ['review']);
-    const item = sessions.enqueueCurrentSend('ses_1', '');
-    assert.equal(item.text, '');
-    assert.equal(sessions.queuedBySession.value['ses_1']?.length, 1);
+    assert.equal(await sessions.enqueueCurrentSend('ses_1', ''), true);
+    const item = sessions.queuedBySession.value['ses_1']?.[0];
+    assert.equal(item?.text, '');
+    assert.equal(server.items.length, 1);
+    assert.deepEqual(server.items[0]?.attachment_ids, ['att_uploaded_1']);
+    assert.deepEqual(server.items[0]?.skills, ['review']);
 
-    // Draining an attachment-only item uploads its text draft and sends by id.
-    const ok = await sessions.sendQueuedNow('ses_1', item.id);
+    // Promote hits the server promote route instead of sending locally.
+    const ok = await sessions.sendQueuedNow('ses_1', item!.id);
     assert.equal(ok, true);
-    assert.equal(sent.length, 1);
-    assert.equal(sent[0]?.content, '');
-    assert.deepEqual(sent[0]?.attachment_ids, ['att_uploaded_1']);
-    assert.deepEqual(sent[0]?.skills, ['review']);
-    assert.equal(sessions.queuedBySession.value['ses_1'], undefined);
+    assert.deepEqual(server.promoted, [item!.id]);
+    assert.equal(server.items.length, 0);
+    assert.equal(sent.length, 0, 'promote is a steer, not a client-side send');
+    await waitFor(() => sessions.queuedBySession.value['ses_1'] === undefined, 'queue mirror cleared');
   } finally {
     sessions.dispose();
     globalThis.fetch = originalFetch;
@@ -251,20 +388,26 @@ test('attachment-only messages can be queued and are sent with their attachments
   }
 });
 
-test('editing a queued item restores text, text attachments and skills into the composer', () => {
+test('editing a queued item restores drafts and deletes the server item', async () => {
   const storage = installGlobals();
+  const sent: SentBody[] = [];
+  const server = installFetch(sent);
   const sessions = makeSessions();
   seedSession(sessions);
   try {
     sessions.setTextDrafts('ses_1', [textDraft() as never]);
     sessions.setSkillDrafts('ses_1', ['review']);
-    const item = sessions.enqueueCurrentSend('ses_1', 'queued words');
-    const restored = sessions.editQueuedSend('ses_1', item.id);
-    assert.equal(restored?.id, item.id);
+    assert.equal(await sessions.enqueueCurrentSend('ses_1', 'queued words'), true);
+    const item = sessions.queuedBySession.value['ses_1']?.[0];
+    assert.ok(item);
+    const restored = sessions.editQueuedSend('ses_1', item!.id);
+    assert.equal(restored?.id, item!.id);
     assert.equal(sessions.queuedBySession.value['ses_1'], undefined);
     assert.equal(sessions.drafts.value['ses_1'], 'queued words');
     assert.equal(sessions.textDrafts.value['ses_1']?.[0]?.content, 'pasted body');
     assert.deepEqual(sessions.skillDrafts.value['ses_1'], ['review']);
+    await waitFor(() => server.items.length === 0, 'server item deleted on edit');
+    assert.deepEqual(server.deleted, [item!.id]);
   } finally {
     sessions.dispose();
     globalThis.fetch = originalFetch;
@@ -272,16 +415,43 @@ test('editing a queued item restores text, text attachments and skills into the 
   }
 });
 
-test('queued items drain sequentially, one per finished turn', async () => {
+test('queued items can be patched and removed on the server', async () => {
   const storage = installGlobals();
   const sent: SentBody[] = [];
-  installFetch(sent, true);
+  const server = installFetch(sent);
   const sessions = makeSessions();
   seedSession(sessions);
   try {
-    sessions.enqueueQueuedSend('ses_1', { text: 'one', payloads: [], images: [], texts: [], skills: [] });
-    sessions.enqueueQueuedSend('ses_1', { text: 'two', payloads: [], images: [], texts: [], skills: [] });
+    assert.equal(
+      await sessions.enqueueQueuedSend('ses_1', { text: 'one', payloads: [], images: [], texts: [], skills: [] }) !== null,
+      true,
+    );
+    const item = sessions.queuedBySession.value['ses_1']?.[0];
+    assert.ok(item);
+    assert.equal(await sessions.updateQueuedSend('ses_1', item!.id, { text: 'one (edited)' }), true);
+    await waitFor(() => server.items[0]?.content === 'one (edited)', 'patch reached the server');
+    assert.deepEqual(server.patched, [item!.id]);
 
+    assert.equal(await sessions.removeQueuedSend('ses_1', item!.id), true);
+    await waitFor(() => server.items.length === 0, 'delete reached the server');
+    assert.deepEqual(server.deleted, [item!.id]);
+  } finally {
+    sessions.dispose();
+    globalThis.fetch = originalFetch;
+    storage.clear();
+  }
+});
+
+test('steerCurrentSend posts /steer with uploads and clears the composer', async () => {
+  const storage = installGlobals();
+  const sent: SentBody[] = [];
+  const server = installFetch(sent);
+  const sessions = makeSessions();
+  seedSession(sessions);
+  try {
+    sessions.updateDraft('ses_1', 'steer now');
+    sessions.setTextDrafts('ses_1', [textDraft() as never]);
+    sessions.setSkillDrafts('ses_1', ['review']);
     sessions.setStream('ses_1', {
       active: true,
       model: 'fake-default',
@@ -290,20 +460,17 @@ test('queued items drain sequentially, one per finished turn', async () => {
       tools: [],
       parts: [],
     });
-    // A real turn streams for seconds; let the watcher observe the active
-    // state before it finishes (back-to-back sets in one tick coalesce).
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    sessions.setStream('ses_1', { active: false, model: '', thinking: '', content: '', tools: [], parts: [] });
-    await waitFor(() => sent.length === 1, 'first queued item sent');
-    assert.equal(sent[0]?.content, 'one');
-    // The detached turn is streaming again, so the second item must wait.
-    assert.equal(sessions.streamingBySession.value['ses_1']?.active, true);
-    assert.equal(sessions.queuedBySession.value['ses_1']?.length, 1);
-
-    sessions.setStream('ses_1', { active: false, model: '', thinking: '', content: '', tools: [], parts: [] });
-    await waitFor(() => sent.length === 2, 'second queued item sent');
-    assert.equal(sent[1]?.content, 'two');
-    assert.equal(sessions.queuedBySession.value['ses_1'], undefined);
+    const ok = await sessions.steerCurrentSend('ses_1', 'steer now', [{ kind: 'file', target: 'a.txt' } as never]);
+    assert.equal(ok, true);
+    assert.equal(server.steered.length, 1);
+    assert.equal(server.steered[0]?.content, 'steer now');
+    assert.deepEqual(server.steered[0]?.attachment_ids, ['att_uploaded_1']);
+    assert.deepEqual(server.steered[0]?.skills, ['review']);
+    assert.deepEqual(server.steered[0]?.references, [{ kind: 'file', target: 'a.txt' }]);
+    assert.equal(server.items.length, 0, 'a steer never enqueues');
+    assert.equal(sessions.drafts.value['ses_1'], '');
+    assert.deepEqual(sessions.textDrafts.value['ses_1'], []);
+    assert.equal(sessions.streamingBySession.value['ses_1']?.active, true, 'the stream keeps running into the steer');
   } finally {
     sessions.dispose();
     globalThis.fetch = originalFetch;
@@ -311,21 +478,73 @@ test('queued items drain sequentially, one per finished turn', async () => {
   }
 });
 
-test('drafts, skills, text attachments and the queue survive a reload via localStorage', () => {
+test('queue_updated pushes apply directly and refetch when they carry no items', async () => {
   const storage = installGlobals();
+  const sent: SentBody[] = [];
+  const server = installFetch(sent);
+  const sessions = makeSessions();
+  seedSession(sessions);
+  try {
+    sessions.applyQueueUpdated('ses_1', [
+      {
+        id: 'queue_9',
+        session_id: 'ses_1',
+        position: 1,
+        content: 'from another client',
+        attachment_ids: ['att_9'],
+        skills: ['ship'],
+        references: [{ ref_kind: 'file', target: 'b.txt' }],
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ]);
+    const pushed = sessions.queuedBySession.value['ses_1']?.[0];
+    assert.equal(pushed?.text, 'from another client');
+    assert.deepEqual(pushed?.payloads, [{ kind: 'file', target: 'b.txt' }]);
+    assert.deepEqual(pushed?.attachmentIds, ['att_9']);
+    assert.deepEqual(pushed?.skills, ['ship']);
+
+    // A bare notification refetches the authoritative server list.
+    server.items = [
+      {
+        id: 'queue_10',
+        session_id: 'ses_1',
+        position: 1,
+        content: 'server truth',
+        attachment_ids: [],
+        skills: [],
+        references: [],
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ];
+    sessions.applyQueueUpdated('ses_1');
+    await waitFor(() => sessions.queuedBySession.value['ses_1']?.[0]?.text === 'server truth', 'queue refetched');
+  } finally {
+    sessions.dispose();
+    globalThis.fetch = originalFetch;
+    storage.clear();
+  }
+});
+
+test('drafts stay in localStorage while the queue survives a reload on the server', async () => {
+  const storage = installGlobals();
+  const sent: SentBody[] = [];
+  installFetch(sent);
   const first = makeSessions();
   seedSession(first);
   first.updateDraft('ses_1', 'draft that survives');
   first.setTextDrafts('ses_1', [textDraft() as never]);
   first.setSkillDrafts('ses_1', ['review']);
-  first.enqueueQueuedSend('ses_1', {
+  const queued = await first.enqueueQueuedSend('ses_1', {
     text: 'queued @a.txt',
     payloads: [{ kind: 'file', target: 'a.txt' } as never],
     images: [],
     texts: [textDraft({ key: 'txt_q', content: 'queued body' }) as never],
     skills: ['ship'],
   });
+  assert.ok(queued);
   first.flushPersistedDrafts('ses_1');
+  const persistedRaw = storage.getItem(COMPOSER_DRAFT_STORAGE_PREFIX + 'ses_1') || '';
+  assert.ok(!persistedRaw.includes('queued @a.txt'), 'the queue is not written to localStorage anymore');
   first.dispose();
 
   const restored = makeSessions();
@@ -333,12 +552,14 @@ test('drafts, skills, text attachments and the queue survive a reload via localS
     assert.equal(restored.drafts.value['ses_1'], 'draft that survives');
     assert.equal(restored.textDrafts.value['ses_1']?.[0]?.content, 'pasted body');
     assert.deepEqual(restored.skillDrafts.value['ses_1'], ['review']);
+    assert.equal(restored.queuedBySession.value['ses_1'], undefined, 'queue loads from the server, not storage');
+    await restored.refreshQueue('ses_1');
     const queue = restored.queuedBySession.value['ses_1'] || [];
     assert.equal(queue.length, 1);
     assert.equal(queue[0]?.text, 'queued @a.txt');
     assert.deepEqual(queue[0]?.payloads, [{ kind: 'file', target: 'a.txt' }]);
-    assert.equal(queue[0]?.texts[0]?.content, 'queued body');
     assert.deepEqual(queue[0]?.skills, ['ship']);
+    assert.equal(queue[0]?.attachmentIds?.length, 1, 'the uploaded attachment id survives the reload');
   } finally {
     restored.dispose();
     storage.clear();
@@ -366,7 +587,7 @@ test('persisted drafts are cleaned up on send and on session delete', async () =
     );
 
     sessions.updateDraft('ses_1', 'delete me');
-    sessions.enqueueQueuedSend('ses_1', { text: 'gone', payloads: [], images: [], texts: [], skills: [] });
+    await sessions.enqueueQueuedSend('ses_1', { text: 'gone', payloads: [], images: [], texts: [], skills: [] });
     sessions.flushPersistedDrafts('ses_1');
     sessions.dropSessionData('ses_1');
     assert.equal(storage.getItem(COMPOSER_DRAFT_STORAGE_PREFIX + 'ses_1'), null);

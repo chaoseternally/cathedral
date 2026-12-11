@@ -469,6 +469,37 @@ foreign effect turn_cancelled from "./ffi_agent.go" "ffiTurnCancelled"
 turn_steered : Daemon -> String ->{} Bool
 foreign effect turn_steered from "./ffi_agent.go" "ffiTurnSteered"
 
+/// Records one steer payload for the session's active turn; `mode` picks the
+/// cancellation policy (0 never, 1 always, 2 only while no Go tool runs).
+/// The payload JSON is `{content, attachment_ids, skills, references}` with
+/// references as `{kind, target}`. Returns whether a turn was active.
+queue_steer : Daemon -> String -> String -> Int ->{} Bool
+foreign effect queue_steer from "./ffi_queue.go" "ffiQueueSteer"
+
+/// Pops the session's pending steer payload as JSON, or None. The drain in
+/// SessionTurn takes it after the steered turn finalizes and launches the
+/// payload as the next turn.
+take_steer : Daemon -> String ->{} Option String
+foreign effect take_steer from "./ffi_queue.go" "ffiTakeSteer"
+
+/// True while a steer payload waits for the session's active turn; the
+/// agent loop polls this between steps to stop softly.
+turn_steer_pending : Daemon -> String ->{} Bool
+foreign effect turn_steer_pending from "./ffi_queue.go" "ffiTurnSteerPending"
+
+/// True while any turn is registered for the session.
+turn_active : Daemon -> String ->{} Bool
+foreign effect turn_active from "./ffi_queue.go" "ffiTurnActive"
+
+/// The assistant message id of the session's active turn, or None.
+active_turn_id : Daemon -> String ->{} Option String
+foreign effect active_turn_id from "./ffi_queue.go" "ffiActiveTurnID"
+
+/// Broadcasts `queue_updated` with the session's queue items as a JSON
+/// array built by the storage layer (same shape as the HTTP response).
+broadcast_queue_updated : Daemon -> String -> String ->{} Unit
+foreign effect broadcast_queue_updated from "./ffi_queue.go" "ffiBroadcastQueueUpdated"
+
 /// Runs the turn callback (session id, assistant id) as a child of the
 /// daemon-lived server scope instead of the calling request fiber, so a
 /// cancelled HTTP request can never interrupt the turn; the supervisor
@@ -477,6 +508,13 @@ foreign effect turn_steered from "./ffi_agent.go" "ffiTurnSteered"
 spawn_detached_turn :
   (forall r. Daemon -> String -> String -> (String -> String ->{r} Unit) ->{r} Bool)
 foreign effect spawn_detached_turn from "./ffi_agent.go" "ffiSpawnDetachedTurn"
+
+/// Registers the Flick post-turn drain callback (session id, assistant id):
+/// the detached-turn supervisor runs it after a turn settles, so a pending
+/// steer or the head of the persistent queue launches its own turn from the
+/// daemon even with no client attached.
+register_turn_drain : (forall r. Daemon -> (String -> String ->{r} Unit) ->{r} Unit)
+foreign effect register_turn_drain from "./ffi_agent.go" "ffiRegisterTurnDrain"
 
 /// Waits up to the given milliseconds for the turn producing the assistant
 /// message to end; the caller loops on it.

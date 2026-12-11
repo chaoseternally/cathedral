@@ -1,0 +1,53 @@
+module SessionQueueTest
+
+import Cathedral.Core.Storage.SessionQueue as QueueStore
+import Test exposing (expect, to)
+
+suite "Cathedral.Core.Storage.SessionQueue" {
+  test "id lists round-trip through their JSON column form" {
+    expect (QueueStore.decode_ids (QueueStore.encode_ids ["att_1", "att_2"]))
+      |> to.equal ["att_1", "att_2"]
+  }
+
+  test "an empty id list encodes as [] and malformed JSON decodes empty" {
+    expect (QueueStore.encode_ids []) |> to.equal "[]"
+    expect (QueueStore.decode_ids "not json") |> to.equal []
+    expect (QueueStore.decode_ids "") |> to.equal []
+  }
+
+  test "references keep the kind/target wire spelling on disk" {
+    let refs = [
+      ({ ref_kind = "file"; target = "a.txt" }),
+      ({ ref_kind = "session"; target = "ses_9" }),
+    ]
+    expect (QueueStore.encode_refs refs)
+    |> to.equal
+      "[{\"kind\":\"file\",\"target\":\"a.txt\"},{\"kind\":\"session\",\"target\":\"ses_9\"}]"
+    expect (QueueStore.decode_refs (QueueStore.encode_refs refs)) |> to.equal refs
+  }
+
+  test "malformed references JSON decodes to no references" {
+    expect (QueueStore.decode_refs "{}") |> to.equal []
+    expect (QueueStore.decode_refs "") |> to.equal []
+  }
+
+  test "a queue row decodes every column into the item shape" {
+    let row = [
+      Some "queue_1",
+      Some "ses_1",
+      Some "3",
+      Some "hello",
+      Some "[\"att_1\"]",
+      Some "[\"review\"]",
+      Some "[{\"kind\":\"file\",\"target\":\"a.txt\"}]",
+      Some "2026-01-01T00:00:00Z",
+    ]
+    let item = QueueStore.item_of row
+    expect item.id |> to.equal "queue_1"
+    expect item.position |> to.equal 3
+    expect item.content |> to.equal "hello"
+    expect item.attachment_ids |> to.equal ["att_1"]
+    expect item.skills |> to.equal ["review"]
+    expect item.references |> to.equal [({ ref_kind = "file"; target = "a.txt" })]
+  }
+}

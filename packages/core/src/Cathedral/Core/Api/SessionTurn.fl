@@ -1,9 +1,18 @@
 /// POST /api/sessions/:id/messages: the turn shell. Context preparation,
 /// compaction, the agent loop and persistence are Flick; Go provides transport.
-module Cathedral.Core.Api.SessionTurn exposing (handle, handle_regenerate)
+module Cathedral.Core.Api.SessionTurn exposing (
+  handle,
+  handle_regenerate,
+  handle_steer,
+  steer_payload,
+  launch_queued_first,
+  drain_after_turn,
+  SteerPayload,
+)
 
 import Crypto
 import Codec
+import Json
 import Host
 import Schema
 import Path
@@ -19,6 +28,7 @@ import Cathedral.Core.Context as Context
 import Cathedral.Core.ContextResolver as ContextResolver
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Storage.Messages as MessageStore
+import Cathedral.Core.Storage.SessionQueue as QueueStore
 import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.HooksRuntime as HookRuntime
@@ -55,6 +65,47 @@ type alias AcceptedBody = {
 
 type alias AbortedBody = { session_id : String; cancelled : Bool }
   deriving Schema
+
+/// The `202` answer of a steer against a running turn: the payload waits in
+/// the daemon's pending-steer slot and launches as its own turn the moment
+/// the steered turn finalizes (its partial reply, thinking and tool calls
+/// already persisted by then).
+type alias SteerBody = {
+  session_id : String
+  status : String
+  assistant_id : String
+} deriving Schema
+
+/// One steer payload in the shape the Go pending-steer slot stores:
+/// references keep the turn-request wire spelling (`kind`/`target`).
+type alias SteerPayload = {
+  content : String
+  attachment_ids : List String
+  skills : List String
+  references : List Contract.ContextRefInput
+} deriving Schema
+
+steer_ref_json : PureCodec Json Contract.ContextRefInput
+let steer_ref_json = codec Contract.ContextRefInput.schema {
+  ref_kind = field "kind" String.json
+  target = field "target" String.json
+}
+
+steer_payload_json : PureCodec Json SteerPayload
+let steer_payload_json =
+  ignore_extra_fields
+    (codec SteerPayload.schema {
+      content = on_missing (fun () -> "") (field "content" String.json)
+      attachment_ids = on_missing (fun () -> []) (field "attachment_ids" (Codec.list String.json))
+      skills = on_missing (fun () -> []) (field "skills" (Codec.list String.json))
+      references = on_missing (fun () -> []) (field "references" (Codec.list steer_ref_json))
+    })
+
+encode_steer : SteerPayload -> String
+let encode_steer payload =
+  match Codec.encode_result steer_payload_json payload with
+  | Ok json -> Json.stringify json
+  | Err _ -> ""
 
 type alias StartHookPayload = {
   session_id : String
@@ -618,6 +669,41 @@ let empty_acc = {
 to_llm_call : PluginSessionPorts.AgentLoopCall -> Ffi.LlmToolCall
 let to_llm_call call = { id = call.id; name = call.name; arguments = call.arguments }
 
+/// The ordered parts of a plugin-loop reply: thinking, the executed tool
+/// batch and the final text — the same shape the native loop persists, so a
+/// cancelled reply keeps every executed call visible alongside its text.
+plugin_preserved_parts :
+  PluginSessionPorts.AgentLoopResult -> List Ffi.ToolCallData -> List Ffi.MessagePart
+let plugin_preserved_parts result logs =
+  let thinking_parts =
+    if String.trim result.thinking == "" then
+      []
+    else
+      [({ part_type = "thinking"; text = result.thinking; tool_calls = [] })]
+  let tool_parts =
+    if List.is_empty logs then [] else [({ part_type = "tools"; text = ""; tool_calls = logs })]
+  let text_parts =
+    if String.trim result.content == "" then
+      []
+    else
+      [({ part_type = "text"; text = result.content; tool_calls = [] })]
+  List.append (List.append thinking_parts tool_parts) text_parts
+
+/// The empty-logs accumulator a plugin result starts from: its thinking and
+/// content are the step totals, executed calls append in `run_calls`.
+plugin_base_acc : PluginSessionPorts.AgentLoopResult -> AgentRun.Acc
+let plugin_base_acc result = {
+  thinking = result.thinking
+  content = result.content
+  logs = []
+  parts = []
+  input_tokens = result.input_tokens
+  output_tokens = result.output_tokens
+  ttft_ms = 0
+  duration_ms = 0
+  gen_output_tokens = result.output_tokens
+}
+
 plugin_loop :
   RunInput ->
   List Ffi.MessageData ->
@@ -652,35 +738,26 @@ let plugin_loop input history system_prompt =
       history = history
       max_steps = 0
     }
-    let base_acc = {
-      thinking = result.thinking
-      content = result.content
-      logs = []
-      parts = []
-      input_tokens = result.input_tokens
-      output_tokens = result.output_tokens
-      ttft_ms = 0
-      duration_ms = 0
-      gen_output_tokens = result.output_tokens
-    }
+    let base_acc = plugin_base_acc result
     let daemon_cancelled = Ffi.turn_cancelled daemon session_id
-    let calls =
-      if result.cancelled || daemon_cancelled then
-        ({ logs = []; cancelled = true })
-      else
-        AgentRun.run_calls run_input base_acc (List.map to_llm_call result.tool_calls)
+    // Never zero the accumulated work on cancellation: run_calls guards on
+    // the turn's cancellation itself (a cancelled turn stops before the
+    // first call), so calls executed before a cancel stay in `logs`, and
+    // thinking/content always ride along into the settled reply.
+    let calls = AgentRun.run_calls run_input base_acc (List.map to_llm_call result.tool_calls)
     let acc = {
       thinking = result.thinking
       content = result.content
       logs = calls.logs
-      parts = []
+      parts = plugin_preserved_parts result calls.logs
       input_tokens = result.input_tokens
       output_tokens = result.output_tokens
       ttft_ms = 0
       duration_ms = 0
       gen_output_tokens = result.output_tokens
     }
-    if result.cancelled || daemon_cancelled || calls.cancelled then
+    let steer_pending = Ffi.turn_steer_pending daemon session_id
+    if result.cancelled || daemon_cancelled || calls.cancelled || steer_pending then
       ({ outcome = AgentRun.Cancelled acc })
     else
       ({ outcome = AgentRun.Completed acc })
@@ -813,6 +890,88 @@ let final_turn_response env user assistant_id =
           cancelled = assistant.status == "cancelled"
         })
 
+/// The settled status of one message row, or "" when it cannot be read.
+assistant_status : String -> String ->{Db.Db} String
+let assistant_status session_id assistant_id =
+  match MessageStore.session_messages session_id with
+  | Err _ -> ""
+  | Ok all ->
+    List.find (_.id == assistant_id) all
+    |> Option.map .status
+    |> Option.with_default ""
+
+/// Sends one detached payload turn and reports its HTTP status (202/201
+/// when the turn launched). The drain paths below share it.
+send_payload_async :
+  Ffi.Daemon ->
+  String ->
+  SteerPayload ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  Int
+let send_payload_async daemon session_id payload =
+  let response =
+    send_turn daemon session_id {
+      content = Some payload.content
+      parent_id = None
+      attachment_ids = Some payload.attachment_ids
+      skills = Some payload.skills
+      references = Some payload.references
+      async_turn = Some true
+    }
+  response |> Option.map .status |> Option.with_default 500
+
+/// Launches the first queued send as a fresh async turn. The item is taken
+/// (deleted) before launching so a racing drain cannot double-send it; a
+/// launch the daemon refuses puts the item back at the tail.
+launch_queued_first :
+  Ffi.Daemon ->
+  String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  Unit
+let launch_queued_first daemon session_id =
+  match QueueStore.take_first session_id with
+  | Err _ -> ()
+  | Ok None -> ()
+  | Ok (Some item) ->
+    let _ = QueueStore.broadcast_updated daemon session_id
+    let status =
+      send_payload_async daemon session_id {
+        content = item.content
+        attachment_ids = item.attachment_ids
+        skills = item.skills
+        references = item.references
+      }
+    if status == 202 || status == 201 then
+      ()
+    else
+      let _ =
+        QueueStore.enqueue session_id item.content item.attachment_ids item.skills item.references
+      let _ = QueueStore.broadcast_updated daemon session_id
+      ()
+
+/// Runs after a detached turn settles (`finish_turn` already persisted the
+/// reply and advanced the head, and `end_turn` unregistered the turn):
+/// a pending steer always launches next; otherwise the persistent queue
+/// drains only after a completed turn — a turn the user stopped stays
+/// stopped, with its partial reply preserved.
+drain_after_turn :
+  Ffi.Daemon ->
+  String ->
+  String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  Unit
+let drain_after_turn daemon session_id assistant_id =
+  match Ffi.take_steer daemon session_id with
+  | Some raw ->
+    match Http.decode_codec steer_payload_json raw with
+    | Some payload ->
+      let status = send_payload_async daemon session_id payload
+      if status == 202 || status == 201 then
+        ()
+      else
+        let _ = Ffi.queue_steer daemon session_id raw 0
+        ()
+    | None -> ()
+  | None ->
+    if assistant_status session_id assistant_id == "done" then launch_queued_first daemon session_id
+
 /// Starts the prepared turn detached from the HTTP request and answers:
 /// `202` immediately for async callers, or waits for the background turn
 /// and answers `201` with the settled reply for synchronous ones. The
@@ -822,7 +981,7 @@ launch_turn :
   StartInput ->
   Ffi.MessageData ->
   List Ffi.MessageData ->
-  String ->{Path.Path, Db.Db, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
+  String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
   Option Contract.HttpResponse
 let launch_turn input stored history assistant_id =
   let run_input = {
@@ -859,7 +1018,7 @@ let launch_turn input stored history assistant_id =
     final_turn_response input.env stored assistant_id
 
 insert_and_run :
-  StartInput ->{Path.Path, Db.Db, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
+  StartInput ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
   Option Contract.HttpResponse
 let insert_and_run input =
   let proceed stored all =
@@ -940,7 +1099,7 @@ continue_start :
   Ffi.Daemon ->
   Ffi.SessionData ->
   Ffi.ModelInfo ->
-  StartPayload ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
+  StartPayload ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
   Option Contract.HttpResponse
 let continue_start daemon session info payload =
   let env =
@@ -999,7 +1158,7 @@ start :
   Ffi.Daemon ->
   Ffi.SessionData ->
   Ffi.ModelInfo ->
-  StartRef ->{Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
+  StartRef ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
   Option Contract.HttpResponse
 let start daemon session info ref =
   let configured_prompt =
@@ -1128,6 +1287,94 @@ let send_turn daemon session_id body =
             existing_user_id = ""
           })
           reference_inputs
+
+/// Routes one steer payload: with no turn running it is simply a new async
+/// turn; with a turn running it is recorded in the daemon's pending-steer
+/// slot (ACP turns cancel at once so the cancel drain preserves their final
+/// frames, native turns cancel only while no tool is in flight and otherwise
+/// stop softly between steps) and launches from `drain_after_turn` the
+/// moment the steered turn has finalized its reply. Attachments and skills
+/// are validated exactly as for a send before anything is recorded.
+steer_payload :
+  Ffi.Daemon ->
+  String ->
+  SteerPayload ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  Option Contract.HttpResponse
+let steer_payload daemon session_id payload =
+  match SessionStore.get_session session_id with
+  | Err _ -> Http.error_response 404 "session not found"
+  | Ok session ->
+    match load_attachments session_id daemon payload.attachment_ids with
+    | Err message -> Http.ffi_error message
+    | Ok attachments -> steer_skilled daemon session_id session payload attachments
+
+/// The validated tail of `steer_payload`: skills must resolve and the
+/// payload must carry text or an attachment, then the payload either
+/// launches fresh (no active turn) or parks in the pending-steer slot.
+steer_skilled :
+  Ffi.Daemon ->
+  String ->
+  Ffi.SessionData ->
+  SteerPayload ->
+  List Contract.Attachment ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  Option Contract.HttpResponse
+let steer_skilled daemon session_id session payload attachments =
+  match Skills.resolve daemon payload.skills with
+  | Err message -> Http.ffi_error message
+  | Ok _ ->
+    if String.trim payload.content == "" && List.is_empty attachments then
+      Http.error_response 400 "content is required"
+    else
+      steer_active daemon session_id session payload
+
+steer_active :
+  Ffi.Daemon ->
+  String ->
+  Ffi.SessionData ->
+  SteerPayload ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  Option Contract.HttpResponse
+let steer_active daemon session_id session payload =
+  let launch_fresh () =
+    send_turn daemon session_id {
+      content = Some payload.content
+      parent_id = None
+      attachment_ids = Some payload.attachment_ids
+      skills = Some payload.skills
+      references = Some payload.references
+      async_turn = Some true
+    }
+  match Ffi.active_turn_id daemon session_id with
+  | None -> launch_fresh ()
+  | Some active_id ->
+    let mode = if Contract.is_acp_provider session.provider then 1 else 2
+    if Ffi.queue_steer daemon session_id (encode_steer payload) mode then
+      Http.json_response
+        202
+        SteerBody.schema
+        ({ session_id = session_id; status = "steering"; assistant_id = active_id })
+    else
+      launch_fresh ()
+
+/// POST /api/sessions/:id/steer — the immediate sibling of
+/// POST /api/sessions/:id/queue (see Api.SessionQueue).
+handle_steer :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  Option Contract.HttpResponse
+let handle_steer daemon request session_id =
+  match request.method with
+  | "POST" ->
+    match Http.decode_codec turn_request_json request.body with
+    | None -> Http.error_response 400 "content is required"
+    | Some body ->
+      steer_payload daemon session_id {
+        content = Option.with_default "" body.content
+        attachment_ids = Option.with_default [] body.attachment_ids
+        skills = Option.with_default [] body.skills
+        references = Option.with_default [] body.references
+      }
+  | _ -> Http.method_not_allowed
 
 handle :
   Ffi.Daemon ->
@@ -1284,7 +1531,7 @@ let handle_regenerate daemon request session_id =
 with_session :
   Ffi.Daemon ->
   Ffi.SessionData ->
-  StartRef ->{Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
+  StartRef ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
   Option Contract.HttpResponse
 let with_session daemon session ref =
   if String.trim session.model == "" then

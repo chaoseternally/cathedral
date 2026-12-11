@@ -482,7 +482,10 @@ run_call :
   Ffi.LlmToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment}
   Option Ffi.ToolCallData
 let run_call input call =
-  if Ffi.turn_cancelled input.daemon input.session_id then
+  // A pending steer also stops the batch here: the tool that just finished
+  // keeps its log, the rest never start, and the loop ends softly below.
+  if Ffi.turn_cancelled input.daemon input.session_id
+    || Ffi.turn_steer_pending input.daemon input.session_id then
     None
   else
     match Http.parse_tool_args call.arguments with
@@ -602,6 +605,60 @@ let context_pass input state =
     | _ -> None
   ({ system_prompt = system_prompt; transcript = transcript; blocked = blocked })
 
+/// The no-more-tools finish of a step: a cancelled or failed step keeps
+/// its accumulated work, and a steer that arrived during pure generation
+/// ends the cycle softly (the reply persists steered, with no stop
+/// marker; SessionTurn launches the steer as its own next turn).
+finish_step :
+  RunInput -> Acc -> Ffi.LlmStepResult ->{Crypto.Crypto} AgentLoop.LoopStep LoopState TurnOutcome
+let finish_step input next step =
+  if step.cancelled then
+    AgentLoop.Done (Cancelled next)
+  else if step.message != "" then
+    AgentLoop.Done (Failed next step.message)
+  else if Ffi.turn_steer_pending input.daemon input.session_id then
+    AgentLoop.Done (Cancelled next)
+  else
+    AgentLoop.Done (Completed next)
+
+/// Runs one step's tool batch, checkpoints it into the totals and either
+/// ends the turn (cancelled, or a steer arrived during the batch — the
+/// finished calls keep their logs) or continues the loop with the step
+/// appended to the transcript.
+after_tools :
+  RunInput ->
+  LoopState ->
+  Ffi.LlmStepResult ->
+  Acc ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
+  AgentLoop.LoopStep LoopState TurnOutcome
+let after_tools input state step next =
+  let calls = run_calls input next step.tool_calls
+  let tool_parts =
+    if List.is_empty calls.logs then
+      []
+    else
+      [({ part_type = "tools"; text = ""; tool_calls = calls.logs })]
+  let next_acc =
+    ({
+      thinking = next.thinking
+      content = next.content
+      logs = List.append next.logs calls.logs
+      parts = List.append next.parts tool_parts
+      input_tokens = next.input_tokens
+      output_tokens = next.output_tokens
+      ttft_ms = next.ttft_ms
+      duration_ms = next.duration_ms
+      gen_output_tokens = next.gen_output_tokens
+    })
+  if calls.cancelled || Ffi.turn_steer_pending input.daemon input.session_id then
+    AgentLoop.Done (Cancelled next_acc)
+  else
+    AgentLoop.Continue
+      ({
+        transcript = List.append state.transcript [step_message input step calls.logs]
+        acc = next_acc
+      })
+
 loop_step :
   RunInput ->
   List Contract.PluginToolDef ->
@@ -628,39 +685,10 @@ let loop_step input tools step_index state =
         pass.transcript
     let next = accumulate state.acc step
     let _ = checkpoint_acc input next
-    if step.cancelled then
-      AgentLoop.Done (Cancelled next)
-    else if step.message != "" then
-      AgentLoop.Done (Failed next step.message)
-    else if List.is_empty step.tool_calls || not with_tools then
-      AgentLoop.Done (Completed next)
+    if step.cancelled || step.message != "" || List.is_empty step.tool_calls || not with_tools then
+      finish_step input next step
     else
-      let calls = run_calls input next step.tool_calls
-      let tool_parts =
-        if List.is_empty calls.logs then
-          []
-        else
-          [({ part_type = "tools"; text = ""; tool_calls = calls.logs })]
-      let next_acc =
-        ({
-          thinking = next.thinking
-          content = next.content
-          logs = List.append next.logs calls.logs
-          parts = List.append next.parts tool_parts
-          input_tokens = next.input_tokens
-          output_tokens = next.output_tokens
-          ttft_ms = next.ttft_ms
-          duration_ms = next.duration_ms
-          gen_output_tokens = next.gen_output_tokens
-        })
-      if calls.cancelled then
-        AgentLoop.Done (Cancelled next_acc)
-      else
-        AgentLoop.Continue
-          ({
-            transcript = List.append state.transcript [step_message input step calls.logs]
-            acc = next_acc
-          })
+      after_tools input state step next
 
 run :
   RunInput ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
