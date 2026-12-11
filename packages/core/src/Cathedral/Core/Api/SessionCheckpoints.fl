@@ -1,0 +1,418 @@
+/// /api/sessions/:id/checkpoints and /rewind[/preview]: file checkpoints
+/// (hidden git trees) and rewinding the chat head and/or the files on disk
+/// back to a checkpointed turn. The git plumbing is the `ffi_checkpoints.go`
+/// primitive; the rows live in `Storage.Checkpoints`. The wire spelling of
+/// the checkpoint kind is `kind` (the Flick field is `checkpoint_kind`).
+module Cathedral.Core.Api.SessionCheckpoints exposing (
+  handle_list,
+  handle_preview,
+  handle_rewind,
+  capture_pre_turn,
+  valid_mode,
+  rewind_head_for,
+  prompt_text_for,
+)
+
+import Codec
+import Crypto
+import Host
+import Json
+import Schema
+import FileSystem
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.HooksRuntime as HookRuntime
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Storage.Checkpoints as CheckpointStore
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Messages as MessageStore
+import Cathedral.Core.Storage.Sessions as SessionStore
+
+checkpoint_json : PureCodec Json Contract.SessionCheckpoint
+let checkpoint_json = codec Contract.SessionCheckpoint.schema {
+  id = field "id" String.json
+  session_id = field "session_id" String.json
+  message_id = field "message_id" String.json
+  tree_sha = field "tree_sha" String.json
+  ref_name = field "ref_name" String.json
+  checkpoint_kind = field "kind" String.json
+  created_at = field "created_at" String.json
+  git_available = field "git_available" Codec.bool
+}
+
+type alias CheckpointListBody = { checkpoints : List Contract.SessionCheckpoint }
+  deriving Schema
+
+checkpoint_list_json : PureCodec Json CheckpointListBody
+let checkpoint_list_json = codec CheckpointListBody.schema {
+  checkpoints = field "checkpoints" (Codec.list checkpoint_json)
+}
+
+list_response : List Contract.SessionCheckpoint -> Option Contract.HttpResponse
+let list_response checkpoints =
+  match Codec.encode_result checkpoint_list_json ({ checkpoints = checkpoints }) with
+  | Ok json -> Http.raw_json_response 200 (Json.stringify json)
+  | Err _ -> Http.error_response 500 "response cannot be encoded"
+
+with_git_available : Bool -> Contract.SessionCheckpoint -> Contract.SessionCheckpoint
+let with_git_available available checkpoint = {
+  id = checkpoint.id
+  session_id = checkpoint.session_id
+  message_id = checkpoint.message_id
+  tree_sha = checkpoint.tree_sha
+  ref_name = checkpoint.ref_name
+  checkpoint_kind = checkpoint.checkpoint_kind
+  created_at = checkpoint.created_at
+  git_available = available
+}
+
+/// The rewind modes the API accepts: chat+files, chat only, files only.
+valid_mode : String -> Bool
+let valid_mode mode = mode == "both" || mode == "chat" || mode == "files"
+
+/// The head a chat rewind moves to: rewinding to a user turn drops that turn
+/// itself (head = its parent), any other target stays the head.
+rewind_head_for : Option Ffi.MessageData -> String
+let rewind_head_for target =
+  match target with
+  | None -> ""
+  | Some message -> if message.author == "user" then message.parent_id else message.id
+
+/// The prompt text a rewind puts back into the composer: the target user
+/// message itself, or the user parent behind an assistant target.
+prompt_text_for : Option Ffi.MessageData -> List Ffi.MessageData -> String
+let prompt_text_for target messages =
+  match target with
+  | None -> ""
+  | Some message ->
+    if message.author == "user" then
+      message.content
+    else
+      match List.find (_1.id == message.parent_id && _1.author == "user") messages with
+      | Some parent -> parent.content
+      | None -> ""
+
+session_root : Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async} String
+let session_root = HookRuntime.session_workspace
+
+/// Snapshots the session workspace into a hidden git tree and stores its row.
+/// A non-git workspace (or any git failure) stores nothing and answers
+/// `None`: checkpoints are a soft capability, never a turn failure.
+capture_checkpoint :
+  Ffi.Daemon ->
+  Ffi.SessionData ->
+  String ->
+  String ->{Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
+  Option Contract.SessionCheckpoint
+let capture_checkpoint daemon session message_id checkpoint_kind =
+  let root = session_root daemon session.id
+  let checkpoint_id = Ffi.new_id "chk"
+  let finish raw =
+    match Http.decode Ffi.CheckpointSnapshotData.schema raw with
+    | None -> None
+    | Some snap ->
+      if snap.git_available then
+        let row = {
+          id = checkpoint_id
+          session_id = session.id
+          message_id = message_id
+          tree_sha = snap.tree_sha
+          ref_name = snap.ref_name
+          checkpoint_kind = checkpoint_kind
+          created_at = Ffi.now_rfc3339 ()
+          git_available = true
+        }
+        let _ = CheckpointStore.insert_checkpoint row
+        Some row
+      else
+        None
+  match Ffi.checkpoint_snapshot root session.id checkpoint_id with
+  | Err _ -> None
+  | Ok raw -> finish raw
+
+/// The `pre_turn` checkpoint of a just-persisted user message: the files as
+/// they were before this turn's agent run starts editing them.
+capture_pre_turn :
+  Ffi.Daemon ->
+  Ffi.SessionData ->
+  String ->{Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
+  Unit
+let capture_pre_turn daemon session message_id =
+  let _ = capture_checkpoint daemon session message_id "pre_turn"
+  ()
+
+type alias TargetRequest = {
+  target_message_id : Option String
+  checkpoint_id : Option String
+} deriving Schema
+
+target_request_json : PureCodec Json TargetRequest
+let target_request_json =
+  ignore_extra_fields
+    (codec TargetRequest.schema {
+      target_message_id = optional_field "target_message_id" String.json
+      checkpoint_id = optional_field "checkpoint_id" String.json
+    })
+
+type alias RewindRequest = {
+  target_message_id : Option String
+  checkpoint_id : Option String
+  mode : Option String
+  restore_prompt : Option Bool
+} deriving Schema
+
+rewind_request_json : PureCodec Json RewindRequest
+let rewind_request_json =
+  ignore_extra_fields
+    (codec RewindRequest.schema {
+      target_message_id = optional_field "target_message_id" String.json
+      checkpoint_id = optional_field "checkpoint_id" String.json
+      mode = optional_field "mode" String.json
+      restore_prompt = optional_field "restore_prompt" Codec.bool
+    })
+
+type alias ResolveError = Option Contract.HttpResponse
+
+/// The checkpoint a preview/rewind acts on: an explicit `checkpoint_id`
+/// wins, otherwise the `pre_turn` snapshot of `target_message_id`.
+resolve_checkpoint :
+  String -> String -> String ->{Db.Db} Result ResolveError Contract.SessionCheckpoint
+let resolve_checkpoint session_id target_message_id checkpoint_id =
+  let by_id id =
+    match CheckpointStore.get_checkpoint id with
+    | Err _ -> Err (Http.error_response 404 "checkpoint not found")
+    | Ok None -> Err (Http.error_response 404 "checkpoint not found")
+    | Ok (Some row) ->
+      if row.session_id == session_id then
+        Ok row
+      else
+        Err (Http.error_response 404 "checkpoint not found")
+  let by_message id =
+    match CheckpointStore.for_message session_id id with
+    | Err _ -> Err (Http.error_response 404 "checkpoint not found")
+    | Ok None -> Err (Http.error_response 404 "checkpoint not found")
+    | Ok (Some row) -> Ok row
+  if checkpoint_id != "" then
+    by_id checkpoint_id
+  else if target_message_id != "" then
+    by_message target_message_id
+  else
+    Err (Http.error_response 400 "target_message_id or checkpoint_id is required")
+
+target_message_of : List Ffi.MessageData -> String -> String -> Option Ffi.MessageData
+let target_message_of messages target_message_id checkpoint_message_id =
+  let wanted = if target_message_id != "" then target_message_id else checkpoint_message_id
+  if wanted == "" then None else List.find (_.id == wanted) messages
+
+handle_list :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_list daemon request session_id =
+  match request.method with
+  | "GET" ->
+    match SessionStore.get_session session_id with
+    | Err _ -> Http.error_response 404 "session not found"
+    | Ok _ ->
+      let available = Ffi.checkpoint_git_available (session_root daemon session_id)
+      let rows =
+        match CheckpointStore.list_for_session session_id with
+        | Err _ -> []
+        | Ok found -> List.map (with_git_available available) found
+      list_response rows
+  | _ -> Http.method_not_allowed
+
+preview_file_of : Ffi.CheckpointFileData -> Contract.CheckpointPreviewFile
+let preview_file_of file = {
+  path = file.path
+  status = file.status
+  additions = file.additions
+  deletions = file.deletions
+}
+
+handle_preview :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_preview daemon request session_id =
+  match request.method with
+  | "POST" ->
+    match Http.decode_codec target_request_json request.body with
+    | None -> Http.error_response 400 "invalid json"
+    | Some body -> handle_preview_target daemon request session_id body
+  | _ -> Http.method_not_allowed
+
+handle_preview_target :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->
+  TargetRequest ->{Db.Db, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_preview_target daemon _request session_id body =
+  match SessionStore.get_session session_id with
+  | Err _ -> Http.error_response 404 "session not found"
+  | Ok _ ->
+    let target_id = String.trim (Option.with_default "" body.target_message_id)
+    let checkpoint_id = String.trim (Option.with_default "" body.checkpoint_id)
+    match resolve_checkpoint session_id target_id checkpoint_id with
+    | Err response -> response
+    | Ok checkpoint ->
+      let root = session_root daemon session_id
+      match Ffi.checkpoint_preview root checkpoint.tree_sha with
+      | Err message -> Http.ffi_error message
+      | Ok raw ->
+        match Http.decode Ffi.CheckpointPreviewData.schema raw with
+        | None -> Http.error_response 500 "response cannot be encoded"
+        | Some preview ->
+          Http.json_response
+            200
+            Contract.CheckpointPreview.schema
+            ({
+              checkpoint_id = checkpoint.id
+              message_id = checkpoint.message_id
+              git_available = preview.git_available
+              files = List.map preview_file_of preview.files
+              additions = preview.additions
+              deletions = preview.deletions
+            })
+
+type alias RewindPlan = {
+  checkpoint : Contract.SessionCheckpoint
+  target : Option Ffi.MessageData
+  mode : String
+  restore_prompt : Bool
+}
+
+rewind_files :
+  Ffi.Daemon ->
+  Ffi.SessionData ->
+  Contract.SessionCheckpoint ->{Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
+  Result (Option Contract.HttpResponse) (Option Contract.SessionCheckpoint, Int)
+let rewind_files daemon session checkpoint =
+  match capture_checkpoint daemon session "" "safety" with
+  | None -> Err (Http.error_response 400 "git is not available in this workspace")
+  | Some safety ->
+    let root = session_root daemon session.id
+    match Ffi.checkpoint_restore root checkpoint.tree_sha with
+    | Err message -> Err (Http.ffi_error message)
+    | Ok raw ->
+      match Http.decode Ffi.CheckpointRestoreData.schema raw with
+      | None -> Err (Http.error_response 500 "response cannot be encoded")
+      | Some restored -> Ok (Some safety, restored.files_changed)
+
+move_head :
+  Ffi.Daemon ->
+  String ->
+  Option Ffi.MessageData ->{Db.Db}
+  Result (Option Contract.HttpResponse) String
+let move_head daemon session_id target =
+  let head = rewind_head_for target
+  match SessionStore.set_session_head session_id head with
+  | Err message -> Err (Http.error_response 500 message)
+  | Ok _ ->
+    let _ = SessionStore.clear_session_usage session_id
+    let _ = Ffi.close_acp_session daemon session_id true
+    Ok head
+
+apply_rewind :
+  Ffi.Daemon ->
+  Ffi.SessionData ->
+  RewindPlan ->
+  List Ffi.MessageData ->{Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let apply_rewind daemon session plan messages =
+  let restore_files = plan.mode != "chat"
+  let files_result =
+    if restore_files then rewind_files daemon session plan.checkpoint else Ok (None, 0)
+  match files_result with
+  | Err response -> response
+  | Ok (safety, files_changed) ->
+    let move_result =
+      if plan.mode == "files" then
+        Ok session.active_head_id
+      else
+        move_head daemon session.id plan.target
+    match move_result with
+    | Err response -> response
+    | Ok head ->
+      let prompt =
+        if plan.restore_prompt && plan.mode != "files" then
+          prompt_text_for plan.target messages
+        else
+          ""
+      Http.json_response
+        200
+        Contract.CheckpointRewindResult.schema
+        ({
+          safety_checkpoint_id = Option.map .id safety
+          restored_prompt = if prompt == "" then None else Some prompt
+          active_head_id = head
+          files_changed = files_changed
+        })
+
+validate_plan :
+  Ffi.Daemon ->
+  Ffi.SessionData ->
+  RewindRequest ->
+  List Ffi.MessageData ->{Db.Db}
+  Result (Option Contract.HttpResponse) RewindPlan
+let validate_plan _daemon session body messages =
+  let mode = String.trim (Option.with_default "" body.mode)
+  if valid_mode mode |> not then
+    Err (Http.error_response 400 "mode must be one of both, chat, files")
+  else
+    let target_id = String.trim (Option.with_default "" body.target_message_id)
+    let checkpoint_id = String.trim (Option.with_default "" body.checkpoint_id)
+    match resolve_checkpoint session.id target_id checkpoint_id with
+    | Err response -> Err response
+    | Ok checkpoint ->
+      let target = target_message_of messages target_id checkpoint.message_id
+      if target_id != "" && Option.is_none target then
+        Err (Http.error_response 404 "message not found")
+      else if mode != "files" && Option.is_none target then
+        Err
+          (Http.error_response
+            400
+            "target_message_id or checkpoint_id is not enough to move the chat head")
+      else
+        Ok
+          ({
+            checkpoint = checkpoint
+            target = target
+            mode = mode
+            restore_prompt = Option.with_default false body.restore_prompt
+          })
+
+handle_rewind :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_rewind daemon request session_id =
+  match request.method with
+  | "POST" ->
+    match Http.decode_codec rewind_request_json request.body with
+    | None -> Http.error_response 400 "invalid json"
+    | Some body -> rewind_session daemon session_id body
+  | _ -> Http.method_not_allowed
+
+rewind_session :
+  Ffi.Daemon ->
+  String ->
+  RewindRequest ->{Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let rewind_session daemon session_id body =
+  match SessionStore.get_session session_id with
+  | Err _ -> Http.error_response 404 "session not found"
+  | Ok session ->
+    if Ffi.turn_active daemon session_id then
+      Http.error_response 409 "cannot rewind while a turn is streaming"
+    else
+      match MessageStore.session_messages session_id with
+      | Err message -> Http.error_response 500 message
+      | Ok messages ->
+        match validate_plan daemon session body messages with
+        | Err response -> response
+        | Ok plan -> apply_rewind daemon session plan messages

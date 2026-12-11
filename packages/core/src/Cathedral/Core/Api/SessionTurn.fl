@@ -23,6 +23,7 @@ import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.AgentRun as AgentRun
 import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Api.Context as ContextApi
+import Cathedral.Core.Api.SessionCheckpoints as CheckpointApi
 import Cathedral.Core.Config as Config
 import Cathedral.Core.Context as Context
 import Cathedral.Core.ContextResolver as ContextResolver
@@ -1062,6 +1063,9 @@ let insert_and_run input =
     match MessageStore.append_message user with
     | Err message -> Http.error_response 500 message
     | Ok stored ->
+      // The pre_turn file checkpoint is taken now, before the detached
+      // agent run can touch the workspace; a non-git workspace skips it.
+      let _ = CheckpointApi.capture_pre_turn input.env.daemon input.env.session stored.id
       let _ = Ffi.broadcast_message_created input.env.daemon stored
       match MessageStore.session_messages input.env.session.id with
       | Err message -> Http.error_response 500 message

@@ -858,6 +858,39 @@ button { cursor: pointer; }
 
 .msg-edit-hint { margin-right: auto; font-size: 10.5px; color: var(--text-dim); }
 
+.msg-rewind-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.msg-regen-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--ds-radius-lg);
+  background: var(--accent-soft);
+}
+
+.rewind-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 12px 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--text);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--ds-radius-lg);
+  background: var(--accent-soft);
+}
+
 .msg-status-badge {
   height: 20px;
   padding: 0 8px;

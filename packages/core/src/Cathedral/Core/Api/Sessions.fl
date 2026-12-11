@@ -10,6 +10,7 @@ import FileSystem
 import Http.Client as HttpClient
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.SessionTurn as TurnApi
+import Cathedral.Core.HooksRuntime as HookRuntime
 import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Config as Config
 import Cathedral.Core.Ffi as Ffi
@@ -306,6 +307,9 @@ remove_session :
   String ->{Db.Db, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
   Option Contract.HttpResponse
 let remove_session daemon session_id =
+  // Hidden checkpoint refs die with the session (best effort): resolve the
+  // workspace while the session row still carries its hint.
+  let _ = Ffi.checkpoint_delete_refs (HookRuntime.session_workspace daemon session_id) session_id
   let _ = Ffi.cancel_subagents daemon session_id
   let _ = Ffi.cancel_turn daemon session_id true false
   let _ = SessionStore.delete_subagent_tasks session_id

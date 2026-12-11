@@ -19,6 +19,7 @@ import {
   siblingByOffset,
 } from '../branches';
 import { insertMessageByParent } from '../chatTimeline';
+import { checkpointForMessage } from '../checkpoints';
 import { attachSkill, detachSkill } from '../composerSkills';
 import { buildContextEstimate, sameReferencePayloads } from '../contextForecast';
 import { errorMessage } from '../lib/errors';
@@ -33,8 +34,11 @@ import type {
   AcpModeInfo,
   AcpPlanEntry,
   ContextInfo,
+  CheckpointPreview,
   ContextRefPayload,
   QueueItem,
+  RewindMode,
+  SessionCheckpoint,
   ImageDraft,
   MessageNode,
   PendingApproval,
@@ -231,6 +235,10 @@ export function useSessions(deps: SessionsDeps) {
   const branchNodesBySession = shallowRef<Record<string, MessageNode[]>>({});
   /** Last visited leaf per tree node, per session: sibling switches restore it. */
   const branchHeadMemoryBySession = shallowRef<Record<string, Record<string, string>>>({});
+  /** File checkpoints per session (`GET .../checkpoints`), feeding Rewind. */
+  const checkpointsBySession = shallowRef<Record<string, SessionCheckpoint[]>>({});
+  /** Safety checkpoint of the latest file rewind per session: the undo target. */
+  const rewindUndoBySession = shallowRef<Record<string, string>>({});
   const renamingId = ref('');
   const renameDraft = ref('');
 
@@ -468,6 +476,8 @@ export function useSessions(deps: SessionsDeps) {
     const acpElicitationsNext = { ...acpElicitationsBySession.value };
     const branchNodesNext = { ...branchNodesBySession.value };
     const branchMemoryNext = { ...branchHeadMemoryBySession.value };
+    const checkpointsNext = { ...checkpointsBySession.value };
+    const rewindUndoNext = { ...rewindUndoBySession.value };
     for (const draft of imagesNext[sessionId] || []) URL.revokeObjectURL(draft.previewUrl);
     delete messages[sessionId];
     delete streams[sessionId];
@@ -486,6 +496,8 @@ export function useSessions(deps: SessionsDeps) {
     delete acpElicitationsNext[sessionId];
     delete branchNodesNext[sessionId];
     delete branchMemoryNext[sessionId];
+    delete checkpointsNext[sessionId];
+    delete rewindUndoNext[sessionId];
     messagesBySession.value = messages;
     streamingBySession.value = streams;
     contextBySession.value = contexts;
@@ -503,6 +515,8 @@ export function useSessions(deps: SessionsDeps) {
     acpElicitationsBySession.value = acpElicitationsNext;
     branchNodesBySession.value = branchNodesNext;
     branchHeadMemoryBySession.value = branchMemoryNext;
+    checkpointsBySession.value = checkpointsNext;
+    rewindUndoBySession.value = rewindUndoNext;
     branchRequests.delete(sessionId);
     contextRequests.delete(sessionId);
     syncRequests.delete(sessionId);
@@ -1593,8 +1607,16 @@ export function useSessions(deps: SessionsDeps) {
    * Replays an existing user message through the regenerate endpoint: no
    * duplicate user row is created, the new reply becomes its sibling.
    */
-  async function regenerateMessage(sessionId: string, messageId: string): Promise<boolean> {
+  async function regenerateMessage(
+    sessionId: string,
+    messageId: string,
+    opts: { rewindFiles?: boolean } = {},
+  ): Promise<boolean> {
     if (streamingBySession.value[sessionId]?.active) return false;
+    if (opts.rewindFiles) {
+      const rewound = await rewindFilesToMessage(sessionId, messageId);
+      if (!rewound) return false;
+    }
     const session = sessions.value.find((item) => item.id === sessionId);
     const model = session?.model || '';
     if (!model) {
@@ -1637,6 +1659,97 @@ export function useSessions(deps: SessionsDeps) {
     }
   }
 
+  async function refreshCheckpoints(sessionId: string): Promise<SessionCheckpoint[]> {
+    try {
+      const res = await api.listCheckpoints(sessionId);
+      const checkpoints = res.checkpoints ?? [];
+      checkpointsBySession.value = { ...checkpointsBySession.value, [sessionId]: checkpoints };
+      return checkpoints;
+    } catch {
+      return checkpointsBySession.value[sessionId] ?? [];
+    }
+  }
+
+  async function previewRewind(
+    sessionId: string,
+    target: { target_message_id?: string; checkpoint_id?: string },
+  ): Promise<CheckpointPreview | null> {
+    try {
+      return await api.rewindPreview(sessionId, target);
+    } catch (err) {
+      deps.showNotice('Не удалось посчитать откат: ' + errorMessage(err));
+      return null;
+    }
+  }
+
+  /**
+   * Runs one rewind: on a file restore the safety checkpoint becomes the
+   * session's undo target; a restored prompt lands back in the composer
+   * draft; the branch reloads so the moved head shows immediately.
+   */
+  async function rewindMessage(
+    sessionId: string,
+    payload: {
+      target_message_id?: string;
+      checkpoint_id?: string;
+      mode: RewindMode;
+      restore_prompt?: boolean;
+    },
+  ): Promise<boolean> {
+    if (streamingBySession.value[sessionId]?.active) return false;
+    try {
+      const res = await api.rewind(sessionId, payload);
+      if (res.safety_checkpoint_id) {
+        rewindUndoBySession.value = { ...rewindUndoBySession.value, [sessionId]: res.safety_checkpoint_id };
+      }
+      if (res.restored_prompt) updateDraft(sessionId, res.restored_prompt);
+      await syncSessionMessages(sessionId).catch(() => {});
+      await refreshBranchNodes(sessionId);
+      await refreshCheckpoints(sessionId);
+      return true;
+    } catch (err) {
+      deps.showNotice('Не удалось откатить: ' + errorMessage(err));
+      return false;
+    }
+  }
+
+  /** Undoes the latest file rewind from its safety checkpoint. */
+  async function undoRewind(sessionId: string): Promise<boolean> {
+    const safetyId = rewindUndoBySession.value[sessionId];
+    if (!safetyId) return false;
+    return rewindMessage(sessionId, { checkpoint_id: safetyId, mode: 'files' });
+  }
+
+  function dismissRewindUndo(sessionId: string) {
+    const next = { ...rewindUndoBySession.value };
+    delete next[sessionId];
+    rewindUndoBySession.value = next;
+  }
+
+  async function rewindFilesToCheckpoint(sessionId: string, messageId: string): Promise<boolean> {
+    const checkpoints = await refreshCheckpoints(sessionId);
+    const checkpoint = checkpointForMessage(checkpoints, messageId);
+    if (!checkpoint?.git_available) {
+      deps.showNotice('Файловый чекпоинт этого хода недоступен.');
+      return false;
+    }
+    return rewindMessage(sessionId, { checkpoint_id: checkpoint.id, mode: 'files' });
+  }
+
+  async function rewindFilesToMessage(sessionId: string, messageId: string): Promise<boolean> {
+    const messages = messagesBySession.value[sessionId] ?? [];
+    const target = messages.find((item) => item.id === messageId);
+    const userId =
+      target?.author === 'user'
+        ? target.id
+        : (messages.find((item) => item.id === target?.parent_id)?.author === 'user' ? target?.parent_id : '');
+    if (!userId) {
+      deps.showNotice('Файловый чекпоинт этого хода недоступен.');
+      return false;
+    }
+    return rewindFilesToCheckpoint(sessionId, userId);
+  }
+
   /**
    * Edit & Resend: sends the edited text as a new sibling of `source` (same
    * parent), replaying its attachments, skills and `@` references.
@@ -1645,8 +1758,13 @@ export function useSessions(deps: SessionsDeps) {
     sessionId: string,
     source: MessageNode,
     text: string,
+    opts: { rewindFiles?: boolean } = {},
   ): Promise<boolean> {
     if (streamingBySession.value[sessionId]?.active) return false;
+    if (opts.rewindFiles) {
+      const rewound = await rewindFilesToCheckpoint(sessionId, source.id);
+      if (!rewound) return false;
+    }
     const payload = editResendPayload(source);
     if (!text.trim() && payload.attachmentIds.length === 0) return false;
     const sent = await sendMessage(
@@ -1905,6 +2023,13 @@ export function useSessions(deps: SessionsDeps) {
     switchVariant,
     regenerateMessage,
     editAndResendMessage,
+    checkpointsBySession,
+    rewindUndoBySession,
+    refreshCheckpoints,
+    previewRewind,
+    rewindMessage,
+    undoRewind,
+    dismissRewindUndo,
     renamingId,
     renameDraft,
     setSessions,

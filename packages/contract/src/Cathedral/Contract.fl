@@ -522,6 +522,58 @@ let resolve_target role fallback_model =
   |> Option.map (_1.provider, _1.model)
   |> Option.with_default ("fake", fallback_model)
 
+/// One file checkpoint of a session: a hidden git tree pinned under
+/// `refs/cathedral/checkpoints/<session_id>/<id>`, taken automatically
+/// before a user turn (`pre_turn`) or right before a file rewind restores
+/// older files (`safety`, so the rewind itself can be undone in one click).
+/// `checkpoint_kind` rides the wire as `kind` (bare `kind` is a Flick word);
+/// `git_available` is false when the session workspace is not a git repo.
+type alias SessionCheckpoint = {
+  id : String
+  session_id : String
+  message_id : String
+  tree_sha : String
+  ref_name : String
+  checkpoint_kind : String
+  created_at : String
+  git_available : Bool
+} deriving Schema
+
+/// The checkpoint list of one session, in creation order.
+type alias CheckpointList = { checkpoints : List SessionCheckpoint }
+  deriving Schema
+
+/// One file a file-rewind would touch, seen from the rewind's side:
+/// `added` files come back, `deleted` files disappear, `modified` change.
+type alias CheckpointPreviewFile = {
+  path : String
+  status : String
+  additions : Int
+  deletions : Int
+} deriving Schema
+
+/// What `POST /api/sessions/:id/rewind/preview` would restore, without
+/// touching the disk, the chat head, or anything else.
+type alias CheckpointPreview = {
+  checkpoint_id : String
+  message_id : String
+  git_available : Bool
+  files : List CheckpointPreviewFile
+  additions : Int
+  deletions : Int
+} deriving Schema
+
+/// The answer of `POST /api/sessions/:id/rewind`: the safety checkpoint the
+/// rewind captured first (undo target), the prompt text to put back into the
+/// composer when one was asked for, and the head after the move (unchanged
+/// for a files-only rewind).
+type alias CheckpointRewindResult = {
+  safety_checkpoint_id : Option String
+  restored_prompt : Option String
+  active_head_id : String
+  files_changed : Int
+} deriving Schema
+
 /// One HTTP request handed to the Flick router. The transport reads it from
 /// net/http; the body is capped by the transport before this point.
 type alias HttpRequest = {

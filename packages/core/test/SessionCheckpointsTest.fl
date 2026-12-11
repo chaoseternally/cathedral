@@ -1,0 +1,64 @@
+module SessionCheckpointsTest
+
+import Cathedral.Core.Api.SessionCheckpoints as Checkpoints
+import Cathedral.Core.Ffi as Ffi
+import Test exposing (expect, to)
+
+message : String -> String -> String -> String -> Ffi.MessageData
+let message id parent author content =
+  ({
+    id = id
+    session_id = "ses_1"
+    parent_id = parent
+    author = author
+    model = ""
+    thinking = ""
+    content = content
+    tool_calls = []
+    attachments = []
+    context = None
+    parts = []
+    created_at = "2026-01-01T00:00:00Z"
+    ttft_ms = 0
+    duration_ms = 0
+    output_tokens = 0
+    status = "done"
+  })
+
+all : List Ffi.MessageData
+let all = [
+  message "u1" "" "user" "first prompt",
+  message "a1" "u1" "assistant" "first reply",
+  message "u2" "a1" "user" "second prompt",
+  message "a2" "u2" "assistant" "second reply",
+]
+
+suite "Cathedral.Core.Api.SessionCheckpoints" {
+  test "only both, chat and files are valid rewind modes" {
+    expect (Checkpoints.valid_mode "both") |> to.equal true
+    expect (Checkpoints.valid_mode "chat") |> to.equal true
+    expect (Checkpoints.valid_mode "files") |> to.equal true
+    expect (Checkpoints.valid_mode "") |> to.equal false
+    expect (Checkpoints.valid_mode "everything") |> to.equal false
+  }
+
+  test "rewinding to a user turn moves the head behind that turn" {
+    expect (Checkpoints.rewind_head_for (List.find (_.id == "u2") all)) |> to.equal "a1"
+    expect (Checkpoints.rewind_head_for (List.find (_.id == "u1") all)) |> to.equal ""
+  }
+
+  test "rewinding to an assistant reply keeps that reply as the head" {
+    expect (Checkpoints.rewind_head_for (List.find (_.id == "a2") all)) |> to.equal "a2"
+    expect (Checkpoints.rewind_head_for None) |> to.equal ""
+  }
+
+  test "the restored prompt is the target user text or its user parent" {
+    expect (Checkpoints.prompt_text_for (List.find (_.id == "u2") all) all)
+    |> to.equal "second prompt"
+    expect (Checkpoints.prompt_text_for (List.find (_.id == "a2") all) all)
+    |> to.equal "second prompt"
+    expect (Checkpoints.prompt_text_for (List.find (_.id == "a1") all) all)
+    |> to.equal "first prompt"
+    expect (Checkpoints.prompt_text_for None all) |> to.equal ""
+  }
+}

@@ -1,5 +1,9 @@
 import type {
   AcpAuthInfo,
+  CheckpointPreview,
+  CheckpointRewindResult,
+  RewindMode,
+  SessionCheckpoint,
   AcpControlsSnapshot,
   AcpLaunchData,
   AcpLaunchRequest,
@@ -320,6 +324,40 @@ export const api = {
       }),
     }),
 
+  /**
+   * File checkpoints of a session and the rewind verbs. A rewind preview is
+   * read-only; the rewind itself moves the chat head and/or restores files
+   * depending on `mode`, and answers the safety checkpoint that can undo a
+   * file restore. Restoring from a safety checkpoint is the same endpoint
+   * with its id and `mode: 'files'`.
+   */
+  listCheckpoints: (sessionId: string) =>
+    jsonFetch<{ checkpoints: SessionCheckpoint[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/checkpoints`,
+    ),
+  rewindPreview: (sessionId: string, target: { target_message_id?: string; checkpoint_id?: string }) =>
+    jsonFetch<CheckpointPreview>(`/api/sessions/${encodeURIComponent(sessionId)}/rewind/preview`, {
+      method: 'POST',
+      body: JSON.stringify(target),
+    }),
+  rewind: (
+    sessionId: string,
+    payload: {
+      target_message_id?: string;
+      checkpoint_id?: string;
+      mode: RewindMode;
+      restore_prompt?: boolean;
+    },
+  ) =>
+    jsonFetch<CheckpointRewindResult>(`/api/sessions/${encodeURIComponent(sessionId)}/rewind`, {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(payload.target_message_id ? { target_message_id: payload.target_message_id } : {}),
+        ...(payload.checkpoint_id ? { checkpoint_id: payload.checkpoint_id } : {}),
+        mode: payload.mode,
+        ...(payload.restore_prompt ? { restore_prompt: true } : {}),
+      }),
+    }),
   sessionBranches: (sessionId: string) =>
     jsonFetch<{ session_id: string; active_head_id: string; nodes: MessageNode[] }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/branches`,

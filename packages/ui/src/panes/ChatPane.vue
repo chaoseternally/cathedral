@@ -373,6 +373,18 @@ async function onChatClick(event: MouseEvent) {
   }, 1200);
 }
 
+const rewindUndo = computed(() => workspace.rewindUndoBySession.value[props.sessionId] ?? '');
+const rewindBusy = ref(false);
+
+async function undoRewind() {
+  rewindBusy.value = true;
+  try {
+    await workspace.undoRewind(props.sessionId);
+  } finally {
+    rewindBusy.value = false;
+  }
+}
+
 function onFork(messageId: string) {
   void workspace.forkMessage(props.sessionId, messageId);
 }
@@ -481,6 +493,20 @@ function onFork(messageId: string) {
   </button>
   </div>
 
+  <div v-if="rewindUndo" class="rewind-banner" role="status">
+    <CatIcon name="history" :size="13" />
+    <span>Файлы откачены. Перед откатом снят страховочный чекпоинт.</span>
+    <button type="button" class="msg-fork" :disabled="rewindBusy" @click="undoRewind">Отменить откат</button>
+    <button
+      type="button"
+      class="msg-fork"
+      aria-label="Скрыть"
+      :disabled="rewindBusy"
+      @click="workspace.dismissRewindUndo(sessionId)"
+    >
+      <CatIcon name="close" :size="11" />
+    </button>
+  </div>
   <AgentQuestions :session-id="sessionId" />
   <AgentPlanStrip :session-id="sessionId" />
   <AgentActivityDock :session-id="sessionId" />

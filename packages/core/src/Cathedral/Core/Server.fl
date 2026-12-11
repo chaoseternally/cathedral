@@ -28,6 +28,7 @@ import Cathedral.Core.Api.ProvidersUsage as ProvidersUsageApi
 import Cathedral.Core.Api.Roles as RolesApi
 import Cathedral.Core.Api.SessionBtw as SessionBtwApi
 import Cathedral.Core.Api.SessionBranches as SessionBranchesApi
+import Cathedral.Core.Api.SessionCheckpoints as SessionCheckpointsApi
 import Cathedral.Core.Api.SessionContext as SessionContextApi
 import Cathedral.Core.Api.SessionFork as SessionForkApi
 import Cathedral.Core.Api.SessionQueue as SessionQueueApi
@@ -84,6 +85,12 @@ let handle_http daemon request =
     SessionQueueApi.handle_item daemon request session_id item_id
   | ["", "api", "sessions", session_id, "queue", item_id, "promote"] ->
     SessionQueueApi.handle_promote daemon request session_id item_id
+  | ["", "api", "sessions", session_id, "checkpoints"] ->
+    SessionCheckpointsApi.handle_list daemon request session_id
+  | ["", "api", "sessions", session_id, "rewind", "preview"] ->
+    SessionCheckpointsApi.handle_preview daemon request session_id
+  | ["", "api", "sessions", session_id, "rewind"] ->
+    SessionCheckpointsApi.handle_rewind daemon request session_id
   | ["", "api", "sessions", session_id, "steer"] -> TurnApi.handle_steer daemon request session_id
   | ["", "api", "sessions", session_id, action] -> sessions_action daemon request session_id action
   | segments -> route_non_session daemon request segments

@@ -248,6 +248,51 @@ export interface MessageNode {
   status?: 'streaming' | 'done' | 'interrupted' | 'cancelled' | 'error' | string;
 }
 
+/**
+ * One file checkpoint of a session (wire shape of `GET .../checkpoints`):
+ * a hidden git tree taken before a user turn (`pre_turn`) or right before a
+ * file rewind (`safety`). `git_available` is false outside a git workspace,
+ * where the UI hides every rewind affordance.
+ */
+export interface SessionCheckpoint {
+  id: string;
+  session_id: string;
+  message_id: string;
+  tree_sha: string;
+  ref_name: string;
+  kind: 'pre_turn' | 'safety' | string;
+  created_at: string;
+  git_available: boolean;
+}
+
+/** One file a file-rewind would touch, seen from the rewind's side. */
+export interface CheckpointPreviewFile {
+  path: string;
+  status: 'modified' | 'added' | 'deleted' | string;
+  additions: number;
+  deletions: number;
+}
+
+/** What a rewind preview computed, without touching disk or the chat head. */
+export interface CheckpointPreview {
+  checkpoint_id: string;
+  message_id: string;
+  git_available: boolean;
+  files: CheckpointPreviewFile[];
+  additions: number;
+  deletions: number;
+}
+
+export type RewindMode = 'both' | 'chat' | 'files';
+
+/** The answer of `POST .../rewind`; absent optionals ride as null. */
+export interface CheckpointRewindResult {
+  safety_checkpoint_id?: string | null;
+  restored_prompt?: string | null;
+  active_head_id: string;
+  files_changed: number;
+}
+
 /** One browser-side image draft; bytes stay local until the user sends. */
 export interface ImageDraft {
   key: string;

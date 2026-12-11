@@ -396,6 +396,50 @@ foreign effect workspace_name from "./ffi_sessions.go" "ffiWorkspaceName"
 catalog_model_info : Daemon -> String -> String ->{} ModelInfo
 foreign effect catalog_model_info from "./acp_dialect_codex.go" "ffiCatalogModelInfo"
 
+/// File checkpoints: hidden git trees (see `ffi_checkpoints.go`). The
+/// snapshot/preview/restore primitives report JSON text the API layer
+/// decodes; a non-git workspace reports `git_available: false` instead of
+/// failing, so checkpoints simply stay disabled there.
+type alias CheckpointSnapshotData = {
+  git_available : Bool
+  tree_sha : String
+  ref_name : String
+} deriving Schema
+
+type alias CheckpointFileData = {
+  path : String
+  status : String
+  additions : Int
+  deletions : Int
+} deriving Schema
+
+type alias CheckpointPreviewData = {
+  git_available : Bool
+  files : List CheckpointFileData
+  additions : Int
+  deletions : Int
+} deriving Schema
+
+type alias CheckpointRestoreData = {
+  git_available : Bool
+  files_changed : Int
+} deriving Schema
+
+checkpoint_git_available : String ->{} Bool
+foreign effect checkpoint_git_available from "./ffi_checkpoints.go" "ffiCheckpointGitAvailable"
+
+checkpoint_snapshot : String -> String -> String ->{} Result String String
+foreign effect checkpoint_snapshot from "./ffi_checkpoints.go" "ffiCheckpointSnapshot"
+
+checkpoint_preview : String -> String ->{} Result String String
+foreign effect checkpoint_preview from "./ffi_checkpoints.go" "ffiCheckpointPreview"
+
+checkpoint_restore : String -> String ->{} Result String String
+foreign effect checkpoint_restore from "./ffi_checkpoints.go" "ffiCheckpointRestore"
+
+checkpoint_delete_refs : String -> String ->{} Bool
+foreign effect checkpoint_delete_refs from "./ffi_checkpoints.go" "ffiCheckpointDeleteRefs"
+
 list_approvals : Daemon ->{} List ApprovalData
 foreign effect list_approvals from "./ffi_sessions.go" "ffiListApprovals"
 

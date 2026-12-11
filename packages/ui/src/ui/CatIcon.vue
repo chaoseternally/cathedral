@@ -46,6 +46,7 @@ export type CatIconName =
   | 'users'
   | 'database'
   | 'trash'
+  | 'history'
   | 'command';
 
 withDefaults(
@@ -251,6 +252,10 @@ withDefaults(
     </template>
     <template v-else-if="name === 'trash'">
       <path d="M2.75 4.25h10.5M6 4.25V2.75h4v1.5M4.25 4.25l.65 9a1 1 0 0 0 1 .92h4.2a1 1 0 0 0 1-.92l.65-9" />
+    </template>
+    <template v-else-if="name === 'history'">
+      <path d="M3.25 8a4.75 4.75 0 1 1 1.4 3.35M3 8.5V5.5M3 8.5h2.75" />
+      <path d="M8 5.25V8l2 1.5" />
     </template>
     <template v-else-if="name === 'command'">
       <path d="M5.5 5.5H4a1.5 1.5 0 1 1 1.5-1.5v8A1.5 1.5 0 1 1 4 10.5h8a1.5 1.5 0 1 1-1.5 1.5V4A1.5 1.5 0 1 1 12 5.5H5.5Z" />

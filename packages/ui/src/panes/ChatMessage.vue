@@ -9,7 +9,9 @@ import { resolveMessageParts } from '../turnParts';
 import { formatTps, messageTps } from '../streamMetrics';
 import { variantPosition } from '../branches';
 import { workspaceKey } from '../context';
-import type { MessageNode, ReferenceSnapshot } from '../types';
+import type { CheckpointPreview, MessageNode, ReferenceSnapshot, RewindMode } from '../types';
+import { canRewind, checkpointForMessage, checkpointForRegenerate } from '../checkpoints';
+import RewindDialog from './RewindDialog.vue';
 import {
   referenceAction,
   referenceDisplayName,
@@ -89,10 +91,23 @@ onMounted(() => {
   if (workspace && branchNodes.value.length === 0) {
     void workspace.refreshBranchNodes(props.message.session_id);
   }
+  if (workspace) void workspace.refreshCheckpoints(props.message.session_id);
 });
+
+const checkpoints = computed(
+  () => workspace?.checkpointsBySession.value[props.message.session_id] ?? [],
+);
+const streaming = computed(
+  () => Boolean(workspace?.streamingBySession.value[props.message.session_id]?.active),
+);
+/** This message's own pre_turn checkpoint (user turns); drives Rewind + edit checkbox. */
+const ownCheckpoint = computed(() => checkpointForMessage(checkpoints.value, props.message.id));
+const showRewind = computed(() => canRewind(ownCheckpoint.value, streaming.value) && props.message.author === 'user');
 
 const editing = ref(false);
 const editDraft = ref('');
+/** "Also rewind files" opt-in of the inline editor (off by default). */
+const editRewindFiles = ref(false);
 const editInput = useTemplateRef<HTMLTextAreaElement>('editInput');
 const canSubmitEdit = computed(
   () => editDraft.value.trim().length > 0 || (props.message.attachments?.length ?? 0) > 0,
@@ -101,6 +116,7 @@ const canSubmitEdit = computed(
 function startEdit() {
   if (controlsDisabled.value || props.message.author !== 'user') return;
   editDraft.value = props.message.content || '';
+  editRewindFiles.value = false;
   editing.value = true;
   void nextTick(() => editInput.value?.focus());
 }
@@ -118,6 +134,7 @@ async function submitEdit() {
       props.message.session_id,
       props.message,
       editDraft.value,
+      { rewindFiles: editRewindFiles.value && Boolean(ownCheckpoint.value?.git_available) },
     );
     if (sent) editing.value = false;
   } finally {
@@ -145,13 +162,70 @@ async function switchVariantBy(offset: number) {
   }
 }
 
+const regenCheckpoint = computed(() => checkpointForRegenerate(checkpoints.value, props.message));
+const regenConfirmOpen = ref(false);
+const regenRewindFiles = ref(false);
+
 async function regenerate() {
   if (controlsDisabled.value || !workspace) return;
+  // With a file checkpoint behind this reply, confirm first and offer to
+  // roll the files back before the replay; without one, regenerate directly.
+  if (props.message.author === 'assistant' && regenCheckpoint.value?.git_available && !regenConfirmOpen.value) {
+    regenRewindFiles.value = false;
+    regenConfirmOpen.value = true;
+    return;
+  }
   actionBusy.value = true;
   try {
-    await workspace.regenerateMessage(props.message.session_id, props.message.id);
+    await workspace.regenerateMessage(props.message.session_id, props.message.id, {
+      rewindFiles: regenRewindFiles.value && Boolean(regenCheckpoint.value?.git_available),
+    });
+    regenConfirmOpen.value = false;
   } finally {
     actionBusy.value = false;
+  }
+}
+
+/** Rewind dialog state: preview first, then the chosen mode. */
+const rewindOpen = ref(false);
+const rewindBusy = ref(false);
+const rewindError = ref('');
+const rewindPreview = ref<CheckpointPreview | null>(null);
+
+async function openRewind() {
+  if (controlsDisabled.value || !workspace || !ownCheckpoint.value) return;
+  rewindOpen.value = true;
+  rewindBusy.value = true;
+  rewindError.value = '';
+  rewindPreview.value = null;
+  try {
+    const preview = await workspace.previewRewind(props.message.session_id, {
+      checkpoint_id: ownCheckpoint.value.id,
+    });
+    if (preview) {
+      rewindPreview.value = preview;
+    } else {
+      rewindError.value = 'Не удалось посчитать изменения файлов.';
+    }
+  } finally {
+    rewindBusy.value = false;
+  }
+}
+
+async function confirmRewind(payload: { mode: RewindMode; restorePrompt: boolean }) {
+  if (!workspace || !ownCheckpoint.value) return;
+  rewindBusy.value = true;
+  rewindError.value = '';
+  try {
+    const done = await workspace.rewindMessage(props.message.session_id, {
+      checkpoint_id: ownCheckpoint.value.id,
+      mode: payload.mode,
+      restore_prompt: payload.restorePrompt,
+    });
+    if (done) rewindOpen.value = false;
+    else rewindError.value = 'Откат не выполнился — см. уведомление.';
+  } finally {
+    rewindBusy.value = false;
   }
 }
 const turnReferences = computed<readonly ReferenceSnapshot[]>(() => props.message.context?.references ?? []);
@@ -277,6 +351,18 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
           </button>
         </span>
         <button
+          v-if="showRewind && !editing"
+          type="button"
+          class="msg-fork"
+          title="Откатить чат и/или файлы к состоянию перед этим сообщением"
+          aria-label="Откатить к этому сообщению"
+          :disabled="controlsDisabled"
+          @click.stop="openRewind"
+        >
+          <CatIcon name="history" :size="11" />
+          Откатить
+        </button>
+        <button
           v-if="message.author === 'user' && !editing"
           type="button"
           class="msg-fork"
@@ -320,6 +406,20 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
         >
           <CatIcon name="branch" :size="11" />
           Ответвить
+        </button>
+      </span>
+    </div>
+    <div v-if="regenConfirmOpen && message.author === 'assistant'" class="msg-regen-confirm">
+      <label v-if="regenCheckpoint?.git_available" class="msg-rewind-check">
+        <input v-model="regenRewindFiles" type="checkbox" :disabled="actionBusy" />
+        Также откатить файлы к этому ходу
+      </label>
+      <span class="msg-edit-actions">
+        <button type="button" class="msg-fork" :disabled="actionBusy" @click.stop="regenConfirmOpen = false">
+          Отмена
+        </button>
+        <button type="button" class="msg-fork" :disabled="actionBusy" @click.stop="regenerate">
+          Регенерировать
         </button>
       </span>
     </div>
@@ -408,6 +508,10 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
         @keydown="onEditKeydown"
         @click.stop
       />
+      <label v-if="ownCheckpoint?.git_available" class="msg-rewind-check">
+        <input v-model="editRewindFiles" type="checkbox" :disabled="actionBusy" />
+        Также откатить файлы к этому ходу
+      </label>
       <div class="msg-edit-actions">
         <span class="msg-edit-hint mono">Ctrl/Cmd+Enter — отправить · Esc — отмена</span>
         <button
@@ -449,6 +553,15 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
     :label="referenceName(referenceViewer)"
     :snapshot="referenceViewer"
     @close="referenceViewer = null"
+  />
+  <RewindDialog
+    :open="rewindOpen"
+    :preview="rewindPreview"
+    :target="message.author === 'user' ? message : null"
+    :busy="rewindBusy"
+    :error="rewindError"
+    @close="rewindOpen = false"
+    @confirm="confirmRewind"
   />
   <TextAttachmentModal
     v-if="textViewer"
