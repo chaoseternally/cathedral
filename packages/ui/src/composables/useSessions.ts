@@ -12,6 +12,12 @@ import {
 } from '../approvals';
 import type { ApprovalEntry } from '../approvals';
 import { api } from '../api';
+import {
+  editResendPayload,
+  rememberHead,
+  resolveSiblingHead,
+  siblingByOffset,
+} from '../branches';
 import { insertMessageByParent } from '../chatTimeline';
 import { attachSkill, detachSkill } from '../composerSkills';
 import { buildContextEstimate, sameReferencePayloads } from '../contextForecast';
@@ -301,11 +307,16 @@ export function useSessions(deps: SessionsDeps) {
   const branchNodes = shallowRef<MessageNode[]>([]);
   const activeBranchHead = ref('');
   const activeBranchSessionId = ref('');
+  /** Full message tree per session (`GET .../branches`), feeding the variant switchers. */
+  const branchNodesBySession = shallowRef<Record<string, MessageNode[]>>({});
+  /** Last visited leaf per tree node, per session: sibling switches restore it. */
+  const branchHeadMemoryBySession = shallowRef<Record<string, Record<string, string>>>({});
   const renamingId = ref('');
   const renameDraft = ref('');
 
   const contextRequests = new Map<string, symbol>();
   const syncRequests = new Map<string, symbol>();
+  const branchRequests = new Map<string, Promise<MessageNode[]>>();
   const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const drainingSessions = new Set<string>();
 
@@ -520,6 +531,7 @@ export function useSessions(deps: SessionsDeps) {
     } finally {
       if (syncRequests.get(sessionId) === request) syncRequests.delete(sessionId);
     }
+    await refreshBranchNodes(sessionId);
     await refreshSessionContext(sessionId);
   }
 
@@ -539,6 +551,8 @@ export function useSessions(deps: SessionsDeps) {
     const acpControlsNext = { ...acpControlsBySession.value };
     const acpPlanNext = { ...acpPlanBySession.value };
     const acpElicitationsNext = { ...acpElicitationsBySession.value };
+    const branchNodesNext = { ...branchNodesBySession.value };
+    const branchMemoryNext = { ...branchHeadMemoryBySession.value };
     for (const draft of imagesNext[sessionId] || []) URL.revokeObjectURL(draft.previewUrl);
     delete messages[sessionId];
     delete streams[sessionId];
@@ -555,6 +569,8 @@ export function useSessions(deps: SessionsDeps) {
     delete acpControlsNext[sessionId];
     delete acpPlanNext[sessionId];
     delete acpElicitationsNext[sessionId];
+    delete branchNodesNext[sessionId];
+    delete branchMemoryNext[sessionId];
     messagesBySession.value = messages;
     streamingBySession.value = streams;
     contextBySession.value = contexts;
@@ -570,6 +586,9 @@ export function useSessions(deps: SessionsDeps) {
     acpControlsBySession.value = acpControlsNext;
     acpPlanBySession.value = acpPlanNext;
     acpElicitationsBySession.value = acpElicitationsNext;
+    branchNodesBySession.value = branchNodesNext;
+    branchHeadMemoryBySession.value = branchMemoryNext;
+    branchRequests.delete(sessionId);
     contextRequests.delete(sessionId);
     syncRequests.delete(sessionId);
     clearTimer(persistTimers.get(sessionId));
@@ -870,6 +889,7 @@ export function useSessions(deps: SessionsDeps) {
     attachmentIds: readonly string[] = [],
     skills: readonly string[] = [],
     references: readonly ContextRefPayload[] = [],
+    parentId = '',
   ): Promise<boolean> {
     const session = sessions.value.find((item) => item.id === sessionId);
     const provider = session?.provider || '';
@@ -885,7 +905,7 @@ export function useSessions(deps: SessionsDeps) {
     const optimisticUser: MessageNode = {
       id: tmpId,
       session_id: sessionId,
-      parent_id: '',
+      parent_id: parentId,
       author: 'user',
       model: '',
       content: text,
@@ -904,12 +924,13 @@ export function useSessions(deps: SessionsDeps) {
     });
 
     try {
-      const res = await api.sendMessage(sessionId, text, model, provider, '', attachmentIds, skills, references);
+      const res = await api.sendMessage(sessionId, text, model, provider, parentId, attachmentIds, skills, references);
       flushLiveDeltas();
       // A newer send (the user steered) owns the message list now: reloading it
       // here would drop the optimistic bubble of a message the server has not
       // persisted yet and hide the steer from the history.
       if (turnSeqBySession[sessionId] !== seq) {
+        void refreshBranchNodes(sessionId);
         await refreshSessionContext(sessionId);
         return true;
       }
@@ -920,6 +941,7 @@ export function useSessions(deps: SessionsDeps) {
         const listed = await api.listMessages(sessionId);
         setMessages(sessionId, listed.messages);
         applyActiveTurn(sessionId, listed.active_turn ?? null);
+        void refreshBranchNodes(sessionId);
         await refreshSessionContext(sessionId);
         return true;
       }
@@ -948,6 +970,7 @@ export function useSessions(deps: SessionsDeps) {
           started_at: Date.now(),
         });
       }
+      void refreshBranchNodes(sessionId);
       return true;
     } catch (err) {
       flushLiveDeltas();
@@ -964,6 +987,7 @@ export function useSessions(deps: SessionsDeps) {
           if (persisted) {
             setMessages(sessionId, listed.messages);
             applyActiveTurn(sessionId, listed.active_turn ?? null);
+            void refreshBranchNodes(sessionId);
             return true;
           }
         } catch {
@@ -1254,8 +1278,12 @@ export function useSessions(deps: SessionsDeps) {
         previousStreamingActive[sessionId] = Boolean(next[sessionId]?.active);
       }
       for (const sessionId of sessionIds) {
-        if (previous[sessionId] && !next[sessionId]?.active && (queuedBySession.value[sessionId] || []).length) {
-          void drainQueuedSends(sessionId);
+        if (previous[sessionId] && !next[sessionId]?.active) {
+          // A settled turn (`turn_done`) may have added a sibling reply.
+          void refreshBranchNodes(sessionId);
+          if ((queuedBySession.value[sessionId] || []).length) {
+            void drainQueuedSends(sessionId);
+          }
         }
       }
     },
@@ -1394,13 +1422,158 @@ export function useSessions(deps: SessionsDeps) {
     }
   }
 
+  /**
+   * Reloads the full message tree of one session for the variant switchers,
+   * remembering the active head as the last visited leaf of its ancestors.
+   * Concurrent calls share one request; failures keep the previous tree.
+   */
+  async function refreshBranchNodes(sessionId: string): Promise<MessageNode[]> {
+    if (!sessionId) return [];
+    const pending = branchRequests.get(sessionId);
+    if (pending) return pending;
+    const request = (async (): Promise<MessageNode[]> => {
+      try {
+        const res = await api.sessionBranches(sessionId);
+        const nodes = res.nodes ?? [];
+        branchNodesBySession.value = { ...branchNodesBySession.value, [sessionId]: nodes };
+        branchHeadMemoryBySession.value = {
+          ...branchHeadMemoryBySession.value,
+          [sessionId]: rememberHead(
+            branchHeadMemoryBySession.value[sessionId] || {},
+            nodes,
+            res.active_head_id,
+          ),
+        };
+        if (activeBranchSessionId.value === sessionId) {
+          branchNodes.value = nodes;
+          activeBranchHead.value = res.active_head_id;
+        }
+        if (
+          sessions.value.some(
+            (session) => session.id === sessionId && session.active_head_id !== res.active_head_id,
+          )
+        ) {
+          sessions.value = sessions.value.map((session) =>
+            session.id === sessionId ? { ...session, active_head_id: res.active_head_id } : session,
+          );
+        }
+        return nodes;
+      } catch {
+        return branchNodesBySession.value[sessionId] ?? [];
+      } finally {
+        branchRequests.delete(sessionId);
+      }
+    })();
+    branchRequests.set(sessionId, request);
+    return request;
+  }
+
+  /**
+   * Switches to the sibling `offset` steps from `messageId` (`< k / N >`):
+   * the remembered leaf of that sibling's subtree becomes the head.
+   */
+  async function switchVariant(sessionId: string, messageId: string, offset: number): Promise<boolean> {
+    if (streamingBySession.value[sessionId]?.active) return false;
+    let nodes = branchNodesBySession.value[sessionId] ?? [];
+    if (!nodes.length) nodes = await refreshBranchNodes(sessionId);
+    const sibling = siblingByOffset(nodes, messageId, offset);
+    if (!sibling) return false;
+    const headId = resolveSiblingHead(nodes, sibling.id, branchHeadMemoryBySession.value[sessionId]);
+    if (!headId) return false;
+    try {
+      await api.switchBranch(sessionId, headId);
+      if (activeBranchSessionId.value === sessionId) activeBranchHead.value = headId;
+      await syncSessionMessages(sessionId);
+      await refreshBranchNodes(sessionId);
+      return true;
+    } catch (err) {
+      deps.showNotice('Не удалось переключить вариант: ' + errorMessage(err));
+      return false;
+    }
+  }
+
+  /**
+   * Replays an existing user message through the regenerate endpoint: no
+   * duplicate user row is created, the new reply becomes its sibling.
+   */
+  async function regenerateMessage(sessionId: string, messageId: string): Promise<boolean> {
+    if (streamingBySession.value[sessionId]?.active) return false;
+    const session = sessions.value.find((item) => item.id === sessionId);
+    const model = session?.model || '';
+    if (!model) {
+      deps.showNotice('Сначала выберите модель для этого чата.');
+      return false;
+    }
+    const seq = (turnSeqBySession[sessionId] || 0) + 1;
+    turnSeqBySession[sessionId] = seq;
+    try {
+      const res = await api.regenerateMessage(sessionId, messageId);
+      flushLiveDeltas();
+      if (turnSeqBySession[sessionId] !== seq) return true;
+      if (res.assistant_message) {
+        setStream(sessionId, emptyStream());
+        await syncSessionMessages(sessionId);
+        return true;
+      }
+      if (res.assistant_id) bindStreamTurn(sessionId, res.assistant_id);
+      if (!streamingBySession.value[sessionId]?.active) {
+        setStream(sessionId, {
+          active: true,
+          model,
+          thinking: '',
+          content: '',
+          tools: [],
+          parts: [],
+          started_at: Date.now(),
+        });
+      }
+      // The head moved onto the replayed user message: reload so the old
+      // reply leaves the active branch and the live draft re-attaches.
+      await syncSessionMessages(sessionId).catch(() => {});
+      await refreshBranchNodes(sessionId);
+      return true;
+    } catch (err) {
+      flushLiveDeltas();
+      deps.showNotice('Не удалось перегенерировать: ' + errorMessage(err));
+      await syncSessionMessages(sessionId).catch(() => {});
+      return false;
+    }
+  }
+
+  /**
+   * Edit & Resend: sends the edited text as a new sibling of `source` (same
+   * parent), replaying its attachments, skills and `@` references.
+   */
+  async function editAndResendMessage(
+    sessionId: string,
+    source: MessageNode,
+    text: string,
+  ): Promise<boolean> {
+    if (streamingBySession.value[sessionId]?.active) return false;
+    const payload = editResendPayload(source);
+    if (!text.trim() && payload.attachmentIds.length === 0) return false;
+    const sent = await sendMessage(
+      sessionId,
+      text,
+      payload.attachmentIds,
+      payload.skills,
+      payload.references,
+      source.parent_id ?? '',
+    );
+    if (sent) {
+      // The resend switched the branch under the edited message: reload the
+      // authoritative chain (old downstream replies drop off the branch).
+      await syncSessionMessages(sessionId).catch(() => {});
+      await refreshBranchNodes(sessionId);
+    }
+    return sent;
+  }
+
   async function openBranchesModal() {
     const sessionId = activeBranchSessionId.value || sessions.value[0]?.id;
     if (sessionId) {
-      const res = await api.sessionBranches(sessionId);
       activeBranchSessionId.value = sessionId;
-      activeBranchHead.value = res.active_head_id;
-      branchNodes.value = res.nodes;
+      await refreshBranchNodes(sessionId);
     }
     branchesOpen.value = true;
   }
@@ -1630,6 +1803,12 @@ export function useSessions(deps: SessionsDeps) {
     branchNodes,
     activeBranchHead,
     activeBranchSessionId,
+    branchNodesBySession,
+    branchHeadMemoryBySession,
+    refreshBranchNodes,
+    switchVariant,
+    regenerateMessage,
+    editAndResendMessage,
     renamingId,
     renameDraft,
     setSessions,

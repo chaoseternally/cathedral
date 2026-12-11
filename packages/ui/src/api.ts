@@ -225,6 +225,17 @@ export const api = {
       `/api/sessions/${encodeURIComponent(sessionId)}/branch`,
       { method: 'POST', body: JSON.stringify({ head_id }) },
     ),
+  /**
+   * Regenerates the reply to the user message behind `messageId` (an assistant
+   * message, or the user message itself): the daemon switches the head onto
+   * that user message — no duplicate is persisted — and streams a new reply
+   * as its sibling. Answers `202` like an async send, `201` when settled.
+   */
+  regenerateMessage: (sessionId: string, messageId: string) =>
+    jsonFetch<SendMessageResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/regenerate`, {
+      method: 'POST',
+      body: JSON.stringify({ message_id: messageId, async: true }),
+    }),
   forkSession: (sessionId: string, messageId: string) =>
     jsonFetch<{ session: Session; messages: MessageNode[] }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/fork`,

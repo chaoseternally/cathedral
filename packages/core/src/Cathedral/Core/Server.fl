@@ -29,6 +29,7 @@ import Cathedral.Core.Api.Roles as RolesApi
 import Cathedral.Core.Api.SessionBranches as SessionBranchesApi
 import Cathedral.Core.Api.SessionContext as SessionContextApi
 import Cathedral.Core.Api.SessionFork as SessionForkApi
+import Cathedral.Core.Api.SessionTurn as TurnApi
 import Cathedral.Core.Api.Sessions as SessionsApi
 import Cathedral.Core.Api.Settings as SettingsApi
 import Cathedral.Core.Api.Skills as SkillsApi
@@ -122,6 +123,7 @@ let sessions_action daemon request session_id action =
   | "branches" -> SessionBranchesApi.handle_branches daemon request session_id
   | "branch" -> SessionBranchesApi.handle_branch daemon request session_id
   | "cancel" -> SessionBranchesApi.handle_cancel daemon request session_id
+  | "regenerate" -> TurnApi.handle_regenerate daemon request session_id
   | "fork" -> SessionForkApi.handle daemon request session_id
   | _ -> sessions_acp_action daemon request session_id action
 
