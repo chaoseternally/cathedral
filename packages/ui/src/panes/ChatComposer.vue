@@ -441,8 +441,15 @@ function closeSettingsPanel(restoreFocus = false) {
 async function openSettingsPanel() {
   settingsOpen.value = true;
   settingsOutside = (event: PointerEvent) => {
-    const target = event.target as Node;
-    if (settingsTriggerEl.value?.contains(target) || settingsPanelEl.value?.contains(target)) return;
+    const target = event.target as HTMLElement | null;
+    if (
+      !target ||
+      settingsTriggerEl.value?.contains(target) ||
+      settingsPanelEl.value?.contains(target) ||
+      target.closest?.('.cat-select__panel')
+    ) {
+      return;
+    }
     closeSettingsPanel();
   };
   document.addEventListener('pointerdown', settingsOutside, true);
@@ -516,12 +523,9 @@ const contextBarWidth = computed(() =>
 const contextCompactLabel = computed(() => {
   const agent = agentCtx.value;
   if (agent && agent.context_size > 0) {
-    const pct = Math.round((agent.used_tokens / agent.context_size) * 100);
-    return `${formatTokenCount(agent.used_tokens)}/${formatContextTokens(agent.context_size)} · ${pct}%`;
+    return `${Math.round((agent.used_tokens / agent.context_size) * 100)}%`;
   }
-  const limit = formatContextTokens(contextLimit.value);
-  const forecast = formatTokenCount(contextForecast.value);
-  return limit ? `${forecast}/${limit} · ${contextPercentLabel.value}` : `~${forecast}`;
+  return contextLimit.value > 0 ? contextPercentLabel.value : `~${formatTokenCount(contextForecast.value)}`;
 });
 const contextNear = computed(() => !overLimit.value && contextPercent.value >= 90);
 const contextTitle = computed(() => {
@@ -834,6 +838,10 @@ const acpExtraConfigs = computed(() =>
       opt.category !== 'mode' &&
       opt.id !== 'mode',
   ),
+);
+
+const acpSettingsCount = computed(
+  () => (acpModes.value.length ? 1 : 0) + acpExtraConfigs.value.length,
 );
 
 const acpModeOptions = computed<CatSelectOption[]>(() =>
@@ -1394,6 +1402,41 @@ function compact() {
           <div v-if="autoCompactLocked" class="composer-settings-note">
             Переопределено env — переключатель заблокирован.
           </div>
+          <div v-if="acpModes.length || acpExtraConfigs.length" class="composer-settings-section">
+            <div class="composer-settings-section-title">Параметры агента</div>
+            <div v-if="acpModes.length" class="composer-settings-field">
+              <span class="composer-settings-label">Режим</span>
+              <CatSelect
+                :options="acpModeOptions"
+                :model-value="acpCurrentMode"
+                size="sm"
+                compact
+                title="Режим ACP-агента"
+                :placeholder="acpCurrentMode || 'Режим'"
+                @update:model-value="onAcpModeChange"
+              />
+            </div>
+            <template v-for="opt in acpExtraConfigs" :key="opt.id">
+              <CatSwitch
+                v-if="opt.type === 'boolean' || typeof opt.currentValue === 'boolean'"
+                :model-value="Boolean(opt.currentValue)"
+                :label="opt.name || opt.id"
+                @update:model-value="() => toggleAcpBoolConfig(opt.id, opt.currentValue)"
+              />
+              <div v-else-if="opt.options && opt.options.length" class="composer-settings-field">
+                <span class="composer-settings-label">{{ opt.name || opt.id }}</span>
+                <CatSelect
+                  :options="acpConfigOptions(opt)"
+                  :model-value="String(opt.currentValue ?? '')"
+                  size="sm"
+                  compact
+                  :title="opt.name || opt.id"
+                  :placeholder="String(opt.currentValue ?? '')"
+                  @update:model-value="(val) => onAcpSelectConfig(opt.id, val)"
+                />
+              </div>
+            </template>
+          </div>
           <div class="composer-settings-row">
             <span>{{ isAcp ? 'ACP управляет контекстом сам' : 'Сжать контекст сейчас' }}</span>
             <CatButton v-if="!isAcp" variant="secondary" size="xs" :disabled="!context" @click="compact">
@@ -1420,14 +1463,15 @@ function compact() {
           <button
             ref="settingsTriggerEl"
             type="button"
-            class="composer-tool"
+            class="composer-tool composer-tool--settings"
             :class="{ active: settingsOpen }"
-            title="Настройки выполнения"
+            :title="acpSettingsCount ? `Настройки выполнения и параметры агента (${acpSettingsCount})` : 'Настройки выполнения'"
             aria-label="Настройки выполнения"
             :aria-expanded="settingsOpen"
             @click="toggleSettings"
           >
             <CatIcon name="sliders" :size="14" />
+            <span v-if="acpSettingsCount" class="composer-tool-dot" aria-hidden="true" />
           </button>
           <CatButton
             v-for="action in composerActions"
@@ -1474,40 +1518,6 @@ function compact() {
           </button>
         </div>
         <div class="composer-controls">
-          <span v-if="acpModes.length" class="composer-acp-select-wrap mono">
-            <CatSelect
-              :options="acpModeOptions"
-              :model-value="acpCurrentMode"
-              size="sm"
-              compact
-              title="Режим ACP-агента"
-              :placeholder="acpCurrentMode || 'Режим'"
-              @update:model-value="onAcpModeChange"
-            />
-          </span>
-          <template v-for="opt in acpExtraConfigs" :key="opt.id">
-            <button
-              v-if="opt.type === 'boolean' || typeof opt.currentValue === 'boolean'"
-              type="button"
-              class="composer-acp-toggle mono"
-              :class="{ active: Boolean(opt.currentValue) }"
-              :title="opt.name || opt.id"
-              @click="toggleAcpBoolConfig(opt.id, opt.currentValue)"
-            >
-              {{ opt.name || opt.id }}: {{ opt.currentValue ? 'on' : 'off' }}
-            </button>
-            <span v-else-if="opt.options && opt.options.length" class="composer-acp-select-wrap mono">
-              <CatSelect
-                :options="acpConfigOptions(opt)"
-                :model-value="String(opt.currentValue ?? '')"
-                size="sm"
-                compact
-                :title="opt.name || opt.id"
-                :placeholder="String(opt.currentValue ?? '')"
-                @update:model-value="(val) => onAcpSelectConfig(opt.id, val)"
-              />
-            </span>
-          </template>
           <div class="composer-model">
             <button
               ref="modelTriggerEl"
@@ -1778,54 +1788,23 @@ function compact() {
   color: var(--text);
 }
 
-.composer-acp-toggle {
-  height: 26px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg);
-  color: var(--text-muted);
-  font-size: 11px;
-  cursor: pointer;
-  max-width: 130px;
+.composer-tool--settings {
+  position: relative;
 }
 
-.composer-acp-toggle:hover {
-  color: var(--text);
-  border-color: var(--border-strong);
-}
-
-/* Design-system picker tuned to the composer row's 26px controls; the
-   dropdown panel itself is CatSelect's shared ds-scope popover. */
-.composer-acp-select-wrap {
-  max-width: 130px;
-  min-width: 0;
-}
-
-.composer-acp-select-wrap :deep(.cat-select__trigger) {
-  height: 26px;
-  padding-inline: 8px;
-  border-color: var(--border-subtle);
-  background: var(--bg);
-  color: var(--text-muted);
-  font-size: 11px;
-}
-
-.composer-acp-select-wrap :deep(.cat-select__trigger:hover:not(:disabled)) {
-  color: var(--text);
-  border-color: var(--border-strong);
-  background: var(--bg);
-}
-
-.composer-acp-toggle.active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--text);
+.composer-tool-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ds-accent);
 }
 
 .composer-settings-popover {
   position: fixed;
-  z-index: 2000;
+  z-index: 1900;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1835,6 +1814,33 @@ function compact() {
   background: var(--ds-bg-elev);
   box-shadow: var(--ds-shadow-popover);
   color: var(--ds-text);
+  font-size: var(--ds-text-xs);
+}
+
+.composer-settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ds-border-subtle, var(--ds-border));
+}
+
+.composer-settings-section-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ds-text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.composer-settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.composer-settings-label {
+  color: var(--ds-text-muted);
   font-size: var(--ds-text-xs);
 }
 
