@@ -1598,15 +1598,6 @@ function compact() {
           <div class="composer-submit">
             <template v-if="isStreaming">
               <CatButton
-                variant="secondary"
-                size="sm"
-                :disabled="!canSteer"
-                :title="canSteer ? 'Направить сейчас (Ctrl/Cmd+Enter)' : sendBlockReason || 'Нечего отправлять'"
-                @click="submit(true)"
-              >
-                Направить сейчас
-              </CatButton>
-              <CatButton
                 variant="primary"
                 size="sm"
                 icon-only
