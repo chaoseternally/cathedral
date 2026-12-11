@@ -164,8 +164,8 @@ foreign effect new_id from "./ffi_misc.go" "ffiNewID"
 invalidate_model_cache : Daemon ->{} Unit
 foreign effect invalidate_model_cache from "./ffi_misc.go" "ffiInvalidateModelCache"
 
-/// Project registry rows. Existence and .git are resolved by thin OS
-/// primitives; `Cathedral.Core.Storage.Projects` owns the SQL.
+/// Project registry rows; `Cathedral.Core.Storage.Projects` owns the SQL and
+/// `Cathedral.Core.Storage.Fs` owns the filesystem questions about them.
 type alias ProjectData = Contract.Project
 
 type alias FsDir = Contract.FsDir
@@ -184,38 +184,18 @@ type alias DirEntry = { name : String; entry_kind : String; has_children : Bool 
 type alias GitChange = { status : String; path : String }
   deriving Schema
 
-/// Canonical project folder (absolute, symlinks resolved) or a user-facing
-/// error; the registry row itself is stored by `Storage.Projects`.
-canonical_project_dir : String ->{} Result String String
-foreign effect canonical_project_dir from "./ffi_workspace.go" "ffiCanonicalProjectDir"
-
-fs_dirs : String ->{} Result String FsDirs
-foreign effect fs_dirs from "./ffi_workspace.go" "ffiFSDirs"
-
 /// The daemon's own workspace root, the fallback when no project is selected.
 workspace_dir : Daemon ->{} String
 foreign effect workspace_dir from "./ffi_workspace.go" "ffiWorkspaceDir"
 
-read_dir : String ->{} Result String (List DirEntry)
-foreign effect read_dir from "./ffi_workspace.go" "ffiReadDir"
-
 git_ignored : String -> List String ->{} Result String (List String)
 foreign effect git_ignored from "./ffi_workspace.go" "ffiGitIgnored"
 
-walk_files : String -> List String -> Int ->{} Result String (List String)
-foreign effect walk_files from "./ffi_workspace.go" "ffiWalkFiles"
-
-resolve_workspace_path : String -> String ->{} Result String String
-foreign effect resolve_workspace_path from "./ffi_workspace.go" "ffiResolveWorkspacePath"
-
-path_is_dir : String ->{} Bool
-foreign effect path_is_dir from "./ffi_workspace.go" "ffiPathIsDir"
-
-read_text_file : String ->{} Result String String
-foreign effect read_text_file from "./ffi_workspace.go" "ffiReadTextFile"
-
-is_git_repo : String ->{} Bool
-foreign effect is_git_repo from "./ffi_workspace.go" "ffiIsGitRepo"
+/// The git branch of the workspace file walk (`git ls-files`): tracked and
+/// untracked non-ignored files up to the limit, or an error outside a git
+/// repository. The recursive fallback lives in `Storage.Fs.walk_files`.
+git_walk_files : String -> List String -> Int ->{} Result String (List String)
+foreign effect git_walk_files from "./ffi_workspace.go" "ffiGitWalkFiles"
 
 git_porcelain : String ->{} Result String String
 foreign effect git_porcelain from "./ffi_workspace.go" "ffiGitPorcelain"
@@ -741,13 +721,6 @@ type alias HookCommandResult = {
 run_hook_command :
   String -> List String -> String -> String -> String -> String -> Int ->{} HookCommandResult
 foreign effect run_hook_command from "./ffi_hooks.go" "ffiRunHookCommand"
-
-/// The resolved path of one asset strictly inside a plugin directory; discovery,
-/// manifest rules and the enabled state live in `Cathedral.Core.Plugins` and
-/// `Storage.Plugins`. The transport streams the file, so a plugin's fonts and
-/// images are never loaded as text.
-plugin_asset_path : String -> String ->{} Result String String
-foreign effect plugin_asset_path from "./ffi_plugins.go" "ffiPluginAssetPath"
 
 /// Configure one core plugin process. The launch is identified by project id,
 /// plugin id, root, command, timeout and capabilities; an identical repeat

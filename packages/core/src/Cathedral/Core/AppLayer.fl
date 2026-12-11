@@ -11,6 +11,7 @@ module Cathedral.Core.AppLayer exposing (
   live,
 )
 
+import FileSystem
 import Host
 import Path
 import Row exposing (Truth(..))
@@ -38,10 +39,11 @@ type let AgentServices = ApprovalGate {Hooks.HookRunner}
 type SubagentServices : ServiceRow
 type let SubagentServices = {Host.Clock} + {-Policy.PolicyPrompt | AgentServices}
 
-/// The app layer plus the host clock its timestamps need and the std `Path`
-/// service its path cleaning needs.
+/// The app layer plus the host clock its timestamps need, the std `Path`
+/// service its path cleaning needs and the std `FileSystem` service its
+/// filesystem reads go through.
 type AppLive : ServiceRow
-type let AppLive = {Host.Clock, Path.Path} + AppServices
+type let AppLive = {Host.Clock, Path.Path, FileSystem.FileSystem} + AppServices
 
 approval_layer : Ffi.Daemon -> Layer none none {Policy.PolicyPrompt}
 let approval_layer daemon =
@@ -98,4 +100,5 @@ let layer store daemon =
     (Layer.merge role_layer (Db.live store))
 
 live : Ffi.Store -> Ffi.Daemon -> Layer none none AppLive
-let live store daemon = Layer.merge (Layer.merge Host.clock Path.layer) (layer store daemon)
+let live store daemon =
+  Layer.merge (Layer.merge (Layer.merge Host.clock Path.layer) FileSystem.node) (layer store daemon)

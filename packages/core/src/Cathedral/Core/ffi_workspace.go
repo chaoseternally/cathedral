@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flick.app/flickrt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,99 +13,9 @@ import (
 	"strings"
 )
 
-// ffiCanonicalProjectDir is the one path rule of the project picker; the
-// registry row itself is stored by `Storage.Projects`.
-func ffiCanonicalProjectDir(_ *flickrt.Fiber, pathVal flickrt.Value) flickrt.Value {
-	root, err := canonicalProjectDir(flickrt.AsString(pathVal))
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(root)
-}
-
 // ffiWorkspaceDir is the daemon's own root, the fallback for an empty project.
 func ffiWorkspaceDir(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
 	return takeDaemon(daemonVal).workspaceDir
-}
-
-func ffiFSDirs(_ *flickrt.Fiber, pathVal flickrt.Value) flickrt.Value {
-	raw := strings.TrimSpace(flickrt.AsString(pathVal))
-	home, _ := os.UserHomeDir()
-	if raw == "" {
-		raw = home
-	}
-	if raw == "" {
-		return flickrt.Err("path is required")
-	}
-	abs, err := filepath.Abs(raw)
-	if err != nil {
-		return flickrt.Err("invalid path")
-	}
-	clean := filepath.Clean(abs)
-	info, err := os.Stat(clean)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return flickrt.Err("directory not found: " + clean)
-		}
-		return flickrt.Err("cannot access " + clean)
-	}
-	if !info.IsDir() {
-		return flickrt.Err("not a directory: " + clean)
-	}
-	entries, err := os.ReadDir(clean)
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		return strings.ToLower(entries[i].Name()) < strings.ToLower(entries[j].Name())
-	})
-	dirs := []flickrt.Value{}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		full := filepath.Join(clean, entry.Name())
-		dirs = append(dirs, flatRecord(
-			[]string{"name", "path", "is_git"},
-			[]flickrt.Value{entry.Name(), full, isGitRepo(full)},
-		))
-	}
-	parent := filepath.Dir(clean)
-	if parent == clean {
-		parent = ""
-	}
-	data := flatRecord(
-		[]string{"path", "parent", "home", "dirs"},
-		[]flickrt.Value{clean, parent, home, dirs},
-	)
-	return flickrt.Ok(data)
-}
-
-func ffiReadDir(_ *flickrt.Fiber, pathVal flickrt.Value) flickrt.Value {
-	path := flickrt.AsString(pathVal)
-	entries, err := os.ReadDir(path)
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	out := make([]flickrt.Value, 0, len(entries))
-	for _, entry := range entries {
-		kind := "file"
-		hasChildren := false
-		switch {
-		case entry.Type()&os.ModeSymlink != 0:
-			kind = "symlink"
-		case entry.IsDir():
-			kind = "dir"
-			if sub, err := os.ReadDir(filepath.Join(path, entry.Name())); err == nil && len(sub) > 0 {
-				hasChildren = true
-			}
-		}
-		out = append(out, flatRecord(
-			[]string{"name", "entry_kind", "has_children"},
-			[]flickrt.Value{entry.Name(), kind, hasChildren},
-		))
-	}
-	return flickrt.Ok(out)
 }
 
 func ffiGitIgnored(_ *flickrt.Fiber, rootVal, relsVal flickrt.Value) flickrt.Value {
@@ -125,34 +34,20 @@ func ffiGitIgnored(_ *flickrt.Fiber, rootVal, relsVal flickrt.Value) flickrt.Val
 	return flickrt.Ok(out)
 }
 
-func ffiWalkFiles(_ *flickrt.Fiber, rootVal, ignoresVal, limitVal flickrt.Value) flickrt.Value {
+// ffiGitWalkFiles is only the git branch of the workspace file walk
+// (`git ls-files`, which respects .gitignore). Outside a git repository it
+// fails, and `Storage.Fs.walk_files` falls back to its recursive std walk.
+func ffiGitWalkFiles(_ *flickrt.Fiber, rootVal, ignoresVal, limitVal flickrt.Value) flickrt.Value {
 	root := flickrt.AsString(rootVal)
 	ignores := map[string]bool{}
 	for _, name := range stringsFromList(ignoresVal) {
 		ignores[name] = true
 	}
 	limit := int(flickrt.AsInt(limitVal))
-	if files, ok := gitWalkFiles(root, ignores, limit); ok {
-		return flickrt.Ok(files)
+	files, ok := gitWalkFiles(root, ignores, limit)
+	if !ok {
+		return flickrt.Err("not a git repository")
 	}
-	files := []flickrt.Value{}
-	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		name := entry.Name()
-		if entry.IsDir() && ignores[name] {
-			return filepath.SkipDir
-		}
-		if !entry.IsDir() {
-			rel, _ := filepath.Rel(root, path)
-			files = append(files, filepath.ToSlash(rel))
-			if limit > 0 && len(files) >= limit {
-				return filepath.SkipAll
-			}
-		}
-		return nil
-	})
 	return flickrt.Ok(files)
 }
 
@@ -191,55 +86,6 @@ func hasIgnoredSegment(rel string, ignores map[string]bool) bool {
 	return false
 }
 
-// ffiResolveWorkspacePath is the one path rule of every workspace read: the
-// relative path must stay inside the root lexically *and* after symlinks are
-// resolved, so a link planted in the workspace can never expose a host file.
-func ffiResolveWorkspacePath(_ *flickrt.Fiber, rootVal, relVal flickrt.Value) flickrt.Value {
-	root := flickrt.AsString(rootVal)
-	abs, err := resolveSafePathIn(root, flickrt.AsString(relVal))
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	if err := evalSymlinksWithin(root, abs); err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(abs)
-}
-
-// evalSymlinksWithin resolves every symlink on the way to abs and verifies that
-// the real target is still inside root. Components that do not exist yet are
-// appended lexically, so a workspace path whose leaf is missing (a deleted file
-// being unstaged, a file about to be created) is judged by its deepest existing
-// ancestor instead of being rejected outright.
-func evalSymlinksWithin(root, abs string) error {
-	cleanedRoot := filepath.Clean(root)
-	realRoot, err := filepath.EvalSymlinks(cleanedRoot)
-	if err != nil {
-		realRoot = cleanedRoot
-	}
-	current := filepath.Clean(abs)
-	missing := ""
-	for {
-		resolved, resolveErr := filepath.EvalSymlinks(current)
-		if resolveErr == nil {
-			target := resolved
-			if missing != "" {
-				target = filepath.Join(resolved, missing)
-			}
-			if target != realRoot && !strings.HasPrefix(target, realRoot+string(os.PathSeparator)) {
-				return errors.New("path escapes workspace")
-			}
-			return nil
-		}
-		parent := filepath.Dir(current)
-		if parent == current {
-			return errors.New("path escapes workspace")
-		}
-		missing = filepath.Join(filepath.Base(current), missing)
-		current = parent
-	}
-}
-
 // gitIgnored asks git which of the given workspace-relative paths are excluded
 // by .gitignore. Outside a git repository nothing is ignored.
 func gitIgnored(root string, rels []string) map[string]bool {
@@ -266,23 +112,6 @@ func gitIgnored(root string, rels []string) map[string]bool {
 		}
 	}
 	return out
-}
-
-func ffiPathIsDir(_ *flickrt.Fiber, pathVal flickrt.Value) flickrt.Value {
-	info, err := os.Stat(flickrt.AsString(pathVal))
-	return err == nil && info.IsDir()
-}
-
-func ffiReadTextFile(_ *flickrt.Fiber, pathVal flickrt.Value) flickrt.Value {
-	b, err := os.ReadFile(flickrt.AsString(pathVal))
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(string(b))
-}
-
-func ffiIsGitRepo(_ *flickrt.Fiber, pathVal flickrt.Value) flickrt.Value {
-	return isGitRepo(flickrt.AsString(pathVal))
 }
 
 func ffiGitPorcelain(_ *flickrt.Fiber, rootVal flickrt.Value) flickrt.Value {
@@ -377,4 +206,85 @@ func (d *cathedralDaemon) projectInstructionsSection(workspace string) string {
 	return "\n\nИнструкции проекта (автозагружены из репозитория: " + strings.Join(names, ", ") +
 		"). Считай их правилами проекта; при конфликте приоритет у прямых указаний пользователя." +
 		truncateInstructions(strings.Join(body, ""))
+}
+
+// ---------------------------------------------------------------------------
+// Plugin scope validation and asset containment
+//
+// These helpers have no Flick binding of their own -- the HTTP asset path is
+// `Storage.Fs.plugin_asset_path` -- but the plugin RPC callbacks
+// (ffi_plugin_rpc.go) call them, and the build only bundles Go files a
+// `foreign effect` declaration points at. They live here, verbatim, for the
+// same reason the project-instructions section below does.
+// ---------------------------------------------------------------------------
+
+const pluginKVMaxKeyBytes = 512
+
+// validPluginID mirrors the manifest rule: lower-case ASCII letters, digits,
+// `_` and `-`, at most 80 bytes. A callback never chooses this id; it comes
+// from the configured process.
+func validPluginID(id string) bool {
+	if id == "" || len(id) > 80 {
+		return false
+	}
+	for _, r := range id {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func validatePluginKVScope(pluginID, key string) error {
+	if !validPluginID(pluginID) {
+		return errors.New("invalid plugin id")
+	}
+	if key == "" {
+		return errors.New("plugin kv key is required")
+	}
+	if len(key) > pluginKVMaxKeyBytes {
+		return errors.New("plugin kv key is too long")
+	}
+	if strings.ContainsRune(key, 0) {
+		return errors.New("plugin kv key contains a NUL byte")
+	}
+	return nil
+}
+
+func resolvePluginAsset(root, rel string) (string, error) {
+	if root == "" {
+		return "", errors.New("plugin directory is missing")
+	}
+	if rel == "" || strings.ContainsRune(rel, 0) {
+		return "", errors.New("asset path is empty")
+	}
+	clean := filepath.Clean(rel)
+	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", errors.New("asset path escapes the plugin directory")
+	}
+	rootAbs, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	target := filepath.Join(rootAbs, clean)
+	resolved, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return "", err
+	}
+	relCheck, err := filepath.Rel(rootAbs, resolved)
+	if err != nil {
+		return "", err
+	}
+	if relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
+		return "", errors.New("asset path escapes the plugin directory")
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		return "", errors.New("asset path is a directory")
+	}
+	return resolved, nil
 }

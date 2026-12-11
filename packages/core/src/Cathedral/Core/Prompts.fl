@@ -3,10 +3,13 @@
 /// one-pass `$1` / `$@` expansion are pure Flick.
 module Cathedral.Core.Prompts exposing (..)
 
+import FileSystem
+import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Plugins as Plugins
 import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Fs as Fs
 import Cathedral.Core.Storage.Projects as ProjectStore
 
 type alias Root = { root : String; source : String }
@@ -87,13 +90,13 @@ let parse_template fallback_name path raw =
     path = path
   }
 
-prompt_at : Root -> String ->{} Option Contract.PromptTemplate
+prompt_at : Root -> String ->{FileSystem.FileSystem, Async} Option Contract.PromptTemplate
 let prompt_at root file_name =
   if String.ends_with ".md" file_name |> not then
     None
   else
     let path = "\{root.root}/\{file_name}"
-    match Ffi.read_text_file path with
+    match Fs.read_text_file path with
     | Err _ -> None
     | Ok raw ->
       let template = parse_template (file_stem file_name) path raw
@@ -115,9 +118,9 @@ let add_prompt found template =
       seen = List.append found.seen [template.name]
     })
 
-scan_root : Found -> Root ->{} Found
+scan_root : Found -> Root ->{FileSystem.FileSystem, Async, Path.Path} Found
 let scan_root found root =
-  match Ffi.read_dir root.root with
+  match Fs.read_dir root.root with
   | Err _ -> found
   | Ok entries ->
     List.fold_effect
@@ -132,7 +135,7 @@ let scan_root found root =
       found
       entries
 
-plugin_roots : Ffi.Daemon -> String ->{Db.Db} List Root
+plugin_roots : Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path} List Root
 let plugin_roots daemon project_id =
   Plugins.discover_records daemon project_id
   |> List.filter_map (fun record ->
@@ -158,7 +161,7 @@ let ordered_roots workspace home =
       [{ root = "\{workspace}/.cathedral/prompts"; source = "project" }]
   List.concat [global, project]
 
-roots : Ffi.Daemon -> String ->{Db.Db} List Root
+roots : Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path} List Root
 let roots daemon project_id =
   let workspace =
     ProjectStore.workspace_root daemon project_id
@@ -166,12 +169,19 @@ let roots daemon project_id =
     |> Option.with_default ""
   List.concat [ordered_roots workspace (Ffi.user_home ()), plugin_roots daemon project_id]
 
-discover : Ffi.Daemon -> String ->{Db.Db} List Contract.PromptTemplate
+discover :
+  Ffi.Daemon ->
+  String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  List Contract.PromptTemplate
 let discover daemon project_id =
   List.fold_effect scan_root ({ prompts = []; seen = [] }) (roots daemon project_id)
   |> .prompts
 
-find : Ffi.Daemon -> String -> String ->{Db.Db} Option Contract.PromptTemplate
+find :
+  Ffi.Daemon ->
+  String ->
+  String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Option Contract.PromptTemplate
 let find daemon project_id name = List.find (_.name == name) (discover daemon project_id)
 
 type alias ArgState = {

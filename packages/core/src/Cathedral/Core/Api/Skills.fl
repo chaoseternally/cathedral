@@ -2,17 +2,23 @@
 /// validation are Cathedral.Core.Skills; this module only shapes the route.
 module Cathedral.Core.Api.Skills exposing (handle_by_name, handle_collection)
 
+import FileSystem
+import Path
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Fs as Fs
 import Cathedral.Core.Skills as Skills
 
 type alias SkillsBody = { skills : List Contract.SkillSummary }
   deriving Schema
 
-handle_collection : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
+handle_collection :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Option Contract.HttpResponse
 let handle_collection daemon _ =
   Http.json_response 200 SkillsBody.schema ({ skills = Skills.discover daemon })
 
@@ -21,7 +27,11 @@ let handle_collection daemon _ =
 routable_name : String -> Bool
 let routable_name name = Skills.valid_name name && (String.contains "%" name |> not)
 
-handle_by_name : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+handle_by_name :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Option Contract.HttpResponse
 let handle_by_name daemon _request name =
   let requested = String.trim name
   if routable_name requested |> not then
@@ -30,7 +40,7 @@ let handle_by_name daemon _request name =
     match List.find (_.name == requested) (Skills.discover daemon) with
     | None -> Http.ffi_error "not_found: Skill '\{requested}' not found"
     | Some skill ->
-      match Ffi.read_text_file skill.location with
+      match Fs.read_text_file skill.location with
       | Err message -> Http.error_response 500 message
       | Ok content ->
         Http.json_response

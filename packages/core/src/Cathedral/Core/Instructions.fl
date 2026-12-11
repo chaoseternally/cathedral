@@ -1,6 +1,7 @@
 /// Project instruction files (`AGENTS.md`, `CLAUDE.md`): which files count in a
 /// workspace root, the autoload flag and the system-prompt block they add.
-/// Reading files stays behind `Ffi.read_text_file`; these rules are pure.
+/// Reading files stays in `InstructionsRuntime` over `Storage.Fs`; these
+/// rules are pure.
 module Cathedral.Core.Instructions exposing (
   FileData,
   file_names,

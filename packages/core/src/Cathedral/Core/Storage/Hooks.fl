@@ -1,9 +1,10 @@
 /// Hook rows and the hook journal. Rule matching/interpretation stay in
-/// `Cathedral.Core.Hooks`; `.cathedral/hooks.json` is read with the thin file
-/// primitive and parsed here, with the documented defaults.
+/// `Cathedral.Core.Hooks`; `.cathedral/hooks.json` is read through
+/// `Cathedral.Core.Storage.Fs` and parsed here, with the documented defaults.
 module Cathedral.Core.Storage.Hooks exposing (..)
 
 import Codec
+import FileSystem
 import Schema
 import Path
 import Cathedral.Contract as Contract
@@ -11,6 +12,7 @@ import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Fs as Fs
 
 hook_file_path : String ->{Path.Path} String
 let hook_file_path workspace =
@@ -86,9 +88,10 @@ let project_rule hook = {
 
 /// Rules of `<workspace>/.cathedral/hooks.json`; a missing or unreadable file
 /// contributes no project rules.
-read_project : String ->{Path.Path} Result String (List Contract.HookRule)
+read_project :
+  String ->{Path.Path, FileSystem.FileSystem, Async} Result String (List Contract.HookRule)
 let read_project workspace =
-  match Ffi.read_text_file (hook_file_path workspace) with
+  match Fs.read_text_file (hook_file_path workspace) with
   | Err _ -> Ok []
   | Ok raw ->
     match Http.decode_codec project_file_codec raw with

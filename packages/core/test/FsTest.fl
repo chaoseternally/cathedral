@@ -1,0 +1,46 @@
+module FsTest
+
+import PlatformError
+import Cathedral.Core.Storage.Fs as Fs
+import Test exposing (expect, to)
+
+not_found : String -> String -> String -> PlatformError.PlatformError
+let not_found method syscall path =
+  PlatformError.system_error {
+    description = None
+    method = method
+    module_ = "FileSystem"
+    pathOrDescriptor = Some path
+    syscall = Some syscall
+    tag = PlatformError.NotFound
+  }
+
+suite "Cathedral.Core.Storage.Fs" {
+  test "platform errors render with the old Go texts" {
+    expect (Fs.platform_error_text (not_found "readFile" "open" "/x/f.txt"))
+    |> to.equal "open /x/f.txt: no such file or directory"
+    expect (Fs.platform_error_text (not_found "readDirectory" "scandir" "/d"))
+    |> to.equal "open /d: no such file or directory"
+    expect (Fs.platform_error_text (not_found "realPath" "realpath" "/d/f"))
+    |> to.equal "lstat /d/f: no such file or directory"
+    expect
+      (Fs.platform_error_text
+        (PlatformError.system_error {
+          description = None
+          method = "readFile"
+          module_ = "FileSystem"
+          pathOrDescriptor = Some "/d"
+          syscall = Some "open"
+          tag = PlatformError.BadResource
+        }))
+    |> to.equal "read /d: is a directory"
+    expect
+      (Fs.platform_error_text
+        (PlatformError.bad_argument {
+          description = Some "bad url"
+          method = "fromFileUrl"
+          module_ = "Path"
+        }))
+    |> to.equal "bad url"
+  }
+}

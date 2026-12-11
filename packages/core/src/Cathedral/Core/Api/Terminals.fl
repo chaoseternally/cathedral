@@ -3,6 +3,7 @@
 /// this module owns the HTTP contract and the loopback origin guard.
 module Cathedral.Core.Api.Terminals exposing (handle_project, handle_item)
 
+import FileSystem
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -34,7 +35,11 @@ allowed : Contract.HttpRequest ->{} Bool
 let allowed request = Ffi.terminal_request_allowed request.host request.origin request.tls
 
 /// `GET` lists and `POST` starts the shells of one project.
-handle_project : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+handle_project :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
 let handle_project daemon request project_id =
   if allowed request |> not then
     Http.error_response 403 "forbidden terminal origin"

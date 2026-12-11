@@ -1,0 +1,376 @@
+/// Filesystem rules on the std `FileSystem` service: the operations the Go
+/// workspace primitives used to own (stat, read, directory listing, canonical
+/// paths and workspace containment) plus the `walk_files` fallback. The one
+/// remaining Go piece is the git branch of `walk_files` (`git ls-files`),
+/// reached through `Ffi.git_walk_files`; everything else is Flick over the
+/// service provided by `AppLayer.live`.
+///
+/// Error texts keep the wording the Go primitives produced, because they are
+/// part of the visible API contract: `platform_error_text` renders a std
+/// `PlatformError` back into the Go `os` error shape (`open <path>: no such
+/// file or directory`), and the domain failures keep their exact strings.
+module Cathedral.Core.Storage.Fs exposing (..)
+
+import FileSystem
+import Path
+import PlatformError
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Paths as Paths
+
+type alias DirEntry = Ffi.DirEntry
+
+type alias FsDir = Ffi.FsDir
+
+type alias FsDirs = Ffi.FsDirs
+
+/// Runs one std filesystem call and captures its failure as a value, so the
+/// rules below speak `Result` instead of the typed-error row.
+attempt :
+  (Unit ->{FileSystem.FileSystem, Async; PlatformError.PlatformError} a) ->{FileSystem.FileSystem, Async}
+  Result PlatformError.PlatformError a
+let attempt run =
+  try Ok (run ()) with
+  | PlatformError.PlatformError reason -> Err (PlatformError.PlatformError reason)
+
+tag_text : PlatformError.SystemErrorTag -> String
+let tag_text tag =
+  match tag with
+  | PlatformError.NotFound -> "no such file or directory"
+  | PlatformError.PermissionDenied -> "permission denied"
+  | PlatformError.AlreadyExists -> "file exists"
+  | PlatformError.InvalidData -> "invalid argument"
+  | PlatformError.BadResource -> "bad file descriptor"
+  | PlatformError.Busy -> "device or resource busy"
+  | PlatformError.TimedOut -> "connection timed out"
+  | PlatformError.UnexpectedEof -> "unexpected EOF"
+  | PlatformError.WouldBlock -> "resource temporarily unavailable"
+  | PlatformError.WriteZero -> "short write"
+  | PlatformError.UnknownError -> "unknown error"
+
+/// The operation name the Go `os` errors carried: the std runtime reports
+/// Node-style syscalls (`scandir`, `realpath`), the primitives reported the
+/// Go ones (`open`, `lstat`).
+go_op : String -> String -> String
+let go_op method fallback =
+  match method with
+  | "readFile" -> "open"
+  | "readDirectory" -> "open"
+  | "realPath" -> "lstat"
+  | "readLink" -> "readlink"
+  | _ -> fallback
+
+is_bad_resource : PlatformError.SystemErrorTag -> Bool
+let is_bad_resource tag =
+  match tag with
+  | PlatformError.BadResource -> true
+  | _ -> false
+
+/// Renders a platform failure with the same text the removed Go primitive
+/// returned for the same failure, e.g. `open /x: no such file or directory`.
+platform_error_text : PlatformError.PlatformError -> String
+let platform_error_text failure =
+  match failure with
+  | PlatformError.PlatformError (PlatformError.System err) ->
+    let description = Option.with_default (tag_text err.tag) err.description
+    let (op, text) =
+      if err.method == "readFile" && is_bad_resource err.tag then
+        ("read", "is a directory")
+      else
+        (go_op err.method (Option.with_default "open" err.syscall), description)
+    match err.pathOrDescriptor with
+    | Some path -> "\{op} \{path}: \{text}"
+    | None -> "\{op}: \{text}"
+  | PlatformError.PlatformError (PlatformError.Bad err) ->
+    Option.with_default (show failure) err.description
+
+is_not_found : PlatformError.PlatformError -> Bool
+let is_not_found failure =
+  match failure with
+  | PlatformError.PlatformError (PlatformError.System err) ->
+    match err.tag with
+    | PlatformError.NotFound -> true
+    | _ -> false
+  | _ -> false
+
+is_dir_info : FileSystem.Info -> Bool
+let is_dir_info info =
+  match info.type_ with
+  | FileSystem.Directory -> true
+  | _ -> false
+
+/// Whether the path names a directory (links followed, as `os.Stat` did);
+/// any failure reads as "not a directory".
+path_is_dir : String ->{FileSystem.FileSystem, Async} Bool
+let path_is_dir path =
+  match attempt (fun () -> FileSystem.stat path) with
+  | Ok info -> is_dir_info info
+  | Err _ -> false
+
+/// A git repository is a folder with a `.git` entry; whether that entry is a
+/// directory or a regular file does not matter.
+is_git_repo : String ->{FileSystem.FileSystem, Async, Path.Path} Bool
+let is_git_repo path =
+  let git_path = Path.join [path, ".git"]
+  match attempt (fun () -> FileSystem.exists git_path) with
+  | Ok found -> found
+  | Err _ -> false
+
+/// The file as UTF-8 text, or the Go-shaped error text of the failure.
+read_text_file : String ->{FileSystem.FileSystem, Async} Result String String
+let read_text_file path =
+  attempt (fun () -> FileSystem.read_file_string path)
+  |> Result.map_err platform_error_text
+
+/// The canonical project folder: absolute, symlinks resolved, and an existing
+/// directory. A path that cannot be resolved keeps its lexical form so the
+/// "directory not found" error names the path the user asked for.
+canonical_project_dir : String ->{FileSystem.FileSystem, Async, Path.Path} Result String String
+let canonical_project_dir raw =
+  let trimmed = String.trim raw
+  if trimmed == "" then
+    Err "path is required"
+  else
+    let lexical = Paths.clean (Path.resolve [trimmed])
+    let resolved =
+      match attempt (fun () -> FileSystem.real_path lexical) with
+      | Ok real -> real
+      | Err _ -> lexical
+    match attempt (fun () -> FileSystem.stat resolved) with
+    | Err failure ->
+      if is_not_found failure then
+        Err "directory not found: \{resolved}"
+      else
+        Err "cannot access \{resolved}: \{platform_error_text failure}"
+    | Ok info -> if is_dir_info info then Ok resolved else Err "not a directory: \{resolved}"
+
+/// What a path is, the way the tree listing tells it: a link is a symlink
+/// (even a broken one), anything else is its stat type. A vanishing entry
+/// counts as a file, as the old dirent-based listing reported some kind.
+entry_kind : String ->{FileSystem.FileSystem, Async} String
+let entry_kind full =
+  match attempt (fun () -> FileSystem.read_link full) with
+  | Ok _ -> "symlink"
+  | Err _ ->
+    match attempt (fun () -> FileSystem.stat full) with
+    | Ok info -> if is_dir_info info then "dir" else "file"
+    | Err _ -> "file"
+
+dir_has_children : String ->{FileSystem.FileSystem, Async} Bool
+let dir_has_children full =
+  match attempt (fun () -> FileSystem.read_directory false full) with
+  | Ok names -> List.is_empty names |> not
+  | Err _ -> false
+
+entry_of : String -> String ->{FileSystem.FileSystem, Async, Path.Path} Ffi.DirEntry
+let entry_of path name =
+  let full = Path.join [path, name]
+  let what = entry_kind full
+  ({
+    name = name
+    entry_kind = what
+    has_children = if what == "dir" then dir_has_children full else false
+  })
+
+/// One directory level as the OS reports it, sorted by name like
+/// `os.ReadDir` sorted it. Kinds follow `read_link` first, then `stat`.
+read_dir : String ->{FileSystem.FileSystem, Async, Path.Path} Result String (List Ffi.DirEntry)
+let read_dir path =
+  match attempt (fun () -> FileSystem.read_directory false path) with
+  | Err failure -> Err (platform_error_text failure)
+  | Ok names -> Ok (List.sort_with .name (List.map_effect (entry_of path) names))
+
+/// The folder itself when it exists and is a directory, with the picker
+/// error texts otherwise.
+existing_dir : String ->{FileSystem.FileSystem, Async} Result String String
+let existing_dir clean =
+  match attempt (fun () -> FileSystem.stat clean) with
+  | Err failure ->
+    if is_not_found failure then
+      Err "directory not found: \{clean}"
+    else
+      Err "cannot access \{clean}"
+  | Ok info -> if is_dir_info info then Ok clean else Err "not a directory: \{clean}"
+
+/// The folder-picker listing: the subdirectories of one folder, each marked
+/// with its git state. The home directory itself still comes from the point
+/// FFI (`Ffi.user_home`) until a std home service lands.
+fs_dirs : String ->{FileSystem.FileSystem, Async, Path.Path} Result String Ffi.FsDirs
+let fs_dirs raw_input =
+  let home = Ffi.user_home ()
+  let raw =
+    let trimmed = String.trim raw_input
+    if trimmed == "" then home else trimmed
+  if raw == "" then
+    Err "path is required"
+  else
+    let clean = Paths.clean (Path.resolve [raw])
+    match existing_dir clean with
+    | Err message -> Err message
+    | Ok clean ->
+      match attempt (fun () -> FileSystem.read_directory false clean) with
+      | Err failure -> Err (platform_error_text failure)
+      | Ok names -> Ok (fs_dirs_body home clean names)
+
+fs_dirs_body :
+  String -> String -> List String ->{FileSystem.FileSystem, Async, Path.Path} Ffi.FsDirs
+let fs_dirs_body home clean names =
+  let sorted = List.sort_with String.to_lower names
+  let folders =
+    List.fold_effect
+      (fun acc name ->
+        let full = Path.join [clean, name]
+        if entry_kind full == "dir" then
+          List.append acc [({ name = name; path = full; is_git = is_git_repo full })]
+        else
+          acc
+      )
+      []
+      sorted
+  let parent =
+    let dirname = Path.dirname clean
+    if dirname == clean then "" else dirname
+  ({ path = clean; parent = parent; home = home; dirs = folders })
+
+within_root : String -> String -> Bool
+let within_root root target =
+  if root == "/" then
+    String.starts_with "/" target
+  else
+    target == root || String.starts_with "\{root}/" target
+
+/// The lexical candidate inside the root, before symlinks: a relative input
+/// resolves under the root, an absolute one must already sit inside it.
+lexical_candidate : String -> String ->{Path.Path} Option String
+let lexical_candidate root rel =
+  let trimmed = String.trim rel
+  if Path.is_absolute trimmed then
+    let clean = Paths.clean trimmed
+    let abs_root = Paths.clean (Path.resolve [root])
+    if within_root abs_root clean then Some clean else None
+  else
+    Path.resolve_within root trimmed
+
+/// Resolves `current` (with the not-yet-existing suffix `missing` kept apart)
+/// and checks the real target stays inside `real_root`, mirroring the old
+/// deepest-existing-ancestor walk.
+real_within :
+  String -> String -> String ->{FileSystem.FileSystem, Async, Path.Path} Result String String
+let rec real_within real_root current missing =
+  match attempt (fun () -> FileSystem.real_path current) with
+  | Ok resolved ->
+    let target = if missing == "" then resolved else Path.join [resolved, missing]
+    if within_root real_root target then Ok target else Err "path escapes workspace"
+  | Err _ ->
+    let parent = Path.dirname current
+    if parent == current then
+      Err "path escapes workspace"
+    else
+      real_within real_root parent (Path.join [Path.basename current, missing])
+
+/// The one path rule of every workspace read: the relative path must stay
+/// inside the root lexically and after symlinks are resolved. The returned
+/// path is the lexical candidate (as the Go primitive returned it), judged
+/// by its deepest existing ancestor when the leaf is missing.
+resolve_workspace_path :
+  String -> String ->{FileSystem.FileSystem, Async, Path.Path} Result String String
+let resolve_workspace_path root rel =
+  if String.trim rel == "" then
+    Err "path escapes workspace"
+  else
+    match lexical_candidate root rel with
+    | None -> Err "path escapes workspace"
+    | Some candidate ->
+      let real_root =
+        match attempt (fun () -> FileSystem.real_path root) with
+        | Ok real -> real
+        | Err _ -> Paths.clean (Path.resolve [root])
+      match real_within real_root candidate "" with
+      | Err _ -> Err "path escapes workspace"
+      | Ok _ -> Ok candidate
+
+/// One client-supplied asset strictly inside a plugin directory: the lexical
+/// escape checks first, then the symlink-resolved target must still be
+/// inside, and the asset itself may not be a directory.
+plugin_asset_path :
+  String -> String ->{FileSystem.FileSystem, Async, Path.Path} Result String String
+let plugin_asset_path root rel =
+  let root_trimmed = String.trim root
+  let rel_trimmed = String.trim rel
+  if root_trimmed == "" then
+    Err "plugin directory is missing"
+  else if rel_trimmed == "" || String.contains "\u{0}" rel_trimmed then
+    Err "asset path is empty"
+  else
+    let clean = Paths.clean rel_trimmed
+    if Path.is_absolute clean || clean == ".." || String.starts_with "../" clean then
+      Err "asset path escapes the plugin directory"
+    else
+      match attempt (fun () -> FileSystem.real_path root_trimmed) with
+      | Err failure -> Err (platform_error_text failure)
+      | Ok root_abs -> asset_tail root_abs (Path.join [root_abs, clean])
+
+/// The resolved target behind its lexical candidate: real_path first (so a
+/// missing asset reports its own failure), then containment, then the
+/// not-a-directory rule.
+asset_tail : String -> String ->{FileSystem.FileSystem, Async, Path.Path} Result String String
+let asset_tail root_abs target =
+  match attempt (fun () -> FileSystem.real_path target) with
+  | Err failure -> Err (platform_error_text failure)
+  | Ok resolved ->
+    if within_root root_abs resolved |> not then
+      Err "asset path escapes the plugin directory"
+    else
+      match attempt (fun () -> FileSystem.stat resolved) with
+      | Err failure -> Err (platform_error_text failure)
+      | Ok info -> if is_dir_info info then Err "asset path is a directory" else Ok resolved
+
+/// Whether any ancestor directory segment of a workspace-relative path is an
+/// ignored name. A file carrying an ignored name itself is kept, as the old
+/// walk kept it: only directories were pruned.
+has_ignored_dir : List String -> List String -> Bool
+let rec has_ignored_dir ignores segments =
+  match segments with
+  | [] -> false
+  | [_] -> false
+  | [segment, ...rest] -> List.contains segment ignores || has_ignored_dir ignores rest
+
+walk_step :
+  String ->
+  List String ->
+  Int ->
+  List String ->
+  String ->{FileSystem.FileSystem, Async, Path.Path}
+  List String
+let walk_step root ignores limit acc rel =
+  if limit > 0 && List.length acc >= limit then
+    acc
+  else if has_ignored_dir ignores (String.split "/" rel) then
+    acc
+  else if entry_kind (Path.join [root, rel]) == "dir" then
+    acc
+  else
+    List.append acc [rel]
+
+/// The fallback walk over `read_directory(true)`: every non-directory entry
+/// whose ancestor directories carry no ignored name, up to the limit. An
+/// unreadable root walks to an empty list, as the old `filepath.WalkDir`
+/// fallback swallowed its errors per entry.
+fallback_walk : String -> List String -> Int ->{FileSystem.FileSystem, Async, Path.Path} List String
+let fallback_walk root ignores limit =
+  match attempt (fun () -> FileSystem.read_directory true root) with
+  | Err _ -> []
+  | Ok paths -> List.fold_effect (walk_step root ignores limit) [] paths
+
+/// Every workspace file up to the limit: the git branch (`git ls-files`
+/// through `Ffi.git_walk_files`, which respects `.gitignore`) when the root
+/// is a repository, the recursive std walk otherwise. A failed git listing
+/// falls back to the walk, as the Go primitive did.
+walk_files :
+  String ->
+  List String ->
+  Int ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String (List String)
+let walk_files root ignores limit =
+  match Ffi.git_walk_files root ignores limit with
+  | Ok files -> Ok files
+  | Err _ -> Ok (fallback_walk root ignores limit)

@@ -1,12 +1,9 @@
 package main
 
 import (
-	"errors"
 	"flick.app/flickrt"
-	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 // ============================================================================
@@ -24,34 +21,6 @@ type projectRecord struct {
 	LastOpenedAt string `json:"last_opened_at"`
 	Exists       bool   `json:"exists"`
 	IsGit        bool   `json:"is_git"`
-}
-
-// canonicalProjectDir normalizes a user-supplied folder path and rejects
-// anything that is not an existing directory, with an error suitable to show.
-func canonicalProjectDir(raw string) (string, error) {
-	path := strings.TrimSpace(raw)
-	if path == "" {
-		return "", errors.New("path is required")
-	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", fmt.Errorf("invalid path %q", path)
-	}
-	clean := filepath.Clean(abs)
-	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-		clean = resolved
-	}
-	info, err := os.Stat(clean)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "", fmt.Errorf("directory not found: %s", clean)
-		}
-		return "", fmt.Errorf("cannot access %s: %v", clean, err)
-	}
-	if !info.IsDir() {
-		return "", fmt.Errorf("not a directory: %s", clean)
-	}
-	return clean, nil
 }
 
 func isGitRepo(path string) bool {

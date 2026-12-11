@@ -11,6 +11,7 @@ module Cathedral.Core.Api.SessionContext exposing (
 import Host
 import Schema
 import Path
+import FileSystem
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.Context as ContextApi
 import Cathedral.Core.Attachments as Attachments
@@ -52,7 +53,10 @@ type alias ReferencesBody = { references : List Contract.ReferenceSnapshot }
 /// references without starting a turn, so a chip can show `missing` /
 /// `truncated` and a session chip can preview the exact excerpt.
 handle_references :
-  Ffi.Daemon -> Contract.HttpRequest -> String ->{Path.Path, Db.Db} Option Contract.HttpResponse
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
 let handle_references daemon request session_id =
   match request.method with
   | "POST" ->
@@ -129,7 +133,7 @@ type alias PendingForecast = {
 forecast_response :
   Ffi.Daemon ->
   String ->
-  PendingForecast ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment}
+  PendingForecast ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let forecast_response daemon session_id pending =
   match Ffi.session_context_data daemon session_id with
@@ -190,7 +194,7 @@ let forecast_response daemon session_id pending =
 handle_context :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment}
+  String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_context daemon request session_id =
   match request.method with
@@ -345,7 +349,7 @@ resolve_refs_and_texts :
   Ffi.Daemon ->
   Ffi.SessionData ->
   EstimateRequest ->
-  List Contract.SkillSnapshot ->{Path.Path, Db.Db}
+  List Contract.SkillSnapshot ->{Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String PendingForecast
 let resolve_refs_and_texts daemon session body skills =
   let root =
@@ -363,7 +367,7 @@ let resolve_refs_and_texts daemon session body skills =
 resolve_pending :
   Ffi.Daemon ->
   Ffi.SessionData ->
-  EstimateRequest ->{Path.Path, Db.Db}
+  EstimateRequest ->{Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String PendingForecast
 let resolve_pending daemon session body =
   match Skills.resolve daemon (Option.with_default [] body.skills) with
@@ -375,7 +379,7 @@ let resolve_pending daemon session body =
 handle_context_estimate :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment}
+  String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_context_estimate daemon request session_id =
   match request.method with
@@ -426,7 +430,7 @@ handle_plugin_compact :
   String ->
   String ->
   String ->
-  String ->{Path.Path, Db.Db}
+  String ->{Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_plugin_compact daemon session_id provider model custom =
   match Ffi.session_context_data daemon session_id with
@@ -450,7 +454,7 @@ let handle_plugin_compact daemon session_id provider model custom =
 handle_compact :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner}
+  String ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_compact daemon request session_id =
   match request.method with

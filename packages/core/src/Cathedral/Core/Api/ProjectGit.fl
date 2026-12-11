@@ -10,11 +10,13 @@ module Cathedral.Core.Api.ProjectGit exposing (
   handle_commit,
 )
 
+import FileSystem
 import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Paths as Paths
+import Cathedral.Core.Storage.Fs as Fs
 
 type alias StatusBody = {
   root : String
@@ -67,7 +69,7 @@ let index_action_name action =
 root_of :
   Ffi.Daemon ->
   String ->
-  (String ->{Path.Path} Option Contract.HttpResponse) ->{Path.Path}
+  (String ->{Path.Path, FileSystem.FileSystem, Async} Option Contract.HttpResponse) ->{Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let root_of daemon id handler =
   match Ffi.project_root daemon id with
@@ -81,7 +83,10 @@ let file_error message =
   | _ -> Http.error_response 400 message
 
 handle_file :
-  Ffi.Daemon -> Contract.HttpRequest -> String ->{Path.Path} Option Contract.HttpResponse
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
 let handle_file daemon request id =
   match request.method with
   | "GET" ->
@@ -100,12 +105,15 @@ let empty_status root =
     ({ root = root; is_git = false; head = ""; staged = []; unstaged = [] })
 
 handle_status :
-  Ffi.Daemon -> Contract.HttpRequest -> String ->{Path.Path} Option Contract.HttpResponse
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
 let handle_status daemon request id =
   match request.method with
   | "GET" ->
     root_of daemon id (fun root ->
-      if Ffi.is_git_repo root |> not then
+      if Fs.is_git_repo root |> not then
         empty_status root
       else
         match Ffi.git_status root with
@@ -138,14 +146,15 @@ let diff_scope request =
     | Ok chosen -> Ok (DiffScope.value chosen)
     | Err _ -> Err "scope must be staged, unstaged or all"
 
-diff_path : String -> Contract.HttpRequest ->{Path.Path} Result String String
+diff_path :
+  String -> Contract.HttpRequest ->{Path.Path, FileSystem.FileSystem, Async} Result String String
 let diff_path root request =
   let clean = Paths.clean (String.trim (Http.query_param "path" request))
   let rel = if clean == "." then "" else clean
   if rel == "" then
     Ok ""
   else
-    match Ffi.resolve_workspace_path root rel with
+    match Fs.resolve_workspace_path root rel with
     | Ok _ -> Ok rel
     | Err _ -> Err "path escapes workspace"
 
@@ -156,9 +165,13 @@ let empty_diff root mode =
     DiffBody.schema
     ({ root = root; is_git = false; diff_scope = mode; truncated = false; files = [] })
 
-diff_response : String -> String -> String ->{} Option Contract.HttpResponse
+diff_response :
+  String ->
+  String ->
+  String ->{FileSystem.FileSystem, Async, Path.Path}
+  Option Contract.HttpResponse
 let diff_response root mode rel =
-  if Ffi.is_git_repo root |> not then
+  if Fs.is_git_repo root |> not then
     empty_diff root mode
   else
     match Ffi.project_diff root mode rel with
@@ -176,7 +189,10 @@ let diff_response root mode rel =
         })
 
 handle_diff :
-  Ffi.Daemon -> Contract.HttpRequest -> String ->{Path.Path} Option Contract.HttpResponse
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
 let handle_diff daemon request id =
   match request.method with
   | "GET" ->
@@ -190,14 +206,14 @@ let handle_diff daemon request id =
     )
   | _ -> Http.method_not_allowed
 
-index_path : String -> PathRequest ->{Path.Path} Result String String
+index_path : String -> PathRequest ->{Path.Path, FileSystem.FileSystem, Async} Result String String
 let index_path root request =
   let raw = String.trim (Option.with_default "" request.path)
   let rel = Paths.clean raw
   if rel == "" || rel == "." then
     Err "path is required"
   else
-    match Ffi.resolve_workspace_path root rel with
+    match Fs.resolve_workspace_path root rel with
     | Ok _ -> Ok rel
     | Err _ -> Err "path escapes workspace"
 
@@ -221,9 +237,12 @@ let index_response root action rel =
         })
 
 index_at_root :
-  String -> Contract.HttpRequest -> IndexAction ->{Path.Path} Option Contract.HttpResponse
+  String ->
+  Contract.HttpRequest ->
+  IndexAction ->{Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
 let index_at_root root request action =
-  if Ffi.is_git_repo root |> not then
+  if Fs.is_git_repo root |> not then
     Http.error_response 400 "project is not a git repository"
   else
     match Http.decode_codec path_request_json request.body with
@@ -237,7 +256,7 @@ handle_index :
   Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->
-  IndexAction ->{Path.Path}
+  IndexAction ->{Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_index daemon request id action =
   match request.method with
@@ -266,9 +285,12 @@ let commit_after root message =
       | Err message -> Http.error_response 400 message
       | Ok result -> Http.json_response 200 Contract.CommitResult.schema result
 
-commit_at_root : String -> Contract.HttpRequest ->{Path.Path} Option Contract.HttpResponse
+commit_at_root :
+  String ->
+  Contract.HttpRequest ->{Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
 let commit_at_root root request =
-  if Ffi.is_git_repo root |> not then
+  if Fs.is_git_repo root |> not then
     Http.error_response 400 "project is not a git repository"
   else
     match commit_message request with
@@ -276,7 +298,10 @@ let commit_at_root root request =
     | Ok message -> commit_after root message
 
 handle_commit :
-  Ffi.Daemon -> Contract.HttpRequest -> String ->{Path.Path} Option Contract.HttpResponse
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
 let handle_commit daemon request id =
   match request.method with
   | "POST" -> root_of daemon id (commit_at_root _ request)

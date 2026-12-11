@@ -5,6 +5,7 @@ module Cathedral.Core.Api.Sessions exposing (handle_collection, handle_by_id, ha
 import Host
 import Schema
 import Path
+import FileSystem
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.SessionTurn as TurnApi
 import Cathedral.Core.Attachments as Attachments
@@ -135,7 +136,9 @@ let session_in_workspace root name session =
 /// `GET /api/sessions` lists the chats of the requested workspace only:
 /// `?project=<id>` selects a project, otherwise the daemon workspace is used.
 sessions_for :
-  Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Path.Path} Result String (List Ffi.SessionData)
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  Result String (List Ffi.SessionData)
 let sessions_for daemon request =
   let project = String.trim (Http.query_param "project" request)
   let root =
@@ -155,7 +158,7 @@ let sessions_for daemon request =
 
 handle_collection :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Host.Clock, Db.Db, Db.SecretBox, Path.Path}
+  Contract.HttpRequest ->{Host.Clock, Db.Db, Db.SecretBox, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_collection daemon request =
   match request.method with
@@ -339,7 +342,7 @@ let messages_body daemon request session =
 handle_messages :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  String ->{Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_messages daemon request session_id =
   match request.method with

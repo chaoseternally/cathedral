@@ -1,16 +1,23 @@
-/// GET /api/fs/dirs: folder picker listing. The OS work is a primitive.
+/// GET /api/fs/dirs: folder picker listing over the std filesystem service
+/// (`Cathedral.Core.Storage.Fs`).
 module Cathedral.Core.Api.Fs exposing (handle)
 
+import FileSystem
+import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Storage.Fs as Fs
 
-handle : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
+handle :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{FileSystem.FileSystem, Async, Path.Path}
+  Option Contract.HttpResponse
 let handle _daemon request =
   match request.method with
   | "GET" ->
     let raw = Option.with_default "" (Http.param "path" (Http.pairs request.query_pairs))
-    match Ffi.fs_dirs raw with
+    match Fs.fs_dirs raw with
     | Err message -> Http.error_response 400 message
     | Ok dirs -> Http.json_response 200 Ffi.FsDirs.schema dirs
   | _ -> Http.method_not_allowed

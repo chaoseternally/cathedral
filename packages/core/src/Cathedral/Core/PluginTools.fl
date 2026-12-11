@@ -16,6 +16,7 @@ import Codec
 import Host
 import Json
 import Schema
+import FileSystem
 import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -256,10 +257,17 @@ let resolve daemon project_id records =
 
 /// Every resolved tool (built-ins, wrap additions, override replacements),
 /// sorted by name. Disabled or invalid plugin records never contribute.
-list : Ffi.Daemon -> String ->{Db.Db} List Contract.PluginToolDef
+list :
+  Ffi.Daemon ->
+  String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  List Contract.PluginToolDef
 let list daemon project_id = resolve daemon project_id (Plugins.discover_records daemon project_id)
 
-find : Ffi.Daemon -> String -> String ->{Db.Db} Option Contract.PluginToolDef
+find :
+  Ffi.Daemon ->
+  String ->
+  String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Option Contract.PluginToolDef
 let find daemon project_id name = List.find (_.name == name) (list daemon project_id)
 
 type alias CallParams = {
@@ -360,7 +368,10 @@ let call_checked daemon project_id record request records =
 /// The approval may have taken time: the record, its capability and the
 /// current binding owner are re-validated; a vanished or changed owner is
 /// rejected without falling back to a built-in tool.
-call : Ffi.Daemon -> ToolRequest ->{Path.Path, Db.Db} Result String ExecResult
+call :
+  Ffi.Daemon ->
+  ToolRequest ->{Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  Result String ExecResult
 let call daemon request =
   let project_id = PluginRuntime.session_project daemon request.session_id
   let records = Plugins.discover_records daemon project_id
@@ -378,7 +389,10 @@ let result_record output message duration_ms = {
 
 /// Executes one plugin tool with the same log and WS event rules as a
 /// built-in: a `tool_started`/`tool_finished` pair plus the tool journal row.
-execute : Ffi.Daemon -> ToolRequest ->{Path.Path, Db.Db, Host.Clock} ExecResult
+execute :
+  Ffi.Daemon ->
+  ToolRequest ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async}
+  ExecResult
 let execute daemon request =
   let def = request.def
   let effect = Contract.EffectKind.value def.effect

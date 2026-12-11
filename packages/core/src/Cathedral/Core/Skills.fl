@@ -1,6 +1,7 @@
 /// Skill discovery rules: the three roots, SKILL.md front matter, the
 /// first-name-wins dedupe and the snapshot taken by a turn. Filesystem reads
-/// are Ffi primitives; every rule here is pure so it is unit-tested directly.
+/// go through `Cathedral.Core.Storage.Fs`; the rules are pure and unit-tested
+/// directly.
 module Cathedral.Core.Skills exposing (
   SkillData,
   discover,
@@ -14,9 +15,12 @@ module Cathedral.Core.Skills exposing (
 )
 
 import Bytes
+import FileSystem
+import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Fs as Fs
 import Cathedral.Core.Storage.Projects as ProjectStore
 
 type alias SkillData = Ffi.SkillData
@@ -88,7 +92,7 @@ let roots_for home workspace =
       [{ source = Contract.Project; path = "\{workspace}/.cathedral/skills" }]
   List.concat [global, agents, project]
 
-roots : Ffi.Daemon ->{Db.Db} List SkillRoot
+roots : Ffi.Daemon ->{Db.Db, FileSystem.FileSystem, Async} List SkillRoot
 let roots daemon =
   let workspace =
     ProjectStore.workspace_root daemon ""
@@ -98,10 +102,10 @@ let roots daemon =
 
 type alias Found = { skills : List SkillData; seen : List String }
 
-skill_at : SkillRoot -> String ->{} Option SkillData
+skill_at : SkillRoot -> String ->{FileSystem.FileSystem, Async} Option SkillData
 let skill_at root dir_name =
   let location = "\{root.path}/\{dir_name}/SKILL.md"
-  match Ffi.read_text_file location with
+  match Fs.read_text_file location with
   | Err _ -> None
   | Ok content ->
     let meta = parse_frontmatter dir_name content
@@ -126,9 +130,9 @@ let add_skill found skill =
       seen = List.append found.seen [skill.name]
     })
 
-scan_root : Found -> SkillRoot ->{} Found
+scan_root : Found -> SkillRoot ->{FileSystem.FileSystem, Async, Path.Path} Found
 let scan_root found root =
-  match Ffi.read_dir root.path with
+  match Fs.read_dir root.path with
   | Err _ -> found
   | Ok entries ->
     List.fold_effect
@@ -143,7 +147,7 @@ let scan_root found root =
       found
       entries
 
-discover : Ffi.Daemon ->{Db.Db} List SkillData
+discover : Ffi.Daemon ->{Db.Db, FileSystem.FileSystem, Async, Path.Path} List SkillData
 let discover daemon =
   List.fold_effect scan_root ({ skills = []; seen = [] }) (roots daemon) |> .skills
 
@@ -181,9 +185,9 @@ let resolve_names available requested =
 
 /// The complete `SKILL.md` body of one discovered skill, snapshotted for the
 /// message that activated it. Bytes are UTF-8 length, matching the token meter.
-snapshot_of : SkillData ->{} Result String Contract.SkillSnapshot
+snapshot_of : SkillData ->{FileSystem.FileSystem, Async} Result String Contract.SkillSnapshot
 let snapshot_of skill =
-  match Ffi.read_text_file skill.location with
+  match Fs.read_text_file skill.location with
   | Err message -> Err "not_found: Skill '\{skill.name}' not found (\{message})"
   | Ok content ->
     Ok
@@ -196,7 +200,9 @@ let snapshot_of skill =
       })
 
 snapshot_all :
-  List SkillData -> List Contract.SkillSnapshot ->{} Result String (List Contract.SkillSnapshot)
+  List SkillData ->
+  List Contract.SkillSnapshot ->{FileSystem.FileSystem, Async}
+  Result String (List Contract.SkillSnapshot)
 let rec snapshot_all skills acc =
   match List.head skills with
   | None -> Ok acc
@@ -206,7 +212,10 @@ let rec snapshot_all skills acc =
     | Ok snapshot -> snapshot_all (List.drop 1 skills) (List.append acc [snapshot])
 
 /// Resolves the names of one turn into snapshots, deduplicated in request order.
-resolve : Ffi.Daemon -> List String ->{Db.Db} Result String (List Contract.SkillSnapshot)
+resolve :
+  Ffi.Daemon ->
+  List String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Result String (List Contract.SkillSnapshot)
 let resolve daemon names =
   match resolve_names (discover daemon) names with
   | Err message -> Err message

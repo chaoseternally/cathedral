@@ -7,6 +7,8 @@ module Cathedral.Core.Api.Projects exposing (
   handle_layout,
 )
 
+import FileSystem
+import Path
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -41,7 +43,10 @@ let layout_request_json =
       layout = optional_field "layout" (Codec.json Schema.unknown)
     })
 
-handle : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
+handle :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Option Contract.HttpResponse
 let handle _daemon request =
   match request.method with
   | "GET" ->
@@ -50,7 +55,10 @@ let handle _daemon request =
     | Ok projects -> Http.json_response 200 ProjectsBody.schema ({ projects = projects })
   | _ -> Http.method_not_allowed
 
-handle_open : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
+handle_open :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Option Contract.HttpResponse
 let handle_open _daemon request =
   match request.method with
   | "POST" ->

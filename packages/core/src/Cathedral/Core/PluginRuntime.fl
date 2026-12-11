@@ -3,6 +3,7 @@
 /// method is called. HTTP response validation stays in the API module.
 module Cathedral.Core.PluginRuntime exposing (call, call_cached, session_project)
 
+import FileSystem
 import Path
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Paths as Paths
@@ -13,7 +14,7 @@ import Cathedral.Core.Storage.Projects as ProjectStore
 /// The project a session belongs to, when its workspace is the registered
 /// root of a project. Any other hint (name, absent root) keeps the empty
 /// default so the caller falls back to the daemon workspace.
-session_project : Ffi.Daemon -> String ->{Db.Db, Path.Path} String
+session_project : Ffi.Daemon -> String ->{Db.Db, Path.Path, FileSystem.FileSystem, Async} String
 let session_project daemon session_id =
   match Ffi.get_session daemon session_id with
   | Err _ -> ""

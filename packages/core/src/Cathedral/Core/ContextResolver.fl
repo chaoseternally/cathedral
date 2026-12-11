@@ -35,12 +35,14 @@ module Cathedral.Core.ContextResolver exposing (
 )
 
 import Bytes
+import FileSystem
 import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Paths as Paths
 import Cathedral.Core.SessionTree as SessionTree
 import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Fs as Fs
 import Cathedral.Core.Storage.Projects as ProjectStore
 import Cathedral.Core.Workspace as Workspace
 
@@ -315,15 +317,15 @@ rec {
   /// `Workspace.ignore_dirs` are skipped, symlinks are never followed, then the
   /// remaining child directories are visited until the depth/directory budget
   /// is reached. Everything skipped after the file budget is counted as omitted.
-  walk_dir : WalkCtx -> DirWalk ->{} DirWalk
+  walk_dir : WalkCtx -> DirWalk ->{FileSystem.FileSystem, Async, Path.Path} DirWalk
   let walk_dir ctx walk =
     if walk.dirs >= ctx.limits.max_dirs then
       walk
     else
-      match Ffi.resolve_workspace_path ctx.root ctx.rel with
+      match Fs.resolve_workspace_path ctx.root ctx.rel with
       | Err _ -> walk
       | Ok abs ->
-        match Ffi.read_dir abs with
+        match Fs.read_dir abs with
         | Err _ -> walk
         | Ok entries ->
           let sorted = List.sort_with (String.to_lower _.name) entries
@@ -340,7 +342,7 @@ rec {
           else
             List.fold_effect (descend ctx) folded dirs
 
-  descend : WalkCtx -> DirWalk -> Ffi.DirEntry ->{} DirWalk
+  descend : WalkCtx -> DirWalk -> Ffi.DirEntry ->{FileSystem.FileSystem, Async, Path.Path} DirWalk
   let descend ctx acc entry =
     walk_dir
       ({
@@ -384,16 +386,17 @@ let dir_block path walk =
   let header = "<dir path=\"\{clean}\" files=\"\{count}\" bytes=\"\{walk.shown_bytes}\">"
   if sections == "" then "\{header}\n</dir>" else "\{header}\n\{sections}\n</dir>"
 
-resolve_dir : String -> String ->{Path.Path} Contract.ReferenceSnapshot
+resolve_dir :
+  String -> String ->{Path.Path, FileSystem.FileSystem, Async} Contract.ReferenceSnapshot
 let resolve_dir root raw =
   let target = workspace_target raw
   if target == "" then
     missing_snapshot Contract.Dir "dir" "path" (String.trim raw)
   else
-    match Ffi.resolve_workspace_path root target with
+    match Fs.resolve_workspace_path root target with
     | Err _ -> missing_snapshot Contract.Dir "dir" "path" target
     | Ok abs ->
-      if Ffi.path_is_dir abs |> not then
+      if Fs.path_is_dir abs |> not then
         missing_snapshot Contract.Dir "dir" "path" target
       else
         let walk =
@@ -505,7 +508,7 @@ let same_root left right = Paths.clean (String.trim left) == Paths.clean (String
 
 /// A session may be referenced only from a workspace the daemon can reach:
 /// its own root or one of the registered projects.
-accessible_workspace : Ffi.Daemon -> String ->{Db.Db, Path.Path} Bool
+accessible_workspace : Ffi.Daemon -> String ->{Db.Db, Path.Path, FileSystem.FileSystem, Async} Bool
 let accessible_workspace daemon workspace =
   let target = String.trim workspace
   if target == "" then
@@ -521,7 +524,8 @@ let accessible_workspace daemon workspace =
 
 /// An inaccessible session is reported exactly like a missing one: the block
 /// never reveals that a session with that id exists somewhere else.
-resolve_session : Ffi.Daemon -> String ->{Db.Db, Path.Path} Contract.ReferenceSnapshot
+resolve_session :
+  Ffi.Daemon -> String ->{Db.Db, Path.Path, FileSystem.FileSystem, Async} Contract.ReferenceSnapshot
 let resolve_session daemon raw =
   let target = String.trim raw
   if target == "" then
@@ -602,7 +606,11 @@ let dedupe_inputs =
       List.fold_left dedupe_step (Ok []) inputs
   )
 
-resolve_one : Ffi.Daemon -> String -> ResolvedInput ->{Db.Db, Path.Path} Contract.ReferenceSnapshot
+resolve_one :
+  Ffi.Daemon ->
+  String ->
+  ResolvedInput ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  Contract.ReferenceSnapshot
 let resolve_one daemon root input =
   if input.reference_kind == Contract.Session then
     resolve_session daemon input.target
@@ -618,7 +626,7 @@ let resolve_one daemon root input =
 resolve :
   Ffi.Daemon ->
   String ->
-  List Contract.ContextRefInput ->{Db.Db, Path.Path}
+  List Contract.ContextRefInput ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
   Result String (List Contract.ReferenceSnapshot)
 let resolve daemon root inputs =
   match dedupe_inputs inputs with

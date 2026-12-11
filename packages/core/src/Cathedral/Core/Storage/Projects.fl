@@ -1,15 +1,19 @@
 /// Recent project registry and per-project layout. Folder canonicalization,
-/// existence and `.git` detection stay thin OS primitives.
+/// existence and `.git` detection are `Cathedral.Core.Storage.Fs` rules over
+/// the std filesystem service; the SQL stays here.
 module Cathedral.Core.Storage.Projects exposing (..)
 
+import FileSystem
+import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Fs as Fs
 
-project_of : List (Option String) ->{} Contract.Project
+project_of : List (Option String) ->{FileSystem.FileSystem, Async, Path.Path} Contract.Project
 let project_of row =
   let root = Db.cell 2 row
-  let exists = Ffi.path_is_dir root
+  let exists = Fs.path_is_dir root
   ({
     id = Db.cell 0 row
     name = Db.cell 1 row
@@ -17,19 +21,20 @@ let project_of row =
     layout_json = Db.cell 3 row
     last_opened_at = Db.cell 4 row
     exists = exists
-    is_git = exists && Ffi.is_git_repo root
+    is_git = exists && Fs.is_git_repo root
   })
 
 project_columns : String
 let project_columns = "SELECT id, name, root_path, layout_json, last_opened_at FROM projects"
 
-list : Unit ->{Db.Db} Result String (List Contract.Project)
+list : Unit ->{Db.Db, FileSystem.FileSystem, Async, Path.Path} Result String (List Contract.Project)
 let list () =
   match Db.Db.query "\{project_columns} ORDER BY last_opened_at DESC" [] with
   | Err message -> Err message
   | Ok rows -> Ok (List.map_effect project_of rows.rows)
 
-get : String ->{Db.Db} Result String (Option Contract.Project)
+get :
+  String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path} Result String (Option Contract.Project)
 let get id =
   match Db.Db.query "\{project_columns} WHERE id = ?" [Db.SqlText id] with
   | Err message -> Err message
@@ -72,9 +77,9 @@ let store_root root =
     insert_project id (base_name root) root |> Result.map (fun _ -> id)
 
 /// Registers the folder (or refreshes its timestamp) and returns the row.
-open : String ->{Db.Db} Result String Contract.Project
+open : String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path} Result String Contract.Project
 let open path =
-  match Ffi.canonical_project_dir path with
+  match Fs.canonical_project_dir path with
   | Err message -> Err message
   | Ok root ->
     match store_root root with
@@ -101,7 +106,7 @@ let save_layout id layout =
 
 /// The selected project's root, the daemon workspace when no project is
 /// selected, and the same user-facing errors the Go handler produced.
-workspace_root : Ffi.Daemon -> String ->{Db.Db} Result String String
+workspace_root : Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async} Result String String
 let workspace_root daemon project =
   let id = String.trim project
   if id == "" then
@@ -114,4 +119,4 @@ let workspace_root daemon project =
       | None -> Err "unknown project: \{id}"
       | Some row ->
         let root = Db.cell 0 row
-        if Ffi.path_is_dir root then Ok root else Err "project folder is unavailable: \{root}"
+        if Fs.path_is_dir root then Ok root else Err "project folder is unavailable: \{root}"

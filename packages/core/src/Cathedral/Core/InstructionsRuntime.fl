@@ -4,21 +4,23 @@
 /// `Cathedral.Core.Instructions`.
 module Cathedral.Core.InstructionsRuntime exposing (section_for_session, files_in)
 
+import FileSystem
 import Host
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.HooksRuntime as HookRuntime
 import Cathedral.Core.Instructions as Instructions
 import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Fs as Fs
 import Cathedral.Core.Storage.Settings as SettingsStore
 
-read_file : String ->{} Option Instructions.FileData
+read_file : String ->{FileSystem.FileSystem, Async} Option Instructions.FileData
 let read_file path =
-  match Ffi.read_text_file path with
+  match Fs.read_text_file path with
   | Err _ -> None
   | Ok content -> Some ({ name = Instructions.file_name path; path = path; content = content })
 
 /// Every readable instruction file of a workspace root, in priority order.
-files_in : String ->{} List Instructions.FileData
+files_in : String ->{FileSystem.FileSystem, Async} List Instructions.FileData
 let files_in workspace =
   List.fold_effect
     (fun acc path ->
@@ -31,7 +33,8 @@ let files_in workspace =
 
 /// The block appended to the system prompt of a session, or `""` when the
 /// feature is disabled or the workspace has no instruction files.
-section_for_session : Ffi.Daemon -> String ->{Db.Db, Host.Environment} String
+section_for_session :
+  Ffi.Daemon -> String ->{Db.Db, Host.Environment, FileSystem.FileSystem, Async} String
 let section_for_session daemon session_id =
   let setting = SettingsStore.get_plain Instructions.setting_key
   let env = Host.Environment.env Instructions.env_var

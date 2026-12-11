@@ -1,16 +1,20 @@
 /// UI plugin discovery and manifest validation. Two roots are scanned in
 /// priority order: `<workspace>/.cathedral/plugins` (project) and
-/// `~/.cathedral/plugins` (global). The filesystem read and the symlink-safe
-/// asset read are FFI primitives; every rule below is pure Flick.
+/// `~/.cathedral/plugins` (global). Filesystem reads go through
+/// `Cathedral.Core.Storage.Fs` (including the symlink-safe asset read);
+/// every rule below is pure Flick.
 module Cathedral.Core.Plugins exposing (..)
 
 import Codec
+import FileSystem
 import Json
+import Path
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Fs as Fs
 import Cathedral.Core.Storage.Plugins as PluginStore
 import Cathedral.Core.Storage.Projects as ProjectStore
 
@@ -53,8 +57,9 @@ let has_null = PluginStore.has_null
 valid_id : String -> Bool
 let valid_id = PluginStore.valid_id
 
-/// Rejects absolute paths, `..`, `.`, empty segments and NUL bytes. The Go
-/// primitive repeats the containment check after resolving symlinks.
+/// Rejects absolute paths, `..`, `.`, empty segments and NUL bytes.
+/// `Storage.Fs.plugin_asset_path` repeats the containment check after
+/// resolving symlinks.
 strip_dot_prefix : String -> String
 let rec strip_dot_prefix text =
   if String.starts_with "./" text then
@@ -383,11 +388,16 @@ let state_enabled states id =
   |> Option.map .enabled
   |> Option.with_default false
 
-plugin_at : List PluginStore.PluginStateData -> String -> Root -> String ->{} Option PluginRecord
+plugin_at :
+  List PluginStore.PluginStateData ->
+  String ->
+  Root ->
+  String ->{FileSystem.FileSystem, Async}
+  Option PluginRecord
 let plugin_at states project_id route dir_name =
   let root = "\{route.root}/\{dir_name}"
   let manifest_path = "\{root}/plugin.json"
-  match Ffi.read_text_file manifest_path with
+  match Fs.read_text_file manifest_path with
   | Err _ -> None
   | Ok raw ->
     let manifest = parse_manifest dir_name raw
@@ -406,9 +416,14 @@ let add_record found record =
       seen = List.append found.seen [record.info.id]
     })
 
-scan_root : List PluginStore.PluginStateData -> String -> Found -> Root ->{} Found
+scan_root :
+  List PluginStore.PluginStateData ->
+  String ->
+  Found ->
+  Root ->{FileSystem.FileSystem, Async, Path.Path}
+  Found
 let scan_root states project_id found route =
-  match Ffi.read_dir route.root with
+  match Fs.read_dir route.root with
   | Err _ -> found
   | Ok entries ->
     List.fold_effect
@@ -436,7 +451,7 @@ let ordered_roots workspace home =
       [{ root = "\{workspace}/.cathedral/plugins"; source = "project" }]
   List.concat [global, project]
 
-roots : Ffi.Daemon -> String ->{Db.Db} List Root
+roots : Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async} List Root
 let roots daemon project_id =
   let workspace =
     ProjectStore.workspace_root daemon project_id
@@ -444,7 +459,8 @@ let roots daemon project_id =
     |> Option.with_default ""
   ordered_roots workspace (Ffi.user_home ())
 
-discover_records : Ffi.Daemon -> String ->{Db.Db} List PluginRecord
+discover_records :
+  Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path} List PluginRecord
 let discover_records daemon project_id =
   let states = PluginStore.list_states () |> Result.with_default []
   List.fold_effect
@@ -453,27 +469,37 @@ let discover_records daemon project_id =
     (roots daemon project_id)
   |> .records
 
-discover : Ffi.Daemon -> String ->{Db.Db} List Contract.PluginInfo
+discover :
+  Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path} List Contract.PluginInfo
 let discover daemon project_id = List.map .info (discover_records daemon project_id)
 
-find_record : Ffi.Daemon -> String -> String ->{Db.Db} Option PluginRecord
+find_record :
+  Ffi.Daemon ->
+  String ->
+  String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Option PluginRecord
 let find_record daemon project_id id =
   List.find (_.info.id == id) (discover_records daemon project_id)
 
-find_plugin : Ffi.Daemon -> String -> String ->{Db.Db} Option Contract.PluginInfo
+find_plugin :
+  Ffi.Daemon ->
+  String ->
+  String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Option Contract.PluginInfo
 let find_plugin daemon project_id id = Option.map .info (find_record daemon project_id id)
 
 /// Resolves one asset strictly inside a discovered plugin directory to its
 /// path; the transport streams the file, so a font or an image is never read as
-/// text. The Flick validator runs first; Go repeats containment after resolving
-/// symlinks.
-asset_path : PluginRecord -> String -> String ->{} Result String String
+/// text. The Flick validator runs first; `Storage.Fs` repeats containment
+/// after resolving symlinks.
+asset_path :
+  PluginRecord -> String -> String ->{FileSystem.FileSystem, Async, Path.Path} Result String String
 let asset_path record area path =
   match validate_relative_path path with
   | Err message -> Err message
   | Ok relative ->
     let root = if area == "ui" then "\{record.root}/ui" else record.root
-    Ffi.plugin_asset_path root relative
+    Fs.plugin_asset_path root relative
 
 code_type : String -> String
 let code_type path =

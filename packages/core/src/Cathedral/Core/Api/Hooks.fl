@@ -2,6 +2,7 @@
 /// Validation, ids and defaults live in Cathedral.Core.Hooks.
 module Cathedral.Core.Api.Hooks exposing (handle, handle_logs, handle_by_id)
 
+import FileSystem
 import Schema
 import Path
 import Cathedral.Contract as Contract
@@ -63,13 +64,17 @@ let rule_of request =
       source = "global"
     })
 
-list_all : Ffi.Daemon -> String ->{Path.Path, Db.Db} List Contract.HookRule
+list_all :
+  Ffi.Daemon -> String ->{Path.Path, Db.Db, FileSystem.FileSystem, Async} List Contract.HookRule
 let list_all _daemon workspace =
   let global = Hooks.valid_rules (HookStore.list () |> Result.with_default [])
   let project = Hooks.valid_rules (HookStore.read_project workspace |> Result.with_default [])
   List.append global project
 
-handle : Ffi.Daemon -> Contract.HttpRequest ->{Path.Path, Db.Db} Option Contract.HttpResponse
+handle :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
 let handle daemon request =
   match request.method with
   | "GET" ->

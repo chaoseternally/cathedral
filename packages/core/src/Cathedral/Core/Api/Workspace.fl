@@ -1,5 +1,6 @@
 /// /api/workspace/*: path rules, tree ordering and porcelain parsing in Flick;
-/// filesystem traversal and git process calls stay primitives.
+/// filesystem traversal goes through `Cathedral.Core.Storage.Fs` and git
+/// process calls stay primitives.
 module Cathedral.Core.Api.Workspace exposing (
   handle_files,
   handle_tree,
@@ -9,6 +10,7 @@ module Cathedral.Core.Api.Workspace exposing (
 )
 
 import Codec
+import FileSystem
 import Schema
 import Path
 import Cathedral.Contract as Contract
@@ -16,6 +18,7 @@ import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Fs as Fs
 import Cathedral.Core.Storage.Projects as ProjectStore
 import Cathedral.Core.Workspace as Workspace
 
@@ -60,26 +63,29 @@ let tree_body_json = codec TreeBody.schema {
 with_root :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  (String ->{Db.Db, Path.Path} Option Contract.HttpResponse) ->{Db.Db, Path.Path}
+  (String ->{Db.Db, Path.Path, FileSystem.FileSystem, Async} Option Contract.HttpResponse) ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let with_root daemon request handler =
   match ProjectStore.workspace_root daemon (Http.query_param "project" request) with
   | Err message -> Http.error_response 404 message
   | Ok root -> handler root
 
-handle_files : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Path.Path} Option Contract.HttpResponse
+handle_files :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
 let handle_files daemon request =
   match request.method with
   | "GET" ->
     with_root daemon request (fun root ->
-      match Ffi.walk_files root Workspace.ignore_dirs 5000 with
+      match Fs.walk_files root Workspace.ignore_dirs 5000 with
       | Err message -> Http.error_response 500 message
       | Ok files -> Http.json_response 200 FilesBody.schema ({ files = files })
     )
   | _ -> Http.method_not_allowed
 
-resolve_dir : String -> String ->{} Result String String
-let resolve_dir = (if _2 == "" then Ok _1 else Ffi.resolve_workspace_path _1 _2)
+resolve_dir : String -> String ->{FileSystem.FileSystem, Async, Path.Path} Result String String
+let resolve_dir = (if _2 == "" then Ok _1 else Fs.resolve_workspace_path _1 _2)
 
 to_node : Workspace.TreeEntry -> TreeNode
 let to_node entry = {
@@ -102,19 +108,22 @@ let tree_response root rel entries =
     (Codec.to_schema tree_body_json)
     ({ path = rel; nodes = List.map to_node (Workspace.tree_entries rel entries ignored) })
 
-tree_of : String -> String ->{} Option Contract.HttpResponse
+tree_of : String -> String ->{FileSystem.FileSystem, Async, Path.Path} Option Contract.HttpResponse
 let tree_of root rel =
   match resolve_dir root rel with
   | Err _ -> Http.error_response 400 "path escapes workspace"
   | Ok abs ->
-    if Ffi.path_is_dir abs |> not then
+    if Fs.path_is_dir abs |> not then
       Http.error_response 400 "not a directory"
     else
-      match Ffi.read_dir abs with
+      match Fs.read_dir abs with
       | Err message -> Http.error_response 403 message
       | Ok entries -> tree_response root rel entries
 
-handle_tree : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Path.Path} Option Contract.HttpResponse
+handle_tree :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
 let handle_tree daemon request =
   match request.method with
   | "GET" ->
@@ -125,17 +134,21 @@ let handle_tree daemon request =
     )
   | _ -> Http.method_not_allowed
 
-file_response : String -> String ->{Path.Path} Option Contract.HttpResponse
+file_response :
+  String -> String ->{Path.Path, FileSystem.FileSystem, Async} Option Contract.HttpResponse
 let file_response root rel =
   let clean = Paths.clean rel
-  match Ffi.resolve_workspace_path root clean with
+  match Fs.resolve_workspace_path root clean with
   | Err _ -> Http.error_response 400 "invalid path"
   | Ok abs ->
-    match Ffi.read_text_file abs with
+    match Fs.read_text_file abs with
     | Err message -> Http.error_response 404 message
     | Ok content -> Http.json_response 200 FileBody.schema ({ path = clean; content = content })
 
-handle_file : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Path.Path} Option Contract.HttpResponse
+handle_file :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
 let handle_file daemon request =
   match request.method with
   | "GET" ->
@@ -145,7 +158,10 @@ let handle_file daemon request =
     )
   | _ -> Http.method_not_allowed
 
-handle_git : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Path.Path} Option Contract.HttpResponse
+handle_git :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
 let handle_git daemon request =
   match request.method with
   | "GET" ->
@@ -157,11 +173,14 @@ let handle_git daemon request =
       Http.json_response
         200
         GitBody.schema
-        ({ root = root; is_git = Ffi.is_git_repo root; changes = Workspace.parse_porcelain raw })
+        ({ root = root; is_git = Fs.is_git_repo root; changes = Workspace.parse_porcelain raw })
     )
   | _ -> Http.method_not_allowed
 
-handle_diff : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Path.Path} Option Contract.HttpResponse
+handle_diff :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
 let handle_diff daemon request =
   match request.method with
   | "GET" ->
