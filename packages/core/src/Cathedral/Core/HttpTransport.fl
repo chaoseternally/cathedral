@@ -12,6 +12,7 @@ import Json
 import Path
 import Schema
 import FileSystem
+import Http.Client as HttpClient
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
@@ -240,7 +241,7 @@ let error_response_of status message =
 handler :
   Ffi.Daemon ->
   String ->{Async; PlatformError.PlatformError}
-  (ServerRequest.ServerRequest ->{Async, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Path.Path, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, Platform.HttpPlatform; HttpServerError, WebSocket.WebSocketError, PlatformError.PlatformError}
+  (ServerRequest.ServerRequest ->{Async, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Path.Path, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, Platform.HttpPlatform; HttpServerError, WebSocket.WebSocketError, PlatformError.PlatformError, HttpClient.HttpClient}
     ServerResponse.ServerResponse)
 let handler daemon static_dir =
   let static_handler =

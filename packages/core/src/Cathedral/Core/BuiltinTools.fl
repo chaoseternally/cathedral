@@ -1,0 +1,873 @@
+/// The six built-in tools that execute in Flick: `read`, `write`, `edit`,
+/// `glob`, `grep` and `web_fetch`. Argument specs and normalization mirror
+/// the old Go `builtInToolSpecs`/`normalizeToolArgs` exactly (including the
+/// error texts), and the workspace/broadcast/log rules mirror the old Go
+/// `executeToolRaw` wrapper: `tool_started`, the tool journal row through
+/// `Ffi.log_tool`, then `tool_finished`. Policy was already decided by the
+/// caller before this module runs; `shell` and the `subagent_*` tools still
+/// go through the Go `Ffi.execute_tool` dispatcher.
+module Cathedral.Core.BuiltinTools exposing (..)
+
+import Bytes
+import FileSystem
+import Host
+import Http.Client as HttpClient
+import Http.ClientError as ClientError
+import Http.ClientResponse as HttpResp
+import Http.Method as Method
+import Path
+import RegExp
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.Storage.Fs as Fs
+
+/// The result of one tool execution, the same shape the Go execution
+/// primitive returned to `Api.Tools` and `AgentRun`.
+type alias ExecResult = { ok : Bool; output : String; message : String; duration_ms : Int }
+
+/// The tools executed here instead of through the Go dispatcher.
+flick_tools : List String
+let flick_tools = ["read", "write", "edit", "glob", "grep", "web_fetch"]
+
+/// Whether `tool` is one of the six Flick-executed tools.
+is_flick_tool : String -> Bool
+let is_flick_tool tool = List.contains tool flick_tools
+
+/// The workspace root for a session, with the old Go `workspaceForSession`
+/// rule: the session's own workspace when it names an existing directory,
+/// otherwise the daemon workspace.
+workspace_for_session : Ffi.Daemon -> String ->{FileSystem.FileSystem, Async} String
+let workspace_for_session daemon session_id =
+  let hint =
+    match Ffi.get_session daemon session_id with
+    | Ok session -> String.trim session.workspace
+    | Err _ -> ""
+  if hint != "" && Fs.path_is_dir hint then hint else Ffi.workspace_dir daemon
+
+/// The default argument of `key` in a pair list, last occurrence winning,
+/// as the old Go map built from the flat argument list behaved.
+arg_of : String -> List (String, String) -> String
+let arg_of key args =
+  List.fold_left (fun acc (name, value) -> if name == key then value else acc) "" args
+
+arg_opt : String -> List (String, String) -> Option String
+let arg_opt key args =
+  List.fold_left (fun acc (name, value) -> if name == key then Some value else acc) None args
+
+remove_arg : String -> List (String, String) -> List (String, String)
+let remove_arg key args = List.filter (fun (name, _) -> name != key) args
+
+set_arg : String -> String -> List (String, String) -> List (String, String)
+let set_arg key value args = List.append (remove_arg key args) [(key, value)]
+
+/// One tool's argument spec: the old Go `toolArgSpec` as Flick data.
+/// `web_fetch` had no entry there (and was never normalized), so it has
+/// none here either.
+type alias Spec = {
+  required : List String
+  optional : List String
+  aliases : List (String, String)
+}
+
+spec_of : String -> Option Spec
+let spec_of tool =
+  match tool with
+  | "read" ->
+    Some
+      ({
+        required = ["path"]
+        optional = ["offset", "limit"]
+        aliases = [("file_path", "path"), ("filePath", "path")]
+      })
+  | "write" ->
+    Some
+      ({
+        required = ["path", "content"]
+        optional = []
+        aliases = [("file_path", "path"), ("filePath", "path")]
+      })
+  | "edit" ->
+    Some
+      ({
+        required = ["path", "old", "new"]
+        optional = ["replace_all"]
+        aliases = [
+          ("file_path", "path"),
+          ("filePath", "path"),
+          ("old_string", "old"),
+          ("oldString", "old"),
+          ("new_string", "new"),
+          ("newString", "new"),
+          ("replaceAll", "replace_all"),
+        ]
+      })
+  | "glob" ->
+    Some
+      ({
+        required = ["pattern"]
+        optional = []
+        aliases = [("file_path", "path"), ("filePath", "path")]
+      })
+  | "grep" ->
+    Some
+      ({
+        required = ["query"]
+        optional = ["regex", "ignore_case", "glob", "path", "max_results"]
+        aliases = [("pattern", "query"), ("file_path", "path"), ("filePath", "path")]
+      })
+  | _ -> None
+
+expected_params : Spec -> String
+let expected_params spec =
+  let required = String.join ", " spec.required
+  match spec.optional with
+  | [] -> "expected: \{required}"
+  | optional -> "expected: \{required}, optional: \{String.join ", " optional}"
+
+apply_alias : List (String, String) -> (String, String) -> List (String, String)
+let apply_alias args (alias, canonical) =
+  match arg_opt alias args with
+  | None -> args
+  | Some value ->
+    let without = remove_arg alias args
+    match arg_opt canonical without with
+    | Some current -> if current == "" then set_arg canonical value without else without
+    | None -> set_arg canonical value without
+
+is_missing_required : String -> List (String, String) -> Bool
+let is_missing_required key args =
+  match arg_opt key args with
+  | None -> true
+  | Some value -> if key == "new" || key == "content" then false else String.trim value == ""
+
+/// Normalizes raw tool arguments against the tool's spec: aliases fold
+/// into their canonical names, anything unknown or a missing required
+/// parameter fails with the old Go error texts.
+normalize_tool_args : String -> List (String, String) -> Result String (List (String, String))
+let normalize_tool_args tool raw =
+  match spec_of tool with
+  | None -> Ok raw
+  | Some spec ->
+    let aliased = List.fold_left apply_alias raw spec.aliases
+    let allowed = List.append spec.required spec.optional
+    let expected = expected_params spec
+    match List.find (fun (key, _) -> not (List.contains key allowed)) aliased with
+    | Some (key, _) -> Err "unknown parameter \"\{key}\" for tool \"\{tool}\" (\{expected})"
+    | None ->
+      match List.find (is_missing_required _ aliased) spec.required with
+      | Some key -> Err "missing required parameter \"\{key}\" (\{expected})"
+      | None -> Ok aliased
+
+/// The old Go `parsePositiveInt`: unparsable or non-positive input takes
+/// the fallback, a positive cap clamps the result.
+parse_positive_int : String -> Int -> Int -> Int
+let parse_positive_int raw fallback max_value =
+  match Int.parse (String.trim raw) with
+  | Some n -> if n <= 0 then fallback else if max_value > 0 && n > max_value then max_value else n
+  | None -> fallback
+
+/// The old Go `parseBoolArg`.
+parse_bool_arg : String -> Bool
+let parse_bool_arg raw = List.contains (String.to_lower (String.trim raw)) ["1", "true", "yes"]
+
+trim_trailing_newlines : String -> String
+let rec trim_trailing_newlines text =
+  if String.ends_with "\n" text then
+    trim_trailing_newlines (String.slice 0 (String.length text - 1) text)
+  else
+    text
+
+count_occurrences : String -> String -> Int
+let count_occurrences needle text = List.length (String.split needle text) - 1
+
+bytes_of_text : String -> List Int
+let bytes_of_text text = Bytes.to_list (Bytes.encode_utf8 text)
+
+text_of_bytes : List Int -> Option String
+let text_of_bytes bytes =
+  match Bytes.from_list bytes with
+  | Ok encoded -> Bytes.decode_utf8 encoded
+  | Err _ -> None
+
+/// The old Go `isBinaryBytes` over the first 8192 bytes: a NUL byte, or a
+/// sample that is not valid UTF-8 with more than a tenth non-printable.
+is_binary_bytes : List Int -> Bool
+let is_binary_bytes bytes =
+  let sample = List.take 8192 bytes
+  if List.is_empty sample then
+    false
+  else if List.contains 0 sample then
+    true
+  else
+    match text_of_bytes sample with
+    | Some _ -> false
+    | None ->
+      let non_printable =
+        List.fold_left
+          (fun acc byte -> if byte < 9 || (byte > 13 && byte < 32) then acc + 1 else acc)
+          0
+          sample
+      List.length sample < non_printable * 10
+
+read_bytes : String ->{FileSystem.FileSystem, Async} Result String (List Int)
+let read_bytes path =
+  Fs.attempt (fun () -> FileSystem.read_file path)
+  |> Result.map_err Fs.platform_error_text
+
+with_resolved :
+  String ->
+  String ->
+  (String ->{FileSystem.FileSystem, Async, Path.Path} Result String String) ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String String
+let with_resolved ws raw_path body =
+  match Fs.resolve_workspace_path ws raw_path with
+  | Err message -> Err message
+  | Ok path -> body path
+
+write_text : String -> String ->{FileSystem.FileSystem, Async} Result String Unit
+let write_text path content =
+  Fs.attempt (fun () -> FileSystem.write_file_string { flag = None; mode = Some 420 } path content)
+  |> Result.map_err Fs.platform_error_text
+
+type alias WindowAcc = {
+  text : String
+  byte_count : Int
+  actual_end : Int
+  truncated : Bool
+}
+
+window_step : List String -> Int -> WindowAcc -> Int -> WindowAcc
+let window_step lines start_idx acc index =
+  if acc.truncated then
+    acc
+  else
+    let line = "\{index + 1}: \{Option.with_default "" (List.get index lines)}\n"
+    let line_bytes = Http.byte_length line
+    if acc.byte_count + line_bytes > 32768 && acc.actual_end > start_idx then
+      ({
+        text = acc.text
+        byte_count = acc.byte_count
+        actual_end = acc.actual_end
+        truncated = true
+      })
+    else
+      ({
+        text = acc.text ++ line
+        byte_count = acc.byte_count + line_bytes
+        actual_end = index + 1
+        truncated = false
+      })
+
+/// The old Go `readFileWindow` over already-decoded text.
+read_window : String -> Int -> Int -> String
+let read_window text offset limit =
+  if text == "" then
+    "[empty file]"
+  else
+    let normalized = String.replace_all "\r\n" "\n" text
+    let split_lines = String.split "\n" normalized
+    let lines =
+      match List.last split_lines with
+      | Some "" -> List.drop_right 1 split_lines
+      | _ -> split_lines
+    let total = List.length lines
+    if offset > total then
+      "[offset \{offset} exceeds file length (\{total} lines)]"
+    else
+      let start_idx = offset - 1
+      let end_idx = Int.min total (start_idx + limit)
+      let acc =
+        List.fold_left
+          (window_step lines start_idx)
+          ({ text = ""; byte_count = 0; actual_end = start_idx; truncated = false })
+          (List.range start_idx end_idx)
+      let trailer =
+        if acc.actual_end < total || offset > 1 || acc.truncated then
+          if acc.actual_end < total then
+            "[showing lines \{offset}-\{acc.actual_end} of \{total}; pass offset=\{acc.actual_end + 1} to read more]"
+          else
+            "[showing lines \{offset}-\{acc.actual_end} of \{total}]"
+        else
+          ""
+      trim_trailing_newlines (acc.text ++ trailer)
+
+read_tool :
+  String -> List (String, String) ->{FileSystem.FileSystem, Async, Path.Path} Result String String
+let read_tool ws args = with_resolved ws (arg_of "path" args) (read_stat args)
+
+read_stat : List (String, String) -> String ->{FileSystem.FileSystem, Async} Result String String
+let read_stat args path =
+  match Fs.attempt (fun () -> FileSystem.stat path) with
+  | Err failure -> Err (Fs.platform_error_text failure)
+  | Ok info ->
+    if Fs.is_dir_info info then
+      Err "path is a directory; use glob to list files"
+    else
+      read_contents args path
+
+read_contents :
+  List (String, String) -> String ->{FileSystem.FileSystem, Async} Result String String
+let read_contents args path =
+  match read_bytes path with
+  | Err message -> Err message
+  | Ok bytes -> read_decoded args bytes
+
+read_decoded : List (String, String) -> List Int -> Result String String
+let read_decoded args bytes =
+  if is_binary_bytes bytes then
+    Err "binary file (\{List.length bytes} bytes), cannot read as text"
+  else
+    match text_of_bytes bytes with
+    | None -> Err "binary file (\{List.length bytes} bytes), cannot read as text"
+    | Some text ->
+      Ok
+        (read_window
+          text
+          (parse_positive_int (arg_of "offset" args) 1 0)
+          (parse_positive_int (arg_of "limit" args) 400 2000))
+
+line_count_of : String -> Int
+let line_count_of content =
+  if Http.byte_length content == 0 then
+    0
+  else
+    let trimmed =
+      if String.ends_with "\n" content then
+        String.slice 0 (String.length content - 1) content
+      else
+        content
+    count_occurrences "\n" trimmed + 1
+
+write_tool :
+  String -> List (String, String) ->{FileSystem.FileSystem, Async, Path.Path} Result String String
+let write_tool ws args =
+  let raw_path = arg_of "path" args
+  let content = arg_of "content" args
+  with_resolved ws raw_path (fun path ->
+    let existed =
+      match Fs.attempt (fun () -> FileSystem.stat path) with
+      | Ok _ -> true
+      | Err _ -> false
+    let parent = Path.dirname path
+    let _ =
+      Fs.attempt (fun () -> FileSystem.make_directory { mode = Some 493; recursive = true } parent)
+    match write_text path content with
+    | Err message -> Err message
+    | Ok () ->
+      let verb = if existed then "overwrote" else "created"
+      Ok "\{verb} \{raw_path} (\{line_count_of content} lines, \{Http.byte_length content} bytes)"
+  )
+
+type alias SnippetAcc = { text : String; stopped : Bool }
+
+snippet_block : String -> String -> String -> String
+let snippet_block prefix text start =
+  let lines = String.split "\n" (String.replace_all "\r\n" "\n" text)
+  let total = List.length lines
+  let acc =
+    List.fold_left
+      (fun acc index ->
+        if acc.stopped then
+          acc
+        else if index >= 12 then
+          ({
+            text = acc.text ++ "\{prefix}... (\{total - index} more lines)\n"
+            stopped = true
+          })
+        else
+          ({
+            text = acc.text ++ "\{prefix} \{Option.with_default "" (List.get index lines)}\n"
+            stopped = acc.stopped
+          })
+      )
+      ({ text = start; stopped = false })
+      (List.range 0 total)
+  acc.text
+
+format_edit_snippet : String -> String -> String
+let format_edit_snippet old_text new_text =
+  trim_trailing_newlines (snippet_block "+" new_text (snippet_block "-" old_text ""))
+
+replace_first : String -> String -> String -> String
+let replace_first needle replacement subject =
+  match String.index_of needle subject with
+  | Some index ->
+    String.slice 0 index subject
+      ++ replacement
+      ++ String.slice (index + String.length needle) (String.length subject) subject
+  | None -> subject
+
+type alias EditRequest = {
+  raw_path : String
+  old_text : String
+  new_text : String
+  replace_all : Bool
+}
+
+edit_tool :
+  String -> List (String, String) ->{FileSystem.FileSystem, Async, Path.Path} Result String String
+let edit_tool ws args =
+  let request : EditRequest = {
+    raw_path = arg_of "path" args
+    old_text = arg_of "old" args
+    new_text = arg_of "new" args
+    replace_all = parse_bool_arg (arg_of "replace_all" args)
+  }
+  with_resolved ws request.raw_path (edit_resolved request)
+
+edit_resolved : EditRequest -> String ->{FileSystem.FileSystem, Async} Result String String
+let edit_resolved request path =
+  if request.old_text == "" then
+    Err "old text must not be empty"
+  else if request.old_text == request.new_text then
+    Err "old and new text are identical"
+  else
+    edit_read_file request path
+
+edit_read_file : EditRequest -> String ->{FileSystem.FileSystem, Async} Result String String
+let edit_read_file request path =
+  match read_bytes path with
+  | Err message -> Err message
+  | Ok bytes -> edit_decoded request path bytes
+
+edit_decoded :
+  EditRequest -> String -> List Int ->{FileSystem.FileSystem, Async} Result String String
+let edit_decoded request path bytes =
+  if is_binary_bytes bytes then
+    Err "binary file (\{List.length bytes} bytes), cannot edit as text"
+  else
+    match text_of_bytes bytes with
+    | None -> Err "binary file (\{List.length bytes} bytes), cannot edit as text"
+    | Some original -> edit_body path request original
+
+edit_body : String -> EditRequest -> String ->{FileSystem.FileSystem, Async} Result String String
+let edit_body path request original =
+  let old_text = request.old_text
+  let new_text = request.new_text
+  let replace_all = request.replace_all
+  let count = count_occurrences old_text original
+  if count == 0 then
+    Err "target text not found in file"
+  else if count > 1 && not replace_all then
+    Err
+      "target text matched \{count} times; provide more surrounding context or pass replace_all=true"
+  else
+    let first_pos = Option.with_default 0 (String.index_of old_text original)
+    let line_num = List.length (String.split "\n" (String.slice 0 first_pos original))
+    let updated =
+      if replace_all then
+        String.replace_all old_text new_text original
+      else
+        replace_first old_text new_text original
+    match write_text path updated with
+    | Err message -> Err message
+    | Ok () ->
+      let label =
+        if replace_all && count > 1 then
+          "\{count} replacements (first at line \{line_num})"
+        else
+          "1 replacement at line \{line_num}"
+      Ok "edited \{request.raw_path} (\{label})\n\{format_edit_snippet old_text new_text}"
+
+glob_skipped_dirs : List String
+let glob_skipped_dirs = [".git", "node_modules", ".flick", "dist"]
+
+grep_skipped_dirs : List String
+let grep_skipped_dirs = [
+  ".git",
+  "node_modules",
+  ".flick",
+  "dist",
+  "build",
+  "target",
+  ".venv",
+  "__pycache__",
+]
+
+strip_trailing_slashes : String -> String
+let rec strip_trailing_slashes text =
+  if String.length text > 1 && String.ends_with "/" text then
+    strip_trailing_slashes (String.slice 0 (String.length text - 1) text)
+  else
+    text
+
+/// `text` without `prefix` when it starts with it, else `None`.
+strip_prefix : String -> String -> Option String
+let strip_prefix prefix text =
+  if String.starts_with prefix text then
+    Some (String.slice (String.length prefix) (String.length text) text)
+  else
+    None
+
+/// A workspace-relative slash path for one glob hit: hits under the root
+/// lose the root prefix, relative hits stay as they are.
+glob_relative : String -> String -> Option String
+let glob_relative ws hit =
+  let clean_ws = strip_trailing_slashes ws
+  let candidate = Option.with_default hit (strip_prefix "./" hit)
+  match strip_prefix (clean_ws ++ "/") candidate with
+  | Some rel -> Some rel
+  | None ->
+    if String.starts_with "/" candidate then
+      if clean_ws == "/" then Some (String.slice 1 (String.length candidate) candidate) else None
+    else
+      Some candidate
+
+glob_matches : String -> String ->{FileSystem.FileSystem, Async} List String
+let glob_matches ws pattern =
+  match Fs.attempt (fun () -> FileSystem.glob { exclude = []; root = Some ws } pattern) with
+  | Err _ -> []
+  | Ok hits -> List.filter_map (glob_relative ws) hits
+
+is_file_entry : String ->{FileSystem.FileSystem, Async} Bool
+let is_file_entry path = Fs.entry_kind path != "dir"
+
+glob_tool :
+  String -> List (String, String) ->{FileSystem.FileSystem, Async, Path.Path} Result String String
+let glob_tool ws args =
+  let pattern = arg_of "pattern" args
+  let matched = glob_matches ws pattern
+  let enumerated =
+    match Fs.attempt (fun () -> FileSystem.read_directory true ws) with
+    | Err _ -> []
+    | Ok paths -> paths
+  let keep rel =
+    List.contains rel matched && not (Fs.has_ignored_dir glob_skipped_dirs (String.split "/" rel))
+  let ordered =
+    List.fold_effect
+      (fun acc rel ->
+        if keep rel && is_file_entry (Path.join [ws, rel]) then List.append acc [rel] else acc
+      )
+      []
+      enumerated
+  let extras =
+    List.filter (fun rel -> not (List.contains rel enumerated)) matched
+    |> List.filter (fun rel ->
+      rel != "" && not (Fs.has_ignored_dir glob_skipped_dirs (String.split "/" rel))
+    )
+    |> List.sort
+  let extras =
+    List.fold_effect
+      (fun acc rel -> if is_file_entry (Path.join [ws, rel]) then List.append acc [rel] else acc)
+      []
+      extras
+  Ok (String.join "\n" (List.take 200 (List.append ordered extras)))
+
+/// The line matcher of `grep`: a JS regular expression when `regex` is
+/// set (the old Go code used its regexp engine with a `(?i)` prefix; the
+/// error text after `invalid regex: ` is the std engine's wording), a
+/// case-aware substring test otherwise.
+line_matcher : String -> Bool -> Bool -> Result String (String -> Bool)
+let line_matcher query use_regex ignore_case =
+  if use_regex then
+    let flags = if ignore_case then "i" else ""
+    match RegExp.make query flags with
+    | Ok expr -> Ok (fun line -> Option.is_some (RegExp.match_first expr line))
+    | Err (RegExp.RegExpError message) -> Err "invalid regex: \{message}"
+  else if ignore_case then
+    let needle = String.to_lower query
+    Ok (fun line -> String.contains needle (String.to_lower line))
+  else
+    Ok (String.contains query _)
+
+/// The workspace-relative prefix of a resolved search root (`""` at the
+/// workspace root itself).
+relative_prefix : String -> String -> String
+let relative_prefix ws root =
+  let clean_ws = strip_trailing_slashes ws
+  let clean_root = strip_trailing_slashes root
+  if clean_root == clean_ws then
+    ""
+  else
+    match strip_prefix (clean_ws ++ "/") clean_root with
+    | Some rel -> rel
+    | None ->
+      if clean_ws == "/" then String.slice 1 (String.length clean_root) clean_root else clean_root
+
+type alias GrepFile = { full : String; rel : String }
+
+type alias GrepAcc = { hits : List String }
+
+grep_line_step : GrepFile -> (String -> Bool) -> List String -> List String -> Int -> List String
+let grep_line_step file matcher lines hits index =
+  let line = Option.with_default "" (List.get index lines)
+  if matcher line then List.append hits ["\{file.rel}:\{index + 1}:\{String.trim line}"] else hits
+
+grep_file_hits :
+  GrepFile -> (String -> Bool) -> List String ->{FileSystem.FileSystem, Async} List String
+let grep_file_hits file matcher accumulated =
+  match read_bytes file.full with
+  | Err _ -> accumulated
+  | Ok bytes ->
+    if is_binary_bytes bytes then
+      accumulated
+    else
+      match text_of_bytes bytes with
+      | None -> accumulated
+      | Some text ->
+        let lines = String.split "\n" (String.replace_all "\r\n" "\n" text)
+        List.fold_left
+          (grep_line_step file matcher lines)
+          accumulated
+          (List.range 0 (List.length lines))
+
+grep_tool :
+  String -> List (String, String) ->{FileSystem.FileSystem, Async, Path.Path} Result String String
+let grep_tool ws args =
+  let query = arg_of "query" args
+  if query == "" then
+    Err "query is required"
+  else
+    match
+      line_matcher
+        query
+        (parse_bool_arg (arg_of "regex" args))
+        (parse_bool_arg (arg_of "ignore_case" args))
+    with
+    | Err message -> Err message
+    | Ok matcher -> grep_search ws args matcher
+
+grep_search :
+  String ->
+  List (String, String) ->
+  (String -> Bool) ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String String
+let grep_search ws args matcher =
+  let glob_arg = arg_of "glob" args
+  let glob_pat = if glob_arg == "" then "**/*" else glob_arg
+  let max_hits = parse_positive_int (arg_of "max_results" args) 200 2000
+  let path_arg = arg_of "path" args
+  let root_result =
+    if String.trim path_arg == "" then Ok ws else Fs.resolve_workspace_path ws path_arg
+  match root_result with
+  | Err message -> Err message
+  | Ok root ->
+    let matched = if glob_pat == "**/*" then None else Some (glob_matches ws glob_pat)
+    let prefix = relative_prefix ws root
+    let files = grep_files root prefix
+    let acc =
+      List.fold_effect
+        (fun (acc : GrepAcc) file -> grep_step file matcher matched acc)
+        ({ hits = [] })
+        files
+    Ok (String.join "\n" (List.take max_hits acc.hits))
+
+grep_file_of : String -> String -> String ->{Path.Path} GrepFile
+let grep_file_of root prefix rel =
+  let rel_ws = if prefix == "" then rel else prefix ++ "/" ++ rel
+  ({ full = Path.join [root, rel]; rel = rel_ws })
+
+grep_files : String -> String ->{FileSystem.FileSystem, Async, Path.Path} List GrepFile
+let grep_files root prefix =
+  if Fs.entry_kind root == "dir" then
+    match Fs.attempt (fun () -> FileSystem.read_directory true root) with
+    | Err _ -> []
+    | Ok rels ->
+      List.fold_effect (fun acc rel -> List.append acc [grep_file_of root prefix rel]) [] rels
+  else
+    [({ full = root; rel = if prefix == "" then Path.basename root else prefix })]
+
+grep_step :
+  GrepFile ->
+  (String -> Bool) ->
+  Option (List String) ->
+  GrepAcc ->{FileSystem.FileSystem, Async, Path.Path}
+  GrepAcc
+let grep_step file matcher matched acc =
+  let glob_ok =
+    match matched with
+    | None -> true
+    | Some rels -> List.contains file.rel rels
+  if Fs.has_ignored_dir grep_skipped_dirs (String.split "/" file.rel) then
+    acc
+  else if not glob_ok then
+    acc
+  else if is_file_entry file.full then
+    ({ hits = grep_file_hits file matcher acc.hits })
+  else
+    acc
+
+http_error_text : ClientError.ClientErrorReason -> String
+let http_error_text reason =
+  match reason with
+  | ClientError.TransportError details ->
+    Option.with_default
+      "\{Method.to_string details.method} \"\{details.url}\": transport error"
+      details.description
+  | ClientError.InvalidUrlError details ->
+    Option.with_default "invalid URL \"\{details.url}\"" details.description
+  | ClientError.EncodeError details ->
+    Option.with_default "request cannot be encoded" details.description
+  | ClientError.StatusCodeError details ->
+    Option.with_default
+      "unexpected status \{details.status} for \"\{details.url}\""
+      details.description
+  | ClientError.DecodeError details ->
+    Option.with_default
+      "response body cannot be decoded (status \{details.status})"
+      details.description
+  | ClientError.EmptyBodyError details ->
+    Option.with_default "response has no body (status \{details.status})" details.description
+
+attempt_client :
+  (Unit ->{HttpClient.HttpClient, Async; ClientError.HttpClientError} a) ->{HttpClient.HttpClient, Async}
+  Result String a
+let attempt_client run =
+  try Ok (run ()) with
+  | ClientError.HttpClientError reason -> Err (http_error_text reason)
+
+decode_truncated : Bytes.Bytes -> String
+let rec decode_truncated bytes =
+  match Bytes.decode_utf8 bytes with
+  | Some text -> text
+  | None ->
+    match Bytes.slice 0 (Bytes.length bytes - 1) bytes with
+    | Some shorter -> decode_truncated shorter
+    | None -> ""
+
+/// `text` cut to at most `limit` UTF-8 bytes, as the old Go
+/// `io.LimitReader(body, 32768)` read it.
+truncate_text_bytes : String -> Int -> String
+let truncate_text_bytes text limit =
+  let encoded = Bytes.encode_utf8 text
+  if Bytes.length encoded <= limit then
+    text
+  else
+    match Bytes.slice 0 limit encoded with
+    | Some sliced -> decode_truncated sliced
+    | None -> text
+
+web_fetch_body : HttpResp.ClientResponse ->{HttpClient.HttpClient, Async} Result String String
+let web_fetch_body response =
+  match attempt_client (fun () -> HttpResp.text response) with
+  | Err message -> Err message
+  | Ok text -> Ok (truncate_text_bytes text 32768)
+
+web_fetch_tool : List (String, String) ->{HttpClient.HttpClient, Async} Result String String
+let web_fetch_tool args =
+  let url = arg_of "url" args
+  match attempt_client (fun () -> HttpClient.get url) with
+  | Err message -> Err message
+  | Ok response -> web_fetch_body response
+
+/// Runs one of the six tools against an explicit workspace root.
+/// `web_fetch` was never arg-normalized in Go and is not normalized here.
+run_tool :
+  String ->
+  String ->
+  List (String, String) ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  Result String String
+let run_tool ws tool args =
+  let normalized = if tool == "web_fetch" then Ok args else normalize_tool_args tool args
+  match normalized with
+  | Err message -> Err message
+  | Ok norm ->
+    match tool with
+    | "read" -> read_tool ws norm
+    | "write" -> write_tool ws norm
+    | "edit" -> edit_tool ws norm
+    | "glob" -> glob_tool ws norm
+    | "grep" -> grep_tool ws norm
+    | "web_fetch" -> web_fetch_tool norm
+    | _ -> Err "unknown tool: \{tool}"
+
+/// The broadcast/log JSON of the raw arguments, as the old Go
+/// `toolArgsJSON` marshalled the argument map: sorted keys, string
+/// values, last duplicate winning.
+args_json : List (String, String) -> String
+let args_json args =
+  let unique = List.fold_left (fun acc (key, value) -> set_arg key value acc) [] args
+  let sorted = List.sort_with (fun (key, _) -> key) unique
+  JsonObject.object_of_pairs (List.map (fun (key, value) -> (key, JsonObject.quote value)) sorted)
+
+/// One already-approved tool call to execute.
+type alias ToolCall = {
+  daemon : Ffi.Daemon
+  session_id : String
+  call_id : String
+  tool : String
+  args : List (String, String)
+  effect : String
+  detail : String
+}
+
+/// Executes one already-approved tool call. The six Flick tools run here
+/// with the log/broadcast wrapper the Go dispatcher used to own; every
+/// other tool delegates to `Ffi.execute_tool` untouched.
+type alias Call = {
+  daemon : Ffi.Daemon
+  session_id : String
+  call_id : String
+  tool : String
+  args : List (String, String)
+  effect : String
+  detail : String
+}
+
+/// Executes one already-approved tool call. The six Flick tools run here
+/// with the log/broadcast wrapper the Go dispatcher used to own; every
+/// other tool delegates to `Ffi.execute_tool` untouched.
+execute :
+  Call ->{Path.Path, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async} ExecResult
+let execute call =
+  if is_flick_tool call.tool then
+    execute_flick call
+  else
+    let raw =
+      Ffi.execute_tool
+        call.daemon
+        call.session_id
+        call.call_id
+        call.tool
+        (Http.flatten_pairs call.args)
+        call.effect
+        call.detail
+    ({ ok = raw.ok; output = raw.output; message = raw.message; duration_ms = raw.duration_ms })
+
+execute_flick :
+  Call ->{Path.Path, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async} ExecResult
+let execute_flick call =
+  let started = Host.Clock.current_time_millis ()
+  let arguments = args_json call.args
+  let _ =
+    Ffi.broadcast_tool_started
+      call.daemon
+      call.session_id
+      call.call_id
+      call.tool
+      call.detail
+      arguments
+  let ws = workspace_for_session call.daemon call.session_id
+  let result = run_tool ws call.tool call.args
+  let duration_ms = Int.truncate (Host.Clock.current_time_millis () - started)
+  match result with
+  | Ok output ->
+    let _ = Ffi.log_tool call.daemon call.session_id call.tool call.effect call.detail output "ok"
+    let _ =
+      Ffi.broadcast_tool_finished
+        call.daemon
+        call.session_id
+        call.call_id
+        call.tool
+        call.detail
+        "ok"
+        output
+        arguments
+        duration_ms
+    ({ ok = true; output = output; message = ""; duration_ms = duration_ms })
+  | Err message ->
+    let _ =
+      Ffi.log_tool call.daemon call.session_id call.tool call.effect call.detail message "error"
+    let _ =
+      Ffi.broadcast_tool_finished
+        call.daemon
+        call.session_id
+        call.call_id
+        call.tool
+        call.detail
+        "error"
+        message
+        arguments
+        duration_ms
+    ({ ok = false; output = message; message = message; duration_ms = duration_ms })

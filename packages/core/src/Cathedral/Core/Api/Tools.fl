@@ -1,12 +1,15 @@
-/// /api/tools/run: the PolicyLayer decides allow/ask/deny in Flick; the Go
-/// primitive only executes an already-approved built-in tool.
+/// /api/tools/run: the PolicyLayer decides allow/ask/deny in Flick;
+/// `BuiltinTools` then executes the already-approved tool — the six
+/// file/net tools in Flick, `shell`/`subagent_*` through the Go primitive.
 module Cathedral.Core.Api.Tools exposing (handle)
 
 import Host
 import Schema
 import Path
 import FileSystem
+import Http.Client as HttpClient
 import Cathedral.Contract as Contract
+import Cathedral.Core.BuiltinTools as BuiltinTools
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.HooksRuntime as HookRuntime
@@ -67,7 +70,7 @@ let args_json args =
   JsonObject.object_of_pairs (List.map (fun (key, value) -> (key, JsonObject.quote value)) args)
 
 execute :
-  ToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
+  ToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, HttpClient.HttpClient, Async}
   Option Contract.HttpResponse
 let execute call =
   let result =
@@ -86,14 +89,16 @@ let execute call =
       ({ ok = exec.ok; output = exec.output; message = exec.message })
     | None ->
       let raw =
-        Ffi.execute_tool
-          call.daemon
-          call.session_id
-          ""
-          call.tool
-          (Http.flatten_pairs call.args)
-          call.effect
-          call.detail
+        BuiltinTools.execute
+          ({
+            daemon = call.daemon
+            session_id = call.session_id
+            call_id = ""
+            tool = call.tool
+            args = call.args
+            effect = call.effect
+            detail = call.detail
+          })
       ({ ok = raw.ok; output = raw.output; message = raw.message })
   let payload : Hooks.ToolResultPayload = {
     session_id = call.session_id
@@ -137,7 +142,7 @@ let use_hook_args raw args =
 
 dispatch_call :
   ToolCall ->
-  Contract.EffectKind ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async}
+  Contract.EffectKind ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
   Option Contract.HttpResponse
 let dispatch_call call effect =
   let request : PluginPolicy.Request = {
@@ -167,7 +172,7 @@ type alias ToolRequest = {
 }
 
 handle_call :
-  ToolRequest ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async}
+  ToolRequest ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
   Option Contract.HttpResponse
 let handle_call request =
   let effect_name = Policy.effect_name request.effect
@@ -208,7 +213,7 @@ let handle_call request =
 dispatch_rule :
   ToolCall ->
   Policy.Decision ->
-  Option String ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async}
+  Option String ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
   Option Contract.HttpResponse
 let dispatch_rule call decision reason =
   match decision with
@@ -232,7 +237,7 @@ let dispatch_rule call decision reason =
 
 handle :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
   Option Contract.HttpResponse
 let handle daemon request =
   match request.method with

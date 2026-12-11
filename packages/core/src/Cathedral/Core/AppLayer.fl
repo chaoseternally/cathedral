@@ -14,6 +14,7 @@ module Cathedral.Core.AppLayer exposing (
 import Crypto
 import FileSystem
 import Host
+import Http.FetchClient as FetchClient
 import Path
 import Row exposing (Truth(..))
 import Cathedral.Contract as Contract
@@ -42,11 +43,12 @@ type let SubagentServices = {Host.Clock} + {-Policy.PolicyPrompt | AgentServices
 
 /// The app layer plus the host clock its timestamps need, the std `Path`
 /// service its path cleaning needs, the std `FileSystem` service its
-/// filesystem reads go through and the std `Crypto` service its PKCE
-/// randomness and digests go through.
+</// filesystem reads go through, the std `Crypto` service its PKCE
+/// randomness and digests go through and the std HTTP client `web_fetch`
+/// uses.
 type AppLive : ServiceRow
 type let AppLive =
-<  {Host.Clock, Path.Path, FileSystem.FileSystem, Crypto.Crypto, Host.Process} + AppServices
+  {Host.Clock, Path.Path, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Http.Client.HttpClient} + AppServices
 
 approval_layer : Ffi.Daemon -> Layer none none {Policy.PolicyPrompt}
 let approval_layer daemon =
@@ -107,5 +109,5 @@ let live store daemon =
   Layer.merge
     (Layer.merge
 <      (Layer.merge (Layer.merge Host.clock Path.layer) FileSystem.node)
-      (Layer.merge Crypto.system Host.process))
+      (Layer.merge (Layer.merge Crypto.system Host.process) FetchClient.layer))
     (layer store daemon)

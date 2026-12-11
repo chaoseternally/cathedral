@@ -1,0 +1,202 @@
+module BuiltinToolsTest
+
+import FileSystem
+import Http.Client as HttpClient
+import Http.FetchClient as FetchClient
+import Path
+import Cathedral.Core.BuiltinTools as Tools
+import Cathedral.Core.Storage.Fs as Fs
+import Test exposing (expect, to)
+
+test_ws : String
+let test_ws = "builtin-tools-test-ws"
+
+layers : Layer none none {Path.Path, FileSystem.FileSystem, HttpClient.HttpClient}
+let layers = Layer.merge (Layer.merge Path.layer FileSystem.node) FetchClient.layer
+
+put : String -> String ->{FileSystem.FileSystem, Async, Path.Path} Unit
+let put rel content =
+  let full = Path.join [test_ws, rel]
+  let parent = Path.dirname full
+  let _ = Fs.attempt (fun () -> FileSystem.make_directory { mode = None; recursive = true } parent)
+  let _ =
+    Fs.attempt (fun () -> FileSystem.write_file_string { flag = None; mode = None } full content)
+  ()
+
+setup_ws : Unit ->{FileSystem.FileSystem, Async, Path.Path} Unit
+let setup_ws () =
+  let _ = Fs.attempt (fun () -> FileSystem.remove { force = true; recursive = true } test_ws)
+  let _ = put "a.txt" "hello\nworld\n"
+  let _ = put "b.md" "needle in md\n"
+  let _ = put "sub/c.txt" "needle\n"
+  let _ = put "dist/d.txt" "needle\n"
+  let _ = put "dup.txt" "x\nx\n"
+  ()
+
+cleanup_ws : Unit ->{FileSystem.FileSystem, Async} Unit
+let cleanup_ws () =
+  let _ = Fs.attempt (fun () -> FileSystem.remove { force = true; recursive = true } test_ws)
+  ()
+
+run_ws_tool :
+  String ->
+  List (String, String) ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  Result String String
+let run_ws_tool = Tools.run_tool test_ws
+
+suite "Cathedral.Core.BuiltinTools normalize" {
+  test "edit aliases fold into canonical names" {
+    expect
+      (Tools.normalize_tool_args "edit" [("path", "n.txt"), ("old", "hello"), ("new", "world")])
+    |> to.equal (Ok [("path", "n.txt"), ("old", "hello"), ("new", "world")])
+    expect
+      (Tools.normalize_tool_args "edit" [
+        ("file_path", "n.txt"),
+        ("old_string", "hello"),
+        ("new_string", "flick"),
+      ])
+    |> to.equal (Ok [("path", "n.txt"), ("old", "hello"), ("new", "flick")])
+    expect
+      (Tools.normalize_tool_args "edit" [
+        ("filePath", "n.txt"),
+        ("oldString", "hello"),
+        ("newString", "go"),
+      ])
+    |> to.equal (Ok [("path", "n.txt"), ("old", "hello"), ("new", "go")])
+  }
+
+  test "edit errors keep the Go texts" {
+    expect (Tools.normalize_tool_args "edit" [("path", "a.txt"), ("old", ""), ("new", "x")])
+    |> to.equal
+      (Err "missing required parameter \"old\" (expected: path, old, new, optional: replace_all)")
+    expect
+      (Tools.normalize_tool_args "edit" [
+        ("path", "a.txt"),
+        ("old", "a"),
+        ("new", "b"),
+        ("bogus", "1"),
+      ])
+    |> to.equal
+      (Err
+        "unknown parameter \"bogus\" for tool \"edit\" (expected: path, old, new, optional: replace_all)")
+  }
+
+  test "grep pattern alias and errors" {
+    expect (Tools.normalize_tool_args "grep" [("pattern", "needle"), ("glob", "*.md")])
+    |> to.equal (Ok [("glob", "*.md"), ("query", "needle")])
+    expect (Tools.normalize_tool_args "grep" [])
+    |> to.equal
+      (Err
+        "missing required parameter \"query\" (expected: query, optional: regex, ignore_case, glob, path, max_results)")
+    expect (Tools.normalize_tool_args "grep" [("query", "foo"), ("extra", "bar")])
+    |> to.equal
+      (Err
+        "unknown parameter \"extra\" for tool \"grep\" (expected: query, optional: regex, ignore_case, glob, path, max_results)")
+  }
+
+  test "read/write/glob specs" {
+    expect (Tools.normalize_tool_args "read" [("file_path", "a.txt")])
+    |> to.equal (Ok [("path", "a.txt")])
+    expect (Tools.normalize_tool_args "write" [("filePath", "b.txt"), ("content", "")])
+    |> to.equal (Ok [("content", ""), ("path", "b.txt")])
+    expect (Tools.normalize_tool_args "glob" [])
+    |> to.equal (Err "missing required parameter \"pattern\" (expected: pattern)")
+  }
+
+  test "web_fetch is never normalized" {
+    expect
+      (Tools.normalize_tool_args "web_fetch" [("url", "https://example.invalid"), ("bogus", "1")])
+      |> to.equal (Ok [("url", "https://example.invalid"), ("bogus", "1")])
+  }
+}
+
+suite "Cathedral.Core.BuiltinTools execution" {
+  test "read windows and errors" {
+    let outcome = provide layers {
+      setup_ws ()
+      let first = run_ws_tool "read" [("path", "a.txt")]
+      let second = run_ws_tool "read" [("path", "a.txt"), ("offset", "2"), ("limit", "1")]
+      let missing = run_ws_tool "read" [("path", "missing.txt")]
+      let escaped = run_ws_tool "read" [("path", "../outside.txt")]
+      let _ = cleanup_ws ()
+      ({ first = first; second = second; missing = missing; escaped = escaped })
+    }
+    expect outcome.first |> to.equal (Ok "1: hello\n2: world")
+    expect outcome.second |> to.equal (Ok "2: world\n[showing lines 2-2 of 2]")
+    match outcome.missing with
+    | Err message -> expect (String.starts_with "stat " message) |> to.be_true
+    | Ok _ -> expect false |> to.be_true
+    expect outcome.escaped |> to.equal (Err "path escapes workspace")
+  }
+
+  test "write creates parents and reports verb lines bytes" {
+    let outcome = provide layers {
+      setup_ws ()
+      let created = run_ws_tool "write" [("path", "sub2/new.txt"), ("content", "ab\ncd\n")]
+      let overwritten = run_ws_tool "write" [("path", "sub2/new.txt"), ("content", "ab\ncd\n")]
+      let back = run_ws_tool "read" [("path", "sub2/new.txt")]
+      let _ = cleanup_ws ()
+      ({ created = created; overwritten = overwritten; back = back })
+    }
+    expect outcome.created |> to.equal (Ok "created sub2/new.txt (2 lines, 6 bytes)")
+    expect outcome.overwritten |> to.equal (Ok "overwrote sub2/new.txt (2 lines, 6 bytes)")
+    expect outcome.back |> to.equal (Ok "1: ab\n2: cd")
+  }
+
+  test "edit first replace_all and ambiguity" {
+    let outcome = provide layers {
+      setup_ws ()
+      let edited = run_ws_tool "edit" [("path", "a.txt"), ("old", "hello"), ("new", "bye")]
+      let ambiguous = run_ws_tool "edit" [("path", "dup.txt"), ("old", "x"), ("new", "y")]
+      let all =
+        run_ws_tool "edit" [
+          ("path", "dup.txt"),
+          ("old", "x"),
+          ("new", "y"),
+          ("replace_all", "true"),
+        ]
+      let miss = run_ws_tool "edit" [("path", "a.txt"), ("old", "absent"), ("new", "z")]
+      let _ = cleanup_ws ()
+      ({ edited = edited; ambiguous = ambiguous; all = all; miss = miss })
+    }
+    expect outcome.edited |> to.equal (Ok "edited a.txt (1 replacement at line 1)\n- hello\n+ bye")
+    expect outcome.ambiguous
+    |> to.equal
+      (Err "target text matched 2 times; provide more surrounding context or pass replace_all=true")
+    expect outcome.all
+    |> to.equal (Ok "edited dup.txt (2 replacements (first at line 1))\n- x\n+ y")
+    expect outcome.miss |> to.equal (Err "target text not found in file")
+  }
+
+  test "glob skips ignored dirs" {
+    let outcome = provide layers {
+      setup_ws ()
+      let found = run_ws_tool "glob" [("pattern", "**/*.txt")]
+      let _ = cleanup_ws ()
+      found
+    }
+    match outcome with
+    | Ok text ->
+      expect (String.contains "a.txt" text) |> to.be_true
+      expect (String.contains "sub/c.txt" text) |> to.be_true
+      expect (String.contains "dist/d.txt" text) |> to.equal false
+    | Err _ -> expect false |> to.be_true
+  }
+
+  test "grep glob filter and ignored dirs" {
+    let outcome = provide layers {
+      setup_ws ()
+      let md_only = run_ws_tool "grep" [("pattern", "needle"), ("glob", "*.md")]
+      let all = run_ws_tool "grep" [("query", "needle")]
+      let _ = cleanup_ws ()
+      ({ md_only = md_only; all = all })
+    }
+    expect outcome.md_only |> to.equal (Ok "b.md:1:needle in md")
+    match outcome.all with
+    | Ok text ->
+      expect (String.contains "b.md:1:needle in md" text) |> to.be_true
+      expect (String.contains "sub/c.txt:1:needle" text) |> to.be_true
+      expect (String.contains "dist" text) |> to.equal false
+    | Err _ -> expect false |> to.be_true
+  }
+}
