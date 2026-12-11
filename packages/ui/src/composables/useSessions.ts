@@ -1,4 +1,4 @@
-import { computed, ref, shallowRef, watch } from 'vue';
+import { computed, ref, shallowRef } from 'vue';
 import { emptyStream, hydratedStream } from '../activeTurn';
 import { prepareUpload } from '../attachments';
 import {
@@ -28,6 +28,7 @@ import type {
   AcpPlanEntry,
   ContextInfo,
   ContextRefPayload,
+  QueueItem,
   ImageDraft,
   MessageNode,
   PendingApproval,
@@ -73,6 +74,10 @@ export interface QueuedSend {
   images: ImageDraft[];
   texts: TextDraft[];
   skills: string[];
+  /** Server-persisted attachment ids of this item (empty until uploaded). */
+  attachmentIds?: string[];
+  /** Server queue position, when known. */
+  position?: number;
 }
 
 export type QueuedSendInput = Omit<QueuedSend, 'id'> & { id?: string };
@@ -91,25 +96,31 @@ export function shouldSubmitOnEnter(event: {
   return event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229;
 }
 
+/**
+ * Cmd/Ctrl+Enter while a turn streams steers it immediately instead of
+ * queueing: the native loop stops softly between steps, ACP turns cancel
+ * with their partial work preserved, and this message launches next.
+ */
+export function isSteerShortcut(event: {
+  key: string;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  isComposing?: boolean;
+  keyCode?: number;
+}): boolean {
+  return event.key === 'Enter' && Boolean(event.metaKey || event.ctrlKey) && !event.isComposing && event.keyCode !== 229;
+}
+
 export const COMPOSER_DRAFT_STORAGE_PREFIX = 'cathedral:composer-drafts:v1:';
 /** Text attachments larger than this are kept in memory only, never persisted. */
 export const MAX_PERSISTED_TEXT_CONTENT_BYTES = 512 * 1024;
 
-export interface PersistedQueuedSend {
-  id: string;
-  text: string;
-  payloads: ContextRefPayload[];
-  skills: string[];
-  texts: TextDraft[];
-  images: Array<{ key: string; name: string; mime: string; size: number; width: number; height: number; attachmentId: string }>;
-}
 
 export interface PersistedSessionDraft {
   v: 1;
   text: string;
   skills: string[];
   texts: TextDraft[];
-  queued: PersistedQueuedSend[];
 }
 
 /** Returns the persistable copy of a text draft, or null when it is too large to store safely. */
@@ -142,29 +153,6 @@ export function serializePersistedTextDraft(draft: TextDraft): TextDraft | null 
   return copy;
 }
 
-function serializePersistedQueuedSend(item: QueuedSend): PersistedQueuedSend {
-  return {
-    id: item.id,
-    text: item.text,
-    payloads: item.payloads.map((ref) => ({ kind: ref.kind, target: ref.target })),
-    skills: [...item.skills],
-    texts: item.texts.map(serializePersistedTextDraft).filter((draft): draft is TextDraft => Boolean(draft)),
-    // Image bytes (File objects) cannot survive a reload; only an already
-    // uploaded image can be restored, by attachment id.
-    images: item.images
-      .filter((draft) => Boolean(draft.attachmentId))
-      .map((draft) => ({
-        key: draft.key,
-        name: draft.name,
-        mime: draft.mime,
-        size: draft.size,
-        width: draft.width,
-        height: draft.height,
-        attachmentId: draft.attachmentId as string,
-      })),
-  };
-}
-
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
@@ -181,74 +169,6 @@ function parsePersistedTextDraft(value: unknown): TextDraft | null {
     bytes: typeof record.bytes === 'number' ? record.bytes : content.length,
     lines: typeof record.lines === 'number' ? record.lines : content.split('\n').length,
     ...(typeof record.attachmentId === 'string' ? { attachmentId: record.attachmentId } : {}),
-  };
-}
-
-function restoredImageDraft(meta: PersistedQueuedSend['images'][number]): ImageDraft {
-  let file: File;
-  try {
-    file = new File([], meta.name, { type: meta.mime });
-  } catch {
-    file = {} as File;
-  }
-  return {
-    key: meta.key,
-    file,
-    previewUrl: '',
-    name: meta.name,
-    mime: meta.mime,
-    size: meta.size,
-    width: meta.width,
-    height: meta.height,
-    attachmentId: meta.attachmentId,
-  };
-}
-
-function parsePersistedQueuedSend(value: unknown): QueuedSend | null {
-  const record = asRecord(value);
-  if (!record || typeof record.id !== 'string') return null;
-  const payloads: ContextRefPayload[] = [];
-  if (Array.isArray(record.payloads)) {
-    for (const raw of record.payloads) {
-      const ref = asRecord(raw);
-      if (ref && typeof ref.kind === 'string' && typeof ref.target === 'string') {
-        payloads.push({ kind: ref.kind as ContextRefPayload['kind'], target: ref.target });
-      }
-    }
-  }
-  const images: ImageDraft[] = [];
-  if (Array.isArray(record.images)) {
-    for (const raw of record.images) {
-      const image = asRecord(raw);
-      if (
-        image &&
-        typeof image.key === 'string' &&
-        typeof image.name === 'string' &&
-        typeof image.attachmentId === 'string'
-      ) {
-        images.push(
-          restoredImageDraft({
-            key: image.key,
-            name: image.name,
-            mime: typeof image.mime === 'string' ? image.mime : 'image/png',
-            size: typeof image.size === 'number' ? image.size : 0,
-            width: typeof image.width === 'number' ? image.width : 0,
-            height: typeof image.height === 'number' ? image.height : 0,
-            attachmentId: image.attachmentId,
-          }),
-        );
-      }
-    }
-  }
-  return {
-    id: record.id,
-    text: typeof record.text === 'string' ? record.text : '',
-    payloads,
-    skills: Array.isArray(record.skills) ? record.skills.filter((name): name is string => typeof name === 'string') : [],
-    texts: Array.isArray(record.texts)
-      ? record.texts.map(parsePersistedTextDraft).filter((draft): draft is TextDraft => Boolean(draft))
-      : [],
-    images,
   };
 }
 
@@ -307,7 +227,6 @@ export function useSessions(deps: SessionsDeps) {
   const contextRequests = new Map<string, symbol>();
   const syncRequests = new Map<string, symbol>();
   const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const drainingSessions = new Set<string>();
 
   function draftStorage(): Storage | null {
     try {
@@ -333,9 +252,10 @@ export function useSessions(deps: SessionsDeps) {
     const texts = (textDrafts.value[sessionId] || [])
       .map(serializePersistedTextDraft)
       .filter((draft): draft is TextDraft => Boolean(draft));
-    const queued = (queuedBySession.value[sessionId] || []).map(serializePersistedQueuedSend);
-    if (!text && skills.length === 0 && texts.length === 0 && queued.length === 0) return null;
-    return { v: 1, text, skills, texts, queued };
+    // The queue itself is server state (session_queue); localStorage keeps
+    // only the composer drafts, exactly as before for text/skills/texts.
+    if (!text && skills.length === 0 && texts.length === 0) return null;
+    return { v: 1, text, skills, texts };
   }
 
   function persistDraftsForSession(sessionId: string) {
@@ -389,13 +309,12 @@ export function useSessions(deps: SessionsDeps) {
     const nextDrafts: Record<string, string> = {};
     const nextTexts: Record<string, TextDraft[]> = {};
     const nextSkills: Record<string, string[]> = {};
-    const nextQueued: Record<string, QueuedSend[]> = {};
     for (let index = 0; index < storage.length; index += 1) {
       const key = storage.key(index);
       if (!key || !key.startsWith(COMPOSER_DRAFT_STORAGE_PREFIX)) continue;
       const sessionId = key.slice(COMPOSER_DRAFT_STORAGE_PREFIX.length);
       if (!sessionId) continue;
-      let parsed: { v: 1; text: string; skills: string[]; texts: TextDraft[]; queued: QueuedSend[] } | null = null;
+      let parsed: { v: 1; text: string; skills: string[]; texts: TextDraft[] } | null = null;
       try {
         const raw = storage.getItem(key);
         const record = raw ? asRecord(JSON.parse(raw)) : null;
@@ -409,9 +328,6 @@ export function useSessions(deps: SessionsDeps) {
             texts: Array.isArray(record.texts)
               ? record.texts.map(parsePersistedTextDraft).filter((draft): draft is TextDraft => Boolean(draft))
               : [],
-            queued: Array.isArray(record.queued)
-              ? record.queued.map(parsePersistedQueuedSend).filter((item): item is QueuedSend => Boolean(item))
-              : [],
           };
         }
       } catch {
@@ -421,12 +337,10 @@ export function useSessions(deps: SessionsDeps) {
       if (parsed.text) nextDrafts[sessionId] = parsed.text;
       if (parsed.texts.length) nextTexts[sessionId] = parsed.texts;
       if (parsed.skills.length) nextSkills[sessionId] = parsed.skills;
-      if (parsed.queued.length) nextQueued[sessionId] = parsed.queued;
     }
     if (Object.keys(nextDrafts).length) drafts.value = { ...drafts.value, ...nextDrafts };
     if (Object.keys(nextTexts).length) textDrafts.value = { ...textDrafts.value, ...nextTexts };
     if (Object.keys(nextSkills).length) skillDrafts.value = { ...skillDrafts.value, ...nextSkills };
-    if (Object.keys(nextQueued).length) queuedBySession.value = { ...queuedBySession.value, ...nextQueued };
   }
 
   hydratePersistedDrafts();
@@ -517,6 +431,7 @@ export function useSessions(deps: SessionsDeps) {
       if (syncRequests.get(sessionId) !== request) return;
       setMessages(sessionId, res.messages);
       applyActiveTurn(sessionId, res.active_turn ?? null);
+      void refreshQueue(sessionId);
     } finally {
       if (syncRequests.get(sessionId) === request) syncRequests.delete(sessionId);
     }
@@ -574,7 +489,6 @@ export function useSessions(deps: SessionsDeps) {
     syncRequests.delete(sessionId);
     clearTimer(persistTimers.get(sessionId));
     persistTimers.delete(sessionId);
-    drainingSessions.delete(sessionId);
     try {
       draftStorage()?.removeItem(COMPOSER_DRAFT_STORAGE_PREFIX + sessionId);
     } catch {
@@ -1024,243 +938,430 @@ export function useSessions(deps: SessionsDeps) {
     return sent;
   }
 
-  function newQueuedId(): string {
+  // ---------------------------------------------------------------------
+  // Persistent server queue (session_queue on the daemon). The client only
+  // mirrors it: mutations go through /api/sessions/:id/queue, attachments
+  // are uploaded first so only ids travel, `queue_updated` pushes every
+  // change to all clients, and the daemon itself drains the head item
+  // after a completed turn — no browser needs to be open for that.
+  // ---------------------------------------------------------------------
+
+  /** Local File/preview cache per server item id, for edit-restore only. */
+  const queueDraftCache = new Map<string, { images: ImageDraft[]; texts: TextDraft[] }>();
+
+  function queueCacheKey(sessionId: string, id: string): string {
+    return sessionId + '\0' + id;
+  }
+
+  function queueItemToSend(sessionId: string, item: QueueItem): QueuedSend {
+    const cached = queueDraftCache.get(queueCacheKey(sessionId, item.id));
+    return {
+      id: item.id,
+      text: item.content,
+      payloads: (item.references || []).map((ref) => ({
+        kind: (ref.kind || ref.ref_kind || 'file') as ContextRefPayload['kind'],
+        target: ref.target,
+      })),
+      images: cached?.images || [],
+      texts: cached?.texts || [],
+      skills: [...(item.skills || [])],
+      attachmentIds: [...(item.attachment_ids || [])],
+      position: item.position,
+    };
+  }
+
+  function setQueuedFromServer(sessionId: string, items: readonly QueueItem[]) {
+    const next = { ...queuedBySession.value };
+    if (items.length) next[sessionId] = items.map((item) => queueItemToSend(sessionId, item));
+    else delete next[sessionId];
+    queuedBySession.value = next;
+  }
+
+  /** Re-reads the daemon queue into local state; failures keep the mirror. */
+  async function refreshQueue(sessionId: string): Promise<QueueItem[]> {
+    if (!sessionId) return [];
     try {
-      if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+      const res = await api.listQueue(sessionId);
+      const items = res.items || [];
+      setQueuedFromServer(sessionId, items);
+      return items;
     } catch {
-      // fall through to the timestamp id
+      return [];
     }
-    return 'queued_' + Date.now() + '_' + Math.floor(Math.random() * 1e9);
+  }
+
+  /** Applies a `queue_updated` push: items when carried, else a refetch. */
+  function applyQueueUpdated(sessionId: string, items?: readonly QueueItem[]) {
+    if (!sessionId) return;
+    if (Array.isArray(items)) setQueuedFromServer(sessionId, items);
+    else void refreshQueue(sessionId);
+  }
+
+  function removeQueuedLocal(sessionId: string, id: string) {
+    const current = queuedBySession.value[sessionId] || [];
+    const nextItems = current.filter((item) => item.id !== id);
+    const next = { ...queuedBySession.value };
+    if (nextItems.length) next[sessionId] = nextItems;
+    else delete next[sessionId];
+    queuedBySession.value = next;
   }
 
   function copyQueuedInput(input: QueuedSendInput): QueuedSend {
     return {
-      id: input.id || newQueuedId(),
+      id: input.id || '',
       text: input.text,
       payloads: input.payloads.map((ref) => ({ kind: ref.kind, target: ref.target })),
       images: [...input.images],
       texts: [...input.texts],
       skills: [...input.skills],
+      attachmentIds: [...(input.attachmentIds || [])],
     };
-  }
-
-  /** Appends one send to the session's queue; earlier items are kept. */
-  function enqueueQueuedSend(sessionId: string, input: QueuedSendInput): QueuedSend {
-    const item = copyQueuedInput(input);
-    queuedBySession.value = {
-      ...queuedBySession.value,
-      [sessionId]: [...(queuedBySession.value[sessionId] || []), item],
-    };
-    schedulePersistedDraft(sessionId);
-    return item;
   }
 
   /**
-   * Snapshots the composer's current drafts into the queue and clears the
-   * composer for the next message. Clearing goes through the plain setters,
-   * not `clearImageDrafts`: queued images keep their preview URLs and any
-   * uploaded files stay referenced by the queued item.
+   * Uploads one item's own not-yet-uploaded attachments (ids already
+   * obtained are reused) and returns every attachment id, or null when an
+   * upload failed — the caller then keeps the composer drafts untouched.
    */
-  function enqueueCurrentSend(
+  async function uploadQueuedItemAttachments(
+    sessionId: string,
+    item: QueuedSend,
+  ): Promise<string[] | null> {
+    for (const draft of item.texts) {
+      if (draft.attachmentId) continue;
+      try {
+        draft.error = undefined;
+        const uploaded = await api.uploadAttachment(sessionId, {
+          kind: TEXT_ATTACHMENT_KIND,
+          name: draft.name,
+          mime: draft.mime,
+          content: draft.content,
+        });
+        draft.attachmentId = uploaded.id;
+      } catch (error) {
+        draft.error = errorMessage(error);
+        deps.showNotice('Часть вложений не загрузилась. Черновик сохранён — можно повторить отправку.');
+        return null;
+      }
+    }
+    for (const draft of item.images) {
+      if (draft.attachmentId) continue;
+      try {
+        draft.error = undefined;
+        const payload = await prepareUpload(draft);
+        const uploaded = await api.uploadAttachment(sessionId, payload);
+        draft.attachmentId = uploaded.id;
+      } catch (error) {
+        draft.error = errorMessage(error);
+        deps.showNotice('Часть вложений не загрузилась. Черновик сохранён — можно повторить отправку.');
+        return null;
+      }
+    }
+    return [
+      ...(item.attachmentIds || []),
+      ...item.images.map((draft) => draft.attachmentId).filter((id): id is string => Boolean(id)),
+      ...item.texts.map((draft) => draft.attachmentId).filter((id): id is string => Boolean(id)),
+    ].filter((id, index, all) => all.indexOf(id) === index);
+  }
+
+  /**
+   * Appends one send to the session's server queue. Attachments upload
+   * first, so the stored item references durable attachment ids only.
+   */
+  async function enqueueQueuedSend(
+    sessionId: string,
+    input: QueuedSendInput,
+  ): Promise<QueuedSend | null> {
+    const item = copyQueuedInput(input);
+    if (
+      !item.text.trim() &&
+      item.images.length === 0 &&
+      item.texts.length === 0 &&
+      (item.attachmentIds || []).length === 0
+    ) {
+      return null;
+    }
+    const ids = await uploadQueuedItemAttachments(sessionId, item);
+    if (ids === null) return null;
+    try {
+      const res = await api.enqueueQueue(sessionId, {
+        content: item.text,
+        attachment_ids: ids,
+        skills: item.skills,
+        references: item.payloads,
+      });
+      queueDraftCache.set(queueCacheKey(sessionId, res.item.id), {
+        images: item.images,
+        texts: item.texts,
+      });
+      const queued = queueItemToSend(sessionId, res.item);
+      queuedBySession.value = {
+        ...queuedBySession.value,
+        [sessionId]: [...(queuedBySession.value[sessionId] || []), queued],
+      };
+      void refreshQueue(sessionId);
+      return queued;
+    } catch (error) {
+      deps.showNotice('Не удалось добавить в очередь: ' + errorMessage(error));
+      return null;
+    }
+  }
+
+  /**
+   * Snapshots the composer's current drafts into the server queue and
+   * clears the composer for the next message. Clearing goes through the
+   * plain setters, not `clearImageDrafts`: the cached copies keep their
+   * preview URLs for a later edit-restore.
+   */
+  async function enqueueCurrentSend(
     sessionId: string,
     text: string,
     payloads: readonly ContextRefPayload[] = [],
-  ): QueuedSend {
-    const item = enqueueQueuedSend(sessionId, {
+  ): Promise<boolean> {
+    const queued = await enqueueQueuedSend(sessionId, {
       text,
       payloads: [...payloads],
       images: imageDrafts.value[sessionId] || [],
       texts: textDrafts.value[sessionId] || [],
       skills: skillDrafts.value[sessionId] || [],
     });
+    if (!queued) return false;
     updateDraft(sessionId, '');
     setImageDrafts(sessionId, []);
     setTextDrafts(sessionId, []);
     setSkillDrafts(sessionId, []);
-    return item;
+    return true;
   }
 
-  function removeQueuedSend(sessionId: string, id: string) {
+  /** Deletes one queued item on the server; the mirror follows. */
+  async function removeQueuedSend(sessionId: string, id: string): Promise<boolean> {
+    removeQueuedLocal(sessionId, id);
+    try {
+      await api.deleteQueueItem(sessionId, id);
+      queueDraftCache.delete(queueCacheKey(sessionId, id));
+      void refreshQueue(sessionId);
+      return true;
+    } catch (error) {
+      deps.showNotice('Не удалось убрать из очереди: ' + errorMessage(error));
+      void refreshQueue(sessionId);
+      return false;
+    }
+  }
+
+  /** Deletes every queued item of the session on the server. */
+  async function clearQueuedSends(sessionId: string): Promise<boolean> {
     const current = queuedBySession.value[sessionId] || [];
-    const nextItems = current.filter((item) => item.id !== id);
-    if (nextItems.length === current.length) return;
-    const next = { ...queuedBySession.value };
-    if (nextItems.length) next[sessionId] = nextItems;
-    else delete next[sessionId];
-    queuedBySession.value = next;
-    schedulePersistedDraft(sessionId);
-  }
-
-  function clearQueuedSends(sessionId: string) {
-    if (!queuedBySession.value[sessionId]) return;
+    let ok = true;
+    for (const item of current) {
+      try {
+        await api.deleteQueueItem(sessionId, item.id);
+        queueDraftCache.delete(queueCacheKey(sessionId, item.id));
+      } catch {
+        ok = false;
+      }
+    }
     const next = { ...queuedBySession.value };
     delete next[sessionId];
     queuedBySession.value = next;
-    schedulePersistedDraft(sessionId);
+    void refreshQueue(sessionId);
+    return ok;
   }
 
-  function takeQueuedSend(sessionId: string, id?: string): QueuedSend | null {
+  /** Patches one queued item (text/metadata) on the server. */
+  async function updateQueuedSend(
+    sessionId: string,
+    id: string,
+    patch: { text?: string; skills?: readonly string[]; payloads?: readonly ContextRefPayload[] },
+  ): Promise<boolean> {
+    try {
+      await api.updateQueueItem(sessionId, id, {
+        ...(patch.text !== undefined ? { content: patch.text } : {}),
+        ...(patch.skills ? { skills: [...patch.skills] } : {}),
+        ...(patch.payloads ? { references: [...patch.payloads] } : {}),
+      });
+      void refreshQueue(sessionId);
+      return true;
+    } catch (error) {
+      deps.showNotice('Не удалось изменить сообщение в очереди: ' + errorMessage(error));
+      void refreshQueue(sessionId);
+      return false;
+    }
+  }
+
+  /**
+   * Folds a steer/promote answer into the live stream: an idle start swaps
+   * the optimistic bubble for the persisted user message and binds the new
+   * assistant turn; a mid-turn steer keeps streaming (the steered turn's
+   * deltas simply stop, the new turn's bind when they arrive).
+   */
+  function applySteerResponse(
+    sessionId: string,
+    res: { status?: string; assistant_id?: string; user_message?: MessageNode },
+  ) {
+    const { model } = sessionModelOf(sessionId);
+    if (res.user_message) {
+      const current = messagesBySession.value[sessionId] || [];
+      const tmpIndex = current.findIndex(
+        (message) => message.id.startsWith('tmp_') && message.content === res.user_message!.content,
+      );
+      if (tmpIndex >= 0) {
+        const next = [...current];
+        next[tmpIndex] = res.user_message;
+        setMessages(sessionId, next);
+      } else {
+        applyServerMessage(sessionId, res.user_message);
+      }
+      if (res.assistant_id) bindStreamTurn(sessionId, res.assistant_id);
+    }
+    if (!streamingBySession.value[sessionId]?.active && model) {
+      setStream(sessionId, {
+        active: true,
+        model,
+        thinking: '',
+        content: '',
+        tools: [],
+        parts: [],
+        started_at: Date.now(),
+      });
+      if (res.assistant_id && res.status === 'streaming') bindStreamTurn(sessionId, res.assistant_id);
+    }
+  }
+
+  /**
+   * Steers the running turn with the composer's current drafts: uploads
+   * attachments, posts /steer, and clears the composer on success. Native
+   * turns stop softly between steps, ACP turns cancel at once — either way
+   * the steered reply (thinking/tools included) persists first and this
+   * message launches right after it.
+   */
+  async function steerCurrentSend(
+    sessionId: string,
+    text: string,
+    payloads: readonly ContextRefPayload[] = [],
+  ): Promise<boolean> {
+    const { model } = sessionModelOf(sessionId);
+    if (!model) {
+      deps.showNotice('Сначала выберите модель для этого чата.');
+      return false;
+    }
+    const item = copyQueuedInput({
+      text,
+      payloads: [...payloads],
+      images: imageDrafts.value[sessionId] || [],
+      texts: textDrafts.value[sessionId] || [],
+      skills: skillDrafts.value[sessionId] || [],
+    });
+    const ids = await uploadQueuedItemAttachments(sessionId, item);
+    if (ids === null) return false;
+    const tmpId = 'tmp_' + Date.now() + '_steer';
+    flushLiveDeltas();
+    setMessages(sessionId, [
+      ...(messagesBySession.value[sessionId] || []),
+      {
+        id: tmpId,
+        session_id: sessionId,
+        parent_id: '',
+        author: 'user',
+        model: '',
+        content: text,
+        created_at: new Date().toISOString(),
+      },
+    ]);
+    if (!streamingBySession.value[sessionId]?.active) {
+      setStream(sessionId, {
+        active: true,
+        model,
+        thinking: '',
+        content: '',
+        tools: [],
+        parts: [],
+        started_at: Date.now(),
+      });
+    }
+    try {
+      const res = await api.steerSession(sessionId, {
+        content: text,
+        attachment_ids: ids,
+        skills: item.skills,
+        references: item.payloads,
+      });
+      applySteerResponse(sessionId, res);
+      updateDraft(sessionId, '');
+      setImageDrafts(sessionId, []);
+      setTextDrafts(sessionId, []);
+      setSkillDrafts(sessionId, []);
+      refreshSessionContext(sessionId).catch(() => {});
+      return true;
+    } catch (error) {
+      setMessages(
+        sessionId,
+        (messagesBySession.value[sessionId] || []).filter((message) => message.id !== tmpId),
+      );
+      deps.showNotice('Не удалось направить сейчас: ' + errorMessage(error));
+      return false;
+    }
+  }
+
+  /** Promotes one queued item to an immediate steer (server-side). */
+  async function sendQueuedNow(sessionId: string, id?: string): Promise<boolean> {
     const current = queuedBySession.value[sessionId] || [];
     const item = id ? current.find((entry) => entry.id === id) : current[0];
-    if (!item) return null;
-    removeQueuedSend(sessionId, item.id);
-    return item;
-  }
-
-  function requeueFront(sessionId: string, item: QueuedSend) {
-    queuedBySession.value = {
-      ...queuedBySession.value,
-      [sessionId]: [item, ...(queuedBySession.value[sessionId] || [])],
-    };
-    schedulePersistedDraft(sessionId);
-  }
-
-  /**
-   * Uploads one queued item's own attachments and sends it with its own
-   * skills/references. The live composer drafts belong to a later message
-   * and are never consumed here.
-   */
-  async function dispatchQueuedItem(sessionId: string, item: QueuedSend): Promise<boolean> {
-    if (!item.text.trim() && item.images.length === 0 && item.texts.length === 0) return false;
-    if (item.texts.some((draft) => !draft.attachmentId)) {
-      let failed = false;
-      for (const draft of item.texts) {
-        if (draft.attachmentId) continue;
-        try {
-          draft.error = undefined;
-          const uploaded = await api.uploadAttachment(sessionId, {
-            kind: TEXT_ATTACHMENT_KIND,
-            name: draft.name,
-            mime: draft.mime,
-            content: draft.content,
-          });
-          draft.attachmentId = uploaded.id;
-        } catch (error) {
-          failed = true;
-          draft.error = errorMessage(error);
-        }
-      }
-      if (failed) {
-        deps.showNotice('Часть вложений не загрузилась. Сообщение осталось в очереди — можно повторить отправку.');
-        return false;
-      }
-    }
-    if (item.images.some((draft) => !draft.attachmentId)) {
-      let failed = false;
-      for (const draft of item.images) {
-        if (draft.attachmentId) continue;
-        try {
-          draft.error = undefined;
-          const payload = await prepareUpload(draft);
-          const uploaded = await api.uploadAttachment(sessionId, payload);
-          draft.attachmentId = uploaded.id;
-        } catch (error) {
-          failed = true;
-          draft.error = errorMessage(error);
-        }
-      }
-      if (failed) {
-        deps.showNotice('Часть вложений не загрузилась. Сообщение осталось в очереди — можно повторить отправку.');
-        return false;
-      }
-    }
-    const ids = [
-      ...item.images.map((draft) => draft.attachmentId).filter((id): id is string => Boolean(id)),
-      ...item.texts.map((draft) => draft.attachmentId).filter((id): id is string => Boolean(id)),
-    ];
-    const sent = await sendMessage(sessionId, item.text, ids, item.skills, item.payloads);
-    if (sent) {
-      for (const draft of item.images) {
-        if (draft.previewUrl) {
-          try {
-            URL.revokeObjectURL(draft.previewUrl);
-          } catch {
-            // preview already gone
-          }
-        }
-      }
-      refreshSessionContext(sessionId).catch(() => {});
-    }
-    return sent;
-  }
-
-  /** Sends one queued item right away (steering the running turn); a failed send returns it to the queue front. */
-  async function sendQueuedNow(sessionId: string, id?: string): Promise<boolean> {
-    const item = takeQueuedSend(sessionId, id);
     if (!item) return false;
-    const sent = await dispatchQueuedItem(sessionId, item);
-    if (!sent) requeueFront(sessionId, item);
-    return sent;
+    removeQueuedLocal(sessionId, item.id);
+    try {
+      const res = await api.promoteQueueItem(sessionId, item.id);
+      applySteerResponse(sessionId, res);
+      queueDraftCache.delete(queueCacheKey(sessionId, item.id));
+      void refreshQueue(sessionId);
+      refreshSessionContext(sessionId).catch(() => {});
+      return true;
+    } catch (error) {
+      deps.showNotice('Не удалось направить сейчас: ' + errorMessage(error));
+      void refreshQueue(sessionId);
+      return false;
+    }
   }
 
   /**
-   * Restores one queued item into the composer: its text (ahead of anything
-   * typed since), attachments and skills become the live drafts again.
+   * Restores one queued item into the composer and deletes it from the
+   * server queue: its text (ahead of anything typed since), cached
+   * attachments and skills become the live drafts again, ready to re-send
+   * edited.
    */
   function editQueuedSend(sessionId: string, id: string): QueuedSend | null {
-    const item = takeQueuedSend(sessionId, id);
+    const current = queuedBySession.value[sessionId] || [];
+    const item = current.find((entry) => entry.id === id);
     if (!item) return null;
+    removeQueuedLocal(sessionId, item.id);
     setImageDrafts(sessionId, [...(imageDrafts.value[sessionId] || []), ...item.images]);
     setTextDrafts(sessionId, [...(textDrafts.value[sessionId] || []), ...item.texts]);
     const skills = [...(skillDrafts.value[sessionId] || [])];
     for (const name of item.skills) if (!skills.includes(name)) skills.push(name);
     setSkillDrafts(sessionId, skills);
-    const current = drafts.value[sessionId] || '';
-    const merged = !current.trim() ? item.text : item.text ? `${item.text}\n${current}` : current;
+    const draft = drafts.value[sessionId] || '';
+    const merged = !draft.trim() ? item.text : item.text ? `${item.text}\n${draft}` : draft;
     updateDraft(sessionId, merged);
+    void api
+      .deleteQueueItem(sessionId, item.id)
+      .then(() => {
+        queueDraftCache.delete(queueCacheKey(sessionId, item.id));
+        void refreshQueue(sessionId);
+      })
+      .catch(() => {
+        deps.showNotice('Не удалось убрать сообщение из очереди при редактировании.');
+        void refreshQueue(sessionId);
+      });
     return item;
   }
 
   /**
-   * Sends queued items one per finished turn. A dispatch that starts a
-   * detached turn makes the stream active, so the loop stops and the
-   * stream watcher resumes it when that turn ends; a synchronously settled
-   * send leaves the stream inactive and the loop continues to the next item.
+   * The daemon drains the queue itself after a completed turn; the client
+   * only re-reads its mirror here. Kept as the public drain entry point so
+   * callers that probe after `turn_done` still converge on server state.
    */
   async function drainQueuedSends(sessionId: string): Promise<void> {
-    if (drainingSessions.has(sessionId)) return;
-    if (streamingBySession.value[sessionId]?.active) return;
-    if (!(queuedBySession.value[sessionId] || []).length) return;
-    drainingSessions.add(sessionId);
-    try {
-      while (
-        (queuedBySession.value[sessionId] || []).length > 0 &&
-        !streamingBySession.value[sessionId]?.active
-      ) {
-        const item = takeQueuedSend(sessionId);
-        if (!item) break;
-        const sent = await dispatchQueuedItem(sessionId, item);
-        if (!sent) {
-          requeueFront(sessionId, item);
-          break;
-        }
-      }
-    } finally {
-      drainingSessions.delete(sessionId);
-    }
+    await refreshQueue(sessionId);
   }
-
-  // A turn finishing (`active: true -> false`) releases the next queued
-  // message. Living here, not in the composer pane, keeps the queue alive
-  // across pane/tab unmounts.
-  let previousStreamingActive: Record<string, boolean> = {};
-  const stopDrainWatch = watch(
-    streamingBySession,
-    (next) => {
-      const sessionIds = new Set([...Object.keys(previousStreamingActive), ...Object.keys(next)]);
-      const previous = previousStreamingActive;
-      previousStreamingActive = {};
-      for (const sessionId of sessionIds) {
-        previousStreamingActive[sessionId] = Boolean(next[sessionId]?.active);
-      }
-      for (const sessionId of sessionIds) {
-        if (previous[sessionId] && !next[sessionId]?.active && (queuedBySession.value[sessionId] || []).length) {
-          void drainQueuedSends(sessionId);
-        }
-      }
-    },
-    { flush: 'post' },
-  );
 
   async function cancelTurn(sessionId: string) {
     try {
@@ -1592,7 +1693,6 @@ export function useSessions(deps: SessionsDeps) {
   }
 
   function dispose() {
-    stopDrainWatch();
     flushPersistedDrafts();
     for (const timer of persistTimers.values()) clearTimer(timer);
     persistTimers.clear();
@@ -1667,8 +1767,12 @@ export function useSessions(deps: SessionsDeps) {
     enqueueCurrentSend,
     removeQueuedSend,
     clearQueuedSends,
+    updateQueuedSend,
+    refreshQueue,
+    applyQueueUpdated,
     sendQueuedNow,
     editQueuedSend,
+    steerCurrentSend,
     drainQueuedSends,
     flushPersistedDrafts,
     updateSessionModel,

@@ -562,6 +562,22 @@ export interface BackgroundJob {
   updated_at: string;
 }
 
+/**
+ * One item of the persistent server-side queue (`session_queue`). References
+ * arrive with the Flick schema spelling (`ref_kind`); `kind` is accepted for
+ * items built by older daemons.
+ */
+export interface QueueItem {
+  id: string;
+  session_id: string;
+  position: number;
+  content: string;
+  attachment_ids: string[];
+  skills: string[];
+  references: Array<{ kind?: string; ref_kind?: string; target: string }>;
+  created_at: string;
+}
+
 export interface WsEvent {
   type:
     | 'connected'
@@ -597,6 +613,7 @@ export interface WsEvent {
     | 'acp_compaction'
     | 'acp_retry'
     | 'acp_context'
+    | 'queue_updated'
     | 'workspace_changed'
     | `plugin:${string}`;
   session_id?: string;
@@ -644,6 +661,8 @@ export interface WsEvent {
   arguments?: string;
   duration_ms?: number;
   plugin_id?: string;
+  /** queue_updated: the session's full persistent queue, server order. */
+  items?: QueueItem[];
   /** acp_retry: retry attempt number / backoff delay / cleared flag. */
   attempt?: number;
   delay_ms?: number;

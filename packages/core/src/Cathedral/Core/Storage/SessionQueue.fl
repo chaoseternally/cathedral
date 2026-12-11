@@ -1,0 +1,188 @@
+/// The persistent per-session send queue (`session_queue`): messages a user
+/// queued while a turn was streaming. The daemon owns the queue so items
+/// drain after their last turn finishes even with every browser closed;
+/// deleting a session drops its queue (see Sessions.delete_session and the
+/// ON DELETE CASCADE in the schema).
+module Cathedral.Core.Storage.SessionQueue exposing (..)
+
+import Codec
+import Crypto
+import Json
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Storage.Db as Db
+
+type alias QueueItem = {
+  id : String
+  session_id : String
+  position : Int
+  content : String
+  attachment_ids : List String
+  skills : List String
+  references : List Contract.ContextRefInput
+  created_at : String
+} deriving Schema
+
+/// The on-disk reference shape: `kind`/`target`, the same spelling the turn
+/// request and the steer payload use.
+ref_db_codec : PureCodec Json Contract.ContextRefInput
+let ref_db_codec =
+  ignore_extra_fields
+    (codec Contract.ContextRefInput.schema {
+      ref_kind = field "kind" String.json
+      target = field "target" String.json
+    })
+
+encode_with : PureCodec Json a -> a -> String
+let encode_with codec value =
+  match Codec.encode_result codec value with
+  | Ok json -> Json.stringify json
+  | Err _ -> "[]"
+
+decode_with : PureCodec Json a -> String -> Option a
+let decode_with codec raw =
+  match Json.parse raw with
+  | Err _ -> None
+  | Ok input -> Codec.decode_result codec input |> Result.to_option
+
+/// `attachment_ids_json` / `skills_json`: a JSON string list, `"[]"` empty.
+encode_ids : List String -> String
+let encode_ids ids = encode_with (Codec.list String.json) ids
+
+decode_ids : String -> List String
+let decode_ids raw = decode_with (Codec.list String.json) raw |> Option.with_default []
+
+/// `references_json`: a JSON list of `{kind, target}`.
+encode_refs : List Contract.ContextRefInput -> String
+let encode_refs refs = encode_with (Codec.list ref_db_codec) refs
+
+decode_refs : String -> List Contract.ContextRefInput
+let decode_refs raw = decode_with (Codec.list ref_db_codec) raw |> Option.with_default []
+
+item_of : List (Option String) -> QueueItem
+let item_of row = {
+  id = Db.cell 0 row
+  session_id = Db.cell 1 row
+  position = Db.cell_int 2 row
+  content = Db.cell 3 row
+  attachment_ids = decode_ids (Db.cell 4 row)
+  skills = decode_ids (Db.cell 5 row)
+  references = decode_refs (Db.cell 6 row)
+  created_at = Db.cell 7 row
+}
+
+item_columns : String
+let item_columns =
+  "SELECT id, session_id, position, content, attachment_ids_json, skills_json, references_json, created_at FROM session_queue"
+
+list_items : String ->{Db.Db} Result String (List QueueItem)
+let list_items session_id =
+  Db.Db.query
+    "\{item_columns} WHERE session_id = ? ORDER BY position ASC, created_at ASC, rowid ASC"
+    [Db.SqlText session_id]
+  |> Result.map (List.map item_of _.rows)
+
+get_item : String -> String ->{Db.Db} Result String (Option QueueItem)
+let get_item session_id id =
+  Db.Db.query "\{item_columns} WHERE session_id = ? AND id = ?" [
+    Db.SqlText session_id,
+    Db.SqlText id,
+  ]
+  |> Result.map (List.head _.rows |> Option.map item_of)
+
+/// Appends one item at the tail position and returns the stored row.
+enqueue :
+  String ->
+  String ->
+  List String ->
+  List String ->
+  List Contract.ContextRefInput ->{Db.Db, Crypto.Crypto}
+  Result String QueueItem
+let enqueue session_id content attachment_ids skills references =
+  let id = Ffi.new_id "queue"
+  match
+    Db.Db.exec
+      "INSERT INTO session_queue(id, session_id, position, content, attachment_ids_json, skills_json, references_json, created_at) VALUES(?, ?, COALESCE((SELECT MAX(position) FROM session_queue WHERE session_id = ?), 0) + 1, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
+      [
+        Db.SqlText id,
+        Db.SqlText session_id,
+        Db.SqlText session_id,
+        Db.SqlText content,
+        Db.SqlText (encode_ids attachment_ids),
+        Db.SqlText (encode_ids skills),
+        Db.SqlText (encode_refs references),
+      ]
+  with
+  | Err message -> Err message
+  | Ok _ ->
+    match get_item session_id id with
+    | Err message -> Err message
+    | Ok (Some item) -> Ok item
+    | Ok None -> Err "queue item missing after insert"
+
+update_item : String -> QueueItem ->{Db.Db} Result String QueueItem
+let update_item session_id item =
+  let id = item.id
+  match
+    Db.Db.exec
+      "UPDATE session_queue SET content = ?, attachment_ids_json = ?, skills_json = ?, references_json = ? WHERE session_id = ? AND id = ?"
+      [
+        Db.SqlText item.content,
+        Db.SqlText (encode_ids item.attachment_ids),
+        Db.SqlText (encode_ids item.skills),
+        Db.SqlText (encode_refs item.references),
+        Db.SqlText session_id,
+        Db.SqlText id,
+      ]
+  with
+  | Err message -> Err message
+  | Ok affected ->
+    if affected == 0 then
+      Err "not_found: queue item not found"
+    else
+      match get_item session_id id with
+      | Err message -> Err message
+      | Ok (Some item) -> Ok item
+      | Ok None -> Err "not_found: queue item not found"
+
+delete_item : String -> String ->{Db.Db} Result String Bool
+let delete_item session_id id =
+  match
+    Db.Db.exec "DELETE FROM session_queue WHERE session_id = ? AND id = ?" [
+      Db.SqlText session_id,
+      Db.SqlText id,
+    ]
+  with
+  | Err message -> Err message
+  | Ok affected -> Ok (affected > 0)
+
+peek_first : String ->{Db.Db} Result String (Option QueueItem)
+let peek_first session_id = list_items session_id |> Result.map List.head
+
+/// Removes and returns the head item; a concurrent drain that already took
+/// it yields None instead of a double launch.
+take_first : String ->{Db.Db} Result String (Option QueueItem)
+let take_first session_id =
+  match peek_first session_id with
+  | Err message -> Err message
+  | Ok None -> Ok None
+  | Ok (Some item) ->
+    match delete_item session_id item.id with
+    | Err message -> Err message
+    | Ok true -> Ok (Some item)
+    | Ok false -> Ok None
+
+clear_session : String ->{Db.Db} Result String Unit
+let clear_session session_id =
+  Db.Db.exec "DELETE FROM session_queue WHERE session_id = ?" [Db.SqlText session_id]
+  |> Result.map (fun _ -> ())
+
+/// Broadcasts `queue_updated` with the session's items in the HTTP shape,
+/// so every client re-renders its queue banner from the same payload.
+broadcast_updated : Ffi.Daemon -> String ->{Db.Db} Unit
+let broadcast_updated daemon session_id =
+  let items = list_items session_id |> Result.with_default []
+  let raw = Http.encode_json (Schema.list QueueItem.schema) items
+  Ffi.broadcast_queue_updated daemon session_id raw

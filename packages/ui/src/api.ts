@@ -19,6 +19,7 @@ import type {
   HookRule,
   McpServer,
   MessageNode,
+  QueueItem,
   ReferenceSnapshot,
   ContextRefPayload,
   ModelInfo,
@@ -215,6 +216,97 @@ export const api = {
       `/api/sessions/${encodeURIComponent(sessionId)}/cancel`,
       { method: 'POST' },
     ),
+
+  /** The persistent server-side queue of one session, in drain order. */
+  listQueue: (sessionId: string) =>
+    jsonFetch<{ session_id: string; items: QueueItem[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/queue`,
+    ),
+  enqueueQueue: (
+    sessionId: string,
+    payload: {
+      content: string;
+      attachment_ids?: readonly string[];
+      skills?: readonly string[];
+      references?: readonly ContextRefPayload[];
+    },
+  ) =>
+    jsonFetch<{ item: QueueItem }>(`/api/sessions/${encodeURIComponent(sessionId)}/queue`, {
+      method: 'POST',
+      body: JSON.stringify({
+        content: payload.content,
+        ...(payload.attachment_ids?.length ? { attachment_ids: [...payload.attachment_ids] } : {}),
+        ...(payload.skills?.length ? { skills: [...payload.skills] } : {}),
+        ...(payload.references?.length
+          ? { references: payload.references.map((ref) => ({ kind: ref.kind, target: ref.target })) }
+          : {}),
+      }),
+    }),
+  updateQueueItem: (
+    sessionId: string,
+    itemId: string,
+    payload: {
+      content?: string;
+      attachment_ids?: readonly string[];
+      skills?: readonly string[];
+      references?: readonly ContextRefPayload[];
+    },
+  ) =>
+    jsonFetch<{ item: QueueItem }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          ...(payload.content !== undefined ? { content: payload.content } : {}),
+          ...(payload.attachment_ids ? { attachment_ids: [...payload.attachment_ids] } : {}),
+          ...(payload.skills ? { skills: [...payload.skills] } : {}),
+          ...(payload.references
+            ? { references: payload.references.map((ref) => ({ kind: ref.kind, target: ref.target })) }
+            : {}),
+        }),
+      },
+    ),
+  deleteQueueItem: (sessionId: string, itemId: string) =>
+    jsonFetch<{ deleted: string }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
+      { method: 'DELETE' },
+    ),
+  /**
+   * Promotes one queued item to an immediate steer. The daemon answers
+   * `202 {status:"steering", assistant_id}` while a turn runs (the steer
+   * launches when that turn finalizes) or the usual accepted-turn shape
+   * when the queue item starts a turn outright.
+   */
+  promoteQueueItem: (sessionId: string, itemId: string) =>
+    jsonFetch<SteerResponse>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}/promote`,
+      { method: 'POST' },
+    ),
+  /**
+   * Steers the running turn with a new message: native turns stop softly
+   * between steps, ACP turns cancel at once (partial work preserved), and
+   * the steer launches as the next turn. Idle sessions start a turn.
+   */
+  steerSession: (
+    sessionId: string,
+    payload: {
+      content: string;
+      attachment_ids?: readonly string[];
+      skills?: readonly string[];
+      references?: readonly ContextRefPayload[];
+    },
+  ) =>
+    jsonFetch<SteerResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/steer`, {
+      method: 'POST',
+      body: JSON.stringify({
+        content: payload.content,
+        ...(payload.attachment_ids?.length ? { attachment_ids: [...payload.attachment_ids] } : {}),
+        ...(payload.skills?.length ? { skills: [...payload.skills] } : {}),
+        ...(payload.references?.length
+          ? { references: payload.references.map((ref) => ({ kind: ref.kind, target: ref.target })) }
+          : {}),
+      }),
+    }),
 
   sessionBranches: (sessionId: string) =>
     jsonFetch<{ session_id: string; active_head_id: string; nodes: MessageNode[] }>(
@@ -416,6 +508,18 @@ export const api = {
  * the turn streams detached; a synchronous `201` carries the settled
  * `assistant_message` instead.
  */
+/**
+ * A steer/promote answer: either the accepted-turn shape of an idle start
+ * (`streaming`, with the user message + new assistant id) or
+ * `{status:"steering", assistant_id}` for the turn being steered away from.
+ */
+export interface SteerResponse {
+  status?: string;
+  session_id?: string;
+  assistant_id?: string;
+  user_message?: MessageNode;
+}
+
 export interface SendMessageResponse {
   user_message: MessageNode;
   assistant_message?: MessageNode;

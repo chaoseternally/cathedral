@@ -52,7 +52,7 @@ import ContextReferenceModal from '../components/ContextReferenceModal.vue';
 import TextAttachmentModal from '../components/TextAttachmentModal.vue';
 import SkillViewerModal from '../components/SkillViewerModal.vue';
 import { useComposerContext } from './useComposerContext';
-import { shouldSubmitOnEnter, type QueuedSend } from '../composables/useSessions';
+import { isSteerShortcut, shouldSubmitOnEnter, type QueuedSend } from '../composables/useSessions';
 
 const props = defineProps<{ sessionId: string }>();
 const workspace = useWorkspace();
@@ -779,8 +779,10 @@ function queuedItemLabel(item: QueuedSend): string {
 
 function queuedItemMeta(item: QueuedSend): string {
   const parts: string[] = [];
+  const attachmentCount = item.attachmentIds?.length || 0;
   if (item.images.length) parts.push(`изображений: ${item.images.length}`);
   if (item.texts.length) parts.push(`вложений: ${item.texts.length}`);
+  else if (attachmentCount) parts.push(`вложений: ${attachmentCount}`);
   if (item.skills.length) parts.push(`скиллов: ${item.skills.length}`);
   return parts.join(' · ');
 }
@@ -806,7 +808,7 @@ function editQueuedSend(id: string) {
 }
 
 function cancelQueuedSend(id: string) {
-  workspace.removeQueuedSend(props.sessionId, id);
+  void workspace.removeQueuedSend(props.sessionId, id);
 }
 
 const acpControls = computed(() => workspace.acpControlsBySession.value[props.sessionId]);
@@ -845,7 +847,7 @@ function onAcpSelectConfig(configId: string, val: string) {
   void workspace.setAcpConfig(props.sessionId, configId, val);
 }
 
-function submit() {
+function submit(steer = false) {
   if (!canSend.value) return;
   const text = draft.value.trim();
   if (text.startsWith('/')) {
@@ -857,9 +859,16 @@ function submit() {
     }
   }
   if (isStreaming.value) {
-    // Queue instead of steering now: the store snapshots text, references,
-    // images, text attachments and skills, then clears the composer. An
-    // attachment-only send (empty text) queues the same way.
+    if (steer) {
+      // Cmd/Ctrl+Enter (or the explicit button): steer now. The daemon
+      // stops the running turn softly (native) or cancels it with its
+      // partial work preserved (ACP), then launches this message.
+      void workspace.steerCurrentSend(props.sessionId, text, payloads.value);
+      return;
+    }
+    // Queue for after this turn: the store uploads attachments, snapshots
+    // text, references and skills into the persistent server queue, then
+    // clears the composer. An attachment-only send queues the same way.
     const signature = [
       text,
       ...images.value.map((draft) => 'img:' + draft.key),
@@ -870,7 +879,7 @@ function submit() {
     const now = Date.now();
     if (lastSteer.signature === signature && now - lastSteer.at < 1200) return;
     lastSteer = { signature, at: now };
-    workspace.enqueueCurrentSend(props.sessionId, text, payloads.value);
+    void workspace.enqueueCurrentSend(props.sessionId, text, payloads.value);
     return;
   }
   const targetSessionId = props.sessionId;
@@ -919,6 +928,11 @@ function onKeydown(event: KeyboardEvent) {
       slashDismissed.value = true;
       return;
     }
+  }
+  if (isSteerShortcut(event)) {
+    event.preventDefault();
+    submit(true);
+    return;
   }
   if (shouldSubmitOnEnter(event)) {
     event.preventDefault();
@@ -1067,11 +1081,12 @@ function compact() {
         <button
           type="button"
           class="composer-queued__btn composer-queued__btn--primary"
+          title="Направить сейчас: текущий ход остановится, это сообщение пойдёт следующим"
           @click="sendQueuedNow(item.id)"
         >
-          Отправить сейчас
+          Направить сейчас
         </button>
-        <button type="button" class="composer-queued__btn" @click="editQueuedSend(item.id)">Править</button>
+        <button type="button" class="composer-queued__btn" @click="editQueuedSend(item.id)">Редактировать</button>
         <button type="button" class="composer-queued__btn" @click="cancelQueuedSend(item.id)">Отменить</button>
       </div>
     </div>
@@ -1267,7 +1282,7 @@ function compact() {
           :aria-activedescendant="mentionActiveId || slashActiveId"
           :placeholder="
             isStreaming
-              ? 'Добавить в очередь… (Enter — в очередь)'
+              ? 'Добавить в очередь… (Enter — в очередь, Ctrl/Cmd+Enter — направить сейчас)'
               : 'Опишите задачу для агента… (@ — контекст, / — скиллы и команды)'
           "
           @input="onDraftInput"
@@ -1543,6 +1558,15 @@ function compact() {
           </div>
           <div class="composer-submit">
             <template v-if="isStreaming">
+              <CatButton
+                variant="secondary"
+                size="sm"
+                :disabled="!canSteer"
+                :title="canSteer ? 'Направить сейчас (Ctrl/Cmd+Enter)' : sendBlockReason || 'Нечего отправлять'"
+                @click="submit(true)"
+              >
+                Направить сейчас
+              </CatButton>
               <CatButton
                 variant="primary"
                 size="sm"

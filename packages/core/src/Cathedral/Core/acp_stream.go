@@ -836,7 +836,11 @@ func (d *cathedralDaemon) streamACP(
 				}
 				s.replyUnsupportedAgentRequest(msg)
 			}
-			_, drainErr := s.waitForResponse(drainCtx, promptID, nil, cancelReq)
+			// Pass onUpdate (not nil) so final tool/thinking/text frames the
+			// agent emits while cancelling still land in the tracker and
+			// the accumulated thinking/content buffers instead of being
+			// dropped as the prompt response drains.
+			_, drainErr := s.waitForResponse(drainCtx, promptID, onUpdate, cancelReq)
 			drainCancel()
 			if drainErr != nil && persistent {
 				d.evictACPSession(sessionID, s)

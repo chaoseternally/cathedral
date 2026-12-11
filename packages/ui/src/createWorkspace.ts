@@ -259,6 +259,9 @@ export function createWorkspace() {
     },
     onWorkspaceChanged: handleWorkspaceChanged,
     onTurnDone: () => refreshAllOpenWorkspaceSilent(true),
+    onQueueUpdated: (event) => {
+      if (event.session_id) sessions.applyQueueUpdated(event.session_id, event.items);
+    },
   });
 
   /** App.vue wires this to the plugin host once it exists. */

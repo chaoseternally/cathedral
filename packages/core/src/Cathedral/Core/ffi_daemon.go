@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -41,7 +42,45 @@ type activeTurn struct {
 	// steered marks a cancellation the user caused by sending a new message
 	// instead of pressing stop, so the persisted reply carries no marker.
 	steered bool
+	// toolsRunning counts Go-executed tools (ffiExecuteTool) currently in
+	// flight on this turn. A native steer must not cancel the turn context
+	// while a tool is running — the running tool finishes, then the loop
+	// stops between steps instead of aborting it mid-flight.
+	toolsRunning atomic.Int32
 }
+
+// steerRequest is one not-yet-launched steer payload: a user message that
+// must become its own turn as soon as the steered turn finalizes. It rides
+// the pending-steer slot on the daemon (pendingSteers, keyed by session)
+// between the /steer request and the post-turn drain in Flick, which takes
+// it and starts the new turn. References keep the turn-request wire shape
+// (`kind`/`target`).
+type steerRequest struct {
+	Content       string `json:"content"`
+	AttachmentIDs []string `json:"attachment_ids"`
+	Skills        []string `json:"skills"`
+	References    []struct {
+		Kind   string `json:"kind"`
+		Target string `json:"target"`
+	} `json:"references"`
+}
+
+// Steer cancellation modes for queueSteer.
+const (
+	// steerNeverCancel stores the payload only; the running loop notices
+	// between steps and stops softly. Used when a new steer must be put
+	// back after a failed launch attempt.
+	steerNeverCancel = 0
+	// steerCancelAlways cancels the active turn immediately (ACP: the
+	// provider-side work stops and the cancel drain preserves the final
+	// tool/thinking frames).
+	steerCancelAlways = 1
+	// steerCancelIfIdle cancels immediately only while no Go-executed tool
+	// is in flight on the turn, so a pure LLM generation is interrupted
+	// (its partial text/thinking survive in the step result) without
+	// aborting a running tool mid-flight. Native providers use this.
+	steerCancelIfIdle = 2
+)
 
 type subagentContextKey struct{}
 
@@ -80,6 +119,15 @@ type cathedralDaemon struct {
 	turnsMu          sync.Mutex
 	activeTurns      map[string]*activeTurn
 	activeTurnsByID  map[string]*activeTurn
+	// pendingSteers holds at most one not-yet-launched steer payload per
+	// session (keyed by session, not by turn, so it survives the steered
+	// turn's unregistration in endTurnByID until the post-turn drain in
+	// Flick takes and launches it). Guarded by turnsMu.
+	pendingSteers map[string]*steerRequest
+	// turnDrainCallback is the Flick post-turn drain (steer/queue launch)
+	// registered at startup; the detached-turn supervisor runs it after a
+	// turn settles. Guarded by turnsMu; nil until registered.
+	turnDrainCallback flickrt.Value
 	acpMu            sync.Mutex
 	acpSessions      map[string]*agyACPSession
 	acpAuthMu        sync.Mutex

@@ -324,6 +324,13 @@ func ffiCancelSubagents(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickr
 	return flickrt.Ok(flickrt.Unit)
 }
 
+// cancelTurnWaitTimeout bounds how long a cancelling caller waits for the
+// interrupted turn to finalize (persist its assistant row and advance the
+// active head). It must comfortably cover an ACP cancel drain (2s) plus
+// finish_turn persistence; starting the next turn before that deadline
+// would orphan the cancelled reply off the active branch.
+const cancelTurnWaitTimeout = 20 * time.Second
+
 // ffiCancelTurn cancels the active turn; wait asks for its persistence window
 // and steer records that a new user message, not the stop button, caused it.
 func ffiCancelTurn(_ *flickrt.Fiber, daemonVal, idVal, waitVal, steerVal flickrt.Value) flickrt.Value {
@@ -332,7 +339,7 @@ func ffiCancelTurn(_ *flickrt.Fiber, daemonVal, idVal, waitVal, steerVal flickrt
 	if cancelled && flickrt.AsBool(waitVal) && turn != nil {
 		select {
 		case <-turn.done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(cancelTurnWaitTimeout):
 		}
 	}
 	return cancelled
@@ -427,6 +434,14 @@ func ffiExecuteTool(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, nameVal, a
 	effect := flickrt.AsString(effectVal)
 	detail := flickrt.AsString(detailVal)
 	started := time.Now()
+	// Mark the tool in flight on its turn so a native steer can defer its
+	// cancellation until the tool finishes (see steerRequest modes).
+	d.turnsMu.Lock()
+	if turn := d.activeTurns[sessionID]; turn != nil {
+		turn.toolsRunning.Add(1)
+		defer turn.toolsRunning.Add(-1)
+	}
+	d.turnsMu.Unlock()
 	out, err := d.executeToolRaw(d.activeTurnContext(sessionID), sessionID, callID, name, argsFromFlat(argsVal), effect, detail)
 	durationMs := time.Since(started).Milliseconds()
 	message := ""
