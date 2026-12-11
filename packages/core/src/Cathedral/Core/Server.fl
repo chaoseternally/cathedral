@@ -73,7 +73,18 @@ let handle_http daemon request =
   | ["", "api", "sessions", session_id, "context", "estimate"] ->
     SessionContextApi.handle_context_estimate daemon request session_id
   | ["", "api", "sessions", session_id, action] -> sessions_action daemon request session_id action
-  | segments ->
+  | segments -> route_non_session daemon request segments
+
+route_non_session :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  List String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
+  Option Contract.HttpResponse
+let route_non_session daemon request segments =
+  match segments with
+  | ["", "api", "acp", "elicitations", elicitation_id] ->
+    handle_acp_elicitation daemon request elicitation_id
+  | _ ->
     match PluginsApi.asset_target segments with
     | Some target -> PluginsApi.handle_asset daemon request target
     | None ->
@@ -112,6 +123,41 @@ let sessions_action daemon request session_id action =
   | "branch" -> SessionBranchesApi.handle_branch daemon request session_id
   | "cancel" -> SessionBranchesApi.handle_cancel daemon request session_id
   | "fork" -> SessionForkApi.handle daemon request session_id
+  | _ -> sessions_acp_action daemon request session_id action
+
+handle_acp_result : Result String String -> Option Contract.HttpResponse
+let handle_acp_result result =
+  match result with
+  | Ok body -> Http.raw_json_response 200 body
+  | Err msg -> Http.error_response 400 msg
+
+handle_acp_elicitation :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+let handle_acp_elicitation daemon request elicitation_id =
+  if request.method == "POST" then
+    handle_acp_result (Ffi.acp_resolve_elicitation daemon elicitation_id request.body)
+  else
+    Http.error_response 405 "method not allowed"
+
+sessions_acp_action :
+  Ffi.Daemon -> Contract.HttpRequest -> String -> String ->{} Option Contract.HttpResponse
+let sessions_acp_action daemon request session_id action =
+  match action with
+  | "acp-controls" ->
+    if request.method == "GET" then
+      Http.raw_json_response 200 (Ffi.acp_session_controls daemon session_id)
+    else
+      Http.error_response 405 "method not allowed"
+  | "acp-mode" ->
+    if request.method == "POST" then
+      handle_acp_result (Ffi.acp_set_mode daemon session_id request.body)
+    else
+      Http.error_response 405 "method not allowed"
+  | "acp-config" ->
+    if request.method == "POST" then
+      handle_acp_result (Ffi.acp_set_config daemon session_id request.body)
+    else
+      Http.error_response 405 "method not allowed"
   | _ -> None
 
 /// Every non-session route, matched on the segments after the leading slash.

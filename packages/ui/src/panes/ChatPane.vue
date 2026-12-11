@@ -8,6 +8,8 @@ import { formatTps, liveStreamMetrics } from '../streamMetrics';
 import type { MessagePart, ToolCallLog } from '../types';
 import AcpSubagentWidget from '../components/AcpSubagentWidget.vue';
 import AgentActivityDock from '../components/AgentActivityDock.vue';
+import AgentPlanStrip from '../components/AgentPlanStrip.vue';
+import AgentQuestions from '../components/AgentQuestions.vue';
 import ApprovalCard from '../components/ApprovalCard.vue';
 import { CatIcon, CatKbd } from '../ui';
 import TurnParts from './execution/TurnParts.vue';
@@ -81,11 +83,19 @@ const streamMetricsLabel = computed(() => {
   if (!current?.active) return '';
   const metrics = liveStreamMetrics(current, nowMs.value);
   const parts: string[] = [];
+  if (metrics.elapsedMs > 0) parts.push(formatDuration(metrics.elapsedMs));
   if (metrics.ttftMs !== null) parts.push(`TTFT ${formatDuration(metrics.ttftMs)}`);
-  else if (metrics.elapsedMs > 0) parts.push(formatDuration(metrics.elapsedMs));
   if (metrics.tps !== null) parts.push(formatTps(metrics.tps));
   return parts.join(' · ');
 });
+
+watch(
+  () => props.sessionId,
+  (sid) => {
+    if (sid) void workspace.refreshAcpControls(sid);
+  },
+  { immediate: true },
+);
 
 const scrollEl = useTemplateRef<HTMLElement>('scroll');
 const showJump = ref(false);
@@ -292,6 +302,8 @@ function onFork(messageId: string) {
   </button>
   </div>
 
+  <AgentQuestions :session-id="sessionId" />
+  <AgentPlanStrip :session-id="sessionId" />
   <AgentActivityDock :session-id="sessionId" />
   <component :is="composerComponent" :session-id="sessionId" />
   </div>

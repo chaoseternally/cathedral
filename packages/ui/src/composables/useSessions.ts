@@ -21,6 +21,11 @@ import { TEXT_ATTACHMENT_KIND } from '../textAttachments';
 import type {
   AcpAvailableCommand,
   AcpChildSnapshot,
+  AcpConfigOption,
+  AcpControlsSnapshot,
+  AcpElicitation,
+  AcpModeInfo,
+  AcpPlanEntry,
   ContextInfo,
   ContextRefPayload,
   ImageDraft,
@@ -95,6 +100,14 @@ export function useSessions(deps: SessionsDeps) {
   const acpChildrenBySession = shallowRef<Record<string, AcpChildSnapshot[]>>({});
   /** Slash commands the ACP agent advertised per session (`acp_commands_updated`). */
   const acpCommandsBySession = shallowRef<Record<string, AcpAvailableCommand[]>>({});
+  /** Live ACP modes & config options per session. */
+  const acpControlsBySession = shallowRef<
+    Record<string, { modes: AcpModeInfo[]; current_mode_id: string; config_options: AcpConfigOption[] }>
+  >({});
+  /** Live ACP plan entries per session (`acp_plan_updated`). */
+  const acpPlanBySession = shallowRef<Record<string, AcpPlanEntry[]>>({});
+  /** Pending interactive ACP elicitations per session (`elicitation/create`). */
+  const acpElicitationsBySession = shallowRef<Record<string, AcpElicitation[]>>({});
   const branchesOpen = ref(false);
   const branchNodes = shallowRef<MessageNode[]>([]);
   const activeBranchHead = ref('');
@@ -209,6 +222,9 @@ export function useSessions(deps: SessionsDeps) {
     const progressNext = { ...uploadProgress.value };
     const acpChildrenNext = { ...acpChildrenBySession.value };
     const acpCommandsNext = { ...acpCommandsBySession.value };
+    const acpControlsNext = { ...acpControlsBySession.value };
+    const acpPlanNext = { ...acpPlanBySession.value };
+    const acpElicitationsNext = { ...acpElicitationsBySession.value };
     for (const draft of imagesNext[sessionId] || []) URL.revokeObjectURL(draft.previewUrl);
     delete messages[sessionId];
     delete streams[sessionId];
@@ -221,6 +237,9 @@ export function useSessions(deps: SessionsDeps) {
     delete progressNext[sessionId];
     delete acpChildrenNext[sessionId];
     delete acpCommandsNext[sessionId];
+    delete acpControlsNext[sessionId];
+    delete acpPlanNext[sessionId];
+    delete acpElicitationsNext[sessionId];
     messagesBySession.value = messages;
     streamingBySession.value = streams;
     contextBySession.value = contexts;
@@ -232,6 +251,9 @@ export function useSessions(deps: SessionsDeps) {
     uploadProgress.value = progressNext;
     acpChildrenBySession.value = acpChildrenNext;
     acpCommandsBySession.value = acpCommandsNext;
+    acpControlsBySession.value = acpControlsNext;
+    acpPlanBySession.value = acpPlanNext;
+    acpElicitationsBySession.value = acpElicitationsNext;
     contextRequests.delete(sessionId);
     syncRequests.delete(sessionId);
     window.clearTimeout(forecastTimers.get(sessionId));
@@ -862,6 +884,136 @@ export function useSessions(deps: SessionsDeps) {
     };
   }
 
+  function applyAcpControls(
+    sessionId: string,
+    payload: {
+      modes?: AcpModeInfo[];
+      current_mode_id?: string;
+      config_options?: AcpConfigOption[];
+      commands?: AcpAvailableCommand[];
+      plan?: AcpPlanEntry[];
+      elicitations?: AcpElicitation[];
+    },
+  ) {
+    if (!sessionId) return;
+    const prev = acpControlsBySession.value[sessionId] || {
+      modes: [],
+      current_mode_id: '',
+      config_options: [],
+    };
+    acpControlsBySession.value = {
+      ...acpControlsBySession.value,
+      [sessionId]: {
+        modes: payload.modes ?? prev.modes,
+        current_mode_id: payload.current_mode_id ?? prev.current_mode_id,
+        config_options: payload.config_options ?? prev.config_options,
+      },
+    };
+    if (payload.commands) {
+      applyAcpCommands(sessionId, payload.commands);
+    }
+    if (payload.plan) {
+      applyAcpPlan(sessionId, payload.plan);
+    }
+    if (payload.elicitations) {
+      acpElicitationsBySession.value = {
+        ...acpElicitationsBySession.value,
+        [sessionId]: payload.elicitations.map((item) => ({ ...item })),
+      };
+    }
+  }
+
+  function applyAcpMode(sessionId: string, modeId: string) {
+    if (!sessionId || !modeId) return;
+    const prev = acpControlsBySession.value[sessionId] || {
+      modes: [],
+      current_mode_id: '',
+      config_options: [],
+    };
+    acpControlsBySession.value = {
+      ...acpControlsBySession.value,
+      [sessionId]: { ...prev, current_mode_id: modeId },
+    };
+  }
+
+  function applyAcpPlan(sessionId: string, entries: readonly AcpPlanEntry[]) {
+    if (!sessionId) return;
+    acpPlanBySession.value = {
+      ...acpPlanBySession.value,
+      [sessionId]: entries.map((entry) => ({ ...entry })),
+    };
+  }
+
+  function applyAcpElicitationCreated(sessionId: string, elicitation: AcpElicitation) {
+    if (!sessionId || !elicitation?.id) return;
+    const current = acpElicitationsBySession.value[sessionId] || [];
+    const next = current.filter((item) => item.id !== elicitation.id);
+    next.push(elicitation);
+    acpElicitationsBySession.value = {
+      ...acpElicitationsBySession.value,
+      [sessionId]: next,
+    };
+  }
+
+  function applyAcpElicitationResolved(sessionId: string, id: string) {
+    if (!id) return;
+    if (sessionId && acpElicitationsBySession.value[sessionId]) {
+      acpElicitationsBySession.value = {
+        ...acpElicitationsBySession.value,
+        [sessionId]: acpElicitationsBySession.value[sessionId].filter((item) => item.id !== id),
+      };
+      return;
+    }
+    const next: Record<string, AcpElicitation[]> = {};
+    for (const [sid, list] of Object.entries(acpElicitationsBySession.value)) {
+      next[sid] = list.filter((item) => item.id !== id);
+    }
+    acpElicitationsBySession.value = next;
+  }
+
+  async function refreshAcpControls(sessionId: string): Promise<AcpControlsSnapshot | null> {
+    if (!sessionId) return null;
+    try {
+      const snap = await api.acpSessionControls(sessionId);
+      applyAcpControls(sessionId, snap);
+      return snap;
+    } catch {
+      return null;
+    }
+  }
+
+  async function setAcpMode(sessionId: string, modeId: string) {
+    try {
+      const snap = await api.acpSetMode(sessionId, modeId);
+      applyAcpControls(sessionId, snap);
+    } catch (err) {
+      deps.showNotice('Не удалось переключить режим ACP: ' + errorMessage(err));
+    }
+  }
+
+  async function setAcpConfig(sessionId: string, configId: string, value: unknown) {
+    try {
+      const snap = await api.acpSetConfig(sessionId, configId, value);
+      applyAcpControls(sessionId, snap);
+    } catch (err) {
+      deps.showNotice('Не удалось обновить опцию ACP: ' + errorMessage(err));
+    }
+  }
+
+  async function resolveAcpElicitation(
+    sessionId: string,
+    id: string,
+    action: 'accept' | 'decline' | 'cancel',
+    content?: Record<string, unknown>,
+  ) {
+    try {
+      await api.acpResolveElicitation(id, action, content);
+      applyAcpElicitationResolved(sessionId, id);
+    } catch (err) {
+      deps.showNotice('Не удалось отправить ответ агенту: ' + errorMessage(err));
+    }
+  }
+
   async function cancelSubagentTask(id: string) {
     try {
       await api.cancelSubagent(id);
@@ -899,6 +1051,9 @@ export function useSessions(deps: SessionsDeps) {
     subagentTasks,
     acpChildrenBySession,
     acpCommandsBySession,
+    acpControlsBySession,
+    acpPlanBySession,
+    acpElicitationsBySession,
     branchesOpen,
     branchNodes,
     activeBranchHead,
@@ -958,6 +1113,15 @@ export function useSessions(deps: SessionsDeps) {
     applySubagentTask,
     applyAcpChild,
     applyAcpCommands,
+    applyAcpControls,
+    applyAcpMode,
+    applyAcpPlan,
+    applyAcpElicitationCreated,
+    applyAcpElicitationResolved,
+    refreshAcpControls,
+    setAcpMode,
+    setAcpConfig,
+    resolveAcpElicitation,
     cancelSubagentTask,
     bindFlushDeltas,
     dispose,

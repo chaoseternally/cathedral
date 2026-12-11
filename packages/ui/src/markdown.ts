@@ -22,6 +22,19 @@ function sanitizeLang(lang: string): string {
   return lang.replace(/[^\w+#.-]/g, '').slice(0, 32);
 }
 
+const FILE_CITATION_RE =
+  /^((?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8}|[A-Za-z0-9_.-]+\.(?:ts|tsx|vue|go|fl|rs|py|js|mjs|cjs|json|css|scss|html|md|yaml|yml|toml|sql|sh))(?::(\d+)(?:-\d+)?|#L(\d+)(?:-L?\d+)?)?$/;
+
+export function parseFileCitation(inner: string): { path: string; line?: number } | null {
+  if (!inner || inner.length > 240 || inner.includes('..') || inner.startsWith('-')) return null;
+  const match = FILE_CITATION_RE.exec(inner);
+  if (!match) return null;
+  const path = match[1];
+  const lineRaw = match[2] || match[3];
+  const line = lineRaw ? Number.parseInt(lineRaw, 10) : undefined;
+  return { path, line: line && Number.isFinite(line) && line > 0 ? line : undefined };
+}
+
 /**
  * Inline formatting over already-escaped text. Code spans are matched first
  * so their contents are never touched by emphasis/link rules.
@@ -30,7 +43,15 @@ function renderInline(raw: string): string {
   const safe = escapeHtml(raw);
   const re = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(~~[^~\n]+~~)|(\*[^*\n]+\*)|(\[([^\]\n]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\))/g;
   return safe.replace(re, (match) => {
-    if (match.startsWith('`')) return `<code>${match.slice(1, -1)}</code>`;
+    if (match.startsWith('`')) {
+      const inner = match.slice(1, -1);
+      const cite = parseFileCitation(inner);
+      if (cite) {
+        const lineAttr = cite.line ? ` data-file-line="${cite.line}"` : '';
+        return `<code class="md-file-ref" data-file-path="${cite.path}"${lineAttr} role="button" tabindex="0" title="Открыть ${cite.path}">${inner}</code>`;
+      }
+      return `<code>${inner}</code>`;
+    }
     if (match.startsWith('**')) return `<strong>${match.slice(2, -2)}</strong>`;
     if (match.startsWith('~~')) return `<del>${match.slice(2, -2)}</del>`;
     if (match.startsWith('*')) return `<em>${match.slice(1, -1)}</em>`;

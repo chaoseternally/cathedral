@@ -214,6 +214,10 @@ type acpSessionSetup struct {
 		CurrentModelID  string            `json:"currentModelId"`
 		AvailableModels []json.RawMessage `json:"availableModels"`
 	} `json:"models"`
+	Modes struct {
+		CurrentModeID  string        `json:"currentModeId"`
+		AvailableModes []acpModeInfo `json:"availableModes"`
+	} `json:"modes"`
 	ConfigOptions []acpConfigOption `json:"configOptions"`
 	// AvailableCommands arrives on session/new|load alongside models.
 	AvailableCommands json.RawMessage `json:"availableCommands"`
@@ -234,8 +238,19 @@ func flattenACPOptions(entries []acpConfigEntry) []acpConfigEntry {
 }
 
 func (s *agyACPSession) applySetup(setup acpSessionSetup) {
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
 	if len(setup.AvailableCommands) > 0 {
 		s.availableCommands = parseACPAvailableCommands(setup.AvailableCommands)
+	}
+	if strings.TrimSpace(setup.Modes.CurrentModeID) != "" {
+		s.currentModeID = strings.TrimSpace(setup.Modes.CurrentModeID)
+	}
+	if len(setup.Modes.AvailableModes) > 0 {
+		s.modes = append([]acpModeInfo(nil), setup.Modes.AvailableModes...)
+	}
+	if len(setup.ConfigOptions) > 0 {
+		s.configOptions = append([]acpConfigOption(nil), setup.ConfigOptions...)
 	}
 	if setup.Models.CurrentModelID != "" {
 		s.currentModel = strings.TrimSpace(setup.Models.CurrentModelID)
@@ -251,6 +266,10 @@ func (s *agyACPSession) applySetup(setup acpSessionSetup) {
 			s.thoughtConfigID = option.ID
 			if text, ok := option.CurrentValue.(string); ok {
 				s.currentThought = strings.TrimSpace(text)
+			}
+		case option.Category == "mode" || option.ID == "mode":
+			if text, ok := option.CurrentValue.(string); ok && strings.TrimSpace(text) != "" {
+				s.currentModeID = strings.TrimSpace(text)
 			}
 		}
 	}
@@ -835,6 +854,7 @@ func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, s
 	d.acpSessions[sessionID] = s
 	reused := s.loaded
 	d.acpMu.Unlock()
+	d.broadcastACPControls(s, sessionID)
 	return s, reused, nil
 }
 
@@ -1001,12 +1021,7 @@ func (d *cathedralDaemon) handleACPElicitation(ctx context.Context, s *agyACPSes
 		s.replyUnsupportedAgentRequest(msg)
 		return
 	}
-	message, _ := msg.Params["message"].(string)
-	message = strings.TrimSpace(message)
-	if message == "" {
-		message = "Запрос подтверждения от агента"
-	}
-	allowed, err := d.requestACPPermission(ctx, sessionID, "elicitation", "acp", message)
+	reply, err := d.requestACPElicitation(ctx, sessionID, msg.Params)
 	if err != nil {
 		_ = s.writeRPC(map[string]any{
 			"jsonrpc": "2.0",
@@ -1015,32 +1030,18 @@ func (d *cathedralDaemon) handleACPElicitation(ctx context.Context, s *agyACPSes
 		})
 		return
 	}
-	if !allowed {
-		_ = s.writeRPC(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      msg.ID,
-			"result":  map[string]any{"action": "decline"},
-		})
-		return
-	}
-	content := map[string]any{}
-	if schema, ok := msg.Params["requestedSchema"].(map[string]any); ok {
-		if props, ok := schema["properties"].(map[string]any); ok {
-			for k, rawProp := range props {
-				if prop, ok := rawProp.(map[string]any); ok {
-					if def, hasDef := prop["default"]; hasDef {
-						content[k] = def
-					} else if prop["type"] == "boolean" {
-						content[k] = true
-					}
-				}
-			}
+	res := map[string]any{"action": reply.Action}
+	if reply.Action == "accept" {
+		if reply.Content != nil {
+			res["content"] = reply.Content
+		} else {
+			res["content"] = map[string]any{}
 		}
 	}
 	_ = s.writeRPC(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      msg.ID,
-		"result":  map[string]any{"action": "accept", "content": content},
+		"result":  res,
 	})
 }
 

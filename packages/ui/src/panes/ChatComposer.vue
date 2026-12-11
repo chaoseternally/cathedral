@@ -705,6 +705,80 @@ function runAction(action: SlotEntry<ComposerActionContribution>) {
 
 let lastSteer = { text: '', at: 0 };
 
+interface QueuedSend {
+  text: string;
+  payloads: typeof payloads.value;
+}
+
+const queuedBySession = ref<Record<string, QueuedSend>>({});
+const queuedSend = computed(() => queuedBySession.value[props.sessionId] ?? null);
+
+function clearQueuedSend(sessionId = props.sessionId) {
+  if (!queuedBySession.value[sessionId]) return;
+  const next = { ...queuedBySession.value };
+  delete next[sessionId];
+  queuedBySession.value = next;
+}
+
+function sendQueuedNow() {
+  const item = queuedSend.value;
+  if (!item) return;
+  const targetSessionId = props.sessionId;
+  clearQueuedSend(targetSessionId);
+  const now = Date.now();
+  lastSteer = { text: item.text, at: now };
+  void workspace.sendChatMessage(targetSessionId, item.text, item.payloads);
+}
+
+function editQueuedSend() {
+  const item = queuedSend.value;
+  if (!item) return;
+  clearQueuedSend(props.sessionId);
+  workspace.updateDraft(props.sessionId, item.text);
+  nextTick(() => inputEl.value?.focus());
+}
+
+watch(isStreaming, (streaming, wasStreaming) => {
+  if (wasStreaming && !streaming) {
+    const item = queuedBySession.value[props.sessionId];
+    if (item) {
+      const targetSessionId = props.sessionId;
+      clearQueuedSend(targetSessionId);
+      void workspace.sendChatMessage(targetSessionId, item.text, item.payloads);
+    }
+  }
+});
+
+const acpControls = computed(() => workspace.acpControlsBySession.value[props.sessionId]);
+const acpModes = computed(() => acpControls.value?.modes ?? []);
+const acpCurrentMode = computed(() => acpControls.value?.current_mode_id ?? '');
+const acpExtraConfigs = computed(() =>
+  (acpControls.value?.config_options ?? []).filter(
+    (opt) =>
+      opt.category !== 'model' &&
+      opt.id !== 'model' &&
+      opt.category !== 'thought_level' &&
+      opt.id !== 'thought_level' &&
+      opt.category !== 'reasoning_effort' &&
+      opt.category !== 'mode' &&
+      opt.id !== 'mode',
+  ),
+);
+
+function onAcpModeChange(event: Event) {
+  const val = (event.target as HTMLSelectElement).value;
+  if (val) void workspace.setAcpMode(props.sessionId, val);
+}
+
+function toggleAcpBoolConfig(configId: string, current: unknown) {
+  void workspace.setAcpConfig(props.sessionId, configId, !Boolean(current));
+}
+
+function onAcpSelectConfig(configId: string, event: Event) {
+  const val = (event.target as HTMLSelectElement).value;
+  void workspace.setAcpConfig(props.sessionId, configId, val);
+}
+
 function submit() {
   if (!canSend.value) return;
   const text = draft.value.trim();
@@ -717,10 +791,14 @@ function submit() {
     }
   }
   if (isStreaming.value) {
+    if (!text) return;
     const now = Date.now();
     if (lastSteer.text === text && now - lastSteer.at < 1200) return;
-    lastSteer = { text, at: now };
-    void workspace.sendChatMessage(props.sessionId, text, payloads.value);
+    queuedBySession.value = {
+      ...queuedBySession.value,
+      [props.sessionId]: { text, payloads: [...payloads.value] },
+    };
+    workspace.updateDraft(props.sessionId, '');
     return;
   }
   const targetSessionId = props.sessionId;
@@ -906,6 +984,20 @@ function compact() {
 
 <template>
   <div class="composer-wrap">
+    <div v-if="queuedSend" class="composer-queued">
+      <span class="composer-queued__badge mono">В очереди</span>
+      <span class="composer-queued__text" :title="queuedSend.text">{{ queuedSend.text }}</span>
+      <button type="button" class="composer-queued__btn composer-queued__btn--primary" @click="sendQueuedNow">
+        Отправить сейчас
+      </button>
+      <button type="button" class="composer-queued__btn" @click="editQueuedSend">
+        Править
+      </button>
+      <button type="button" class="composer-queued__btn" @click="clearQueuedSend()">
+        Отменить
+      </button>
+    </div>
+
     <div
       class="composer-box"
       :class="{ 'drag-over': dropActive }"
@@ -1258,6 +1350,41 @@ function compact() {
           </button>
         </div>
         <div class="composer-controls">
+          <select
+            v-if="acpModes.length"
+            class="composer-acp-select mono"
+            :value="acpCurrentMode"
+            title="Режим ACP-агента"
+            aria-label="Режим ACP-агента"
+            @change="onAcpModeChange"
+          >
+            <option v-for="mode in acpModes" :key="mode.id" :value="mode.id">
+              {{ mode.name || mode.id }}
+            </option>
+          </select>
+          <template v-for="opt in acpExtraConfigs" :key="opt.id">
+            <button
+              v-if="opt.type === 'boolean' || typeof opt.currentValue === 'boolean'"
+              type="button"
+              class="composer-acp-toggle mono"
+              :class="{ active: Boolean(opt.currentValue) }"
+              :title="opt.name || opt.id"
+              @click="toggleAcpBoolConfig(opt.id, opt.currentValue)"
+            >
+              {{ opt.name || opt.id }}: {{ opt.currentValue ? 'on' : 'off' }}
+            </button>
+            <select
+              v-else-if="opt.options && opt.options.length"
+              class="composer-acp-select mono"
+              :value="String(opt.currentValue ?? '')"
+              :title="opt.name || opt.id"
+              @change="onAcpSelectConfig(opt.id, $event)"
+            >
+              <option v-for="choice in opt.options" :key="choice.value" :value="choice.value">
+                {{ choice.name || choice.value }}
+              </option>
+            </select>
+          </template>
           <div class="composer-model">
             <button
               ref="modelTriggerEl"
@@ -1445,6 +1572,84 @@ function compact() {
 
 .composer-sub-btn {
   color: var(--ds-accent);
+}
+
+.composer-queued {
+  max-width: 72ch;
+  margin: 0 auto 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--accent-border, var(--border-strong));
+  border-radius: var(--ds-radius-md);
+  background: var(--bg-elev);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.composer-queued__badge {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.composer-queued__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.composer-queued__btn {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg);
+  color: var(--text-muted);
+  border-radius: 5px;
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.composer-queued__btn:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.composer-queued__btn--primary {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.composer-acp-select,
+.composer-acp-toggle {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+  max-width: 130px;
+}
+
+.composer-acp-select:hover,
+.composer-acp-toggle:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.composer-acp-toggle.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
 }
 
 .composer-settings-popover {

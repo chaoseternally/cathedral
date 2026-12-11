@@ -116,6 +116,53 @@ export interface AcpAvailableCommand {
   input_hint?: string;
 }
 
+export interface AcpModeInfo {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+export interface AcpConfigEntry {
+  value: string;
+  name: string;
+  group?: string;
+  options?: AcpConfigEntry[];
+}
+
+export interface AcpConfigOption {
+  id: string;
+  name: string;
+  category?: string;
+  type?: string;
+  currentValue?: unknown;
+  options?: AcpConfigEntry[];
+}
+
+export interface AcpPlanEntry {
+  content: string;
+  priority?: string;
+  status: 'pending' | 'in_progress' | 'completed' | string;
+}
+
+export interface AcpElicitation {
+  id: string;
+  session_id: string;
+  message: string;
+  mode?: 'form' | 'url' | string;
+  url?: string;
+  requested_schema?: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface AcpControlsSnapshot {
+  modes: AcpModeInfo[];
+  current_mode_id: string;
+  config_options: AcpConfigOption[];
+  commands: AcpAvailableCommand[];
+  plan: AcpPlanEntry[];
+  elicitations: AcpElicitation[];
+}
+
 export interface ThinkingChoice {
   model: string;
   mode: string;
@@ -510,6 +557,11 @@ export interface WsEvent {
     | 'acp_child_updated'
     | 'acp_child_finished'
     | 'acp_commands_updated'
+    | 'acp_controls_updated'
+    | 'acp_mode_updated'
+    | 'acp_plan_updated'
+    | 'acp_elicitation_created'
+    | 'acp_elicitation_resolved'
     | 'acp_compaction'
     | 'workspace_changed'
     | `plugin:${string}`;
@@ -538,6 +590,13 @@ export interface WsEvent {
   task?: SubagentTask;
   child?: AcpChildSnapshot;
   commands?: AcpAvailableCommand[];
+  modes?: AcpModeInfo[];
+  current_mode_id?: string;
+  mode_id?: string;
+  config_options?: AcpConfigOption[];
+  entries?: AcpPlanEntry[];
+  elicitation?: AcpElicitation;
+  action?: string;
   compaction_id?: string;
   child_session_id?: string;
   call_id?: string;

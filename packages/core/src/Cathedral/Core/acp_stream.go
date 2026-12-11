@@ -438,25 +438,36 @@ func (d *cathedralDaemon) streamACP(
 		case "compaction_summary_chunk":
 			checkpointACP(tracker.handleCompactionSummaryChunk(upd, child))
 		case "available_commands_update":
+			s.metaMu.Lock()
 			s.availableCommands = parseACPAvailableCommands(upd["availableCommands"])
+			s.metaMu.Unlock()
 			d.broadcastACPAvailableCommands(s, sessionID)
+			d.broadcastACPControls(s, sessionID)
 		case "config_option_update":
 			if b, mErr := json.Marshal(upd); mErr == nil {
 				var setup acpSessionSetup
 				if json.Unmarshal(b, &setup) == nil && len(setup.ConfigOptions) > 0 {
 					s.applySetup(setup)
+					d.broadcastACPControls(s, sessionID)
 				}
 			}
 		case "current_mode_update":
 			if modeID, ok := upd["currentModeId"].(string); ok && strings.TrimSpace(modeID) != "" {
+				s.metaMu.Lock()
+				s.currentModeID = strings.TrimSpace(modeID)
+				s.metaMu.Unlock()
 				tracker.broadcastTurnEvent(map[string]any{
 					"type":       "acp_mode_updated",
 					"session_id": sessionID,
 					"mode_id":    strings.TrimSpace(modeID),
 				})
+				d.broadcastACPControls(s, sessionID)
 			}
 		case "plan":
-			if entries, ok := upd["entries"].([]any); ok {
+			if entries := parseACPPlanEntries(upd["entries"]); entries != nil {
+				s.metaMu.Lock()
+				s.lastPlan = entries
+				s.metaMu.Unlock()
 				tracker.broadcastTurnEvent(map[string]any{
 					"type":       "acp_plan_updated",
 					"session_id": sessionID,

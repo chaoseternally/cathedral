@@ -10,6 +10,10 @@ import {
 import type {
   AcpAvailableCommand,
   AcpChildSnapshot,
+  AcpConfigOption,
+  AcpElicitation,
+  AcpModeInfo,
+  AcpPlanEntry,
   BackgroundJob,
   ContextInfo,
   MessageNode,
@@ -29,6 +33,19 @@ export interface LiveFeedDeps {
   applySubagentTask(task: SubagentTask): void;
   applyAcpChild(sessionId: string, child: AcpChildSnapshot): void;
   applyAcpCommands(sessionId: string, commands: readonly AcpAvailableCommand[]): void;
+  applyAcpControls?(
+    sessionId: string,
+    payload: {
+      modes?: AcpModeInfo[];
+      current_mode_id?: string;
+      config_options?: AcpConfigOption[];
+      commands?: AcpAvailableCommand[];
+    },
+  ): void;
+  applyAcpMode?(sessionId: string, modeId: string): void;
+  applyAcpPlan?(sessionId: string, entries: readonly AcpPlanEntry[]): void;
+  applyAcpElicitationCreated?(sessionId: string, elicitation: AcpElicitation): void;
+  applyAcpElicitationResolved?(sessionId: string, id: string): void;
   setMessages(sessionId: string, messages: MessageNode[]): void;
   /** Upserts one message the daemon persisted and pushed over the socket. */
   applyServerMessage(sessionId: string, message: MessageNode): void;
@@ -401,6 +418,21 @@ export function useLiveFeed(deps: LiveFeedDeps) {
       onAcpChild(ev.session_id, ev.child);
     } else if (ev.type === 'acp_commands_updated' && ev.session_id && ev.commands) {
       deps.applyAcpCommands(ev.session_id, ev.commands);
+    } else if (ev.type === 'acp_controls_updated' && ev.session_id) {
+      deps.applyAcpControls?.(ev.session_id, {
+        modes: ev.modes,
+        current_mode_id: ev.current_mode_id,
+        config_options: ev.config_options,
+        commands: ev.commands,
+      });
+    } else if (ev.type === 'acp_mode_updated' && ev.session_id && ev.mode_id) {
+      deps.applyAcpMode?.(ev.session_id, ev.mode_id);
+    } else if (ev.type === 'acp_plan_updated' && ev.session_id && ev.entries) {
+      deps.applyAcpPlan?.(ev.session_id, ev.entries);
+    } else if (ev.type === 'acp_elicitation_created' && ev.session_id && ev.elicitation) {
+      deps.applyAcpElicitationCreated?.(ev.session_id, ev.elicitation);
+    } else if (ev.type === 'acp_elicitation_resolved' && ev.id) {
+      deps.applyAcpElicitationResolved?.(ev.session_id || '', ev.id);
     } else if (ev.type === 'acp_compaction' && ev.session_id) {
       // Child-session compactions surface on their own card; only a compaction
       // of this session itself is worth a notice.

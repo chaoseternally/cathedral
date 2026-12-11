@@ -75,6 +75,8 @@ type cathedralDaemon struct {
 	cronEntries      map[string]cron.EntryID
 	approvalMu       sync.Mutex
 	approvals        map[string]*pendingApproval
+	elicitationMu    sync.Mutex
+	elicitations     map[string]*pendingElicitation
 	turnsMu          sync.Mutex
 	activeTurns      map[string]*activeTurn
 	activeTurnsByID  map[string]*activeTurn
@@ -1870,6 +1872,7 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 		cronSched:       cron.New(),
 		cronEntries:     map[string]cron.EntryID{},
 		approvals:       map[string]*pendingApproval{},
+		elicitations:    map[string]*pendingElicitation{},
 		activeTurns:     map[string]*activeTurn{},
 		activeTurnsByID: map[string]*activeTurn{},
 		acpSessions:     map[string]*agyACPSession{},

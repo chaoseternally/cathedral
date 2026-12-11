@@ -682,6 +682,18 @@ foreign effect close_acp from "./acp_session.go" "ffiCloseACP"
 close_acp_mcp : Daemon ->{} Unit
 foreign effect close_acp_mcp from "./acp_mcp.go" "ffiCloseACPMcp"
 
+acp_session_controls : Daemon -> String ->{} String
+foreign effect acp_session_controls from "./acp_controls.go" "ffiACPSessionControls"
+
+acp_set_mode : Daemon -> String -> String ->{} Result String String
+foreign effect acp_set_mode from "./acp_controls.go" "ffiACPSetMode"
+
+acp_set_config : Daemon -> String -> String ->{} Result String String
+foreign effect acp_set_config from "./acp_controls.go" "ffiACPSetConfig"
+
+acp_resolve_elicitation : Daemon -> String -> String ->{} Result String String
+foreign effect acp_resolve_elicitation from "./acp_controls.go" "ffiACPResolveElicitation"
+
 /// One terminal's public metadata; `status` stays a plain string at the FFI
 /// boundary and is typed by the API layer.
 type alias TerminalInfoData = {

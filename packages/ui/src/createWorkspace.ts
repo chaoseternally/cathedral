@@ -228,6 +228,11 @@ export function createWorkspace() {
     applySubagentTask: sessions.applySubagentTask,
     applyAcpChild: sessions.applyAcpChild,
     applyAcpCommands: sessions.applyAcpCommands,
+    applyAcpControls: sessions.applyAcpControls,
+    applyAcpMode: sessions.applyAcpMode,
+    applyAcpPlan: sessions.applyAcpPlan,
+    applyAcpElicitationCreated: sessions.applyAcpElicitationCreated,
+    applyAcpElicitationResolved: sessions.applyAcpElicitationResolved,
     setMessages: sessions.setMessages,
     applyServerMessage: sessions.applyServerMessage,
     refreshSessionContext: sessions.refreshSessionContext,
@@ -245,6 +250,7 @@ export function createWorkspace() {
           if (tab.kind === 'chat' && tab.sessionId && !seen.has(tab.sessionId)) {
             seen.add(tab.sessionId);
             void sessions.syncSessionMessages(tab.sessionId).catch(() => {});
+            void sessions.refreshAcpControls(tab.sessionId).catch(() => {});
           }
         }
       }

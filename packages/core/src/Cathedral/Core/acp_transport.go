@@ -157,6 +157,11 @@ type agyACPSession struct {
 	// availableCommands mirrors the agent's latest
 	// available_commands_update (or session/new|load setup), for the UI's
 	// slash-command palette. lastSentCommands dedupes broadcasts.
+	metaMu            sync.Mutex
+	modes             []acpModeInfo
+	currentModeID     string
+	configOptions     []acpConfigOption
+	lastPlan          []acpPlanEntry
 	availableCommands []acpAvailableCommand
 	lastSentCommands  string
 	dialect           acpDialect

@@ -8,6 +8,7 @@ import { usePluginHost } from '../plugins/context';
 import { resolveMessageParts } from '../turnParts';
 import { formatTps, messageTps } from '../streamMetrics';
 import type { MessageNode } from '../types';
+import AgentChangesBar from './execution/AgentChangesBar.vue';
 import TurnParts from './execution/TurnParts.vue';
 import { formatDuration } from './execution/toolMeta';
 import ImageViewer from './ImageViewer.vue';
@@ -145,6 +146,7 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
     </div>
     <TurnParts v-if="message.author === 'assistant' && parts.length" :parts="parts" :message="message" />
     <TurnParts v-else-if="message.author === 'error' && errorParts.length" :parts="errorParts" :message="message" />
+    <AgentChangesBar v-if="message.author === 'assistant' && parts.length" :parts="parts" />
     <div v-if="attachments.length" class="msg-attachments" aria-label="Изображения">
       <button
         v-for="attachment in attachments"

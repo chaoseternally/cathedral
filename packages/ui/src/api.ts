@@ -1,4 +1,5 @@
 import type {
+  AcpControlsSnapshot,
   Attachment,
   AttachmentKind,
   BackgroundJob,
@@ -109,6 +110,23 @@ export const api = {
     }),
   deleteSession: (id: string) =>
     jsonFetch<{ deleted: string }>(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  acpSessionControls: (sessionId: string) =>
+    jsonFetch<AcpControlsSnapshot>(`/api/sessions/${encodeURIComponent(sessionId)}/acp-controls`),
+  acpSetMode: (sessionId: string, modeId: string) =>
+    jsonFetch<AcpControlsSnapshot>(`/api/sessions/${encodeURIComponent(sessionId)}/acp-mode`, {
+      method: 'POST',
+      body: JSON.stringify({ mode_id: modeId }),
+    }),
+  acpSetConfig: (sessionId: string, configId: string, value: unknown) =>
+    jsonFetch<AcpControlsSnapshot>(`/api/sessions/${encodeURIComponent(sessionId)}/acp-config`, {
+      method: 'POST',
+      body: JSON.stringify({ config_id: configId, value }),
+    }),
+  acpResolveElicitation: (id: string, action: 'accept' | 'decline' | 'cancel', content?: Record<string, unknown>) =>
+    jsonFetch<{ ok: boolean }>(`/api/acp/elicitations/${encodeURIComponent(id)}`, {
+      method: 'POST',
+      body: JSON.stringify(content ? { action, content } : { action }),
+    }),
   listMessages: (sessionId: string, all = false) =>
     jsonFetch<{ messages: MessageNode[]; active_turn?: MessageNode | null }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/messages${all ? '?all=1' : ''}`,
