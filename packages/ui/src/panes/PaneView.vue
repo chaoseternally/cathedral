@@ -91,6 +91,7 @@ const projectId = computed(() => activeProject.value?.id || '');
   <CodeViewer
     v-else-if="tab.kind === 'code' && tab.filePath"
     :path="tab.filePath"
+    :line="tab.line"
     :view="fileViews[tab.filePath] || null"
     :loading="Boolean(fileLoading[tab.filePath])"
     :error="fileErrors[tab.filePath] || ''"

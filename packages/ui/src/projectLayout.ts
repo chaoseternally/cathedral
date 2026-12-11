@@ -30,7 +30,8 @@ function isValidTab(value: unknown): value is TabItem {
     tab.id.length > 0 &&
     typeof tab.title === 'string' &&
     typeof tab.kind === 'string' &&
-    TAB_KINDS[tab.kind] === true
+    TAB_KINDS[tab.kind] === true &&
+    (tab.line === undefined || (typeof tab.line === 'number' && Number.isFinite(tab.line) && tab.line > 0))
   );
 }
 

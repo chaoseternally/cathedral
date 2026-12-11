@@ -4,6 +4,13 @@
 import type { DiffComment, DiffFile, DiffHunk } from './types';
 
 export const ROW_HEIGHT = 18;
+
+/** Scroll offset that puts a 1-based line at the top of a virtualized viewer. */
+export function scrollTopForLine(line: number | undefined, totalLines: number): number {
+  if (!line || !Number.isFinite(line) || line < 1 || totalLines < 1) return 0;
+  const index = Math.min(Math.floor(line) - 1, totalLines - 1);
+  return Math.max(0, index) * ROW_HEIGHT;
+}
 export const HUNK_HEIGHT = 24;
 export const FILE_HEADER_HEIGHT = 34;
 export const BINARY_HEIGHT = 30;

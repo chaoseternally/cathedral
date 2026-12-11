@@ -105,6 +105,81 @@ const keywordSets = new Map<string, Set<string>>(
   Object.entries(KEYWORDS).map(([lang, words]) => [lang, new Set(words)]),
 );
 
+const LANGUAGE_ALIASES: Record<string, string> = {
+  ts: 'ts',
+  typescript: 'ts',
+  tsx: 'ts',
+  mts: 'ts',
+  cts: 'ts',
+  js: 'ts',
+  javascript: 'ts',
+  jsx: 'ts',
+  mjs: 'ts',
+  cjs: 'ts',
+  node: 'ts',
+  vue: 'ts',
+  go: 'go',
+  golang: 'go',
+  rs: 'rust',
+  rust: 'rust',
+  py: 'python',
+  python: 'python',
+  python3: 'python',
+  pyi: 'python',
+  fl: 'flick',
+  flick: 'flick',
+  json: 'json',
+  jsonc: 'json',
+  css: 'css',
+  scss: 'css',
+  less: 'css',
+  html: 'html',
+  htm: 'html',
+  xml: 'html',
+  svg: 'html',
+  md: 'markdown',
+  markdown: 'markdown',
+  nix: 'nix',
+  sh: 'shell',
+  bash: 'shell',
+  zsh: 'shell',
+  shell: 'shell',
+  yml: 'yaml',
+  yaml: 'yaml',
+  toml: 'toml',
+  sql: 'sql',
+  c: 'c',
+  h: 'c',
+  cc: 'c',
+  cpp: 'c',
+  'c++': 'c',
+  hpp: 'c',
+  java: 'java',
+  kt: 'java',
+  kts: 'java',
+  kotlin: 'java',
+  swift: 'swift',
+  rb: 'ruby',
+  ruby: 'ruby',
+  php: 'php',
+  lua: 'lua',
+  hs: 'haskell',
+  haskell: 'haskell',
+  plain: 'plain',
+  text: 'plain',
+  txt: 'plain',
+};
+
+/**
+ * Maps a fenced-code info string (`ts`, `python`, `sh`, …) to the canonical
+ * language key used by `highlightLine`; unknown languages stay plain.
+ */
+export function normalizeHighlightLanguage(lang: string): string {
+  const clean = (lang || '').trim().toLowerCase();
+  if (!clean) return 'plain';
+  return LANGUAGE_ALIASES[clean] || 'plain';
+}
+
 export function languageForPath(path: string): string {
   const clean = path.split('?')[0];
   const base = clean.split('/').pop() || clean;
@@ -114,8 +189,9 @@ export function languageForPath(path: string): string {
   return EXTENSIONS[ext] || 'plain';
 }
 
-export function highlightLine(line: string, lang: string): Token[] {
+export function highlightLine(line: string, rawLang: string): Token[] {
   if (!line) return [];
+  const lang = normalizeHighlightLanguage(rawLang);
   if (lang === 'plain') return [{ text: line, kind: 'plain' }];
   const re = lineRegex(lang);
   re.lastIndex = 0;

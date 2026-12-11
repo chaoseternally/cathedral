@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, inject, ref } from 'vue';
 import { attachmentTextUrl, attachmentUrl } from '../api';
 import { formatBytes } from '../attachments';
 import { TEXT_ATTACHMENT_KIND } from '../textAttachments';
@@ -7,13 +7,22 @@ import { CatIcon } from '../ui';
 import { usePluginHost } from '../plugins/context';
 import { resolveMessageParts } from '../turnParts';
 import { formatTps, messageTps } from '../streamMetrics';
-import type { MessageNode } from '../types';
+import { workspaceKey } from '../context';
+import type { MessageNode, ReferenceSnapshot } from '../types';
+import {
+  referenceAction,
+  referenceDisplayName,
+  referenceIcon,
+  referenceKindLabel,
+  referenceStatusLabel,
+} from './messageReferences';
 import AgentChangesBar from './execution/AgentChangesBar.vue';
 import TurnParts from './execution/TurnParts.vue';
 import { formatDuration } from './execution/toolMeta';
 import ImageViewer from './ImageViewer.vue';
 import TextAttachmentModal from '../components/TextAttachmentModal.vue';
 import SkillViewerModal from '../components/SkillViewerModal.vue';
+import ContextReferenceModal from '../components/ContextReferenceModal.vue';
 
 const props = defineProps<{ message: MessageNode }>();
 const emit = defineEmits<{ fork: [messageId: string] }>();
@@ -51,6 +60,39 @@ const skillViewer = ref<{
 
 function openSkill(skill: { name: string; source: string; location: string; content: string }) {
   skillViewer.value = { ...skill };
+}
+
+/**
+ * Resolved `@` references snapshotted at send time, shown as chips on the
+ * sent user message just like the skills above: the badge stays reproducible
+ * for retries and forks even if the target changed since.
+ */
+const workspace = inject(workspaceKey, null);
+const turnReferences = computed<readonly ReferenceSnapshot[]>(() => props.message.context?.references ?? []);
+const referenceViewer = ref<ReferenceSnapshot | null>(null);
+
+function sessionTitleFor(reference: ReferenceSnapshot): string | undefined {
+  if (reference.reference_kind !== 'session') return undefined;
+  return workspace?.sessions.value.find((session) => session.id === reference.target)?.title;
+}
+
+function referenceName(reference: ReferenceSnapshot): string {
+  return referenceDisplayName(reference, sessionTitleFor(reference));
+}
+
+function openReference(reference: ReferenceSnapshot) {
+  const session =
+    reference.reference_kind === 'session'
+      ? workspace?.sessions.value.find((item) => item.id === reference.target)
+      : undefined;
+  const action = referenceAction(reference, Boolean(session));
+  if (action === 'file') {
+    void workspace?.openCodeTab(reference.target);
+  } else if (action === 'session' && session) {
+    void workspace?.openChatTab(session);
+  } else {
+    referenceViewer.value = reference;
+  }
 }
 
 /** Persisted TPS/TTFT of a finished turn; empty on legacy/user/error messages without daemon timings. */
@@ -194,6 +236,30 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
         <span class="msg-skill-source">{{ skill.source }}</span>
       </button>
     </div>
+    <div v-if="turnReferences.length" class="msg-references" aria-label="Ссылки @">
+      <button
+        v-for="(reference, refIndex) in turnReferences"
+        :key="reference.reference_kind + ':' + reference.target + ':' + refIndex"
+        type="button"
+        class="msg-reference"
+        :class="{
+          'msg-reference--missing': reference.status === 'missing',
+          'msg-reference--truncated': reference.status === 'truncated',
+        }"
+        :title="reference.target"
+        :aria-label="'Открыть ' + referenceName(reference)"
+        @click="openReference(reference)"
+      >
+        <CatIcon :name="referenceIcon(reference)" :size="12" />
+        <span class="mono msg-reference-name">{{ referenceName(reference) }}</span>
+        <span class="msg-reference-kind">{{ referenceKindLabel(reference) }}</span>
+        <span
+          v-if="referenceStatusLabel(reference)"
+          class="msg-reference-status mono"
+          :class="`msg-reference-status--${reference.status}`"
+        >{{ referenceStatusLabel(reference) }}</span>
+      </button>
+    </div>
     <div v-if="message.author !== 'assistant' && message.content" class="msg-body" style="white-space: pre-wrap">{{ message.content }}</div>
   </article>
   <ImageViewer v-if="viewer" :src="viewer.src" :alt="viewer.alt" :name="viewer.name" @close="viewer = null" />
@@ -205,6 +271,16 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
     :location="skillViewer.location"
     :content="skillViewer.content"
     @close="skillViewer = null"
+  />
+  <ContextReferenceModal
+    v-if="referenceViewer"
+    :open="Boolean(referenceViewer)"
+    :session-id="message.session_id"
+    :kind="referenceViewer.reference_kind"
+    :target="referenceViewer.target"
+    :label="referenceName(referenceViewer)"
+    :snapshot="referenceViewer"
+    @close="referenceViewer = null"
   />
   <TextAttachmentModal
     v-if="textViewer"

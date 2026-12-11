@@ -3,7 +3,7 @@ import { computed, ref } from 'vue';
 import { useWorkspace } from '../../context';
 import type { MessagePart, ToolCallLog } from '../../types';
 import { CatIcon } from '../../ui';
-import { extractDiffLines, extractFilePath, toolVisual } from './toolMeta';
+import { summarizeFileChanges, type FileChangeSummary } from './toolMeta';
 
 const props = defineProps<{
   parts: readonly MessagePart[];
@@ -12,41 +12,14 @@ const props = defineProps<{
 const workspace = useWorkspace();
 const expanded = ref(false);
 
-interface FileChangeSummary {
-  path: string;
-  added: number;
-  removed: number;
-  edits: number;
-}
-
 const changes = computed<FileChangeSummary[]>(() => {
-  const byPath = new Map<string, FileChangeSummary>();
   const allCalls: ToolCallLog[] = [];
   for (const part of props.parts) {
     if (part.part_type === 'tools' && part.tool_calls?.length) {
       allCalls.push(...part.tool_calls);
     }
   }
-  for (const call of allCalls) {
-    const visual = toolVisual(call.tool);
-    if (visual !== 'edit') continue;
-    const path = extractFilePath(call);
-    if (!path) continue;
-    let entry = byPath.get(path);
-    if (!entry) {
-      entry = { path, added: 0, removed: 0, edits: 0 };
-      byPath.set(path, entry);
-    }
-    entry.edits += 1;
-    const diffLines = extractDiffLines(call);
-    if (diffLines) {
-      for (const line of diffLines) {
-        if (line.kind === 'add') entry.added += 1;
-        else if (line.kind === 'del') entry.removed += 1;
-      }
-    }
-  }
-  return Array.from(byPath.values());
+  return summarizeFileChanges(allCalls);
 });
 
 const totalAdded = computed(() => changes.value.reduce((acc, item) => acc + item.added, 0));
@@ -90,6 +63,11 @@ function openFile(path: string) {
             <span v-if="file.added > 0" class="is-add">+{{ file.added }}</span>
             <span v-if="file.removed > 0" class="is-del">-{{ file.removed }}</span>
           </span>
+          <span
+            v-else
+            class="turn-changes__op-badge"
+            :class="`turn-changes__op-badge--${file.operation}`"
+          >{{ file.operationLabel }}</span>
         </button>
       </li>
     </ul>
@@ -184,5 +162,27 @@ function openFile(path: string) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.turn-changes__op-badge {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
+.turn-changes__op-badge--written {
+  color: var(--ok, #4ade80);
+}
+
+.turn-changes__op-badge--deleted {
+  color: var(--err, #f87171);
+}
+
+.turn-changes__op-badge--moved {
+  color: var(--accent);
 }
 </style>

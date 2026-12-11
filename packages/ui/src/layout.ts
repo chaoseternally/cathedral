@@ -16,8 +16,22 @@ export interface TabItem {
   title: string;
   sessionId?: string;
   filePath?: string;
+  /** 1-based target line for code tabs opened from a file citation. */
+  line?: number;
   scope?: string;
   terminalId?: string;
+}
+
+/** Builds the code tab for `path`, optionally aimed at a 1-based line. */
+export function codeTabItem(path: string, line?: number): TabItem {
+  const target = line && Number.isFinite(line) && line > 0 ? Math.floor(line) : undefined;
+  return {
+    id: 'code:' + path,
+    kind: 'code',
+    title: path.split('/').pop() || path,
+    filePath: path,
+    ...(target ? { line: target } : {}),
+  };
 }
 
 export type LeafNode = { type: 'leaf'; id: string; tabs: TabItem[]; activeTabId: string | null };

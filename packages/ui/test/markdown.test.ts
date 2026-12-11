@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import { register } from 'node:module';
 import test from 'node:test';
-import { renderMarkdown } from '../src/markdown.ts';
+
+// markdown.ts imports the bundler-style extensionless './highlight'.
+register('./ts-extension-hooks.mjs', import.meta.url);
+const { parseFileLineAttr, renderMarkdown } = await import('../src/markdown.ts');
+const { normalizeHighlightLanguage } = await import('../src/highlight.ts');
 
 test('loose ordered list stays one list (blank lines between items)', () => {
   // The exact shape that rendered as "1. 1. 1." — every item became its own <ol>.
@@ -77,4 +82,94 @@ test('inline formatting and escaping inside items are preserved', () => {
     renderMarkdown('1. **bold** and `code` <script>\n\n2. second\n'),
     '<ol><li><strong>bold</strong> and <code>code</code> &lt;script&gt;</li><li>second</li></ol>',
   );
+});
+
+test('underscore emphasis renders _italic_ and __bold__', () => {
+  assert.equal(renderMarkdown('_italic_ word'), '<p><em>italic</em> word</p>');
+  assert.equal(renderMarkdown('__bold__ word'), '<p><strong>bold</strong> word</p>');
+  assert.equal(
+    renderMarkdown('a _em_ and __strong__ b'),
+    '<p>a <em>em</em> and <strong>strong</strong> b</p>',
+  );
+});
+
+test('underscore emphasis does not break snake_case identifiers', () => {
+  assert.equal(renderMarkdown('foo_bar_baz'), '<p>foo_bar_baz</p>');
+  assert.equal(renderMarkdown('call foo_bar_baz() now'), '<p>call foo_bar_baz() now</p>');
+  assert.equal(renderMarkdown('a__b__c'), '<p>a__b__c</p>');
+  assert.equal(
+    renderMarkdown('snake_case_name and _real_ emphasis'),
+    '<p>snake_case_name and <em>real</em> emphasis</p>',
+  );
+});
+
+test('escaped backticks render literally without opening a code span', () => {
+  assert.equal(renderMarkdown('a \\`not code\\` b'), '<p>a `not code` b</p>');
+  assert.equal(renderMarkdown('\\`x'), '<p>`x</p>');
+  assert.equal(renderMarkdown('real `code` span'), '<p>real <code>code</code> span</p>');
+});
+
+test('file citation code spans carry data-file-line', () => {
+  const html = renderMarkdown('see `src/a.ts:12` here');
+  assert.match(html, /class="md-file-ref" data-file-path="src\/a\.ts" data-file-line="12"/);
+});
+
+test('parseFileLineAttr parses positive lines only', () => {
+  assert.equal(parseFileLineAttr('12'), 12);
+  assert.equal(parseFileLineAttr('12x'), 12);
+  assert.equal(parseFileLineAttr(undefined), undefined);
+  assert.equal(parseFileLineAttr(null), undefined);
+  assert.equal(parseFileLineAttr(''), undefined);
+  assert.equal(parseFileLineAttr('0'), undefined);
+  assert.equal(parseFileLineAttr('-3'), undefined);
+  assert.equal(parseFileLineAttr('abc'), undefined);
+});
+
+test('normalizeHighlightLanguage maps common aliases', () => {
+  assert.equal(normalizeHighlightLanguage('ts'), 'ts');
+  assert.equal(normalizeHighlightLanguage('typescript'), 'ts');
+  assert.equal(normalizeHighlightLanguage('tsx'), 'ts');
+  assert.equal(normalizeHighlightLanguage('js'), 'ts');
+  assert.equal(normalizeHighlightLanguage('javascript'), 'ts');
+  assert.equal(normalizeHighlightLanguage('py'), 'python');
+  assert.equal(normalizeHighlightLanguage('python'), 'python');
+  assert.equal(normalizeHighlightLanguage('sh'), 'shell');
+  assert.equal(normalizeHighlightLanguage('bash'), 'shell');
+  assert.equal(normalizeHighlightLanguage('go'), 'go');
+  assert.equal(normalizeHighlightLanguage('golang'), 'go');
+  assert.equal(normalizeHighlightLanguage('fl'), 'flick');
+  assert.equal(normalizeHighlightLanguage('vue'), 'ts');
+  assert.equal(normalizeHighlightLanguage('TS'), 'ts');
+  assert.equal(normalizeHighlightLanguage(''), 'plain');
+  assert.equal(normalizeHighlightLanguage('brainfuck'), 'plain');
+});
+
+test('fenced code blocks get token spans, keep the copy button, and escape HTML', () => {
+  const html = renderMarkdown('```ts\nconst x = 1; // note\nconst s = "<b>";\n```\n');
+  assert.match(html, /<button type="button" class="md-copy" title="Копировать код">Копировать<\/button>/);
+  assert.match(html, /<span class="tok-kw">const<\/span>/);
+  assert.match(html, /<span class="tok-num">1<\/span>/);
+  assert.match(html, /<span class="tok-com">\/\/ note<\/span>/);
+  assert.match(html, /&lt;b&gt;/);
+  assert.equal(html.includes('<b>'), false);
+  assert.match(html, /data-lang="ts"/);
+});
+
+test('fenced code language aliases highlight with the canonical language', () => {
+  const py = renderMarkdown('```py\ndef f():\n    return 1\n```\n');
+  assert.match(py, /data-lang="python"/);
+  assert.match(py, /<span class="tok-kw">def<\/span>/);
+  const tsAlias = renderMarkdown('```typescript\nconst a = 2\n```\n');
+  assert.match(tsAlias, /data-lang="ts"/);
+  assert.match(tsAlias, /<span class="tok-kw">const<\/span>/);
+  const sh = renderMarkdown('```sh\nexport PATH=1\n```\n');
+  assert.match(sh, /data-lang="shell"/);
+  const vue = renderMarkdown('```vue\nconst a = 1\n```\n');
+  assert.match(vue, /data-lang="ts"/);
+});
+
+test('unknown fenced languages stay plain and escaped', () => {
+  const html = renderMarkdown('```brainfuck\n+++<script>\n```\n');
+  assert.match(html, /<pre><code>\+\+\+&lt;script&gt;<\/code><\/pre>/);
+  assert.equal(html.includes('tok-'), false);
 });

@@ -1,16 +1,21 @@
 <script setup lang="ts">
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import type { FileView } from './types';
-import { ROW_HEIGHT, formatBytes } from './diffReview';
+import { ROW_HEIGHT, formatBytes, scrollTopForLine } from './diffReview';
 import type { Token } from './highlight';
 import { CatButton } from './ui';
 
-const props = defineProps<{
-  path: string;
-  view: FileView | null;
-  loading: boolean;
-  error: string;
-}>();
+const props = withDefaults(
+  defineProps<{
+    path: string;
+    view: FileView | null;
+    loading: boolean;
+    error: string;
+    /** 1-based line to scroll to and highlight (file citation target). */
+    line?: number;
+  }>(),
+  { line: undefined },
+);
 
 const emit = defineEmits<{
   (e: 'open-diff', path: string): void;
@@ -89,15 +94,20 @@ function tokensFor(text: string): Token[] {
   return tokens;
 }
 
+function scrollToTargetLine() {
+  const top = scrollTopForLine(props.line, lines.value.length);
+  scrollTop.value = top;
+  const el = scrollEl.value;
+  if (el) el.scrollTop = top;
+}
+
 watch(
-  () => [props.view, props.path, props.loading],
+  () => [props.view, props.path, props.loading, props.line],
   async () => {
-    scrollTop.value = 0;
     tokenCache = new Map();
     await nextTick();
-    const el = scrollEl.value;
-    if (el) el.scrollTop = 0;
     attachScroll();
+    scrollToTargetLine();
     if (!highlighter.value) {
       const mod = await import('./highlight');
       highlighter.value = markRaw(mod.highlighter);
@@ -140,6 +150,7 @@ onBeforeUnmount(() => {
           v-for="n in range.end - range.start"
           :key="range.start + n"
           class="cv-row mono"
+          :class="{ 'cv-row-target': props.line === range.start + n }"
           :style="{ top: (range.start + n - 1) * ROW_HEIGHT + 'px' }"
         >
           <span class="cv-ln">{{ range.start + n }}</span>

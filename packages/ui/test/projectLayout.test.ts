@@ -1,6 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { codeTabItem } from '../src/layout.ts';
 import { nextLayoutSeq, parseWorkspaceLayout } from '../src/projectLayout.ts';
+
+test('codeTabItem carries an optional target line', () => {
+  assert.deepEqual(codeTabItem('src/App.vue', 42), {
+    id: 'code:src/App.vue',
+    kind: 'code',
+    title: 'App.vue',
+    filePath: 'src/App.vue',
+    line: 42,
+  });
+  assert.deepEqual(codeTabItem('src/App.vue'), {
+    id: 'code:src/App.vue',
+    kind: 'code',
+    title: 'App.vue',
+    filePath: 'src/App.vue',
+  });
+  assert.equal('line' in codeTabItem('src/App.vue', 0), false);
+  assert.equal('line' in codeTabItem('src/App.vue', -1), false);
+});
 
 test('nextLayoutSeq advances past the highest pane and split id in a restored tree', () => {
   const raw = JSON.stringify({
