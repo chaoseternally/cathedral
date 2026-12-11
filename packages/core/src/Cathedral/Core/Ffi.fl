@@ -6,6 +6,7 @@
 /// while Flick owns startup order, teardown and, in later stages, domain rules.
 module Cathedral.Core.Ffi exposing (..)
 
+import Crypto
 import DateTime
 import Host
 import Schema
@@ -14,29 +15,6 @@ import Http.Url as Url
 import Net
 import Cathedral.Contract as Contract
 import Cathedral.Core.Context as Context
-
-/// The global application home (`~/.cathedral`), created with owner-only
-/// permissions, and `~` expansion without a shell. Empty means the OS did not
-/// report a home directory.
-app_home : Unit ->{} String
-foreign effect app_home from "./ffi_misc.go" "ffiAppHome"
-
-user_home : Unit ->{} String
-foreign effect user_home from "./ffi_misc.go" "ffiUserHome"
-
-resolve_home_path : String ->{} String
-foreign effect resolve_home_path from "./ffi_misc.go" "ffiResolveHomePath"
-
-/// Percent-decodes a URL path (`%3A` → `:`); malformed escapes pass through
-/// unchanged. The transport applies it to the request path so route ids
-/// arrive decoded.
-percent_decode : String ->{} String
-foreign effect percent_decode from "./ffi_misc.go" "ffiPercentDecode"
-
-/// Warns when the old working-directory database still exists; it never moves
-/// or deletes it. Startup calls this only when `CATHEDRAL_DB` is unset.
-warn_legacy_db : Unit ->{} Unit
-foreign effect warn_legacy_db from "./ffi_misc.go" "ffiWarnLegacyDB"
 
 /// Open SQLite store: connection, WAL pragmas, one connection and the secret
 /// master key. The schema is Flick's (`Storage.Schema`).
@@ -85,11 +63,6 @@ foreign effect gzip_b64_encode from "./ffi_db.go" "ffiGzipB64Encode"
 
 gzip_b64_decode : String ->{} Result String String
 foreign effect gzip_b64_decode from "./ffi_db.go" "ffiGzipB64Decode"
-
-/// Report a startup failure on stderr and exit non-zero: a schema that did not
-/// migrate must never be served.
-fatal : String ->{} Unit
-foreign effect fatal from "./ffi_db.go" "ffiFatal"
 
 create_daemon : Store -> String -> String -> Bool ->{} Daemon
 foreign effect create_daemon from "./ffi_daemon.go" "ffiCreateDaemon"

@@ -11,6 +11,7 @@ module Cathedral.Core.Api.Plugins exposing (
   api_target,
 )
 
+import Host
 import Codec
 import Json
 import Schema
@@ -81,7 +82,7 @@ let with_record_status daemon project_id record =
 
 handle_collection :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Contract.HttpRequest ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let handle_collection daemon request =
   match request.method with
@@ -102,7 +103,7 @@ set_state :
   Ffi.Daemon ->
   String ->
   String ->
-  Bool ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Bool ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let set_state daemon project_id plugin_id enabled =
   match PluginCore.find_record daemon project_id plugin_id with
@@ -126,7 +127,7 @@ let set_state daemon project_id plugin_id enabled =
 handle_by_id :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let handle_by_id daemon request plugin_id =
   match request.method with
@@ -194,7 +195,7 @@ let asset_target segments =
 handle_asset :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  AssetTarget ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  AssetTarget ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let handle_asset daemon request target =
   if request.method != "GET" then
@@ -367,7 +368,7 @@ let rpc_response daemon project_id record params =
 handle_api :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  ApiTarget ->{Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  ApiTarget ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_api daemon request target =
   match resolve_project daemon request target with

@@ -5,6 +5,7 @@
 /// every rule below is pure Flick.
 module Cathedral.Core.Plugins exposing (..)
 
+import Host
 import Codec
 import FileSystem
 import Json
@@ -13,6 +14,7 @@ import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Fs as Fs
 import Cathedral.Core.Storage.Plugins as PluginStore
@@ -451,16 +453,18 @@ let ordered_roots workspace home =
       [{ root = "\{workspace}/.cathedral/plugins"; source = "project" }]
   List.concat [global, project]
 
-roots : Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async} List Root
+roots : Ffi.Daemon -> String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async} List Root
 let roots daemon project_id =
   let workspace =
     ProjectStore.workspace_root daemon project_id
     |> Result.to_option
     |> Option.with_default ""
-  ordered_roots workspace (Ffi.user_home ())
+  ordered_roots workspace (Paths.user_home ())
 
 discover_records :
-  Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path} List PluginRecord
+  Ffi.Daemon ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  List PluginRecord
 let discover_records daemon project_id =
   let states = PluginStore.list_states () |> Result.with_default []
   List.fold_effect
@@ -470,13 +474,15 @@ let discover_records daemon project_id =
   |> .records
 
 discover :
-  Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path} List Contract.PluginInfo
+  Ffi.Daemon ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  List Contract.PluginInfo
 let discover daemon project_id = List.map .info (discover_records daemon project_id)
 
 find_record :
   Ffi.Daemon ->
   String ->
-  String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option PluginRecord
 let find_record daemon project_id id =
   List.find (_.info.id == id) (discover_records daemon project_id)
@@ -484,7 +490,7 @@ let find_record daemon project_id id =
 find_plugin :
   Ffi.Daemon ->
   String ->
-  String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.PluginInfo
 let find_plugin daemon project_id id = Option.map .info (find_record daemon project_id id)
 

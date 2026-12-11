@@ -2,6 +2,7 @@
 /// validation happen here; the primitive persists and launches the run.
 module Cathedral.Core.Api.Subagents exposing (handle_collection, handle_task, handle_cancel)
 
+import Crypto
 import Host
 import Schema
 import Cathedral.Contract as Contract
@@ -35,7 +36,7 @@ let spawn_request_json =
 
 handle_collection :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, Host.Clock, Roles.RoleStore}
+  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, Host.Clock, Roles.RoleStore}
   Option Contract.HttpResponse
 let handle_collection daemon request =
   match request.method with
@@ -50,7 +51,7 @@ let handle_collection daemon request =
 
 spawn :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, Host.Clock, Roles.RoleStore}
+  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, Host.Clock, Roles.RoleStore}
   Option Contract.HttpResponse
 let spawn daemon request =
   match Http.decode_codec spawn_request_json request.body with
@@ -75,7 +76,7 @@ start :
   Ffi.Daemon ->
   String ->
   String ->
-  Subagents.RoleData ->{Db.Db, Host.Clock}
+  Subagents.RoleData ->{Crypto.Crypto, Db.Db, Host.Clock}
   Option Contract.HttpResponse
 let start daemon session_id prompt role =
   let info = Ffi.catalog_model_info daemon role.provider role.model

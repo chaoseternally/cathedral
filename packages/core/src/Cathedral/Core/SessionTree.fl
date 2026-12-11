@@ -52,10 +52,10 @@ type alias ClonedAttachments = {
 }
 
 clone_attachments :
-  (String ->{} String) ->
+  (String ->{r} String) ->
   String ->
   ClonedAttachments ->
-  List Ffi.AttachmentData ->{}
+  List Ffi.AttachmentData ->{r}
   ClonedAttachments
 let rec clone_attachments next_id forked_id acc attachments =
   match List.head attachments with
@@ -84,7 +84,7 @@ let rec clone_attachments next_id forked_id acc attachments =
       })
       (Option.with_default [] (List.tail attachments))
 
-clone_one : (String ->{} String) -> String -> CloneState -> Ffi.MessageData ->{} CloneState
+clone_one : (String ->{r} String) -> String -> CloneState -> Ffi.MessageData ->{r} CloneState
 let clone_one next_id forked_id state old =
   let new_id = next_id "msg"
   let parent =
@@ -126,9 +126,9 @@ let clone_one next_id forked_id state old =
 
 /// Clones a root..head chain: fresh ids, remapped parents, same content.
 clone_messages :
-  (String ->{} String) ->
+  (String ->{r} String) ->
   String ->
-  List Ffi.MessageData ->{}
+  List Ffi.MessageData ->{r}
   (List Ffi.MessageData, List (String, String), List (String, String))
 let clone_messages next_id forked_id chain =
   let state =

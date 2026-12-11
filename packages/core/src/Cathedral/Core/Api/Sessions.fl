@@ -2,6 +2,7 @@
 /// `session_id`; model validation is Router, branch/fork rules are SessionTree.
 module Cathedral.Core.Api.Sessions exposing (handle_collection, handle_by_id, handle_messages)
 
+import Crypto
 import Host
 import Schema
 import Path
@@ -96,7 +97,7 @@ let with_model session provider model =
 
 create_session :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Host.Clock, Db.Db, Db.SecretBox}
+  Contract.HttpRequest ->{Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox}
   Option Contract.HttpResponse
 let create_session daemon request =
   match Http.decode_codec create_request_json request.body with
@@ -162,7 +163,7 @@ let sessions_for daemon request =
 
 handle_collection :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Host.Clock, Db.Db, Db.SecretBox, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_collection daemon request =
   match request.method with
@@ -301,7 +302,7 @@ let patch_session daemon request session_id =
     | Ok session -> apply_patches daemon session_id patch session
 
 <remove_session :
-  Ffi.Daemon -> String ->{Db.Db, Path.Path, FileSystem.FileSystem, Async} Option Contract.HttpResponse
+  Ffi.Daemon -> String ->{Db.Db, Path.Path, FileSystem.FileSystem, Host.Environment, Async} Option Contract.HttpResponse
 let remove_session daemon session_id =
   let _ = Ffi.cancel_subagents daemon session_id
   let _ = Ffi.cancel_turn daemon session_id true false
@@ -310,7 +311,7 @@ let remove_session daemon session_id =
   match SessionStore.delete_session session_id with
   | Err message -> session_error message
   | Ok _ ->
-    let home = Ffi.app_home ()
+    let home = Paths.app_home ()
     let _ =
       if home == "" then
         Ok ()
@@ -321,7 +322,7 @@ let remove_session daemon session_id =
 handle_by_id :
 <  Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  String ->{Db.Db, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
   Option Contract.HttpResponse
 let handle_by_id daemon request session_id =
   match request.method with
@@ -355,7 +356,7 @@ let messages_body daemon request session =
 handle_messages :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient}
+  String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
 let handle_messages daemon request session_id =
   match request.method with

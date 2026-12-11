@@ -1,6 +1,8 @@
 module HttpTest
 
+import Crypto
 import Schema
+import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Test exposing (expect, to)
 
@@ -71,6 +73,27 @@ suite "Cathedral.Core.Http" {
   test "decodes a float field and ignores unknown keys" {
     let fields = Http.pairs ["foo", "1", "autocompact_ratio", "0.65"]
     expect (Http.json_field Schema.number "autocompact_ratio" fields) |> to.equal (Some 0.65)
+  }
+
+  test "percent_decode decodes escapes and keeps malformed ones and plus" {
+    expect (Http.percent_decode "proj%3Ablock-env") |> to.equal "proj:block-env"
+    expect (Http.percent_decode "a+b") |> to.equal "a+b"
+    expect (Http.percent_decode "%zz") |> to.equal "%zz"
+    expect (Http.percent_decode "%2") |> to.equal "%2"
+    expect (Http.percent_decode "%") |> to.equal "%"
+    expect (Http.percent_decode "%C3%A9") |> to.equal "é"
+    expect (Http.percent_decode "%FF") |> to.equal "%FF"
+    expect (Http.percent_decode "%25") |> to.equal "%"
+    expect (Http.percent_decode "%2f") |> to.equal "/"
+    expect (Http.percent_decode "plain") |> to.equal "plain"
+    expect (Http.percent_decode "") |> to.equal ""
+  }
+
+  test "new_id draws a prefixed version 7 uuid" {
+    let id = provide Crypto.system { Ffi.new_id "ses" }
+    expect (String.starts_with "ses_" id) |> to.be_true
+    expect (String.length id) |> to.equal 40
+    expect (String.slice 18 19 id) |> to.equal "7"
   }
 
   test "a missing field is None, not an error" {

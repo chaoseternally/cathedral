@@ -7,9 +7,8 @@ import (
 	"crypto/cipher"
 	"database/sql"
 	"encoding/base64"
-	"fmt"
 	"flick.app/flickrt"
-	"os"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -243,12 +242,4 @@ func ffiGzipB64Decode(_ *flickrt.Fiber, textVal flickrt.Value) flickrt.Value {
 		return flickrt.Err("invalid gzip stream")
 	}
 	return flickrt.Ok(out.String())
-}
-
-// ffiFatal ends startup before the daemon listens. A schema failure must not
-// leave a half-migrated database in service; this mirrors the old Go exit.
-func ffiFatal(_ *flickrt.Fiber, messageVal flickrt.Value) flickrt.Value {
-	fmt.Fprintln(os.Stderr, flickrt.AsString(messageVal))
-	os.Exit(1)
-	return flickrt.Unit
 }

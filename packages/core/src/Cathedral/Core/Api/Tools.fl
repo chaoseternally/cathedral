@@ -3,6 +3,7 @@
 /// file/net tools in Flick, `shell`/`subagent_*` through the Go primitive.
 module Cathedral.Core.Api.Tools exposing (handle)
 
+import Crypto
 import Host
 import Schema
 import Path
@@ -71,7 +72,7 @@ let args_json args =
   JsonObject.object_of_pairs (List.map (fun (key, value) -> (key, JsonObject.quote value)) args)
 
 execute :
-  ToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  ToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
   Option Contract.HttpResponse
 let execute call =
   let result =
@@ -150,7 +151,7 @@ let use_hook_args raw args =
 
 dispatch_call :
   ToolCall ->
-  Contract.EffectKind ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  Contract.EffectKind ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment}
   Option Contract.HttpResponse
 let dispatch_call call effect =
   let request : PluginPolicy.Request = {
@@ -180,7 +181,7 @@ type alias ToolRequest = {
 }
 
 handle_call :
-  ToolRequest ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  ToolRequest ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
   Option Contract.HttpResponse
 let handle_call request =
   let effect_name = Policy.effect_name request.effect
@@ -221,7 +222,7 @@ let handle_call request =
 dispatch_rule :
   ToolCall ->
   Policy.Decision ->
-  Option String ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  Option String ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
   Option Contract.HttpResponse
 let dispatch_rule call decision reason =
   match decision with
@@ -245,7 +246,7 @@ let dispatch_rule call decision reason =
 
 handle :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  Contract.HttpRequest ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
   Option Contract.HttpResponse
 let handle daemon request =
   match request.method with

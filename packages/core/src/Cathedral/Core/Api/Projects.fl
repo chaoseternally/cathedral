@@ -7,6 +7,7 @@ module Cathedral.Core.Api.Projects exposing (
   handle_layout,
 )
 
+import Crypto
 import FileSystem
 import Path
 import Schema
@@ -57,7 +58,7 @@ let handle _daemon request =
 
 handle_open :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let handle_open _daemon request =
   match request.method with

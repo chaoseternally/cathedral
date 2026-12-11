@@ -108,6 +108,6 @@ live : Ffi.Store -> Ffi.Daemon -> Layer none none AppLive
 let live store daemon =
   Layer.merge
     (Layer.merge
-<      (Layer.merge (Layer.merge Host.clock Path.layer) FileSystem.node)
+     (Layer.merge (Layer.merge Host.clock Path.layer) FileSystem.node)
       (Layer.merge (Layer.merge Crypto.system Host.process) FetchClient.layer))
     (layer store daemon)

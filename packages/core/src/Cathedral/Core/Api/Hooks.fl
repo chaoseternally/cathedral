@@ -2,6 +2,7 @@
 /// Validation, ids and defaults live in Cathedral.Core.Hooks.
 module Cathedral.Core.Api.Hooks exposing (handle, handle_logs, handle_by_id)
 
+import Crypto
 import FileSystem
 import Schema
 import Path
@@ -47,7 +48,7 @@ let hook_rule_request_json =
       priority = optional_field "priority" Int.json
     })
 
-rule_of : HookRuleRequest ->{} Result String Contract.HookRule
+rule_of : HookRuleRequest ->{Crypto.Crypto} Result String Contract.HookRule
 let rule_of request =
   let raw_id = String.trim (Option.with_default "" request.id)
   Hooks.validate_rule
@@ -73,7 +74,7 @@ let list_all _daemon workspace =
 
 handle :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{Crypto.Crypto, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle daemon request =
   match request.method with
@@ -85,7 +86,7 @@ let handle daemon request =
   | "POST" -> create daemon request
   | _ -> Http.method_not_allowed
 
-create : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
+create : Ffi.Daemon -> Contract.HttpRequest ->{Crypto.Crypto, Db.Db} Option Contract.HttpResponse
 let create _daemon request =
   match Http.decode_codec hook_rule_request_json request.body with
   | None -> Http.error_response 400 "invalid json"

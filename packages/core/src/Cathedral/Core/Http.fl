@@ -185,6 +185,44 @@ let method_not_allowed =
 byte_length : String -> Int
 let byte_length text = Bytes.length (Bytes.encode_utf8 text)
 
+/// The value of one hexadecimal byte, or `None` outside `0-9`, `a-f`, `A-F`.
+hex_byte : Int -> Option Int
+let hex_byte byte =
+  if byte >= 48 && byte <= 57 then
+    Some (byte - 48)
+  else if byte >= 65 && byte <= 70 then
+    Some (byte - 55)
+  else if byte >= 97 && byte <= 102 then
+    Some (byte - 87)
+  else
+    None
+
+/// Percent-decodes the UTF-8 bytes of one URL path segment: a valid `%XX`
+/// escape becomes its byte, a malformed escape and a bare `+` keep their
+/// literal bytes (`+` is data in a path, not a space). When the decoded
+/// bytes are not valid UTF-8 the segment is returned unchanged, as the old
+/// boundary returned the raw segment on any decode failure.
+percent_bytes : List Int -> List Int
+let rec percent_bytes bytes =
+  match bytes with
+  | [] -> []
+  | [byte, ...tail] ->
+    if byte == 37 then
+      match tail with
+      | [hi, lo, ...rest] ->
+        match (hex_byte hi, hex_byte lo) with
+        | (Some high, Some low) -> List.append [high * 16 + low] (percent_bytes rest)
+        | _ -> List.append [byte] (percent_bytes tail)
+      | _ -> List.append [byte] (percent_bytes tail)
+    else
+      List.append [byte] (percent_bytes tail)
+
+percent_decode : String -> String
+let percent_decode raw =
+  match Bytes.from_list (percent_bytes (Bytes.from_string raw)) with
+  | Ok bytes -> Option.with_default raw (Bytes.decode_utf8 bytes)
+  | Err _ -> raw
+
 raw_field : String -> List (String, String) -> Option String
 let raw_field = param
 

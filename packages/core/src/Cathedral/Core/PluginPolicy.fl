@@ -16,6 +16,7 @@ module Cathedral.Core.PluginPolicy exposing (
   with_decision,
 )
 
+import Host
 import FileSystem
 import Path
 import Cathedral.Contract as Contract
@@ -161,10 +162,16 @@ let decide_verdict_with_records daemon project_id records request =
   provide layer { evaluate_verdict request wraps override }
 
 decide_verdict :
-  Ffi.Daemon -> String -> Request ->{Db.Db, FileSystem.FileSystem, Async, Path.Path} Verdict
+  Ffi.Daemon ->
+  String ->
+  Request ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Verdict
 let decide_verdict daemon project_id request =
   decide_verdict_with_records daemon project_id (Plugins.discover_records daemon project_id) request
 
 decide :
-  Ffi.Daemon -> String -> Request ->{Db.Db, FileSystem.FileSystem, Async, Path.Path} Policy.Decision
+  Ffi.Daemon ->
+  String ->
+  Request ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Policy.Decision
 let decide daemon project_id request = (decide_verdict daemon project_id request).decision

@@ -2,6 +2,7 @@
 /// runs one command per rule through Go and journals every attempt.
 module Cathedral.Core.HooksRuntime exposing (..)
 
+import Crypto
 import FileSystem
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -35,7 +36,7 @@ let session_workspace daemon session_id =
     | Ok root -> root
     | Err _ -> fallback
 
-log_of_run : Hooks.HookRun ->{Host.Clock} Contract.HookExecutionLog
+log_of_run : Hooks.HookRun ->{Crypto.Crypto, Host.Clock} Contract.HookExecutionLog
 let log_of_run run = {
   id = Ffi.new_id "hlog"
   hook_id = run.hook_id
@@ -52,7 +53,7 @@ let log_of_run run = {
 /// Loads global and project rules, runs the chain and journals every attempt.
 evaluate :
   Ffi.Daemon ->
-  Hooks.ChainInput ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
+  Hooks.ChainInput ->{Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
   Hooks.ChainResult
 let evaluate daemon input =
   let workspace =
@@ -81,7 +82,7 @@ run_event :
   String ->
   String ->
   String ->
-  String ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
+  String ->{Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
   Hooks.ChainResult
 let run_event daemon event tool session_id payload =
   evaluate

@@ -4,6 +4,8 @@
 /// another session is a 404.
 module Cathedral.Core.Api.Attachments exposing (handle_collection, handle_item)
 
+import FileSystem
+import Crypto
 import Codec
 import FileSystem
 import Host
@@ -14,6 +16,7 @@ import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Storage.Attachments as AttachmentStore
 import Cathedral.Core.Storage.Db as Db
 
@@ -175,7 +178,7 @@ let persist input =
 upload_with_home :
   String ->
   String ->
-  UploadFields ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async}
+  UploadFields ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async, Crypto.Crypto}
   Option Contract.HttpResponse
 let upload_with_home home session_id fields =
   let attachment_id = Ffi.new_id "att"
@@ -232,7 +235,7 @@ let upload_with_home home session_id fields =
 upload :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async}
+  String ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async, Crypto.Crypto, Host.Environment}
   Option Contract.HttpResponse
 let upload _daemon request session_id =
   match SessionStore.get_session session_id with
@@ -241,7 +244,7 @@ let upload _daemon request session_id =
     match decode_upload request.body with
     | Err message -> Http.error_response 400 message
     | Ok fields ->
-      let home = Ffi.app_home ()
+      let home = Paths.app_home ()
       if home == "" then
         Http.error_response 500 "cannot resolve the Cathedral home"
       else
@@ -250,7 +253,7 @@ let upload _daemon request session_id =
 handle_collection :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async}
+  String ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async, Crypto.Crypto, Host.Environment}
   Option Contract.HttpResponse
 let handle_collection daemon request session_id =
   match request.method with

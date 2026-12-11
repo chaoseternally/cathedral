@@ -17,7 +17,7 @@ type alias SkillsBody = { skills : List Contract.SkillSummary }
 
 handle_collection :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Contract.HttpRequest ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let handle_collection daemon _ =
   Http.json_response 200 SkillsBody.schema ({ skills = Skills.discover daemon })
@@ -30,7 +30,7 @@ let routable_name name = Skills.valid_name name && (String.contains "%" name |> 
 handle_by_name :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let handle_by_name daemon _request name =
   let requested = String.trim name

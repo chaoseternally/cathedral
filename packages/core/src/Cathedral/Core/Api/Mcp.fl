@@ -6,6 +6,7 @@ import Duration
 import Effect
 import Host
 import PlatformError
+import Crypto
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -38,7 +39,7 @@ let mcp_request_json =
       url = optional_field "url" String.json
     })
 
-handle : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
+handle : Ffi.Daemon -> Contract.HttpRequest ->{Crypto.Crypto, Db.Db} Option Contract.HttpResponse
 let handle daemon request =
   match request.method with
   | "GET" ->
@@ -48,7 +49,7 @@ let handle daemon request =
   | "POST" -> create daemon request
   | _ -> Http.method_not_allowed
 
-create : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
+create : Ffi.Daemon -> Contract.HttpRequest ->{Crypto.Crypto, Db.Db} Option Contract.HttpResponse
 let create _daemon request =
   match Http.decode_codec mcp_request_json request.body with
   | None -> Http.error_response 400 "invalid json"

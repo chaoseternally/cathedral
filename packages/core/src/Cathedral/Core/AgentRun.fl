@@ -15,6 +15,7 @@ module Cathedral.Core.AgentRun exposing (
   thinking_for,
 )
 
+import Crypto
 import Host
 import Schema
 import Path
@@ -205,7 +206,7 @@ let tool_record run status output duration_ms = {
 
 execute_tool :
   ToolRun ->
-  String ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  String ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment}
   ToolExec
 let execute_tool run effect_name =
   match run.plugin with
@@ -241,7 +242,7 @@ let execute_tool run effect_name =
     ({ ok = raw.ok; output = raw.output; message = raw.message; duration_ms = raw.duration_ms })
 
 execute_hooked :
-  ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
   Ffi.ToolCallData
 let execute_hooked run =
   let effect_name = Policy.effect_name run.effect
@@ -308,7 +309,7 @@ let deny_hooked run output =
   tool_record run Contract.ToolError output 0
 
 approve_hooked :
-  ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
   Ffi.ToolCallData
 let approve_hooked run =
   let approval : Policy.ApprovalRequest = {
@@ -322,7 +323,7 @@ let approve_hooked run =
   | Err (Policy.PermissionDenied message) -> deny_hooked run message
 
 dispatch_tool :
-  ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment}
   Ffi.ToolCallData
 let dispatch_tool run =
   let request : PluginPolicy.Request = {
@@ -367,7 +368,7 @@ run_one :
   String ->
   String ->
   String ->
-  List (String, String) ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  List (String, String) ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
   Ffi.ToolCallData
 let run_one input call_id tool arguments args =
   let arguments_json = if String.trim arguments == "" then "{}" else arguments
@@ -412,7 +413,7 @@ let run_one input call_id tool arguments args =
     }
 
 run_known :
-  ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
   Ffi.ToolCallData
 let run_known run =
   let effect_name = Policy.effect_name run.effect
@@ -477,7 +478,7 @@ type alias CallsState = { logs : List Ffi.ToolCallData; cancelled : Bool }
 
 run_call :
   RunInput ->
-  Ffi.LlmToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  Ffi.LlmToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment}
   Option Ffi.ToolCallData
 let run_call input call =
   if Ffi.turn_cancelled input.daemon input.session_id then
@@ -514,7 +515,7 @@ run_calls_from :
   RunInput ->
   Acc ->
   List Ffi.ToolCallData ->
-  List Ffi.LlmToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  List Ffi.LlmToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment}
   CallsState
 let rec run_calls_from input acc logs calls =
   match List.head calls with
@@ -533,11 +534,12 @@ let rec run_calls_from input acc logs calls =
 run_calls :
   RunInput ->
   Acc ->
-  List Ffi.LlmToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  List Ffi.LlmToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment}
   CallsState
 let run_calls input acc calls = run_calls_from input acc [] calls
 
-step_message : RunInput -> Ffi.LlmStepResult -> List Ffi.ToolCallData ->{} Ffi.MessageData
+step_message :
+  RunInput -> Ffi.LlmStepResult -> List Ffi.ToolCallData ->{Crypto.Crypto} Ffi.MessageData
 let step_message input step logs =
   ({
     id = Ffi.new_id "step"
@@ -568,7 +570,7 @@ type alias ContextPass = {
 
 context_pass :
   RunInput ->
-  LoopState ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
+  LoopState ->{Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
   ContextPass
 let context_pass input state =
   let payload : ContextPayload = {
@@ -600,7 +602,7 @@ loop_step :
   RunInput ->
   List Contract.PluginToolDef ->
   Int ->
-  LoopState ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  LoopState ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
   AgentLoop.LoopStep LoopState TurnOutcome
 let loop_step input tools step_index state =
   let with_tools = input.max_steps <= 0 || step_index < input.max_steps
@@ -657,7 +659,7 @@ let loop_step input tools step_index state =
           })
 
 run :
-  RunInput ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  RunInput ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
   TurnRun
 let run input =
   let initial = {
@@ -680,7 +682,7 @@ let run input =
 /// Resolved built-in + plugin tools for a session's project, sorted by name.
 available_tools :
   Ffi.Daemon ->
-  String ->{Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  String ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   List Contract.PluginToolDef
 let available_tools daemon session_id =
   PluginTools.list daemon (PluginRuntime.session_project daemon session_id)

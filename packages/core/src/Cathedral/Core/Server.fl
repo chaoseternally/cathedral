@@ -45,11 +45,11 @@ import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Db as Db
 
 /// Percent-decodes each path segment (see `handle_http`).
-decode_segments : List String ->{} List String
+decode_segments : List String -> List String
 let rec decode_segments parts =
   match parts with
   | [] -> []
-  | [head, ...tail] -> List.append [Ffi.percent_decode head] (decode_segments tail)
+  | [head, ...tail] -> List.append [Http.percent_decode head] (decode_segments tail)
 
 handle_http :
   Ffi.Daemon ->

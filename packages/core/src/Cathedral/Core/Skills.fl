@@ -14,11 +14,13 @@ module Cathedral.Core.Skills exposing (
   valid_name,
 )
 
+import Host
 import Bytes
 import FileSystem
 import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Fs as Fs
 import Cathedral.Core.Storage.Projects as ProjectStore
@@ -92,13 +94,13 @@ let roots_for home workspace =
       [{ source = Contract.Project; path = "\{workspace}/.cathedral/skills" }]
   List.concat [global, agents, project]
 
-roots : Ffi.Daemon ->{Db.Db, FileSystem.FileSystem, Async} List SkillRoot
+roots : Ffi.Daemon ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async} List SkillRoot
 let roots daemon =
   let workspace =
     ProjectStore.workspace_root daemon ""
     |> Result.to_option
     |> Option.with_default ""
-  roots_for (Ffi.user_home ()) workspace
+  roots_for (Paths.user_home ()) workspace
 
 type alias Found = { skills : List SkillData; seen : List String }
 
@@ -147,7 +149,8 @@ let scan_root found root =
       found
       entries
 
-discover : Ffi.Daemon ->{Db.Db, FileSystem.FileSystem, Async, Path.Path} List SkillData
+discover :
+  Ffi.Daemon ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path} List SkillData
 let discover daemon =
   List.fold_effect scan_root ({ skills = []; seen = [] }) (roots daemon) |> .skills
 
@@ -214,7 +217,7 @@ let rec snapshot_all skills acc =
 /// Resolves the names of one turn into snapshots, deduplicated in request order.
 resolve :
   Ffi.Daemon ->
-  List String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  List String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String (List Contract.SkillSnapshot)
 let resolve daemon names =
   match resolve_names (discover daemon) names with

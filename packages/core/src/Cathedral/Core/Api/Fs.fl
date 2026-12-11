@@ -2,6 +2,7 @@
 /// (`Cathedral.Core.Storage.Fs`).
 module Cathedral.Core.Api.Fs exposing (handle)
 
+import Host
 import FileSystem
 import Path
 import Cathedral.Contract as Contract
@@ -11,7 +12,7 @@ import Cathedral.Core.Storage.Fs as Fs
 
 handle :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{FileSystem.FileSystem, Async, Path.Path}
+  Contract.HttpRequest ->{Host.Environment, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let handle _daemon request =
   match request.method with

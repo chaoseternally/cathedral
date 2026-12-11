@@ -5,6 +5,7 @@
 /// SPA for every other path.
 module Cathedral.Core.HttpTransport exposing (handler)
 
+import Crypto
 import Codec
 import Crypto
 import Host

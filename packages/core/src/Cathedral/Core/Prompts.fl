@@ -3,10 +3,12 @@
 /// one-pass `$1` / `$@` expansion are pure Flick.
 module Cathedral.Core.Prompts exposing (..)
 
+import Host
 import FileSystem
 import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Plugins as Plugins
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Fs as Fs
@@ -135,7 +137,10 @@ let scan_root found root =
       found
       entries
 
-plugin_roots : Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path} List Root
+plugin_roots :
+  Ffi.Daemon ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  List Root
 let plugin_roots daemon project_id =
   Plugins.discover_records daemon project_id
   |> List.filter_map (fun record ->
@@ -161,17 +166,20 @@ let ordered_roots workspace home =
       [{ root = "\{workspace}/.cathedral/prompts"; source = "project" }]
   List.concat [global, project]
 
-roots : Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path} List Root
+roots :
+  Ffi.Daemon ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  List Root
 let roots daemon project_id =
   let workspace =
     ProjectStore.workspace_root daemon project_id
     |> Result.to_option
     |> Option.with_default ""
-  List.concat [ordered_roots workspace (Ffi.user_home ()), plugin_roots daemon project_id]
+  List.concat [ordered_roots workspace (Paths.user_home ()), plugin_roots daemon project_id]
 
 discover :
   Ffi.Daemon ->
-  String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   List Contract.PromptTemplate
 let discover daemon project_id =
   List.fold_effect scan_root ({ prompts = []; seen = [] }) (roots daemon project_id)
@@ -180,7 +188,7 @@ let discover daemon project_id =
 find :
   Ffi.Daemon ->
   String ->
-  String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.PromptTemplate
 let find daemon project_id name = List.find (_.name == name) (discover daemon project_id)
 

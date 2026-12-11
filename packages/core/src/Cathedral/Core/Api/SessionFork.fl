@@ -3,6 +3,7 @@
 module Cathedral.Core.Api.SessionFork exposing (handle)
 
 import FileSystem
+import Crypto
 import Host
 import Schema
 import Path
@@ -15,6 +16,7 @@ import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Storage.Attachments as AttachmentStore
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Paths as Paths
 import Cathedral.Core.SessionTree as SessionTree
 
 type alias ForkBody = {
@@ -43,7 +45,7 @@ fork_compaction :
   List Ffi.MessageData ->
   List Ffi.CompactionData ->
   List (String, String) ->
-  String ->{}
+  String ->{Crypto.Crypto}
   Option Ffi.CompactionData
 let fork_compaction forked chain compactions ids now =
   let pick =
@@ -163,13 +165,13 @@ persist_fork :
   Ffi.Daemon ->
   Ffi.SessionData ->
   String ->
-  List Ffi.MessageData ->{Path.Path, Host.Clock, Db.Db, FileSystem.FileSystem, Async}
+  List Ffi.MessageData ->{Path.Path, Host.Clock, Db.Db, FileSystem.FileSystem, Async, Crypto.Crypto, Host.Environment}
   Option Contract.HttpResponse
 let persist_fork _daemon session session_id chain =
   let forked_id = Ffi.new_id "ses"
   let now = Ffi.now_rfc3339 ()
   let (cloned, ids, attachment_pairs) = SessionTree.clone_messages Ffi.new_id forked_id chain
-  let home = Ffi.app_home ()
+  let home = Paths.app_home ()
   let copy =
     if List.is_empty attachment_pairs then
       Ok []
@@ -218,7 +220,7 @@ create_fork :
   Ffi.Daemon ->
   String ->
   Ffi.SessionData ->
-  String ->{Path.Path, Host.Clock, Db.Db, FileSystem.FileSystem, Async}
+  String ->{Path.Path, Host.Clock, Db.Db, FileSystem.FileSystem, Async, Crypto.Crypto, Host.Environment}
   Option Contract.HttpResponse
 let create_fork daemon session_id session message_id =
   match MessageStore.session_messages session_id with
@@ -234,7 +236,7 @@ let create_fork daemon session_id session message_id =
 handle :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Path.Path, Host.Clock, Db.Db, FileSystem.FileSystem, Async}
+  String ->{Path.Path, Host.Clock, Db.Db, FileSystem.FileSystem, Async, Crypto.Crypto, Host.Environment}
   Option Contract.HttpResponse
 let handle daemon request session_id =
   match request.method with

@@ -1,8 +1,18 @@
-/// Path cleaning on top of the std `Path` service: `filepath.Clean`
-/// semantics for workspace-relative and absolute POSIX paths.
-module Cathedral.Core.Paths exposing (clean)
+/// Path cleaning and home resolution on the std services: `filepath.Clean`
+/// semantics for workspace-relative and absolute POSIX paths, plus the
+/// `~/` expansion and the global application home (`~/.cathedral`, created
+/// owner-only) over `Host.Environment`, `Path` and `FileSystem`.
+module Cathedral.Core.Paths exposing (
+  app_home,
+  clean,
+  resolve_home_path,
+  user_home,
+)
 
+import FileSystem
+import Host
 import Path
+import PlatformError
 
 without_trailing_slash : String -> String
 let rec without_trailing_slash path =
@@ -18,3 +28,48 @@ clean : String ->{Path.Path} String
 let clean path =
   let normalized = without_trailing_slash (Path.normalize path)
   if normalized == "" then "." else normalized
+
+/// The OS home directory from the `HOME` environment variable. Empty means
+/// the variable is unset or blank, as the old `os.UserHomeDir` boundary
+/// reported it.
+user_home : Unit ->{Host.Environment} String
+let user_home () =
+  let home = Option.with_default "" (Host.Environment.env "HOME")
+  if String.trim home == "" then "" else home
+
+/// Expands a leading `~` or `~/` against the home directory and cleans the
+/// result; any other path is only cleaned. It deliberately does not touch
+/// relative paths or any other shell syntax. When no home is known the `~`
+/// form is cleaned as written, as the old boundary did.
+resolve_home_path : String ->{Host.Environment, Path.Path} String
+let resolve_home_path raw =
+  let path = String.trim raw
+  if path == "" then
+    ""
+  else if path == "~" then
+    let home = user_home ()
+    if home == "" then clean path else clean home
+  else if String.starts_with "~/" path then
+    let home = user_home ()
+    if home == "" then
+      clean path
+    else
+      clean (Path.join [home, String.slice 2 (String.length path) path])
+  else
+    clean path
+
+/// The global application home (`~/.cathedral`), created with owner-only
+/// permissions (0700, recursive). Empty when no home is known or the
+/// directory cannot be created, as the old boundary reported it.
+app_home : Unit ->{Host.Environment, Path.Path, FileSystem.FileSystem, Async} String
+let app_home () =
+  let home = user_home ()
+  if home == "" then
+    ""
+  else
+    let root = Path.join [home, ".cathedral"]
+    try
+      let _ = FileSystem.make_directory { mode = Some 448; recursive = true } root
+      root
+    with
+    | PlatformError.PlatformError _ -> ""

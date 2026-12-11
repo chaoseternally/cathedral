@@ -2,6 +2,7 @@
 /// compaction, the agent loop and persistence are Flick; Go provides transport.
 module Cathedral.Core.Api.SessionTurn exposing (handle)
 
+import Crypto
 import Codec
 import Host
 import Schema
@@ -246,7 +247,7 @@ type CompactDecision = CompactBlocked | CompactAllowed String
 
 compact_hook :
   PrepInput ->
-  Bool ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
+  Bool ->{Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
   CompactDecision
 let compact_hook input auto =
   let payload : Hooks.CompactPayload = {
@@ -300,7 +301,10 @@ let compact_request input auto custom =
     }
 
 run_compaction :
-  PrepInput -> Bool -> String ->{Path.Path, Db.Db, FileSystem.FileSystem, Async} Result String Unit
+  PrepInput ->
+  Bool ->
+  String ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  Result String Unit
 let run_compaction input auto custom =
   match compact_request input auto custom with
   | Err message -> Err message
@@ -310,7 +314,7 @@ let run_compaction input auto custom =
 
 compact_auto :
   PrepInput ->
-  Context.ContextSnapshot ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
+  Context.ContextSnapshot ->{Host.Environment, Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
   Prep
 let compact_auto input snapshot =
   let enabled =
@@ -335,7 +339,7 @@ let compact_auto input snapshot =
 
 after_over_compaction :
   PrepInput ->
-  Context.ContextSnapshot ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
+  Context.ContextSnapshot ->{Host.Environment, Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
   Prep
 let after_over_compaction input _snapshot =
   if Ffi.turn_cancelled input.daemon input.session_id then
@@ -355,7 +359,7 @@ let after_over_compaction input _snapshot =
 
 compact_over :
   PrepInput ->
-  Context.ContextSnapshot ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
+  Context.ContextSnapshot ->{Host.Environment, Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
   Prep
 let compact_over input snapshot =
   if Contract.is_acp_provider input.provider || (over_limit snapshot == false) then
@@ -379,7 +383,8 @@ let compact_over input snapshot =
       | Ok _ -> after_over_compaction input snapshot
 
 prepare :
-  PrepInput ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async} Prep
+  PrepInput ->{Host.Environment, Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
+  Prep
 let prepare input =
   match snapshot_of input input.content with
   | Err message -> Failed message
@@ -415,7 +420,7 @@ finish_slash :
   String ->
   Ffi.MessageData ->
   List Ffi.MessageData ->
-  String ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  String ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment}
   Option Contract.HttpResponse
 let finish_slash env assistant_id user history content =
   let parsed = AgentRun.slash content |> Option.with_default ({ tool = ""; args = [] })
@@ -456,7 +461,7 @@ emit_turn_end :
   TurnEnv ->
   String ->
   Bool ->
-  AgentRun.Acc ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
+  AgentRun.Acc ->{Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
   Unit
 let emit_turn_end env content cancelled acc =
   let _ =
@@ -531,7 +536,7 @@ finish_turn :
   TurnEnv ->
   String ->
   Ffi.MessageData ->
-  AgentRun.TurnRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
+  AgentRun.TurnRun ->{Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let finish_turn env assistant_id user run =
   let steered = Ffi.turn_steered env.daemon assistant_id
@@ -593,7 +598,7 @@ let to_llm_call call = { id = call.id; name = call.name; arguments = call.argume
 plugin_loop :
   RunInput ->
   List Ffi.MessageData ->
-  String ->{Path.Path, Db.Db, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  String ->{Path.Path, Db.Db, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
   AgentRun.TurnRun
 let plugin_loop input history system_prompt =
   let daemon = input.env.daemon
@@ -658,7 +663,7 @@ let plugin_loop input history system_prompt =
       ({ outcome = AgentRun.Completed acc })
 
 run_turn :
-  RunInput ->{Path.Path, Db.Db, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  RunInput ->{Path.Path, Db.Db, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
   Option Contract.HttpResponse
 let run_turn input =
   match AgentRun.slash input.content with
@@ -785,7 +790,7 @@ launch_turn :
   StartInput ->
   Ffi.MessageData ->
   List Ffi.MessageData ->
-  String ->{Path.Path, Db.Db, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  String ->{Path.Path, Db.Db, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
   Option Contract.HttpResponse
 let launch_turn input stored history assistant_id =
   let run_input = {
@@ -822,7 +827,7 @@ let launch_turn input stored history assistant_id =
     final_turn_response input.env stored assistant_id
 
 insert_and_run :
-  StartInput ->{Path.Path, Db.Db, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  StartInput ->{Path.Path, Db.Db, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
   Option Contract.HttpResponse
 let insert_and_run input =
   let user =
@@ -893,7 +898,7 @@ continue_start :
   Ffi.Daemon ->
   Ffi.SessionData ->
   Ffi.ModelInfo ->
-  StartPayload ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  StartPayload ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
   Option Contract.HttpResponse
 let continue_start daemon session info payload =
   let env =
@@ -950,7 +955,7 @@ start :
   Ffi.Daemon ->
   Ffi.SessionData ->
   Ffi.ModelInfo ->
-  StartRef ->{Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  StartRef ->{Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
   Option Contract.HttpResponse
 let start daemon session info ref =
   let system_prompt =
@@ -996,7 +1001,7 @@ start_loaded :
   Ffi.Daemon ->
   String ->
   StartRef ->
-  List Contract.ContextRefInput ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient}
+  List Contract.ContextRefInput ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
 let start_loaded daemon session_id ref inputs =
   let _ = Ffi.cancel_turn daemon session_id true true
@@ -1026,7 +1031,7 @@ let start_loaded daemon session_id ref inputs =
 send_turn :
   Ffi.Daemon ->
   String ->
-  TurnRequest ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient}
+  TurnRequest ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
 let send_turn daemon session_id body =
   let content = Option.with_default "" body.content
@@ -1061,7 +1066,7 @@ let send_turn daemon session_id body =
 handle :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient}
+  String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
 let handle daemon request session_id =
   match request.method with
@@ -1081,7 +1086,7 @@ let handle daemon request session_id =
 with_session :
   Ffi.Daemon ->
   Ffi.SessionData ->
-  StartRef ->{Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  StartRef ->{Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
   Option Contract.HttpResponse
 let with_session daemon session ref =
   if String.trim session.model == "" then

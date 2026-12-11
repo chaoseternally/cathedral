@@ -3,6 +3,7 @@
 /// `Cathedral.Core.Storage.Fs` and parsed here, with the documented defaults.
 module Cathedral.Core.Storage.Hooks exposing (..)
 
+import Crypto
 import Codec
 import FileSystem
 import Schema
@@ -170,7 +171,7 @@ let retention_statement =
 
 /// Appends one journal row and trims the rolling window to 200 entries in the
 /// same transaction.
-insert_log : Contract.HookExecutionLog ->{Db.Db} Result String Unit
+insert_log : Contract.HookExecutionLog ->{Crypto.Crypto, Db.Db} Result String Unit
 let insert_log log =
   let id = if String.trim log.id == "" then Ffi.new_id "hlog" else log.id
   Db.Db.exec_batch [insert_statement id log, retention_statement]

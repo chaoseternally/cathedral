@@ -15,6 +15,7 @@ import BigInt
 import Bytes
 import ByteSize
 import FileSystem
+import Host
 import Path
 import PlatformError
 import Stream
@@ -197,11 +198,12 @@ let existing_dir clean =
   | Ok info -> if is_dir_info info then Ok clean else Err "not a directory: \{clean}"
 
 /// The folder-picker listing: the subdirectories of one folder, each marked
-/// with its git state. The home directory itself still comes from the point
-/// FFI (`Ffi.user_home`) until a std home service lands.
-fs_dirs : String ->{FileSystem.FileSystem, Async, Path.Path} Result String Ffi.FsDirs
+/// with its git state. The home directory itself comes from the std
+/// `Host.Environment` (`Paths.user_home`).
+fs_dirs :
+  String ->{FileSystem.FileSystem, Async, Path.Path, Host.Environment} Result String Ffi.FsDirs
 let fs_dirs raw_input =
-  let home = Ffi.user_home ()
+  let home = Paths.user_home ()
   let raw =
     let trimmed = String.trim raw_input
     if trimmed == "" then home else trimmed

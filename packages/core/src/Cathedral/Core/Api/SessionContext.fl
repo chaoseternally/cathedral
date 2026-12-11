@@ -8,6 +8,7 @@ module Cathedral.Core.Api.SessionContext exposing (
   handle_references,
 )
 
+import Crypto
 import Host
 import Schema
 import Path
@@ -369,7 +370,7 @@ let resolve_refs_and_texts daemon session body skills =
 resolve_pending :
   Ffi.Daemon ->
   Ffi.SessionData ->
-  EstimateRequest ->{Host.Process, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  EstimateRequest ->{Host.Process, Path.Path, Db.Db, FileSystem.FileSystem, Async, Host.Environment}
   Result String PendingForecast
 let resolve_pending daemon session body =
   match Skills.resolve daemon (Option.with_default [] body.skills) with
@@ -432,7 +433,7 @@ handle_plugin_compact :
   String ->
   String ->
   String ->
-  String ->{Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  String ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_plugin_compact daemon session_id provider model custom =
   match Ffi.session_context_data daemon session_id with
@@ -456,7 +457,7 @@ let handle_plugin_compact daemon session_id provider model custom =
 handle_compact :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
+  String ->{Host.Environment, Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_compact daemon request session_id =
   match request.method with

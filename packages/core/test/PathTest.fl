@@ -1,5 +1,6 @@
 module PathTest
 
+import Host
 import Path
 import Cathedral.Core.Paths as Paths
 import Test exposing (expect, to)
@@ -23,5 +24,38 @@ suite "Cathedral.Core.Paths" {
     expect (clean "//") |> to.equal "/"
     expect (clean "a//") |> to.equal "a"
     expect (clean "a/../") |> to.equal "."
+  }
+
+  test "resolve_home_path expands tilde against HOME and cleans the rest" {
+    let env =
+      Layer.succeed Host.Environment {
+        env = fun _ -> Some "/home/tester"
+        vars = fun () -> [("HOME", "/home/tester")]
+      }
+    let resolve = fun path -> provide (Layer.merge env Path.layer) { Paths.resolve_home_path path }
+    let home = provide env { Paths.user_home () }
+    expect home |> to.equal "/home/tester"
+    expect (resolve "~") |> to.equal "/home/tester"
+    expect (resolve "~/x/y") |> to.equal "/home/tester/x/y"
+    expect (resolve "~/a/../b") |> to.equal "/home/tester/b"
+    expect (resolve "  ~/x  ") |> to.equal "/home/tester/x"
+    expect (resolve "") |> to.equal ""
+    expect (resolve "  ") |> to.equal ""
+    expect (resolve "rel/../x") |> to.equal "x"
+    expect (resolve "~user") |> to.equal "~user"
+    expect (resolve "/a//b/") |> to.equal "/a/b"
+  }
+
+  test "resolve_home_path keeps the tilde form when HOME is unset" {
+    let env =
+      Layer.succeed Host.Environment {
+        env = fun _ -> None
+        vars = fun () -> []
+      }
+    let resolve = fun path -> provide (Layer.merge env Path.layer) { Paths.resolve_home_path path }
+    let home = provide env { Paths.user_home () }
+    expect home |> to.equal ""
+    expect (resolve "~") |> to.equal "~"
+    expect (resolve "~/x") |> to.equal "~/x"
   }
 }

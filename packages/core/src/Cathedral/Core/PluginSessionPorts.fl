@@ -3,6 +3,7 @@
 /// tests run through the same service seams.
 module Cathedral.Core.PluginSessionPorts exposing (..)
 
+import Host
 import Codec
 import Schema
 import FileSystem
@@ -206,13 +207,15 @@ let plugin_context_build daemon project record request =
   |> Result.bind decode_context_result
 
 records_of :
-  Ffi.Daemon -> String ->{Path.Path, Db.Db, FileSystem.FileSystem, Async} List Plugins.PluginRecord
+  Ffi.Daemon ->
+  String ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  List Plugins.PluginRecord
 let records_of daemon session_id =
   Plugins.discover_records daemon (PluginRuntime.session_project daemon session_id)
 
 build_context :
   Ffi.Daemon ->
-  ContextBuildRequest ->{Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  ContextBuildRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String ResolvedContext
 let build_context daemon request =
   let records = records_of daemon request.session_id
@@ -237,7 +240,7 @@ let build_context daemon request =
 
 context_blocks :
   Ffi.Daemon ->
-  ContextBuildRequest ->{Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  ContextBuildRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   List ExtraBlock
 let context_blocks daemon request =
   build_context daemon request |> Result.map .extra_blocks |> Result.with_default []
@@ -281,7 +284,9 @@ select_compactor : Option CompactorAdapter -> CompactorAdapter -> CompactorAdapt
 let select_compactor override builtin = Option.with_default builtin override
 
 compactor_override :
-  Ffi.Daemon -> String ->{Path.Path, Db.Db, FileSystem.FileSystem, Async} Option CompactorAdapter
+  Ffi.Daemon ->
+  String ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  Option CompactorAdapter
 let compactor_override daemon session_id =
   PluginPorts.resolve_override "compactor" (records_of daemon session_id)
   |> Option.map (fun record -> ({ plugin_id = record.info.id }))
@@ -348,7 +353,7 @@ let run_plugin_compaction daemon project record request =
 
 run_compaction_with :
   Ffi.Daemon ->
-  CompactRequest ->{Path.Path, Db.Db, Compactor, FileSystem.FileSystem, Async}
+  CompactRequest ->{Host.Environment, Path.Path, Db.Db, Compactor, FileSystem.FileSystem, Async}
   Result String CompactResult
 let run_compaction_with daemon request =
   let records = records_of daemon request.session_id
@@ -362,7 +367,7 @@ let run_compaction_with daemon request =
 
 run_compaction :
   Ffi.Daemon ->
-  CompactRequest ->{Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  CompactRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String CompactResult
 let run_compaction daemon request = provide (Layer.succeed Compactor (builtin_compactor daemon)) {
   run_compaction_with daemon request
@@ -404,14 +409,16 @@ let run_agent_loop_with request = AgentLoopRunner.run request
 type alias AgentLoopAdapter = { plugin_id : String }
 
 agent_loop_override :
-  Ffi.Daemon -> String ->{Path.Path, Db.Db, FileSystem.FileSystem, Async} Option AgentLoopAdapter
+  Ffi.Daemon ->
+  String ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  Option AgentLoopAdapter
 let agent_loop_override daemon session_id =
   PluginPorts.resolve_override "agent_loop" (records_of daemon session_id)
   |> Option.map (fun record -> ({ plugin_id = record.info.id }))
 
 run_agent_loop :
   Ffi.Daemon ->
-  AgentLoopRequest ->{Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  AgentLoopRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String AgentLoopResult
 let run_agent_loop daemon request =
   match agent_loop_override daemon request.session_id with

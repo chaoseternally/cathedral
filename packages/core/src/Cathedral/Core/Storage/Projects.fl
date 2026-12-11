@@ -3,6 +3,7 @@
 /// the std filesystem service; the SQL stays here.
 module Cathedral.Core.Storage.Projects exposing (..)
 
+import Crypto
 import FileSystem
 import Path
 import Cathedral.Contract as Contract
@@ -67,7 +68,7 @@ let touch_project id name root =
     [Db.SqlText name, Db.SqlText id, Db.SqlText root]
   |> Result.map (fun _ -> ())
 
-store_root : String ->{Db.Db} Result String String
+store_root : String ->{Crypto.Crypto, Db.Db} Result String String
 let store_root root =
   match id_for_root root with
   | Err message -> Err message
@@ -77,7 +78,9 @@ let store_root root =
     insert_project id (base_name root) root |> Result.map (fun _ -> id)
 
 /// Registers the folder (or refreshes its timestamp) and returns the row.
-open : String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path} Result String Contract.Project
+open :
+  String ->{Crypto.Crypto, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Result String Contract.Project
 let open path =
   match Fs.canonical_project_dir path with
   | Err message -> Err message

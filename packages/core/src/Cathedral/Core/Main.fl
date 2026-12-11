@@ -2,6 +2,7 @@
 /// Flick owns the startup and teardown order; Go provides the primitives.
 module Cathedral.Core.Main exposing (main)
 
+import Crypto
 import Config
 import Crypto
 import ConfigProvider
@@ -19,6 +20,8 @@ import Cathedral.Core.Storage.Schema as Schema
 import Http.Server as HttpServer
 import Http.Client as HttpClient
 import Path
+import PlatformError
+import Cathedral.Core.Paths as Paths
 
 read_env : String -> String ->{Host.Environment} String
 let read_env key fallback =
@@ -63,6 +66,28 @@ let serve daemon static_dir port =
     Effect.never ()
   }
 
+/// Warns when the old working-directory database still exists; it never moves
+/// or deletes it. Startup calls this only when `CATHEDRAL_DB` is unset.
+warn_legacy_db : Unit ->{Path.Path, FileSystem.FileSystem, Async, Host.Console} Unit
+let warn_legacy_db () =
+  let legacy = Path.join [Path.resolve ["."], ".cathedral", "cathedral.db"]
+  let found =
+    try FileSystem.exists legacy with
+    | PlatformError.PlatformError _ -> false
+  if found then
+    let _ = Host.Console.stderr_line ("cathedral: legacy database detected at " ++ legacy)
+    let _ =
+      Host.Console.stderr_line "cathedral: the default database is now ~/.cathedral/cathedral.db"
+    let _ =
+      Host.Console.stderr_line
+        "cathedral: no automatic migration or relocation will occur; the legacy file is untouched"
+    Host.Console.stderr_line "cathedral: move it manually or set CATHEDRAL_DB to keep using it"
+
+/// Report a startup failure and end `main` with it: a schema that did not
+/// migrate must never be served.
+fatal : String ->{} a
+let fatal = Effect.die
+
 main : Unit ->{Host.Environment, Host.Console, Async} Unit
 let main () =
   let port =
@@ -70,31 +95,34 @@ let main () =
     |> Int.parse
     |> Option.with_default 8787
     |> Int.to_float
-  let home = Ffi.app_home ()
-  let explicit_db = read_env "CATHEDRAL_DB" ""
-  let db_path =
-    if explicit_db == "" then
-      let _ = Ffi.warn_legacy_db ()
-      Ffi.resolve_home_path "~/.cathedral/cathedral.db"
-    else
-      Ffi.resolve_home_path explicit_db
-  if home == "" && explicit_db == "" then
-    Ffi.fatal "cathedral: cannot resolve the user home directory"
-  let static_dir = Ffi.resolve_home_path (read_env "CATHEDRAL_STATIC_DIR" "packages/ui/dist")
-  let workspace = Ffi.resolve_home_path (read_env "CATHEDRAL_WORKSPACE" ".")
+  let (_home, db_path, static_dir, workspace) = provide (Layer.merge FileSystem.node Path.layer) {
+    let home = Paths.app_home ()
+    let explicit_db = read_env "CATHEDRAL_DB" ""
+    let db_path =
+      if explicit_db == "" then
+        let _ = warn_legacy_db ()
+        Paths.resolve_home_path "~/.cathedral/cathedral.db"
+      else
+        Paths.resolve_home_path explicit_db
+    if home == "" && explicit_db == "" then
+      fatal "cathedral: cannot resolve the user home directory"
+    let static_dir = Paths.resolve_home_path (read_env "CATHEDRAL_STATIC_DIR" "packages/ui/dist")
+    let workspace = Paths.resolve_home_path (read_env "CATHEDRAL_WORKSPACE" ".")
+    (home, db_path, static_dir, workspace)
+  }
   let fake_llm = read_env "CATHEDRAL_FAKE_LLM" "0" == "1"
   let store = Ffi.open_store db_path
   let _ =
     match provide (Db.live store) { Schema.migrate () } with
     | Ok _ -> ()
-    | Err message -> Ffi.fatal "cathedral schema init failed: \{message}"
+    | Err message -> fatal "cathedral schema init failed: \{message}"
   let daemon = Ffi.create_daemon store static_dir workspace fake_llm
   let _ = Ffi.load_crons daemon
   let _ = Ffi.warm_models daemon
   let _ = provide (Layer.merge (AppLayer.live store daemon) HttpServer.layer_services) {
     try serve daemon static_dir port with
-    | Http.ServerError.ServeError e -> Ffi.fatal ("cannot serve: " ++ show e)
-    | PlatformError.PlatformError e -> Ffi.fatal ("cannot read static files: " ++ show e)
+    | Http.ServerError.ServeError e -> fatal ("cannot serve: " ++ show e)
+    | PlatformError.PlatformError e -> fatal ("cannot read static files: " ++ show e)
   }
   // Graceful shutdown: cancel live turns first and let their final
   // checkpoint flush land, then close transports, and the store last so
