@@ -1627,7 +1627,7 @@ func ffiLLMStepWithTools(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal, pr
 		ctx, sessionID, messageID,
 		flickrt.AsString(providerVal), flickrt.AsString(modelVal), flickrt.AsString(thinkingVal),
 		flickrt.AsString(systemVal), flickrt.AsBool(toolsVal), history,
-		toolSpecsFromValue(specsVal), true,
+		toolSpecsFromValue(specsVal), true, "",
 	)
 	return stepResultValue(step)
 }

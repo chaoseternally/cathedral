@@ -13,6 +13,7 @@ import AgentQuestions from '../components/AgentQuestions.vue';
 import ApprovalCard from '../components/ApprovalCard.vue';
 import { CatIcon, CatKbd } from '../ui';
 import TurnParts from './execution/TurnParts.vue';
+import BtwOverlay from './BtwOverlay.vue';
 import { formatDuration } from './execution/toolMeta';
 
 const props = defineProps<{ sessionId: string }>();
@@ -24,6 +25,8 @@ const { messagesBySession, streamingBySession, approvals, sessions, subagentTask
   workspace;
 
 const messages = computed(() => messagesBySession.value[props.sessionId] || []);
+/** The one-shot `/btw` overlay for this session, when one is showing. */
+const btwState = computed(() => workspace.btwBySession.value[props.sessionId] ?? null);
 const stream = computed(() => streamingBySession.value[props.sessionId]);
 const streamParts = computed<MessagePart[]>(() => stream.value?.parts || []);
 const acpChildren = computed(() => acpChildrenBySession.value[props.sessionId] || []);
@@ -245,6 +248,7 @@ function onFork(messageId: string) {
       <div class="chat-empty__keys">
         <span><CatKbd>@</CatKbd> контекст из проекта</span>
         <span><CatKbd>/</CatKbd> скиллы и команды</span>
+        <span><CatKbd>/btw</CatKbd> побочный вопрос без записи в чат</span>
         <span><CatKbd>Alt+B</CatKbd> ветки диалога</span>
       </div>
     </div>
@@ -305,6 +309,12 @@ function onFork(messageId: string) {
   <AgentQuestions :session-id="sessionId" />
   <AgentPlanStrip :session-id="sessionId" />
   <AgentActivityDock :session-id="sessionId" />
+  <BtwOverlay
+    v-if="btwState"
+    :state="btwState"
+    @close="workspace.closeBtw(sessionId)"
+    @cancel="workspace.cancelBtw(sessionId)"
+  />
   <component :is="composerComponent" :session-id="sessionId" />
   </div>
 

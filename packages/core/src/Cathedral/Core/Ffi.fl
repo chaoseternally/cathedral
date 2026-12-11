@@ -547,6 +547,46 @@ foreign effect broadcast_turn_done from "./ffi_agent.go" "ffiBroadcastTurnDone"
 broadcast_token : Daemon -> String -> String -> String -> String ->{} Unit
 foreign effect broadcast_token from "./ffi_agent.go" "ffiBroadcastToken"
 
+/// Side chat (`/btw`): a read-only run that lives in its own registry beside
+/// the main turn (see `ffi_btw.go`). `begin_btw` announces `btw_started`
+/// and cancels the session's previous run; `llm_step_btw` streams `btw_delta`
+/// frames instead of the main feed's token events and never checkpoints.
+begin_btw : Daemon -> String -> String -> String ->{} Unit
+foreign effect begin_btw from "./ffi_btw.go" "ffiBeginBtw"
+
+end_btw : Daemon -> String -> String ->{} Unit
+foreign effect end_btw from "./ffi_btw.go" "ffiEndBtw"
+
+cancel_btw : Daemon -> String ->{} Bool
+foreign effect cancel_btw from "./ffi_btw.go" "ffiCancelBtw"
+
+btw_cancelled : Daemon -> String ->{} Bool
+foreign effect btw_cancelled from "./ffi_btw.go" "ffiBtwCancelled"
+
+llm_step_btw :
+  Daemon ->
+  String ->
+  String ->
+  String ->
+  String ->
+  String ->
+  String ->
+  Bool ->
+  List Contract.PluginToolDef ->
+  List MessageData ->{}
+  LlmStepResult
+foreign effect llm_step_btw from "./ffi_btw.go" "ffiLLMStepBtw"
+
+broadcast_btw_done : Daemon -> String -> String -> String -> String ->{} Unit
+foreign effect broadcast_btw_done from "./ffi_btw.go" "ffiBroadcastBtwDone"
+
+broadcast_btw_error : Daemon -> String -> String -> String ->{} Unit
+foreign effect broadcast_btw_error from "./ffi_btw.go" "ffiBroadcastBtwError"
+
+broadcast_btw_tool :
+  Daemon -> String -> String -> String -> String -> String -> String -> String -> Int ->{} Unit
+foreign effect broadcast_btw_tool from "./ffi_btw.go" "ffiBroadcastBtwTool"
+
 schedule_subagent_delivery : Daemon -> String ->{} Unit
 foreign effect schedule_subagent_delivery from "./ffi_agent.go" "ffiScheduleSubagentDelivery"
 

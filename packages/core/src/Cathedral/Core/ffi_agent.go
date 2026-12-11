@@ -244,10 +244,16 @@ type toolSpec struct {
 	ParametersJSON string
 }
 
-func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, provider, model, thinking, systemPrompt string, withTools bool, history []messageRecord, tools []toolSpec, resolved bool) llmStepData {
+func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, provider, model, thinking, systemPrompt string, withTools bool, history []messageRecord, tools []toolSpec, resolved bool, btwID string) llmStepData {
 	// Last line of defence: the immutable base prompt leads every native
 	// and ACP step prompt, whatever the caller or a hook assembled.
 	systemPrompt = withCathedralBasePrompt(systemPrompt)
+	// A side-chat (/btw) step runs only against a native (or fake) provider:
+	// ACP would own the session's child process and checkpoint onto it.
+	isBtw := btwID != ""
+	if isBtw && isACPProvider(provider) && !d.fakeLLM && provider != "fake" {
+		return llmStepData{Cancelled: ctx.Err() != nil, ErrorMessage: "btw requires a native provider, not ACP"}
+	}
 	var out llmStepData
 	startedAt := time.Now()
 	var firstDeltaAt time.Time
@@ -266,7 +272,7 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 	// checkpoint from inside streamACP, where the tool parts live, so the two
 	// never write competing shapes over the same row.
 	var streamBase *messageRecord
-	if !isACPProvider(provider) {
+	if !isACPProvider(provider) && !isBtw {
 		streamBase = d.streamingBase(assistantID)
 	}
 	var stepThinkingBuf, stepContentBuf strings.Builder
@@ -288,6 +294,14 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 			d.publishStreaming(streamBase, stepThinkingBuf.String(), stepContentBuf.String(), stepPartRecords(stepThinkingBuf.String(), stepContentBuf.String()), nil)
 			maybeCheckpoint()
 		}
+		if isBtw {
+			// Thinking is activity only: flagged so the overlay never
+			// appends it to the visible answer text.
+			d.hub.broadcast(map[string]any{
+				"type": "btw_delta", "session_id": sessionID, "btw_id": btwID, "delta": delta, "thinking": true, "model": model, "ttft_ms": stampFirst(delta),
+			})
+			return
+		}
 		d.hub.broadcast(map[string]any{
 			"type": "thinking_delta", "session_id": sessionID, "message_id": assistantID, "delta": delta, "model": model, "ttft_ms": stampFirst(delta),
 		})
@@ -298,6 +312,12 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 			d.publishStreaming(streamBase, stepThinkingBuf.String(), stepContentBuf.String(), stepPartRecords(stepThinkingBuf.String(), stepContentBuf.String()), nil)
 			maybeCheckpoint()
 		}
+		if isBtw {
+			d.hub.broadcast(map[string]any{
+				"type": "btw_delta", "session_id": sessionID, "btw_id": btwID, "delta": delta, "model": model, "ttft_ms": stampFirst(delta),
+			})
+			return
+		}
 		d.hub.broadcast(map[string]any{
 			"type": "token_delta", "session_id": sessionID, "message_id": assistantID, "delta": delta, "model": model, "ttft_ms": stampFirst(delta),
 		})
@@ -305,7 +325,7 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 	// Tool-call arguments are generated output too: they stamp TTFT and feed
 	// the live TPS estimate, but never render as message text.
 	onToolArgs := func(delta string) {
-		if delta == "" {
+		if delta == "" || isBtw {
 			return
 		}
 		d.hub.broadcast(map[string]any{
@@ -316,7 +336,11 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 		if usage.InputTokens > 0 || usage.OutputTokens > 0 {
 			out.Usage = usage
 			out.UsageSeen = true
-			_ = d.recordSessionUsage(sessionID, model, usage)
+			// A btw run's usage must not rewrite the main session's
+			// measured context (it may even use a different model).
+			if !isBtw {
+				_ = d.recordSessionUsage(sessionID, model, usage)
+			}
 		}
 	}
 	var err error
@@ -740,7 +764,7 @@ func ffiLLMStep(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal, providerVal
 	step := d.llmStep(
 		ctx, sessionID, messageID,
 		flickrt.AsString(providerVal), flickrt.AsString(modelVal), flickrt.AsString(thinkingVal),
-		flickrt.AsString(systemVal), flickrt.AsBool(toolsVal), history, nil, false,
+		flickrt.AsString(systemVal), flickrt.AsBool(toolsVal), history, nil, false, "",
 	)
 	return stepResultValue(step)
 }

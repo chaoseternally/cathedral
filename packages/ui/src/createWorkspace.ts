@@ -5,6 +5,7 @@ import { modelKey } from './lib/modelKey';
 import { useFiles } from './composables/useFiles';
 import { useGit } from './composables/useGit';
 import { useLayout } from './composables/useLayout';
+import { useBtw } from './composables/useBtw';
 import { useLiveFeed } from './composables/useLiveFeed';
 import { useNotices } from './composables/useNotices';
 import { useProjects } from './composables/useProjects';
@@ -35,6 +36,8 @@ export function createWorkspace() {
     },
     currentProjectId: () => currentProjectId(),
   });
+
+  const btw = useBtw({ showNotice: notices.showNotice });
 
   const sessions = useSessions({
     showNotice: notices.showNotice,
@@ -242,6 +245,7 @@ export function createWorkspace() {
     acpChildrenBySession: sessions.acpChildrenBySession,
     syncSessionMessages: sessions.syncSessionMessages,
     onPluginEvent: (event) => pluginEventSink?.(event),
+    onBtwEvent: (event) => btw.applyBtwWsEvent(event),
     onConnected: () => {
       sendWorkspaceWatch();
       // Turns run detached on the daemon, so a reconnect must re-attach
@@ -392,6 +396,7 @@ export function createWorkspace() {
     ...notices,
     ...shell,
     ...layout,
+    ...btw,
     ...sessions,
     ...files,
     ...git,

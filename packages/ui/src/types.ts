@@ -571,6 +571,11 @@ export interface WsEvent {
     | 'message_created'
     | 'turn_done'
     | 'turn_cancelled'
+    | 'btw_started'
+    | 'btw_delta'
+    | 'btw_tool'
+    | 'btw_done'
+    | 'btw_error'
     | 'approval_requested'
     | 'approval_resolved'
     | 'tool_started'
@@ -601,6 +606,11 @@ export interface WsEvent {
     | `plugin:${string}`;
   session_id?: string;
   message_id?: string;
+  /** Side chat (`/btw`) frames: the run id, its question and final text. */
+  btw_id?: string;
+  question?: string;
+  text?: string;
+  thinking?: boolean;
   /** Hub sequence number; a jump means frames were dropped for a slow client. */
   seq?: number;
   delta?: string;

@@ -73,6 +73,8 @@ export interface LiveFeedDeps {
   syncSessionMessages?(sessionId: string): Promise<void>;
   /** Plugin WS frames are namespaced and routed outside the chat feed. */
   onPluginEvent?(event: WsEvent): void;
+  /** Side-chat (`btw_*`) frames feed the overlay store, never the main turn. */
+  onBtwEvent?(event: WsEvent): void;
   onConnected?(): void;
   onWorkspaceChanged?(event: WsEvent): void;
   onTurnDone?(event: WsEvent): void;
@@ -467,6 +469,15 @@ export function useLiveFeed(deps: LiveFeedDeps) {
         deps.onPluginEvent?.(ev);
       } catch {
         // A broken plugin subscriber must not stop the chat event pump.
+      }
+      return;
+    }
+    if (ev.type.startsWith('btw_')) {
+      try {
+        deps.onBtwEvent?.(ev);
+      } catch {
+        // Same isolation as plugin frames: an overlay failure must not
+        // stop token deltas for the main turn.
       }
       return;
     }
