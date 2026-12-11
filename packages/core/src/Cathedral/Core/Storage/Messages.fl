@@ -461,7 +461,7 @@ session_statement : Ffi.SessionData -> String -> Db.Statement
 let session_statement session thinking_json =
   ({
     sql =
-      "INSERT INTO sessions(id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at) VALUES(?,?,?,?,?,?,?,?)"
+      "INSERT INTO sessions(id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at, worktree_path, worktree_branch, base_branch, source_workspace) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
     params = [
       Db.SqlText session.id,
       Db.SqlText session.workspace,
@@ -471,6 +471,10 @@ let session_statement session thinking_json =
       Db.SqlText thinking_json,
       Db.SqlText session.active_head_id,
       Db.SqlText session.created_at,
+      Db.SqlText session.worktree_path,
+      Db.SqlText session.worktree_branch,
+      Db.SqlText session.base_branch,
+      Db.SqlText session.source_workspace,
     ]
   })
 

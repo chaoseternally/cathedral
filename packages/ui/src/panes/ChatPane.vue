@@ -22,6 +22,8 @@ import AgentQuestions from '../components/AgentQuestions.vue';
 import ApprovalCard from '../components/ApprovalCard.vue';
 import { CatIcon, CatKbd } from '../ui';
 import ChatTimelineDots from './ChatTimelineDots.vue';
+import WorktreeBar from './WorktreeBar.vue';
+import WorktreeEnable from './WorktreeEnable.vue';
 import TurnParts from './execution/TurnParts.vue';
 import BtwOverlay from './BtwOverlay.vue';
 import { formatDuration } from './execution/toolMeta';
@@ -392,6 +394,7 @@ function onFork(messageId: string) {
 
 <template>
   <div class="chat-pane-wrap">
+  <WorktreeBar :session-id="sessionId" />
   <div class="chat-scroll-wrap">
   <div ref="scroll" class="chat-scroll" @scroll.passive="onScroll" @click="onChatClick">
     <div v-if="hiddenTurnCount" ref="earlier-sentinel" class="chat-earlier">
@@ -423,6 +426,7 @@ function onFork(messageId: string) {
         <span><CatKbd>/btw</CatKbd> побочный вопрос без записи в чат</span>
         <span><CatKbd>Alt+B</CatKbd> ветки диалога</span>
       </div>
+      <WorktreeEnable :session-id="sessionId" />
     </div>
 
     <div

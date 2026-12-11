@@ -34,6 +34,7 @@ import Cathedral.Core.Api.SessionFork as SessionForkApi
 import Cathedral.Core.Api.SessionQueue as SessionQueueApi
 import Cathedral.Core.Api.SessionTurn as TurnApi
 import Cathedral.Core.Api.Sessions as SessionsApi
+import Cathedral.Core.Api.SessionWorktree as SessionWorktreeApi
 import Cathedral.Core.Api.Settings as SettingsApi
 import Cathedral.Core.Api.Skills as SkillsApi
 import Cathedral.Core.Api.Subagents as SubagentsApi
@@ -92,6 +93,14 @@ let handle_http daemon request =
   | ["", "api", "sessions", session_id, "rewind"] ->
     SessionCheckpointsApi.handle_rewind daemon request session_id
   | ["", "api", "sessions", session_id, "steer"] -> TurnApi.handle_steer daemon request session_id
+  | ["", "api", "sessions", session_id, "worktree"] ->
+    SessionWorktreeApi.handle_enable daemon request session_id
+  | ["", "api", "sessions", session_id, "worktree", "status"] ->
+    SessionWorktreeApi.handle_status daemon request session_id
+  | ["", "api", "sessions", session_id, "worktree", "merge"] ->
+    SessionWorktreeApi.handle_merge daemon request session_id
+  | ["", "api", "sessions", session_id, "worktree", "discard"] ->
+    SessionWorktreeApi.handle_discard daemon request session_id
   | ["", "api", "sessions", session_id, action] -> sessions_action daemon request session_id action
   | segments -> route_non_session daemon request segments
 
@@ -238,7 +247,17 @@ let route_api daemon request segments =
   | ["", "api", "workspace", "tree"] -> WorkspaceApi.handle_tree daemon request
   | ["", "api", "workspace", "file"] -> WorkspaceApi.handle_file daemon request
   | ["", "api", "workspace", "git"] -> WorkspaceApi.handle_git daemon request
+  | ["", "api", "workspace", "git", "branches"] -> WorkspaceApi.handle_branches daemon request
   | ["", "api", "workspace", "diff"] -> WorkspaceApi.handle_diff daemon request
+  | _ -> provider_route daemon request segments
+
+provider_route :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  List String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
+  Option Contract.HttpResponse
+let provider_route daemon request segments =
+  match segments with
   | ["", "api", "providers"] -> ProvidersApi.handle daemon request
   | ["", "api", "providers", "usage"] -> ProvidersUsageApi.handle daemon request
   | ["", "api", "providers", "codex", "oauth", "start"] ->
@@ -262,4 +281,5 @@ let project_git_action daemon request project_id action =
   | "commit" -> ProjectGitApi.handle_commit daemon request project_id
   | "stage" -> ProjectGitApi.handle_index daemon request project_id ProjectGitApi.Stage
   | "unstage" -> ProjectGitApi.handle_index daemon request project_id ProjectGitApi.Unstage
+  | "branches" -> ProjectGitApi.handle_branches daemon request project_id
   | _ -> None

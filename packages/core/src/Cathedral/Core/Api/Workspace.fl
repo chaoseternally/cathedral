@@ -6,6 +6,7 @@ module Cathedral.Core.Api.Workspace exposing (
   handle_tree,
   handle_file,
   handle_git,
+  handle_branches,
   handle_diff,
 )
 
@@ -175,6 +176,26 @@ let handle_git daemon request =
         200
         GitBody.schema
         ({ root = root; is_git = Fs.is_git_repo root; changes = Workspace.parse_porcelain raw })
+    )
+  | _ -> Http.method_not_allowed
+
+/// GET /api/workspace/git/branches (alias of the project route for the
+/// daemon workspace): local branches plus the current one.
+handle_branches :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Db.Db, Host.Process, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_branches daemon request =
+  match request.method with
+  | "GET" ->
+    with_root daemon request (fun root ->
+      match Ffi.worktree_branches root with
+      | Err message -> Http.error_response 400 message
+      | Ok branches ->
+        Http.json_response
+          200
+          Contract.WorktreeBranches.schema
+          ({ branches = branches; current = Ffi.worktree_current_branch root })
     )
   | _ -> Http.method_not_allowed
 

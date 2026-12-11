@@ -1,0 +1,349 @@
+/// /api/sessions/:id/worktree{,/status,/merge,/discard}: the lifecycle of an
+/// isolated chat. Git runs are the Go primitives in `ffi_worktree.go`; the
+/// naming/guards are `Cathedral.Core.Worktree`; persistence is
+/// `Storage.Sessions` (the row's `workspace` already points at the worktree,
+/// so tools/shell/ACP inherit the isolation without special-casing).
+module Cathedral.Core.Api.SessionWorktree exposing (
+  handle_discard,
+  handle_enable,
+  handle_merge,
+  handle_status,
+)
+
+import Codec
+import Crypto
+import Host
+import Path
+import FileSystem
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Paths as Paths
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Projects as ProjectStore
+import Cathedral.Core.Storage.Sessions as SessionStore
+import Cathedral.Core.Worktree as Worktree
+
+type alias EnableRequest = { base_branch : Option String }
+  deriving Schema
+
+enable_request_json : PureCodec Json EnableRequest
+let enable_request_json =
+  ignore_extra_fields
+    (codec EnableRequest.schema { base_branch = optional_field "base_branch" String.json })
+
+type alias MergeRequest = {
+  strategy : Option String
+  commit_message : Option String
+  auto_commit : Option Bool
+} deriving Schema
+
+merge_request_json : PureCodec Json MergeRequest
+let merge_request_json =
+  ignore_extra_fields
+    (codec MergeRequest.schema {
+      strategy = optional_field "strategy" String.json
+      commit_message = optional_field "commit_message" String.json
+      auto_commit = optional_field "auto_commit" Codec.bool
+    })
+
+type alias DiscardRequest = { force : Option Bool }
+  deriving Schema
+
+discard_request_json : PureCodec Json DiscardRequest
+let discard_request_json =
+  ignore_extra_fields (codec DiscardRequest.schema { force = optional_field "force" Codec.bool })
+
+session_or_404 : String ->{Db.Db} Result (Option Contract.HttpResponse) Ffi.SessionData
+let session_or_404 session_id =
+  match SessionStore.get_session session_id with
+  | Err message -> Err (Http.error_response 404 message)
+  | Ok session -> Ok session
+
+/// The project root the worktree was (or will be) created from.
+source_of : Ffi.Daemon -> Ffi.SessionData ->{Path.Path} String
+let source_of daemon session =
+  if session.worktree_path != "" && session.source_workspace != "" then
+    session.source_workspace
+  else if String.starts_with "/" session.workspace then
+    Paths.clean session.workspace
+  else
+    Ffi.workspace_dir daemon
+
+status_of : Ffi.Daemon -> Ffi.SessionData ->{Path.Path} Ffi.WorktreeStatusData
+let status_of daemon session =
+  Ffi.worktree_status
+    (source_of daemon session)
+    session.worktree_path
+    session.worktree_branch
+    session.base_branch
+
+empty_action : String -> Bool -> Contract.WorktreeActionResult
+let empty_action message requires_force =
+  ({
+    ok = false
+    message = message
+    dirty = false
+    dirty_files = 0
+    ahead_commits = 0
+    source_dirty_files = 0
+    conflict_files = []
+    conflicts_hint = None
+    requires_force = requires_force
+  })
+
+merge_action : Ffi.WorktreeMergeData -> Contract.WorktreeActionResult
+let merge_action result =
+  ({
+    ok = result.ok
+    message = result.message
+    dirty = result.dirty
+    dirty_files = result.dirty_files
+    ahead_commits = result.ahead_commits
+    source_dirty_files = result.source_dirty_files
+    conflict_files = result.conflict_files
+    conflicts_hint = result.conflicts_hint
+    requires_force = false
+  })
+
+action_response : Int -> Contract.WorktreeActionResult -> Option Contract.HttpResponse
+let action_response status payload =
+  Http.json_response status Contract.WorktreeActionResult.schema payload
+
+not_enabled : Option Contract.HttpResponse
+let not_enabled =
+  action_response 409 (empty_action "worktree is not enabled for this session" false)
+
+handle_status :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db, Path.Path} Option Contract.HttpResponse
+let handle_status daemon request session_id =
+  match request.method with
+  | "GET" ->
+    match session_or_404 session_id with
+    | Err response -> response
+    | Ok session -> Http.json_response 200 Contract.WorktreeStatus.schema (status_of daemon session)
+  | _ -> Http.method_not_allowed
+
+handle_enable :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_enable daemon request session_id =
+  match request.method with
+  | "POST" ->
+    match session_or_404 session_id with
+    | Err response -> response
+    | Ok session -> enable_guard daemon request session_id session
+  | _ -> Http.method_not_allowed
+
+enable_guard :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->
+  Ffi.SessionData ->{Db.Db, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let enable_guard daemon request session_id session =
+  if session.worktree_path != "" then
+    Http.error_response 409 "worktree is already enabled for this session"
+  else if (Worktree.can_enable_worktree (session.active_head_id != "") |> not) then
+    Http.error_response 409 "worktree can only be enabled before the first message"
+  else
+    enable_on daemon request session_id session
+
+requested_base : Contract.HttpRequest -> String
+let requested_base request =
+  match Http.decode_codec enable_request_json request.body with
+  | None -> ""
+  | Some body -> String.trim (Option.with_default "" body.base_branch)
+
+store_enabled : String -> Ffi.SessionData ->{Db.Db} Option Contract.HttpResponse
+let store_enabled session_id session =
+  match SessionStore.set_session_worktree session with
+  | Err message ->
+    let _ =
+      Ffi.worktree_remove session.source_workspace session.worktree_path session.worktree_branch
+    Http.error_response 500 message
+  | Ok _ ->
+    match SessionStore.get_session session_id with
+    | Err message -> Http.error_response 500 message
+    | Ok updated -> Http.json_response 200 Ffi.SessionData.schema updated
+
+create_enabled :
+  String ->
+  String ->
+  String ->
+  String ->
+  Ffi.SessionData ->{Db.Db, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let create_enabled source base home session_id session =
+  let key =
+    match ProjectStore.id_for_root source with
+    | Ok (Some id) -> id
+    | _ -> ProjectStore.base_name source
+  let dest = Worktree.worktree_path_for home key session_id
+  let branch = Worktree.branch_name_for_session session_id
+  match Ffi.worktree_create source dest branch base with
+  | Err message -> Http.error_response 400 message
+  | Ok _ ->
+    let updated = {
+      ...session
+      workspace = dest
+      worktree_path = dest
+      worktree_branch = branch
+      base_branch = base
+      source_workspace = source
+    }
+    store_enabled session_id updated
+
+enable_on :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->
+  Ffi.SessionData ->{Db.Db, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let enable_on daemon request session_id session =
+  let source = source_of daemon session
+  match Ffi.worktree_branches source with
+  | Err message -> Http.error_response 400 message
+  | Ok branches -> enable_with_branches source branches request session_id session
+
+enable_with_branches :
+  String ->
+  List String ->
+  Contract.HttpRequest ->
+  String ->
+  Ffi.SessionData ->{Db.Db, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let enable_with_branches source branches request session_id session =
+  let current = Ffi.worktree_current_branch source
+  match Worktree.resolve_base_branch (requested_base request) branches current with
+  | Err message -> Http.error_response 400 message
+  | Ok base -> enable_at_home source base session_id session
+
+enable_at_home :
+  String ->
+  String ->
+  String ->
+  Ffi.SessionData ->{Db.Db, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let enable_at_home source base session_id session =
+  let home = Paths.app_home ()
+  if home == "" then
+    Http.error_response 500 "cannot resolve the Cathedral home"
+  else
+    create_enabled source base home session_id session
+
+handle_merge :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db, Path.Path} Option Contract.HttpResponse
+let handle_merge daemon request session_id =
+  match request.method with
+  | "POST" ->
+    match session_or_404 session_id with
+    | Err response -> response
+    | Ok session -> merge_on daemon request session_id session
+  | _ -> Http.method_not_allowed
+
+merge_on :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->
+  Ffi.SessionData ->{Db.Db, Path.Path}
+  Option Contract.HttpResponse
+let merge_on daemon request session_id session =
+  if session.worktree_path == "" then
+    not_enabled
+  else if Ffi.turn_active daemon session_id then
+    action_response
+      409
+      (empty_action "session is streaming; wait for the turn to finish before merging" false)
+  else
+    merge_body daemon request session
+
+merge_body :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  Ffi.SessionData ->{Db.Db, Path.Path}
+  Option Contract.HttpResponse
+let merge_body _daemon request session =
+  match Http.decode_codec merge_request_json request.body with
+  | None -> Http.error_response 400 "invalid json"
+  | Some body ->
+    match Worktree.merge_strategy_of (Option.with_default "merge" body.strategy) with
+    | Err message -> Http.error_response 400 message
+    | Ok strategy -> run_merge session strategy body
+
+run_merge :
+  Ffi.SessionData -> String -> MergeRequest ->{Db.Db, Path.Path} Option Contract.HttpResponse
+let run_merge session strategy body =
+  let result =
+    Ffi.worktree_merge
+      session.source_workspace
+      session.worktree_path
+      session.worktree_branch
+      session.base_branch
+      strategy
+      (String.trim (Option.with_default "" body.commit_message))
+      (Option.with_default false body.auto_commit)
+  action_response (if result.ok then 200 else 409) (merge_action result)
+
+handle_discard :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db, Path.Path} Option Contract.HttpResponse
+let handle_discard daemon request session_id =
+  match request.method with
+  | "POST" ->
+    match session_or_404 session_id with
+    | Err response -> response
+    | Ok session -> discard_on daemon request session_id session
+  | _ -> Http.method_not_allowed
+
+discard_on :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->
+  Ffi.SessionData ->{Db.Db, Path.Path}
+  Option Contract.HttpResponse
+let discard_on daemon request session_id session =
+  if session.worktree_path == "" then
+    not_enabled
+  else
+    discard_check daemon request session_id session
+
+discard_check :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->
+  Ffi.SessionData ->{Db.Db, Path.Path}
+  Option Contract.HttpResponse
+let discard_check daemon request session_id session =
+  let force =
+    match Http.decode_codec discard_request_json request.body with
+    | None -> false
+    | Some body -> Option.with_default false body.force
+  let status = status_of daemon session
+  let safe = Worktree.can_discard_without_force status.dirty_files status.ahead_commits
+  if (not force) && (safe |> not) then
+    action_response 409 (needs_force status)
+  else
+    discard_now daemon session_id session
+
+needs_force : Ffi.WorktreeStatusData -> Contract.WorktreeActionResult
+let needs_force status = {
+  ...(empty_action "worktree has unmerged changes; pass force to discard them" true)
+  dirty = status.dirty_files > 0
+  dirty_files = status.dirty_files
+  ahead_commits = status.ahead_commits
+}
+
+discard_now :
+  Ffi.Daemon -> String -> Ffi.SessionData ->{Db.Db, Path.Path} Option Contract.HttpResponse
+let discard_now daemon session_id session =
+  let _ = Ffi.close_acp_session daemon session_id true
+  let _ = Ffi.worktree_remove session.source_workspace session.worktree_path session.worktree_branch
+  match SessionStore.clear_session_worktree session_id session.source_workspace with
+  | Err message -> Http.error_response 500 message
+  | Ok _ ->
+    action_response 200 {
+      ...(empty_action "worktree discarded" false)
+      ok = true
+    }

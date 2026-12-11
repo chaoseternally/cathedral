@@ -179,7 +179,44 @@ export interface Session {
   thinking_by_model: ThinkingChoice[];
   active_head_id: string;
   created_at: string;
+  /** Git worktree isolation; empty strings for ordinary chats. When set, `workspace` is the worktree dir. */
+  worktree_path?: string;
+  worktree_branch?: string;
+  base_branch?: string;
+  source_workspace?: string;
   role_snapshot?: Role | null;
+}
+
+/** GET /api/sessions/:id/worktree/status */
+export interface WorktreeStatus {
+  enabled: boolean;
+  worktree_path: string;
+  worktree_branch: string;
+  base_branch: string;
+  source_workspace: string;
+  dirty_files: number;
+  dirty_file_paths: string[];
+  ahead_commits: number;
+  conflicts_hint?: string | null;
+}
+
+/** Result (also the structured 409 body) of worktree merge/discard. */
+export interface WorktreeActionResult {
+  ok: boolean;
+  message: string;
+  dirty: boolean;
+  dirty_files: number;
+  ahead_commits: number;
+  source_dirty_files: number;
+  conflict_files: string[];
+  conflicts_hint?: string | null;
+  requires_force: boolean;
+}
+
+/** GET /api/projects/:id/git/branches */
+export interface WorktreeBranches {
+  branches: string[];
+  current: string;
 }
 
 export interface ToolCallLog {

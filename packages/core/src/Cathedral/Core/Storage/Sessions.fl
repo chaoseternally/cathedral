@@ -63,11 +63,15 @@ let session_of row = {
   thinking_by_model = decode_thinking (Db.cell 5 row)
   active_head_id = Db.cell 6 row
   created_at = Db.cell 7 row
+  worktree_path = Db.cell 8 row
+  worktree_branch = Db.cell 9 row
+  base_branch = Db.cell 10 row
+  source_workspace = Db.cell 11 row
 }
 
 session_columns : String
 let session_columns =
-  "SELECT id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at FROM sessions"
+  "SELECT id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at, worktree_path, worktree_branch, base_branch, source_workspace FROM sessions"
 
 list_sessions : Unit ->{Db.Db} Result String (List Ffi.SessionData)
 let list_sessions () =
@@ -87,7 +91,7 @@ let get_session id =
 create_session : Ffi.SessionData ->{Db.Db} Result String Unit
 let create_session session =
   Db.Db.exec
-    "INSERT INTO sessions(id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at) VALUES(?,?,?,?,?,?,?,?)"
+    "INSERT INTO sessions(id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at, worktree_path, worktree_branch, base_branch, source_workspace) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
     [
       Db.SqlText session.id,
       Db.SqlText session.workspace,
@@ -97,7 +101,37 @@ let create_session session =
       Db.SqlText (encode_thinking session.thinking_by_model),
       Db.SqlText session.active_head_id,
       Db.SqlText session.created_at,
+      Db.SqlText session.worktree_path,
+      Db.SqlText session.worktree_branch,
+      Db.SqlText session.base_branch,
+      Db.SqlText session.source_workspace,
     ]
+  |> Result.map (fun _ -> ())
+
+/// Attaches an isolated worktree: `workspace` becomes the worktree directory
+/// (so every tool, shell and ACP root resolves there), while the project's
+/// real root is kept in `source_workspace` for listing and merge-back.
+set_session_worktree : Ffi.SessionData ->{Db.Db} Result String Unit
+let set_session_worktree session =
+  Db.Db.exec
+    "UPDATE sessions SET workspace = ?, worktree_path = ?, worktree_branch = ?, base_branch = ?, source_workspace = ? WHERE id = ?"
+    [
+      Db.SqlText session.workspace,
+      Db.SqlText session.worktree_path,
+      Db.SqlText session.worktree_branch,
+      Db.SqlText session.base_branch,
+      Db.SqlText session.source_workspace,
+      Db.SqlText session.id,
+    ]
+  |> Result.map (fun _ -> ())
+
+/// Detaches the worktree after discard: the workspace falls back to the
+/// source root and every worktree field is cleared.
+clear_session_worktree : String -> String ->{Db.Db} Result String Unit
+let clear_session_worktree id source_workspace =
+  Db.Db.exec
+    "UPDATE sessions SET workspace = ?, worktree_path = '', worktree_branch = '', base_branch = '', source_workspace = '' WHERE id = ?"
+    [Db.SqlText source_workspace, Db.SqlText id]
   |> Result.map (fun _ -> ())
 
 rename_session : String -> String ->{Db.Db} Result String Unit

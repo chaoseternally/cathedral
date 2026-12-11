@@ -43,6 +43,9 @@ import type {
   TerminalInfo,
   TerminalList,
   TreeNode,
+  WorktreeActionResult,
+  WorktreeBranches,
+  WorktreeStatus,
   WsEvent,
 } from './types';
 import type { TerminalConfigPayload } from '../.flick/contract/Cathedral/Contract.js';
@@ -104,11 +107,42 @@ export const api = {
 
   listSessions: (project = '') =>
     jsonFetch<{ sessions: Session[] }>(`/api/sessions${projectQuery(project)}`),
-  createSession: (title: string, workspace = '') =>
+  createSession: (
+    title: string,
+    workspace = '',
+    worktree?: { use_worktree?: boolean; base_branch?: string },
+  ) =>
     jsonFetch<Session>('/api/sessions', {
       method: 'POST',
-      body: JSON.stringify(workspace ? { title, workspace } : { title }),
+      body: JSON.stringify({
+        title,
+        ...(workspace ? { workspace } : {}),
+        ...(worktree?.use_worktree ? { use_worktree: true } : {}),
+        ...(worktree?.base_branch ? { base_branch: worktree.base_branch } : {}),
+      }),
     }),
+  enableWorktree: (sessionId: string, baseBranch = '') =>
+    jsonFetch<Session>(`/api/sessions/${encodeURIComponent(sessionId)}/worktree`, {
+      method: 'POST',
+      body: JSON.stringify(baseBranch ? { base_branch: baseBranch } : {}),
+    }),
+  worktreeStatus: (sessionId: string) =>
+    jsonFetch<WorktreeStatus>(`/api/sessions/${encodeURIComponent(sessionId)}/worktree/status`),
+  mergeWorktree: (
+    sessionId: string,
+    payload: { strategy: 'merge' | 'squash'; commit_message?: string; auto_commit: boolean },
+  ) =>
+    jsonFetch<WorktreeActionResult>(`/api/sessions/${encodeURIComponent(sessionId)}/worktree/merge`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  discardWorktree: (sessionId: string, force = false) =>
+    jsonFetch<WorktreeActionResult>(`/api/sessions/${encodeURIComponent(sessionId)}/worktree/discard`, {
+      method: 'POST',
+      body: JSON.stringify({ force }),
+    }),
+  projectBranches: (projectId: string) =>
+    jsonFetch<WorktreeBranches>(`/api/projects/${encodeURIComponent(projectId)}/git/branches`),
   updateSession: (
     id: string,
     patch: { title?: string; provider?: string; model?: string; thinking?: string },

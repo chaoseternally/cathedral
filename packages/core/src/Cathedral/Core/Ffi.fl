@@ -241,7 +241,55 @@ type alias SessionData = {
   thinking_by_model : List ThinkingChoice
   active_head_id : String
   created_at : String
+  worktree_path : String
+  worktree_branch : String
+  base_branch : String
+  source_workspace : String
 } deriving Schema
+
+/// Structured worktree outcomes from the Go git primitives (`ffi_worktree.go`).
+type alias WorktreeStatusData = {
+  enabled : Bool
+  worktree_path : String
+  worktree_branch : String
+  base_branch : String
+  source_workspace : String
+  dirty_files : Int
+  dirty_file_paths : List String
+  ahead_commits : Int
+  conflicts_hint : Option String
+} deriving Schema
+
+type alias WorktreeMergeData = {
+  ok : Bool
+  message : String
+  dirty : Bool
+  dirty_files : Int
+  ahead_commits : Int
+  source_dirty_files : Int
+  conflict_files : List String
+  conflicts_hint : Option String
+  auto_committed : Bool
+} deriving Schema
+
+worktree_branches : String ->{} Result String (List String)
+foreign effect worktree_branches from "./ffi_worktree.go" "ffiWorktreeBranches"
+
+worktree_current_branch : String ->{} String
+foreign effect worktree_current_branch from "./ffi_worktree.go" "ffiWorktreeCurrentBranch"
+
+worktree_create : String -> String -> String -> String ->{} Result String Unit
+foreign effect worktree_create from "./ffi_worktree.go" "ffiWorktreeCreate"
+
+worktree_status : String -> String -> String -> String ->{} WorktreeStatusData
+foreign effect worktree_status from "./ffi_worktree.go" "ffiWorktreeStatus"
+
+worktree_merge :
+  String -> String -> String -> String -> String -> String -> Bool ->{} WorktreeMergeData
+foreign effect worktree_merge from "./ffi_worktree.go" "ffiWorktreeMerge"
+
+worktree_remove : String -> String -> String ->{} Result String Unit
+foreign effect worktree_remove from "./ffi_worktree.go" "ffiWorktreeRemove"
 
 /// One tool call inside an ACP child session, as persisted on the parent call.
 type alias AcpChildToolData = {

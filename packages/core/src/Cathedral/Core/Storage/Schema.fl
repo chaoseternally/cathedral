@@ -8,7 +8,7 @@ import Cathedral.Core.Storage.Db as Db
 ddl : List String
 let ddl = [
   "CREATE TABLE IF NOT EXISTS roles ( id TEXT PRIMARY KEY, name TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, system_prompt TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', policy_overrides_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL )",
-  "CREATE TABLE IF NOT EXISTS sessions ( id TEXT PRIMARY KEY, workspace TEXT NOT NULL, title TEXT NOT NULL, role_snapshot_json TEXT NOT NULL DEFAULT '', active_head_id TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL )",
+  "CREATE TABLE IF NOT EXISTS sessions ( id TEXT PRIMARY KEY, workspace TEXT NOT NULL, title TEXT NOT NULL, role_snapshot_json TEXT NOT NULL DEFAULT '', active_head_id TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, worktree_path TEXT NOT NULL DEFAULT '', worktree_branch TEXT NOT NULL DEFAULT '', base_branch TEXT NOT NULL DEFAULT '', source_workspace TEXT NOT NULL DEFAULT '' )",
   "CREATE TABLE IF NOT EXISTS messages ( id TEXT PRIMARY KEY, session_id TEXT NOT NULL, parent_id TEXT NOT NULL DEFAULT '', author TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', content TEXT NOT NULL, tool_calls_json TEXT NOT NULL DEFAULT '', attachments_json TEXT NOT NULL DEFAULT '', context_json TEXT NOT NULL DEFAULT '', parts_json TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, ttft_ms INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'done', FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE )",
   "CREATE TABLE IF NOT EXISTS attachments ( id TEXT PRIMARY KEY, session_id TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL DEFAULT 0, width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0, storage_path TEXT NOT NULL, thumbnail_path TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'image', line_count INTEGER NOT NULL DEFAULT 0, FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE )",
   "CREATE INDEX IF NOT EXISTS idx_attachments_session ON attachments(session_id, created_at)",
@@ -62,6 +62,10 @@ let migrations = [
   "ALTER TABLE session_usage ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE attachments ADD COLUMN kind TEXT NOT NULL DEFAULT 'image'",
   "ALTER TABLE attachments ADD COLUMN line_count INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE sessions ADD COLUMN worktree_path TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE sessions ADD COLUMN worktree_branch TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE sessions ADD COLUMN base_branch TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE sessions ADD COLUMN source_workspace TEXT NOT NULL DEFAULT ''",
 ]
 migrate : Unit ->{Db.Db} Result String Unit
 let migrate () =
