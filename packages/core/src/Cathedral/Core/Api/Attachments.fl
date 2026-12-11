@@ -12,6 +12,7 @@ import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Attachments as AttachmentStore
 import Cathedral.Core.Storage.Db as Db
@@ -233,8 +234,8 @@ upload :
   Contract.HttpRequest ->
   String ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let upload daemon request session_id =
-  match Ffi.get_session daemon session_id with
+let upload _daemon request session_id =
+  match SessionStore.get_session session_id with
   | Err _ -> Http.error_response 404 "session not found"
   | Ok _ ->
     match decode_upload request.body with

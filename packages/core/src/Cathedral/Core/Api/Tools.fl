@@ -11,6 +11,7 @@ import Http.Client as HttpClient
 import Cathedral.Contract as Contract
 import Cathedral.Core.BuiltinTools as BuiltinTools
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.HooksRuntime as HookRuntime
 import Cathedral.Core.Http as Http
@@ -127,11 +128,18 @@ let execute call =
     else
       Http.error_with_output 403 result.message output
 
-deny : ToolCall -> String ->{} Option Contract.HttpResponse
+deny : ToolCall -> String ->{Db.Db} Option Contract.HttpResponse
 let deny call reason =
   let message = "\{reason}: \{call.detail}"
   let _ =
-    Ffi.log_tool call.daemon call.session_id call.tool call.effect call.detail message "denied"
+    SessionStore.log_tool {
+      session_id = call.session_id
+      tool = call.tool
+      effect = call.effect
+      detail = call.detail
+      output = message
+      status = "denied"
+    }
   Http.error_with_output 403 message ""
 
 use_hook_args : String -> List (String, String) -> List (String, String)

@@ -21,6 +21,7 @@ import FileSystem
 import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Http as Http
 import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.Plugins as Plugins
@@ -518,7 +519,15 @@ let execute daemon request =
     let duration_ms = Int.truncate (Host.Clock.current_time_millis () - started)
     let status = if result.ok then "ok" else "error"
     let output = if result.ok then result.output else first_text [result.message, result.output]
-    let _ = Ffi.log_tool daemon request.session_id def.name effect request.detail output status
+    let _ =
+      SessionStore.log_tool {
+        session_id = request.session_id
+        tool = def.name
+        effect = effect
+        detail = request.detail
+        output = output
+        status = status
+      }
     let _ =
       Ffi.broadcast_tool_finished
         daemon
@@ -534,14 +543,14 @@ let execute daemon request =
   | Err message ->
     let duration_ms = Int.truncate (Host.Clock.current_time_millis () - started)
     let _ =
-      Ffi.log_tool
-        daemon
-        request.session_id
-        def.name
-        effect
-        request.detail
-        message
-        (Contract.ToolStatus.value Contract.ToolError)
+      SessionStore.log_tool {
+        session_id = request.session_id
+        tool = def.name
+        effect = effect
+        detail = request.detail
+        output = message
+        status = Contract.ToolStatus.value Contract.ToolError
+      }
     let _ =
       Ffi.broadcast_tool_finished
         daemon

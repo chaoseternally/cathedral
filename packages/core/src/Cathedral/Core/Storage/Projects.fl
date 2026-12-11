@@ -104,6 +104,20 @@ let save_layout id layout =
   | Err message -> Err message
   | Ok affected -> if affected == 0 then Err "project not found" else Ok ()
 
+/// The root of one registered project, with the errors the removed
+/// `Ffi.project_root` produced: an unknown id is "project not found" and a
+/// folder that is no longer a directory is unavailable.
+project_root : String ->{Db.Db, FileSystem.FileSystem, Async} Result String String
+let project_root id =
+  match Db.Db.query "SELECT root_path FROM projects WHERE id = ?" [Db.SqlText id] with
+  | Err message -> Err message
+  | Ok rows ->
+    match List.head rows.rows with
+    | None -> Err "project not found"
+    | Some row ->
+      let root = Db.cell 0 row
+      if Fs.path_is_dir root then Ok root else Err "project folder is unavailable: \{root}"
+
 /// The selected project's root, the daemon workspace when no project is
 /// selected, and the same user-facing errors the Go handler produced.
 workspace_root : Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async} Result String String

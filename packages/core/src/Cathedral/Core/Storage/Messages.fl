@@ -1,0 +1,598 @@
+/// Message and compaction rows. The JSON columns keep the exact shapes the
+/// Go store wrote — `tool_calls_json`, `attachments_json`, `context_json`
+/// and `parts_json`, with an empty list as `""` — so databases written by
+/// older releases stay readable, and rows written here stay readable by
+/// them. The one spelling that differs from the Flick record is the ACP
+/// child event kind: `kind` on disk, `event_kind` in `Ffi.AcpChildEventData`.
+module Cathedral.Core.Storage.Messages exposing (..)
+
+import Codec
+import Json
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Chain as Chain
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Sessions as SessionStore
+
+/// Turn lifecycle: `"streaming"` for a live checkpointed draft, then
+/// `"done"` / `"cancelled"` / `"error"`, or `"interrupted"` when crash
+/// recovery settled a draft the previous process left behind. Rows written
+/// before the column existed (or with an unknown status) read as `"done"`.
+normalize_status : String -> String
+let normalize_status raw =
+  let status = String.trim raw
+  if List.contains status ["streaming", "done", "interrupted", "cancelled", "error"] then
+    status
+  else
+    "done"
+
+// ---------------------------------------------------------------------------
+// The on-disk JSON shapes. Decoding fills the fields the Go `omitempty`
+// marshal used to drop (`arguments`, `duration_ms`, `child`,
+// `attachment_kind`, `line_count`, `skills`, `references`) with their
+// zeroes, so a legacy column decodes exactly as Go decoded it.
+
+child_event_codec : PureCodec Json Ffi.AcpChildEventData
+let child_event_codec =
+  ignore_extra_fields
+    (codec Ffi.AcpChildEventData.schema {
+      event_kind = on_missing (fun () -> "") (field "kind" String.json)
+      title = on_missing (fun () -> "") (field "title" String.json)
+      status = on_missing (fun () -> "") (field "status" String.json)
+      at = on_missing (fun () -> "") (field "at" String.json)
+    })
+
+child_tool_codec : PureCodec Json Ffi.AcpChildToolData
+let child_tool_codec =
+  ignore_extra_fields
+    (codec Ffi.AcpChildToolData.schema {
+      call_id = on_missing (fun () -> "") (field "call_id" String.json)
+      title = on_missing (fun () -> "") (field "title" String.json)
+      status = on_missing (fun () -> "") (field "status" String.json)
+    })
+
+child_codec : PureCodec Json Ffi.AcpChildData
+let child_codec =
+  ignore_extra_fields
+    (codec Ffi.AcpChildData.schema {
+      id = on_missing (fun () -> "") (field "id" String.json)
+      parent_session_id = on_missing (fun () -> "") (field "parent_session_id" String.json)
+      call_id = on_missing (fun () -> "") (field "call_id" String.json)
+      title = on_missing (fun () -> "") (field "title" String.json)
+      agent = on_missing (fun () -> "") (field "agent" String.json)
+      prompt = on_missing (fun () -> "") (field "prompt" String.json)
+      status = on_missing (fun () -> "") (field "status" String.json)
+      text = on_missing (fun () -> "") (field "text" String.json)
+      thinking = on_missing (fun () -> "") (field "thinking" String.json)
+      tools = on_missing (fun () -> []) (field "tools" (Codec.list child_tool_codec))
+      events = on_missing (fun () -> []) (field "events" (Codec.list child_event_codec))
+      used_tokens = on_missing (fun () -> 0) (field "used_tokens" Int.json)
+      context_size = on_missing (fun () -> 0) (field "context_size" Int.json)
+      started_at = on_missing (fun () -> "") (field "started_at" String.json)
+      ended_at = on_missing (fun () -> "") (field "ended_at" String.json)
+    })
+
+tool_call_codec : PureCodec Json Ffi.ToolCallData
+let tool_call_codec =
+  ignore_extra_fields
+    (codec Ffi.ToolCallData.schema {
+      call_id = on_missing (fun () -> "") (field "call_id" String.json)
+      tool = on_missing (fun () -> "") (field "tool" String.json)
+      detail = on_missing (fun () -> "") (field "detail" String.json)
+      arguments = on_missing (fun () -> "") (field "arguments" String.json)
+      status = on_missing (fun () -> "") (field "status" String.json)
+      output = on_missing (fun () -> "") (field "output" String.json)
+      duration_ms = on_missing (fun () -> 0) (field "duration_ms" Int.json)
+      child = optional_field "child" child_codec
+    })
+
+part_codec : PureCodec Json Ffi.MessagePart
+let part_codec =
+  ignore_extra_fields
+    (codec Ffi.MessagePart.schema {
+      part_type = on_missing (fun () -> "") (field "part_type" String.json)
+      text = on_missing (fun () -> "") (field "text" String.json)
+      tool_calls = on_missing (fun () -> []) (field "tool_calls" (Codec.list tool_call_codec))
+    })
+
+/// The persisted attachment shape: kind as its raw spelling, so a row
+/// written before the text/image split (no kind at all) reads as an image
+/// through `Contract.attachment_kind_of`, and a text attachment keeps its
+/// line count.
+type alias DbAttachment = {
+  id : String
+  session_id : String
+  name : String
+  mime : String
+  size : Int
+  width : Int
+  height : Int
+  has_thumbnail : Bool
+  created_at : String
+  attachment_kind : String
+  line_count : Int
+} deriving Schema
+
+attachment_codec : PureCodec Json DbAttachment
+let attachment_codec =
+  ignore_extra_fields
+    (codec DbAttachment.schema {
+      id = on_missing (fun () -> "") (field "id" String.json)
+      session_id = on_missing (fun () -> "") (field "session_id" String.json)
+      name = on_missing (fun () -> "") (field "name" String.json)
+      mime = on_missing (fun () -> "") (field "mime" String.json)
+      size = on_missing (fun () -> 0) (field "size" Int.json)
+      width = on_missing (fun () -> 0) (field "width" Int.json)
+      height = on_missing (fun () -> 0) (field "height" Int.json)
+      has_thumbnail = on_missing (fun () -> false) (field "has_thumbnail" Codec.bool)
+      created_at = on_missing (fun () -> "") (field "created_at" String.json)
+      attachment_kind = on_missing (fun () -> "") (field "attachment_kind" String.json)
+      line_count = on_missing (fun () -> 0) (field "line_count" Int.json)
+    })
+
+type alias DbSkill = {
+  name : String
+  source : String
+  location : String
+  bytes : Int
+  content : String
+} deriving Schema
+
+type alias DbReference = {
+  reference_kind : String
+  target : String
+  status : String
+  bytes : Int
+  content : String
+} deriving Schema
+
+type alias DbContext = {
+  skills : List DbSkill
+  references : List DbReference
+} deriving Schema
+
+skill_codec : PureCodec Json DbSkill
+let skill_codec =
+  ignore_extra_fields
+    (codec DbSkill.schema {
+      name = on_missing (fun () -> "") (field "name" String.json)
+      source = on_missing (fun () -> "") (field "source" String.json)
+      location = on_missing (fun () -> "") (field "location" String.json)
+      bytes = on_missing (fun () -> 0) (field "bytes" Int.json)
+      content = on_missing (fun () -> "") (field "content" String.json)
+    })
+
+reference_codec : PureCodec Json DbReference
+let reference_codec =
+  ignore_extra_fields
+    (codec DbReference.schema {
+      reference_kind = on_missing (fun () -> "") (field "reference_kind" String.json)
+      target = on_missing (fun () -> "") (field "target" String.json)
+      status = on_missing (fun () -> "") (field "status" String.json)
+      bytes = on_missing (fun () -> 0) (field "bytes" Int.json)
+      content = on_missing (fun () -> "") (field "content" String.json)
+    })
+
+context_codec : PureCodec Json DbContext
+let context_codec =
+  ignore_extra_fields
+    (codec DbContext.schema {
+      skills = on_missing (fun () -> []) (field "skills" (Codec.list skill_codec))
+      references = on_missing (fun () -> []) (field "references" (Codec.list reference_codec))
+    })
+
+encode_with : PureCodec Json a -> a -> String
+let encode_with codec value =
+  match Codec.encode_result codec value with
+  | Ok json -> Json.stringify json
+  | Err _ -> "null"
+
+decode_with : PureCodec Json a -> String -> Option a
+let decode_with codec raw =
+  match Json.parse raw with
+  | Err _ -> None
+  | Ok input -> Codec.decode_result codec input |> Result.to_option
+
+decode_list : PureCodec Json a -> String -> List a
+let decode_list codec raw = decode_with (Codec.list codec) raw |> Option.with_default []
+
+/// `tool_calls_json`: an empty list is `""`, never `"[]"`.
+encode_tool_calls : List Ffi.ToolCallData -> String
+let encode_tool_calls calls =
+  if List.is_empty calls then "" else encode_with (Codec.list tool_call_codec) calls
+
+decode_tool_calls : String -> List Ffi.ToolCallData
+let decode_tool_calls raw = decode_list tool_call_codec raw
+
+/// `parts_json`: an empty list is `""`.
+encode_parts : List Ffi.MessagePart -> String
+let encode_parts parts =
+  if List.is_empty parts then "" else encode_with (Codec.list part_codec) parts
+
+decode_parts : String -> List Ffi.MessagePart
+let decode_parts raw = decode_list part_codec raw
+
+db_attachment : Contract.Attachment -> DbAttachment
+let db_attachment attachment = {
+  id = attachment.id
+  session_id = attachment.session_id
+  name = attachment.name
+  mime = attachment.mime
+  size = attachment.size
+  width = attachment.width
+  height = attachment.height
+  has_thumbnail = attachment.has_thumbnail
+  created_at = attachment.created_at
+  attachment_kind = Contract.AttachmentKind.value attachment.attachment_kind
+  line_count = attachment.line_count
+}
+
+attachment_of : DbAttachment -> Contract.Attachment
+let attachment_of raw = {
+  id = raw.id
+  session_id = raw.session_id
+  name = raw.name
+  mime = raw.mime
+  size = raw.size
+  width = raw.width
+  height = raw.height
+  has_thumbnail = raw.has_thumbnail
+  created_at = raw.created_at
+  attachment_kind = Contract.attachment_kind_of raw.attachment_kind
+  line_count = raw.line_count
+}
+
+/// `attachments_json`: an empty list is `""`.
+encode_attachments : List Contract.Attachment -> String
+let encode_attachments attachments =
+  if List.is_empty attachments then
+    ""
+  else
+    encode_with (Codec.list attachment_codec) (List.map db_attachment attachments)
+
+decode_attachments : String -> List Contract.Attachment
+let decode_attachments raw = List.map attachment_of (decode_list attachment_codec raw)
+
+ref_status_of : String -> Contract.ContextRefStatus
+let ref_status_of raw =
+  match Contract.ContextRefStatus.parse raw with
+  | Ok parsed -> parsed
+  | Err _ -> Contract.RefOk
+
+ref_kind_of : String -> Contract.ContextRefKind
+let ref_kind_of raw = Option.with_default Contract.File (Contract.context_ref_kind_of raw)
+
+/// `context_json`: no snapshot (or an empty one) is `""`, never `"{}"`.
+encode_context : Option Contract.MessageContextSnapshot -> String
+let encode_context context =
+  match context with
+  | None -> ""
+  | Some snapshot ->
+    if List.is_empty snapshot.skills && List.is_empty snapshot.references then
+      ""
+    else
+      let raw = {
+        skills =
+          List.map
+            (fun skill -> {
+              name = skill.name
+              source = Contract.SkillSource.value skill.source
+              location = skill.location
+              bytes = skill.bytes
+              content = skill.content
+            })
+            snapshot.skills
+        references =
+          List.map
+            (fun reference -> {
+              reference_kind = Contract.ContextRefKind.value reference.reference_kind
+              target = reference.target
+              status = Contract.ContextRefStatus.value reference.status
+              bytes = reference.bytes
+              content = reference.content
+            })
+            snapshot.references
+      }
+      encode_with context_codec raw
+
+decode_context : String -> Option Contract.MessageContextSnapshot
+let decode_context raw =
+  if String.trim raw == "" then
+    None
+  else
+    match decode_with context_codec raw with
+    | None -> None
+    | Some decoded ->
+      if List.is_empty decoded.skills && List.is_empty decoded.references then
+        None
+      else
+        Some {
+          skills =
+            List.map
+              (fun skill -> {
+                name = skill.name
+                source = Contract.skill_source_of skill.source
+                location = skill.location
+                bytes = skill.bytes
+                content = skill.content
+              })
+              decoded.skills
+          references =
+            List.map
+              (fun reference -> {
+                reference_kind = ref_kind_of reference.reference_kind
+                target = reference.target
+                status = ref_status_of reference.status
+                bytes = reference.bytes
+                content = reference.content
+              })
+              decoded.references
+        }
+
+message_of : List (Option String) -> Ffi.MessageData
+let message_of row = {
+  id = Db.cell 0 row
+  session_id = Db.cell 1 row
+  parent_id = Db.cell 2 row
+  author = Db.cell 3 row
+  model = Db.cell 4 row
+  thinking = Db.cell 5 row
+  content = Db.cell 6 row
+  tool_calls = decode_tool_calls (Db.cell 7 row)
+  attachments = decode_attachments (Db.cell 8 row)
+  context = decode_context (Db.cell 9 row)
+  parts = decode_parts (Db.cell 10 row)
+  created_at = Db.cell 11 row
+  ttft_ms = Db.cell_int 12 row
+  duration_ms = Db.cell_int 13 row
+  output_tokens = Db.cell_int 14 row
+  status = normalize_status (Db.cell 15 row)
+}
+
+message_columns : String
+let message_columns =
+  "SELECT id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, context_json, parts_json, created_at, ttft_ms, duration_ms, output_tokens, status FROM messages"
+
+session_messages : String ->{Db.Db} Result String (List Ffi.MessageData)
+let session_messages session_id =
+  Db.Db.query "\{message_columns} WHERE session_id = ? ORDER BY created_at ASC, rowid ASC" [
+    Db.SqlText session_id,
+  ]
+  |> Result.map (List.map message_of _.rows)
+
+compaction_of : List (Option String) -> Ffi.CompactionData
+let compaction_of row = {
+  id = Db.cell 0 row
+  session_id = Db.cell 1 row
+  covered_through_id = Db.cell 2 row
+  summary = Db.cell 3 row
+  created_at = Db.cell 4 row
+}
+
+session_compactions : String ->{Db.Db} Result String (List Ffi.CompactionData)
+let session_compactions session_id =
+  Db.Db.query
+    "SELECT id, session_id, covered_through_id, summary, created_at FROM session_compactions WHERE session_id = ? ORDER BY created_at ASC, rowid ASC"
+    [Db.SqlText session_id]
+  |> Result.map (List.map compaction_of _.rows)
+
+insert_sql : String
+let insert_sql =
+  "INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, context_json, parts_json, created_at, ttft_ms, duration_ms, output_tokens, status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+
+message_params : Ffi.MessageData -> List Db.SqlParam
+let message_params message = [
+  Db.SqlText message.id,
+  Db.SqlText message.session_id,
+  Db.SqlText message.parent_id,
+  Db.SqlText message.author,
+  Db.SqlText message.model,
+  Db.SqlText message.thinking,
+  Db.SqlText message.content,
+  Db.SqlText (encode_tool_calls message.tool_calls),
+  Db.SqlText (encode_attachments message.attachments),
+  Db.SqlText (encode_context message.context),
+  Db.SqlText (encode_parts message.parts),
+  Db.SqlText message.created_at,
+  Db.SqlInt message.ttft_ms,
+  Db.SqlInt message.duration_ms,
+  Db.SqlInt message.output_tokens,
+  Db.SqlText (normalize_status message.status),
+]
+
+insert_statement : Ffi.MessageData -> Db.Statement
+let insert_statement message = ({ sql = insert_sql; params = message_params message })
+
+/// The checkpoint write: inserts the turn's assistant draft on first use
+/// and refreshes only the fields a turn accumulates on every later
+/// checkpoint. Identity fields (session, parent, created_at, attachments,
+/// context) stay as first written so a checkpoint can never reparent a
+/// message. The draft never moves the active head.
+upsert_message : Ffi.MessageData ->{Db.Db} Result String Unit
+let upsert_message message =
+  let sql =
+    "\{insert_sql} ON CONFLICT(id) DO UPDATE SET author=excluded.author, model=excluded.model, thinking=excluded.thinking, content=excluded.content, tool_calls_json=excluded.tool_calls_json, parts_json=excluded.parts_json, ttft_ms=excluded.ttft_ms, duration_ms=excluded.duration_ms, output_tokens=excluded.output_tokens, status=excluded.status"
+  Db.Db.exec sql (message_params message) |> Result.map (fun _ -> ())
+
+/// Inserts a message under the session's current active head (when its
+/// parent is empty) and moves the head onto it in one batch, so a turn
+/// that starts while an older one is still persisting extends the branch
+/// instead of forking it. The stored message is assembled here, in Flick.
+append_message : Ffi.MessageData ->{Db.Db} Result String Ffi.MessageData
+let append_message message =
+  match
+    Db.Db.query "SELECT active_head_id FROM sessions WHERE id = ?" [Db.SqlText message.session_id]
+  with
+  | Err problem -> Err problem
+  | Ok rows ->
+    match List.head rows.rows with
+    | None -> Err "session not found"
+    | Some row ->
+      let parent = if message.parent_id == "" then Db.cell 0 row else message.parent_id
+      let stored = {
+        id = message.id
+        session_id = message.session_id
+        parent_id = parent
+        author = message.author
+        model = message.model
+        thinking = message.thinking
+        content = message.content
+        tool_calls = message.tool_calls
+        attachments = message.attachments
+        context = message.context
+        parts = message.parts
+        created_at = message.created_at
+        ttft_ms = message.ttft_ms
+        duration_ms = message.duration_ms
+        output_tokens = message.output_tokens
+        status = normalize_status message.status
+      }
+      let head_statement =
+        ({
+          sql = "UPDATE sessions SET active_head_id = ? WHERE id = ?"
+          params = [Db.SqlText stored.id, Db.SqlText stored.session_id]
+        })
+      Db.Db.exec_batch [insert_statement stored, head_statement]
+      |> Result.map (fun _ -> stored)
+
+session_statement : Ffi.SessionData -> String -> Db.Statement
+let session_statement session thinking_json =
+  ({
+    sql =
+      "INSERT INTO sessions(id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at) VALUES(?,?,?,?,?,?,?,?)"
+    params = [
+      Db.SqlText session.id,
+      Db.SqlText session.workspace,
+      Db.SqlText session.title,
+      Db.SqlText session.provider,
+      Db.SqlText session.model,
+      Db.SqlText thinking_json,
+      Db.SqlText session.active_head_id,
+      Db.SqlText session.created_at,
+    ]
+  })
+
+fork_attachment_statement : Ffi.ForkAttachmentData -> Db.Statement
+let fork_attachment_statement item =
+  ({
+    sql =
+      "INSERT INTO attachments(id, session_id, name, mime, size, width, height, storage_path, thumbnail_path, created_at, kind, line_count) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
+    params = [
+      Db.SqlText item.id,
+      Db.SqlText item.session_id,
+      Db.SqlText item.name,
+      Db.SqlText item.mime,
+      Db.SqlInt item.size,
+      Db.SqlInt item.width,
+      Db.SqlInt item.height,
+      Db.SqlText item.storage_path,
+      Db.SqlText item.thumbnail_path,
+      Db.SqlText item.created_at,
+      Db.SqlText (Contract.AttachmentKind.value item.attachment_kind),
+      Db.SqlInt item.line_count,
+    ]
+  })
+
+compaction_statement : Ffi.CompactionData -> Db.Statement
+let compaction_statement compaction =
+  ({
+    sql =
+      "INSERT INTO session_compactions(id, session_id, covered_through_id, summary, created_at) VALUES(?,?,?,?,?)"
+    params = [
+      Db.SqlText compaction.id,
+      Db.SqlText compaction.session_id,
+      Db.SqlText compaction.covered_through_id,
+      Db.SqlText compaction.summary,
+      Db.SqlText compaction.created_at,
+    ]
+  })
+
+/// Persists a fully prepared fork — session, cloned messages, copied
+/// attachment rows and the carried compaction — in one transaction.
+insert_fork :
+  Ffi.SessionData ->
+  List Ffi.MessageData ->
+  Option Ffi.CompactionData ->
+  List Ffi.ForkAttachmentData ->{Db.Db}
+  Result String Unit
+let insert_fork session messages compaction attachments =
+  let thinking = SessionStore.encode_thinking session.thinking_by_model
+  let statements =
+    [session_statement session thinking]
+      ++ List.map insert_statement messages
+      ++ List.map fork_attachment_statement attachments
+      ++ (
+        match compaction with
+        | None -> []
+        | Some record -> [compaction_statement record]
+      )
+  Db.Db.exec_batch statements |> Result.map (fun _ -> ())
+
+/// Persists a plugin-produced compaction. Branch membership is re-checked
+/// here (the active chain of the stored head), so a plugin cannot cover an
+/// unrelated id; the returned count is the covered prefix length for the
+/// `context_compacted` broadcast. The session's cached usage is dropped in
+/// the same batch, as the Go port did.
+persist_plugin_compaction : String -> String -> String ->{Db.Db} Result String Int
+let persist_plugin_compaction session_id covered summary =
+  let covered_id = String.trim covered
+  if covered_id == "" then
+    Err "covered_until_id is required"
+  else if String.trim summary == "" then
+    Err "summary is required"
+  else
+    match
+      Db.Db.query "SELECT active_head_id FROM sessions WHERE id = ?" [Db.SqlText session_id]
+    with
+    | Err message -> Err message
+    | Ok rows ->
+      match List.head rows.rows with
+      | None -> Err "session not found"
+      | Some row -> persist_with_head session_id covered_id summary (Db.cell 0 row)
+
+persist_with_head : String -> String -> String -> String ->{Db.Db} Result String Int
+let persist_with_head session_id covered summary head =
+  match session_messages session_id with
+  | Err message -> Err message
+  | Ok messages ->
+    let chain = Chain.chain .id .parent_id messages head
+    let ids = List.map .id chain
+    let index = index_of ids covered
+    match index with
+    | None -> Err "covered_until_id is not on the active branch"
+    | Some position ->
+      let id = Ffi.new_id "cmp"
+      let compaction = {
+        id = id
+        session_id = session_id
+        covered_through_id = covered
+        summary = summary
+        created_at = ""
+      }
+      let insert =
+        ({
+          sql =
+            "INSERT INTO session_compactions(id, session_id, covered_through_id, summary, created_at) VALUES(?,?,?,?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
+          params = [
+            Db.SqlText compaction.id,
+            Db.SqlText compaction.session_id,
+            Db.SqlText compaction.covered_through_id,
+            Db.SqlText compaction.summary,
+          ]
+        })
+      let clear_usage =
+        ({
+          sql = "DELETE FROM session_usage WHERE session_id = ?"
+          params = [Db.SqlText session_id]
+        })
+      match Db.Db.exec_batch [insert, clear_usage] with
+      | Err message -> Err message
+      | Ok _ -> Ok (position + 1)
+
+/// 0-based position of `target` in `ids`, or `None` when absent.
+index_of : List String -> String -> Option Int
+let rec index_of ids target =
+  match ids with
+  | [] -> None
+  | [head, ...rest] -> if head == target then Some 0 else Option.map ((+) 1) (index_of rest target)

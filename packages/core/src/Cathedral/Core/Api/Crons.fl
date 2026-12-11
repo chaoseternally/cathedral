@@ -6,6 +6,8 @@ import Host
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Crons as CronStore
+import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Http as Http
 
 type alias CronsBody = { crons : List Ffi.CronData }
@@ -32,17 +34,17 @@ let cron_request_json =
       last_run_at = optional_field "last_run_at" String.json
     })
 
-handle : Ffi.Daemon -> Contract.HttpRequest ->{Host.Clock} Option Contract.HttpResponse
+handle : Ffi.Daemon -> Contract.HttpRequest ->{Host.Clock, Db.Db} Option Contract.HttpResponse
 let handle daemon request =
   match request.method with
   | "GET" ->
-    match Ffi.list_crons daemon "" with
+    match CronStore.list_crons () with
     | Err message -> Http.error_response 500 message
     | Ok crons -> Http.json_response 200 CronsBody.schema ({ crons = crons })
   | "POST" -> create daemon request
   | _ -> Http.method_not_allowed
 
-create : Ffi.Daemon -> Contract.HttpRequest ->{Host.Clock} Option Contract.HttpResponse
+create : Ffi.Daemon -> Contract.HttpRequest ->{Host.Clock, Db.Db} Option Contract.HttpResponse
 let create daemon request =
   match Http.decode_codec cron_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
@@ -67,15 +69,18 @@ let create daemon request =
             last_run_at = Option.with_default "" body.last_run_at
             created_at = Ffi.now_rfc3339 ()
           })
-        match Ffi.upsert_cron daemon record with
+        match CronStore.upsert_cron record with
         | Err message -> Http.error_response 500 message
-        | Ok _ -> Http.json_response 201 Ffi.CronData.schema record
+        | Ok _ ->
+          let _ = Ffi.schedule_cron daemon record
+          Http.json_response 201 Ffi.CronData.schema record
 
-handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
 let handle_by_id daemon request id =
   match request.method with
   | "DELETE" ->
-    match Ffi.delete_cron daemon id with
+    let _ = Ffi.unschedule_cron daemon id
+    match CronStore.delete_cron id with
     | Err message -> Http.error_response 500 message
     | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = id })
   | _ -> Http.method_not_allowed

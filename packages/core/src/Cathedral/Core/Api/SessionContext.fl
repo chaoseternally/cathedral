@@ -18,6 +18,8 @@ import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Context as Context
 import Cathedral.Core.ContextResolver as ContextResolver
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Messages as MessageStore
+import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.HooksRuntime as HookRuntime
 import Cathedral.Core.Http as Http
@@ -63,7 +65,7 @@ let handle_references daemon request session_id =
     match Http.decode_codec reference_request_json request.body with
     | None -> Http.error_response 400 "invalid json"
     | Some body ->
-      match Ffi.get_session daemon session_id with
+      match SessionStore.get_session session_id with
       | Err _ -> Http.error_response 404 "session not found"
       | Ok session ->
         let inputs = Option.with_default [] body.references
@@ -145,7 +147,7 @@ let forecast_response daemon session_id pending =
     let chain = Context.active_chain data.active_head_id data.messages
     let view = Context.compaction_view chain data.compactions
     let messages =
-      match Ffi.session_messages daemon session_id with
+      match MessageStore.session_messages session_id with
       | Err _ -> []
       | Ok all ->
         SessionTree.active_branch all data.active_head_id
@@ -387,7 +389,7 @@ let handle_context_estimate daemon request session_id =
     match Http.decode_codec estimate_request_json request.body with
     | None -> Http.error_response 400 "invalid json"
     | Some body ->
-      match Ffi.get_session daemon session_id with
+      match SessionStore.get_session session_id with
       | Err _ -> Http.error_response 404 "session not found"
       | Ok session ->
         match resolve_pending daemon session body with
@@ -419,9 +421,9 @@ let context_message message = {
       message.attachments
 }
 
-active_messages : Ffi.Daemon -> String -> String -> Int ->{} List Ffi.MessageData
-let active_messages daemon session_id head count =
-  match Ffi.session_messages daemon session_id with
+active_messages : Ffi.Daemon -> String -> String -> Int ->{Db.Db} List Ffi.MessageData
+let active_messages _daemon session_id head count =
+  match MessageStore.session_messages session_id with
   | Err _ -> []
   | Ok all -> SessionTree.active_branch all head |> List.drop count
 

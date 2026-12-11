@@ -1,0 +1,239 @@
+/// Session rows: metadata, the active head, remembered per-model thinking
+/// modes and the usage/log tails. The SQL text and result shapes match the
+/// removed Go store one for one, including the `thinking_by_model_json`
+/// object on disk (a JSON object of model -> mode, `"{}"` when empty).
+module Cathedral.Core.Storage.Sessions exposing (..)
+
+import Codec
+import Json
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Db as Db
+
+/// The persisted thinking choices as entries, decoded leniently: malformed
+/// or empty JSON means "no choices remembered", as the Go decoder did.
+thinking_entries : String -> List (String, String)
+let thinking_entries raw =
+  match Json.parse raw with
+  | Err _ -> []
+  | Ok input ->
+    match Codec.decode_result (Codec.entries String.json) input with
+    | Err _ -> []
+    | Ok entries -> entries
+
+/// Per-model thinking choices in the contract's sorted-by-model pair form.
+decode_thinking : String -> List Contract.ThinkingChoice
+let decode_thinking raw =
+  thinking_entries raw
+  |> List.map (fun (model, mode) -> ({ model = model; mode = mode }))
+  |> List.sort_with .model
+
+/// One choice replaces any earlier choice for the same model, mirroring the
+/// Go map the old store built from the pair list.
+put_thinking :
+  List Contract.ThinkingChoice -> Contract.ThinkingChoice -> List Contract.ThinkingChoice
+let put_thinking choices choice =
+  let rest = List.filter (_.model != choice.model) choices
+  List.append rest [choice]
+
+/// The `thinking_by_model_json` object: choices with an empty model or mode
+/// never reach disk, and an empty map is `"{}"`.
+encode_thinking : List Contract.ThinkingChoice -> String
+let encode_thinking choices =
+  let kept =
+    List.filter (_1.model != "" && _1.mode != "") choices
+    |> List.fold_left put_thinking []
+    |> List.sort_with .model
+  match kept with
+  | [] -> "{}"
+  | _ ->
+    let pairs = List.map (_1.model, _1.mode) kept
+    match Codec.encode_result (Codec.entries String.json) pairs with
+    | Ok json -> Json.stringify json
+    | Err _ -> "{}"
+
+session_of : List (Option String) -> Ffi.SessionData
+let session_of row = {
+  id = Db.cell 0 row
+  workspace = Db.cell 1 row
+  title = Db.cell 2 row
+  provider = Db.cell 3 row
+  model = Db.cell 4 row
+  thinking_by_model = decode_thinking (Db.cell 5 row)
+  active_head_id = Db.cell 6 row
+  created_at = Db.cell 7 row
+}
+
+session_columns : String
+let session_columns =
+  "SELECT id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at FROM sessions"
+
+list_sessions : Unit ->{Db.Db} Result String (List Ffi.SessionData)
+let list_sessions () =
+  Db.Db.query "\{session_columns} ORDER BY created_at DESC" []
+  |> Result.map (List.map session_of _.rows)
+
+/// One session row; a missing row is the domain error string.
+get_session : String ->{Db.Db} Result String Ffi.SessionData
+let get_session id =
+  match Db.Db.query "\{session_columns} WHERE id = ?" [Db.SqlText id] with
+  | Err message -> Err message
+  | Ok rows ->
+    match List.head rows.rows with
+    | None -> Err "session not found"
+    | Some row -> Ok (session_of row)
+
+create_session : Ffi.SessionData ->{Db.Db} Result String Unit
+let create_session session =
+  Db.Db.exec
+    "INSERT INTO sessions(id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at) VALUES(?,?,?,?,?,?,?,?)"
+    [
+      Db.SqlText session.id,
+      Db.SqlText session.workspace,
+      Db.SqlText session.title,
+      Db.SqlText session.provider,
+      Db.SqlText session.model,
+      Db.SqlText (encode_thinking session.thinking_by_model),
+      Db.SqlText session.active_head_id,
+      Db.SqlText session.created_at,
+    ]
+  |> Result.map (fun _ -> ())
+
+rename_session : String -> String ->{Db.Db} Result String Unit
+let rename_session id title =
+  match
+    Db.Db.exec "UPDATE sessions SET title = ? WHERE id = ?" [Db.SqlText title, Db.SqlText id]
+  with
+  | Err message -> Err message
+  | Ok affected -> if affected == 0 then Err "session not found" else Ok ()
+
+update_session_model : String -> String -> String ->{Db.Db} Result String Unit
+let update_session_model id provider model =
+  Db.Db.exec "UPDATE sessions SET provider = ?, model = ? WHERE id = ?" [
+    Db.SqlText provider,
+    Db.SqlText model,
+    Db.SqlText id,
+  ]
+  |> Result.map (fun _ -> ())
+
+/// Sets (or, for an empty mode, clears) the remembered thinking mode of one
+/// model in the persisted JSON object.
+set_session_thinking : String -> String -> String ->{Db.Db} Result String Unit
+let set_session_thinking id model mode =
+  match Db.Db.query "SELECT thinking_by_model_json FROM sessions WHERE id = ?" [Db.SqlText id] with
+  | Err message -> Err message
+  | Ok rows ->
+    match List.head rows.rows with
+    | None -> Err "session not found"
+    | Some row ->
+      let choices = decode_thinking (Db.cell 0 row)
+      let updated =
+        if mode == "" then
+          List.filter (_.model != model) choices
+        else
+          put_thinking choices ({ model = model; mode = mode })
+      Db.Db.exec "UPDATE sessions SET thinking_by_model_json = ? WHERE id = ?" [
+        Db.SqlText (encode_thinking updated),
+        Db.SqlText id,
+      ]
+      |> Result.map (fun _ -> ())
+
+/// Deleting a session drops its tool journal first; a missing session is
+/// the domain error and leaves the journal alone.
+delete_session : String ->{Db.Db} Result String Unit
+let delete_session id =
+  match Db.Db.exec "DELETE FROM sessions WHERE id = ?" [Db.SqlText id] with
+  | Err message -> Err message
+  | Ok affected ->
+    if affected == 0 then
+      Err "session not found"
+    else
+      Db.Db.exec "DELETE FROM tool_logs WHERE session_id = ?" [Db.SqlText id]
+      |> Result.map (fun _ -> ())
+
+set_session_head : String -> String ->{Db.Db} Result String Unit
+let set_session_head id head =
+  Db.Db.exec "UPDATE sessions SET active_head_id = ? WHERE id = ?" [Db.SqlText head, Db.SqlText id]
+  |> Result.map (fun _ -> ())
+
+/// Moves the head to `head` only while it still sits on `expected`, so a
+/// turn that finished after the user steered cannot rewind the branch.
+advance_session_head : String -> String -> String ->{Db.Db} Result String Bool
+let advance_session_head id expected head =
+  match
+    Db.Db.exec "UPDATE sessions SET active_head_id = ? WHERE id = ? AND active_head_id = ?" [
+      Db.SqlText head,
+      Db.SqlText id,
+      Db.SqlText expected,
+    ]
+  with
+  | Err message -> Err message
+  | Ok affected -> Ok (affected > 0)
+
+clear_session_usage : String ->{Db.Db} Result String Unit
+let clear_session_usage id =
+  Db.Db.exec "DELETE FROM session_usage WHERE session_id = ?" [Db.SqlText id]
+  |> Result.map (fun _ -> ())
+
+/// The provider-reported usage of the last model request. An empty session
+/// or a zero-token report stores nothing, as `recordSessionUsage` did.
+save_usage : String -> String -> Int -> Int ->{Db.Db} Result String Unit
+let save_usage session_id model input_tokens output_tokens =
+  if session_id == "" || (input_tokens <= 0 && output_tokens <= 0) then
+    Ok ()
+  else
+    Db.Db.exec
+      "INSERT INTO session_usage(session_id, input_tokens, output_tokens, cache_read_tokens, model, measured_at) VALUES(?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(session_id) DO UPDATE SET input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens, cache_read_tokens = excluded.cache_read_tokens, model = excluded.model, measured_at = excluded.measured_at"
+      [
+        Db.SqlText session_id,
+        Db.SqlInt input_tokens,
+        Db.SqlInt output_tokens,
+        Db.SqlInt 0,
+        Db.SqlText model,
+      ]
+    |> Result.map (fun _ -> ())
+
+/// The ACP-sync watermark: how far of the branch the ACP process has seen.
+set_acp_synced_head : String -> String ->{Db.Db} Result String Unit
+let set_acp_synced_head id head =
+  Db.Db.exec "UPDATE sessions SET acp_synced_head_id = ? WHERE id = ?" [
+    Db.SqlText (String.trim head),
+    Db.SqlText id,
+  ]
+  |> Result.map (fun _ -> ())
+
+/// One append-only tool journal row.
+/// One append-only tool journal row.
+type alias ToolLog = {
+  session_id : String
+  tool : String
+  effect : String
+  detail : String
+  output : String
+  status : String
+}
+
+log_tool : ToolLog ->{Db.Db} Result String Unit
+let log_tool log =
+  let id = Ffi.new_id "tlog"
+  Db.Db.exec
+    "INSERT INTO tool_logs(id, session_id, tool_name, effect_kind, detail, output, status, created_at) VALUES(?,?,?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
+    [
+      Db.SqlText id,
+      Db.SqlText log.session_id,
+      Db.SqlText log.tool,
+      Db.SqlText log.effect,
+      Db.SqlText log.detail,
+      Db.SqlText log.output,
+      Db.SqlText log.status,
+    ]
+  |> Result.map (fun _ -> ())
+
+delete_subagent_tasks : String ->{Db.Db} Result String Unit
+let delete_subagent_tasks session_id =
+  Db.Db.exec "DELETE FROM subagent_tasks WHERE session_id = ?" [Db.SqlText session_id]
+  |> Result.map (fun _ -> ())
+
+/// The schema-shaped thinking list of a row, for tests.
+thinking_of : String -> List Contract.ThinkingChoice
+let thinking_of raw = decode_thinking raw

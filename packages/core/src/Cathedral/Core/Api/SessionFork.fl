@@ -10,6 +10,8 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Context as Context
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Messages as MessageStore
+import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Storage.Attachments as AttachmentStore
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Http as Http
@@ -163,7 +165,7 @@ persist_fork :
   String ->
   List Ffi.MessageData ->{Path.Path, Host.Clock, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let persist_fork daemon session session_id chain =
+let persist_fork _daemon session session_id chain =
   let forked_id = Ffi.new_id "ses"
   let now = Ffi.now_rfc3339 ()
   let (cloned, ids, attachment_pairs) = SessionTree.clone_messages Ffi.new_id forked_id chain
@@ -192,7 +194,7 @@ let persist_fork daemon session session_id chain =
       created_at = now
     })
   let compactions =
-    match Ffi.session_compactions daemon session_id with
+    match MessageStore.session_compactions session_id with
     | Ok records -> records
     | Err _ -> []
   match copy with
@@ -201,7 +203,11 @@ let persist_fork daemon session session_id chain =
     Http.error_response 500 message
   | Ok copied ->
     match
-      Ffi.insert_fork daemon forked cloned (fork_compaction forked chain compactions ids now) copied
+      MessageStore.insert_fork
+        forked
+        cloned
+        (fork_compaction forked chain compactions ids now)
+        copied
     with
     | Err message ->
       cleanup ()
@@ -215,7 +221,7 @@ create_fork :
   String ->{Path.Path, Host.Clock, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let create_fork daemon session_id session message_id =
-  match Ffi.session_messages daemon session_id with
+  match MessageStore.session_messages session_id with
   | Err message -> Http.error_response 500 message
   | Ok all ->
     let chain = SessionTree.chain_to all message_id
@@ -240,7 +246,7 @@ let handle daemon request session_id =
       if message_id == "" then
         Http.error_response 400 "message_id is required"
       else
-        match Ffi.get_session daemon session_id with
+        match SessionStore.get_session session_id with
         | Err _ -> Http.error_response 404 "session not found"
         | Ok session -> create_fork daemon session_id session message_id
   | _ -> Http.method_not_allowed

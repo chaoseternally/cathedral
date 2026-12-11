@@ -16,6 +16,8 @@ import Cathedral.Core.Config as Config
 import Cathedral.Core.Context as Context
 import Cathedral.Core.ContextResolver as ContextResolver
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Messages as MessageStore
+import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.HooksRuntime as HookRuntime
 import Cathedral.Core.Http as Http
@@ -273,7 +275,8 @@ let refresh_after_compact input snapshot =
     | Err _ -> Ready snapshot
     | Ok fresh -> Ready fresh
 
-compact_request : PrepInput -> Bool -> String ->{} Result String PluginSessionPorts.CompactRequest
+compact_request :
+  PrepInput -> Bool -> String ->{Db.Db} Result String PluginSessionPorts.CompactRequest
 let compact_request input auto custom =
   match Ffi.session_context_data input.daemon input.session_id with
   | Err message -> Err message
@@ -281,7 +284,7 @@ let compact_request input auto custom =
     let chain = Context.active_chain data.active_head_id data.messages
     let view = Context.compaction_view chain data.compactions
     let messages =
-      match Ffi.session_messages input.daemon input.session_id with
+      match MessageStore.session_messages input.session_id with
       | Err _ -> []
       | Ok all ->
         SessionTree.active_branch all data.active_head_id
@@ -496,6 +499,34 @@ let outcome_bits provider steered outcome =
     acc,
   )
 
+/// After the settled assistant row lands: usage, the conditional head
+/// advance and the ACP-sync watermark, in the order the old finish path
+/// persisted them.
+persist_finish_usage : TurnEnv -> String -> String -> String -> AgentRun.Acc ->{Db.Db} Unit
+let persist_finish_usage env author user_id assistant_id acc =
+  let _ =
+    if acc.input_tokens > 0 || acc.output_tokens > 0 then
+      match SessionStore.save_usage env.session.id env.model acc.input_tokens acc.output_tokens with
+      | Err _ -> ()
+      | Ok _ ->
+        Ffi.broadcast_usage_updated
+          env.daemon
+          env.session.id
+          env.model
+          acc.input_tokens
+          acc.output_tokens
+  let _ =
+    if author == "assistant" then
+      match SessionStore.advance_session_head env.session.id user_id assistant_id with
+      | Ok _ -> ()
+      | Err _ -> ()
+  let _ =
+    if author == "assistant" && Contract.is_acp_provider env.provider then
+      match SessionStore.set_acp_synced_head env.session.id assistant_id with
+      | Ok _ -> ()
+      | Err _ -> ()
+  ()
+
 finish_turn :
   TurnEnv ->
   String ->
@@ -533,22 +564,8 @@ let finish_turn env assistant_id user run =
       output_tokens = acc.gen_output_tokens
       status = status
     })
-  let _ = Ffi.upsert_message env.daemon assistant
-  let _ =
-    if acc.input_tokens > 0 || acc.output_tokens > 0 then
-      Ffi.save_usage env.daemon env.session.id env.model acc.input_tokens acc.output_tokens
-    else
-      Ok ()
-  let _ =
-    if author == "assistant" then
-      Ffi.advance_session_head env.daemon env.session.id user.id assistant.id
-    else
-      Ok false
-  let _ =
-    if author == "assistant" && Contract.is_acp_provider env.provider then
-      Ffi.set_acp_synced_head env.daemon env.session.id assistant.id
-    else
-      Ok ()
+  let _ = MessageStore.upsert_message assistant
+  let _ = persist_finish_usage env author user.id assistant_id acc
   let _ = Ffi.broadcast_turn_done env.daemon env.session.id cancelled assistant
   let _ = emit_turn_end env content cancelled acc
   let _ = Ffi.end_turn env.daemon env.session.id assistant_id
@@ -686,9 +703,9 @@ let run_turn input =
           })
     finish_turn input.env input.assistant_id input.user run
 
-drop_compacted : Ffi.Daemon -> String -> List Ffi.MessageData ->{} List Ffi.MessageData
-let drop_compacted daemon session_id history =
-  match Ffi.session_compactions daemon session_id with
+drop_compacted : Ffi.Daemon -> String -> List Ffi.MessageData ->{Db.Db} List Ffi.MessageData
+let drop_compacted _daemon session_id history =
+  match MessageStore.session_compactions session_id with
   | Err _ -> history
   | Ok compactions ->
     let dropped =
@@ -704,29 +721,29 @@ let drop_compacted daemon session_id history =
 /// The streaming draft exists from the first moment of the turn and is
 /// checkpointed as progress lands. It stays off the active branch (the head
 /// remains on the user message) until finish_turn settles it.
-start_draft : TurnEnv -> String -> Ffi.MessageData ->{Host.Clock} Unit
+start_draft : TurnEnv -> String -> Ffi.MessageData ->{Db.Db, Host.Clock} Unit
 let start_draft env assistant_id user =
-  let _ =
-    Ffi.upsert_message
-      env.daemon
-      ({
-        id = assistant_id
-        session_id = env.session.id
-        parent_id = user.id
-        author = "assistant"
-        model = env.model
-        thinking = ""
-        content = ""
-        tool_calls = []
-        attachments = []
-        context = None
-        parts = []
-        created_at = Ffi.now_rfc3339 ()
-        ttft_ms = 0
-        duration_ms = 0
-        output_tokens = 0
-        status = "streaming"
-      })
+  let draft =
+    ({
+      id = assistant_id
+      session_id = env.session.id
+      parent_id = user.id
+      author = "assistant"
+      model = env.model
+      thinking = ""
+      content = ""
+      tool_calls = []
+      attachments = []
+      context = None
+      parts = []
+      created_at = Ffi.now_rfc3339 ()
+      ttft_ms = 0
+      duration_ms = 0
+      output_tokens = 0
+      status = "streaming"
+    })
+  let _ = MessageStore.upsert_message draft
+  let _ = Ffi.publish_live_draft env.daemon draft
   ()
 
 /// Polls the detached turn's completion slice until `finish_turn` (or the
@@ -742,9 +759,9 @@ let rec wait_turn_done daemon session_id assistant_id =
 
 /// The synchronous `201` answer built from the settled row the detached
 /// turn persisted, so sync and async runs produce identical replies.
-final_turn_response : TurnEnv -> Ffi.MessageData -> String ->{} Option Contract.HttpResponse
+final_turn_response : TurnEnv -> Ffi.MessageData -> String ->{Db.Db} Option Contract.HttpResponse
 let final_turn_response env user assistant_id =
-  match Ffi.session_messages env.daemon env.session.id with
+  match MessageStore.session_messages env.session.id with
   | Err message -> Http.error_response 500 message
   | Ok all ->
     match List.find (_.id == assistant_id) all with
@@ -827,10 +844,11 @@ let insert_and_run input =
       output_tokens = 0
       status = "done"
     })
-  match Ffi.append_message input.env.daemon user with
+  match MessageStore.append_message user with
   | Err message -> Http.error_response 500 message
   | Ok stored ->
-    match Ffi.session_messages input.env.daemon input.env.session.id with
+    let _ = Ffi.broadcast_message_created input.env.daemon stored
+    match MessageStore.session_messages input.env.session.id with
     | Err message -> Http.error_response 500 message
     | Ok all ->
       let history =
@@ -982,7 +1000,7 @@ start_loaded :
   Option Contract.HttpResponse
 let start_loaded daemon session_id ref inputs =
   let _ = Ffi.cancel_turn daemon session_id true true
-  match Ffi.get_session daemon session_id with
+  match SessionStore.get_session session_id with
   | Err _ -> Http.error_response 404 "session not found"
   | Ok session ->
     // References resolve once against the session workspace, before anything

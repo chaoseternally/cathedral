@@ -161,6 +161,43 @@ type alias GitChange = { status : String; path : String }
 workspace_dir : Daemon ->{} String
 foreign effect workspace_dir from "./ffi_workspace.go" "ffiWorkspaceDir"
 
+
+
+/// Project-scoped file and git views. Parsing stays in the primitive; the
+/// route, path, scope and commit-message rules live in Flick.
+type alias ProjectFileView = Contract.FileView
+
+type alias GitFileChange = {
+  status : String
+  path : String
+  old_path : String
+  untracked : Bool
+} deriving Schema
+
+type alias GitStatus = {
+  head : String
+  staged : List GitFileChange
+  unstaged : List GitFileChange
+}
+
+type alias DiffHunk = Contract.DiffHunk
+
+type alias DiffFile = {
+  path : String
+  old_path : String
+  diff_scope : String
+  is_binary : Bool
+  size : Int
+  truncated : Bool
+  preamble : List String
+  hunks : List DiffHunk
+} deriving Schema
+
+type alias ProjectDiffResult = { truncated : Bool; files : List DiffFile }
+
+type alias CommitResult = Contract.CommitResult
+
+
 /// Raw rows and catalog windows for the Context Inspector; the arithmetic is
 /// pure Flick (`Cathedral.Core.Context.snapshot`).
 session_context_data : Daemon -> String ->{} Result String Context.SessionContextData
@@ -316,49 +353,14 @@ type alias ToolRunResult = {
   duration_ms : Int
 }
 
-list_sessions : Daemon ->{} Result String (List SessionData)
-foreign effect list_sessions from "./ffi_sessions.go" "ffiListSessions"
-
-get_session : Daemon -> String ->{} Result String SessionData
-foreign effect get_session from "./ffi_sessions.go" "ffiGetSession"
-
-create_session : Daemon -> SessionData ->{} Result String Unit
-foreign effect create_session from "./ffi_sessions.go" "ffiCreateSession"
-
-rename_session : Daemon -> String -> String ->{} Result String Unit
-foreign effect rename_session from "./ffi_sessions.go" "ffiRenameSession"
-
-update_session_model : Daemon -> String -> String -> String ->{} Result String Unit
-foreign effect update_session_model from "./ffi_sessions.go" "ffiUpdateSessionModel"
-
-set_session_thinking : Daemon -> String -> String -> String ->{} Result String Unit
-foreign effect set_session_thinking from "./ffi_sessions.go" "ffiSetSessionThinking"
-
-delete_session : Daemon -> String ->{} Result String Unit
-foreign effect delete_session from "./ffi_sessions.go" "ffiDeleteSession"
-
-session_messages : Daemon -> String ->{} Result String (List MessageData)
-foreign effect session_messages from "./ffi_sessions.go" "ffiSessionMessages"
-
-session_compactions : Daemon -> String ->{} Result String (List CompactionData)
-foreign effect session_compactions from "./ffi_sessions.go" "ffiSessionCompactions"
-
-set_session_head : Daemon -> String -> String ->{} Result String Unit
-foreign effect set_session_head from "./ffi_sessions.go" "ffiSetSessionHead"
-
-/// Moves the head to `head` only while it still sits on `expected`, so a turn
-/// that finished after the user steered cannot rewind the active branch.
-advance_session_head : Daemon -> String -> String -> String ->{} Result String Bool
-foreign effect advance_session_head from "./ffi_sessions.go" "ffiAdvanceSessionHead"
-
-clear_session_usage : Daemon -> String ->{} Result String Unit
-foreign effect clear_session_usage from "./ffi_sessions.go" "ffiClearSessionUsage"
+/// Starts the session's ACP process in the background and selects its
+/// model, so the window is known before the first turn. Persistence is
+/// `Cathedral.Core.Storage.Sessions`; this stays an ACP primitive.
+warm_acp_session : Daemon -> String ->{} Unit
+foreign effect warm_acp_session from "./ffi_sessions.go" "ffiWarmACPSession"
 
 close_acp_session : Daemon -> String -> Bool ->{} Result String Unit
 foreign effect close_acp_session from "./acp_transport.go" "ffiCloseACPSession"
-
-delete_subagent_tasks : Daemon -> String ->{} Result String Unit
-foreign effect delete_subagent_tasks from "./ffi_sessions.go" "ffiDeleteSubagentTasks"
 
 cancel_subagents : Daemon -> String ->{} Result String Unit
 foreign effect cancel_subagents from "./ffi_sessions.go" "ffiCancelSubagents"
@@ -368,15 +370,6 @@ foreign effect cancel_subagents from "./ffi_sessions.go" "ffiCancelSubagents"
 /// button, so the persisted reply carries no "[остановлено]" marker.
 cancel_turn : Daemon -> String -> Bool -> Bool ->{} Bool
 foreign effect cancel_turn from "./ffi_sessions.go" "ffiCancelTurn"
-
-insert_fork :
-  Daemon ->
-  SessionData ->
-  List MessageData ->
-  Option CompactionData ->
-  List ForkAttachmentData ->{}
-  Result String Unit
-foreign effect insert_fork from "./ffi_sessions.go" "ffiInsertFork"
 
 /// UTC RFC 3339 with whole seconds, from the host clock.
 now_rfc3339 : Unit ->{Host.Clock} String
@@ -398,10 +391,6 @@ foreign effect resolve_approval from "./ffi_sessions.go" "ffiResolveApproval"
 
 request_approval : Daemon -> String -> String -> String -> String ->{} Result String Bool
 foreign effect request_approval from "./ffi_sessions.go" "ffiRequestApproval"
-
-log_tool :
-  Daemon -> String -> String -> String -> String -> String -> String ->{} Result String Unit
-foreign effect log_tool from "./ffi_sessions.go" "ffiLogTool"
 
 execute_tool :
   Daemon -> String -> String -> String -> List String -> String -> String ->{} ToolRunResult
@@ -523,22 +512,21 @@ llm_step_with_tools :
   LlmStepResult
 foreign effect llm_step_with_tools from "./acp_stream.go" "ffiLLMStepWithTools"
 
-/// Checkpoint write: inserts the turn's assistant draft on first use and
-/// refreshes its accumulated fields on every later checkpoint, including the
-/// final done/cancelled/error write. The draft never moves the active head.
-upsert_message : Daemon -> MessageData ->{} Result String Unit
-foreign effect upsert_message from "./ffi_agent.go" "ffiUpsertMessage"
+/// Publishes a streaming checkpoint as the live draft snapshot of its
+/// turn, ahead of (and independently of) the DB row `Storage.Messages`
+/// just wrote.
+publish_live_draft : Daemon -> MessageData ->{} Unit
+foreign effect publish_live_draft from "./ffi_agent.go" "ffiPublishLiveDraft"
 
-/// Inserts a message under the active head, moves the head onto it and
-/// broadcasts `message_created`. Returns the stored message (with its parent).
-append_message : Daemon -> MessageData ->{} Result String MessageData
-foreign effect append_message from "./ffi_agent.go" "ffiAppendMessage"
+/// Broadcasts `message_created` for a message `Storage.Messages.append_message`
+/// just persisted.
+broadcast_message_created : Daemon -> MessageData ->{} Unit
+foreign effect broadcast_message_created from "./ffi_agent.go" "ffiBroadcastMessageCreated"
 
-save_usage : Daemon -> String -> String -> Int -> Int ->{} Result String Unit
-foreign effect save_usage from "./acp_dialect.go" "ffiSaveUsage"
-
-set_acp_synced_head : Daemon -> String -> String ->{} Result String Unit
-foreign effect set_acp_synced_head from "./ffi_agent.go" "ffiSetACPSyncedHead"
+/// Broadcasts `usage_updated` after `Storage.Sessions.save_usage` stored
+/// one model request's usage.
+broadcast_usage_updated : Daemon -> String -> String -> Int -> Int ->{} Unit
+foreign effect broadcast_usage_updated from "./acp_dialect.go" "ffiBroadcastUsageUpdated"
 
 broadcast_turn_done : Daemon -> String -> Bool -> MessageData ->{} Unit
 foreign effect broadcast_turn_done from "./ffi_agent.go" "ffiBroadcastTurnDone"
@@ -562,10 +550,10 @@ foreign effect broadcast_tool_finished from "./ffi_agent.go" "ffiPluginBroadcast
 compact_once : Daemon -> String -> String -> String -> Bool -> String ->{} Result String Unit
 foreign effect compact_once from "./acp_dialect_opencode.go" "ffiCompactOnce"
 
-/// A plugin compactor call is persisted with the same rules as the built-in
-/// one; the covered range has already been validated in Flick.
-persist_plugin_compaction : Daemon -> String -> String -> String -> Bool ->{} Result String Unit
-foreign effect persist_plugin_compaction from "./ffi_plugin_ports.go" "ffiPersistPluginCompaction"
+/// Broadcasts `context_compacted` after a plugin compaction was persisted
+/// by `Cathedral.Core.Storage.Messages.persist_plugin_compaction`.
+broadcast_context_compacted : Daemon -> String -> Int -> Bool -> String -> String ->{} Unit
+foreign effect broadcast_context_compacted from "./ffi_plugin_ports.go" "ffiBroadcastContextCompacted"
 
 /// Skills: discovery, resolution and snapshotting live in Cathedral.Core.Skills;
 /// the FFI only reads the files the rules point at.
@@ -582,14 +570,14 @@ type alias CronData = {
   created_at : String
 } deriving Schema
 
-list_crons : Daemon -> String ->{} Result String (List CronData)
-foreign effect list_crons from "./ffi_misc.go" "ffiListCrons"
+/// (Re)schedules one stored cron row in the Go scheduler; the row itself
+/// is persisted by `Cathedral.Core.Storage.Crons`.
+schedule_cron : Daemon -> CronData ->{} Unit
+foreign effect schedule_cron from "./ffi_misc.go" "ffiScheduleCron"
 
-upsert_cron : Daemon -> CronData ->{} Result String Unit
-foreign effect upsert_cron from "./ffi_misc.go" "ffiUpsertCron"
-
-delete_cron : Daemon -> String ->{} Result String Unit
-foreign effect delete_cron from "./ffi_misc.go" "ffiDeleteCron"
+/// Removes one cron from the Go scheduler before its row is deleted.
+unschedule_cron : Daemon -> String ->{} Unit
+foreign effect unschedule_cron from "./ffi_misc.go" "ffiUnscheduleCron"
 
 /// Validation must match the Go scheduler (`robfig/cron`): it accepts
 /// descriptors such as `@daily` and does not accept a seconds field, while

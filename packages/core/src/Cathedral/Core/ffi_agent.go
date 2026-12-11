@@ -635,7 +635,6 @@ func toolSpecsFromValue(value flickrt.Value) []toolSpec {
 	return specs
 }
 
-
 // ffiPluginBroadcastToolFinished emits the finished half of the same pair, so
 // plugin tools share the UI, duration and log rules with built-ins.
 func ffiPluginBroadcastToolFinished(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, toolVal, detailVal, statusVal, outputVal, argumentsVal, durationVal flickrt.Value) flickrt.Value {
@@ -654,47 +653,25 @@ func ffiPluginBroadcastToolFinished(_ *flickrt.Fiber, daemonVal, sessionVal, cal
 	return flickrt.Unit
 }
 
-// ffiUpsertMessage is the checkpoint write: it inserts the turn's draft on
-// first use and refreshes the accumulated fields on every later checkpoint,
-// including the final done/cancelled/error write in finish_turn.
-func ffiUpsertMessage(_ *flickrt.Fiber, daemonVal, messageVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
+// ffiPublishLiveDraft stores a streaming checkpoint as the live snapshot
+// of its turn. The DB row is written by Flick (Storage.Messages); this is
+// the in-memory half of the old ffiUpsertMessage.
+func ffiPublishLiveDraft(_ *flickrt.Fiber, daemonVal, messageVal flickrt.Value) flickrt.Value {
 	rec := messageFromValue(messageVal)
-	if err := d.store.upsertMessage(rec); err != nil {
-		return flickrt.Err(err.Error())
-	}
-	// Flick checkpoints between provider steps land here; publishing keeps
-	// the live snapshot at least as fresh as the DB during tool execution.
-	if normalizeMessageStatus(rec.Status) == "streaming" {
-		d.publishLiveDraft(&rec)
-	}
-	return flickrt.Ok(flickrt.Unit)
+	takeDaemon(daemonVal).publishLiveDraft(&rec)
+	return flickrt.Unit
 }
 
-// ffiAppendMessage appends a message to the session's active branch: the parent
-// defaults to the current head, the head moves onto the new message, and the
-// message is broadcast so the UI shows it the moment it is persisted.
-func ffiAppendMessage(_ *flickrt.Fiber, daemonVal, messageVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	message, err := d.store.appendMessageAtHead(messageFromValue(messageVal))
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	d.hub.broadcast(map[string]any{
+// ffiBroadcastMessageCreated fans a persisted message out to the UI. The
+// insert and the head move are Flick's (Storage.Messages.append_message).
+func ffiBroadcastMessageCreated(_ *flickrt.Fiber, daemonVal, messageVal flickrt.Value) flickrt.Value {
+	message := messageFromValue(messageVal)
+	takeDaemon(daemonVal).hub.broadcast(map[string]any{
 		"type":       "message_created",
 		"session_id": message.SessionID,
 		"message":    message,
 	})
-	return flickrt.Ok(messageValue(message))
-}
-
-
-func ffiSetACPSyncedHead(_ *flickrt.Fiber, daemonVal, sessionVal, headVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	if err := d.store.setSessionACPSyncedHead(flickrt.AsString(sessionVal), flickrt.AsString(headVal)); err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(flickrt.Unit)
+	return flickrt.Unit
 }
 
 func ffiBroadcastTurnDone(_ *flickrt.Fiber, daemonVal, sessionVal, cancelledVal, messageVal flickrt.Value) flickrt.Value {

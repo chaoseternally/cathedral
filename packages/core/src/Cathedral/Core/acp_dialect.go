@@ -228,18 +228,17 @@ func (acpPlainDialect) subagentInputDetail(upd map[string]any) (string, string, 
 	return agent, strings.TrimSpace(description), strings.TrimSpace(prompt), background
 }
 
-func ffiSaveUsage(_ *flickrt.Fiber, daemonVal, sessionVal, modelVal, inputVal, outputVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	err := d.recordSessionUsage(
-		flickrt.AsString(sessionVal),
-		flickrt.AsString(modelVal),
-		providerUsage{
-			InputTokens:  int(flickrt.AsInt(inputVal)),
-			OutputTokens: int(flickrt.AsInt(outputVal)),
-		},
-	)
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(flickrt.Unit)
+
+// ffiBroadcastUsageUpdated fans one stored usage report out to the UI. The
+// row is written by Flick (Storage.Sessions.save_usage).
+func ffiBroadcastUsageUpdated(_ *flickrt.Fiber, daemonVal, sessionVal, modelVal, inputVal, outputVal flickrt.Value) flickrt.Value {
+	takeDaemon(daemonVal).hub.broadcast(map[string]any{
+		"type":              "usage_updated",
+		"session_id":        flickrt.AsString(sessionVal),
+		"model":             flickrt.AsString(modelVal),
+		"input_tokens":      int(flickrt.AsInt(inputVal)),
+		"output_tokens":     int(flickrt.AsInt(outputVal)),
+		"cache_read_tokens": 0,
+	})
+	return flickrt.Unit
 }

@@ -10,6 +10,8 @@ import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Context as Context
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Messages as MessageStore
+import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Http as Http
 import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.PluginPorts as PluginPorts
@@ -284,12 +286,12 @@ let compactor_override daemon session_id =
   PluginPorts.resolve_override "compactor" (records_of daemon session_id)
   |> Option.map (fun record -> ({ plugin_id = record.info.id }))
 
-active_ids : Ffi.Daemon -> String ->{} List String
-let active_ids daemon session_id =
-  match Ffi.get_session daemon session_id with
+active_ids : Ffi.Daemon -> String ->{Db.Db} List String
+let active_ids _daemon session_id =
+  match SessionStore.get_session session_id with
   | Err _ -> []
   | Ok session ->
-    match Ffi.session_messages daemon session_id with
+    match MessageStore.session_messages session_id with
     | Err _ -> []
     | Ok all -> List.map .id (SessionTree.active_branch all session.active_head_id)
 
@@ -303,7 +305,11 @@ let validate_covered chain covered =
     Err "covered_until_id is not on the active branch"
 
 run_plugin_compaction :
-  Ffi.Daemon -> String -> Plugins.PluginRecord -> CompactRequest ->{} Result String CompactResult
+  Ffi.Daemon ->
+  String ->
+  Plugins.PluginRecord ->
+  CompactRequest ->{Db.Db}
+  Result String CompactResult
 let run_plugin_compaction daemon project record request =
   match
     PluginRuntime.call
@@ -322,13 +328,23 @@ let run_plugin_compaction daemon project record request =
       match validate_covered chain result.covered_until_id with
       | Err message -> Err message
       | Ok _ ->
-        Ffi.persist_plugin_compaction
-          daemon
-          request.session_id
-          result.covered_until_id
-          result.summary
-          request.auto
-        |> Result.map (fun _ -> result)
+        match
+          MessageStore.persist_plugin_compaction
+            request.session_id
+            result.covered_until_id
+            result.summary
+        with
+        | Err message -> Err message
+        | Ok count ->
+          let _ =
+            Ffi.broadcast_context_compacted
+              daemon
+              request.session_id
+              count
+              request.auto
+              result.summary
+              result.covered_until_id
+          Ok result
 
 run_compaction_with :
   Ffi.Daemon ->

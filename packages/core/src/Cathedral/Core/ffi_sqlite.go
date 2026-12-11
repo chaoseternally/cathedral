@@ -454,13 +454,6 @@ func decodeThinkingMap(raw string) map[string]string {
 	return out
 }
 
-func encodeThinkingMap(choices map[string]string) string {
-	if len(choices) == 0 {
-		return "{}"
-	}
-	b, _ := json.Marshal(choices)
-	return string(b)
-}
 
 func thinkingChoices(choices map[string]string) []thinkingChoice {
 	out := make([]thinkingChoice, 0, len(choices))
@@ -475,24 +468,6 @@ func thinkingChoices(choices map[string]string) []thinkingChoice {
 	return out
 }
 
-func (s *sqliteStore) listSessions() ([]sessionRecord, error) {
-	rows, err := s.db.Query("SELECT id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at FROM sessions ORDER BY created_at DESC")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	res := []sessionRecord{}
-	for rows.Next() {
-		var sRec sessionRecord
-		var thinkingJSON string
-		if err := rows.Scan(&sRec.ID, &sRec.Workspace, &sRec.Title, &sRec.Provider, &sRec.Model, &thinkingJSON, &sRec.ActiveHeadID, &sRec.CreatedAt); err != nil {
-			return nil, err
-		}
-		sRec.ThinkingByModel = thinkingChoices(decodeThinkingMap(thinkingJSON))
-		res = append(res, sRec)
-	}
-	return res, rows.Err()
-}
 
 func (s *sqliteStore) getSession(id string) (*sessionRecord, error) {
 	var sRec sessionRecord
@@ -510,63 +485,21 @@ func (s *sqliteStore) getSession(id string) (*sessionRecord, error) {
 	return &sRec, nil
 }
 
-func thinkingMapOf(choices []thinkingChoice) map[string]string {
-	out := map[string]string{}
-	for _, choice := range choices {
-		if choice.Model != "" && choice.Mode != "" {
-			out[choice.Model] = choice.Mode
-		}
-	}
-	return out
-}
 
-func (s *sqliteStore) createSession(sess sessionRecord) error {
-	_, err := s.db.Exec(
-		"INSERT INTO sessions(id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at) VALUES(?,?,?,?,?,?,?,?)",
-		sess.ID, sess.Workspace, sess.Title, sess.Provider, sess.Model, encodeThinkingMap(thinkingMapOf(sess.ThinkingByModel)), sess.ActiveHeadID, sess.CreatedAt,
-	)
-	return err
-}
 
-func (s *sqliteStore) updateSessionModel(id, provider, model string) error {
-	_, err := s.db.Exec("UPDATE sessions SET provider = ?, model = ? WHERE id = ?", provider, model, id)
-	return err
-}
 
-func (s *sqliteStore) setSessionThinking(id, model, mode string) error {
-	var raw string
-	if err := s.db.QueryRow("SELECT thinking_by_model_json FROM sessions WHERE id = ?", id).Scan(&raw); err != nil {
-		return err
-	}
-	choices := decodeThinkingMap(raw)
-	if mode == "" {
-		delete(choices, model)
-	} else {
-		choices[model] = mode
-	}
-	_, err := s.db.Exec("UPDATE sessions SET thinking_by_model_json = ? WHERE id = ?", encodeThinkingMap(choices), id)
-	return err
-}
 
 func (s *sqliteStore) resetSessionACP(id string) error {
 	_, err := s.db.Exec("UPDATE sessions SET acp_session_id = '', acp_synced_head_id = '' WHERE id = ?", id)
 	return err
 }
 
-func (s *sqliteStore) setSessionACPSyncedHead(id, head string) error {
-	_, err := s.db.Exec("UPDATE sessions SET acp_synced_head_id = ? WHERE id = ?", strings.TrimSpace(head), id)
-	return err
-}
 
 func (s *sqliteStore) getSessionACPState(id string) (acpID, syncedHead string) {
 	_ = s.db.QueryRow("SELECT acp_session_id, acp_synced_head_id FROM sessions WHERE id = ?", id).Scan(&acpID, &syncedHead)
 	return strings.TrimSpace(acpID), strings.TrimSpace(syncedHead)
 }
 
-func (s *sqliteStore) setSessionHead(sessionID, headID string) error {
-	_, err := s.db.Exec("UPDATE sessions SET active_head_id = ? WHERE id = ?", headID, sessionID)
-	return err
-}
 
 func (s *sqliteStore) insertCompaction(rec compactionRecord) error {
 	_, err := s.db.Exec(
@@ -631,37 +564,7 @@ func (s *sqliteStore) clearSessionUsage(sessionID string) error {
 	return err
 }
 
-func (s *sqliteStore) renameSession(id, title string) error {
-	res, err := s.db.Exec("UPDATE sessions SET title = ? WHERE id = ?", title, id)
-	if err != nil {
-		return err
-	}
-	affected, _ := res.RowsAffected()
-	if affected == 0 {
-		return sql.ErrNoRows
-	}
-	return nil
-}
 
-func (s *sqliteStore) deleteSession(id string) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.Exec("DELETE FROM tool_logs WHERE session_id = ?", id); err != nil {
-		return err
-	}
-	res, err := tx.Exec("DELETE FROM sessions WHERE id = ?", id)
-	if err != nil {
-		return err
-	}
-	affected, _ := res.RowsAffected()
-	if affected == 0 {
-		return sql.ErrNoRows
-	}
-	return tx.Commit()
-}
 
 func encodeAttachments(attachments []attachmentRecord) string {
 	if len(attachments) == 0 {
@@ -710,59 +613,6 @@ func decodeAttachments(raw string) []attachmentRecord {
 	return out
 }
 
-func (s *sqliteStore) insertForkedSession(sess sessionRecord, msgs []messageRecord, compaction *compactionRecord, attachments []attachmentRow) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.Exec(
-		"INSERT INTO sessions(id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at) VALUES(?,?,?,?,?,?,?,?)",
-		sess.ID, sess.Workspace, sess.Title, sess.Provider, sess.Model, encodeThinkingMap(thinkingMapOf(sess.ThinkingByModel)), sess.ActiveHeadID, sess.CreatedAt,
-	); err != nil {
-		return err
-	}
-	for _, m := range msgs {
-		toolCallsJSON := ""
-		if len(m.ToolCalls) > 0 {
-			if b, err := json.Marshal(m.ToolCalls); err == nil {
-				toolCallsJSON = string(b)
-			}
-		}
-		partsJSON := ""
-		if len(m.Parts) > 0 {
-			if b, err := json.Marshal(m.Parts); err == nil {
-				partsJSON = string(b)
-			}
-		}
-		if _, err := tx.Exec(
-			"INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, context_json, parts_json, created_at, ttft_ms, duration_ms, output_tokens, status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-			m.ID, m.SessionID, m.ParentID, m.Author, m.Model, m.Thinking, m.Content, toolCallsJSON, encodeAttachments(m.Attachments), encodeMessageContext(m.Context), partsJSON, m.CreatedAt, m.TtftMs, m.DurationMs, m.OutputTokens, normalizeMessageStatus(m.Status),
-		); err != nil {
-			return err
-		}
-	}
-	for _, item := range attachments {
-		if _, err := tx.Exec(
-			"INSERT INTO attachments(id, session_id, name, mime, size, width, height, storage_path, thumbnail_path, created_at, kind, line_count) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-			item.Attachment.ID, item.Attachment.SessionID, item.Attachment.Name, item.Attachment.Mime,
-			item.Attachment.Size, item.Attachment.Width, item.Attachment.Height, item.StoragePath,
-			item.ThumbnailPath, item.Attachment.CreatedAt, item.Attachment.Kind, item.Attachment.LineCount,
-		); err != nil {
-			return err
-		}
-	}
-	if compaction != nil {
-		if _, err := tx.Exec(
-			"INSERT INTO session_compactions(id, session_id, covered_through_id, summary, created_at) VALUES(?,?,?,?,?)",
-			compaction.ID, compaction.SessionID, compaction.CoveredThroughID, compaction.Summary, compaction.CreatedAt,
-		); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
-}
 
 const messageColumns = "id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, context_json, parts_json, created_at, ttft_ms, duration_ms, output_tokens, status"
 
@@ -1262,23 +1112,7 @@ func (s *sqliteStore) listCrons() ([]cronRecord, error) {
 	return out, rows.Err()
 }
 
-func (s *sqliteStore) upsertCron(c cronRecord) error {
-	en := 0
-	if c.Enabled {
-		en = 1
-	}
-	_, err := s.db.Exec(
-		`INSERT INTO crons(id, name, schedule, prompt, role_id, enabled, last_run_at, created_at) VALUES(?,?,?,?,?,?,?,?)
-		 ON CONFLICT(id) DO UPDATE SET name=excluded.name, schedule=excluded.schedule, prompt=excluded.prompt, role_id=excluded.role_id, enabled=excluded.enabled`,
-		c.ID, c.Name, c.Schedule, c.Prompt, c.RoleID, en, c.LastRunAt, c.CreatedAt,
-	)
-	return err
-}
 
-func (s *sqliteStore) deleteCron(id string) error {
-	_, err := s.db.Exec("DELETE FROM crons WHERE id = ?", id)
-	return err
-}
 
 func (s *sqliteStore) upsertJob(j jobRecord) error {
 	_, err := s.db.Exec(
@@ -1414,10 +1248,6 @@ func (s *sqliteStore) failRunningSubagents(reason string) error {
 	return err
 }
 
-func (s *sqliteStore) deleteSubagentTasks(sessionID string) error {
-	_, err := s.db.Exec("DELETE FROM subagent_tasks WHERE session_id = ?", sessionID)
-	return err
-}
 
 func (s *sqliteStore) logTool(sessionID, tool, effect, detail, output, status string) {
 	now := time.Now().UTC().Format(time.RFC3339)

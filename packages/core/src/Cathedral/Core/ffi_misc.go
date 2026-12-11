@@ -159,12 +159,6 @@ func roleValue(role roleRecord) flickrt.Value {
 	)
 }
 
-func cronValue(record cronRecord) flickrt.Value {
-	return flatRecord(
-		[]string{"id", "name", "schedule", "prompt", "role_id", "enabled", "last_run_at", "created_at"},
-		[]flickrt.Value{record.ID, record.Name, record.Schedule, record.Prompt, record.RoleID, record.Enabled, record.LastRunAt, record.CreatedAt},
-	)
-}
 
 func cronFromValue(value flickrt.Value) cronRecord {
 	rec := flickrt.AsRecord(value)
@@ -180,32 +174,19 @@ func cronFromValue(value flickrt.Value) cronRecord {
 	}
 }
 
-func ffiListCrons(_ *flickrt.Fiber, daemonVal, refreshVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	_ = refreshVal
-	list, err := d.store.listCrons()
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	out := make([]flickrt.Value, 0, len(list))
-	for _, record := range list {
-		out = append(out, cronValue(record))
-	}
-	return flickrt.Ok(out)
+
+
+
+// ffiScheduleCron (re)schedules one stored cron row. Storage is Flick's
+// (Storage.Crons); the scheduler itself stays Go.
+func ffiScheduleCron(_ *flickrt.Fiber, daemonVal, recordVal flickrt.Value) flickrt.Value {
+	takeDaemon(daemonVal).scheduleCron(cronFromValue(recordVal))
+	return flickrt.Unit
 }
 
-// ffiUpsertCron persists the row and (re)schedules it when enabled.
-func ffiUpsertCron(_ *flickrt.Fiber, daemonVal, recordVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	record := cronFromValue(recordVal)
-	if err := d.store.upsertCron(record); err != nil {
-		return flickrt.Err(err.Error())
-	}
-	d.scheduleCron(record)
-	return flickrt.Ok(flickrt.Unit)
-}
-
-func ffiDeleteCron(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
+// ffiUnscheduleCron removes one cron from the scheduler before its row is
+// deleted by Flick (Storage.Crons).
+func ffiUnscheduleCron(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	id := flickrt.AsString(idVal)
 	d.cronMu.Lock()
@@ -214,10 +195,7 @@ func ffiDeleteCron(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Val
 		delete(d.cronEntries, id)
 	}
 	d.cronMu.Unlock()
-	if err := d.store.deleteCron(id); err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(flickrt.Unit)
+	return flickrt.Unit
 }
 
 func ffiCronValid(_ *flickrt.Fiber, scheduleVal flickrt.Value) flickrt.Value {

@@ -41,6 +41,8 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Git as Git
 import Host
+import Cathedral.Core.Storage.Messages as MessageStore
+import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Paths as Paths
 import Cathedral.Core.SessionTree as SessionTree
 import Cathedral.Core.Storage.Db as Db
@@ -548,7 +550,7 @@ let resolve_session daemon raw =
   if target == "" then
     snapshot Contract.Session "" Contract.RefMissing (missing_block "session" "id" "")
   else
-    match Ffi.get_session daemon target with
+    match SessionStore.get_session target with
     | Err _ ->
       snapshot Contract.Session target Contract.RefMissing (missing_block "session" "id" target)
     | Ok session ->
@@ -556,13 +558,13 @@ let resolve_session daemon raw =
         snapshot Contract.Session target Contract.RefMissing (missing_block "session" "id" target)
       else
         let messages =
-          match Ffi.session_messages daemon target with
+          match MessageStore.session_messages target with
           | Ok list -> list
           | Err _ -> []
         let branch = SessionTree.active_branch messages session.active_head_id
         let entries = conversation_entries branch
         let compactions =
-          match Ffi.session_compactions daemon target with
+          match MessageStore.session_compactions target with
           | Ok list -> list
           | Err _ -> []
         let summary = compactions |> List.last |> Option.map .summary |> Option.with_default ""

@@ -32,10 +32,10 @@ func newCheckpointTestStore(t *testing.T) *sqliteStore {
 
 func seedCheckpointSession(t *testing.T, store *sqliteStore, headID string) {
 	t.Helper()
-	if err := store.createSession(sessionRecord{
-		ID: "ses_1", Workspace: "ws", Title: "t", Provider: "fake", Model: "fake-default",
-		ActiveHeadID: headID, CreatedAt: "2026-01-01T00:00:00Z",
-	}); err != nil {
+	if _, err := store.db.Exec(
+		"INSERT INTO sessions(id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at) VALUES(?,?,?,?,?,?,?,?)",
+		"ses_1", "ws", "t", "fake", "fake-default", "{}", headID, "2026-01-01T00:00:00Z",
+	); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
 	if err := store.insertMessage(messageRecord{

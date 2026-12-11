@@ -5,6 +5,7 @@ module Cathedral.Core.HooksRuntime exposing (..)
 import FileSystem
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Sessions as SessionStore
 import Host
 import Path
 import Cathedral.Core.Hooks as Hooks
@@ -22,7 +23,7 @@ session_workspace : Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async}
 let session_workspace daemon session_id =
   let fallback = workspace_root daemon
   let hint =
-    match Ffi.get_session daemon session_id with
+    match SessionStore.get_session session_id with
     | Ok session -> String.trim session.workspace
     | Err _ -> ""
   if hint == "" then

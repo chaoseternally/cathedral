@@ -17,6 +17,8 @@ import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Git as Git
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Projects as ProjectStore
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Storage.Db as Db

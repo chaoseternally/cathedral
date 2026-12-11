@@ -1,0 +1,46 @@
+/// Cron rows: storage only. The scheduler and `cron_valid` stay Go
+/// primitives (`Ffi.load_crons`, `Ffi.cron_valid`); scheduling a changed
+/// row goes through `Ffi.schedule_cron`/`Ffi.unschedule_cron`.
+module Cathedral.Core.Storage.Crons exposing (..)
+
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Db as Db
+
+cron_of : List (Option String) -> Ffi.CronData
+let cron_of row = {
+  id = Db.cell 0 row
+  name = Db.cell 1 row
+  schedule = Db.cell 2 row
+  prompt = Db.cell 3 row
+  role_id = Db.cell 4 row
+  enabled = Db.cell_bool 5 row
+  last_run_at = Db.cell 6 row
+  created_at = Db.cell 7 row
+}
+
+list_crons : Unit ->{Db.Db} Result String (List Ffi.CronData)
+let list_crons () =
+  Db.Db.query
+    "SELECT id, name, schedule, prompt, role_id, enabled, last_run_at, created_at FROM crons ORDER BY created_at DESC"
+    []
+  |> Result.map (List.map cron_of _.rows)
+
+upsert_cron : Ffi.CronData ->{Db.Db} Result String Unit
+let upsert_cron cron =
+  Db.Db.exec
+    "INSERT INTO crons(id, name, schedule, prompt, role_id, enabled, last_run_at, created_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, schedule=excluded.schedule, prompt=excluded.prompt, role_id=excluded.role_id, enabled=excluded.enabled"
+    [
+      Db.SqlText cron.id,
+      Db.SqlText cron.name,
+      Db.SqlText cron.schedule,
+      Db.SqlText cron.prompt,
+      Db.SqlText cron.role_id,
+      Db.SqlBool cron.enabled,
+      Db.SqlText cron.last_run_at,
+      Db.SqlText cron.created_at,
+    ]
+  |> Result.map (fun _ -> ())
+
+delete_cron : String ->{Db.Db} Result String Unit
+let delete_cron id =
+  Db.Db.exec "DELETE FROM crons WHERE id = ?" [Db.SqlText id] |> Result.map (fun _ -> ())

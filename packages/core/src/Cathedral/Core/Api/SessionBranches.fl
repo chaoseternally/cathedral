@@ -5,6 +5,9 @@ module Cathedral.Core.Api.SessionBranches exposing (handle_branches, handle_bran
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Messages as MessageStore
+import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Http as Http
 import Cathedral.Core.SessionTree as SessionTree
 
@@ -30,13 +33,14 @@ let branch_request_json =
       head_id = optional_field "head_id" String.json
     })
 
-handle_branches : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
-let handle_branches daemon _request session_id =
-  match Ffi.get_session daemon session_id with
+handle_branches :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_branches _daemon _request session_id =
+  match SessionStore.get_session session_id with
   | Err _ -> Http.error_response 404 "session not found"
   | Ok session ->
     let nodes =
-      match Ffi.session_messages daemon session_id with
+      match MessageStore.session_messages session_id with
       | Ok messages -> SessionTree.visible_messages messages
       | Err _ -> []
     ({
@@ -46,7 +50,7 @@ let handle_branches daemon _request session_id =
     })
     |> Http.json_response 200 BranchesBody.schema
 
-handle_branch : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+handle_branch : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
 let handle_branch daemon request session_id =
   match request.method with
   | "POST" ->
@@ -55,16 +59,16 @@ let handle_branch daemon request session_id =
     | Some body ->
       let head_id = Option.with_default "" body.head_id
       let streaming_head =
-        match Ffi.session_messages daemon session_id with
+        match MessageStore.session_messages session_id with
         | Ok messages -> List.any (_1.id == head_id && _1.status == "streaming") messages
         | Err _ -> false
       if streaming_head then
         Http.error_response 400 "cannot switch to a streaming message"
       else
-        match Ffi.set_session_head daemon session_id head_id with
+        match SessionStore.set_session_head session_id head_id with
         | Err message -> Http.error_response 500 message
         | Ok _ ->
-          let _ = Ffi.clear_session_usage daemon session_id
+          let _ = SessionStore.clear_session_usage session_id
           let _ = Ffi.close_acp_session daemon session_id true
           Http.json_response
             200

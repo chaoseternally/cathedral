@@ -1,11 +1,15 @@
 module StorageTest
 
+import Cathedral.Contract as Contract
 import Cathedral.Core.Config as Config
+import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Roles as Roles
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Hooks as HookStore
 import Cathedral.Core.Storage.Plugins as PluginStore
 import Cathedral.Core.Storage.Roles as RoleStore
+import Cathedral.Core.Storage.Messages as MessageStore
+import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Storage.Settings as SettingsStore
 import Test exposing (expect, to)
 
@@ -42,6 +46,92 @@ test_secret_box :
 let test_secret_box = {
   seal = (Ok "sealed:\{_}")
   unseal = (Ok "opened:\{_}")
+}
+
+param_text : Db.SqlParam -> String
+let param_text param =
+  match param with
+  | Db.SqlNull -> "N"
+  | Db.SqlInt value -> "I:\{show value}"
+  | Db.SqlText value -> "T:\{value}"
+  | Db.SqlBool value -> "B:\{show value}"
+
+statement_text : Db.Statement -> String
+let statement_text statement =
+  "\{statement.sql}|\{String.join "," (List.map param_text statement.params)}"
+
+/// A Db that reports every write back as its error text, so a test can
+/// assert the exact SQL and parameters a store function issued.
+capture_db :
+  List (List (Option String)) ->
+  {
+    query : String -> List Db.SqlParam ->{} Result String Db.Rows
+    exec : String -> List Db.SqlParam ->{} Result String Int
+    exec_batch : List Db.Statement ->{} Result String Int
+  }
+let capture_db rows = {
+  query = fun _ _ -> Ok ({ columns = []; rows = rows })
+  exec = fun sql params -> Err ("EXEC:\{statement_text ({ sql = sql; params = params })}")
+  exec_batch = fun statements ->
+    Err ("BATCH:\{String.join ";;" (List.map statement_text statements)}")
+}
+
+draft_message : String -> String -> String -> List Ffi.ToolCallData -> Ffi.MessageData
+let draft_message status content parent tool_calls = {
+  id = "msg_asst"
+  session_id = "ses_1"
+  parent_id = parent
+  author = "assistant"
+  model = "fake-default"
+  thinking = ""
+  content = content
+  tool_calls = tool_calls
+  attachments = []
+  context = None
+  parts = []
+  created_at = "2026-01-01T00:00:02Z"
+  ttft_ms = 0
+  duration_ms = 0
+  output_tokens = 0
+  status = status
+}
+
+child_fixture : Ffi.AcpChildData
+let child_fixture = {
+  id = "ch_1"
+  parent_session_id = "ses_1"
+  call_id = "call_child"
+  title = "subagent"
+  agent = "explore"
+  prompt = "look"
+  status = "done"
+  text = "found"
+  thinking = "hmm"
+  tools = []
+  events = [
+    {
+      event_kind = "tool"
+      title = "read"
+      status = "ok"
+      at = "2026-01-01T00:00:00Z"
+    },
+  ]
+  used_tokens = 3
+  context_size = 10
+  started_at = "2026-01-01T00:00:00Z"
+  ended_at = "2026-01-01T00:00:01Z"
+}
+
+session_fixture : Ffi.SessionData
+let session_fixture = {
+  id = "ses_2"
+  workspace = "ws"
+  title = "fork"
+  provider = "fake"
+  model = "fake-default"
+  thinking_by_model = []
+  active_head_id = "msg_asst"
+  created_at = "2026-01-01T00:00:03Z"
 }
 
 suite "Cathedral.Core.Storage" {
@@ -137,5 +227,196 @@ suite "Cathedral.Core.Storage" {
       (Layer.succeed Db.Db db)
       (Layer.succeed Roles.RoleStore store)) { Roles.RoleStore.list () }
     expect (Result.map (List.map .id) outcome) |> to.equal (Ok ["role_9"])
+  }
+  test "session rows decode the thinking object sorted; malformed is empty" {
+    let row = [
+      Some "ses_1",
+      Some "ws",
+      Some "t",
+      Some "fake",
+      Some "fake-default",
+      Some "{\"model-b\":\"high\",\"model-a\":\"low\"}",
+      Some "msg_user",
+      Some "2026-01-01T00:00:00Z",
+    ]
+    let outcome = provide (Layer.succeed Db.Db (rows_db [row])) { SessionStore.list_sessions () }
+    match outcome with
+    | Err message -> expect message |> to.equal "unexpected error"
+    | Ok sessions ->
+      expect
+        (List.map
+          .model
+          (List.head sessions |> Option.with_default session_fixture).thinking_by_model)
+      |> to.equal ["model-a", "model-b"]
+    expect (SessionStore.thinking_of "not json") |> to.equal []
+    expect (SessionStore.encode_thinking []) |> to.equal "{}"
+    expect (SessionStore.encode_thinking [{ model = "m"; mode = "high" }])
+    |> to.equal "{\"m\":\"high\"}"
+  }
+
+  test "a missing session row is the domain error on read and rename" {
+    let missing = provide (Layer.succeed Db.Db empty_db) { SessionStore.get_session "ses_x" }
+    expect missing |> to.equal (Err "session not found")
+    let renamed = provide (Layer.succeed Db.Db empty_db) { SessionStore.rename_session "ses_x" "t" }
+    expect renamed |> to.equal (Err "session not found")
+  }
+
+  test "message rows normalize legacy status and decode omitted JSON fields" {
+    let row = [
+      Some "msg_asst",
+      Some "ses_1",
+      Some "msg_user",
+      Some "assistant",
+      Some "fake-default",
+      Some "",
+      Some "partial answer",
+      Some
+        "[{\"call_id\":\"c1\",\"tool\":\"shell\",\"detail\":\"d\",\"status\":\"ok\",\"output\":\"o\"}]",
+      Some
+        "[{\"id\":\"a1\",\"session_id\":\"ses_1\",\"name\":\"n\",\"mime\":\"image/png\",\"size\":3,\"width\":1,\"height\":2,\"has_thumbnail\":false,\"created_at\":\"2026-01-01T00:00:00Z\"}]",
+      Some
+        "{\"skills\":[{\"name\":\"s\",\"source\":\"global\",\"location\":\"l\",\"bytes\":4,\"content\":\"c\"}]}",
+      Some "[{\"part_type\":\"text\",\"text\":\"hi\",\"tool_calls\":[]}]",
+      Some "2026-01-01T00:00:02Z",
+      Some "1",
+      Some "2",
+      Some "3",
+      Some "",
+    ]
+    let outcome = provide (Layer.succeed Db.Db (rows_db [row])) {
+      MessageStore.session_messages "ses_1"
+    }
+    match outcome with
+    | Err message -> expect message |> to.equal "unexpected error"
+    | Ok messages ->
+      let message = List.head messages |> Option.with_default (draft_message "" "" "" [])
+      expect message.status |> to.equal "done"
+      expect (List.map .arguments message.tool_calls) |> to.equal [""]
+      expect (List.map .duration_ms message.tool_calls) |> to.equal [0]
+      expect (List.map .child message.tool_calls) |> to.equal [None]
+      expect (List.map .attachment_kind message.attachments)
+      |> to.equal [Contract.Image]
+      expect (List.length (Contract.skills_of message.context)) |> to.equal 1
+      expect (List.length (Contract.references_of message.context)) |> to.equal 0
+    expect (MessageStore.normalize_status " streaming ") |> to.equal "streaming"
+    expect (MessageStore.normalize_status "bogus") |> to.equal "done"
+  }
+
+  test "child events keep the on-disk `kind` spelling both ways" {
+    let raw =
+      "[{\"call_id\":\"c1\",\"tool\":\"task\",\"detail\":\"d\",\"status\":\"ok\",\"output\":\"o\",\"child\":{\"id\":\"ch_1\",\"parent_session_id\":\"ses_1\",\"call_id\":\"call_child\",\"title\":\"subagent\",\"agent\":\"explore\",\"prompt\":\"look\",\"status\":\"done\",\"text\":\"found\",\"thinking\":\"hmm\",\"tools\":[],\"events\":[{\"kind\":\"tool\",\"title\":\"read\",\"status\":\"ok\",\"at\":\"2026-01-01T00:00:00Z\"}],\"used_tokens\":3,\"context_size\":10,\"started_at\":\"2026-01-01T00:00:00Z\",\"ended_at\":\"2026-01-01T00:00:01Z\"}}]"
+    let decoded = MessageStore.decode_tool_calls raw
+    let kinds =
+      List.flat_map
+        (fun call ->
+          match call.child with
+          | None -> []
+          | Some child -> List.map .event_kind child.events
+        )
+        decoded
+    expect kinds |> to.equal ["tool"]
+    let encoded =
+      MessageStore.encode_tool_calls [
+        {
+          call_id = "c1"
+          tool = "task"
+          detail = "d"
+          arguments = ""
+          status = "ok"
+          output = "o"
+          duration_ms = 0
+          child = Some child_fixture
+        },
+      ]
+    expect (String.contains "\"kind\":\"tool\"" encoded) |> to.equal true
+    expect (String.contains "event_kind" encoded) |> to.equal false
+  }
+
+  test "upsert_message is the checkpoint write and keeps identity params" {
+    let call = {
+      call_id = "call_1"
+      tool = "shell"
+      detail = ""
+      arguments = ""
+      status = "ok"
+      output = "done output"
+      duration_ms = 0
+      child = None
+    }
+    let draft = draft_message "streaming" "partial answer" "msg_user" [call]
+    let outcome = provide (Layer.succeed Db.Db (capture_db [])) {
+      MessageStore.upsert_message draft
+    }
+    match outcome with
+    | Ok _ -> expect "ok" |> to.equal "unexpected ok"
+    | Err text ->
+      expect (String.contains "ON CONFLICT(id) DO UPDATE" text) |> to.equal true
+      expect (String.contains "T:msg_user" text) |> to.equal true
+      expect (String.contains "T:2026-01-01T00:00:02Z" text) |> to.equal true
+      expect (String.contains "tool_calls_json=excluded.tool_calls_json" text)
+      |> to.equal true
+  }
+
+  test "append_message fills the parent from the head and batches the move" {
+    let user = draft_message "done" "hello" "" []
+    let outcome = provide (Layer.succeed Db.Db (capture_db [[Some "msg_head"]])) {
+      MessageStore.append_message user
+    }
+    match outcome with
+    | Ok _ -> expect "ok" |> to.equal "unexpected ok"
+    | Err text ->
+      expect (String.contains "INSERT INTO messages" text) |> to.equal true
+      expect (String.contains "T:msg_head" text) |> to.equal true
+      expect (String.contains "UPDATE sessions SET active_head_id = ?" text)
+      |> to.equal true
+      expect (List.length (String.split ";;" text) == 2) |> to.equal true
+  }
+
+  test "insert_fork persists session, messages, attachments, compaction in one batch" {
+    let message = draft_message "done" "cloned" "" []
+    let compaction = {
+      id = "cmp_1"
+      session_id = "ses_2"
+      covered_through_id = "msg_asst"
+      summary = "sum"
+      created_at = "2026-01-01T00:00:04Z"
+    }
+    let attachment = {
+      id = "att_1"
+      session_id = "ses_2"
+      name = "n"
+      mime = "image/png"
+      size = 3
+      width = 1
+      height = 2
+      has_thumbnail = false
+      created_at = "2026-01-01T00:00:05Z"
+      attachment_kind = Contract.Image
+      line_count = 0
+      storage_path = "s/att_1"
+      thumbnail_path = ""
+    }
+    let outcome = provide (Layer.succeed Db.Db (capture_db [])) {
+      MessageStore.insert_fork session_fixture [message] (Some compaction) [attachment]
+    }
+    match outcome with
+    | Ok _ -> expect "ok" |> to.equal "unexpected ok"
+    | Err text ->
+      expect (String.contains "INSERT INTO sessions" text) |> to.equal true
+      expect (String.contains "INSERT INTO messages" text) |> to.equal true
+      expect (String.contains "INSERT INTO attachments" text) |> to.equal true
+      expect (String.contains "INSERT INTO session_compactions" text) |> to.equal true
+      expect (List.length (String.split ";;" text) == 4) |> to.equal true
+  }
+
+  test "advance_session_head only moves while the head is the expected one" {
+    let moved = provide (Layer.succeed Db.Db (rows_db [])) {
+      SessionStore.advance_session_head "ses_1" "msg_user" "msg_asst"
+    }
+    expect moved |> to.equal (Ok true)
+    let stayed = provide (Layer.succeed Db.Db empty_db) {
+      SessionStore.advance_session_head "ses_1" "msg_user" "msg_asst"
+    }
+    expect stayed |> to.equal (Ok false)
   }
 }

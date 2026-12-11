@@ -24,6 +24,8 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.AgentLoop as AgentLoop
 import Cathedral.Core.BuiltinTools as BuiltinTools
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Sessions as SessionStore
+import Cathedral.Core.Storage.Messages as MessageStore
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Settings as SettingsStore
@@ -139,32 +141,31 @@ let accumulate acc step =
 /// streaming draft so a crash keeps everything finished so far. The draft
 /// never moves `active_head_id`; only finish_turn does.
 checkpoint_turn :
-  RunInput -> Acc -> List Ffi.ToolCallData -> List Ffi.MessagePart ->{Host.Clock} Unit
+  RunInput -> Acc -> List Ffi.ToolCallData -> List Ffi.MessagePart ->{Db.Db, Host.Clock} Unit
 let checkpoint_turn input acc logs parts =
-  let _ =
-    Ffi.upsert_message
-      input.daemon
-      ({
-        id = input.assistant_id
-        session_id = input.session_id
-        parent_id = input.parent_id
-        author = "assistant"
-        model = input.model
-        thinking = acc.thinking
-        content = acc.content
-        tool_calls = logs
-        attachments = []
-        context = None
-        parts = parts
-        created_at = Ffi.now_rfc3339 ()
-        ttft_ms = acc.ttft_ms
-        duration_ms = acc.duration_ms
-        output_tokens = acc.gen_output_tokens
-        status = "streaming"
-      })
+  let draft = {
+    id = input.assistant_id
+    session_id = input.session_id
+    parent_id = input.parent_id
+    author = "assistant"
+    model = input.model
+    thinking = acc.thinking
+    content = acc.content
+    tool_calls = logs
+    attachments = []
+    context = None
+    parts = parts
+    created_at = Ffi.now_rfc3339 ()
+    ttft_ms = acc.ttft_ms
+    duration_ms = acc.duration_ms
+    output_tokens = acc.gen_output_tokens
+    status = "streaming"
+  }
+  let _ = MessageStore.upsert_message draft
+  let _ = Ffi.publish_live_draft input.daemon draft
   ()
 
-checkpoint_acc : RunInput -> Acc ->{Host.Clock} Unit
+checkpoint_acc : RunInput -> Acc ->{Host.Clock, Db.Db} Unit
 let checkpoint_acc = (checkpoint_turn _1 _2 _2.logs _2.parts)
 
 truncate_output : String -> String
@@ -285,17 +286,17 @@ let execute_hooked run =
       output
       result.duration_ms
 
-deny_hooked : ToolRun -> String ->{} Ffi.ToolCallData
+deny_hooked : ToolRun -> String ->{Db.Db} Ffi.ToolCallData
 let deny_hooked run output =
   let _ =
-    Ffi.log_tool
-      run.input.daemon
-      run.input.session_id
-      run.tool
-      (Policy.effect_name run.effect)
-      run.detail
-      output
-      (Contract.ToolStatus.value Contract.ToolDenied)
+    SessionStore.log_tool {
+      session_id = run.input.session_id
+      tool = run.tool
+      effect = Policy.effect_name run.effect
+      detail = run.detail
+      output = output
+      status = Contract.ToolStatus.value Contract.ToolDenied
+    }
   let _ =
     Ffi.broadcast_tool_error
       run.input.daemon

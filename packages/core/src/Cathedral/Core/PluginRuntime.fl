@@ -6,6 +6,7 @@ module Cathedral.Core.PluginRuntime exposing (call, call_cached, session_project
 import FileSystem
 import Path
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Plugins as Plugins
 import Cathedral.Core.Storage.Db as Db
@@ -15,8 +16,8 @@ import Cathedral.Core.Storage.Projects as ProjectStore
 /// root of a project. Any other hint (name, absent root) keeps the empty
 /// default so the caller falls back to the daemon workspace.
 session_project : Ffi.Daemon -> String ->{Db.Db, Path.Path, FileSystem.FileSystem, Async} String
-let session_project daemon session_id =
-  match Ffi.get_session daemon session_id with
+let session_project _daemon session_id =
+  match SessionStore.get_session session_id with
   | Err _ -> ""
   | Ok session ->
     let hint = String.trim session.workspace

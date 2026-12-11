@@ -2,51 +2,13 @@ package main
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"flick.app/flickrt"
 	"path/filepath"
 	"sort"
 	"time"
 )
 
-func sessionValue(s sessionRecord) flickrt.Value {
-	thinking := make([]flickrt.Value, 0, len(s.ThinkingByModel))
-	for _, choice := range s.ThinkingByModel {
-		thinking = append(thinking, flatRecord(
-			[]string{"model", "mode"},
-			[]flickrt.Value{choice.Model, choice.Mode},
-		))
-	}
-	return flatRecord(
-		[]string{"id", "workspace", "title", "provider", "model", "thinking_by_model", "active_head_id", "created_at"},
-		[]flickrt.Value{s.ID, s.Workspace, s.Title, s.Provider, s.Model, thinking, s.ActiveHeadID, s.CreatedAt},
-	)
-}
 
-func sessionFromValue(value flickrt.Value) sessionRecord {
-	rec := flickrt.AsRecord(value)
-	thinking := []thinkingChoice{}
-	if raw, ok := rec.Lookup("thinking_by_model"); ok {
-		for _, item := range valuesFromList(raw) {
-			choice := flickrt.AsRecord(item)
-			thinking = append(thinking, thinkingChoice{
-				Model: flickrt.FieldString(choice.Get("model")),
-				Mode:  flickrt.FieldString(choice.Get("mode")),
-			})
-		}
-	}
-	return sessionRecord{
-		ID:              flickrt.FieldString(rec.Get("id")),
-		Workspace:       flickrt.FieldString(rec.Get("workspace")),
-		Title:           flickrt.FieldString(rec.Get("title")),
-		Provider:        flickrt.FieldString(rec.Get("provider")),
-		Model:           flickrt.FieldString(rec.Get("model")),
-		ThinkingByModel: thinking,
-		ActiveHeadID:    flickrt.FieldString(rec.Get("active_head_id")),
-		CreatedAt:       flickrt.FieldString(rec.Get("created_at")),
-	}
-}
 
 // acpChildValue encodes the persisted child snapshot as the schema's
 // Option AcpChildData (None on every non-subagent call).
@@ -327,23 +289,7 @@ func messageFromValue(value flickrt.Value) messageRecord {
 	}
 }
 
-func compactionValue(c compactionRecord) flickrt.Value {
-	return flatRecord(
-		[]string{"id", "session_id", "covered_through_id", "summary", "created_at"},
-		[]flickrt.Value{c.ID, c.SessionID, c.CoveredThroughID, c.Summary, c.CreatedAt},
-	)
-}
 
-func compactionFromValue(value flickrt.Value) compactionRecord {
-	rec := flickrt.AsRecord(value)
-	return compactionRecord{
-		ID:               flickrt.FieldString(rec.Get("id")),
-		SessionID:        flickrt.FieldString(rec.Get("session_id")),
-		CoveredThroughID: flickrt.FieldString(rec.Get("covered_through_id")),
-		Summary:          flickrt.FieldString(rec.Get("summary")),
-		CreatedAt:        flickrt.FieldString(rec.Get("created_at")),
-	}
-}
 
 func approvalValue(ap *pendingApproval) flickrt.Value {
 	return flatRecord(
@@ -352,147 +298,25 @@ func approvalValue(ap *pendingApproval) flickrt.Value {
 	)
 }
 
-// ffiListSessions returns every session row, newest first.
-func ffiListSessions(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	sessions, err := d.store.listSessions()
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	out := make([]flickrt.Value, 0, len(sessions))
-	for _, sess := range sessions {
-		out = append(out, sessionValue(sess))
-	}
-	return flickrt.Ok(out)
-}
 
-// ffiGetSession returns one row; a missing row is the domain error string.
-func ffiGetSession(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	sess, err := d.store.getSession(flickrt.AsString(idVal))
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	if sess == nil {
-		return flickrt.Err("session not found")
-	}
-	return flickrt.Ok(sessionValue(*sess))
-}
 
-func ffiCreateSession(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	if err := d.store.createSession(sessionFromValue(sessionVal)); err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(flickrt.Unit)
-}
 
-func ffiRenameSession(_ *flickrt.Fiber, daemonVal, idVal, titleVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	if err := d.store.renameSession(flickrt.AsString(idVal), flickrt.AsString(titleVal)); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return flickrt.Err("session not found")
-		}
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(flickrt.Unit)
-}
 
-func ffiUpdateSessionModel(_ *flickrt.Fiber, daemonVal, idVal, providerVal, modelVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	sessionID := flickrt.AsString(idVal)
-	if err := d.store.updateSessionModel(sessionID, flickrt.AsString(providerVal), flickrt.AsString(modelVal)); err != nil {
-		return flickrt.Err(err.Error())
-	}
-	// ACP windows arrive from the agent, so start the process now and learn the
-	// selected model's window before the first message is sent.
-	d.warmACPSession(sessionID)
-	return flickrt.Ok(flickrt.Unit)
-}
 
-func ffiSetSessionThinking(_ *flickrt.Fiber, daemonVal, idVal, modelVal, modeVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	if err := d.store.setSessionThinking(flickrt.AsString(idVal), flickrt.AsString(modelVal), flickrt.AsString(modeVal)); err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(flickrt.Unit)
-}
 
-func ffiDeleteSession(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	if err := d.store.deleteSession(flickrt.AsString(idVal)); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return flickrt.Err("session not found")
-		}
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(flickrt.Unit)
-}
 
-func ffiSessionMessages(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	messages, err := d.store.listMessages(flickrt.AsString(idVal))
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	out := make([]flickrt.Value, 0, len(messages))
-	for _, message := range messages {
-		out = append(out, messageValue(message))
-	}
-	return flickrt.Ok(out)
-}
 
-func ffiSessionCompactions(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	compactions, err := d.store.listCompactions(flickrt.AsString(idVal))
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	out := make([]flickrt.Value, 0, len(compactions))
-	for _, compaction := range compactions {
-		out = append(out, compactionValue(compaction))
-	}
-	return flickrt.Ok(out)
-}
 
-func ffiSetSessionHead(_ *flickrt.Fiber, daemonVal, idVal, headVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	if err := d.store.setSessionHead(flickrt.AsString(idVal), flickrt.AsString(headVal)); err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(flickrt.Unit)
-}
 
-// ffiAdvanceSessionHead moves the head only when it still sits on the expected
-// message: a turn whose user steered away must not pull the branch back to the
-// reply it was cancelled in.
-func ffiAdvanceSessionHead(_ *flickrt.Fiber, daemonVal, idVal, expectedVal, headVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	moved, err := d.store.advanceSessionHead(
-		flickrt.AsString(idVal),
-		flickrt.AsString(expectedVal),
-		flickrt.AsString(headVal),
-	)
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(moved)
-}
 
-func ffiClearSessionUsage(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	if err := d.store.clearSessionUsage(flickrt.AsString(idVal)); err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(flickrt.Unit)
-}
 
-func ffiDeleteSubagentTasks(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	if err := d.store.deleteSubagentTasks(flickrt.AsString(idVal)); err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(flickrt.Unit)
+
+// ffiWarmACPSession starts the session's ACP process in the background so
+// its context window is known before the first turn. The model row itself
+// is persisted by Flick (Storage.Sessions.update_session_model).
+func ffiWarmACPSession(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
+	takeDaemon(daemonVal).warmACPSession(flickrt.AsString(idVal))
+	return flickrt.Unit
 }
 
 func ffiCancelSubagents(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
@@ -515,49 +339,7 @@ func ffiCancelTurn(_ *flickrt.Fiber, daemonVal, idVal, waitVal, steerVal flickrt
 	return cancelled
 }
 
-// ffiInsertFork persists a fully prepared fork in one transaction.
-func forkAttachmentFromValue(value flickrt.Value) attachmentRow {
-	rec := flickrt.AsRecord(value)
-	return attachmentRow{
-		Attachment: attachmentRecord{
-			ID:           flickrt.FieldString(rec.Get("id")),
-			SessionID:    flickrt.FieldString(rec.Get("session_id")),
-			Name:         flickrt.FieldString(rec.Get("name")),
-			Mime:         flickrt.FieldString(rec.Get("mime")),
-			Size:         int64(flickrt.FieldInt(rec.Get("size"))),
-			Width:        int(flickrt.FieldInt(rec.Get("width"))),
-			Height:       int(flickrt.FieldInt(rec.Get("height"))),
-			HasThumbnail: flickrt.AsBool(rec.Get("has_thumbnail")),
-			CreatedAt:    flickrt.FieldString(rec.Get("created_at")),
-			Kind:         flickrt.FieldString(rec.Get("attachment_kind")),
-			LineCount:    int(flickrt.FieldInt(rec.Get("line_count"))),
-		},
-		StoragePath:   flickrt.FieldString(rec.Get("storage_path")),
-		ThumbnailPath: flickrt.FieldString(rec.Get("thumbnail_path")),
-	}
-}
 
-func ffiInsertFork(_ *flickrt.Fiber, daemonVal, sessionVal, messagesVal, compactionVal, attachmentsVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	sess := sessionFromValue(sessionVal)
-	messages := []messageRecord{}
-	for _, item := range valuesFromList(messagesVal) {
-		messages = append(messages, messageFromValue(item))
-	}
-	attachments := []attachmentRow{}
-	for _, item := range valuesFromList(attachmentsVal) {
-		attachments = append(attachments, forkAttachmentFromValue(item))
-	}
-	var compaction *compactionRecord
-	if payload, some := optionPayload(compactionVal); some {
-		record := compactionFromValue(payload)
-		compaction = &record
-	}
-	if err := d.store.insertForkedSession(sess, messages, compaction, attachments); err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(flickrt.Unit)
-}
 
 func ffiWorkspaceName(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
 	return filepath.Base(takeDaemon(daemonVal).workspaceDir)
@@ -625,18 +407,6 @@ func ffiRequestApproval(_ *flickrt.Fiber, daemonVal, sessionVal, toolVal, effect
 	return flickrt.Ok(allow)
 }
 
-func ffiLogTool(_ *flickrt.Fiber, daemonVal, sessionVal, toolVal, effectVal, detailVal, outputVal, statusVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	d.store.logTool(
-		flickrt.AsString(sessionVal),
-		flickrt.AsString(toolVal),
-		flickrt.AsString(effectVal),
-		flickrt.AsString(detailVal),
-		flickrt.AsString(outputVal),
-		flickrt.AsString(statusVal),
-	)
-	return flickrt.Ok(flickrt.Unit)
-}
 
 func argsFromFlat(value flickrt.Value) map[string]string {
 	flat := valuesFromList(value)

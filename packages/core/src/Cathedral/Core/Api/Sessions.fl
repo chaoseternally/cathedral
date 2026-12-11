@@ -12,6 +12,8 @@ import Cathedral.Core.Api.SessionTurn as TurnApi
 import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Config as Config
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Messages as MessageStore
+import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Roles as Roles
@@ -124,7 +126,7 @@ let create_session daemon request =
         active_head_id = ""
         created_at = Ffi.now_rfc3339 ()
       })
-    match Ffi.create_session daemon session with
+    match SessionStore.create_session session with
     | Err message -> Http.error_response 500 message
     | Ok _ -> Http.json_response 201 Ffi.SessionData.schema session
 
@@ -152,7 +154,7 @@ let sessions_for daemon request =
   match root with
   | Err message -> Err message
   | Ok dir ->
-    match Ffi.list_sessions daemon with
+    match SessionStore.list_sessions () with
     | Err message -> Err message
     | Ok sessions ->
       let flagged = List.map_effect (session_in_workspace dir key _1, _1) sessions
@@ -175,9 +177,9 @@ patch_title :
   Ffi.Daemon ->
   String ->
   PatchRequest ->
-  Ffi.SessionData ->{}
+  Ffi.SessionData ->{Db.Db}
   Result (Option Contract.HttpResponse) Ffi.SessionData
-let patch_title daemon session_id fields session =
+let patch_title _daemon session_id fields session =
   match fields.title with
   | None -> Ok session
   | Some raw ->
@@ -185,7 +187,7 @@ let patch_title daemon session_id fields session =
     if title == "" then
       Err (Http.error_response 400 "title is required")
     else
-      match Ffi.rename_session daemon session_id title with
+      match SessionStore.rename_session session_id title with
       | Err message -> Err (session_error message)
       | Ok _ -> Ok (with_title session title)
 
@@ -206,7 +208,7 @@ patch_model :
   Ffi.Daemon ->
   String ->
   PatchRequest ->
-  Ffi.SessionData ->{}
+  Ffi.SessionData ->{Db.Db}
   Result (Option Contract.HttpResponse) Ffi.SessionData
 let patch_model daemon session_id fields session =
   let provider_field = fields.provider
@@ -221,18 +223,20 @@ let patch_model daemon session_id fields session =
     match validate with
     | Err response -> Err response
     | Ok _ ->
-      match Ffi.update_session_model daemon session_id provider model with
+      match SessionStore.update_session_model session_id provider model with
       | Err message -> Err (session_error message)
-      | Ok _ -> Ok (with_model session provider model)
+      | Ok _ ->
+        let _ = Ffi.warm_acp_session daemon session_id
+        Ok (with_model session provider model)
 
 set_thinking :
   Ffi.Daemon ->
   String ->
   Ffi.SessionData ->
-  String ->{}
+  String ->{Db.Db}
   Result (Option Contract.HttpResponse) Ffi.SessionData
-let set_thinking daemon session_id session mode =
-  match Ffi.set_session_thinking daemon session_id session.model mode with
+let set_thinking _daemon session_id session mode =
+  match SessionStore.set_session_thinking session_id session.model mode with
   | Err message -> Err (session_error message)
   | Ok _ -> Ok session
 
@@ -240,7 +244,7 @@ patch_thinking :
   Ffi.Daemon ->
   String ->
   PatchRequest ->
-  Ffi.SessionData ->{}
+  Ffi.SessionData ->{Db.Db}
   Result (Option Contract.HttpResponse) Ffi.SessionData
 let patch_thinking daemon session_id fields session =
   match fields.thinking with
@@ -262,14 +266,17 @@ let patch_thinking daemon session_id fields session =
           set_thinking daemon session_id session mode
 
 reload :
-  Ffi.Daemon -> String -> Ffi.SessionData ->{} Result (Option Contract.HttpResponse) Ffi.SessionData
-let reload daemon session_id _ =
-  match Ffi.get_session daemon session_id with
+  Ffi.Daemon ->
+  String ->
+  Ffi.SessionData ->{Db.Db}
+  Result (Option Contract.HttpResponse) Ffi.SessionData
+let reload _daemon session_id _ =
+  match SessionStore.get_session session_id with
   | Err message -> Err (Http.error_response 404 message)
   | Ok session -> Ok session
 
 apply_patches :
-  Ffi.Daemon -> String -> PatchRequest -> Ffi.SessionData ->{} Option Contract.HttpResponse
+  Ffi.Daemon -> String -> PatchRequest -> Ffi.SessionData ->{Db.Db} Option Contract.HttpResponse
 let apply_patches daemon session_id fields session =
   match patch_title daemon session_id fields session with
   | Err response -> response
@@ -284,23 +291,23 @@ let apply_patches daemon session_id fields session =
         | Err response -> response
         | Ok updated -> Http.json_response 200 Ffi.SessionData.schema updated
 
-patch_session : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+patch_session : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
 let patch_session daemon request session_id =
   match Http.decode_codec patch_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
   | Some patch ->
-    match Ffi.get_session daemon session_id with
+    match SessionStore.get_session session_id with
     | Err _ -> Http.error_response 404 "session not found"
     | Ok session -> apply_patches daemon session_id patch session
 
-remove_session :
-  Ffi.Daemon -> String ->{Path.Path, FileSystem.FileSystem, Async} Option Contract.HttpResponse
+<remove_session :
+  Ffi.Daemon -> String ->{Db.Db, Path.Path, FileSystem.FileSystem, Async} Option Contract.HttpResponse
 let remove_session daemon session_id =
   let _ = Ffi.cancel_subagents daemon session_id
   let _ = Ffi.cancel_turn daemon session_id true false
-  let _ = Ffi.delete_subagent_tasks daemon session_id
+  let _ = SessionStore.delete_subagent_tasks session_id
   let _ = Ffi.close_acp_session daemon session_id true
-  match Ffi.delete_session daemon session_id with
+  match SessionStore.delete_session session_id with
   | Err message -> session_error message
   | Ok _ ->
     let home = Ffi.app_home ()
@@ -312,14 +319,14 @@ let remove_session daemon session_id =
     Http.json_response 200 Contract.DeletedBody.schema ({ deleted = session_id })
 
 handle_by_id :
-  Ffi.Daemon ->
+<  Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Path.Path, FileSystem.FileSystem, Async}
+  String ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_by_id daemon request session_id =
   match request.method with
   | "GET" ->
-    match Ffi.get_session daemon session_id with
+    match SessionStore.get_session session_id with
     | Err message -> session_error message
     | Ok session -> Http.json_response 200 Ffi.SessionData.schema session
   | "PATCH" -> patch_session daemon request session_id
@@ -327,13 +334,13 @@ let handle_by_id daemon request session_id =
   | _ -> Http.method_not_allowed
 
 messages_body :
-  Ffi.Daemon -> Contract.HttpRequest -> Ffi.SessionData ->{} Option Contract.HttpResponse
+  Ffi.Daemon -> Contract.HttpRequest -> Ffi.SessionData ->{Db.Db} Option Contract.HttpResponse
 let messages_body daemon request session =
   // A streaming draft with no live turn behind it is an orphan: settle it
   // (interrupted, or deleted when empty) before listing, so it rejoins the
   // visible history instead of staying hidden forever.
   let _ = Ffi.repair_orphan_streaming daemon session.id
-  match Ffi.session_messages daemon session.id with
+  match MessageStore.session_messages session.id with
   | Err message -> Http.error_response 500 message
   | Ok all ->
     let all_flag = Option.with_default "" (Http.param "all" (Http.pairs request.query_pairs))
@@ -354,7 +361,7 @@ let handle_messages daemon request session_id =
   match request.method with
   | "POST" -> TurnApi.handle daemon request session_id
   | "GET" ->
-    match Ffi.get_session daemon session_id with
+    match SessionStore.get_session session_id with
     | Err message -> session_error message
     | Ok session -> messages_body daemon request session
   | _ -> Http.method_not_allowed
