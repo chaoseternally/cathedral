@@ -44,6 +44,21 @@ export interface LiveFeedDeps {
   ): void;
   applyAcpMode?(sessionId: string, modeId: string): void;
   applyAcpPlan?(sessionId: string, entries: readonly AcpPlanEntry[]): void;
+  applyAcpRetry?(
+    sessionId: string,
+    payload: { attempt?: number; delay_ms?: number; message?: string; cleared?: boolean },
+  ): void;
+  applyAcpContext?(
+    sessionId: string,
+    payload: {
+      used_tokens?: number;
+      context_size?: number;
+      cost_amount?: number;
+      cost_currency?: string;
+      provider?: string;
+      model?: string;
+    },
+  ): void;
   applyAcpElicitationCreated?(sessionId: string, elicitation: AcpElicitation): void;
   applyAcpElicitationResolved?(sessionId: string, id: string): void;
   setMessages(sessionId: string, messages: MessageNode[]): void;
@@ -473,14 +488,17 @@ export function useLiveFeed(deps: LiveFeedDeps) {
       deps.onTurnDone?.(ev);
     } else if (ev.type === 'thinking_delta' && ev.session_id && ev.delta) {
       if (ev.message_id) streamTurnIds.set(ev.session_id, ev.message_id);
+      deps.applyAcpRetry?.(ev.session_id, { cleared: true });
       enqueue(ev.session_id, ev.delta, ev.model || '', 'thinking', ev.ttft_ms || 0);
     } else if (ev.type === 'token_delta' && ev.session_id && ev.delta) {
       if (ev.message_id) streamTurnIds.set(ev.session_id, ev.message_id);
+      deps.applyAcpRetry?.(ev.session_id, { cleared: true });
       enqueue(ev.session_id, ev.delta, ev.model || '', 'content', ev.ttft_ms || 0);
     } else if (ev.type === 'tool_args_delta' && ev.session_id && ev.delta) {
       if (ev.message_id) streamTurnIds.set(ev.session_id, ev.message_id);
       enqueueToolArgs(ev.session_id, ev.delta, ev.model || '', ev.ttft_ms || 0);
     } else if (ev.type === 'tool_started') {
+      if (ev.session_id) deps.applyAcpRetry?.(ev.session_id, { cleared: true });
       onToolStarted(ev);
       deps.setApprovalEntries(markToolStarted(deps.approvals.value, ev));
     } else if (ev.type === 'tool_output') {
@@ -544,6 +562,26 @@ export function useLiveFeed(deps: LiveFeedDeps) {
       } else if (!ev.child_session_id && ev.status === 'failed') {
         deps.showNotice('Сжатие контекста агентом не удалось: ' + (ev.summary || 'неизвестная ошибка'));
       }
+    } else if (ev.type === 'acp_retry' && ev.session_id) {
+      // On this event the wire `message` field is a string, not a MessageNode.
+      deps.applyAcpRetry?.(ev.session_id, {
+        attempt: ev.attempt,
+        delay_ms: ev.delay_ms,
+        message:
+          typeof ev.message === 'string'
+            ? (ev.message as unknown as string)
+            : undefined,
+        cleared: ev.cleared,
+      });
+    } else if (ev.type === 'acp_context' && ev.session_id) {
+      deps.applyAcpContext?.(ev.session_id, {
+        used_tokens: ev.used_tokens,
+        context_size: ev.context_size,
+        cost_amount: ev.cost_amount,
+        cost_currency: ev.cost_currency,
+        provider: ev.provider,
+        model: ev.model,
+      });
     } else if (ev.type === 'context_compact_failed' && ev.session_id) {
       deps.showNotice('Сжатие не удалось: ' + (ev.error || 'неизвестная ошибка'));
     } else if (ev.type === 'context_compacted' && ev.session_id) {

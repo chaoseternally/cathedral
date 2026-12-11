@@ -1,6 +1,12 @@
 /// /api/providers: status, secret removal and the Codex OAuth start. Env/vault
 /// precedence and masking are Flick; crypto and PATH checks are primitives.
-module Cathedral.Core.Api.Providers exposing (handle, handle_codex_oauth_start, handle_secret)
+module Cathedral.Core.Api.Providers exposing (
+  handle,
+  handle_acp_auth,
+  handle_acp_launch,
+  handle_codex_oauth_start,
+  handle_secret,
+)
 
 import Bytes
 import Crypto
@@ -22,6 +28,11 @@ type alias ProviderData = {
   source : String
   masked_hint : String
   base_url : String
+  auth_state : String
+  auth_hint : String
+  launch_command : String
+  launch_args_text : String
+  launch_env_text : String
 } deriving Schema
 
 type alias ProvidersBody = {
@@ -36,8 +47,12 @@ type alias ClearedBody = { cleared : String }
 type alias AuthBody = { auth_url : String }
   deriving Schema
 
-acp_provider_row : String -> String -> String -> Bool -> ProviderData
-let acp_provider_row id name subtitle configured =
+acp_provider_row :
+  Ffi.Daemon -> String -> String -> String -> Bool ->{Host.Environment} ProviderData
+let acp_provider_row daemon id name subtitle stock =
+  let ov = Ffi.acp_launch_override daemon id
+  let auth = Ffi.acp_auth_check daemon id false
+  let configured = stock || (ov.command != "" && Ffi.command_available ov.command)
   ({
     id = id
     name = name
@@ -46,23 +61,38 @@ let acp_provider_row id name subtitle configured =
     source = if configured then "cli" else "none"
     masked_hint = ""
     base_url = ""
+    auth_state = auth.auth_state
+    auth_hint = auth.auth_hint
+    launch_command = ov.command
+    launch_args_text = ov.args_text
+    launch_env_text = ov.env_text
   })
 
-acp_provider_rows : () ->{Host.Environment} List ProviderData
-let acp_provider_rows () =
+acp_provider_rows : Ffi.Daemon ->{Host.Environment} List ProviderData
+let acp_provider_rows daemon =
   let agy = Ffi.command_available "agy"
   let codex =
     Ffi.command_available "codex-acp"
       || (Ffi.command_available "codex" && Ffi.command_available "npx")
   let opencode = Ffi.command_available "opencode2" || Ffi.command_available "opencode"
   [
-    acp_provider_row "agy-acp" "Antigravity CLI" "Gemini / Claude через локальный agy acp" agy,
-    acp_provider_row "codex-acp" "Codex ACP" "OpenAI Codex через codex-acp / npx" codex,
-    acp_provider_row "opencode-acp" "OpenCode ACP" "Модели через локальный opencode acp" opencode,
+    acp_provider_row
+      daemon
+      "agy-acp"
+      "Antigravity CLI"
+      "Gemini / Claude через локальный agy acp"
+      agy,
+    acp_provider_row daemon "codex-acp" "Codex ACP" "OpenAI Codex через codex-acp / npx" codex,
+    acp_provider_row
+      daemon
+      "opencode-acp"
+      "OpenCode ACP"
+      "Модели через локальный opencode acp"
+      opencode,
   ]
 
 provider_rows : Ffi.Daemon ->{Db.Db, Db.SecretBox, Host.Environment} List ProviderData
-let provider_rows _daemon =
+let provider_rows daemon =
   let (oc_source, oc_hint) =
     Providers.secret_source
       (Host.Environment.env "OPENCODE_GO_API_KEY")
@@ -97,6 +127,11 @@ let provider_rows _daemon =
         source = oc_source
         masked_hint = oc_hint
         base_url = opencode_base
+        auth_state = "unknown"
+        auth_hint = ""
+        launch_command = ""
+        launch_args_text = ""
+        launch_env_text = ""
       }),
       ({
         id = "openai-codex"
@@ -106,9 +141,14 @@ let provider_rows _daemon =
         source = cx_source
         masked_hint = cx_hint
         base_url = codex_base
+        auth_state = "unknown"
+        auth_hint = ""
+        launch_command = ""
+        launch_args_text = ""
+        launch_env_text = ""
       }),
     ]
-    (acp_provider_rows ())
+    (acp_provider_rows daemon)
 
 fake_provider : ProviderData
 let fake_provider =
@@ -120,6 +160,11 @@ let fake_provider =
     source = "sandbox"
     masked_hint = ""
     base_url = ""
+    auth_state = "unknown"
+    auth_hint = ""
+    launch_command = ""
+    launch_args_text = ""
+    launch_env_text = ""
   })
 
 handle :
@@ -153,6 +198,79 @@ let handle_codex_oauth_start _daemon request =
       Http.json_response 200 AuthBody.schema ({ auth_url = auth_url })
     with
     | Crypto.CryptoError message -> Http.error_response 500 message
+  | _ -> Http.method_not_allowed
+
+type alias AcpAuthBody = {
+  provider : String
+  auth_state : String
+  auth_hint : String
+  checked_at : String
+} deriving Schema
+
+type alias LaunchRequest = {
+  provider : String
+  command : String
+  args_text : String
+  env_text : String
+} deriving Schema
+
+launch_request_json : PureCodec Json LaunchRequest
+let launch_request_json =
+  ignore_extra_fields
+    (codec LaunchRequest.schema {
+      provider = on_missing (fun () -> "") (field "provider" String.json)
+      command = on_missing (fun () -> "") (field "command" String.json)
+      args_text = on_missing (fun () -> "") (field "args_text" String.json)
+      env_text = on_missing (fun () -> "") (field "env_text" String.json)
+    })
+
+acp_provider_ok : String -> Bool
+let acp_provider_ok = List.contains _ ["agy-acp", "codex-acp", "opencode-acp"]
+
+/// GET /api/providers/acp-auth?provider=…&refresh=1 — the cached auth
+/// conclusion, probing the provider only on refresh.
+handle_acp_auth : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
+let handle_acp_auth daemon request =
+  match request.method with
+  | "GET" ->
+    let params = Http.pairs request.query_pairs
+    let provider = String.trim (Option.with_default "" (Http.param "provider" params))
+    if acp_provider_ok provider then
+      let refresh = Option.with_default "" (Http.param "refresh" params) == "1"
+      let info = Ffi.acp_auth_check daemon provider refresh
+      Http.json_response
+        200
+        AcpAuthBody.schema
+        ({
+          provider = info.provider
+          auth_state = info.auth_state
+          auth_hint = info.auth_hint
+          checked_at = info.checked_at
+        })
+    else
+      Http.error_response 400 "unknown ACP provider"
+  | _ -> Http.method_not_allowed
+
+/// POST /api/providers/acp-launch — persist one provider's launch override
+/// and answer with the saved texts.
+handle_acp_launch : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
+let handle_acp_launch daemon request =
+  match request.method with
+  | "POST" ->
+    match Http.decode_codec launch_request_json request.body with
+    | None -> Http.error_response 400 "invalid json"
+    | Some body ->
+      let provider = String.trim body.provider
+      if acp_provider_ok provider then
+        match
+          Ffi.acp_set_launch_override daemon provider body.command body.args_text body.env_text
+        with
+        | Ok _ ->
+          let _ = Ffi.invalidate_model_cache daemon
+          Http.json_response 200 Ffi.AcpLaunchData.schema (Ffi.acp_launch_override daemon provider)
+        | Err message -> Http.error_response 400 message
+      else
+        Http.error_response 400 "unknown ACP provider"
   | _ -> Http.method_not_allowed
 
 handle_secret : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse

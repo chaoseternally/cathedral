@@ -596,9 +596,251 @@ func normalizeACPCompactionStatus(raw string) string {
 	}
 }
 
+// acpContentText flattens ACP chunk content to plain text: a bare string, a
+// list of blocks joined in order, or a map whose text (when non-empty) wins
+// over its nested content block.
+func acpContentText(v any) string {
+	switch val := v.(type) {
+	case string:
+		return val
+	case []any:
+		var b strings.Builder
+		for _, item := range val {
+			b.WriteString(acpContentText(item))
+		}
+		return b.String()
+	case map[string]any:
+		if txt, ok := val["text"].(string); ok && txt != "" {
+			return txt
+		}
+		return acpContentText(val["content"])
+	default:
+		return ""
+	}
+}
+
+// acpChunkThinking reports whether an ACP content block is a thinking block:
+// a map typed "thinking", or a non-empty list in which every element that
+// yields text is itself a thinking block. An empty (or textless) value is
+// never thinking.
+func acpChunkThinking(v any) bool {
+	switch val := v.(type) {
+	case map[string]any:
+		t, _ := val["type"].(string)
+		return t == "thinking"
+	case []any:
+		if len(val) == 0 {
+			return false
+		}
+		sawText := false
+		for _, item := range val {
+			if acpContentText(item) == "" {
+				continue
+			}
+			sawText = true
+			if !acpChunkThinking(item) {
+				return false
+			}
+		}
+		return sawText
+	default:
+		return false
+	}
+}
+
+// acpStopReasonError maps a prompt response's stopReason (camelCase or
+// snake_case) onto a user-facing turn error. Normal endings (empty, end_turn,
+// cancelled) are not errors.
+func acpStopReasonError(res map[string]any) (string, bool) {
+	if res == nil {
+		return "", false
+	}
+	reason := ""
+	for _, key := range []string{"stopReason", "stop_reason"} {
+		if s, ok := res[key].(string); ok {
+			if trimmed := strings.ToLower(strings.TrimSpace(s)); trimmed != "" {
+				reason = trimmed
+				break
+			}
+		}
+	}
+	switch reason {
+	case "", "end_turn", "cancelled":
+		return "", false
+	case "max_tokens":
+		return "Достигнут лимит ответа агента (max_tokens)", true
+	case "max_turn_requests":
+		return "Достигнут лимит шагов агента (max_turn_requests)", true
+	case "refusal":
+		return "Агент отказался выполнять запрос (refusal)", true
+	default:
+		return "Агент завершился с ошибкой (" + reason + ")", true
+	}
+}
+
+// acpNumericInt truncates a JSON number (float64, int, int64, json.Number) to
+// an int, reporting whether the value was numeric at all.
+func acpNumericInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		if n != n { // NaN
+			return 0, false
+		}
+		return int(n), true
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case json.Number:
+		if parsed, err := n.Int64(); err == nil {
+			return int(parsed), true
+		}
+		if parsed, err := n.Float64(); err == nil && parsed == parsed {
+			return int(parsed), true
+		}
+	}
+	return 0, false
+}
+
+// acpNumericFloat reads a JSON number as a float64.
+func acpNumericFloat(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case json.Number:
+		if parsed, err := n.Float64(); err == nil {
+			return parsed, true
+		}
+	}
+	return 0, false
+}
+
+// acpRetryInfo parses a retry notice from a session/update frame: the
+// OpenCode `_meta["opencode/retry"]` object (null means the pending retry was
+// cleared) with direct top-level fields as fallback. A retry is only
+// recognized when a numeric attempt is present (meta first, then direct, like
+// the projector); the displayed attempt is max(1, attempt-1). Delay comes
+// from nextRetryAt (RFC3339) relative to now, clamped at zero, and the
+// message from error (map's message, or a bare string) or message.
+func acpRetryInfo(upd map[string]any) (attempt int, delayMs int64, message string, cleared bool, ok bool) {
+	if upd == nil {
+		return 0, 0, "", false, false
+	}
+	retryDelay := func(src map[string]any) (int64, bool) {
+		s, isStr := src["nextRetryAt"].(string)
+		if !isStr || strings.TrimSpace(s) == "" {
+			return 0, false
+		}
+		at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(s))
+		if err != nil {
+			at, err = time.Parse(time.RFC3339, strings.TrimSpace(s))
+		}
+		if err != nil {
+			return 0, false
+		}
+		d := time.Until(at).Milliseconds()
+		if d < 0 {
+			d = 0
+		}
+		return d, true
+	}
+	retryMessage := func(src map[string]any) string {
+		if e, present := src["error"]; present {
+			switch ev := e.(type) {
+			case string:
+				if strings.TrimSpace(ev) != "" {
+					return ev
+				}
+			case map[string]any:
+				if m, isStr := ev["message"].(string); isStr && strings.TrimSpace(m) != "" {
+					return m
+				}
+			}
+		}
+		if m, isStr := src["message"].(string); isStr {
+			return m
+		}
+		return ""
+	}
+
+	var metaRetry map[string]any
+	if meta, isMeta := upd["_meta"].(map[string]any); isMeta {
+		if rv, present := meta["opencode/retry"]; present {
+			if rv == nil {
+				return 0, 0, "", true, true
+			}
+			if rm, isMap := rv.(map[string]any); isMap {
+				metaRetry = rm
+			}
+		}
+	}
+
+	attemptRaw, hasAttempt := acpNumericInt(metaRetry["attempt"])
+	if !hasAttempt {
+		attemptRaw, hasAttempt = acpNumericInt(upd["attempt"])
+	}
+	if !hasAttempt {
+		return 0, 0, "", false, false
+	}
+	attempt = attemptRaw - 1
+	if attempt < 1 {
+		attempt = 1
+	}
+	if d, found := retryDelay(metaRetry); found {
+		delayMs = d
+	} else if d, found := retryDelay(upd); found {
+		delayMs = d
+	}
+	message = retryMessage(metaRetry)
+	if message == "" {
+		message = retryMessage(upd)
+	}
+	return attempt, delayMs, message, false, true
+}
+
+// acpCostNumbers reads a usage frame's cost: the nested "cost" object's
+// amount/currency, with direct cost_amount/cost_currency (or amount/
+// currency) keys as fallback per field.
+func acpCostNumbers(upd map[string]any) (amount float64, currency string, ok bool) {
+	if upd == nil {
+		return 0, "", false
+	}
+	amountFound, currencyFound := false, false
+	if cost, isCost := upd["cost"].(map[string]any); isCost {
+		if a, isNum := acpNumericFloat(cost["amount"]); isNum {
+			amount, amountFound = a, true
+		}
+		if c, isStr := cost["currency"].(string); isStr && strings.TrimSpace(c) != "" {
+			currency, currencyFound = strings.TrimSpace(c), true
+		}
+	}
+	if !amountFound {
+		if a, isNum := acpNumericFloat(upd["cost_amount"]); isNum {
+			amount, amountFound = a, true
+		} else if a, isNum := acpNumericFloat(upd["amount"]); isNum {
+			amount, amountFound = a, true
+		}
+	}
+	if !currencyFound {
+		if c, isStr := upd["cost_currency"].(string); isStr && strings.TrimSpace(c) != "" {
+			currency, currencyFound = strings.TrimSpace(c), true
+		} else if c, isStr := upd["currency"].(string); isStr && strings.TrimSpace(c) != "" {
+			currency, currencyFound = strings.TrimSpace(c), true
+		}
+	}
+	return amount, currency, amountFound || currencyFound
+}
+
 // acpUsageUpdate returns the model window carried by a session/update frame
-// and forwards any token counters to the caller's usage callback.
-func (d *cathedralDaemon) acpUsageUpdate(provider, model string, params map[string]any, onUsage func(providerUsage)) int {
+// and forwards any token counters to the caller's usage callback. When a
+// Cathedral session id is given and both used and window size are known, it
+// also broadcasts an acp_context event (cost fields zero when absent) so the
+// UI's context meter follows ACP usage frames.
+func (d *cathedralDaemon) acpUsageUpdate(cathedralSessionID, provider, model string, params map[string]any, onUsage func(providerUsage)) int {
 	upd, ok := params["update"].(map[string]any)
 	if !ok {
 		return 0
@@ -612,6 +854,22 @@ func (d *cathedralDaemon) acpUsageUpdate(provider, model string, params map[stri
 	}
 	if hasUsage && onUsage != nil {
 		onUsage(usage)
+	}
+	if d != nil && cathedralSessionID != "" && d.hub != nil {
+		used, broadcastSize := acpUsageNumbers(upd)
+		if used > 0 && broadcastSize > 0 {
+			amount, currency, _ := acpCostNumbers(upd)
+			d.hub.broadcast(map[string]any{
+				"type":          "acp_context",
+				"session_id":    cathedralSessionID,
+				"used_tokens":   used,
+				"context_size":  broadcastSize,
+				"cost_amount":   amount,
+				"cost_currency": currency,
+				"provider":      provider,
+				"model":         model,
+			})
+		}
 	}
 	return size
 }

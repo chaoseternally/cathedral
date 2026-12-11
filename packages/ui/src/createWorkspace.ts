@@ -231,6 +231,8 @@ export function createWorkspace() {
     applyAcpControls: sessions.applyAcpControls,
     applyAcpMode: sessions.applyAcpMode,
     applyAcpPlan: sessions.applyAcpPlan,
+    applyAcpContext: settings.applyAcpContext,
+    applyAcpRetry: settings.applyAcpRetry,
     applyAcpElicitationCreated: sessions.applyAcpElicitationCreated,
     applyAcpElicitationResolved: sessions.applyAcpElicitationResolved,
     setMessages: sessions.setMessages,

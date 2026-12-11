@@ -7,7 +7,9 @@ import (
 	"errors"
 	"flick.app/flickrt"
 	"fmt"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -25,7 +27,33 @@ const (
 	acpHistoryMessageRunes    = 6000
 	acpHistoryAttachmentRunes = 6000
 	acpHistoryPrefixRunes     = 60000
+	// acpHistoryReplayMessages bounds how many prior messages a freshly
+	// created ACP session receives: only the tail is replayed, the system
+	// prompt always travels with it.
+	acpHistoryReplayMessages = 10
 )
+
+// truncateRunesTail truncates s to its last limit runes (keeping the suffix,
+// where the newest context lives), marking the cut with a leading ellipsis.
+// A non-positive limit leaves s untouched.
+func truncateRunesTail(s string, limit int) string {
+	if limit <= 0 {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= limit {
+		return s
+	}
+	return "…\n" + string(r[len(r)-limit:])
+}
+
+// acpImageBlocked reports whether attaching images must be refused outright:
+// the provider explicitly advertised no image support (supportsImages is a
+// known false) and the turn carries at least one image. Unknown support
+// (nil) is left to the provider.
+func acpImageBlocked(supports *bool, n int) bool {
+	return n > 0 && supports != nil && !*supports
+}
 
 // skillBlocks renders the skills a turn activated as explicit blocks. The body
 // is the complete SKILL.md snapshot: skills are never truncated by the chat
@@ -74,6 +102,77 @@ func (d *cathedralDaemon) attachmentBlockForHistory(item attachmentRecord) strin
 	return attachmentBlock(item, string(runes))
 }
 
+// acpReferenceLines renders one turn's `@` references for ACP prompts.
+// File and directory references travel as `@path` lines only — the agent
+// reads the workspace itself, so inlining the snapshot would spend prompt
+// budget on text the agent can open on demand (and go stale). Session
+// references keep their excerpt: there is no path for the agent to open.
+func acpReferenceLines(ctx *messageContext) string {
+	if ctx == nil || len(ctx.References) == 0 {
+		return ""
+	}
+	parts := []string{}
+	for _, ref := range ctx.References {
+		if strings.EqualFold(strings.TrimSpace(ref.Kind), "session") {
+			if strings.TrimSpace(ref.Content) != "" {
+				parts = append(parts, ref.Content)
+			}
+			continue
+		}
+		target := strings.TrimSpace(ref.Target)
+		if target == "" {
+			continue
+		}
+		line := "@" + target
+		switch strings.ToLower(strings.TrimSpace(ref.Status)) {
+		case "missing":
+			line += " (недоступен)"
+		case "truncated":
+			line += " (частично)"
+		}
+		parts = append(parts, line)
+	}
+	return strings.Join(parts, "\n")
+}
+
+// acpResourceLinks builds baseline `resource_link` prompt blocks for the
+// file and directory references of one turn, resolving each target inside
+// the session workspace. Targets escaping the workspace (or duplicated
+// links) are skipped: the `@path` line still names them in the text block.
+func acpResourceLinks(ctx *messageContext, workspaceDir string) []map[string]any {
+	if ctx == nil || strings.TrimSpace(workspaceDir) == "" {
+		return nil
+	}
+	root := filepath.Clean(workspaceDir)
+	seen := map[string]bool{}
+	links := []map[string]any{}
+	for _, ref := range ctx.References {
+		if strings.EqualFold(strings.TrimSpace(ref.Kind), "session") {
+			continue
+		}
+		target := strings.TrimSpace(ref.Target)
+		if target == "" {
+			continue
+		}
+		abs := filepath.Join(root, filepath.FromSlash(target))
+		rel, err := filepath.Rel(root, abs)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		uri := (&url.URL{Scheme: "file", Path: abs}).String()
+		if seen[uri] {
+			continue
+		}
+		seen[uri] = true
+		links = append(links, map[string]any{
+			"type": "resource_link",
+			"name": filepath.Base(abs),
+			"uri":  uri,
+		})
+	}
+	return links
+}
+
 // formatACPHistory renders Cathedral messages as plain text context for ACP,
 // which otherwise only receives the current prompt. Text attachments of earlier
 // turns travel with their message: they are part of the prompt the provider saw
@@ -100,10 +199,11 @@ func (d *cathedralDaemon) formatACPHistory(history []messageRecord) string {
 				parts = append(parts, d.attachmentBlockForHistory(item))
 			}
 		}
-		// Resolved `@` references travel with their message, exactly as
-		// snapshotted: a re-sync after compaction or a fork must keep the file,
-		// directory and session context the turn was sent with.
-		if refs := attachedContextBlock(referenceBlocks(m.Context)); refs != "" {
+		// `@` references travel with their message: files and directories as
+		// paths (see acpReferenceLines), sessions as their snapshotted
+		// excerpt, so a re-sync after compaction or a fork keeps the context
+		// the turn was sent with.
+		if refs := attachedContextBlock(acpReferenceLines(m.Context)); refs != "" {
 			parts = append(parts, refs)
 		}
 		// Skills of earlier turns travel with their message too: a retry after a
@@ -155,8 +255,9 @@ func acpForceNew(history []messageRecord, watermark, savedACPID string) bool {
 // buildACPContextPrompt decides how much history to transfer to ACP once we
 // know whether the ACP session was actually resumed (`reused`) or freshly
 // created (`!reused`). A fresh session (including a fallback from a failed
-// session/load or an unprompted warmed session) always receives the full
-// active context; a resumed session only receives the delta after watermark.
+// session/load or an unprompted warmed session) always receives the system
+// prompt plus the last acpHistoryReplayMessages prior messages; a resumed
+// session only receives the delta after watermark.
 func (d *cathedralDaemon) buildACPContextPrompt(systemPrompt string, history []messageRecord, watermark string, reused bool) acpContextPrefix {
 	prior := history
 	if len(prior) > 0 {
@@ -166,8 +267,12 @@ func (d *cathedralDaemon) buildACPContextPrompt(systemPrompt string, history []m
 		if len(prior) == 0 {
 			return acpContextPrefix{Text: strings.TrimSpace(systemPrompt), HasSystem: true}
 		}
+		priorTail := prior
+		if len(priorTail) > acpHistoryReplayMessages {
+			priorTail = priorTail[len(priorTail)-acpHistoryReplayMessages:]
+		}
 		return acpContextPrefix{
-			Text:      truncateRunes(d.newACPContextPrefix(systemPrompt, prior), acpHistoryPrefixRunes),
+			Text:      truncateRunesTail(d.newACPContextPrefix(systemPrompt, priorTail), acpHistoryPrefixRunes),
 			HasSystem: true,
 		}
 	}
@@ -188,10 +293,10 @@ func (d *cathedralDaemon) buildACPContextPrompt(systemPrompt string, history []m
 				return acpContextPrefix{}
 			}
 			prefix := "=== Контекст Cathedral с прошлой синхронизации ACP ===\n" + d.formatACPHistory(delta)
-			return acpContextPrefix{Text: truncateRunes(prefix, acpHistoryPrefixRunes)}
+			return acpContextPrefix{Text: truncateRunesTail(prefix, acpHistoryPrefixRunes)}
 		}
 		return acpContextPrefix{
-			Text:      truncateRunes(d.newACPContextPrefix(systemPrompt, prior), acpHistoryPrefixRunes),
+			Text:      truncateRunesTail(d.newACPContextPrefix(systemPrompt, prior), acpHistoryPrefixRunes),
 			HasSystem: true,
 		}
 	}
@@ -262,7 +367,7 @@ func (d *cathedralDaemon) streamACP(
 	}
 	prompt = joinTurnText(
 		prompt,
-		attachedContextBlock(referenceBlocks(last.Context), strings.Join(attachmentBlocks, "\n\n")),
+		attachedContextBlock(acpReferenceLines(last.Context), strings.Join(attachmentBlocks, "\n\n")),
 	)
 
 	persistent := sessionID != "" && strings.HasPrefix(sessionID, "ses_")
@@ -281,7 +386,7 @@ func (d *cathedralDaemon) streamACP(
 			return acpStreamResult{}, err
 		}
 	} else {
-		s, err = startACPSession(ctx, provider, d.workspaceForSession(sessionID), "")
+		s, err = d.startACPSessionForMCP(ctx, provider, d.workspaceForSession(sessionID), "", "", "", nil)
 		if err != nil {
 			return acpStreamResult{}, err
 		}
@@ -381,51 +486,46 @@ func (d *cathedralDaemon) streamACP(
 		}
 		switch updType {
 		case "agent_thought_chunk":
-			if content, ok := upd["content"].(map[string]any); ok {
-				if txt, ok := content["text"].(string); ok && txt != "" {
-					if child != "" {
-						tracker.appendChildThinking(child, txt)
-						checkpointACP(false)
-					} else {
-						fullThought.WriteString(txt)
-						tracker.appendTextPart("thinking", txt)
-						checkpointACP(false)
-						onThinking(txt)
-					}
+			if txt := acpContentText(upd["content"]); txt != "" {
+				if child != "" {
+					tracker.appendChildThinking(child, txt)
+					checkpointACP(false)
+				} else {
+					fullThought.WriteString(txt)
+					tracker.appendTextPart("thinking", txt)
+					checkpointACP(false)
+					onThinking(txt)
 				}
 			}
 		case "agent_message_chunk", "":
-			if content, ok := upd["content"].(map[string]any); ok {
-				if txt, ok := content["text"].(string); ok && txt != "" {
-					cType, _ := content["type"].(string)
-					if child != "" {
-						tracker.appendChildText(child, txt)
-						checkpointACP(false)
-					} else if cType == "thinking" {
-						fullThought.WriteString(txt)
-						tracker.appendTextPart("thinking", txt)
-						checkpointACP(false)
-						onThinking(txt)
-					} else if ends := tracker.trackerDialect().subagentEnds(txt); len(ends) > 0 {
-						// The agent wraps up a subagent: close its task, do not
-						// append the notify to the parent answer.
-						for _, end := range ends {
-							if task := tracker.taskBySession[end.Session]; task != nil {
-								tracker.endTask(task, end.Status)
-							}
+			if txt := acpContentText(upd["content"]); txt != "" {
+				if child != "" {
+					tracker.appendChildText(child, txt)
+					checkpointACP(false)
+				} else if acpChunkThinking(upd["content"]) {
+					fullThought.WriteString(txt)
+					tracker.appendTextPart("thinking", txt)
+					checkpointACP(false)
+					onThinking(txt)
+				} else if ends := tracker.trackerDialect().subagentEnds(txt); len(ends) > 0 {
+					// The agent wraps up a subagent: close its task, do not
+					// append the notify to the parent answer.
+					for _, end := range ends {
+						if task := tracker.taskBySession[end.Session]; task != nil {
+							tracker.endTask(task, end.Status)
 						}
-						checkpointACP(true)
-					} else if session := tracker.trackerDialect().backgroundReceiptText(txt); session != "" {
-						// Launch receipt in the parent's text stream: bind it
-						// as background work, do not append it to the answer.
-						tracker.noteBackgroundReceipt(session)
-						checkpointACP(true)
-					} else {
-						full.WriteString(txt)
-						tracker.appendTextPart("text", txt)
-						checkpointACP(false)
-						onDelta(txt)
 					}
+					checkpointACP(true)
+				} else if session := tracker.trackerDialect().backgroundReceiptText(txt); session != "" {
+					// Launch receipt in the parent's text stream: bind it
+					// as background work, do not append it to the answer.
+					tracker.noteBackgroundReceipt(session)
+					checkpointACP(true)
+				} else {
+					full.WriteString(txt)
+					tracker.appendTextPart("text", txt)
+					checkpointACP(false)
+					onDelta(txt)
 				}
 			}
 		case "tool_call", "tool_call_update":
@@ -436,7 +536,7 @@ func (d *cathedralDaemon) streamACP(
 			if child != "" {
 				tracker.recordChildUsage(child, upd)
 			} else {
-				d.acpUsageUpdate(provider, activeModel, params, onUsage)
+				d.acpUsageUpdate(sessionID, provider, activeModel, params, onUsage)
 			}
 		case "compaction_update":
 			checkpointACP(tracker.handleCompactionUpdate(upd, child))
@@ -467,6 +567,36 @@ func (d *cathedralDaemon) streamACP(
 					"mode_id":    strings.TrimSpace(modeID),
 				})
 				d.broadcastACPControls(s, sessionID)
+			}
+		case "session_info_update":
+			if child == "" {
+				// Legacy compaction notices ride session_info_update's
+				// _meta on some agents: fold them into the synthetic
+				// compaction tool row like a compaction_update frame.
+				if meta, ok := upd["_meta"].(map[string]any); ok {
+					if comp, ok := meta["opencode/compaction"].(map[string]any); ok {
+						messageID, _ := comp["messageId"].(string)
+						upd2 := map[string]any{
+							"compactionId": firstNonEmpty(strings.TrimSpace(messageID), "run"),
+							"status":       comp["status"],
+							"summary":      comp["summary"],
+							"error":        comp["error"],
+						}
+						if tracker.handleCompactionUpdate(upd2, "") {
+							checkpointACP(true)
+						}
+					}
+				}
+				if attempt, delayMs, message, cleared, ok := acpRetryInfo(upd); ok {
+					tracker.broadcastTurnEvent(map[string]any{
+						"type":       "acp_retry",
+						"session_id": sessionID,
+						"attempt":    attempt,
+						"delay_ms":   delayMs,
+						"message":    message,
+						"cleared":    cleared,
+					})
+				}
 			}
 		default:
 			if updType != "" && !unknownUpdateSeen[updType] {
@@ -568,10 +698,18 @@ func (d *cathedralDaemon) streamACP(
 		}
 	}
 
+	if acpImageBlocked(s.supportsImages, len(promptImages)) {
+		return acpStreamResult{}, fmt.Errorf("Провайдер %s не поддерживает изображения: уберите вложения или выберите другую модель", provider)
+	}
+
 	promptBlocks := []map[string]any{}
 	if strings.TrimSpace(fullPrompt) != "" {
 		promptBlocks = append(promptBlocks, map[string]any{"type": "text", "text": fullPrompt})
 	}
+	// Baseline resource links for `@file`/`@dir` references: the text block
+	// already names each target as `@path`; the link lets the agent open it
+	// without guessing (projector's promptBlocks shape).
+	promptBlocks = append(promptBlocks, acpResourceLinks(last.Context, s.workspaceDir)...)
 	for _, item := range promptImages {
 		data, mime, readErr := d.attachmentBytes(item)
 		if readErr != nil {
@@ -667,19 +805,32 @@ func (d *cathedralDaemon) streamACP(
 		}
 	}
 
+	if msg, bad := acpStopReasonError(promptRes); bad {
+		logs := tracker.finishAll(true)
+		checkpointACP(true)
+		return acpStreamResult{
+			Thinking: fullThought.String(),
+			Content:  full.String(),
+			ToolLogs: logs,
+			Parts:    tracker.parts,
+		}, errors.New(msg)
+	}
+
 	// A background subagent answers at once and keeps working on this same
 	// connection; the prompt response is the end of the parent step, not of the
 	// children. Keep reading until every child reported and the wire went quiet,
 	// so the continuation the agent starts afterwards lands in this answer.
-	// The hold triggers on any open work — an unended task or a tool call
-	// that never got a terminal update — not only on tasks already
+	// The hold triggers on any blocking open work — an unended task or a
+	// tool call that never got a terminal update — not only on tasks already
 	// recognized as background: the prompt response is not proof the work
 	// settled, and finalizing here would strand the late frames in the
-	// channel for the next turn to trip over.
-	if tracker.hasOpenWork() {
+	// channel for the next turn to trip over. Detached background shell
+	// commands are the one exception: they outlive the turn by design and
+	// must not hold it open.
+	if tracker.hasBlockingOpenWork() {
 		const settle = 3 * time.Second
 		const followUpGrace = 20 * time.Second
-		const idleCap = 2 * time.Minute
+		const idleCap = 30 * time.Second
 		inBackgroundHold = true
 		tracker.pollIdleOutcomes()
 		holdUpdate := func(params map[string]any) {
@@ -695,7 +846,7 @@ func (d *cathedralDaemon) streamACP(
 			followUpGrace,
 			idleCap,
 			time.Second,
-			tracker.hasOpenWork,
+			tracker.hasBlockingOpenWork,
 			func() bool {
 				return tracker.hadTasks() && !parentContinuedHold
 			},

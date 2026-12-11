@@ -1713,7 +1713,7 @@ func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, provider,
 // a second initialize/scan loop; the probe session's verbatim
 // session/new result is retained on the session for catalog parsing.
 func (d *cathedralDaemon) fetchACPModels(ctx context.Context, provider string) ([]modelInfo, error) {
-	spec, err := resolveACPLaunch(provider, d.workspaceDir)
+	spec, err := d.resolveACPLaunchFor(provider, d.workspaceDir)
 	if err != nil {
 		return nil, nil
 	}
@@ -1724,10 +1724,12 @@ func (d *cathedralDaemon) fetchACPModels(ctx context.Context, provider string) (
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	s, err := startACPSession(reqCtx, provider, d.workspaceDir, "")
+	s, err := d.startACPSessionForMCP(reqCtx, provider, d.workspaceDir, "", "", "", nil)
 	if err != nil {
+		d.recordACPAuth(provider, err)
 		return nil, err
 	}
+	d.recordACPAuth(provider, nil)
 	defer s.close()
 
 	out, err := parseACPCatalogModels(provider, s.setupRaw, s.supportsImages)
@@ -1744,10 +1746,7 @@ func (d *cathedralDaemon) fetchACPModels(ctx context.Context, provider string) (
 	}
 	// Remove the probe session so agents with persistent storage do not
 	// accumulate an empty session per catalog refresh.
-	if sessionID := strings.TrimSpace(s.acpSessionID); sessionID != "" {
-		_ = s.writeRPC(acpDeleteNativeRequest(sessionID, s.allocID()))
-		time.Sleep(50 * time.Millisecond)
-	}
+	s.cleanupNativeSession(500 * time.Millisecond)
 	return out, nil
 }
 
@@ -1806,7 +1805,7 @@ func (d *cathedralDaemon) refreshModelCatalog(ctx context.Context) ([]modelInfo,
 	}
 
 	for _, acpProvider := range acpProviderIDs {
-		if !acpProviderAvailable(acpProvider) {
+		if !d.acpProviderAvailableFor(acpProvider) {
 			continue
 		}
 		p := acpProvider
@@ -2033,7 +2032,7 @@ func (d *cathedralDaemon) providerConfigured(provider string) bool {
 	case "openai-codex":
 		return firstNonEmpty(os.Getenv("OPENAI_CODEX_ACCESS_TOKEN"), settings["codex_access_token"]) != ""
 	case "agy-acp", "codex-acp", "opencode-acp":
-		return acpProviderAvailable(provider)
+		return d.acpProviderAvailableFor(provider)
 	}
 	return false
 }

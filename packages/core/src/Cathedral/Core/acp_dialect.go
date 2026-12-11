@@ -1,10 +1,16 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"flick.app/flickrt"
 	"fmt"
+	"os/exec"
+	"path/filepath"
+	"sort"
 	"strings"
+	"time"
 )
 
 // The acp_*.go modules are plain `package main` files, but flick/go only
@@ -164,6 +170,379 @@ func resolveACPLaunch(provider, workspaceDir string) (acpLaunchSpec, error) {
 	return acpDialectFor(provider).launch(provider, workspaceDir)
 }
 
+// acpLaunchOverride is a user-configured ACP launch override, persisted as
+// plain-text settings (one argument / env entry per line). An empty command
+// keeps the stock binary; hasArgs distinguishes "no args override" (keep the
+// stock args, e.g. opencode's "acp") from an explicit replacement.
+type acpLaunchOverride struct {
+	command string
+	args    []string
+	hasArgs bool
+	env     map[string]string
+}
+
+// acpLaunchShort maps a provider id to its short launch key: the "-acp"
+// suffix is trimmed, and agy's "antigravity" alias folds to "agy".
+func acpLaunchShort(provider string) string {
+	p := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(provider)), "-acp")
+	if p == "antigravity" {
+		return "agy"
+	}
+	return p
+}
+
+// acpProviderFullID maps a short launch key (or alias) back to the full
+// provider id used across the daemon; unknown ids pass through trimmed.
+func acpProviderFullID(provider string) string {
+	switch acpLaunchShort(provider) {
+	case "agy":
+		return "agy-acp"
+	case "codex":
+		return "codex-acp"
+	case "opencode":
+		return "opencode-acp"
+	default:
+		return strings.TrimSpace(provider)
+	}
+}
+
+// acpLaunchSettingKeys returns the settings keys holding one provider's
+// launch override texts.
+func acpLaunchSettingKeys(provider string) (command, args, env string) {
+	short := acpLaunchShort(provider)
+	return "acp_launch_" + short + "_command",
+		"acp_launch_" + short + "_args_text",
+		"acp_launch_" + short + "_env_text"
+}
+
+// acpLaunchOverride reads the persisted launch override for a provider.
+// Malformed env lines are skipped here; the setter validates on write.
+func (d *cathedralDaemon) acpLaunchOverride(provider string) acpLaunchOverride {
+	if d == nil || d.store == nil {
+		return acpLaunchOverride{}
+	}
+	settings, _ := d.store.getSettings()
+	cmdKey, argsKey, envKey := acpLaunchSettingKeys(provider)
+	ov := acpLaunchOverride{command: strings.TrimSpace(settings[cmdKey])}
+	// Args: one per line, trimmed, blanks dropped. The line is a single
+	// argv entry as-is (internal spaces kept), never shell-split.
+	args := []string{}
+	for _, line := range strings.Split(settings[argsKey], "\n") {
+		if arg := strings.TrimSpace(line); arg != "" {
+			args = append(args, arg)
+		}
+	}
+	if len(args) > 0 {
+		ov.args = args
+		ov.hasArgs = true
+	}
+	// Env: one KEY=VALUE per line; blanks and comments dropped, the key
+	// trimmed, the value kept as-is apart from a trailing CR.
+	env := map[string]string{}
+	for _, line := range strings.Split(settings[envKey], "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		idx := strings.Index(line, "=")
+		if idx < 0 {
+			continue
+		}
+		key := strings.TrimSpace(line[:idx])
+		if key == "" {
+			continue
+		}
+		env[key] = line[idx+1:]
+	}
+	if len(env) > 0 {
+		ov.env = env
+	}
+	return ov
+}
+
+// resolveACPLaunchWithOverride merges a launch override over the stock
+// launch spec: an override command replaces the binary (and its directory
+// becomes the workspace), override args replace the stock args only when
+// present, and override env entries merge over the stock environment —
+// then the provider's scrubEnv runs last so, e.g., agy never inherits a
+// GEMINI_API_KEY from the override either.
+func resolveACPLaunchWithOverride(provider, workspaceDir string, ov acpLaunchOverride) (acpLaunchSpec, error) {
+	stock, err := acpDialectFor(provider).launch(provider, workspaceDir)
+	if err != nil && ov.command == "" {
+		return acpLaunchSpec{}, err
+	}
+	if ov.command != "" {
+		if strings.ContainsAny(ov.command, " \t\r\n") {
+			return acpLaunchSpec{}, errors.New("launch command must be a single executable path/name")
+		}
+		bin, lookErr := exec.LookPath(ov.command)
+		if lookErr != nil {
+			return acpLaunchSpec{}, fmt.Errorf("launch override command %q not found: %w", ov.command, lookErr)
+		}
+		stock.bin = bin
+		stock.cmdDir = workspaceDir
+	}
+	if ov.hasArgs {
+		stock.args = ov.args
+	}
+	// Env merge: stock entries first (first "=" splits key/value), then the
+	// override wins per key.
+	merged := map[string]string{}
+	order := []string{}
+	apply := func(key, value string) {
+		if _, seen := merged[key]; !seen {
+			order = append(order, key)
+		}
+		merged[key] = value
+	}
+	for _, kv := range stock.env {
+		if idx := strings.Index(kv, "="); idx > 0 {
+			apply(kv[:idx], kv[idx+1:])
+		}
+	}
+	overrideKeys := make([]string, 0, len(ov.env))
+	for key := range ov.env {
+		if strings.TrimSpace(key) != "" {
+			overrideKeys = append(overrideKeys, key)
+		}
+	}
+	sort.Strings(overrideKeys)
+	for _, key := range overrideKeys {
+		apply(key, ov.env[key])
+	}
+	env := make([]string, 0, len(order))
+	for _, key := range order {
+		env = append(env, key+"="+merged[key])
+	}
+	stock.env = acpDialectFor(provider).scrubEnv(env)
+	stock.isNPX = filepath.Base(stock.bin) == "npx"
+	stock.provider = provider
+	return stock, nil
+}
+
+// resolveACPLaunchFor resolves a launch spec with the daemon's persisted
+// override applied; a nil daemon resolves the stock spec.
+func (d *cathedralDaemon) resolveACPLaunchFor(provider, workspaceDir string) (acpLaunchSpec, error) {
+	return resolveACPLaunchWithOverride(provider, workspaceDir, d.acpLaunchOverride(provider))
+}
+
+// acpProviderAvailableFor reports whether a launch spec resolves for the
+// provider, override included.
+func (d *cathedralDaemon) acpProviderAvailableFor(provider string) bool {
+	_, err := d.resolveACPLaunchFor(provider, "")
+	return err == nil
+}
+
+// acpAuthCacheEntry is one provider's last known auth conclusion. State is
+// "ok", "auth_required", "unavailable" or "unknown" (never probed, or the
+// probe failed for a non-auth reason).
+type acpAuthCacheEntry struct {
+	State string
+	Hint  string
+	At    time.Time
+}
+
+// acpAuthFreshWindow bounds how long a recorded conclusion is reused.
+const acpAuthFreshWindow = 5 * time.Minute
+
+// acpAuthHintFor is the terminal login instruction for a provider whose ACP
+// session cannot authenticate.
+func acpAuthHintFor(provider string) string {
+	switch acpLaunchShort(provider) {
+	case "agy":
+		return "Войдите в Antigravity/agy в терминале (браузерный логин: agy acp) — через ACP вход не пройти"
+	case "codex":
+		return "Войдите в Codex в терминале (codex login) и повторите"
+	case "opencode":
+		return "Войдите в OpenCode в терминале (opencode auth login) и повторите"
+	default:
+		return ""
+	}
+}
+
+// recordACPAuth stores an auth conclusion: nil error is "ok", an auth error
+// is "auth_required" with its hint, and any other error stores nothing (it
+// is not an auth conclusion).
+func (d *cathedralDaemon) recordACPAuth(provider string, err error) {
+	if d == nil {
+		return
+	}
+	entry := acpAuthCacheEntry{At: time.Now()}
+	if err == nil {
+		entry.State = "ok"
+	} else if isACPAuthError(err) {
+		entry.State = "auth_required"
+		entry.Hint = acpAuthHintFor(provider)
+	} else {
+		return
+	}
+	d.acpAuthMu.Lock()
+	defer d.acpAuthMu.Unlock()
+	if d.acpAuth == nil {
+		d.acpAuth = map[string]acpAuthCacheEntry{}
+	}
+	d.acpAuth[acpProviderFullID(provider)] = entry
+}
+
+// clearACPAuth drops any recorded conclusion for a provider.
+func (d *cathedralDaemon) clearACPAuth(provider string) {
+	if d == nil {
+		return
+	}
+	d.acpAuthMu.Lock()
+	defer d.acpAuthMu.Unlock()
+	delete(d.acpAuth, acpProviderFullID(provider))
+}
+
+// acpAuthCached returns the recorded conclusion when it is still fresh.
+func (d *cathedralDaemon) acpAuthCached(provider string) (acpAuthCacheEntry, bool) {
+	if d == nil {
+		return acpAuthCacheEntry{}, false
+	}
+	d.acpAuthMu.Lock()
+	defer d.acpAuthMu.Unlock()
+	entry, ok := d.acpAuth[acpProviderFullID(provider)]
+	if !ok || time.Since(entry.At) > acpAuthFreshWindow {
+		return acpAuthCacheEntry{}, false
+	}
+	return entry, true
+}
+
+// checkACPAuth returns the provider's auth conclusion, probing the catalog
+// only when forced (a fresh conclusion is reused otherwise; with no fresh
+// conclusion and no force the state stays "unknown" and nothing launches).
+// A probe is fetchACPModels, which records its own conclusion and never
+// calls back here, so the cache lock is never held across the probe.
+func (d *cathedralDaemon) checkACPAuth(ctx context.Context, provider string, force bool) acpAuthCacheEntry {
+	if d == nil {
+		return acpAuthCacheEntry{State: "unknown"}
+	}
+	if entry, ok := d.acpAuthCached(provider); ok && !force {
+		return entry
+	}
+	if !force {
+		return acpAuthCacheEntry{State: "unknown"}
+	}
+	if !d.acpProviderAvailableFor(provider) {
+		return acpAuthCacheEntry{State: "unavailable"}
+	}
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	_, err := d.fetchACPModels(cctx, provider)
+	cancel()
+	if err == nil {
+		d.recordACPAuth(provider, nil)
+	} else if isACPAuthError(err) {
+		d.recordACPAuth(provider, err)
+	} else {
+		// A non-auth probe failure is not an auth conclusion.
+		return acpAuthCacheEntry{State: "unknown"}
+	}
+	if entry, ok := d.acpAuthCached(provider); ok {
+		return entry
+	}
+	if err == nil {
+		return acpAuthCacheEntry{State: "ok", At: time.Now()}
+	}
+	return acpAuthCacheEntry{State: "auth_required", Hint: acpAuthHintFor(provider), At: time.Now()}
+}
+
+// withACPAuthHint appends the provider's terminal-login hint to an auth
+// error (once), so a failed first turn tells the user how to sign in.
+func withACPAuthHint(provider string, err error) error {
+	if err == nil || !isACPAuthError(err) {
+		return err
+	}
+	hint := acpAuthHintFor(provider)
+	if hint == "" || strings.Contains(err.Error(), hint) {
+		return err
+	}
+	return errors.New(err.Error() + ". Подсказка: " + hint)
+}
+
+// ffiAcpAuthCheck reports a provider's auth conclusion (probing only when
+// forced) as a flat record for Ffi.AcpAuthInfo.
+func ffiAcpAuthCheck(_ *flickrt.Fiber, daemonVal, providerVal, forceVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	provider := strings.TrimSpace(flickrt.AsString(providerVal))
+	entry := d.checkACPAuth(context.Background(), provider, flickrt.AsBool(forceVal))
+	state := entry.State
+	if state == "" {
+		state = "unknown"
+	}
+	checkedAt := ""
+	if !entry.At.IsZero() {
+		checkedAt = entry.At.Format(time.RFC3339)
+	}
+	return flatRecord(
+		[]string{"provider", "auth_state", "auth_hint", "checked_at"},
+		[]flickrt.Value{provider, state, entry.Hint, checkedAt},
+	)
+}
+
+// ffiAcpLaunchOverride returns the persisted launch override texts for a
+// provider as a flat record for Ffi.AcpLaunchData.
+func ffiAcpLaunchOverride(_ *flickrt.Fiber, daemonVal, providerVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	provider := strings.TrimSpace(flickrt.AsString(providerVal))
+	command, argsText, envText := "", "", ""
+	if d != nil && d.store != nil {
+		settings, _ := d.store.getSettings()
+		cmdKey, argsKey, envKey := acpLaunchSettingKeys(provider)
+		command, argsText, envText = settings[cmdKey], settings[argsKey], settings[envKey]
+	}
+	return flatRecord(
+		[]string{"provider", "command", "args_text", "env_text"},
+		[]flickrt.Value{provider, command, argsText, envText},
+	)
+}
+
+// ffiSetAcpLaunchOverride validates and persists one provider's launch
+// override texts (empty clears a piece). Saving clears the provider's auth
+// conclusion and invalidates the model catalog, since the next launch may
+// resolve entirely different models.
+func ffiSetAcpLaunchOverride(_ *flickrt.Fiber, daemonVal, providerVal, commandVal, argsVal, envVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	provider := strings.ToLower(strings.TrimSpace(flickrt.AsString(providerVal)))
+	switch provider {
+	case "agy-acp", "codex-acp", "opencode-acp", "agy", "codex", "opencode":
+	default:
+		return flickrt.Err("unknown ACP provider")
+	}
+	command := strings.TrimSpace(flickrt.AsString(commandVal))
+	if strings.ContainsAny(command, " \t\r\n") {
+		return flickrt.Err("команда запуска должна быть одним путём без пробелов")
+	}
+	argsText := flickrt.AsString(argsVal)
+	envText := flickrt.AsString(envVal)
+	for _, line := range strings.Split(envText, "\n") {
+		trimmed := strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		idx := strings.Index(trimmed, "=")
+		key := ""
+		if idx >= 0 {
+			key = strings.TrimSpace(trimmed[:idx])
+		}
+		if idx < 0 || key == "" || strings.ContainsAny(key, " \t") {
+			return flickrt.Err("строка env должна быть KEY=VALUE: " + trimmed)
+		}
+	}
+	if d == nil || d.store == nil {
+		return flickrt.Err("store unavailable")
+	}
+	cmdKey, argsKey, envKey := acpLaunchSettingKeys(provider)
+	for key, value := range map[string]string{cmdKey: command, argsKey: argsText, envKey: envText} {
+		if err := d.store.setSetting(key, value); err != nil {
+			return flickrt.Err(err.Error())
+		}
+	}
+	d.clearACPAuth(acpProviderFullID(provider))
+	d.invalidateModelCache()
+	return flickrt.Ok(flickrt.Unit)
+}
+
 // acpClientCapabilities advertises only what Cathedral actually serves:
 // no fs or terminal delegation, and form elicitation (answered with a
 // protocol-correct cancel until an elicitation UI exists). Providers
@@ -235,7 +614,6 @@ func (acpPlainDialect) subagentInputDetail(upd map[string]any) (string, string, 
 	background, _ := obj["background"].(bool)
 	return agent, strings.TrimSpace(description), strings.TrimSpace(prompt), background
 }
-
 
 // ffiBroadcastUsageUpdated fans one stored usage report out to the UI. The
 // row is written by Flick (Storage.Sessions.save_usage).

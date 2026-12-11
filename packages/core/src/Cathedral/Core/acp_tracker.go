@@ -14,6 +14,49 @@ type acpToolState struct {
 	startedAt time.Time
 	finished  bool
 	truncated bool
+	// backgroundShell marks a detached shell command (rawInput
+	// background=true with a command): it outlives the turn by design, so it
+	// is not blocking open work and finishAll notes that it keeps running.
+	backgroundShell bool
+}
+
+// acpBackgroundShellMarker is appended to a background shell tool's output
+// when the turn ends with the command still running.
+const acpBackgroundShellMarker = "[фоновая shell-команда продолжается вне хода]"
+
+// acpBackgroundShell reports whether a tool frame launches a detached shell
+// command: rawInput (map or JSON string) with background==true and a
+// non-empty command/cmd.
+func acpBackgroundShell(upd map[string]any) bool {
+	if upd == nil {
+		return false
+	}
+	var raw map[string]any
+	switch v := upd["rawInput"].(type) {
+	case map[string]any:
+		raw = v
+	case string:
+		if strings.TrimSpace(v) == "" {
+			return false
+		}
+		if err := json.Unmarshal([]byte(v), &raw); err != nil {
+			return false
+		}
+	default:
+		return false
+	}
+	if raw == nil {
+		return false
+	}
+	if bg, _ := raw["background"].(bool); !bg {
+		return false
+	}
+	for _, key := range []string{"command", "cmd"} {
+		if cmd, _ := raw[key].(string); strings.TrimSpace(cmd) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // truncateBytesUTF8 truncates s to at most maxBytes without splitting a multi-byte
@@ -572,6 +615,23 @@ func (t *acpToolTracker) hasOpenWork() bool {
 	}
 	for _, state := range t.byID {
 		if !state.finished {
+			return true
+		}
+	}
+	return false
+}
+
+// hasBlockingOpenWork is hasOpenWork without the work that legitimately
+// outlives the turn: unfinished background shell commands do not hold the
+// prompt open, while any unended task or other unfinished tool does.
+func (t *acpToolTracker) hasBlockingOpenWork() bool {
+	for _, task := range t.tasks {
+		if !task.ended {
+			return true
+		}
+	}
+	for _, state := range t.byID {
+		if !state.finished && !state.backgroundShell {
 			return true
 		}
 	}
@@ -1277,6 +1337,12 @@ func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession strin
 		}
 	}
 
+	// A detached shell command is tracked as a plain tool state (never a
+	// subagent task): it keeps running past the turn without holding it open.
+	if acpBackgroundShell(upd) {
+		state.backgroundShell = true
+	}
+
 	task := t.taskForCall(callID)
 	if agent, description, prompt, background := t.trackerDialect().subagentInputDetail(upd); agent != "" {
 		if task == nil {
@@ -1473,6 +1539,9 @@ func (t *acpToolTracker) finishAll(failed bool) []toolCallLog {
 		if !state.finished {
 			state.finished = true
 			state.log.Status = fallbackStatus
+			if state.backgroundShell && !failed && !strings.Contains(state.log.Output, acpBackgroundShellMarker) {
+				state.log.Output += "\n" + acpBackgroundShellMarker
+			}
 			state.log.DurationMs = time.Since(state.startedAt).Milliseconds()
 			t.upsertToolAnywhere(state.log)
 			t.broadcastTurnEvent(map[string]any{

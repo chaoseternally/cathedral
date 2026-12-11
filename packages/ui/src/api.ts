@@ -1,5 +1,8 @@
 import type {
+  AcpAuthInfo,
   AcpControlsSnapshot,
+  AcpLaunchData,
+  AcpLaunchRequest,
   Attachment,
   AttachmentKind,
   BackgroundJob,
@@ -63,6 +66,12 @@ export const api = {
   clearProviderSecret: (providerId: string) =>
     jsonFetch<{ cleared: string }>(`/api/providers/${encodeURIComponent(providerId)}/secret`, { method: 'DELETE' }),
   codexOAuthStart: () => jsonFetch<{ auth_url: string }>('/api/providers/codex/oauth/start', { method: 'POST' }),
+  acpAuthCheck: (provider: string, refresh = false) =>
+    jsonFetch<AcpAuthInfo>(
+      `/api/providers/acp-auth?provider=${encodeURIComponent(provider)}${refresh ? '&refresh=1' : ''}`,
+    ),
+  saveAcpLaunch: (payload: AcpLaunchRequest) =>
+    jsonFetch<AcpLaunchData>('/api/providers/acp-launch', { method: 'POST', body: JSON.stringify(payload) }),
   saveSetting: (key: string, value: string) =>
     jsonFetch<{ saved: string }>('/api/settings', { method: 'POST', body: JSON.stringify({ key, value }) }),
   defaultModel: () => jsonFetch<{ provider: string; model: string }>('/api/settings/default-model'),

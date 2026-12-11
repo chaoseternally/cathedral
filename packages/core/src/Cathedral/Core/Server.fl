@@ -222,6 +222,8 @@ let route_api daemon request segments =
   | ["", "api", "providers", "usage"] -> ProvidersUsageApi.handle daemon request
   | ["", "api", "providers", "codex", "oauth", "start"] ->
     ProvidersApi.handle_codex_oauth_start daemon request
+  | ["", "api", "providers", "acp-auth"] -> ProvidersApi.handle_acp_auth daemon request
+  | ["", "api", "providers", "acp-launch"] -> ProvidersApi.handle_acp_launch daemon request
   | ["", "api", "providers", provider_id, "secret"] ->
     ProvidersApi.handle_secret daemon request provider_id
   | _ -> None

@@ -5,6 +5,8 @@ import { parseModelKey } from '../lib/modelKey';
 import { buildModelOptions, formatContextTokens } from '../modelCatalog';
 import type { SelectOption } from '../SelectMenu.vue';
 import type {
+  AcpAuthInfo,
+  AcpLaunchData,
   CompactionConfig,
   CronJob,
   HookExecutionLog,
@@ -81,6 +83,14 @@ export interface SettingsDeps {
 /** Settings state with lazily loaded tabs; nothing tab-only is fetched at boot. */
 export function useSettings(deps: SettingsDeps) {
   const providers = shallowRef<ProviderStatus[]>([]);
+  /** Agent-reported context usage per session (`acp_context`). */
+  const agentContextBySession = shallowRef<
+    Record<string, { used_tokens: number; context_size: number; cost_amount: number; cost_currency: string }>
+  >({});
+  /** Pending provider retry per session (`acp_retry`); cleared when progress resumes. */
+  const retryBySession = shallowRef<
+    Record<string, { attempt: number; delay_ms: number; message: string }>
+  >({});
   const availableModels = shallowRef<ModelInfo[]>([]);
   const modelErrors = ref<Record<string, string>>({});
   const modelsLoading = ref(false);
@@ -536,6 +546,91 @@ export function useSettings(deps: SettingsDeps) {
     providerStatusMsg.value = 'Открыто окно OAuth (PKCE) — после входа вставь access token ниже';
   }
 
+  async function checkAcpAuth(providerId: string, force = false): Promise<AcpAuthInfo> {
+    try {
+      const info = await api.acpAuthCheck(providerId, force);
+      providers.value = providers.value.map((provider) =>
+        provider.id === info.provider || provider.id === providerId
+          ? { ...provider, auth_state: info.auth_state, auth_hint: info.auth_hint }
+          : provider,
+      );
+      return info;
+    } catch (err) {
+      providerStatusMsg.value = 'Ошибка проверки входа: ' + errorMessage(err);
+      return { provider: providerId, auth_state: 'unknown', auth_hint: '', checked_at: 0 };
+    }
+  }
+
+  async function saveAcpLaunch(
+    providerId: string,
+    fields: { command: string; args_text: string; env_text: string },
+  ): Promise<AcpLaunchData | undefined> {
+    try {
+      const saved = await api.saveAcpLaunch({ provider: providerId, ...fields });
+      providers.value = providers.value.map((provider) =>
+        provider.id === saved.provider
+          ? {
+              ...provider,
+              launch_command: saved.command,
+              launch_args_text: saved.args_text,
+              launch_env_text: saved.env_text,
+            }
+          : provider,
+      );
+      await refreshModels(true);
+      providerStatusMsg.value = `Запуск ACP сохранён: ${saved.provider}`;
+      return saved;
+    } catch (err) {
+      providerStatusMsg.value = 'Ошибка сохранения запуска ACP: ' + errorMessage(err);
+      return undefined;
+    }
+  }
+
+  function applyAcpContext(
+    sessionId: string,
+    ev: {
+      used_tokens?: number;
+      context_size?: number;
+      cost_amount?: number;
+      cost_currency?: string;
+    },
+  ) {
+    if (!sessionId) return;
+    const prev = agentContextBySession.value[sessionId];
+    agentContextBySession.value = {
+      ...agentContextBySession.value,
+      [sessionId]: {
+        used_tokens: ev.used_tokens ?? prev?.used_tokens ?? 0,
+        context_size: ev.context_size ?? prev?.context_size ?? 0,
+        cost_amount: ev.cost_amount ?? prev?.cost_amount ?? 0,
+        cost_currency: ev.cost_currency ?? prev?.cost_currency ?? '',
+      },
+    };
+  }
+
+  function applyAcpRetry(
+    sessionId: string,
+    ev: { attempt?: number; delay_ms?: number; message?: string; cleared?: boolean },
+  ) {
+    if (!sessionId) return;
+    if (ev.cleared) {
+      if (!(sessionId in retryBySession.value)) return;
+      const next = { ...retryBySession.value };
+      delete next[sessionId];
+      retryBySession.value = next;
+      return;
+    }
+    const prev = retryBySession.value[sessionId];
+    retryBySession.value = {
+      ...retryBySession.value,
+      [sessionId]: {
+        attempt: ev.attempt ?? prev?.attempt ?? 0,
+        delay_ms: ev.delay_ms ?? prev?.delay_ms ?? 0,
+        message: ev.message ?? prev?.message ?? '',
+      },
+    };
+  }
+
   async function saveDefaultModel() {
     defaultSaving.value = true;
     defaultStatus.value = '';
@@ -619,6 +714,8 @@ export function useSettings(deps: SettingsDeps) {
 
   return {
     providers,
+    agentContextBySession,
+    retryBySession,
     availableModels,
     modelErrors,
     modelsLoading,
@@ -700,6 +797,10 @@ export function useSettings(deps: SettingsDeps) {
     saveCodex,
     disconnectProvider,
     startCodexOAuth,
+    checkAcpAuth,
+    saveAcpLaunch,
+    applyAcpContext,
+    applyAcpRetry,
     saveDefaultModel,
     addRole,
     removeRole,

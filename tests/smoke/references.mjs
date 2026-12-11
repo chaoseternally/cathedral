@@ -415,8 +415,14 @@ try {
     .map((block) => block.text)
     .join('\n');
   if (!joined.includes('<attached_context>')) fail('the ACP prompt has no attached context', joined.slice(0, 400));
-  if (!joined.includes('<file path="src/a.ts"')) fail('the ACP prompt lost the file reference', joined.slice(0, 400));
-  if (!joined.includes('FILE-A-LINE')) fail('the ACP prompt lost the file body', joined.length);
+  // ACP file references travel as `@path` lines plus a baseline
+  // resource_link block — the body is NOT inlined into the prompt.
+  if (!joined.includes('@src/a.ts')) fail('the ACP prompt lost the file reference path', joined.slice(0, 400));
+  if (joined.includes('FILE-A-LINE')) fail('the ACP prompt inlined the file body instead of linking it', joined.length);
+  const fileLink = (acpPrompt.blocks || []).find((block) => block.type === 'resource_link' && block.name === 'a.ts');
+  if (!fileLink || !String(fileLink.uri || '').endsWith('/src/a.ts')) {
+    fail('the ACP prompt lost the file resource_link', acpPrompt.blocks);
+  }
   if (!joined.includes('<session id="' + originId + '"')) fail('the ACP prompt lost the session reference', joined.slice(0, 400));
 
   /* ---------- a plain turn stays byte-identical ---------- */

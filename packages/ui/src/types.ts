@@ -298,6 +298,29 @@ export interface StreamState {
   tool_args_chars?: number;
 }
 
+export type AcpAuthState = 'unknown' | 'ok' | 'auth_required' | 'unavailable';
+
+export interface AcpAuthInfo {
+  provider: string;
+  auth_state: AcpAuthState;
+  auth_hint: string;
+  checked_at: number;
+}
+
+export interface AcpLaunchData {
+  provider: string;
+  command: string;
+  args_text: string;
+  env_text: string;
+}
+
+export interface AcpLaunchRequest {
+  provider: string;
+  command: string;
+  args_text: string;
+  env_text: string;
+}
+
 export interface ProviderStatus {
   id: string;
   name: string;
@@ -306,6 +329,13 @@ export interface ProviderStatus {
   source?: 'env' | 'vault' | 'cli' | 'sandbox' | 'none';
   masked_hint?: string;
   base_url?: string;
+  /** ACP auth probe state (ACP rows only; other providers report 'unknown'). */
+  auth_state?: AcpAuthState;
+  auth_hint?: string;
+  /** ACP launch overrides (ACP rows only; empty means provider default). */
+  launch_command?: string;
+  launch_args_text?: string;
+  launch_env_text?: string;
 }
 
 export interface ProviderUsageWindow {
@@ -563,6 +593,8 @@ export interface WsEvent {
     | 'acp_elicitation_created'
     | 'acp_elicitation_resolved'
     | 'acp_compaction'
+    | 'acp_retry'
+    | 'acp_context'
     | 'workspace_changed'
     | `plugin:${string}`;
   session_id?: string;
@@ -610,6 +642,16 @@ export interface WsEvent {
   arguments?: string;
   duration_ms?: number;
   plugin_id?: string;
+  /** acp_retry: retry attempt number / backoff delay / cleared flag. */
+  attempt?: number;
+  delay_ms?: number;
+  cleared?: boolean;
+  /** acp_context: agent-reported context usage and cost. */
+  used_tokens?: number;
+  context_size?: number;
+  cost_amount?: number;
+  cost_currency?: string;
+  provider?: string;
   project_id?: string;
   git_changed?: boolean;
   dirs?: string[];

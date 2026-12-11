@@ -131,7 +131,30 @@ const thinkingValue = computed(() => {
   return modes[0] || '';
 });
 
-const sendBlockReason = computed(() => {
+const ACP_PROVIDER_IDS = new Set(['agy-acp', 'codex-acp', 'opencode-acp']);
+const selectedProviderId = computed(() => session.value?.provider || '');
+const providerEntry = computed(() =>
+  providers.value.find((provider) => provider.id === selectedProviderId.value),
+);
+const authRequired = computed(
+  () => ACP_PROVIDER_IDS.has(selectedProviderId.value) && providerEntry.value?.auth_state === 'auth_required',
+);
+
+const acpAuthCheckedProviders = new Set<string>();
+watch(
+  () => session.value?.provider,
+  (providerId) => {
+    if (!providerId || !ACP_PROVIDER_IDS.has(providerId)) return;
+    const entry = providers.value.find((provider) => provider.id === providerId);
+    if (entry?.auth_state && entry.auth_state !== 'unknown') return;
+    if (acpAuthCheckedProviders.has(providerId)) return;
+    acpAuthCheckedProviders.add(providerId);
+    void workspace.checkAcpAuth(providerId, true).catch(() => {});
+  },
+  { immediate: true },
+);
+
+const modelBlockReason = computed(() => {
   const selected = session.value;
   if (!selected) return 'Чат не найден';
   if (!selected.model) return 'Выберите модель перед отправкой';
@@ -148,6 +171,19 @@ const hasImages = computed(() => images.value.length > 0);
 const pasteViewer = ref<TextDraft | null>(null);
 const visionState = computed(() => visionStateFor(currentModel.value?.supports_images));
 const visionBlocked = computed(() => visionState.value === 'no');
+const imageBlockReason = computed(() =>
+  hasImages.value && visionBlocked.value
+    ? 'Модель не поддерживает изображения: уберите вложения или выберите другую модель'
+    : '',
+);
+const authBlockReason = computed(() =>
+  authRequired.value
+    ? 'Провайдер не авторизован: ' + (providerEntry.value?.auth_hint || 'выполните вход в терминале')
+    : '',
+);
+const sendBlockReason = computed(
+  () => modelBlockReason.value || authBlockReason.value || imageBlockReason.value,
+);
 const canSend = computed(
   () =>
     !sendBlockReason.value &&
@@ -438,7 +474,12 @@ async function setAutoCompact(enabled: boolean) {
 /* ---------- Context usage & active subagents (compact footer indicators) ---------- */
 
 const context = computed(() => contextBySession.value[props.sessionId]);
-const overLimit = computed(() => Boolean(context.value?.over_limit));
+const agentCtx = computed(() => workspace.agentContextBySession.value[props.sessionId]);
+const agentOver = computed(() => {
+  const agent = agentCtx.value;
+  return Boolean(agent && agent.context_size > 0 && agent.used_tokens >= agent.context_size);
+});
+const overLimit = computed(() => (agentCtx.value ? agentOver.value : Boolean(context.value?.over_limit)));
 const isAcp = computed(() => Boolean(context.value?.is_acp));
 const contextForecast = computed(() => {
   const ctx = context.value;
@@ -450,9 +491,11 @@ const contextLimit = computed(() => {
   if (!ctx) return 0;
   return ctx.limit_tokens > 0 ? ctx.limit_tokens : ctx.model_limit_tokens;
 });
-const contextPercent = computed(() =>
-  contextLimit.value > 0 ? (contextForecast.value / contextLimit.value) * 100 : 0,
-);
+const contextPercent = computed(() => {
+  const agent = agentCtx.value;
+  if (agent && agent.context_size > 0) return (agent.used_tokens / agent.context_size) * 100;
+  return contextLimit.value > 0 ? (contextForecast.value / contextLimit.value) * 100 : 0;
+});
 const contextPercentLabel = computed(() => {
   const percent = contextPercent.value;
   if (percent <= 0) return '0%';
@@ -463,17 +506,29 @@ const contextBarWidth = computed(() =>
   contextPercent.value <= 0 ? '0%' : Math.max(2, Math.min(100, contextPercent.value)) + '%',
 );
 const contextCompactLabel = computed(() => {
+  const agent = agentCtx.value;
+  if (agent && agent.context_size > 0) {
+    const pct = Math.round((agent.used_tokens / agent.context_size) * 100);
+    return `${formatTokenCount(agent.used_tokens)}/${formatContextTokens(agent.context_size)} · ${pct}%`;
+  }
   const limit = formatContextTokens(contextLimit.value);
   const forecast = formatTokenCount(contextForecast.value);
   return limit ? `${forecast}/${limit} · ${contextPercentLabel.value}` : `~${forecast}`;
 });
 const contextNear = computed(() => !overLimit.value && contextPercent.value >= 90);
 const contextTitle = computed(() => {
+  const agent = agentCtx.value;
+  if (agent && agent.used_tokens > 0) {
+    let title = `Контекст от агента: ${agent.used_tokens.toLocaleString('ru-RU')} / ${agent.context_size.toLocaleString('ru-RU')} токенов`;
+    if (agent.cost_amount > 0) title += ` · стоимость ${agent.cost_amount} ${agent.cost_currency}`;
+    if (agentOver.value) title += ' · лимит достигнут';
+    return title;
+  }
   const ctx = context.value;
   if (!ctx) return 'Контекст диалога';
   const source =
     ctx.limit_source === 'model' ? 'окно модели' : ctx.limit_source === 'env' ? 'env-лимит' : 'лимит настроек';
-  const base = `Прогноз следующей отправки: ${contextForecast.value.toLocaleString('ru-RU')}${
+  const base = `Оценка (fallback): Прогноз следующей отправки: ${contextForecast.value.toLocaleString('ru-RU')}${
     contextLimit.value ? ' / ' + contextLimit.value.toLocaleString('ru-RU') + ' (' + source + ')' : ''
   } токенов`;
   if (overLimit.value) {
@@ -712,6 +767,16 @@ interface QueuedSend {
 
 const queuedBySession = ref<Record<string, QueuedSend>>({});
 const queuedSend = computed(() => queuedBySession.value[props.sessionId] ?? null);
+
+const acpRetryLabel = computed(() => {
+  const retry = workspace.retryBySession.value[props.sessionId];
+  if (!retry) return '';
+  let text = 'Провайдер повторяет запрос';
+  if (retry.attempt) text += ` (попытка ${retry.attempt})`;
+  if (retry.delay_ms > 0) text += ` · пауза ~${Math.ceil(retry.delay_ms / 1000)} с`;
+  if (retry.message) text += `: ${retry.message}`;
+  return text;
+});
 
 function clearQueuedSend(sessionId = props.sessionId) {
   if (!queuedBySession.value[sessionId]) return;
@@ -997,6 +1062,8 @@ function compact() {
         Отменить
       </button>
     </div>
+
+    <div v-if="acpRetryLabel" class="composer-vision-warn mono">{{ acpRetryLabel }}</div>
 
     <div
       class="composer-box"
@@ -1326,7 +1393,7 @@ function compact() {
             Компакт
           </CatButton>
           <button
-            v-if="context"
+            v-if="context || agentCtx"
             type="button"
             class="composer-ctx-btn mono"
             :class="{ warn: contextNear, danger: overLimit }"

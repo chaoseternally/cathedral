@@ -432,11 +432,26 @@ func acpSetupSessionID(result json.RawMessage) string {
 	return strings.TrimSpace(setup.SessionID)
 }
 func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessionID string) (*agyACPSession, error) {
-	return startACPSessionWithMCP(ctx, provider, workspaceDir, savedACPSessionID, "", "", nil)
+	return startACPSessionWithMCP(ctx, provider, workspaceDir, savedACPSessionID, "", "", nil, nil)
 }
 
-func startACPSessionWithMCP(ctx context.Context, provider, workspaceDir, savedACPSessionID, mcpEndpoint, mcpToken string, mcpRevoke func()) (*agyACPSession, error) {
-	spec, err := resolveACPLaunch(provider, workspaceDir)
+// startACPSessionForMCP starts an ACP session with the daemon's persisted
+// launch override for the provider applied.
+func (d *cathedralDaemon) startACPSessionForMCP(ctx context.Context, provider, workspaceDir, savedACPSessionID, mcpEndpoint, mcpToken string, mcpRevoke func()) (*agyACPSession, error) {
+	ov := d.acpLaunchOverride(provider)
+	return startACPSessionWithMCP(ctx, provider, workspaceDir, savedACPSessionID, mcpEndpoint, mcpToken, mcpRevoke, &ov)
+}
+
+func startACPSessionWithMCP(ctx context.Context, provider, workspaceDir, savedACPSessionID, mcpEndpoint, mcpToken string, mcpRevoke func(), launchOv *acpLaunchOverride) (*agyACPSession, error) {
+	var (
+		spec acpLaunchSpec
+		err  error
+	)
+	if launchOv != nil {
+		spec, err = resolveACPLaunchWithOverride(provider, workspaceDir, *launchOv)
+	} else {
+		spec, err = resolveACPLaunch(provider, workspaceDir)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -537,16 +552,16 @@ func startACPSessionWithMCP(ctx context.Context, provider, workspaceDir, savedAC
 			return res, err, false
 		}
 		if authAttempted {
-			return res, err, true
+			return res, withACPAuthHint(provider, err), true
 		}
 		ok, aErr := s.tryAuthenticate(initCtx, err)
 		if !ok {
-			return nil, aErr, true
+			return nil, withACPAuthHint(provider, aErr), true
 		}
 		authAttempted = true
 		res, err = attempt()
 		if err != nil && isACPAuthError(err) {
-			return res, err, true
+			return res, withACPAuthHint(provider, err), true
 		}
 		return res, err, false
 	}
@@ -769,7 +784,7 @@ func (d *cathedralDaemon) warmACPSession(sessionID string) {
 		}
 		active := func() string { return firstNonEmpty(model, s.currentModel) }
 		onUpdate := func(params map[string]any) {
-			size := d.acpUsageUpdate(provider, active(), params, func(u providerUsage) {
+			size := d.acpUsageUpdate(sessionID, provider, active(), params, func(u providerUsage) {
 				_ = d.recordSessionUsage(sessionID, active(), u)
 			})
 			if size > s.lastUsageSize {
@@ -832,13 +847,15 @@ func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, s
 			mcpEndpoint, mcpToken, mcpRevoke = ep, tok, rev
 		}
 	}
-	s, err := startACPSessionWithMCP(ctx, provider, workspaceDir, savedACPID, mcpEndpoint, mcpToken, mcpRevoke)
+	s, err := d.startACPSessionForMCP(ctx, provider, workspaceDir, savedACPID, mcpEndpoint, mcpToken, mcpRevoke)
 	if err != nil {
+		d.recordACPAuth(provider, err)
 		if mcpRevoke != nil {
 			mcpRevoke()
 		}
 		return nil, false, err
 	}
+	d.recordACPAuth(provider, nil)
 	_ = d.store.setSessionACPID(sessionID, s.acpSessionID)
 	if s.lastUsageSize > 0 && s.currentModel != "" {
 		d.recordModelContextLimit(provider, s.currentModel, s.lastUsageSize)
@@ -869,6 +886,43 @@ func (d *cathedralDaemon) evictACPSession(sessionID string, target *agyACPSessio
 	d.acpMu.Unlock()
 }
 
+// acpCloseNativeRequest builds the session/close RPC payload.
+func acpCloseNativeRequest(sessionID string, id int) map[string]any {
+	return map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  "session/close",
+		"params":  map[string]any{"sessionId": sessionID},
+	}
+}
+
+// cleanupNativeSession asks the agent to drop its state for this session
+// before teardown (best effort): session/delete when the agent advertised
+// it, else session/close when advertised. The reply is awaited up to the
+// timeout; anything else (unsupported, dead process, no session) is a no-op.
+// Like deleteNativeSession it must run before close() and never holds s.mu.
+func (s *agyACPSession) cleanupNativeSession(timeout time.Duration) {
+	if s == nil || s.acpSessionID == "" || s.stdin == nil || !s.isAlive() {
+		return
+	}
+	reqID := s.allocID()
+	var req map[string]any
+	switch {
+	case s.canDelete:
+		req = acpDeleteNativeRequest(s.acpSessionID, reqID)
+	case s.canClose:
+		req = acpCloseNativeRequest(s.acpSessionID, reqID)
+	default:
+		return
+	}
+	if err := s.writeRPC(req); err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	_, _ = s.waitForResponse(ctx, reqID, nil, nil)
+}
+
 func (d *cathedralDaemon) closeACPSession(sessionID string, clearPersisted bool) {
 	if sessionID == "" {
 		return
@@ -879,7 +933,7 @@ func (d *cathedralDaemon) closeACPSession(sessionID string, clearPersisted bool)
 	d.acpMu.Unlock()
 	if s != nil {
 		if clearPersisted {
-			s.deleteNativeSession()
+			s.cleanupNativeSession(3 * time.Second)
 		}
 		s.close()
 	}

@@ -184,6 +184,32 @@ foreign effect session_context_data from "./ffi_daemon.go" "ffiSessionContextDat
 model_context_limit : Daemon -> String -> String ->{} Int
 foreign effect model_context_limit from "./acp_dialect_agy.go" "ffiModelContextLimit"
 
+/// ACP launch overrides and the cached auth conclusion. The override texts
+/// are plain settings (one arg / env entry per line); the auth check probes
+/// only when forced.
+type alias AcpAuthInfo = {
+  provider : String
+  auth_state : String
+  auth_hint : String
+  checked_at : String
+} deriving Schema
+
+type alias AcpLaunchData = {
+  provider : String
+  command : String
+  args_text : String
+  env_text : String
+} deriving Schema
+
+acp_auth_check : Daemon -> String -> Bool ->{} AcpAuthInfo
+foreign effect acp_auth_check from "./acp_dialect.go" "ffiAcpAuthCheck"
+
+acp_launch_override : Daemon -> String ->{} AcpLaunchData
+foreign effect acp_launch_override from "./acp_dialect.go" "ffiAcpLaunchOverride"
+
+acp_set_launch_override : Daemon -> String -> String -> String -> String ->{} Result String Unit
+foreign effect acp_set_launch_override from "./acp_dialect.go" "ffiSetAcpLaunchOverride"
+
 /// Starts a compaction on its own goroutine and returns immediately; progress
 /// arrives as `context_compact_started` / `context_compacted` /
 /// `context_compact_failed` WS events.

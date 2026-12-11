@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, reactive, watch } from 'vue';
 import { useWorkspace } from '../../context';
 import { formatResetCountdown, usagePaceTone, useProviderUsage } from '../../composables/useProviderUsage';
-import { CatBadge, CatButton, CatIcon, CatInput } from '../../ui';
+import type { ProviderStatus } from '../../types';
+import { CatBadge, CatButton, CatIcon, CatInput, CatTextarea } from '../../ui';
 import UsageMeter from '../UsageMeter.vue';
 
 const workspace = useWorkspace();
@@ -32,6 +33,56 @@ const acpInstallHints: Record<string, string> = {
 
 function isAcpProvider(id: string): boolean {
   return id in acpInstallHints;
+}
+
+const acpLaunchByProvider = reactive<
+  Record<string, { command: string; args_text: string; env_text: string }>
+>({});
+
+function acpLaunchFor(providerId: string): { command: string; args_text: string; env_text: string } {
+  if (!acpLaunchByProvider[providerId]) {
+    const provider = providers.value.find((item) => item.id === providerId);
+    acpLaunchByProvider[providerId] = {
+      command: provider?.launch_command || '',
+      args_text: provider?.launch_args_text || '',
+      env_text: provider?.launch_env_text || '',
+    };
+  }
+  return acpLaunchByProvider[providerId];
+}
+
+// Initialize launch overrides from the provider list once per provider;
+// later refreshes must not clobber what the user is typing.
+watch(
+  providers,
+  (list) => {
+    for (const provider of list) {
+      if (!isAcpProvider(provider.id) || acpLaunchByProvider[provider.id]) continue;
+      acpLaunchByProvider[provider.id] = {
+        command: provider.launch_command || '',
+        args_text: provider.launch_args_text || '',
+        env_text: provider.launch_env_text || '',
+      };
+    }
+  },
+  { immediate: true },
+);
+
+function acpAuthText(provider: ProviderStatus): string {
+  switch (provider.auth_state) {
+    case 'ok':
+      return 'Вход: выполнен';
+    case 'auth_required':
+      return provider.auth_hint ? 'Вход: требуется — ' + provider.auth_hint : 'Вход: требуется';
+    case 'unavailable':
+      return 'Бинарь недоступен';
+    default:
+      return 'Вход: не проверен';
+  }
+}
+
+function acpAuthWarn(provider: ProviderStatus): boolean {
+  return provider.auth_state === 'auth_required' || provider.auth_state === 'unavailable';
 }
 
 function modelCountFor(providerId: string): number {
@@ -138,12 +189,50 @@ function usageFor(providerId: string) {
       </div>
     </div>
 
-    <div v-else-if="isAcpProvider(provider.id)" class="provider-sub mono">
-      {{
-        provider.configured
-          ? `Подключён локально · найдено моделей: ${modelCountFor(provider.id)}`
-          : acpInstallHints[provider.id]
-      }}
+    <div v-else-if="isAcpProvider(provider.id)" class="field-grid">
+      <div class="provider-sub mono">
+        {{
+          provider.configured
+            ? `Подключён локально · найдено моделей: ${modelCountFor(provider.id)}`
+            : acpInstallHints[provider.id]
+        }}
+      </div>
+      <div class="provider-sub mono" :class="{ 'provider-auth-warn': acpAuthWarn(provider) }">
+        {{ acpAuthText(provider) }}
+      </div>
+      <div class="card-actions">
+        <CatButton variant="secondary" size="sm" @click="workspace.checkAcpAuth(provider.id, true)">
+          Проверить вход
+        </CatButton>
+      </div>
+      <CatInput
+        v-model="acpLaunchFor(provider.id).command"
+        label="Команда запуска"
+        size="sm"
+        mono
+        placeholder="Команда (пусто = из PATH провайдера)"
+      />
+      <CatTextarea
+        v-model="acpLaunchFor(provider.id).args_text"
+        :rows="3"
+        mono
+        placeholder="Аргументы: по одному на строку (пусто = стандарт провайдера)"
+      />
+      <CatTextarea
+        v-model="acpLaunchFor(provider.id).env_text"
+        :rows="3"
+        mono
+        placeholder="Окружение: KEY=VALUE по строкам"
+      />
+      <div class="card-actions">
+        <CatButton
+          variant="primary"
+          size="sm"
+          @click="workspace.saveAcpLaunch(provider.id, { ...acpLaunchFor(provider.id) })"
+        >
+          Сохранить запуск
+        </CatButton>
+      </div>
     </div>
 
     <div
@@ -185,6 +274,10 @@ function usageFor(providerId: string) {
 .provider-err-line {
   font-size: var(--ds-text-xs);
   color: var(--ds-err);
+}
+
+.provider-auth-warn {
+  color: var(--ds-warn);
 }
 
 .provider-usage-block {

@@ -82,6 +82,8 @@ type cathedralDaemon struct {
 	activeTurnsByID  map[string]*activeTurn
 	acpMu            sync.Mutex
 	acpSessions      map[string]*agyACPSession
+	acpAuthMu        sync.Mutex
+	acpAuth          map[string]acpAuthCacheEntry
 	mcpMu            sync.Mutex
 	mcpServer        *acpMcpServer
 	modelsMu         sync.Mutex
