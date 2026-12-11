@@ -51,7 +51,7 @@ import ComposerResourceList from './ComposerResourceList.vue';
 import ContextReferenceModal from '../components/ContextReferenceModal.vue';
 import TextAttachmentModal from '../components/TextAttachmentModal.vue';
 import SkillViewerModal from '../components/SkillViewerModal.vue';
-import { parseBtwCommand } from '../btw';
+import { BTW_SLASH_COMMAND, parseBtwCommand } from '../btw';
 import { useComposerContext } from './useComposerContext';
 import { isSteerShortcut, shouldSubmitOnEnter, type QueuedSend } from '../composables/useSessions';
 
@@ -642,11 +642,14 @@ const slashIndex = ref(0);
 const paletteEntries = computed<SlashEntry[]>(() =>
   slashEntries(
     skills.value,
-    pluginHost.slashCommands.value.map((entry) => ({
-      name: entry.value.name,
-      description: entry.value.description,
-      source: entry.value.source,
-    })),
+    [
+      BTW_SLASH_COMMAND,
+      ...pluginHost.slashCommands.value.map((entry) => ({
+        name: entry.value.name,
+        description: entry.value.description,
+        source: entry.value.source,
+      })),
+    ],
     workspace.acpCommandsBySession.value[props.sessionId] ?? [],
   ),
 );
@@ -921,9 +924,9 @@ function onKeydown(event: KeyboardEvent) {
     return;
   }
   if (onMentionKey(event)) return;
-  // A `/btw` draft submits as a side chat even if the `/` palette is open
-  // (bare `/btw` included — submit() explains the missing question).
-  if (shouldSubmitOnEnter(event) && parseBtwCommand(draft.value) !== null) {
+  // A `/btw <question>` draft submits as a side chat even if the `/` palette
+  // is open; bare `/btw` lets the open palette complete `/btw ` on Enter.
+  if (shouldSubmitOnEnter(event) && btwReady.value) {
     event.preventDefault();
     submit();
     return;

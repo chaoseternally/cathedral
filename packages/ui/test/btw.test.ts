@@ -5,7 +5,8 @@ import test from 'node:test';
 // The sources use bundler-style extensionless imports; register a resolve
 // hook before importing them so plain `node --test` can load the sources.
 register('./ts-extension-hooks.mjs', import.meta.url);
-const { parseBtwCommand, startBtwState, applyBtwEvent } = await import('../src/btw.ts');
+const { BTW_SLASH_COMMAND, parseBtwCommand, startBtwState, applyBtwEvent } = await import('../src/btw.ts');
+const { activeSlash, availableEntries, rankSlashEntries, slashEntries } = await import('../src/composerSkills.ts');
 
 test('parseBtwCommand extracts the question from a /btw draft', () => {
   assert.equal(parseBtwCommand('/btw что в проекте?'), 'что в проекте?');
@@ -140,4 +141,21 @@ test('applyBtwEvent creates state from btw_started alone (other tab / late mount
   assert.equal(state.session_id, 'ses_7');
   assert.equal(state.question, 'привет?');
   assert.equal(state.status, 'running');
+});
+
+test('BTW_SLASH_COMMAND surfaces in the `/` palette at draft start only', () => {
+  const entries = slashEntries(
+    [{ name: 'grill-me', description: 'Interview', source: 'global', location: '/tmp/grill-me/SKILL.md' }],
+    [BTW_SLASH_COMMAND],
+    [{ name: 'btw', description: 'ACP shadow' }],
+  );
+  const atStart = activeSlash('/bt', 3);
+  const startMatches = rankSlashEntries(availableEntries(entries, atStart), atStart?.query || '');
+  assert.equal(startMatches.length, 1);
+  assert.equal(startMatches[0]?.name, 'btw');
+  assert.equal(startMatches[0]?.source, 'builtin');
+
+  const secondLine = activeSlash('hello\n/bt', 9);
+  const laterMatches = rankSlashEntries(availableEntries(entries, secondLine), secondLine?.query || '');
+  assert.equal(laterMatches.length, 0);
 });

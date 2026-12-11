@@ -44,6 +44,13 @@ export interface BtwEventLike {
   output?: string;
 }
 
+/** Built-in `/` palette entry so `/btw` is discoverable alongside skills and prompts. */
+export const BTW_SLASH_COMMAND = {
+  name: 'btw',
+  description: 'Побочный вопрос по контексту чата (без записи в историю)',
+  source: 'builtin',
+} as const;
+
 /**
  * Parses a `/btw <question>` composer draft. Returns the trimmed question
  * (possibly empty for a bare `/btw`), or `null` when the draft is not a btw
