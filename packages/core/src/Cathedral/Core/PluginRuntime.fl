@@ -3,7 +3,9 @@
 /// method is called. HTTP response validation stays in the API module.
 module Cathedral.Core.PluginRuntime exposing (call, call_cached, session_project)
 
+import Path
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Plugins as Plugins
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Projects as ProjectStore
@@ -11,7 +13,7 @@ import Cathedral.Core.Storage.Projects as ProjectStore
 /// The project a session belongs to, when its workspace is the registered
 /// root of a project. Any other hint (name, absent root) keeps the empty
 /// default so the caller falls back to the daemon workspace.
-session_project : Ffi.Daemon -> String ->{Db.Db} String
+session_project : Ffi.Daemon -> String ->{Db.Db, Path.Path} String
 let session_project daemon session_id =
   match Ffi.get_session daemon session_id with
   | Err _ -> ""
@@ -20,11 +22,12 @@ let session_project daemon session_id =
     if hint == "" then
       ""
     else
-      let normalized = Ffi.normalize_path hint
-      ProjectStore.list ()
-      |> Result.with_default []
-      |> List.find (_1.id == hint || Ffi.normalize_path _1.root_path == normalized)
-      |> Option.map .id
+      let normalized = Paths.clean hint
+      let projects = ProjectStore.list () |> Result.with_default []
+      let flagged = List.map_effect (_1, Paths.clean _1.root_path) projects
+      flagged
+      |> List.find (fun (project, cleaned) -> project.id == hint || cleaned == normalized)
+      |> Option.map (fun (project, _) -> project.id)
       |> Option.with_default ""
 
 runtime_error : Plugins.PluginRecord -> Option String

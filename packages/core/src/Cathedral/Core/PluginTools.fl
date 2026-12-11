@@ -16,6 +16,7 @@ import Codec
 import Host
 import Json
 import Schema
+import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -359,7 +360,7 @@ let call_checked daemon project_id record request records =
 /// The approval may have taken time: the record, its capability and the
 /// current binding owner are re-validated; a vanished or changed owner is
 /// rejected without falling back to a built-in tool.
-call : Ffi.Daemon -> ToolRequest ->{Db.Db} Result String ExecResult
+call : Ffi.Daemon -> ToolRequest ->{Path.Path, Db.Db} Result String ExecResult
 let call daemon request =
   let project_id = PluginRuntime.session_project daemon request.session_id
   let records = Plugins.discover_records daemon project_id
@@ -377,7 +378,7 @@ let result_record output message duration_ms = {
 
 /// Executes one plugin tool with the same log and WS event rules as a
 /// built-in: a `tool_started`/`tool_finished` pair plus the tool journal row.
-execute : Ffi.Daemon -> ToolRequest ->{Db.Db, Host.Clock} ExecResult
+execute : Ffi.Daemon -> ToolRequest ->{Path.Path, Db.Db, Host.Clock} ExecResult
 let execute daemon request =
   let def = request.def
   let effect = Contract.EffectKind.value def.effect

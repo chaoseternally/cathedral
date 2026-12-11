@@ -1,5 +1,6 @@
 module AttachmentsTest
 
+import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Context as Context
@@ -75,12 +76,12 @@ suite "Cathedral.Core.Attachments" {
   }
 
   test "storage paths are session-scoped and thumbnail names are stable" {
-    expect (Attachments.storage_path "/home/u/.cathedral" "ses_1" "att_2" "image/png")
-    |> to.equal "/home/u/.cathedral/attachments/ses_1/att_2.png"
-    expect (Attachments.storage_path "/home/u/.cathedral" "ses_1" "att_3" "text/plain")
-    |> to.equal "/home/u/.cathedral/attachments/ses_1/att_3.txt"
-    expect (Attachments.thumbnail_base "/home/u/.cathedral" "ses_1" "att_2")
-    |> to.equal "/home/u/.cathedral/attachments/ses_1/att_2_thumbnail"
+    let png_path = provide Path.layer { Attachments.storage_path "/home/u/.cathedral" "ses_1" "att_2" "image/png" }
+    let txt_path = provide Path.layer { Attachments.storage_path "/home/u/.cathedral" "ses_1" "att_3" "text/plain" }
+    let thumbnail = provide Path.layer { Attachments.thumbnail_base "/home/u/.cathedral" "ses_1" "att_2" }
+    expect png_path |> to.equal "/home/u/.cathedral/attachments/ses_1/att_2.png"
+    expect txt_path |> to.equal "/home/u/.cathedral/attachments/ses_1/att_3.txt"
+    expect thumbnail |> to.equal "/home/u/.cathedral/attachments/ses_1/att_2_thumbnail"
   }
 
   test "batch validation enforces count, per-file and aggregate limits" {

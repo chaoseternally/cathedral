@@ -4,6 +4,7 @@
 module Cathedral.Core.Server exposing (handle_http)
 
 import Host
+import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.Approvals as ApprovalsApi
 import Cathedral.Core.Api.Attachments as AttachmentsApi
@@ -49,7 +50,7 @@ let rec decode_segments parts =
 
 handle_http :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore}
+  Contract.HttpRequest ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore}
   Option Contract.HttpResponse
 let handle_http daemon request =
   // Decode per segment, after splitting: `%2F` inside an id stays data
@@ -96,7 +97,7 @@ sessions_action :
   Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->
-  String ->{Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore}
+  String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore}
   Option Contract.HttpResponse
 let sessions_action daemon request session_id action =
   match action with
@@ -114,7 +115,7 @@ let sessions_action daemon request session_id action =
 route_api :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  List String ->{Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore}
+  List String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore}
   Option Contract.HttpResponse
 let route_api daemon request segments =
   match segments with
@@ -177,7 +178,7 @@ let route_api daemon request segments =
   | _ -> None
 
 project_git_action :
-  Ffi.Daemon -> Contract.HttpRequest -> String -> String ->{} Option Contract.HttpResponse
+  Ffi.Daemon -> Contract.HttpRequest -> String -> String ->{Path.Path} Option Contract.HttpResponse
 let project_git_action daemon request project_id action =
   match action with
   | "status" -> ProjectGitApi.handle_status daemon request project_id

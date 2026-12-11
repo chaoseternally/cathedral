@@ -189,28 +189,6 @@ type alias GitChange = { status : String; path : String }
 canonical_project_dir : String ->{} Result String String
 foreign effect canonical_project_dir from "./ffi_workspace.go" "ffiCanonicalProjectDir"
 
-clean_part : Bool -> List String -> String -> List String
-let clean_part absolute stack part =
-  if part == "" || part == "." then
-    stack
-  else if part == ".." then
-    (
-      match List.head stack with
-      | None -> if absolute then [] else [".."]
-      | Some head -> if head == ".." then List.append [part] stack else List.drop 1 stack
-    )
-  else
-    List.append [part] stack
-
-/// `filepath.Clean` semantics in pure Flick: `.`, `..` and repeated
-/// separators resolved, trailing separators dropped except for the root.
-normalize_path : String -> String
-let normalize_path path =
-  let absolute = String.starts_with "/" path
-  let parts = List.fold_left (clean_part absolute) [] (String.split "/" path)
-  let normalized = String.join "/" (List.reverse parts)
-  if absolute then "/\{normalized}" else if normalized == "" then "." else normalized
-
 fs_dirs : String ->{} Result String FsDirs
 foreign effect fs_dirs from "./ffi_workspace.go" "ffiFSDirs"
 

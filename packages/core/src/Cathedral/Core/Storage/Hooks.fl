@@ -5,15 +5,17 @@ module Cathedral.Core.Storage.Hooks exposing (..)
 
 import Codec
 import Schema
+import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Storage.Db as Db
 
-hook_file_path : String -> String
+hook_file_path : String ->{Path.Path} String
 let hook_file_path workspace =
   let root = String.trim workspace
-  if root == "" then ".cathedral/hooks.json" else Ffi.normalize_path "\{root}/.cathedral/hooks.json"
+  if root == "" then ".cathedral/hooks.json" else Paths.clean "\{root}/.cathedral/hooks.json"
 
 type alias ProjectHook = {
   id : Option String
@@ -84,7 +86,7 @@ let project_rule hook = {
 
 /// Rules of `<workspace>/.cathedral/hooks.json`; a missing or unreadable file
 /// contributes no project rules.
-read_project : String ->{} Result String (List Contract.HookRule)
+read_project : String ->{Path.Path} Result String (List Contract.HookRule)
 let read_project workspace =
   match Ffi.read_text_file (hook_file_path workspace) with
   | Err _ -> Ok []

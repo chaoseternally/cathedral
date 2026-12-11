@@ -4,6 +4,7 @@ module Cathedral.Core.Api.Sessions exposing (handle_collection, handle_by_id, ha
 
 import Host
 import Schema
+import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.SessionTurn as TurnApi
 import Cathedral.Core.Attachments as Attachments
@@ -15,6 +16,7 @@ import Cathedral.Core.Roles as Roles
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Projects as ProjectStore
 import Cathedral.Core.Storage.Settings as SettingsStore
+import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Router as Router
 import Cathedral.Core.SessionTree as SessionTree
@@ -125,14 +127,15 @@ let create_session daemon request =
 
 /// A chat belongs to the workspace it was created in. Legacy rows store the
 /// daemon workspace basename, newer ones store the canonical root path.
-session_in_workspace : String -> String -> Ffi.SessionData -> Bool
+session_in_workspace : String -> String -> Ffi.SessionData ->{Path.Path} Bool
 let session_in_workspace root name session =
   let hint = String.trim session.workspace
-  hint == name || (hint != "" && Ffi.normalize_path hint == Ffi.normalize_path root)
+  hint == name || (hint != "" && Paths.clean hint == Paths.clean root)
 
 /// `GET /api/sessions` lists the chats of the requested workspace only:
 /// `?project=<id>` selects a project, otherwise the daemon workspace is used.
-sessions_for : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Result String (List Ffi.SessionData)
+sessions_for :
+  Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Path.Path} Result String (List Ffi.SessionData)
 let sessions_for daemon request =
   let project = String.trim (Http.query_param "project" request)
   let root =
@@ -143,14 +146,16 @@ let sessions_for daemon request =
   let key = if project == "" then Ffi.workspace_name daemon else project
   match root with
   | Err message -> Err message
-  | Ok dir -> do {
-    sessions <- Ffi.list_sessions daemon
-    Ok (List.filter (session_in_workspace dir key) sessions)
-  }
+  | Ok dir ->
+    match Ffi.list_sessions daemon with
+    | Err message -> Err message
+    | Ok sessions ->
+      let flagged = List.map_effect (session_in_workspace dir key _1, _1) sessions
+      Ok (flagged |> List.filter (fun (keep, _) -> keep) |> List.map (fun (_, session) -> session))
 
 handle_collection :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Host.Clock, Db.Db, Db.SecretBox}
+  Contract.HttpRequest ->{Host.Clock, Db.Db, Db.SecretBox, Path.Path}
   Option Contract.HttpResponse
 let handle_collection daemon request =
   match request.method with
@@ -283,7 +288,7 @@ let patch_session daemon request session_id =
     | Err _ -> Http.error_response 404 "session not found"
     | Ok session -> apply_patches daemon session_id patch session
 
-remove_session : Ffi.Daemon -> String ->{} Option Contract.HttpResponse
+remove_session : Ffi.Daemon -> String ->{Path.Path} Option Contract.HttpResponse
 let remove_session daemon session_id =
   let _ = Ffi.cancel_subagents daemon session_id
   let _ = Ffi.cancel_turn daemon session_id true false
@@ -300,7 +305,8 @@ let remove_session daemon session_id =
         Ffi.remove_attachment_dir (Attachments.session_dir home session_id)
     Http.json_response 200 Contract.DeletedBody.schema ({ deleted = session_id })
 
-handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+handle_by_id :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{Path.Path} Option Contract.HttpResponse
 let handle_by_id daemon request session_id =
   match request.method with
   | "GET" ->
@@ -333,7 +339,7 @@ let messages_body daemon request session =
 handle_messages :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  String ->{Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Contract.HttpResponse
 let handle_messages daemon request session_id =
   match request.method with

@@ -3,8 +3,9 @@
 /// module owns the limits, MIME sets, extensions and pure arithmetic.
 module Cathedral.Core.Attachments exposing (..)
 
+import Path
 import Cathedral.Contract as Contract
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Paths as Paths
 
 max_image_bytes : Int
 let max_image_bytes = 10 * 1024 * 1024
@@ -67,14 +68,14 @@ let mime_of_extension path =
   else
     "application/octet-stream"
 
-session_dir : String -> String -> String
-let session_dir home session_id = Ffi.normalize_path "\{home}/attachments/\{session_id}"
+session_dir : String -> String ->{Path.Path} String
+let session_dir home session_id = Paths.clean "\{home}/attachments/\{session_id}"
 
-storage_path : String -> String -> String -> String -> String
+storage_path : String -> String -> String -> String ->{Path.Path} String
 let storage_path home session_id attachment_id mime =
   "\{session_dir home session_id}/\{attachment_id}.\{extension mime}"
 
-thumbnail_base : String -> String -> String -> String
+thumbnail_base : String -> String -> String ->{Path.Path} String
 let thumbnail_base home session_id attachment_id =
   "\{session_dir home session_id}/\{attachment_id}_thumbnail"
 

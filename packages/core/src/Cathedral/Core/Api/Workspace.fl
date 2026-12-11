@@ -10,9 +10,11 @@ module Cathedral.Core.Api.Workspace exposing (
 
 import Codec
 import Schema
+import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Projects as ProjectStore
 import Cathedral.Core.Workspace as Workspace
@@ -58,14 +60,14 @@ let tree_body_json = codec TreeBody.schema {
 with_root :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  (String ->{Db.Db} Option Contract.HttpResponse) ->{Db.Db}
+  (String ->{Db.Db, Path.Path} Option Contract.HttpResponse) ->{Db.Db, Path.Path}
   Option Contract.HttpResponse
 let with_root daemon request handler =
   match ProjectStore.workspace_root daemon (Http.query_param "project" request) with
   | Err message -> Http.error_response 404 message
   | Ok root -> handler root
 
-handle_files : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
+handle_files : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Path.Path} Option Contract.HttpResponse
 let handle_files daemon request =
   match request.method with
   | "GET" ->
@@ -112,20 +114,20 @@ let tree_of root rel =
       | Err message -> Http.error_response 403 message
       | Ok entries -> tree_response root rel entries
 
-handle_tree : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
+handle_tree : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Path.Path} Option Contract.HttpResponse
 let handle_tree daemon request =
   match request.method with
   | "GET" ->
     with_root daemon request (fun root ->
-      let normalized = Ffi.normalize_path (Http.query_param "path" request)
+      let normalized = Paths.clean (Http.query_param "path" request)
       let rel = if normalized == "." then "" else normalized
       tree_of root rel
     )
   | _ -> Http.method_not_allowed
 
-file_response : String -> String ->{} Option Contract.HttpResponse
+file_response : String -> String ->{Path.Path} Option Contract.HttpResponse
 let file_response root rel =
-  let clean = Ffi.normalize_path rel
+  let clean = Paths.clean rel
   match Ffi.resolve_workspace_path root clean with
   | Err _ -> Http.error_response 400 "invalid path"
   | Ok abs ->
@@ -133,7 +135,7 @@ let file_response root rel =
     | Err message -> Http.error_response 404 message
     | Ok content -> Http.json_response 200 FileBody.schema ({ path = clean; content = content })
 
-handle_file : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
+handle_file : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Path.Path} Option Contract.HttpResponse
 let handle_file daemon request =
   match request.method with
   | "GET" ->
@@ -143,7 +145,7 @@ let handle_file daemon request =
     )
   | _ -> Http.method_not_allowed
 
-handle_git : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
+handle_git : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Path.Path} Option Contract.HttpResponse
 let handle_git daemon request =
   match request.method with
   | "GET" ->
@@ -159,7 +161,7 @@ let handle_git daemon request =
     )
   | _ -> Http.method_not_allowed
 
-handle_diff : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
+handle_diff : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Path.Path} Option Contract.HttpResponse
 let handle_diff daemon request =
   match request.method with
   | "GET" ->

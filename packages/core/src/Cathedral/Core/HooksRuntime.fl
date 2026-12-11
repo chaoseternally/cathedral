@@ -5,6 +5,7 @@ module Cathedral.Core.HooksRuntime exposing (..)
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Host
+import Path
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Hooks as HookStore
@@ -46,7 +47,10 @@ let log_of_run run = {
 }
 
 /// Loads global and project rules, runs the chain and journals every attempt.
-evaluate : Ffi.Daemon -> Hooks.ChainInput ->{Db.Db, Host.Clock, Hooks.HookRunner} Hooks.ChainResult
+evaluate :
+  Ffi.Daemon ->
+  Hooks.ChainInput ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner}
+  Hooks.ChainResult
 let evaluate daemon input =
   let workspace =
     if String.trim input.workspace == "" then workspace_root daemon else input.workspace
@@ -74,7 +78,7 @@ run_event :
   String ->
   String ->
   String ->
-  String ->{Db.Db, Host.Clock, Hooks.HookRunner}
+  String ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner}
   Hooks.ChainResult
 let run_event daemon event tool session_id payload =
   evaluate

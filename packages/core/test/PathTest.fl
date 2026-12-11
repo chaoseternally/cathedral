@@ -1,0 +1,27 @@
+module PathTest
+
+import Path
+import Cathedral.Core.Paths as Paths
+import Test exposing (expect, to)
+
+suite "Cathedral.Core.Paths" {
+  test "clean matches filepath.Clean semantics" {
+    let clean = fun path -> provide Path.layer { Paths.clean path }
+    expect (clean "") |> to.equal "."
+    expect (clean "/") |> to.equal "/"
+    expect (clean "a//b") |> to.equal "a/b"
+    expect (clean "a/./b") |> to.equal "a/b"
+    expect (clean "a/../b") |> to.equal "b"
+    expect (clean "../a") |> to.equal "../a"
+    expect (clean "/../a") |> to.equal "/a"
+    expect (clean "a/") |> to.equal "a"
+    expect (clean ".") |> to.equal "."
+    expect (clean "./a") |> to.equal "a"
+    expect (clean "a/../../b") |> to.equal "../b"
+    expect (clean "/a/b/..") |> to.equal "/a"
+    expect (clean "a/b/") |> to.equal "a/b"
+    expect (clean "//") |> to.equal "/"
+    expect (clean "a//") |> to.equal "a"
+    expect (clean "a/../") |> to.equal "."
+  }
+}

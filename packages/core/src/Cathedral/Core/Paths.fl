@@ -1,0 +1,20 @@
+/// Path cleaning on top of the std `Path` service: `filepath.Clean`
+/// semantics for workspace-relative and absolute POSIX paths.
+module Cathedral.Core.Paths exposing (clean)
+
+import Path
+
+without_trailing_slash : String -> String
+let rec without_trailing_slash path =
+  if path != "/" && String.ends_with "/" path then
+    without_trailing_slash (String.slice 0 (String.length path - 1) path)
+  else
+    path
+
+/// The path with `.`, `..` and repeated separators resolved and any trailing
+/// separator dropped except for the root — the std `normalize` keeps a
+/// trailing slash (`"a/"` stays `"a/"`), `filepath.Clean` does not.
+clean : String ->{Path.Path} String
+let clean path =
+  let normalized = without_trailing_slash (Path.normalize path)
+  if normalized == "" then "." else normalized

@@ -14,6 +14,7 @@ module Cathedral.Core.Api.Plugins exposing (
 import Codec
 import Json
 import Schema
+import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -239,7 +240,8 @@ let validate_project daemon project_id =
     | Ok _ -> Ok project_id
     | Err message -> Err message
 
-resolve_project : Ffi.Daemon -> Contract.HttpRequest -> ApiTarget ->{Db.Db} Result String String
+resolve_project :
+  Ffi.Daemon -> Contract.HttpRequest -> ApiTarget ->{Path.Path, Db.Db} Result String String
 let resolve_project daemon request target =
   match target.project_id with
   | Some project_id -> validate_project daemon project_id
@@ -343,7 +345,8 @@ let rpc_response daemon project_id record params =
     | Err message -> Http.error_response 502 message
     | Ok response -> Http.response response.status response.content_type "no-store" response.body
 
-handle_api : Ffi.Daemon -> Contract.HttpRequest -> ApiTarget ->{Db.Db} Option Contract.HttpResponse
+handle_api :
+  Ffi.Daemon -> Contract.HttpRequest -> ApiTarget ->{Path.Path, Db.Db} Option Contract.HttpResponse
 let handle_api daemon request target =
   match resolve_project daemon request target with
   | Err message -> Http.error_response 404 message

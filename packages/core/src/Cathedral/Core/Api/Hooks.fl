@@ -3,6 +3,7 @@
 module Cathedral.Core.Api.Hooks exposing (handle, handle_logs, handle_by_id)
 
 import Schema
+import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
@@ -62,13 +63,13 @@ let rule_of request =
       source = "global"
     })
 
-list_all : Ffi.Daemon -> String ->{Db.Db} List Contract.HookRule
+list_all : Ffi.Daemon -> String ->{Path.Path, Db.Db} List Contract.HookRule
 let list_all _daemon workspace =
   let global = Hooks.valid_rules (HookStore.list () |> Result.with_default [])
   let project = Hooks.valid_rules (HookStore.read_project workspace |> Result.with_default [])
   List.append global project
 
-handle : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
+handle : Ffi.Daemon -> Contract.HttpRequest ->{Path.Path, Db.Db} Option Contract.HttpResponse
 let handle daemon request =
   match request.method with
   | "GET" ->

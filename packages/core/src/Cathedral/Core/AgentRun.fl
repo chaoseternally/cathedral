@@ -17,6 +17,7 @@ module Cathedral.Core.AgentRun exposing (
 
 import Host
 import Schema
+import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.AgentLoop as AgentLoop
 import Cathedral.Core.Ffi as Ffi
@@ -198,7 +199,7 @@ let tool_record run status output duration_ms = {
   child = None
 }
 
-execute_tool : ToolRun -> String ->{Db.Db, Host.Clock} ToolExec
+execute_tool : ToolRun -> String ->{Path.Path, Db.Db, Host.Clock} ToolExec
 let execute_tool run effect_name =
   match run.plugin with
   | Some def ->
@@ -230,7 +231,7 @@ let execute_tool run effect_name =
         run.detail
     ({ ok = raw.ok; output = raw.output; message = raw.message; duration_ms = raw.duration_ms })
 
-execute_hooked : ToolRun ->{Db.Db, Host.Clock, Hooks.HookRunner} Ffi.ToolCallData
+execute_hooked : ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner} Ffi.ToolCallData
 let execute_hooked run =
   let effect_name = Policy.effect_name run.effect
   let result = execute_tool run effect_name
@@ -296,7 +297,7 @@ let deny_hooked run output =
   tool_record run Contract.ToolError output 0
 
 approve_hooked :
-  ToolRun ->{Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt} Ffi.ToolCallData
+  ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt} Ffi.ToolCallData
 let approve_hooked run =
   let approval : Policy.ApprovalRequest = {
     session_id = run.input.session_id
@@ -309,7 +310,7 @@ let approve_hooked run =
   | Err (Policy.PermissionDenied message) -> deny_hooked run message
 
 dispatch_tool :
-  ToolRun ->{Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt} Ffi.ToolCallData
+  ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt} Ffi.ToolCallData
 let dispatch_tool run =
   let request : PluginPolicy.Request = {
     tool = run.tool
@@ -353,7 +354,7 @@ run_one :
   String ->
   String ->
   String ->
-  List (String, String) ->{Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  List (String, String) ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Ffi.ToolCallData
 let run_one input call_id tool arguments args =
   let arguments_json = if String.trim arguments == "" then "{}" else arguments
@@ -397,7 +398,8 @@ let run_one input call_id tool arguments args =
       args = args
     }
 
-run_known : ToolRun ->{Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt} Ffi.ToolCallData
+run_known :
+  ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt} Ffi.ToolCallData
 let run_known run =
   let effect_name = Policy.effect_name run.effect
   let call_payload : Hooks.ToolCallPayload = {
@@ -461,7 +463,7 @@ type alias CallsState = { logs : List Ffi.ToolCallData; cancelled : Bool }
 
 run_call :
   RunInput ->
-  Ffi.LlmToolCall ->{Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  Ffi.LlmToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Ffi.ToolCallData
 let run_call input call =
   if Ffi.turn_cancelled input.daemon input.session_id then
@@ -498,7 +500,7 @@ run_calls_from :
   RunInput ->
   Acc ->
   List Ffi.ToolCallData ->
-  List Ffi.LlmToolCall ->{Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  List Ffi.LlmToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   CallsState
 let rec run_calls_from input acc logs calls =
   match List.head calls with
@@ -517,7 +519,7 @@ let rec run_calls_from input acc logs calls =
 run_calls :
   RunInput ->
   Acc ->
-  List Ffi.LlmToolCall ->{Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  List Ffi.LlmToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   CallsState
 let run_calls input acc calls = run_calls_from input acc [] calls
 
@@ -550,7 +552,7 @@ type alias ContextPass = {
   blocked : Option String
 }
 
-context_pass : RunInput -> LoopState ->{Db.Db, Host.Clock, Hooks.HookRunner} ContextPass
+context_pass : RunInput -> LoopState ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner} ContextPass
 let context_pass input state =
   let payload : ContextPayload = {
     session_id = input.session_id
@@ -581,7 +583,7 @@ loop_step :
   RunInput ->
   List Contract.PluginToolDef ->
   Int ->
-  LoopState ->{Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  LoopState ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   AgentLoop.LoopStep LoopState TurnOutcome
 let loop_step input tools step_index state =
   let with_tools = input.max_steps <= 0 || step_index < input.max_steps
@@ -637,7 +639,7 @@ let loop_step input tools step_index state =
             acc = next_acc
           })
 
-run : RunInput ->{Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt} TurnRun
+run : RunInput ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt} TurnRun
 let run input =
   let initial = {
     thinking = ""
@@ -657,7 +659,7 @@ let run input =
   })
 
 /// Resolved built-in + plugin tools for a session's project, sorted by name.
-available_tools : Ffi.Daemon -> String ->{Db.Db} List Contract.PluginToolDef
+available_tools : Ffi.Daemon -> String ->{Path.Path, Db.Db} List Contract.PluginToolDef
 let available_tools daemon session_id =
   PluginTools.list daemon (PluginRuntime.session_project daemon session_id)
 

@@ -4,6 +4,7 @@ module Cathedral.Core.Api.Tools exposing (handle)
 
 import Host
 import Schema
+import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
@@ -64,7 +65,7 @@ args_json : List (String, String) -> String
 let args_json args =
   JsonObject.object_of_pairs (List.map (fun (key, value) -> (key, JsonObject.quote value)) args)
 
-execute : ToolCall ->{Db.Db, Host.Clock, Hooks.HookRunner} Option Contract.HttpResponse
+execute : ToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner} Option Contract.HttpResponse
 let execute call =
   let result =
     match call.plugin with
@@ -133,7 +134,7 @@ let use_hook_args raw args =
 
 dispatch_call :
   ToolCall ->
-  Contract.EffectKind ->{Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  Contract.EffectKind ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Contract.HttpResponse
 let dispatch_call call effect =
   let request : PluginPolicy.Request = {
@@ -163,7 +164,7 @@ type alias ToolRequest = {
 }
 
 handle_call :
-  ToolRequest ->{Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  ToolRequest ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Contract.HttpResponse
 let handle_call request =
   let effect_name = Policy.effect_name request.effect
@@ -204,7 +205,7 @@ let handle_call request =
 dispatch_rule :
   ToolCall ->
   Policy.Decision ->
-  Option String ->{Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  Option String ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Contract.HttpResponse
 let dispatch_rule call decision reason =
   match decision with
@@ -228,7 +229,7 @@ let dispatch_rule call decision reason =
 
 handle :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
+  Contract.HttpRequest ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt}
   Option Contract.HttpResponse
 let handle daemon request =
   match request.method with

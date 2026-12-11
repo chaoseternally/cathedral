@@ -14,6 +14,7 @@ import Cathedral.Core.Roles as Roles
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Schema as Schema
 import Http.Server as HttpServer
+import Path
 
 read_env : String -> String ->{Host.Environment} String
 let read_env key fallback =
@@ -38,7 +39,7 @@ let listen_line address =
 serve :
   Ffi.Daemon ->
   String ->
-  Float ->{Async, Host.Console, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, Http.Platform.HttpPlatform; Http.ServerError.ServeError, PlatformError.PlatformError}
+  Float ->{Path.Path, Async, Host.Console, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, Http.Platform.HttpPlatform; Http.ServerError.ServeError, PlatformError.PlatformError}
   Unit
 let serve daemon static_dir port =
   let handler = HttpTransport.handler daemon static_dir

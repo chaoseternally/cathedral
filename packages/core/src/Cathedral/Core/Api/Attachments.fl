@@ -7,6 +7,7 @@ module Cathedral.Core.Api.Attachments exposing (handle_collection, handle_item)
 import Codec
 import Host
 import Schema
+import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Ffi as Ffi
@@ -168,7 +169,7 @@ let persist input =
   | Ok _ -> Http.json_response 201 Contract.Attachment.schema row.attachment
 
 upload_with_home :
-  String -> String -> UploadFields ->{Db.Db, Host.Clock} Option Contract.HttpResponse
+  String -> String -> UploadFields ->{Path.Path, Db.Db, Host.Clock} Option Contract.HttpResponse
 let upload_with_home home session_id fields =
   let attachment_id = Ffi.new_id "att"
   let path = Attachments.storage_path home session_id attachment_id fields.mime
@@ -217,7 +218,10 @@ let upload_with_home home session_id fields =
         })
 
 upload :
-  Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db, Host.Clock} Option Contract.HttpResponse
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Path.Path, Db.Db, Host.Clock}
+  Option Contract.HttpResponse
 let upload daemon request session_id =
   match Ffi.get_session daemon session_id with
   | Err _ -> Http.error_response 404 "session not found"
@@ -232,7 +236,10 @@ let upload daemon request session_id =
         upload_with_home home session_id fields
 
 handle_collection :
-  Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db, Host.Clock} Option Contract.HttpResponse
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Path.Path, Db.Db, Host.Clock}
+  Option Contract.HttpResponse
 let handle_collection daemon request session_id =
   match request.method with
   | "POST" -> upload daemon request session_id

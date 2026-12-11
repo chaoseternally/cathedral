@@ -35,8 +35,10 @@ module Cathedral.Core.ContextResolver exposing (
 )
 
 import Bytes
+import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Paths as Paths
 import Cathedral.Core.SessionTree as SessionTree
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Projects as ProjectStore
@@ -119,9 +121,9 @@ let missing_snapshot ref_kind tag attribute target =
 /// A workspace target with `.`/`..` and repeated separators resolved. An empty
 /// result means the reference pointed at the root itself, which no block can
 /// stand for.
-workspace_target : String -> String
+workspace_target : String ->{Path.Path} String
 let workspace_target raw =
-  let normalized = Ffi.normalize_path (String.trim raw)
+  let normalized = Paths.clean (String.trim raw)
   if normalized == "." || normalized == "" then "" else normalized
 
 // ============================================================================
@@ -144,7 +146,7 @@ let file_block slice =
     let notice = if slice.truncated then "\n…[файл усечён: показаны первые \{size} байт]" else ""
     "<file path=\"\{path}\" bytes=\"\{size}\"\{truncated}>\n\{body}\{notice}\n</file>"
 
-resolve_file : String -> String ->{} Contract.ReferenceSnapshot
+resolve_file : String -> String ->{Path.Path} Contract.ReferenceSnapshot
 let resolve_file root raw =
   let target = workspace_target raw
   if target == "" then
@@ -382,7 +384,7 @@ let dir_block path walk =
   let header = "<dir path=\"\{clean}\" files=\"\{count}\" bytes=\"\{walk.shown_bytes}\">"
   if sections == "" then "\{header}\n</dir>" else "\{header}\n\{sections}\n</dir>"
 
-resolve_dir : String -> String ->{} Contract.ReferenceSnapshot
+resolve_dir : String -> String ->{Path.Path} Contract.ReferenceSnapshot
 let resolve_dir root raw =
   let target = workspace_target raw
   if target == "" then
@@ -498,13 +500,12 @@ let session_block slice =
   let body = List.filter (!= "") [original, exchange] |> String.join "\n"
   if body == "" then "\{header}\n</session>" else "\{header}\n\{body}\n</session>"
 
-same_root : String -> String -> Bool
-let same_root left right =
-  Ffi.normalize_path (String.trim left) == Ffi.normalize_path (String.trim right)
+same_root : String -> String ->{Path.Path} Bool
+let same_root left right = Paths.clean (String.trim left) == Paths.clean (String.trim right)
 
 /// A session may be referenced only from a workspace the daemon can reach:
 /// its own root or one of the registered projects.
-accessible_workspace : Ffi.Daemon -> String ->{Db.Db} Bool
+accessible_workspace : Ffi.Daemon -> String ->{Db.Db, Path.Path} Bool
 let accessible_workspace daemon workspace =
   let target = String.trim workspace
   if target == "" then
@@ -514,11 +515,13 @@ let accessible_workspace daemon workspace =
   else
     match ProjectStore.list () with
     | Err _ -> false
-    | Ok projects -> List.any (_1.exists && same_root _1.root_path target) projects
+    | Ok projects ->
+      List.map_effect (_1.exists && same_root _1.root_path target) projects
+      |> List.any identity
 
 /// An inaccessible session is reported exactly like a missing one: the block
 /// never reveals that a session with that id exists somewhere else.
-resolve_session : Ffi.Daemon -> String ->{Db.Db} Contract.ReferenceSnapshot
+resolve_session : Ffi.Daemon -> String ->{Db.Db, Path.Path} Contract.ReferenceSnapshot
 let resolve_session daemon raw =
   let target = String.trim raw
   if target == "" then
@@ -599,7 +602,7 @@ let dedupe_inputs =
       List.fold_left dedupe_step (Ok []) inputs
   )
 
-resolve_one : Ffi.Daemon -> String -> ResolvedInput ->{Db.Db} Contract.ReferenceSnapshot
+resolve_one : Ffi.Daemon -> String -> ResolvedInput ->{Db.Db, Path.Path} Contract.ReferenceSnapshot
 let resolve_one daemon root input =
   if input.reference_kind == Contract.Session then
     resolve_session daemon input.target
@@ -615,7 +618,7 @@ let resolve_one daemon root input =
 resolve :
   Ffi.Daemon ->
   String ->
-  List Contract.ContextRefInput ->{Db.Db}
+  List Contract.ContextRefInput ->{Db.Db, Path.Path}
   Result String (List Contract.ReferenceSnapshot)
 let resolve daemon root inputs =
   match dedupe_inputs inputs with

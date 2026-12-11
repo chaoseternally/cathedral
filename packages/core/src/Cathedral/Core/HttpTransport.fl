@@ -8,6 +8,7 @@ module Cathedral.Core.HttpTransport exposing (handler)
 import Codec
 import Host
 import Json
+import Path
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -237,7 +238,7 @@ let error_response_of status message =
 handler :
   Ffi.Daemon ->
   String ->{Async; PlatformError.PlatformError}
-  (ServerRequest.ServerRequest ->{Async, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, Platform.HttpPlatform; HttpServerError, WebSocket.WebSocketError, PlatformError.PlatformError}
+  (ServerRequest.ServerRequest ->{Async, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Path.Path, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, Platform.HttpPlatform; HttpServerError, WebSocket.WebSocketError, PlatformError.PlatformError}
     ServerResponse.ServerResponse)
 let handler daemon static_dir =
   let static_handler =
