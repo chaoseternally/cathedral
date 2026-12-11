@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flick.app/flickrt"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 )
@@ -360,6 +361,10 @@ func (d *cathedralDaemon) streamACP(
 		inBackgroundHold    bool
 		parentContinuedHold bool
 	)
+	// Unknown sessionUpdate kinds are dropped (never fatal), but logged once
+	// per kind: that is exactly where new ACP protocol surface — and the
+	// non-standard subagent signals some agents use — first appears.
+	unknownUpdateSeen := map[string]bool{}
 	var onUpdate func(map[string]any)
 	onUpdate = func(params map[string]any) {
 		upd, ok := params["update"].(map[string]any)
@@ -462,6 +467,11 @@ func (d *cathedralDaemon) streamACP(
 					"mode_id":    strings.TrimSpace(modeID),
 				})
 				d.broadcastACPControls(s, sessionID)
+			}
+		default:
+			if updType != "" && !unknownUpdateSeen[updType] {
+				unknownUpdateSeen[updType] = true
+				_, _ = fmt.Fprintf(os.Stderr, "cathedral acp: ignoring unknown sessionUpdate %q (provider=%s)\n", updType, provider)
 			}
 		case "plan":
 			if entries := parseACPPlanEntries(upd["entries"]); entries != nil {

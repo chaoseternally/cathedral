@@ -16,9 +16,15 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
+
+	"github.com/bmatcuk/doublestar/v4"
 )
 
 // ============================================================================
@@ -275,12 +281,121 @@ func (s *acpMcpServer) dispatch(ctx context.Context, sess *acpMcpSession, method
 	}
 }
 
-func acpMcpIncludeBuiltins() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("CATHEDRAL_ACP_MCP_INCLUDE_BUILTINS"))) {
+// acpMcpBuiltinsDisabled reports the opt-out for exposing Cathedral's
+// builtin tools (the six Flick file/net tools plus shell) to ACP agents
+// over MCP. Builtins are on by default: an ACP agent that cannot call
+// read/write/edit/grep/glob/web_fetch/shell is nearly useless in the
+// workspace, which is exactly the gap this server exists to close.
+func acpMcpBuiltinsDisabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("CATHEDRAL_ACP_MCP_NO_BUILTINS"))) {
 	case "1", "true", "yes", "on":
 		return true
 	default:
 		return false
+	}
+}
+
+// mcpMaxResultChars caps a single MCP tool result the way projector's IDE
+// bridge does (60k chars with an explicit marker), so one huge file or
+// shell dump cannot blow up the agent's context or the NDJSON stream.
+const mcpMaxResultChars = 60000
+
+func truncateMCPResult(text string) string {
+	if len(text) <= mcpMaxResultChars {
+		return text
+	}
+	cut := text[:mcpMaxResultChars]
+	for len(cut) > 0 && !utf8.ValidString(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return cut + fmt.Sprintf("\n[truncated at %d chars]", mcpMaxResultChars)
+}
+
+func strProp(desc string) map[string]any {
+	return map[string]any{"type": "string", "description": desc}
+}
+
+func intProp(desc string) map[string]any {
+	return map[string]any{"type": "integer", "description": desc}
+}
+
+func boolProp(desc string) map[string]any {
+	return map[string]any{"type": "boolean", "description": desc}
+}
+
+// acpMcpBuiltinSchemas is the MCP tool catalog for Cathedral's builtin
+// tools: the six Flick file/net tools plus shell. Names and parameters
+// mirror BuiltinTools.fl specs (aliases accepted server-side too).
+func acpMcpBuiltinSchemas() []mcpToolSchema {
+	obj := func(props map[string]any, required ...string) map[string]any {
+		schema := map[string]any{"type": "object", "properties": props}
+		if len(required) > 0 {
+			schema["required"] = required
+		}
+		return schema
+	}
+	return []mcpToolSchema{
+		{
+			Name:        "read",
+			Description: "Read a workspace text file with line numbers. Large files are windowed (32 KiB); pass offset to continue.",
+			InputSchema: obj(map[string]any{
+				"path":   strProp("File path, relative to the workspace or absolute inside it."),
+				"offset": intProp("First line to show, 1-based (default 1)."),
+				"limit":  intProp("Maximum lines to return (default 400, max 2000)."),
+			}, "path"),
+		},
+		{
+			Name:        "write",
+			Description: "Create or overwrite a workspace text file (parent directories are created).",
+			InputSchema: obj(map[string]any{
+				"path":    strProp("File path, relative to the workspace or absolute inside it."),
+				"content": strProp("Full file content."),
+			}, "path", "content"),
+		},
+		{
+			Name:        "edit",
+			Description: "Replace an exact text occurrence in a workspace file. Fails when the text is missing or matches multiple times without replace_all.",
+			InputSchema: obj(map[string]any{
+				"path":        strProp("File path, relative to the workspace or absolute inside it."),
+				"old":         strProp("Exact text to replace."),
+				"new":         strProp("Replacement text."),
+				"replace_all": boolProp("Replace every occurrence instead of requiring a unique match."),
+			}, "path", "old", "new"),
+		},
+		{
+			Name:        "glob",
+			Description: "List workspace files matching a glob pattern (up to 200, skipped dirs excluded).",
+			InputSchema: obj(map[string]any{
+				"pattern": strProp("Glob pattern, e.g. \"**/*.go\"."),
+			}, "pattern"),
+		},
+		{
+			Name:        "grep",
+			Description: "Search workspace text files line by line; hits are \"path:line:text\" (max 200 by default).",
+			InputSchema: obj(map[string]any{
+				"query":       strProp("Text or regular expression to find."),
+				"regex":       boolProp("Treat query as a regular expression."),
+				"ignore_case": boolProp("Case-insensitive matching."),
+				"glob":        strProp("Limit search to files matching this glob pattern."),
+				"path":        strProp("Subdirectory or file to search in instead of the whole workspace."),
+				"max_results": intProp("Maximum hits to return (default 200, max 2000)."),
+			}, "query"),
+		},
+		{
+			Name:        "web_fetch",
+			Description: "Fetch a URL and return its body as text (capped at 32 KiB).",
+			InputSchema: obj(map[string]any{
+				"url": strProp("http(s) URL to fetch."),
+			}, "url"),
+		},
+		{
+			Name:        "shell",
+			Description: "Run a shell command in the workspace (guarded by Cathedral policy/approval and bwrap sandbox).",
+			InputSchema: obj(map[string]any{
+				"command": strProp("Bash command to execute."),
+				"timeout": intProp("Seconds before the command is killed (default 300; 0 disables)."),
+			}, "command"),
+		},
 	}
 }
 
@@ -331,19 +446,8 @@ func (s *acpMcpServer) listTools(sess *acpMcpSession) []mcpToolSchema {
 		},
 	}
 
-	if acpMcpIncludeBuiltins() {
-		tools = append(tools, mcpToolSchema{
-			Name:        "shell",
-			Description: "Run a shell command in the workspace (guarded by Cathedral policy/approval and bwrap sandbox).",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"command": map[string]any{"type": "string", "description": "Bash command to execute."},
-					"timeout": map[string]any{"type": "integer", "description": "Seconds before the command is killed (default 300; 0 disables)."},
-				},
-				"required": []string{"command"},
-			},
-		})
+	if !acpMcpBuiltinsDisabled() {
+		tools = append(tools, acpMcpBuiltinSchemas()...)
 	}
 
 	// Discover enabled project plugin tools from the daemon's plugin pool.
@@ -460,7 +564,7 @@ func (s *acpMcpServer) callTool(ctx context.Context, sess *acpMcpSession, name s
 				}
 			}
 			return map[string]any{
-				"content": []map[string]any{{"type": "text", "text": res}},
+				"content": []map[string]any{{"type": "text", "text": truncateMCPResult(res)}},
 				"isError": false,
 			}
 		}
@@ -474,12 +578,12 @@ func (s *acpMcpServer) callTool(ctx context.Context, sess *acpMcpSession, name s
 			text = err.Error()
 		}
 		return map[string]any{
-			"content": []map[string]any{{"type": "text", "text": text}},
+			"content": []map[string]any{{"type": "text", "text": truncateMCPResult(text)}},
 			"isError": true,
 		}
 	}
 	return map[string]any{
-		"content": []map[string]any{{"type": "text", "text": out}},
+		"content": []map[string]any{{"type": "text", "text": truncateMCPResult(out)}},
 		"isError": false,
 	}
 }
@@ -532,14 +636,14 @@ func runACPMcpStdioBridge(in io.Reader, out io.Writer, endpoint, token string) e
 	}
 	client := &http.Client{Timeout: 0}
 	var (
-		outMu       sync.Mutex
-		sessionMu   sync.RWMutex
-		mcpSessID   string
-		wg          sync.WaitGroup
-		initDoneCh  = make(chan struct{})
-		initClosed  bool
-		initOnce    sync.Once
-		finishInit  = func() { initOnce.Do(func() { initClosed = true; close(initDoneCh) }) }
+		outMu      sync.Mutex
+		sessionMu  sync.RWMutex
+		mcpSessID  string
+		wg         sync.WaitGroup
+		initDoneCh = make(chan struct{})
+		initClosed bool
+		initOnce   sync.Once
+		finishInit = func() { initOnce.Do(func() { initClosed = true; close(initDoneCh) }) }
 	)
 
 	writeLine := func(data []byte) {
@@ -552,9 +656,28 @@ func runACPMcpStdioBridge(in io.Reader, out io.Writer, endpoint, token string) e
 		_, _ = out.Write(append(trimmed, '\n'))
 	}
 
+	// failResponse answers a request whose forward failed with a JSON-RPC
+	// error instead of dropping it silently — a dropped response hangs the
+	// agent forever. Notifications (no id) get no reply, per JSON-RPC.
+	failResponse := func(line []byte, message string) {
+		var probe struct {
+			ID json.RawMessage `json:"id"`
+		}
+		if json.Unmarshal(line, &probe) != nil || len(probe.ID) == 0 || string(probe.ID) == "null" {
+			return
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      json.RawMessage(probe.ID),
+			"error":   map[string]any{"code": -32603, "message": message},
+		})
+		writeLine(payload)
+	}
+
 	forward := func(line []byte) {
 		req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(line))
 		if err != nil {
+			failResponse(line, "cathedral mcp-bridge: "+err.Error())
 			return
 		}
 		req.Header.Set("Content-Type", "application/json")
@@ -568,9 +691,15 @@ func runACPMcpStdioBridge(in io.Reader, out io.Writer, endpoint, token string) e
 		}
 		resp, err := client.Do(req)
 		if err != nil {
+			failResponse(line, "cathedral mcp-bridge: daemon unreachable: "+err.Error())
 			return
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode >= 300 && resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusNoContent {
+			snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			failResponse(line, fmt.Sprintf("cathedral mcp-bridge: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(snippet))))
+			return
+		}
 		if gotSID := strings.TrimSpace(resp.Header.Get("Mcp-Session-Id")); gotSID != "" {
 			sessionMu.Lock()
 			mcpSessID = gotSID
@@ -643,4 +772,499 @@ func runACPMcpStdioBridge(in io.Reader, out io.Writer, endpoint, token string) e
 func ffiCloseACPMcp(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
 	takeDaemon(daemonVal).closeACPMcpServer()
 	return flickrt.Unit
+}
+
+// ============================================================================
+// Go implementations of the six builtin tools for the MCP execution path.
+//
+// The native LLM loop executes read/write/edit/glob/grep/web_fetch in Flick
+// (BuiltinTools.fl). ACP agents, however, reach Cathedral tools over MCP,
+// whose dispatch lives in Go (acp_mcp.go) and previously fell through
+// executeToolRaw's switch for these names, returning empty output with an
+// "ok" status. The implementations below mirror BuiltinTools.fl exactly
+// (argument specs/normalization, workspace confinement via
+// resolveSafePathIn, read windowing, binary refusal, edit snippet format,
+// glob/grep skip dirs and limits, web_fetch 32 KiB cap) so both paths are
+// indistinguishable to the agent. Policy enforcement, the tool journal row
+// and the tool_started/tool_finished broadcasts stay in executeToolWithCallID
+// / executeToolRaw, shared by every caller.
+// ============================================================================
+
+func isBinaryBytes(b []byte) bool {
+	sample := b
+	if len(sample) > 8192 {
+		sample = sample[:8192]
+	}
+	if len(sample) == 0 {
+		return false
+	}
+	if bytes.IndexByte(sample, 0) >= 0 {
+		return true
+	}
+	if !utf8.Valid(sample) {
+		nonPrintable := 0
+		for _, c := range sample {
+			if c < 0x09 || (c > 0x0d && c < 0x20) {
+				nonPrintable++
+			}
+		}
+		return nonPrintable*10 > len(sample)
+	}
+	return false
+}
+
+func parsePositiveInt(raw string, fallback, maxVal int) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	if maxVal > 0 && n > maxVal {
+		return maxVal
+	}
+	return n
+}
+
+func parseBoolArg(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+func readFileWindow(absPath string, offset, limit int) (string, error) {
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		return "", errors.New("path is a directory; use glob to list files")
+	}
+	b, err := os.ReadFile(absPath)
+	if err != nil {
+		return "", err
+	}
+	if isBinaryBytes(b) {
+		return "", fmt.Errorf("binary file (%d bytes), cannot read as text", len(b))
+	}
+	if len(b) == 0 {
+		return "[empty file]", nil
+	}
+	text := strings.ReplaceAll(string(b), "\r\n", "\n")
+	lines := strings.Split(text, "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	total := len(lines)
+	if offset > total {
+		return fmt.Sprintf("[offset %d exceeds file length (%d lines)]", offset, total), nil
+	}
+	startIdx := offset - 1
+	endIdx := startIdx + limit
+	if endIdx > total {
+		endIdx = total
+	}
+	const maxBytes = 32768
+	var buf strings.Builder
+	actualEnd := startIdx
+	truncatedByBytes := false
+	for i := startIdx; i < endIdx; i++ {
+		line := fmt.Sprintf("%d: %s\n", i+1, lines[i])
+		if buf.Len()+len(line) > maxBytes && actualEnd > startIdx {
+			truncatedByBytes = true
+			break
+		}
+		buf.WriteString(line)
+		actualEnd = i + 1
+	}
+	if actualEnd < total || offset > 1 || truncatedByBytes {
+		if actualEnd < total {
+			fmt.Fprintf(&buf, "[showing lines %d-%d of %d; pass offset=%d to read more]", offset, actualEnd, total, actualEnd+1)
+		} else {
+			fmt.Fprintf(&buf, "[showing lines %d-%d of %d]", offset, actualEnd, total)
+		}
+	}
+	return strings.TrimRight(buf.String(), "\n"), nil
+}
+
+func formatEditSnippet(oldText, newText string) string {
+	var buf strings.Builder
+	const maxPreviewLines = 12
+	writeBlock := func(prefix, text string) {
+		lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+		for i, line := range lines {
+			if i >= maxPreviewLines {
+				fmt.Fprintf(&buf, "%s... (%d more lines)\n", prefix, len(lines)-i)
+				break
+			}
+			fmt.Fprintf(&buf, "%s %s\n", prefix, line)
+		}
+	}
+	writeBlock("-", oldText)
+	writeBlock("+", newText)
+	return strings.TrimRight(buf.String(), "\n")
+}
+
+func editFileSnippet(absPath, relPath, oldText, newText string, replaceAll bool) (string, error) {
+	if oldText == "" {
+		return "", errors.New("old text must not be empty")
+	}
+	if oldText == newText {
+		return "", errors.New("old and new text are identical")
+	}
+	b, err := os.ReadFile(absPath)
+	if err != nil {
+		return "", err
+	}
+	if isBinaryBytes(b) {
+		return "", fmt.Errorf("binary file (%d bytes), cannot edit as text", len(b))
+	}
+	orig := string(b)
+	count := strings.Count(orig, oldText)
+	if count == 0 {
+		return "", errors.New("target text not found in file")
+	}
+	if count > 1 && !replaceAll {
+		return "", fmt.Errorf("target text matched %d times; provide more surrounding context or pass replace_all=true", count)
+	}
+	firstPos := strings.Index(orig, oldText)
+	lineNum := 1 + strings.Count(orig[:firstPos], "\n")
+	var updated string
+	if replaceAll {
+		updated = strings.ReplaceAll(orig, oldText, newText)
+	} else {
+		updated = strings.Replace(orig, oldText, newText, 1)
+	}
+	if err := os.WriteFile(absPath, []byte(updated), 0o644); err != nil {
+		return "", err
+	}
+	label := fmt.Sprintf("1 replacement at line %d", lineNum)
+	if replaceAll && count > 1 {
+		label = fmt.Sprintf("%d replacements (first at line %d)", count, lineNum)
+	}
+	return fmt.Sprintf("edited %s (%s)\n%s", relPath, label, formatEditSnippet(oldText, newText)), nil
+}
+
+func buildLineMatcher(query string, useRegex, ignoreCase bool) (func(string) bool, error) {
+	if useRegex {
+		expr := query
+		if ignoreCase {
+			expr = "(?i)" + expr
+		}
+		re, err := regexp.Compile(expr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid regex: %w", err)
+		}
+		return re.MatchString, nil
+	}
+	if ignoreCase {
+		needle := strings.ToLower(query)
+		return func(line string) bool { return strings.Contains(strings.ToLower(line), needle) }, nil
+	}
+	return func(line string) bool { return strings.Contains(line, query) }, nil
+}
+
+func skipGrepDir(name string) bool {
+	switch name {
+	case ".git", "node_modules", ".flick", "dist", "build", "target", ".venv", "__pycache__":
+		return true
+	}
+	return false
+}
+
+func (d *cathedralDaemon) grepWorkspace(ctx context.Context, wsRoot string, args map[string]string) (string, error) {
+	query := args["query"]
+	if query == "" {
+		return "", errors.New("query is required")
+	}
+	useRegex := parseBoolArg(args["regex"])
+	ignoreCase := parseBoolArg(args["ignore_case"])
+	matcher, mErr := buildLineMatcher(query, useRegex, ignoreCase)
+	if mErr != nil {
+		return "", mErr
+	}
+	globPat := firstNonEmpty(args["glob"], "**/*")
+	maxHits := parsePositiveInt(args["max_results"], 200, 2000)
+
+	root := wsRoot
+	if p := strings.TrimSpace(args["path"]); p != "" {
+		rp, pErr := resolveSafePathIn(wsRoot, p)
+		if pErr != nil {
+			return "", pErr
+		}
+		root = rp
+	}
+
+	hits := make([]string, 0, 64)
+	stopped := false
+	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, wErr error) error {
+		if stopped {
+			return filepath.SkipAll
+		}
+		if ctx != nil {
+			select {
+			case <-ctx.Done():
+				stopped = true
+				return filepath.SkipAll
+			default:
+			}
+		}
+		if wErr != nil {
+			return nil
+		}
+		if entry.IsDir() {
+			if skipGrepDir(entry.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, rErr := filepath.Rel(wsRoot, path)
+		if rErr != nil {
+			rel = path
+		}
+		rel = filepath.ToSlash(rel)
+		if ok, _ := doublestar.PathMatch(globPat, rel); !ok {
+			return nil
+		}
+		return grepTextFile(path, rel, matcher, maxHits, &hits, &stopped)
+	})
+	return strings.Join(hits, "\n"), nil
+}
+
+// grepTextFile streams one file line-by-line; returning filepath.SkipAll when
+// the hit budget is exhausted stops the whole walk early.
+func grepTextFile(path, rel string, matcher func(string) bool, maxHits int, hits *[]string, stopped *bool) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	head := make([]byte, 8192)
+	n, _ := f.Read(head)
+	if n > 0 && isBinaryBytes(head[:n]) {
+		return nil
+	}
+	if _, sErr := f.Seek(0, io.SeekStart); sErr != nil {
+		return nil
+	}
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	lineNo := 0
+	for scanner.Scan() {
+		lineNo++
+		line := scanner.Text()
+		if !matcher(line) {
+			continue
+		}
+		*hits = append(*hits, fmt.Sprintf("%s:%d:%s", rel, lineNo, strings.TrimSpace(line)))
+		if len(*hits) >= maxHits {
+			*stopped = true
+			return filepath.SkipAll
+		}
+	}
+	return nil
+}
+
+type toolArgSpec struct {
+	required []string
+	optional []string
+	aliases  map[string]string
+}
+
+var builtInToolSpecs = map[string]toolArgSpec{
+	"read": {
+		required: []string{"path"},
+		optional: []string{"offset", "limit"},
+		aliases: map[string]string{
+			"file_path": "path",
+			"filePath":  "path",
+		},
+	},
+	"write": {
+		required: []string{"path", "content"},
+		aliases: map[string]string{
+			"file_path": "path",
+			"filePath":  "path",
+		},
+	},
+	"edit": {
+		required: []string{"path", "old", "new"},
+		optional: []string{"replace_all"},
+		aliases: map[string]string{
+			"file_path":  "path",
+			"filePath":   "path",
+			"old_string": "old",
+			"oldString":  "old",
+			"new_string": "new",
+			"newString":  "new",
+			"replaceAll": "replace_all",
+		},
+	},
+	"glob": {
+		required: []string{"pattern"},
+		aliases: map[string]string{
+			"file_path": "path",
+			"filePath":  "path",
+		},
+	},
+	"grep": {
+		required: []string{"query"},
+		optional: []string{"regex", "ignore_case", "glob", "path", "max_results"},
+		aliases: map[string]string{
+			"pattern":   "query",
+			"file_path": "path",
+			"filePath":  "path",
+		},
+	},
+}
+
+func formatExpectedParams(spec toolArgSpec) string {
+	if len(spec.optional) == 0 {
+		return fmt.Sprintf("expected: %s", strings.Join(spec.required, ", "))
+	}
+	return fmt.Sprintf("expected: %s, optional: %s", strings.Join(spec.required, ", "), strings.Join(spec.optional, ", "))
+}
+
+func normalizeToolArgs(tool string, raw map[string]string) (map[string]string, error) {
+	spec, ok := builtInToolSpecs[tool]
+	if !ok {
+		return raw, nil
+	}
+	norm := make(map[string]string, len(raw))
+	for k, v := range raw {
+		norm[k] = v
+	}
+	for alias, canonical := range spec.aliases {
+		val, hasAlias := norm[alias]
+		if !hasAlias {
+			continue
+		}
+		if cur, hasCanonical := norm[canonical]; !hasCanonical || cur == "" {
+			norm[canonical] = val
+		}
+		delete(norm, alias)
+	}
+
+	allowed := make(map[string]bool, len(spec.required)+len(spec.optional))
+	for _, k := range spec.required {
+		allowed[k] = true
+	}
+	for _, k := range spec.optional {
+		allowed[k] = true
+	}
+	for k := range norm {
+		if !allowed[k] {
+			return nil, fmt.Errorf("unknown parameter %q for tool %q (%s)", k, tool, formatExpectedParams(spec))
+		}
+	}
+	for _, k := range spec.required {
+		val, exists := norm[k]
+		if !exists || (k != "new" && k != "content" && strings.TrimSpace(val) == "") || (k == "old" && val == "") {
+			return nil, fmt.Errorf("missing required parameter %q (%s)", k, formatExpectedParams(spec))
+		}
+	}
+	return norm, nil
+}
+
+// runBuiltinToolGo executes one of the six builtin tools against wsRoot.
+// Returns handled=false for any other tool name so the caller keeps its
+// existing dispatch (shell, subagent_*).
+func (d *cathedralDaemon) runBuiltinToolGo(ctx context.Context, wsRoot, name string, args map[string]string) (out string, err error, handled bool) {
+	// web_fetch was never arg-normalized (matching BuiltinTools.run_tool).
+	if name != "web_fetch" {
+		normArgs, normErr := normalizeToolArgs(name, args)
+		if normErr != nil {
+			if _, isBuiltin := builtInToolSpecs[name]; isBuiltin {
+				return "", normErr, true
+			}
+			return "", nil, false
+		}
+		args = normArgs
+	}
+
+	switch name {
+	case "read":
+		p, pErr := resolveSafePathIn(wsRoot, args["path"])
+		if pErr != nil {
+			return "", pErr, true
+		}
+		offset := parsePositiveInt(args["offset"], 1, 0)
+		limit := parsePositiveInt(args["limit"], 400, 2000)
+		out, err = readFileWindow(p, offset, limit)
+		return out, err, true
+
+	case "write":
+		p, pErr := resolveSafePathIn(wsRoot, args["path"])
+		if pErr != nil {
+			return "", pErr, true
+		}
+		_, statErr := os.Stat(p)
+		existed := statErr == nil
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		content := args["content"]
+		if wErr := os.WriteFile(p, []byte(content), 0o644); wErr != nil {
+			return "", wErr, true
+		}
+		verb := "created"
+		if existed {
+			verb = "overwrote"
+		}
+		lineCount := 0
+		if len(content) > 0 {
+			lineCount = strings.Count(strings.TrimSuffix(content, "\n"), "\n") + 1
+		}
+		return fmt.Sprintf("%s %s (%d lines, %d bytes)", verb, args["path"], lineCount, len(content)), nil, true
+
+	case "edit":
+		p, pErr := resolveSafePathIn(wsRoot, args["path"])
+		if pErr != nil {
+			return "", pErr, true
+		}
+		out, err = editFileSnippet(p, args["path"], args["old"], args["new"], parseBoolArg(args["replace_all"]))
+		return out, err, true
+
+	case "glob":
+		pat := args["pattern"]
+		matches := []string{}
+		_ = filepath.WalkDir(wsRoot, func(path string, entry os.DirEntry, wErr error) error {
+			if wErr != nil {
+				return nil
+			}
+			n := entry.Name()
+			if entry.IsDir() && (n == ".git" || n == "node_modules" || n == ".flick" || n == "dist") {
+				return filepath.SkipDir
+			}
+			if !entry.IsDir() {
+				rel, _ := filepath.Rel(wsRoot, path)
+				if ok, _ := doublestar.PathMatch(pat, filepath.ToSlash(rel)); ok {
+					matches = append(matches, rel)
+					if len(matches) >= 200 {
+						return filepath.SkipAll
+					}
+				}
+			}
+			return nil
+		})
+		return strings.Join(matches, "\n"), nil, true
+
+	case "grep":
+		out, err = d.grepWorkspace(ctx, wsRoot, args)
+		return out, err, true
+
+	case "web_fetch":
+		req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, args["url"], nil)
+		if rErr != nil {
+			return "", rErr, true
+		}
+		resp, dErr := http.DefaultClient.Do(req)
+		if dErr != nil {
+			return "", dErr, true
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 32768))
+		return string(b), nil, true
+	}
+
+	return "", nil, false
 }

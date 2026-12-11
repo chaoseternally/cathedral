@@ -1113,7 +1113,15 @@ func extractACPToolOutput(upd map[string]any) string {
 					out.WriteString(rendered)
 				}
 			case "terminal":
-				if tid, _ := blk["terminalId"].(string); tid != "" {
+				// Some agents inline the snapshot instead of leaving a bare
+				// terminalId reference (which we cannot resolve: Cathedral
+				// does not advertise client terminals). Prefer real output.
+				if txt, ok := blk["output"].(string); ok && txt != "" {
+					if out.Len() > 0 {
+						out.WriteString("\n")
+					}
+					out.WriteString(txt)
+				} else if tid, _ := blk["terminalId"].(string); tid != "" {
 					if out.Len() > 0 {
 						out.WriteString("\n")
 					}
@@ -1145,7 +1153,9 @@ func extractACPToolOutput(upd map[string]any) string {
 		case string:
 			out.WriteString(v)
 		default:
-			if b, err := json.Marshal(v); err == nil && len(b) > 0 && string(b) != "null" && string(b) != "{}" {
+			// Pretty-print structured raw output so the tool card shows
+			// readable JSON instead of one opaque single-line blob.
+			if b, err := json.MarshalIndent(v, "", "  "); err == nil && len(b) > 0 && string(b) != "null" && string(b) != "{}" {
 				out.Write(b)
 			}
 		}

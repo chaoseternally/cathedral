@@ -86,6 +86,15 @@ export function useLiveFeed(deps: LiveFeedDeps) {
   const pending = new Map<string, DeltaBuffer>();
   /** The assistant message id of the turn each session is currently streaming. */
   const streamTurnIds = new Map<string, string>();
+  /**
+   * Output chunks that arrived before their tool_started (reordered or
+   * coalesced frames): keyed by `${sessionId}\0${callId}`, flushed into the
+   * tool the moment it starts instead of being silently dropped.
+   */
+  const pendingToolOutput = new Map<string, string[]>();
+  /** Last hub sequence seen; a jump means the hub evicted frames for us. */
+  let lastSeq = 0;
+  const resyncInFlight = new Set<string>();
   const contextInFlight = new Set<string>();
   const contextQueued = new Set<string>();
   let raf = 0;
@@ -219,29 +228,96 @@ export function useLiveFeed(deps: LiveFeedDeps) {
         parts: upsertToolPart(current.parts || [], started),
       };
     });
+    if (ev.call_id) flushBufferedToolOutput(ev.session_id, ev.call_id, ev.tool);
+  }
+
+  const toolOutputKey = (sessionId: string, callId: string) => `${sessionId}\0${callId}`;
+
+  function bufferToolOutput(sessionId: string, callId: string, chunk: string) {
+    const key = toolOutputKey(sessionId, callId);
+    let chunks = pendingToolOutput.get(key);
+    if (!chunks) {
+      if (pendingToolOutput.size >= 64) {
+        const oldest = pendingToolOutput.keys().next().value;
+        if (oldest !== undefined) pendingToolOutput.delete(oldest);
+      }
+      chunks = [];
+      pendingToolOutput.set(key, chunks);
+    }
+    chunks.push(chunk);
+    if (chunks.length > 128) chunks.shift();
+  }
+
+  function flushBufferedToolOutput(sessionId: string, callId: string, toolName: string) {
+    const key = toolOutputKey(sessionId, callId);
+    const chunks = pendingToolOutput.get(key);
+    if (!chunks?.length) return;
+    pendingToolOutput.delete(key);
+    const buffered = chunks.join('');
+    updateStream(sessionId, (current) => {
+      const tools = [...(current.tools || [])];
+      const matchIdx = tools.findIndex(
+        (tool) => tool.call_id === callId || (tool.tool === toolName && tool.status === 'running'),
+      );
+      if (matchIdx < 0) return current;
+      const previous = tools[matchIdx];
+      const updated = {
+        ...previous,
+        output: ((previous.output || '') + buffered).slice(-256 * 1024),
+      };
+      tools[matchIdx] = updated;
+      return { ...current, tools, parts: upsertToolPart(current.parts || [], updated) };
+    });
+  }
+
+  function dropBufferedToolOutput(sessionId: string, callId?: string) {
+    if (callId) {
+      pendingToolOutput.delete(toolOutputKey(sessionId, callId));
+      return;
+    }
+    const prefix = `${sessionId}\0`;
+    for (const key of [...pendingToolOutput.keys()]) {
+      if (key.startsWith(prefix)) pendingToolOutput.delete(key);
+    }
   }
 
   function onToolOutput(ev: WsEvent) {
     if (!ev.session_id || !ev.chunk || isStaleTurnEvent(ev)) return;
     if (pending.has(ev.session_id)) flushStreams();
-    updateStream(ev.session_id, (current) => {
-      const tools = [...(current.tools || [])];
+    const sessionId = ev.session_id;
+    const current = deps.streamingBySession.value[sessionId];
+    const known = current?.tools?.some(
+      (tool) =>
+        (ev.call_id && tool.call_id === ev.call_id) ||
+        (!ev.call_id && tool.tool === ev.tool && tool.status === 'running'),
+    );
+    if (!known) {
+      // tool_started has not landed yet (reordered frames): hold the chunk
+      // for the start handler instead of losing the live output.
+      if (ev.call_id) bufferToolOutput(sessionId, ev.call_id, ev.chunk);
+      return;
+    }
+    updateStream(sessionId, (cur) => {
+      const tools = [...(cur.tools || [])];
       const matchIdx = tools.findIndex(
         (tool) =>
           (ev.call_id && tool.call_id === ev.call_id) ||
           (!ev.call_id && tool.tool === ev.tool && tool.status === 'running'),
       );
-      if (matchIdx < 0) return current;
+      if (matchIdx < 0) return cur;
       const previous = tools[matchIdx];
       const updated = { ...previous, output: (previous.output || '') + ev.chunk };
       tools[matchIdx] = updated;
-      return { ...current, tools, parts: upsertToolPart(current.parts || [], updated) };
+      return { ...cur, tools, parts: upsertToolPart(cur.parts || [], updated) };
     });
   }
 
   function onToolFinished(ev: WsEvent) {
     if (!ev.session_id || !ev.tool || isStaleTurnEvent(ev)) return;
     if (pending.has(ev.session_id)) flushStreams();
+    // The finished frame carries the full output; buffered live chunks for
+    // this call are superseded, not appended.
+    if (ev.call_id) dropBufferedToolOutput(ev.session_id, ev.call_id);
     updateStream(ev.session_id, (current) => {
       const tools = [...(current.tools || [])];
       const matchIdx = tools.findIndex(
@@ -294,6 +370,7 @@ export function useLiveFeed(deps: LiveFeedDeps) {
     if (streamingId && settledId && streamingId !== settledId) return;
     streamTurnIds.delete(sessionId);
     pending.delete(sessionId);
+    dropBufferedToolOutput(sessionId);
     deps.streamingBySession.value = {
       ...deps.streamingBySession.value,
       [sessionId]: emptyStream(),
@@ -310,6 +387,7 @@ export function useLiveFeed(deps: LiveFeedDeps) {
     if (streamingId && cancelledId && streamingId !== cancelledId) return;
     streamTurnIds.delete(sessionId);
     pending.delete(sessionId);
+    dropBufferedToolOutput(sessionId);
     deps.streamingBySession.value = {
       ...deps.streamingBySession.value,
       [sessionId]: emptyStream(),
@@ -347,6 +425,28 @@ export function useLiveFeed(deps: LiveFeedDeps) {
   }
 
   function handle(ev: WsEvent) {
+    // The hub stamps a global sequence on every frame and evicts slow
+    // clients by dropping their queue. A jump means this session missed
+    // frames (often token deltas): resync its persisted state instead of
+    // leaving a frozen bubble until the next reconnect. A seq going
+    // backwards is a daemon restart — not a gap.
+    if (typeof ev.seq === 'number') {
+      if (
+        lastSeq > 0 &&
+        ev.seq > lastSeq + 1 &&
+        ev.session_id &&
+        deps.syncSessionMessages &&
+        !resyncInFlight.has(ev.session_id)
+      ) {
+        const sessionId = ev.session_id;
+        resyncInFlight.add(sessionId);
+        deps
+          .syncSessionMessages(sessionId)
+          .catch(() => {})
+          .finally(() => resyncInFlight.delete(sessionId));
+      }
+      if (ev.seq > lastSeq) lastSeq = ev.seq;
+    }
     if (ev.type.startsWith('plugin:')) {
       try {
         deps.onPluginEvent?.(ev);
@@ -356,6 +456,9 @@ export function useLiveFeed(deps: LiveFeedDeps) {
       return;
     }
     if (ev.type === 'connected') {
+      // Reconnect resyncs via onConnected; don't read the disconnect gap as
+      // a fresh eviction on the first frames of the new socket.
+      lastSeq = 0;
       deps.refreshApprovals();
       deps.onConnected?.();
     } else if (ev.type === 'workspace_changed') {
@@ -467,6 +570,8 @@ export function useLiveFeed(deps: LiveFeedDeps) {
     if (raf) cancelAnimationFrame(raf);
     raf = 0;
     pending.clear();
+    pendingToolOutput.clear();
+    lastSeq = 0;
   }
 
   function send(data: unknown): boolean {
@@ -486,6 +591,7 @@ export function useLiveFeed(deps: LiveFeedDeps) {
   function clearStreamBuffer(sessionId: string) {
     pending.delete(sessionId);
     streamTurnIds.delete(sessionId);
+    dropBufferedToolOutput(sessionId);
   }
 
   return { jobs, start, stop, send, handle, flushStreams, bindStreamTurn, clearStreamBuffer };

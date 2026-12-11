@@ -291,6 +291,9 @@ func (d *cathedralDaemon) awaitApproval(ctx context.Context, ap *pendingApproval
 
 func (d *cathedralDaemon) activePolicyProfile() policyProfile {
 	pol := defaultPolicyProfile()
+	if d.store == nil {
+		return pol
+	}
 	settings, err := d.store.getSettings()
 	if err != nil {
 		return pol
@@ -441,7 +444,7 @@ func toolArgsJSON(args map[string]string) string {
 }
 
 func (d *cathedralDaemon) workspaceForSession(sessionID string) string {
-	if strings.TrimSpace(sessionID) != "" {
+	if d.store != nil && strings.TrimSpace(sessionID) != "" {
 		if sess, err := d.store.getSession(sessionID); err == nil && sess != nil {
 			if ws := strings.TrimSpace(sess.Workspace); ws != "" {
 				if st, sErr := os.Stat(ws); sErr == nil && st.IsDir() {
@@ -616,39 +619,53 @@ func (d *cathedralDaemon) runShellTool(ctx context.Context, sessionID, callID, w
 func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID, name string, args map[string]string, effect, detail string) (string, error) {
 	started := time.Now()
 	argsJSON := toolArgsJSON(args)
-	d.hub.broadcast(map[string]any{
-		"type": "tool_started", "session_id": sessionID, "call_id": callID, "tool": name, "detail": detail, "arguments": argsJSON,
-	})
+	if d.hub != nil {
+		d.hub.broadcast(map[string]any{
+			"type": "tool_started", "session_id": sessionID, "call_id": callID, "tool": name, "detail": detail, "arguments": argsJSON,
+		})
+	}
 
 	wsRoot := d.workspaceForSession(sessionID)
 	var out string
 	var err error
 
-	switch name {
-	case "shell":
-		out, err = d.runShellTool(ctx, sessionID, callID, wsRoot, args)
+	// The six builtin file/net tools execute in Go here so every caller of
+	// the Go dispatcher (MCP for ACP agents, the legacy Go LLM loop) gets
+	// the same semantics as the Flick BuiltinTools path; see
+	// acp_mcp_builtins.go. Anything else unknown is an error, never an
+	// empty-but-ok result.
+	if builtinOut, builtinErr, handled := d.runBuiltinToolGo(ctx, wsRoot, name, args); handled {
+		out, err = builtinOut, builtinErr
+	} else {
+		switch name {
+		case "shell":
+			out, err = d.runShellTool(ctx, sessionID, callID, wsRoot, args)
 
-	case "subagent_spawn":
-		task, sErr := d.spawnSubagentFromTool(ctx, sessionID, args["role"], args["prompt"])
-		if sErr != nil {
-			err = sErr
-		} else {
-			payload, _ := json.Marshal(map[string]any{
-				"task_id": task.ID,
-				"status":  task.Status,
-				"role":    task.RoleSnapshot.Name,
-			})
-			out = string(payload)
+		case "subagent_spawn":
+			task, sErr := d.spawnSubagentFromTool(ctx, sessionID, args["role"], args["prompt"])
+			if sErr != nil {
+				err = sErr
+			} else {
+				payload, _ := json.Marshal(map[string]any{
+					"task_id": task.ID,
+					"status":  task.Status,
+					"role":    task.RoleSnapshot.Name,
+				})
+				out = string(payload)
+			}
+
+		case "subagent_wait":
+			out, err = d.waitSubagentTasks(ctx, sessionID, splitCSV(args["task_ids"]), 10*time.Minute)
+
+		case "subagent_cancel":
+			out, err = d.cancelSubagentByID(ctx, sessionID, args["task_id"])
+
+		case "subagent_status":
+			out, err = d.subagentStatus(sessionID, splitCSV(args["task_ids"]))
+
+		default:
+			err = fmt.Errorf("unknown tool: %s", name)
 		}
-
-	case "subagent_wait":
-		out, err = d.waitSubagentTasks(ctx, sessionID, splitCSV(args["task_ids"]), 10*time.Minute)
-
-	case "subagent_cancel":
-		out, err = d.cancelSubagentByID(ctx, sessionID, args["task_id"])
-
-	case "subagent_status":
-		out, err = d.subagentStatus(sessionID, splitCSV(args["task_ids"]))
 	}
 
 	status := "ok"
@@ -656,10 +673,14 @@ func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID,
 		status = "error"
 		out = err.Error()
 	}
-	d.store.logTool(sessionID, name, effect, detail, out, status)
-	d.hub.broadcast(map[string]any{
-		"type": "tool_finished", "session_id": sessionID, "call_id": callID, "tool": name, "detail": detail, "status": status, "output": out, "arguments": argsJSON, "duration_ms": time.Since(started).Milliseconds(),
-	})
+	if d.store != nil {
+		d.store.logTool(sessionID, name, effect, detail, out, status)
+	}
+	if d.hub != nil {
+		d.hub.broadcast(map[string]any{
+			"type": "tool_finished", "session_id": sessionID, "call_id": callID, "tool": name, "detail": detail, "status": status, "output": out, "arguments": argsJSON, "duration_ms": time.Since(started).Milliseconds(),
+		})
+	}
 	return out, err
 }
 

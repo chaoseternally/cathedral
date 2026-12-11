@@ -252,7 +252,11 @@ let handler daemon static_dir =
       Some (StaticServer.make { ...StaticServer.static_options static_dir; spa = true })
   fun request ->
     match terminal_ws_target request with
-    | Some terminal_id -> ServerResponse.websocket (terminal_ws daemon terminal_id)
+    | Some terminal_id ->
+      if Ffi.terminal_exists daemon terminal_id then
+        ServerResponse.websocket (terminal_ws daemon terminal_id)
+      else
+        error_response_of 404 "terminal not found"
     | None ->
       if request_is_ws request then
         ServerResponse.websocket (ws_on_socket daemon)

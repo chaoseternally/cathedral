@@ -567,6 +567,8 @@ export interface WsEvent {
     | `plugin:${string}`;
   session_id?: string;
   message_id?: string;
+  /** Hub sequence number; a jump means frames were dropped for a slow client. */
+  seq?: number;
   delta?: string;
   model?: string;
   ttft_ms?: number;
