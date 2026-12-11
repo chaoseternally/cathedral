@@ -80,6 +80,12 @@ type cathedralDaemon struct {
 	turnsMu          sync.Mutex
 	activeTurns      map[string]*activeTurn
 	activeTurnsByID  map[string]*activeTurn
+	// Side-chat (/btw) runs live apart from the session's main turn: a btw
+	// never shares the activeTurn slot, so it cannot cancel, checkpoint or
+	// settle the turn streaming beside it (and vice versa).
+	btwMu            sync.Mutex
+	btwTurns         map[string]*btwTurn
+	btwTurnsByID     map[string]*btwTurn
 	acpMu            sync.Mutex
 	acpSessions      map[string]*agyACPSession
 	acpAuthMu        sync.Mutex
@@ -2071,6 +2077,8 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 		elicitations:    map[string]*pendingElicitation{},
 		activeTurns:     map[string]*activeTurn{},
 		activeTurnsByID: map[string]*activeTurn{},
+		btwTurns:        map[string]*btwTurn{},
+		btwTurnsByID:    map[string]*btwTurn{},
 		acpSessions:     map[string]*agyACPSession{},
 		acpModelLimits:  store.loadModelContextLimits(),
 		terminals:       map[string]*ptyTerminal{},

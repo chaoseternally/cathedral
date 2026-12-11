@@ -51,6 +51,7 @@ import ComposerResourceList from './ComposerResourceList.vue';
 import ContextReferenceModal from '../components/ContextReferenceModal.vue';
 import TextAttachmentModal from '../components/TextAttachmentModal.vue';
 import SkillViewerModal from '../components/SkillViewerModal.vue';
+import { parseBtwCommand } from '../btw';
 import { useComposerContext } from './useComposerContext';
 import { shouldSubmitOnEnter, type QueuedSend } from '../composables/useSessions';
 
@@ -194,8 +195,13 @@ const canSend = computed(
       texts.value.length > 0 ||
       (hasImages.value && !visionBlocked.value)),
 );
-const canSteer = computed(() => isStreaming.value && canSend.value);
-const idleDisabled = computed(() => !canSend.value || idleSending.value);
+/** A `/btw <question>` draft: it bypasses the queue even mid-stream. */
+const btwReady = computed(() => {
+  const question = parseBtwCommand(draft.value);
+  return question !== null && question !== '';
+});
+const canSteer = computed(() => isStreaming.value && (canSend.value || btwReady.value));
+const idleDisabled = computed(() => !(canSend.value || btwReady.value) || idleSending.value);
 
 /* ---------- Workspace context targets ---------- */
 
@@ -846,6 +852,19 @@ function onAcpSelectConfig(configId: string, val: string) {
 }
 
 function submit() {
+  // `/btw <question>` is a side chat, never a queued or steered turn: it
+  // runs beside the main turn (even while streaming) and the draft clears
+  // as soon as it is accepted. A bare `/btw` keeps the draft and explains.
+  const btw = parseBtwCommand(draft.value);
+  if (btw !== null) {
+    if (btw === '') {
+      workspace.showNotice('Укажите вопрос после /btw.');
+      return;
+    }
+    workspace.updateDraft(props.sessionId, '');
+    void workspace.startBtw(props.sessionId, btw);
+    return;
+  }
   if (!canSend.value) return;
   const text = draft.value.trim();
   if (text.startsWith('/')) {
@@ -893,6 +912,13 @@ function onKeydown(event: KeyboardEvent) {
     return;
   }
   if (onMentionKey(event)) return;
+  // A `/btw` draft submits as a side chat even if the `/` palette is open
+  // (bare `/btw` included — submit() explains the missing question).
+  if (shouldSubmitOnEnter(event) && parseBtwCommand(draft.value) !== null) {
+    event.preventDefault();
+    submit();
+    return;
+  }
   if (event.key === 'Escape' && dismissMention()) {
     event.preventDefault();
     return;
@@ -1548,7 +1574,13 @@ function compact() {
                 size="sm"
                 icon-only
                 :disabled="!canSteer"
-                :title="canSteer ? 'Добавить в очередь (Enter)' : sendBlockReason || 'Нечего отправлять'"
+                :title="
+                  btwReady
+                    ? 'Побочный вопрос /btw (Enter)'
+                    : canSteer
+                      ? 'Добавить в очередь (Enter)'
+                      : sendBlockReason || 'Нечего отправлять'
+                "
                 aria-label="Добавить в очередь"
                 @click="submit"
               >
@@ -1572,7 +1604,7 @@ function compact() {
               icon-only
               :disabled="idleDisabled"
               :loading="idleSending"
-              :title="sendBlockReason || 'Отправить (Enter)'"
+              :title="btwReady ? 'Побочный вопрос /btw (Enter)' : sendBlockReason || 'Отправить (Enter)'"
               aria-label="Отправить"
               @click="submit"
             >

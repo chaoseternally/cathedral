@@ -80,6 +80,9 @@ node tests/smoke/chat-model.mjs "$HOST" "$BIN"
 echo "Verifying detached turn execution (async 202, active_turn hydration, abort survival)..."
 node tests/smoke/detached-turn.mjs "$HOST"
 
+echo "Verifying side chat /btw (202, btw_* streaming, no persistence, cancel, parallelism)..."
+node tests/smoke/btw.mjs "$HOST"
+
 echo "Verifying ACP context switching, compaction and forks..."
 node tests/smoke/acp.mjs "$BIN"
 

@@ -139,4 +139,100 @@ suite "Cathedral.Core.Router" {
     let outcome = Router.normalize_default_model query
     expect (outcome.ok, outcome.provider, outcome.model) |> to.equal (true, "opencode-go", "ds4.1")
   }
+
+  test "btw_native_model keeps a native session pair" {
+    let query : Router.BtwModelQuery = {
+      fake = false
+      session_provider = "opencode-go"
+      session_model = "ds4.1"
+      btw_provider = "openai-codex"
+      btw_model = "gpt-x"
+      chat_provider = ""
+      chat_model = ""
+      default_provider = ""
+      default_model = ""
+    }
+    let outcome = Router.btw_native_model query
+    expect (outcome.ok, outcome.provider, outcome.model) |> to.equal (true, "opencode-go", "ds4.1")
+  }
+
+  test "btw_native_model prefers btw settings over chat defaults for ACP sessions" {
+    let query : Router.BtwModelQuery = {
+      fake = false
+      session_provider = "agy-acp"
+      session_model = "composer"
+      btw_provider = "opencode-go"
+      btw_model = "ds4.1"
+      chat_provider = "openai-codex"
+      chat_model = "gpt-x"
+      default_provider = ""
+      default_model = ""
+    }
+    let outcome = Router.btw_native_model query
+    expect (outcome.ok, outcome.provider, outcome.model) |> to.equal (true, "opencode-go", "ds4.1")
+  }
+
+  test "btw_native_model skips ACP pairs down the fallback chain" {
+    let query : Router.BtwModelQuery = {
+      fake = false
+      session_provider = "codex-acp"
+      session_model = "gpt-x"
+      btw_provider = "opencode-acp"
+      btw_model = "whatever"
+      chat_provider = "agy-acp"
+      chat_model = "composer"
+      default_provider = " opencode-go "
+      default_model = " ds4.1 "
+    }
+    let outcome = Router.btw_native_model query
+    expect (outcome.ok, outcome.provider, outcome.model) |> to.equal (true, "opencode-go", "ds4.1")
+  }
+
+  test "btw_native_model refuses when only ACP pairs exist" {
+    let query : Router.BtwModelQuery = {
+      fake = false
+      session_provider = "agy-acp"
+      session_model = "composer"
+      btw_provider = ""
+      btw_model = ""
+      chat_provider = ""
+      chat_model = ""
+      default_provider = "opencode-acp"
+      default_model = "whatever"
+    }
+    let outcome = Router.btw_native_model query
+    expect (outcome.ok, outcome.message) |> to.equal (false, Router.btw_no_native_message)
+  }
+
+  test "btw_native_model refuses a native session without a model" {
+    let query : Router.BtwModelQuery = {
+      fake = false
+      session_provider = "opencode-go"
+      session_model = ""
+      btw_provider = "openai-codex"
+      btw_model = "gpt-x"
+      chat_provider = ""
+      chat_model = ""
+      default_provider = ""
+      default_model = ""
+    }
+    let outcome = Router.btw_native_model query
+    expect (outcome.ok, outcome.message) |> to.equal (false, Router.btw_no_native_message)
+  }
+
+  test "btw_native_model answers with the fake provider under fake" {
+    let query : Router.BtwModelQuery = {
+      fake = true
+      session_provider = "agy-acp"
+      session_model = ""
+      btw_provider = ""
+      btw_model = ""
+      chat_provider = ""
+      chat_model = ""
+      default_provider = ""
+      default_model = ""
+    }
+    let outcome = Router.btw_native_model query
+    expect (outcome.ok, outcome.provider, outcome.model) |> to.equal (true, "fake", "fake")
+  }
 }

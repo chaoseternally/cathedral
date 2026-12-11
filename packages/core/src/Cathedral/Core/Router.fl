@@ -2,6 +2,8 @@
 /// agent turn; no transport or database access lives here.
 module Cathedral.Core.Router exposing (..)
 
+import Cathedral.Contract as Contract
+
 /// A catalog lookup result the transport hands to the router: Go finds the
 /// model, Flick decides whether it may be used.
 type alias ModelCheck = {
@@ -104,3 +106,73 @@ let normalize_default_model query =
     ({ ok = true; provider = ""; model = ""; message = "" })
   else
     ({ ok = true; provider = provider; model = model; message = "" })
+
+/// Everything the side-chat model choice reads: the session's own pair, the
+/// dedicated `btw_*` settings, and the two default-model fallbacks.
+type alias BtwModelQuery = {
+  fake : Bool
+  session_provider : String
+  session_model : String
+  btw_provider : String
+  btw_model : String
+  chat_provider : String
+  chat_model : String
+  default_provider : String
+  default_model : String
+}
+
+type alias BtwModelChoice = {
+  ok : Bool
+  provider : String
+  model : String
+  message : String
+}
+
+/// The user-facing hint shared by every "no native model for /btw" refusal.
+btw_no_native_message : String
+let btw_no_native_message =
+  "Для /btw нужна доступная нативная модель: настройте btw_provider/btw_model или выберите нативную модель чата по умолчанию в Settings."
+
+btw_pick_native : List (String, String) -> Option (String, String)
+let rec btw_pick_native pairs =
+  match List.head pairs with
+  | None -> None
+  | Some (provider, model) ->
+    let provider = String.trim provider
+    let model = String.trim model
+    if provider != "" && model != "" && not (Contract.is_acp_provider provider) then
+      Some (provider, model)
+    else
+      btw_pick_native (List.drop 1 pairs)
+
+/// Resolves the provider/model pair a `/btw` run answers with. A native
+/// session keeps its own pair; an ACP session (or a session without a
+/// model) falls back through the dedicated `btw_*` settings to the chat
+/// defaults and finally the legacy defaults, skipping ACP pairs. The fake
+/// provider answers itself under `fake`.
+btw_native_model : BtwModelQuery -> BtwModelChoice
+let btw_native_model query =
+  let session_provider = String.trim query.session_provider
+  let session_model = String.trim query.session_model
+  if query.fake then
+    ({
+      ok = true
+      provider = "fake"
+      model = if session_model == "" then "fake" else session_model
+      message = ""
+    })
+  else if session_provider != "" && not (Contract.is_acp_provider session_provider) then
+    if session_model == "" then
+      ({ ok = false; provider = ""; model = ""; message = btw_no_native_message })
+    else
+      ({ ok = true; provider = session_provider; model = session_model; message = "" })
+  else
+    match
+      btw_pick_native [
+        (query.btw_provider, query.btw_model),
+        (query.chat_provider, query.chat_model),
+        (query.default_provider, query.default_model),
+      ]
+    with
+    | Some (provider, model) -> ({ ok = true; provider = provider; model = model; message = "" })
+    | None -> ({ ok = false; provider = ""; model = ""; message = btw_no_native_message })

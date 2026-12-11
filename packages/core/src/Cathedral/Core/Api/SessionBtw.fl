@@ -1,0 +1,419 @@
+/// POST /api/sessions/:id/btw and /btw/cancel: a side chat. The question is
+/// answered beside the main turn — possibly while it streams — without
+/// persisting anything, moving the head, or cancelling the turn. Only the
+/// read-only built-in tools (`read`, `grep`, `glob`) may run, and no tool
+/// ever waits for an approval: the allow-list is checked again at dispatch,
+/// so a provider that hallucinates a mutating call gets an error result,
+/// not an execution. Answers stream as `btw_*` WebSocket events.
+module Cathedral.Core.Api.SessionBtw exposing (handle, handle_cancel)
+
+import Crypto
+import Host
+import Schema
+import Path
+import FileSystem
+import Http.Client as HttpClient
+import Cathedral.Contract as Contract
+import Cathedral.Core.AgentContext as AgentContext
+import Cathedral.Core.AgentRun as AgentRun
+import Cathedral.Core.BuiltinTools as BuiltinTools
+import Cathedral.Core.Config as Config
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Policy as Policy
+import Cathedral.Core.Router as Router
+import Cathedral.Core.SessionTree as SessionTree
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Messages as MessageStore
+import Cathedral.Core.Storage.Sessions as SessionStore
+import Cathedral.Core.Storage.Settings as SettingsStore
+
+/// Upper bound on provider steps per /btw answer, tool rounds included.
+max_steps : Int
+let max_steps = 5
+
+/// The only tools a side chat may ever execute.
+read_only_tools : List String
+let read_only_tools = ["read", "grep", "glob"]
+
+type alias BtwRequest = { question : Option String }
+  deriving Schema
+
+btw_request_json : PureCodec Json BtwRequest
+let btw_request_json =
+  ignore_extra_fields (codec BtwRequest.schema { question = optional_field "question" String.json })
+
+/// The `202 Accepted` answer: the run streams over WS as `btw_*` events.
+type alias BtwAccepted = {
+  btw_id : String
+  session_id : String
+  status : String
+  provider : String
+  model : String
+} deriving Schema
+
+type alias BtwCancelBody = { session_id : String; cancelled : Bool }
+  deriving Schema
+
+/// Everything one detached /btw run carries; built by the request handler
+/// before the 202 answer, so history and model errors stay synchronous.
+type alias BtwEnv = {
+  daemon : Ffi.Daemon
+  session_id : String
+  btw_id : String
+  provider : String
+  model : String
+  system_prompt : String
+  tools : List Contract.PluginToolDef
+  workspace : String
+}
+
+append_text : String -> String -> String
+let append_text current next =
+  if String.trim next == "" then
+    current
+  else if String.trim current == "" then
+    next
+  else
+    "\{current}\n\{next}"
+
+truncate_output : String -> String
+let truncate_output output =
+  if String.length output > 32768 then "\{String.slice 0 32768 output}\n...[truncated]" else output
+
+/// The side question as a user message closing the transcript: the provider
+/// sees the chat exactly as the main turn would, question last.
+question_message : Ffi.SessionData -> String -> String ->{Crypto.Crypto, Host.Clock} Ffi.MessageData
+let question_message session _btw_id question = {
+  id = Ffi.new_id "msg"
+  session_id = session.id
+  parent_id = session.active_head_id
+  author = "user"
+  model = ""
+  thinking = ""
+  content = question
+  tool_calls = []
+  attachments = []
+  context = None
+  parts = []
+  created_at = Ffi.now_rfc3339 ()
+  ttft_ms = 0
+  duration_ms = 0
+  output_tokens = 0
+  status = "done"
+}
+
+/// Active branch plus the live draft of a streaming main turn (its partial
+/// text never sits on the branch, so `active_turn_message` — the Go-side
+/// live snapshot — is appended when a turn is in flight), then the question.
+build_history :
+  Ffi.Daemon ->
+  Ffi.SessionData ->
+  String ->
+  String ->{Db.Db, Crypto.Crypto, Host.Clock}
+  Result String (List Ffi.MessageData)
+let build_history daemon session btw_id question =
+  match MessageStore.session_messages session.id with
+  | Err message -> Err message
+  | Ok all ->
+    let branch = SessionTree.active_branch all session.active_head_id
+    let live =
+      match Ffi.active_turn_message daemon session.id with
+      | Some draft -> if List.any (_.id == draft.id) branch then [] else [draft]
+      | None -> []
+    Ok (List.append branch (List.append live [question_message session btw_id question]))
+
+/// Base prompt plus the brief side-question instruction: answer the sidenote
+/// briefly, do not continue the main task, read-only tools only.
+btw_system_prompt : Ffi.Daemon -> Ffi.SessionData ->{Db.Db, Db.SecretBox} String
+let btw_system_prompt daemon session =
+  let configured =
+    Config.first_non_empty [
+      SettingsStore.get_option "system_prompt",
+      SettingsStore.get_option "default_system_prompt",
+    ]
+  let workspace =
+    if String.trim session.workspace == "" then Ffi.workspace_dir daemon else session.workspace
+  let instruction =
+    "A side question (/btw) from the user about this chat. Answer briefly and to the point; do not continue the main task in the user's place. You may only inspect the workspace with the read-only tools read, grep and glob — never modify anything. "
+      ++ "Workspace root: \{workspace}"
+  AgentContext.ensure_base (AgentContext.join_layers [configured, instruction])
+
+/// The resolved tool list filtered to the read-only allow-list.
+btw_tools :
+  Ffi.Daemon ->
+  String ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  List Contract.PluginToolDef
+let btw_tools daemon session_id =
+  AgentRun.available_tools daemon session_id
+  |> List.filter (List.contains _.name read_only_tools)
+
+/// Broadcasts one `btw_tool` frame and builds the matching transcript log.
+emit_tool :
+  BtwEnv -> Ffi.LlmToolCall -> String -> Contract.ToolStatus -> String ->{} Ffi.ToolCallData
+let emit_tool env call detail status output =
+  let _ =
+    Ffi.broadcast_btw_tool
+      env.daemon
+      env.session_id
+      env.btw_id
+      call.id
+      call.name
+      detail
+      (Contract.ToolStatus.value status)
+      output
+      0
+  ({
+    call_id = call.id
+    tool = call.name
+    detail = detail
+    arguments = call.arguments
+    status = Contract.ToolStatus.value status
+    output = truncate_output output
+    duration_ms = 0
+    child = None
+  })
+
+/// Runs one allow-listed call directly against the workspace tools: no
+/// policy prompt, no approval, no tool journal, no main-feed broadcast.
+run_allowed :
+  BtwEnv ->
+  Ffi.LlmToolCall ->
+  String ->
+  List (String, String) ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  Ffi.ToolCallData
+let run_allowed env call detail args =
+  let _ =
+    Ffi.broadcast_btw_tool
+      env.daemon
+      env.session_id
+      env.btw_id
+      call.id
+      call.name
+      detail
+      "running"
+      ""
+      0
+  match BuiltinTools.run_tool env.workspace call.name args with
+  | Ok output -> emit_tool env call detail Contract.ToolOk output
+  | Err message -> emit_tool env call detail Contract.ToolError message
+
+/// Executes one provider tool call under the read-only allow-list. The
+/// allow-list is enforced here (not only in the offered specs), so a
+/// hallucinated mutating call becomes an error result, never an execution.
+execute_call :
+  BtwEnv ->
+  Ffi.LlmToolCall ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  Ffi.ToolCallData
+let execute_call env call =
+  match Http.parse_tool_args call.arguments with
+  | Err message ->
+    emit_tool env call call.arguments Contract.ToolError "invalid tool arguments JSON: \{message}"
+  | Ok flat ->
+    let args = Http.pairs flat
+    let detail = Policy.tool_detail call.name args
+    if List.contains call.name read_only_tools |> not then
+      emit_tool
+        env
+        call
+        detail
+        Contract.ToolError
+        "tool \{call.name} is not allowed in /btw (read-only tools only: read, grep, glob)"
+    else
+      run_allowed env call detail args
+
+run_calls :
+  BtwEnv ->
+  List Ffi.LlmToolCall ->
+  List Ffi.ToolCallData ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  List Ffi.ToolCallData
+let rec run_calls env calls acc =
+  match List.head calls with
+  | None -> acc
+  | Some call -> run_calls env (List.drop 1 calls) (List.append acc [execute_call env call])
+
+/// The transcript row for one finished step. The `step_` id prefix is load
+/// bearing: the provider message builder replays text + tool pairs only for
+/// in-flight step rows (mirrors AgentRun.step_message).
+step_message :
+  BtwEnv -> Ffi.LlmStepResult -> List Ffi.ToolCallData ->{Crypto.Crypto, Host.Clock} Ffi.MessageData
+let step_message env step logs = {
+  id = Ffi.new_id "step"
+  session_id = env.session_id
+  parent_id = ""
+  author = "assistant"
+  model = env.model
+  thinking = step.thinking
+  content = step.content
+  tool_calls = logs
+  attachments = []
+  context = None
+  parts = []
+  created_at = ""
+  ttft_ms = step.ttft_ms
+  duration_ms = step.duration_ms
+  output_tokens = step.output_tokens
+  status = "done"
+}
+
+finish_btw : BtwEnv -> String -> String ->{} Unit
+let finish_btw env status text =
+  let _ = Ffi.broadcast_btw_done env.daemon env.session_id env.btw_id status text
+  Ffi.end_btw env.daemon env.session_id env.btw_id
+
+finish_error : BtwEnv -> String ->{} Unit
+let finish_error env message =
+  let _ = Ffi.broadcast_btw_error env.daemon env.session_id env.btw_id message
+  Ffi.end_btw env.daemon env.session_id env.btw_id
+
+/// The bounded provider loop: at most `max_steps` steps, tool calls executed
+/// read-only between steps. Cancellation (explicit, or superseded by a new
+/// /btw) is checked at every boundary; the Go context also stops the step
+/// currently streaming.
+btw_loop :
+  BtwEnv ->
+  List Ffi.MessageData ->
+  String ->
+  Int ->{Path.Path, Db.Db, Host.Environment, Host.Clock, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
+  Unit
+let rec btw_loop env transcript text step_index =
+  if Ffi.btw_cancelled env.daemon env.btw_id then
+    finish_btw env "cancelled" text
+  else if step_index >= max_steps then
+    finish_btw env "done" text
+  else
+    let step =
+      Ffi.llm_step_btw
+        env.daemon
+        env.session_id
+        env.btw_id
+        env.provider
+        env.model
+        ""
+        env.system_prompt
+        true
+        env.tools
+        transcript
+    let text = append_text text step.content
+    if step.cancelled || Ffi.btw_cancelled env.daemon env.btw_id then
+      finish_btw env "cancelled" text
+    else if step.message != "" then
+      finish_error env step.message
+    else if List.is_empty step.tool_calls then
+      finish_btw env "done" text
+    else
+      let logs = run_calls env step.tool_calls []
+      let transcript = List.append transcript [step_message env step logs]
+      btw_loop env transcript text (step_index + 1)
+
+/// A settings value or `""` when unset; `get_option` is `Option String`.
+setting_or_empty : String ->{Db.Db, Db.SecretBox} String
+let setting_or_empty key = Option.with_default "" (SettingsStore.get_option key)
+
+/// Resolves and validates the native pair the run answers with; the pure
+/// choice (which pair, in which order) lives in Router.btw_native_model.
+resolve_model :
+  Ffi.Daemon -> Ffi.SessionData ->{Db.Db, Db.SecretBox} Result String (String, String, Bool)
+let resolve_model daemon session =
+  let choice =
+    Router.btw_native_model
+      ({
+        fake = Ffi.is_fake daemon
+        session_provider = session.provider
+        session_model = session.model
+        btw_provider = setting_or_empty "btw_provider"
+        btw_model = setting_or_empty "btw_model"
+        chat_provider = setting_or_empty "default_chat_provider"
+        chat_model = setting_or_empty "default_chat_model"
+        default_provider = setting_or_empty "default_provider"
+        default_model = setting_or_empty "default_model"
+      })
+  if choice.ok |> not then
+    Err choice.message
+  else if Ffi.is_fake daemon then
+    Ok (choice.provider, choice.model, true)
+  else
+    let info = Ffi.catalog_model_info daemon choice.provider choice.model
+    match
+      Router.validate_model {
+        provider = choice.provider
+        model = choice.model
+        found = info.found
+        context_limit = info.context_limit
+      }
+    with
+    | Err problem ->
+      Err "Нативная модель для /btw недоступна: \{problem}. \{Router.btw_no_native_message}"
+    | Ok _ -> Ok (choice.provider, choice.model, false)
+
+start_btw :
+  Ffi.Daemon ->
+  Ffi.SessionData ->
+  String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
+  Option Contract.HttpResponse
+let start_btw daemon session question =
+  match resolve_model daemon session with
+  | Err message -> Http.error_response 400 message
+  | Ok (provider, model, _fake) ->
+    let btw_id = Ffi.new_id "btw"
+    match build_history daemon session btw_id question with
+    | Err message -> Http.error_response 500 message
+    | Ok history ->
+      let env : BtwEnv = {
+        daemon = daemon
+        session_id = session.id
+        btw_id = btw_id
+        provider = provider
+        model = model
+        system_prompt = btw_system_prompt daemon session
+        tools = btw_tools daemon session.id
+        workspace = BuiltinTools.workspace_for_session daemon session.id
+      }
+      let _ = Ffi.begin_btw daemon session.id btw_id question
+      // Detached like a turn, but with no draft row to settle: the loop
+      // itself ends the registry entry on every exit path.
+      let _detached =
+        Ffi.spawn_detached_turn daemon session.id btw_id (fun _session_id _btw_id ->
+          btw_loop env history "" 0
+        )
+      Http.json_response
+        202
+        BtwAccepted.schema
+        ({
+          btw_id = btw_id
+          session_id = session.id
+          status = "streaming"
+          provider = provider
+          model = model
+        })
+
+handle :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  Option Contract.HttpResponse
+let handle daemon request session_id =
+  match request.method with
+  | "POST" ->
+    match Http.decode_codec btw_request_json request.body with
+    | None -> Http.error_response 400 "question is required"
+    | Some body ->
+      let question = Option.with_default "" body.question
+      if String.trim question == "" then
+        Http.error_response 400 "question is required"
+      else
+        match SessionStore.get_session session_id with
+        | Err _ -> Http.error_response 404 "session not found"
+        | Ok session -> start_btw daemon session question
+  | _ -> Http.method_not_allowed
+
+handle_cancel : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+let handle_cancel daemon request session_id =
+  match request.method with
+  | "POST" ->
+    Http.json_response
+      200
+      BtwCancelBody.schema
+      ({ session_id = session_id; cancelled = Ffi.cancel_btw daemon session_id })
+  | _ -> Http.method_not_allowed
