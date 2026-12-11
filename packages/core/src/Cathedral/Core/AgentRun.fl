@@ -206,7 +206,7 @@ let tool_record run status output duration_ms = {
 
 execute_tool :
   ToolRun ->
-  String ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment}
+  String ->{Path.Path, Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment}
   ToolExec
 let execute_tool run effect_name =
   match run.plugin with
@@ -287,7 +287,7 @@ let execute_hooked run =
       output
       result.duration_ms
 
-deny_hooked : ToolRun -> String ->{Db.Db} Ffi.ToolCallData
+deny_hooked : ToolRun -> String ->{Db.Db, Crypto.Crypto} Ffi.ToolCallData
 let deny_hooked run output =
   let _ =
     SessionStore.log_tool {

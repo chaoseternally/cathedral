@@ -3,7 +3,7 @@
 /// the old Go `builtInToolSpecs`/`normalizeToolArgs` exactly (including the
 /// error texts), and the workspace/broadcast/log rules mirror the old Go
 /// `executeToolRaw` wrapper: `tool_started`, the tool journal row through
-/// `Ffi.log_tool`, then `tool_finished`. Policy was already decided by the
+/// `Storage.Sessions.log_tool`, then `tool_finished`. Policy was already decided by the
 /// caller before this module runs; `shell` and the `subagent_*` tools still
 /// go through the Go `Ffi.execute_tool` dispatcher.
 module Cathedral.Core.BuiltinTools exposing (..)
@@ -20,7 +20,9 @@ import RegExp
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Fs as Fs
+import Cathedral.Core.Storage.Sessions as SessionStore
 
 /// The result of one tool execution, the same shape the Go execution
 /// primitive returned to `Api.Tools` and `AgentRun`.
@@ -37,10 +39,10 @@ let is_flick_tool tool = List.contains tool flick_tools
 /// The workspace root for a session, with the old Go `workspaceForSession`
 /// rule: the session's own workspace when it names an existing directory,
 /// otherwise the daemon workspace.
-workspace_for_session : Ffi.Daemon -> String ->{FileSystem.FileSystem, Async} String
+workspace_for_session : Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async} String
 let workspace_for_session daemon session_id =
   let hint =
-    match Ffi.get_session daemon session_id with
+    match SessionStore.get_session session_id with
     | Ok session -> String.trim session.workspace
     | Err _ -> ""
   if hint != "" && Fs.path_is_dir hint then hint else Ffi.workspace_dir daemon
@@ -809,7 +811,8 @@ type alias Call = {
 /// with the log/broadcast wrapper the Go dispatcher used to own; every
 /// other tool delegates to `Ffi.execute_tool` untouched.
 execute :
-  Call ->{Path.Path, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async} ExecResult
+  Call ->{Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async}
+  ExecResult
 let execute call =
   if is_flick_tool call.tool then
     execute_flick call
@@ -826,7 +829,8 @@ let execute call =
     ({ ok = raw.ok; output = raw.output; message = raw.message; duration_ms = raw.duration_ms })
 
 execute_flick :
-  Call ->{Path.Path, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async} ExecResult
+  Call ->{Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async}
+  ExecResult
 let execute_flick call =
   let started = Host.Clock.current_time_millis ()
   let arguments = args_json call.args
@@ -843,7 +847,16 @@ let execute_flick call =
   let duration_ms = Int.truncate (Host.Clock.current_time_millis () - started)
   match result with
   | Ok output ->
-    let _ = Ffi.log_tool call.daemon call.session_id call.tool call.effect call.detail output "ok"
+    let _ =
+      SessionStore.log_tool
+        ({
+          session_id = call.session_id
+          tool = call.tool
+          effect = call.effect
+          detail = call.detail
+          output = output
+          status = "ok"
+        })
     let _ =
       Ffi.broadcast_tool_finished
         call.daemon
@@ -858,7 +871,15 @@ let execute_flick call =
     ({ ok = true; output = output; message = ""; duration_ms = duration_ms })
   | Err message ->
     let _ =
-      Ffi.log_tool call.daemon call.session_id call.tool call.effect call.detail message "error"
+      SessionStore.log_tool
+        ({
+          session_id = call.session_id
+          tool = call.tool
+          effect = call.effect
+          detail = call.detail
+          output = message
+          status = "error"
+        })
     let _ =
       Ffi.broadcast_tool_finished
         call.daemon

@@ -13,6 +13,7 @@ module Cathedral.Core.PluginTools exposing (
 )
 
 import Codec
+import Crypto
 import Host
 import Log
 import Json
@@ -500,7 +501,7 @@ let result_record output message duration_ms = {
 /// built-in: a `tool_started`/`tool_finished` pair plus the tool journal row.
 execute :
   Ffi.Daemon ->
-  ToolRequest ->{Host.Environment, Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async}
+  ToolRequest ->{Host.Environment, Path.Path, Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
   ExecResult
 let execute daemon request =
   let def = request.def

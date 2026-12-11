@@ -102,10 +102,15 @@ type alias RoleData = {
 /// Attachment files are Flick functions over the std `FileSystem` service
 /// (`Cathedral.Core.Storage.Attachments`); there is no FFI primitive left.
 ///
-/// UUID v7 with the caller's prefix. The primitive keeps the time-ordered
-/// layout of v7 and carries the effect of drawing it.
-new_id : String ->{} String
-foreign effect new_id from "./ffi_misc.go" "ffiNewID"
+/// UUID v7 with the caller's prefix, drawn from the std `Crypto` service.
+/// The time-ordered layout of v7 is preserved; on a crypto failure it
+/// falls back to v4 and finally to a random int (never an empty id).
+new_id : String ->{Crypto.Crypto} String
+let new_id prefix =
+  try prefix ++ "_" ++ Crypto.random_uuid_v7 () with
+  | Crypto.CryptoError _ ->
+    try prefix ++ "_" ++ Crypto.random_uuid_v4 () with
+    | Crypto.CryptoError _ -> prefix ++ "_" ++ show (Crypto.random_int ())
 
 invalidate_model_cache : Daemon ->{} Unit
 foreign effect invalidate_model_cache from "./ffi_misc.go" "ffiInvalidateModelCache"
@@ -133,8 +138,6 @@ type alias GitChange = { status : String; path : String }
 /// The daemon's own workspace root, the fallback when no project is selected.
 workspace_dir : Daemon ->{} String
 foreign effect workspace_dir from "./ffi_workspace.go" "ffiWorkspaceDir"
-
-
 
 /// Project-scoped file and git views. Parsing stays in the primitive; the
 /// route, path, scope and commit-message rules live in Flick.
@@ -169,7 +172,6 @@ type alias DiffFile = {
 type alias ProjectDiffResult = { truncated : Bool; files : List DiffFile }
 
 type alias CommitResult = Contract.CommitResult
-
 
 /// Raw rows and catalog windows for the Context Inspector; the arithmetic is
 /// pure Flick (`Cathedral.Core.Context.snapshot`).

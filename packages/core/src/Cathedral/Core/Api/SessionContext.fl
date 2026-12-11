@@ -433,7 +433,7 @@ handle_plugin_compact :
   String ->
   String ->
   String ->
-  String ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  String ->{Host.Environment, Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_plugin_compact daemon session_id provider model custom =
   match Ffi.session_context_data daemon session_id with

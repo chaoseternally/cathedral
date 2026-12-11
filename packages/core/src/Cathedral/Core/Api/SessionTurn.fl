@@ -303,7 +303,7 @@ let compact_request input auto custom =
 run_compaction :
   PrepInput ->
   Bool ->
-  String ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  String ->{Host.Environment, Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Async}
   Result String Unit
 let run_compaction input auto custom =
   match compact_request input auto custom with

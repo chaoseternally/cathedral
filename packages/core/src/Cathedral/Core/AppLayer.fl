@@ -43,7 +43,7 @@ type let SubagentServices = {Host.Clock} + {-Policy.PolicyPrompt | AgentServices
 
 /// The app layer plus the host clock its timestamps need, the std `Path`
 /// service its path cleaning needs, the std `FileSystem` service its
-</// filesystem reads go through, the std `Crypto` service its PKCE
+/// filesystem reads go through, the std `Crypto` service its PKCE
 /// randomness and digests go through and the std HTTP client `web_fetch`
 /// uses.
 type AppLive : ServiceRow
@@ -108,6 +108,6 @@ live : Ffi.Store -> Ffi.Daemon -> Layer none none AppLive
 let live store daemon =
   Layer.merge
     (Layer.merge
-     (Layer.merge (Layer.merge Host.clock Path.layer) FileSystem.node)
+      (Layer.merge (Layer.merge Host.clock Path.layer) FileSystem.node)
       (Layer.merge (Layer.merge Crypto.system Host.process) FetchClient.layer))
     (layer store daemon)

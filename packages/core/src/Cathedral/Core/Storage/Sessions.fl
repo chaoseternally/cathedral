@@ -5,6 +5,7 @@
 module Cathedral.Core.Storage.Sessions exposing (..)
 
 import Codec
+import Crypto
 import Json
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -203,7 +204,6 @@ let set_acp_synced_head id head =
   |> Result.map (fun _ -> ())
 
 /// One append-only tool journal row.
-/// One append-only tool journal row.
 type alias ToolLog = {
   session_id : String
   tool : String
@@ -213,7 +213,7 @@ type alias ToolLog = {
   status : String
 }
 
-log_tool : ToolLog ->{Db.Db} Result String Unit
+log_tool : ToolLog ->{Db.Db, Crypto.Crypto} Result String Unit
 let log_tool log =
   let id = Ffi.new_id "tlog"
   Db.Db.exec

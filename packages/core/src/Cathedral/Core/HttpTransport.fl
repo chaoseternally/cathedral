@@ -242,7 +242,7 @@ let error_response_of status message =
 handler :
   Ffi.Daemon ->
   String ->{Async; PlatformError.PlatformError}
-  (ServerRequest.ServerRequest ->{Async, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Path.Path, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, Platform.HttpPlatform; HttpServerError, WebSocket.WebSocketError, PlatformError.PlatformError, HttpClient.HttpClient}
+  (ServerRequest.ServerRequest ->{Async, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Path.Path, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, HttpClient.HttpClient, Async, Platform.HttpPlatform; HttpServerError, WebSocket.WebSocketError, PlatformError.PlatformError}
     ServerResponse.ServerResponse)
 let handler daemon static_dir =
   let static_handler =

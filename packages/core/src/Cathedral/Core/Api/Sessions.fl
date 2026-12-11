@@ -301,8 +301,10 @@ let patch_session daemon request session_id =
     | Err _ -> Http.error_response 404 "session not found"
     | Ok session -> apply_patches daemon session_id patch session
 
-<remove_session :
-  Ffi.Daemon -> String ->{Db.Db, Path.Path, FileSystem.FileSystem, Host.Environment, Async} Option Contract.HttpResponse
+remove_session :
+  Ffi.Daemon ->
+  String ->{Db.Db, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
+  Option Contract.HttpResponse
 let remove_session daemon session_id =
   let _ = Ffi.cancel_subagents daemon session_id
   let _ = Ffi.cancel_turn daemon session_id true false
@@ -320,7 +322,7 @@ let remove_session daemon session_id =
     Http.json_response 200 Contract.DeletedBody.schema ({ deleted = session_id })
 
 handle_by_id :
-<  Ffi.Daemon ->
+  Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->{Db.Db, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
   Option Contract.HttpResponse

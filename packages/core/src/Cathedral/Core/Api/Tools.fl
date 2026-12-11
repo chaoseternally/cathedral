@@ -129,7 +129,7 @@ let execute call =
     else
       Http.error_with_output 403 result.message output
 
-deny : ToolCall -> String ->{Db.Db} Option Contract.HttpResponse
+deny : ToolCall -> String ->{Db.Db, Crypto.Crypto} Option Contract.HttpResponse
 let deny call reason =
   let message = "\{reason}: \{call.detail}"
   let _ =

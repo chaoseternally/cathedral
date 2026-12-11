@@ -7,6 +7,7 @@
 module Cathedral.Core.Storage.Messages exposing (..)
 
 import Codec
+import Crypto
 import Json
 import Schema
 import Cathedral.Contract as Contract
@@ -534,7 +535,7 @@ let insert_fork session messages compaction attachments =
 /// unrelated id; the returned count is the covered prefix length for the
 /// `context_compacted` broadcast. The session's cached usage is dropped in
 /// the same batch, as the Go port did.
-persist_plugin_compaction : String -> String -> String ->{Db.Db} Result String Int
+persist_plugin_compaction : String -> String -> String ->{Db.Db, Crypto.Crypto} Result String Int
 let persist_plugin_compaction session_id covered summary =
   let covered_id = String.trim covered
   if covered_id == "" then
@@ -551,7 +552,7 @@ let persist_plugin_compaction session_id covered summary =
       | None -> Err "session not found"
       | Some row -> persist_with_head session_id covered_id summary (Db.cell 0 row)
 
-persist_with_head : String -> String -> String -> String ->{Db.Db} Result String Int
+persist_with_head : String -> String -> String -> String ->{Db.Db, Crypto.Crypto} Result String Int
 let persist_with_head session_id covered summary head =
   match session_messages session_id with
   | Err message -> Err message

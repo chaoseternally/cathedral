@@ -5,6 +5,7 @@ module Cathedral.Core.PluginSessionPorts exposing (..)
 
 import Host
 import Codec
+import Crypto
 import Schema
 import FileSystem
 import Path
@@ -313,7 +314,7 @@ run_plugin_compaction :
   Ffi.Daemon ->
   String ->
   Plugins.PluginRecord ->
-  CompactRequest ->{Db.Db}
+  CompactRequest ->{Db.Db, Crypto.Crypto}
   Result String CompactResult
 let run_plugin_compaction daemon project record request =
   match
@@ -353,7 +354,7 @@ let run_plugin_compaction daemon project record request =
 
 run_compaction_with :
   Ffi.Daemon ->
-  CompactRequest ->{Host.Environment, Path.Path, Db.Db, Compactor, FileSystem.FileSystem, Async}
+  CompactRequest ->{Host.Environment, Path.Path, Db.Db, Crypto.Crypto, Compactor, FileSystem.FileSystem, Async}
   Result String CompactResult
 let run_compaction_with daemon request =
   let records = records_of daemon request.session_id
@@ -367,7 +368,7 @@ let run_compaction_with daemon request =
 
 run_compaction :
   Ffi.Daemon ->
-  CompactRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  CompactRequest ->{Host.Environment, Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Async}
   Result String CompactResult
 let run_compaction daemon request = provide (Layer.succeed Compactor (builtin_compactor daemon)) {
   run_compaction_with daemon request

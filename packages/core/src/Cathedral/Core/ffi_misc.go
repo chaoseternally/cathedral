@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"flick.app/flickrt"
 	"github.com/robfig/cron/v3"
-	"net/url"
 	"os/exec"
 	"strings"
 )
@@ -75,7 +74,6 @@ func roleValue(role roleRecord) flickrt.Value {
 	)
 }
 
-
 func cronFromValue(value flickrt.Value) cronRecord {
 	rec := flickrt.AsRecord(value)
 	return cronRecord{
@@ -89,9 +87,6 @@ func cronFromValue(value flickrt.Value) cronRecord {
 		CreatedAt: flickrt.FieldString(rec.Get("created_at")),
 	}
 }
-
-
-
 
 // ffiScheduleCron (re)schedules one stored cron row. Storage is Flick's
 // (Storage.Crons); the scheduler itself stays Go.
