@@ -821,6 +821,7 @@ func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, s
 		if !forceNew && existing.provider == provider && existing.workspaceDir == workspaceDir && existing.isAlive() {
 			reused := existing.loaded || existing.prompted
 			d.acpMu.Unlock()
+			d.bindIdleSession(existing, sessionID)
 			return existing, reused, nil
 		}
 		if existing.provider != provider || existing.workspaceDir != workspaceDir {
@@ -866,11 +867,13 @@ func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, s
 		reused := existing.loaded || existing.prompted
 		d.acpMu.Unlock()
 		s.close()
+		d.bindIdleSession(existing, sessionID)
 		return existing, reused, nil
 	}
 	d.acpSessions[sessionID] = s
 	reused := s.loaded
 	d.acpMu.Unlock()
+	d.bindIdleSession(s, sessionID)
 	d.broadcastACPControls(s, sessionID)
 	return s, reused, nil
 }
@@ -905,6 +908,7 @@ func (s *agyACPSession) cleanupNativeSession(timeout time.Duration) {
 	if s == nil || s.acpSessionID == "" || s.stdin == nil || !s.isAlive() {
 		return
 	}
+	s.markClosing()
 	reqID := s.allocID()
 	var req map[string]any
 	switch {

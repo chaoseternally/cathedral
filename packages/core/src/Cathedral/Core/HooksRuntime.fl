@@ -95,3 +95,14 @@ let run_event daemon event tool session_id payload =
       session_id = session_id
       payload = payload
     })
+
+/// Fires turn_end for synthetic ACP turns finalized in Go: their payloads
+/// were queued in the store at finalize time (Go cannot run this chain)
+/// and are drained here, at turn starts and at daemon startup.
+drain_pending_turn_end :
+  Ffi.Daemon ->{Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
+  Unit
+let drain_pending_turn_end daemon =
+  let pending = Ffi.take_pending_turn_end_hooks daemon
+  let _ = List.map_effect (run_event daemon "turn_end" "" _1.session_id _1.payload) pending
+  ()

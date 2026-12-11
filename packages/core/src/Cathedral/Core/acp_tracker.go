@@ -621,6 +621,19 @@ func (t *acpToolTracker) hasOpenWork() bool {
 	return false
 }
 
+// hasOpenTasks reports whether any provider-native subagent task is still
+// unended, regardless of its background flag. The background-settle idle
+// cap consults it: subagents are proven done by notify/poll, never by
+// wire silence, so only plain unfinished tools get the silence release.
+func (t *acpToolTracker) hasOpenTasks() bool {
+	for _, task := range t.tasks {
+		if !task.ended {
+			return true
+		}
+	}
+	return false
+}
+
 // hasBlockingOpenWork is hasOpenWork without the work that legitimately
 // outlives the turn: unfinished background shell commands do not hold the
 // prompt open, while any unended task or other unfinished tool does.

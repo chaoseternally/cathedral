@@ -210,6 +210,17 @@ foreign effect acp_launch_override from "./acp_dialect.go" "ffiAcpLaunchOverride
 acp_set_launch_override : Daemon -> String -> String -> String -> String ->{} Result String Unit
 foreign effect acp_set_launch_override from "./acp_dialect.go" "ffiSetAcpLaunchOverride"
 
+/// One queued turn_end hook payload from a synthetic ACP turn finalized in
+/// Go (which cannot run HookRuntime.execute): session_id for workspace
+/// resolution plus the JSON TurnEndPayload the hook chain consumes.
+type alias PendingHookData = {
+  session_id : String
+  payload : String
+} deriving Schema
+
+take_pending_turn_end_hooks : Daemon ->{} List PendingHookData
+foreign effect take_pending_turn_end_hooks from "./acp_stream.go" "ffiTakePendingTurnEndHooks"
+
 /// Starts a compaction on its own goroutine and returns immediately; progress
 /// arrives as `context_compact_started` / `context_compacted` /
 /// `context_compact_failed` WS events.

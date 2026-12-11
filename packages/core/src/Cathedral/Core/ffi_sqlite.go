@@ -500,6 +500,90 @@ func (s *sqliteStore) getSessionACPState(id string) (acpID, syncedHead string) {
 	return strings.TrimSpace(acpID), strings.TrimSpace(syncedHead)
 }
 
+// setACPSyncedHead records the ACP-sync watermark: the newest assistant
+// message whose content the provider's session already holds. Synthetic
+// (provider-initiated) turns finalized in Go advance the watermark here,
+// mirroring Flick's SessionStore.set_acp_synced_head for regular turns.
+func (s *sqliteStore) setACPSyncedHead(id, head string) error {
+	_, err := s.db.Exec("UPDATE sessions SET acp_synced_head_id = ? WHERE id = ?", head, id)
+	return err
+}
+
+// updateMessageParent rewrites a message's parent pointer. upsertMessage
+// deliberately keeps identity fields on conflict, so inserting a synthetic
+// turn into an existing chain (preempted by a user message that was already
+// appended under the synthetic's parent) needs this direct update.
+func (s *sqliteStore) updateMessageParent(id, parent string) error {
+	_, err := s.db.Exec("UPDATE messages SET parent_id = ? WHERE id = ?", parent, id)
+	return err
+}
+
+// pendingHook is one queued turn_end hook payload: a synthetic ACP turn is
+// finalized in Go, which cannot run Flick's HookRuntime, so the completion
+// is queued here and drained by Flick (which owns rule matching/logging).
+type pendingHook struct {
+	SessionID string
+	Payload   string
+}
+
+const pendingHooksDDL = `CREATE TABLE IF NOT EXISTS acp_pending_hooks (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	session_id TEXT NOT NULL DEFAULT '',
+	payload TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL DEFAULT ''
+)`
+
+// enqueuePendingHook stores one turn_end payload for Flick to fire. The
+// table is created lazily so no schema migration is needed for the queue.
+func (s *sqliteStore) enqueuePendingHook(sessionID, payload string) error {
+	if _, err := s.db.Exec(pendingHooksDDL); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(
+		"INSERT INTO acp_pending_hooks(session_id, payload, created_at) VALUES(?,?,?)",
+		sessionID, payload, time.Now().UTC().Format(time.RFC3339),
+	)
+	return err
+}
+
+// takePendingHooks atomically reads and deletes every queued payload in
+// insertion order, so a drain never fires the same completion twice.
+func (s *sqliteStore) takePendingHooks() ([]pendingHook, error) {
+	if _, err := s.db.Exec(pendingHooksDDL); err != nil {
+		return nil, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query("SELECT session_id, payload FROM acp_pending_hooks ORDER BY id ASC")
+	if err != nil {
+		return nil, err
+	}
+	out := []pendingHook{}
+	for rows.Next() {
+		var h pendingHook
+		if err := rows.Scan(&h.SessionID, &h.Payload); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if _, err := tx.Exec("DELETE FROM acp_pending_hooks"); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 
 func (s *sqliteStore) insertCompaction(rec compactionRecord) error {
 	_, err := s.db.Exec(

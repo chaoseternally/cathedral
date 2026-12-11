@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -317,6 +318,189 @@ func (d *cathedralDaemon) newACPContextPrefix(systemPrompt string, prior []messa
 	return strings.TrimSpace(b.String())
 }
 
+// acpSinkDeps parameterizes the shared session/update handler used by a
+// regular user turn (streamACP) and by a synthetic provider-initiated turn
+// (acp_synthetic in this file). The handler folds every frame into the
+// turn's tracker, checkpoint and live broadcasts; the two callers differ
+// only in their builders, checkpoint target and delta callbacks.
+type acpSinkDeps struct {
+	d            *cathedralDaemon
+	s            *agyACPSession
+	sessionID    string
+	provider     string
+	model        string
+	tracker      *acpToolTracker
+	checkpoint   func(bool)
+	onUsage      func(providerUsage)
+	onThinking   func(string)
+	onDelta      func(string)
+	fullThought  *strings.Builder
+	full         *strings.Builder
+	unknownSeen  map[string]bool
+	lastFrame    *atomic.Int64
+	onFrame      func(params map[string]any, updType, child string)
+	afterFrame   func(params map[string]any, updType, child string)
+}
+
+// makeACPUpdateHandler builds the session/update handler for one turn.
+// Unknown sessionUpdate kinds are dropped (never fatal), but logged once
+// per kind: that is exactly where new ACP protocol surface — and the
+// non-standard subagent signals some agents use — first appears.
+func (d *cathedralDaemon) makeACPUpdateHandler(deps acpSinkDeps) func(map[string]any) {
+	return func(params map[string]any) {
+		upd, ok := params["update"].(map[string]any)
+		if !ok {
+			return
+		}
+		s := deps.s
+		tracker := deps.tracker
+		updType, _ := upd["sessionUpdate"].(string)
+		child := tracker.trackerDialect().childSessionID(params, upd, s.acpSessionID)
+		if deps.lastFrame != nil && child == "" {
+			deps.lastFrame.Store(time.Now().UnixNano())
+		}
+		if deps.onFrame != nil {
+			deps.onFrame(params, updType, child)
+		}
+		defer func() {
+			if deps.afterFrame != nil {
+				deps.afterFrame(params, updType, child)
+			}
+		}()
+		switch updType {
+		case "agent_thought_chunk":
+			if txt := acpContentText(upd["content"]); txt != "" {
+				if child != "" {
+					tracker.appendChildThinking(child, txt)
+					deps.checkpoint(false)
+				} else {
+					deps.fullThought.WriteString(txt)
+					tracker.appendTextPart("thinking", txt)
+					deps.checkpoint(false)
+					deps.onThinking(txt)
+				}
+			}
+		case "agent_message_chunk", "":
+			if txt := acpContentText(upd["content"]); txt != "" {
+				if child != "" {
+					tracker.appendChildText(child, txt)
+					deps.checkpoint(false)
+				} else if acpChunkThinking(upd["content"]) {
+					deps.fullThought.WriteString(txt)
+					tracker.appendTextPart("thinking", txt)
+					deps.checkpoint(false)
+					deps.onThinking(txt)
+				} else if ends := tracker.trackerDialect().subagentEnds(txt); len(ends) > 0 {
+					// The agent wraps up a subagent: close its task, do not
+					// append the notify to the parent answer.
+					for _, end := range ends {
+						if task := tracker.taskBySession[end.Session]; task != nil {
+							tracker.endTask(task, end.Status)
+						}
+					}
+					deps.checkpoint(true)
+				} else if session := tracker.trackerDialect().backgroundReceiptText(txt); session != "" {
+					// Launch receipt in the parent's text stream: bind it
+					// as background work, do not append it to the answer.
+					tracker.noteBackgroundReceipt(session)
+					deps.checkpoint(true)
+				} else {
+					deps.full.WriteString(txt)
+					tracker.appendTextPart("text", txt)
+					deps.checkpoint(false)
+					deps.onDelta(txt)
+				}
+			}
+		case "tool_call", "tool_call_update":
+			// Only starts/finishes force a checkpoint; intermediate output
+			// chunks ride the throttled path instead of fsyncing per chunk.
+			deps.checkpoint(tracker.handleToolUpdate(upd, child))
+		case "usage_update":
+			if child != "" {
+				tracker.recordChildUsage(child, upd)
+			} else {
+				d.acpUsageUpdate(deps.sessionID, deps.provider, deps.model, params, deps.onUsage)
+			}
+		case "compaction_update":
+			deps.checkpoint(tracker.handleCompactionUpdate(upd, child))
+		case "compaction_summary_chunk":
+			deps.checkpoint(tracker.handleCompactionSummaryChunk(upd, child))
+		case "available_commands_update":
+			s.metaMu.Lock()
+			s.availableCommands = parseACPAvailableCommands(upd["availableCommands"])
+			s.metaMu.Unlock()
+			d.broadcastACPAvailableCommands(s, deps.sessionID)
+			d.broadcastACPControls(s, deps.sessionID)
+		case "config_option_update":
+			if b, mErr := json.Marshal(upd); mErr == nil {
+				var setup acpSessionSetup
+				if json.Unmarshal(b, &setup) == nil && len(setup.ConfigOptions) > 0 {
+					s.applySetup(setup)
+					d.broadcastACPControls(s, deps.sessionID)
+				}
+			}
+		case "current_mode_update":
+			if modeID, ok := upd["currentModeId"].(string); ok && strings.TrimSpace(modeID) != "" {
+				s.metaMu.Lock()
+				s.currentModeID = strings.TrimSpace(modeID)
+				s.metaMu.Unlock()
+				tracker.broadcastTurnEvent(map[string]any{
+					"type":       "acp_mode_updated",
+					"session_id": deps.sessionID,
+					"mode_id":    strings.TrimSpace(modeID),
+				})
+				d.broadcastACPControls(s, deps.sessionID)
+			}
+		case "session_info_update":
+			if child == "" {
+				// Legacy compaction notices ride session_info_update's
+				// _meta on some agents: fold them into the synthetic
+				// compaction tool row like a compaction_update frame.
+				if meta, ok := upd["_meta"].(map[string]any); ok {
+					if comp, ok := meta["opencode/compaction"].(map[string]any); ok {
+						messageID, _ := comp["messageId"].(string)
+						upd2 := map[string]any{
+							"compactionId": firstNonEmpty(strings.TrimSpace(messageID), "run"),
+							"status":       comp["status"],
+							"summary":      comp["summary"],
+							"error":        comp["error"],
+						}
+						if tracker.handleCompactionUpdate(upd2, "") {
+							deps.checkpoint(true)
+						}
+					}
+				}
+				if attempt, delayMs, message, cleared, ok := acpRetryInfo(upd); ok {
+					tracker.broadcastTurnEvent(map[string]any{
+						"type":       "acp_retry",
+						"session_id": deps.sessionID,
+						"attempt":    attempt,
+						"delay_ms":   delayMs,
+						"message":    message,
+						"cleared":    cleared,
+					})
+				}
+			}
+		default:
+			if updType != "" && deps.unknownSeen != nil && !deps.unknownSeen[updType] {
+				deps.unknownSeen[updType] = true
+				_, _ = fmt.Fprintf(os.Stderr, "cathedral acp: ignoring unknown sessionUpdate %q (provider=%s)\n", updType, deps.provider)
+			}
+		case "plan":
+			if entries := parseACPPlanEntries(upd["entries"]); entries != nil {
+				s.metaMu.Lock()
+				s.lastPlan = entries
+				s.metaMu.Unlock()
+				tracker.broadcastTurnEvent(map[string]any{
+					"type":       "acp_plan_updated",
+					"session_id": deps.sessionID,
+					"entries":    entries,
+				})
+			}
+		}
+	}
+}
+
 func (d *cathedralDaemon) streamACP(
 	ctx context.Context,
 	provider, sessionID, assistantID, model, thinking, systemPrompt string,
@@ -433,9 +617,11 @@ func (d *cathedralDaemon) streamACP(
 	}
 
 	activeModel := firstNonEmpty(model, s.currentModel)
-	// Flush any trailing frames buffered in s.msgCh while the session was idle
-	// between turns so they cannot leak into this turn's prompt/setup.
-	s.drainIdle()
+	// A user turn preempts any synthetic provider-initiated turn the idle
+	// handler may still be streaming (finalized as-is), and clears the
+	// post-cancel quarantine. Frames arriving after this point belong to
+	// this turn: the dispatch base handlers installed below route them here.
+	d.preemptSyntheticOnTurnStart(s)
 
 	tracker := newACPToolTracker(d, sessionID)
 	tracker.assistantID = assistantID
@@ -463,159 +649,42 @@ func (d *cathedralDaemon) streamACP(
 		d.checkpointStreaming(acpBase, fullThought.String(), full.String(), append([]messagePartRecord{}, tracker.parts...), tracker.snapshotLogs())
 	}
 	var (
-		inBackgroundHold    bool
-		parentContinuedHold bool
+		inBackgroundHold    atomic.Bool
+		parentContinuedHold atomic.Bool
+		frameNano           atomic.Int64
 	)
+	frameNano.Store(time.Now().UnixNano())
 	// Unknown sessionUpdate kinds are dropped (never fatal), but logged once
 	// per kind: that is exactly where new ACP protocol surface — and the
 	// non-standard subagent signals some agents use — first appears.
 	unknownUpdateSeen := map[string]bool{}
-	var onUpdate func(map[string]any)
-	onUpdate = func(params map[string]any) {
-		upd, ok := params["update"].(map[string]any)
-		if !ok {
-			return
-		}
-		updType, _ := upd["sessionUpdate"].(string)
-		child := tracker.trackerDialect().childSessionID(params, upd, s.acpSessionID)
-		if inBackgroundHold && child == "" && !tracker.hasOpenWork() {
-			switch updType {
-			case "agent_thought_chunk", "agent_message_chunk", "", "tool_call":
-				parentContinuedHold = true
-			}
-		}
-		switch updType {
-		case "agent_thought_chunk":
-			if txt := acpContentText(upd["content"]); txt != "" {
-				if child != "" {
-					tracker.appendChildThinking(child, txt)
-					checkpointACP(false)
-				} else {
-					fullThought.WriteString(txt)
-					tracker.appendTextPart("thinking", txt)
-					checkpointACP(false)
-					onThinking(txt)
+	onUpdate := d.makeACPUpdateHandler(acpSinkDeps{
+		d: d, s: s, sessionID: sessionID, provider: provider, model: activeModel,
+		tracker: tracker, checkpoint: checkpointACP,
+		onUsage: onUsage, onThinking: onThinking, onDelta: onDelta,
+		fullThought: &fullThought, full: &full,
+		unknownSeen: unknownUpdateSeen, lastFrame: &frameNano,
+		onFrame: func(_ map[string]any, updType, child string) {
+			if inBackgroundHold.Load() && child == "" && !tracker.hasOpenWork() {
+				switch updType {
+				case "agent_thought_chunk", "agent_message_chunk", "", "tool_call":
+					parentContinuedHold.Store(true)
 				}
 			}
-		case "agent_message_chunk", "":
-			if txt := acpContentText(upd["content"]); txt != "" {
-				if child != "" {
-					tracker.appendChildText(child, txt)
-					checkpointACP(false)
-				} else if acpChunkThinking(upd["content"]) {
-					fullThought.WriteString(txt)
-					tracker.appendTextPart("thinking", txt)
-					checkpointACP(false)
-					onThinking(txt)
-				} else if ends := tracker.trackerDialect().subagentEnds(txt); len(ends) > 0 {
-					// The agent wraps up a subagent: close its task, do not
-					// append the notify to the parent answer.
-					for _, end := range ends {
-						if task := tracker.taskBySession[end.Session]; task != nil {
-							tracker.endTask(task, end.Status)
-						}
-					}
-					checkpointACP(true)
-				} else if session := tracker.trackerDialect().backgroundReceiptText(txt); session != "" {
-					// Launch receipt in the parent's text stream: bind it
-					// as background work, do not append it to the answer.
-					tracker.noteBackgroundReceipt(session)
-					checkpointACP(true)
-				} else {
-					full.WriteString(txt)
-					tracker.appendTextPart("text", txt)
-					checkpointACP(false)
-					onDelta(txt)
-				}
+		},
+		afterFrame: func(_ map[string]any, _, _ string) {
+			if inBackgroundHold.Load() && tracker.pollIdleOutcomes() {
+				checkpointACP(true)
 			}
-		case "tool_call", "tool_call_update":
-			// Only starts/finishes force a checkpoint; intermediate output
-			// chunks ride the throttled path instead of fsyncing per chunk.
-			checkpointACP(tracker.handleToolUpdate(upd, child))
-		case "usage_update":
-			if child != "" {
-				tracker.recordChildUsage(child, upd)
-			} else {
-				d.acpUsageUpdate(sessionID, provider, activeModel, params, onUsage)
-			}
-		case "compaction_update":
-			checkpointACP(tracker.handleCompactionUpdate(upd, child))
-		case "compaction_summary_chunk":
-			checkpointACP(tracker.handleCompactionSummaryChunk(upd, child))
-		case "available_commands_update":
-			s.metaMu.Lock()
-			s.availableCommands = parseACPAvailableCommands(upd["availableCommands"])
-			s.metaMu.Unlock()
-			d.broadcastACPAvailableCommands(s, sessionID)
-			d.broadcastACPControls(s, sessionID)
-		case "config_option_update":
-			if b, mErr := json.Marshal(upd); mErr == nil {
-				var setup acpSessionSetup
-				if json.Unmarshal(b, &setup) == nil && len(setup.ConfigOptions) > 0 {
-					s.applySetup(setup)
-					d.broadcastACPControls(s, sessionID)
-				}
-			}
-		case "current_mode_update":
-			if modeID, ok := upd["currentModeId"].(string); ok && strings.TrimSpace(modeID) != "" {
-				s.metaMu.Lock()
-				s.currentModeID = strings.TrimSpace(modeID)
-				s.metaMu.Unlock()
-				tracker.broadcastTurnEvent(map[string]any{
-					"type":       "acp_mode_updated",
-					"session_id": sessionID,
-					"mode_id":    strings.TrimSpace(modeID),
-				})
-				d.broadcastACPControls(s, sessionID)
-			}
-		case "session_info_update":
-			if child == "" {
-				// Legacy compaction notices ride session_info_update's
-				// _meta on some agents: fold them into the synthetic
-				// compaction tool row like a compaction_update frame.
-				if meta, ok := upd["_meta"].(map[string]any); ok {
-					if comp, ok := meta["opencode/compaction"].(map[string]any); ok {
-						messageID, _ := comp["messageId"].(string)
-						upd2 := map[string]any{
-							"compactionId": firstNonEmpty(strings.TrimSpace(messageID), "run"),
-							"status":       comp["status"],
-							"summary":      comp["summary"],
-							"error":        comp["error"],
-						}
-						if tracker.handleCompactionUpdate(upd2, "") {
-							checkpointACP(true)
-						}
-					}
-				}
-				if attempt, delayMs, message, cleared, ok := acpRetryInfo(upd); ok {
-					tracker.broadcastTurnEvent(map[string]any{
-						"type":       "acp_retry",
-						"session_id": sessionID,
-						"attempt":    attempt,
-						"delay_ms":   delayMs,
-						"message":    message,
-						"cleared":    cleared,
-					})
-				}
-			}
-		default:
-			if updType != "" && !unknownUpdateSeen[updType] {
-				unknownUpdateSeen[updType] = true
-				_, _ = fmt.Fprintf(os.Stderr, "cathedral acp: ignoring unknown sessionUpdate %q (provider=%s)\n", updType, provider)
-			}
-		case "plan":
-			if entries := parseACPPlanEntries(upd["entries"]); entries != nil {
-				s.metaMu.Lock()
-				s.lastPlan = entries
-				s.metaMu.Unlock()
-				tracker.broadcastTurnEvent(map[string]any{
-					"type":       "acp_plan_updated",
-					"session_id": sessionID,
-					"entries":    entries,
-				})
-			}
-		}
-	}
+		},
+	})
+	// Install the turn's handlers as the dispatch base pair so frames land
+	// here between waits too, not only while a waitForResponse override is
+	// active. Restored to the idle handler on every exit path.
+	restoreBase := s.setBaseHandlers(onUpdate, func(msg agyRPCMessage) {
+		handleAgentReq(ctx, msg)
+	})
+	defer restoreBase()
 
 	// Await model change before sending session/prompt. Newer ACP agents (opencode, codex)
 	// expose model selection as a config option; legacy agents use session/set_model.
@@ -831,14 +900,8 @@ func (d *cathedralDaemon) streamACP(
 		const settle = 3 * time.Second
 		const followUpGrace = 20 * time.Second
 		const idleCap = 30 * time.Second
-		inBackgroundHold = true
+		inBackgroundHold.Store(true)
 		tracker.pollIdleOutcomes()
-		holdUpdate := func(params map[string]any) {
-			onUpdate(params)
-			if tracker.pollIdleOutcomes() {
-				checkpointACP(true)
-			}
-		}
 		holdCtx, holdCancel := context.WithTimeout(ctx, 20*time.Minute)
 		holdErr := s.awaitBackgroundSettle(
 			holdCtx,
@@ -847,8 +910,12 @@ func (d *cathedralDaemon) streamACP(
 			idleCap,
 			time.Second,
 			tracker.hasBlockingOpenWork,
+			tracker.hasOpenTasks,
 			func() bool {
-				return tracker.hadTasks() && !parentContinuedHold
+				return tracker.hadTasks() && !parentContinuedHold.Load()
+			},
+			func() time.Time {
+				return time.Unix(0, frameNano.Load())
 			},
 			func() {
 				if tracker.pollIdleOutcomes() {
@@ -859,10 +926,8 @@ func (d *cathedralDaemon) streamACP(
 				tracker.pollIdleOutcomes()
 				tracker.releaseBackground("ok", "no completion notify; released after inactivity")
 			},
-			holdUpdate,
-			handleAgentReq,
 		)
-		inBackgroundHold = false
+		inBackgroundHold.Store(false)
 		holdCancel()
 		if holdErr != nil {
 			if ctx.Err() != nil {
@@ -908,6 +973,637 @@ func (d *cathedralDaemon) streamACP(
 		ToolLogs: logs,
 		Parts:    tracker.parts,
 	}, nil
+}
+
+// --- synthetic provider-initiated turns ----------------------------------
+//
+// Between user turns a persistent ACP session can wake on its own: a
+// background subagent/shell finishes, the provider starts a continuation
+// step and streams root-session frames with no prompt open. The idle
+// handler below (installed as the dispatch fallback for stored sessions)
+// turns the first such frame into a synthetic assistant turn owned by the
+// Go daemon — a real message row streamed live, finalized after a quiet
+// window with no open work. Root frames that are pure metering (usage,
+// plan, commands) never create a turn; child-session frames project onto
+// the owning message's persisted child snapshot instead.
+
+// acpSyntheticTurn is one provider-initiated continuation turn.
+type acpSyntheticTurn struct {
+	assistantID    string
+	parentID       string
+	sessionID      string
+	provider       string
+	model          string
+	ctx            context.Context
+	cancel         context.CancelFunc
+	tracker        *acpToolTracker
+	sink           func(map[string]any)
+	checkpoint     func(bool)
+	quiet          time.Duration
+	maxDur         time.Duration
+	draft          messageRecord
+	fullThought    strings.Builder
+	full           strings.Builder
+	lastFrame      atomic.Int64
+	startedAt      time.Time
+	lastCheckpoint time.Time
+	materialized   bool
+	hadPermission  bool
+	finalized      bool
+}
+
+type acpSyntheticReason int
+
+const (
+	synthDone acpSyntheticReason = iota
+	synthCancelled
+	synthPreempt
+	synthCap
+	synthClosed
+)
+
+// acpSyntheticTrigger reports whether a root-session frame should open a
+// synthetic turn: streamed content or tool work the provider started on
+// its own. Metering frames (usage/plan/session-info/commands) never do.
+func acpSyntheticTrigger(updType string, upd map[string]any) bool {
+	switch updType {
+	case "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update":
+		return true
+	case "":
+		return acpContentText(upd["content"]) != ""
+	default:
+		return false
+	}
+}
+
+// bindIdleSession installs the between-turns handlers on a stored
+// persistent session and defaults the synthetic-turn windows.
+func (d *cathedralDaemon) bindIdleSession(s *agyACPSession, sessionID string) {
+	if d == nil || s == nil || sessionID == "" {
+		return
+	}
+	s.idleMu.Lock()
+	if s.idleUnknownSeen == nil {
+		s.idleUnknownSeen = map[string]bool{}
+	}
+	if s.idleLogSeen == nil {
+		s.idleLogSeen = map[string]bool{}
+	}
+	if s.syntheticQuiet <= 0 {
+		s.syntheticQuiet = 3 * time.Second
+	}
+	if s.syntheticMaxTurn <= 0 {
+		s.syntheticMaxTurn = 20 * time.Minute
+	}
+	s.idleMu.Unlock()
+	s.bindIdleHandlers(
+		func(params map[string]any) { d.acpIdleUpdate(s, sessionID, params) },
+		func(msg agyRPCMessage) { d.acpIdleRequest(s, sessionID, msg) },
+	)
+}
+
+// idleLogOnceLocked logs a dropped idle frame category once per session.
+// Callers hold s.idleMu.
+func (s *agyACPSession) idleLogOnceLocked(key, format string, args ...any) {
+	if s.idleLogSeen == nil {
+		s.idleLogSeen = map[string]bool{}
+	}
+	if s.idleLogSeen[key] {
+		return
+	}
+	s.idleLogSeen[key] = true
+	msg := fmt.Sprintf(format, args...)
+	_, _ = fmt.Fprintf(os.Stderr, "cathedral acp: %s\n", msg)
+}
+
+// preemptSyntheticOnTurnStart finalizes any synthetic turn the idle
+// handler is still streaming (a user prompt wins) and lifts the
+// post-cancel quarantine.
+func (d *cathedralDaemon) preemptSyntheticOnTurnStart(s *agyACPSession) {
+	if d == nil || s == nil {
+		return
+	}
+	s.idleMu.Lock()
+	defer s.idleMu.Unlock()
+	if s.synthetic != nil {
+		d.finalizeSyntheticLocked(s, s.synthetic, synthPreempt)
+	}
+	s.quarantine = false
+}
+
+// acpIdleUpdate is the dispatch fallback for frames arriving while no user
+// turn owns the session. It routes to the live synthetic turn when one is
+// open, projects child frames onto persisted snapshots, opens a synthetic
+// turn on provider-initiated root content, and otherwise applies the
+// metering-only frame kinds without creating a turn.
+func (d *cathedralDaemon) acpIdleUpdate(s *agyACPSession, sessionID string, params map[string]any) {
+	upd, ok := params["update"].(map[string]any)
+	if !ok {
+		return
+	}
+	s.idleMu.Lock()
+	defer s.idleMu.Unlock()
+	if s.isClosing() {
+		return
+	}
+	updType, _ := upd["sessionUpdate"].(string)
+	child := s.sessionDialect().childSessionID(params, upd, s.acpSessionID)
+	if s.quarantine {
+		s.idleLogOnceLocked("quarantine", "dropping %q frames after user cancel until next prompt (provider=%s)", updType, s.provider)
+		return
+	}
+	if s.synthetic != nil {
+		s.synthetic.sink(params)
+		return
+	}
+	if child != "" {
+		d.projectLateChildFrameLocked(s, sessionID, upd, updType, child)
+		return
+	}
+	if acpSyntheticTrigger(updType, upd) {
+		if st, started := d.startSyntheticLocked(s, sessionID); started {
+			st.sink(params)
+		} else {
+			s.idleLogOnceLocked("synthetic-start-failed", "provider wake frame %q dropped: synthetic turn not started (provider=%s)", updType, s.provider)
+		}
+		return
+	}
+	d.acpIdleMeteringLocked(s, sessionID, params, upd, updType)
+}
+
+// acpIdleMeteringLocked applies the frame kinds that carry no streamed
+// answer while idle: context metering, commands, controls, retry notices
+// and plans update the session/UI without opening a turn. Callers hold
+// s.idleMu.
+func (d *cathedralDaemon) acpIdleMeteringLocked(s *agyACPSession, sessionID string, params, upd map[string]any, updType string) {
+	switch updType {
+	case "usage_update":
+		d.acpUsageUpdate(sessionID, s.provider, s.currentModel, params, func(u providerUsage) {
+			_ = d.recordSessionUsage(sessionID, firstNonEmpty(s.currentModel, ""), u)
+		})
+	case "available_commands_update":
+		s.metaMu.Lock()
+		s.availableCommands = parseACPAvailableCommands(upd["availableCommands"])
+		s.metaMu.Unlock()
+		d.broadcastACPAvailableCommands(s, sessionID)
+		d.broadcastACPControls(s, sessionID)
+	case "config_option_update":
+		if b, mErr := json.Marshal(upd); mErr == nil {
+			var setup acpSessionSetup
+			if json.Unmarshal(b, &setup) == nil && len(setup.ConfigOptions) > 0 {
+				s.applySetup(setup)
+				d.broadcastACPControls(s, sessionID)
+			}
+		}
+	case "current_mode_update":
+		if modeID, ok := upd["currentModeId"].(string); ok && strings.TrimSpace(modeID) != "" {
+			s.metaMu.Lock()
+			s.currentModeID = strings.TrimSpace(modeID)
+			s.metaMu.Unlock()
+			if d.hub != nil {
+				d.hub.broadcast(map[string]any{
+					"type":       "acp_mode_updated",
+					"session_id": sessionID,
+					"mode_id":    strings.TrimSpace(modeID),
+				})
+			}
+			d.broadcastACPControls(s, sessionID)
+		}
+	case "session_info_update":
+		if attempt, delayMs, message, cleared, ok := acpRetryInfo(upd); ok && d.hub != nil {
+			d.hub.broadcast(map[string]any{
+				"type":       "acp_retry",
+				"session_id": sessionID,
+				"attempt":    attempt,
+				"delay_ms":   delayMs,
+				"message":    message,
+				"cleared":    cleared,
+			})
+		}
+	case "plan":
+		if entries := parseACPPlanEntries(upd["entries"]); entries != nil {
+			s.metaMu.Lock()
+			s.lastPlan = entries
+			s.metaMu.Unlock()
+			if d.hub != nil {
+				d.hub.broadcast(map[string]any{
+					"type":       "acp_plan_updated",
+					"session_id": sessionID,
+					"entries":    entries,
+				})
+			}
+		}
+	case "compaction_update", "compaction_summary_chunk":
+		s.idleLogOnceLocked("idle-"+updType, "dropping %q between turns (no live turn to fold it into, provider=%s)", updType, s.provider)
+	default:
+		if updType != "" {
+			if s.idleUnknownSeen == nil {
+				s.idleUnknownSeen = map[string]bool{}
+			}
+			if !s.idleUnknownSeen[updType] {
+				s.idleUnknownSeen[updType] = true
+				_, _ = fmt.Fprintf(os.Stderr, "cathedral acp: ignoring unknown sessionUpdate %q (provider=%s)\n", updType, s.provider)
+			}
+		}
+	}
+}
+
+// acpIdleRequest answers agent-to-client requests arriving between turns.
+// A permission/elicitation request is itself wake evidence: it opens the
+// synthetic turn (when none is live) so the approval has a turn context,
+// then delegates to the normal permission flow. In quarantine (after a
+// user cancel) requests are refused without prompting.
+func (d *cathedralDaemon) acpIdleRequest(s *agyACPSession, sessionID string, msg agyRPCMessage) {
+	if s.isClosing() {
+		s.replyUnsupportedAgentRequest(msg)
+		return
+	}
+	s.idleMu.Lock()
+	if s.quarantine {
+		s.idleMu.Unlock()
+		if msg.Method == "session/request_permission" {
+			_ = s.writeRPC(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result":  map[string]any{"outcome": map[string]any{"outcome": "cancelled"}},
+			})
+		} else {
+			s.replyUnsupportedAgentRequest(msg)
+		}
+		return
+	}
+	st := s.synthetic
+	if st == nil && (msg.Method == "session/request_permission" || msg.Method == "elicitation/create") {
+		if started, ok := d.startSyntheticLocked(s, sessionID); ok {
+			st = started
+		}
+	}
+	if st != nil {
+		st.hadPermission = true
+		ctx := st.ctx
+		s.idleMu.Unlock()
+		d.handleACPAgentRequest(ctx, s, sessionID, msg)
+		return
+	}
+	s.idleMu.Unlock()
+	s.replyUnsupportedAgentRequest(msg)
+}
+
+// startSyntheticLocked opens a synthetic turn for the session. Callers
+// hold s.idleMu. It fails cleanly (no row, no registration) when a user
+// turn is already active for the session — that turn owns the stream.
+func (d *cathedralDaemon) startSyntheticLocked(s *agyACPSession, sessionID string) (*acpSyntheticTurn, bool) {
+	if s.synthetic != nil {
+		return s.synthetic, true
+	}
+	if d.store == nil {
+		return nil, false
+	}
+	sess, err := d.store.getSession(sessionID)
+	if err != nil || sess == nil || !isACPProvider(sess.Provider) {
+		return nil, false
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	assistantID := newID("msg")
+	turn := &activeTurn{id: assistantID, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	d.turnsMu.Lock()
+	if d.activeTurns == nil {
+		d.activeTurns = map[string]*activeTurn{}
+	}
+	if d.activeTurnsByID == nil {
+		d.activeTurnsByID = map[string]*activeTurn{}
+	}
+	if _, active := d.activeTurns[sessionID]; active {
+		d.turnsMu.Unlock()
+		cancel()
+		return nil, false
+	}
+	d.activeTurns[sessionID] = turn
+	d.activeTurnsByID[assistantID] = turn
+	d.turnsMu.Unlock()
+
+	model := firstNonEmpty(sess.Model, s.currentModel)
+	tracker := newACPToolTracker(d, sessionID)
+	tracker.assistantID = assistantID
+	tracker.rootACPSessionID = s.acpSessionID
+	tracker.dialect = s.sessionDialect()
+
+	st := &acpSyntheticTurn{
+		assistantID: assistantID,
+		parentID:    sess.ActiveHeadID,
+		sessionID:   sessionID,
+		provider:    sess.Provider,
+		model:       model,
+		ctx:         ctx,
+		cancel:      cancel,
+		tracker:     tracker,
+		draft: messageRecord{
+			ID: assistantID, SessionID: sessionID, ParentID: sess.ActiveHeadID,
+			Author: "assistant", Model: model,
+			CreatedAt: time.Now().UTC().Format(time.RFC3339), Status: "streaming",
+		},
+		startedAt: time.Now(),
+	}
+	st.lastFrame.Store(st.startedAt.UnixNano())
+	st.quiet = s.syntheticQuiet
+	if st.quiet <= 0 {
+		st.quiet = 3 * time.Second
+	}
+	st.maxDur = s.syntheticMaxTurn
+	if st.maxDur <= 0 {
+		st.maxDur = 20 * time.Minute
+	}
+	st.checkpoint = func(force bool) { d.checkpointSyntheticLocked(s, st, force) }
+	if s.idleUnknownSeen == nil {
+		s.idleUnknownSeen = map[string]bool{}
+	}
+	st.sink = d.makeACPUpdateHandler(acpSinkDeps{
+		d: d, s: s, sessionID: sessionID, provider: sess.Provider, model: model,
+		tracker: tracker, checkpoint: st.checkpoint,
+		onUsage: func(u providerUsage) { _ = d.recordSessionUsage(sessionID, model, u) },
+		onThinking: func(delta string) {
+			if d.hub != nil {
+				d.hub.broadcast(map[string]any{"type": "thinking_delta", "session_id": sessionID, "message_id": assistantID, "delta": delta, "model": model})
+			}
+		},
+		onDelta: func(delta string) {
+			if d.hub != nil {
+				d.hub.broadcast(map[string]any{"type": "token_delta", "session_id": sessionID, "message_id": assistantID, "delta": delta, "model": model})
+			}
+		},
+		fullThought:  &st.fullThought,
+		full:         &st.full,
+		unknownSeen:  s.idleUnknownSeen,
+		lastFrame:    &st.lastFrame,
+	})
+	s.synthetic = st
+	go d.watchSynthetic(s, st)
+	return st, true
+}
+
+// checkpointSyntheticLocked publishes and (throttled) persists the
+// synthetic draft. The message row and its message_created broadcast are
+// deferred until the first real content so an empty wake leaves no trace.
+// Callers hold s.idleMu (via the sink or finalize).
+func (d *cathedralDaemon) checkpointSyntheticLocked(s *agyACPSession, st *acpSyntheticTurn, force bool) {
+	if st.finalized {
+		return
+	}
+	thought, content := st.fullThought.String(), st.full.String()
+	parts := append([]messagePartRecord{}, st.tracker.parts...)
+	logs := st.tracker.snapshotLogs()
+	d.publishStreaming(&st.draft, thought, content, parts, logs)
+	hasContent := thought != "" || content != "" || len(parts) > 0 || len(logs) > 0
+	if !hasContent && !st.hadPermission {
+		return
+	}
+	now := time.Now()
+	if !force && !st.lastCheckpoint.IsZero() && now.Sub(st.lastCheckpoint) < turnCheckpointInterval {
+		return
+	}
+	st.lastCheckpoint = now
+	rec := mergedStreamingDraft(&st.draft, thought, content, parts, logs)
+	if !st.materialized {
+		st.materialized = true
+		_ = d.store.upsertMessage(st.draft)
+		if d.hub != nil {
+			d.hub.broadcast(map[string]any{"type": "message_created", "session_id": st.sessionID, "message": rec})
+		}
+	}
+	_ = d.store.upsertMessage(rec)
+}
+
+// watchSynthetic finalizes a synthetic turn on user cancel (ctx), process
+// death, the quiet window (no root frames and no open blocking work), or
+// the hard duration cap. Finalization itself is serialized by s.idleMu.
+func (d *cathedralDaemon) watchSynthetic(s *agyACPSession, st *acpSyntheticTurn) {
+	quiet := st.quiet
+	maxDur := st.maxDur
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-st.ctx.Done():
+			s.idleMu.Lock()
+			if !st.finalized {
+				d.finalizeSyntheticLocked(s, st, synthCancelled)
+			}
+			s.idleMu.Unlock()
+			return
+		case <-s.doneCh:
+			s.idleMu.Lock()
+			if !st.finalized {
+				d.finalizeSyntheticLocked(s, st, synthClosed)
+			}
+			s.idleMu.Unlock()
+			return
+		case now := <-ticker.C:
+			s.idleMu.Lock()
+			if st.finalized {
+				s.idleMu.Unlock()
+				return
+			}
+			last := time.Unix(0, st.lastFrame.Load())
+			switch {
+			case now.Sub(st.startedAt) >= maxDur:
+				d.finalizeSyntheticLocked(s, st, synthCap)
+			case now.Sub(last) >= quiet && !st.tracker.hasBlockingOpenWork():
+				d.finalizeSyntheticLocked(s, st, synthDone)
+			}
+			done := st.finalized
+			s.idleMu.Unlock()
+			if done {
+				return
+			}
+		}
+	}
+}
+
+// finalizeSyntheticLocked settles a synthetic turn exactly once: persists
+// the final message, advances the branch head (reparenting a user message
+// that won the preempt race), moves the ACP watermark, broadcasts
+// turn_done and queues the turn_end hook for Flick to fire. Callers hold
+// s.idleMu.
+func (d *cathedralDaemon) finalizeSyntheticLocked(s *agyACPSession, st *acpSyntheticTurn, reason acpSyntheticReason) {
+	if st.finalized || s.synthetic != st {
+		return
+	}
+	st.finalized = true
+	cancelled := reason == synthCancelled || reason == synthClosed
+	logs := st.tracker.finishAll(cancelled)
+	content := st.full.String()
+	thinking := st.fullThought.String()
+	hasContent := content != "" || thinking != "" || len(st.tracker.parts) > 0 || len(logs) > 0 || st.hadPermission
+	if !st.materialized && !hasContent {
+		s.synthetic = nil
+		if cancelled {
+			s.quarantine = true
+		}
+		d.endTurnByID(st.sessionID, st.assistantID)
+		return
+	}
+	if cancelled {
+		d.turnsMu.Lock()
+		steered := false
+		if turn := d.activeTurnsByID[st.assistantID]; turn != nil {
+			steered = turn.steered
+		}
+		d.turnsMu.Unlock()
+		if !steered {
+			if strings.TrimSpace(content) == "" {
+				content = "[остановлено пользователем]"
+			} else {
+				content += "\n\n[остановлено]"
+			}
+		}
+	}
+	if reason == synthCap && strings.TrimSpace(content) != "" {
+		content += "\n\n[синтетический ход прерван по таймауту]"
+	}
+	final := st.draft
+	final.Content = content
+	final.Thinking = thinking
+	final.Parts = append([]messagePartRecord{}, st.tracker.parts...)
+	final.ToolCalls = logs
+	final.DurationMs = int(time.Since(st.startedAt).Milliseconds())
+	if cancelled {
+		final.Status = "cancelled"
+	} else {
+		final.Status = "done"
+	}
+	_ = d.store.upsertMessage(final)
+
+	advanced := false
+	if moved, err := d.store.advanceSessionHead(st.sessionID, st.parentID, st.assistantID); err == nil && moved {
+		advanced = true
+	} else if sess, serr := d.store.getSession(st.sessionID); serr == nil && sess != nil {
+		// A user message won the race and already hangs under our parent:
+		// splice the synthetic turn into the chain above it.
+		if headMsg, ok, gerr := d.store.getMessage(sess.ActiveHeadID); gerr == nil && ok && headMsg.ParentID == st.parentID {
+			if uerr := d.store.updateMessageParent(headMsg.ID, st.assistantID); uerr == nil {
+				advanced = true
+			}
+		}
+	}
+	if advanced {
+		_ = d.store.setACPSyncedHead(st.sessionID, st.assistantID)
+	}
+	if d.hub != nil {
+		d.hub.broadcast(map[string]any{"type": "turn_done", "session_id": st.sessionID, "cancelled": cancelled, "message": final})
+	}
+	if payload, err := json.Marshal(map[string]any{
+		"session_id":       st.sessionID,
+		"workspace":        d.workspaceForSession(st.sessionID),
+		"provider":         st.provider,
+		"model":            st.model,
+		"cancelled":        cancelled,
+		"assistant_content": content,
+		"tool_calls_count": len(logs),
+	}); err == nil {
+		_ = d.store.enqueuePendingHook(st.sessionID, string(payload))
+	}
+	s.synthetic = nil
+	if cancelled && reason == synthCancelled {
+		s.quarantine = true
+	}
+	d.endTurnByID(st.sessionID, st.assistantID)
+}
+
+// projectLateChildFrameLocked folds a child-session frame that arrived
+// between turns into the owning message's persisted child snapshot (the
+// t3code carryover model). Unbindable frames drop with a once-per-child
+// log. Callers hold s.idleMu.
+func (d *cathedralDaemon) projectLateChildFrameLocked(s *agyACPSession, sessionID string, upd map[string]any, updType, child string) {
+	msgs, err := d.store.listMessages(sessionID)
+	if err != nil {
+		s.idleLogOnceLocked("child:"+child, "dropping late child frames for %s: cannot load messages (provider=%s)", child, s.provider)
+		return
+	}
+	for i := len(msgs) - 1; i >= 0 && i >= len(msgs)-25; i-- {
+		m := msgs[i]
+		if m.Author != "assistant" {
+			continue
+		}
+		for pi := range m.Parts {
+			for ti := range m.Parts[pi].ToolCalls {
+				snap := m.Parts[pi].ToolCalls[ti].Child
+				if snap == nil || snap.ID != child {
+					continue
+				}
+				switch updType {
+				case "agent_thought_chunk":
+					snap.Thinking += acpContentText(upd["content"])
+				case "agent_message_chunk", "":
+					snap.Text += acpContentText(upd["content"])
+				case "tool_call", "tool_call_update":
+					callID, _ := upd["toolCallId"].(string)
+					title, _ := upd["title"].(string)
+					status, _ := normalizeACPToolStatus(firstString(upd["status"]))
+					found := false
+					for gi := range snap.Tools {
+						if snap.Tools[gi].CallID == callID {
+							if title != "" {
+								snap.Tools[gi].Title = title
+							}
+							terminal := status == "ok" || status == "error"
+							if terminal && snap.Tools[gi].Status != status {
+								snap.Events = append(snap.Events, acpChildEvent{Kind: acpChildEventKind(status), Title: firstNonEmpty(title, snap.Tools[gi].Title), Status: status, At: time.Now().UTC().Format(time.RFC3339)})
+							}
+							snap.Tools[gi].Status = status
+							found = true
+						}
+					}
+					if !found && callID != "" {
+						snap.Tools = append(snap.Tools, acpChildToolSnapshot{CallID: callID, Title: firstNonEmpty(title, "tool"), Status: status})
+					}
+				case "usage_update":
+					used, size := acpUsageNumbers(upd)
+					if used > 0 {
+						snap.UsedTokens = used
+					}
+					if size > 0 {
+						snap.ContextSize = size
+					}
+				default:
+					s.idleLogOnceLocked("child-kind:"+child+":"+updType, "dropping late child frame kind %q for %s (provider=%s)", updType, child, s.provider)
+					return
+				}
+				m.Parts[pi].ToolCalls[ti].Child = snap
+				_ = d.store.upsertMessage(m)
+				if d.hub != nil {
+					d.hub.broadcast(map[string]any{"type": "acp_child_updated", "session_id": sessionID, "child": *snap})
+				}
+				return
+			}
+		}
+	}
+	s.idleLogOnceLocked("child:"+child, "dropping late child frames for unbound child %s (provider=%s)", child, s.provider)
+}
+
+func firstString(v any) string {
+	str, _ := v.(string)
+	return str
+}
+
+// ffiTakePendingTurnEndHooks atomically drains the synthetic-turn hook
+// queue (see enqueuePendingHook) for Flick's HookRuntime to fire.
+func ffiTakePendingTurnEndHooks(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	if d == nil || d.store == nil {
+		return []flickrt.Value{}
+	}
+	hooks, err := d.store.takePendingHooks()
+	if err != nil {
+		return []flickrt.Value{}
+	}
+	out := make([]flickrt.Value, 0, len(hooks))
+	for _, h := range hooks {
+		out = append(out, flatRecord(
+			[]string{"session_id", "payload"},
+			[]flickrt.Value{h.SessionID, h.Payload},
+		))
+	}
+	return out
 }
 
 // ffiLLMStepWithTools is the resolved-tool variant: Flick already merged

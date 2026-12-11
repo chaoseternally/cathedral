@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -156,68 +157,58 @@ func TestTrackerTaskTitleBindsBeforeRawInput(t *testing.T) {
 }
 
 func TestAwaitBackgroundSettleWaitsFollowUpGraceAfterTaskEnds(t *testing.T) {
-	s := &agyACPSession{
-		provider: "opencode",
-		msgCh:    make(chan agyRPCMessage, 4),
-	}
-	pending := true
-	followUpPending := true
-	var got []string
+	s := &agyACPSession{provider: "opencode"}
+	var pending atomic.Bool
+	pending.Store(true)
+	var followUpPending atomic.Bool
+	followUpPending.Store(true)
+	var frameNano atomic.Int64
+	frameNano.Store(time.Now().UnixNano())
+	started := time.Now()
 
 	go func() {
 		time.Sleep(25 * time.Millisecond)
 		// Task ends first: pending becomes false, followUpPending stays true.
-		s.msgCh <- agyRPCMessage{
-			Method: "session/update",
-			Params: map[string]any{"kind": "task_done"},
-		}
+		frameNano.Store(time.Now().UnixNano())
+		pending.Store(false)
 		// Parent answer arrives after normal settle (40ms) but before followUpGrace (250ms).
 		time.Sleep(80 * time.Millisecond)
-		s.msgCh <- agyRPCMessage{
-			Method: "session/update",
-			Params: map[string]any{"kind": "parent_answer"},
-		}
+		frameNano.Store(time.Now().UnixNano())
+		followUpPending.Store(false)
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	err := s.awaitBackgroundSettle(
 		ctx,
 		40*time.Millisecond,
 		250*time.Millisecond,
 		time.Second,
-		0,
-		func() bool { return pending },
-		func() bool { return followUpPending },
+		10*time.Millisecond,
+		pending.Load,
 		nil,
+		followUpPending.Load,
+		func() time.Time { return time.Unix(0, frameNano.Load()) },
 		nil,
-		func(params map[string]any) {
-			kind, _ := params["kind"].(string)
-			got = append(got, kind)
-			if kind == "task_done" {
-				pending = false
-			}
-			if kind == "parent_answer" {
-				followUpPending = false
-			}
-		},
 		nil,
 	)
 	if err != nil {
 		t.Fatalf("awaitBackgroundSettle failed: %v", err)
 	}
-	if len(got) != 2 || got[0] != "task_done" || got[1] != "parent_answer" {
-		t.Fatalf("expected both task_done and parent_answer, got %v", got)
+	if pending.Load() || followUpPending.Load() {
+		t.Fatal("expected both task_done and parent_answer transitions to be observed")
+	}
+	if elapsed := time.Since(started); elapsed < 130*time.Millisecond {
+		t.Fatalf("settle returned after %v, before the parent answer landed", elapsed)
 	}
 }
 
 func TestAwaitBackgroundSettlePollsDuringSilence(t *testing.T) {
-	s := &agyACPSession{
-		provider: "opencode",
-		msgCh:    make(chan agyRPCMessage),
-	}
-	pending := true
-	polls := 0
+	s := &agyACPSession{provider: "opencode"}
+	var pending atomic.Bool
+	pending.Store(true)
+	var polls atomic.Int32
+	frameNano := time.Now().UnixNano()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
@@ -227,24 +218,68 @@ func TestAwaitBackgroundSettlePollsDuringSilence(t *testing.T) {
 		0,
 		500*time.Millisecond,
 		20*time.Millisecond,
-		func() bool { return pending },
+		pending.Load,
 		nil,
+		nil,
+		func() time.Time { return time.Unix(0, frameNano) },
 		func() {
-			polls++
-			if polls >= 2 {
-				pending = false
+			if polls.Add(1) >= 2 {
+				pending.Store(false)
 			}
 		},
 		func() {
 			t.Fatal("onIdle must not fire when onPoll clears pending")
 		},
-		nil,
-		nil,
 	)
 	if err != nil {
 		t.Fatalf("awaitBackgroundSettle failed: %v", err)
 	}
-	if polls < 2 {
-		t.Fatalf("expected at least 2 poll ticks, got %d", polls)
+	if polls.Load() < 2 {
+		t.Fatalf("expected at least 2 poll ticks, got %d", polls.Load())
+	}
+}
+
+// A still-running subagent task is never released by wire silence: the
+// 30s-style idle cap applies to plain unfinished tools only, while tasks
+// are proven done by notify/poll (or the caller's hard deadline).
+func TestAwaitBackgroundSettleTasksExemptFromIdleCap(t *testing.T) {
+	s := &agyACPSession{provider: "opencode"}
+	var pending atomic.Bool
+	pending.Store(true)
+	var tasksPending atomic.Bool
+	tasksPending.Store(true)
+	var idleFired atomic.Bool
+	frameNano := time.Now().UnixNano() // never advances: total wire silence
+	started := time.Now()
+
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		pending.Store(false)
+		tasksPending.Store(false)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := s.awaitBackgroundSettle(
+		ctx,
+		20*time.Millisecond,
+		0,
+		50*time.Millisecond,
+		10*time.Millisecond,
+		pending.Load,
+		tasksPending.Load,
+		nil,
+		func() time.Time { return time.Unix(0, frameNano) },
+		nil,
+		func() { idleFired.Store(true) },
+	)
+	if err != nil {
+		t.Fatalf("awaitBackgroundSettle failed: %v", err)
+	}
+	if idleFired.Load() {
+		t.Fatal("idle cap must not release while a subagent task is open")
+	}
+	if elapsed := time.Since(started); elapsed < 150*time.Millisecond {
+		t.Fatalf("settle returned after %v despite silent open task", elapsed)
 	}
 }

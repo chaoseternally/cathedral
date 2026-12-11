@@ -862,6 +862,7 @@ let insert_and_run input =
           input.env.session.id
           (SessionTree.active_branch all stored.id)
       let assistant_id = Ffi.new_id "msg"
+      let _ = HookRuntime.drain_pending_turn_end input.env.daemon
       let _ = Ffi.begin_turn input.env.daemon input.env.session.id assistant_id
       let _ = start_draft input.env assistant_id stored
       let _ = Ffi.schedule_subagent_delivery input.env.daemon input.env.session.id

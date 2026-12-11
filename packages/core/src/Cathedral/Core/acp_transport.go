@@ -168,6 +168,37 @@ type agyACPSession struct {
 	// setupRaw is the verbatim session/new|load result, retained so a
 	// catalog probe can parse models without a second handshake.
 	setupRaw json.RawMessage
+
+	// Dispatcher state (see ensureDispatch): one permanent loop owns msgCh
+	// for the session's whole life, routing responses to waiters and
+	// session/update frames to the effective handler (wait override, then
+	// the active turn's base handler, then the idle/synthetic handler).
+	// This replaces the old per-turn consumers plus drainIdle, which
+	// silently discarded frames that arrived between turns.
+	dispMu       sync.Mutex
+	dispStarted  bool
+	dispDone     chan struct{}
+	respWaiters  map[int]chan agyRPCMessage
+	pendingResp  map[int]agyRPCMessage
+	overrideSet  bool
+	overrideUpd  func(map[string]any)
+	overrideReq  func(agyRPCMessage)
+	baseUpd      func(map[string]any)
+	baseReq      func(agyRPCMessage)
+	idleUpd      func(map[string]any)
+	idleReq      func(agyRPCMessage)
+	closingFlag  bool
+
+	// Idle/synthetic-turn state, owned by the daemon's idle handler (see
+	// acp_stream.go). idleMu serializes synthetic creation, frame
+	// processing while idle, quarantine transitions and finalization.
+	idleMu            sync.Mutex
+	synthetic         *acpSyntheticTurn
+	quarantine        bool
+	idleUnknownSeen   map[string]bool
+	idleLogSeen       map[string]bool
+	syntheticQuiet    time.Duration
+	syntheticMaxTurn  time.Duration
 }
 
 // acpAvailableCommand is one slash command an ACP agent advertised via
@@ -338,6 +369,10 @@ func (s *agyACPSession) close() {
 	if s == nil {
 		return
 	}
+	// Between-turns synthetic turns must not spawn (or keep streaming into
+	// the UI) while the session is being torn down; a live synthetic is
+	// finalized by its watcher when doneCh closes with the process.
+	s.markClosing()
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -401,6 +436,7 @@ func (s *agyACPSession) deleteNativeSession() {
 	if !s.canDeleteNativeSession() {
 		return
 	}
+	s.markClosing()
 	reqID := s.allocID()
 	if err := s.writeRPC(acpDeleteNativeRequest(s.acpSessionID, reqID)); err != nil {
 		return
@@ -410,39 +446,228 @@ func (s *agyACPSession) deleteNativeSession() {
 	_, _ = s.waitForResponse(ctx, reqID, nil, nil)
 }
 
+// --- permanent dispatch loop ---------------------------------------------
+//
+// ensureDispatch starts the single consumer of s.msgCh for the session's
+// whole life (lazily, on first wait or idle-handler binding). The loop
+// routes RPC responses to registered waiters (buffering early responses
+// that arrive before their waiter registers) and notifications/requests
+// to the effective handler: the wait override while a waitForResponse is
+// in flight, else the active turn's base handler, else the idle handler
+// (synthetic-turn creation and between-turn metering). Handler swaps are
+// serialized by dispMu; handlers run on the dispatch goroutine, exactly as
+// they ran on the old per-turn wait loops.
+
+func (s *agyACPSession) ensureDispatch() {
+	s.dispMu.Lock()
+	if s.dispStarted {
+		s.dispMu.Unlock()
+		return
+	}
+	s.dispStarted = true
+	s.dispDone = make(chan struct{})
+	s.respWaiters = map[int]chan agyRPCMessage{}
+	s.pendingResp = map[int]agyRPCMessage{}
+	s.dispMu.Unlock()
+	go s.dispatchLoop()
+}
+
+func acpResponseID(id any) (int, bool) {
+	switch v := id.(type) {
+	case float64:
+		return int(v), true
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return int(n), true
+		}
+	}
+	return 0, false
+}
+
+func (s *agyACPSession) dispatchLoop() {
+	defer close(s.dispDone)
+	defer func() {
+		// Process death closes msgCh: fail every waiter so no caller can
+		// block on a response that will never arrive.
+		s.dispMu.Lock()
+		waiters := s.respWaiters
+		s.respWaiters = map[int]chan agyRPCMessage{}
+		s.dispMu.Unlock()
+		for _, ch := range waiters {
+			close(ch)
+		}
+	}()
+	for msg := range s.msgCh {
+		s.routeDispatched(msg)
+	}
+}
+
+func (s *agyACPSession) routeDispatched(msg agyRPCMessage) {
+	// Agent-to-client request: always reply so the agent never hangs
+	// waiting for a response.
+	if msg.ID != nil && msg.Method != "" {
+		if req := s.effectiveReqHandler(); req != nil {
+			req(msg)
+		} else {
+			s.replyUnsupportedAgentRequest(msg)
+		}
+		return
+	}
+	if msg.ID != nil {
+		if id, ok := acpResponseID(msg.ID); ok {
+			s.dispMu.Lock()
+			if ch, waiting := s.respWaiters[id]; waiting {
+				select {
+				case ch <- msg:
+				default:
+					// Buffer is 1 and one response exists per id; a full
+					// buffer means a duplicate response — drop it.
+				}
+			} else {
+				if len(s.pendingResp) >= 128 {
+					// A response nobody waits for (timed-out drain) must
+					// not accumulate without bound for the session's life.
+					s.pendingResp = map[int]agyRPCMessage{}
+				}
+				s.pendingResp[id] = msg
+			}
+			s.dispMu.Unlock()
+		}
+		return
+	}
+	if msg.Method == "session/update" {
+		if upd := s.effectiveUpdHandler(); upd != nil {
+			upd(msg.Params)
+		}
+	}
+}
+
+func (s *agyACPSession) effectiveUpdHandler() func(map[string]any) {
+	s.dispMu.Lock()
+	defer s.dispMu.Unlock()
+	if s.overrideSet {
+		return s.overrideUpd
+	}
+	if s.baseUpd != nil {
+		return s.baseUpd
+	}
+	return s.idleUpd
+}
+
+func (s *agyACPSession) effectiveReqHandler() func(agyRPCMessage) {
+	s.dispMu.Lock()
+	defer s.dispMu.Unlock()
+	if s.overrideSet {
+		return s.overrideReq
+	}
+	if s.baseReq != nil {
+		return s.baseReq
+	}
+	return s.idleReq
+}
+
+// setOverride installs the handlers for one waitForResponse/drainUpdates
+// duration and returns the restore closure. A nil handler is meaningful:
+// updates drop and agent requests get the unsupported reply, preserving
+// the pre-dispatcher wait semantics exactly.
+func (s *agyACPSession) setOverride(upd func(map[string]any), req func(agyRPCMessage)) func() {
+	s.dispMu.Lock()
+	prevSet, prevUpd, prevReq := s.overrideSet, s.overrideUpd, s.overrideReq
+	s.overrideSet, s.overrideUpd, s.overrideReq = true, upd, req
+	s.dispMu.Unlock()
+	return func() {
+		s.dispMu.Lock()
+		s.overrideSet, s.overrideUpd, s.overrideReq = prevSet, prevUpd, prevReq
+		s.dispMu.Unlock()
+	}
+}
+
+// setBaseHandlers installs the active turn's handlers (used between waits)
+// and returns the restore closure that reinstates the previous base pair.
+func (s *agyACPSession) setBaseHandlers(upd func(map[string]any), req func(agyRPCMessage)) func() {
+	s.dispMu.Lock()
+	prevUpd, prevReq := s.baseUpd, s.baseReq
+	s.baseUpd, s.baseReq = upd, req
+	s.dispMu.Unlock()
+	return func() {
+		s.dispMu.Lock()
+		s.baseUpd, s.baseReq = prevUpd, prevReq
+		s.dispMu.Unlock()
+	}
+}
+
+// bindIdleHandlers registers the between-turns handlers for a persistent
+// session and starts the dispatch loop. Called by getOrCreateACPSession
+// for stored sessions only; ephemeral sessions keep the drop default.
+func (s *agyACPSession) bindIdleHandlers(upd func(map[string]any), req func(agyRPCMessage)) {
+	s.ensureDispatch()
+	s.dispMu.Lock()
+	s.idleUpd, s.idleReq = upd, req
+	s.dispMu.Unlock()
+}
+
+func (s *agyACPSession) markClosing() {
+	s.dispMu.Lock()
+	s.closingFlag = true
+	s.dispMu.Unlock()
+}
+
+func (s *agyACPSession) isClosing() bool {
+	s.dispMu.Lock()
+	defer s.dispMu.Unlock()
+	return s.closingFlag
+}
+
 func (s *agyACPSession) waitForResponse(
 	ctx context.Context,
 	reqID int,
 	onUpdate func(map[string]any),
 	onAgentReq func(context.Context, agyRPCMessage),
 ) (map[string]any, error) {
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case msg, ok := <-s.msgCh:
-			if !ok {
-				return nil, s.formatError(firstNonEmpty(s.provider, "acp")+" exited unexpectedly", nil)
-			}
-			// Agent-to-client request: always reply so agy never hangs waiting for a response.
-			if msg.ID != nil && msg.Method != "" {
-				if onAgentReq != nil {
-					onAgentReq(ctx, msg)
-				} else {
-					s.replyUnsupportedAgentRequest(msg)
-				}
-				continue
-			}
-			if msg.ID != nil && rpcIDMatches(msg.ID, reqID) {
-				if msg.Error != nil {
-					return nil, s.formatError("", msg.Error)
-				}
-				return msg.Result, nil
-			}
-			if msg.Method == "session/update" && onUpdate != nil {
-				onUpdate(msg.Params)
-			}
+	s.ensureDispatch()
+	var reqHandler func(agyRPCMessage)
+	if onAgentReq != nil {
+		reqHandler = func(msg agyRPCMessage) { onAgentReq(ctx, msg) }
+	}
+	restore := s.setOverride(onUpdate, reqHandler)
+	defer restore()
+
+	if reqID < 0 {
+		// Collect-only wait (legacy drainUpdates shape): block until ctx ends.
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	ch := make(chan agyRPCMessage, 1)
+	s.dispMu.Lock()
+	if pend, ok := s.pendingResp[reqID]; ok {
+		delete(s.pendingResp, reqID)
+		ch <- pend
+	} else {
+		s.respWaiters[reqID] = ch
+	}
+	s.dispMu.Unlock()
+	defer func() {
+		s.dispMu.Lock()
+		if cur, ok := s.respWaiters[reqID]; ok && cur == ch {
+			delete(s.respWaiters, reqID)
 		}
+		s.dispMu.Unlock()
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case msg, ok := <-ch:
+		if !ok {
+			return nil, s.formatError(firstNonEmpty(s.provider, "acp")+" exited unexpectedly", nil)
+		}
+		if msg.Error != nil {
+			return nil, s.formatError("", msg.Error)
+		}
+		return msg.Result, nil
 	}
 }
 func extractACPUsage(m map[string]any) (providerUsage, int, bool) {
@@ -874,63 +1099,32 @@ func (d *cathedralDaemon) acpUsageUpdate(cathedralSessionID, provider, model str
 	return size
 }
 
-// drainUpdates reads trailing session/update frames for up to timeout. Some
-// ACP agents (agy acp) emit usage_update just after the RPC reply, so the
-// caller waits briefly to learn the window before the first turn.
+// drainUpdates routes trailing session/update frames to onUpdate for up to
+// timeout. Some ACP agents (agy acp) emit usage_update just after the RPC
+// reply, so the caller waits briefly to learn the window before the first
+// turn. With the permanent dispatch loop this is a timed handler override;
+// frames are never discarded unread between turns (see acpIdleUpdate).
 func (s *agyACPSession) drainUpdates(timeout time.Duration, onUpdate func(map[string]any)) {
 	if s == nil || onUpdate == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	_, _ = s.waitForResponse(ctx, -1, onUpdate, nil)
+	s.ensureDispatch()
+	restore := s.setOverride(onUpdate, nil)
+	defer restore()
+	<-time.After(timeout)
 }
 
-// drainIdle flushes stale frames that arrived in s.msgCh between turns so they
-// cannot corrupt the next turn's set_model/session/prompt response. Available
-// commands are preserved; stray idle requests are answered safely so the agent
-// cannot deadlock waiting for a reply.
-func (s *agyACPSession) drainIdle() {
-	if s == nil {
-		return
-	}
-	for {
-		select {
-		case msg, ok := <-s.msgCh:
-			if !ok {
-				return
-			}
-			if msg.Method == "session/update" {
-				if upd, ok := msg.Params["update"].(map[string]any); ok {
-					if updType, _ := upd["sessionUpdate"].(string); updType == "available_commands_update" {
-						s.availableCommands = parseACPAvailableCommands(upd["availableCommands"])
-					}
-				}
-				continue
-			}
-			if msg.Method != "" && msg.ID != nil {
-				if msg.Method == "session/request_permission" {
-					_ = s.writeRPC(map[string]any{
-						"jsonrpc": "2.0",
-						"id":      msg.ID,
-						"result":  map[string]any{"outcome": map[string]any{"outcome": "cancelled"}},
-					})
-				} else {
-					s.replyUnsupportedAgentRequest(msg)
-				}
-			}
-		default:
-			return
-		}
-	}
-}
-
-// awaitBackgroundSettle keeps consuming session/update frames after the prompt
-// response while provider-native subagents still run. It ends when pending
-// reports nothing open and the connection has been quiet for settle (or
-// followUpGrace when a background subagent just finished and the parent has
-// not yet started its follow-up answer), when nothing arrives for idleCap, or
-// when ctx ends.
+// awaitBackgroundSettle waits after the prompt response while
+// provider-native subagents still run. Session frames are consumed by the
+// dispatch loop into the active turn's handler (the caller installs it as
+// the base handler); this loop only polls the open-work predicates and the
+// last-frame clock. It ends when pending reports nothing open and the wire
+// has been quiet for settle (or followUpGrace when a background subagent
+// just finished and the parent has not yet started its follow-up answer),
+// when plain tool work (never tasks) has been silent for idleCap, or when
+// ctx ends. Subagents are exempt from idleCap: their completion is proven
+// by a notify or the dialect poll, not by wire silence, and the caller's
+// overall hold deadline bounds the wait.
 func (s *agyACPSession) awaitBackgroundSettle(
 	ctx context.Context,
 	settle time.Duration,
@@ -938,81 +1132,78 @@ func (s *agyACPSession) awaitBackgroundSettle(
 	idleCap time.Duration,
 	pollInterval time.Duration,
 	pending func() bool,
+	tasksPending func() bool,
 	followUpPending func() bool,
+	lastFrameAt func() time.Time,
 	onPoll func(),
 	onIdle func(),
-	onUpdate func(map[string]any),
-	onAgentReq func(context.Context, agyRPCMessage),
 ) error {
 	if pending == nil || !pending() {
 		return nil
 	}
-	currentSettle := func() time.Duration {
-		if !pending() && followUpPending != nil && followUpPending() && followUpGrace > settle {
-			return followUpGrace
+	if pollInterval <= 0 {
+		pollInterval = time.Second
+	}
+	tick := pollInterval / 2
+	if tick < 5*time.Millisecond {
+		tick = 5 * time.Millisecond
+	}
+	if tick > 100*time.Millisecond {
+		tick = 100 * time.Millisecond
+	}
+	frameAt := func() time.Time {
+		if lastFrameAt == nil {
+			return time.Time{}
 		}
-		return settle
+		return lastFrameAt()
 	}
-	timer := time.NewTimer(currentSettle())
-	defer timer.Stop()
-	var pollCh <-chan time.Time
-	if pollInterval > 0 && onPoll != nil {
-		ticker := time.NewTicker(pollInterval)
-		defer ticker.Stop()
-		pollCh = ticker.C
-	}
-	lastAt := time.Now()
-	reset := func() {
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
-			}
-		}
-		timer.Reset(currentSettle())
-	}
+	ticker := time.NewTicker(tick)
+	defer ticker.Stop()
+	var lastPoll time.Time
+	var clearedAt time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-pollCh:
+		case <-s.doneCh:
+			return s.formatError(firstNonEmpty(s.provider, "acp")+" exited while waiting for background subagents", nil)
+		case now := <-ticker.C:
 			if pending() {
-				onPoll()
-				if !pending() {
-					lastAt = time.Now()
-					reset()
+				clearedAt = time.Time{}
+				if onPoll != nil && (lastPoll.IsZero() || now.Sub(lastPoll) >= pollInterval) {
+					lastPoll = now
+					onPoll()
+					if !pending() {
+						clearedAt = now
+						continue
+					}
 				}
+				// Silence release applies to plain unfinished tools only;
+				// an open subagent task is never released by quiet.
+				if idleCap > 0 && (tasksPending == nil || !tasksPending()) {
+					if last := frameAt(); !last.IsZero() && now.Sub(last) >= idleCap {
+						if onIdle != nil {
+							onIdle()
+						}
+						return nil
+					}
+				}
+				continue
 			}
-		case <-timer.C:
-			if !pending() {
-				if followUpPending != nil && followUpPending() && followUpGrace > settle && time.Since(lastAt) < followUpGrace {
-					timer.Reset(followUpGrace - time.Since(lastAt))
-					continue
-				}
+			if clearedAt.IsZero() {
+				clearedAt = now
+			}
+			quietSince := clearedAt
+			if last := frameAt(); last.After(quietSince) {
+				quietSince = last
+			}
+			need := settle
+			if followUpPending != nil && followUpPending() && followUpGrace > settle {
+				need = followUpGrace
+			}
+			if now.Sub(quietSince) >= need {
 				return nil
 			}
-			if time.Since(lastAt) >= idleCap {
-				if onIdle != nil {
-					onIdle()
-				}
-				return nil
-			}
-			timer.Reset(currentSettle())
-		case msg, ok := <-s.msgCh:
-			if !ok {
-				return s.formatError(firstNonEmpty(s.provider, "acp")+" exited while waiting for background subagents", nil)
-			}
-			lastAt = time.Now()
-			if msg.ID != nil && msg.Method != "" {
-				if onAgentReq != nil {
-					onAgentReq(ctx, msg)
-				} else {
-					s.replyUnsupportedAgentRequest(msg)
-				}
-			} else if msg.Method == "session/update" && onUpdate != nil {
-				onUpdate(msg.Params)
-			}
-			reset()
 		}
 	}
 }
