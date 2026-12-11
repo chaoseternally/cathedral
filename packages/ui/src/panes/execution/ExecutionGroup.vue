@@ -3,12 +3,19 @@ import { computed, ref, watch } from 'vue';
 import { CatIcon, type CatIconName } from '../../ui';
 import type { MessageNode, ToolCallLog } from '../../types';
 import ToolCallRow from './ToolCallRow.vue';
-import { formatDuration, groupStatus, operationsLabel, toolDisplay, totalDuration } from './toolMeta';
+import {
+  formatDuration,
+  groupStatus,
+  summarizeToolGroup,
+  toolDisplay,
+  toolVisual,
+  totalDuration,
+} from './toolMeta';
 
 const props = defineProps<{ calls: ToolCallLog[]; message?: MessageNode }>();
 
 const status = computed(() => groupStatus(props.calls));
-const countLabel = computed(() => operationsLabel(props.calls.length));
+const countLabel = computed(() => summarizeToolGroup(props.calls));
 const total = computed(() => formatDuration(totalDuration(props.calls)));
 const uniqueIcons = computed(() => {
   const seen = new Set<CatIconName>();
@@ -23,21 +30,33 @@ const extraIcons = computed(() => {
   return Math.max(0, seen.size - uniqueIcons.value.length);
 });
 
-const READ_ONLY_TOOLS = new Set(['read', 'glob', 'grep', 'list']);
-
-const isQuietReadOnly = computed(() =>
-  props.calls.length > 0 &&
-  status.value.state === 'completed' &&
-  props.calls.every((call) => READ_ONLY_TOOLS.has(call.tool)),
+const isQuietReadOnly = computed(
+  () =>
+    props.calls.length > 0 &&
+    status.value.state === 'completed' &&
+    props.calls.every((call) => {
+      const v = toolVisual(call.tool);
+      return v === 'read' || v === 'search';
+    }),
 );
 
+const userToggled = ref(false);
 const expanded = ref(props.calls.length > 0 && !isQuietReadOnly.value);
 watch(
-  () => props.calls.some((call) => call.status === 'running'),
-  (running) => {
-    if (running) expanded.value = true;
+  () => [props.calls.some((call) => call.status === 'running'), isQuietReadOnly.value] as const,
+  ([running, quiet]) => {
+    if (running) {
+      expanded.value = true;
+    } else if (!userToggled.value && quiet) {
+      expanded.value = false;
+    }
   },
 );
+
+function toggleExpanded() {
+  userToggled.value = true;
+  expanded.value = !expanded.value;
+}
 </script>
 
 <template>
@@ -46,7 +65,7 @@ watch(
       type="button"
       class="exec-group-head"
       :aria-expanded="expanded"
-      @click="expanded = !expanded"
+      @click="toggleExpanded"
     >
       <span class="exec-group-icons" aria-hidden="true">
         <CatIcon v-for="icon in uniqueIcons" :key="icon" :name="icon" :size="12" />

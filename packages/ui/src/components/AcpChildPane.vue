@@ -9,6 +9,7 @@ import {
 } from '../acpChildDisplay';
 import { collectAcpChildren } from '../acpChildren';
 import { useWorkspace } from '../context';
+import MarkdownStream from '../panes/execution/MarkdownStream.vue';
 import { CatIcon } from '../ui';
 
 const props = defineProps<{ sessionId?: string; childId?: string }>();
@@ -26,14 +27,54 @@ const workspace = useWorkspace();
 const child = computed(() => {
   const sessionId = props.sessionId || '';
   if (!sessionId || !props.childId) return undefined;
+  const live = workspace.acpChildrenBySession.value[sessionId] ?? [];
+  const streamTools = workspace.streamingBySession.value[sessionId]?.tools ?? [];
+  const overlay = [...live];
+  for (const call of streamTools) {
+    if (call.child && call.child.id && !overlay.some((item) => item.id === call.child!.id)) {
+      overlay.push(call.child);
+    }
+  }
   const children = collectAcpChildren(
     workspace.messagesBySession.value[sessionId] ?? [],
-    workspace.acpChildrenBySession.value[sessionId] ?? [],
+    overlay,
   );
   return children.find((item) => item.id === props.childId);
 });
 
 const events = computed(() => (child.value ? acpChildDisplayEvents(child.value) : []));
+
+const parentToolOutput = computed(() => {
+  const target = child.value;
+  const sessionId = props.sessionId || '';
+  if (!target || !sessionId || !target.call_id) return '';
+  const streamTools = workspace.streamingBySession.value[sessionId]?.tools ?? [];
+  const liveMatch = streamTools.find((call) => call.call_id === target.call_id);
+  if (liveMatch?.output?.trim()) return liveMatch.output.trim();
+  const messages = workspace.messagesBySession.value[sessionId] ?? [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    const direct = msg.tool_calls?.find((call) => call.call_id === target.call_id);
+    if (direct?.output?.trim()) return direct.output.trim();
+    for (const part of msg.parts ?? []) {
+      const match = part.tool_calls?.find((call) => call.call_id === target.call_id);
+      if (match?.output?.trim()) return match.output.trim();
+    }
+  }
+  return '';
+});
+
+const displayText = computed(() => {
+  if (child.value?.text?.trim()) return child.value.text;
+  return parentToolOutput.value;
+});
+
+const hasActivity = computed(
+  () =>
+    Boolean(displayText.value) ||
+    Boolean(child.value?.tools && child.value.tools.length > 0) ||
+    events.value.length > 0,
+);
 </script>
 
 <template>
@@ -109,10 +150,14 @@ const events = computed(() => (child.value ? acpChildDisplayEvents(child.value) 
         </ul>
       </section>
 
-      <section v-if="child.text" class="acp-child-section">
+      <section v-if="displayText" class="acp-child-section">
         <h3>Ответ</h3>
-        <div class="acp-child-text">{{ child.text }}</div>
+        <MarkdownStream :text="displayText" :live="child.status === 'running'" />
       </section>
+
+      <p v-if="!hasActivity" class="acp-child-hint">
+        Провайдер ACP не передал промежуточные шаги этой подсессии.
+      </p>
     </template>
 
     <div v-else class="acp-child-empty">
@@ -292,6 +337,12 @@ const events = computed(() => (child.value ? acpChildDisplayEvents(child.value) 
 .acp-child-empty p {
   margin: 0;
   font-size: 12px;
+}
+
+.acp-child-hint {
+  margin: 14px 0 0;
+  color: var(--text-dim);
+  font-size: 11.5px;
 }
 
 @keyframes acp-child-pulse {

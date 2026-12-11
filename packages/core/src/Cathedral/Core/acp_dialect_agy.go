@@ -45,6 +45,41 @@ func (acpAgyDialect) scrubEnv(raw []string) []string {
 
 func (acpAgyDialect) skipAuthenticate() bool { return true }
 
+// subagentInputDetail recognizes Antigravity's invoke_subagent / start_subagent
+// tool inputs (`Role` / `TypeName` / `Prompt`, or `Subagents[]`) in addition to
+// the generic `agent` / `subagent_type` keys.
+func (d acpAgyDialect) subagentInputDetail(upd map[string]any) (agent, description, prompt string, background bool) {
+	if a, desc, p, bg := d.acpPlainDialect.subagentInputDetail(upd); a != "" {
+		return a, desc, p, bg
+	}
+	rawIn, ok := upd["rawInput"].(map[string]any)
+	if !ok {
+		return "", "", "", false
+	}
+	str := func(keys ...string) string {
+		for _, k := range keys {
+			if v, ok := rawIn[k].(string); ok && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+		return ""
+	}
+	if role := str("Role", "role", "TypeName", "typeName", "type_name"); role != "" {
+		return role, str("Role", "description", "title"), str("Prompt", "prompt"), true
+	}
+	if subs, ok := rawIn["Subagents"].([]any); ok && len(subs) > 0 {
+		if first, ok := subs[0].(map[string]any); ok {
+			role, _ := first["Role"].(string)
+			typeName, _ := first["TypeName"].(string)
+			p, _ := first["Prompt"].(string)
+			if a := firstNonEmpty(strings.TrimSpace(role), strings.TrimSpace(typeName), "subagent"); a != "" {
+				return a, strings.TrimSpace(role), strings.TrimSpace(p), true
+			}
+		}
+	}
+	return "", "", "", false
+}
+
 // agyACPEnv is the scrubbed environment for the agy child process.
 func agyACPEnv() []string {
 	return acpAgyDialect{}.scrubEnv(os.Environ())

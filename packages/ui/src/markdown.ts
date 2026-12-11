@@ -140,7 +140,7 @@ function isSiblingItem(item: ListItemMatch, baseIndent: number, ordered: boolean
 }
 
 function renderListItem(itemLines: string[]): string {
-  const html = renderBlocks(itemLines.join('\n')).trim();
+  const html = renderBlocks(itemLines.join('\n')).join('\n').trim();
   const soleParagraph = /^<p>([\s\S]*)<\/p>$/.exec(html);
   // A greedy match over multiple paragraphs would strip the outer tags and
   // leave the markup unbalanced, so only unwrap a single paragraph.
@@ -157,7 +157,7 @@ function startsBlock(lines: string[], i: number): boolean {
   return false;
 }
 
-function renderBlocks(source: string): string {
+function renderBlocks(source: string): string[] {
   const lines = String(source ?? '').replace(/\r\n?/g, '\n').split('\n');
   const out: string[] = [];
   let i = 0;
@@ -317,10 +317,15 @@ function renderBlocks(source: string): string {
     out.push(`<p>${paragraph.map(renderInline).join('<br>')}</p>`);
   }
 
-  return out.join('\n');
+  return out;
+}
+
+/** Renders Markdown into an array of independent top-level HTML blocks for flicker-free streaming. */
+export function renderMarkdownBlocks(source: string): string[] {
+  return renderBlocks(source);
 }
 
 /** Renders Markdown to a sanitized HTML fragment. */
 export function renderMarkdown(source: string): string {
-  return renderBlocks(source);
+  return renderBlocks(source).join('\n');
 }

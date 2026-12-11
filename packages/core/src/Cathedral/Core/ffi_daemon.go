@@ -80,6 +80,8 @@ type cathedralDaemon struct {
 	activeTurnsByID  map[string]*activeTurn
 	acpMu            sync.Mutex
 	acpSessions      map[string]*agyACPSession
+	mcpMu            sync.Mutex
+	mcpServer        *acpMcpServer
 	modelsMu         sync.Mutex
 	modelsFetchMu    sync.Mutex
 	cachedModels     []modelInfo
@@ -1646,6 +1648,7 @@ func (d *cathedralDaemon) maybeDeliverSubagentResults(sessionID string) {
 		return
 	}
 	d.activeTurns[sessionID] = turn
+	d.activeTurnsByID[turn.id] = turn
 	d.turnsMu.Unlock()
 	for _, task := range tasks {
 		_ = d.store.markSubagentDelivered(task.ID)
@@ -1661,6 +1664,9 @@ func (d *cathedralDaemon) runSubagentNotificationTurn(ctx context.Context, turn 
 		d.turnsMu.Lock()
 		if d.activeTurns[sessionID] == turn {
 			delete(d.activeTurns, sessionID)
+		}
+		if d.activeTurnsByID[turn.id] == turn {
+			delete(d.activeTurnsByID, turn.id)
 		}
 		d.turnsMu.Unlock()
 		close(turn.done)

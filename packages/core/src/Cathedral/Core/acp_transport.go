@@ -145,6 +145,9 @@ type agyACPSession struct {
 	canDelete       bool
 	canResume       bool
 	canClose        bool
+	mcpHTTP         bool
+	mcpSSE          bool
+	mcpRevoke       func()
 	authMethods     []string
 	protocolVersion int
 	loaded          bool
@@ -339,7 +342,13 @@ func (s *agyACPSession) close() {
 	stdin := s.stdin
 	cmd := s.cmd
 	doneCh := s.doneCh
+	revoke := s.mcpRevoke
+	s.mcpRevoke = nil
 	s.mu.Unlock()
+
+	if revoke != nil {
+		revoke()
+	}
 
 	if stdin != nil {
 		_ = stdin.Close()
@@ -612,6 +621,45 @@ func (s *agyACPSession) drainUpdates(timeout time.Duration, onUpdate func(map[st
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	_, _ = s.waitForResponse(ctx, -1, onUpdate, nil)
+}
+
+// drainIdle flushes stale frames that arrived in s.msgCh between turns so they
+// cannot corrupt the next turn's set_model/session/prompt response. Available
+// commands are preserved; stray idle requests are answered safely so the agent
+// cannot deadlock waiting for a reply.
+func (s *agyACPSession) drainIdle() {
+	if s == nil {
+		return
+	}
+	for {
+		select {
+		case msg, ok := <-s.msgCh:
+			if !ok {
+				return
+			}
+			if msg.Method == "session/update" {
+				if upd, ok := msg.Params["update"].(map[string]any); ok {
+					if updType, _ := upd["sessionUpdate"].(string); updType == "available_commands_update" {
+						s.availableCommands = parseACPAvailableCommands(upd["availableCommands"])
+					}
+				}
+				continue
+			}
+			if msg.Method != "" && msg.ID != nil {
+				if msg.Method == "session/request_permission" {
+					_ = s.writeRPC(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      msg.ID,
+						"result":  map[string]any{"outcome": map[string]any{"outcome": "cancelled"}},
+					})
+				} else {
+					s.replyUnsupportedAgentRequest(msg)
+				}
+			}
+		default:
+			return
+		}
+	}
 }
 
 // awaitBackgroundSettle keeps consuming session/update frames after the prompt

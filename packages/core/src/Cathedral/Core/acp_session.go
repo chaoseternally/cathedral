@@ -2,10 +2,12 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"flick.app/flickrt"
+	"io"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -54,6 +56,10 @@ func (s *agyACPSession) applyInitResult(result map[string]any) {
 			s.canDelete = acpTruthyCapability(sessionCaps["delete"])
 			s.canResume = acpTruthyCapability(sessionCaps["resume"])
 			s.canClose = acpTruthyCapability(sessionCaps["close"])
+		}
+		if mcpCaps, ok := caps["mcpCapabilities"].(map[string]any); ok {
+			s.mcpHTTP = acpTruthyCapability(mcpCaps["http"])
+			s.mcpSSE = acpTruthyCapability(mcpCaps["sse"])
 		}
 	}
 	if methods, ok := result["authMethods"].([]any); ok {
@@ -407,6 +413,10 @@ func acpSetupSessionID(result json.RawMessage) string {
 	return strings.TrimSpace(setup.SessionID)
 }
 func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessionID string) (*agyACPSession, error) {
+	return startACPSessionWithMCP(ctx, provider, workspaceDir, savedACPSessionID, "", "", nil)
+}
+
+func startACPSessionWithMCP(ctx context.Context, provider, workspaceDir, savedACPSessionID, mcpEndpoint, mcpToken string, mcpRevoke func()) (*agyACPSession, error) {
 	spec, err := resolveACPLaunch(provider, workspaceDir)
 	if err != nil {
 		return nil, err
@@ -438,22 +448,27 @@ func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessio
 		stderr:       stderrBuf,
 		msgCh:        make(chan agyRPCMessage, 128),
 		doneCh:       make(chan struct{}),
+		mcpRevoke:    mcpRevoke,
 	}
 
 	go func() {
 		defer close(s.msgCh)
-		scanner := bufio.NewScanner(stdout)
-		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line == "" {
-				continue
+		reader := bufio.NewReaderSize(stdout, 64*1024)
+		for {
+			raw, readErr := reader.ReadBytes('\n')
+			line := bytes.TrimSpace(raw)
+			if len(line) > 0 {
+				var msg agyRPCMessage
+				if json.Unmarshal(line, &msg) == nil {
+					s.msgCh <- msg
+				}
 			}
-			var msg agyRPCMessage
-			if json.Unmarshal([]byte(line), &msg) != nil {
-				continue
+			if readErr != nil {
+				if !errors.Is(readErr, io.EOF) {
+					return
+				}
+				return
 			}
-			s.msgCh <- msg
 		}
 	}()
 	go func() {
@@ -517,6 +532,14 @@ func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessio
 		return res, err, false
 	}
 
+	captureSetupUpdates := func(params map[string]any) {
+		captureUsage(params)
+		if upd, ok := params["update"].(map[string]any); ok {
+			if updType, _ := upd["sessionUpdate"].(string); updType == "available_commands_update" {
+				s.availableCommands = parseACPAvailableCommands(upd["availableCommands"])
+			}
+		}
+	}
 	// markLoaded adopts the saved session id after a successful
 	// session/resume or session/load and applies its setup.
 	markLoaded := func(res map[string]any) {
@@ -532,10 +555,11 @@ func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessio
 		if s.currentModel == "" {
 			s.currentModel = extractACPModelID(res)
 		}
-		s.drainUpdates(250*time.Millisecond, captureUsage)
+		s.drainUpdates(250*time.Millisecond, captureSetupUpdates)
 	}
 
 	skipLoad := false
+	mcpServers := acpMcpServerEntries(s, mcpEndpoint, mcpToken)
 
 	// Prefer session/resume for a persisted session when the agent
 	// advertises it: it restores without replaying historical updates.
@@ -549,12 +573,12 @@ func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessio
 				"params": map[string]any{
 					"sessionId":  savedACPSessionID,
 					"cwd":        workspaceDir,
-					"mcpServers": []any{},
+					"mcpServers": mcpServers,
 				},
 			}); err != nil {
 				return nil, s.formatError(provider+" session/resume write failed", err)
 			}
-			return s.waitForResponse(initCtx, resumeID, captureUsage, nil)
+			return s.waitForResponse(initCtx, resumeID, captureSetupUpdates, nil)
 		}
 		resumeRes, rErr, fatal := runWithAuth(attemptResume)
 		if fatal {
@@ -592,12 +616,12 @@ func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessio
 				"params": map[string]any{
 					"sessionId":  savedACPSessionID,
 					"cwd":        workspaceDir,
-					"mcpServers": []any{},
+					"mcpServers": mcpServers,
 				},
 			}); err != nil {
 				return nil, s.formatError(provider+" session/load write failed", err)
 			}
-			return s.waitForResponse(initCtx, loadID, captureUsage, nil)
+			return s.waitForResponse(initCtx, loadID, captureSetupUpdates, nil)
 		}
 		loadRes, lErr, fatal := runWithAuth(attemptLoad)
 		if fatal {
@@ -622,7 +646,7 @@ func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessio
 				"method":  "session/new",
 				"params": map[string]any{
 					"cwd":        workspaceDir,
-					"mcpServers": []any{},
+					"mcpServers": mcpServers,
 				},
 			}); err != nil {
 				return nil, s.formatError(provider+" session/new write failed", err)
@@ -779,8 +803,21 @@ func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, s
 	} else {
 		_ = d.store.resetSessionACP(sessionID)
 	}
-	s, err := startACPSession(ctx, provider, workspaceDir, savedACPID)
+	var (
+		mcpEndpoint string
+		mcpToken    string
+		mcpRevoke   func()
+	)
+	if srv, mcpErr := d.ensureACPMcpServer(); mcpErr == nil {
+		if ep, tok, rev, issueErr := srv.issueSession(sessionID, workspaceDir); issueErr == nil {
+			mcpEndpoint, mcpToken, mcpRevoke = ep, tok, rev
+		}
+	}
+	s, err := startACPSessionWithMCP(ctx, provider, workspaceDir, savedACPID, mcpEndpoint, mcpToken, mcpRevoke)
 	if err != nil {
+		if mcpRevoke != nil {
+			mcpRevoke()
+		}
 		return nil, false, err
 	}
 	_ = d.store.setSessionACPID(sessionID, s.acpSessionID)
@@ -842,6 +879,7 @@ func (d *cathedralDaemon) closeAllACPSessions() {
 	for _, s := range all {
 		s.close()
 	}
+	d.closeACPMcpServer()
 }
 
 func (d *cathedralDaemon) requestACPPermission(ctx context.Context, sessionID, tool, effect, detail string) (bool, error) {
@@ -897,33 +935,134 @@ func acpPolicyRule(pol policyProfile, toolName string) string {
 		return pol.Net
 	case "mcp":
 		return pol.Mcp
+	case "agent", "subagent", "task":
+		return pol.Subagent
+	case "think":
+		return "allow"
 	default:
 		return pol.Shell
 	}
 }
 
+func acpEffectForTool(toolName string) string {
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "read", "search", "grep", "glob", "list":
+		return "fs_read"
+	case "edit", "write", "delete", "move", "fs_write":
+		return "fs_write"
+	case "execute", "shell", "bash", "terminal", "command":
+		return "shell"
+	case "fetch", "web", "web_fetch", "net":
+		return "net"
+	case "mcp":
+		return "mcp"
+	case "agent", "subagent", "task":
+		return "subagent"
+	default:
+		return "shell"
+	}
+}
+
+func buildACPPermissionDetail(tc map[string]any) string {
+	parts := []string{}
+	if title, ok := tc["title"].(string); ok && strings.TrimSpace(title) != "" {
+		parts = append(parts, strings.TrimSpace(title))
+	}
+	if meta, ok := tc["_meta"].(map[string]any); ok {
+		if warn, ok := meta["agy.security.warning"].(string); ok && strings.TrimSpace(warn) != "" {
+			parts = append(parts, "⚠ "+strings.TrimSpace(warn))
+		}
+	}
+	if rawIn, ok := tc["rawInput"].(map[string]any); ok {
+		for _, key := range []string{"CommandLine", "command_line", "command", "cmd"} {
+			if cmd, ok := rawIn[key].(string); ok && strings.TrimSpace(cmd) != "" {
+				parts = append(parts, "$ "+strings.TrimSpace(cmd))
+				break
+			}
+		}
+	}
+	if preview := extractACPToolOutput(tc); preview != "" {
+		parts = append(parts, truncateRunes(preview, 600))
+	} else if len(parts) <= 1 {
+		if rawIn, ok := tc["rawInput"]; ok && rawIn != nil {
+			if b, err := json.Marshal(rawIn); err == nil && len(b) > 0 && string(b) != "{}" && string(b) != "null" {
+				parts = append(parts, truncateRunes(string(b), 320))
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return "ACP permission request"
+	}
+	return strings.Join(parts, "\n")
+}
+
+func (d *cathedralDaemon) handleACPElicitation(ctx context.Context, s *agyACPSession, sessionID string, msg agyRPCMessage) {
+	if sessionID == "" {
+		s.replyUnsupportedAgentRequest(msg)
+		return
+	}
+	message, _ := msg.Params["message"].(string)
+	message = strings.TrimSpace(message)
+	if message == "" {
+		message = "Запрос подтверждения от агента"
+	}
+	allowed, err := d.requestACPPermission(ctx, sessionID, "elicitation", "acp", message)
+	if err != nil {
+		_ = s.writeRPC(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      msg.ID,
+			"result":  map[string]any{"action": "cancel"},
+		})
+		return
+	}
+	if !allowed {
+		_ = s.writeRPC(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      msg.ID,
+			"result":  map[string]any{"action": "decline"},
+		})
+		return
+	}
+	content := map[string]any{}
+	if schema, ok := msg.Params["requestedSchema"].(map[string]any); ok {
+		if props, ok := schema["properties"].(map[string]any); ok {
+			for k, rawProp := range props {
+				if prop, ok := rawProp.(map[string]any); ok {
+					if def, hasDef := prop["default"]; hasDef {
+						content[k] = def
+					} else if prop["type"] == "boolean" {
+						content[k] = true
+					}
+				}
+			}
+		}
+	}
+	_ = s.writeRPC(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      msg.ID,
+		"result":  map[string]any{"action": "accept", "content": content},
+	})
+}
+
 func (d *cathedralDaemon) handleACPAgentRequest(ctx context.Context, s *agyACPSession, sessionID string, msg agyRPCMessage) {
+	if msg.Method == "elicitation/create" {
+		d.handleACPElicitation(ctx, s, sessionID, msg)
+		return
+	}
 	if msg.Method != "session/request_permission" {
 		s.replyUnsupportedAgentRequest(msg)
 		return
 	}
 
 	toolName := "acp_tool"
-	effect := "acp"
 	detail := "ACP permission request"
 	if tc, ok := msg.Params["toolCall"].(map[string]any); ok {
-		if title, ok := tc["title"].(string); ok && strings.TrimSpace(title) != "" {
-			detail = strings.TrimSpace(title)
-		}
 		if kind, ok := tc["kind"].(string); ok && strings.TrimSpace(kind) != "" {
 			toolName = strings.TrimSpace(kind)
 		}
-		if rawIn, ok := tc["rawInput"]; ok && rawIn != nil {
-			if b, err := json.Marshal(rawIn); err == nil && len(b) > 0 && string(b) != "{}" && string(b) != "null" {
-				detail = detail + " " + truncateRunes(string(b), 240)
-			}
-		}
+		detail = buildACPPermissionDetail(tc)
 	}
+	effect := acpEffectForTool(toolName)
 	options, _ := msg.Params["options"].([]any)
 
 	var outcome map[string]any

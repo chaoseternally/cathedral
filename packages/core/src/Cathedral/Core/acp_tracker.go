@@ -6,12 +6,27 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type acpToolState struct {
 	log       toolCallLog
 	startedAt time.Time
 	finished  bool
+	truncated bool
+}
+
+// truncateBytesUTF8 truncates s to at most maxBytes without splitting a multi-byte
+// UTF-8 rune, reporting whether truncation occurred.
+func truncateBytesUTF8(s string, maxBytes int) (string, bool) {
+	if len(s) <= maxBytes {
+		return s, false
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut], true
 }
 
 // acpChildToolState is one tool call inside a child (subagent) session.
@@ -175,6 +190,7 @@ func (c *acpChildRuntime) snapshot() acpChildSnapshot {
 type acpToolTracker struct {
 	daemon           *cathedralDaemon
 	sessionID        string // Cathedral session id
+	assistantID      string // active assistant message id for WS event correlation
 	rootACPSessionID string // root ACP session id, set by streamACP
 	order            []string
 	byID             map[string]*acpToolState
@@ -315,6 +331,18 @@ func (t *acpToolTracker) syncChildToToolLog(child *acpChildRuntime) {
 // Non-force broadcasts are throttled to one per 250ms per child. The sync
 // into the parent tool log runs unconditionally (before the throttle and
 // the hub guard), so persistence never depends on WS delivery.
+func (t *acpToolTracker) broadcastTurnEvent(payload map[string]any) {
+	if t.daemon == nil || t.daemon.hub == nil || t.sessionID == "" {
+		return
+	}
+	if t.assistantID != "" {
+		if _, exists := payload["message_id"]; !exists {
+			payload["message_id"] = t.assistantID
+		}
+	}
+	t.daemon.hub.broadcast(payload)
+}
+
 func (t *acpToolTracker) broadcastChild(child *acpChildRuntime, force bool) {
 	if child == nil {
 		return
@@ -336,7 +364,7 @@ func (t *acpToolTracker) broadcastChild(child *acpChildRuntime, force bool) {
 		eventType = "acp_child_started"
 	}
 	child.lastBroadcast = now
-	t.daemon.hub.broadcast(map[string]any{
+	t.broadcastTurnEvent(map[string]any{
 		"type":       eventType,
 		"session_id": t.sessionID,
 		"child":      snap,
@@ -349,6 +377,7 @@ func (t *acpToolTracker) finishChild(child *acpChildRuntime, status string) {
 	if child == nil || isTerminalChildStatus(child.Status) {
 		return
 	}
+	t.trackerDialect().hydrateChild(child)
 	child.Status = childEndStatus(status)
 	child.EndedAt = time.Now()
 	addChildEvent(child, "status", firstNonEmpty(child.Title, child.Agent, child.SessionID), child.Status)
@@ -430,8 +459,22 @@ func seedChildTextFromOutput(child *acpChildRuntime, output string) {
 }
 
 // recordChildUsage folds a child usage_update into its runtime model.
+// Binds the child session to its parent task first so an early usage_update
+// never creates an orphan child with an empty CallID.
 func (t *acpToolTracker) recordChildUsage(childSessionID string, upd map[string]any) {
-	child := t.ensureChild(childSessionID, "", "", "", "")
+	childSessionID = strings.TrimSpace(childSessionID)
+	if childSessionID == "" {
+		return
+	}
+	task := t.taskBySession[childSessionID]
+	if task == nil {
+		task = t.bindChildSession(childSessionID)
+	}
+	callID, title, agent, prompt := "", "", "", ""
+	if task != nil {
+		callID, title, agent, prompt = task.callID, task.title, task.agent, task.prompt
+	}
+	child := t.ensureChild(childSessionID, callID, title, agent, prompt)
 	if child == nil {
 		return
 	}
@@ -535,10 +578,10 @@ func (t *acpToolTracker) hasOpenWork() bool {
 	return false
 }
 
-// latestOpenUnboundTask returns the newest unended task with no child
-// session bound yet — the natural owner of the next child stream.
+// earliestOpenUnboundTask returns the oldest unended task with no child
+// session bound yet (FIFO), so parallel subagents bind in spawn order.
 func (t *acpToolTracker) latestOpenUnboundTask() *acpTaskState {
-	for i := len(t.tasks) - 1; i >= 0; i-- {
+	for i := 0; i < len(t.tasks); i++ {
 		if task := t.tasks[i]; !task.ended && task.sessionID == "" {
 			return task
 		}
@@ -623,10 +666,7 @@ func (t *acpToolTracker) endTask(task *acpTaskState, status string) {
 	state.log.Output = task.summary.String()
 	state.log.DurationMs = time.Since(state.startedAt).Milliseconds()
 	t.upsertToolAnywhere(state.log)
-	if t.sessionID == "" || t.daemon == nil {
-		return
-	}
-	t.daemon.hub.broadcast(map[string]any{
+	t.broadcastTurnEvent(map[string]any{
 		"type":        "tool_finished",
 		"session_id":  t.sessionID,
 		"call_id":     state.log.CallID,
@@ -676,10 +716,7 @@ func (t *acpToolTracker) appendChildText(sessionID, text string) {
 	}
 	state.log.Output = task.summary.String()
 	t.upsertToolAnywhere(state.log)
-	if t.sessionID == "" || t.daemon == nil {
-		return
-	}
-	t.daemon.hub.broadcast(map[string]any{
+	t.broadcastTurnEvent(map[string]any{
 		"type":       "tool_output",
 		"session_id": t.sessionID,
 		"call_id":    state.log.CallID,
@@ -769,14 +806,28 @@ func (t *acpToolTracker) handleChildToolUpdate(sessionID string, upd map[string]
 		}
 		t.broadcastChild(child, false)
 	}
+	// Record the tool status line in the parent task's flat summary without
+	// polluting child.Text (the child's clean assistant Markdown reply).
 	line := strings.TrimSpace(title)
-	if line == "" {
+	if line == "" || task == nil || task.ended {
 		return
 	}
 	if strings.TrimSpace(status) != "" {
 		line += " (" + strings.TrimSpace(status) + ")"
 	}
-	t.appendChildText(sessionID, "\n→ "+line)
+	chunk := "\n→ " + line
+	task.summary.WriteString(chunk)
+	if state := t.byID[task.callID]; state != nil {
+		state.log.Output = task.summary.String()
+		t.upsertToolAnywhere(state.log)
+		t.broadcastTurnEvent(map[string]any{
+			"type":       "tool_output",
+			"session_id": t.sessionID,
+			"call_id":    state.log.CallID,
+			"tool":       state.log.Tool,
+			"chunk":      chunk,
+		})
+	}
 }
 
 // broadcastCompaction publishes one acp_compaction event. The summary text
@@ -795,7 +846,7 @@ func (t *acpToolTracker) broadcastCompaction(compactionID, status, childSessionI
 	if status == "completed" {
 		payload["summary"] = summary
 	}
-	t.daemon.hub.broadcast(payload)
+	t.broadcastTurnEvent(payload)
 }
 
 func acpCompactionID(upd map[string]any) string {
@@ -997,6 +1048,41 @@ func extractACPToolArgs(upd map[string]any) string {
 	return string(b)
 }
 
+func formatACPDiffBlock(path, oldText, newText string) string {
+	var b strings.Builder
+	if path != "" {
+		b.WriteString("--- " + path + "\n+++ " + path)
+	}
+	if oldText == "" && newText == "" {
+		if path != "" {
+			return "diff: " + path
+		}
+		return ""
+	}
+	const maxLines = 200
+	written := 0
+	writePrefixed := func(prefix, text string) {
+		if text == "" {
+			return
+		}
+		for _, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+			if written >= maxLines {
+				b.WriteString("\n... [diff truncated]")
+				return
+			}
+			if b.Len() > 0 {
+				b.WriteString("\n")
+			}
+			b.WriteString(prefix)
+			b.WriteString(line)
+			written++
+		}
+	}
+	writePrefixed("- ", oldText)
+	writePrefixed("+ ", newText)
+	return b.String()
+}
+
 func extractACPToolOutput(upd map[string]any) string {
 	var out strings.Builder
 	if blocks, ok := upd["content"].([]any); ok {
@@ -1018,11 +1104,13 @@ func extractACPToolOutput(upd map[string]any) string {
 				}
 			case "diff":
 				p, _ := blk["path"].(string)
-				if p != "" {
+				oldText, _ := blk["oldText"].(string)
+				newText, _ := blk["newText"].(string)
+				if rendered := formatACPDiffBlock(strings.TrimSpace(p), oldText, newText); rendered != "" {
 					if out.Len() > 0 {
 						out.WriteString("\n")
 					}
-					out.WriteString("diff: " + p)
+					out.WriteString(rendered)
 				}
 			case "terminal":
 				if tid, _ := blk["terminalId"].(string); tid != "" {
@@ -1038,6 +1126,17 @@ func extractACPToolOutput(upd map[string]any) string {
 					}
 					out.WriteString(txt)
 				}
+			}
+		}
+	}
+	// Codex streams live terminal chunks under _meta.terminal_output_delta.data.
+	if meta, ok := upd["_meta"].(map[string]any); ok {
+		if delta, ok := meta["terminal_output_delta"].(map[string]any); ok {
+			if data, ok := delta["data"].(string); ok && data != "" {
+				if out.Len() > 0 {
+					out.WriteString("\n")
+				}
+				out.WriteString(data)
 			}
 		}
 	}
@@ -1084,17 +1183,15 @@ func (t *acpToolTracker) newToolState(callID, tool, detail, args string) *acpToo
 	}
 	t.byID[callID] = state
 	t.order = append(t.order, callID)
-	t.upsertToolPart(state.log)
-	if t.sessionID != "" && t.daemon != nil {
-		t.daemon.hub.broadcast(map[string]any{
-			"type":       "tool_started",
-			"session_id": t.sessionID,
-			"call_id":    state.log.CallID,
-			"tool":       state.log.Tool,
-			"detail":     state.log.Detail,
-			"arguments":  state.log.Arguments,
-		})
-	}
+	t.upsertToolAnywhere(state.log)
+	t.broadcastTurnEvent(map[string]any{
+		"type":       "tool_started",
+		"session_id": t.sessionID,
+		"call_id":    state.log.CallID,
+		"tool":       state.log.Tool,
+		"detail":     state.log.Detail,
+		"arguments":  state.log.Arguments,
+	})
 	return state
 }
 
@@ -1125,21 +1222,48 @@ func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession strin
 
 	state, exists := t.byID[callID]
 	if !exists {
-		toolName := firstNonEmpty(kind, "acp")
+		metaTool := ""
+		if meta, ok := upd["_meta"].(map[string]any); ok {
+			for _, k := range []string{"toolName", "tool", "name"} {
+				if v, ok := meta[k].(string); ok && strings.TrimSpace(v) != "" {
+					metaTool = strings.TrimSpace(v)
+					break
+				}
+			}
+		}
+		toolName := firstNonEmpty(kind, metaTool, "acp")
+		if toolName == "other" && metaTool != "" {
+			toolName = metaTool
+		}
 		detail := firstNonEmpty(title, loc, toolName)
 		state = t.newToolState(callID, toolName, detail, argsJSON)
 		significant = true
 	} else {
+		metaChanged := false
 		if kind != "" && (state.log.Tool == "" || state.log.Tool == "acp") {
 			state.log.Tool = kind
+			metaChanged = true
 		}
-		if title != "" {
+		if title != "" && title != state.log.Detail {
 			state.log.Detail = title
+			metaChanged = true
 		} else if state.log.Detail == "" && loc != "" {
 			state.log.Detail = loc
+			metaChanged = true
 		}
 		if argsJSON != "" && (state.log.Arguments == "" || state.log.Arguments == "{}") {
 			state.log.Arguments = argsJSON
+			metaChanged = true
+		}
+		if metaChanged && !isTerminal {
+			t.broadcastTurnEvent(map[string]any{
+				"type":       "tool_started",
+				"session_id": t.sessionID,
+				"call_id":    state.log.CallID,
+				"tool":       state.log.Tool,
+				"detail":     state.log.Detail,
+				"arguments":  state.log.Arguments,
+			})
 		}
 	}
 
@@ -1198,15 +1322,19 @@ func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession strin
 	}
 
 	if newOutput != "" {
+		const maxOutputBytes = 32768
+		const truncMarker = "\n...[truncated]"
 		prev := state.log.Output
-		if len(newOutput) > 32768 {
-			newOutput = newOutput[:32768] + "\n...[truncated]"
+		clipped, wasTrunc := truncateBytesUTF8(newOutput, maxOutputBytes)
+		if wasTrunc {
+			newOutput = clipped + truncMarker
 		}
 		if prev == "" || strings.HasPrefix(newOutput, prev) {
 			delta := strings.TrimPrefix(newOutput, prev)
 			state.log.Output = newOutput
-			if !isTerminal && delta != "" && t.sessionID != "" && t.daemon != nil {
-				t.daemon.hub.broadcast(map[string]any{
+			state.truncated = state.truncated || wasTrunc
+			if !isTerminal && delta != "" {
+				t.broadcastTurnEvent(map[string]any{
 					"type":       "tool_output",
 					"session_id": t.sessionID,
 					"call_id":    state.log.CallID,
@@ -1217,18 +1345,29 @@ func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession strin
 		} else if newOutput != prev {
 			if isTerminal {
 				state.log.Output = newOutput
+				state.truncated = wasTrunc
+			} else if state.truncated {
+				// Buffer already reached the cap; ignore further cumulative updates
+				// so we never duplicate the 32KB output into itself.
 			} else {
 				// Incremental chunk, not a cumulative snapshot: append and
 				// broadcast instead of silently replacing (and losing) the
 				// output accumulated so far.
-				state.log.Output = prev + newOutput
-				if t.sessionID != "" && t.daemon != nil {
-					t.daemon.hub.broadcast(map[string]any{
+				combined, combTrunc := truncateBytesUTF8(prev+newOutput, maxOutputBytes)
+				if combTrunc {
+					state.log.Output = combined + truncMarker
+					state.truncated = true
+				} else {
+					state.log.Output = combined
+				}
+				delta := strings.TrimPrefix(state.log.Output, prev)
+				if delta != "" {
+					t.broadcastTurnEvent(map[string]any{
 						"type":       "tool_output",
 						"session_id": t.sessionID,
 						"call_id":    state.log.CallID,
 						"tool":       state.log.Tool,
-						"chunk":      newOutput,
+						"chunk":      delta,
 					})
 				}
 			}
@@ -1267,22 +1406,20 @@ func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession strin
 		}
 		state.log.Status = mappedStatus
 		state.log.DurationMs = time.Since(state.startedAt).Milliseconds()
-		t.upsertToolPart(state.log)
-		if t.sessionID != "" && t.daemon != nil {
-			t.daemon.hub.broadcast(map[string]any{
-				"type":        "tool_finished",
-				"session_id":  t.sessionID,
-				"call_id":     state.log.CallID,
-				"tool":        state.log.Tool,
-				"detail":      state.log.Detail,
-				"status":      state.log.Status,
-				"output":      state.log.Output,
-				"arguments":   state.log.Arguments,
-				"duration_ms": state.log.DurationMs,
-			})
-		}
+		t.upsertToolAnywhere(state.log)
+		t.broadcastTurnEvent(map[string]any{
+			"type":        "tool_finished",
+			"session_id":  t.sessionID,
+			"call_id":     state.log.CallID,
+			"tool":        state.log.Tool,
+			"detail":      state.log.Detail,
+			"status":      state.log.Status,
+			"output":      state.log.Output,
+			"arguments":   state.log.Arguments,
+			"duration_ms": state.log.DurationMs,
+		})
 	} else {
-		t.upsertToolPart(state.log)
+		t.upsertToolAnywhere(state.log)
 	}
 	return significant
 }
@@ -1327,20 +1464,18 @@ func (t *acpToolTracker) finishAll(failed bool) []toolCallLog {
 			state.finished = true
 			state.log.Status = fallbackStatus
 			state.log.DurationMs = time.Since(state.startedAt).Milliseconds()
-			t.upsertToolPart(state.log)
-			if t.sessionID != "" && t.daemon != nil {
-				t.daemon.hub.broadcast(map[string]any{
-					"type":        "tool_finished",
-					"session_id":  t.sessionID,
-					"call_id":     state.log.CallID,
-					"tool":        state.log.Tool,
-					"detail":      state.log.Detail,
-					"status":      state.log.Status,
-					"output":      state.log.Output,
-					"arguments":   state.log.Arguments,
-					"duration_ms": state.log.DurationMs,
-				})
-			}
+			t.upsertToolAnywhere(state.log)
+			t.broadcastTurnEvent(map[string]any{
+				"type":        "tool_finished",
+				"session_id":  t.sessionID,
+				"call_id":     state.log.CallID,
+				"tool":        state.log.Tool,
+				"detail":      state.log.Detail,
+				"status":      state.log.Status,
+				"output":      state.log.Output,
+				"arguments":   state.log.Arguments,
+				"duration_ms": state.log.DurationMs,
+			})
 		}
 		out = append(out, state.log)
 	}
@@ -1364,11 +1499,21 @@ func (t *acpToolTracker) pollIdleOutcomes() bool {
 	if len(ids) == 0 {
 		return false
 	}
-	outcomes := t.trackerDialect().pollIdleOutcomes(ids)
-	if len(outcomes) == 0 {
-		return false
+	dialect := t.trackerDialect()
+	changed := false
+	for _, task := range t.tasks {
+		if task.background && !task.ended && task.sessionID != "" {
+			if child := t.children[task.sessionID]; child != nil && dialect.hydrateChild(child) {
+				t.broadcastChild(child, false)
+				changed = true
+			}
+		}
 	}
-	ended := false
+	outcomes := dialect.pollIdleOutcomes(ids)
+	if len(outcomes) == 0 {
+		return changed
+	}
+	ended := changed
 	for _, task := range t.tasks {
 		if task.background && !task.ended {
 			if status, ok := outcomes[task.sessionID]; ok && status != "" {

@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { renderMarkdown } from '../../markdown';
 import { groupToolCalls } from '../../turnParts';
 import type { AcpChildSnapshot, MessageNode, MessagePart, ToolCallLog } from '../../types';
 import AcpSubagentWidget from '../../components/AcpSubagentWidget.vue';
 import ExecutionGroup from './ExecutionGroup.vue';
+import MarkdownStream from './MarkdownStream.vue';
 import ReasoningBlock from './ReasoningBlock.vue';
 
 const props = defineProps<{
@@ -39,7 +39,6 @@ const rendered = computed(() =>
   props.parts.map((part, index) => ({
     part,
     index,
-    html: part.part_type === 'text' ? renderMarkdown(part.text) : '',
     segments: part.part_type === 'tools' ? displaySegments(part) : [],
   })),
 );
@@ -74,11 +73,10 @@ function childSnapshots(calls: readonly { child?: AcpChildSnapshot | null }[]): 
         />
       </template>
     </template>
-    <div
+    <MarkdownStream
       v-else-if="entry.part.part_type === 'text' && entry.part.text.trim()"
-      class="msg-body md-body"
-    >
-      <div v-html="entry.html" /><span v-if="live && entry.index === lastIndex" class="stream-cursor" />
-    </div>
+      :text="entry.part.text"
+      :live="live && entry.index === lastIndex"
+    />
   </template>
 </template>

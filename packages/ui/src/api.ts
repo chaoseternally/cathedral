@@ -487,11 +487,22 @@ export function connectWS(onEvent: (ev: WsEvent) => void): WsConnection {
   let closed = false;
   let ws: WebSocket | null = null;
   let timer: number | undefined;
+  let attempt = 0;
+
+  const nextDelayMs = () => {
+    const base = Math.min(8000, 500 * Math.pow(2, attempt));
+    attempt = Math.min(attempt + 1, 5);
+    const jitter = Math.floor(Math.random() * 250);
+    return base + jitter;
+  };
 
   const open = () => {
     if (closed) return;
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     ws = new WebSocket(`${proto}//${location.host}/ws`);
+    ws.onopen = () => {
+      attempt = 0;
+    };
     ws.onmessage = (e) => {
       try {
         onEvent(JSON.parse(e.data) as WsEvent);
@@ -500,7 +511,7 @@ export function connectWS(onEvent: (ev: WsEvent) => void): WsConnection {
       }
     };
     ws.onclose = () => {
-      if (!closed) timer = window.setTimeout(open, 1500);
+      if (!closed) timer = window.setTimeout(open, nextDelayMs());
     };
   };
   open();

@@ -129,6 +129,7 @@ let main () =
   // the WAL is finished cleanly.
   let _ = Ffi.cancel_all_turns daemon
   let _ = Ffi.close_acp daemon
+  let _ = Ffi.close_acp_mcp daemon
   let _ = Ffi.stop_terminals daemon
   let _ = Ffi.stop_watcher daemon
   let _ = Ffi.close_store store

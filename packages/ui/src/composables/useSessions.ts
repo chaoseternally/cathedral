@@ -137,7 +137,10 @@ export function useSessions(deps: SessionsDeps) {
    */
   function applyServerMessage(sessionId: string, message: MessageNode) {
     const current = messagesBySession.value[sessionId];
-    if (!current) return;
+    if (!current) {
+      setMessages(sessionId, [message]);
+      return;
+    }
     const next = current.filter((item) => item.id !== message.id);
     const optimistic =
       message.author === 'user'
@@ -166,9 +169,9 @@ export function useSessions(deps: SessionsDeps) {
     const current = streamingBySession.value[sessionId];
     const next = hydratedStream(current, activeTurn ?? null, current?.started_at);
     if (activeTurn) {
-      clearStreamBuffer(sessionId);
+      if (next !== current) clearStreamBuffer(sessionId);
       bindStreamTurn(sessionId, activeTurn.id);
-    } else if (current?.active) {
+    } else if (current?.active && !next.active) {
       clearStreamBuffer(sessionId);
     }
     setStream(sessionId, next);

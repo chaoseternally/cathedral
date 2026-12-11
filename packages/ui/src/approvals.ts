@@ -1,4 +1,4 @@
-import type { PendingApproval, Session, SubagentTask } from './types';
+import type { AcpChildSnapshot, PendingApproval, Session, SubagentTask } from './types';
 
 /**
  * UI-side lifecycle of one permission request. The daemon owns the queue and
@@ -247,17 +247,21 @@ export function approvalBelongsToSession(
   entry: ApprovalEntry,
   sessionId: string,
   tasks: readonly SubagentTask[],
+  acpChildren?: readonly AcpChildSnapshot[],
 ): boolean {
   if (!entry.session_id) return true;
   if (entry.session_id === sessionId) return true;
   const task = tasks.find((item) => item.id === entry.session_id);
-  return task?.session_id === sessionId;
+  if (task?.session_id === sessionId) return true;
+  if (acpChildren?.some((child) => child.id === entry.session_id)) return true;
+  return false;
 }
 
 export function approvalAgentFor(
   entry: ApprovalEntry,
   sessions: readonly Session[],
   tasks: readonly SubagentTask[],
+  acpChildren?: readonly AcpChildSnapshot[],
 ): ApprovalAgent {
   const task = tasks.find((item) => item.id === entry.session_id);
   if (task) {
@@ -267,6 +271,15 @@ export function approvalAgentFor(
       kind: 'subagent',
       sessionId: task.session_id,
       sessionTitle: parent?.title || 'Другой чат',
+    };
+  }
+  const acpChild = acpChildren?.find((child) => child.id === entry.session_id);
+  if (acpChild) {
+    return {
+      name: (acpChild.title || acpChild.agent || 'ACP-сабагент').trim(),
+      kind: 'subagent',
+      sessionId: acpChild.id,
+      sessionTitle: '',
     };
   }
   const session = sessions.find((item) => item.id === entry.session_id);

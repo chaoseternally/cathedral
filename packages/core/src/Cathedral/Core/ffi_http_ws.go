@@ -5,47 +5,116 @@ import (
 	"errors"
 	"flick.app/flickrt"
 	"sync"
+	"sync/atomic"
 )
 
 // ============================================================================
 // WebSocket Hub (runtime WebSockets)
 // ============================================================================
 
-// wsHub fans server events out to every connected UI. A socket is the
-// runtime's `Http.WebSocket` handle (`flickrt.WebSocketSendText` sends on it);
-// the `/ws` route registers it, and the broadcast drops it when it closes.
+const wsClientSendBuffer = 512
+
+type wsClient struct {
+	sock flickrt.Value
+	ch   chan string
+	done chan struct{}
+	once sync.Once
+}
+
+func (c *wsClient) close() {
+	c.once.Do(func() {
+		close(c.done)
+	})
+}
+
+// wsHub fans server events out to every connected UI. Each client owns a
+// buffered send channel drained by a dedicated writer goroutine so a slow or
+// stalled browser tab never blocks broadcast callers or ACP stdout readers.
 type wsHub struct {
 	mu      sync.Mutex
-	clients map[flickrt.Value]struct{}
+	clients map[flickrt.Value]*wsClient
+	seq     atomic.Uint64
 }
 
 func newWSHub() *wsHub {
-	return &wsHub{clients: map[flickrt.Value]struct{}{}}
+	return &wsHub{clients: map[flickrt.Value]*wsClient{}}
 }
 
 func (h *wsHub) add(sock flickrt.Value) {
+	c := &wsClient{
+		sock: sock,
+		ch:   make(chan string, wsClientSendBuffer),
+		done: make(chan struct{}),
+	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.clients[sock] = struct{}{}
+	if prev, ok := h.clients[sock]; ok {
+		prev.close()
+	}
+	h.clients[sock] = c
+	h.mu.Unlock()
+
+	go h.writeLoop(c)
 }
 
 func (h *wsHub) remove(sock flickrt.Value) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	delete(h.clients, sock)
+	c, ok := h.clients[sock]
+	if ok {
+		delete(h.clients, sock)
+	}
+	h.mu.Unlock()
+	if ok {
+		c.close()
+	}
+}
+
+func (h *wsHub) writeLoop(c *wsClient) {
+	for {
+		select {
+		case <-c.done:
+			return
+		case text := <-c.ch:
+			if !h.sendText(c.sock, text) {
+				h.remove(c.sock)
+				return
+			}
+		}
+	}
 }
 
 func (h *wsHub) broadcast(event any) {
-	b, err := json.Marshal(event)
+	payload := event
+	if m, ok := event.(map[string]any); ok {
+		copied := make(map[string]any, len(m)+1)
+		for k, v := range m {
+			copied[k] = v
+		}
+		if _, hasSeq := copied["seq"]; !hasSeq {
+			copied["seq"] = h.seq.Add(1)
+		}
+		payload = copied
+	}
+	b, err := json.Marshal(payload)
 	if err != nil {
 		return
 	}
+	text := string(b)
+
+	var dropped []*wsClient
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	for sock := range h.clients {
-		if !h.sendText(sock, string(b)) {
+	for sock, c := range h.clients {
+		select {
+		case c.ch <- text:
+		default:
+			// Client send queue is full (stalled/dead socket): evict instead of
+			// blocking the hub or the ACP stdout reader.
 			delete(h.clients, sock)
+			dropped = append(dropped, c)
 		}
+	}
+	h.mu.Unlock()
+	for _, c := range dropped {
+		c.close()
 	}
 }
 

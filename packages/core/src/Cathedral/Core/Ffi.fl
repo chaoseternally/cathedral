@@ -679,6 +679,9 @@ foreign effect stop_watcher from "./ffi_watcher.go" "ffiStopWatcher"
 close_acp : Daemon ->{} Unit
 foreign effect close_acp from "./acp_session.go" "ffiCloseACP"
 
+close_acp_mcp : Daemon ->{} Unit
+foreign effect close_acp_mcp from "./acp_mcp.go" "ffiCloseACPMcp"
+
 /// One terminal's public metadata; `status` stays a plain string at the FFI
 /// boundary and is typed by the API layer.
 type alias TerminalInfoData = {

@@ -6,6 +6,8 @@ import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
 import { formatTps, liveStreamMetrics } from '../streamMetrics';
 import type { MessagePart, ToolCallLog } from '../types';
+import AcpSubagentWidget from '../components/AcpSubagentWidget.vue';
+import AgentActivityDock from '../components/AgentActivityDock.vue';
 import ApprovalCard from '../components/ApprovalCard.vue';
 import { CatIcon, CatKbd } from '../ui';
 import TurnParts from './execution/TurnParts.vue';
@@ -22,22 +24,35 @@ const { messagesBySession, streamingBySession, approvals, sessions, subagentTask
 const messages = computed(() => messagesBySession.value[props.sessionId] || []);
 const stream = computed(() => streamingBySession.value[props.sessionId]);
 const streamParts = computed<MessagePart[]>(() => stream.value?.parts || []);
+const acpChildren = computed(() => acpChildrenBySession.value[props.sessionId] || []);
 const sessionApprovals = computed(() =>
   approvals.value.filter((approval) =>
-    approvalBelongsToSession(approval, props.sessionId, subagentTasks.value),
+    approvalBelongsToSession(approval, props.sessionId, subagentTasks.value, acpChildren.value),
   ),
 );
 const waitingForApproval = computed(() => sessionApprovals.value.some(isApprovalActive));
 const timeline = computed(() => buildChatTimeline(messages.value, sessionApprovals.value));
-const acpChildren = computed(() => acpChildrenBySession.value[props.sessionId] || []);
-
 
 const streamTools = computed<ToolCallLog[]>(() => stream.value?.tools || []);
+const orphanLiveAcpChildren = computed(() => {
+  const attached = new Set(
+    streamTools.value
+      .map((call) => call.child?.id)
+      .filter((id): id is string => Boolean(id)),
+  );
+  return acpChildren.value.filter((child) => !attached.has(child.id));
+});
 
 const streamStatus = computed(() => {
   if (waitingForApproval.value) return 'ждёт подтверждения…';
-  if (stream.value?.content) return 'печатает…';
   if (streamTools.value.some((call) => call.status === 'running')) return 'выполняет…';
+  const parts = streamParts.value;
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const part = parts[i];
+    if (part.part_type === 'thinking' && part.text.trim()) return 'думает…';
+    if (part.part_type === 'text' && part.text.trim()) return 'печатает…';
+  }
+  if (stream.value?.content) return 'печатает…';
   if (stream.value?.thinking) return 'думает…';
   return 'ожидание…';
 });
@@ -77,17 +92,20 @@ const showJump = ref(false);
 let pinned = true;
 let raf = 0;
 let lastScrollTop = 0;
+let lastScrollHeight = 0;
 
 function onScroll() {
   const el = scrollEl.value;
   if (!el) return;
   const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+  const shrunk = el.scrollHeight < lastScrollHeight;
   if (dist < 120) {
     pinned = true;
-  } else if (el.scrollTop < lastScrollTop) {
+  } else if (!shrunk && el.scrollTop < lastScrollTop) {
     pinned = false;
   }
   lastScrollTop = el.scrollTop;
+  lastScrollHeight = el.scrollHeight;
   showJump.value = !pinned && dist > 240;
 }
 
@@ -98,6 +116,7 @@ function scrollToBottom() {
   showJump.value = false;
   el.scrollTop = el.scrollHeight;
   lastScrollTop = el.scrollTop;
+  lastScrollHeight = el.scrollHeight;
 }
 
 const starters = [
@@ -124,6 +143,7 @@ function scheduleScroll() {
     if (!el) return;
     el.scrollTop = el.scrollHeight;
     lastScrollTop = el.scrollTop;
+    lastScrollHeight = el.scrollHeight;
   });
 }
 
@@ -229,7 +249,7 @@ function onFork(messageId: string) {
       <div v-else class="msg">
         <ApprovalCard
           :approval="item.approval"
-          :agent="approvalAgentFor(item.approval, sessions, subagentTasks)"
+          :agent="approvalAgentFor(item.approval, sessions, subagentTasks, acpChildren)"
           @resolve="workspace.resolveApproval"
         />
       </div>
@@ -250,12 +270,17 @@ function onFork(messageId: string) {
         >
       </div>
       <TurnParts v-if="streamParts.length" :parts="streamParts" :session-id="sessionId" live />
+      <AcpSubagentWidget
+        v-if="orphanLiveAcpChildren.length"
+        :children="orphanLiveAcpChildren"
+        :session-id="sessionId"
+      />
     </article>
 
     <div v-for="approval in timeline.trailingApprovals" :key="approval.id" class="msg">
       <ApprovalCard
         :approval="approval"
-        :agent="approvalAgentFor(approval, sessions, subagentTasks)"
+        :agent="approvalAgentFor(approval, sessions, subagentTasks, acpChildren)"
         @resolve="workspace.resolveApproval"
       />
     </div>
@@ -267,6 +292,7 @@ function onFork(messageId: string) {
   </button>
   </div>
 
+  <AgentActivityDock :session-id="sessionId" />
   <component :is="composerComponent" :session-id="sessionId" />
   </div>
 

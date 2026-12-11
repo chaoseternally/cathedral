@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"flick.app/flickrt"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -181,6 +183,251 @@ var acpOpenCodeIdleOutcomes = openCodeIdleOutcomesFromDB
 
 func (acpOpencodeDialect) pollIdleOutcomes(ids []string) map[string]string {
 	return acpOpenCodeIdleOutcomes(ids)
+}
+
+type openCodeChildTrace struct {
+	Prompt string
+	Text   string
+	Tools  []acpChildToolSnapshot
+	Events []acpChildEvent
+}
+
+// acpOpenCodeChildTrace is the side-channel trace reader behind
+// hydrateChild; a variable so tests can stub the database read.
+var acpOpenCodeChildTrace = openCodeChildTraceFromDB
+
+func (acpOpencodeDialect) hydrateChild(child *acpChildRuntime) bool {
+	if child == nil || strings.TrimSpace(child.SessionID) == "" {
+		return false
+	}
+	trace := acpOpenCodeChildTrace(child.SessionID)
+	if trace == nil {
+		return false
+	}
+	changed := false
+	if strings.TrimSpace(child.Prompt) == "" && strings.TrimSpace(trace.Prompt) != "" {
+		child.Prompt = strings.TrimSpace(trace.Prompt)
+		changed = true
+	}
+	if child.Tools == nil {
+		child.Tools = map[string]*acpChildToolState{}
+	}
+	for _, tool := range trace.Tools {
+		callID := strings.TrimSpace(tool.CallID)
+		if callID == "" {
+			continue
+		}
+		if existing, ok := child.Tools[callID]; ok {
+			if tool.Title != "" && existing.Title != tool.Title {
+				existing.Title = tool.Title
+				changed = true
+			}
+			if tool.Status != "" && existing.Status != tool.Status {
+				existing.Status = tool.Status
+				changed = true
+			}
+			continue
+		}
+		child.Tools[callID] = &acpChildToolState{
+			CallID: callID,
+			Title:  tool.Title,
+			Status: tool.Status,
+		}
+		child.ToolOrder = append(child.ToolOrder, callID)
+		changed = true
+	}
+	if len(trace.Events) > 0 && !childHasToolEvents(child) {
+		for _, ev := range trace.Events {
+			child.Events = append(child.Events, ev)
+		}
+		if len(child.Events) > acpChildEventCap {
+			excess := len(child.Events) - acpChildEventCap
+			copy(child.Events, child.Events[excess:])
+			child.Events = child.Events[:acpChildEventCap]
+		}
+		changed = true
+	}
+	if cleaned := strings.TrimSpace(trace.Text); cleaned != "" {
+		if len(cleaned) > len(strings.TrimSpace(child.Text)) {
+			child.Text = cleaned
+			changed = true
+		}
+	}
+	return changed
+}
+
+func childHasToolEvents(child *acpChildRuntime) bool {
+	for _, ev := range child.Events {
+		if ev.Kind == "tool" || ev.Kind == "error" {
+			return true
+		}
+	}
+	return false
+}
+
+// openCodeChildTraceFromDB reads a child session's tool calls and assistant
+// text from OpenCode's SQLite database (`session_part` + `session_message`).
+// OpenCode ACP frequently omits child session_update frames on the parent
+// connection, leaving AcpChildPane blank unless hydrated from this store.
+func openCodeChildTraceFromDB(sessionID string) *openCodeChildTrace {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil
+	}
+	path := openCodeDatabasePath()
+	if path == "" {
+		return nil
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(500)")
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = db.Close() }()
+
+	var hasPart int
+	if err := db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'session_part'",
+	).Scan(&hasPart); err != nil || hasPart == 0 {
+		return nil
+	}
+	var hasMsg int
+	_ = db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'session_message'",
+	).Scan(&hasMsg)
+
+	var query string
+	if hasMsg > 0 {
+		query = `
+			SELECT p.type, COALESCE(p.call_id, ''), COALESCE(p.time_created, 0), p.data, COALESCE(m.type, '')
+			FROM session_part p
+			LEFT JOIN session_message m ON m.id = p.message_id
+			WHERE p.session_id = ?
+			ORDER BY COALESCE(m.seq, 0) ASC, p.time_created ASC, p.ordinal ASC
+		`
+	} else {
+		query = `
+			SELECT p.type, COALESCE(p.call_id, ''), COALESCE(p.time_created, 0), p.data, ''
+			FROM session_part p
+			WHERE p.session_id = ?
+			ORDER BY p.time_created ASC, p.ordinal ASC
+		`
+	}
+	rows, err := db.QueryContext(ctx, query, sessionID)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = rows.Close() }()
+
+	trace := &openCodeChildTrace{}
+	var assistantTexts []string
+	toolIndex := 0
+	for rows.Next() {
+		var partType, callID, rawData, msgType string
+		var timeCreated int64
+		if err := rows.Scan(&partType, &callID, &timeCreated, &rawData, &msgType); err != nil {
+			continue
+		}
+		if strings.TrimSpace(rawData) == "" {
+			continue
+		}
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(rawData), &payload); err != nil {
+			continue
+		}
+		switch partType {
+		case "text":
+			text, _ := payload["text"].(string)
+			text = strings.TrimSpace(text)
+			if text == "" {
+				continue
+			}
+			if msgType == "user" {
+				if trace.Prompt == "" {
+					trace.Prompt = text
+				}
+				continue
+			}
+			assistantTexts = append(assistantTexts, text)
+		case "tool":
+			toolIndex++
+			id := strings.TrimSpace(callID)
+			if id == "" {
+				if pid, _ := payload["id"].(string); strings.TrimSpace(pid) != "" {
+					id = strings.TrimSpace(pid)
+				} else {
+					id = fmt.Sprintf("oc_tool_%d", toolIndex)
+				}
+			}
+			title, status := formatOpenCodeToolPart(payload)
+			trace.Tools = append(trace.Tools, acpChildToolSnapshot{
+				CallID: id,
+				Title:  title,
+				Status: status,
+			})
+			evAt := ""
+			if timeCreated > 0 {
+				if timeCreated > 1e12 {
+					evAt = time.UnixMilli(timeCreated).UTC().Format(time.RFC3339)
+				} else {
+					evAt = time.Unix(timeCreated, 0).UTC().Format(time.RFC3339)
+				}
+			}
+			trace.Events = append(trace.Events, acpChildEvent{
+				Kind:   acpChildEventKind(status),
+				Title:  title,
+				Status: status,
+				At:     evAt,
+			})
+		}
+	}
+	if len(assistantTexts) > 0 {
+		trace.Text = strings.Join(assistantTexts, "\n\n")
+	}
+	if trace.Prompt == "" && trace.Text == "" && len(trace.Tools) == 0 {
+		return nil
+	}
+	return trace
+}
+
+func formatOpenCodeToolPart(payload map[string]any) (string, string) {
+	name, _ := payload["name"].(string)
+	name = strings.TrimSpace(name)
+	state, _ := payload["state"].(map[string]any)
+	rawStatus := ""
+	title := ""
+	var input map[string]any
+	if state != nil {
+		rawStatus, _ = state["status"].(string)
+		title, _ = state["title"].(string)
+		input, _ = state["input"].(map[string]any)
+	}
+	status, _ := normalizeACPToolStatus(rawStatus)
+	title = strings.TrimSpace(title)
+	if title == "" && input != nil {
+		for _, key := range []string{"command", "cmd", "filePath", "file_path", "path", "pattern", "query", "description", "url"} {
+			if v, ok := input[key].(string); ok && strings.TrimSpace(v) != "" {
+				val := strings.TrimSpace(strings.ReplaceAll(v, "\n", " "))
+				if len(val) > 100 {
+					val = val[:97] + "..."
+				}
+				if name != "" {
+					title = name + ": " + val
+				} else {
+					title = val
+				}
+				break
+			}
+		}
+	}
+	if title == "" {
+		title = firstNonEmpty(name, "tool")
+	}
+	return title, status
 }
 
 // openCodeDatabasePath is where OpenCode keeps its database under XDG

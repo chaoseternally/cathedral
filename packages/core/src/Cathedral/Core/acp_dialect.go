@@ -53,6 +53,11 @@ type acpDialect interface {
 	// the agent's back. Nil/empty means "keep holding" (the plain
 	// dialect and every provider without such a side channel).
 	pollIdleOutcomes(ids []string) map[string]string
+	// hydrateChild enriches a child runtime from a provider side-channel
+	// (e.g. OpenCode's SQLite session_part table) when the ACP wire does
+	// not stream the child's own tool calls or final text. Returns true
+	// if any field on child changed.
+	hydrateChild(child *acpChildRuntime) bool
 }
 
 // acpPlainDialect is an agent without extensions: generic session-id
@@ -87,6 +92,9 @@ func (acpPlainDialect) backgroundReceiptText(string) string  { return "" }
 func (acpPlainDialect) subagentEnds(string) []acpSubagentEnd { return nil }
 func (acpPlainDialect) pollIdleOutcomes([]string) map[string]string {
 	return nil
+}
+func (acpPlainDialect) hydrateChild(*acpChildRuntime) bool {
+	return false
 }
 
 // acpDialectFor selects the dialect for a provider id (with or without

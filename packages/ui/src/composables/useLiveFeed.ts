@@ -35,6 +35,10 @@ export interface LiveFeedDeps {
   refreshSessionContext(sessionId: string): Promise<void>;
   /** Live context snapshot, updated optimistically from usage frames. */
   contextBySession?: ShallowRef<Record<string, ContextInfo>>;
+  /** Cached ACP children per session so tool_started can link pre-arrived children. */
+  acpChildrenBySession?: ShallowRef<Record<string, AcpChildSnapshot[]>>;
+  /** Sequenced session sync for context_compacted reloads. */
+  syncSessionMessages?(sessionId: string): Promise<void>;
   /** Plugin WS frames are namespaced and routed outside the chat feed. */
   onPluginEvent?(event: WsEvent): void;
   onConnected?(): void;
@@ -159,26 +163,50 @@ export function useLiveFeed(deps: LiveFeedDeps) {
     };
   }
 
+  function isStaleTurnEvent(ev: WsEvent): boolean {
+    if (!ev.session_id || !ev.message_id) return false;
+    const activeId = streamTurnIds.get(ev.session_id);
+    return Boolean(activeId && activeId !== ev.message_id);
+  }
+
   function onToolStarted(ev: WsEvent) {
-    if (!ev.session_id || !ev.tool) return;
+    if (!ev.session_id || !ev.tool || isStaleTurnEvent(ev)) return;
+    if (ev.message_id) streamTurnIds.set(ev.session_id, ev.message_id);
     if (pending.has(ev.session_id)) flushStreams();
-    const started = {
-      call_id: ev.call_id,
-      tool: ev.tool!,
-      detail: ev.detail || '',
-      arguments: ev.arguments,
-      status: 'running',
-    };
-    updateStream(ev.session_id, (current) => ({
-      ...current,
-      active: true,
-      tools: [...(current.tools || []), started],
-      parts: upsertToolPart(current.parts || [], started),
-    }));
+    const preArrivedChild = ev.call_id
+      ? deps.acpChildrenBySession?.value[ev.session_id]?.find((c) => c.call_id === ev.call_id)
+      : undefined;
+    updateStream(ev.session_id, (current) => {
+      const tools = [...(current.tools || [])];
+      const matchIdx = ev.call_id ? tools.findIndex((t) => t.call_id === ev.call_id) : -1;
+      const previous = matchIdx >= 0 ? tools[matchIdx] : undefined;
+      const started = {
+        ...previous,
+        call_id: ev.call_id,
+        tool: ev.tool!,
+        detail: ev.detail || previous?.detail || '',
+        arguments: ev.arguments ?? previous?.arguments,
+        status: previous?.status && previous.status !== 'running' ? previous.status : 'running',
+        ...(previous?.child !== undefined
+          ? { child: previous.child }
+          : preArrivedChild !== undefined
+            ? { child: preArrivedChild }
+            : {}),
+      };
+      if (matchIdx >= 0) tools[matchIdx] = started;
+      else tools.push(started);
+      return {
+        ...current,
+        active: true,
+        tools,
+        parts: upsertToolPart(current.parts || [], started),
+      };
+    });
   }
 
   function onToolOutput(ev: WsEvent) {
-    if (!ev.session_id || !ev.chunk) return;
+    if (!ev.session_id || !ev.chunk || isStaleTurnEvent(ev)) return;
+    if (pending.has(ev.session_id)) flushStreams();
     updateStream(ev.session_id, (current) => {
       const tools = [...(current.tools || [])];
       const matchIdx = tools.findIndex(
@@ -195,7 +223,7 @@ export function useLiveFeed(deps: LiveFeedDeps) {
   }
 
   function onToolFinished(ev: WsEvent) {
-    if (!ev.session_id || !ev.tool) return;
+    if (!ev.session_id || !ev.tool || isStaleTurnEvent(ev)) return;
     if (pending.has(ev.session_id)) flushStreams();
     updateStream(ev.session_id, (current) => {
       const tools = [...(current.tools || [])];
@@ -211,7 +239,7 @@ export function useLiveFeed(deps: LiveFeedDeps) {
         detail: ev.detail || previous?.detail || '',
         arguments: ev.arguments ?? previous?.arguments,
         status: ev.status || 'ok',
-        output: ev.output || '',
+        output: ev.output || previous?.output || '',
         duration_ms: ev.duration_ms,
         ...(previous?.child !== undefined ? { child: previous.child } : {}),
       };
@@ -245,8 +273,25 @@ export function useLiveFeed(deps: LiveFeedDeps) {
     const sessionId = ev.session_id;
     if (ev.message) deps.applyServerMessage(sessionId, ev.message);
     const streamingId = streamTurnIds.get(sessionId);
+    const settledId = ev.message?.id || ev.message_id;
+    if (streamingId && settledId && streamingId !== settledId) return;
     streamTurnIds.delete(sessionId);
-    if (streamingId && ev.message && streamingId !== ev.message.id) return;
+    pending.delete(sessionId);
+    deps.streamingBySession.value = {
+      ...deps.streamingBySession.value,
+      [sessionId]: emptyStream(),
+    };
+    scheduleContextRefresh(sessionId);
+  }
+
+  function onTurnCancelled(ev: WsEvent) {
+    if (!ev.session_id) return;
+    const sessionId = ev.session_id;
+    if (ev.message) deps.applyServerMessage(sessionId, ev.message);
+    const streamingId = streamTurnIds.get(sessionId);
+    const cancelledId = ev.message?.id || ev.message_id;
+    if (streamingId && cancelledId && streamingId !== cancelledId) return;
+    streamTurnIds.delete(sessionId);
     pending.delete(sessionId);
     deps.streamingBySession.value = {
       ...deps.streamingBySession.value,
@@ -302,6 +347,9 @@ export function useLiveFeed(deps: LiveFeedDeps) {
       deps.applyServerMessage(ev.session_id, ev.message);
     } else if (ev.type === 'turn_done') {
       onTurnDone(ev);
+      deps.onTurnDone?.(ev);
+    } else if (ev.type === 'turn_cancelled') {
+      onTurnCancelled(ev);
       deps.onTurnDone?.(ev);
     } else if (ev.type === 'thinking_delta' && ev.session_id && ev.delta) {
       if (ev.message_id) streamTurnIds.set(ev.session_id, ev.message_id);
@@ -365,11 +413,15 @@ export function useLiveFeed(deps: LiveFeedDeps) {
       deps.showNotice('Сжатие не удалось: ' + (ev.error || 'неизвестная ошибка'));
     } else if (ev.type === 'context_compacted' && ev.session_id) {
       const sessionId = ev.session_id;
-      api
-        .listMessages(sessionId)
-        .then((res) => deps.setMessages(sessionId, res.messages))
-        .catch(() => {});
-      deps.refreshSessionContext(sessionId).catch(() => {});
+      if (deps.syncSessionMessages) {
+        deps.syncSessionMessages(sessionId).catch(() => {});
+      } else {
+        api
+          .listMessages(sessionId)
+          .then((res) => deps.setMessages(sessionId, res.messages))
+          .catch(() => {});
+        deps.refreshSessionContext(sessionId).catch(() => {});
+      }
     }
   }
 

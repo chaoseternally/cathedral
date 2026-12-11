@@ -232,6 +232,8 @@ export function createWorkspace() {
     applyServerMessage: sessions.applyServerMessage,
     refreshSessionContext: sessions.refreshSessionContext,
     contextBySession: sessions.contextBySession,
+    acpChildrenBySession: sessions.acpChildrenBySession,
+    syncSessionMessages: sessions.syncSessionMessages,
     onPluginEvent: (event) => pluginEventSink?.(event),
     onConnected: () => {
       sendWorkspaceWatch();

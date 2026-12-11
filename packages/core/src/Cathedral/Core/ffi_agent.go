@@ -280,24 +280,24 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 		d.checkpointStreaming(streamBase, stepThinkingBuf.String(), stepContentBuf.String(), stepPartRecords(stepThinkingBuf.String(), stepContentBuf.String()), nil)
 	}
 	onThinking := func(delta string) {
-		d.hub.broadcast(map[string]any{
-			"type": "thinking_delta", "session_id": sessionID, "message_id": assistantID, "delta": delta, "model": model, "ttft_ms": stampFirst(delta),
-		})
 		if delta != "" {
 			stepThinkingBuf.WriteString(delta)
 			d.publishStreaming(streamBase, stepThinkingBuf.String(), stepContentBuf.String(), stepPartRecords(stepThinkingBuf.String(), stepContentBuf.String()), nil)
 			maybeCheckpoint()
 		}
+		d.hub.broadcast(map[string]any{
+			"type": "thinking_delta", "session_id": sessionID, "message_id": assistantID, "delta": delta, "model": model, "ttft_ms": stampFirst(delta),
+		})
 	}
 	onDelta := func(delta string) {
-		d.hub.broadcast(map[string]any{
-			"type": "token_delta", "session_id": sessionID, "message_id": assistantID, "delta": delta, "model": model, "ttft_ms": stampFirst(delta),
-		})
 		if delta != "" {
 			stepContentBuf.WriteString(delta)
 			d.publishStreaming(streamBase, stepThinkingBuf.String(), stepContentBuf.String(), stepPartRecords(stepThinkingBuf.String(), stepContentBuf.String()), nil)
 			maybeCheckpoint()
 		}
+		d.hub.broadcast(map[string]any{
+			"type": "token_delta", "session_id": sessionID, "message_id": assistantID, "delta": delta, "model": model, "ttft_ms": stampFirst(delta),
+		})
 	}
 	// Tool-call arguments are generated output too: they stamp TTFT and feed
 	// the live TPS estimate, but never render as message text.

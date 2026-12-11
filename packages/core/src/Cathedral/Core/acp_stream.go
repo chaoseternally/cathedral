@@ -327,7 +327,12 @@ func (d *cathedralDaemon) streamACP(
 	}
 
 	activeModel := firstNonEmpty(model, s.currentModel)
+	// Flush any trailing frames buffered in s.msgCh while the session was idle
+	// between turns so they cannot leak into this turn's prompt/setup.
+	s.drainIdle()
+
 	tracker := newACPToolTracker(d, sessionID)
+	tracker.assistantID = assistantID
 	tracker.rootACPSessionID = s.acpSessionID
 	tracker.dialect = s.sessionDialect()
 	var fullThought strings.Builder
@@ -375,12 +380,13 @@ func (d *cathedralDaemon) streamACP(
 				if txt, ok := content["text"].(string); ok && txt != "" {
 					if child != "" {
 						tracker.appendChildThinking(child, txt)
+						checkpointACP(false)
 					} else {
 						fullThought.WriteString(txt)
 						tracker.appendTextPart("thinking", txt)
+						checkpointACP(false)
 						onThinking(txt)
 					}
-					checkpointACP(false)
 				}
 			}
 		case "agent_message_chunk", "":
@@ -393,8 +399,8 @@ func (d *cathedralDaemon) streamACP(
 					} else if cType == "thinking" {
 						fullThought.WriteString(txt)
 						tracker.appendTextPart("thinking", txt)
-						onThinking(txt)
 						checkpointACP(false)
+						onThinking(txt)
 					} else if ends := tracker.trackerDialect().subagentEnds(txt); len(ends) > 0 {
 						// The agent wraps up a subagent: close its task, do not
 						// append the notify to the parent answer.
@@ -412,8 +418,8 @@ func (d *cathedralDaemon) streamACP(
 					} else {
 						full.WriteString(txt)
 						tracker.appendTextPart("text", txt)
-						onDelta(txt)
 						checkpointACP(false)
+						onDelta(txt)
 					}
 				}
 			}
@@ -434,6 +440,29 @@ func (d *cathedralDaemon) streamACP(
 		case "available_commands_update":
 			s.availableCommands = parseACPAvailableCommands(upd["availableCommands"])
 			d.broadcastACPAvailableCommands(s, sessionID)
+		case "config_option_update":
+			if b, mErr := json.Marshal(upd); mErr == nil {
+				var setup acpSessionSetup
+				if json.Unmarshal(b, &setup) == nil && len(setup.ConfigOptions) > 0 {
+					s.applySetup(setup)
+				}
+			}
+		case "current_mode_update":
+			if modeID, ok := upd["currentModeId"].(string); ok && strings.TrimSpace(modeID) != "" {
+				tracker.broadcastTurnEvent(map[string]any{
+					"type":       "acp_mode_updated",
+					"session_id": sessionID,
+					"mode_id":    strings.TrimSpace(modeID),
+				})
+			}
+		case "plan":
+			if entries, ok := upd["entries"].([]any); ok {
+				tracker.broadcastTurnEvent(map[string]any{
+					"type":       "acp_plan_updated",
+					"session_id": sessionID,
+					"entries":    entries,
+				})
+			}
 		}
 	}
 

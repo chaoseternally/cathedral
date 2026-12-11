@@ -6,6 +6,7 @@ import (
 	"flick.app/flickrt"
 	"os"
 	"os/exec"
+	"strings"
 )
 
 // acpCodexDialect is Codex's (`codex-acp`) dialect. On the wire it is
@@ -58,6 +59,57 @@ func (acpCodexDialect) launchEnv(codexBin string) []string {
 // codexACPEnv is the launch environment for a resolved codex binary.
 func codexACPEnv(codexBin string) []string {
 	return acpCodexDialect{}.launchEnv(codexBin)
+}
+
+// childSessionID recognizes Codex's agentThreadId in _meta or update fields
+// when it differs from the root session.
+func (d acpCodexDialect) childSessionID(params, upd map[string]any, root string) string {
+	if child := d.acpPlainDialect.childSessionID(params, upd, root); child != "" {
+		return child
+	}
+	if upd == nil {
+		return ""
+	}
+	if meta, ok := upd["_meta"].(map[string]any); ok {
+		for _, key := range []string{"agentThreadId", "agent_thread_id", "codex/child-session"} {
+			if tid, ok := meta[key].(string); ok && strings.TrimSpace(tid) != "" && strings.TrimSpace(tid) != root {
+				return strings.TrimSpace(tid)
+			}
+		}
+	}
+	for _, key := range []string{"agentThreadId", "agent_thread_id"} {
+		if tid, ok := upd[key].(string); ok && strings.TrimSpace(tid) != "" && strings.TrimSpace(tid) != root {
+			return strings.TrimSpace(tid)
+		}
+	}
+	return ""
+}
+
+// subagentInputDetail recognizes Codex's subagent spawn calls (`agentThreadId`,
+// `role`, `prompt`, or title "Start subagent" / "Complete subagent").
+func (d acpCodexDialect) subagentInputDetail(upd map[string]any) (agent, description, prompt string, background bool) {
+	if a, desc, p, bg := d.acpPlainDialect.subagentInputDetail(upd); a != "" {
+		return a, desc, p, bg
+	}
+	rawIn, ok := upd["rawInput"].(map[string]any)
+	if !ok {
+		return "", "", "", false
+	}
+	str := func(keys ...string) string {
+		for _, k := range keys {
+			if v, ok := rawIn[k].(string); ok && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+		return ""
+	}
+	title, _ := upd["title"].(string)
+	tid := str("agentThreadId", "agent_thread_id")
+	role := str("role", "agent_role", "agentName")
+	if tid != "" || role != "" || strings.Contains(strings.ToLower(title), "subagent") {
+		return firstNonEmpty(role, "subagent"), firstNonEmpty(str("description", "title"), strings.TrimSpace(title), role), str("prompt", "message", "task"), true
+	}
+	return "", "", "", false
 }
 
 // ffiCatalogModelInfo resolves one catalog row for Router.validation in Flick.
