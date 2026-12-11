@@ -226,6 +226,8 @@ export function createWorkspace() {
       void sessions.refreshApprovals();
     },
     applySubagentTask: sessions.applySubagentTask,
+    applyAcpChild: sessions.applyAcpChild,
+    applyAcpCommands: sessions.applyAcpCommands,
     setMessages: sessions.setMessages,
     applyServerMessage: sessions.applyServerMessage,
     refreshSessionContext: sessions.refreshSessionContext,

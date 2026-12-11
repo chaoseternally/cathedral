@@ -53,6 +53,37 @@ export function upsertToolPart(
   return next;
 }
 
+/** Minimal structural view of a tool call for child grouping (avoids cycles). */
+export interface ChildBearingLike {
+  child?: { id?: string } | null;
+}
+
+export type ToolCallSegment<C extends ChildBearingLike = ChildBearingLike> =
+  | { type: 'tool'; call: C }
+  | { type: 'child-group'; calls: C[] };
+
+/**
+ * Groups consecutive child-bearing calls (child != null) into one
+ * `child-group` segment so the timeline can render one inline subagent
+ * widget per delegation instead of a normal tool row per call. Every other
+ * call stays its own `tool` segment, preserving order.
+ */
+export function groupToolCalls<C extends ChildBearingLike>(
+  calls: readonly C[] | null | undefined,
+): ToolCallSegment<C>[] {
+  const segments: ToolCallSegment<C>[] = [];
+  for (const call of calls ?? []) {
+    if (call?.child != null) {
+      const last = segments[segments.length - 1];
+      if (last?.type === 'child-group') last.calls.push(call);
+      else segments.push({ type: 'child-group', calls: [call] });
+    } else if (call) {
+      segments.push({ type: 'tool', call });
+    }
+  }
+  return segments;
+}
+
 /**
  * Resolves ordered turn parts for a persisted message. Messages saved before
  * `parts` existed fall back to `[thinking?, tools?, text?]`.

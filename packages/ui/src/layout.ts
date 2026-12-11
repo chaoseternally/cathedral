@@ -7,7 +7,8 @@ export type BuiltinTabKind =
   | 'diff'
   | 'full-diff'
   | 'code'
-  | 'terminal';
+  | 'terminal'
+  | 'acp-child';
 
 export interface TabItem {
   id: string;

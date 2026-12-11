@@ -618,13 +618,13 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 		}
 		var chunk struct {
 			Usage *struct {
-				PromptTokens        int `json:"prompt_tokens"`
-				CompletionTokens    int `json:"completion_tokens"`
-				InputTokens         int `json:"input_tokens"`
-				OutputTokens        int `json:"output_tokens"`
+				PromptTokens         int `json:"prompt_tokens"`
+				CompletionTokens     int `json:"completion_tokens"`
+				InputTokens          int `json:"input_tokens"`
+				OutputTokens         int `json:"output_tokens"`
 				PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
 				CacheReadInputTokens int `json:"cache_read_input_tokens"`
-				PromptTokensDetails *struct {
+				PromptTokensDetails  *struct {
 					CachedTokens int `json:"cached_tokens"`
 				} `json:"prompt_tokens_details"`
 				InputTokensDetails *struct {
@@ -1749,7 +1749,7 @@ func (d *cathedralDaemon) fetchACPModels(ctx context.Context, provider string) (
 		"params": map[string]any{
 			"protocolVersion":    1,
 			"clientInfo":         map[string]any{"name": "cathedral", "version": "0.2.0"},
-			"clientCapabilities": map[string]any{},
+			"clientCapabilities": acpClientCapabilities(provider),
 		},
 	})
 

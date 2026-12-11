@@ -69,6 +69,53 @@ export interface SubagentTask {
   finished_at: string;
 }
 
+/** One tool call of an ACP child session, as reported in its snapshots. */
+export interface AcpChildTool {
+  call_id: string;
+  title: string;
+  status: string;
+}
+
+/** One capped event-log entry of an ACP child session (tool/status/error). */
+export interface AcpChildEvent {
+  kind: string;
+  /** Reloaded snapshots spell the Flick schema field `event_kind` (`kind` is a Flick keyword). */
+  event_kind?: string;
+  title: string;
+  status: string;
+  at: string;
+}
+
+/**
+ * Live snapshot of one ACP child session. The daemon pushes upserts by `id`
+ * within the parent session; ended snapshots keep `ended_at` set.
+ */
+export interface AcpChildSnapshot {
+  id: string;
+  parent_session_id: string;
+  call_id: string;
+  title: string;
+  agent: string;
+  prompt: string;
+  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
+  text: string;
+  thinking: string;
+  tools: AcpChildTool[];
+  /** Capped child event log; absent on legacy snapshots (synthesized from tools). */
+  events?: AcpChildEvent[];
+  used_tokens: number;
+  context_size: number;
+  started_at: string;
+  ended_at: string;
+}
+
+/** One slash command the ACP agent itself advertised for a session. */
+export interface AcpAvailableCommand {
+  name: string;
+  description: string;
+  input_hint?: string;
+}
+
 export interface ThinkingChoice {
   model: string;
   mode: string;
@@ -94,6 +141,12 @@ export interface ToolCallLog {
   status: 'queued' | 'running' | 'ok' | 'error' | 'denied' | 'cancelled' | string;
   output?: string;
   duration_ms?: number;
+  /**
+   * Persisted snapshot of the ACP child session this call launched
+   * (subagent calls only). Reloading the chat rebuilds child cards from
+   * these; absent/null on every other call.
+   */
+  child?: AcpChildSnapshot | null;
 }
 
 export interface Attachment {
@@ -453,6 +506,11 @@ export interface WsEvent {
     | 'subagent_started'
     | 'subagent_updated'
     | 'subagent_finished'
+    | 'acp_child_started'
+    | 'acp_child_updated'
+    | 'acp_child_finished'
+    | 'acp_commands_updated'
+    | 'acp_compaction'
     | 'workspace_changed'
     | `plugin:${string}`;
   session_id?: string;
@@ -478,6 +536,10 @@ export interface WsEvent {
   reason?: string;
   job?: BackgroundJob;
   task?: SubagentTask;
+  child?: AcpChildSnapshot;
+  commands?: AcpAvailableCommand[];
+  compaction_id?: string;
+  child_session_id?: string;
   call_id?: string;
   tool?: string;
   detail?: string;

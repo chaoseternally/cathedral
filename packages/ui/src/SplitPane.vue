@@ -35,6 +35,7 @@ function tabIcon(kind: TabItem['kind']): CatIconName {
   if (kind === 'diff' || kind === 'full-diff') return 'git';
   if (kind === 'terminal') return 'terminal';
   if (kind === 'context') return 'layers';
+  if (kind === 'acp-child') return 'bot';
   return 'file-text';
 }
 

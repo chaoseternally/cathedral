@@ -584,6 +584,7 @@ const paletteEntries = computed<SlashEntry[]>(() =>
       description: entry.value.description,
       source: entry.value.source,
     })),
+    workspace.acpCommandsBySession.value[props.sessionId] ?? [],
   ),
 );
 const slashMatches = computed(() => {

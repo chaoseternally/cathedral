@@ -16,7 +16,8 @@ const workspace = useWorkspace();
 const pluginHost = usePluginHost();
 const messageComponent = computed(() => pluginHost.resolveComponent('builtin:message-item'));
 const composerComponent = computed(() => pluginHost.resolveComponent('builtin:composer'));
-const { messagesBySession, streamingBySession, approvals, sessions, subagentTasks } = workspace;
+const { messagesBySession, streamingBySession, approvals, sessions, subagentTasks, acpChildrenBySession } =
+  workspace;
 
 const messages = computed(() => messagesBySession.value[props.sessionId] || []);
 const stream = computed(() => streamingBySession.value[props.sessionId]);
@@ -28,6 +29,7 @@ const sessionApprovals = computed(() =>
 );
 const waitingForApproval = computed(() => sessionApprovals.value.some(isApprovalActive));
 const timeline = computed(() => buildChatTimeline(messages.value, sessionApprovals.value));
+const acpChildren = computed(() => acpChildrenBySession.value[props.sessionId] || []);
 
 
 const streamTools = computed<ToolCallLog[]>(() => stream.value?.tools || []);
@@ -148,6 +150,10 @@ watch(
       streamTools.value.length,
       toolsOut,
       sessionApprovals.value.length,
+      acpChildren.value.reduce(
+        (acc, child) => acc + (child.text?.length ?? 0),
+        acpChildren.value.length,
+      ),
     ] as const;
   },
   ([len, lastId], prev) => {
@@ -243,7 +249,7 @@ function onFork(messageId: string) {
           }}<template v-if="streamMetricsLabel"> · {{ streamMetricsLabel }}</template></span
         >
       </div>
-      <TurnParts v-if="streamParts.length" :parts="streamParts" live />
+      <TurnParts v-if="streamParts.length" :parts="streamParts" :session-id="sessionId" live />
     </article>
 
     <div v-for="approval in timeline.trailingApprovals" :key="approval.id" class="msg">

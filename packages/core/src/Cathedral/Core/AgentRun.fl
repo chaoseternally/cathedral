@@ -195,6 +195,7 @@ let tool_record run status output duration_ms = {
   status = Contract.ToolStatus.value status
   output = truncate_output output
   duration_ms = duration_ms
+  child = None
 }
 
 execute_tool : ToolRun -> String ->{Db.Db, Host.Clock} ToolExec
@@ -381,6 +382,7 @@ let run_one input call_id tool arguments args =
       status = Contract.ToolStatus.value Contract.ToolError
       output = truncate_output output
       duration_ms = 0
+      child = None
     })
   | Some effect ->
     run_known {
@@ -485,6 +487,7 @@ let run_call input call =
           status = Contract.ToolStatus.value Contract.ToolError
           output = truncate_output output
           duration_ms = 0
+          child = None
         })
     | Ok flat -> Some (run_one input call.id call.name call.arguments (Http.pairs flat))
 

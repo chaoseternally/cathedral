@@ -132,3 +132,44 @@ test('the badge falls back to local for an empty source', () => {
   assert.equal(slashSourceBadge(entry), 'local');
   assert.equal(slashSourceBadge(entries[1]), 'global');
 });
+
+test('agent commands merge as prompts with the agent source', () => {
+  const merged = slashEntries(skills, prompts, [
+    { name: 'compact', description: 'Summarize the session' },
+    { name: 'review-pr', description: 'Review a pull request' },
+  ]);
+  assert.deepEqual(
+    merged.filter((entry) => entry.source === 'agent'),
+    [
+      { kind: 'prompt', name: 'compact', description: 'Summarize the session', source: 'agent' },
+      { kind: 'prompt', name: 'review-pr', description: 'Review a pull request', source: 'agent' },
+    ],
+  );
+  // Agent prompts rank among the other prompts, after the skills.
+  assert.deepEqual(
+    rankSlashEntries(merged, '').map((entry) => `${entry.kind}:${entry.name}`),
+    ['skill:go-backend', 'skill:plan', 'prompt:compact', 'prompt:review', 'prompt:review-pr'],
+  );
+  const found = rankSlashEntries(merged, 'compact');
+  assert.equal(found[0]?.source, 'agent');
+});
+
+test('agent commands lose to a skill or prompt with the same name', () => {
+  const merged = slashEntries(skills, prompts, [
+    { name: 'plan', description: 'agent plan should lose to the skill' },
+    { name: 'REVIEW', description: 'agent review should lose to the prompt' },
+    { name: 'compact', description: 'kept' },
+    { name: 'Compact', description: 'duplicate agent command' },
+    { name: '  ', description: 'blank name' },
+  ]);
+  assert.deepEqual(
+    merged.map((entry) => `${entry.kind}:${entry.name}`),
+    ['skill:go-backend', 'skill:plan', 'prompt:review', 'prompt:compact'],
+  );
+  assert.equal(merged.find((entry) => entry.name === 'compact')?.description, 'kept');
+});
+
+test('slashEntries without agent commands keeps the previous shape', () => {
+  assert.deepEqual(slashEntries(skills, prompts), entries);
+  assert.deepEqual(slashEntries(skills, prompts, []), entries);
+});

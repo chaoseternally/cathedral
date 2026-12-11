@@ -48,16 +48,91 @@ func sessionFromValue(value flickrt.Value) sessionRecord {
 	}
 }
 
+// acpChildValue encodes the persisted child snapshot as the schema's
+// Option AcpChildData (None on every non-subagent call).
+func acpChildValue(child *acpChildSnapshot) flickrt.Value {
+	if child == nil {
+		return flickrt.None
+	}
+	tools := make([]flickrt.Value, 0, len(child.Tools))
+	for _, tool := range child.Tools {
+		tools = append(tools, flatRecord(
+			[]string{"call_id", "title", "status"},
+			[]flickrt.Value{tool.CallID, tool.Title, tool.Status},
+		))
+	}
+	events := make([]flickrt.Value, 0, len(child.Events))
+	for _, event := range child.Events {
+		events = append(events, flatRecord(
+			[]string{"event_kind", "title", "status", "at"},
+			[]flickrt.Value{event.Kind, event.Title, event.Status, event.At},
+		))
+	}
+	return flickrt.Some(flatRecord(
+		[]string{"id", "parent_session_id", "call_id", "title", "agent", "prompt", "status", "text", "thinking", "tools", "events", "used_tokens", "context_size", "started_at", "ended_at"},
+		[]flickrt.Value{child.ID, child.ParentSessionID, child.CallID, child.Title, child.Agent, child.Prompt, child.Status, child.Text, child.Thinking, tools, events, int32(child.UsedTokens), int32(child.ContextSize), child.StartedAt, child.EndedAt},
+	))
+}
+
+// acpChildFromValue decodes an Option AcpChildData back into a snapshot;
+// a missing/None child (every non-subagent call) decodes to nil.
+func acpChildFromValue(value flickrt.Value) *acpChildSnapshot {
+	payload, ok := optionPayload(value)
+	if !ok || payload == nil {
+		return nil
+	}
+	rec := flickrt.AsRecord(payload)
+	child := &acpChildSnapshot{
+		ID:              flickrt.FieldString(rec.Get("id")),
+		ParentSessionID: flickrt.FieldString(rec.Get("parent_session_id")),
+		CallID:          flickrt.FieldString(rec.Get("call_id")),
+		Title:           flickrt.FieldString(rec.Get("title")),
+		Agent:           flickrt.FieldString(rec.Get("agent")),
+		Prompt:          flickrt.FieldString(rec.Get("prompt")),
+		Status:          flickrt.FieldString(rec.Get("status")),
+		Text:            flickrt.FieldString(rec.Get("text")),
+		Thinking:        flickrt.FieldString(rec.Get("thinking")),
+		Tools:           []acpChildToolSnapshot{},
+		Events:          []acpChildEvent{},
+		UsedTokens:      int(flickrt.FieldInt(rec.Get("used_tokens"))),
+		ContextSize:     int(flickrt.FieldInt(rec.Get("context_size"))),
+		StartedAt:       flickrt.FieldString(rec.Get("started_at")),
+		EndedAt:         flickrt.FieldString(rec.Get("ended_at")),
+	}
+	if raw, ok := rec.Lookup("tools"); ok {
+		for _, item := range valuesFromList(raw) {
+			tool := flickrt.AsRecord(item)
+			child.Tools = append(child.Tools, acpChildToolSnapshot{
+				CallID: flickrt.FieldString(tool.Get("call_id")),
+				Title:  flickrt.FieldString(tool.Get("title")),
+				Status: flickrt.FieldString(tool.Get("status")),
+			})
+		}
+	}
+	if raw, ok := rec.Lookup("events"); ok {
+		for _, item := range valuesFromList(raw) {
+			event := flickrt.AsRecord(item)
+			child.Events = append(child.Events, acpChildEvent{
+				Kind:   flickrt.FieldString(event.Get("event_kind")),
+				Title:  flickrt.FieldString(event.Get("title")),
+				Status: flickrt.FieldString(event.Get("status")),
+				At:     flickrt.FieldString(event.Get("at")),
+			})
+		}
+	}
+	return child
+}
+
 func toolCallValue(call toolCallLog) flickrt.Value {
 	return flatRecord(
-		[]string{"call_id", "tool", "detail", "arguments", "status", "output", "duration_ms"},
-		[]flickrt.Value{call.CallID, call.Tool, call.Detail, call.Arguments, call.Status, call.Output, int32(call.DurationMs)},
+		[]string{"call_id", "tool", "detail", "arguments", "status", "output", "duration_ms", "child"},
+		[]flickrt.Value{call.CallID, call.Tool, call.Detail, call.Arguments, call.Status, call.Output, int32(call.DurationMs), acpChildValue(call.Child)},
 	)
 }
 
 func toolCallFromValue(value flickrt.Value) toolCallLog {
 	rec := flickrt.AsRecord(value)
-	return toolCallLog{
+	log := toolCallLog{
 		CallID:     flickrt.FieldString(rec.Get("call_id")),
 		Tool:       flickrt.FieldString(rec.Get("tool")),
 		Detail:     flickrt.FieldString(rec.Get("detail")),
@@ -66,6 +141,10 @@ func toolCallFromValue(value flickrt.Value) toolCallLog {
 		Output:     flickrt.FieldString(rec.Get("output")),
 		DurationMs: int64(flickrt.AsInt(rec.Get("duration_ms"))),
 	}
+	if raw, ok := rec.Lookup("child"); ok {
+		log.Child = acpChildFromValue(raw)
+	}
+	return log
 }
 
 func attachmentValue(a attachmentRecord) flickrt.Value {

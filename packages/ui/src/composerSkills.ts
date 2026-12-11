@@ -173,12 +173,18 @@ export function skillChipLabel(name: string): string {
   return `Skill: ${name}`;
 }
 
-/** Turns discovered skills and prompt commands into one palette list. */
+/**
+ * Turns discovered skills and prompt commands into one palette list. Agent
+ * commands (advertised by an ACP agent for one session) join as prompts with
+ * source `agent`; an agent command whose name a skill or prompt already owns
+ * (case-insensitive) loses, so the existing entry keeps its behaviour.
+ */
 export function slashEntries(
   skills: readonly { name: string; description: string; source: string; location: string }[],
   prompts: readonly { name: string; description: string; source: string }[],
+  agentCommands: readonly { name: string; description: string }[] = [],
 ): SlashEntry[] {
-  return [
+  const entries: SlashEntry[] = [
     ...skills.map((skill) => ({
       kind: 'skill' as const,
       name: skill.name,
@@ -193,4 +199,17 @@ export function slashEntries(
       source: prompt.source,
     })),
   ];
+  const taken = new Set(entries.map((entry) => entry.name.trim().toLowerCase()));
+  for (const command of agentCommands) {
+    const key = (command.name || '').trim().toLowerCase();
+    if (!key || taken.has(key)) continue;
+    taken.add(key);
+    entries.push({
+      kind: 'prompt' as const,
+      name: command.name,
+      description: command.description,
+      source: 'agent',
+    });
+  }
+  return entries;
 }

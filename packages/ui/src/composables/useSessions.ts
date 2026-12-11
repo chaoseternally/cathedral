@@ -19,6 +19,8 @@ import { errorMessage } from '../lib/errors';
 import type { TabItem } from '../layout';
 import { TEXT_ATTACHMENT_KIND } from '../textAttachments';
 import type {
+  AcpAvailableCommand,
+  AcpChildSnapshot,
   ContextInfo,
   ContextRefPayload,
   ImageDraft,
@@ -42,6 +44,21 @@ export interface SessionsDeps {
 
 /** Immutable stream/turn state keyed by session; replaced wholesale on change. */
 export { emptyStream };
+
+/**
+ * Upserts one ACP child snapshot by id: an existing child keeps its position
+ * (start order), a new one is appended. Pure — the input list is not mutated.
+ */
+export function upsertAcpChild(
+  list: readonly AcpChildSnapshot[],
+  child: AcpChildSnapshot,
+): AcpChildSnapshot[] {
+  const index = list.findIndex((item) => item.id === child.id);
+  if (index === -1) return [...list, child];
+  const next = [...list];
+  next[index] = child;
+  return next;
+}
 
 export function useSessions(deps: SessionsDeps) {
   const sessions = shallowRef<Session[]>([]);
@@ -74,6 +91,10 @@ export function useSessions(deps: SessionsDeps) {
     return activeApprovals(approvals.value).filter((entry) => known.has(entry.session_id));
   });
   const subagentTasks = shallowRef<SubagentTask[]>([]);
+  /** Live-only ACP child snapshots per parent session, in start order. */
+  const acpChildrenBySession = shallowRef<Record<string, AcpChildSnapshot[]>>({});
+  /** Slash commands the ACP agent advertised per session (`acp_commands_updated`). */
+  const acpCommandsBySession = shallowRef<Record<string, AcpAvailableCommand[]>>({});
   const branchesOpen = ref(false);
   const branchNodes = shallowRef<MessageNode[]>([]);
   const activeBranchHead = ref('');
@@ -183,6 +204,8 @@ export function useSessions(deps: SessionsDeps) {
     const skillsNext = { ...skillDrafts.value };
     const referencesNext = { ...referenceDrafts.value };
     const progressNext = { ...uploadProgress.value };
+    const acpChildrenNext = { ...acpChildrenBySession.value };
+    const acpCommandsNext = { ...acpCommandsBySession.value };
     for (const draft of imagesNext[sessionId] || []) URL.revokeObjectURL(draft.previewUrl);
     delete messages[sessionId];
     delete streams[sessionId];
@@ -193,6 +216,8 @@ export function useSessions(deps: SessionsDeps) {
     delete skillsNext[sessionId];
     delete referencesNext[sessionId];
     delete progressNext[sessionId];
+    delete acpChildrenNext[sessionId];
+    delete acpCommandsNext[sessionId];
     messagesBySession.value = messages;
     streamingBySession.value = streams;
     contextBySession.value = contexts;
@@ -202,6 +227,8 @@ export function useSessions(deps: SessionsDeps) {
     skillDrafts.value = skillsNext;
     referenceDrafts.value = referencesNext;
     uploadProgress.value = progressNext;
+    acpChildrenBySession.value = acpChildrenNext;
+    acpCommandsBySession.value = acpCommandsNext;
     contextRequests.delete(sessionId);
     syncRequests.delete(sessionId);
     window.clearTimeout(forecastTimers.get(sessionId));
@@ -814,6 +841,24 @@ export function useSessions(deps: SessionsDeps) {
     }
   }
 
+  /** Upserts one ACP child snapshot within its parent session (new record for reactivity). */
+  function applyAcpChild(sessionId: string, child: AcpChildSnapshot) {
+    if (!sessionId || !child?.id) return;
+    acpChildrenBySession.value = {
+      ...acpChildrenBySession.value,
+      [sessionId]: upsertAcpChild(acpChildrenBySession.value[sessionId] || [], child),
+    };
+  }
+
+  /** Replaces the agent-advertised slash commands of one session wholesale. */
+  function applyAcpCommands(sessionId: string, commands: readonly AcpAvailableCommand[]) {
+    if (!sessionId) return;
+    acpCommandsBySession.value = {
+      ...acpCommandsBySession.value,
+      [sessionId]: commands.map((command) => ({ ...command })),
+    };
+  }
+
   async function cancelSubagentTask(id: string) {
     try {
       await api.cancelSubagent(id);
@@ -849,6 +894,8 @@ export function useSessions(deps: SessionsDeps) {
     pendingApprovals,
     approvals,
     subagentTasks,
+    acpChildrenBySession,
+    acpCommandsBySession,
     branchesOpen,
     branchNodes,
     activeBranchHead,
@@ -906,6 +953,8 @@ export function useSessions(deps: SessionsDeps) {
     pickBranch,
     refreshSubagentTasks,
     applySubagentTask,
+    applyAcpChild,
+    applyAcpCommands,
     cancelSubagentTask,
     bindFlushDeltas,
     dispose,

@@ -207,6 +207,227 @@ func rpcIDMatches(id any, want int) bool {
 	}
 }
 
+// acpClientCapabilities advertises only what Cathedral actually serves:
+// no fs or terminal delegation, and form elicitation (answered with a
+// protocol-correct cancel until an elicitation UI exists). OpenCode
+// additionally needs the session compaction capability to emit
+// compaction_update frames.
+func acpClientCapabilities(provider string) map[string]any {
+	caps := map[string]any{
+		"fs":       map[string]any{"readTextFile": false, "writeTextFile": false},
+		"terminal": false,
+		"elicitation": map[string]any{
+			"form": map[string]any{},
+		},
+	}
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "opencode", "opencode-acp":
+		caps["session"] = map[string]any{"compaction": map[string]any{}}
+	}
+	return caps
+}
+
+// acpTruthyCapability treats a capability flag sent as a bool or as an
+// object as enabled; an absent or false value stays disabled.
+func acpTruthyCapability(value any) bool {
+	switch v := value.(type) {
+	case bool:
+		return v
+	case map[string]any:
+		return v != nil
+	default:
+		return value != nil
+	}
+}
+
+// applyInitResult records the capabilities and auth methods an agent
+// advertised in its initialize result, plus the negotiated protocol
+// version (we still send version 1; this only records what was answered).
+func (s *agyACPSession) applyInitResult(result map[string]any) {
+	s.supportsImages = acpImageCapability(result)
+	if result == nil {
+		return
+	}
+	switch v := result["protocolVersion"].(type) {
+	case float64:
+		s.protocolVersion = int(v)
+	case int:
+		s.protocolVersion = v
+	case int64:
+		s.protocolVersion = int(v)
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			s.protocolVersion = int(n)
+		}
+	}
+	if caps, ok := result["agentCapabilities"].(map[string]any); ok {
+		if loadCap, ok := caps["loadSession"].(bool); ok {
+			s.canLoad = loadCap
+		}
+		if sessionCaps, ok := caps["sessionCapabilities"].(map[string]any); ok {
+			s.canList = acpTruthyCapability(sessionCaps["list"])
+			s.canDelete = acpTruthyCapability(sessionCaps["delete"])
+			s.canResume = acpTruthyCapability(sessionCaps["resume"])
+			s.canClose = acpTruthyCapability(sessionCaps["close"])
+		}
+	}
+	if methods, ok := result["authMethods"].([]any); ok {
+		for _, raw := range methods {
+			method, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if id, ok := method["id"].(string); ok && strings.TrimSpace(id) != "" {
+				s.authMethods = append(s.authMethods, strings.TrimSpace(id))
+			}
+		}
+	}
+}
+
+// acpAgentReplyForRequest decides the reply to an agent-to-client request
+// Cathedral does not serve. Elicitation gets a protocol-correct cancel
+// result (decline silently) instead of a JSON-RPC error; everything else
+// (fs/*, terminal/*, ...) keeps -32601 because those capabilities are
+// advertised as false.
+func acpAgentReplyForRequest(method string) (result map[string]any, isError bool, code int) {
+	if method == "elicitation/create" {
+		return map[string]any{"action": "cancel"}, false, 0
+	}
+	return nil, true, -32601
+}
+
+// replyUnsupportedAgentRequest answers an agent-to-client request that no
+// handler claimed, identically at every dispatch site.
+func (s *agyACPSession) replyUnsupportedAgentRequest(msg agyRPCMessage) {
+	result, isError, code := acpAgentReplyForRequest(msg.Method)
+	reply := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      msg.ID,
+	}
+	if isError {
+		reply["error"] = map[string]any{"code": code, "message": "method not supported: " + msg.Method}
+	} else {
+		reply["result"] = result
+	}
+	_ = s.writeRPC(reply)
+}
+
+var acpAuthErrorPattern = regexp.MustCompile(`(?i)authenticat|auth required|not logged|login|log in`)
+
+// isACPAuthError reports whether an ACP failure looks like a missing login:
+// RPC code 401 (also when formatError flattened it into the message) or an
+// authentication-flavoured message.
+func isACPAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr *agyRPCError
+	if errors.As(err, &rpcErr) && rpcErr.Code == 401 {
+		return true
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "ACP RPC error 401:") {
+		return true
+	}
+	return acpAuthErrorPattern.MatchString(msg)
+}
+
+// acpSkipAuthenticate covers providers whose login is a browser flow that
+// would block stdio; for them an auth failure surfaces unchanged.
+func acpSkipAuthenticate(provider string) bool {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "agy", "agy-acp", "antigravity", "antigravity-acp":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *agyACPSession) authenticateWithFirstMethod(ctx context.Context) error {
+	authID := s.allocID()
+	if err := s.writeRPC(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      authID,
+		"method":  "authenticate",
+		"params":  map[string]any{"methodId": s.authMethods[0]},
+	}); err != nil {
+		return s.formatError(s.provider+" authenticate write failed", err)
+	}
+	_, err := s.waitForResponse(ctx, authID, nil, nil)
+	return err
+}
+
+// tryAuthenticate sends one authenticate request for an auth-looking
+// failure when the agent advertised a method and the provider allows it.
+// It reports true only when authenticate succeeded and the caller should
+// retry the failed step once; otherwise it returns the error to surface
+// (the original cause when no retry is applicable, or the authenticate
+// failure itself).
+func (s *agyACPSession) tryAuthenticate(ctx context.Context, cause error) (bool, error) {
+	if cause == nil || !isACPAuthError(cause) || acpSkipAuthenticate(s.provider) || len(s.authMethods) == 0 || s.authMethods[0] == "" {
+		return false, cause
+	}
+	if err := s.authenticateWithFirstMethod(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+var acpMethodNotImplementedPattern = regexp.MustCompile(`(?i)method not (found|implemented)|not implemented`)
+var acpSessionMissingPattern = regexp.MustCompile(`(?i)not found|no such session|unknown session|does not exist`)
+
+// isACPMethodNotImplemented reports whether an ACP failure says the method
+// itself is unavailable: RPC code -32601 (also when formatError flattened
+// it into the message as "ACP RPC error -32601: ...") or the usual wording.
+func isACPMethodNotImplemented(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr *agyRPCError
+	if errors.As(err, &rpcErr) && rpcErr.Code == -32601 {
+		return true
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "-32601") {
+		return true
+	}
+	return acpMethodNotImplementedPattern.MatchString(msg)
+}
+
+// isACPSessionMissing reports whether an ACP failure says the session
+// itself no longer exists. Callers must check isACPMethodNotImplemented
+// first: "method not found" contains "not found".
+func isACPSessionMissing(err error) bool {
+	if err == nil {
+		return false
+	}
+	return acpSessionMissingPattern.MatchString(err.Error())
+}
+
+// acpResumeFallback classifies a session/resume failure for startACPSession:
+//   - "auth": auth-looking; the shared authenticate-once wrapper owns it and
+//     a still-failing auth error propagates instead of falling through.
+//   - "new": the saved session is gone; skip session/load, start fresh.
+//   - "load": everything else (including -32601 method-not-implemented and
+//     other errors); fall through to session/load, then session/new.
+//
+// A nil error yields "".
+func acpResumeFallback(err error) string {
+	if err == nil {
+		return ""
+	}
+	if isACPAuthError(err) {
+		return "auth"
+	}
+	if isACPMethodNotImplemented(err) {
+		return "load"
+	}
+	if isACPSessionMissing(err) {
+		return "new"
+	}
+	return "load"
+}
+
 type agyACPSession struct {
 	mu              sync.Mutex
 	provider        string
@@ -224,10 +445,141 @@ type agyACPSession struct {
 	currentThought  string
 	thoughtConfigID string
 	canLoad         bool
+	canList         bool
+	canDelete       bool
+	canResume       bool
+	canClose        bool
+	authMethods     []string
+	protocolVersion int
 	loaded          bool
 	prompted        bool
 	supportsImages  *bool
 	lastUsageSize   int
+	// availableCommands mirrors the agent's latest
+	// available_commands_update (or session/new|load setup), for the UI's
+	// slash-command palette. lastSentCommands dedupes broadcasts.
+	availableCommands []acpAvailableCommand
+	lastSentCommands  string
+}
+
+// acpAvailableCommand is one slash command an ACP agent advertised via
+// available_commands_update.
+type acpAvailableCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	InputHint   string `json:"input_hint,omitempty"`
+}
+
+// parseACPAvailableCommands reads the wire shapes agents send: v2 carries
+// input:{hint}, a bare input string, or the legacy top-level hint. Names are
+// trimmed, de-duplicated (first wins), and empty names dropped.
+func parseACPAvailableCommands(raw any) []acpAvailableCommand {
+	out := []acpAvailableCommand{}
+	seen := map[string]bool{}
+	add := func(cmd acpAvailableCommand) {
+		cmd.Name = strings.TrimSpace(cmd.Name)
+		if cmd.Name == "" || seen[cmd.Name] {
+			return
+		}
+		seen[cmd.Name] = true
+		cmd.Description = strings.TrimSpace(cmd.Description)
+		cmd.InputHint = strings.TrimSpace(cmd.InputHint)
+		out = append(out, cmd)
+	}
+	var items []any
+	switch v := raw.(type) {
+	case nil:
+		return out
+	case []acpAvailableCommand:
+		for _, cmd := range v {
+			add(cmd)
+		}
+		return out
+	case []any:
+		items = v
+	case []map[string]any:
+		for _, m := range v {
+			items = append(items, m)
+		}
+	case json.RawMessage:
+		if len(v) == 0 {
+			return out
+		}
+		var decoded any
+		if json.Unmarshal(v, &decoded) != nil {
+			return out
+		}
+		return parseACPAvailableCommands(decoded)
+	case string:
+		if strings.TrimSpace(v) == "" {
+			return out
+		}
+		var decoded any
+		if json.Unmarshal([]byte(v), &decoded) != nil {
+			return out
+		}
+		return parseACPAvailableCommands(decoded)
+	default:
+		// One command object, or an unexpected shape we cannot read.
+		if m, ok := raw.(map[string]any); ok {
+			items = []any{m}
+		} else {
+			return out
+		}
+	}
+	for _, item := range items {
+		switch it := item.(type) {
+		case string:
+			add(acpAvailableCommand{Name: it})
+		case map[string]any:
+			cmd := acpAvailableCommand{}
+			cmd.Name, _ = it["name"].(string)
+			cmd.Description, _ = it["description"].(string)
+			switch inp := it["input"].(type) {
+			case map[string]any:
+				if hint, ok := inp["hint"].(string); ok {
+					cmd.InputHint = hint
+				}
+			case string:
+				cmd.InputHint = inp
+			}
+			if cmd.InputHint == "" {
+				if hint, ok := it["hint"].(string); ok {
+					cmd.InputHint = hint
+				}
+			}
+			add(cmd)
+		}
+	}
+	return out
+}
+
+// broadcastACPAvailableCommands publishes the session's slash commands to
+// the UI, skipping a payload identical to the last one sent. Callers run on
+// the stream goroutine while s.mu is held (or before the session is shared),
+// matching the existing locking for session fields.
+func (d *cathedralDaemon) broadcastACPAvailableCommands(s *agyACPSession, cathedralSessionID string) {
+	if d == nil || s == nil || cathedralSessionID == "" || d.hub == nil {
+		return
+	}
+	cmds := s.availableCommands
+	if cmds == nil {
+		cmds = []acpAvailableCommand{}
+	}
+	b, err := json.Marshal(cmds)
+	if err != nil {
+		return
+	}
+	if encoded := string(b); encoded == s.lastSentCommands {
+		return
+	} else {
+		s.lastSentCommands = encoded
+	}
+	d.hub.broadcast(map[string]any{
+		"type":       "acp_commands_updated",
+		"session_id": cathedralSessionID,
+		"commands":   cmds,
+	})
 }
 
 func (s *agyACPSession) isAlive() bool {
@@ -307,6 +659,44 @@ func (s *agyACPSession) close() {
 	}
 }
 
+// canDeleteNativeSession reports whether a best-effort native
+// session/delete may be sent: the agent advertised the capability, a
+// session id was established, and the process is still usable.
+func (s *agyACPSession) canDeleteNativeSession() bool {
+	if s == nil || !s.canDelete || s.acpSessionID == "" || s.stdin == nil {
+		return false
+	}
+	return s.isAlive()
+}
+
+// acpDeleteNativeRequest builds the session/delete RPC payload.
+func acpDeleteNativeRequest(sessionID string, id int) map[string]any {
+	return map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  "session/delete",
+		"params":  map[string]any{"sessionId": sessionID},
+	}
+}
+
+// deleteNativeSession asks the agent to drop its state for this session
+// (best effort): the result and any error are ignored, so a slow or
+// unimplemented delete cannot block teardown beyond the wait. It must run
+// before close() while the process is still alive, and never holds s.mu —
+// closeACPSession already released d.acpMu, mirroring writeRPC/allocID.
+func (s *agyACPSession) deleteNativeSession() {
+	if !s.canDeleteNativeSession() {
+		return
+	}
+	reqID := s.allocID()
+	if err := s.writeRPC(acpDeleteNativeRequest(s.acpSessionID, reqID)); err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _ = s.waitForResponse(ctx, reqID, nil, nil)
+}
+
 func (s *agyACPSession) waitForResponse(
 	ctx context.Context,
 	reqID int,
@@ -326,11 +716,7 @@ func (s *agyACPSession) waitForResponse(
 				if onAgentReq != nil {
 					onAgentReq(ctx, msg)
 				} else {
-					_ = s.writeRPC(map[string]any{
-						"jsonrpc": "2.0",
-						"id":      msg.ID,
-						"error":   map[string]any{"code": -32601, "message": "method not supported: " + msg.Method},
-					})
+					s.replyUnsupportedAgentRequest(msg)
 				}
 				continue
 			}
@@ -383,6 +769,8 @@ type acpSessionSetup struct {
 		AvailableModels []json.RawMessage `json:"availableModels"`
 	} `json:"models"`
 	ConfigOptions []acpConfigOption `json:"configOptions"`
+	// AvailableCommands arrives on session/new|load alongside models.
+	AvailableCommands json.RawMessage `json:"availableCommands"`
 }
 
 func flattenACPOptions(entries []acpConfigEntry) []acpConfigEntry {
@@ -400,6 +788,9 @@ func flattenACPOptions(entries []acpConfigEntry) []acpConfigEntry {
 }
 
 func (s *agyACPSession) applySetup(setup acpSessionSetup) {
+	if len(setup.AvailableCommands) > 0 {
+		s.availableCommands = parseACPAvailableCommands(setup.AvailableCommands)
+	}
 	if setup.Models.CurrentModelID != "" {
 		s.currentModel = strings.TrimSpace(setup.Models.CurrentModelID)
 	}
@@ -603,10 +994,10 @@ func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessio
 		provider:     provider,
 		workspaceDir: workspaceDir,
 		cmd:          cmd,
-		stdin:    stdin,
-		stderr:   stderrBuf,
-		msgCh:    make(chan agyRPCMessage, 128),
-		doneCh:   make(chan struct{}),
+		stdin:        stdin,
+		stderr:       stderrBuf,
+		msgCh:        make(chan agyRPCMessage, 128),
+		doneCh:       make(chan struct{}),
 	}
 
 	go func() {
@@ -645,7 +1036,7 @@ func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessio
 		"params": map[string]any{
 			"protocolVersion":    1,
 			"clientInfo":         map[string]any{"name": "cathedral", "version": "0.2.0"},
-			"clientCapabilities": map[string]any{},
+			"clientCapabilities": acpClientCapabilities(provider),
 		},
 	}); err != nil {
 		s.close()
@@ -656,42 +1047,124 @@ func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessio
 		s.close()
 		return nil, err
 	}
-	s.supportsImages = acpImageCapability(initRes)
-	if caps, ok := initRes["agentCapabilities"].(map[string]any); ok {
-		if loadCap, ok := caps["loadSession"].(bool); ok {
-			s.canLoad = loadCap
+	s.applyInitResult(initRes)
+	captureUsage := func(params map[string]any) { s.noteUsageSize(params) }
+
+	// An auth-looking resume/load/new failure gets one authenticate attempt
+	// (with the first advertised method) and one retry of the failed step,
+	// shared across all three behind the single authAttempted guard.
+	// Providers whose login blocks stdio skip authenticate entirely. fatal
+	// marks an auth failure that survived the retry: callers surface it
+	// instead of falling through to the next step.
+	authAttempted := false
+	runWithAuth := func(attempt func() (map[string]any, error)) (map[string]any, error, bool) {
+		res, err := attempt()
+		if err == nil || !isACPAuthError(err) {
+			return res, err, false
+		}
+		if authAttempted {
+			return res, err, true
+		}
+		ok, aErr := s.tryAuthenticate(initCtx, err)
+		if !ok {
+			return nil, aErr, true
+		}
+		authAttempted = true
+		res, err = attempt()
+		if err != nil && isACPAuthError(err) {
+			return res, err, true
+		}
+		return res, err, false
+	}
+
+	// markLoaded adopts the saved session id after a successful
+	// session/resume or session/load and applies its setup.
+	markLoaded := func(res map[string]any) {
+		s.acpSessionID = savedACPSessionID
+		s.loaded = true
+		if b, mErr := json.Marshal(res); mErr == nil {
+			var setup acpSessionSetup
+			if json.Unmarshal(b, &setup) == nil {
+				s.applySetup(setup)
+			}
+		}
+		if s.currentModel == "" {
+			s.currentModel = extractACPModelID(res)
+		}
+		s.drainUpdates(250*time.Millisecond, captureUsage)
+	}
+
+	skipLoad := false
+
+	// Prefer session/resume for a persisted session when the agent
+	// advertises it: it restores without replaying historical updates.
+	if savedACPSessionID != "" && s.canResume {
+		attemptResume := func() (map[string]any, error) {
+			resumeID := s.allocID()
+			if err := s.writeRPC(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      resumeID,
+				"method":  "session/resume",
+				"params": map[string]any{
+					"sessionId":  savedACPSessionID,
+					"cwd":        workspaceDir,
+					"mcpServers": []any{},
+				},
+			}); err != nil {
+				return nil, s.formatError(provider+" session/resume write failed", err)
+			}
+			return s.waitForResponse(initCtx, resumeID, captureUsage, nil)
+		}
+		resumeRes, rErr, fatal := runWithAuth(attemptResume)
+		if fatal {
+			s.close()
+			return nil, rErr
+		}
+		if rErr == nil {
+			markLoaded(resumeRes)
+		} else {
+			switch acpResumeFallback(rErr) {
+			case "auth":
+				// Unreachable while runWithAuth owns auth failures, but an
+				// auth error must never silently fall through to load/new.
+				s.close()
+				return nil, rErr
+			case "new":
+				skipLoad = true
+			}
+		}
+		if !s.isAlive() {
+			s.close()
+			return nil, s.formatError(provider+" exited during session/resume", nil)
 		}
 	}
-	captureUsage := func(params map[string]any) { s.noteUsageSize(params) }
 
 	// If we have a persisted ACP session ID and the agent supports session/load,
 	// try restoring it first (ignoring historical session/update replay).
-	if savedACPSessionID != "" && s.canLoad {
-		loadID := s.allocID()
-		if err := s.writeRPC(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      loadID,
-			"method":  "session/load",
-			"params": map[string]any{
-				"sessionId":  savedACPSessionID,
-				"cwd":        workspaceDir,
-				"mcpServers": []any{},
-			},
-		}); err == nil {
-			if loadRes, lErr := s.waitForResponse(initCtx, loadID, captureUsage, nil); lErr == nil {
-				s.acpSessionID = savedACPSessionID
-				s.loaded = true
-				if b, mErr := json.Marshal(loadRes); mErr == nil {
-					var setup acpSessionSetup
-					if json.Unmarshal(b, &setup) == nil {
-						s.applySetup(setup)
-					}
-				}
-				if s.currentModel == "" {
-					s.currentModel = extractACPModelID(loadRes)
-				}
-				s.drainUpdates(250*time.Millisecond, captureUsage)
+	if savedACPSessionID != "" && s.canLoad && !skipLoad && s.acpSessionID == "" {
+		attemptLoad := func() (map[string]any, error) {
+			loadID := s.allocID()
+			if err := s.writeRPC(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      loadID,
+				"method":  "session/load",
+				"params": map[string]any{
+					"sessionId":  savedACPSessionID,
+					"cwd":        workspaceDir,
+					"mcpServers": []any{},
+				},
+			}); err != nil {
+				return nil, s.formatError(provider+" session/load write failed", err)
 			}
+			return s.waitForResponse(initCtx, loadID, captureUsage, nil)
+		}
+		loadRes, lErr, fatal := runWithAuth(attemptLoad)
+		if fatal {
+			s.close()
+			return nil, lErr
+		}
+		if lErr == nil {
+			markLoaded(loadRes)
 		}
 		if !s.isAlive() {
 			s.close()
@@ -700,20 +1173,22 @@ func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessio
 	}
 
 	if s.acpSessionID == "" {
-		newIDReq := s.allocID()
-		if err := s.writeRPC(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      newIDReq,
-			"method":  "session/new",
-			"params": map[string]any{
-				"cwd":        workspaceDir,
-				"mcpServers": []any{},
-			},
-		}); err != nil {
-			s.close()
-			return nil, s.formatError(provider+" session/new write failed", err)
+		attemptNew := func() (map[string]any, error) {
+			newIDReq := s.allocID()
+			if err := s.writeRPC(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      newIDReq,
+				"method":  "session/new",
+				"params": map[string]any{
+					"cwd":        workspaceDir,
+					"mcpServers": []any{},
+				},
+			}); err != nil {
+				return nil, s.formatError(provider+" session/new write failed", err)
+			}
+			return s.waitForResponse(initCtx, newIDReq, captureUsage, nil)
 		}
-		newRes, err := s.waitForResponse(initCtx, newIDReq, captureUsage, nil)
+		newRes, err, _ := runWithAuth(attemptNew)
 		if err != nil {
 			s.close()
 			return nil, err
@@ -904,6 +1379,9 @@ func (d *cathedralDaemon) closeACPSession(sessionID string, clearPersisted bool)
 	delete(d.acpSessions, sessionID)
 	d.acpMu.Unlock()
 	if s != nil {
+		if clearPersisted {
+			s.deleteNativeSession()
+		}
 		s.close()
 	}
 	if clearPersisted {
@@ -984,11 +1462,7 @@ func acpPolicyRule(pol policyProfile, toolName string) string {
 
 func (d *cathedralDaemon) handleACPAgentRequest(ctx context.Context, s *agyACPSession, sessionID string, msg agyRPCMessage) {
 	if msg.Method != "session/request_permission" {
-		_ = s.writeRPC(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      msg.ID,
-			"error":   map[string]any{"code": -32601, "message": "method not supported: " + msg.Method},
-		})
+		s.replyUnsupportedAgentRequest(msg)
 		return
 	}
 
@@ -1084,6 +1558,115 @@ func extractACPUsage(m map[string]any) (providerUsage, int, bool) {
 	return providerUsage{}, 0, false
 }
 
+// acpIntValue reads a token count sent as float64 (JSON), int, or
+// json.Number; anything else (or a non-positive value) is 0.
+func acpIntValue(v any) int {
+	switch n := v.(type) {
+	case float64:
+		if int(n) > 0 {
+			return int(n)
+		}
+	case int:
+		if n > 0 {
+			return n
+		}
+	case int64:
+		if n > 0 {
+			return int(n)
+		}
+	case json.Number:
+		if parsed, err := n.Int64(); err == nil && parsed > 0 {
+			return int(parsed)
+		}
+	}
+	return 0
+}
+
+// acpUsageNumbers extracts (used, size) from a usage_update frame's inner
+// update map (a params map wrapping one is also accepted). The ACP-standard
+// top-level used/size keys win; otherwise the shared usage extraction
+// (nested usage.inputTokens, size/contextWindow aliases) supplies them.
+func acpUsageNumbers(upd map[string]any) (int, int) {
+	if upd == nil {
+		return 0, 0
+	}
+	if inner, ok := upd["update"].(map[string]any); ok {
+		if _, hasKind := upd["sessionUpdate"]; !hasKind {
+			upd = inner
+		}
+	}
+	used := 0
+	for _, key := range []string{"used", "usedTokens", "used_tokens"} {
+		if used = acpIntValue(upd[key]); used > 0 {
+			break
+		}
+	}
+	usage, size, _ := extractACPUsage(upd)
+	if used == 0 {
+		used = usage.InputTokens
+	}
+	if used == 0 {
+		used = usage.OutputTokens
+	}
+	if size == 0 {
+		for _, key := range []string{"size", "contextSize", "context_size", "contextWindow", "contextLimit"} {
+			if size = acpIntValue(upd[key]); size > 0 {
+				break
+			}
+		}
+	}
+	return used, size
+}
+
+// acpCompactionText flattens a compaction summary (or summary chunk content)
+// to plain text: a bare string, a {text} / {content:{text}} block, or a list
+// of such blocks joined with newlines.
+func acpCompactionText(v any) string {
+	switch val := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return val
+	case []any:
+		parts := []string{}
+		for _, item := range val {
+			if txt := acpCompactionText(item); txt != "" {
+				parts = append(parts, txt)
+			}
+		}
+		return strings.Join(parts, "\n")
+	case map[string]any:
+		if txt, ok := val["text"].(string); ok && txt != "" {
+			return txt
+		}
+		if txt := acpCompactionText(val["content"]); txt != "" {
+			return txt
+		}
+		if txt, ok := val["message"].(string); ok {
+			return txt
+		}
+		return ""
+	default:
+		return ""
+	}
+}
+
+// normalizeACPCompactionStatus maps a compaction_update status onto the
+// values the UI broadcast carries: started|completed|failed|cancelled.
+func normalizeACPCompactionStatus(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "completed", "complete", "done", "finished", "success":
+		return "completed"
+	case "failed", "error", "failure":
+		return "failed"
+	case "cancelled", "canceled", "cancel":
+		return "cancelled"
+	default:
+		// started, in_progress, pending, running, unknown.
+		return "started"
+	}
+}
+
 // acpUsageUpdate returns the model window carried by a session/update frame
 // and forwards any token counters to the caller's usage callback.
 func (d *cathedralDaemon) acpUsageUpdate(provider, model string, params map[string]any, onUsage func(providerUsage)) int {
@@ -1118,13 +1701,17 @@ func (s *agyACPSession) drainUpdates(timeout time.Duration, onUpdate func(map[st
 
 // awaitBackgroundSettle keeps consuming session/update frames after the prompt
 // response while provider-native subagents still run. It ends when pending
-// reports nothing open and the connection has been quiet for settle, when
-// nothing arrives for idleCap, or when ctx ends.
+// reports nothing open and the connection has been quiet for settle (or
+// followUpGrace when a background subagent just finished and the parent has
+// not yet started its follow-up answer), when nothing arrives for idleCap, or
+// when ctx ends.
 func (s *agyACPSession) awaitBackgroundSettle(
 	ctx context.Context,
 	settle time.Duration,
+	followUpGrace time.Duration,
 	idleCap time.Duration,
 	pending func() bool,
+	followUpPending func() bool,
 	onIdle func(),
 	onUpdate func(map[string]any),
 	onAgentReq func(context.Context, agyRPCMessage),
@@ -1132,7 +1719,13 @@ func (s *agyACPSession) awaitBackgroundSettle(
 	if pending == nil || !pending() {
 		return nil
 	}
-	timer := time.NewTimer(settle)
+	currentSettle := func() time.Duration {
+		if !pending() && followUpPending != nil && followUpPending() && followUpGrace > settle {
+			return followUpGrace
+		}
+		return settle
+	}
+	timer := time.NewTimer(currentSettle())
 	defer timer.Stop()
 	lastAt := time.Now()
 	reset := func() {
@@ -1142,7 +1735,7 @@ func (s *agyACPSession) awaitBackgroundSettle(
 			default:
 			}
 		}
-		timer.Reset(settle)
+		timer.Reset(currentSettle())
 	}
 	for {
 		select {
@@ -1150,6 +1743,10 @@ func (s *agyACPSession) awaitBackgroundSettle(
 			return ctx.Err()
 		case <-timer.C:
 			if !pending() {
+				if followUpPending != nil && followUpPending() && followUpGrace > settle && time.Since(lastAt) < followUpGrace {
+					timer.Reset(followUpGrace - time.Since(lastAt))
+					continue
+				}
 				return nil
 			}
 			if time.Since(lastAt) >= idleCap {
@@ -1158,7 +1755,7 @@ func (s *agyACPSession) awaitBackgroundSettle(
 				}
 				return nil
 			}
-			timer.Reset(settle)
+			timer.Reset(currentSettle())
 		case msg, ok := <-s.msgCh:
 			if !ok {
 				return s.formatError(firstNonEmpty(s.provider, "acp")+" exited while waiting for background subagents", nil)
@@ -1168,11 +1765,7 @@ func (s *agyACPSession) awaitBackgroundSettle(
 				if onAgentReq != nil {
 					onAgentReq(ctx, msg)
 				} else {
-					_ = s.writeRPC(map[string]any{
-						"jsonrpc": "2.0",
-						"id":      msg.ID,
-						"error":   map[string]any{"code": -32601, "message": "method not supported: " + msg.Method},
-					})
+					s.replyUnsupportedAgentRequest(msg)
 				}
 			} else if msg.Method == "session/update" && onUpdate != nil {
 				onUpdate(msg.Params)
@@ -1210,16 +1803,177 @@ type acpToolState struct {
 	finished  bool
 }
 
+// acpChildToolState is one tool call inside a child (subagent) session.
+type acpChildToolState struct {
+	CallID string
+	Title  string
+	Status string
+}
+
+// acpChildEventCap bounds the persisted child event log (oldest dropped).
+const acpChildEventCap = 50
+
+// acpChildEvent is one entry of a child's capped event log: a tool start or
+// finish, a terminal tool error, or a child status transition. Text chunks
+// are deliberately not events — tools + status describe the work compactly
+// for the parent timeline widget.
+type acpChildEvent struct {
+	Kind   string `json:"kind"` // tool | status | error
+	Title  string `json:"title"`
+	Status string `json:"status"`
+	At     string `json:"at"`
+}
+
+// addChildEvent appends one event to the child's log, dropping the oldest
+// entries past acpChildEventCap.
+func addChildEvent(child *acpChildRuntime, kind, title, status string) {
+	if child == nil {
+		return
+	}
+	child.Events = append(child.Events, acpChildEvent{
+		Kind:   strings.TrimSpace(kind),
+		Title:  strings.TrimSpace(title),
+		Status: strings.TrimSpace(status),
+		At:     time.Now().UTC().Format(time.RFC3339),
+	})
+	if len(child.Events) > acpChildEventCap {
+		excess := len(child.Events) - acpChildEventCap
+		copy(child.Events, child.Events[excess:])
+		child.Events = child.Events[:acpChildEventCap]
+	}
+}
+
+// acpChildEventKind maps a normalized child tool status onto an event kind.
+func acpChildEventKind(status string) string {
+	if status == "error" {
+		return "error"
+	}
+	return "tool"
+}
+
+// acpChildRuntime is the live runtime model of one child ACP session: the
+// subagent's own stream (text and thinking kept separate), its tools, and
+// its token usage, linked to the parent task call that launched it.
+type acpChildRuntime struct {
+	SessionID       string // child ACP session id
+	ParentSessionID string // root ACP session id
+	CallID          string // parent task call id
+	Title           string
+	Agent           string
+	Prompt          string
+	Status          string // running|completed|failed|cancelled|interrupted
+	Text            string // cumulative assistant text
+	Thinking        string // cumulative thinking (separate from Text)
+	Tools           map[string]*acpChildToolState
+	ToolOrder       []string
+	Events          []acpChildEvent // capped at acpChildEventCap, oldest dropped
+	UsedTokens      int
+	ContextSize     int
+	StartedAt       time.Time
+	EndedAt         time.Time // zero while running
+	lastBroadcast   time.Time
+}
+
+func isTerminalChildStatus(status string) bool {
+	switch status {
+	case "completed", "failed", "cancelled", "interrupted":
+		return true
+	default:
+		return false
+	}
+}
+
+// childEndStatus maps endTask's ok/error vocabulary (and pass-through
+// runtime statuses) onto a child runtime status.
+func childEndStatus(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "ok", "completed", "complete", "done", "success":
+		return "completed"
+	case "error", "failed", "failure":
+		return "failed"
+	case "cancelled", "canceled":
+		return "cancelled"
+	case "interrupted":
+		return "interrupted"
+	default:
+		return "cancelled"
+	}
+}
+
+type acpChildToolSnapshot struct {
+	CallID string `json:"call_id"`
+	Title  string `json:"title"`
+	Status string `json:"status"`
+}
+
+// acpChildSnapshot is the wire shape of an acp_child_* broadcast payload.
+type acpChildSnapshot struct {
+	ID              string                 `json:"id"`
+	ParentSessionID string                 `json:"parent_session_id"`
+	CallID          string                 `json:"call_id"`
+	Title           string                 `json:"title"`
+	Agent           string                 `json:"agent"`
+	Prompt          string                 `json:"prompt"`
+	Status          string                 `json:"status"`
+	Text            string                 `json:"text"`
+	Thinking        string                 `json:"thinking"`
+	Tools           []acpChildToolSnapshot `json:"tools"`
+	Events          []acpChildEvent        `json:"events"`
+	UsedTokens      int                    `json:"used_tokens"`
+	ContextSize     int                    `json:"context_size"`
+	StartedAt       string                 `json:"started_at"`
+	EndedAt         string                 `json:"ended_at"`
+}
+
+func (c *acpChildRuntime) snapshot() acpChildSnapshot {
+	snap := acpChildSnapshot{
+		ID:              c.SessionID,
+		ParentSessionID: c.ParentSessionID,
+		CallID:          c.CallID,
+		Title:           c.Title,
+		Agent:           c.Agent,
+		Prompt:          c.Prompt,
+		Status:          c.Status,
+		Text:            c.Text,
+		Thinking:        c.Thinking,
+		Tools:           []acpChildToolSnapshot{},
+		Events:          []acpChildEvent{},
+		UsedTokens:      c.UsedTokens,
+		ContextSize:     c.ContextSize,
+	}
+	if !c.StartedAt.IsZero() {
+		snap.StartedAt = c.StartedAt.UTC().Format(time.RFC3339)
+	}
+	if !c.EndedAt.IsZero() {
+		snap.EndedAt = c.EndedAt.UTC().Format(time.RFC3339)
+	}
+	for _, callID := range c.ToolOrder {
+		if tool := c.Tools[callID]; tool != nil {
+			snap.Tools = append(snap.Tools, acpChildToolSnapshot{
+				CallID: tool.CallID,
+				Title:  tool.Title,
+				Status: tool.Status,
+			})
+		}
+	}
+	// Copy so a handed-out snapshot never aliases the live log.
+	snap.Events = append(snap.Events, c.Events...)
+	return snap
+}
+
 type acpToolTracker struct {
-	daemon        *cathedralDaemon
-	sessionID     string
-	order         []string
-	byID          map[string]*acpToolState
-	parts         []messagePartRecord
-	tasks         []*acpTaskState
-	taskByCall    map[string]*acpTaskState
-	taskBySession map[string]*acpTaskState
-	orphanText    map[string]string
+	daemon           *cathedralDaemon
+	sessionID        string // Cathedral session id
+	rootACPSessionID string // root ACP session id, set by streamACP
+	order            []string
+	byID             map[string]*acpToolState
+	parts            []messagePartRecord
+	tasks            []*acpTaskState
+	taskByCall       map[string]*acpTaskState
+	taskBySession    map[string]*acpTaskState
+	orphanText       map[string]string
+	children         map[string]*acpChildRuntime
+	childOrder       []string
 }
 
 func newACPToolTracker(d *cathedralDaemon, sessionID string) *acpToolTracker {
@@ -1230,7 +1984,254 @@ func newACPToolTracker(d *cathedralDaemon, sessionID string) *acpToolTracker {
 		taskByCall:    map[string]*acpTaskState{},
 		taskBySession: map[string]*acpTaskState{},
 		orphanText:    map[string]string{},
+		children:      map[string]*acpChildRuntime{},
 	}
+}
+
+// ensureChild returns the runtime model for a child session, creating it
+// (running, started broadcast) on first sight. Missing link fields are
+// filled from the call arguments or from the bound parent task, whose
+// summary fields are its call id and title.
+func (t *acpToolTracker) ensureChild(childSessionID, callID, title, agent, prompt string) *acpChildRuntime {
+	childSessionID = strings.TrimSpace(childSessionID)
+	if childSessionID == "" {
+		return nil
+	}
+	if t.children == nil {
+		t.children = map[string]*acpChildRuntime{}
+	}
+	if child, ok := t.children[childSessionID]; ok {
+		if child.CallID == "" {
+			child.CallID = callID
+		}
+		if child.Title == "" {
+			child.Title = title
+		}
+		if child.Agent == "" {
+			child.Agent = agent
+		}
+		if child.Prompt == "" {
+			child.Prompt = prompt
+		}
+		if task := t.taskBySession[childSessionID]; task != nil {
+			// Late ensureChild calls (usage, child tools) pass empty link
+			// fields; the bound task is the authoritative source for any
+			// still-missing agent/prompt/title/call id.
+			if child.CallID == "" {
+				child.CallID = task.callID
+			}
+			if child.Title == "" {
+				child.Title = task.title
+			}
+			if child.Agent == "" {
+				child.Agent = task.agent
+			}
+			if child.Prompt == "" {
+				child.Prompt = task.prompt
+			}
+		}
+		if child.ParentSessionID == "" {
+			child.ParentSessionID = t.rootACPSessionID
+		}
+		return child
+	}
+	if task := t.taskBySession[childSessionID]; task != nil {
+		if callID == "" {
+			callID = task.callID
+		}
+		if title == "" {
+			title = task.title
+		}
+		if agent == "" {
+			agent = task.agent
+		}
+		if prompt == "" {
+			prompt = task.prompt
+		}
+	}
+	child := &acpChildRuntime{
+		SessionID:       childSessionID,
+		ParentSessionID: t.rootACPSessionID,
+		CallID:          callID,
+		Title:           title,
+		Agent:           agent,
+		Prompt:          prompt,
+		Status:          "running",
+		Tools:           map[string]*acpChildToolState{},
+		StartedAt:       time.Now(),
+	}
+	t.children[childSessionID] = child
+	t.childOrder = append(t.childOrder, childSessionID)
+	t.broadcastChild(child, false)
+	return child
+}
+
+// assignChildSnapshot replaces (never mutates) the Child pointer on the
+// parent task's tool log and upserts the log into the parts, so the next
+// checkpoint persists the snapshot into the DB JSON columns. Replacement is
+// the contract: snapshots already handed out (checkpoint clones, live
+// drafts) share the previous pointer and must keep reading the old value
+// (cloneMessageRecord copies logs shallowly), and snapshot() builds a fresh
+// Tools slice each call so no aliasing leaks the other way either.
+func (t *acpToolTracker) assignChildSnapshot(child *acpChildRuntime, snap *acpChildSnapshot) {
+	if child == nil || snap == nil || strings.TrimSpace(child.CallID) == "" {
+		return
+	}
+	state := t.byID[child.CallID]
+	if state == nil {
+		return
+	}
+	state.log.Child = snap
+	t.upsertToolAnywhere(state.log)
+}
+
+// syncChildToToolLog stores a fresh snapshot of the child on its parent
+// task's tool log. Cheap (map lookup + snapshot build); called on every
+// broadcast (even throttled ones) and on finish, so checkpoint-time state
+// is always current.
+func (t *acpToolTracker) syncChildToToolLog(child *acpChildRuntime) {
+	if child == nil {
+		return
+	}
+	snap := child.snapshot()
+	t.assignChildSnapshot(child, &snap)
+}
+
+// broadcastChild publishes a child snapshot: acp_child_started on the first
+// broadcast, acp_child_finished once terminal, acp_child_updated otherwise.
+// Non-force broadcasts are throttled to one per 250ms per child. The sync
+// into the parent tool log runs unconditionally (before the throttle and
+// the hub guard), so persistence never depends on WS delivery.
+func (t *acpToolTracker) broadcastChild(child *acpChildRuntime, force bool) {
+	if child == nil {
+		return
+	}
+	snap := child.snapshot()
+	t.assignChildSnapshot(child, &snap)
+	if t.daemon == nil || t.daemon.hub == nil || t.sessionID == "" {
+		return
+	}
+	now := time.Now()
+	if !force && !child.lastBroadcast.IsZero() && now.Sub(child.lastBroadcast) < 250*time.Millisecond {
+		return
+	}
+	eventType := "acp_child_updated"
+	switch {
+	case isTerminalChildStatus(child.Status):
+		eventType = "acp_child_finished"
+	case child.lastBroadcast.IsZero():
+		eventType = "acp_child_started"
+	}
+	child.lastBroadcast = now
+	t.daemon.hub.broadcast(map[string]any{
+		"type":       eventType,
+		"session_id": t.sessionID,
+		"child":      snap,
+	})
+}
+
+// finishChild closes a child runtime once: terminal status, EndedAt, and a
+// forced finished broadcast. Later calls are no-ops.
+func (t *acpToolTracker) finishChild(child *acpChildRuntime, status string) {
+	if child == nil || isTerminalChildStatus(child.Status) {
+		return
+	}
+	child.Status = childEndStatus(status)
+	child.EndedAt = time.Now()
+	addChildEvent(child, "status", firstNonEmpty(child.Title, child.Agent, child.SessionID), child.Status)
+	// Terminal sync is explicit (not just via the forced broadcast) so the
+	// persisted snapshot carries the terminal status/ended_at even when no
+	// checkpoint happens to follow on this path.
+	t.syncChildToToolLog(child)
+	t.broadcastChild(child, true)
+}
+
+// finishChildSession finishes the runtime for a child session if one exists.
+func (t *acpToolTracker) finishChildSession(childSessionID, status string) {
+	if child := t.children[strings.TrimSpace(childSessionID)]; child != nil {
+		t.finishChild(child, status)
+	}
+}
+
+// acpReleaseNoteText is the bracketed synthetic note releaseBackground
+// appends to a released task's summary. It is Cathedral bookkeeping, never
+// part of the child's own answer, so seeded text must not carry it.
+const acpReleaseNoteText = "[no completion notify; released after inactivity]"
+
+var acpReceiptJSONPattern = regexp.MustCompile(`\{[^{}]*"sessionID"\s*:\s*"ses_[^"]+"[^{}]*\}`)
+
+// cleanACPSeedText strips Cathedral's own bookkeeping from a parent tool
+// output before it is seeded into the child runtime: the synthetic release
+// note and any background launch receipt JSON.
+func cleanACPSeedText(s string) string {
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, acpReleaseNoteText, "")
+	s = acpReceiptJSONPattern.ReplaceAllString(s, "")
+	return strings.TrimSpace(s)
+}
+
+// seedChildTextFromOutput folds a terminal parent tool output into the
+// child runtime's Text. OpenCode often relays the child's final answer only
+// through the parent Task tool's terminal output (the child stream's own
+// last chunk never arrives, or arrives after the task closed), so without
+// this the child snapshot keeps only its preamble/tool lines. The parent
+// output usually repeats lines already streamed into the child, so only
+// lines not already present are appended (order preserved); an empty
+// child Text takes the whole cleaned output.
+func seedChildTextFromOutput(child *acpChildRuntime, output string) {
+	if child == nil {
+		return
+	}
+	cleaned := cleanACPSeedText(output)
+	if cleaned == "" {
+		return
+	}
+	if strings.TrimSpace(child.Text) == "" {
+		child.Text = cleaned
+		return
+	}
+	if strings.Contains(child.Text, cleaned) {
+		return
+	}
+	existing := map[string]bool{}
+	for _, line := range strings.Split(child.Text, "\n") {
+		existing[strings.TrimSpace(line)] = true
+	}
+	missing := []string{}
+	for _, line := range strings.Split(cleaned, "\n") {
+		line = strings.TrimRight(line, " \t\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || existing[trimmed] || strings.Contains(child.Text, trimmed) {
+			continue
+		}
+		missing = append(missing, line)
+		existing[trimmed] = true
+	}
+	if len(missing) == 0 {
+		return
+	}
+	if !strings.HasSuffix(child.Text, "\n") {
+		child.Text += "\n"
+	}
+	child.Text += strings.Join(missing, "\n")
+}
+
+// recordChildUsage folds a child usage_update into its runtime model.
+func (t *acpToolTracker) recordChildUsage(childSessionID string, upd map[string]any) {
+	child := t.ensureChild(childSessionID, "", "", "", "")
+	if child == nil {
+		return
+	}
+	used, size := acpUsageNumbers(upd)
+	if used > 0 {
+		child.UsedTokens = used
+	}
+	if size > 0 {
+		child.ContextSize = size
+	}
+	t.broadcastChild(child, false)
 }
 
 // acpTaskState tracks a provider-native subagent call. A background subagent
@@ -1240,6 +2241,8 @@ type acpTaskState struct {
 	callID     string
 	sessionID  string
 	title      string
+	agent      string
+	prompt     string
 	background bool
 	ended      bool
 	status     string
@@ -1263,9 +2266,26 @@ func (t *acpToolTracker) bindTaskSession(task *acpTaskState, sessionID string) {
 	}
 	task.sessionID = sessionID
 	t.taskBySession[sessionID] = task
+	t.ensureChild(sessionID, task.callID, task.title, task.agent, task.prompt)
 	if orphan := t.orphanText[sessionID]; orphan != "" {
 		delete(t.orphanText, sessionID)
 		task.summary.WriteString(orphan)
+		// The backlog accumulated before binding is already on the wire in
+		// later chunks only — replay it as one output chunk so the live row
+		// matches the summary the checkpoints carry.
+		if state := t.byID[task.callID]; state != nil && !state.finished {
+			state.log.Output = task.summary.String()
+			t.upsertToolAnywhere(state.log)
+			if t.sessionID != "" && t.daemon != nil {
+				t.daemon.hub.broadcast(map[string]any{
+					"type":       "tool_output",
+					"session_id": t.sessionID,
+					"call_id":    state.log.CallID,
+					"tool":       state.log.Tool,
+					"chunk":      orphan,
+				})
+			}
+		}
 	}
 }
 
@@ -1276,6 +2296,86 @@ func (t *acpToolTracker) hasOpenBackground() bool {
 		}
 	}
 	return false
+}
+
+func (t *acpToolTracker) hadTasks() bool {
+	return len(t.tasks) > 0
+}
+
+// hasOpenWork reports whether anything is still running at prompt end: an
+// open subagent task (background or not) or any tool call that never got a
+// terminal update. The prompt response alone does not prove the work is
+// done — opencode ends the prompt for background tasks and detached
+// commands while they keep running on the same connection.
+func (t *acpToolTracker) hasOpenWork() bool {
+	if t.hasOpenBackground() {
+		return true
+	}
+	for _, task := range t.tasks {
+		if !task.ended {
+			return true
+		}
+	}
+	for _, state := range t.byID {
+		if !state.finished {
+			return true
+		}
+	}
+	return false
+}
+
+// latestOpenUnboundTask returns the newest unended task with no child
+// session bound yet — the natural owner of the next child stream.
+func (t *acpToolTracker) latestOpenUnboundTask() *acpTaskState {
+	for i := len(t.tasks) - 1; i >= 0; i-- {
+		if task := t.tasks[i]; !task.ended && task.sessionID == "" {
+			return task
+		}
+	}
+	return nil
+}
+
+// bindChildSession attaches a child session to its parent task: the latest
+// open unbound task if there is one, otherwise a synthetic task row so the
+// child's steps have somewhere to land (the parent tool_call frame that
+// would have created the task was missed).
+func (t *acpToolTracker) bindChildSession(childSession string) *acpTaskState {
+	if task := t.taskBySession[childSession]; task != nil {
+		return task
+	}
+	if task := t.latestOpenUnboundTask(); task != nil {
+		t.bindTaskSession(task, childSession)
+		return task
+	}
+	callID := "subagent_" + childSession
+	if _, exists := t.byID[callID]; !exists {
+		t.newToolState(callID, "agent", "subagent", "{}")
+	}
+	task := t.startTask(callID, "subagent", true)
+	t.bindTaskSession(task, childSession)
+	return task
+}
+
+// noteBackgroundReceipt records a background launch receipt naming its child
+// session: upgrade the open unbound task (or open a synthetic one) to a
+// background task bound to that session, so the prompt-end hold keeps
+// consuming the child's stream.
+func (t *acpToolTracker) noteBackgroundReceipt(childSession string) {
+	if task := t.taskBySession[childSession]; task != nil {
+		task.background = true
+		return
+	}
+	if task := t.latestOpenUnboundTask(); task != nil {
+		task.background = true
+		t.bindTaskSession(task, childSession)
+		return
+	}
+	callID := "subagent_" + childSession
+	if _, exists := t.byID[callID]; !exists {
+		t.newToolState(callID, "agent", "subagent", "{}")
+	}
+	task := t.startTask(callID, "subagent", true)
+	t.bindTaskSession(task, childSession)
 }
 
 func (t *acpToolTracker) releaseBackground(status, note string) {
@@ -1298,6 +2398,11 @@ func (t *acpToolTracker) endTask(task *acpTaskState, status string) {
 	}
 	task.ended = true
 	task.status = status
+	if task.sessionID != "" {
+		if child := t.ensureChild(task.sessionID, task.callID, task.title, task.agent, task.prompt); child != nil {
+			t.finishChild(child, status)
+		}
+	}
 	state := t.byID[task.callID]
 	if state == nil || state.finished {
 		return
@@ -1331,11 +2436,27 @@ func (t *acpToolTracker) appendChildText(sessionID, text string) {
 	}
 	task := t.taskBySession[sessionID]
 	if task == nil {
-		t.orphanText[sessionID] += text
+		// No receipt bound this child session (foreground subagents never
+		// get one): bind it to the open task instead of orphaning its steps.
+		task = t.bindChildSession(sessionID)
+	}
+	if task == nil {
 		return
 	}
 	if task.ended {
+		// Late chunk after the task closed (e.g. a final child line that
+		// arrived after the terminal tool update): keep it in the child
+		// runtime only. The parent task row (summary/output) is frozen;
+		// without a runtime there is nowhere to land it, so drop it.
+		if child := t.children[sessionID]; child != nil {
+			child.Text += text
+			t.broadcastChild(child, false)
+		}
 		return
+	}
+	if child := t.ensureChild(sessionID, task.callID, task.title, task.agent, task.prompt); child != nil {
+		child.Text += text
+		t.broadcastChild(child, false)
 	}
 	task.summary.WriteString(text)
 	state := t.byID[task.callID]
@@ -1356,13 +2477,87 @@ func (t *acpToolTracker) appendChildText(sessionID, text string) {
 	})
 }
 
-func (t *acpToolTracker) handleChildToolUpdate(sessionID string, upd map[string]any) {
-	task := t.taskBySession[sessionID]
-	if task == nil || task.ended {
+// appendChildThinking routes a subagent's thinking into its runtime model
+// only: it never touches the parent task summary that child text feeds.
+func (t *acpToolTracker) appendChildThinking(sessionID, text string) {
+	if strings.TrimSpace(text) == "" || strings.TrimSpace(sessionID) == "" {
 		return
+	}
+	task := t.taskBySession[sessionID]
+	if task == nil {
+		task = t.bindChildSession(sessionID)
+	}
+	if task != nil && task.ended {
+		// Same late-chunk rule as appendChildText: runtime-only update.
+		if child := t.children[sessionID]; child != nil {
+			child.Thinking += text
+			t.broadcastChild(child, false)
+		}
+		return
+	}
+	callID, title, agent, prompt := "", "", "", ""
+	if task != nil {
+		callID, title, agent, prompt = task.callID, task.title, task.agent, task.prompt
+	}
+	child := t.ensureChild(sessionID, callID, title, agent, prompt)
+	if child == nil {
+		return
+	}
+	child.Thinking += text
+	t.broadcastChild(child, false)
+}
+
+func (t *acpToolTracker) handleChildToolUpdate(sessionID string, upd map[string]any) {
+	// Bind first (latest open unbound task, else a synthetic task) so a
+	// tool-only child stream is linked to its parent even when no text
+	// chunk preceded it. A child whose task already ended still records
+	// below: the tool lands in the runtime/events only, and the summary
+	// line goes through appendChildText's late-chunk path, which leaves
+	// the frozen parent row untouched.
+	task := t.taskBySession[sessionID]
+	if task == nil {
+		task = t.bindChildSession(sessionID)
 	}
 	title, _ := upd["title"].(string)
 	status, _ := upd["status"].(string)
+	callID, taskTitle, agent, prompt := "", "", "", ""
+	if task != nil {
+		callID, taskTitle, agent, prompt = task.callID, task.title, task.agent, task.prompt
+	}
+	// Record the tool in the child runtime model (status normalized like
+	// the parent tracker), in addition to the summary line below.
+	if child := t.ensureChild(sessionID, callID, taskTitle, agent, prompt); child != nil {
+		toolCallID, _ := upd["toolCallId"].(string)
+		toolCallID = strings.TrimSpace(toolCallID)
+		if toolCallID == "" {
+			toolCallID = fmt.Sprintf("child_tool_%d", len(child.ToolOrder)+1)
+			for child.Tools[toolCallID] != nil {
+				toolCallID += "_x"
+			}
+		}
+		kind, _ := upd["kind"].(string)
+		toolTitle := firstNonEmpty(strings.TrimSpace(title), strings.TrimSpace(kind), "tool")
+		mappedStatus, _ := normalizeACPToolStatus(status)
+		if tool, ok := child.Tools[toolCallID]; ok {
+			if strings.TrimSpace(title) != "" {
+				tool.Title = strings.TrimSpace(title)
+			}
+			terminalChange := mappedStatus != tool.Status && (mappedStatus == "ok" || mappedStatus == "error")
+			tool.Status = mappedStatus
+			if terminalChange {
+				addChildEvent(child, acpChildEventKind(mappedStatus), tool.Title, mappedStatus)
+			}
+		} else {
+			child.Tools[toolCallID] = &acpChildToolState{
+				CallID: toolCallID,
+				Title:  toolTitle,
+				Status: mappedStatus,
+			}
+			child.ToolOrder = append(child.ToolOrder, toolCallID)
+			addChildEvent(child, acpChildEventKind(mappedStatus), toolTitle, mappedStatus)
+		}
+		t.broadcastChild(child, false)
+	}
 	line := strings.TrimSpace(title)
 	if line == "" {
 		return
@@ -1371,6 +2566,140 @@ func (t *acpToolTracker) handleChildToolUpdate(sessionID string, upd map[string]
 		line += " (" + strings.TrimSpace(status) + ")"
 	}
 	t.appendChildText(sessionID, "\n→ "+line)
+}
+
+// broadcastCompaction publishes one acp_compaction event. The summary text
+// rides along only on completion.
+func (t *acpToolTracker) broadcastCompaction(compactionID, status, childSessionID, summary string) {
+	if t.daemon == nil || t.daemon.hub == nil || t.sessionID == "" {
+		return
+	}
+	payload := map[string]any{
+		"type":             "acp_compaction",
+		"session_id":       t.sessionID,
+		"compaction_id":    compactionID,
+		"status":           status,
+		"child_session_id": childSessionID,
+	}
+	if status == "completed" {
+		payload["summary"] = summary
+	}
+	t.daemon.hub.broadcast(payload)
+}
+
+func acpCompactionID(upd map[string]any) string {
+	if id, _ := upd["compactionId"].(string); strings.TrimSpace(id) != "" {
+		return strings.TrimSpace(id)
+	}
+	return "run"
+}
+
+// handleCompactionUpdate folds one compaction_update frame. Root-session
+// compactions also drive a synthetic "Compact context" tool row; a child's
+// compaction is broadcast-only. It reports checkpoint-worthiness like
+// handleToolUpdate: true for root updates.
+func (t *acpToolTracker) handleCompactionUpdate(upd map[string]any, childSession string) bool {
+	if upd == nil {
+		return false
+	}
+	if kind, _ := upd["sessionUpdate"].(string); kind == "compaction_summary_chunk" {
+		return t.handleCompactionSummaryChunk(upd, childSession)
+	}
+	compactionID := acpCompactionID(upd)
+	rawStatus, _ := upd["status"].(string)
+	status := normalizeACPCompactionStatus(rawStatus)
+	summary := acpCompactionText(upd["summary"])
+	if summary == "" {
+		summary = acpCompactionText(upd["content"])
+	}
+	if childSession != "" {
+		t.broadcastCompaction(compactionID, status, childSession, summary)
+		return false
+	}
+	callID := "acp-compaction:" + compactionID
+	state, exists := t.byID[callID]
+	if !exists {
+		state = t.newToolState(callID, "think", "Compact context", "{}")
+	}
+	terminal := status == "completed" || status == "failed" || status == "cancelled"
+	newlyFinished := false
+	if summary != "" {
+		state.log.Output = summary
+	}
+	if terminal && !state.finished {
+		newlyFinished = true
+		state.finished = true
+		if status == "completed" {
+			state.log.Status = "ok"
+		} else {
+			state.log.Status = "error"
+			if state.log.Output == "" {
+				state.log.Output = acpCompactionText(upd["error"])
+			}
+		}
+		state.log.DurationMs = time.Since(state.startedAt).Milliseconds()
+	}
+	t.upsertToolAnywhere(state.log)
+	if newlyFinished && t.sessionID != "" && t.daemon != nil && t.daemon.hub != nil {
+		t.daemon.hub.broadcast(map[string]any{
+			"type":        "tool_finished",
+			"session_id":  t.sessionID,
+			"call_id":     state.log.CallID,
+			"tool":        state.log.Tool,
+			"detail":      state.log.Detail,
+			"status":      state.log.Status,
+			"output":      state.log.Output,
+			"arguments":   state.log.Arguments,
+			"duration_ms": state.log.DurationMs,
+		})
+	}
+	t.broadcastCompaction(compactionID, status, "", summary)
+	return true
+}
+
+// handleCompactionSummaryChunk appends one streamed summary chunk to the
+// synthetic compaction tool's output (creating it still running), and
+// broadcasts it like other incremental tool output.
+func (t *acpToolTracker) handleCompactionSummaryChunk(upd map[string]any, childSession string) bool {
+	if upd == nil {
+		return false
+	}
+	compactionID := acpCompactionID(upd)
+	text := acpCompactionText(upd["content"])
+	if text == "" {
+		text = acpCompactionText(upd["summary"])
+	}
+	if text == "" {
+		if s, ok := upd["text"].(string); ok {
+			text = s
+		}
+	}
+	if childSession != "" {
+		t.broadcastCompaction(compactionID, "started", childSession, "")
+		return false
+	}
+	callID := "acp-compaction:" + compactionID
+	state, exists := t.byID[callID]
+	if !exists {
+		state = t.newToolState(callID, "think", "Compact context", "{}")
+	}
+	if state.finished || text == "" {
+		t.broadcastCompaction(compactionID, "started", "", "")
+		return false
+	}
+	state.log.Output += text
+	t.upsertToolAnywhere(state.log)
+	if t.sessionID != "" && t.daemon != nil && t.daemon.hub != nil {
+		t.daemon.hub.broadcast(map[string]any{
+			"type":       "tool_output",
+			"session_id": t.sessionID,
+			"call_id":    state.log.CallID,
+			"tool":       state.log.Tool,
+			"chunk":      text,
+		})
+	}
+	t.broadcastCompaction(compactionID, "started", "", "")
+	return false
 }
 
 // upsertToolAnywhere updates a call's part wherever it sits: child output can
@@ -1545,14 +2874,19 @@ func acpChildSessionID(params, upd map[string]any, root string) string {
 	if meta, ok := upd["_meta"].(map[string]any); ok {
 		switch child := meta["opencode/child-session"].(type) {
 		case map[string]any:
-			if id, _ := child["id"].(string); strings.TrimSpace(id) != "" {
-				return strings.TrimSpace(id)
+			for _, key := range []string{"id", "sessionId", "session_id"} {
+				if id, _ := child[key].(string); strings.TrimSpace(id) != "" {
+					return strings.TrimSpace(id)
+				}
 			}
 		case string:
 			if strings.TrimSpace(child) != "" {
 				return strings.TrimSpace(child)
 			}
 		}
+	}
+	if sid, _ := upd["sessionId"].(string); strings.TrimSpace(sid) != "" && strings.TrimSpace(sid) != root {
+		return strings.TrimSpace(sid)
 	}
 	if callID, _ := upd["toolCallId"].(string); strings.HasPrefix(callID, "ses_") {
 		if i := strings.Index(callID, ":"); i > 0 {
@@ -1565,9 +2899,17 @@ func acpChildSessionID(params, upd map[string]any, root string) string {
 // acpSubagentInput reads the call that starts a subagent: rawInput carries the
 // agent name and, for a background one, the background flag.
 func acpSubagentInput(upd map[string]any) (string, string, bool) {
+	agent, description, _, background := acpSubagentInputDetail(upd)
+	return agent, description, background
+}
+
+// acpSubagentInputDetail is acpSubagentInput plus the prompt the parent
+// handed the subagent (rawInput["prompt"]), which the child snapshot
+// records alongside the agent type and description.
+func acpSubagentInputDetail(upd map[string]any) (string, string, string, bool) {
 	raw, ok := upd["rawInput"]
 	if !ok || raw == nil {
-		return "", "", false
+		return "", "", "", false
 	}
 	var obj map[string]any
 	switch v := raw.(type) {
@@ -1575,22 +2917,28 @@ func acpSubagentInput(upd map[string]any) (string, string, bool) {
 		obj = v
 	case string:
 		if json.Unmarshal([]byte(v), &obj) != nil {
-			return "", "", false
+			return "", "", "", false
 		}
 	default:
 		b, err := json.Marshal(v)
 		if err != nil || json.Unmarshal(b, &obj) != nil {
-			return "", "", false
+			return "", "", "", false
 		}
 	}
 	agent, _ := obj["agent"].(string)
 	agent = strings.TrimSpace(agent)
 	if agent == "" {
-		return "", "", false
+		// OpenCode's task tool names the field subagent_type.
+		agent, _ = obj["subagent_type"].(string)
+		agent = strings.TrimSpace(agent)
+	}
+	if agent == "" {
+		return "", "", "", false
 	}
 	description, _ := obj["description"].(string)
+	prompt, _ := obj["prompt"].(string)
 	background, _ := obj["background"].(bool)
-	return agent, strings.TrimSpace(description), background
+	return agent, strings.TrimSpace(description), strings.TrimSpace(prompt), background
 }
 
 // acpBackgroundSession reads the receipt of a background subagent: a JSON
@@ -1607,6 +2955,20 @@ func acpBackgroundSession(output string) string {
 		return m[1]
 	}
 	if m := acpBackgroundLine.FindStringSubmatch(output); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// acpBackgroundReceiptText reads a launch receipt from a parent text chunk.
+// Narrower than acpBackgroundSession (no bare sessionID line): normal answer
+// prose mentioning a session id must not be swallowed as protocol metadata.
+func acpBackgroundReceiptText(text string) string {
+	if m := acpSessionIDPattern.FindStringSubmatch(text); m != nil &&
+		strings.Contains(text, `"status"`) && strings.Contains(text, `"running"`) {
+		return m[1]
+	}
+	if m := acpBackgroundProse.FindStringSubmatch(text); m != nil {
 		return m[1]
 	}
 	return ""
@@ -1647,6 +3009,39 @@ func acpSubagentEnds(text string) []acpSubagentEnd {
 	return out
 }
 
+// newToolState opens a running tool call: registers it, upserts its part,
+// and broadcasts tool_started. Shared by real tool_call frames and by
+// synthetic rows for child sessions whose parent frame was missed.
+func (t *acpToolTracker) newToolState(callID, tool, detail, args string) *acpToolState {
+	if args == "" {
+		args = "{}"
+	}
+	state := &acpToolState{
+		log: toolCallLog{
+			CallID:    callID,
+			Tool:      firstNonEmpty(tool, "acp"),
+			Detail:    firstNonEmpty(detail, tool, "acp"),
+			Arguments: args,
+			Status:    "running",
+		},
+		startedAt: time.Now(),
+	}
+	t.byID[callID] = state
+	t.order = append(t.order, callID)
+	t.upsertToolPart(state.log)
+	if t.sessionID != "" && t.daemon != nil {
+		t.daemon.hub.broadcast(map[string]any{
+			"type":       "tool_started",
+			"session_id": t.sessionID,
+			"call_id":    state.log.CallID,
+			"tool":       state.log.Tool,
+			"detail":     state.log.Detail,
+			"arguments":  state.log.Arguments,
+		})
+	}
+	return state
+}
+
 // handleToolUpdate folds one tool_call/tool_call_update frame into the
 // tracker. It reports whether the frame is a checkpoint-worthy milestone —
 // a call starting, finishing, or a subagent task closing — as opposed to an
@@ -1676,33 +3071,8 @@ func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession strin
 	if !exists {
 		toolName := firstNonEmpty(kind, "acp")
 		detail := firstNonEmpty(title, loc, toolName)
-		if argsJSON == "" {
-			argsJSON = "{}"
-		}
-		state = &acpToolState{
-			log: toolCallLog{
-				CallID:    callID,
-				Tool:      toolName,
-				Detail:    detail,
-				Arguments: argsJSON,
-				Status:    "running",
-			},
-			startedAt: time.Now(),
-		}
-		t.byID[callID] = state
-		t.order = append(t.order, callID)
+		state = t.newToolState(callID, toolName, detail, argsJSON)
 		significant = true
-		t.upsertToolPart(state.log)
-		if t.sessionID != "" && t.daemon != nil {
-			t.daemon.hub.broadcast(map[string]any{
-				"type":       "tool_started",
-				"session_id": t.sessionID,
-				"call_id":    state.log.CallID,
-				"tool":       state.log.Tool,
-				"detail":     state.log.Detail,
-				"arguments":  state.log.Arguments,
-			})
-		}
 	} else {
 		if kind != "" && (state.log.Tool == "" || state.log.Tool == "acp") {
 			state.log.Tool = kind
@@ -1718,13 +3088,36 @@ func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession strin
 	}
 
 	task := t.taskForCall(callID)
-	if agent, description, background := acpSubagentInput(upd); agent != "" {
+	if agent, description, prompt, background := acpSubagentInputDetail(upd); agent != "" {
 		if task == nil {
 			task = t.startTask(callID, firstNonEmpty(description, title, agent), background)
+			task.agent = agent
+			task.prompt = prompt
 			significant = true
-		} else if background {
-			task.background = true
+		} else {
+			if background {
+				task.background = true
+			}
+			if task.agent == "" {
+				task.agent = agent
+			}
+			if task.prompt == "" {
+				task.prompt = prompt
+			}
+			// A later frame may be the first to carry agent/prompt after
+			// the child session already bound: backfill the runtime.
+			if task.sessionID != "" && (agent != "" || prompt != "") {
+				if child := t.ensureChild(task.sessionID, task.callID, task.title, task.agent, task.prompt); child != nil {
+					t.syncChildToToolLog(child)
+				}
+			}
 		}
+	} else if (kind == "agent" || strings.EqualFold(title, "task") || strings.EqualFold(title, "subagent")) && task == nil {
+		// Agent-kind calls (and Task/subagent tool calls before rawInput
+		// arrives) are subagent launches; background-ness is upgraded by the
+		// input or receipt on later frames.
+		task = t.startTask(callID, firstNonEmpty(title, "subagent"), false)
+		significant = true
 	}
 	if session := acpBackgroundSession(newOutput); session != "" {
 		if task == nil {
@@ -1766,7 +3159,23 @@ func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession strin
 				})
 			}
 		} else if newOutput != prev {
-			state.log.Output = newOutput
+			if isTerminal {
+				state.log.Output = newOutput
+			} else {
+				// Incremental chunk, not a cumulative snapshot: append and
+				// broadcast instead of silently replacing (and losing) the
+				// output accumulated so far.
+				state.log.Output = prev + newOutput
+				if t.sessionID != "" && t.daemon != nil {
+					t.daemon.hub.broadcast(map[string]any{
+						"type":       "tool_output",
+						"session_id": t.sessionID,
+						"call_id":    state.log.CallID,
+						"tool":       state.log.Tool,
+						"chunk":      newOutput,
+					})
+				}
+			}
 		}
 	}
 
@@ -1776,6 +3185,29 @@ func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession strin
 		if task != nil {
 			task.ended = true
 			task.status = mappedStatus
+			var child *acpChildRuntime
+			if task.sessionID != "" {
+				child = t.ensureChild(task.sessionID, task.callID, task.title, task.agent, task.prompt)
+			} else {
+				// The child stream may have created/linked its runtime by
+				// call id before any session bound to the task.
+				for _, childID := range t.childOrder {
+					if c := t.children[childID]; c != nil && c.CallID == task.callID {
+						child = c
+						break
+					}
+				}
+			}
+			if child != nil {
+				// The terminal output (state.log.Output after the receipt
+				// stripping above) is often the only place the child's
+				// final answer surfaces. Seed it into the child before
+				// finishing (finishChild adds the status event), with
+				// line-wise dedupe against what already streamed.
+				seedChildTextFromOutput(child, state.log.Output)
+				t.syncChildToToolLog(child)
+				t.finishChild(child, mappedStatus)
+			}
 		}
 		state.log.Status = mappedStatus
 		state.log.DurationMs = time.Since(state.startedAt).Milliseconds()
@@ -1812,6 +3244,19 @@ func (t *acpToolTracker) snapshotLogs() []toolCallLog {
 }
 
 func (t *acpToolTracker) finishAll(failed bool) []toolCallLog {
+	for _, childSessionID := range t.childOrder {
+		if child := t.children[childSessionID]; child != nil && !isTerminalChildStatus(child.Status) {
+			t.finishChild(child, "interrupted")
+		}
+	}
+	// Re-sync every child (terminal ones included) so the logs returned
+	// here — and the checkpoint streamACP forces right after finishAll —
+	// carry each child's terminal snapshot.
+	for _, childSessionID := range t.childOrder {
+		if child := t.children[childSessionID]; child != nil {
+			t.syncChildToToolLog(child)
+		}
+	}
 	out := make([]toolCallLog, 0, len(t.order))
 	fallbackStatus := "ok"
 	if failed {
@@ -2156,6 +3601,7 @@ func (d *cathedralDaemon) streamACP(
 
 	activeModel := firstNonEmpty(model, s.currentModel)
 	tracker := newACPToolTracker(d, sessionID)
+	tracker.rootACPSessionID = s.acpSessionID
 	var fullThought strings.Builder
 	var full strings.Builder
 	// Checkpointing writes go through the store while this call holds s.mu;
@@ -2177,6 +3623,10 @@ func (d *cathedralDaemon) streamACP(
 		lastACPCheckpoint = now
 		d.checkpointStreaming(acpBase, fullThought.String(), full.String(), append([]messagePartRecord{}, tracker.parts...), tracker.snapshotLogs())
 	}
+	var (
+		inBackgroundHold    bool
+		parentContinuedHold bool
+	)
 	var onUpdate func(map[string]any)
 	onUpdate = func(params map[string]any) {
 		upd, ok := params["update"].(map[string]any)
@@ -2185,12 +3635,18 @@ func (d *cathedralDaemon) streamACP(
 		}
 		updType, _ := upd["sessionUpdate"].(string)
 		child := acpChildSessionID(params, upd, s.acpSessionID)
+		if inBackgroundHold && child == "" && !tracker.hasOpenWork() {
+			switch updType {
+			case "agent_thought_chunk", "agent_message_chunk", "", "tool_call":
+				parentContinuedHold = true
+			}
+		}
 		switch updType {
 		case "agent_thought_chunk":
 			if content, ok := upd["content"].(map[string]any); ok {
 				if txt, ok := content["text"].(string); ok && txt != "" {
 					if child != "" {
-						tracker.appendChildText(child, txt)
+						tracker.appendChildThinking(child, txt)
 					} else {
 						fullThought.WriteString(txt)
 						tracker.appendTextPart("thinking", txt)
@@ -2220,6 +3676,11 @@ func (d *cathedralDaemon) streamACP(
 							}
 						}
 						checkpointACP(true)
+					} else if session := acpBackgroundReceiptText(txt); session != "" {
+						// Launch receipt in the parent's text stream: bind it
+						// as background work, do not append it to the answer.
+						tracker.noteBackgroundReceipt(session)
+						checkpointACP(true)
 					} else {
 						full.WriteString(txt)
 						tracker.appendTextPart("text", txt)
@@ -2233,7 +3694,18 @@ func (d *cathedralDaemon) streamACP(
 			// chunks ride the throttled path instead of fsyncing per chunk.
 			checkpointACP(tracker.handleToolUpdate(upd, child))
 		case "usage_update":
-			d.acpUsageUpdate(provider, activeModel, params, onUsage)
+			if child != "" {
+				tracker.recordChildUsage(child, upd)
+			} else {
+				d.acpUsageUpdate(provider, activeModel, params, onUsage)
+			}
+		case "compaction_update":
+			checkpointACP(tracker.handleCompactionUpdate(upd, child))
+		case "compaction_summary_chunk":
+			checkpointACP(tracker.handleCompactionSummaryChunk(upd, child))
+		case "available_commands_update":
+			s.availableCommands = parseACPAvailableCommands(upd["availableCommands"])
+			d.broadcastACPAvailableCommands(s, sessionID)
 		}
 	}
 
@@ -2336,6 +3808,10 @@ func (d *cathedralDaemon) streamACP(
 	if len(promptBlocks) == 0 {
 		promptBlocks = append(promptBlocks, map[string]any{"type": "text", "text": ""})
 	}
+	// Commands learned from session/new|load setup (or an early update)
+	// reach the UI once, before the prompt goes out.
+	d.broadcastACPAvailableCommands(s, sessionID)
+
 	promptID := s.allocID()
 	if err := s.writeRPC(map[string]any{
 		"jsonrpc": "2.0",
@@ -2373,11 +3849,7 @@ func (d *cathedralDaemon) streamACP(
 					})
 					return
 				}
-				_ = s.writeRPC(map[string]any{
-					"jsonrpc": "2.0",
-					"id":      msg.ID,
-					"error":   map[string]any{"code": -32601, "message": "method not supported: " + msg.Method},
-				})
+				s.replyUnsupportedAgentRequest(msg)
 			}
 			_, drainErr := s.waitForResponse(drainCtx, promptID, nil, cancelReq)
 			drainCancel()
@@ -2421,21 +3893,33 @@ func (d *cathedralDaemon) streamACP(
 	// connection; the prompt response is the end of the parent step, not of the
 	// children. Keep reading until every child reported and the wire went quiet,
 	// so the continuation the agent starts afterwards lands in this answer.
-	if tracker.hasOpenBackground() {
-		const settle = 2 * time.Second
-		const idleCap = time.Minute
+	// The hold triggers on any open work — an unended task or a tool call
+	// that never got a terminal update — not only on tasks already
+	// recognized as background: the prompt response is not proof the work
+	// settled, and finalizing here would strand the late frames in the
+	// channel for the next turn to trip over.
+	if tracker.hasOpenWork() {
+		const settle = 3 * time.Second
+		const followUpGrace = 20 * time.Second
+		const idleCap = 2 * time.Minute
+		inBackgroundHold = true
 		holdCtx, holdCancel := context.WithTimeout(ctx, 20*time.Minute)
 		holdErr := s.awaitBackgroundSettle(
 			holdCtx,
 			settle,
+			followUpGrace,
 			idleCap,
-			tracker.hasOpenBackground,
+			tracker.hasOpenWork,
+			func() bool {
+				return tracker.hadTasks() && !parentContinuedHold
+			},
 			func() {
 				tracker.releaseBackground("ok", "no completion notify; released after inactivity")
 			},
 			onUpdate,
 			handleAgentReq,
 		)
+		inBackgroundHold = false
 		holdCancel()
 		if holdErr != nil {
 			if ctx.Err() != nil {

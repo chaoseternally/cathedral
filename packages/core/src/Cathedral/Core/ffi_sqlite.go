@@ -65,6 +65,11 @@ type toolCallLog struct {
 	Status     string `json:"status"`
 	Output     string `json:"output"`
 	DurationMs int64  `json:"duration_ms,omitempty"`
+	// Child is the persisted snapshot of the ACP child session this call
+	// launched (subagent calls only). It rides the same JSON columns as the
+	// rest of the log, so child cards survive a reload/restart; nil on every
+	// non-subagent call, hence omitempty.
+	Child *acpChildSnapshot `json:"child,omitempty"`
 }
 
 type messagePartRecord struct {

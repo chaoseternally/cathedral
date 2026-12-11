@@ -18,6 +18,7 @@ const TAB_KINDS: Record<string, true> = {
   'full-diff': true,
   code: true,
   terminal: true,
+  'acp-child': true,
 };
 const MAX_DEPTH = 12;
 

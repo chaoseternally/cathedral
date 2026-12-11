@@ -7,7 +7,16 @@ import {
   upsertApproval,
   type ApprovalEntry,
 } from '../approvals';
-import type { BackgroundJob, ContextInfo, MessageNode, StreamState, SubagentTask, WsEvent } from '../types';
+import type {
+  AcpAvailableCommand,
+  AcpChildSnapshot,
+  BackgroundJob,
+  ContextInfo,
+  MessageNode,
+  StreamState,
+  SubagentTask,
+  WsEvent,
+} from '../types';
 import { appendTextPart, upsertToolPart } from '../turnParts';
 import { emptyStream } from './useSessions';
 
@@ -18,6 +27,8 @@ export interface LiveFeedDeps {
   setApprovalEntries(list: ApprovalEntry[]): void;
   refreshApprovals(): void;
   applySubagentTask(task: SubagentTask): void;
+  applyAcpChild(sessionId: string, child: AcpChildSnapshot): void;
+  applyAcpCommands(sessionId: string, commands: readonly AcpAvailableCommand[]): void;
   setMessages(sessionId: string, messages: MessageNode[]): void;
   /** Upserts one message the daemon persisted and pushed over the socket. */
   applyServerMessage(sessionId: string, message: MessageNode): void;
@@ -202,10 +213,24 @@ export function useLiveFeed(deps: LiveFeedDeps) {
         status: ev.status || 'ok',
         output: ev.output || '',
         duration_ms: ev.duration_ms,
+        ...(previous?.child !== undefined ? { child: previous.child } : {}),
       };
       if (matchIdx >= 0) tools[matchIdx] = finished;
       else tools.push(finished);
       return { ...current, active: true, tools, parts: upsertToolPart(current.parts || [], finished) };
+    });
+  }
+
+  function onAcpChild(sessionId: string, child: AcpChildSnapshot) {
+    deps.applyAcpChild(sessionId, child);
+    if (!child.call_id) return;
+    updateStream(sessionId, (current) => {
+      const tools = [...(current.tools || [])];
+      const matchIdx = tools.findIndex((tool) => tool.call_id === child.call_id);
+      if (matchIdx < 0) return current;
+      const updated = { ...tools[matchIdx], child };
+      tools[matchIdx] = updated;
+      return { ...current, tools, parts: upsertToolPart(current.parts || [], updated) };
     });
   }
 
@@ -320,6 +345,22 @@ export function useLiveFeed(deps: LiveFeedDeps) {
       ev.task
     ) {
       deps.applySubagentTask(ev.task);
+    } else if (
+      (ev.type === 'acp_child_started' || ev.type === 'acp_child_updated' || ev.type === 'acp_child_finished') &&
+      ev.session_id &&
+      ev.child
+    ) {
+      onAcpChild(ev.session_id, ev.child);
+    } else if (ev.type === 'acp_commands_updated' && ev.session_id && ev.commands) {
+      deps.applyAcpCommands(ev.session_id, ev.commands);
+    } else if (ev.type === 'acp_compaction' && ev.session_id) {
+      // Child-session compactions surface on their own card; only a compaction
+      // of this session itself is worth a notice.
+      if (!ev.child_session_id && ev.status === 'completed') {
+        deps.showNotice('Агент сжал контекст сессии');
+      } else if (!ev.child_session_id && ev.status === 'failed') {
+        deps.showNotice('Сжатие контекста агентом не удалось: ' + (ev.summary || 'неизвестная ошибка'));
+      }
     } else if (ev.type === 'context_compact_failed' && ev.session_id) {
       deps.showNotice('Сжатие не удалось: ' + (ev.error || 'неизвестная ошибка'));
     } else if (ev.type === 'context_compacted' && ev.session_id) {
@@ -363,5 +404,5 @@ export function useLiveFeed(deps: LiveFeedDeps) {
     streamTurnIds.delete(sessionId);
   }
 
-  return { jobs, start, stop, send, flushStreams, bindStreamTurn, clearStreamBuffer };
+  return { jobs, start, stop, send, handle, flushStreams, bindStreamTurn, clearStreamBuffer };
 }

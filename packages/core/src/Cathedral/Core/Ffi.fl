@@ -334,6 +334,44 @@ type alias SessionData = {
   created_at : String
 } deriving Schema
 
+/// One tool call inside an ACP child session, as persisted on the parent call.
+type alias AcpChildToolData = {
+  call_id : String
+  title : String
+  status : String
+} deriving Schema
+
+/// One capped event-log entry of an ACP child session (tool/status/error).
+/// The field is `event_kind` because `kind` is a Flick keyword; the Go wire
+/// and DB-JSON spelling remains `kind` (see acpChildEvent's json tag).
+type alias AcpChildEventData = {
+  event_kind : String
+  title : String
+  status : String
+  at : String
+} deriving Schema
+
+/// Persisted snapshot of the ACP child session a subagent call launched.
+/// `None` on every non-subagent call; rides the tool log JSON so child cards
+/// survive reloads.
+type alias AcpChildData = {
+  id : String
+  parent_session_id : String
+  call_id : String
+  title : String
+  agent : String
+  prompt : String
+  status : String
+  text : String
+  thinking : String
+  tools : List AcpChildToolData
+  events : List AcpChildEventData
+  used_tokens : Int
+  context_size : Int
+  started_at : String
+  ended_at : String
+} deriving Schema
+
 type alias ToolCallData = {
   call_id : String
   tool : String
@@ -342,6 +380,7 @@ type alias ToolCallData = {
   status : String
   output : String
   duration_ms : Int
+  child : Option AcpChildData
 } deriving Schema
 
 type alias MessagePart = {

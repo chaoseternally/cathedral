@@ -141,14 +141,41 @@ func mergedStreamingDraft(base *messageRecord, stepThinking, stepContent string,
 	return rec
 }
 
+// cloneChildSnapshot deep-copies one persisted child snapshot (struct +
+// Tools slice) so a handed-out clone can never alias producer state.
+func cloneChildSnapshot(child *acpChildSnapshot) *acpChildSnapshot {
+	if child == nil {
+		return nil
+	}
+	cloned := *child
+	if child.Tools != nil {
+		cloned.Tools = append([]acpChildToolSnapshot(nil), child.Tools...)
+	}
+	if child.Events != nil {
+		cloned.Events = append([]acpChildEvent(nil), child.Events...)
+	}
+	return &cloned
+}
+
+func cloneToolCallLogs(calls []toolCallLog) []toolCallLog {
+	if calls == nil {
+		return nil
+	}
+	out := append([]toolCallLog(nil), calls...)
+	for i := range out {
+		out[i].Child = cloneChildSnapshot(out[i].Child)
+	}
+	return out
+}
+
 // cloneMessageRecord deep-copies the slices a live snapshot shares with the
 // producer (tracker parts, DB base snapshot), so later producer mutations
-// cannot rewrite a snapshot a reconnecting client is reading.
+// cannot rewrite a snapshot a reconnecting client is reading. Child
+// snapshots are deep-copied too; the tracker additionally only ever
+// replaces the Child pointer, never mutates a handed-out snapshot.
 func cloneMessageRecord(rec messageRecord) messageRecord {
 	out := rec
-	if rec.ToolCalls != nil {
-		out.ToolCalls = append([]toolCallLog(nil), rec.ToolCalls...)
-	}
+	out.ToolCalls = cloneToolCallLogs(rec.ToolCalls)
 	if rec.Attachments != nil {
 		out.Attachments = append([]attachmentRecord(nil), rec.Attachments...)
 	}
@@ -156,9 +183,7 @@ func cloneMessageRecord(rec messageRecord) messageRecord {
 		out.Parts = make([]messagePartRecord, len(rec.Parts))
 		for i, part := range rec.Parts {
 			out.Parts[i] = part
-			if part.ToolCalls != nil {
-				out.Parts[i].ToolCalls = append([]toolCallLog(nil), part.ToolCalls...)
-			}
+			out.Parts[i].ToolCalls = cloneToolCallLogs(part.ToolCalls)
 		}
 	}
 	return out

@@ -5,6 +5,7 @@ import { usePluginHost } from '../plugins/context';
 import type { TabItem } from '../layout';
 import { CodeViewer, ContextPane } from '../lazy';
 import TerminalSlot from './TerminalSlot.vue';
+import AcpChildPane from '../components/AcpChildPane.vue';
 
 const props = defineProps<{ tab: TabItem }>();
 const workspace = useWorkspace();
@@ -97,6 +98,12 @@ const projectId = computed(() => activeProject.value?.id || '');
   />
 
   <TerminalSlot v-else-if="tab.kind === 'terminal'" :tab-id="tab.id" />
+
+  <AcpChildPane
+    v-else-if="tab.kind === 'acp-child'"
+    :session-id="tab.sessionId"
+    :child-id="tab.scope"
+  />
 
   <component v-else-if="customTabComponent" :is="customTabComponent" :tab="tab" />
 </template>
