@@ -309,7 +309,7 @@ try {
 
   const hostB = await startDaemon(
     {
-      CATHEDRAL_CONTEXT_LIMIT: '4000',
+      CATHEDRAL_CONTEXT_LIMIT: '4500',
       CATHEDRAL_AUTOCOMPACT_ENABLED: '1',
       CATHEDRAL_COMPACT_KEEP_MESSAGES: '2',
       CATHEDRAL_COMPACTION_RESERVE: '100',
@@ -339,7 +339,7 @@ try {
   expect(turn2.status === 201, 'second skill turn compacts then sends', turn2);
   const ctxB = await B.get('/api/sessions/' + sessionB + '/context');
   expect(ctxB.body.compacted_count > 0, 'persisted skill history triggered auto-compaction', ctxB.body);
-  expect(ctxB.body.limit_tokens === 4000 && ctxB.body.limit_source === 'env', 'env budget drives daemon B', ctxB.body);
+  expect(ctxB.body.limit_tokens === 4500 && ctxB.body.limit_source === 'env', 'env budget drives daemon B', ctxB.body);
 
   // A pending storm (huge text attachment + big @file) stays over the limit
   // even after compaction folds the tail: the send is refused with 413 and
@@ -358,7 +358,7 @@ try {
   });
   expect(storm.status === 413, 'pending storm is refused with 413', storm);
   expect(
-    storm.body.forecast_tokens > 4000 && storm.body.limit_tokens === 4000,
+    storm.body.forecast_tokens > 4500 && storm.body.limit_tokens === 4500,
     '413 carries the forecast that crosses the budget',
     storm.body,
   );

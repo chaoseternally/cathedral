@@ -105,7 +105,14 @@ try {
   const t1 = await post('/api/sessions/' + sessionId + '/messages', { content: 'first acp message' });
   expect(t1.status === 201 && t1.body.assistant_message.content.includes('ACP response'), 'first ACP turn', t1);
   const p1 = prompts().find((p) => p.prompt.includes('first acp message'));
-  expect(p1 && p1.prompt === 'first acp message', 'first ACP prompt has no duplicated context', p1);
+  expect(
+    p1 &&
+      p1.prompt.includes('You are an agent running inside Cathedral.') &&
+      p1.prompt.endsWith('first acp message') &&
+      !p1.prompt.includes('История диалога'),
+    'first ACP prompt carries base instructions without duplicated history',
+    p1,
+  );
   expect(p1.thought === 'high', 'ACP provider default thinking', p1);
 
   // ACP images travel as image blocks in the current prompt only.

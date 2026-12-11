@@ -965,10 +965,12 @@ ws.onmessage = async (ev) => {
 echo "Verifying auto-compaction threshold + context_compacted WS event..."
 AUTO_TMPDB="$(mktemp -t cathedral-autocompact-XXXXXX.db)"
 AUTO_LOGFILE="$(mktemp -t cathedral-autocompact-XXXXXX.log)"
+AUTO_TMPHOME="$(mktemp -d -t cathedral-autocompact-home-XXXXXX)"
+HOME="$AUTO_TMPHOME" \
 CATHEDRAL_DB="$AUTO_TMPDB" \
 CATHEDRAL_PORT="0" \
 CATHEDRAL_FAKE_LLM="1" \
-CATHEDRAL_CONTEXT_LIMIT="1000" \
+CATHEDRAL_CONTEXT_LIMIT="2200" \
 CATHEDRAL_AUTOCOMPACT_RATIO="0.5" \
 CATHEDRAL_COMPACT_KEEP_MESSAGES="2" \
 CATHEDRAL_COMPACTION_RESERVE="256" \
@@ -1047,7 +1049,7 @@ ws.onmessage = async (ev) => {
       ctx.compacted_count === 2 &&
       ctx.summary_tokens > 0 &&
       ctx.measured_tokens > 0 &&
-      ctx.limit_tokens === 1000;
+      ctx.limit_tokens === 2200;
     if (!ok) {
       console.error("Auto-compaction assertions failed", { compacted, ctx, messages: list.messages });
       process.exit(1);
@@ -1066,6 +1068,7 @@ ws.onmessage = async (ev) => {
 kill "$AUTO_PID" 2>/dev/null || true
 wait "$AUTO_PID" 2>/dev/null || true
 AUTO_PID=""
+rm -rf "$AUTO_TMPHOME"
 
 echo "Verifying incremental compaction continuation and feed preservation..."
 node -e '
