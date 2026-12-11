@@ -2,6 +2,7 @@
 /// chain with fresh ids in SessionTree and persists the fork atomically.
 module Cathedral.Core.Api.SessionFork exposing (handle)
 
+import FileSystem
 import Host
 import Schema
 import Path
@@ -78,7 +79,7 @@ type alias CopyContext = {
 copy_pair :
   CopyContext ->
   List Ffi.ForkAttachmentData ->
-  (String, String) ->{Path.Path, Db.Db}
+  (String, String) ->{Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String (List Ffi.ForkAttachmentData)
 let copy_pair context acc pair =
   let (old_id, new_id) = pair
@@ -96,14 +97,14 @@ let copy_pair context acc pair =
           ""
         else
           "\{context.thumbnail_root}/\{new_id}_thumbnail.\{Attachments.extension (Attachments.mime_of_extension old.thumbnail_path)}"
-      match Ffi.copy_attachment_file old.storage_path path with
+      match AttachmentStore.copy_attachment_file old.storage_path path with
       | Err message -> Err message
       | Ok _ ->
         let thumb_copy =
           if thumbnail_path == "" then
             Ok ()
           else
-            Ffi.copy_attachment_file old.thumbnail_path thumbnail_path
+            AttachmentStore.copy_attachment_file old.thumbnail_path thumbnail_path
         match thumb_copy with
         | Err message -> Err message
         | Ok _ ->
@@ -129,7 +130,7 @@ let copy_pair context acc pair =
 copy_attachments :
   CopyContext ->
   List (String, String) ->
-  List Ffi.ForkAttachmentData ->{Path.Path, Db.Db}
+  List Ffi.ForkAttachmentData ->{Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String (List Ffi.ForkAttachmentData)
 let rec copy_attachments context pairs acc =
   match List.head pairs with
@@ -143,7 +144,7 @@ copy_all_attachments :
   String ->
   String ->
   String ->
-  List (String, String) ->{Path.Path, Db.Db}
+  List (String, String) ->{Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String (List Ffi.ForkAttachmentData)
 let copy_all_attachments home forked_id now pairs =
   copy_attachments
@@ -160,7 +161,7 @@ persist_fork :
   Ffi.Daemon ->
   Ffi.SessionData ->
   String ->
-  List Ffi.MessageData ->{Path.Path, Host.Clock, Db.Db}
+  List Ffi.MessageData ->{Path.Path, Host.Clock, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let persist_fork daemon session session_id chain =
   let forked_id = Ffi.new_id "ses"
@@ -176,7 +177,7 @@ let persist_fork daemon session session_id chain =
       copy_all_attachments home forked_id now attachment_pairs
   let cleanup = fun () ->
     if List.is_empty attachment_pairs |> not then
-      let _ = Ffi.remove_attachment_dir (Attachments.session_dir home forked_id)
+      let _ = AttachmentStore.remove_attachment_dir (Attachments.session_dir home forked_id)
       ()
   let active_head_id = cloned |> List.last |> Option.map .id |> Option.with_default ""
   let forked =
@@ -211,7 +212,7 @@ create_fork :
   Ffi.Daemon ->
   String ->
   Ffi.SessionData ->
-  String ->{Path.Path, Host.Clock, Db.Db}
+  String ->{Path.Path, Host.Clock, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let create_fork daemon session_id session message_id =
   match Ffi.session_messages daemon session_id with
@@ -227,7 +228,7 @@ let create_fork daemon session_id session message_id =
 handle :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Path.Path, Host.Clock, Db.Db}
+  String ->{Path.Path, Host.Clock, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle daemon request session_id =
   match request.method with

@@ -86,7 +86,7 @@ attachments_item :
   Contract.HttpRequest ->
   String ->
   String ->
-  String ->{Db.Db}
+  String ->{Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let attachments_item daemon request session_id attachment_id area =
   match area with

@@ -1,8 +1,12 @@
 /// Attachment rules shared by upload, message validation, storage paths and
-/// context estimation. Byte validation stays at the Go FFI boundary; this
-/// module owns the limits, MIME sets, extensions and pure arithmetic.
+/// context estimation. This module owns the limits, MIME sets, extensions
+/// and pure arithmetic, and the byte-level rules that used to live behind
+/// the Go FFI: image sniffing, the standard-base64 payload of a data URL
+/// and pasted-text validation. Writing the validated bytes to disk is
+/// `Cathedral.Core.Storage.Attachments` over the std `FileSystem` service.
 module Cathedral.Core.Attachments exposing (..)
 
+import Bytes
 import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Paths as Paths
@@ -67,6 +71,225 @@ let mime_of_extension path =
     "text/plain"
   else
     "application/octet-stream"
+
+/// The real image type behind the magic bytes, or `""` for anything that is
+/// not a PNG, JPEG, GIF or WebP. The sniff is deliberately the same shallow
+/// prefix check the Go boundary made: the bytes are never parsed further.
+sniff_image_mime : List Int -> String
+let sniff_image_mime data =
+  if List.take 8 data == [137, 80, 78, 71, 13, 10, 26, 10] then
+    "image/png"
+  else if List.take 3 data == [255, 216, 255] then
+    "image/jpeg"
+  else if List.take 6 data == [71, 73, 70, 56, 55, 97]
+    || List.take 6 data == [71, 73, 70, 56, 57, 97] then
+    "image/gif"
+  else if List.take 4 data == [82, 73, 70, 70] && List.slice 8 12 data == [87, 69, 66, 80] then
+    "image/webp"
+  else
+    ""
+
+/// The 10 MiB cap, the sniffed type and the declared type must all agree;
+/// `declared` arrives already trimmed and lower-cased by the caller.
+validate_image : List Int -> String -> Result String String
+let validate_image data declared =
+  if List.length data > max_image_bytes then
+    Err "bad_request: image exceeds the 10 MiB limit"
+  else
+    let detected = sniff_image_mime data
+    if detected == "" then
+      Err "bad_request: unsupported image format (GIF, JPEG, PNG or WebP only)"
+    else if declared != detected then
+      Err "bad_request: image content is \{detected}, not \{declared}"
+    else
+      Ok detected
+
+/// One standard-base64 character (its byte) as a sextet, or -1 outside the
+/// alphabet. This is the standard `A-Za-z0-9+/` alphabet of a data URL,
+/// not the URL-safe one of `Bytes.decode_base64url`.
+base64_sextet : Int -> Int
+let base64_sextet byte =
+  if byte >= 65 && byte <= 90 then
+    byte - 65
+  else if byte >= 97 && byte <= 122 then
+    byte - 71
+  else if byte >= 48 && byte <= 57 then
+    byte + 4
+  else if byte == 43 then
+    62
+  else if byte == 47 then
+    63
+  else
+    0 - 1
+
+/// Trailing `=` padding of otherwise well-formed codes: 0, 1 or 2, or -1
+/// when the length and padding disagree (the padded form is a multiple of
+/// four characters; the raw form never has length 1 mod 4).
+base64_padding : List Int -> Int
+let base64_padding codes =
+  let length = List.length codes
+  let last = Option.with_default (0 - 1) (List.last codes)
+  let second_last =
+    if length >= 2 then Option.with_default (0 - 1) (List.get (length - 2) codes) else 0 - 1
+  let padding =
+    if last == 61 then
+      if second_last == 61 then 2 else 1
+    else
+      0
+  if padding == 0 && length % 4 == 1 then
+    0 - 1
+  else if padding > 0 && length % 4 != 0 then
+    0 - 1
+  else
+    padding
+
+/// One sextet folded into the bit accumulator: emits a byte (prepended to
+/// the reversed output) whenever at least eight bits are buffered.
+base64_step : (Int, Int, List Int) -> Int -> (Int, Int, List Int)
+let base64_step state sextet =
+  let (bits, available, reversed) = state
+  let merged = Int.shift_left bits 6 + sextet
+  let total = available + 6
+  if total >= 8 then
+    let used = total - 8
+    let byte = Int.bit_and (Int.shift_right_unsigned merged used) 255
+    let leftover = Int.bit_and merged (Int.shift_left 1 used - 1)
+    (leftover, used, List.append [byte] reversed)
+  else
+    (merged, total, reversed)
+
+/// Decodes standard base64 (padded or raw, CR/LF ignored, as the Go
+/// `StdEncoding`/`RawStdEncoding` pair accepted) into bytes; `None` for
+/// anything outside that grammar. Leftover trailing bits are dropped,
+/// again as Go dropped them. The payload text is first read as the UTF-8
+/// bytes it is encoded from, so the decoder works over `Bytes` values.
+decode_standard_base64 : String -> Option (List Int)
+let decode_standard_base64 payload =
+  let codes =
+    Bytes.to_list (Bytes.encode_utf8 payload)
+    |> List.filter (_1 != 13 && _1 != 10)
+  let padding = base64_padding codes
+  if padding < 0 then
+    None
+  else
+    let data_codes = List.take (List.length codes - padding) codes
+    let sextets = List.map base64_sextet data_codes
+    if List.any (< 0) sextets then
+      None
+    else
+      let (_, _, reversed) = List.fold_left base64_step (0, 0, []) sextets
+      Some (List.reverse reversed)
+
+/// The most payload characters that can decode to `max_bytes`: the encoded
+/// length of a full-cap payload. Checking it before decoding keeps an
+/// oversized data URL from allocating its decoded copy first.
+max_base64_chars : Int -> Int
+let max_base64_chars max_bytes = ((max_bytes + 2) / 3) * 4
+
+/// Splits a `data:<mime>;base64,<payload>` URL into its declared MIME type
+/// (trimmed, lower-cased) and the still-encoded payload. The error texts
+/// are the ones the Go boundary produced; `Http.ffi_error` parses them.
+parse_data_url : String -> Result String (String, String)
+let parse_data_url raw =
+  let text = String.trim raw
+  if String.starts_with "data:" text |> not then
+    Err "bad_request: image data URL is required"
+  else
+    match String.index_of "," text with
+    | None -> Err "bad_request: image data URL is invalid"
+    | Some comma ->
+      let header = String.slice 5 comma text
+      let payload = String.slice (comma + 1) (String.length text) text
+      if String.ends_with ";base64" header |> not then
+        Err "bad_request: image data URL must be base64"
+      else
+        let declared =
+          String.slice 0 (String.length header - 7) header |> String.trim |> String.to_lower
+        Ok (declared, payload)
+
+/// `parse_data_url` plus the capped standard-base64 decode. The size cap
+/// is checked against the payload length before a single byte is decoded;
+/// the decoded form is still held to `max_bytes` by the validators.
+decode_data_url : Int -> String -> String -> Result String (String, List Int)
+let decode_data_url max_bytes too_large raw =
+  match parse_data_url raw with
+  | Err message -> Err message
+  | Ok (declared, payload) ->
+    if String.length payload > max_base64_chars max_bytes then
+      Err too_large
+    else
+      match decode_standard_base64 payload with
+      | None -> Err "bad_request: image data URL is not valid base64"
+      | Some data ->
+        if List.is_empty data then Err "bad_request: image is empty" else Ok (declared, data)
+
+/// An image data URL under the 10 MiB cap: declared MIME and decoded bytes.
+decode_image_data_url : String -> Result String (String, List Int)
+let decode_image_data_url raw =
+  decode_data_url max_image_bytes "bad_request: image exceeds the 10 MiB limit" raw
+
+/// Whether the bytes are valid UTF-8, through the std decoder.
+is_utf8 : List Int -> Bool
+let is_utf8 bytes =
+  match Bytes.from_list bytes with
+  | Ok packed -> Bytes.decode_utf8 packed |> Option.is_some
+  | Err _ -> false
+
+/// The same bytes as text, when they are valid UTF-8.
+utf8_text_of : List Int -> Option String
+let utf8_text_of bytes =
+  match Bytes.from_list bytes with
+  | Ok packed -> Bytes.decode_utf8 packed
+  | Err _ -> None
+
+/// Bytes below 0x20 other than tab, line feed and carriage return.
+count_controls : List Int -> Int
+let count_controls bytes =
+  List.fold_left (if _2 < 32 && _2 != 9 && _2 != 10 && _2 != 13 then _1 + 1 else _1) 0 bytes
+
+/// A pasted text attachment is plain UTF-8 text, never binary: empty,
+/// oversized, NUL-bearing, invalid UTF-8 and control-heavy payloads are
+/// refused, in that order and with the Go boundary's texts.
+validate_text_bytes : List Int -> Result String Unit
+let validate_text_bytes bytes =
+  let size = List.length bytes
+  let controls = count_controls bytes
+  if size == 0 then
+    Err "bad_request: text attachment is empty"
+  else if size > max_text_bytes then
+    Err "bad_request: text attachment exceeds the 2 MiB limit"
+  else if List.any (== 0) bytes then
+    Err "bad_request: text attachment contains binary data (NUL bytes)"
+  else if is_utf8 bytes |> not then
+    Err "bad_request: text attachment is not valid UTF-8"
+  else if controls >= 8 && controls * 20 > size then
+    Err "bad_request: text attachment contains binary control bytes"
+  else
+    Ok ()
+
+/// The editor convention: a trailing newline still opens one more line.
+count_lines : List Int -> Int
+let count_lines bytes = if List.is_empty bytes then 0 else List.count_by (== 10) bytes + 1
+
+/// Turns either raw UTF-8 text or a `text/plain` base64 data URL into the
+/// bytes to store. Raw content wins because the composer sends it that
+/// way; the data URL form exists for clients that already hold base64.
+decode_text_payload : String -> String -> Result String (List Int)
+let decode_text_payload content data_url =
+  if content != "" then
+    Ok (Bytes.to_list (Bytes.encode_utf8 content))
+  else if String.trim data_url == "" then
+    Err "bad_request: text attachment content is required"
+  else
+    match
+      decode_data_url max_text_bytes "bad_request: text attachment exceeds the 2 MiB limit" data_url
+    with
+    | Err message -> Err message
+    | Ok (declared, data) ->
+      if declared != "" && declared != "text/plain" then
+        Err "bad_request: text attachment data URL must be text/plain"
+      else
+        Ok data
 
 session_dir : String -> String ->{Path.Path} String
 let session_dir home session_id = Paths.clean "\{home}/attachments/\{session_id}"

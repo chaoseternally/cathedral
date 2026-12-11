@@ -124,38 +124,9 @@ type alias RoleData = {
   policy_overrides : List RolePolicyOverride
 } deriving Schema
 
-/// Validated attachment write/read/copy primitives. MIME sniffing, the 10 MiB
-/// per-file limit and the data-URL decode stay at the boundary; ownership,
-/// names and storage paths are decided in Flick.
-type alias AttachmentFileResult = { size : Int; thumbnail_path : String }
-  deriving Schema
-
-write_attachment_file :
-  String -> String -> String -> String -> String ->{} Result String AttachmentFileResult
-foreign effect write_attachment_file from "./ffi_attachments.go" "ffiWriteAttachmentFile"
-
-/// `text/plain` attachments: the boundary enforces UTF-8, the absence of NUL
-/// bytes, the 2 MiB per-file cap and counts the stored lines.
-type alias TextAttachmentResult = { size : Int; line_count : Int }
-  deriving Schema
-
-write_text_attachment_file : String -> String -> String ->{} Result String TextAttachmentResult
-foreign effect write_text_attachment_file from "./ffi_attachments.go" "ffiWriteTextAttachmentFile"
-
-/// Whether a stored file is still on disk; a message keeps its row when the
-/// file under the global home has been removed by hand or with its session.
-file_exists : String ->{} Bool
-foreign effect file_exists from "./ffi_attachments.go" "ffiFileExists"
-
-copy_attachment_file : String -> String ->{} Result String Unit
-foreign effect copy_attachment_file from "./ffi_attachments.go" "ffiCopyAttachmentFile"
-
-delete_attachment_file : String ->{} Result String Unit
-foreign effect delete_attachment_file from "./ffi_attachments.go" "ffiDeleteAttachmentFile"
-
-remove_attachment_dir : String ->{} Result String Unit
-foreign effect remove_attachment_dir from "./ffi_attachments.go" "ffiRemoveAttachmentDir"
-
+/// Attachment files are Flick functions over the std `FileSystem` service
+/// (`Cathedral.Core.Storage.Attachments`); there is no FFI primitive left.
+///
 /// UUID v7 with the caller's prefix. The primitive keeps the time-ordered
 /// layout of v7 and carries the effect of drawing it.
 new_id : String ->{} String

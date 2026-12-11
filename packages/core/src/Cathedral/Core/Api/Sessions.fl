@@ -21,6 +21,7 @@ import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Router as Router
 import Cathedral.Core.SessionTree as SessionTree
+import Cathedral.Core.Storage.Attachments as AttachmentStore
 
 type alias SessionsBody = { sessions : List Ffi.SessionData }
   deriving Schema
@@ -291,7 +292,8 @@ let patch_session daemon request session_id =
     | Err _ -> Http.error_response 404 "session not found"
     | Ok session -> apply_patches daemon session_id patch session
 
-remove_session : Ffi.Daemon -> String ->{Path.Path} Option Contract.HttpResponse
+remove_session :
+  Ffi.Daemon -> String ->{Path.Path, FileSystem.FileSystem, Async} Option Contract.HttpResponse
 let remove_session daemon session_id =
   let _ = Ffi.cancel_subagents daemon session_id
   let _ = Ffi.cancel_turn daemon session_id true false
@@ -305,11 +307,14 @@ let remove_session daemon session_id =
       if home == "" then
         Ok ()
       else
-        Ffi.remove_attachment_dir (Attachments.session_dir home session_id)
+        AttachmentStore.remove_attachment_dir (Attachments.session_dir home session_id)
     Http.json_response 200 Contract.DeletedBody.schema ({ deleted = session_id })
 
 handle_by_id :
-  Ffi.Daemon -> Contract.HttpRequest -> String ->{Path.Path} Option Contract.HttpResponse
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
 let handle_by_id daemon request session_id =
   match request.method with
   | "GET" ->

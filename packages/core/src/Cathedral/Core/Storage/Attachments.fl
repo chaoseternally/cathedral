@@ -1,9 +1,16 @@
-/// SQL for attachment metadata. Original bytes live under the global home;
-/// rows keep the storage paths that never cross the public contract.
+/// Attachment storage: SQL for the metadata under `Cathedral.Core.Storage.Db`
+/// and, over the std `FileSystem` service, the owner-only files the metadata
+/// points at. Original bytes live under the global home; rows keep the
+/// storage paths that never cross the public contract.
 module Cathedral.Core.Storage.Attachments exposing (..)
 
+import FileSystem
+import Path
+import PlatformError
 import Cathedral.Contract as Contract
+import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Fs as Fs
 
 type alias AttachmentRow = {
   attachment : Contract.Attachment
@@ -84,3 +91,309 @@ delete_row : String ->{Db.Db} Result String Unit
 let delete_row id =
   Db.Db.exec "DELETE FROM attachments WHERE id = ?" [Db.SqlText id]
   |> Result.map (fun _ -> ())
+
+/// What a written image file weighed and, when a thumbnail came with it,
+/// where the thumbnail landed.
+type alias AttachmentFileResult = { size : Int; thumbnail_path : String }
+
+/// What a written text file weighed and how many lines the store kept.
+type alias TextAttachmentResult = { size : Int; line_count : Int }
+
+/// Directory mode 0700 and file mode 0600, as decimal permission bits.
+owner_dir_mode : Int
+let owner_dir_mode = 448
+
+owner_file_mode : Int
+let owner_file_mode = 384
+
+/// The parent directory of a stored file, created owner-only and
+/// recursively, with the Go-shaped error text of any failure.
+ensure_parent_dir : String ->{FileSystem.FileSystem, Async, Path.Path} Result String Unit
+let ensure_parent_dir path =
+  let dir = Path.dirname path
+  match
+    Fs.attempt (fun () ->
+      FileSystem.make_directory ({ mode = Some owner_dir_mode; recursive = true }) dir
+    )
+  with
+  | Err failure -> Err (Fs.platform_error_text failure)
+  | Ok _ -> Ok ()
+
+/// Sets a stored file to owner-only, with the Go-shaped error text.
+chmod_owner_file : String ->{FileSystem.FileSystem, Async} Result String Unit
+let chmod_owner_file path =
+  match Fs.attempt (fun () -> FileSystem.chmod owner_file_mode path) with
+  | Err failure -> Err (Fs.platform_error_text failure)
+  | Ok _ -> Ok ()
+
+/// Writes bytes owner-only: parent directory 0700 recursively, the file
+/// itself created 0600 and chmodded to 0600 (a pre-existing file keeps its
+/// old mode at creation, so the chmod is what guarantees it).
+write_owner_bytes :
+  String -> List Int ->{FileSystem.FileSystem, Async, Path.Path} Result String Unit
+let write_owner_bytes path bytes =
+  match ensure_parent_dir path with
+  | Err message -> Err message
+  | Ok _ -> write_owner_bytes_after_dir path bytes
+
+write_owner_bytes_after_dir : String -> List Int ->{FileSystem.FileSystem, Async} Result String Unit
+let write_owner_bytes_after_dir path bytes =
+  match
+    Fs.attempt (fun () ->
+      FileSystem.write_file ({ flag = None; mode = Some owner_file_mode }) path bytes
+    )
+  with
+  | Err failure -> Err (Fs.platform_error_text failure)
+  | Ok _ -> chmod_owner_file path
+
+/// The text twin of `write_owner_bytes`, through `write_file_string`.
+write_owner_text : String -> String ->{FileSystem.FileSystem, Async, Path.Path} Result String Unit
+let write_owner_text path text =
+  match ensure_parent_dir path with
+  | Err message -> Err message
+  | Ok _ -> write_owner_text_after_dir path text
+
+write_owner_text_after_dir : String -> String ->{FileSystem.FileSystem, Async} Result String Unit
+let write_owner_text_after_dir path text =
+  match
+    Fs.attempt (fun () ->
+      FileSystem.write_file_string ({ flag = None; mode = Some owner_file_mode }) path text
+    )
+  with
+  | Err failure -> Err (Fs.platform_error_text failure)
+  | Ok _ -> chmod_owner_file path
+
+/// Validated image write: both images are decoded and validated before
+/// anything is written, so a bad thumbnail never leaves a half-uploaded
+/// attachment behind; a failed thumbnail write removes the original.
+write_attachment_file :
+  String ->
+  String ->
+  String ->
+  String ->
+  String ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String AttachmentFileResult
+let write_attachment_file path mime data_url thumbnail thumbnail_base =
+  let trimmed_path = String.trim path
+  let declared = String.to_lower (String.trim mime)
+  let thumb_base = String.trim thumbnail_base
+  if trimmed_path == "" then
+    Err "bad_request: attachment path is required"
+  else
+    match Attachments.decode_image_data_url data_url with
+    | Err message -> Err message
+    | Ok (data_mime, data) ->
+      write_checked_image
+        ({
+          path = trimmed_path
+          declared = declared
+          thumb_base = thumb_base
+          thumbnail = thumbnail
+          data_mime = data_mime
+          data = data
+        })
+
+type alias CheckedImage = {
+  path : String
+  declared : String
+  thumb_base : String
+  thumbnail : String
+  data_mime : String
+  data : List Int
+}
+
+write_checked_image :
+  CheckedImage ->{FileSystem.FileSystem, Async, Path.Path} Result String AttachmentFileResult
+let write_checked_image image =
+  if image.data_mime != "" && image.data_mime != image.declared then
+    Err "bad_request: image data URL MIME does not match the request"
+  else
+    match Attachments.validate_image image.data image.declared with
+    | Err message -> Err message
+    | Ok _ -> write_validated_image image.path image.data image.thumb_base image.thumbnail
+
+/// The thumbnail decoded, validated against its own data URL and named,
+/// before either file is written.
+prepare_thumbnail : String -> String -> Result String (Option (List Int, String))
+let prepare_thumbnail thumb_base thumbnail =
+  if thumb_base == "" then
+    Ok None
+  else
+    match Attachments.decode_image_data_url thumbnail with
+    | Err message -> Err message
+    | Ok (thumb_mime, thumb) -> check_thumbnail thumb_base thumb_mime thumb
+
+check_thumbnail : String -> String -> List Int -> Result String (Option (List Int, String))
+let check_thumbnail thumb_base thumb_mime thumb =
+  match Attachments.validate_image thumb thumb_mime with
+  | Err message -> Err ("bad_request: thumbnail: \{message}")
+  | Ok detected -> Ok (Some (thumb, "\{thumb_base}.\{Attachments.extension detected}"))
+
+write_validated_image :
+  String ->
+  List Int ->
+  String ->
+  String ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String AttachmentFileResult
+let write_validated_image path data thumb_base thumbnail =
+  match prepare_thumbnail thumb_base thumbnail with
+  | Err message -> Err message
+  | Ok thumb_opt -> write_image_and_thumbnail path data thumb_opt
+
+write_image_and_thumbnail :
+  String ->
+  List Int ->
+  Option (List Int, String) ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String AttachmentFileResult
+let write_image_and_thumbnail path data thumb_opt =
+  match write_owner_bytes path data with
+  | Err message -> Err ("attachment write failed: \{message}")
+  | Ok _ -> write_thumbnail_after_image path data thumb_opt
+
+write_thumbnail_after_image :
+  String ->
+  List Int ->
+  Option (List Int, String) ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String AttachmentFileResult
+let write_thumbnail_after_image path data thumb_opt =
+  match thumb_opt with
+  | None -> Ok ({ size = List.length data; thumbnail_path = "" })
+  | Some (thumb, thumb_path) -> write_thumbnail_file path data thumb thumb_path
+
+write_thumbnail_file :
+  String ->
+  List Int ->
+  List Int ->
+  String ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String AttachmentFileResult
+let write_thumbnail_file path data thumb thumb_path =
+  match write_owner_bytes thumb_path thumb with
+  | Err message ->
+    let _ = Fs.attempt (fun () -> FileSystem.remove ({ force = true; recursive = false }) path)
+    Err ("attachment thumbnail write failed: \{message}")
+  | Ok _ -> Ok ({ size = List.length data; thumbnail_path = thumb_path })
+
+/// Pasted text write: the payload is decoded, validated as text and only
+/// then stored verbatim; the result carries the stored size and line count.
+write_text_attachment_file :
+  String ->
+  String ->
+  String ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String TextAttachmentResult
+let write_text_attachment_file path content data_url =
+  let trimmed_path = String.trim path
+  if trimmed_path == "" then
+    Err "bad_request: attachment path is required"
+  else
+    match Attachments.decode_text_payload content data_url with
+    | Err message -> Err message
+    | Ok data -> write_validated_text trimmed_path data
+
+write_validated_text :
+  String -> List Int ->{FileSystem.FileSystem, Async, Path.Path} Result String TextAttachmentResult
+let write_validated_text path data =
+  match Attachments.validate_text_bytes data with
+  | Err message -> Err message
+  | Ok _ -> write_validated_text_body path data
+
+write_validated_text_body :
+  String -> List Int ->{FileSystem.FileSystem, Async, Path.Path} Result String TextAttachmentResult
+let write_validated_text_body path data =
+  match Attachments.utf8_text_of data with
+  | None -> Err "bad_request: text attachment is not valid UTF-8"
+  | Some text -> store_text_body path data text
+
+store_text_body :
+  String ->
+  List Int ->
+  String ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String TextAttachmentResult
+let store_text_body path data text =
+  match write_owner_text path text with
+  | Err message -> Err ("attachment write failed: \{message}")
+  | Ok _ -> Ok ({ size = List.length data; line_count = Attachments.count_lines data })
+
+/// Whether a stored attachment file is still on disk (and is a file, not a
+/// directory). The transport streams the file itself; this only lets a
+/// request answer 404 before it asks the platform for a file that is gone.
+file_exists : String ->{FileSystem.FileSystem, Async} Bool
+let file_exists path =
+  let trimmed = String.trim path
+  if trimmed == "" then
+    false
+  else
+    match Fs.attempt (fun () -> FileSystem.stat trimmed) with
+    | Ok info -> Fs.is_dir_info info |> not
+    | Err _ -> false
+
+/// Copies one stored file into a forked session's directory, owner-only
+/// like every write here. A missing source keeps the `not_found:` text the
+/// API maps to 404.
+copy_attachment_file :
+  String -> String ->{FileSystem.FileSystem, Async, Path.Path} Result String Unit
+let copy_attachment_file src dst =
+  let trimmed_src = String.trim src
+  let trimmed_dst = String.trim dst
+  if trimmed_src == "" || trimmed_dst == "" then
+    Err "attachment copy paths are required"
+  else
+    match Fs.attempt (fun () -> FileSystem.stat trimmed_src) with
+    | Err failure -> copy_src_failed failure
+    | Ok _ -> copy_after_src_check trimmed_src trimmed_dst
+
+copy_src_failed : PlatformError.PlatformError -> Result String Unit
+let copy_src_failed failure =
+  if Fs.is_not_found failure then
+    Err "not_found: attachment file is missing"
+  else
+    Err ("attachment copy failed: \{Fs.platform_error_text failure}")
+
+copy_after_src_check :
+  String -> String ->{FileSystem.FileSystem, Async, Path.Path} Result String Unit
+let copy_after_src_check src dst =
+  match ensure_parent_dir dst with
+  | Err message -> Err ("attachment copy failed: \{message}")
+  | Ok _ -> copy_file_after_dir src dst
+
+copy_file_after_dir :
+  String -> String ->{FileSystem.FileSystem, Async, Path.Path} Result String Unit
+let copy_file_after_dir src dst =
+  match Fs.attempt (fun () -> FileSystem.copy_file src dst) with
+  | Err failure -> copy_src_failed failure
+  | Ok _ -> chmod_copied_file dst
+
+chmod_copied_file : String ->{FileSystem.FileSystem, Async} Result String Unit
+let chmod_copied_file dst =
+  match chmod_owner_file dst with
+  | Err message -> remove_copied_file dst message
+  | Ok _ -> Ok ()
+
+remove_copied_file : String -> String ->{FileSystem.FileSystem, Async} Result String Unit
+let remove_copied_file dst message =
+  let _ = Fs.attempt (fun () -> FileSystem.remove ({ force = true; recursive = false }) dst)
+  Err ("attachment copy failed: \{message}")
+
+/// Removes one stored file; a missing file (or an empty path) is already
+/// the state the cleanup wants, as it was under the Go primitive.
+delete_attachment_file : String ->{FileSystem.FileSystem, Async} Result String Unit
+let delete_attachment_file path =
+  let trimmed = String.trim path
+  if trimmed == "" then
+    Ok ()
+  else
+    match
+      Fs.attempt (fun () -> FileSystem.remove ({ force = true; recursive = false }) trimmed)
+    with
+    | Err failure -> Err ("attachment cleanup failed: \{Fs.platform_error_text failure}")
+    | Ok _ -> Ok ()
+
+/// Removes a whole session attachment directory, contents included.
+remove_attachment_dir : String ->{FileSystem.FileSystem, Async} Result String Unit
+let remove_attachment_dir path =
+  let trimmed = String.trim path
+  if trimmed == "" then
+    Ok ()
+  else
+    match Fs.attempt (fun () -> FileSystem.remove ({ force = true; recursive = true }) trimmed) with
+    | Err failure -> Err ("attachment cleanup failed: \{Fs.platform_error_text failure}")
+    | Ok _ -> Ok ()

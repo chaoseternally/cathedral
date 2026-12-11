@@ -1,5 +1,6 @@
 module AttachmentsTest
 
+import Bytes
 import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Attachments as Attachments
@@ -37,6 +38,12 @@ let text name size line_count =
     attachment_kind = Contract.Text
     line_count = line_count
   })
+
+text_bytes : String -> List Int
+let text_bytes text = Bytes.to_list (Bytes.encode_utf8 text)
+
+png_header : List Int
+let png_header = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]
 
 /// What one stored text attachment of `size` bytes costs the forecast.
 text_attachment_tokens : Int -> Int
@@ -192,5 +199,97 @@ suite "Cathedral.Core.Attachments" {
     expect (Attachments.text_tokens 20000) |> to.equal 5001
     expect (Attachments.text_tokens 0) |> to.equal 0
     expect (Context.message_tokens message) |> to.equal (8 + 5001)
+  }
+
+  test "image sniff reads the four magic prefixes and nothing else" {
+    expect (Attachments.sniff_image_mime png_header) |> to.equal "image/png"
+    expect (Attachments.sniff_image_mime ([255, 216, 255, 224, 0])) |> to.equal "image/jpeg"
+    expect (Attachments.sniff_image_mime (text_bytes "GIF87a....")) |> to.equal "image/gif"
+    expect (Attachments.sniff_image_mime (text_bytes "GIF89a....")) |> to.equal "image/gif"
+    expect (Attachments.sniff_image_mime (text_bytes "RIFF....WEBP"))
+    |> to.equal "image/webp"
+    expect (Attachments.sniff_image_mime (text_bytes "RIFF....WAVE")) |> to.equal ""
+    expect (Attachments.sniff_image_mime []) |> to.equal ""
+    expect (Attachments.sniff_image_mime [137, 80, 78]) |> to.equal ""
+  }
+
+  test "image validation keeps the cap and declared-versus-detected texts" {
+    expect (Attachments.validate_image png_header "image/png") |> to.equal (Ok "image/png")
+    expect (Attachments.validate_image png_header "image/jpeg")
+    |> to.equal (Err "bad_request: image content is image/png, not image/jpeg")
+    expect (Attachments.validate_image (text_bytes "not an image") "image/png")
+    |> to.equal (Err "bad_request: unsupported image format (GIF, JPEG, PNG or WebP only)")
+  }
+
+  test "standard base64 decodes padded, raw and standard-alphabet payloads" {
+    expect (Attachments.decode_standard_base64 "aGVsbG8=")
+    |> to.equal (Some [104, 101, 108, 108, 111])
+    expect (Attachments.decode_standard_base64 "aGVsbG8")
+    |> to.equal (Some [104, 101, 108, 108, 111])
+    expect (Attachments.decode_standard_base64 "QQ==") |> to.equal (Some [65])
+    expect (Attachments.decode_standard_base64 "QUI=") |> to.equal (Some [65, 66])
+    expect (Attachments.decode_standard_base64 "+/+/") |> to.equal (Some [251, 255, 191])
+    expect (Attachments.decode_standard_base64 "") |> to.equal (Some [])
+  }
+
+  test "standard base64 rejects bad lengths, padding and characters" {
+    expect (Attachments.decode_standard_base64 "A") |> to.equal None
+    expect (Attachments.decode_standard_base64 "AB=C") |> to.equal None
+    expect (Attachments.decode_standard_base64 "ABC=") |> to.equal (Some [0, 16])
+    expect (Attachments.decode_standard_base64 "aGVs*bG8=") |> to.equal None
+    expect (Attachments.decode_standard_base64 "aGVsbG8==") |> to.equal None
+    expect (Attachments.decode_standard_base64 "====") |> to.equal None
+  }
+
+  test "image data URLs keep their structural error texts" {
+    expect (Attachments.decode_image_data_url "iVBORw0KGgo=")
+    |> to.equal (Err "bad_request: image data URL is required")
+    expect (Attachments.decode_image_data_url "data:image/png;base64")
+    |> to.equal (Err "bad_request: image data URL is invalid")
+    expect (Attachments.decode_image_data_url "data:image/png,iVBORw0KGgo=")
+    |> to.equal (Err "bad_request: image data URL must be base64")
+    expect (Attachments.decode_image_data_url "data:image/png;base64,!!!")
+    |> to.equal (Err "bad_request: image data URL is not valid base64")
+    expect (Attachments.decode_image_data_url "data:image/png;base64,")
+    |> to.equal (Err "bad_request: image is empty")
+    expect (Attachments.decode_image_data_url "data:IMAGE/PNG;base64,iVBORw0KGgo=")
+    |> to.equal (Ok ("image/png", [137, 80, 78, 71, 13, 10, 26, 10]))
+  }
+
+  test "the payload cap is enforced on the encoded length before decoding" {
+    let one_over = String.repeat (Attachments.max_base64_chars Attachments.max_image_bytes + 4) "A"
+    expect (Attachments.decode_image_data_url "data:image/png;base64,\{one_over}")
+    |> to.equal (Err "bad_request: image exceeds the 10 MiB limit")
+    let text_over = String.repeat (Attachments.max_base64_chars Attachments.max_text_bytes + 4) "A"
+    expect (Attachments.decode_text_payload "" "data:text/plain;base64,\{text_over}")
+    |> to.equal (Err "bad_request: text attachment exceeds the 2 MiB limit")
+  }
+
+  test "text validation refuses binary payloads and counts lines editor-style" {
+    expect (Attachments.validate_text_bytes (text_bytes "a\nb\n")) |> to.equal (Ok ())
+    expect (Attachments.count_lines (text_bytes "a\nb\n")) |> to.equal 3
+    expect (Attachments.count_lines (text_bytes "one")) |> to.equal 1
+    expect (Attachments.count_lines []) |> to.equal 0
+    expect (Attachments.validate_text_bytes [])
+    |> to.equal (Err "bad_request: text attachment is empty")
+    expect (Attachments.validate_text_bytes (text_bytes "a\u{0}b"))
+    |> to.equal (Err "bad_request: text attachment contains binary data (NUL bytes)")
+    expect (Attachments.validate_text_bytes [255, 254, 98])
+    |> to.equal (Err "bad_request: text attachment is not valid UTF-8")
+    expect (Attachments.validate_text_bytes (List.append (List.repeat 10 1) [97, 98]))
+    |> to.equal (Err "bad_request: text attachment contains binary control bytes")
+  }
+
+  test "text payloads prefer raw content and hold data URLs to text/plain" {
+    expect (Attachments.decode_text_payload "raw\n" "data:image/png;base64,QQ==")
+    |> to.equal (Ok (text_bytes "raw\n"))
+    expect (Attachments.decode_text_payload "" "data:text/plain;base64,aGVsbG8=")
+    |> to.equal (Ok (text_bytes "hello"))
+    expect (Attachments.decode_text_payload "" "data:;base64,aGVsbG8=")
+    |> to.equal (Ok (text_bytes "hello"))
+    expect (Attachments.decode_text_payload "" "data:image/png;base64,aGVsbG8=")
+    |> to.equal (Err "bad_request: text attachment data URL must be text/plain")
+    expect (Attachments.decode_text_payload "" "  ")
+    |> to.equal (Err "bad_request: text attachment content is required")
   }
 }

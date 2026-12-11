@@ -5,6 +5,7 @@
 module Cathedral.Core.Api.Attachments exposing (handle_collection, handle_item)
 
 import Codec
+import FileSystem
 import Host
 import Schema
 import Path
@@ -72,7 +73,8 @@ let text_fields name content data_url =
 /// A text upload carries either raw UTF-8 `content` (what the composer sends)
 /// or a base64 `data_url`. Presence of `content` is decided by the JSON field,
 /// not by its text: a paste of only whitespace or newlines is real content, so
-/// the empty-body, NUL and 2 MiB checks stay at the FFI boundary.
+/// the empty-body, NUL and 2 MiB checks stay with the stored-file writer
+/// (`Cathedral.Core.Storage.Attachments`).
 decode_text_upload : String -> String -> Option String -> String -> Result String UploadFields
 let decode_text_upload name mime content data_url =
   if mime != "" && mime != Attachments.text_mime then
@@ -118,10 +120,10 @@ let decode_upload body =
         height = height
       }
 
-cleanup_files : String -> String ->{} Unit
+cleanup_files : String -> String ->{FileSystem.FileSystem, Async} Unit
 let cleanup_files path thumbnail_path =
-  let _ = Ffi.delete_attachment_file path
-  let _ = Ffi.delete_attachment_file thumbnail_path
+  let _ = AttachmentStore.delete_attachment_file path
+  let _ = AttachmentStore.delete_attachment_file thumbnail_path
   ()
 
 /// The freshly written file: what the upload route needs to persist a row.
@@ -141,7 +143,8 @@ type alias PersistInput = {
   stored : StoredFile
 }
 
-persist : PersistInput ->{Db.Db, Host.Clock} Option Contract.HttpResponse
+persist :
+  PersistInput ->{Db.Db, Host.Clock, FileSystem.FileSystem, Async} Option Contract.HttpResponse
 let persist input =
   let fields = input.fields
   let stored = input.stored
@@ -169,12 +172,15 @@ let persist input =
   | Ok _ -> Http.json_response 201 Contract.Attachment.schema row.attachment
 
 upload_with_home :
-  String -> String -> UploadFields ->{Path.Path, Db.Db, Host.Clock} Option Contract.HttpResponse
+  String ->
+  String ->
+  UploadFields ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
 let upload_with_home home session_id fields =
   let attachment_id = Ffi.new_id "att"
   let path = Attachments.storage_path home session_id attachment_id fields.mime
   if fields.attachment_kind == Contract.Text then
-    match Ffi.write_text_attachment_file path fields.content fields.data_url with
+    match AttachmentStore.write_text_attachment_file path fields.content fields.data_url with
     | Err message -> Http.ffi_error message
     | Ok written ->
       persist
@@ -198,7 +204,12 @@ let upload_with_home home session_id fields =
       else
         Attachments.thumbnail_base home session_id attachment_id
     match
-      Ffi.write_attachment_file path fields.mime fields.data_url fields.thumbnail thumb_base
+      AttachmentStore.write_attachment_file
+        path
+        fields.mime
+        fields.data_url
+        fields.thumbnail
+        thumb_base
     with
     | Err message -> Http.ffi_error message
     | Ok written ->
@@ -220,7 +231,7 @@ let upload_with_home home session_id fields =
 upload :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Path.Path, Db.Db, Host.Clock}
+  String ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let upload daemon request session_id =
   match Ffi.get_session daemon session_id with
@@ -238,7 +249,7 @@ let upload daemon request session_id =
 handle_collection :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Path.Path, Db.Db, Host.Clock}
+  String ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_collection daemon request session_id =
   match request.method with
@@ -256,9 +267,9 @@ let owned_row session_id attachment_id =
     else
       Ok row
 
-serve : String -> String ->{} Option Contract.HttpResponse
+serve : String -> String ->{FileSystem.FileSystem, Async} Option Contract.HttpResponse
 let serve content_type path =
-  if Ffi.file_exists path then
+  if AttachmentStore.file_exists path then
     Http.file_response 200 content_type "private, max-age=86400" path
   else
     Http.error_response 404 "attachment file is missing"
@@ -268,14 +279,16 @@ let serve content_type path =
 text_content_type : String
 let text_content_type = "text/plain; charset=utf-8"
 
-serve_text : AttachmentStore.AttachmentRow ->{} Option Contract.HttpResponse
+serve_text :
+  AttachmentStore.AttachmentRow ->{FileSystem.FileSystem, Async} Option Contract.HttpResponse
 let serve_text row =
   if row.attachment.attachment_kind == Contract.Text then
     serve text_content_type row.storage_path
   else
     Http.error_response 404 "attachment has no text body"
 
-delete : AttachmentStore.AttachmentRow ->{Db.Db} Option Contract.HttpResponse
+delete :
+  AttachmentStore.AttachmentRow ->{Db.Db, FileSystem.FileSystem, Async} Option Contract.HttpResponse
 let delete row =
   match AttachmentStore.delete_row row.attachment.id with
   | Err message -> Http.error_response 500 message
@@ -288,7 +301,7 @@ handle_item :
   Contract.HttpRequest ->
   String ->
   String ->
-  String ->{Db.Db}
+  String ->{Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_item _daemon request session_id attachment_id area =
   match owned_row session_id attachment_id with
