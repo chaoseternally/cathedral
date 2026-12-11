@@ -186,8 +186,10 @@ func TestAwaitBackgroundSettleWaitsFollowUpGraceAfterTaskEnds(t *testing.T) {
 		40*time.Millisecond,
 		250*time.Millisecond,
 		time.Second,
+		0,
 		func() bool { return pending },
 		func() bool { return followUpPending },
+		nil,
 		nil,
 		func(params map[string]any) {
 			kind, _ := params["kind"].(string)
@@ -206,5 +208,43 @@ func TestAwaitBackgroundSettleWaitsFollowUpGraceAfterTaskEnds(t *testing.T) {
 	}
 	if len(got) != 2 || got[0] != "task_done" || got[1] != "parent_answer" {
 		t.Fatalf("expected both task_done and parent_answer, got %v", got)
+	}
+}
+
+func TestAwaitBackgroundSettlePollsDuringSilence(t *testing.T) {
+	s := &agyACPSession{
+		provider: "opencode",
+		msgCh:    make(chan agyRPCMessage),
+	}
+	pending := true
+	polls := 0
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	err := s.awaitBackgroundSettle(
+		ctx,
+		25*time.Millisecond,
+		0,
+		500*time.Millisecond,
+		20*time.Millisecond,
+		func() bool { return pending },
+		nil,
+		func() {
+			polls++
+			if polls >= 2 {
+				pending = false
+			}
+		},
+		func() {
+			t.Fatal("onIdle must not fire when onPoll clears pending")
+		},
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("awaitBackgroundSettle failed: %v", err)
+	}
+	if polls < 2 {
+		t.Fatalf("expected at least 2 poll ticks, got %d", polls)
 	}
 }

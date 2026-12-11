@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -1707,6 +1706,12 @@ func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, provider,
 	return out, nil
 }
 
+// fetchACPModels probes one ACP provider's model catalog. It reuses the
+// shared ACP transport/handshake (startACPSession: initialize, one
+// authenticate retry on auth-looking failures, session/new, trailing
+// usage capture, unified stderr-annotated errors) instead of hand-rolling
+// a second initialize/scan loop; the probe session's verbatim
+// session/new result is retained on the session for catalog parsing.
 func (d *cathedralDaemon) fetchACPModels(ctx context.Context, provider string) ([]modelInfo, error) {
 	spec, err := resolveACPLaunch(provider, d.workspaceDir)
 	if err != nil {
@@ -1718,125 +1723,32 @@ func (d *cathedralDaemon) fetchACPModels(ctx context.Context, provider string) (
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(reqCtx, spec.bin, spec.args...)
-	cmd.Dir = spec.cmdDir
-	cmd.Env = spec.env
-	stderrBuf := newBoundedBuffer(4096)
-	cmd.Stderr = stderrBuf
-	stdin, err := cmd.StdinPipe()
+
+	s, err := startACPSession(reqCtx, provider, d.workspaceDir, "")
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
+	defer s.close()
+
+	out, err := parseACPCatalogModels(provider, s.setupRaw, s.supportsImages)
 	if err != nil {
 		return nil, err
 	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	defer func() {
-		_ = stdin.Close()
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	}()
-
-	writeRPC := func(obj any) {
-		b, _ := json.Marshal(obj)
-		_, _ = stdin.Write(append(b, '\n'))
-	}
-	writeRPC(map[string]any{
-		"jsonrpc": "2.0", "id": 1, "method": "initialize",
-		"params": map[string]any{
-			"protocolVersion":    1,
-			"clientInfo":         map[string]any{"name": "cathedral", "version": "0.2.0"},
-			"clientCapabilities": acpClientCapabilities(provider),
-		},
-	})
-
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	sentNew := false
-	var acpSupportsImages *bool
-	usageSize := 0
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		var raw struct {
-			ID     float64         `json:"id"`
-			Method string          `json:"method"`
-			Params json.RawMessage `json:"params"`
-			Result json.RawMessage `json:"result"`
-			Error  *agyRPCError    `json:"error"`
-		}
-		if json.Unmarshal([]byte(line), &raw) != nil {
-			continue
-		}
-		if raw.Method == "session/update" {
-			var frame struct {
-				Update map[string]any `json:"update"`
+	if size := s.lastUsageSize; size > 0 {
+		current := acpSetupCurrentModel(s.setupRaw)
+		for i := range out {
+			if current == "" || out[i].ID == current {
+				out[i].ContextLimit = size
 			}
-			if json.Unmarshal(raw.Params, &frame) == nil {
-				if kind, _ := frame.Update["sessionUpdate"].(string); kind == "usage_update" {
-					if _, size, _ := extractACPUsage(frame.Update); size > usageSize {
-						usageSize = size
-					}
-				}
-			}
-			continue
-		}
-		if int(raw.ID) == 1 && !sentNew {
-			if raw.Error != nil {
-				msg := raw.Error.Error()
-				if se := stderrBuf.String(); se != "" {
-					msg += " (stderr: " + truncateRunes(se, 400) + ")"
-				}
-				return nil, errors.New(msg)
-			}
-			sentNew = true
-			acpSupportsImages = acpImageCapabilityJSON(raw.Result)
-			writeRPC(map[string]any{
-				"jsonrpc": "2.0", "id": 2, "method": "session/new",
-				"params": map[string]any{"cwd": d.workspaceDir, "mcpServers": []any{}},
-			})
-		} else if int(raw.ID) == 2 {
-			if raw.Error != nil {
-				msg := raw.Error.Error()
-				if se := stderrBuf.String(); se != "" {
-					msg += " (stderr: " + truncateRunes(se, 400) + ")"
-				}
-				return nil, errors.New(msg)
-			}
-			out, err := parseACPCatalogModels(provider, raw.Result, acpSupportsImages)
-			if err != nil {
-				return nil, err
-			}
-			if usageSize > 0 {
-				current := acpSetupCurrentModel(raw.Result)
-				for i := range out {
-					if current == "" || out[i].ID == current {
-						out[i].ContextLimit = usageSize
-					}
-				}
-			}
-			// Remove the probe session so agents with persistent storage do not
-			// accumulate an empty session per catalog refresh.
-			if sessionID := acpSetupSessionID(raw.Result); sessionID != "" {
-				writeRPC(map[string]any{
-					"jsonrpc": "2.0", "id": 3, "method": "session/delete",
-					"params": map[string]any{"sessionId": sessionID},
-				})
-				time.Sleep(50 * time.Millisecond)
-			}
-			return out, nil
 		}
 	}
-	msg := provider + " closed before returning models"
-	if se := stderrBuf.String(); se != "" {
-		msg += " (stderr: " + truncateRunes(se, 400) + ")"
+	// Remove the probe session so agents with persistent storage do not
+	// accumulate an empty session per catalog refresh.
+	if sessionID := strings.TrimSpace(s.acpSessionID); sessionID != "" {
+		_ = s.writeRPC(acpDeleteNativeRequest(sessionID, s.allocID()))
+		time.Sleep(50 * time.Millisecond)
 	}
-	return nil, errors.New(msg)
+	return out, nil
 }
 
 // modelCatalogTTL bounds how long a discovered catalog is reused before a

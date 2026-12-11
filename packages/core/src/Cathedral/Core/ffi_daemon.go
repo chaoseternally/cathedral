@@ -2464,40 +2464,6 @@ func ffiSessionContextData(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value
 	return flickrt.Ok(data)
 }
 
-// ffiModelContextLimit is cache-first: a read of `/context` must not stall the
-// single HTTP worker on a provider call. A stale catalog refreshes in the
-// background and the next request sees it.
-func ffiModelContextLimit(_ *flickrt.Fiber, daemonVal, providerVal, modelVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	provider := strings.TrimSpace(flickrt.AsString(providerVal))
-	model := strings.TrimSpace(flickrt.AsString(modelVal))
-	if model == "" {
-		return int32(0)
-	}
-	if provider == "fake" {
-		if info, ok := d.findCatalogModel(context.Background(), provider, model); ok {
-			return int32(info.ContextLimit)
-		}
-		return int32(0)
-	}
-	d.modelsMu.Lock()
-	limit := 0
-	for _, info := range d.cachedModels {
-		if info.ID == model && (provider == "" || info.Provider == provider) {
-			limit = info.ContextLimit
-			break
-		}
-	}
-	fresh := d.modelCatalogFreshLocked()
-	d.modelsMu.Unlock()
-	if !fresh && provider != "" && d.providerConfigured(provider) {
-		// ensureModelCatalog takes modelsFetchMu itself; locking it here as
-		// well deadlocks this goroutine forever and wedges every later
-		// catalog read behind it.
-		go d.ensureModelCatalog(context.Background())
-	}
-	return int32(limit)
-}
 
 // ffiStartCompaction validates the session, starts the compaction goroutine and
 // returns immediately; the HTTP response is 202 and progress streams over WS.

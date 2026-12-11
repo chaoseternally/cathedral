@@ -1,0 +1,967 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"flick.app/flickrt"
+	"os/exec"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// acpTruthyCapability treats a capability flag sent as a bool or as an
+// object as enabled; an absent or false value stays disabled.
+func acpTruthyCapability(value any) bool {
+	switch v := value.(type) {
+	case bool:
+		return v
+	case map[string]any:
+		return v != nil
+	default:
+		return value != nil
+	}
+}
+
+// applyInitResult records the capabilities and auth methods an agent
+// advertised in its initialize result, plus the negotiated protocol
+// version (we still send version 1; this only records what was answered).
+func (s *agyACPSession) applyInitResult(result map[string]any) {
+	s.supportsImages = acpImageCapability(result)
+	if result == nil {
+		return
+	}
+	switch v := result["protocolVersion"].(type) {
+	case float64:
+		s.protocolVersion = int(v)
+	case int:
+		s.protocolVersion = v
+	case int64:
+		s.protocolVersion = int(v)
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			s.protocolVersion = int(n)
+		}
+	}
+	if caps, ok := result["agentCapabilities"].(map[string]any); ok {
+		if loadCap, ok := caps["loadSession"].(bool); ok {
+			s.canLoad = loadCap
+		}
+		if sessionCaps, ok := caps["sessionCapabilities"].(map[string]any); ok {
+			s.canList = acpTruthyCapability(sessionCaps["list"])
+			s.canDelete = acpTruthyCapability(sessionCaps["delete"])
+			s.canResume = acpTruthyCapability(sessionCaps["resume"])
+			s.canClose = acpTruthyCapability(sessionCaps["close"])
+		}
+	}
+	if methods, ok := result["authMethods"].([]any); ok {
+		for _, raw := range methods {
+			method, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if id, ok := method["id"].(string); ok && strings.TrimSpace(id) != "" {
+				s.authMethods = append(s.authMethods, strings.TrimSpace(id))
+			}
+		}
+	}
+}
+
+var acpAuthErrorPattern = regexp.MustCompile(`(?i)authenticat|auth required|not logged|login|log in`)
+
+// isACPAuthError reports whether an ACP failure looks like a missing login:
+// RPC code 401 (also when formatError flattened it into the message) or an
+// authentication-flavoured message.
+func isACPAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr *agyRPCError
+	if errors.As(err, &rpcErr) && rpcErr.Code == 401 {
+		return true
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "ACP RPC error 401:") {
+		return true
+	}
+	return acpAuthErrorPattern.MatchString(msg)
+}
+func (s *agyACPSession) authenticateWithFirstMethod(ctx context.Context) error {
+	authID := s.allocID()
+	if err := s.writeRPC(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      authID,
+		"method":  "authenticate",
+		"params":  map[string]any{"methodId": s.authMethods[0]},
+	}); err != nil {
+		return s.formatError(s.provider+" authenticate write failed", err)
+	}
+	_, err := s.waitForResponse(ctx, authID, nil, nil)
+	return err
+}
+
+// tryAuthenticate sends one authenticate request for an auth-looking
+// failure when the agent advertised a method and the provider allows it.
+// It reports true only when authenticate succeeded and the caller should
+// retry the failed step once; otherwise it returns the error to surface
+// (the original cause when no retry is applicable, or the authenticate
+// failure itself).
+func (s *agyACPSession) tryAuthenticate(ctx context.Context, cause error) (bool, error) {
+	if cause == nil || !isACPAuthError(cause) || s.sessionDialect().skipAuthenticate() || len(s.authMethods) == 0 || s.authMethods[0] == "" {
+		return false, cause
+	}
+	if err := s.authenticateWithFirstMethod(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+var acpMethodNotImplementedPattern = regexp.MustCompile(`(?i)method not (found|implemented)|not implemented`)
+var acpSessionMissingPattern = regexp.MustCompile(`(?i)not found|no such session|unknown session|does not exist`)
+
+// isACPMethodNotImplemented reports whether an ACP failure says the method
+// itself is unavailable: RPC code -32601 (also when formatError flattened
+// it into the message as "ACP RPC error -32601: ...") or the usual wording.
+func isACPMethodNotImplemented(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr *agyRPCError
+	if errors.As(err, &rpcErr) && rpcErr.Code == -32601 {
+		return true
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "-32601") {
+		return true
+	}
+	return acpMethodNotImplementedPattern.MatchString(msg)
+}
+
+// isACPSessionMissing reports whether an ACP failure says the session
+// itself no longer exists. Callers must check isACPMethodNotImplemented
+// first: "method not found" contains "not found".
+func isACPSessionMissing(err error) bool {
+	if err == nil {
+		return false
+	}
+	return acpSessionMissingPattern.MatchString(err.Error())
+}
+
+// acpResumeFallback classifies a session/resume failure for startACPSession:
+//   - "auth": auth-looking; the shared authenticate-once wrapper owns it and
+//     a still-failing auth error propagates instead of falling through.
+//   - "new": the saved session is gone; skip session/load, start fresh.
+//   - "load": everything else (including -32601 method-not-implemented and
+//     other errors); fall through to session/load, then session/new.
+//
+// A nil error yields "".
+func acpResumeFallback(err error) string {
+	if err == nil {
+		return ""
+	}
+	if isACPAuthError(err) {
+		return "auth"
+	}
+	if isACPMethodNotImplemented(err) {
+		return "load"
+	}
+	if isACPSessionMissing(err) {
+		return "new"
+	}
+	return "load"
+}
+
+// ACP agents such as agy do not publish a numeric window for every model in
+// the catalog; without a fallback every ACP model would be unusable. The value
+// is conservative and can be overridden for diagnostics.
+const acpFallbackContextLimit = 200000
+
+type acpConfigEntry struct {
+	Value         string           `json:"value"`
+	Name          string           `json:"name"`
+	Group         string           `json:"group"`
+	ContextWindow int              `json:"contextWindow"`
+	ContextLimit  int              `json:"contextLimit"`
+	Limit         *acpModelLimit   `json:"limit"`
+	Options       []acpConfigEntry `json:"options"`
+}
+
+type acpModelLimit struct {
+	Context int `json:"context"`
+	Input   int `json:"input"`
+}
+
+type acpConfigOption struct {
+	ID           string           `json:"id"`
+	Name         string           `json:"name"`
+	Category     string           `json:"category"`
+	Type         string           `json:"type"`
+	CurrentValue any              `json:"currentValue"`
+	Options      []acpConfigEntry `json:"options"`
+}
+
+type acpSessionSetup struct {
+	SessionID string `json:"sessionId"`
+	Models    struct {
+		CurrentModelID  string            `json:"currentModelId"`
+		AvailableModels []json.RawMessage `json:"availableModels"`
+	} `json:"models"`
+	ConfigOptions []acpConfigOption `json:"configOptions"`
+	// AvailableCommands arrives on session/new|load alongside models.
+	AvailableCommands json.RawMessage `json:"availableCommands"`
+}
+
+func flattenACPOptions(entries []acpConfigEntry) []acpConfigEntry {
+	out := []acpConfigEntry{}
+	for _, entry := range entries {
+		if len(entry.Options) > 0 {
+			out = append(out, flattenACPOptions(entry.Options)...)
+			continue
+		}
+		if entry.Value != "" {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+func (s *agyACPSession) applySetup(setup acpSessionSetup) {
+	if len(setup.AvailableCommands) > 0 {
+		s.availableCommands = parseACPAvailableCommands(setup.AvailableCommands)
+	}
+	if setup.Models.CurrentModelID != "" {
+		s.currentModel = strings.TrimSpace(setup.Models.CurrentModelID)
+	}
+	for _, option := range setup.ConfigOptions {
+		switch {
+		case option.Category == "model" || option.ID == "model":
+			s.modelConfigID = option.ID
+			if text, ok := option.CurrentValue.(string); ok && strings.TrimSpace(text) != "" {
+				s.currentModel = strings.TrimSpace(text)
+			}
+		case option.Category == "thought_level" || option.ID == "thought_level" || option.Category == "reasoning_effort":
+			s.thoughtConfigID = option.ID
+			if text, ok := option.CurrentValue.(string); ok {
+				s.currentThought = strings.TrimSpace(text)
+			}
+		}
+	}
+}
+
+// acpImageCapability reads agentCapabilities.promptCapabilities.image. A
+// missing field is unknown (nil), never an assumption of support.
+func acpImageCapabilityJSON(raw json.RawMessage) *bool {
+	var result map[string]any
+	if json.Unmarshal(raw, &result) != nil {
+		return nil
+	}
+	return acpImageCapability(result)
+}
+
+func acpImageCapability(result map[string]any) *bool {
+	caps, ok := result["agentCapabilities"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	prompt, ok := caps["promptCapabilities"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	value, ok := prompt["image"].(bool)
+	if !ok {
+		return nil
+	}
+	return &value
+}
+
+func parseACPCatalogModels(provider string, result json.RawMessage, supportsImages *bool) ([]modelInfo, error) {
+	var setup acpSessionSetup
+	if err := json.Unmarshal(result, &setup); err != nil {
+		return nil, err
+	}
+	modes := []string{}
+	defaultMode := ""
+	var modelOptions []acpConfigEntry
+	for _, option := range setup.ConfigOptions {
+		switch {
+		case option.Category == "thought_level" || option.ID == "thought_level" || option.Category == "reasoning_effort":
+			for _, entry := range flattenACPOptions(option.Options) {
+				if !containsString(modes, entry.Value) {
+					modes = append(modes, entry.Value)
+				}
+			}
+			if text, ok := option.CurrentValue.(string); ok {
+				defaultMode = strings.TrimSpace(text)
+			}
+		case option.Category == "model" || option.ID == "model":
+			modelOptions = flattenACPOptions(option.Options)
+		}
+	}
+	if defaultMode == "" && len(modes) > 0 {
+		defaultMode = modes[0]
+	}
+	if len(modelOptions) > 0 {
+		out := make([]modelInfo, 0, len(modelOptions))
+		for _, entry := range modelOptions {
+			limit := firstNonZero(entry.ContextWindow, entry.ContextLimit)
+			if limit == 0 && entry.Limit != nil {
+				limit = firstNonZero(entry.Limit.Context, entry.Limit.Input)
+			}
+			if limit == 0 {
+				limit = acpFallbackContextLimit
+			}
+			out = append(out, modelInfo{
+				ID:              entry.Value,
+				Name:            firstNonEmpty(entry.Name, entry.Value),
+				Provider:        provider,
+				ContextLimit:    limit,
+				ThinkingModes:   append([]string(nil), modes...),
+				DefaultThinking: defaultMode,
+				SupportsImages:  supportsImages,
+			})
+		}
+		return out, nil
+	}
+	out := make([]modelInfo, 0, len(setup.Models.AvailableModels))
+	for _, raw := range setup.Models.AvailableModels {
+		var m struct {
+			ModelID       string         `json:"modelId"`
+			Name          string         `json:"name"`
+			ContextWindow int            `json:"contextWindow"`
+			ContextLimit  int            `json:"contextLimit"`
+			SnakeWindow   int            `json:"context_window"`
+			SnakeLimit    int            `json:"context_limit"`
+			Limit         *acpModelLimit `json:"limit"`
+		}
+		if err := json.Unmarshal(raw, &m); err != nil || m.ModelID == "" {
+			continue
+		}
+		var meta map[string]any
+		_ = json.Unmarshal(raw, &meta)
+		modelModes, modelDefault := extractThinkingMeta(meta)
+		if len(modelModes) == 0 {
+			modelModes = modes
+		}
+		if modelDefault == "" {
+			modelDefault = defaultMode
+		}
+		limit := firstNonZero(m.ContextWindow, m.ContextLimit, m.SnakeWindow, m.SnakeLimit)
+		if limit == 0 && m.Limit != nil {
+			limit = firstNonZero(m.Limit.Context, m.Limit.Input)
+		}
+		if limit == 0 {
+			limit = acpFallbackContextLimit
+		}
+		out = append(out, modelInfo{
+			ID:              m.ModelID,
+			Name:            firstNonEmpty(m.Name, m.ModelID),
+			Provider:        provider,
+			ContextLimit:    limit,
+			ThinkingModes:   modelModes,
+			DefaultThinking: modelDefault,
+			SupportsImages:  supportsImages,
+		})
+	}
+	return out, nil
+}
+
+func extractACPModelID(res map[string]any) string {
+	if res == nil {
+		return ""
+	}
+	if models, ok := res["models"].(map[string]any); ok {
+		if cur, ok := models["currentModelId"].(string); ok {
+			return strings.TrimSpace(cur)
+		}
+	}
+	return ""
+}
+
+// acpSetupCurrentModel reads the selected model from a session/new or
+// session/load result, for both the models map and configOptions shapes.
+func acpSetupCurrentModel(result json.RawMessage) string {
+	var setup acpSessionSetup
+	if json.Unmarshal(result, &setup) != nil {
+		return ""
+	}
+	if cur := strings.TrimSpace(setup.Models.CurrentModelID); cur != "" {
+		return cur
+	}
+	for _, option := range setup.ConfigOptions {
+		if option.Category == "model" || option.ID == "model" {
+			if text, ok := option.CurrentValue.(string); ok {
+				return strings.TrimSpace(text)
+			}
+		}
+	}
+	return ""
+}
+
+func acpSetupSessionID(result json.RawMessage) string {
+	var setup acpSessionSetup
+	if json.Unmarshal(result, &setup) != nil {
+		return ""
+	}
+	return strings.TrimSpace(setup.SessionID)
+}
+func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessionID string) (*agyACPSession, error) {
+	spec, err := resolveACPLaunch(provider, workspaceDir)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(spec.bin, spec.args...)
+	cmd.Dir = spec.cmdDir
+	cmd.Env = spec.env
+	stderrBuf := newBoundedBuffer(8192)
+	cmd.Stderr = stderrBuf
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+
+	s := &agyACPSession{
+		provider:     provider,
+		dialect:      acpDialectFor(provider),
+		workspaceDir: workspaceDir,
+		cmd:          cmd,
+		stdin:        stdin,
+		stderr:       stderrBuf,
+		msgCh:        make(chan agyRPCMessage, 128),
+		doneCh:       make(chan struct{}),
+	}
+
+	go func() {
+		defer close(s.msgCh)
+		scanner := bufio.NewScanner(stdout)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			var msg agyRPCMessage
+			if json.Unmarshal([]byte(line), &msg) != nil {
+				continue
+			}
+			s.msgCh <- msg
+		}
+	}()
+	go func() {
+		_ = cmd.Wait()
+		close(s.doneCh)
+	}()
+
+	initTimeout := 15 * time.Second
+	if spec.isNPX {
+		initTimeout = 30 * time.Second
+	}
+	initCtx, cancel := context.WithTimeout(ctx, initTimeout)
+	defer cancel()
+
+	initID := s.allocID()
+	if err := s.writeRPC(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      initID,
+		"method":  "initialize",
+		"params": map[string]any{
+			"protocolVersion":    1,
+			"clientInfo":         map[string]any{"name": "cathedral", "version": "0.2.0"},
+			"clientCapabilities": acpClientCapabilities(provider),
+		},
+	}); err != nil {
+		s.close()
+		return nil, s.formatError(provider+" initialize write failed", err)
+	}
+	initRes, err := s.waitForResponse(initCtx, initID, nil, nil)
+	if err != nil {
+		s.close()
+		return nil, err
+	}
+	s.applyInitResult(initRes)
+	captureUsage := func(params map[string]any) { s.noteUsageSize(params) }
+
+	// An auth-looking resume/load/new failure gets one authenticate attempt
+	// (with the first advertised method) and one retry of the failed step,
+	// shared across all three behind the single authAttempted guard.
+	// Providers whose login blocks stdio skip authenticate entirely. fatal
+	// marks an auth failure that survived the retry: callers surface it
+	// instead of falling through to the next step.
+	authAttempted := false
+	runWithAuth := func(attempt func() (map[string]any, error)) (map[string]any, error, bool) {
+		res, err := attempt()
+		if err == nil || !isACPAuthError(err) {
+			return res, err, false
+		}
+		if authAttempted {
+			return res, err, true
+		}
+		ok, aErr := s.tryAuthenticate(initCtx, err)
+		if !ok {
+			return nil, aErr, true
+		}
+		authAttempted = true
+		res, err = attempt()
+		if err != nil && isACPAuthError(err) {
+			return res, err, true
+		}
+		return res, err, false
+	}
+
+	// markLoaded adopts the saved session id after a successful
+	// session/resume or session/load and applies its setup.
+	markLoaded := func(res map[string]any) {
+		s.acpSessionID = savedACPSessionID
+		s.loaded = true
+		if b, mErr := json.Marshal(res); mErr == nil {
+			s.setupRaw = append([]byte(nil), b...)
+			var setup acpSessionSetup
+			if json.Unmarshal(b, &setup) == nil {
+				s.applySetup(setup)
+			}
+		}
+		if s.currentModel == "" {
+			s.currentModel = extractACPModelID(res)
+		}
+		s.drainUpdates(250*time.Millisecond, captureUsage)
+	}
+
+	skipLoad := false
+
+	// Prefer session/resume for a persisted session when the agent
+	// advertises it: it restores without replaying historical updates.
+	if savedACPSessionID != "" && s.canResume {
+		attemptResume := func() (map[string]any, error) {
+			resumeID := s.allocID()
+			if err := s.writeRPC(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      resumeID,
+				"method":  "session/resume",
+				"params": map[string]any{
+					"sessionId":  savedACPSessionID,
+					"cwd":        workspaceDir,
+					"mcpServers": []any{},
+				},
+			}); err != nil {
+				return nil, s.formatError(provider+" session/resume write failed", err)
+			}
+			return s.waitForResponse(initCtx, resumeID, captureUsage, nil)
+		}
+		resumeRes, rErr, fatal := runWithAuth(attemptResume)
+		if fatal {
+			s.close()
+			return nil, rErr
+		}
+		if rErr == nil {
+			markLoaded(resumeRes)
+		} else {
+			switch acpResumeFallback(rErr) {
+			case "auth":
+				// Unreachable while runWithAuth owns auth failures, but an
+				// auth error must never silently fall through to load/new.
+				s.close()
+				return nil, rErr
+			case "new":
+				skipLoad = true
+			}
+		}
+		if !s.isAlive() {
+			s.close()
+			return nil, s.formatError(provider+" exited during session/resume", nil)
+		}
+	}
+
+	// If we have a persisted ACP session ID and the agent supports session/load,
+	// try restoring it first (ignoring historical session/update replay).
+	if savedACPSessionID != "" && s.canLoad && !skipLoad && s.acpSessionID == "" {
+		attemptLoad := func() (map[string]any, error) {
+			loadID := s.allocID()
+			if err := s.writeRPC(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      loadID,
+				"method":  "session/load",
+				"params": map[string]any{
+					"sessionId":  savedACPSessionID,
+					"cwd":        workspaceDir,
+					"mcpServers": []any{},
+				},
+			}); err != nil {
+				return nil, s.formatError(provider+" session/load write failed", err)
+			}
+			return s.waitForResponse(initCtx, loadID, captureUsage, nil)
+		}
+		loadRes, lErr, fatal := runWithAuth(attemptLoad)
+		if fatal {
+			s.close()
+			return nil, lErr
+		}
+		if lErr == nil {
+			markLoaded(loadRes)
+		}
+		if !s.isAlive() {
+			s.close()
+			return nil, s.formatError(provider+" exited during session/load", nil)
+		}
+	}
+
+	if s.acpSessionID == "" {
+		attemptNew := func() (map[string]any, error) {
+			newIDReq := s.allocID()
+			if err := s.writeRPC(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      newIDReq,
+				"method":  "session/new",
+				"params": map[string]any{
+					"cwd":        workspaceDir,
+					"mcpServers": []any{},
+				},
+			}); err != nil {
+				return nil, s.formatError(provider+" session/new write failed", err)
+			}
+			return s.waitForResponse(initCtx, newIDReq, captureUsage, nil)
+		}
+		newRes, err, _ := runWithAuth(attemptNew)
+		if err != nil {
+			s.close()
+			return nil, err
+		}
+		s.drainUpdates(250*time.Millisecond, captureUsage)
+		if b, mErr := json.Marshal(newRes); mErr == nil {
+			s.setupRaw = append([]byte(nil), b...)
+			var setup acpSessionSetup
+			if json.Unmarshal(b, &setup) == nil {
+				s.applySetup(setup)
+				if s.acpSessionID == "" {
+					s.acpSessionID = strings.TrimSpace(setup.SessionID)
+				}
+			}
+		}
+		if s.acpSessionID == "" {
+			s.close()
+			return nil, s.formatError(provider+" session/new returned empty sessionId", nil)
+		}
+		if s.currentModel == "" {
+			s.currentModel = extractACPModelID(newRes)
+		}
+	}
+
+	return s, nil
+}
+
+// selectACPModel applies a model through the agent's preferred RPC and drains
+// the trailing usage_update so the window is learned before the first prompt.
+func selectACPModel(ctx context.Context, s *agyACPSession, model string, onUpdate func(map[string]any)) error {
+	id := s.allocID()
+	var req map[string]any
+	if s.modelConfigID != "" {
+		req = map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id,
+			"method":  "session/set_config_option",
+			"params": map[string]any{
+				"sessionId": s.acpSessionID,
+				"configId":  s.modelConfigID,
+				"value":     model,
+			},
+		}
+	} else {
+		req = map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id,
+			"method":  "session/set_model",
+			"params": map[string]any{
+				"sessionId": s.acpSessionID,
+				"modelId":   model,
+			},
+		}
+	}
+	if err := s.writeRPC(req); err != nil {
+		return err
+	}
+	res, err := s.waitForResponse(ctx, id, onUpdate, nil)
+	if err != nil {
+		return err
+	}
+	if b, mErr := json.Marshal(res); mErr == nil {
+		var setup acpSessionSetup
+		if json.Unmarshal(b, &setup) == nil {
+			s.applySetup(setup)
+		}
+	}
+	s.currentModel = model
+	return nil
+}
+
+// warmACPSession starts an ACP process for an existing session and selects its
+// model in the background so the window can reach the UI before the first turn.
+func (d *cathedralDaemon) warmACPSession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	sess, err := d.store.getSession(sessionID)
+	if err != nil || sess == nil || !isACPProvider(sess.Provider) || sess.Model == "" {
+		return
+	}
+	provider, model := sess.Provider, sess.Model
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		s, _, err := d.getOrCreateACPSession(ctx, provider, sessionID, false)
+		if err != nil {
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if !s.isAlive() {
+			return
+		}
+		active := func() string { return firstNonEmpty(model, s.currentModel) }
+		onUpdate := func(params map[string]any) {
+			size := d.acpUsageUpdate(provider, active(), params, func(u providerUsage) {
+				_ = d.recordSessionUsage(sessionID, active(), u)
+			})
+			if size > s.lastUsageSize {
+				s.lastUsageSize = size
+			}
+		}
+		if model != s.currentModel {
+			_ = selectACPModel(ctx, s, model, onUpdate)
+		}
+		s.drainUpdates(250*time.Millisecond, onUpdate)
+		if s.lastUsageSize > 0 {
+			d.broadcastModelLimit(sessionID, provider, active(), s.lastUsageSize)
+		}
+	}()
+}
+
+func (d *cathedralDaemon) broadcastModelLimit(sessionID, provider, model string, limit int) {
+	if sessionID == "" || limit <= 0 {
+		return
+	}
+	d.hub.broadcast(map[string]any{
+		"type":               "context_updated",
+		"session_id":         sessionID,
+		"provider":           provider,
+		"model":              model,
+		"model_limit_tokens": limit,
+	})
+}
+
+func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, sessionID string, forceNew bool) (*agyACPSession, bool, error) {
+	workspaceDir := d.workspaceForSession(sessionID)
+	d.acpMu.Lock()
+	if existing, ok := d.acpSessions[sessionID]; ok {
+		if !forceNew && existing.provider == provider && existing.workspaceDir == workspaceDir && existing.isAlive() {
+			reused := existing.loaded || existing.prompted
+			d.acpMu.Unlock()
+			return existing, reused, nil
+		}
+		if existing.provider != provider || existing.workspaceDir != workspaceDir {
+			forceNew = true
+		}
+		delete(d.acpSessions, sessionID)
+		go existing.close()
+	}
+	d.acpMu.Unlock()
+
+	savedACPID := ""
+	if !forceNew {
+		savedACPID = d.store.getSessionACPID(sessionID)
+	} else {
+		_ = d.store.resetSessionACP(sessionID)
+	}
+	s, err := startACPSession(ctx, provider, workspaceDir, savedACPID)
+	if err != nil {
+		return nil, false, err
+	}
+	_ = d.store.setSessionACPID(sessionID, s.acpSessionID)
+	if s.lastUsageSize > 0 && s.currentModel != "" {
+		d.recordModelContextLimit(provider, s.currentModel, s.lastUsageSize)
+	}
+
+	d.acpMu.Lock()
+	if existing, ok := d.acpSessions[sessionID]; ok && existing.provider == provider && existing.workspaceDir == workspaceDir && existing.isAlive() {
+		reused := existing.loaded || existing.prompted
+		d.acpMu.Unlock()
+		s.close()
+		return existing, reused, nil
+	}
+	d.acpSessions[sessionID] = s
+	reused := s.loaded
+	d.acpMu.Unlock()
+	return s, reused, nil
+}
+
+func (d *cathedralDaemon) evictACPSession(sessionID string, target *agyACPSession) {
+	if sessionID == "" {
+		return
+	}
+	d.acpMu.Lock()
+	if cur, ok := d.acpSessions[sessionID]; ok && (target == nil || cur == target) {
+		delete(d.acpSessions, sessionID)
+	}
+	d.acpMu.Unlock()
+}
+
+func (d *cathedralDaemon) closeACPSession(sessionID string, clearPersisted bool) {
+	if sessionID == "" {
+		return
+	}
+	d.acpMu.Lock()
+	s := d.acpSessions[sessionID]
+	delete(d.acpSessions, sessionID)
+	d.acpMu.Unlock()
+	if s != nil {
+		if clearPersisted {
+			s.deleteNativeSession()
+		}
+		s.close()
+	}
+	if clearPersisted {
+		_ = d.store.setSessionACPID(sessionID, "")
+	}
+}
+
+func (d *cathedralDaemon) closeAllACPSessions() {
+	d.acpMu.Lock()
+	all := make([]*agyACPSession, 0, len(d.acpSessions))
+	for id, s := range d.acpSessions {
+		all = append(all, s)
+		delete(d.acpSessions, id)
+	}
+	d.acpMu.Unlock()
+	for _, s := range all {
+		s.close()
+	}
+}
+
+func (d *cathedralDaemon) requestACPPermission(ctx context.Context, sessionID, tool, effect, detail string) (bool, error) {
+	ap := &pendingApproval{
+		ID:        newID("apr"),
+		SessionID: sessionID,
+		Tool:      tool,
+		Effect:    effect,
+		Detail:    detail,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		ch:        make(chan bool, 1),
+	}
+	return d.awaitApproval(ctx, ap)
+}
+
+func pickACPPermissionOption(options []any, allowed bool) string {
+	preferred := []string{"reject_once", "reject_always"}
+	if allowed {
+		preferred = []string{"allow_once", "allow_always"}
+	}
+	for _, wantKind := range preferred {
+		for _, raw := range options {
+			if opt, ok := raw.(map[string]any); ok {
+				kind, _ := opt["kind"].(string)
+				optID, _ := opt["optionId"].(string)
+				if kind == wantKind && optID != "" {
+					return optID
+				}
+			}
+		}
+	}
+	if allowed {
+		for _, raw := range options {
+			if opt, ok := raw.(map[string]any); ok {
+				if optID, _ := opt["optionId"].(string); optID != "" {
+					return optID
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func acpPolicyRule(pol policyProfile, toolName string) string {
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "read", "search", "grep", "glob", "list":
+		return pol.FsRead
+	case "edit", "write", "delete", "move", "fs_write":
+		return pol.FsWrite
+	case "execute", "shell", "bash", "terminal", "command":
+		return pol.Shell
+	case "fetch", "web", "web_fetch", "net":
+		return pol.Net
+	case "mcp":
+		return pol.Mcp
+	default:
+		return pol.Shell
+	}
+}
+
+func (d *cathedralDaemon) handleACPAgentRequest(ctx context.Context, s *agyACPSession, sessionID string, msg agyRPCMessage) {
+	if msg.Method != "session/request_permission" {
+		s.replyUnsupportedAgentRequest(msg)
+		return
+	}
+
+	toolName := "acp_tool"
+	effect := "acp"
+	detail := "ACP permission request"
+	if tc, ok := msg.Params["toolCall"].(map[string]any); ok {
+		if title, ok := tc["title"].(string); ok && strings.TrimSpace(title) != "" {
+			detail = strings.TrimSpace(title)
+		}
+		if kind, ok := tc["kind"].(string); ok && strings.TrimSpace(kind) != "" {
+			toolName = strings.TrimSpace(kind)
+		}
+		if rawIn, ok := tc["rawInput"]; ok && rawIn != nil {
+			if b, err := json.Marshal(rawIn); err == nil && len(b) > 0 && string(b) != "{}" && string(b) != "null" {
+				detail = detail + " " + truncateRunes(string(b), 240)
+			}
+		}
+	}
+	options, _ := msg.Params["options"].([]any)
+
+	var outcome map[string]any
+	if sessionID == "" {
+		// Ephemeral calls (e.g. compaction) have no interactive UI session.
+		outcome = map[string]any{"outcome": "cancelled"}
+	} else {
+		rule := acpPolicyRule(d.activePolicyProfile(), toolName)
+		var allowed bool
+		var err error
+		switch rule {
+		case "allow":
+			allowed = true
+		case "deny":
+			allowed = false
+		default:
+			allowed, err = d.requestACPPermission(ctx, sessionID, toolName, effect, detail)
+		}
+		if err != nil {
+			outcome = map[string]any{"outcome": "cancelled"}
+		} else if optID := pickACPPermissionOption(options, allowed); optID != "" {
+			outcome = map[string]any{"outcome": "selected", "optionId": optID}
+		} else {
+			outcome = map[string]any{"outcome": "cancelled"}
+		}
+	}
+
+	_ = s.writeRPC(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      msg.ID,
+		"result":  map[string]any{"outcome": outcome},
+	})
+}
+
+// ffiCloseACP is the FFI entry point for the daemon's ACP teardown.
+// It stays in ffi_acp.go because Ffi.fl references this file; the ACP
+// implementation lives in the acp_*.go modules beside it.
+func ffiCloseACP(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
+	takeDaemon(daemonVal).closeAllACPSessions()
+	return flickrt.Unit
+}

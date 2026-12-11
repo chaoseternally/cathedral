@@ -311,7 +311,7 @@ foreign effect session_context_data from "./ffi_daemon.go" "ffiSessionContextDat
 /// returns the cached value and refreshes in the background, so a read of
 /// `/context` never waits on a provider.
 model_context_limit : Daemon -> String -> String ->{} Int
-foreign effect model_context_limit from "./ffi_daemon.go" "ffiModelContextLimit"
+foreign effect model_context_limit from "./acp_dialect_agy.go" "ffiModelContextLimit"
 
 /// Starts a compaction on its own goroutine and returns immediately; progress
 /// arrives as `context_compact_started` / `context_compacted` /
@@ -496,7 +496,7 @@ clear_session_usage : Daemon -> String ->{} Result String Unit
 foreign effect clear_session_usage from "./ffi_sessions.go" "ffiClearSessionUsage"
 
 close_acp_session : Daemon -> String -> Bool ->{} Result String Unit
-foreign effect close_acp_session from "./ffi_sessions.go" "ffiCloseACPSession"
+foreign effect close_acp_session from "./acp_transport.go" "ffiCloseACPSession"
 
 delete_subagent_tasks : Daemon -> String ->{} Result String Unit
 foreign effect delete_subagent_tasks from "./ffi_sessions.go" "ffiDeleteSubagentTasks"
@@ -529,7 +529,7 @@ workspace_name : Daemon ->{} String
 foreign effect workspace_name from "./ffi_sessions.go" "ffiWorkspaceName"
 
 catalog_model_info : Daemon -> String -> String ->{} ModelInfo
-foreign effect catalog_model_info from "./ffi_sessions.go" "ffiCatalogModelInfo"
+foreign effect catalog_model_info from "./acp_dialect_codex.go" "ffiCatalogModelInfo"
 
 list_approvals : Daemon ->{} List ApprovalData
 foreign effect list_approvals from "./ffi_sessions.go" "ffiListApprovals"
@@ -662,7 +662,7 @@ llm_step_with_tools :
   List Contract.PluginToolDef ->
   List MessageData ->{}
   LlmStepResult
-foreign effect llm_step_with_tools from "./ffi_agent.go" "ffiLLMStepWithTools"
+foreign effect llm_step_with_tools from "./acp_stream.go" "ffiLLMStepWithTools"
 
 insert_message : Daemon -> MessageData ->{} Result String Unit
 foreign effect insert_message from "./ffi_agent.go" "ffiInsertMessage"
@@ -679,7 +679,7 @@ append_message : Daemon -> MessageData ->{} Result String MessageData
 foreign effect append_message from "./ffi_agent.go" "ffiAppendMessage"
 
 save_usage : Daemon -> String -> String -> Int -> Int ->{} Result String Unit
-foreign effect save_usage from "./ffi_agent.go" "ffiSaveUsage"
+foreign effect save_usage from "./acp_dialect.go" "ffiSaveUsage"
 
 set_acp_synced_head : Daemon -> String -> String ->{} Result String Unit
 foreign effect set_acp_synced_head from "./ffi_agent.go" "ffiSetACPSyncedHead"
@@ -705,14 +705,14 @@ log_problem : String -> String -> String ->{} Unit
 foreign effect log_problem from "./ffi_agent.go" "ffiPluginLogProblem"
 
 broadcast_tool_started : Daemon -> String -> String -> String -> String -> String ->{} Unit
-foreign effect broadcast_tool_started from "./ffi_agent.go" "ffiPluginBroadcastToolStarted"
+foreign effect broadcast_tool_started from "./acp_tracker.go" "ffiPluginBroadcastToolStarted"
 
 broadcast_tool_finished :
   Daemon -> String -> String -> String -> String -> String -> String -> String -> Int ->{} Unit
 foreign effect broadcast_tool_finished from "./ffi_agent.go" "ffiPluginBroadcastToolFinished"
 
 compact_once : Daemon -> String -> String -> String -> Bool -> String ->{} Result String Unit
-foreign effect compact_once from "./ffi_agent.go" "ffiCompactOnce"
+foreign effect compact_once from "./acp_dialect_opencode.go" "ffiCompactOnce"
 
 /// A plugin compactor call is persisted with the same rules as the built-in
 /// one; the covered range has already been validated in Flick.
@@ -830,7 +830,7 @@ stop_watcher : Daemon ->{} Unit
 foreign effect stop_watcher from "./ffi_watcher.go" "ffiStopWatcher"
 
 close_acp : Daemon ->{} Unit
-foreign effect close_acp from "./ffi_acp.go" "ffiCloseACP"
+foreign effect close_acp from "./acp_session.go" "ffiCloseACP"
 
 /// One terminal's public metadata; `status` stays a plain string at the FFI
 /// boundary and is typed by the API layer.

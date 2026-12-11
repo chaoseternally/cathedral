@@ -624,28 +624,6 @@ func stepResultValue(step llmStepData) flickrt.Value {
 	)
 }
 
-func ffiLLMStep(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal, providerVal, modelVal, thinkingVal, systemVal, toolsVal, historyVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	sessionID := flickrt.AsString(sessionVal)
-	messageID := flickrt.AsString(messageVal)
-	history := []messageRecord{}
-	for _, item := range valuesFromList(historyVal) {
-		history = append(history, messageFromValue(item))
-	}
-	ctx := context.Background()
-	d.turnsMu.Lock()
-	if turn := d.activeTurns[sessionID]; turn != nil && turn.id == messageID && turn.ctx != nil {
-		ctx = turn.ctx
-	}
-	d.turnsMu.Unlock()
-	step := d.llmStep(
-		ctx, sessionID, messageID,
-		flickrt.AsString(providerVal), flickrt.AsString(modelVal), flickrt.AsString(thinkingVal),
-		flickrt.AsString(systemVal), flickrt.AsBool(toolsVal), history, nil, false,
-	)
-	return stepResultValue(step)
-}
-
 func toolSpecsFromValue(value flickrt.Value) []toolSpec {
 	specs := []toolSpec{}
 	for _, item := range valuesFromList(value) {
@@ -659,31 +637,6 @@ func toolSpecsFromValue(value flickrt.Value) []toolSpec {
 	return specs
 }
 
-// ffiLLMStepWithTools is the resolved-tool variant: Flick already merged
-// built-ins, wrap additions and overrides; Go only converts to the provider
-// payload and keeps the existing availability restrictions.
-func ffiLLMStepWithTools(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal, providerVal, modelVal, thinkingVal, systemVal, toolsVal, specsVal, historyVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	sessionID := flickrt.AsString(sessionVal)
-	messageID := flickrt.AsString(messageVal)
-	history := []messageRecord{}
-	for _, item := range valuesFromList(historyVal) {
-		history = append(history, messageFromValue(item))
-	}
-	ctx := context.Background()
-	d.turnsMu.Lock()
-	if turn := d.activeTurns[sessionID]; turn != nil && turn.id == messageID && turn.ctx != nil {
-		ctx = turn.ctx
-	}
-	d.turnsMu.Unlock()
-	step := d.llmStep(
-		ctx, sessionID, messageID,
-		flickrt.AsString(providerVal), flickrt.AsString(modelVal), flickrt.AsString(thinkingVal),
-		flickrt.AsString(systemVal), flickrt.AsBool(toolsVal), history,
-		toolSpecsFromValue(specsVal), true,
-	)
-	return stepResultValue(step)
-}
 
 func ffiBuiltinToolSpecs(_ *flickrt.Fiber, _ flickrt.Value) flickrt.Value {
 	out := []flickrt.Value{}
@@ -702,21 +655,6 @@ func ffiBuiltinToolSpecs(_ *flickrt.Fiber, _ flickrt.Value) flickrt.Value {
 
 func ffiPluginLogProblem(_ *flickrt.Fiber, pluginVal, nameVal, messageVal flickrt.Value) flickrt.Value {
 	fmt.Fprintf(os.Stderr, "plugin %s tool %s: %s\n", flickrt.AsString(pluginVal), flickrt.AsString(nameVal), flickrt.AsString(messageVal))
-	return flickrt.Unit
-}
-
-// ffiPluginBroadcastToolStarted announces a plugin tool invocation before the
-// call runs, so the UI shows the same running state as a built-in tool.
-func ffiPluginBroadcastToolStarted(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, toolVal, detailVal, argumentsVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	d.hub.broadcast(map[string]any{
-		"type":       "tool_started",
-		"session_id": flickrt.AsString(sessionVal),
-		"call_id":    flickrt.AsString(callVal),
-		"tool":       flickrt.AsString(toolVal),
-		"detail":     flickrt.AsString(detailVal),
-		"arguments":  flickrt.AsString(argumentsVal),
-	})
 	return flickrt.Unit
 }
 
@@ -784,21 +722,6 @@ func ffiAppendMessage(_ *flickrt.Fiber, daemonVal, messageVal flickrt.Value) fli
 	return flickrt.Ok(messageValue(message))
 }
 
-func ffiSaveUsage(_ *flickrt.Fiber, daemonVal, sessionVal, modelVal, inputVal, outputVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	err := d.recordSessionUsage(
-		flickrt.AsString(sessionVal),
-		flickrt.AsString(modelVal),
-		providerUsage{
-			InputTokens:  int(flickrt.AsInt(inputVal)),
-			OutputTokens: int(flickrt.AsInt(outputVal)),
-		},
-	)
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(flickrt.Unit)
-}
 
 func ffiSetACPSyncedHead(_ *flickrt.Fiber, daemonVal, sessionVal, headVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
@@ -854,21 +777,24 @@ func ffiBroadcastToolError(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, too
 	return flickrt.Unit
 }
 
-func ffiCompactOnce(_ *flickrt.Fiber, daemonVal, sessionVal, providerVal, modelVal, autoVal, customVal flickrt.Value) flickrt.Value {
+func ffiLLMStep(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal, providerVal, modelVal, thinkingVal, systemVal, toolsVal, historyVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	sessionID := flickrt.AsString(sessionVal)
-	sess, err := d.store.getSession(sessionID)
-	if err != nil {
-		return flickrt.Err(err.Error())
+	messageID := flickrt.AsString(messageVal)
+	history := []messageRecord{}
+	for _, item := range valuesFromList(historyVal) {
+		history = append(history, messageFromValue(item))
 	}
-	if sess == nil {
-		return flickrt.Err("session not found")
+	ctx := context.Background()
+	d.turnsMu.Lock()
+	if turn := d.activeTurns[sessionID]; turn != nil && turn.id == messageID && turn.ctx != nil {
+		ctx = turn.ctx
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	_, _, err = d.compactSessionBranch(ctx, sess, flickrt.AsString(providerVal), flickrt.AsString(modelVal), flickrt.AsBool(autoVal), flickrt.AsString(customVal))
-	if err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(flickrt.Unit)
+	d.turnsMu.Unlock()
+	step := d.llmStep(
+		ctx, sessionID, messageID,
+		flickrt.AsString(providerVal), flickrt.AsString(modelVal), flickrt.AsString(thinkingVal),
+		flickrt.AsString(systemVal), flickrt.AsBool(toolsVal), history, nil, false,
+	)
+	return stepResultValue(step)
 }

@@ -487,12 +487,6 @@ func ffiClearSessionUsage(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flic
 	return flickrt.Ok(flickrt.Unit)
 }
 
-func ffiCloseACPSession(_ *flickrt.Fiber, daemonVal, idVal, clearVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	d.closeACPSession(flickrt.AsString(idVal), flickrt.AsBool(clearVal))
-	return flickrt.Ok(flickrt.Unit)
-}
-
 func ffiDeleteSubagentTasks(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	if err := d.store.deleteSubagentTasks(flickrt.AsString(idVal)); err != nil {
@@ -567,24 +561,6 @@ func ffiInsertFork(_ *flickrt.Fiber, daemonVal, sessionVal, messagesVal, compact
 
 func ffiWorkspaceName(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
 	return filepath.Base(takeDaemon(daemonVal).workspaceDir)
-}
-
-// ffiCatalogModelInfo resolves one catalog row for Router.validation in Flick.
-func ffiCatalogModelInfo(_ *flickrt.Fiber, daemonVal, providerVal, modelVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	info, found := d.findCatalogModel(context.Background(), flickrt.AsString(providerVal), flickrt.AsString(modelVal))
-	modes := make([]flickrt.Value, 0, len(info.ThinkingModes))
-	for _, mode := range info.ThinkingModes {
-		modes = append(modes, mode)
-	}
-	supports := flickrt.None
-	if info.SupportsImages != nil {
-		supports = flickrt.Some(*info.SupportsImages)
-	}
-	return flatRecord(
-		[]string{"found", "context_limit", "thinking_modes", "default_thinking", "supports_images"},
-		[]flickrt.Value{found, int32(info.ContextLimit), modes, info.DefaultThinking, supports},
-	)
 }
 
 func ffiListApprovals(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
