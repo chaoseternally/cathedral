@@ -1460,7 +1460,7 @@ regenerate_replay :
   Ffi.Daemon ->
   Ffi.SessionData ->
   Ffi.MessageData ->
-  Bool ->{Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  Bool ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
 let regenerate_replay daemon session user async_turn =
   match regenerate_model_problem daemon session user with
@@ -1483,7 +1483,7 @@ regenerate_messages :
   Ffi.Daemon ->
   Ffi.SessionData ->
   String ->
-  Bool ->{Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  Bool ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
 let regenerate_messages daemon session target_id async_turn =
   match MessageStore.session_messages session.id with

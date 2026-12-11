@@ -84,8 +84,7 @@ let handle_http daemon request =
     SessionQueueApi.handle_item daemon request session_id item_id
   | ["", "api", "sessions", session_id, "queue", item_id, "promote"] ->
     SessionQueueApi.handle_promote daemon request session_id item_id
-  | ["", "api", "sessions", session_id, "steer"] ->
-    TurnApi.handle_steer daemon request session_id
+  | ["", "api", "sessions", session_id, "steer"] -> TurnApi.handle_steer daemon request session_id
   | ["", "api", "sessions", session_id, action] -> sessions_action daemon request session_id action
   | segments -> route_non_session daemon request segments
 
