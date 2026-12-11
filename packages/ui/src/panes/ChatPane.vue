@@ -1,7 +1,16 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { isApprovalActive, approvalAgentFor, approvalBelongsToSession } from '../approvals';
 import { buildChatTimeline } from '../chatTimeline';
+import {
+  DEFAULT_VISIBLE_TURNS,
+  EXPAND_SCROLL_THRESHOLD_PX,
+  expandVisibleCount,
+  sliceTailWindow,
+  splitTimelineIntoTurns,
+  summarizeTurns,
+  visibleCountToRevealTurn,
+} from '../chatWindow';
 import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
 import { formatTps, liveStreamMetrics } from '../streamMetrics';
@@ -12,6 +21,7 @@ import AgentPlanStrip from '../components/AgentPlanStrip.vue';
 import AgentQuestions from '../components/AgentQuestions.vue';
 import ApprovalCard from '../components/ApprovalCard.vue';
 import { CatIcon, CatKbd } from '../ui';
+import ChatTimelineDots from './ChatTimelineDots.vue';
 import TurnParts from './execution/TurnParts.vue';
 import { formatDuration } from './execution/toolMeta';
 
@@ -34,6 +44,35 @@ const sessionApprovals = computed(() =>
 );
 const waitingForApproval = computed(() => sessionApprovals.value.some(isApprovalActive));
 const timeline = computed(() => buildChatTimeline(messages.value, sessionApprovals.value));
+
+/* Tail window: only the last turns mount; the rest stays in memory unrendered
+   until the reader scrolls to the top, clicks "earlier", or jumps via a dot. */
+const turns = computed(() => splitTimelineIntoTurns(timeline.value.items));
+const visibleTurnCount = ref(DEFAULT_VISIBLE_TURNS);
+const windowed = computed(() => sliceTailWindow(turns.value, visibleTurnCount.value));
+const hiddenTurnCount = computed(() => windowed.value.hiddenCount);
+const turnSummaries = computed(() => {
+  const list = summarizeTurns(turns.value);
+  if (stream.value?.active && list.length) {
+    const last = list[list.length - 1];
+    const settled = last.status === 'error' || last.status === 'interrupted' || last.status === 'cancelled';
+    return [
+      ...list.slice(0, -1),
+      settled ? last : { ...last, status: 'streaming' as const, statusLabel: 'идёт…' },
+    ];
+  }
+  return list;
+});
+const activeTurnIndex = ref(-1);
+const activeDotIndex = computed(() => {
+  const list = turnSummaries.value;
+  if (!list.length) return -1;
+  const target = activeTurnIndex.value >= 0 ? activeTurnIndex.value : turns.value.length - 1;
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i].turnIndex <= target) return i;
+  }
+  return 0;
+});
 
 const streamTools = computed<ToolCallLog[]>(() => stream.value?.tools || []);
 const orphanLiveAcpChildren = computed(() => {
@@ -98,11 +137,80 @@ watch(
 );
 
 const scrollEl = useTemplateRef<HTMLElement>('scroll');
+const sentinelEl = useTemplateRef<HTMLElement>('earlier-sentinel');
 const showJump = ref(false);
 let pinned = true;
 let raf = 0;
+let activeRaf = 0;
 let lastScrollTop = 0;
 let lastScrollHeight = 0;
+let expansionArmed = false;
+let expanding = false;
+let revealGuardUntil = 0;
+let topObserver: IntersectionObserver | undefined;
+
+/** Grows the tail window backwards one chunk, keeping the reading anchor put. */
+function expandOlderTurns(preserveAnchor = true) {
+  if (!hiddenTurnCount.value || expanding) return;
+  const el = scrollEl.value;
+  const prevHeight = el?.scrollHeight ?? 0;
+  const prevTop = el?.scrollTop ?? 0;
+  expanding = true;
+  visibleTurnCount.value = expandVisibleCount(visibleTurnCount.value, turns.value.length);
+  void nextTick(() => {
+    const nextEl = scrollEl.value;
+    if (preserveAnchor && nextEl) {
+      nextEl.scrollTop = prevTop + Math.max(0, nextEl.scrollHeight - prevHeight);
+      lastScrollTop = nextEl.scrollTop;
+      lastScrollHeight = nextEl.scrollHeight;
+    }
+    expanding = false;
+    scheduleActiveUpdate();
+  });
+}
+
+function updateActiveTurn() {
+  const el = scrollEl.value;
+  if (!el || !turns.value.length) return;
+  const elRect = el.getBoundingClientRect();
+  const probe = el.scrollTop + 120;
+  let current = windowed.value.startIndex;
+  el.querySelectorAll<HTMLElement>('[data-chat-turn]').forEach((node) => {
+    const idx = Number(node.dataset.chatTurn);
+    if (!Number.isFinite(idx)) return;
+    const contentTop = node.getBoundingClientRect().top - elRect.top + el.scrollTop;
+    if (contentTop <= probe) current = idx;
+  });
+  activeTurnIndex.value = current;
+}
+
+function scheduleActiveUpdate() {
+  if (activeRaf) return;
+  activeRaf = requestAnimationFrame(() => {
+    activeRaf = 0;
+    updateActiveTurn();
+  });
+}
+
+function revealTurn(messageId: string, turnIndex: number) {
+  const needed = visibleCountToRevealTurn(turnIndex, turns.value.length);
+  if (needed > visibleTurnCount.value) visibleTurnCount.value = needed;
+  activeTurnIndex.value = turnIndex;
+  pinned = false;
+  expansionArmed = false;
+  // The smooth jump crosses the top boundary on its way; do not let that
+  // programmatic pass expand the window again behind the target turn.
+  revealGuardUntil = Date.now() + 2000;
+  void nextTick(() => {
+    const el = scrollEl.value;
+    const target = el?.querySelector<HTMLElement>(
+      `[data-turn-message-id="${messageId.replace(/"/g, '')}"]`,
+    );
+    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    scheduleActiveUpdate();
+  });
+}
+
 
 function onScroll() {
   const el = scrollEl.value;
@@ -117,6 +225,18 @@ function onScroll() {
   lastScrollTop = el.scrollTop;
   lastScrollHeight = el.scrollHeight;
   showJump.value = !pinned && dist > 240;
+  // Arm expansion only after real scrolling happened, so the initial
+  // scroll-to-bottom on open never mistakes the top sentinel for intent.
+  if (el.scrollTop > EXPAND_SCROLL_THRESHOLD_PX) expansionArmed = true;
+  if (
+    expansionArmed &&
+    Date.now() >= revealGuardUntil &&
+    hiddenTurnCount.value > 0 &&
+    el.scrollTop <= EXPAND_SCROLL_THRESHOLD_PX
+  ) {
+    expandOlderTurns();
+  }
+  scheduleActiveUpdate();
 }
 
 function scrollToBottom() {
@@ -162,9 +282,40 @@ watch(
   () => {
     pinned = true;
     lastScrollTop = 0;
+    visibleTurnCount.value = DEFAULT_VISIBLE_TURNS;
+    activeTurnIndex.value = -1;
+    expansionArmed = false;
     scheduleScroll();
   },
   { immediate: true, flush: 'post' },
+);
+
+onMounted(() => {
+  if (typeof IntersectionObserver === 'undefined') return;
+  topObserver = new IntersectionObserver(
+    (entries) => {
+      const el = scrollEl.value;
+      if (
+        entries.some((entry) => entry.isIntersecting) &&
+        expansionArmed &&
+        Date.now() >= revealGuardUntil &&
+        el &&
+        el.scrollTop <= EXPAND_SCROLL_THRESHOLD_PX
+      ) {
+        expandOlderTurns();
+      }
+    },
+    { root: scrollEl.value ?? null, threshold: 0 },
+  );
+});
+
+watch(
+  sentinelEl,
+  (el, prev) => {
+    if (prev) topObserver?.unobserve(prev);
+    if (el) topObserver?.observe(el);
+  },
+  { flush: 'post' },
 );
 
 watch(
@@ -197,6 +348,8 @@ watch(
 
 onBeforeUnmount(() => {
   if (raf) cancelAnimationFrame(raf);
+  if (activeRaf) cancelAnimationFrame(activeRaf);
+  topObserver?.disconnect();
   if (metricTimer) clearInterval(metricTimer);
 });
 
@@ -226,6 +379,13 @@ function onFork(messageId: string) {
   <div class="chat-pane-wrap">
   <div class="chat-scroll-wrap">
   <div ref="scroll" class="chat-scroll" @scroll.passive="onScroll" @click="onChatClick">
+    <div v-if="hiddenTurnCount" ref="earlier-sentinel" class="chat-earlier">
+      <button type="button" class="chat-earlier__button" @click="expandOlderTurns()">
+        <CatIcon name="chevron-down" :size="13" style="transform: rotate(180deg)" />
+        Показать более ранние сообщения (ещё {{ hiddenTurnCount }})
+      </button>
+    </div>
+
     <div v-if="!messages.length && !stream?.active" class="chat-empty">
       <span class="chat-empty__icon"><CatIcon name="sparkles" :size="22" /></span>
       <h2>Новая сессия</h2>
@@ -249,21 +409,29 @@ function onFork(messageId: string) {
       </div>
     </div>
 
-    <template v-for="item in timeline.items" :key="item.key">
-      <component
-        v-if="item.kind === 'message'"
-        :is="messageComponent"
-        :message="item.message"
-        @fork="onFork"
-      />
-      <div v-else class="msg">
-        <ApprovalCard
-          :approval="item.approval"
-          :agent="approvalAgentFor(item.approval, sessions, subagentTasks, acpChildren)"
-          @resolve="workspace.resolveApproval"
+    <div
+      v-for="(turn, turnOffset) in windowed.visible"
+      :key="turn.userMessage?.id ?? turn.messages[0]?.id ?? `turn-${windowed.startIndex + turnOffset}`"
+      class="chat-turn"
+      :data-chat-turn="windowed.startIndex + turnOffset"
+      :data-turn-message-id="turn.userMessage?.id"
+    >
+      <template v-for="item in turn.items" :key="item.key">
+        <component
+          v-if="item.kind === 'message'"
+          :is="messageComponent"
+          :message="item.message"
+          @fork="onFork"
         />
-      </div>
-    </template>
+        <div v-else class="msg">
+          <ApprovalCard
+            :approval="item.approval"
+            :agent="approvalAgentFor(item.approval, sessions, subagentTasks, acpChildren)"
+            @resolve="workspace.resolveApproval"
+          />
+        </div>
+      </template>
+    </div>
 
     <article v-if="stream?.active" class="msg msg-assistant">
       <div class="msg-meta">
@@ -295,6 +463,13 @@ function onFork(messageId: string) {
       />
     </div>
   </div>
+
+  <ChatTimelineDots
+    :turns="turnSummaries"
+    :active-index="activeDotIndex"
+    :mounted-start-index="windowed.startIndex"
+    @select="revealTurn"
+  />
 
   <button v-if="showJump" type="button" class="chat-jump" @click="scrollToBottom">
     <CatIcon name="chevron-down" :size="13" />
