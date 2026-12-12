@@ -8,8 +8,14 @@ const { usageList, nowSec } = useProviderUsage();
 
 function pickPrimaryWindow(item: ProviderUsageStatus): ProviderUsageWindow | null {
   if (!item.windows.length) return null;
-  return item.windows.find((w) => w.id === 'weekly') ?? item.windows[0];
+  return item.windows.find((w) => w.id === 'weekly' || w.id.endsWith('-weekly')) ?? item.windows[0];
 }
+
+const providerLabels: Record<string, string> = {
+  'opencode-go': 'Go',
+  'codex-acp': 'Codex',
+  'agy-acp': 'Agy',
+};
 
 function buildTooltip(item: ProviderUsageStatus): string {
   const lines = [item.name];
@@ -28,7 +34,7 @@ const readyItems = computed(() =>
       const win = pickPrimaryWindow(item)!;
       return {
         provider: item.provider,
-        label: item.provider === 'opencode-go' ? 'Go' : 'Codex',
+        label: providerLabels[item.provider] ?? item.name,
         remaining: win.remaining_percent,
         countdown: formatResetCountdown(win.resets_at, nowSec.value),
         tone: usagePaceTone(win, nowSec.value),
