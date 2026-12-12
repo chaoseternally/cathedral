@@ -23,6 +23,12 @@ function expect(value, message, extra) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// The side chat is served by the `cathedral-btw` built-in plugin under its
+// `/api/plugins/cathedral-btw/api/...` mount; the legacy top-level
+// `/api/sessions/:id/btw*` routes were removed with the extraction.
+const btwUrl = (sessionId, suffix = '') =>
+  `/api/plugins/cathedral-btw/api/sessions/${sessionId}/btw${suffix}`;
+
 // The fake provider streams ~12ms per word, so a long question keeps the
 // btw run busy long enough to cancel it and to overlap a main turn.
 const longText = (prefix) => Array.from({ length: 220 }, (_, i) => prefix + i).join(' ');
@@ -95,18 +101,20 @@ await new Promise((resolve, reject) => {
 try {
   // Validation surface first: empty question and unknown session.
   const sessionId = await makeSession('BTW Main');
-  const empty = await post('/api/sessions/' + sessionId + '/btw', { question: '   ' });
+  const legacy = await post('/api/sessions/' + sessionId + '/btw', { question: 'привет?' });
+  expect(legacy.status === 404, 'legacy /api/sessions/:id/btw route is gone', legacy);
+  const empty = await post(btwUrl(sessionId), { question: '   ' });
   expect(empty.status === 400, 'empty btw question is rejected', empty);
-  const missing = await post('/api/sessions/ses_missing/btw', { question: 'привет?' });
+  const missing = await post(btwUrl('ses_missing'), { question: 'привет?' });
   expect(missing.status === 404, 'btw on unknown session is 404', missing);
-  const idleCancel = await post('/api/sessions/' + sessionId + '/btw/cancel', {});
+  const idleCancel = await post(btwUrl(sessionId, '/cancel'), {});
   expect(idleCancel.status === 200 && idleCancel.body.cancelled === false, 'idle btw cancel reports false', idleCancel);
 
   const headBefore = (await get('/api/sessions/' + sessionId)).body;
   const countBefore = ((await get('/api/sessions/' + sessionId + '/messages')).body.messages || []).length;
 
   // A short side question: 202 now, btw_* frames over WS, nothing persisted.
-  const accepted = await post('/api/sessions/' + sessionId + '/btw', { question: 'короткий побочный вопрос' });
+  const accepted = await post(btwUrl(sessionId), { question: 'короткий побочный вопрос' });
   expect(accepted.status === 202, 'btw accepted with 202', accepted);
   const btwId = accepted.body.btw_id;
   expect(typeof btwId === 'string' && btwId, 'btw_id present', accepted.body);
@@ -134,11 +142,11 @@ try {
   });
 
   // Cancellation: a long btw run stopped mid-stream ends as cancelled.
-  const slow = await post('/api/sessions/' + sessionId + '/btw', { question: longText('btwword') });
+  const slow = await post(btwUrl(sessionId), { question: longText('btwword') });
   expect(slow.status === 202, 'slow btw accepted', slow);
   const slowId = slow.body.btw_id;
   await waitEvent((m) => m.type === 'btw_delta' && m.btw_id === slowId && m.delta && !m.thinking);
-  const cancelled = await post('/api/sessions/' + sessionId + '/btw/cancel', {});
+  const cancelled = await post(btwUrl(sessionId, '/cancel'), {});
   expect(cancelled.status === 200 && cancelled.body.cancelled === true, 'btw cancel lands', cancelled);
   const slowDone = await waitEvent((m) => m.type === 'btw_done' && m.btw_id === slowId);
   expect(slowDone.status === 'cancelled', 'cancelled btw ends cancelled', slowDone);
@@ -150,7 +158,7 @@ try {
     async: true,
   });
   expect(parallel.status === 202, 'main async turn accepted', parallel);
-  const mid = await post('/api/sessions/' + sessionId + '/btw', { question: 'parallel side question' });
+  const mid = await post(btwUrl(sessionId), { question: 'parallel side question' });
   expect(mid.status === 202, 'btw during streaming accepted', mid);
   const midDone = await waitEvent((m) => m.type === 'btw_done' && m.btw_id === mid.body.btw_id);
   expect(midDone.status === 'done', 'parallel btw completes', midDone);

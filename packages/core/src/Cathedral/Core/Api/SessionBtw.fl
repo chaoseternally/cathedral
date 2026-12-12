@@ -1,11 +1,15 @@
-/// POST /api/sessions/:id/btw and /btw/cancel: a side chat. The question is
-/// answered beside the main turn — possibly while it streams — without
-/// persisting anything, moving the head, or cancelling the turn. Only the
-/// read-only built-in tools (`read`, `grep`, `glob`) may run, and no tool
-/// ever waits for an approval: the allow-list is checked again at dispatch,
-/// so a provider that hallucinates a mutating call gets an error result,
-/// not an execution. Answers stream as `btw_*` WebSocket events.
-module Cathedral.Core.Api.SessionBtw exposing (handle, handle_cancel)
+/// The `cathedral-btw` built-in plugin's HTTP API, mounted at
+/// `/api/plugins/cathedral-btw/api/*` (and the project-scoped
+/// `/api/projects/:project_id/plugins/cathedral-btw/api/*`): a side chat.
+/// The question is answered beside the main turn — possibly while it
+/// streams — without persisting anything, moving the head, or cancelling
+/// the turn. Only the read-only built-in tools (`read`, `grep`, `glob`) may
+/// run, and no tool ever waits for an approval: the allow-list is checked
+/// again at dispatch, so a provider that hallucinates a mutating call gets
+/// an error result, not an execution. Answers stream as `btw_*` WebSocket
+/// events. This module is the plugin's `BuiltinPlugins.HttpHandler`;
+/// `Cathedral.Core.Api.Plugins` binds it into the built-in registry.
+module Cathedral.Core.Api.SessionBtw exposing (handle, handle_builtin, handle_cancel)
 
 import Crypto
 import Host
@@ -19,7 +23,6 @@ import Cathedral.Core.AgentRun as AgentRun
 import Cathedral.Core.BuiltinTools as BuiltinTools
 import Cathedral.Core.Config as Config
 import Cathedral.Core.Ffi as Ffi
-import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Router as Router
@@ -391,7 +394,7 @@ let start_btw daemon session question =
 handle :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
 let handle daemon request session_id =
   match request.method with
@@ -417,3 +420,23 @@ let handle_cancel daemon request session_id =
       BtwCancelBody.schema
       ({ session_id = session_id; cancelled = Ffi.cancel_btw daemon session_id })
   | _ -> Http.method_not_allowed
+
+/// The built-in HTTP handler for `cathedral-btw`. The subpath is what
+/// follows the plugin's `/api` mount, so it serves:
+///
+/// - `POST /sessions/<session_id>/btw`
+/// - `POST /sessions/<session_id>/btw/cancel`
+///
+/// Any other subpath is `None`, which the dispatch turns into a 404.
+handle_builtin :
+  Ffi.Daemon ->
+  String ->
+  Contract.HttpRequest ->
+  String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+  Option Contract.HttpResponse
+let handle_builtin daemon _project_id request path =
+  let segments = List.filter (!= "") (String.split "/" path)
+  match segments with
+  | ["sessions", session_id, "btw"] -> handle daemon request session_id
+  | ["sessions", session_id, "btw", "cancel"] -> handle_cancel daemon request session_id
+  | _ -> None

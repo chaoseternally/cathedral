@@ -283,16 +283,17 @@ export const api = {
       `/api/sessions/${encodeURIComponent(sessionId)}/cancel`,
       { method: 'POST' },
     ),
-  // Side chat: answers 202 and streams `btw_*` WS events; nothing is
-  // persisted on the daemon and the main turn is never cancelled.
+  // Side chat (the `cathedral-btw` built-in plugin): answers 202 and
+  // streams `btw_*` WS events; nothing is persisted on the daemon and the
+  // main turn is never cancelled. Disabling the plugin 404s these routes.
   startBtw: (sessionId: string, question: string) =>
     jsonFetch<{ btw_id: string; session_id: string; status: string; provider?: string; model?: string }>(
-      `/api/sessions/${encodeURIComponent(sessionId)}/btw`,
+      `/api/plugins/cathedral-btw/api/sessions/${encodeURIComponent(sessionId)}/btw`,
       { method: 'POST', body: JSON.stringify({ question }) },
     ),
   cancelBtw: (sessionId: string) =>
     jsonFetch<{ session_id: string; cancelled: boolean }>(
-      `/api/sessions/${encodeURIComponent(sessionId)}/btw/cancel`,
+      `/api/plugins/cathedral-btw/api/sessions/${encodeURIComponent(sessionId)}/btw/cancel`,
       { method: 'POST' },
     ),
 

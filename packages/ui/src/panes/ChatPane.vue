@@ -43,6 +43,10 @@ const { messagesBySession, streamingBySession, approvals, sessions, subagentTask
 const messages = computed(() => messagesBySession.value[props.sessionId] || []);
 /** The one-shot `/btw` overlay for this session, when one is showing. */
 const btwState = computed(() => workspace.btwBySession.value[props.sessionId] ?? null);
+/** The `/btw` hint is shown only while `cathedral-btw` contributes its slash command. */
+const btwEnabled = computed(() =>
+  pluginHost.slashCommands.value.some((entry) => entry.value.name === 'btw'),
+);
 const stream = computed(() => streamingBySession.value[props.sessionId]);
 const streamParts = computed<MessagePart[]>(() => stream.value?.parts || []);
 const acpChildren = computed(() => acpChildrenBySession.value[props.sessionId] || []);
@@ -485,7 +489,7 @@ function onFork(messageId: string) {
       <div class="chat-empty__keys">
         <span><CatKbd>@</CatKbd> контекст из проекта</span>
         <span><CatKbd>/</CatKbd> скиллы и команды</span>
-        <span><CatKbd>/btw</CatKbd> побочный вопрос без записи в чат</span>
+        <span v-if="btwEnabled"><CatKbd>/btw</CatKbd> побочный вопрос без записи в чат</span>
         <span><CatKbd>Alt+B</CatKbd> ветки диалога</span>
       </div>
       <WorktreeEnable :session-id="sessionId" />

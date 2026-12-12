@@ -11,14 +11,17 @@ module Cathedral.Core.Api.Plugins exposing (
   api_target,
 )
 
+import Crypto
 import Host
 import Codec
+import Http.Client as HttpClient
 import Json
 import Schema
 import Path
 import FileSystem
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.Prompts as PromptsApi
+import Cathedral.Core.Api.SessionBtw as SessionBtwApi
 import Cathedral.Core.BuiltinPlugins as BuiltinPlugins
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -465,9 +468,12 @@ let rpc_response daemon project_id record params =
 builtin_http_handlers : List BuiltinPlugins.HttpHandlerRegistration
 let builtin_http_handlers =
   BuiltinPlugins.register_http_handler
-    BuiltinPlugins.http_handlers
-    "cathedral-prompts"
-    PromptsApi.handle_builtin
+    (BuiltinPlugins.register_http_handler
+      BuiltinPlugins.http_handlers
+      "cathedral-prompts"
+      PromptsApi.handle_builtin)
+    "cathedral-btw"
+    SessionBtwApi.handle_builtin
 
 /// In-process dispatch for a built-in plugin: the registered handler sees
 /// the daemon, the project id, the original request and the subpath after
@@ -477,7 +483,7 @@ builtin_response :
   String ->
   Contract.HttpRequest ->
   String ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let builtin_response daemon project_id request key path =
   match BuiltinPlugins.find_http_handler builtin_http_handlers key with
@@ -490,7 +496,7 @@ let builtin_response daemon project_id request key path =
 handle_api :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  ApiTarget ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  ApiTarget ->{Host.Environment, Path.Path, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let handle_api daemon request target =
   match resolve_project daemon request target with
