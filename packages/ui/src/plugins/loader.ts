@@ -6,7 +6,7 @@
 import { ref, shallowRef, watch, type Ref, type ShallowRef } from 'vue';
 import { api } from '../api';
 import type { WorkspaceContext } from '../context';
-import type { PluginInfo, PluginPortConflict } from '../types';
+import type { ExtendedPluginInfo, PluginInfo, PluginPortConflict } from '../types';
 import type { PluginHost } from './pluginHost';
 import type { Disposer, PluginModule } from './types';
 
@@ -25,7 +25,7 @@ function activeKey(projectId: string, pluginId: string): string {
 }
 
 export interface PluginLoader {
-  plugins: ShallowRef<PluginInfo[]>;
+  plugins: ShallowRef<ExtendedPluginInfo[]>;
   /** Enabled core-port override conflicts reported with the plugin list. */
   conflicts: ShallowRef<PluginPortConflict[]>;
   runtimeErrors: ShallowRef<Record<string, string>>;
@@ -40,18 +40,51 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Old daemons omit the core fields; fill them so the UI never reads undefined. */
-function normalizePluginInfo(info: PluginInfo): PluginInfo {
+/**
+ * Registry of in-process built-in UI plugin modules, keyed by plugin id.
+ * Empty in Wave 0; Wave 1 adds `cathedral-prompts` / `cathedral-skills`.
+ * Tests may instead pass their own registry via `PluginLoaderOptions`.
+ */
+export const builtinUiModules: Record<string, () => Promise<PluginModule>> = {};
+
+export interface PluginLoaderOptions {
+  /** Overrides the module-level {@link builtinUiModules} registry. */
+  builtinUiModules?: Record<string, () => Promise<PluginModule>>;
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+}
+
+/**
+ * Old daemons omit the core fields; fill them so the UI never reads
+ * undefined. Wave-0 graph fields are normalized the same way:
+ * `default_enabled` defaults to `source === 'builtin'`, `requires` and
+ * `dependents` default to `[]`.
+ */
+export function normalizePluginInfo(info: PluginInfo): ExtendedPluginInfo {
+  const extended = info as ExtendedPluginInfo;
   return {
     ...info,
     has_core: info.has_core === true,
     core_status: typeof info.core_status === 'string' && info.core_status ? info.core_status : 'stopped',
     core_ports: Array.isArray(info.core_ports) ? info.core_ports : [],
+    default_enabled:
+      typeof extended.default_enabled === 'boolean'
+        ? extended.default_enabled
+        : info.source === 'builtin',
+    requires: stringList(extended.requires),
+    dependents: stringList(extended.dependents),
   };
 }
 
-export function createPluginLoader(host: PluginHost, workspace: WorkspaceContext): PluginLoader {
-  const plugins = shallowRef<PluginInfo[]>([]);
+export function createPluginLoader(
+  host: PluginHost,
+  workspace: WorkspaceContext,
+  options: PluginLoaderOptions = {},
+): PluginLoader {
+  const builtinModules = options.builtinUiModules ?? builtinUiModules;
+  const plugins = shallowRef<ExtendedPluginInfo[]>([]);
   const conflicts = shallowRef<PluginPortConflict[]>([]);
   const runtimeErrors = shallowRef<Record<string, string>>({});
   const loading = ref(false);
@@ -95,6 +128,14 @@ export function createPluginLoader(host: PluginHost, workspace: WorkspaceContext
         // The specifier is chosen at runtime from plugin.json, so a static
         // import cannot name it; the plugin registry is the bundler boundary.
         const module = (await import(/* @vite-ignore */ url)) as PluginModule;
+        entry.module = module;
+        await module.activate?.(host.createApi(info.id, projectId));
+      } else if (builtinModules[info.id]) {
+        // Built-in UI plugin: no entry URL, same createApi lifecycle as an
+        // external ESM plugin. `deactivate()` below calls the module's
+        // `deactivate` and `host.deactivatePlugin`, so toggling the plugin
+        // off in Settings removes its contributions cleanly.
+        const module = await builtinModules[info.id]();
         entry.module = module;
         await module.activate?.(host.createApi(info.id, projectId));
       }

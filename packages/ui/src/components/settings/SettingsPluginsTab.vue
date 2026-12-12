@@ -3,7 +3,17 @@ import { computed, onMounted, ref } from 'vue';
 import { api } from '../../api';
 import { useWorkspace } from '../../context';
 import { usePluginHost, usePluginLoader } from '../../plugins/context';
-import type { PluginInfo, PluginPortBinding } from '../../types';
+import {
+  cascadeDisableMessage,
+  dependentsOf,
+  enableDependenciesMessage,
+  planPluginToggle,
+  requiresOf,
+  sortPluginsForSettings,
+  sourceLabel,
+  sourceTone,
+} from '../../plugins/pluginSettings';
+import type { ExtendedPluginInfo, PluginInfo, PluginPortBinding } from '../../types';
 import { CatBadge, CatCallout, CatEmptyState, CatSwitch } from '../../ui';
 
 const workspace = useWorkspace();
@@ -13,7 +23,7 @@ const { activeProject } = workspace;
 
 const busy = ref('');
 const status = ref('');
-const plugins = computed(() => loader.plugins.value);
+const plugins = computed(() => sortPluginsForSettings(loader.plugins.value));
 const uiConflicts = pluginHost.overrideConflicts;
 const coreConflicts = computed(() => loader.conflicts.value ?? []);
 const projectId = computed(() => activeProject.value?.id || '');
@@ -59,18 +69,37 @@ onMounted(() => {
   void loader.sync();
 });
 
-async function toggle(info: PluginInfo, enabled: boolean) {
+async function toggle(info: ExtendedPluginInfo, enabled: boolean) {
   if (requiresConfirmation(info, enabled)) {
     const requested = warnCapabilities(info).join(', ') || 'shell';
     if (!window.confirm(`Плагин «${info.name}» запрашивает права: ${requested}. Включить?`)) return;
   }
+  const plan = planPluginToggle(info, enabled, loader.plugins.value);
+  let enableDependencies = false;
+  if (plan.action === 'confirm-cascade') {
+    if (!window.confirm(cascadeDisableMessage(info, plan.dependents))) return;
+  } else if (plan.action === 'confirm-enable-dependencies') {
+    if (!window.confirm(enableDependenciesMessage(info, plan.missing))) return;
+    enableDependencies = true;
+  }
   busy.value = info.id;
   status.value = '';
   try {
-    await api.setPluginEnabled(info.id, enabled, projectId.value);
+    const result = await api.setPluginEnabled(
+      info.id,
+      enabled,
+      projectId.value,
+      enableDependencies ? { enable_dependencies: true } : undefined,
+    );
     await loader.sync();
-    status.value = `${info.name}: ${enabled ? 'включён' : 'выключен'}`;
+    const cascaded =
+      !enabled && Array.isArray(result.cascaded_disabled) && result.cascaded_disabled.length
+        ? ` (также выключены: ${result.cascaded_disabled.join(', ')})`
+        : '';
+    status.value = `${info.name}: ${enabled ? 'включён' : 'выключен'}${cascaded}`;
   } catch (error) {
+    // A daemon that rejects a missing dependency (without
+    // `enable_dependencies`) answers with the reason; show it verbatim.
     status.value = error instanceof Error ? error.message : String(error);
   } finally {
     busy.value = '';
@@ -122,7 +151,7 @@ function errorFor(info: PluginInfo): string {
         <div class="plugin-title">
           <strong>{{ info.name }}</strong>
           <span class="mono plugin-id">{{ info.id }}</span>
-          <CatBadge :tone="info.source === 'project' ? 'accent' : 'neutral'">{{ info.source }}</CatBadge>
+          <CatBadge :tone="sourceTone(info.source)">{{ sourceLabel(info.source) }}</CatBadge>
           <CatBadge v-if="info.shell_override" tone="warn">shell override</CatBadge>
           <CatBadge v-if="info.has_core" :tone="coreTone(info)">core: {{ coreStatus(info) }}</CatBadge>
           <CatBadge v-for="capability in warnCapabilities(info)" :key="capability" tone="warn">
@@ -134,6 +163,14 @@ function errorFor(info: PluginInfo): string {
         <div class="plugin-meta mono">
           v{{ info.version }}
           <template v-if="info.capabilities.length"> · {{ info.capabilities.join(' · ') }}</template>
+        </div>
+        <div v-if="requiresOf(info).length" class="plugin-ports mono">
+          <span>Требует:</span>
+          <CatBadge v-for="req in requiresOf(info)" :key="req" tone="info">{{ req }}</CatBadge>
+        </div>
+        <div v-if="dependentsOf(info).length" class="plugin-ports mono">
+          <span>Нужен для:</span>
+          <CatBadge v-for="dep in dependentsOf(info)" :key="dep" tone="neutral">{{ dep }}</CatBadge>
         </div>
         <div v-if="info.has_core" class="plugin-ports mono">
           <span>Порты:</span>

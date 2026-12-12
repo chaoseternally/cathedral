@@ -95,6 +95,19 @@ export interface SettingsSectionContribution {
   order?: number;
 }
 
+/**
+ * One item contributed to a named UI sub-slot (e.g.
+ * `cathedral-git:diff-toolbar`). Items render in ascending `order`
+ * (default 0), then descending `priority` (default 0), then
+ * registration sequence. See `PluginSlot.vue`.
+ */
+export interface SubSlotContribution {
+  id: string;
+  component: Component;
+  order?: number;
+  priority?: number;
+}
+
 export interface KeybindingContribution {
   key: string;
   /** Exact modifier state: omitted modifiers must be up. */
@@ -157,6 +170,12 @@ export interface CathedralUiApi {
   registerTopbarWidget(widget: TopbarWidgetContribution): Disposer;
   registerSettingsSection(section: SettingsSectionContribution): Disposer;
   registerKeybinding(binding: KeybindingContribution): Disposer;
+  /**
+   * Contributes one item to a named sub-slot rendered by `<PluginSlot>`.
+   * The item is removed when the returned disposer runs or the plugin is
+   * deactivated.
+   */
+  registerSlotItem(slotId: string, item: SubSlotContribution): Disposer;
   overrideComponent(
     id: BuiltinComponentId,
     component: Component,
