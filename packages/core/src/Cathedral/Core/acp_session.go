@@ -843,9 +843,14 @@ func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, s
 		mcpToken    string
 		mcpRevoke   func()
 	)
-	if srv, mcpErr := d.ensureACPMcpServer(); mcpErr == nil {
-		if ep, tok, rev, issueErr := srv.issueSession(sessionID, workspaceDir); issueErr == nil {
-			mcpEndpoint, mcpToken, mcpRevoke = ep, tok, rev
+	// The loopback MCP endpoint is the `cathedral-mcp` bridge surface: a
+	// disabled plugin issues no endpoint/token, so the ACP agent bridges
+	// no MCP tools for this session.
+	if d.mcpPluginEnabled() {
+		if srv, mcpErr := d.ensureACPMcpServer(); mcpErr == nil {
+			if ep, tok, rev, issueErr := srv.issueSession(sessionID, workspaceDir); issueErr == nil {
+				mcpEndpoint, mcpToken, mcpRevoke = ep, tok, rev
+			}
 		}
 	}
 	s, err := d.startACPSessionForMCP(ctx, provider, workspaceDir, savedACPID, mcpEndpoint, mcpToken, mcpRevoke)

@@ -557,9 +557,13 @@ export const api = {
     ),
   // Prompts live in the `cathedral-prompts` built-in plugin; the UI reaches
   // them through `ui.callBackend(...)` (see plugins/builtins/promptsPlugin.ts).
-  listMCP: () => jsonFetch<{ servers: McpServer[] }>('/api/mcp'),
-  addMCP: (srv: Omit<McpServer, 'id'>) => jsonFetch<McpServer>('/api/mcp', { method: 'POST', body: JSON.stringify(srv) }),
-  deleteMCP: (id: string) => jsonFetch<{ deleted: string }>(`/api/mcp/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  // MCP server rows live in the `cathedral-mcp` built-in plugin; a disabled
+  // plugin 404s these routes and the settings loader degrades to `[]`.
+  listMCP: () => jsonFetch<{ servers: McpServer[] }>('/api/plugins/cathedral-mcp/api/servers'),
+  addMCP: (srv: Omit<McpServer, 'id'>) =>
+    jsonFetch<McpServer>('/api/plugins/cathedral-mcp/api/servers', { method: 'POST', body: JSON.stringify(srv) }),
+  deleteMCP: (id: string) =>
+    jsonFetch<{ deleted: string }>(`/api/plugins/cathedral-mcp/api/servers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   listCrons: () => jsonFetch<{ crons: CronJob[] }>('/api/crons'),
   createCron: (c: { name: string; schedule: string; prompt: string; role_id?: string }) =>

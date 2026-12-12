@@ -6,6 +6,7 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.BuiltinPlugins as BuiltinPlugins
 import Cathedral.Core.CoreToolsPlugin as CoreToolsPlugin
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.McpPlugin as McpPlugin
 import Cathedral.Core.Plugins as Plugins
 import Cathedral.Core.PluginPorts as PluginPorts
 import Cathedral.Core.PluginTools as PluginTools
@@ -54,6 +55,7 @@ suite "Cathedral.Core.BuiltinPlugins" {
       "cathedral-git",
       "cathedral-worktree",
       "cathedral-terminal",
+      "cathedral-mcp",
     ]
     let prompts = BuiltinPlugins.lookup_def "cathedral-prompts"
     expect (prompts |> Option.map .name |> Option.with_default "") |> to.equal "Prompts"
@@ -133,6 +135,56 @@ suite "Cathedral.Core.BuiltinPlugins" {
     expect (disabled |> Option.map .info.enabled |> Option.with_default true) |> to.equal false
     expect (disabled |> Option.map .info.default_enabled |> Option.with_default false)
     |> to.equal true
+  }
+
+  test "cathedral-mcp is discovered as an enabled-by-default builtin on the tools wrap port" {
+    let def = BuiltinPlugins.mcp_def
+    expect def.id |> to.equal "cathedral-mcp"
+    expect def.name |> to.equal "MCP Servers"
+    expect def.version |> to.equal "1.0.0"
+    expect def.description
+    |> to.equal "External Model Context Protocol (MCP) server bridge and tool discovery"
+    expect def.capabilities |> to.equal ["shell", "net"]
+    expect def.requires |> to.equal []
+    expect def.has_core |> to.equal true
+    expect (List.map ("\{_1.port}:\{_1.mode}:\{_1.priority}") def.ports)
+    |> to.equal ["tools:wrap:0"]
+    let record = Plugins.builtin_records_with [] "" [def] |> List.head
+    expect (record |> Option.map .info.source |> Option.with_default "") |> to.equal "builtin"
+    expect (record |> Option.map .info.default_enabled |> Option.with_default false) |> to.equal true
+    expect (record |> Option.map .info.enabled |> Option.with_default false) |> to.equal true
+    let disabled =
+      Plugins.builtin_records_with [{ plugin_id = "cathedral-mcp"; enabled = false }] "" [def]
+      |> List.head
+    expect (disabled |> Option.map .info.enabled |> Option.with_default true) |> to.equal false
+    expect (disabled |> Option.map .info.default_enabled |> Option.with_default false) |> to.equal true
+  }
+
+  test "cathedral-mcp wraps the tools port only while enabled and lists no tools" {
+    let enabled_records =
+      Plugins.builtin_records_with [] "" [BuiltinPlugins.mcp_def] |> Plugins.resolve_records
+    expect (List.map .info.id (PluginPorts.resolve_wrap_chain "tools" enabled_records))
+    |> to.equal ["cathedral-mcp"]
+    let disabled_records =
+      Plugins.builtin_records_with [{ plugin_id = "cathedral-mcp"; enabled = false }] "" [
+        BuiltinPlugins.mcp_def,
+      ]
+      |> Plugins.resolve_records
+    expect (PluginPorts.resolve_wrap_chain "tools" disabled_records) |> to.equal []
+    // The bridge answers the clean empty catalog, which parses to zero
+    // definitions without errors (no external tools are bridged).
+    expect McpPlugin.tools_list_json |> to.equal "{\"tools\":[]}"
+    let record = List.head enabled_records
+    let defs =
+      record
+      |> Option.map (fun item -> (PluginTools.parse_defs item McpPlugin.tools_list_json).defs)
+      |> Option.with_default []
+    let scan_errors =
+      record
+      |> Option.map (fun item -> (PluginTools.parse_defs item McpPlugin.tools_list_json).errors)
+      |> Option.with_default [("missing", "no record")]
+    expect defs |> to.equal []
+    expect scan_errors |> to.equal []
   }
 
   test "cathedral-git and cathedral-worktree are registered with the dependency edge" {

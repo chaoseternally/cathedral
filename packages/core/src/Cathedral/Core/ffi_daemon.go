@@ -1163,6 +1163,24 @@ func (d *cathedralDaemon) terminalPluginEnabled() bool {
 	return enabled
 }
 
+// mcpPluginEnabled reports whether the `cathedral-mcp` built-in plugin
+// is effectively enabled (explicit plugin_states row wins, built-in
+// default is enabled). The Go MCP surfaces — ACP session issuance of the
+// loopback MCP endpoint and the MCP server's tools/list + tools/call —
+// honor it so disabling the plugin bridges no MCP tools at all; the
+// native Flick loop gets the same answer from plugin discovery (the
+// `tools:wrap:0` port leaves the wrap chain when disabled).
+func (d *cathedralDaemon) mcpPluginEnabled() bool {
+	if d == nil || d.store == nil {
+		return true
+	}
+	enabled, err := d.store.builtinPluginEnabled("cathedral-mcp")
+	if err != nil {
+		return true
+	}
+	return enabled
+}
+
 // coreToolNames is the tool set owned by the `cathedral-core-tools`
 // built-in plugin.
 var coreToolNames = map[string]bool{

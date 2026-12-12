@@ -1,0 +1,99 @@
+/// The in-process handlers behind the `cathedral-mcp` built-in plugin: the
+/// external-MCP bridge on the `tools` wrap port (`tools/list` /
+/// `tools/call`) and the HTTP routes formerly served at `/api/mcp` (now
+/// mounted under `/api/plugins/cathedral-mcp/api/servers`). Registered in
+/// `Cathedral.Core.BuiltinPlugins`; discovery, runtime dispatch and the
+/// `/api/plugins/<id>/api/...` routing reach it through the same pipeline
+/// as an external `stdio-jsonrpc` plugin, and disabling the plugin removes
+/// the bridge port and the routes together (the HTTP gate in
+/// `Cathedral.Core.Api.Plugins` answers 404 while disabled, and the Go
+/// MCP surfaces consult the same tri-state via `mcpPluginEnabled`).
+///
+/// External MCP servers are configured rows (`mcp_servers`); no turn path
+/// bridges their tools today, so `tools/list` answers the clean empty
+/// catalog `{"tools":[]}` — which `PluginTools` decodes to zero
+/// definitions without error — and `tools/call` answers a clean
+/// not-bridged failure in the standard envelope instead of hanging or
+/// crashing the wrap chain.
+module Cathedral.Core.McpPlugin exposing (
+  http_handler,
+  rpc_handler,
+  tools_list_json,
+)
+
+import Crypto
+import Host
+import FileSystem
+import Path
+import Http.Client as HttpClient
+import Cathedral.Contract as Contract
+import Cathedral.Core.Api.Mcp as McpApi
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.Storage.Db as Db
+
+/// The empty tool catalog advertised by `tools/list`: external MCP tools
+/// are not bridged into turns, so the wrap port contributes nothing while
+/// enabled (and nothing at all while disabled, when discovery drops the
+/// record from the chain).
+tools_list_json : String
+let tools_list_json = "{\"tools\":[]}"
+
+/// One `tools/call` result in the envelope `PluginTools.parse_call_result`
+/// decodes: an `ok` flag, the output text and a message for failures.
+call_result_json : Bool -> String -> String
+let call_result_json ok text =
+  let flag = if ok then "true" else "false"
+  JsonObject.object_of_pairs [
+    ("ok", flag),
+    ("output", JsonObject.quote text),
+    ("message", JsonObject.quote (if ok then "" else text)),
+  ]
+
+call_tool :
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path} Result String String
+let call_tool params =
+  let fields = JsonObject.fields params
+  let name =
+    List.find (fun value -> String.trim value != "") [
+      Option.with_default "" (JsonObject.string_field "tool" fields),
+      Option.with_default "" (JsonObject.string_field "name" fields),
+    ]
+    |> Option.with_default "unknown"
+  Ok (call_result_json false "cathedral-mcp: external MCP tool '\{name}' is not bridged into turns")
+
+/// The in-process RPC handler for `BuiltinTransport "cathedral-mcp"`.
+rpc_handler :
+  Ffi.Daemon ->
+  String ->
+  String ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Result String String
+let rpc_handler _daemon _project_id method params =
+  match method with
+  | "tools/list" -> Ok tools_list_json
+  | "tools/call" -> call_tool params
+  | other -> Err "unknown method for cathedral-mcp: \{other}"
+
+/// The HTTP handler mounted at `/api/plugins/cathedral-mcp/api/...`: the
+/// server rows are `.../api/servers` (GET/POST), one server is
+/// `.../api/servers/<id>` (DELETE) and its tools probe is
+/// `.../api/servers/<id>/tools` — the same shapes the legacy `/api/mcp`
+/// routes served. Any other subpath is `None` (a 404 from the host). The
+/// probe spawns the configured server command, so `Host.process` is
+/// provided locally (the same adapter the ambient layer installs), keeping
+/// the declared row the standard `HttpHandler` one.
+http_handler :
+  Ffi.Daemon ->
+  String ->
+  Contract.HttpRequest ->
+  String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+  Option Contract.HttpResponse
+let http_handler daemon _project_id request path = provide Host.process {
+  let segments = List.filter (!= "") (String.split "/" path)
+  match segments with
+  | ["servers"] -> McpApi.handle daemon request
+  | ["servers", server_id] -> McpApi.handle_by_id daemon request server_id
+  | ["servers", server_id, "tools"] -> McpApi.handle_tools daemon request server_id
+  | _ -> None
+}

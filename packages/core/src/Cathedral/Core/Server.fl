@@ -16,7 +16,6 @@ import Cathedral.Core.Api.Context as ContextApi
 import Cathedral.Core.Api.Crons as CronsApi
 import Cathedral.Core.Api.Fs as FsApi
 import Cathedral.Core.Api.Health as HealthApi
-import Cathedral.Core.Api.Mcp as McpApi
 import Cathedral.Core.Api.Models as ModelsApi
 import Cathedral.Core.Api.Plugins as PluginsApi
 import Cathedral.Core.Api.ProjectGit as ProjectGitApi
@@ -208,9 +207,6 @@ let route_api daemon request segments =
   | ["", "api", "subagents"] -> SubagentsApi.handle_collection daemon request
   | ["", "api", "subagents", task_id] -> SubagentsApi.handle_task daemon request task_id
   | ["", "api", "subagents", task_id, "cancel"] -> SubagentsApi.handle_cancel daemon request task_id
-  | ["", "api", "mcp"] -> McpApi.handle daemon request
-  | ["", "api", "mcp", server_id] -> McpApi.handle_by_id daemon request server_id
-  | ["", "api", "mcp", server_id, "tools"] -> McpApi.handle_tools daemon request server_id
   | ["", "api", "crons"] -> CronsApi.handle daemon request
   | ["", "api", "crons", cron_id] -> CronsApi.handle_by_id daemon request cron_id
   | ["", "api", "plugins"] -> PluginsApi.handle_collection daemon request
