@@ -48,6 +48,7 @@ type ptyTerminal struct {
 	done      chan struct{}
 
 	mu          sync.Mutex
+	title       string
 	cols, rows  int
 	ring        []byte
 	start, size int
@@ -96,6 +97,9 @@ func pollablePTY(master *os.File) (*os.File, error) {
 }
 
 func (d *cathedralDaemon) startTerminal(projectID, root string) (*ptyTerminal, error) {
+	if !d.terminalPluginEnabled() {
+		return nil, errors.New("cathedral-terminal is disabled")
+	}
 	d.terminalsMu.Lock()
 	defer d.terminalsMu.Unlock()
 	if d.terminalsClosed {
@@ -321,6 +325,35 @@ func (d *cathedralDaemon) listTerminals(projectID string) []terminalInfo {
 	return out
 }
 
+// renameTerminal sets one shell's display title and returns its metadata.
+func (d *cathedralDaemon) renameTerminal(id, title string) (terminalInfo, error) {
+	d.terminalsMu.Lock()
+	term := d.terminals[id]
+	d.terminalsMu.Unlock()
+	if term == nil {
+		return terminalInfo{}, errors.New("terminal not found")
+	}
+	term.mu.Lock()
+	term.title = title
+	term.mu.Unlock()
+	return term.info(), nil
+}
+
+// closeAllTerminals terminates every running shell and forgets them, without
+// shutting the daemon down: re-enabling `cathedral-terminal` may start new
+// ones. Used when the plugin is toggled off.
+func (d *cathedralDaemon) closeAllTerminals() {
+	d.terminalsMu.Lock()
+	terms := d.terminals
+	d.terminals = map[string]*ptyTerminal{}
+	d.terminalsMu.Unlock()
+	var wg sync.WaitGroup
+	for _, term := range terms {
+		wg.Go(term.terminate)
+	}
+	wg.Wait()
+}
+
 func (d *cathedralDaemon) stopTerminals() {
 	d.terminalsMu.Lock()
 	d.terminalsClosed = true
@@ -420,11 +453,35 @@ func ffiCloseTerminal(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.
 	return flickrt.Ok(flickrt.Unit)
 }
 
+// ffiRenameTerminal sets one shell's display title and returns its metadata.
+func ffiRenameTerminal(_ *flickrt.Fiber, daemonVal, idVal, titleVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	info, err := d.renameTerminal(flickrt.AsString(idVal), flickrt.AsString(titleVal))
+	if err != nil {
+		return flickrt.Err(err.Error())
+	}
+	return flickrt.Ok(terminalValue(info))
+}
+
+// ffiCloseAllTerminals terminates every running shell (plugin toggled off).
+func ffiCloseAllTerminals(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
+	takeDaemon(daemonVal).closeAllTerminals()
+	return flickrt.Unit
+}
+
+// ffiTerminalPluginEnabled reports whether `cathedral-terminal` is enabled.
+func ffiTerminalPluginEnabled(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
+	return takeDaemon(daemonVal).terminalPluginEnabled()
+}
+
 // ffiRegisterTerminalWS attaches one UI socket to a terminal: it sends the
 // ready frame and snapshot, then a goroutine forwards live output and the exit
 // frame. The Flick handler reads input and resize frames.
 func ffiRegisterTerminalWS(_ *flickrt.Fiber, daemonVal, idVal, socketVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
+	if !d.terminalPluginEnabled() {
+		return flickrt.Err("cathedral-terminal is disabled")
+	}
 	id := flickrt.AsString(idVal)
 	d.terminalsMu.Lock()
 	term := d.terminals[id]

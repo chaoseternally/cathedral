@@ -52,6 +52,7 @@ export const builtinUiModules: Record<string, () => Promise<PluginModule>> = {
   'cathedral-skills': () => import('./builtins/skillsPlugin'),
   'cathedral-btw': () => import('./builtins/btwPlugin'),
   'cathedral-hooks': () => import('./builtins/hooksPlugin'),
+  'cathedral-terminal': () => import('./builtins/terminalPlugin'),
 };
 
 export interface PluginLoaderOptions {

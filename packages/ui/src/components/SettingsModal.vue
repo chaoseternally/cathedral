@@ -11,7 +11,6 @@ import SettingsProvidersTab from './settings/SettingsProvidersTab.vue';
 import SettingsRolesTab from './settings/SettingsRolesTab.vue';
 import SettingsSkillsTab from './settings/SettingsSkillsTab.vue';
 import SettingsSyncTab from './settings/SettingsSyncTab.vue';
-import SettingsTerminalTab from './settings/SettingsTerminalTab.vue';
 import SettingsThemeTab from './settings/SettingsThemeTab.vue';
 import SettingsPluginsTab from './settings/SettingsPluginsTab.vue';
 
@@ -45,10 +44,7 @@ const navGroups: SettingsNavGroup[] = [
   },
   {
     heading: 'Интерфейс',
-    items: [
-      { id: 'theme', label: 'Палитра', icon: 'palette' },
-      { id: 'terminal', label: 'Терминал', icon: 'terminal' },
-    ],
+    items: [{ id: 'theme', label: 'Палитра', icon: 'palette' }],
   },
   {
     heading: 'Система',
@@ -124,7 +120,6 @@ const pluginSectionComponent = computed(
         <SettingsSyncTab v-else-if="settingsTab === 'sync'" />
         <SettingsSkillsTab v-else-if="settingsTab === 'skills'" />
         <SettingsThemeTab v-else-if="settingsTab === 'theme'" />
-        <SettingsTerminalTab v-else-if="settingsTab === 'terminal'" />
         <SettingsPluginsTab v-else-if="settingsTab === 'plugins'" />
         <component :is="pluginSectionComponent" v-else />
       </div>

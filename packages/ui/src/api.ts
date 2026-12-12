@@ -93,9 +93,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(profile),
     }),
-  terminalConfig: () => jsonFetch<TerminalConfigPayload>('/api/settings/terminal-config'),
+  // Terminal config lives behind the `cathedral-terminal` built-in plugin
+  // (`/api/plugins/cathedral-terminal/api/config`); a disabled plugin 404s.
+  terminalConfig: () => jsonFetch<TerminalConfigPayload>('/api/plugins/cathedral-terminal/api/config'),
   saveTerminalConfig: (config: string) =>
-    jsonFetch<TerminalConfigPayload>('/api/settings/terminal-config', {
+    jsonFetch<TerminalConfigPayload>('/api/plugins/cathedral-terminal/api/config', {
       method: 'POST',
       body: JSON.stringify({ config }),
     }),
@@ -635,18 +637,32 @@ export const api = {
   fsDirs: (path = '') =>
     jsonFetch<FsDirListing>(`/api/fs/dirs${path ? '?path=' + encodeURIComponent(path) : ''}`),
 
+  // PTY lifecycle lives behind the `cathedral-terminal` built-in plugin:
+  // project-scoped create/list under `/api/projects/<id>/plugins/...` and
+  // item operations (rename/close/exists) under the global plugin mount.
+  // A disabled plugin 404s every route here.
   createTerminal: (projectId: string) =>
-    jsonFetch<TerminalInfo>(`/api/projects/${encodeURIComponent(projectId)}/terminals`, { method: 'POST' }),
+    jsonFetch<TerminalInfo>(
+      `/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-terminal/api/terminals`,
+      { method: 'POST' },
+    ),
   listTerminals: (projectId: string) =>
-    jsonFetch<TerminalList>(`/api/projects/${encodeURIComponent(projectId)}/terminals`),
+    jsonFetch<TerminalList>(
+      `/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-terminal/api/terminals`,
+    ),
+  renameTerminal: (terminalId: string, title: string) =>
+    jsonFetch<TerminalInfo>(`/api/plugins/cathedral-terminal/api/terminals/${encodeURIComponent(terminalId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    }),
   terminalExists: async (terminalId: string) => {
-    const res = await fetch(`/api/terminals/${encodeURIComponent(terminalId)}`, {
+    const res = await fetch(`/api/plugins/cathedral-terminal/api/terminals/${encodeURIComponent(terminalId)}`, {
       method: 'HEAD', signal: AbortSignal.timeout(2000),
     });
     return res.status !== 404;
   },
   closeTerminal: async (terminalId: string) => {
-    const res = await fetch(`/api/terminals/${encodeURIComponent(terminalId)}`, { method: 'DELETE' });
+    const res = await fetch(`/api/plugins/cathedral-terminal/api/terminals/${encodeURIComponent(terminalId)}`, { method: 'DELETE' });
     if (!res.ok && res.status !== 404) throw new Error(`${res.status} ${await res.text()}`);
   },
 };

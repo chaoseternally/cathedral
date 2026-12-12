@@ -1,9 +1,14 @@
-/// /api/projects/:id/terminals and /api/terminals/:id: the PTY terminal
-/// lifecycle. The shell process and its WebSocket stream are Go primitives;
-/// this module owns the HTTP contract and the loopback origin guard.
+/// The `cathedral-terminal` built-in plugin's terminal lifecycle, mounted at
+/// `/api/projects/:project_id/plugins/cathedral-terminal/api/terminals` and
+/// `/api/plugins/cathedral-terminal/api/terminals/:id` (the legacy
+/// `/api/projects/:id/terminals` and `/api/terminals/:id` routes are gone, so
+/// disabling the plugin 404s them). The shell process and its WebSocket stream
+/// are Go primitives; this module owns the HTTP contract and the loopback
+/// origin guard.
 module Cathedral.Core.Api.Terminals exposing (handle_project, handle_item)
 
 import FileSystem
+import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -16,6 +21,17 @@ let terminal_status status =
   if status == "exited" then Contract.TerminalExited else Contract.TerminalRunning
 
 /// One FFI row, typed into the shared contract.
+type alias RenameRequest = { title : Option String; name : Option String }
+  deriving Schema
+
+rename_request_json : PureCodec Json RenameRequest
+let rename_request_json =
+  ignore_extra_fields
+    (codec RenameRequest.schema {
+      title = optional_field "title" String.json
+      name = optional_field "name" String.json
+    })
+
 terminal_of : Ffi.TerminalInfoData -> Contract.TerminalInfo
 let terminal_of data = {
   terminal_id = data.terminal_id
@@ -60,13 +76,15 @@ let handle_project daemon request project_id =
         | Ok info -> Http.json_response 200 Contract.TerminalInfo.schema (terminal_of info)
     | _ -> Http.method_not_allowed
 
-/// `HEAD` reports liveness and `DELETE` stops one shell.
+/// `PATCH` renames one shell (body `{"title": "..."}`, `name` accepted as an
+/// alias), `HEAD` reports liveness and `DELETE` stops one shell.
 handle_item : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
 let handle_item daemon request terminal_id =
   if allowed request |> not then
     Http.error_response 403 "forbidden terminal origin"
   else
     match request.method with
+    | "PATCH" -> rename daemon request terminal_id
     | "HEAD" ->
       if Ffi.terminal_exists daemon terminal_id then
         Http.response 200 "application/json; charset=utf-8" "" ""
@@ -77,3 +95,17 @@ let handle_item daemon request terminal_id =
       | Err message -> Http.ffi_error message
       | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = terminal_id })
     | _ -> Http.method_not_allowed
+
+rename : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+let rename daemon request terminal_id =
+  match Http.decode_codec rename_request_json request.body with
+  | None -> Http.error_response 400 "invalid json"
+  | Some body ->
+    let title = String.trim (Option.with_default "" body.title)
+    let title = if title != "" then title else String.trim (Option.with_default "" body.name)
+    if title == "" then
+      Http.error_response 400 "title is required"
+    else
+      match Ffi.rename_terminal daemon terminal_id title with
+      | Err message -> Http.error_response 404 message
+      | Ok info -> Http.json_response 200 Contract.TerminalInfo.schema (terminal_of info)

@@ -5,8 +5,9 @@
 /// dispatch and `/api/plugins/<id>/*` routing then pick them up through the
 /// exact same pipeline as external `stdio-jsonrpc` plugins.
 ///
-/// Wave 1 registers `cathedral-prompts` and `cathedral-skills` here and
-/// Wave 2 adds `cathedral-core-tools`. Because
+/// Wave 1 registers `cathedral-prompts` and `cathedral-skills` here,
+/// Wave 2 adds `cathedral-core-tools`, `cathedral-btw` and
+/// `cathedral-hooks`, and Wave 3 adds `cathedral-terminal`. Because
 /// this module is a leaf of the import graph, HTTP handlers whose logic needs
 /// plugin discovery (`Cathedral.Core.Prompts` -> `Cathedral.Core.Plugins` ->
 /// this module) are bound in `Cathedral.Core.Api.Plugins` at dispatch time.
@@ -172,9 +173,27 @@ let hooks_def = {
   ports = [{ port = "lifecycle"; mode = "wrap"; priority = 0; tool_name = None }]
 }
 
+/// The `cathedral-terminal` built-in: embedded PTY terminals and the
+/// terminal appearance configuration (HTTP handlers bound in
+/// `Cathedral.Core.Api.Plugins` to `Cathedral.Core.Api.Terminals` and
+/// `Cathedral.Core.Api.TerminalConfig`; the `/ws/terminals/<id>` stream is
+/// gated in `Cathedral.Core.HttpTransport` and in the Go PTY layer).
+/// Disabling it closes every running PTY and refuses new terminals.
+terminal_def : BuiltinPluginDef
+let terminal_def = {
+  ...builtin_def "cathedral-terminal"
+  name = "Terminal"
+  version = "1.0.0"
+  description = "Embedded PTY terminals and terminal appearance configuration"
+  capabilities = ["shell"]
+  requires = []
+  has_core = true
+  ports = []
+}
+
 /// Built-in plugin manifests, in registration order.
 builtin_plugins : List BuiltinPluginDef
-let builtin_plugins = [prompts_def, skills_def, core_tools_def, btw_def, hooks_def]
+let builtin_plugins = [prompts_def, skills_def, core_tools_def, btw_def, hooks_def, terminal_def]
 
 /// In-process RPC handlers keyed by transport key (`BuiltinTransport key`).
 rpc_handlers : List RpcHandlerRegistration

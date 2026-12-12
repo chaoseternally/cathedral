@@ -796,13 +796,13 @@ HTTP 200
 jsonpath "$.projects" count == 0
 
 # 22. Terminal profile: empty by default, stored verbatim, generic settings write refused
-GET {{host}}/api/settings/terminal-config
+GET {{host}}/api/plugins/cathedral-terminal/api/config
 HTTP 200
 [Asserts]
 header "Cache-Control" == "no-store"
 jsonpath "$.config" == ""
 
-POST {{host}}/api/settings/terminal-config
+POST {{host}}/api/plugins/cathedral-terminal/api/config
 {
   "config": "  font-size   =   13  "
 }
@@ -810,12 +810,12 @@ HTTP 200
 [Asserts]
 jsonpath "$.config" == "  font-size   =   13  "
 
-GET {{host}}/api/settings/terminal-config
+GET {{host}}/api/plugins/cathedral-terminal/api/config
 HTTP 200
 [Asserts]
 jsonpath "$.config" == "  font-size   =   13  "
 
-POST {{host}}/api/settings/terminal-config
+POST {{host}}/api/plugins/cathedral-terminal/api/config
 {
   "config": 42
 }

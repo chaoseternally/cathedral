@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef } from 
 import { useWorkspace } from './context';
 import { activeTabOf, type LayoutNode, type TabItem } from './layout';
 import { CatIcon, type CatIconName } from './ui';
+import { terminalPluginEnabled } from './plugins/builtins/terminalPlugin';
 import PaneView from './panes/PaneView.vue';
 
 const props = defineProps<{ node: LayoutNode }>();
@@ -265,7 +266,7 @@ onBeforeUnmount(() => {
         <button type="button" class="tab-strip-btn" title="Новый чат" aria-label="Новый чат" @click="createNewChat">
           <CatIcon name="plus" :size="13" />
         </button>
-        <button type="button" class="tab-strip-btn" title="Новый терминал" aria-label="Новый терминал" @click="openTermTab">
+        <button v-if="terminalPluginEnabled" type="button" class="tab-strip-btn" title="Новый терминал" aria-label="Новый терминал" @click="openTermTab">
           <CatIcon name="terminal" :size="13" />
         </button>
       </div>
