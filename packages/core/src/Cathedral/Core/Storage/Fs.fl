@@ -414,6 +414,77 @@ read_context_file :
   Result String Contract.FileView
 let read_context_file root rel limit = read_capped_file root rel limit
 
+/// The code viewer's read behind file links in the chat: unlike the confined
+/// workspace reads above, an explicit absolute path (after `~/` expansion)
+/// or a `../` relative path may name a file outside the project root — the
+/// user clicked the link in their own UI. Relative paths resolve against
+/// the root lexically and symlink escapes are followed like any typed
+/// path; everything else (the cap, the regular-file rule, the `not_found:`
+/// texts) matches `read_capped_file`. The view path keeps the form the
+/// caller asked for (cleaned), so in-project tabs stay root-relative.
+read_viewable_file :
+  String ->
+  String ->{Host.Environment, FileSystem.FileSystem, Async, Path.Path}
+  Result String Contract.FileView
+let read_viewable_file root rel =
+  let trimmed = String.trim rel
+  if trimmed == "" then
+    Err "path is required"
+  else
+    let expanded = Paths.resolve_home_path trimmed
+    if Path.is_absolute expanded then
+      read_resolved_file expanded expanded project_file_limit
+    else
+      read_resolved_file expanded (Paths.clean (Path.join [root, expanded])) project_file_limit
+
+/// The shortest candidate wins; equal lengths break lexicographically so
+/// the pick is deterministic.
+better_match : String -> String -> Bool
+let better_match candidate incumbent =
+  let candidate_length = String.length candidate
+  let incumbent_length = String.length incumbent
+  if candidate_length != incumbent_length then
+    candidate_length < incumbent_length
+  else
+    candidate < incumbent
+
+pick_best : List String -> Option String
+let pick_best candidates =
+  List.fold_left
+    (fun acc file ->
+      match acc with
+      | None -> Some file
+      | Some best -> if better_match file best then Some file else Some best
+    )
+    None
+    candidates
+
+/// The last `/`-separated segment, pure (the std `Path.basename` carries
+/// the `Path` effect, which a `List.filter` closure may not use).
+base_name : String -> String
+let base_name path = Option.with_default path (List.last (String.split "/" path))
+
+strip_dot_slash : String -> String
+let rec strip_dot_slash path =
+  if String.starts_with "./" path then
+    strip_dot_slash (String.slice 2 (String.length path) path)
+  else
+    path
+
+/// The workspace file a loose citation names: an exact hit, else the best
+/// path ending in `/<rel>`, else the best path carrying the same basename.
+/// Agents cite bare names (`SessionTurn.fl`) and partial suffixes
+/// (`Storage/Fs.fl`) that do not resolve from the project root.
+pick_workspace_match : List String -> String -> Option String
+let pick_workspace_match files rel =
+  let target = strip_dot_slash (String.trim rel)
+  let target_name = base_name target
+  let suffix_matches = List.filter (_1 == target || String.ends_with "/\{target}" _1) files
+  let named_matches = List.filter (base_name _1 == target_name) files
+  match pick_best suffix_matches with
+  | Some found -> Some found
+  | None -> pick_best named_matches
+
 /// One client-supplied asset strictly inside a plugin directory: the lexical
 /// escape checks first, then the symlink-resolved target must still be
 /// inside, and the asset itself may not be a directory.

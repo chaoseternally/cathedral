@@ -24,17 +24,52 @@ function sanitizeLang(lang: string): string {
   return lang.replace(/[^\w+#.-]/g, '').slice(0, 32);
 }
 
-const FILE_CITATION_RE =
-  /^((?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8}|[A-Za-z0-9_.-]+\.(?:ts|tsx|vue|go|fl|rs|py|js|mjs|cjs|json|css|scss|html|md|yaml|yml|toml|sql|sh))(?::(\d+)(?:-\d+)?|#L(\d+)(?:-L?\d+)?)?$/;
+const FILE_SEGMENT = '[A-Za-z0-9_.-]+';
+// Path citations in code spans: a path with a directory part (relative to
+// the project root, absolute, or `~/`-home-relative — `..` segments ride
+// along in the segment class) and a short extension, or a bare file name
+// with a well-known extension. Both may carry a `:line[-line]` or `#Lline`
+// suffix.
+const FILE_CITATION_RE = new RegExp(
+  '^(' +
+    '(?:~/(?:' + FILE_SEGMENT + '/)*|/(?:' + FILE_SEGMENT + '/)*|(?:' + FILE_SEGMENT + '/)+)' +
+    FILE_SEGMENT + '\\.[A-Za-z0-9]{1,8}' +
+    '|' + FILE_SEGMENT + '\\.(?:ts|tsx|vue|go|fl|rs|py|js|mjs|cjs|json|css|scss|html|md|yaml|yml|toml|sql|sh|txt|log)' +
+    ')(?::(\\d+)(?:-\\d+)?|#L(\\d+)(?:-L?\\d+)?)?$',
+);
 
 export function parseFileCitation(inner: string): { path: string; line?: number } | null {
-  if (!inner || inner.length > 240 || inner.includes('..') || inner.startsWith('-')) return null;
+  if (!inner || inner.length > 512 || inner.startsWith('-')) return null;
   const match = FILE_CITATION_RE.exec(inner);
   if (!match) return null;
   const path = match[1];
   const lineRaw = match[2] || match[3];
   const line = lineRaw ? Number.parseInt(lineRaw, 10) : undefined;
   return { path, line: line && Number.isFinite(line) && line > 0 ? line : undefined };
+}
+
+/**
+ * Resolves a citation path to the canonical workspace-relative path when
+ * it names a project file: an absolute path under the project root is
+ * relativized, then an exact hit wins, else the shortest workspace path
+ * ending in `/<path>`, else the shortest path with the same basename
+ * (ties lexicographic). Absolute, `~/` and `../` paths outside the project
+ * pass through untouched for the viewer read; unmatched paths are returned
+ * as written so the backend error names what the agent cited.
+ */
+export function resolveFileCitationPath(path: string, files: readonly string[], rootPath = ''): string {
+  let target = path.trim().replace(/^(\.\/)+/, '');
+  if (!target) return path;
+  const root = rootPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (root && target.startsWith(root + '/')) target = target.slice(root.length + 1);
+  if (target.startsWith('/') || target.startsWith('~/') || target.startsWith('../') || target === '..') {
+    return target;
+  }
+  if (files.includes(target)) return target;
+  const suffix = files.filter((file) => file.endsWith('/' + target));
+  const named = suffix.length ? suffix : files.filter((file) => file.split('/').pop() === target.split('/').pop());
+  if (!named.length) return target;
+  return [...named].sort((a, b) => a.length - b.length || a.localeCompare(b))[0];
 }
 
 /** Parses a `data-file-line` attribute value into a 1-based line number. */
@@ -76,7 +111,7 @@ function renderInline(raw: string): string {
       const cite = parseFileCitation(inner);
       if (cite) {
         const lineAttr = cite.line ? ` data-file-line="${cite.line}"` : '';
-        return `<code class="md-file-ref" data-file-path="${cite.path}"${lineAttr} role="button" tabindex="0" title="Открыть ${cite.path}">${inner}</code>`;
+        return `<code class="md-file-ref" data-file-path="${escapeHtml(cite.path)}"${lineAttr} role="button" tabindex="0" title="Открыть ${escapeHtml(cite.path)}">${inner}</code>`;
       }
       return `<code>${inner}</code>`;
     }

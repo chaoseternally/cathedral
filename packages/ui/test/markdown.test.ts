@@ -4,7 +4,8 @@ import test from 'node:test';
 
 // markdown.ts imports the bundler-style extensionless './highlight'.
 register('./ts-extension-hooks.mjs', import.meta.url);
-const { parseFileLineAttr, renderMarkdown } = await import('../src/markdown.ts');
+const { parseFileCitation, parseFileLineAttr, renderMarkdown, resolveFileCitationPath } =
+  await import('../src/markdown.ts');
 const { normalizeHighlightLanguage } = await import('../src/highlight.ts');
 
 test('loose ordered list stays one list (blank lines between items)', () => {
@@ -112,6 +113,62 @@ test('escaped backticks render literally without opening a code span', () => {
 test('file citation code spans carry data-file-line', () => {
   const html = renderMarkdown('see `src/a.ts:12` here');
   assert.match(html, /class="md-file-ref" data-file-path="src\/a\.ts" data-file-line="12"/);
+});
+
+test('file citations accept bare names, absolute, home and parent paths', () => {
+  assert.deepEqual(parseFileCitation('SessionTurn.fl:1192-1193'), { path: 'SessionTurn.fl', line: 1192 });
+  assert.deepEqual(parseFileCitation('/home/chaos/coding/other/src/main.rs:42'), {
+    path: '/home/chaos/coding/other/src/main.rs',
+    line: 42,
+  });
+  assert.deepEqual(parseFileCitation('~/notes/todo.md'), { path: '~/notes/todo.md', line: undefined });
+  assert.deepEqual(parseFileCitation('../shared/util.go:3-9'), { path: '../shared/util.go', line: 3 });
+  assert.deepEqual(parseFileCitation('./local.ts#L7'), { path: './local.ts', line: 7 });
+  assert.deepEqual(parseFileCitation('big.txt'), { path: 'big.txt', line: undefined });
+  const html = renderMarkdown('see `/tmp/scratch/outside.log:5` here');
+  assert.match(html, /class="md-file-ref" data-file-path="\/tmp\/scratch\/outside\.log" data-file-line="5"/);
+});
+
+test('non-file code spans stay plain', () => {
+  assert.equal(parseFileCitation('foo.bar'), null);
+  assert.equal(parseFileCitation('/api/users'), null);
+  assert.equal(parseFileCitation('GET /v1/chat/completions'), null);
+  assert.equal(parseFileCitation('--help'), null);
+  assert.equal(renderMarkdown('a `foo.bar` b'), '<p>a <code>foo.bar</code> b</p>');
+});
+
+test('resolveFileCitationPath canonicalizes loose citations', () => {
+  const files = [
+    'packages/core/src/Cathedral/Core/Api/SessionTurn.fl',
+    'packages/core/src/Cathedral/Core/Storage/Fs.fl',
+    'src/main.go',
+    'src/app/main.go',
+  ];
+  const root = '/home/chaos/coding/cathedral';
+  assert.equal(resolveFileCitationPath('src/main.go', files, root), 'src/main.go');
+  assert.equal(
+    resolveFileCitationPath('SessionTurn.fl', files, root),
+    'packages/core/src/Cathedral/Core/Api/SessionTurn.fl',
+  );
+  assert.equal(
+    resolveFileCitationPath('Storage/Fs.fl', files, root),
+    'packages/core/src/Cathedral/Core/Storage/Fs.fl',
+  );
+  assert.equal(resolveFileCitationPath('./src/main.go', files, root), 'src/main.go');
+  assert.equal(
+    resolveFileCitationPath('/home/chaos/coding/cathedral/packages/core/src/Cathedral/Core/Storage/Fs.fl', files, root),
+    'packages/core/src/Cathedral/Core/Storage/Fs.fl',
+  );
+});
+
+test('resolveFileCitationPath leaves outside and unmatched paths untouched', () => {
+  const files = ['src/main.go', 'src/app/main.go'];
+  assert.equal(resolveFileCitationPath('/tmp/scratch/outside.log', files, '/proj'), '/tmp/scratch/outside.log');
+  assert.equal(resolveFileCitationPath('~/notes/todo.md', files, '/proj'), '~/notes/todo.md');
+  assert.equal(resolveFileCitationPath('../shared/util.go', files, '/proj'), '../shared/util.go');
+  assert.equal(resolveFileCitationPath('missing.ts', files, '/proj'), 'missing.ts');
+  // Ambiguous basename: shortest path wins.
+  assert.equal(resolveFileCitationPath('main.go', files, '/proj'), 'src/main.go');
 });
 
 test('parseFileLineAttr parses positive lines only', () => {

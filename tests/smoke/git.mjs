@@ -86,8 +86,25 @@ try {
   expect(bigFile.status === 200 && bigFile.body.truncated === true, 'large file truncated', bigFile.body);
   expect(bigFile.body.content.length <= 1024 * 1024, 'large file content bounded', bigFile.body.content.length);
 
+  // The viewer read behind chat file links may leave the project on an
+  // explicit path: an absolute or `../` sibling opens normally, while a
+  // missing target is a plain 404 naming the resolved path.
+  fs.writeFileSync(path.join(base, 'outside.txt'), 'OUTSIDE\n');
+  const siblingAbs = await j(
+    '/api/projects/' + projectId + '/file?path=' + encodeURIComponent(path.join(base, 'outside.txt')),
+  );
+  expect(siblingAbs.status === 200 && siblingAbs.body.content === 'OUTSIDE\n', 'absolute outside file read', siblingAbs);
+  const siblingRel = await j('/api/projects/' + projectId + '/file?path=' + encodeURIComponent('../outside.txt'));
+  expect(siblingRel.status === 200 && siblingRel.body.content === 'OUTSIDE\n', 'parent-relative outside file read', siblingRel);
   const escape = await j('/api/projects/' + projectId + '/file?path=' + encodeURIComponent('../etc/passwd'));
-  expect(escape.status === 400, 'file traversal rejected', escape);
+  expect(escape.status === 404, 'missing parent-relative file is 404', escape);
+  // Loose citations resolve inside the workspace by suffix and basename.
+  const byName = await j('/api/projects/' + projectId + '/file?path=app.ts');
+  expect(
+    byName.status === 200 && byName.body.content === 'export const a = 1;\n' && byName.body.path === 'src/app.ts',
+    'bare-name citation resolves',
+    byName,
+  );
   const escapeStage = await post('/api/projects/' + projectId + '/git/stage', { path: '../x' });
   expect(escapeStage.status === 400, 'stage traversal rejected', escapeStage);
 

@@ -24,6 +24,7 @@ import Cathedral.Core.Http as Http
 import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Fs as Fs
+import Cathedral.Core.Workspace as Workspace
 import Cathedral.Core.Storage.Projects as ProjectStore
 
 type alias StatusBody = {
@@ -96,19 +97,61 @@ let file_error message =
   | Http.NotFound text -> Http.error_response 404 text
   | _ -> Http.error_response 400 message
 
+/// The workspace file a loose relative citation names, when the direct
+/// read missed: the same walk the composer file list uses, picked with
+/// `Fs.pick_workspace_match`. Absolute, home-relative and escaping paths
+/// are explicit already and never fall back to a search.
+loose_file :
+  String -> String ->{Host.Process, FileSystem.FileSystem, Async, Path.Path} Option String
+let loose_file root raw =
+  let target = Paths.clean (String.trim raw)
+  if Path.is_absolute target
+    || target == ".."
+    || target == "~"
+    || String.starts_with "../" target
+    || String.starts_with "~/" target then
+    None
+  else
+    match Git.walk_files root Workspace.ignore_dirs 5000 with
+    | Ok files -> Fs.pick_workspace_match files target
+    | Err _ -> None
+
+file_at_root :
+  String ->
+  String ->{Host.Process, Host.Environment, FileSystem.FileSystem, Async, Path.Path}
+  Option Contract.HttpResponse
+let file_at_root root raw =
+  match Fs.read_viewable_file root raw with
+  | Ok view -> Http.json_response 200 Contract.FileView.schema view
+  | Err message ->
+    match Http.classify_error message with
+    | Http.NotFound _ ->
+      match loose_file root raw with
+      | Some rel ->
+        (
+          match Fs.read_viewable_file root rel with
+          | Ok view -> Http.json_response 200 Contract.FileView.schema view
+          | Err _ -> file_error message
+        )
+      | None -> file_error message
+    | _ -> file_error message
+
 handle_file :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{Db.Db, Host.Process, Host.Environment, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let handle_file daemon request id =
+let handle_file _daemon request id =
   match request.method with
   | "GET" ->
-    root_of daemon id (fun root ->
-      match Fs.read_project_file root (Http.query_param "path" request) with
-      | Err message -> file_error message
-      | Ok view -> Http.json_response 200 Contract.FileView.schema view
-    )
+    match ProjectStore.get id with
+    | Err _ -> Http.error_response 404 "project not found"
+    | Ok None -> Http.error_response 404 "project not found"
+    | Ok (Some project) ->
+      if project.exists then
+        file_at_root project.root_path (Http.query_param "path" request)
+      else
+        Http.error_response 404 "project folder is unavailable: \{project.root_path}"
   | _ -> Http.method_not_allowed
 
 empty_status : String -> Option Contract.HttpResponse

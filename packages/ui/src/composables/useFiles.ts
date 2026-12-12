@@ -1,7 +1,9 @@
 import { computed, ref, shallowRef } from 'vue';
 import { api } from '../api';
+import { loadWorkspaceFiles } from '../composerResources';
 import { errorMessage } from '../lib/errors';
 import { codeTabItem, type TabItem } from '../layout';
+import { resolveFileCitationPath } from '../markdown';
 import { loadTreeIcons, treeIconUrl, type PreparedManifest } from '../treeIcons';
 import type { DiffComment, DiffFile, FileView, TreeNode } from '../types';
 
@@ -14,6 +16,7 @@ export interface FilesDeps {
   openProjectPicker(): void;
   openTab(tab: TabItem): void;
   activeProjectId(): string;
+  activeProjectRoot(): string;
   sendMessage(sessionId: string, text: string): Promise<boolean>;
 }
 
@@ -260,11 +263,32 @@ export function useFiles(deps: FilesDeps) {
     }
   }
 
+  /**
+   * The canonical path a file link opens: loose citations (bare names,
+   * partial suffixes, absolute paths under the project root) resolve
+   * against the cached workspace file list so the tab identity matches
+   * tree/palette opens and the changed-file refresh; paths outside the
+   * project pass through to the viewer read.
+   */
+  async function resolveTabPath(projectId: string, path: string): Promise<string> {
+    const root = deps.activeProjectRoot();
+    const outside = path.startsWith('/') || path.startsWith('~/') || path.startsWith('../') || path === '..';
+    if (outside && !root) return path;
+    if (outside) return resolveFileCitationPath(path, [], root);
+    try {
+      const files = await loadWorkspaceFiles(projectId);
+      return resolveFileCitationPath(path, files, root);
+    } catch {
+      return resolveFileCitationPath(path, [], root);
+    }
+  }
+
   async function openCodeTab(path: string, line?: number) {
     const projectId = requireProject('смотреть файлы');
     if (!projectId) return;
-    deps.openTab(codeTabItem(path, line));
-    await fetchCode(projectId, path);
+    const resolved = await resolveTabPath(projectId, path);
+    deps.openTab(codeTabItem(resolved, line));
+    await fetchCode(projectId, resolved);
   }
 
   async function loadDiff(projectId: string, scope: string, path: string, opts: { silent?: boolean } = {}) {

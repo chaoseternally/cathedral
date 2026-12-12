@@ -53,6 +53,7 @@ export function createWorkspace() {
     openProjectPicker: () => projects.openProjectPicker(),
     openTab: layout.openTab,
     activeProjectId: () => currentProjectId(),
+    activeProjectRoot: () => currentProjectRoot(),
     sendMessage: sessions.sendMessage,
   });
 
