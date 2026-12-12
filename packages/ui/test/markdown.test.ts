@@ -117,8 +117,8 @@ test('file citation code spans carry data-file-line', () => {
 
 test('file citations accept bare names, absolute, home and parent paths', () => {
   assert.deepEqual(parseFileCitation('SessionTurn.fl:1192-1193'), { path: 'SessionTurn.fl', line: 1192 });
-  assert.deepEqual(parseFileCitation('/home/chaos/coding/other/src/main.rs:42'), {
-    path: '/home/chaos/coding/other/src/main.rs',
+  assert.deepEqual(parseFileCitation('/home/user/other/src/main.rs:42'), {
+    path: '/home/user/other/src/main.rs',
     line: 42,
   });
   assert.deepEqual(parseFileCitation('~/notes/todo.md'), { path: '~/notes/todo.md', line: undefined });
@@ -144,7 +144,7 @@ test('resolveFileCitationPath canonicalizes loose citations', () => {
     'src/main.go',
     'src/app/main.go',
   ];
-  const root = '/home/chaos/coding/cathedral';
+  const root = '/home/user/cathedral';
   assert.equal(resolveFileCitationPath('src/main.go', files, root), 'src/main.go');
   assert.equal(
     resolveFileCitationPath('SessionTurn.fl', files, root),
@@ -156,7 +156,7 @@ test('resolveFileCitationPath canonicalizes loose citations', () => {
   );
   assert.equal(resolveFileCitationPath('./src/main.go', files, root), 'src/main.go');
   assert.equal(
-    resolveFileCitationPath('/home/chaos/coding/cathedral/packages/core/src/Cathedral/Core/Storage/Fs.fl', files, root),
+    resolveFileCitationPath('/home/user/cathedral/packages/core/src/Cathedral/Core/Storage/Fs.fl', files, root),
     'packages/core/src/Cathedral/Core/Storage/Fs.fl',
   );
 });

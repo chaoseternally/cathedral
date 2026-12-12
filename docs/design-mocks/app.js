@@ -85,7 +85,7 @@
       code: [
         '{',
         '  description = "Cathedral — lightweight AI agent harness";',
-        '  inputs.flick.url = "git+file:///home/chaos/gits/flick-lang";',
+        '  inputs.flick.url = "github:example/flick-lang";',
         '  inputs.nixpkgs.follows = "flick/nixpkgs";',
         '}',
       ],
