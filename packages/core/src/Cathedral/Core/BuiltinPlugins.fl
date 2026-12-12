@@ -16,6 +16,7 @@ import FileSystem
 import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.HooksPlugin as HooksPlugin
 import Cathedral.Core.SkillsPlugin as SkillsPlugin
 import Cathedral.Core.Storage.Db as Db
 
@@ -119,17 +120,38 @@ let skills_def = {
   ]
 }
 
+/// The `cathedral-hooks` built-in: user-configured shell/script lifecycle
+/// hooks and the execution journal, on the `lifecycle` wrap port at the
+/// built-in priority 0. Disabling it removes both the HTTP routes and the
+/// hook execution (the plugin leaves the lifecycle wrap chain).
+hooks_def : BuiltinPluginDef
+let hooks_def = {
+  ...builtin_def "cathedral-hooks"
+  name = "Lifecycle Hooks"
+  version = "1.0.0"
+  description = "User-configured shell/script lifecycle hooks and execution journal"
+  capabilities = ["shell"]
+  has_core = true
+  ports = [{ port = "lifecycle"; mode = "wrap"; priority = 0; tool_name = None }]
+}
+
 /// Built-in plugin manifests, in registration order.
 builtin_plugins : List BuiltinPluginDef
-let builtin_plugins = [prompts_def, skills_def]
+let builtin_plugins = [prompts_def, skills_def, hooks_def]
 
 /// In-process RPC handlers keyed by transport key (`BuiltinTransport key`).
 rpc_handlers : List RpcHandlerRegistration
-let rpc_handlers = [{ key = "cathedral-skills"; handler = SkillsPlugin.rpc_handler }]
+let rpc_handlers = [
+  { key = "cathedral-skills"; handler = SkillsPlugin.rpc_handler },
+  { key = "cathedral-hooks"; handler = HooksPlugin.rpc_handler },
+]
 
 /// In-process HTTP handlers keyed by plugin id.
 http_handlers : List HttpHandlerRegistration
-let http_handlers = [{ key = "cathedral-skills"; handler = SkillsPlugin.http_handler }]
+let http_handlers = [
+  { key = "cathedral-skills"; handler = SkillsPlugin.http_handler },
+  { key = "cathedral-hooks"; handler = HooksPlugin.http_handler },
+]
 
 /// Appends a manifest unless its id is already registered (first wins,
 /// mirroring discovery precedence).

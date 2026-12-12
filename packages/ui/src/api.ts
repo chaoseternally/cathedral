@@ -490,8 +490,10 @@ export const api = {
       body: JSON.stringify({ allow }),
     }),
 
+  // Hooks live behind the `cathedral-hooks` built-in plugin (mounted at
+  // `/api/plugins/cathedral-hooks/api/hooks...`); a disabled plugin 404s.
   listHooks: (project = '') =>
-    jsonFetch<{ hooks: HookRule[] }>(`/api/hooks${projectQuery(project)}`),
+    jsonFetch<{ hooks: HookRule[] }>(`/api/plugins/cathedral-hooks/api/hooks${projectQuery(project)}`),
   saveHook: (hook: {
     id?: string;
     name: string;
@@ -502,11 +504,19 @@ export const api = {
     fail_policy: string;
     enabled?: boolean;
     priority: number;
-  }) => jsonFetch<HookRule>('/api/hooks', { method: 'POST', body: JSON.stringify(hook) }),
+  }) =>
+    jsonFetch<HookRule>('/api/plugins/cathedral-hooks/api/hooks', {
+      method: 'POST',
+      body: JSON.stringify(hook),
+    }),
   deleteHook: (id: string) =>
-    jsonFetch<{ deleted: string }>(`/api/hooks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    jsonFetch<{ deleted: string }>(`/api/plugins/cathedral-hooks/api/hooks/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
   listHookLogs: (limit = 50) =>
-    jsonFetch<{ logs: HookExecutionLog[] }>(`/api/hooks/logs?limit=${limit}`),
+    jsonFetch<{ logs: HookExecutionLog[] }>(
+      `/api/plugins/cathedral-hooks/api/hooks/logs?limit=${limit}`,
+    ),
 
   // Skills live behind the `cathedral-skills` built-in plugin; a disabled
   // plugin answers 404 and the list degrades to no skills (the composer

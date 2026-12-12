@@ -50,6 +50,7 @@ function errorText(error: unknown): string {
 export const builtinUiModules: Record<string, () => Promise<PluginModule>> = {
   'cathedral-prompts': () => import('./builtins/promptsPlugin'),
   'cathedral-skills': () => import('./builtins/skillsPlugin'),
+  'cathedral-hooks': () => import('./builtins/hooksPlugin'),
 };
 
 export interface PluginLoaderOptions {

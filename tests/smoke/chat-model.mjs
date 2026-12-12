@@ -180,7 +180,7 @@ async function verifyManagedOverflow(binPath) {
     // A hook may veto manual compaction. When the context is already over the
     // hard limit, that veto must refuse the request instead of sending the
     // oversized prompt to the provider.
-    const blockCompact = await lpost('/api/hooks', {
+    const blockCompact = await lpost('/api/plugins/cathedral-hooks/api/hooks', {
       name: 'block-manual-compact',
       event: 'session_before_compact',
       command: ['sh', '-c', 'echo compact-vetoed >&2; exit 2'],

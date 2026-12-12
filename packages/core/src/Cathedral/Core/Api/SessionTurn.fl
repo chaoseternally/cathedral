@@ -322,7 +322,7 @@ type CompactDecision = CompactBlocked | CompactAllowed String
 
 compact_hook :
   PrepInput ->
-  Bool ->{Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
+  Bool ->{Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async, Host.Environment}
   CompactDecision
 let compact_hook input auto =
   let payload : Hooks.CompactPayload = {
@@ -546,7 +546,7 @@ emit_turn_end :
   TurnEnv ->
   String ->
   Bool ->
-  AgentRun.Acc ->{Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
+  AgentRun.Acc ->{Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async, Host.Environment}
   Unit
 let emit_turn_end env content cancelled acc =
   let _ =
@@ -621,7 +621,7 @@ finish_turn :
   TurnEnv ->
   String ->
   Ffi.MessageData ->
-  AgentRun.TurnRun ->{Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
+  AgentRun.TurnRun ->{Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async, Host.Environment}
   Option Contract.HttpResponse
 let finish_turn env assistant_id user run =
   let steered = Ffi.turn_steered env.daemon assistant_id

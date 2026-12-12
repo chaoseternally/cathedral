@@ -1,0 +1,217 @@
+module PluginLifecycleTest
+
+import Host
+import FileSystem
+import Path
+import Cathedral.Contract as Contract
+import Cathedral.Core.BuiltinPlugins as BuiltinPlugins
+import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.HooksPlugin as HooksPlugin
+import Cathedral.Core.Plugins as Plugins
+import Cathedral.Core.PluginLifecycle as PluginLifecycle
+import Cathedral.Core.PluginPorts as PluginPorts
+import Cathedral.Core.Storage.Db as Db
+import Test exposing (expect, to)
+
+empty_db :
+  {
+    query : String -> List Db.SqlParam ->{} Result String Db.Rows
+    exec : String -> List Db.SqlParam ->{} Result String Int
+    exec_batch : List Db.Statement ->{} Result String Int
+  }
+let empty_db = {
+  query = fun _ _ -> Ok ({ columns = []; rows = [] })
+  exec = fun _ _ -> Ok 0
+  exec_batch = fun _ -> Ok 0
+}
+
+fx_layers : Layer none none {Db.Db, Path.Path, FileSystem.FileSystem}
+let fx_layers = Layer.merge (Layer.merge (Layer.succeed Db.Db empty_db) Path.layer) FileSystem.node
+
+request : PluginLifecycle.LifecycleRequest
+let request = {
+  event = "tool/before"
+  hook_event = "tool_call"
+  tool = "write"
+  session_id = "ses"
+  payload = "{\"output\":\"start\"}"
+}
+
+run_with :
+  (String ->
+    PluginLifecycle.LifecycleRequest ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+    Result String String) ->
+  List String ->{Host.Environment, Async}
+  Hooks.ChainResult
+let run_with probe wraps =
+  let layer = Layer.succeed PluginLifecycle.LifecycleProbe { call = probe }
+  provide fx_layers { provide layer { PluginLifecycle.evaluate request wraps } }
+
+suite "Cathedral.Core.PluginLifecycle" {
+  test "legacy and lifecycle event names map both ways" {
+    expect (PluginLifecycle.lifecycle_name_for "tool_call") |> to.equal "tool/before"
+    expect (PluginLifecycle.lifecycle_name_for "tool_result") |> to.equal "tool/after"
+    expect (PluginLifecycle.lifecycle_name_for "before_agent_start") |> to.equal "turn/before"
+    expect (PluginLifecycle.lifecycle_name_for "turn_end") |> to.equal "turn/after"
+    expect (PluginLifecycle.lifecycle_name_for "session_before_compact")
+    |> to.equal "session/before_compact"
+    expect (PluginLifecycle.lifecycle_name_for "context") |> to.equal "turn/before"
+    expect (PluginLifecycle.hook_event_for "tool/before") |> to.equal "tool_call"
+    expect (PluginLifecycle.hook_event_for "turn/after") |> to.equal "turn_end"
+    expect (PluginLifecycle.hook_event_for "session/created") |> to.equal ""
+    expect (Hooks.lifecycle_name_for "tool_call") |> to.equal "tool/before"
+  }
+
+  test "parse_result reads blocked, action and payload verdicts" {
+    let blocked = PluginLifecycle.parse_result "{\"blocked\":true,\"reason\":\"nope\"}"
+    expect (blocked |> Result.map .blocked |> Result.with_default false) |> to.equal true
+    expect (blocked |> Result.map .reason |> Result.with_default None) |> to.equal (Some "nope")
+    let legacy = PluginLifecycle.parse_result "{\"action\":\"block\",\"reason\":\"legacy\"}"
+    expect (legacy |> Result.map .blocked |> Result.with_default false) |> to.equal true
+    let patched =
+      PluginLifecycle.parse_result
+        "{\"blocked\":false,\"payload\":\"{\\\"output\\\":\\\"x\\\"}\",\"patched\":[\"output\"]}"
+    expect (patched |> Result.map .payload |> Result.with_default None)
+    |> to.equal (Some "{\"output\":\"x\"}")
+    expect (patched |> Result.map .patched |> Result.with_default []) |> to.equal ["output"]
+    expect (PluginLifecycle.parse_result "not json" |> Result.is_err) |> to.equal true
+    expect (PluginLifecycle.parse_result "[1]" |> Result.is_err) |> to.equal true
+  }
+
+  test "tool/before block verdict stops the chain with its reason" {
+    let probe = fun plugin_id _ ->
+      if plugin_id == "hooks" then
+        Ok "{\"blocked\":true,\"reason\":\"blocked by hook block-env\"}"
+      else
+        Ok "{\"blocked\":true,\"reason\":\"must not run\"}"
+    let result = run_with probe ["hooks", "later"]
+    expect result.decision.action |> to.equal Contract.Block
+    expect result.decision.reason |> to.equal (Some "blocked by hook block-env")
+  }
+
+  test "errors fail open per plugin and keep a warning reason" {
+    let probe = fun plugin_id _ -> if plugin_id == "broken" then Err "timeout" else Ok "{}"
+    let result = run_with probe ["broken", "fine"]
+    expect result.decision.action |> to.equal Contract.Continue
+    expect (result.decision.reason |> Option.with_default "")
+    |> to.equal "lifecycle plugin broken failed: timeout"
+    expect result.payload |> to.equal request.payload
+    let garbled = fun _ _ -> Ok "garbled"
+    let garbled_result = run_with garbled ["broken"]
+    expect garbled_result.decision.action |> to.equal Contract.Continue
+    expect (String.contains "failed" (Option.with_default "" garbled_result.decision.reason))
+    |> to.equal true
+  }
+
+  test "wraps thread the payload in order and track patched keys" {
+    let probe = fun plugin_id _ ->
+      if plugin_id == "first" then
+        Ok "{\"patch\":{\"output\":\"first\"}}"
+      else
+        Ok "{\"patch\":{\"output\":\"second\"}}"
+    let result = run_with probe ["first", "second"]
+    expect (Hooks.payload_text "output" result.payload) |> to.equal "second"
+    expect (Hooks.patched_key "output" result) |> to.equal true
+    expect result.decision.action |> to.equal Contract.Mutate
+    let reversed = run_with probe ["second", "first"]
+    expect (Hooks.payload_text "output" reversed.payload) |> to.equal "first"
+  }
+
+  test "an empty chain is a no-op continue" {
+    let probe = fun _ _ -> Err "never called"
+    let result = run_with probe []
+    expect result.decision.action |> to.equal Contract.Continue
+    expect result.payload |> to.equal request.payload
+    expect result.patched |> to.equal []
+  }
+
+  test "cathedral-hooks manifest, lifecycle chain and disabled skipping" {
+    let def = BuiltinPlugins.hooks_def
+    expect def.id |> to.equal "cathedral-hooks"
+    expect def.name |> to.equal "Lifecycle Hooks"
+    expect def.version |> to.equal "1.0.0"
+    expect def.description
+    |> to.equal "User-configured shell/script lifecycle hooks and execution journal"
+    expect def.capabilities |> to.equal ["shell"]
+    expect def.has_core |> to.equal true
+    expect (List.map ("\{_1.port}:\{_1.mode}:\{_1.priority}") def.ports)
+    |> to.equal ["lifecycle:wrap:0"]
+    expect (BuiltinPlugins.lookup_def "cathedral-hooks" |> Option.map .id |> Option.with_default "")
+    |> to.equal "cathedral-hooks"
+    let enabled_records = Plugins.builtin_records_with [] "" [def] |> Plugins.resolve_records
+    expect (List.map .info.id (PluginPorts.resolve_wrap_chain "lifecycle" enabled_records))
+    |> to.equal ["cathedral-hooks"]
+    let disabled_records =
+      Plugins.builtin_records_with [{ plugin_id = "cathedral-hooks"; enabled = false }] "" [def]
+      |> Plugins.resolve_records
+    expect (PluginPorts.resolve_wrap_chain "lifecycle" disabled_records) |> to.equal []
+  }
+
+  test "lifecycle wraps resolve in priority order around the builtin" {
+    let external : Plugins.PluginRecord = {
+      info = {
+        id = "my-lifecycle"
+        name = "my-lifecycle"
+        version = "1"
+        description = ""
+        api_version = 1
+        source = "project"
+        enabled = true
+        default_enabled = false
+        requires = []
+        dependents = []
+        capabilities = ["shell"]
+        entry_url = None
+        style_urls = []
+        theme_urls = []
+        shell_override = false
+        prompts_dir = None
+        error_text = None
+        has_core = true
+        core_status = "stopped"
+        core_ports = [
+          { port = "lifecycle"; mode = "wrap"; priority = 5; tool_name = None },
+        ]
+      }
+      root = "my-lifecycle"
+      core =
+        Some {
+          transport = Plugins.StdioJsonRpc { command = ["my-lifecycle"] }
+          timeout_ms = 15000
+          ports = [
+            { port = "lifecycle"; mode = "wrap"; priority = 5; tool_name = None },
+          ]
+        }
+    }
+    let records =
+      List.append (Plugins.builtin_records_with [] "" [BuiltinPlugins.hooks_def]) [external]
+      |> Plugins.resolve_records
+    expect (List.map .info.id (PluginPorts.resolve_wrap_chain "lifecycle" records))
+    |> to.equal ["my-lifecycle", "cathedral-hooks"]
+  }
+
+  test "the hooks handler result carries the block verdict and payload" {
+    let blocked : Hooks.ChainResult = {
+      decision = Hooks.block_decision "no env"
+      payload = "{\"tool\":\"write\"}"
+      runs = []
+      patched = []
+    }
+    let raw = HooksPlugin.lifecycle_result_json blocked
+    expect (String.contains "\"blocked\":true" raw) |> to.equal true
+    expect (String.contains "no env" raw) |> to.equal true
+    let parsed = PluginLifecycle.parse_result raw
+    expect (parsed |> Result.map .blocked |> Result.with_default false) |> to.equal true
+    expect (parsed |> Result.map .payload |> Result.with_default None)
+    |> to.equal (Some "{\"tool\":\"write\"}")
+    let continued : Hooks.ChainResult = {
+      decision = Hooks.continue_decision
+      payload = "{}"
+      runs = []
+      patched = ["output"]
+    }
+    let raw_continued = HooksPlugin.lifecycle_result_json continued
+    expect (String.contains "\"blocked\":false" raw_continued) |> to.equal true
+    expect (String.contains "\"output\"" raw_continued) |> to.equal true
+  }
+}

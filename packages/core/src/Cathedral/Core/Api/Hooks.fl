@@ -1,15 +1,19 @@
-/// /api/hooks: global CRUD over SQLite plus the read-only project file.
-/// Validation, ids and defaults live in Cathedral.Core.Hooks.
-module Cathedral.Core.Api.Hooks exposing (handle, handle_logs, handle_by_id)
+/// The `cathedral-hooks` built-in HTTP API: global CRUD over SQLite plus
+/// the read-only project file, mounted at
+/// `/api/plugins/cathedral-hooks/api/hooks...` (the legacy `/api/hooks`
+/// routes are gone, so disabling the plugin 404s them). Validation, ids
+/// and defaults live in Cathedral.Core.Hooks.
+module Cathedral.Core.Api.Hooks exposing (handle, handle_builtin, handle_logs, handle_by_id)
 
 import Crypto
 import FileSystem
+import Host
 import Schema
 import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.HookEvaluate as HookEvaluate
 import Cathedral.Core.Hooks as Hooks
-import Cathedral.Core.HooksRuntime as HookRuntime
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Hooks as HookStore
@@ -81,7 +85,7 @@ let handle daemon request =
   | "GET" ->
     let workspace =
       ProjectStore.workspace_root daemon (Http.query_param "project" request)
-      |> Result.with_default (HookRuntime.workspace_root daemon)
+      |> Result.with_default (HookEvaluate.workspace_root daemon)
     Http.json_response 200 HooksBody.schema ({ hooks = list_all daemon workspace })
   | "POST" -> create daemon request
   | _ -> Http.method_not_allowed
@@ -107,6 +111,26 @@ let handle_logs _daemon request =
     | Err message -> Http.error_response 500 message
     | Ok logs -> Http.json_response 200 LogsBody.schema ({ logs = logs })
   | _ -> Http.method_not_allowed
+
+/// The built-in plugin HTTP handler: `path` is the subpath after the
+/// `/api` mount (`/hooks`, `/hooks/logs`, `/hooks/<id>`). Anything else is
+/// `None` (a 404 from the plugin host), matching the former route shapes.
+handle_builtin :
+  Ffi.Daemon ->
+  String ->
+  Contract.HttpRequest ->
+  String ->{Host.Environment, Crypto.Crypto, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_builtin daemon _project_id request path =
+  if path == "/hooks" || path == "/hooks/" || path == "/" || path == "" then
+    handle daemon request
+  else if path == "/hooks/logs" then
+    handle_logs daemon request
+  else if String.starts_with "/hooks/" path then
+    let id = String.slice (String.length "/hooks/") (String.length path) path
+    handle_by_id daemon request id
+  else
+    None
 
 handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
 let handle_by_id _daemon request id =

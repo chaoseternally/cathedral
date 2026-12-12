@@ -1,0 +1,327 @@
+/// The `lifecycle` core port: enabled `lifecycle` wrap plugins run in
+/// priority order for every session/turn/tool event and each receives one
+/// `lifecycle/event` RPC. Errors, timeouts and malformed answers are
+/// isolated per plugin (fail-open with a warning reason) so an observational
+/// subscriber can never break the turn; a plugin may still block a
+/// `tool/before` call with `{ "blocked": true, "reason": "..." }`, which is
+/// how the `cathedral-hooks` built-in preserves the shell-hook block
+/// verdict. The chain threads the (possibly patched) payload through the
+/// plugins and returns the same `Hooks.ChainResult` shape the existing
+/// call sites consume, so wiring this port in place of the direct
+/// `HooksRuntime` call changes nothing else.
+module Cathedral.Core.PluginLifecycle exposing (
+  LifecycleProbe,
+  LifecycleRequest,
+  changed_keys,
+  evaluate,
+  hook_event_for,
+  lifecycle_name_for,
+  notify,
+  parse_result,
+  run_event,
+  run_lifecycle_event,
+)
+
+import Host
+import FileSystem
+import Path
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.Http as Http
+import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.Plugins as Plugins
+import Cathedral.Core.PluginPorts as PluginPorts
+import Cathedral.Core.PluginRuntime as PluginRuntime
+import Cathedral.Core.Storage.Db as Db
+
+/// One `lifecycle/event` exchange. `event` is the lifecycle-port name
+/// (`tool/before`, `turn/after`, ...); `hook_event` is the legacy shell-hook
+/// event (`tool_call`, `turn_end`, ...) for the same moment, empty for pure
+/// lifecycle notifications (`session/created`, `session/deleted`).
+/// `payload` is the raw JSON text the legacy chain received.
+type alias LifecycleRequest = {
+  event : String
+  hook_event : String
+  tool : String
+  session_id : String
+  payload : String
+} deriving Schema
+
+/// The result one plugin returned: a block verdict, a replacement payload
+/// (as JSON text) or a patch object, plus the keys it claims to have touched.
+type alias ParsedResult = {
+  blocked : Bool
+  action : String
+  reason : Option String
+  payload : Option String
+  patch_json : Option String
+  patched : List String
+}
+
+/// One plugin RPC exchange. Tests substitute this with `Layer.succeed`.
+service LifecycleProbe =
+  call :
+    String ->
+    LifecycleRequest ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+    Result String String
+
+/// The event-name mapping lives in the leaf `Hooks` module so the
+/// `cathedral-hooks` handler can use it without an import cycle.
+lifecycle_name_for : String -> String
+let lifecycle_name_for = Hooks.lifecycle_name_for
+
+hook_event_for : String -> String
+let hook_event_for = Hooks.hook_event_for
+
+/// The payload text a plugin returned: a JSON string carrying the payload
+/// JSON, or a raw JSON object used directly as the new payload.
+payload_of : List (String, String) -> Option String
+let payload_of fields =
+  match JsonObject.raw_field "payload" fields with
+  | None -> None
+  | Some raw ->
+    if String.starts_with "\"" (String.trim raw) then
+      JsonObject.string_field "payload" fields
+    else
+      Some raw
+
+/// Parses one `lifecycle/event` result. Accepts the lifecycle verdict shape
+/// (`blocked`/`reason`, optional `payload`/`patch`) and the legacy chain
+/// shape (`action: "block"|"mutate"|"continue"`).
+parse_result : String -> Result String ParsedResult
+let parse_result raw =
+  match JsonObject.parse raw with
+  | Err _ -> Err "lifecycle plugin returned invalid json"
+  | Ok fields ->
+    let action = Option.with_default "" (JsonObject.string_field "action" fields)
+    let blocked =
+      Option.with_default false (JsonObject.bool_field "blocked" fields) || action == "block"
+    Ok
+      ({
+        blocked = blocked
+        action = action
+        reason = JsonObject.string_field "reason" fields
+        payload = payload_of fields
+        patch_json = JsonObject.raw_field "patch" fields
+        patched = JsonObject.string_list_field "patched" fields
+      })
+
+/// Top-level payload keys that were added or whose raw value changed.
+changed_keys : String -> String -> List String
+let changed_keys before after =
+  let before_fields = JsonObject.fields before
+  List.filter_map
+    (fun (key, value) ->
+      match JsonObject.raw_field key before_fields with
+      | Some old when old == value -> None
+      | _ -> Some key
+    )
+    (JsonObject.fields after)
+
+type alias ChainState = {
+  request : LifecycleRequest
+  payload : String
+  patched : List String
+  decision : Contract.HookDecision
+}
+
+warning_decision : ChainState -> String -> Contract.HookDecision
+let warning_decision state message =
+  match state.decision.reason with
+  | Some _ -> state.decision
+  | None -> { action = state.decision.action; reason = Some message; patch_json = None }
+
+with_warning : ChainState -> String -> ChainState
+let with_warning = ({ ..._1; decision = warning_decision _1 _2 })
+
+block_reason : String -> Option String -> String
+let block_reason plugin_id reason =
+  match reason with
+  | Some text when String.trim text != "" -> text
+  | _ -> "blocked by lifecycle plugin \{plugin_id}"
+
+reason_or : Option String -> Option String -> Option String
+let reason_or fallback parsed =
+  match parsed with
+  | Some _ -> parsed
+  | None -> fallback
+
+/// Applies one plugin answer to the chain state; a block stops the chain
+/// (the caller checks the action), errors never reach here.
+apply_result : ChainState -> String -> ParsedResult -> ChainState
+let apply_result state plugin_id parsed =
+  let next_payload =
+    match parsed.payload with
+    | Some payload -> payload
+    | None ->
+      match parsed.patch_json with
+      | Some patch -> Hooks.apply_patch state.payload patch
+      | None -> state.payload
+  let patched =
+    List.dedupe
+      (List.append
+        state.patched
+        (List.append parsed.patched (changed_keys state.payload next_payload)))
+  if parsed.blocked then
+    ({
+      payload = next_payload
+      patched = patched
+      decision = Hooks.block_decision (block_reason plugin_id parsed.reason)
+      request = state.request
+    })
+  else if parsed.action == "mutate" || Option.is_some parsed.patch_json then
+    ({
+      payload = next_payload
+      patched = patched
+      decision = {
+        action = Contract.Mutate
+        reason = reason_or state.decision.reason parsed.reason
+        patch_json = parsed.patch_json
+      }
+      request = state.request
+    })
+  else
+    ({
+      payload = next_payload
+      patched = patched
+      decision = {
+        action = Contract.Continue
+        reason = reason_or state.decision.reason parsed.reason
+        patch_json = None
+      }
+      request = state.request
+    })
+
+run_wraps :
+  List String ->
+  ChainState ->{LifecycleProbe, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  ChainState
+let rec run_wraps plugin_ids state =
+  match state.decision.action with
+  | Contract.Block -> state
+  | _ ->
+    match plugin_ids with
+    | [] -> state
+    | [plugin_id, ...rest] ->
+      let request = { ...state.request; payload = state.payload }
+      let next =
+        match LifecycleProbe.call plugin_id request with
+        | Err message -> with_warning state "lifecycle plugin \{plugin_id} failed: \{message}"
+        | Ok raw ->
+          match parse_result raw with
+          | Err message -> with_warning state "lifecycle plugin \{plugin_id} failed: \{message}"
+          | Ok parsed -> apply_result state plugin_id parsed
+      run_wraps rest next
+
+/// Runs the wrap chain for one already-resolved plugin order. Pure with
+/// respect to discovery: the probe is the only effectful seam, so tests
+/// substitute it with `Layer.succeed`.
+evaluate :
+  LifecycleRequest ->
+  List String ->{LifecycleProbe, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Hooks.ChainResult
+let evaluate request plugin_ids =
+  let state =
+    run_wraps plugin_ids {
+      request = request
+      payload = request.payload
+      patched = []
+      decision = Hooks.continue_decision
+    }
+  {
+    decision = state.decision
+    payload = state.payload
+    runs = []
+    patched = state.patched
+  }
+
+request_json : LifecycleRequest -> String
+let request_json = Http.encode_json LifecycleRequest.schema
+
+raw_call_with :
+  Ffi.Daemon ->
+  String ->
+  List Plugins.PluginRecord ->
+  String ->
+  LifecycleRequest ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Result String String
+let raw_call_with daemon project_id records plugin_id request =
+  match List.find (_.info.id == plugin_id) records with
+  | None -> Err "lifecycle plugin not found: \{plugin_id}"
+  | Some record ->
+    PluginRuntime.call daemon project_id record "lifecycle/event" (request_json request)
+
+/// Dispatches one event to the enabled `lifecycle` wraps of an already
+/// discovered record list, in `resolve_wrap_chain` priority order; disabled
+/// plugins are absent from the chain by construction.
+run_with_records :
+  Ffi.Daemon ->
+  String ->
+  List Plugins.PluginRecord ->
+  LifecycleRequest ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Hooks.ChainResult
+let run_with_records daemon project_id records request =
+  let wraps = PluginPorts.resolve_wrap_chain "lifecycle" records |> List.map .info.id
+  let layer =
+    Layer.succeed LifecycleProbe {
+      call = raw_call_with daemon project_id records
+    }
+  provide layer { evaluate request wraps }
+
+/// Production entry for a lifecycle-named event (`session/created`,
+/// `tool/before`, ...): the legacy `hook_event` rides along for the
+/// `cathedral-hooks` chain.
+run_lifecycle_event :
+  Ffi.Daemon ->
+  String ->
+  String ->
+  String ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Hooks.ChainResult
+let run_lifecycle_event daemon event tool session_id payload =
+  let project_id = PluginRuntime.session_project daemon session_id
+  let records = Plugins.discover_records daemon project_id
+  let request = {
+    event = event
+    hook_event = hook_event_for event
+    tool = tool
+    session_id = session_id
+    payload = payload
+  }
+  run_with_records daemon project_id records request
+
+/// Production entry for a legacy shell-hook event (`tool_call`, ...): the
+/// lifecycle name is derived, the legacy name is preserved verbatim.
+run_event :
+  Ffi.Daemon ->
+  String ->
+  String ->
+  String ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Hooks.ChainResult
+let run_event daemon hook_event tool session_id payload =
+  let project_id = PluginRuntime.session_project daemon session_id
+  let records = Plugins.discover_records daemon project_id
+  let request = {
+    event = lifecycle_name_for hook_event
+    hook_event = hook_event
+    tool = tool
+    session_id = session_id
+    payload = payload
+  }
+  run_with_records daemon project_id records request
+
+/// Fire-and-forget lifecycle notification: the chain still runs (so a
+/// subscriber may block `tool/before`-style events), but the verdict is
+/// discarded and every failure stays inside the port.
+notify :
+  Ffi.Daemon ->
+  String ->
+  String ->
+  String ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Unit
+let notify daemon event tool session_id payload =
+  let _ = run_lifecycle_event daemon event tool session_id payload
+  ()

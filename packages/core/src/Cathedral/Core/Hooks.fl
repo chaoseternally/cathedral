@@ -94,6 +94,33 @@ type alias TurnEndPayload = {
   tool_calls_count : Int
 } deriving Schema
 
+/// Legacy shell-hook event -> lifecycle-port event name. `context` rides on
+/// `turn/before` (it runs before the model call, like `before_agent_start`)
+/// while keeping its own legacy name so the chain still selects `context`
+/// rules; unknown events keep their own name.
+lifecycle_name_for : String -> String
+let lifecycle_name_for hook_event =
+  match String.trim hook_event with
+  | "tool_call" -> "tool/before"
+  | "tool_result" -> "tool/after"
+  | "before_agent_start" -> "turn/before"
+  | "context" -> "turn/before"
+  | "turn_end" -> "turn/after"
+  | "session_before_compact" -> "session/before_compact"
+  | other -> other
+
+/// Lifecycle-port event name -> legacy shell-hook event ("" when the
+/// lifecycle event has no legacy equivalent).
+hook_event_for : String -> String
+let hook_event_for event =
+  match String.trim event with
+  | "tool/before" -> "tool_call"
+  | "tool/after" -> "tool_result"
+  | "turn/before" -> "before_agent_start"
+  | "turn/after" -> "turn_end"
+  | "session/before_compact" -> "session_before_compact"
+  | _ -> ""
+
 continue_with : Option String -> Contract.HookDecision
 let continue_with reason = { action = Contract.Continue; reason = reason; patch_json = None }
 
