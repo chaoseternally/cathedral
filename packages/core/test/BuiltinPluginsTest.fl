@@ -3,7 +3,9 @@ module BuiltinPluginsTest
 import FileSystem
 import Path
 import Cathedral.Contract as Contract
+import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.BuiltinPlugins as BuiltinPlugins
+import Cathedral.Core.WidgetsPlugin as WidgetsPlugin
 import Cathedral.Core.CoreToolsPlugin as CoreToolsPlugin
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Plugins as Plugins
@@ -54,6 +56,7 @@ suite "Cathedral.Core.BuiltinPlugins" {
       "cathedral-git",
       "cathedral-worktree",
       "cathedral-terminal",
+      "cathedral-widgets",
     ]
     let prompts = BuiltinPlugins.lookup_def "cathedral-prompts"
     expect (prompts |> Option.map .name |> Option.with_default "") |> to.equal "Prompts"
@@ -133,6 +136,41 @@ suite "Cathedral.Core.BuiltinPlugins" {
     expect (disabled |> Option.map .info.enabled |> Option.with_default true) |> to.equal false
     expect (disabled |> Option.map .info.default_enabled |> Option.with_default false)
     |> to.equal true
+  }
+
+  test "cathedral-widgets is discovered as an enabled-by-default builtin" {
+    let def = BuiltinPlugins.widgets_def
+    expect def.id |> to.equal "cathedral-widgets"
+    expect def.name |> to.equal "Interactive Widgets"
+    expect def.version |> to.equal "1.0.0"
+    expect def.description
+    |> to.equal "Interactive ui/widget message renderers and automatic widget repair"
+    expect def.capabilities |> to.equal []
+    expect def.has_core |> to.equal true
+    expect def.ports |> to.equal []
+    expect def.requires |> to.equal []
+    let record = Plugins.builtin_records_with [] "" [def] |> List.head
+    expect (record |> Option.map .info.source |> Option.with_default "") |> to.equal "builtin"
+    expect (record |> Option.map .info.default_enabled |> Option.with_default false)
+    |> to.equal true
+    expect (record |> Option.map .info.enabled |> Option.with_default false) |> to.equal true
+    let disabled =
+      Plugins.builtin_records_with [{ plugin_id = "cathedral-widgets"; enabled = false }] "" [def]
+      |> List.head
+    expect (disabled |> Option.map .info.enabled |> Option.with_default true) |> to.equal false
+    expect (disabled |> Option.map .info.default_enabled |> Option.with_default false)
+    |> to.equal true
+    // The prompt gate: enabled keeps the exact capability text, disabled
+    // removes it (AgentContext.widget_instructions itself stays intact).
+    expect WidgetsPlugin.plugin_id |> to.equal "cathedral-widgets"
+    expect (WidgetsPlugin.instructions_for_enabled true)
+    |> to.equal AgentContext.widget_instructions
+    expect (WidgetsPlugin.instructions_for_enabled false) |> to.equal ""
+    expect (WidgetsPlugin.prompt_with_widgets "BASE" true)
+    |> to.equal "BASE\n\n\{AgentContext.widget_instructions}"
+    expect (WidgetsPlugin.prompt_with_widgets "BASE" false) |> to.equal "BASE"
+    let already = "BASE\n\n\{AgentContext.widget_instructions}"
+    expect (WidgetsPlugin.prompt_with_widgets already true) |> to.equal already
   }
 
   test "cathedral-git and cathedral-worktree are registered with the dependency edge" {

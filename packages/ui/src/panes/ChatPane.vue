@@ -13,6 +13,7 @@ import {
 } from '../chatWindow';
 import { useWorkspace } from '../context';
 import { findPendingComposerForm, formDraft } from '../composerUiForm';
+import { widgetsPluginEnabled } from '../plugins/builtins/widgetsPlugin';
 import { errorMessage } from '../lib/errors';
 import { usePluginHost } from '../plugins/context';
 import UiBlock from '../widgets/UiBlock.vue';
@@ -64,7 +65,11 @@ const timeline = computed(() => buildChatTimeline(messages.value, sessionApprova
    references): they live in the session store, so unmounting the composer
    and remounting it restores the draft exactly as it was. */
 const pendingUiForm = computed(() =>
-  findPendingComposerForm(messages.value, { streaming: Boolean(stream.value?.active) }),
+  // While `cathedral-widgets` is disabled the trailing form stays plain
+  // Markdown in the message and never replaces the composer.
+  widgetsPluginEnabled.value
+    ? findPendingComposerForm(messages.value, { streaming: Boolean(stream.value?.active) })
+    : null,
 );
 const draft = computed(() => pendingUiForm.value
   ? formDraft(workspace, props.sessionId, pendingUiForm.value.messageId)

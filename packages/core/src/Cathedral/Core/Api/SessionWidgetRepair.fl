@@ -1,11 +1,16 @@
-/// Interactive-widget doctor endpoints: `POST /api/sessions/:id/widget-repair`
-/// runs one stateless native step that fixes a broken widget, and
-/// `POST /api/sessions/:id/messages/:message_id/widget-patch` persists a
-/// repaired widget back into the assistant message it came from. Neither
-/// endpoint starts a turn: no draft is checkpointed, nothing is broadcast,
-/// and the repair reply is never persisted as a chat message.
+/// Interactive-widget doctor endpoints of the `cathedral-widgets`
+/// built-in plugin: `POST /api/plugins/cathedral-widgets/api/sessions/
+/// :id/widget-repair` runs one stateless native step that fixes a broken
+/// widget, and `POST .../sessions/:id/messages/:message_id/widget-patch`
+/// persists a repaired widget back into the assistant message it came
+/// from. Neither endpoint starts a turn: no draft is checkpointed,
+/// nothing is broadcast, and the repair reply is never persisted as a
+/// chat message. `handle_builtin` is the in-process HTTP handler bound
+/// by `Cathedral.Core.Api.Plugins`; `handle_api` there has already
+/// refused the whole plugin while disabled.
 module Cathedral.Core.Api.SessionWidgetRepair exposing (
   doctor_prompt,
+  handle_builtin,
   handle_patch,
   handle_repair,
   patch_text_parts,
@@ -14,6 +19,9 @@ module Cathedral.Core.Api.SessionWidgetRepair exposing (
 
 import Crypto
 import Host
+import FileSystem
+import Path
+import Http.Client as HttpClient
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.AgentContext as AgentContext
@@ -24,6 +32,7 @@ import Cathedral.Core.Router as Router
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Messages as MessageStore
 import Cathedral.Core.Storage.Sessions as SessionStore
+import Cathedral.Core.Storage.Roles as RolesStore
 import Cathedral.Core.Storage.Settings as SettingsStore
 
 /// The one system prompt every repair step runs under (a `doctor` role's
@@ -294,7 +303,7 @@ let run_repair daemon session body =
           model = model.model
         })
 
-/// POST /api/sessions/:id/widget-repair.
+/// POST /sessions/:id/widget-repair (under the plugin mount).
 handle_repair :
   Ffi.Daemon ->
   Contract.HttpRequest ->
@@ -345,7 +354,7 @@ let patch_message session_id message_id body =
   | Ok None -> Http.error_response 404 "message not found"
   | Ok (Some message) -> patch_loaded session_id message body
 
-/// POST /api/sessions/:id/messages/:message_id/widget-patch.
+/// POST /sessions/:id/messages/:message_id/widget-patch (under the plugin mount).
 handle_patch :
   Ffi.Daemon -> Contract.HttpRequest -> String -> String ->{Db.Db} Option Contract.HttpResponse
 let handle_patch _daemon request session_id message_id =
@@ -355,3 +364,37 @@ let handle_patch _daemon request session_id message_id =
     | None -> Http.error_response 400 "invalid json"
     | Some body -> patch_message session_id message_id body
   | _ -> Http.method_not_allowed
+
+/// The production `RoleStore` (the same record `Cathedral.Core.AppLayer`
+/// composes): the plugin HTTP dispatch carries no `RoleStore` service, so
+/// the built-in handler provides it locally around the repair routes.
+let role_store = {
+  list = fun () -> RolesStore.list ()
+  upsert = RolesStore.upsert
+  delete = RolesStore.delete
+}
+
+/// The built-in HTTP handler for `cathedral-widgets`. The subpath is what
+/// follows the plugin's `/api` mount, so it serves:
+///
+/// - `POST /sessions/<session_id>/widget-repair` (`handle_repair`)
+/// - `POST /sessions/<session_id>/messages/<message_id>/widget-patch`
+///   (`handle_patch`)
+///
+/// Any other subpath is `None`, which the dispatch turns into a 404.
+handle_builtin :
+  Ffi.Daemon ->
+  String ->
+  Contract.HttpRequest ->
+  String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+  Option Contract.HttpResponse
+let handle_builtin daemon _project_id request path = provide (Layer.succeed
+  Roles.RoleStore
+  role_store) {
+  let segments = List.filter (!= "") (String.split "/" path)
+  match segments with
+  | ["sessions", session_id, "widget-repair"] -> handle_repair daemon request session_id
+  | ["sessions", session_id, "messages", message_id, "widget-patch"] ->
+    handle_patch daemon request session_id message_id
+  | _ -> None
+}

@@ -197,7 +197,7 @@ export const api = {
     },
   ) =>
     jsonFetch<{ code: string; provider: string; model: string }>(
-      `/api/sessions/${encodeURIComponent(sessionId)}/widget-repair`,
+      `/api/plugins/cathedral-widgets/api/sessions/${encodeURIComponent(sessionId)}/widget-repair`,
       { method: 'POST', body: JSON.stringify(payload) },
     ),
   /** Persists a verified widget repair into the assistant message it came from. */
@@ -207,7 +207,7 @@ export const api = {
     payload: { original_code: string; repaired_code: string },
   ) =>
     jsonFetch<{ updated: boolean }>(
-      `/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/widget-patch`,
+      `/api/plugins/cathedral-widgets/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/widget-patch`,
       { method: 'POST', body: JSON.stringify(payload) },
     ),
   sendMessage: (

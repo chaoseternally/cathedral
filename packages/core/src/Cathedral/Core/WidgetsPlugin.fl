@@ -1,0 +1,51 @@
+/// The `cathedral-widgets` built-in's prompt gate: the interactive
+/// `ui` / `widget` capability text stays in
+/// `Cathedral.Core.AgentContext.widget_instructions` (pinned by
+/// `AgentContextTest`); this module only decides whether it is passed
+/// into the assembled prompt. While the plugin is enabled (the default)
+/// every caller gets the exact same text as before the extraction;
+/// disabling `cathedral-widgets` removes the instructions, so the model
+/// stops emitting `ui` / `widget` fences that no renderer would run.
+/// The repair HTTP routes live in
+/// `Cathedral.Core.Api.SessionWidgetRepair`, bound under
+/// `/api/plugins/cathedral-widgets/api/*` by `Cathedral.Core.Api.Plugins`.
+module Cathedral.Core.WidgetsPlugin exposing (
+  instructions,
+  instructions_for_enabled,
+  plugin_id,
+  prompt_with_widgets,
+)
+
+import Host
+import FileSystem
+import Path
+import Cathedral.Core.AgentContext as AgentContext
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.PluginRuntime as PluginRuntime
+import Cathedral.Core.Plugins as Plugins
+import Cathedral.Core.Storage.Db as Db
+
+plugin_id : String
+let plugin_id = "cathedral-widgets"
+
+/// The widget capability instructions while enabled; empty while disabled
+/// (an empty capability layer contributes nothing to the assembled prompt).
+instructions_for_enabled : Bool -> String
+let instructions_for_enabled enabled = if enabled then AgentContext.widget_instructions else ""
+
+/// Appends the widget capability layer to `prompt` while enabled, without
+/// duplicating it when the prompt already carries it.
+prompt_with_widgets : String -> Bool -> String
+let prompt_with_widgets prompt enabled =
+  if enabled && (String.contains "Interactive widgets:" prompt |> not) then
+    AgentContext.append_section prompt AgentContext.widget_instructions
+  else
+    prompt
+
+/// The widget capability instructions for one session's project: the full
+/// text only while `cathedral-widgets` is effectively enabled there.
+instructions :
+  Ffi.Daemon -> String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path} String
+let instructions daemon session_id =
+  let records = Plugins.discover_records daemon (PluginRuntime.session_project daemon session_id)
+  instructions_for_enabled (Plugins.is_effectively_enabled records plugin_id)
