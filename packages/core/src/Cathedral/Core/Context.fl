@@ -608,10 +608,19 @@ let prompt_view input view chain =
   match input.assembled with
   | Some assembled ->
     let base = AgentContext.ensure_base assembled.system_prompt
+    let summary_section = summary_system_section view.summary
+    let summary_needle = String.trim summary_section
+    let summary =
+      if summary_needle != "" && String.contains summary_needle base then
+        estimate_text_tokens summary_section
+      else
+        0
+    let total_system = system_prompt_tokens base
+    let system = if total_system > summary then total_system - summary else 0
     ({
       tail = assembled.messages
-      system = system_prompt_tokens base
-      summary = 0
+      system = system
+      summary = summary
       base = base
     })
   | None ->

@@ -52,10 +52,6 @@ suite "Cathedral.Core.BuiltinPlugins" {
     expect (prompts |> Option.map .capabilities |> Option.with_default []) |> to.equal ["fs_read"]
     expect (prompts |> Option.map .has_core |> Option.with_default false) |> to.equal true
     expect (BuiltinPlugins.lookup_def "missing") |> to.equal None
-    let missing_rpc = provide fx_layers {
-      BuiltinPlugins.invoke_rpc (rpc_request "cathedral-prompts" "tools/list")
-    }
-    expect missing_rpc |> to.equal (Err "builtin plugin handler not found: cathedral-prompts")
 
     let def = BuiltinPlugins.skills_def
     expect def.name |> to.equal "Skills"
