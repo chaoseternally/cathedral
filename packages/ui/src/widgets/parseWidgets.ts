@@ -1,6 +1,6 @@
 /**
  * Splits assistant Markdown into plain segments and interactive widget
- * segments (fenced blocks whose info string is `widget` or `widget <title>`).
+ * segments (fenced blocks whose info string starts with `widget` or `ui`).
  *
  * Fence rules mirror the Markdown renderer: up to three leading spaces, a
  * run of 3+ backticks, and a closing fence with at least as many backticks
@@ -10,7 +10,7 @@
 
 export type WidgetSegment =
   | { kind: 'markdown'; text: string }
-  | { kind: 'widget'; index: number; title: string; code: string; closed: boolean };
+  | { kind: 'widget' | 'ui'; index: number; title: string; code: string; closed: boolean };
 
 interface FenceOpen {
   marker: '`' | '~';
@@ -21,14 +21,6 @@ interface FenceOpen {
 
 const FENCE_OPEN = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE = /^\s{0,3}(`{3,}|~{3,})\s*$/;
-
-/** Widget info string: `widget` optionally followed by a title. */
-function widgetTitle(info: string): string | null {
-  const trimmed = info.trim();
-  if (trimmed === 'widget') return '';
-  if (/^widget\s+/.test(trimmed)) return trimmed.slice('widget'.length).trim();
-  return null;
-}
 
 function parseFenceOpen(line: string): FenceOpen | null {
   const match = FENCE_OPEN.exec(line);
@@ -70,8 +62,8 @@ export function parseWidgetSegments(text: string): WidgetSegment[] {
       continue;
     }
 
-    const title = fence.marker === '`' ? widgetTitle(fence.info) : null;
-    if (title === null) {
+    const match = fence.marker === '`' && /^(widget|ui)(?:\s+(.*))?$/.exec(fence.info);
+    if (!match) {
       // Non-widget fence: skip to (and past) its closing fence so a
       // `widget` line inside it stays literal Markdown.
       i += 1;
@@ -97,9 +89,9 @@ export function parseWidgetSegments(text: string): WidgetSegment[] {
     }
 
     segments.push({
-      kind: 'widget',
+      kind: match[1] === 'ui' ? 'ui' : 'widget',
       index: widgetIndex,
-      title,
+      title: match[2] ?? '',
       code: codeLines.join('\n'),
       closed,
     });
@@ -110,4 +102,29 @@ export function parseWidgetSegments(text: string): WidgetSegment[] {
   if (!foundWidget) return [{ kind: 'markdown', text: source }];
   flushMarkdown(lines.length);
   return segments;
+}
+
+export interface UiSource {
+  code: string;
+  title: string;
+  closed: boolean;
+}
+
+type RenderSegment = WidgetSegment | { kind: 'group'; blocks: UiSource[] };
+
+/** Keep Markdown and arbitrary scripts outside the shared declarative frame. */
+export function groupWidgets(segments: WidgetSegment[]): RenderSegment[] {
+  const result: RenderSegment[] = [];
+  for (const segment of segments) {
+    if (segment.kind !== 'ui') {
+      result.push(segment);
+      continue;
+    }
+    const gap = result.at(-1);
+    if (gap?.kind === 'markdown' && !gap.text.trim() && result.at(-2)?.kind === 'group') result.pop();
+    const previous = result.at(-1);
+    if (previous?.kind === 'group') previous.blocks.push(segment);
+    else result.push({ kind: 'group', blocks: [segment] });
+  }
+  return result;
 }

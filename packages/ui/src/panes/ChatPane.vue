@@ -12,7 +12,11 @@ import {
   visibleCountToRevealTurn,
 } from '../chatWindow';
 import { useWorkspace } from '../context';
+import { findPendingComposerForm } from '../composerUiForm';
+import { errorMessage } from '../lib/errors';
 import { usePluginHost } from '../plugins/context';
+import UiBlock from '../widgets/UiBlock.vue';
+import { encodeUiReply } from '../widgets/uiReply';
 import { formatTps, liveStreamMetrics } from '../streamMetrics';
 import type { MessagePart, ToolCallLog } from '../types';
 import AcpSubagentWidget from '../components/AcpSubagentWidget.vue';
@@ -49,6 +53,57 @@ const sessionApprovals = computed(() =>
 );
 const waitingForApproval = computed(() => sessionApprovals.value.some(isApprovalActive));
 const timeline = computed(() => buildChatTimeline(messages.value, sessionApprovals.value));
+
+/* A trailing ui form in the last completed assistant reply replaces the text
+   composer until it is answered or the user toggles back to text. Toggling
+   never touches the workspace drafts (text, images, texts, skills,
+   references): they live in the session store, so unmounting the composer
+   and remounting it restores the draft exactly as it was. */
+const pendingUiForm = computed(() =>
+  findPendingComposerForm(messages.value, { streaming: Boolean(stream.value?.active) }),
+);
+const dismissedUiFormId = ref<string | null>(null);
+const uiFormSubmitting = ref(false);
+const showUiForm = computed(
+  () => Boolean(pendingUiForm.value) && dismissedUiFormId.value !== pendingUiForm.value?.messageId,
+);
+const uiFormDisabled = computed(
+  () => Boolean(stream.value?.active) || waitingForApproval.value || uiFormSubmitting.value,
+);
+
+watch(
+  () => props.sessionId,
+  () => {
+    dismissedUiFormId.value = null;
+    uiFormSubmitting.value = false;
+  },
+);
+
+function showTextComposer() {
+  if (pendingUiForm.value) dismissedUiFormId.value = pendingUiForm.value.messageId;
+}
+
+function showFormComposer() {
+  dismissedUiFormId.value = null;
+}
+
+async function onUiFormReply(values: Record<string, unknown>) {
+  const pending = pendingUiForm.value;
+  if (!pending || uiFormDisabled.value) return;
+  uiFormSubmitting.value = true;
+  try {
+    // Low-level send like a widget reply: only the encoded form answer goes
+    // out. The text draft and its attachments/skills/references stay put.
+    const sent = await workspace.sendMessage(props.sessionId, encodeUiReply(pending.messageId, values));
+    // A sent answer becomes the last (user) message, so the pending form
+    // clears itself; only a refused send keeps the form open for a retry.
+    if (sent) dismissedUiFormId.value = null;
+  } catch (error) {
+    workspace.showNotice(errorMessage(error));
+  } finally {
+    uiFormSubmitting.value = false;
+  }
+}
 
 /* Tail window: only the last turns mount; the rest stays in memory unrendered
    until the reader scrolls to the top, clicks "earlier", or jumps via a dot. */
@@ -520,7 +575,61 @@ function onFork(messageId: string) {
     @close="workspace.closeBtw(sessionId)"
     @cancel="workspace.cancelBtw(sessionId)"
   />
-  <component :is="composerComponent" :session-id="sessionId" />
+  <div v-if="pendingUiForm" v-show="showUiForm" class="composer-ui-form">
+    <div class="composer-ui-form__bar" role="status">
+      <span>Заполните форму или ответьте текстом. Черновик сохранится.</span>
+      <button type="button" class="msg-fork" @click="showTextComposer">
+        <CatIcon name="message-square" :size="11" />
+        Написать текст
+      </button>
+    </div>
+    <UiBlock
+      :key="pendingUiForm.messageId"
+      :code="pendingUiForm.code"
+      :disabled="uiFormDisabled"
+      :on-reply="onUiFormReply"
+    />
+  </div>
+  <template v-if="!showUiForm">
+    <div v-if="pendingUiForm" class="composer-ui-form__bar composer-ui-form__bar--text" role="status">
+      <span>В последнем ответе есть форма.</span>
+      <button type="button" class="msg-fork" @click="showFormComposer">Показать форму</button>
+    </div>
+    <component :is="composerComponent" :session-id="sessionId" />
+  </template>
   </div>
 
 </template>
+
+<style scoped>
+.composer-ui-form {
+  flex: none;
+  max-height: 50%;
+  overflow-y: auto;
+  padding: 4px 20px 8px;
+}
+
+.composer-ui-form__bar {
+  max-width: 72ch;
+  margin: 0 auto 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.composer-ui-form__bar > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.composer-ui-form__bar--text {
+  padding: 6px 20px 0;
+}
+
+.composer-ui-form > :last-child {
+  max-width: 72ch;
+  margin: 0 auto;
+}
+</style>

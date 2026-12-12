@@ -15,6 +15,7 @@ const props = defineProps<{
   sessionId?: string;
   messageId?: string;
   live?: boolean;
+  onUiReply?: (values: Record<string, unknown>) => void;
   onWidgetReply?: (text: string) => void;
 }>();
 
@@ -145,6 +146,7 @@ function childSnapshots(calls: readonly { child?: AcpChildSnapshot | null }[]): 
             :live="false"
             :session-id="resolvedSessionId || undefined"
             :message-id="resolvedMessageId || undefined"
+            :on-ui-reply="onUiReply"
             :on-widget-reply="onWidgetReply"
           />
         </template>
@@ -158,6 +160,7 @@ function childSnapshots(calls: readonly { child?: AcpChildSnapshot | null }[]): 
         :live="false"
         :session-id="resolvedSessionId || undefined"
         :message-id="resolvedMessageId || undefined"
+        :on-ui-reply="onUiReply"
         :on-widget-reply="onWidgetReply"
       />
     </template>
@@ -190,6 +193,7 @@ function childSnapshots(calls: readonly { child?: AcpChildSnapshot | null }[]): 
         :live="live && entry.index === lastIndex"
         :session-id="resolvedSessionId || undefined"
         :message-id="resolvedMessageId || undefined"
+        :on-ui-reply="onUiReply"
         :on-widget-reply="onWidgetReply"
       />
     </template>

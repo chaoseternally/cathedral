@@ -2,7 +2,8 @@
 import { computed } from 'vue';
 import { useWorkspace } from '../../context';
 import { parseFileLineAttr, renderMarkdownBlocks } from '../../markdown';
-import { parseWidgetSegments } from '../../widgets/parseWidgets';
+import { groupWidgets, parseWidgetSegments } from '../../widgets/parseWidgets';
+import UiBlock from '../../widgets/UiBlock.vue';
 import WidgetBlock from '../../widgets/WidgetBlock.vue';
 
 const props = defineProps<{
@@ -10,6 +11,7 @@ const props = defineProps<{
   live?: boolean;
   sessionId?: string;
   messageId?: string;
+  onUiReply?: (values: Record<string, unknown>) => void;
   onWidgetReply?: (text: string) => void;
 }>();
 
@@ -18,7 +20,7 @@ const workspace = useWorkspace();
 // Interactive widgets are carved out before Markdown rendering so their
 // fences never leak into the plain-text path; everything else renders as
 // before, block by block, so streaming only patches the trailing block.
-const segments = computed(() => parseWidgetSegments(props.text));
+const segments = computed(() => groupWidgets(parseWidgetSegments(props.text)));
 
 function onClick(event: MouseEvent | KeyboardEvent) {
   const target = (event.target as HTMLElement | null)?.closest?.('.md-file-ref') as HTMLElement | null;
@@ -42,6 +44,14 @@ function onClick(event: MouseEvent | KeyboardEvent) {
           v-html="html"
         />
       </template>
+      <UiBlock
+        v-else-if="segment.kind === 'group'"
+        :blocks="segment.blocks"
+        :read-only="!onUiReply"
+        :live="live"
+        :disabled="live"
+        :on-reply="onUiReply"
+      />
       <WidgetBlock
         v-else
         :key="`widget-${segment.index}`"

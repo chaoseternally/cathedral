@@ -145,3 +145,14 @@ test('formatWidgetReply covers label/data combinations', () => {
   assert.equal(formatWidgetReply('plain'), 'plain');
   assert.equal(formatWidgetReply(undefined, undefined), '');
 });
+
+test('ui fences respect Markdown boundaries and stream independently of HTML widgets', () => {
+  const code = '{"t":"row","c":[]}';
+  const example = ['````md', '```ui', code, '```', '````'].join('\n');
+  assert.deepEqual(parseWidgetSegments([example, '```ui Stats', code, '```', '```widget', 'x', '```', '```ui', '{'].join('\n')), [
+    { kind: 'markdown', text: example },
+    { kind: 'ui', index: 0, title: 'Stats', code, closed: true },
+    { kind: 'widget', index: 1, title: '', code: 'x', closed: true },
+    { kind: 'ui', index: 2, title: '', code: '{', closed: false },
+  ]);
+});

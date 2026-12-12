@@ -22,6 +22,13 @@ import {
 import AgentChangesBar from './execution/AgentChangesBar.vue';
 import TurnParts from './execution/TurnParts.vue';
 import { formatDuration } from './execution/toolMeta';
+import { findPendingComposerForm } from '../composerUiForm';
+import UiBlock from '../widgets/UiBlock.vue';
+import {
+  decodeUiReply,
+  encodeUiReply,
+  formatUiReplyValues,
+} from '../widgets/uiReply';
 import ImageViewer from './ImageViewer.vue';
 import TextAttachmentModal from '../components/TextAttachmentModal.vue';
 import SkillViewerModal from '../components/SkillViewerModal.vue';
@@ -102,6 +109,16 @@ const streaming = computed(
 );
 
 /**
+ * Inline error for widget/form replies dropped before sending (a turn is
+ * streaming, no workspace, or the send was refused). Shown on the assistant
+ * message that owns the widget so the lost click is visible, not silent.
+ */
+const replyError = ref('');
+
+const STREAMING_REPLY_ERROR = 'Дождитесь завершения генерации и отправьте ответ ещё раз.';
+const FAILED_REPLY_ERROR = 'Не удалось отправить ответ виджета — попробуйте ещё раз.';
+
+/**
  * A widget's `cathedral.reply(...)` becomes a plain user turn in this
  * session — but only while no turn is streaming (mid-turn sends would be
  * queued/steered by the composer path, which a widget click must not do).
@@ -109,9 +126,43 @@ const streaming = computed(
  * carries only the widget's own text.
  */
 function onWidgetReply(text: string) {
-  if (!text || !workspace || streaming.value) return;
-  void workspace.sendMessage(props.message.session_id, text);
+  if (!text) return;
+  if (!workspace) {
+    replyError.value = FAILED_REPLY_ERROR;
+    return;
+  }
+  if (streaming.value || props.message.status === 'streaming') {
+    replyError.value = STREAMING_REPLY_ERROR;
+    return;
+  }
+  replyError.value = '';
+  void workspace
+    .sendMessage(props.message.session_id, text)
+    .then((sent) => {
+      if (!sent) replyError.value = FAILED_REPLY_ERROR;
+    })
+    .catch(() => {
+      replyError.value = FAILED_REPLY_ERROR;
+    });
 }
+
+function onUiReply(values: Record<string, unknown>) {
+  onWidgetReply(encodeUiReply(props.message.id, values));
+}
+
+const uiReply = computed(() =>
+  props.message.author === 'user' ? decodeUiReply(props.message.content ?? '') : null,
+);
+const uiReplyFormCode = computed(() => {
+  const reply = uiReply.value;
+  if (!reply) return null;
+  const messages = workspace?.messagesBySession.value[props.message.session_id] ?? [];
+  const source = messages.find(node => node.id === reply.messageId);
+  return source && findPendingComposerForm([source])?.code;
+});
+const uiReplyFallbackText = computed(() =>
+  uiReply.value ? formatUiReplyValues(uiReply.value.values) : '',
+);
 /** This message's own pre_turn checkpoint (user turns); drives Rewind + edit checkbox. */
 const ownCheckpoint = computed(() => checkpointForMessage(checkpoints.value, props.message.id));
 const showRewind = computed(() => canRewind(ownCheckpoint.value, streaming.value) && props.message.author === 'user');
@@ -136,6 +187,12 @@ function startEdit() {
 function cancelEdit() {
   if (actionBusy.value) return;
   editing.value = false;
+}
+
+function submitFormEdit(values: Record<string, unknown>) {
+  if (!uiReply.value) return;
+  editDraft.value = encodeUiReply(uiReply.value.messageId, values);
+  void submitEdit();
 }
 
 async function submitEdit() {
@@ -442,6 +499,7 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
       :session-id="message.session_id"
       :message-id="message.id"
       :on-widget-reply="onWidgetReply"
+      :on-ui-reply="onUiReply"
     />
     <TurnParts
       v-else-if="message.author === 'error' && errorParts.length"
@@ -450,7 +508,9 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
       :session-id="message.session_id"
       :message-id="message.id"
       :on-widget-reply="onWidgetReply"
+      :on-ui-reply="onUiReply"
     />
+    <div v-if="replyError" class="msg-reply-error" role="alert">{{ replyError }}</div>
     <AgentChangesBar v-if="message.author === 'assistant' && parts.length" :parts="parts" />
     <div v-if="attachments.length" class="msg-attachments" aria-label="Изображения">
       <button
@@ -524,7 +584,15 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
       </button>
     </div>
     <div v-if="editing" class="msg-edit">
+      <UiBlock
+        v-if="uiReply && uiReplyFormCode"
+        :code="uiReplyFormCode"
+        :initial="uiReply.values"
+        :disabled="controlsDisabled"
+        :on-reply="submitFormEdit"
+      />
       <textarea
+        v-else
         ref="editInput"
         v-model="editDraft"
         class="msg-edit-input"
@@ -539,7 +607,7 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
         Также откатить файлы к этому ходу
       </label>
       <div class="msg-edit-actions">
-        <span class="msg-edit-hint mono">Ctrl/Cmd+Enter — отправить · Esc — отмена</span>
+        <span v-if="!uiReplyFormCode" class="msg-edit-hint mono">Ctrl/Cmd+Enter — отправить · Esc — отмена</span>
         <button
           type="button"
           class="msg-fork"
@@ -549,6 +617,7 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
           Отмена
         </button>
         <button
+          v-if="!uiReplyFormCode"
           type="button"
           class="msg-fork"
           :disabled="actionBusy || !canSubmitEdit"
@@ -558,6 +627,10 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
         </button>
       </div>
     </div>
+    <div v-else-if="uiReply && uiReplyFormCode" class="msg-ui-reply">
+      <UiBlock :code="uiReplyFormCode" :initial="uiReply.values" read-only />
+    </div>
+    <div v-else-if="uiReply" class="msg-body" style="white-space: pre-wrap">{{ uiReplyFallbackText }}</div>
     <div v-else-if="message.author !== 'assistant' && message.content" class="msg-body" style="white-space: pre-wrap">{{ message.content }}</div>
   </article>
   <ImageViewer v-if="viewer" :src="viewer.src" :alt="viewer.alt" :name="viewer.name" @close="viewer = null" />
@@ -599,3 +672,20 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
     @close="textViewer = null"
   />
 </template>
+
+<style scoped>
+.msg-reply-error {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--err-border);
+  border-radius: var(--ds-radius-lg);
+  background: var(--diff-del);
+  color: var(--err);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.msg-ui-reply {
+  margin: 4px 0;
+}
+</style>
