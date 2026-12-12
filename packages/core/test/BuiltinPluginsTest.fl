@@ -43,7 +43,7 @@ let rpc_request key method = {
 suite "Cathedral.Core.BuiltinPlugins" {
   test "cathedral-prompts and cathedral-skills are registered as enabled-by-default builtins" {
     expect (List.map .id BuiltinPlugins.builtin_plugins)
-    |> to.equal ["cathedral-prompts", "cathedral-skills"]
+    |> to.equal ["cathedral-prompts", "cathedral-skills", "cathedral-btw"]
     let prompts = BuiltinPlugins.lookup_def "cathedral-prompts"
     expect (prompts |> Option.map .name |> Option.with_default "") |> to.equal "Prompts"
     expect (prompts |> Option.map .version |> Option.with_default "") |> to.equal "1.0.0"
@@ -70,6 +70,30 @@ suite "Cathedral.Core.BuiltinPlugins" {
     expect (record |> Option.map .info.enabled |> Option.with_default false) |> to.equal true
     let disabled =
       Plugins.builtin_records_with [{ plugin_id = "cathedral-skills"; enabled = false }] "" [def]
+      |> List.head
+    expect (disabled |> Option.map .info.enabled |> Option.with_default true) |> to.equal false
+    expect (disabled |> Option.map .info.default_enabled |> Option.with_default false)
+    |> to.equal true
+  }
+
+  test "cathedral-btw is discovered as an enabled-by-default builtin" {
+    let def = BuiltinPlugins.btw_def
+    expect def.id |> to.equal "cathedral-btw"
+    expect def.name |> to.equal "Side Chat (/btw)"
+    expect def.version |> to.equal "1.0.0"
+    expect def.description
+    |> to.equal "Ephemeral side-chat (/btw) running in parallel without modifying session history"
+    expect def.capabilities |> to.equal ["net"]
+    expect def.has_core |> to.equal true
+    expect def.ports |> to.equal []
+    expect def.requires |> to.equal []
+    let record = Plugins.builtin_records_with [] "" [def] |> List.head
+    expect (record |> Option.map .info.source |> Option.with_default "") |> to.equal "builtin"
+    expect (record |> Option.map .info.default_enabled |> Option.with_default false)
+    |> to.equal true
+    expect (record |> Option.map .info.enabled |> Option.with_default false) |> to.equal true
+    let disabled =
+      Plugins.builtin_records_with [{ plugin_id = "cathedral-btw"; enabled = false }] "" [def]
       |> List.head
     expect (disabled |> Option.map .info.enabled |> Option.with_default true) |> to.equal false
     expect (disabled |> Option.map .info.default_enabled |> Option.with_default false)

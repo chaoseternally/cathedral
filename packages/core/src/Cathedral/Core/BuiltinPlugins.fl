@@ -11,8 +11,10 @@
 /// this module) are bound in `Cathedral.Core.Api.Plugins` at dispatch time.
 module Cathedral.Core.BuiltinPlugins exposing (..)
 
+import Crypto
 import Host
 import FileSystem
+import Http.Client as HttpClient
 import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -38,7 +40,7 @@ type alias HttpHandler =
   Ffi.Daemon ->
     String ->
     Contract.HttpRequest ->
-    String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+    String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
     Option Contract.HttpResponse
 
 /// The manifest of one built-in plugin, shaped like a `plugin.json` so
@@ -119,9 +121,24 @@ let skills_def = {
   ]
 }
 
+/// The `cathedral-btw` built-in: the ephemeral `/btw` side chat (HTTP
+/// handler bound in `Cathedral.Core.Api.Plugins` to
+/// `Cathedral.Core.Api.SessionBtw`).
+btw_def : BuiltinPluginDef
+let btw_def = {
+  ...builtin_def "cathedral-btw"
+  name = "Side Chat (/btw)"
+  version = "1.0.0"
+  description = "Ephemeral side-chat (/btw) running in parallel without modifying session history"
+  capabilities = ["net"]
+  requires = []
+  has_core = true
+  ports = []
+}
+
 /// Built-in plugin manifests, in registration order.
 builtin_plugins : List BuiltinPluginDef
-let builtin_plugins = [prompts_def, skills_def]
+let builtin_plugins = [prompts_def, skills_def, btw_def]
 
 /// In-process RPC handlers keyed by transport key (`BuiltinTransport key`).
 rpc_handlers : List RpcHandlerRegistration

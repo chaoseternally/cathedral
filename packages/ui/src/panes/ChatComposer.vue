@@ -51,7 +51,7 @@ import ComposerResourceList from './ComposerResourceList.vue';
 import ContextReferenceModal from '../components/ContextReferenceModal.vue';
 import TextAttachmentModal from '../components/TextAttachmentModal.vue';
 import SkillViewerModal from '../components/SkillViewerModal.vue';
-import { BTW_SLASH_COMMAND, parseBtwCommand } from '../btw';
+import { parseBtwCommand } from '../btw';
 import { useComposerContext } from './useComposerContext';
 import { isSteerShortcut, shouldSubmitOnEnter, type QueuedSend } from '../composables/useSessions';
 
@@ -90,6 +90,10 @@ const session = computed(() => sessions.value.find((item) => item.id === props.s
 const draft = computed(() => drafts.value[props.sessionId] || '');
 const stream = computed(() => streamingBySession.value[props.sessionId]);
 const isStreaming = computed(() => Boolean(stream.value?.active));
+/** `/btw` is a side chat only while the `cathedral-btw` plugin contributes its slash command. */
+const btwCommandRegistered = computed(() =>
+  pluginHost.slashCommands.value.some((entry) => entry.value.name === 'btw'),
+);
 
 const inputEl = ref<HTMLTextAreaElement | null>(null);
 const pickerSearchEl = ref<HTMLInputElement | null>(null);
@@ -197,6 +201,7 @@ const canSend = computed(
 );
 /** A `/btw <question>` draft: it bypasses the queue even mid-stream. */
 const btwReady = computed(() => {
+  if (!btwCommandRegistered.value) return false;
   const question = parseBtwCommand(draft.value);
   return question !== null && question !== '';
 });
@@ -647,7 +652,6 @@ const paletteEntries = computed<SlashEntry[]>(() =>
   slashEntries(
     skills.value,
     [
-      BTW_SLASH_COMMAND,
       ...pluginHost.slashCommands.value.map((entry) => ({
         name: entry.value.name,
         description: entry.value.description,
@@ -868,7 +872,9 @@ function submit(steer = false) {
   // `/btw <question>` is a side chat, never a queued or steered turn: it
   // runs beside the main turn (even while streaming) and the draft clears
   // as soon as it is accepted. A bare `/btw` keeps the draft and explains.
-  const btw = parseBtwCommand(draft.value);
+  // With `cathedral-btw` disabled its slash command is unregistered, so the
+  // draft falls through to the ordinary send path below.
+  const btw = btwCommandRegistered.value ? parseBtwCommand(draft.value) : null;
   if (btw !== null) {
     if (btw === '') {
       workspace.showNotice('Укажите вопрос после /btw.');

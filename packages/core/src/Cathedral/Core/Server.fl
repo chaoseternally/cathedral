@@ -25,7 +25,6 @@ import Cathedral.Core.Api.Projects as ProjectsApi
 import Cathedral.Core.Api.Providers as ProvidersApi
 import Cathedral.Core.Api.ProvidersUsage as ProvidersUsageApi
 import Cathedral.Core.Api.Roles as RolesApi
-import Cathedral.Core.Api.SessionBtw as SessionBtwApi
 import Cathedral.Core.Api.SessionBranches as SessionBranchesApi
 import Cathedral.Core.Api.SessionCheckpoints as SessionCheckpointsApi
 import Cathedral.Core.Api.SessionContext as SessionContextApi
@@ -76,9 +75,6 @@ let handle_http daemon request =
     attachments_item daemon request session_id attachment_id area
   | ["", "api", "sessions", session_id, "context", "estimate"] ->
     SessionContextApi.handle_context_estimate daemon request session_id
-  | ["", "api", "sessions", session_id, "btw"] -> SessionBtwApi.handle daemon request session_id
-  | ["", "api", "sessions", session_id, "btw", "cancel"] ->
-    SessionBtwApi.handle_cancel daemon request session_id
   | ["", "api", "sessions", session_id, "widget-repair"] ->
     SessionWidgetRepairApi.handle_repair daemon request session_id
   | ["", "api", "sessions", session_id, "messages", message_id, "widget-patch"] ->
