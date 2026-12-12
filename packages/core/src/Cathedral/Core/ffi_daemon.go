@@ -489,6 +489,9 @@ func (d *cathedralDaemon) executeToolWithCallID(ctx context.Context, sessionID, 
 	if isCoreTool(name) && !d.coreToolsPluginEnabled() {
 		return "", fmt.Errorf("unknown tool: %s (cathedral-core-tools is disabled)", name)
 	}
+	if isSubagentTool(name) && !d.subagentsPluginEnabled() {
+		return "", fmt.Errorf("unknown tool: %s (cathedral-subagents is disabled)", name)
+	}
 	if subagentRuntimeOf(ctx) != nil && strings.HasPrefix(name, "subagent_") {
 		out := "subagents cannot spawn or control other subagents"
 		d.hub.broadcast(map[string]any{
@@ -710,6 +713,8 @@ func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID,
 	// empty-but-ok result.
 	if isCoreTool(name) && !d.coreToolsPluginEnabled() {
 		err = fmt.Errorf("unknown tool: %s (cathedral-core-tools is disabled)", name)
+	} else if isSubagentTool(name) && !d.subagentsPluginEnabled() {
+		err = fmt.Errorf("unknown tool: %s (cathedral-subagents is disabled)", name)
 	} else if builtinOut, builtinErr, handled := d.runBuiltinToolGo(ctx, wsRoot, name, args); handled {
 		out, err = builtinOut, builtinErr
 	} else {
@@ -1147,6 +1152,26 @@ func (d *cathedralDaemon) coreToolsPluginEnabled() bool {
 	return enabled
 }
 
+// subagentsPluginEnabled reports whether the `cathedral-subagents`
+// built-in plugin is effectively enabled (explicit plugin_states row
+// wins, built-in default is enabled). The Go-side surfaces — the legacy
+// OpenAI tool list, the ACP/MCP catalog and execution, the Go tool
+// dispatcher and the roles prompt listing (via ffiSubagentsPluginEnabled)
+// — honor it so disabling the plugin removes the four `subagent_*` tools
+// there too; the native Flick loop gets the same answer from plugin
+// discovery. Session-delete cleanup of existing tasks does not consult
+// it, so a disabled plugin never orphans task rows.
+func (d *cathedralDaemon) subagentsPluginEnabled() bool {
+	if d == nil || d.store == nil {
+		return true
+	}
+	enabled, err := d.store.builtinPluginEnabled("cathedral-subagents")
+	if err != nil {
+		return true
+	}
+	return enabled
+}
+
 // terminalPluginEnabled reports whether the `cathedral-terminal` built-in
 // plugin is effectively enabled (explicit plugin_states row wins, built-in
 // default is enabled). The HTTP gate in Api/Plugins, the WebSocket PTY gate
@@ -1176,6 +1201,17 @@ var coreToolNames = map[string]bool{
 }
 
 func isCoreTool(name string) bool { return coreToolNames[name] }
+
+// subagentToolNames is the tool set owned by the `cathedral-subagents`
+// built-in plugin.
+var subagentToolNames = map[string]bool{
+	"subagent_spawn":  true,
+	"subagent_wait":   true,
+	"subagent_cancel": true,
+	"subagent_status": true,
+}
+
+func isSubagentTool(name string) bool { return subagentToolNames[name] }
 
 // loadSkillContent returns the complete SKILL.md of one discovered skill
 // for the `use_skill` tool (ACP/MCP path; the native loop loads it in

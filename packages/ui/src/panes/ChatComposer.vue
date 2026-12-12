@@ -10,6 +10,7 @@ import { usePluginHost } from '../plugins/context';
 import type { ComposerActionContribution, SlashCommandContribution, SlotEntry } from '../plugins/types';
 import { buildModelOptions, formatContextTokens, formatTokenCount } from '../modelCatalog';
 import { isSubagentActive, subagentName } from '../subagents';
+import { subagentsPluginEnabled } from '../plugins/builtins/subagentsPlugin';
 import {
   createDraftImage,
   draftLimitError,
@@ -1512,7 +1513,7 @@ function compact() {
             <span>{{ contextCompactLabel }}</span>
           </button>
           <button
-            v-if="activeSubagents.length"
+            v-if="subagentsPluginEnabled && activeSubagents.length"
             type="button"
             class="composer-sub-btn"
             :title="'Активные субагенты: ' + subagentsLabel"

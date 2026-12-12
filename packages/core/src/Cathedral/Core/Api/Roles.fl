@@ -1,5 +1,8 @@
-/// /api/roles: list, create and delete user-defined roles. Ids, defaults and
-/// validation are Flick rules; SQLite persistence stays a primitive.
+/// The `cathedral-subagents` plugin's roles routes (mounted at
+/// `/api/plugins/cathedral-subagents/api/roles` by
+/// `Cathedral.Core.SubagentsPlugin`): list, create and delete user-defined
+/// roles. Ids, defaults and validation are Flick rules; SQLite
+/// persistence stays a primitive.
 module Cathedral.Core.Api.Roles exposing (handle, handle_by_id)
 
 import Crypto

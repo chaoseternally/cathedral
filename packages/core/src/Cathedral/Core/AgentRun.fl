@@ -211,7 +211,7 @@ execute_tool :
   ToolExec
 let execute_tool run effect_name =
   match run.plugin with
-  | Some def when def.plugin_id == "cathedral-core-tools" ->
+  | Some def when def.plugin_id == "cathedral-core-tools" || def.plugin_id == "cathedral-subagents" ->
     let raw =
       BuiltinTools.execute
         ({

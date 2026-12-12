@@ -28,7 +28,6 @@ import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.Plugins as Plugins
 import Cathedral.Core.PluginPorts as PluginPorts
 import Cathedral.Core.PluginRuntime as PluginRuntime
-import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Storage.Db as Db
 
 type alias ExecResult = {
@@ -193,60 +192,12 @@ let defs_of table plugin_id =
 def_named : String -> List Contract.PluginToolDef -> Option Contract.PluginToolDef
 let def_named name defs = List.find (_.name == name) defs
 
-/// Remaining built-in tool specs as pure data: only the `subagent_*`
-/// tools stay hardcoded here until Wave 4 (`cathedral-subagents`).
-/// `use_skill` is contributed by the `cathedral-skills` built-in plugin
-/// and `read`/`write`/`edit`/`glob`/`grep`/`shell`/`web_fetch` by the
-/// `cathedral-core-tools` built-in plugin, both on the `tools` wrap port,
-/// so they appear in resolution only while their plugin is enabled (and
-/// an external plugin with `priority > 0` can override one tool).
-builtin_specs : List Contract.PluginToolDef
-let builtin_specs = [
-  {
-    plugin_id = ""
-    name = "subagent_spawn"
-    description =
-      "Start a background subagent with an existing role. Returns immediately; use subagent_wait to collect its result."
-    effect = Contract.Subagent
-    parameters_json =
-      "{\"properties\":{\"prompt\":{\"description\":\"Self-contained assignment and facts for the subagent.\",\"type\":\"string\"},\"role\":{\"description\":\"Existing role id or name.\",\"type\":\"string\"}},\"required\":[\"role\",\"prompt\"],\"type\":\"object\"}"
-  },
-  {
-    plugin_id = ""
-    name = "subagent_wait"
-    description = "Wait for subagent tasks in this chat and return their status and last message."
-    effect = Contract.Subagent
-    parameters_json =
-      "{\"properties\":{\"task_ids\":{\"description\":\"Comma-separated task ids; empty waits for all.\",\"type\":\"string\"}},\"type\":\"object\"}"
-  },
-  {
-    plugin_id = ""
-    name = "subagent_cancel"
-    description = "Cancel a running subagent task."
-    effect = Contract.Subagent
-    parameters_json =
-      "{\"properties\":{\"task_id\":{\"description\":\"Task id to stop.\",\"type\":\"string\"}},\"required\":[\"task_id\"],\"type\":\"object\"}"
-  },
-  {
-    plugin_id = ""
-    name = "subagent_status"
-    description = "List recent subagent tasks of this chat with status and results."
-    effect = Contract.Subagent
-    parameters_json =
-      "{\"properties\":{\"task_ids\":{\"description\":\"Comma-separated task ids; empty lists all.\",\"type\":\"string\"}},\"type\":\"object\"}"
-  },
-]
-
-builtin_def : Contract.PluginToolDef -> Contract.PluginToolDef
-let builtin_def spec =
-  let effect = Option.with_default spec.effect (Policy.tool_effect spec.name)
-  {
-    plugin_id = spec.plugin_id
-    name = spec.name
-    description = spec.description
-    effect = effect
-    parameters_json = spec.parameters_json
-  }
+/// No tool specs stay hardcoded here: `use_skill` is contributed by the
+/// `cathedral-skills` built-in plugin, `read`/`write`/`edit`/`glob`/
+/// `grep`/`shell`/`web_fetch` by `cathedral-core-tools`, and the four
+/// `subagent_*` tools by `cathedral-subagents`, all on the `tools` wrap
+/// port, so they appear in resolution only while their plugin is enabled
+/// (and an external plugin with `priority > 0` can override one tool).
 
 override_names : List (String, List Contract.PluginToolDef) -> List String
 let override_names table =
@@ -288,15 +239,10 @@ resolve :
   List Contract.PluginToolDef
 let resolve daemon project_id records =
   let table = defs_by_plugin daemon project_id records
-  let builtins = List.map builtin_def builtin_specs
-  let overridden =
-    builtins
-    |> List.map (fun spec -> Option.with_default spec (override_def records table spec.name))
   let extras =
     override_names table
     |> List.filter_map (override_def records table)
-  let initial =
-    List.fold_left add_unique ({ names = []; defs = [] }) (List.append overridden extras)
+  let initial = List.fold_left add_unique ({ names = []; defs = [] }) extras
   let wraps = PluginPorts.resolve_wrap_chain "tools" records
   let with_wraps =
     List.fold_effect

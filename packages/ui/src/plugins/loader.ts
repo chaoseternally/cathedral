@@ -55,6 +55,7 @@ export const builtinUiModules: Record<string, () => Promise<PluginModule>> = {
   'cathedral-git': () => import('./builtins/gitPlugin'),
   'cathedral-worktree': () => import('./builtins/worktreePlugin'),
   'cathedral-terminal': () => import('./builtins/terminalPlugin'),
+  'cathedral-subagents': () => import('./builtins/subagentsPlugin'),
 };
 
 export interface PluginLoaderOptions {

@@ -155,7 +155,12 @@ let validate_tool_capability capabilities effect_text =
   | Err _ -> Err "unknown tool effect: \{effect_text}"
   | Ok effect ->
     let required = Contract.EffectKind.value effect
-    if List.contains required declared then
+    // The `cathedral-subagents` built-in declares the `net` capability
+    // (its tools place networked LLM calls), so its `subagent`-effect
+    // tools are satisfied by that declaration as well as by an explicit
+    // `subagent` capability.
+    let subagent_via_net = effect == Contract.Subagent && List.contains "net" declared
+    if List.contains required declared || subagent_via_net then
       Ok effect
     else
       Err "tool effect \{required} requires the \{required} capability"

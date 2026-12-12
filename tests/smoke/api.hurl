@@ -24,13 +24,13 @@ jsonpath "$.models[0].default_thinking" == "low"
 jsonpath "$.models[?(@.id == 'fake-no-window')].context_limit" == 0
 
 # 3. Roles are empty by default (no hardcoded roles invariant)
-GET {{host}}/api/roles
+GET {{host}}/api/plugins/cathedral-subagents/api/roles
 HTTP 200
 [Asserts]
 jsonpath "$.roles" count == 0
 
 # 4. Create a user-defined role
-POST {{host}}/api/roles
+POST {{host}}/api/plugins/cathedral-subagents/api/roles
 {
   "name": "smol",
   "provider": "fake",
@@ -348,7 +348,7 @@ cron_id: jsonpath "$.id"
 DELETE {{host}}/api/crons/{{cron_id}}
 HTTP 200
 
-POST {{host}}/api/subagents
+POST {{host}}/api/plugins/cathedral-subagents/api/subagents
 {
   "session_id": "{{session_id}}",
   "role_id": "{{role_id}}",

@@ -229,3 +229,80 @@ func TestCoreToolsPluginDisabledGates(t *testing.T) {
 		}
 	}
 }
+
+// Disabling the `cathedral-subagents` built-in plugin removes the four
+// `subagent_*` tools from the Go-side surfaces (ACP/MCP catalog, the Go
+// dispatcher, the builtin path and the static OpenAI tool list) while
+// the other tools stay.
+func TestSubagentsPluginDisabledGates(t *testing.T) {
+	wsDir := t.TempDir()
+	store := newCheckpointTestStore(t)
+	if _, err := store.db.Exec(`CREATE TABLE IF NOT EXISTS plugin_states ( plugin_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL )`); err != nil {
+		t.Fatalf("create plugin_states: %v", err)
+	}
+	d := &cathedralDaemon{
+		store:        store,
+		hub:          newWSHub(),
+		workspaceDir: wsDir,
+		acpSessions:  map[string]*agyACPSession{},
+		approvals:    map[string]*pendingApproval{},
+	}
+	if !d.subagentsPluginEnabled() {
+		t.Fatal("subagentsPluginEnabled must default to true for a built-in")
+	}
+	if _, err := store.db.Exec(`INSERT INTO plugin_states(plugin_id, enabled) VALUES('cathedral-subagents', 0)`); err != nil {
+		t.Fatalf("disable subagents: %v", err)
+	}
+	if d.subagentsPluginEnabled() {
+		t.Fatal("subagentsPluginEnabled must be false after explicit disable")
+	}
+
+	subagentFour := []string{"subagent_spawn", "subagent_wait", "subagent_cancel", "subagent_status"}
+
+	// ACP/MCP catalog drops the four but keeps core tools and use_skill.
+	srv := &acpMcpServer{daemon: d}
+	sess := &acpMcpSession{sessionID: "ses_mcp", workspaceDir: wsDir, pluginToolMap: map[string]string{}}
+	listed := map[string]bool{}
+	for _, tool := range srv.listTools(sess) {
+		listed[tool.Name] = true
+	}
+	for _, name := range subagentFour {
+		if listed[name] {
+			t.Fatalf("tools/list still offers %q while cathedral-subagents is disabled", name)
+		}
+	}
+	for _, name := range []string{"read", "use_skill"} {
+		if !listed[name] {
+			t.Fatalf("tools/list lost %q while cathedral-subagents is disabled", name)
+		}
+	}
+
+	// Execution is refused on the Go dispatcher and the builtin path.
+	if _, err := d.executeToolWithCallID(context.Background(), "ses_mcp", "call_1", "subagent_spawn", map[string]string{"role": "r", "prompt": "p"}); err == nil || !strings.Contains(err.Error(), "cathedral-subagents is disabled") {
+		t.Fatalf("subagent_spawn while disabled: err=%v", err)
+	}
+	if _, err := d.executeToolWithCallID(context.Background(), "ses_mcp", "call_2", "subagent_status", map[string]string{}); err == nil || !strings.Contains(err.Error(), "cathedral-subagents is disabled") {
+		t.Fatalf("subagent_status while disabled: err=%v", err)
+	}
+	if _, err, handled := d.runBuiltinToolGo(context.Background(), wsDir, "subagent_wait", map[string]string{}); !handled || err == nil {
+		t.Fatalf("subagent_wait builtin while disabled: handled=%v err=%v", handled, err)
+	}
+
+	// The static OpenAI payload filter drops the four.
+	openAI := map[string]bool{}
+	for _, tool := range withoutSubagentTools(builtInOpenAITools()) {
+		fn, _ := tool["function"].(map[string]any)
+		name, _ := fn["name"].(string)
+		openAI[name] = true
+	}
+	for _, name := range subagentFour {
+		if openAI[name] {
+			t.Fatalf("OpenAI tools still offer %q while cathedral-subagents is disabled", name)
+		}
+	}
+	for _, name := range []string{"read", "use_skill"} {
+		if !openAI[name] {
+			t.Fatalf("OpenAI tools lost %q while cathedral-subagents is disabled", name)
+		}
+	}
+}

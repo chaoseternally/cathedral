@@ -1169,6 +1169,18 @@ type alias StartRef = {
   existing_user_id : String
 }
 
+/// The available-roles listing belongs to the `cathedral-subagents`
+/// built-in plugin: while it is disabled the prompt carries no roles
+/// section (and the `subagent_*` tools are not offered either).
+prompt_roles : Ffi.Daemon ->{Db.Db, Roles.RoleStore} List Ffi.RoleData
+let prompt_roles daemon =
+  if Ffi.subagents_plugin_enabled daemon |> not then
+    []
+  else
+    match Roles.RoleStore.list () with
+    | Ok roles -> roles
+    | Err _ -> []
+
 start :
   Ffi.Daemon ->
   Ffi.SessionData ->
@@ -1181,10 +1193,7 @@ let start daemon session info ref =
       SettingsStore.get_option "system_prompt",
       SettingsStore.get_option "default_system_prompt",
     ]
-  let roles =
-    match Roles.RoleStore.list () with
-    | Ok roles -> roles
-    | Err _ -> []
+  let roles = prompt_roles daemon
   // Spec layer order for the mutable prompt the `before_agent_start` hook
   // may rewrite (the immutable base prompt is added afterwards and cannot
   // be stripped by the hook): the configured global system prompt occupies

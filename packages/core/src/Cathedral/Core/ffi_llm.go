@@ -413,6 +413,21 @@ func withoutUseSkillTool(tools []map[string]any) []map[string]any {
 	return filtered
 }
 
+// withoutSubagentTools drops the four `cathedral-subagents` definitions
+// from a built-in tool payload; used when that plugin is disabled, on
+// the legacy paths that still take the static built-in list.
+func withoutSubagentTools(tools []map[string]any) []map[string]any {
+	filtered := make([]map[string]any, 0, len(tools))
+	for _, tool := range tools {
+		fn, _ := tool["function"].(map[string]any)
+		name, _ := fn["name"].(string)
+		if !isSubagentTool(name) {
+			filtered = append(filtered, tool)
+		}
+	}
+	return filtered
+}
+
 // withoutCoreTools drops the seven `cathedral-core-tools` definitions
 // from a built-in tool payload; used when that plugin is disabled, on
 // the legacy paths that still take the static built-in list.
@@ -490,6 +505,9 @@ func (d *cathedralDaemon) streamOpenAICompatStep(
 		}
 		if !d.coreToolsPluginEnabled() {
 			toolPayload = withoutCoreTools(toolPayload)
+		}
+		if !d.subagentsPluginEnabled() {
+			toolPayload = withoutSubagentTools(toolPayload)
 		}
 	}
 	return d.streamOpenAICompatStepWith(

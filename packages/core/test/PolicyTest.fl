@@ -164,24 +164,11 @@ suite "Cathedral.Core.Policy" {
     expect (Policy.decide_tool_with yolo nested_subagent) |> to.equal Policy.Denied
   }
 
-  test "tool_effect maps the remaining built-in tools and rejects plugin tools" {
-    let effects =
-      List.map Policy.tool_effect [
-        "subagent_spawn",
-        "subagent_wait",
-        "subagent_status",
-        "subagent_cancel",
-      ]
-    expect effects
-    |> to.equal [
-      Some Contract.Subagent,
-      Some Contract.Subagent,
-      Some Contract.Subagent,
-      Some Contract.Subagent,
-    ]
-    // The seven `cathedral-core-tools` tools and `use_skill` are plugin
-    // tools: no built-in effect entry, so a disabled plugin's tool is
-    // unknown and cannot run through the built-in path.
+  test "tool_effect rejects every plugin tool (no built-in tools remain)" {
+    // The seven `cathedral-core-tools` tools, `use_skill` and the four
+    // `cathedral-subagents` tools are plugin tools: no built-in effect
+    // entry, so a disabled plugin's tool is unknown and cannot run
+    // through the built-in path.
     let plugin_effects =
       List.map Policy.tool_effect [
         "read",
@@ -192,8 +179,12 @@ suite "Cathedral.Core.Policy" {
         "shell",
         "web_fetch",
         "use_skill",
+        "subagent_spawn",
+        "subagent_wait",
+        "subagent_status",
+        "subagent_cancel",
       ]
-    expect plugin_effects |> to.equal (List.repeat 8 None)
+    expect plugin_effects |> to.equal (List.repeat 12 None)
   }
 
   test "tool_effect rejects an unknown tool" {
