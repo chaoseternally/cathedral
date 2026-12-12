@@ -56,6 +56,7 @@ export const builtinUiModules: Record<string, () => Promise<PluginModule>> = {
   'cathedral-worktree': () => import('./builtins/worktreePlugin'),
   'cathedral-terminal': () => import('./builtins/terminalPlugin'),
   'cathedral-mcp': () => import('./builtins/mcpPlugin'),
+  'cathedral-widgets': () => import('./builtins/widgetsPlugin'),
 };
 
 export interface PluginLoaderOptions {

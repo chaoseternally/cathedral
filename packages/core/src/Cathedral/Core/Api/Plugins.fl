@@ -22,6 +22,7 @@ import FileSystem
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.Prompts as PromptsApi
 import Cathedral.Core.Api.SessionBtw as SessionBtwApi
+import Cathedral.Core.Api.SessionWidgetRepair as SessionWidgetRepairApi
 import Cathedral.Core.Api.TerminalConfig as TerminalConfigApi
 import Cathedral.Core.Api.Terminals as TerminalsApi
 import Cathedral.Core.BuiltinPlugins as BuiltinPlugins
@@ -502,13 +503,16 @@ let builtin_http_handlers =
   BuiltinPlugins.register_http_handler
     (BuiltinPlugins.register_http_handler
       (BuiltinPlugins.register_http_handler
-        BuiltinPlugins.http_handlers
-        "cathedral-prompts"
-        PromptsApi.handle_builtin)
-      "cathedral-btw"
-      SessionBtwApi.handle_builtin)
-    "cathedral-terminal"
-    terminal_http_handler
+        (BuiltinPlugins.register_http_handler
+          BuiltinPlugins.http_handlers
+          "cathedral-prompts"
+          PromptsApi.handle_builtin)
+        "cathedral-btw"
+        SessionBtwApi.handle_builtin)
+      "cathedral-terminal"
+      terminal_http_handler)
+    "cathedral-widgets"
+    SessionWidgetRepairApi.handle_builtin
 
 /// In-process dispatch for a built-in plugin: the registered handler sees
 /// the daemon, the project id, the original request and the subpath after

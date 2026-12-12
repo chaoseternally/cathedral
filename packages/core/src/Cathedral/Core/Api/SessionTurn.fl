@@ -47,6 +47,7 @@ import Cathedral.Core.Storage.Attachments as AttachmentStore
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Settings as SettingsStore
 import Cathedral.Core.Subagents as Subagents
+import Cathedral.Core.WidgetsPlugin as WidgetsPlugin
 
 type alias TurnBody = {
   user_message : Ffi.MessageData
@@ -292,7 +293,10 @@ type alias StartInput = {
   async_turn : Bool
 }
 
-snapshot_of : PrepInput -> String ->{} Result String Context.ContextSnapshot
+snapshot_of :
+  PrepInput ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Result String Context.ContextSnapshot
 let snapshot_of input draft =
   match Ffi.session_context_data input.daemon input.session_id with
   | Err message -> Err message
@@ -309,6 +313,7 @@ let snapshot_of input draft =
           extra_blocks = []
           assembled = None
           skill_catalog = ""
+          widget_instructions = WidgetsPlugin.instructions input.daemon input.session_id
           skills = input.skills
           references = input.references
           text_attachments = input.text_attachments
@@ -342,7 +347,10 @@ let compact_hook input auto =
   | Contract.Block -> CompactBlocked
   | _ -> CompactAllowed (Hooks.payload_text "custom_instructions" hook.payload)
 
-refresh_after_compact : PrepInput -> Context.ContextSnapshot ->{} Prep
+refresh_after_compact :
+  PrepInput ->
+  Context.ContextSnapshot ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Prep
 let refresh_after_compact input snapshot =
   if Ffi.turn_cancelled input.daemon input.session_id then
     Aborted
@@ -1169,6 +1177,41 @@ type alias StartRef = {
   existing_user_id : String
 }
 
+/// The mutable layers for one turn, in spec order for the prompt the
+/// `before_agent_start` hook may rewrite (the immutable base prompt is
+/// added afterwards and cannot be stripped by the hook): the configured
+/// global system prompt occupies the role-prompt slot of a main session,
+/// the subagent-roles listing is the capability layer, then the project
+/// context (workspace path, then AGENTS.md / CLAUDE.md). The skill
+/// catalog is not hardcoded here: the `cathedral-skills` plugin injects
+/// it on the `context_builder` wrap in `run_turn`, so disabling the
+/// plugin removes it; the widget capability layer is likewise gated on
+/// `cathedral-widgets` being enabled (`WidgetsPlugin.instructions`).
+/// The dynamic layer (compaction summary, plugin blocks) joins in
+/// `run_turn`.
+start_layers :
+  Ffi.Daemon ->
+  Ffi.SessionData ->
+  String ->
+  List Ffi.RoleData ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  AgentContext.Layers
+let start_layers daemon session configured_prompt roles =
+  let workspace = HookRuntime.session_workspace daemon session.id
+  ({
+    role_prompt = configured_prompt
+    capability_instructions =
+      AgentContext.join_layers [
+        Subagents.roles_section roles,
+        WidgetsPlugin.instructions daemon session.id,
+      ]
+    project_context =
+      AgentContext.append_section
+        (if String.trim workspace == "" then "" else "Workspace root: \{workspace}")
+        (InstructionsRuntime.section_for_session daemon session.id)
+    skill_catalog = ""
+    dynamic_context = ""
+  })
+
 start :
   Ffi.Daemon ->
   Ffi.SessionData ->
@@ -1185,28 +1228,7 @@ let start daemon session info ref =
     match Roles.RoleStore.list () with
     | Ok roles -> roles
     | Err _ -> []
-  // Spec layer order for the mutable prompt the `before_agent_start` hook
-  // may rewrite (the immutable base prompt is added afterwards and cannot
-  // be stripped by the hook): the configured global system prompt occupies
-  // the role-prompt slot of a main session, the subagent-roles listing is
-  // the capability layer, then the project context (workspace path, then
-  // AGENTS.md / CLAUDE.md). The skill catalog is not hardcoded here: the
-  // `cathedral-skills` plugin injects it on the `context_builder` wrap in
-  // `run_turn`, so disabling the plugin removes it. The dynamic layer
-  // (compaction summary, plugin blocks) joins in `run_turn`.
-  let workspace = HookRuntime.session_workspace daemon session.id
-  let project_context =
-    AgentContext.append_section
-      (if String.trim workspace == "" then "" else "Workspace root: \{workspace}")
-      (InstructionsRuntime.section_for_session daemon session.id)
-  let layers : AgentContext.Layers = {
-    role_prompt = configured_prompt
-    capability_instructions =
-      AgentContext.join_layers [Subagents.roles_section roles, AgentContext.widget_instructions]
-    project_context = project_context
-    skill_catalog = ""
-    dynamic_context = ""
-  }
+  let layers = start_layers daemon session configured_prompt roles
   let system_prompt = AgentContext.layers_text layers
   let hook =
     HookRuntime.run_event

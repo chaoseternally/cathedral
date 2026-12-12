@@ -29,7 +29,6 @@ import Cathedral.Core.Api.SessionContext as SessionContextApi
 import Cathedral.Core.Api.SessionFork as SessionForkApi
 import Cathedral.Core.Api.SessionQueue as SessionQueueApi
 import Cathedral.Core.Api.SessionTurn as TurnApi
-import Cathedral.Core.Api.SessionWidgetRepair as SessionWidgetRepairApi
 import Cathedral.Core.Api.Sessions as SessionsApi
 import Cathedral.Core.Api.Settings as SettingsApi
 import Cathedral.Core.Api.Subagents as SubagentsApi
@@ -70,10 +69,6 @@ let handle_http daemon request =
     attachments_item daemon request session_id attachment_id area
   | ["", "api", "sessions", session_id, "context", "estimate"] ->
     SessionContextApi.handle_context_estimate daemon request session_id
-  | ["", "api", "sessions", session_id, "widget-repair"] ->
-    SessionWidgetRepairApi.handle_repair daemon request session_id
-  | ["", "api", "sessions", session_id, "messages", message_id, "widget-patch"] ->
-    SessionWidgetRepairApi.handle_patch daemon request session_id message_id
   | ["", "api", "sessions", session_id, "queue"] ->
     SessionQueueApi.handle_collection daemon request session_id
   | ["", "api", "sessions", session_id, "queue", item_id] ->

@@ -86,6 +86,7 @@ suite "Cathedral.Core.Context branch and snapshot" {
           extra_blocks = []
           assembled = None
           skill_catalog = ""
+          widget_instructions = ""
           skills = []
           references = []
           text_attachments = []
@@ -123,6 +124,7 @@ suite "Cathedral.Core.Context branch and snapshot" {
           extra_blocks = []
           assembled = None
           skill_catalog = ""
+          widget_instructions = ""
           skills = []
           references = []
           text_attachments = []
@@ -159,6 +161,7 @@ suite "Cathedral.Core.Context branch and snapshot" {
               messages = [assembled_message]
             }
           skill_catalog = "<available_skills>ignored for assembled</available_skills>"
+          widget_instructions = AgentContext.widget_instructions
           skills = []
           references = []
           text_attachments = []
@@ -242,6 +245,7 @@ suite "Cathedral.Core.Context branch and snapshot" {
           extra_blocks = []
           assembled = None
           skill_catalog = ""
+          widget_instructions = ""
           skills = []
           references = []
           text_attachments = []
@@ -284,6 +288,7 @@ suite "Cathedral.Core.Context branch and snapshot" {
           extra_blocks = []
           assembled = None
           skill_catalog = ""
+          widget_instructions = ""
           skills = [skill]
           references = [reference]
           text_attachments = [text_attachment]
@@ -314,6 +319,7 @@ suite "Cathedral.Core.Context branch and snapshot" {
           extra_blocks = []
           assembled = None
           skill_catalog = ""
+          widget_instructions = ""
           skills = []
           references = []
           text_attachments = []
@@ -347,6 +353,7 @@ suite "Cathedral.Core.Context branch and snapshot" {
           ]
           assembled = None
           skill_catalog = "<available_skills>\n- plan: Writes plans\n</available_skills>"
+          widget_instructions = AgentContext.widget_instructions
           skills = []
           references = []
           text_attachments = []

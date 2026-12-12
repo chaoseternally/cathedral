@@ -30,6 +30,7 @@ import Cathedral.Core.Storage.Attachments as AttachmentStore
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.PluginSessionPorts as PluginSessionPorts
 import Cathedral.Core.SessionTree as SessionTree
+import Cathedral.Core.WidgetsPlugin as WidgetsPlugin
 
 type alias CompactStartBody = { status : String; session_id : String }
   deriving Schema
@@ -133,8 +134,9 @@ type alias PendingForecast = {
 
 /// The inspector mirrors the real turn assembly (`SessionTurn.start`):
 /// the stored prompt (global setting + project context) gains the
-/// immutable base prompt and the widget capability layer before the
-/// context-builder sees it. The layer-5 skill catalog is not hardcoded
+/// immutable base prompt and the widget capability layer (only while
+/// `cathedral-widgets` is enabled) before the context-builder sees it.
+/// The layer-5 skill catalog is not hardcoded
 /// here either: `cathedral-skills` injects it on the `context_builder`
 /// wrap, so the snapshot shows the catalog exactly once when the plugin is
 /// enabled and not at all when it is disabled. Returns the (empty) catalog
@@ -143,11 +145,11 @@ inspector_prompt :
   Ffi.Daemon ->
   Context.SessionContextData ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   (String, String)
-let inspector_prompt _daemon data =
+let inspector_prompt daemon data =
   let with_capabilities =
     AgentContext.append_section
       (AgentContext.ensure_base data.system_prompt)
-      AgentContext.widget_instructions
+      (WidgetsPlugin.instructions daemon data.session_id)
   ("", with_capabilities)
 
 /// The shared forecast: stored history (including each turn's persisted
@@ -210,6 +212,7 @@ let forecast_response daemon session_id pending =
           extra_blocks = extra_blocks
           assembled = assembled
           skill_catalog = skill_catalog
+          widget_instructions = WidgetsPlugin.instructions daemon session_id
           skills = pending.skills
           references = pending.references
           text_attachments = pending.text_attachments

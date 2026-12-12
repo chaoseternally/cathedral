@@ -23,6 +23,7 @@ import AgentChangesBar from './execution/AgentChangesBar.vue';
 import TurnParts from './execution/TurnParts.vue';
 import { formatDuration } from './execution/toolMeta';
 import { replyFormSource } from '../composerUiForm';
+import { widgetsPluginEnabled } from '../plugins/builtins/widgetsPlugin';
 import UiBlock from '../widgets/UiBlock.vue';
 import {
   buildUiReplySnapshot,
@@ -155,6 +156,9 @@ const uiReply = computed(() =>
   props.message.author === 'user' ? decodeUiReply(props.message.content ?? '') : null,
 );
 const uiReplySource = computed(() => {
+  // While `cathedral-widgets` is disabled the form is not re-opened
+  // interactively in the editor; the encoded reply stays plain text.
+  if (!widgetsPluginEnabled.value) return null;
   const reply = uiReply.value;
   if (!reply) return null;
   const messages = workspace?.messagesBySession.value[props.message.session_id] ?? [];

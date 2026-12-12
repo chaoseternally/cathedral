@@ -7,8 +7,9 @@
 ///
 /// Wave 1 registers `cathedral-prompts` and `cathedral-skills` here,
 /// Wave 2 adds `cathedral-core-tools`, `cathedral-btw` and
-/// `cathedral-hooks`, Wave 3 adds `cathedral-terminal` and Wave 4 adds
-/// `cathedral-mcp`. Because
+/// `cathedral-hooks`, Wave 3 adds `cathedral-git`, `cathedral-worktree`
+/// and `cathedral-terminal`, and Wave 4 adds `cathedral-mcp` and
+/// `cathedral-widgets`. Because
 /// this module is a leaf of the import graph, HTTP handlers whose logic needs
 /// plugin discovery (`Cathedral.Core.Prompts` -> `Cathedral.Core.Plugins` ->
 /// this module) are bound in `Cathedral.Core.Api.Plugins` at dispatch time.
@@ -246,6 +247,25 @@ let mcp_def = {
   ports = [{ port = "tools"; mode = "wrap"; priority = 0; tool_name = None }]
 }
 
+/// The `cathedral-widgets` built-in: the interactive `ui` / `widget`
+/// message renderers and the automatic widget repair. The capability text
+/// itself stays in `Cathedral.Core.AgentContext` (`widget_instructions`);
+/// `Cathedral.Core.WidgetsPlugin` gates whether it is passed into the
+/// assembled prompt while this plugin is disabled, and the repair HTTP
+/// routes are bound in `Cathedral.Core.Api.Plugins` to
+/// `Cathedral.Core.Api.SessionWidgetRepair`.
+widgets_def : BuiltinPluginDef
+let widgets_def = {
+  ...builtin_def "cathedral-widgets"
+  name = "Interactive Widgets"
+  version = "1.0.0"
+  description = "Interactive ui/widget message renderers and automatic widget repair"
+  capabilities = []
+  requires = []
+  has_core = true
+  ports = []
+}
+
 /// Built-in plugin manifests, in registration order.
 builtin_plugins : List BuiltinPluginDef
 let builtin_plugins = [
@@ -258,6 +278,7 @@ let builtin_plugins = [
   worktree_def,
   terminal_def,
   mcp_def,
+  widgets_def,
 ]
 
 /// In-process RPC handlers keyed by transport key (`BuiltinTransport key`).

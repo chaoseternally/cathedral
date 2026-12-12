@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import { isUiFormCode } from '../../composerUiForm';
 import { useWorkspace } from '../../context';
 import { parseFileLineAttr, renderMarkdownBlocks } from '../../markdown';
+import { widgetsPluginEnabled } from '../../plugins/builtins/widgetsPlugin';
 import { groupWidgets, parseWidgetSegments } from '../../widgets/parseWidgets';
 import UiBlock from '../../widgets/UiBlock.vue';
 import WidgetBlock from '../../widgets/WidgetBlock.vue';
@@ -22,6 +23,9 @@ const workspace = useWorkspace();
 // fences never leak into the plain-text path; everything else renders as
 // before, block by block, so streaming only patches the trailing block.
 const segments = computed(() => {
+  // While `cathedral-widgets` is disabled, `ui`/`widget` fences stay
+  // ordinary Markdown code blocks: no interactive iframes, no repair.
+  if (!widgetsPluginEnabled.value) return [{ kind: 'markdown' as const, text: props.text }];
   const parts = parseWidgetSegments(props.text);
   // The composer and submitted snapshot already show the form title.
   if (!props.live && props.onUiReply) {
