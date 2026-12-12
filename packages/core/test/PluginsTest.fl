@@ -7,6 +7,37 @@ manifest_json : String
 let manifest_json =
   "{\"id\":\"demo-ui\",\"name\":\"Demo UI\",\"version\":\"0.1.0\",\"api_version\":1,\"capabilities\":[\"ui_slot\"],\"contributes\":{\"prompts_dir\":\"./prompts\",\"themes\":[\"./themes/paper.css\"],\"ui\":{\"entry\":\"./ui/entry.js\",\"styles\":[\"./ui/style.css\"],\"shell_override\":true}}}"
 
+record_with : String -> String -> Bool -> Option String -> List String -> Plugins.PluginRecord
+let record_with id source enabled error_text requires = {
+  info = {
+    id = id
+    name = id
+    version = "1"
+    description = ""
+    api_version = 1
+    source = source
+    enabled = enabled
+    default_enabled = Plugins.default_enabled_for source
+    requires = requires
+    dependents = []
+    capabilities = []
+    entry_url = None
+    style_urls = []
+    theme_urls = []
+    shell_override = false
+    prompts_dir = None
+    error_text = error_text
+    has_core = false
+    core_status = "none"
+    core_ports = []
+  }
+  root = id
+  core = None
+}
+
+record : String -> String -> Bool -> List String -> Plugins.PluginRecord
+let record id source enabled requires = record_with id source enabled None requires
+
 suite "Cathedral.Core.Plugins" {
   test "parses a valid manifest and keeps relative assets" {
     let manifest = Plugins.parse_manifest "fallback" manifest_json
@@ -65,8 +96,16 @@ suite "Cathedral.Core.Plugins" {
       "{\"id\":\"core-demo\",\"api_version\":1,\"capabilities\":[\"core_override\"],\"contributes\":{\"core\":{\"transport\":\"stdio-jsonrpc\",\"command\":[\"./bin/plugin-core\"],\"ports\":[{\"port\":\"compactor\",\"mode\":\"override\",\"priority\":100},{\"port\":\"tools\",\"mode\":\"override\",\"priority\":5,\"tool_name\":\"edit\"}]}}}"
     let manifest = Plugins.parse_manifest "fallback" raw
     expect (Option.is_none manifest.error_text) |> to.equal true
-    expect (Option.map .transport manifest.core |> Option.with_default "")
+    expect
+      (Option.map .transport manifest.core
+        |> Option.map Plugins.transport_name
+        |> Option.with_default "")
     |> to.equal "stdio-jsonrpc"
+    expect
+      (Option.map .transport manifest.core
+        |> Option.map Plugins.transport_command
+        |> Option.with_default [])
+    |> to.equal ["./bin/plugin-core"]
     expect (Option.map .timeout_ms manifest.core |> Option.with_default 0) |> to.equal 15000
     let ports = Option.map .ports manifest.core |> Option.with_default []
     expect (List.length ports) |> to.equal 2
@@ -122,6 +161,9 @@ suite "Cathedral.Core.Plugins" {
         api_version = 1
         source = "project"
         enabled = false
+        default_enabled = false
+        requires = []
+        dependents = []
         capabilities = []
         entry_url = None
         style_urls = []
@@ -145,6 +187,9 @@ suite "Cathedral.Core.Plugins" {
         api_version = 1
         source = "global"
         enabled = false
+        default_enabled = false
+        requires = []
+        dependents = []
         capabilities = []
         entry_url = None
         style_urls = []
@@ -175,5 +220,243 @@ suite "Cathedral.Core.Plugins" {
   test "an absent home leaves only the project plugin root" {
     expect (List.map .source (Plugins.ordered_roots "/work/app" "")) |> to.equal ["project"]
     expect (Plugins.ordered_roots "" "") |> to.equal []
+  }
+
+  test "discovery precedence is global over project over builtin" {
+    expect Plugins.discovery_precedence |> to.equal ["global", "project", "builtin"]
+    let global = record "demo" "global" false []
+    let project = record "demo" "project" false []
+    let builtin = record "demo" "builtin" true []
+    let all =
+      Plugins.add_record
+        (Plugins.add_record (Plugins.add_record { records = []; seen = [] } global) project)
+        builtin
+    expect (List.map .info.source all.records) |> to.equal ["global"]
+    let no_global =
+      Plugins.add_record (Plugins.add_record { records = []; seen = [] } project) builtin
+    expect (List.map .info.source no_global.records) |> to.equal ["project"]
+    let only_builtin = Plugins.add_record { records = []; seen = [] } builtin
+    expect (List.map .info.source only_builtin.records) |> to.equal ["builtin"]
+  }
+
+  test "tri-state enablement: builtin defaults on, external off, DB overrides" {
+    expect (Plugins.default_enabled_for "builtin") |> to.equal true
+    expect (Plugins.default_enabled_for "global") |> to.equal false
+    expect (Plugins.default_enabled_for "project") |> to.equal false
+    let states = [
+      { plugin_id = "ext"; enabled = true },
+      { plugin_id = "cathedral-git"; enabled = false },
+    ]
+    expect (Plugins.state_enabled_with_default states false "ext") |> to.equal true
+    expect (Plugins.state_enabled_with_default states true "cathedral-git")
+    |> to.equal false
+    expect (Plugins.state_enabled_with_default states true "cathedral-prompts")
+    |> to.equal true
+    expect (Plugins.state_enabled_with_default states false "other") |> to.equal false
+    let manifest = Plugins.parse_manifest "fallback" manifest_json
+    let builtin_info = Plugins.manifest_info "" "builtin" manifest true
+    expect builtin_info.default_enabled |> to.equal true
+    expect builtin_info.enabled |> to.equal true
+    let global_info = Plugins.manifest_info "" "global" manifest false
+    expect global_info.default_enabled |> to.equal false
+    expect global_info.enabled |> to.equal false
+    expect global_info.requires |> to.equal []
+    expect global_info.dependents |> to.equal []
+  }
+
+  test "parses requires and rejects invalid ids and self-dependency" {
+    let ok =
+      Plugins.parse_manifest
+        "fallback"
+        "{\"id\":\"cathedral-worktree\",\"api_version\":1,\"requires\":[\"cathedral-git\",\" cathedral-git \"]}"
+    expect (Option.is_none ok.error_text) |> to.equal true
+    expect ok.requires |> to.equal ["cathedral-git"]
+    let bad_id =
+      Plugins.parse_manifest
+        "fallback"
+        "{\"id\":\"demo\",\"api_version\":1,\"requires\":[\"Bad Id\"]}"
+    expect (Option.is_some bad_id.error_text) |> to.equal true
+    let self_dep =
+      Plugins.parse_manifest
+        "fallback"
+        "{\"id\":\"demo\",\"api_version\":1,\"requires\":[\"demo\"]}"
+    expect (Option.is_some self_dep.error_text) |> to.equal true
+    expect (Plugins.manifest_info "" "global" self_dep true |> .enabled) |> to.equal false
+  }
+
+  test "lifecycle port accepts wrap only" {
+    let wrap =
+      Plugins.parse_manifest
+        "fallback"
+        "{\"id\":\"hooks-demo\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"stdio-jsonrpc\",\"command\":[\"x\"],\"ports\":[{\"port\":\"lifecycle\",\"mode\":\"wrap\"}]}}}"
+    expect (Option.is_none wrap.error_text) |> to.equal true
+    let override =
+      Plugins.parse_manifest
+        "fallback"
+        "{\"id\":\"hooks-demo\",\"api_version\":1,\"capabilities\":[\"core_override\"],\"contributes\":{\"core\":{\"transport\":\"stdio-jsonrpc\",\"command\":[\"x\"],\"ports\":[{\"port\":\"lifecycle\",\"mode\":\"override\"}]}}}"
+    expect (Option.is_some override.error_text) |> to.equal true
+    expect
+      (Plugins.validate_core_port_shape {
+        port = "lifecycle"
+        mode = "wrap"
+        priority = 0
+        tool_name = None
+      }
+        |> Result.is_ok)
+    |> to.equal true
+    expect
+      (Plugins.validate_core_port_shape {
+        port = "lifecycle"
+        mode = "wrap"
+        priority = 0
+        tool_name = Some "edit"
+      }
+        |> Result.is_err)
+    |> to.equal true
+  }
+
+  test "builtin transport parses from a manifest and needs no command" {
+    let manifest =
+      Plugins.parse_manifest
+        "fallback"
+        "{\"id\":\"cathedral-prompts\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"builtin\"}}}"
+    expect (Option.is_none manifest.error_text) |> to.equal true
+    expect
+      (manifest.core
+        |> Option.map .transport
+        |> Option.map Plugins.transport_name
+        |> Option.with_default "")
+    |> to.equal "builtin"
+    expect
+      (manifest.core
+        |> Option.map .transport
+        |> Option.map Plugins.transport_command
+        |> Option.with_default ["x"])
+    |> to.equal []
+  }
+
+  test "effective enablement requires every dependency, cleanly rejecting cycles" {
+    let git = record "cathedral-git" "builtin" true []
+    let worktree = record "cathedral-worktree" "builtin" true ["cathedral-git"]
+    let ready = [git, worktree]
+    expect (Plugins.is_effectively_enabled ready "cathedral-worktree") |> to.equal true
+    let git_off = record "cathedral-git" "builtin" false []
+    expect (Plugins.is_effectively_enabled [git_off, worktree] "cathedral-worktree")
+    |> to.equal false
+    expect (Plugins.is_effectively_enabled [worktree] "cathedral-worktree")
+    |> to.equal false
+    expect (Plugins.is_effectively_enabled [worktree] "missing") |> to.equal false
+    let broken = record_with "cathedral-git" "builtin" true (Some "bad") []
+    expect (Plugins.is_effectively_enabled [broken, worktree] "cathedral-worktree")
+    |> to.equal false
+    let a = record "a" "builtin" true ["b"]
+    let b = record "b" "builtin" true ["a"]
+    let c = record "c" "builtin" true ["a"]
+    let cyclic = [a, b, c]
+    expect (Plugins.is_effectively_enabled cyclic "a") |> to.equal false
+    expect (Plugins.is_effectively_enabled cyclic "b") |> to.equal false
+    expect (Plugins.is_effectively_enabled cyclic "c") |> to.equal false
+    expect (Plugins.has_dependency_cycle cyclic "a") |> to.equal true
+    expect (Plugins.has_dependency_cycle cyclic "c") |> to.equal true
+    expect (Plugins.has_dependency_cycle ready "cathedral-worktree") |> to.equal false
+    let resolved = Plugins.resolve_records [git_off, worktree]
+    expect (List.map .info.enabled resolved) |> to.equal [false, false]
+    let resolved_ready = Plugins.resolve_records ready
+    expect (List.map .info.enabled resolved_ready) |> to.equal [true, true]
+  }
+
+  test "dependents are computed sorted and cascade lists transitive enabled dependents" {
+    let git = record "cathedral-git" "builtin" true []
+    let worktree = record "cathedral-worktree" "builtin" true ["cathedral-git"]
+    let extra = record "extra" "project" true ["cathedral-worktree"]
+    let other = record "other" "project" true ["cathedral-git"]
+    let off = record "off" "project" false ["cathedral-git"]
+    let records = [other, extra, git, worktree, off]
+    expect (Plugins.dependents_of records "cathedral-git")
+    |> to.equal ["cathedral-worktree", "off", "other"]
+    expect (Plugins.transitive_dependents records "cathedral-git")
+    |> to.equal ["cathedral-worktree", "extra", "off", "other"]
+    expect (Plugins.enabled_transitive_dependents records "cathedral-git")
+    |> to.equal ["cathedral-worktree", "extra", "other"]
+    expect (Plugins.enabled_transitive_dependents records "cathedral-worktree")
+    |> to.equal ["extra"]
+    let resolved = Plugins.with_dependents records
+    let git_info = List.find (_.info.id == "cathedral-git") resolved
+    expect (git_info |> Option.map .info.dependents |> Option.with_default [])
+    |> to.equal ["cathedral-worktree", "off", "other"]
+  }
+
+  test "unmet dependencies lists missing, disabled and invalid blockers sorted" {
+    let git = record "cathedral-git" "builtin" false []
+    let broken = record_with "broken" "builtin" true (Some "bad") []
+    let worktree =
+      record "cathedral-worktree" "builtin" true ["cathedral-git", "broken", "missing-dep"]
+    let records = [git, broken, worktree]
+    expect (Plugins.unmet_dependencies records "cathedral-worktree")
+    |> to.equal ["broken", "cathedral-git", "missing-dep"]
+    expect (Plugins.dependency_closure records "cathedral-worktree")
+    |> to.equal ["broken", "cathedral-git", "missing-dep"]
+    let ready = [record "cathedral-git" "builtin" true [], worktree]
+    expect (Plugins.unmet_dependencies ready "cathedral-worktree")
+    |> to.equal ["broken", "missing-dep"]
+    let satisfied = record "cathedral-worktree" "builtin" true ["cathedral-git"]
+    expect (Plugins.unmet_dependencies ready "cathedral-worktree")
+    |> to.equal ["broken", "missing-dep"]
+    expect
+      (Plugins.unmet_dependencies
+        [record "cathedral-git" "builtin" true [], satisfied]
+        "cathedral-worktree")
+    |> to.equal []
+  }
+
+  test "builtin registry entries become builtin records with tri-state defaults" {
+    let def = {
+      id = "cathedral-prompts"
+      name = "Prompts"
+      version = "1"
+      description = ""
+      api_version = 1
+      capabilities = []
+      entry = None
+      styles = []
+      themes = []
+      shell_override = false
+      prompts_dir = None
+      requires = []
+      has_core = true
+      timeout_ms = 0
+      ports = [{ port = "lifecycle"; mode = "wrap"; priority = 0; tool_name = None }]
+    }
+    let found = Plugins.builtin_records_with [] "" [def]
+    expect (List.length found) |> to.equal 1
+    let found_record = List.head found
+    expect (found_record |> Option.map .info.source |> Option.with_default "")
+    |> to.equal "builtin"
+    expect (found_record |> Option.map .info.default_enabled |> Option.with_default false)
+    |> to.equal true
+    expect (found_record |> Option.map .info.enabled |> Option.with_default false)
+    |> to.equal true
+    expect
+      (found_record
+        |> Option.map Plugins.record_transport
+        |> Option.map (Option.map Plugins.transport_name)
+        |> Option.with_default None)
+    |> to.equal (Some "builtin")
+    let disabled =
+      Plugins.builtin_records_with [{ plugin_id = "cathedral-prompts"; enabled = false }] "" [def]
+    expect (List.head disabled |> Option.map .info.enabled |> Option.with_default true)
+    |> to.equal false
+    expect (List.head disabled |> Option.map .info.default_enabled |> Option.with_default false)
+    |> to.equal true
+    let self_dep = { ...def; requires = ["cathedral-prompts"] }
+    let invalid = Plugins.builtin_records_with [] "" [self_dep]
+    expect (List.head invalid |> Option.map .info.enabled |> Option.with_default true)
+    |> to.equal false
+    expect
+      (List.head invalid
+        |> Option.map .info.error_text
+        |> Option.with_default None
+        |> Option.is_some)
+    |> to.equal true
   }
 }

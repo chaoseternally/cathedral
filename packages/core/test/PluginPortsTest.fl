@@ -15,8 +15,14 @@ let binding port mode priority tool_name = {
 
 core : List Contract.PluginPortBinding -> Plugins.CoreManifest
 let core ports = {
-  transport = "stdio-jsonrpc"
-  command = ["x"]
+  transport = Plugins.StdioJsonRpc { command = ["x"] }
+  timeout_ms = 15000
+  ports = ports
+}
+
+builtin_core : List Contract.PluginPortBinding -> Plugins.CoreManifest
+let builtin_core ports = {
+  transport = Plugins.BuiltinTransport "cathedral-skills"
   timeout_ms = 15000
   ports = ports
 }
@@ -37,6 +43,9 @@ let record_with id source enabled error_text bindings = {
     api_version = 1
     source = source
     enabled = enabled
+    default_enabled = Plugins.default_enabled_for source
+    requires = []
+    dependents = []
     capabilities = ["core_override"]
     entry_url = None
     style_urls = []
@@ -54,6 +63,11 @@ let record_with id source enabled error_text bindings = {
 
 record : String -> String -> Bool -> List Contract.PluginPortBinding -> Plugins.PluginRecord
 let record id source enabled bindings = record_with id source enabled None bindings
+
+builtin_record : String -> List Contract.PluginPortBinding -> Plugins.PluginRecord
+let builtin_record id bindings =
+  let base = record id "builtin" true bindings
+  { ...base; core = Some (builtin_core bindings) }
 
 suite "Cathedral.Core.PluginPorts" {
   test "override prefers priority, then project, then alphabetic id" {
@@ -154,6 +168,40 @@ suite "Cathedral.Core.PluginPorts" {
     expect (tools_conflict |> Option.map .plugin_ids |> Option.with_default [])
     |> to.equal ["e", "c"]
     expect (List.any (_.port == "tools") grouped) |> to.equal false
+  }
+
+  test "source_rank orders project, global, then builtin" {
+    expect (PluginPorts.source_rank "project") |> to.equal 0
+    expect (PluginPorts.source_rank "global") |> to.equal 1
+    expect (PluginPorts.source_rank "builtin") |> to.equal 2
+    expect PluginPorts.builtin_priority |> to.equal 0
+  }
+
+  test "builtin binds at priority zero and external priority wins the override" {
+    let builtin = builtin_record "cathedral-skills" [binding "context_builder" "override" 0 None]
+    expect (PluginPorts.resolve_override "context_builder" [builtin]) |> to.equal None
+    let external = record "ext" "project" true [binding "context_builder" "override" 1 None]
+    expect
+      (PluginPorts.resolve_override "context_builder" [builtin, external]
+        |> Option.map .info.id
+        |> Option.with_default "")
+    |> to.equal "ext"
+    let global_tie = record "gtie" "global" true [binding "context_builder" "wrap" 5 None]
+    let builtin_wrap = builtin_record "cathedral-skills" [binding "context_builder" "wrap" 5 None]
+    let chain =
+      PluginPorts.resolve_wrap_chain "context_builder" [builtin_wrap, global_tie]
+      |> List.map .info.id
+    expect chain |> to.equal ["gtie", "cathedral-skills"]
+  }
+
+  test "lifecycle wrap chain resolves in priority order" {
+    let candidates = [
+      record "low" "project" true [binding "lifecycle" "wrap" 1 None],
+      record "high" "global" true [binding "lifecycle" "wrap" 3 None],
+    ]
+    expect (PluginPorts.resolve_wrap_chain "lifecycle" candidates |> List.map .info.id)
+    |> to.equal ["high", "low"]
+    expect (PluginPorts.resolve_override "lifecycle" candidates) |> to.equal None
   }
 
   test "effect boundary requires the matching declared capability" {

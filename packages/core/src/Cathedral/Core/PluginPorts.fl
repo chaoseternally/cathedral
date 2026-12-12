@@ -6,6 +6,8 @@ module Cathedral.Core.PluginPorts exposing (
   resolve_wrap_chain,
   detect_conflicts,
   validate_tool_capability,
+  source_rank,
+  builtin_priority,
 )
 
 import Cathedral.Contract as Contract
@@ -23,8 +25,11 @@ type alias PortCandidate = {
 builtin_priority : Int
 let builtin_priority = 0
 
+/// Port tie-breaking rank: project first, then global, then built-in, so an
+/// external binding always wins an equal-priority tie over a built-in one
+/// (discovery shadowing by id stays `global > project > builtin`).
 source_rank : String -> Int
-let source_rank source = if source == "project" then 0 else 1
+let source_rank source = if source == "project" then 0 else if source == "builtin" then 2 else 1
 
 compare_candidates : PortCandidate -> PortCandidate -> Ordering
 let compare_candidates left right =
@@ -42,7 +47,7 @@ let candidates_of records =
       match record.core with
       | None -> []
       | Some core ->
-        let enabled = record.info.enabled && Option.is_none record.info.error_text
+        let enabled = Plugins.is_effectively_enabled records record.info.id
         List.map
           (fun binding -> {
             plugin_id = record.info.id
@@ -84,7 +89,9 @@ record_of : List Plugins.PluginRecord -> String -> Option Plugins.PluginRecord
 let record_of records id = List.find (_.info.id == id) records
 
 /// The plugin that takes `key` over, or `None` when the built-in layer stays
-/// in place. Equal priorities prefer the project plugin, then the
+/// in place. Built-in plugins bind at `builtin_priority` (0), so an external
+/// plugin with `priority > 0` cleanly overrides them. Equal priorities
+/// prefer the project plugin, then global, then built-in, then the
 /// alphabetically first id.
 resolve_override : String -> List Plugins.PluginRecord -> Option Plugins.PluginRecord
 let resolve_override key records =

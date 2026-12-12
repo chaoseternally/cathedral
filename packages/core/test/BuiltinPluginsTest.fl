@@ -1,0 +1,70 @@
+module BuiltinPluginsTest
+
+import Cathedral.Core.BuiltinPlugins as BuiltinPlugins
+import Test exposing (expect, to)
+
+suite "Cathedral.Core.BuiltinPlugins" {
+  test "wave 0 registry starts empty" {
+    expect BuiltinPlugins.builtin_plugins |> to.equal []
+    expect (BuiltinPlugins.lookup_def "cathedral-prompts") |> to.equal None
+    expect (BuiltinPlugins.invoke_rpc "cathedral-prompts" "tools/list" "{}")
+    |> to.equal (Err "builtin plugin handler not found: cathedral-prompts")
+  }
+
+  test "builtin_def carries builtin defaults" {
+    let def = BuiltinPlugins.builtin_def "cathedral-skills"
+    expect def.id |> to.equal "cathedral-skills"
+    expect def.name |> to.equal "cathedral-skills"
+    expect def.api_version |> to.equal 1
+    expect def.requires |> to.equal []
+    expect def.has_core |> to.equal false
+    expect def.timeout_ms |> to.equal 15000
+    expect def.ports |> to.equal []
+  }
+
+  test "register keeps the first manifest for an id" {
+    let first = BuiltinPlugins.register [] (BuiltinPlugins.builtin_def "cathedral-git")
+    let again =
+      BuiltinPlugins.register first {
+        ...BuiltinPlugins.builtin_def "cathedral-git"
+        name = "Other"
+      }
+    expect (List.length again) |> to.equal 1
+    expect
+      (BuiltinPlugins.find_def again "cathedral-git" |> Option.map .name |> Option.with_default "")
+    |> to.equal "cathedral-git"
+    expect (BuiltinPlugins.find_def again "missing") |> to.equal None
+  }
+
+  test "rpc handler registration replaces by key and dispatches" {
+    let handlers =
+      BuiltinPlugins.register_rpc_handler [] "cathedral-skills" (fun method _ -> Ok method)
+    let replaced =
+      BuiltinPlugins.register_rpc_handler handlers "cathedral-skills" (fun _ _ -> Ok "new")
+    expect (BuiltinPlugins.call_rpc_with replaced "cathedral-skills" "tools/list" "{}")
+    |> to.equal (Ok "new")
+    expect (BuiltinPlugins.call_rpc_with replaced "missing" "tools/list" "{}")
+    |> to.equal (Err "builtin plugin handler not found: missing")
+    expect (BuiltinPlugins.find_rpc_handler replaced "cathedral-skills" |> Option.is_some)
+    |> to.equal true
+  }
+
+  test "http handler registration replaces by key" {
+    handler : BuiltinPlugins.HttpHandler
+    let handler = fun _ _ path ->
+      Some {
+        status = 200
+        content_type = "text/plain"
+        cache_control = ""
+        body = path
+        body_file = None
+      }
+    let handlers = BuiltinPlugins.register_http_handler [] "cathedral-prompts" handler
+    let replaced =
+      BuiltinPlugins.register_http_handler handlers "cathedral-prompts" (fun _ _ _ -> None)
+    expect (BuiltinPlugins.find_http_handler replaced "cathedral-prompts" |> Option.is_some)
+    |> to.equal true
+    expect (BuiltinPlugins.find_http_handler replaced "missing" |> Option.is_none)
+    |> to.equal true
+  }
+}

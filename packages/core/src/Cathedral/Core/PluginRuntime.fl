@@ -1,10 +1,13 @@
-/// Shared core-runtime gate: a plugin process is configured only for an
-/// enabled plugin whose manifest and core block are valid, then one JSON-RPC
-/// method is called. HTTP response validation stays in the API module.
+/// Shared core-runtime gate: one JSON-RPC method is dispatched on the
+/// plugin's transport — in-process for `BuiltinTransport`, through a
+/// sandboxed process for `StdioJsonRpc` — but only for an effectively
+/// enabled plugin whose manifest and core block are valid. HTTP response
+/// validation stays in the API module.
 module Cathedral.Core.PluginRuntime exposing (call, call_cached, session_project)
 
 import FileSystem
 import Path
+import Cathedral.Core.BuiltinPlugins as BuiltinPlugins
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Paths as Paths
@@ -43,41 +46,71 @@ let runtime_error record =
   else
     None
 
-call : Ffi.Daemon -> String -> Plugins.PluginRecord -> String -> String ->{} Result String String
-let call daemon project_id record method params =
-  match record.core with
+/// One transport dispatch: the gate, the record and the RPC exchange.
+type alias Dispatch = {
+  daemon : Ffi.Daemon
+  project_id : String
+  record : Plugins.PluginRecord
+  use_cache : Bool
+  method : String
+  params : String
+}
+
+/// Dispatches on the record's transport; built-ins never spawn a process.
+dispatch : Dispatch ->{} Result String String
+let dispatch request =
+  match request.record.core with
+  | None -> Err "plugin has no core runtime"
   | Some core ->
-    match runtime_error record with
+    match runtime_error request.record with
     | Some message -> Err message
     | None ->
-      let _ =
-        Ffi.plugin_rpc_configure
-          daemon
-          project_id
-          record.info.id
-          record.root
-          core.command
-          core.timeout_ms
-          record.info.capabilities
-      Ffi.plugin_rpc_call daemon project_id record.info.id method params
-  | None -> Err "plugin has no core runtime"
+      match core.transport with
+      | Plugins.BuiltinTransport key -> BuiltinPlugins.invoke_rpc key request.method request.params
+      | Plugins.StdioJsonRpc config ->
+        let _ =
+          Ffi.plugin_rpc_configure
+            request.daemon
+            request.project_id
+            request.record.info.id
+            request.record.root
+            config.command
+            core.timeout_ms
+            request.record.info.capabilities
+        if request.use_cache then
+          Ffi.plugin_rpc_call_cached
+            request.daemon
+            request.project_id
+            request.record.info.id
+            request.method
+            request.params
+        else
+          Ffi.plugin_rpc_call
+            request.daemon
+            request.project_id
+            request.record.info.id
+            request.method
+            request.params
+
+call : Ffi.Daemon -> String -> Plugins.PluginRecord -> String -> String ->{} Result String String
+let call daemon project_id record method params =
+  dispatch {
+    daemon = daemon
+    project_id = project_id
+    record = record
+    use_cache = false
+    method = method
+    params = params
+  }
 
 call_cached :
   Ffi.Daemon -> String -> Plugins.PluginRecord -> String -> String ->{} Result String String
 let call_cached daemon project_id record method params =
-  match record.core with
-  | Some core ->
-    match runtime_error record with
-    | Some message -> Err message
-    | None ->
-      let _ =
-        Ffi.plugin_rpc_configure
-          daemon
-          project_id
-          record.info.id
-          record.root
-          core.command
-          core.timeout_ms
-          record.info.capabilities
-      Ffi.plugin_rpc_call_cached daemon project_id record.info.id method params
-  | None -> Err "plugin has no core runtime"
+  dispatch {
+    daemon = daemon
+    project_id = project_id
+    record = record
+    use_cache = true
+    method = method
+    params = params
+  }

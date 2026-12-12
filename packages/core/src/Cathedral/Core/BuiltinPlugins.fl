@@ -1,0 +1,132 @@
+/// Registry of built-in plugins: their manifests plus the in-process
+/// handlers behind the `BuiltinTransport`. Wave 1 plugins
+/// (`cathedral-prompts`, `cathedral-skills`, ...) add one entry to
+/// `builtin_plugins` and, when they need a core runtime or HTTP routes, one
+/// entry each to `rpc_handlers` / `http_handlers`; discovery, runtime
+/// dispatch and `/api/plugins/<id>/*` routing then pick them up through the
+/// exact same pipeline as external `stdio-jsonrpc` plugins. This Wave 0
+/// registry is intentionally empty.
+module Cathedral.Core.BuiltinPlugins exposing (..)
+
+import Cathedral.Contract as Contract
+
+/// One in-process RPC exchange: method, params JSON, result JSON.
+type alias RpcHandler = String -> String -> Result String String
+
+/// One in-process HTTP exchange: project id ("" when global), the original
+/// request and the subpath after the plugin's `/api` mount. `None` means the
+/// built-in plugin has no matching route.
+type alias HttpHandler = String -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+
+/// The manifest of one built-in plugin, shaped like a `plugin.json` so
+/// `Cathedral.Core.Plugins` can turn it into a `PluginRecord` with a
+/// `BuiltinTransport` keyed by `id`.
+type alias BuiltinPluginDef = {
+  id : String
+  name : String
+  version : String
+  description : String
+  api_version : Int
+  capabilities : List String
+  entry : Option String
+  styles : List String
+  themes : List String
+  shell_override : Bool
+  prompts_dir : Option String
+  requires : List String
+  has_core : Bool
+  timeout_ms : Int
+  ports : List Contract.PluginPortBinding
+}
+
+/// A built-in manifest with the same defaults as `empty_manifest` for an
+/// on-disk plugin, ready for Wave 1 to fill in.
+builtin_def : String -> BuiltinPluginDef
+let builtin_def id = {
+  id = id
+  name = id
+  version = "0.0.0"
+  description = ""
+  api_version = 1
+  capabilities = []
+  entry = None
+  styles = []
+  themes = []
+  shell_override = false
+  prompts_dir = None
+  requires = []
+  has_core = false
+  timeout_ms = 15000
+  ports = []
+}
+
+type alias RpcHandlerRegistration = { key : String; handler : RpcHandler }
+
+type alias HttpHandlerRegistration = { key : String; handler : HttpHandler }
+
+/// Built-in plugin manifests, in registration order. Empty in Wave 0.
+builtin_plugins : List BuiltinPluginDef
+let builtin_plugins = []
+
+/// In-process RPC handlers keyed by transport key (`BuiltinTransport key`).
+rpc_handlers : List RpcHandlerRegistration
+let rpc_handlers = []
+
+/// In-process HTTP handlers keyed by plugin id.
+http_handlers : List HttpHandlerRegistration
+let http_handlers = []
+
+/// Appends a manifest unless its id is already registered (first wins,
+/// mirroring discovery precedence).
+register : List BuiltinPluginDef -> BuiltinPluginDef -> List BuiltinPluginDef
+let register defs def = if List.any (_.id == def.id) defs then defs else List.append defs [def]
+
+/// The registered manifest for `id`, if any.
+find_def : List BuiltinPluginDef -> String -> Option BuiltinPluginDef
+let find_def defs id = List.find (_.id == id) defs
+
+/// The registered manifest for `id` in the static registry, if any.
+lookup_def : String -> Option BuiltinPluginDef
+let lookup_def id = find_def builtin_plugins id
+
+find_rpc_handler : List RpcHandlerRegistration -> String -> Option RpcHandler
+let find_rpc_handler registrations key =
+  List.find (_.key == key) registrations |> Option.map .handler
+
+/// Registers (or replaces) the RPC handler for one transport key.
+register_rpc_handler :
+  List RpcHandlerRegistration -> String -> RpcHandler -> List RpcHandlerRegistration
+let register_rpc_handler registrations key handler =
+  let kept = List.filter (_.key != key) registrations
+  List.append kept [{ key = key; handler = handler }]
+
+/// The static-registry RPC handler for `key`, if any.
+lookup_rpc_handler : String -> Option RpcHandler
+let lookup_rpc_handler key = find_rpc_handler rpc_handlers key
+
+/// Dispatches one RPC call through a handler list; a missing handler is a
+/// clean error, never a process spawn.
+call_rpc_with : List RpcHandlerRegistration -> String -> String -> String -> Result String String
+let call_rpc_with registrations key method params =
+  match find_rpc_handler registrations key with
+  | Some handler -> handler method params
+  | None -> Err "builtin plugin handler not found: \{key}"
+
+/// Dispatches one RPC call through the static registry.
+invoke_rpc : String -> String -> String -> Result String String
+let invoke_rpc key method params = call_rpc_with rpc_handlers key method params
+
+find_http_handler : List HttpHandlerRegistration -> String -> Option HttpHandler
+let find_http_handler registrations key =
+  List.find (_.key == key) registrations |> Option.map .handler
+
+/// Registers (or replaces) the HTTP handler for one plugin id.
+register_http_handler :
+  List HttpHandlerRegistration -> String -> HttpHandler -> List HttpHandlerRegistration
+let register_http_handler registrations key handler =
+  let kept = List.filter (_.key != key) registrations
+  List.append kept [{ key = key; handler = handler }]
+
+/// The static-registry HTTP handler for `key`, if any.
+lookup_http_handler : String -> Option HttpHandler
+let lookup_http_handler key = find_http_handler http_handlers key

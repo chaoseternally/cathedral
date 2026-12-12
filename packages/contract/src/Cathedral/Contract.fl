@@ -706,7 +706,8 @@ type alias PluginManifestUi = {
 
 /// One core port binding declared by the plugin's `contributes.core.ports`.
 /// `mode` is `wrap` or `override`; `tool_name` is `tool:<name>` for a named
-/// tools override and `None` for a port-wide binding.
+/// tools override and `None` for a port-wide binding. The `lifecycle` port
+/// supports `wrap` mode only.
 type alias PluginPortBinding = {
   port : String
   mode : String
@@ -740,9 +741,14 @@ type alias PluginToolDef = {
 } deriving Schema
 
 /// One discovered plugin, shaped for the Settings list and the UI loader.
-/// `source` is `project` or `global`; assets are only served for records that
-/// exist on disk. A discovery/validation failure keeps `enabled = false` and
-/// carries the reason in `error`.
+/// `source` is `builtin`, `project` or `global`; assets are only served for
+/// records that exist on disk. `default_enabled` is true only for built-ins
+/// and is overridden by an explicit `plugin_states` row when present;
+/// `enabled` is the effective state (own state, no error, and every entry of
+/// `requires` effectively enabled). `dependents` lists the sorted ids of the
+/// discovered plugins that declare this plugin in their `requires`. A
+/// discovery/validation failure keeps `enabled = false` and carries the
+/// reason in `error`.
 type alias PluginInfo = {
   id : String
   name : String
@@ -751,6 +757,9 @@ type alias PluginInfo = {
   api_version : Int
   source : String
   enabled : Bool
+  default_enabled : Bool
+  requires : List String
+  dependents : List String
   capabilities : List String
   entry_url : Option String
   style_urls : List String

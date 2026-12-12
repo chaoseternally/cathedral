@@ -1,6 +1,7 @@
-/// UI plugin discovery and manifest validation. Two roots are scanned in
-/// priority order: `<workspace>/.cathedral/plugins` (project) and
-/// `~/.cathedral/plugins` (global). Filesystem reads go through
+/// UI plugin discovery and manifest validation. Sources are scanned in
+/// first-name-wins priority order: global (`~/.cathedral/plugins`), then
+/// project (`<workspace>/.cathedral/plugins`), then built-in manifests from
+/// `Cathedral.Core.BuiltinPlugins`. Filesystem reads go through
 /// `Cathedral.Core.Storage.Fs` (including the symlink-safe asset read);
 /// every rule below is pure Flick.
 module Cathedral.Core.Plugins exposing (..)
@@ -12,6 +13,7 @@ import Json
 import Path
 import Schema
 import Cathedral.Contract as Contract
+import Cathedral.Core.BuiltinPlugins as BuiltinPlugins
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.Paths as Paths
@@ -116,14 +118,47 @@ let asset_url project_id id path =
   else
     "\{base}/assets/\{path}"
 
+/// How a core plugin is reached. Built-ins run in-process under a handler
+/// key; external plugins run as a sandboxed `stdio-jsonrpc` process. Both
+/// share the same `PluginRuntime.call` pipeline.
+type PluginTransport = BuiltinTransport String | StdioJsonRpc CoreCommandConfig
+  deriving Eq, Show
+
+/// The command of an external `stdio-jsonrpc` core plugin.
+type alias CoreCommandConfig = { command : List String }
+
 /// Validated `contributes.core` metadata. `timeout_ms` defaults to 15s and
 /// never reaches the process layer as zero or negative.
 type alias CoreManifest = {
-  transport : String
-  command : List String
+  transport : PluginTransport
   timeout_ms : Int
   ports : List Contract.PluginPortBinding
 }
+
+transport_name : PluginTransport -> String
+let transport_name transport =
+  match transport with
+  | BuiltinTransport _ -> "builtin"
+  | StdioJsonRpc _ -> "stdio-jsonrpc"
+
+transport_command : PluginTransport -> List String
+let transport_command transport =
+  match transport with
+  | BuiltinTransport _ -> []
+  | StdioJsonRpc config -> config.command
+
+is_builtin_transport : PluginTransport -> Bool
+let is_builtin_transport transport =
+  match transport with
+  | BuiltinTransport _ -> true
+  | StdioJsonRpc _ -> false
+
+/// The transport of a discovered record, when it has a core runtime.
+record_transport : PluginRecord -> Option PluginTransport
+let record_transport record =
+  match record.core with
+  | Some core -> Some core.transport
+  | None -> None
 
 type alias CoreParse = { core : Option CoreManifest; problem : Option String }
 
@@ -142,6 +177,7 @@ type alias Manifest = {
   themes : List String
   shell_override : Bool
   prompts_dir : Option String
+  requires : List String
   core : Option CoreManifest
   error_text : Option String
 }
@@ -159,9 +195,23 @@ let empty_manifest fallback_id = {
   themes = []
   shell_override = false
   prompts_dir = None
+  requires = []
   core = None
   error_text = None
 }
+
+/// Trims and dedupes declared dependency ids, keeping declaration order.
+normalize_requires : List String -> List String
+let normalize_requires requires = List.dedupe (List.map String.trim requires)
+
+/// The validation problem of a `requires` list for plugin `id`, if any:
+/// every entry must be a valid plugin id and a plugin cannot require itself.
+requires_problem : String -> List String -> Option String
+let requires_problem id requires =
+  let declared = normalize_requires requires
+  match List.find (fun dependency -> valid_id dependency |> not) declared with
+  | Some dependency -> Some "invalid plugin id in requires: \{dependency}"
+  | None -> if List.contains id declared then Some "plugin cannot require itself" else None
 
 core_ports : List String -> List (String, String) -> Result String (List Contract.PluginPortBinding)
 let core_ports capabilities fields =
@@ -226,21 +276,42 @@ let core_port capabilities item =
           tool_name = tool_name
         }
 
+/// The mode problem of one binding, if any: `compactor`/`agent_loop` are
+/// override only, `lifecycle` is wrap only, every port takes wrap/override.
+port_mode_problem : Contract.PluginPortBinding -> Option String
+let port_mode_problem binding =
+  let override_only = binding.port == "compactor" || binding.port == "agent_loop"
+  let wrap_only = binding.port == "lifecycle"
+  if binding.mode != "wrap" && binding.mode != "override" then
+    Some "unsupported mode for core port \{binding.port}: \{binding.mode}"
+  else if override_only && binding.mode != "override" then
+    Some "core port \{binding.port} supports override only"
+  else if wrap_only && binding.mode != "wrap" then
+    Some "core port \{binding.port} supports wrap only"
+  else
+    None
+
 validate_core_port_shape : Contract.PluginPortBinding -> Result String Contract.PluginPortBinding
 let validate_core_port_shape binding =
   let known_port =
-    List.contains binding.port ["compactor", "context_builder", "policy", "tools", "agent_loop"]
-  let override_only = binding.port == "compactor" || binding.port == "agent_loop"
+    List.contains binding.port [
+      "compactor",
+      "context_builder",
+      "policy",
+      "tools",
+      "agent_loop",
+      "lifecycle",
+    ]
   if known_port |> not then
     Err "unsupported core port: \{binding.port}"
-  else if binding.mode != "wrap" && binding.mode != "override" then
-    Err "unsupported mode for core port \{binding.port}: \{binding.mode}"
-  else if override_only && binding.mode != "override" then
-    Err "core port \{binding.port} supports override only"
-  else if binding.port != "tools" && Option.is_some binding.tool_name then
-    Err "tool_name is only valid for the tools port"
   else
-    Ok binding
+    match port_mode_problem binding with
+    | Some message -> Err message
+    | None ->
+      if binding.port != "tools" && Option.is_some binding.tool_name then
+        Err "tool_name is only valid for the tools port"
+      else
+        Ok binding
 
 validate_core_port :
   List String -> Contract.PluginPortBinding -> Result String Contract.PluginPortBinding
@@ -270,44 +341,64 @@ let validate_core_command command =
 
 validate_core : CoreManifest -> Result String CoreManifest
 let validate_core core =
-  if core.transport != "stdio-jsonrpc" then
-    Err "unsupported core transport: \{core.transport}"
-  else
-    match validate_core_command core.command with
+  match core.transport with
+  | BuiltinTransport key ->
+    if String.trim key == "" then Err "core builtin handler is required" else Ok core
+  | StdioJsonRpc config ->
+    match validate_core_command config.command with
     | Err message -> Err message
     | Ok command ->
       Ok {
-        transport = core.transport
-        command = command
+        transport = StdioJsonRpc { command = command }
         timeout_ms = core.timeout_ms
         ports = core.ports
       }
 
-parse_core : List String -> List (String, String) -> CoreParse
-let parse_core capabilities manifest_fields =
+parse_core : String -> List String -> List (String, String) -> CoreParse
+let parse_core fallback_id capabilities manifest_fields =
   match raw_field "core" manifest_fields with
   | None -> { core = None; problem = None }
   | Some raw ->
     let fields = JsonObject.fields raw
-    let transport = Option.with_default "" (string_field "transport" fields)
+    let transport_name_raw = Option.with_default "" (string_field "transport" fields)
     let command = string_list_field "command" fields
+    let handler_key =
+      Option.with_default
+        fallback_id
+        (
+          match string_field "handler" fields with
+          | Some handler -> Some handler
+          | None -> string_field "key" fields
+        )
+    let transport =
+      if transport_name_raw == "builtin" then
+        BuiltinTransport handler_key
+      else
+        StdioJsonRpc { command = command }
     let raw_timeout = Option.with_default default_core_timeout (int_field "timeout_ms" fields)
     let timeout_ms = if raw_timeout <= 0 then default_core_timeout else raw_timeout
+    let unsupported =
+      if transport_name_raw == "builtin" || transport_name_raw == "stdio-jsonrpc" then
+        None
+      else
+        Some "unsupported core transport: \{transport_name_raw}"
     match core_ports capabilities fields with
     | Err message -> {
-      core = Some { transport = transport; command = command; timeout_ms = timeout_ms; ports = [] }
+      core = Some { transport = transport; timeout_ms = timeout_ms; ports = [] }
       problem = Some message
     }
     | Ok ports ->
       let core = {
         transport = transport
-        command = command
         timeout_ms = timeout_ms
         ports = ports
       }
-      match validate_core core with
-      | Err message -> { core = Some core; problem = Some message }
-      | Ok valid -> { core = Some valid; problem = None }
+      match unsupported with
+      | Some message -> { core = Some core; problem = Some message }
+      | None ->
+        match validate_core core with
+        | Err message -> { core = Some core; problem = Some message }
+        | Ok valid -> { core = Some valid; problem = None }
 
 parse_manifest : String -> String -> Manifest
 let parse_manifest fallback_id raw =
@@ -322,7 +413,8 @@ let parse_manifest fallback_id raw =
   let shell_override = Option.with_default false (bool_field "shell_override" ui)
   let api_version = Option.with_default 0 (int_field "api_version" fields)
   let capabilities = string_list_field "capabilities" fields
-  let core_parse = parse_core capabilities contributes
+  let requires = normalize_requires (string_list_field "requires" fields)
+  let core_parse = parse_core id capabilities contributes
   let path_problem =
     match path_error "entry" (Option.with_default [] (Option.map ([_]) entry)) with
     | Some message -> Some message
@@ -341,9 +433,12 @@ let parse_manifest fallback_id raw =
     else if api_version != 1 then
       Some "unsupported api_version: \{api_version}"
     else
-      match path_problem with
+      match requires_problem id requires with
       | Some message -> Some message
-      | None -> core_parse.problem
+      | None ->
+        match path_problem with
+        | Some message -> Some message
+        | None -> core_parse.problem
   {
     id = id
     name = Option.with_default id (string_field "name" fields)
@@ -356,9 +451,18 @@ let parse_manifest fallback_id raw =
     themes = safe_paths themes
     shell_override = shell_override
     prompts_dir = Option.bind (validate_relative_path >> Result.to_option) prompts_dir
+    requires = requires
     core = core_parse.core
     error_text = error_message
   }
+
+/// Built-ins are enabled by default; external plugins never are.
+default_enabled_for : String -> Bool
+let default_enabled_for source = source == "builtin"
+
+/// Discovery precedence for equal ids (first name wins).
+discovery_precedence : List String
+let discovery_precedence = ["global", "project", "builtin"]
 
 manifest_info : String -> String -> Manifest -> Bool -> Contract.PluginInfo
 let manifest_info project_id source manifest enabled = {
@@ -369,6 +473,9 @@ let manifest_info project_id source manifest enabled = {
   api_version = manifest.api_version
   source = source
   enabled = enabled && Option.is_none manifest.error_text
+  default_enabled = default_enabled_for source
+  requires = manifest.requires
+  dependents = []
   capabilities = manifest.capabilities
   entry_url = Option.map (asset_url project_id manifest.id) manifest.entry
   style_urls = List.map (asset_url project_id manifest.id) manifest.styles
@@ -390,6 +497,14 @@ let state_enabled states id =
   |> Option.map .enabled
   |> Option.with_default false
 
+/// Tri-state enablement: an explicit `plugin_states` row wins, otherwise
+/// the source default applies (`true` only for built-ins).
+state_enabled_with_default : List PluginStore.PluginStateData -> Bool -> String -> Bool
+let state_enabled_with_default states default id =
+  List.find (_.plugin_id == id) states
+  |> Option.map .enabled
+  |> Option.with_default default
+
 plugin_at :
   List PluginStore.PluginStateData ->
   String ->
@@ -403,8 +518,228 @@ let plugin_at states project_id route dir_name =
   | Err _ -> None
   | Ok raw ->
     let manifest = parse_manifest dir_name raw
-    let info = manifest_info project_id route.source manifest (state_enabled states manifest.id)
+    let enabled = state_enabled_with_default states (default_enabled_for route.source) manifest.id
+    let info = manifest_info project_id route.source manifest enabled
     Some ({ info = info; root = root; core = manifest.core })
+
+/// Finds a record by id in an already discovered list.
+record_of_id : List PluginRecord -> String -> Option PluginRecord
+let record_of_id records id = List.find (_.info.id == id) records
+
+/// The declared `requires` of a discovered plugin ([] when not discovered).
+requires_of : List PluginRecord -> String -> List String
+let requires_of records id =
+  record_of_id records id
+  |> Option.map .info.requires
+  |> Option.with_default []
+
+/// Sorted ids of the discovered plugins that directly require `id`.
+dependents_of : List PluginRecord -> String -> List String
+let dependents_of records id =
+  records
+  |> List.filter (List.contains id _.info.requires)
+  |> List.map .info.id
+  |> List.dedupe
+  |> List.sort
+
+closure_walk : List PluginRecord -> List String -> List String -> List String
+let rec closure_walk records visited queue =
+  match queue with
+  | [] -> visited
+  | [current, ...rest] ->
+    if List.contains current visited then
+      closure_walk records visited rest
+    else
+      closure_walk
+        records
+        (List.append visited [current])
+        (List.append rest (requires_of records current))
+
+/// Every id reachable from `id` through `requires` edges, including missing
+/// ids, excluding `id` itself unless a cycle leads back to it. Sorted.
+dependency_closure : List PluginRecord -> String -> List String
+let dependency_closure records id =
+  closure_walk records [] (requires_of records id)
+  |> List.filter (!= id)
+  |> List.dedupe
+  |> List.sort
+
+enabled_on_path : List PluginRecord -> List String -> String -> Bool
+let rec enabled_on_path records path current =
+  if List.contains current path then
+    false
+  else
+    match record_of_id records current with
+    | None -> false
+    | Some record ->
+      if Option.is_some record.info.error_text then
+        false
+      else if record.info.enabled |> not then
+        false
+      else
+        List.all (enabled_on_path records (List.append path [current])) record.info.requires
+
+/// Effective enablement over a discovered list: the plugin's own state is
+/// enabled, it has no error, and every plugin in its transitive `requires`
+/// closure exists and is itself effectively enabled. Revisiting an id on
+/// the current path means a dependency cycle, which is never effectively
+/// enabled.
+is_effectively_enabled : List PluginRecord -> String -> Bool
+let is_effectively_enabled records id = enabled_on_path records [] id
+
+/// Sorted closure ids that are missing, invalid, cyclic or not effectively
+/// enabled — the blockers an enable request must report or resolve.
+unmet_dependencies : List PluginRecord -> String -> List String
+let unmet_dependencies records id =
+  dependency_closure records id
+  |> List.filter (fun dependency ->
+    match record_of_id records dependency with
+    | None -> true
+    | Some record ->
+      Option.is_some record.info.error_text || (is_effectively_enabled records dependency |> not)
+  )
+
+/// True when following `requires` edges from `id` can revisit an id already
+/// on the current path (including a cycle back to `id` itself). Missing ids
+/// are leaves.
+cycle_visit : List PluginRecord -> List String -> String -> Bool
+let rec cycle_visit records path current =
+  if List.contains current path then
+    true
+  else
+    List.any (cycle_visit records (List.append path [current])) (requires_of records current)
+
+has_dependency_cycle : List PluginRecord -> String -> Bool
+let has_dependency_cycle records id = cycle_visit records [] id
+
+dependents_walk : List PluginRecord -> List String -> List String -> List String
+let rec dependents_walk records visited queue =
+  match queue with
+  | [] -> visited
+  | [current, ...rest] ->
+    if List.contains current visited then
+      dependents_walk records visited rest
+    else
+      dependents_walk
+        records
+        (List.append visited [current])
+        (List.append rest (dependents_of records current))
+
+/// Sorted ids that transitively depend on `id` (excluding `id` itself,
+/// cycle-safe), regardless of their own enablement.
+transitive_dependents : List PluginRecord -> String -> List String
+let transitive_dependents records id =
+  dependents_walk records [] [id]
+  |> List.filter (!= id)
+  |> List.dedupe
+  |> List.sort
+
+/// The dependents a cascade disable must also turn off: transitive
+/// dependents that are currently effectively enabled.
+enabled_transitive_dependents : List PluginRecord -> String -> List String
+let enabled_transitive_dependents records id =
+  transitive_dependents records id
+  |> List.filter (is_effectively_enabled records)
+
+/// Rewrites each record's `enabled` to its effective state.
+with_effective_enabled : List PluginRecord -> List PluginRecord
+let with_effective_enabled records =
+  List.map
+    (fun record ->
+      ({
+        ...record
+        info = { ...record.info; enabled = is_effectively_enabled records record.info.id }
+      })
+    )
+    records
+
+/// Fills in each record's sorted direct `dependents`.
+with_dependents : List PluginRecord -> List PluginRecord
+let with_dependents records =
+  List.map
+    (fun record ->
+      ({ ...record; info = { ...record.info; dependents = dependents_of records record.info.id } })
+    )
+    records
+
+/// The resolution pipeline applied to every discovery result: effective
+/// enablement first, then the computed dependents list.
+resolve_records : List PluginRecord -> List PluginRecord
+let resolve_records records = with_dependents (with_effective_enabled records)
+
+/// The first port-validation problem of a built-in manifest, if any.
+builtin_ports_problem : List String -> List Contract.PluginPortBinding -> Option String
+let builtin_ports_problem capabilities ports =
+  List.filter_map
+    (fun port ->
+      match validate_core_port capabilities port with
+      | Ok _ -> None
+      | Err message -> Some message
+    )
+    ports
+  |> List.head
+
+/// Turns one built-in registry entry into a discovered record with a
+/// `BuiltinTransport` keyed by its id. Invalid entries keep their error in
+/// `info.error_text` and stay disabled, like a bad `plugin.json`.
+builtin_record_of :
+  List PluginStore.PluginStateData -> String -> BuiltinPlugins.BuiltinPluginDef -> PluginRecord
+let builtin_record_of states project_id def =
+  let requires = normalize_requires def.requires
+  let core =
+    if def.has_core then
+      Some {
+        transport = BuiltinTransport def.id
+        timeout_ms = if def.timeout_ms <= 0 then default_core_timeout else def.timeout_ms
+        ports = def.ports
+      }
+    else
+      None
+  let error_text =
+    if valid_id def.id |> not then
+      Some "invalid plugin id"
+    else if def.api_version != 1 then
+      Some "unsupported api_version: \{def.api_version}"
+    else
+      match requires_problem def.id requires with
+      | Some message -> Some message
+      | None -> builtin_ports_problem def.capabilities def.ports
+  let manifest = {
+    id = def.id
+    name = def.name
+    version = def.version
+    description = def.description
+    api_version = def.api_version
+    capabilities = def.capabilities
+    entry = Option.bind (validate_relative_path >> Result.to_option) def.entry
+    styles = safe_paths def.styles
+    themes = safe_paths def.themes
+    shell_override = def.shell_override
+    prompts_dir = Option.bind (validate_relative_path >> Result.to_option) def.prompts_dir
+    requires = requires
+    core = core
+    error_text = error_text
+  }
+  let enabled = state_enabled_with_default states true def.id
+  {
+    info = manifest_info project_id "builtin" manifest enabled
+    root = ""
+    core = core
+  }
+
+/// Converts registry entries to records (unresolved; see `resolve_records`).
+builtin_records_with :
+  List PluginStore.PluginStateData ->
+  String ->
+  List BuiltinPlugins.BuiltinPluginDef ->
+  List PluginRecord
+let builtin_records_with states project_id defs =
+  List.map (builtin_record_of states project_id) defs
+
+/// The static registry converted to records (unresolved).
+builtin_records : List PluginStore.PluginStateData -> String -> List PluginRecord
+let builtin_records states project_id =
+  builtin_records_with states project_id BuiltinPlugins.builtin_plugins
 
 type alias Found = { records : List PluginRecord; seen : List String }
 
@@ -441,7 +776,9 @@ let scan_root states project_id found route =
       entries
 
 /// Global plugins win over a project with the same id, so the global root is
-/// scanned first and first-name-wins keeps it.
+/// scanned first and first-name-wins keeps it. Built-in manifests have no
+/// filesystem root; `discover_records` adds them after both roots, which
+/// completes the `global > project > builtin` precedence.
 ordered_roots : String -> String -> List Root
 let ordered_roots workspace home =
   let global =
@@ -467,11 +804,13 @@ discover_records :
   List PluginRecord
 let discover_records daemon project_id =
   let states = PluginStore.list_states () |> Result.with_default []
-  List.fold_effect
-    (scan_root states project_id)
-    ({ records = []; seen = [] })
-    (roots daemon project_id)
-  |> .records
+  let found =
+    List.fold_effect
+      (scan_root states project_id)
+      ({ records = []; seen = [] })
+      (roots daemon project_id)
+  let with_builtins = List.fold_left add_record found (builtin_records states project_id)
+  resolve_records with_builtins.records
 
 discover :
   Ffi.Daemon ->

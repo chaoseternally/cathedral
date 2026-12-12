@@ -18,6 +18,7 @@ import Schema
 import Path
 import FileSystem
 import Cathedral.Contract as Contract
+import Cathedral.Core.BuiltinPlugins as BuiltinPlugins
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.JsonObject as JsonObject
@@ -33,10 +34,12 @@ type alias PluginsBody = {
   conflicts : List Contract.PluginPortConflict
 } deriving Schema
 
-type alias EnabledBody = { enabled : Bool }
+/// Answer of `PUT /api/plugins/:id`: the new effective state plus the
+/// dependents a disable cascaded to (empty when enabling).
+type alias ToggleBody = { enabled : Bool; cascaded_disabled : List String }
   deriving Schema
 
-type alias EnableRequest = { enabled : Option Bool }
+type alias EnableRequest = { enabled : Option Bool; enable_dependencies : Option Bool }
   deriving Schema
 
 enable_request_json : PureCodec Json EnableRequest
@@ -44,6 +47,7 @@ let enable_request_json =
   ignore_extra_fields
     (codec EnableRequest.schema {
       enabled = optional_field "enabled" Codec.bool
+      enable_dependencies = optional_field "enable_dependencies" Codec.bool
     })
 
 project_param : Contract.HttpRequest -> String
@@ -60,6 +64,9 @@ let with_status status info = {
   api_version = info.api_version
   source = info.source
   enabled = info.enabled
+  default_enabled = info.default_enabled
+  requires = info.requires
+  dependents = info.dependents
   capabilities = info.capabilities
   entry_url = info.entry_url
   style_urls = info.style_urls
@@ -99,30 +106,106 @@ let handle_collection daemon request =
       })
   | _ -> Http.method_not_allowed
 
+/// Stops an external process; built-ins run in-process and have none.
+stop_external : Ffi.Daemon -> PluginCore.PluginRecord ->{} Unit
+let stop_external daemon record =
+  match PluginCore.record_transport record with
+  | Some (PluginCore.BuiltinTransport _) -> ()
+  | Some (PluginCore.StdioJsonRpc _) -> Ffi.stop_plugin_process daemon record.info.id
+  | None -> Ffi.stop_plugin_process daemon record.info.id
+
+/// Persists `enabled` for one id; `Err` is the storage message.
+persist_enabled : String -> Bool ->{Db.Db} Result String Unit
+let persist_enabled = PluginStore.set_enabled
+
+/// Enables every id in order, stopping at the first storage failure.
+persist_many_enabled : List String -> Bool ->{Db.Db} Result String Unit
+let rec persist_many_enabled ids enabled =
+  match ids with
+  | [] -> Ok ()
+  | [plugin_id, ...rest] ->
+    match persist_enabled plugin_id enabled with
+    | Err message -> Err message
+    | Ok _ -> persist_many_enabled rest enabled
+
+/// True when every transitive dependency of `plugin_id` exists, is valid
+/// (no error) and is not blocked by a dependency cycle, so an
+/// `enable_dependencies: true` request may enable them all.
+dependencies_can_be_enabled : List PluginCore.PluginRecord -> String -> Bool
+let dependencies_can_be_enabled records plugin_id =
+  if PluginCore.has_dependency_cycle records plugin_id then
+    false
+  else
+    List.all
+      (fun dependency ->
+        match PluginCore.record_of_id records dependency with
+        | None -> false
+        | Some record ->
+          Option.is_none record.info.error_text
+            && (PluginCore.has_dependency_cycle records dependency |> not)
+      )
+      (PluginCore.dependency_closure records plugin_id)
+
+toggle_response : Bool -> List String -> Option Contract.HttpResponse
+let toggle_response enabled cascaded_disabled =
+  Http.json_response 200 ToggleBody.schema {
+    enabled = enabled
+    cascaded_disabled = cascaded_disabled
+  }
+
+disable_plugin :
+  Ffi.Daemon -> List PluginCore.PluginRecord -> String ->{Db.Db} Option Contract.HttpResponse
+let disable_plugin daemon records plugin_id =
+  let cascaded = PluginCore.enabled_transitive_dependents records plugin_id
+  let targets = List.append [plugin_id] cascaded
+  let _ =
+    List.map_effect
+      (fun target ->
+        match PluginCore.record_of_id records target with
+        | Some record -> stop_external daemon record
+        | None -> ()
+      )
+      targets
+  match persist_many_enabled targets false with
+  | Err message -> Http.error_response 500 message
+  | Ok _ -> toggle_response false cascaded
+
+enable_plugin :
+  List PluginCore.PluginRecord -> String -> Bool ->{Db.Db} Option Contract.HttpResponse
+let enable_plugin records plugin_id enable_dependencies =
+  let unmet = PluginCore.unmet_dependencies records plugin_id
+  if List.is_empty unmet then
+    match persist_enabled plugin_id true with
+    | Err message -> Http.error_response 500 message
+    | Ok _ -> toggle_response true []
+  else if enable_dependencies && dependencies_can_be_enabled records plugin_id then
+    match persist_many_enabled unmet true with
+    | Err message -> Http.error_response 500 message
+    | Ok _ ->
+      match persist_enabled plugin_id true with
+      | Err message -> Http.error_response 500 message
+      | Ok _ -> toggle_response true []
+  else
+    Http.error_response 400 "missing/disabled dependencies: \{String.join ", " unmet}"
+
 set_state :
   Ffi.Daemon ->
   String ->
   String ->
+  Bool ->
   Bool ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
-let set_state daemon project_id plugin_id enabled =
-  match PluginCore.find_record daemon project_id plugin_id with
+let set_state daemon project_id plugin_id enabled enable_dependencies =
+  let records = PluginCore.discover_records daemon project_id
+  match PluginCore.record_of_id records plugin_id with
   | None -> Http.error_response 404 "plugin not found"
   | Some record ->
     if enabled && Option.is_some record.info.error_text then
       Http.error_response 400 (Option.with_default "plugin is invalid" record.info.error_text)
+    else if enabled then
+      enable_plugin records plugin_id enable_dependencies
     else
-      let _ = if enabled then () else Ffi.stop_plugin_process daemon plugin_id
-      match PluginStore.set_enabled plugin_id enabled with
-      | Err message -> Http.error_response 500 message
-      | Ok _ ->
-        match PluginCore.find_record daemon project_id plugin_id with
-        | None -> Http.error_response 404 "plugin not found"
-        | Some updated ->
-          Http.json_response
-            200
-            Contract.PluginInfo.schema
-            (record_status daemon project_id updated.info)
+      disable_plugin daemon records plugin_id
 
 handle_by_id :
   Ffi.Daemon ->
@@ -137,7 +220,13 @@ let handle_by_id daemon request plugin_id =
     | Some body ->
       match body.enabled with
       | None -> Http.error_response 400 "enabled is required"
-      | Some enabled -> set_state daemon (project_param request) plugin_id enabled
+      | Some enabled ->
+        set_state
+          daemon
+          (project_param request)
+          plugin_id
+          enabled
+          (Option.with_default false body.enable_dependencies)
   | _ -> Http.method_not_allowed
 
 type alias AssetTarget = {
@@ -365,6 +454,18 @@ let rpc_response daemon project_id record params =
     | Err message -> Http.error_response 502 message
     | Ok response -> Http.response response.status response.content_type "no-store" response.body
 
+/// In-process dispatch for a built-in plugin: the registered handler sees
+/// the project id, the original request and the subpath after `/api`.
+builtin_response :
+  String -> Contract.HttpRequest -> String -> String ->{} Option Contract.HttpResponse
+let builtin_response project_id request key path =
+  match BuiltinPlugins.lookup_http_handler key with
+  | None -> Http.error_response 404 "plugin has no http handler"
+  | Some handler ->
+    match handler project_id request path with
+    | Some response -> Some response
+    | None -> Http.error_response 404 "plugin route not found"
+
 handle_api :
   Ffi.Daemon ->
   Contract.HttpRequest ->
@@ -380,8 +481,11 @@ let handle_api daemon request target =
       if Option.is_none record.core then
         Http.error_response 404 "plugin has no core runtime"
       else if record.info.enabled |> not then
-        Http.error_response 409 "plugin is disabled"
+        Http.error_response 404 "plugin is disabled"
       else if Option.is_some record.info.error_text then
-        Http.error_response 409 (Option.with_default "plugin is invalid" record.info.error_text)
+        Http.error_response 404 (Option.with_default "plugin is invalid" record.info.error_text)
       else
-        rpc_response daemon project_id record (rpc_params request target.path)
+        match PluginCore.record_transport record with
+        | Some (PluginCore.BuiltinTransport key) ->
+          builtin_response project_id request key target.path
+        | _ -> rpc_response daemon project_id record (rpc_params request target.path)
