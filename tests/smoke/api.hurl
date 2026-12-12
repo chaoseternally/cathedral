@@ -322,7 +322,7 @@ HTTP 200
 [Asserts]
 jsonpath "$.skills" isCollection
 
-POST {{host}}/api/mcp
+POST {{host}}/api/plugins/cathedral-mcp/api/servers
 {
   "name": "local-mcp",
   "command": "echo",
@@ -332,7 +332,7 @@ HTTP 201
 [Captures]
 mcp_id: jsonpath "$.id"
 
-DELETE {{host}}/api/mcp/{{mcp_id}}
+DELETE {{host}}/api/plugins/cathedral-mcp/api/servers/{{mcp_id}}
 HTTP 200
 
 POST {{host}}/api/crons

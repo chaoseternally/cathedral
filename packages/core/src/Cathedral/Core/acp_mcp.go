@@ -407,6 +407,12 @@ func acpMcpBuiltinSchemas() []mcpToolSchema {
 }
 
 func (s *acpMcpServer) listTools(sess *acpMcpSession) []mcpToolSchema {
+	// The `cathedral-mcp` built-in owns this bridge: while disabled it
+	// lists no tools over MCP either (sessions issued before the toggle
+	// stay valid tokens but discover and call nothing).
+	if s.daemon != nil && !s.daemon.mcpPluginEnabled() {
+		return []mcpToolSchema{}
+	}
 	tools := []mcpToolSchema{
 		{
 			Name:        "subagent_spawn",
@@ -565,6 +571,12 @@ func flattenMCPArgs(raw map[string]any) map[string]string {
 }
 
 func (s *acpMcpServer) callTool(ctx context.Context, sess *acpMcpSession, name string, rawArgs map[string]any) map[string]any {
+	if s.daemon != nil && !s.daemon.mcpPluginEnabled() {
+		return map[string]any{
+			"content": []map[string]any{{"type": "text", "text": "cathedral-mcp is disabled"}},
+			"isError": true,
+		}
+	}
 	if sess != nil && s.daemon != nil && s.daemon.plugins != nil {
 		sess.mu.RLock()
 		pluginID := sess.pluginToolMap[name]

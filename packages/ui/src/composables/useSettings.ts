@@ -3,6 +3,7 @@ import { api } from '../api';
 import { errorMessage } from '../lib/errors';
 import { parseModelKey } from '../lib/modelKey';
 import { buildModelOptions, formatContextTokens } from '../modelCatalog';
+import { mcpPluginEnabled } from '../plugins/builtins/mcpPlugin';
 import type { SelectOption } from '../SelectMenu.vue';
 import type {
   AcpAuthInfo,
@@ -212,12 +213,24 @@ export function useSettings(deps: SettingsDeps) {
   async function loadSkills(force = false) {
     if (skillsLoaded && !force) return;
     try {
-      const [skillsRes, mcpRes] = await Promise.all([api.listSkills(), api.listMCP()]);
+      const skillsRes = await api.listSkills();
       skills.value = skillsRes.skills;
-      mcpServers.value = mcpRes.servers;
       skillsLoaded = true;
     } catch (err) {
       deps.showNotice('Не удалось загрузить Skills & MCP: ' + errorMessage(err));
+      return;
+    }
+    // MCP servers belong to the `cathedral-mcp` built-in: while it is
+    // disabled (flag off, or the plugin route 404s) the list degrades to
+    // empty without breaking the skills load above.
+    if (!mcpPluginEnabled.value) {
+      mcpServers.value = [];
+      return;
+    }
+    try {
+      mcpServers.value = (await api.listMCP()).servers;
+    } catch {
+      mcpServers.value = [];
     }
   }
 

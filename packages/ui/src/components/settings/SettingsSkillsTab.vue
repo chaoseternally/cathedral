@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useWorkspace } from '../../context';
+import { mcpPluginEnabled } from '../../plugins/builtins/mcpPlugin';
 import { CatEmptyState } from '../../ui';
 
 const workspace = useWorkspace();
@@ -32,19 +33,21 @@ const { skills, mcpServers } = workspace;
       <span class="skills-row-src mono">{{ skill.source }}</span>
     </div>
   </div>
-  <div class="sec-row"><span>MCP-серверы</span><span class="mono">{{ mcpServers.length }}</span></div>
-  <CatEmptyState
-    v-if="!mcpServers.length"
-    icon="sliders"
-    title="MCP-серверы пока не добавлены"
-    description="Подключите локальные или удалённые MCP-серверы для расширения инструментов агента."
-  />
-  <div v-else class="skills-list">
-    <div v-for="server in mcpServers" :key="server.id" class="skills-row">
-      <strong class="skills-row-name mono">{{ server.name }}</strong>
-      <span class="skills-row-desc mono">{{ server.command || server.url }}</span>
+  <template v-if="mcpPluginEnabled">
+    <div class="sec-row"><span>MCP-серверы</span><span class="mono">{{ mcpServers.length }}</span></div>
+    <CatEmptyState
+      v-if="!mcpServers.length"
+      icon="sliders"
+      title="MCP-серверы пока не добавлены"
+      description="Подключите локальные или удалённые MCP-серверы для расширения инструментов агента."
+    />
+    <div v-else class="skills-list">
+      <div v-for="server in mcpServers" :key="server.id" class="skills-row">
+        <strong class="skills-row-name mono">{{ server.name }}</strong>
+        <span class="skills-row-desc mono">{{ server.command || server.url }}</span>
+      </div>
     </div>
-  </div>
+  </template>
 </template>
 
 <style scoped>

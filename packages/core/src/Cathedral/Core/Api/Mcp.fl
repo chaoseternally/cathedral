@@ -1,4 +1,7 @@
-/// /api/mcp: MCP server rows. The tools/list probe stays a transport fallback.
+/// MCP server rows, served by the `cathedral-mcp` built-in plugin
+/// (`Cathedral.Core.McpPlugin`) under `/api/plugins/cathedral-mcp/api/servers`
+/// instead of the removed legacy `/api/mcp` routes. The tools/list probe
+/// stays a transport fallback.
 module Cathedral.Core.Api.Mcp exposing (handle, handle_by_id, handle_tools)
 
 import ChildProcess
