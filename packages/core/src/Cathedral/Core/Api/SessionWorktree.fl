@@ -1,4 +1,6 @@
-/// /api/sessions/:id/worktree{,/status,/merge,/discard}: the lifecycle of an
+/// The `cathedral-worktree` built-in's routes (`sessions/:id/worktree{
+/// ,/status,/merge,/discard}` under `/api/plugins/cathedral-worktree/api`,
+/// bound by `Cathedral.Core.WorktreePlugin`): the lifecycle of an
 /// isolated chat. Git runs are the Go primitives in `ffi_worktree.go`; the
 /// naming/guards are `Cathedral.Core.Worktree`; persistence is
 /// `Storage.Sessions` (the row's `workspace` already points at the worktree,

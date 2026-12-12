@@ -161,9 +161,9 @@ function fail(msg, extra) {
   if (!(repoTpl.body.nodes || []).some((n) => n.name === "src")) fail("project tree not scoped", repoTpl);
   const plainTpl = await j("/api/workspace/tree?project=" + plainOpened.body.id);
   if (!(plainTpl.body.nodes || []).some((n) => n.name === "nested") || (plainTpl.body.nodes || []).some((n) => n.name === "src")) fail("plain tree not scoped", plainTpl);
-  const plainGit = await j("/api/workspace/git?project=" + plainOpened.body.id);
+  const plainGit = await j("/api/plugins/cathedral-git/api/workspace/git?project=" + plainOpened.body.id);
   if (plainGit.status !== 200 || plainGit.body.is_git !== false || plainGit.body.changes.length !== 0) fail("non-git workspace reports changes", plainGit);
-  const repoGit = await j("/api/workspace/git?project=" + opened.body.id);
+  const repoGit = await j("/api/plugins/cathedral-git/api/workspace/git?project=" + opened.body.id);
   if (repoGit.body.is_git !== true) fail("git workspace not detected", repoGit);
   const unknown = await j("/api/workspace/tree?project=prj_missing");
   if (unknown.status !== 404) fail("unknown project tree", unknown);

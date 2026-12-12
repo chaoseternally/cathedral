@@ -808,10 +808,11 @@ run_hook_command :
 foreign effect run_hook_command from "./ffi_hooks.go" "ffiRunHookCommand"
 
 /// Configure one core plugin process. The launch is identified by project id,
-/// plugin id, root, command, timeout and capabilities; an identical repeat
+/// plugin id, root, command, timeout, capabilities and declared `requires`
+/// (the last gates inter-plugin `service/call` in Go); an identical repeat
 /// leaves a running process untouched, a different launch stops it.
 plugin_rpc_configure :
-  Daemon -> String -> String -> String -> List String -> Int -> List String ->{} Unit
+  Daemon -> String -> String -> String -> List String -> Int -> List String -> List String ->{} Unit
 foreign effect plugin_rpc_configure from "./ffi_plugin_rpc.go" "ffiPluginRPCConfigure"
 
 /// One JSON-RPC request over the plugin's stdio. Timeout is the configured

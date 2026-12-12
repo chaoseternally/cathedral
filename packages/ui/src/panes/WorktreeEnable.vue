@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { api } from '../api';
 import { useWorkspace } from '../context';
+import { useBuiltinEnabled } from '../plugins/context';
 import { errorMessage } from '../lib/errors';
 import { branchOptions, canEnableWorktree, isWorktreeSession } from '../worktree';
 import { CatCallout, CatSelect, CatSwitch } from '../ui';
@@ -12,8 +13,14 @@ const workspace = useWorkspace();
 
 const session = computed(() => workspace.sessions.value.find((s) => s.id === props.sessionId) ?? null);
 const project = computed(() => workspace.activeProject.value ?? null);
+/** The enable toggle belongs to `cathedral-worktree` (which requires `cathedral-git`). */
+const worktreePluginEnabled = useBuiltinEnabled('cathedral-worktree');
 const visible = computed(
-  () => Boolean(project.value?.is_git) && canEnableWorktree(session.value) && !isWorktreeSession(session.value),
+  () =>
+    worktreePluginEnabled.value &&
+    Boolean(project.value?.is_git) &&
+    canEnableWorktree(session.value) &&
+    !isWorktreeSession(session.value),
 );
 
 const enabledToggle = ref(false);

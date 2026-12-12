@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useWorkspace } from '../context';
-import { usePluginHost } from '../plugins/context';
+import { useBuiltinEnabled, usePluginHost } from '../plugins/context';
 import { CatIcon } from '../ui';
 
 const workspace = useWorkspace();
 const pluginHost = usePluginHost();
+/** The Git entry belongs to `cathedral-git`; it disappears with the plugin. */
+const gitEnabled = useBuiltinEnabled('cathedral-git');
 const { leftOpen, leftTab, toggleLeft, gitChangeCount, openSettings } = workspace;
 
 const extraItems = computed(() =>
@@ -39,6 +41,7 @@ const extraItems = computed(() =>
         <CatIcon name="files" class="ico" :size="15" />
       </button>
       <button
+        v-if="gitEnabled"
         type="button"
         class="act-btn"
         :class="{ active: leftOpen && leftTab === 'git' }"

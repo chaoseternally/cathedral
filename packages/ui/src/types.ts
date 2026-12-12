@@ -213,7 +213,7 @@ export interface WorktreeActionResult {
   requires_force: boolean;
 }
 
-/** GET /api/projects/:id/git/branches */
+/** GET /api/projects/:id/plugins/cathedral-git/api/git/branches */
 export interface WorktreeBranches {
   branches: string[];
   current: string;
