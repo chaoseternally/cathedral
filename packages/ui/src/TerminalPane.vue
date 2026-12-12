@@ -2,6 +2,7 @@
 import { inject, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { FitAddon, Ghostty, Terminal } from 'ghostty-web';
 import { api } from './api';
+import PluginSlot from './plugins/PluginSlot.vue';
 import { terminalFocusKey } from './terminalFocus';
 import { sidebarResizingKey } from './sidebarResize';
 import { terminalAppearanceKey } from './terminalConfig';
@@ -218,6 +219,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="terminal-pane">
+    <PluginSlot name="cathedral-terminal:header-actions" :context="{ terminalId: props.terminalId }" />
     <div ref="hostEl" class="terminal-host" />
     <div v-if="status !== 'open'" class="terminal-state" :class="'terminal-' + status">
       <span v-if="status === 'connecting'">Подключение к терминалу…</span>

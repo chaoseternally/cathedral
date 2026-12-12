@@ -22,6 +22,8 @@ import FileSystem
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.Prompts as PromptsApi
 import Cathedral.Core.Api.SessionBtw as SessionBtwApi
+import Cathedral.Core.Api.TerminalConfig as TerminalConfigApi
+import Cathedral.Core.Api.Terminals as TerminalsApi
 import Cathedral.Core.BuiltinPlugins as BuiltinPlugins
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -162,6 +164,10 @@ disable_plugin :
 let disable_plugin daemon records plugin_id =
   let cascaded = PluginCore.enabled_transitive_dependents records plugin_id
   let targets = List.append [plugin_id] cascaded
+  // Disabling the terminal plugin also closes every running PTY: its HTTP
+  // and WebSocket gates refuse new sessions either way, but a shell started
+  // while enabled must not outlive the plugin that owns it.
+  let _ = if List.contains "cathedral-terminal" targets then Ffi.close_all_terminals daemon
   let _ =
     List.map_effect
       (fun target ->
@@ -462,6 +468,32 @@ let rpc_response daemon project_id record params =
     | Err message -> Http.error_response 502 message
     | Ok response -> Http.response response.status response.content_type "no-store" response.body
 
+/// The built-in HTTP handler for `cathedral-terminal`. The subpath is what
+/// follows the plugin's `/api` mount, so it serves:
+///
+/// - `GET|POST /terminals` — the resolved project's shells
+///   (`Cathedral.Core.Api.Terminals.handle_project`)
+/// - `PATCH|DELETE|HEAD /terminals/<id>` — one shell
+///   (`Cathedral.Core.Api.Terminals.handle_item`)
+/// - `GET|POST /config` — the pasted terminal profile
+///   (`Cathedral.Core.Api.TerminalConfig.handle`)
+///
+/// Any other subpath is `None`, which the dispatch turns into a 404.
+/// `handle_api` has already refused the whole plugin while disabled.
+terminal_http_handler :
+  Ffi.Daemon ->
+  String ->
+  Contract.HttpRequest ->
+  String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+  Option Contract.HttpResponse
+let terminal_http_handler daemon project_id request path =
+  let segments = List.filter (!= "") (String.split "/" path)
+  match segments with
+  | ["terminals"] -> TerminalsApi.handle_project daemon request project_id
+  | ["terminals", terminal_id] -> TerminalsApi.handle_item daemon request terminal_id
+  | ["config"] -> TerminalConfigApi.handle daemon request
+  | _ -> None
+
 /// Built-in HTTP handlers bound at this HTTP layer: the static registry
 /// plus Wave 1 built-ins whose handler logic needs plugin discovery (see
 /// `Cathedral.Core.BuiltinPlugins` on why it cannot import them itself).
@@ -469,11 +501,14 @@ builtin_http_handlers : List BuiltinPlugins.HttpHandlerRegistration
 let builtin_http_handlers =
   BuiltinPlugins.register_http_handler
     (BuiltinPlugins.register_http_handler
-      BuiltinPlugins.http_handlers
-      "cathedral-prompts"
-      PromptsApi.handle_builtin)
-    "cathedral-btw"
-    SessionBtwApi.handle_builtin
+      (BuiltinPlugins.register_http_handler
+        BuiltinPlugins.http_handlers
+        "cathedral-prompts"
+        PromptsApi.handle_builtin)
+      "cathedral-btw"
+      SessionBtwApi.handle_builtin)
+    "cathedral-terminal"
+    terminal_http_handler
 
 /// In-process dispatch for a built-in plugin: the registered handler sees
 /// the daemon, the project id, the original request and the subpath after

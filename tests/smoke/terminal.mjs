@@ -76,7 +76,8 @@ try {
   const project = await request('/api/projects/open', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: root }),
   });
-  const projectTerminals = `/api/projects/${project.id}/terminals`;
+  const projectTerminals = `/api/projects/${project.id}/plugins/cathedral-terminal/api/terminals`;
+  const terminalItem = (id) => `/api/plugins/cathedral-terminal/api/terminals/${id}`;
   const create = async () => {
     const terminal = await request(projectTerminals, { method: 'POST' });
     assert.equal(terminal.root, realpathSync(root));
@@ -85,7 +86,7 @@ try {
     return terminal.terminal_id;
   };
   const remove = async (id) => {
-    await request(`/api/terminals/${id}`, { method: 'DELETE' });
+    await request(terminalItem(id), { method: 'DELETE' });
     terminals.delete(id);
   };
 
@@ -136,7 +137,7 @@ try {
   await until(() => !running(shellPid) && !running(job), 'shell or job survived explicit close');
   assert.ok(running(otherPid), 'closing one tab stopped a separate shell');
   await replay.close();
-  assert.equal((await fetch(`${host}/api/terminals/${firstId}`, { method: 'HEAD' })).status, 404);
+  assert.equal((await fetch(`${host}${terminalItem(firstId)}`, { method: 'HEAD' })).status, 404);
   const gone = socketFor(firstId);
   gone.onopen = () => assert.fail('closed terminal accepted a websocket');
   await once(gone, 'close', { signal: AbortSignal.timeout(5000) });
@@ -151,8 +152,45 @@ try {
   assert.equal((await exited.waitExit()).code, 9);
   await exited.close();
   await remove(otherId);
-  console.log('PTY ok: project cwd, raw I/O, resize, independent shells, bounded replay, exit status, process cleanup and origin check');
+
+  // Disabling `cathedral-terminal` closes shells and refuses every terminal
+  // route (HTTP and the WS PTY upgrade); re-enabling restores them.
+  const gatedId = await create();
+  const gated = connect(gatedId);
+  await gated.snapshot();
+  const renamed = await request(terminalItem(gatedId), {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'smoke' }),
+  });
+  assert.equal(renamed.terminal_id, gatedId);
+  const setTerminalEnabled = async (enabled) => {
+    const response = await fetch(`${host}/api/plugins/cathedral-terminal`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }),
+    });
+    assert.equal(response.status, 200, `toggle cathedral-terminal to ${enabled}`);
+    assert.equal((await response.json()).enabled, enabled);
+  };
+  await setTerminalEnabled(false);
+  assert.equal((await fetch(host + projectTerminals)).status, 404, 'list while disabled');
+  assert.equal((await fetch(host + projectTerminals, { method: 'POST' })).status, 404, 'create while disabled');
+  assert.equal((await fetch(`${host}${terminalItem(gatedId)}`, { method: 'HEAD' })).status, 404, 'exists while disabled');
+  assert.equal((await fetch(`${host}${terminalItem(gatedId)}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'x' }),
+  })).status, 404, 'rename while disabled');
+  assert.equal((await fetch(`${host}${terminalItem(gatedId)}`, { method: 'DELETE' })).status, 404, 'close while disabled');
+  assert.equal((await fetch(`${host}/api/plugins/cathedral-terminal/api/config`)).status, 404, 'config while disabled');
+  const refused = socketFor(gatedId);
+  refused.onopen = () => assert.fail('disabled terminal accepted a websocket');
+  await once(refused, 'close', { signal: AbortSignal.timeout(5000) });
+  await gated.close();
+  terminals.delete(gatedId);
+  await setTerminalEnabled(true);
+  const restoredId = await create();
+  const restored = connect(restoredId);
+  await restored.snapshot();
+  await restored.close();
+  await remove(restoredId);
+  console.log('PTY ok: project cwd, raw I/O, resize, independent shells, bounded replay, exit status, process cleanup, origin check and plugin disable/enable gate');
 } finally {
-  await Promise.allSettled([...terminals].map((id) => fetch(`${host}/api/terminals/${id}`, { method: 'DELETE' })));
+  await Promise.allSettled([...terminals].map((id) => fetch(`${host}/api/plugins/cathedral-terminal/api/terminals/${id}`, { method: 'DELETE' })));
   rmSync(root, { recursive: true, force: true });
 }

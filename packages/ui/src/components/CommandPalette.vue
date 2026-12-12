@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { useWorkspace } from '../context';
 import { loadWorkspaceFiles } from '../composerResources';
 import { CatIcon, CatKbd, type CatIconName } from '../ui';
+import { terminalPluginEnabled } from '../plugins/builtins/terminalPlugin';
 
 interface PaletteItem {
   id: string;
@@ -63,13 +64,17 @@ const actions = computed<PaletteItem[]>(() => [
     icon: 'plus',
     run: () => createNewChat(),
   },
-  {
-    id: 'act:terminal',
-    group: 'Действия',
-    label: 'Открыть терминал',
-    icon: 'terminal',
-    run: () => openTermTab(),
-  },
+  ...(terminalPluginEnabled.value
+    ? [
+        {
+          id: 'act:terminal',
+          group: 'Действия' as const,
+          label: 'Открыть терминал',
+          icon: 'terminal' as const,
+          run: () => openTermTab(),
+        },
+      ]
+    : []),
   {
     id: 'act:full-diff',
     group: 'Действия',

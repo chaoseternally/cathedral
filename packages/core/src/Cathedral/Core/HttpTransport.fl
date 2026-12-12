@@ -253,7 +253,9 @@ let handler daemon static_dir =
   fun request ->
     match terminal_ws_target request with
     | Some terminal_id ->
-      if Ffi.terminal_exists daemon terminal_id then
+      if Ffi.terminal_plugin_enabled daemon |> not then
+        error_response_of 503 "cathedral-terminal is disabled"
+      else if Ffi.terminal_exists daemon terminal_id then
         ServerResponse.websocket (terminal_ws daemon terminal_id)
       else
         error_response_of 404 "terminal not found"

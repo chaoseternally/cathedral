@@ -1147,6 +1147,22 @@ func (d *cathedralDaemon) coreToolsPluginEnabled() bool {
 	return enabled
 }
 
+// terminalPluginEnabled reports whether the `cathedral-terminal` built-in
+// plugin is effectively enabled (explicit plugin_states row wins, built-in
+// default is enabled). The HTTP gate in Api/Plugins, the WebSocket PTY gate
+// in HttpTransport and the Go PTY layer below all honor it so disabling the
+// plugin refuses terminal creation and `/ws/terminals/<id>` upgrades alike.
+func (d *cathedralDaemon) terminalPluginEnabled() bool {
+	if d == nil || d.store == nil {
+		return true
+	}
+	enabled, err := d.store.builtinPluginEnabled("cathedral-terminal")
+	if err != nil {
+		return true
+	}
+	return enabled
+}
+
 // coreToolNames is the tool set owned by the `cathedral-core-tools`
 // built-in plugin.
 var coreToolNames = map[string]bool{

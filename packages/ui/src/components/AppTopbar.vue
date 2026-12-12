@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
 import { CatButton, CatIcon, CatKbd } from '../ui';
+import { terminalPluginEnabled } from '../plugins/builtins/terminalPlugin';
 import ApprovalCenter from './ApprovalCenter.vue';
 import ProviderUsageBar from './ProviderUsageBar.vue';
 import SubagentMonitor from './SubagentMonitor.vue';
@@ -86,7 +87,7 @@ function toggleTheme() {
         <CatIcon name="branch" :size="13" />
         Ветки
       </CatButton>
-      <CatButton variant="secondary" size="xs" title="Открыть терминал" @click="openTermTab">
+      <CatButton v-if="terminalPluginEnabled" variant="secondary" size="xs" title="Открыть терминал" @click="openTermTab">
         <CatIcon name="terminal" :size="13" />
         Терминал
       </CatButton>

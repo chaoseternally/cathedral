@@ -1,5 +1,8 @@
-/// /api/settings/terminal-config: the opaque pasted profile. The origin guard
-/// and body limits are transport primitives; this module owns the envelope.
+/// The `cathedral-terminal` built-in plugin's config endpoint, mounted at
+/// `/api/plugins/cathedral-terminal/api/config` (the legacy
+/// `/api/settings/terminal-config` route is gone, so disabling the plugin
+/// 404s it): the opaque pasted profile. The origin guard and body limits are
+/// transport primitives; this module owns the envelope.
 module Cathedral.Core.Api.TerminalConfig exposing (handle)
 
 import Cathedral.Contract as Contract

@@ -104,7 +104,7 @@ let handle_setting daemon request =
       if key == "" then
         Http.error_response 400 "key is required"
       else if key == "terminal_config" then
-        Http.error_response 400 "use /api/settings/terminal-config for this key"
+        Http.error_response 400 "use /api/plugins/cathedral-terminal/api/config for this key"
       else
         let value = Option.with_default "" body.value
         match SettingsStore.set key value with

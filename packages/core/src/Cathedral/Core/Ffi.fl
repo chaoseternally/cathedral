@@ -952,6 +952,17 @@ foreign effect terminal_exists from "./ffi_pty.go" "ffiTerminalExists"
 close_terminal : Daemon -> String ->{} Result String Unit
 foreign effect close_terminal from "./ffi_pty.go" "ffiCloseTerminal"
 
+rename_terminal : Daemon -> String -> String ->{} Result String TerminalInfoData
+foreign effect rename_terminal from "./ffi_pty.go" "ffiRenameTerminal"
+
+close_all_terminals : Daemon ->{} Unit
+foreign effect close_all_terminals from "./ffi_pty.go" "ffiCloseAllTerminals"
+
+/// Whether the `cathedral-terminal` built-in plugin is effectively enabled
+/// (explicit `plugin_states` row wins, built-in default is enabled).
+terminal_plugin_enabled : Daemon ->{} Bool
+foreign effect terminal_plugin_enabled from "./ffi_pty.go" "ffiTerminalPluginEnabled"
+
 register_terminal_ws : Daemon -> String -> Http.WebSocket.WebSocket ->{} Result String Unit
 foreign effect register_terminal_ws from "./ffi_pty.go" "ffiRegisterTerminalWS"
 
