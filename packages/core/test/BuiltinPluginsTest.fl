@@ -4,9 +4,30 @@ import Cathedral.Core.BuiltinPlugins as BuiltinPlugins
 import Test exposing (expect, to)
 
 suite "Cathedral.Core.BuiltinPlugins" {
-  test "wave 0 registry starts empty" {
-    expect BuiltinPlugins.builtin_plugins |> to.equal []
-    expect (BuiltinPlugins.lookup_def "cathedral-prompts") |> to.equal None
+  test "cathedral-prompts is registered as an enabled-by-default builtin" {
+    let expected = {
+      ...BuiltinPlugins.builtin_def "cathedral-prompts"
+      name = "Prompts"
+      version = "1.0.0"
+      description = "Markdown prompt templates and /name slash commands"
+      capabilities = ["fs_read"]
+      requires = []
+      has_core = true
+      ports = []
+    }
+    expect BuiltinPlugins.builtin_plugins |> to.equal [expected]
+    let def = BuiltinPlugins.lookup_def "cathedral-prompts"
+    expect (def |> Option.map .id |> Option.with_default "") |> to.equal "cathedral-prompts"
+    expect (def |> Option.map .name |> Option.with_default "") |> to.equal "Prompts"
+    expect (def |> Option.map .version |> Option.with_default "") |> to.equal "1.0.0"
+    expect (def |> Option.map .description |> Option.with_default "")
+    |> to.equal "Markdown prompt templates and /name slash commands"
+    expect (def |> Option.map .capabilities |> Option.with_default []) |> to.equal ["fs_read"]
+    expect (def |> Option.map .requires |> Option.with_default ["missing"]) |> to.equal []
+    expect (def |> Option.map .has_core |> Option.with_default false) |> to.equal true
+    expect (def |> Option.map .ports |> Option.map List.length |> Option.with_default 1)
+    |> to.equal 0
+    expect (BuiltinPlugins.lookup_def "missing") |> to.equal None
     expect (BuiltinPlugins.invoke_rpc "cathedral-prompts" "tools/list" "{}")
     |> to.equal (Err "builtin plugin handler not found: cathedral-prompts")
   }
@@ -51,7 +72,7 @@ suite "Cathedral.Core.BuiltinPlugins" {
 
   test "http handler registration replaces by key" {
     handler : BuiltinPlugins.HttpHandler
-    let handler = fun _ _ path ->
+    let handler = fun _ _ _ path ->
       Some {
         status = 200
         content_type = "text/plain"
@@ -61,7 +82,7 @@ suite "Cathedral.Core.BuiltinPlugins" {
       }
     let handlers = BuiltinPlugins.register_http_handler [] "cathedral-prompts" handler
     let replaced =
-      BuiltinPlugins.register_http_handler handlers "cathedral-prompts" (fun _ _ _ -> None)
+      BuiltinPlugins.register_http_handler handlers "cathedral-prompts" (fun _ _ _ _ -> None)
     expect (BuiltinPlugins.find_http_handler replaced "cathedral-prompts" |> Option.is_some)
     |> to.equal true
     expect (BuiltinPlugins.find_http_handler replaced "missing" |> Option.is_none)

@@ -202,12 +202,12 @@ function fail(message, extra) {
       }
     }
 
-    const prompts = await json('/api/prompts');
+    const prompts = await json('/api/plugins/cathedral-prompts/api/prompts');
     const review = (prompts.body.prompts || []).find((prompt) => prompt.name === 'review');
     if (prompts.status !== 200 || !review) fail('plugin prompt not discovered', prompts.body);
     if (review.source !== 'plugin:demo-ui') fail('plugin prompt source', review);
 
-    const expanded = await json('/api/prompts/review/expand', {
+    const expanded = await json('/api/plugins/cathedral-prompts/api/prompts/review/expand', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ args: '"src/a.js" --all' }),
@@ -219,7 +219,7 @@ function fail(message, extra) {
 
     const disabled = await put('/api/plugins/demo-ui', { enabled: false });
     if (disabled.status !== 200 || disabled.body.enabled !== false) fail('disable failed', disabled);
-    const promptsAfter = await json('/api/prompts');
+    const promptsAfter = await json('/api/plugins/cathedral-prompts/api/prompts');
     if ((promptsAfter.body.prompts || []).some((prompt) => prompt.name === 'review')) {
       fail('disabled plugin prompt still listed', promptsAfter.body);
     }

@@ -1,6 +1,12 @@
-/// /api/prompts: prompt-template discovery and one expansion call. The
-/// template rules and `$1` / `$@` are pure Flick in Cathedral.Core.Prompts.
-module Cathedral.Core.Api.Prompts exposing (handle_collection, handle_expand)
+/// The `cathedral-prompts` built-in plugin's HTTP API, mounted at
+/// `/api/plugins/cathedral-prompts/api/*` (and the project-scoped
+/// `/api/projects/:project_id/plugins/cathedral-prompts/api/*`): prompt
+/// template discovery and expansion. The template rules and `$1` / `$@`
+/// expansion are pure Flick in Cathedral.Core.Prompts. This module is the
+/// plugin's `BuiltinPlugins.HttpHandler`; `Cathedral.Core.Api.Plugins`
+/// binds it into the built-in registry (importing it from the leaf
+/// `BuiltinPlugins` module would cycle through `Cathedral.Core.Plugins`).
+module Cathedral.Core.Api.Prompts exposing (handle_builtin)
 
 import Host
 import FileSystem
@@ -18,13 +24,14 @@ type alias PromptsBody = { prompts : List Contract.PromptTemplate }
 type alias ExpandBody = { name : String; text : String }
   deriving Schema
 
-type alias ExpandRequest = { args : Option String }
+type alias ExpandRequest = { name : Option String; args : Option String }
   deriving Schema
 
 expand_request_json : PureCodec Json ExpandRequest
 let expand_request_json =
   ignore_extra_fields
     (codec ExpandRequest.schema {
+      name = optional_field "name" String.json
       args = optional_field "args" String.json
     })
 
@@ -33,36 +40,75 @@ let project_param request =
   let project_id = Http.query_param "project_id" request
   if project_id != "" then project_id else Http.query_param "project" request
 
-handle_collection :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
-  Option Contract.HttpResponse
-let handle_collection daemon request =
-  match request.method with
-  | "GET" ->
-    Http.json_response
-      200
-      PromptsBody.schema
-      ({ prompts = PromptCore.discover daemon (project_param request) })
-  | _ -> Http.method_not_allowed
+/// The project the plugin call is scoped to: the resolved plugin-route
+/// project when present, otherwise the `?project_id=` query parameter the
+/// legacy routes used.
+resolve_project_id : String -> Contract.HttpRequest -> String
+let resolve_project_id = (if _1 != "" then _1 else project_param _2)
 
-handle_expand :
+list_prompts :
   Ffi.Daemon ->
-  Contract.HttpRequest ->
   String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
-let handle_expand daemon request prompt_name =
+let list_prompts daemon project_id =
+  Http.json_response 200 PromptsBody.schema ({ prompts = PromptCore.discover daemon project_id })
+
+expand_prompt :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->
+  Option String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Option Contract.HttpResponse
+let expand_prompt daemon request project_id prompt_name =
   match request.method with
   | "POST" ->
     match Http.decode_codec expand_request_json request.body with
     | None -> Http.error_response 400 "invalid json"
     | Some body ->
-      let args = Option.with_default "" body.args
-      match PromptCore.find daemon (project_param request) prompt_name with
-      | None -> Http.error_response 404 "prompt not found"
-      | Some template ->
-        Http.json_response
-          200
-          ExpandBody.schema
-          ({ name = template.name; text = PromptCore.expand template.content args })
+      let name =
+        match prompt_name with
+        | Some name -> name
+        | None -> Option.with_default "" body.name
+      if name == "" then
+        Http.error_response 400 "prompt name is required"
+      else
+        let args = Option.with_default "" body.args
+        match PromptCore.find daemon project_id name with
+        | None -> Http.error_response 404 "prompt not found"
+        | Some template ->
+          Http.json_response
+            200
+            ExpandBody.schema
+            ({ name = template.name; text = PromptCore.expand template.content args })
   | _ -> Http.method_not_allowed
+
+/// The built-in HTTP handler for `cathedral-prompts`. The subpath is what
+/// follows the plugin's `/api` mount, so it serves:
+///
+/// - `GET /prompts`
+/// - `POST /prompts/<name>/expand`
+/// - `POST /expand` (prompt name in the JSON body's `name` field) and
+///   `POST /expand/<name>`
+///
+/// Any other subpath is `None`, which the dispatch turns into a 404.
+handle_builtin :
+  Ffi.Daemon ->
+  String ->
+  Contract.HttpRequest ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Option Contract.HttpResponse
+let handle_builtin daemon project_id request path =
+  let effective_project_id = resolve_project_id project_id request
+  let segments = List.filter (!= "") (String.split "/" path)
+  match segments with
+  | ["prompts"] ->
+    if request.method == "GET" then
+      list_prompts daemon effective_project_id
+    else
+      Http.method_not_allowed
+  | ["prompts", prompt_name, "expand"] ->
+    expand_prompt daemon request effective_project_id (Some prompt_name)
+  | ["expand"] -> expand_prompt daemon request effective_project_id None
+  | ["expand", prompt_name] -> expand_prompt daemon request effective_project_id (Some prompt_name)
+  | [prompt_name, "expand"] -> expand_prompt daemon request effective_project_id (Some prompt_name)
+  | _ -> None

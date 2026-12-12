@@ -42,10 +42,13 @@ function errorText(error: unknown): string {
 
 /**
  * Registry of in-process built-in UI plugin modules, keyed by plugin id.
- * Empty in Wave 0; Wave 1 adds `cathedral-prompts` / `cathedral-skills`.
- * Tests may instead pass their own registry via `PluginLoaderOptions`.
+ * The dynamic import keeps the module namespace's `activate`/`deactivate`
+ * exports as the `PluginModule` PluginLoader drives. Tests may instead
+ * pass their own registry via `PluginLoaderOptions`.
  */
-export const builtinUiModules: Record<string, () => Promise<PluginModule>> = {};
+export const builtinUiModules: Record<string, () => Promise<PluginModule>> = {
+  'cathedral-prompts': () => import('./builtins/promptsPlugin'),
+};
 
 export interface PluginLoaderOptions {
   /** Overrides the module-level {@link builtinUiModules} registry. */

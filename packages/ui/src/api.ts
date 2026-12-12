@@ -32,7 +32,6 @@ import type {
   PluginPortConflict,
   PolicyProfile,
   Project,
-  PromptTemplate,
   ProviderStatus,
   ProvidersUsageResponse,
   Role,
@@ -532,17 +531,8 @@ export const api = {
         }),
       },
     ),
-  listPrompts: (projectId = '') =>
-    jsonFetch<{ prompts: PromptTemplate[] }>(
-      `/api/prompts${projectId ? '?project_id=' + encodeURIComponent(projectId) : ''}`,
-    ),
-  expandPrompt: (name: string, args: string, projectId = '') =>
-    jsonFetch<{ name: string; text: string }>(
-      `/api/prompts/${encodeURIComponent(name)}/expand${
-        projectId ? '?project_id=' + encodeURIComponent(projectId) : ''
-      }`,
-      { method: 'POST', body: JSON.stringify({ args }) },
-    ),
+  // Prompts live in the `cathedral-prompts` built-in plugin; the UI reaches
+  // them through `ui.callBackend(...)` (see plugins/builtins/promptsPlugin.ts).
   listMCP: () => jsonFetch<{ servers: McpServer[] }>('/api/mcp'),
   addMCP: (srv: Omit<McpServer, 'id'>) => jsonFetch<McpServer>('/api/mcp', { method: 'POST', body: JSON.stringify(srv) }),
   deleteMCP: (id: string) => jsonFetch<{ deleted: string }>(`/api/mcp/${encodeURIComponent(id)}`, { method: 'DELETE' }),

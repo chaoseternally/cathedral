@@ -22,7 +22,6 @@ import Cathedral.Core.Api.Models as ModelsApi
 import Cathedral.Core.Api.Plugins as PluginsApi
 import Cathedral.Core.Api.ProjectGit as ProjectGitApi
 import Cathedral.Core.Api.Projects as ProjectsApi
-import Cathedral.Core.Api.Prompts as PromptsApi
 import Cathedral.Core.Api.Providers as ProvidersApi
 import Cathedral.Core.Api.ProvidersUsage as ProvidersUsageApi
 import Cathedral.Core.Api.Roles as RolesApi
@@ -244,9 +243,6 @@ let route_api daemon request segments =
   | ["", "api", "hooks", hook_id] -> HooksApi.handle_by_id daemon request hook_id
   | ["", "api", "plugins"] -> PluginsApi.handle_collection daemon request
   | ["", "api", "plugins", plugin_id] -> PluginsApi.handle_by_id daemon request plugin_id
-  | ["", "api", "prompts"] -> PromptsApi.handle_collection daemon request
-  | ["", "api", "prompts", prompt_name, "expand"] ->
-    PromptsApi.handle_expand daemon request prompt_name
   | ["", "api", "fs", "dirs"] -> FsApi.handle daemon request
   | ["", "api", "workspace", "files"] -> WorkspaceApi.handle_files daemon request
   | ["", "api", "workspace", "tree"] -> WorkspaceApi.handle_tree daemon request

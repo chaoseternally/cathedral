@@ -4,19 +4,36 @@
 /// `builtin_plugins` and, when they need a core runtime or HTTP routes, one
 /// entry each to `rpc_handlers` / `http_handlers`; discovery, runtime
 /// dispatch and `/api/plugins/<id>/*` routing then pick them up through the
-/// exact same pipeline as external `stdio-jsonrpc` plugins. This Wave 0
-/// registry is intentionally empty.
+/// exact same pipeline as external `stdio-jsonrpc` plugins.
+///
+/// This module is a leaf of the import graph (only `Contract`, `Ffi` and the
+/// standard effect services), so a built-in HTTP handler whose logic needs
+/// plugin discovery (`Cathedral.Core.Prompts` -> `Cathedral.Core.Plugins`
+/// -> this module) cannot be imported here without a cycle. The HTTP layer
+/// (`Cathedral.Core.Api.Plugins`) binds such handlers into this registry's
+/// `http_handlers` list at dispatch time instead.
 module Cathedral.Core.BuiltinPlugins exposing (..)
 
+import Host
+import FileSystem
+import Path
 import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Db as Db
 
 /// One in-process RPC exchange: method, params JSON, result JSON.
 type alias RpcHandler = String -> String -> Result String String
 
-/// One in-process HTTP exchange: project id ("" when global), the original
-/// request and the subpath after the plugin's `/api` mount. `None` means the
-/// built-in plugin has no matching route.
-type alias HttpHandler = String -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+/// One in-process HTTP exchange: the daemon, the project id ("" when
+/// global), the original request and the subpath after the plugin's `/api`
+/// mount, with the standard host effects every API handler gets. `None`
+/// means the built-in plugin has no matching route.
+type alias HttpHandler =
+  Ffi.Daemon ->
+    String ->
+    Contract.HttpRequest ->
+    String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+    Option Contract.HttpResponse
 
 /// The manifest of one built-in plugin, shaped like a `plugin.json` so
 /// `Cathedral.Core.Plugins` can turn it into a `PluginRecord` with a
@@ -64,9 +81,20 @@ type alias RpcHandlerRegistration = { key : String; handler : RpcHandler }
 
 type alias HttpHandlerRegistration = { key : String; handler : HttpHandler }
 
-/// Built-in plugin manifests, in registration order. Empty in Wave 0.
+/// Built-in plugin manifests, in registration order.
 builtin_plugins : List BuiltinPluginDef
-let builtin_plugins = []
+let builtin_plugins = [
+  {
+    ...builtin_def "cathedral-prompts"
+    name = "Prompts"
+    version = "1.0.0"
+    description = "Markdown prompt templates and /name slash commands"
+    capabilities = ["fs_read"]
+    requires = []
+    has_core = true
+    ports = []
+  },
+]
 
 /// In-process RPC handlers keyed by transport key (`BuiltinTransport key`).
 rpc_handlers : List RpcHandlerRegistration

@@ -10,7 +10,6 @@ import { createPluginHost } from './plugins/pluginHost';
 import { callPluginApi } from './api';
 import { createPluginLoader } from './plugins/loader';
 import { providePluginHost, providePluginLoader } from './plugins/context';
-import { activateBuiltinPromptsPlugin } from './plugins/builtinPromptsPlugin';
 import CathedralShell from './components/CathedralShell.vue';
 import AppSidebar from './components/AppSidebar.vue';
 import AppTopbar from './components/AppTopbar.vue';
@@ -44,7 +43,6 @@ pluginHost.registerBuiltinComponent('builtin:composer', ChatComposer);
 pluginHost.registerBuiltinComponent('builtin:message-item', ChatMessage);
 pluginHost.registerBuiltinComponent('builtin:diff-view', DiffReview);
 
-const stopBuiltinPrompts = activateBuiltinPromptsPlugin(pluginHost.createApi('builtin:prompts'));
 const pluginLoader = createPluginLoader(pluginHost, workspace);
 providePluginLoader(pluginLoader);
 pluginLoader.start();
@@ -53,7 +51,6 @@ const shellComponent = computed(() => pluginHost.resolveComponent('cathedral:she
 
 onBeforeUnmount(() => {
   workspace.setPluginEventSink(undefined);
-  stopBuiltinPrompts();
   void pluginLoader.stop();
   pluginHost.dispose();
 });

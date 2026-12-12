@@ -18,6 +18,7 @@ import Schema
 import Path
 import FileSystem
 import Cathedral.Contract as Contract
+import Cathedral.Core.Api.Prompts as PromptsApi
 import Cathedral.Core.BuiltinPlugins as BuiltinPlugins
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -454,15 +455,31 @@ let rpc_response daemon project_id record params =
     | Err message -> Http.error_response 502 message
     | Ok response -> Http.response response.status response.content_type "no-store" response.body
 
+/// Built-in HTTP handlers bound at this HTTP layer: the static registry
+/// plus Wave 1 built-ins whose handler logic needs plugin discovery (see
+/// `Cathedral.Core.BuiltinPlugins` on why it cannot import them itself).
+builtin_http_handlers : List BuiltinPlugins.HttpHandlerRegistration
+let builtin_http_handlers =
+  BuiltinPlugins.register_http_handler
+    BuiltinPlugins.http_handlers
+    "cathedral-prompts"
+    PromptsApi.handle_builtin
+
 /// In-process dispatch for a built-in plugin: the registered handler sees
-/// the project id, the original request and the subpath after `/api`.
+/// the daemon, the project id, the original request and the subpath after
+/// `/api`, with the standard host effects.
 builtin_response :
-  String -> Contract.HttpRequest -> String -> String ->{} Option Contract.HttpResponse
-let builtin_response project_id request key path =
-  match BuiltinPlugins.lookup_http_handler key with
+  Ffi.Daemon ->
+  String ->
+  Contract.HttpRequest ->
+  String ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Option Contract.HttpResponse
+let builtin_response daemon project_id request key path =
+  match BuiltinPlugins.find_http_handler builtin_http_handlers key with
   | None -> Http.error_response 404 "plugin has no http handler"
   | Some handler ->
-    match handler project_id request path with
+    match handler daemon project_id request path with
     | Some response -> Some response
     | None -> Http.error_response 404 "plugin route not found"
 
@@ -487,5 +504,5 @@ let handle_api daemon request target =
       else
         match PluginCore.record_transport record with
         | Some (PluginCore.BuiltinTransport key) ->
-          builtin_response project_id request key target.path
+          builtin_response daemon project_id request key target.path
         | _ -> rpc_response daemon project_id record (rpc_params request target.path)

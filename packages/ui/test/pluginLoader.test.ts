@@ -6,7 +6,7 @@ import { ref } from 'vue';
 // loader.ts imports `../api` extensionless (bundler-style); resolve `.ts`.
 register('./ts-extension-hooks.mjs', import.meta.url);
 
-const { createPluginLoader, normalizePluginInfo } = await import('../src/plugins/loader.ts');
+const { createPluginLoader, normalizePluginInfo, builtinUiModules } = await import('../src/plugins/loader.ts');
 const { createPluginHost } = await import('../src/plugins/pluginHost.ts');
 const { api } = await import('../src/api.ts');
 import type { WorkspaceContext } from '../src/context.ts';
@@ -140,6 +140,86 @@ test('setPluginEnabled sends enable_dependencies and surfaces cascaded_disabled'
     assert.deepEqual(requests[1].body, { enabled: true, enable_dependencies: true });
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('cathedral-prompts builtin UI module activates via callBackend and deactivates cleanly', async () => {
+  assert.equal(typeof builtinUiModules['cathedral-prompts'], 'function');
+  const backendCalls: { pluginId: string; projectId: string; path: string; body?: unknown }[] = [];
+  const sent: string[] = [];
+  const backend = async (pluginId: string, projectId: string, path: string, init?: RequestInit) => {
+    backendCalls.push({
+      pluginId,
+      projectId,
+      path,
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    });
+    if (path === '/prompts') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          prompts: [
+            { name: 'review', description: 'Review code', content: 'Review $1', source: 'project', path: '/p/review.md' },
+          ],
+        }),
+        text: async () => '',
+      } as Response;
+    }
+    if (path === '/prompts/review/expand') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ name: 'review', text: 'Review src/a.js' }),
+        text: async () => '',
+      } as Response;
+    }
+    return { ok: false, status: 404, json: async () => ({}), text: async () => 'not found' } as Response;
+  };
+  const workspace = {
+    activeProject: ref(null),
+    sendChatMessage: async (_sessionId: string, text: string) => {
+      sent.push(text);
+    },
+  } as unknown as WorkspaceContext;
+
+  let listing: AnyRecord[] = [pluginInfo()];
+  const originalListPlugins = api.listPlugins;
+  api.listPlugins = (async () => ({ plugins: listing, conflicts: [] })) as never;
+  const host = createPluginHost(workspace, backend as never);
+  const loader = createPluginLoader(host, workspace);
+  try {
+    await loader.sync();
+    for (let i = 0; i < 50 && host.slashCommands.value.length === 0; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(loader.plugins.value[0].source, 'builtin');
+    assert.equal(loader.plugins.value[0].default_enabled, true);
+    assert.equal(loader.plugins.value[0].enabled, true);
+    assert.equal(host.slashCommands.value.length, 1);
+    assert.equal(host.slashCommands.value[0].value.name, 'review');
+    assert.ok(backendCalls.some((call) => call.pluginId === 'cathedral-prompts' && call.path === '/prompts'));
+
+    const command = host.slashCommands.value[0].value;
+    await command.execute('"src/a.js" --all', { sessionId: 's1', projectId: '' });
+    assert.deepEqual(sent, ['Review src/a.js']);
+    assert.ok(
+      backendCalls.some(
+        (call) =>
+          call.path === '/prompts/review/expand' &&
+          typeof call.body === 'object' &&
+          (call.body as AnyRecord).args === '"src/a.js" --all',
+      ),
+    );
+
+    listing = [pluginInfo({ enabled: false })];
+    await loader.sync();
+    assert.equal(host.slashCommands.value.length, 0);
+    assert.deepEqual(loader.runtimeErrors.value, {});
+  } finally {
+    api.listPlugins = originalListPlugins;
+    await loader.stop();
+    host.dispose();
   }
 });
 

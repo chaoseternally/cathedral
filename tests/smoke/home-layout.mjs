@@ -142,7 +142,7 @@ function fail(message, extra) {
     const pluginRecord = (plugins.body.plugins || []).find((entry) => entry.id === 'dup');
     if (!pluginRecord || pluginRecord.name !== 'Global Plugin') fail('global plugin did not win', plugins.body);
 
-    const prompts = await get(server.host, '/api/prompts');
+    const prompts = await get(server.host, '/api/plugins/cathedral-prompts/api/prompts');
     const prompt = (prompts.body.prompts || []).find((entry) => entry.name === 'dup');
     if (!prompt || prompt.source !== 'global') fail('global prompt did not win', prompts.body);
   } finally {
