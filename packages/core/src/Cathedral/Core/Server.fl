@@ -16,7 +16,6 @@ import Cathedral.Core.Api.Context as ContextApi
 import Cathedral.Core.Api.Crons as CronsApi
 import Cathedral.Core.Api.Fs as FsApi
 import Cathedral.Core.Api.Health as HealthApi
-import Cathedral.Core.Api.Hooks as HooksApi
 import Cathedral.Core.Api.Mcp as McpApi
 import Cathedral.Core.Api.Models as ModelsApi
 import Cathedral.Core.Api.Plugins as PluginsApi
@@ -231,9 +230,6 @@ let route_api daemon request segments =
   | ["", "api", "mcp", server_id, "tools"] -> McpApi.handle_tools daemon request server_id
   | ["", "api", "crons"] -> CronsApi.handle daemon request
   | ["", "api", "crons", cron_id] -> CronsApi.handle_by_id daemon request cron_id
-  | ["", "api", "hooks"] -> HooksApi.handle daemon request
-  | ["", "api", "hooks", "logs"] -> HooksApi.handle_logs daemon request
-  | ["", "api", "hooks", hook_id] -> HooksApi.handle_by_id daemon request hook_id
   | ["", "api", "plugins"] -> PluginsApi.handle_collection daemon request
   | ["", "api", "plugins", plugin_id] -> PluginsApi.handle_by_id daemon request plugin_id
   | ["", "api", "fs", "dirs"] -> FsApi.handle daemon request

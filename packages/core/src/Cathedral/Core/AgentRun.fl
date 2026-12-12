@@ -587,7 +587,7 @@ type alias ContextPass = {
 
 context_pass :
   RunInput ->
-  LoopState ->{Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
+  LoopState ->{Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async, Host.Environment}
   ContextPass
 let context_pass input state =
   let payload : ContextPayload = {

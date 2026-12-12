@@ -1,0 +1,134 @@
+/// The in-process handlers behind the `cathedral-hooks` built-in plugin:
+/// the `lifecycle/event` RPC delegating to the legacy shell-hook chain
+/// (`HookEvaluate`, the former `HooksRuntime.evaluate`) and the HTTP routes
+/// formerly served at `/api/hooks` (now mounted under
+/// `/api/plugins/cathedral-hooks/api/hooks`). Registered in
+/// `Cathedral.Core.BuiltinPlugins`; because this plugin only runs while
+/// enabled (the lifecycle wrap chain and the HTTP gate both check), user
+/// hooks execute exactly as before while `cathedral-hooks` is enabled and
+/// do not run at all while it is disabled. This module stays a leaf of the
+/// import graph (no `Plugins`/`PluginLifecycle` import) so the registry can
+/// import it without a cycle.
+module Cathedral.Core.HooksPlugin exposing (
+  http_handler,
+  lifecycle_result_json,
+  rpc_handler,
+)
+
+import Crypto
+import Host
+import FileSystem
+import Path
+import Cathedral.Contract as Contract
+import Cathedral.Core.Api.Hooks as HooksApi
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.HookEvaluate as HookEvaluate
+import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.Storage.Db as Db
+
+/// The production shell-hook runner: the same `Ffi.run_hook_command`
+/// adapter `AppLayer` installs, provided locally so the built-in handler
+/// keeps the narrow `RpcHandler` effect row (the legacy chain runs with
+/// exactly the same Go adapter either way).
+hook_layer : Layer none none {Hooks.HookRunner}
+let hook_layer =
+  let runner : { exec : Contract.HookRule -> Hooks.HookContext ->{} Hooks.CommandExecResult } = {
+    exec = fun rule context ->
+      let result =
+        Ffi.run_hook_command
+          context.workspace
+          rule.command
+          context.event
+          context.tool
+          context.session_id
+          context.payload
+          rule.timeout_ms
+      ({
+        stdout = result.stdout
+        stderr = result.stderr
+        exit_code = result.exit_code
+        timed_out = result.timed_out
+        duration_ms = result.duration_ms
+      })
+  }
+  Layer.succeed Hooks.HookRunner runner
+
+/// The `lifecycle/event` answer for one legacy chain result: the block
+/// verdict as `blocked` (plus `action` for legacy-shaped readers), the
+/// possibly patched payload as JSON text and the patched keys.
+lifecycle_result_json : Hooks.ChainResult -> String
+let lifecycle_result_json result =
+  let blocked = result.decision.action == Contract.Block
+  let reason = Option.with_default "" result.decision.reason
+  let patched = "[" ++ String.join "," (List.map JsonObject.quote result.patched) ++ "]"
+  JsonObject.object_of_pairs [
+    ("blocked", if blocked then "true" else "false"),
+    ("action", JsonObject.quote (Contract.HookAction.value result.decision.action)),
+    ("reason", JsonObject.quote reason),
+    ("payload", JsonObject.quote result.payload),
+    ("patched", patched),
+  ]
+
+string_field : String -> String -> String
+let string_field key params =
+  JsonObject.fields params
+  |> JsonObject.string_field key
+  |> Option.with_default ""
+
+/// `lifecycle/event` for the `lifecycle` port: replays the legacy event
+/// (`hook_event`, falling back to the lifecycle name) through the shell-hook
+/// chain in the session workspace and answers with the chain verdict.
+handle_event :
+  Ffi.Daemon ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Result String String
+let handle_event daemon params =
+  let event = string_field "event" params
+  let hook_event = string_field "hook_event" params
+  let legacy_event = if String.trim hook_event != "" then hook_event else Hooks.hook_event_for event
+  let legacy_event = if String.trim legacy_event != "" then legacy_event else event
+  let tool = string_field "tool" params
+  let session_id = string_field "session_id" params
+  let payload = string_field "payload" params
+  let workspace = HookEvaluate.session_workspace daemon session_id
+  let layers = Layer.merge (Layer.merge Crypto.system Host.clock) hook_layer
+  let result = provide layers {
+    HookEvaluate.evaluate
+      daemon
+      ({
+        rules = []
+        workspace = workspace
+        event = legacy_event
+        tool = tool
+        session_id = session_id
+        payload = payload
+      })
+  }
+  Ok (lifecycle_result_json result)
+
+/// The in-process RPC handler for `BuiltinTransport "cathedral-hooks"`.
+rpc_handler :
+  Ffi.Daemon ->
+  String ->
+  String ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Result String String
+let rpc_handler daemon _project_id method params =
+  match method with
+  | "lifecycle/event" -> handle_event daemon params
+  | other -> Err "unknown method for cathedral-hooks: \{other}"
+
+/// The HTTP handler mounted at `/api/plugins/cathedral-hooks/api/...`:
+/// `/hooks` is the collection, `/hooks/logs` the journal and `/hooks/<id>`
+/// one rule — the same shapes the legacy `/api/hooks` routes served. Any
+/// other subpath is `None` (a 404 from the host).
+http_handler :
+  Ffi.Daemon ->
+  String ->
+  Contract.HttpRequest ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Option Contract.HttpResponse
+let http_handler daemon project_id request path = provide Crypto.system {
+  HooksApi.handle_builtin daemon project_id request path
+}

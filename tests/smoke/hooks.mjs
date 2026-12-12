@@ -27,7 +27,7 @@ function fail(message, extra) {
   if (session.status !== 201) fail('create session', session);
   const sessionId = session.body.id;
 
-  const created = await post('/api/hooks', {
+  const created = await post('/api/plugins/cathedral-hooks/api/hooks', {
     name: 'block-env',
     event: 'tool_call',
     match_tool: ['write'],
@@ -46,7 +46,7 @@ function fail(message, extra) {
   }
   const hookId = created.body.id;
 
-  const listed = await j('/api/hooks');
+  const listed = await j('/api/plugins/cathedral-hooks/api/hooks');
   if (listed.status !== 200 || !listed.body.hooks.some((hook) => hook.id === hookId)) fail('hook listed', listed);
 
   const envPath = '.cathedral-smoke.env';
@@ -63,7 +63,7 @@ function fail(message, extra) {
     fail('blocked write still touched the file');
   }
 
-  const logs = await j('/api/hooks/logs?limit=20');
+  const logs = await j('/api/plugins/cathedral-hooks/api/hooks/logs?limit=20');
   const entry = (logs.body.logs || []).find(
     (log) => log.hook_id === hookId && log.action === 'block' && log.tool === 'write',
   );
@@ -75,14 +75,14 @@ function fail(message, extra) {
     fail('export bundle', exported);
   }
 
-  const deleted = await j('/api/hooks/' + encodeURIComponent(hookId), { method: 'DELETE' });
+  const deleted = await j('/api/plugins/cathedral-hooks/api/hooks/' + encodeURIComponent(hookId), { method: 'DELETE' });
   if (deleted.status !== 200) fail('delete hook', deleted);
-  const afterDelete = await j('/api/hooks');
+  const afterDelete = await j('/api/plugins/cathedral-hooks/api/hooks');
   if (afterDelete.body.hooks.some((hook) => hook.id === hookId)) fail('deleted hook still listed', afterDelete);
 
   const imported = await post('/api/config/import', { bundle: exported.body.bundle });
   if (imported.status !== 200) fail('import bundle', imported);
-  const afterImport = await j('/api/hooks');
+  const afterImport = await j('/api/plugins/cathedral-hooks/api/hooks');
   if (!afterImport.body.hooks.some((hook) => hook.id === hookId)) fail('hook restored from bundle', afterImport);
 
   // A bundle written by an older client has no `hooks` field: import must not fail.
@@ -98,15 +98,15 @@ function fail(message, extra) {
     'cath1_' + zlib.gzipSync(Buffer.from(JSON.stringify(legacy))).toString('base64url');
   const legacyImport = await post('/api/config/import', { bundle: legacyBundle });
   if (legacyImport.status !== 200) fail('legacy bundle without hooks', legacyImport);
-  const afterLegacy = await j('/api/hooks');
+  const afterLegacy = await j('/api/plugins/cathedral-hooks/api/hooks');
   if (!afterLegacy.body.hooks.some((hook) => hook.id === hookId)) fail('legacy import kept hooks', afterLegacy);
 
-  const projectDelete = await j('/api/hooks/' + encodeURIComponent('proj:block-env'), { method: 'DELETE' });
+  const projectDelete = await j('/api/plugins/cathedral-hooks/api/hooks/' + encodeURIComponent('proj:block-env'), { method: 'DELETE' });
   if (projectDelete.status !== 400) fail('project hook delete must be rejected', projectDelete);
 
   // A tool_result hook may clear output to an empty string; an empty patch value
   // must not be mistaken for "no mutation".
-  const clearHook = await post('/api/hooks', {
+  const clearHook = await post('/api/plugins/cathedral-hooks/api/hooks', {
     name: 'clear-read-output',
     event: 'tool_result',
     match_tool: ['read'],
@@ -119,7 +119,7 @@ function fail(message, extra) {
   if (clearHook.status !== 201) fail('create output-clear hook', clearHook);
 
   // A fail-open hook keeps running the chain and must journal its reason.
-  const openHook = await post('/api/hooks', {
+  const openHook = await post('/api/plugins/cathedral-hooks/api/hooks', {
     name: 'open-fail-read',
     event: 'tool_call',
     match_tool: ['read'],
@@ -139,7 +139,7 @@ function fail(message, extra) {
   if (readCall.status !== 200) fail('fail-open hook blocked read', readCall);
   if (readCall.body.output !== '') fail('tool_result hook could not clear output', readCall);
 
-  const openLogs = await j('/api/hooks/logs?limit=20');
+  const openLogs = await j('/api/plugins/cathedral-hooks/api/hooks/logs?limit=20');
   const openEntry = (openLogs.body.logs || []).find(
     (log) => log.hook_id === openHook.body.id && log.action === 'continue',
   );
@@ -148,7 +148,7 @@ function fail(message, extra) {
   }
 
   for (const id of [clearHook.body.id, openHook.body.id]) {
-    const removed = await j('/api/hooks/' + encodeURIComponent(id), { method: 'DELETE' });
+    const removed = await j('/api/plugins/cathedral-hooks/api/hooks/' + encodeURIComponent(id), { method: 'DELETE' });
     if (removed.status !== 200) fail('delete helper hook', removed);
   }
 
@@ -185,7 +185,7 @@ function fail(message, extra) {
   );
   const project = await post('/api/projects/open', { path: projectRoot });
   if (project.status !== 200) fail('open project for hooks', project);
-  const projectHooks = await j('/api/hooks?project=' + encodeURIComponent(project.body.id));
+  const projectHooks = await j('/api/plugins/cathedral-hooks/api/hooks?project=' + encodeURIComponent(project.body.id));
   const projectNames = (projectHooks.body.hooks || []).map((hook) => hook.name);
   if (!projectNames.includes('project-write-block') || projectNames.includes('invalid-timeout')) {
     fail('project hook list validation', projectHooks);

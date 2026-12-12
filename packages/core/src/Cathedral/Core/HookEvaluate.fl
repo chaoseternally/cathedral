@@ -1,0 +1,85 @@
+/// Leaf adapter for the pure hook chain: reads global/project rules, runs
+/// one command per rule through Go and journals every attempt. Kept free of
+/// plugin discovery so the `cathedral-hooks` built-in handler can call it
+/// without an import cycle (`HooksRuntime` -> `PluginLifecycle` -> dispatch
+/// -> this module).
+module Cathedral.Core.HookEvaluate exposing (
+  evaluate,
+  log_of_run,
+  session_workspace,
+  workspace_root,
+)
+
+import Crypto
+import FileSystem
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Sessions as SessionStore
+import Host
+import Path
+import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Fs as Fs
+import Cathedral.Core.Storage.Hooks as HookStore
+import Cathedral.Core.Storage.Projects as ProjectStore
+
+workspace_root : Ffi.Daemon ->{Db.Db, FileSystem.FileSystem, Async} String
+let workspace_root daemon = ProjectStore.workspace_root daemon "" |> Result.with_default ""
+
+/// The session stores either a project id, a workspace root path, or the
+/// daemon workspace name; resolve all three, falling back to the daemon root.
+session_workspace : Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async} String
+let session_workspace daemon session_id =
+  let fallback = workspace_root daemon
+  let hint =
+    match SessionStore.get_session session_id with
+    | Ok session -> String.trim session.workspace
+    | Err _ -> ""
+  if hint == "" then
+    fallback
+  else if String.starts_with "/" hint && Fs.path_is_dir hint then
+    hint
+  else
+    match ProjectStore.workspace_root daemon hint with
+    | Ok root -> root
+    | Err _ -> fallback
+
+log_of_run : Hooks.HookRun ->{Crypto.Crypto, Host.Clock} Contract.HookExecutionLog
+let log_of_run run = {
+  id = Ffi.new_id "hlog"
+  hook_id = run.hook_id
+  hook_name = run.hook_name
+  event = run.event
+  tool = run.tool
+  action = run.action
+  duration_ms = run.duration_ms
+  exit_code = run.exit_code
+  error_text = run.error_text
+  created_at = Ffi.now_rfc3339 ()
+}
+
+/// Loads global and project rules, runs the chain and journals every attempt.
+evaluate :
+  Ffi.Daemon ->
+  Hooks.ChainInput ->{Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
+  Hooks.ChainResult
+let evaluate daemon input =
+  let workspace =
+    if String.trim input.workspace == "" then workspace_root daemon else input.workspace
+  let rules =
+    List.append
+      (HookStore.read_project workspace |> Result.with_default [])
+      (HookStore.list () |> Result.with_default [])
+    |> Hooks.valid_rules
+  let result =
+    Hooks.run_chain
+      ({
+        rules = rules
+        workspace = workspace
+        event = input.event
+        tool = input.tool
+        session_id = input.session_id
+        payload = input.payload
+      })
+  let _ = List.map_effect (fun run -> HookStore.insert_log (log_of_run run)) result.runs
+  result

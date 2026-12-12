@@ -6,7 +6,6 @@ import { CatIcon, CatModal } from '../ui';
 import type { CatIconName } from '../ui';
 import SettingsChatTab from './settings/SettingsChatTab.vue';
 import SettingsContextTab from './settings/SettingsContextTab.vue';
-import SettingsHooksTab from './settings/SettingsHooksTab.vue';
 import SettingsPolicyTab from './settings/SettingsPolicyTab.vue';
 import SettingsProvidersTab from './settings/SettingsProvidersTab.vue';
 import SettingsRolesTab from './settings/SettingsRolesTab.vue';
@@ -42,7 +41,6 @@ const navGroups: SettingsNavGroup[] = [
       { id: 'policy', label: 'Права', icon: 'shield' },
       { id: 'roles', label: 'Роли сабагентов', icon: 'users' },
       { id: 'skills', label: 'Skills & MCP', icon: 'globe' },
-      { id: 'hooks', label: 'Хуки', icon: 'branch' },
     ],
   },
   {
@@ -124,7 +122,6 @@ const pluginSectionComponent = computed(
         <SettingsRolesTab v-else-if="settingsTab === 'roles'" />
         <SettingsContextTab v-else-if="settingsTab === 'context'" />
         <SettingsSyncTab v-else-if="settingsTab === 'sync'" />
-        <SettingsHooksTab v-else-if="settingsTab === 'hooks'" />
         <SettingsSkillsTab v-else-if="settingsTab === 'skills'" />
         <SettingsThemeTab v-else-if="settingsTab === 'theme'" />
         <SettingsTerminalTab v-else-if="settingsTab === 'terminal'" />

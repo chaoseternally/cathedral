@@ -12,6 +12,8 @@ import Http.Client as HttpClient
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.SessionTurn as TurnApi
 import Cathedral.Core.HooksRuntime as HookRuntime
+import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.PluginLifecycle as PluginLifecycle
 import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Config as Config
 import Cathedral.Core.Ffi as Ffi
@@ -211,10 +213,28 @@ let create_from_body daemon body =
     ]
   let (provider, model) = if model == "" then ("", "") else (provider, model)
   let session = blank_session daemon workspace title provider model
-  if Option.with_default false body.use_worktree then
-    create_worktree_session daemon body session
-  else
-    insert_plain session
+  let response =
+    if Option.with_default false body.use_worktree then
+      create_worktree_session daemon body session
+    else
+      insert_plain session
+  let created =
+    match response with
+    | Some reply when reply.status == 201 -> true
+    | _ -> false
+  let _ =
+    if created then
+      PluginLifecycle.notify
+        daemon
+        "session/created"
+        ""
+        session.id
+        (JsonObject.object_of_pairs [
+          ("session_id", JsonObject.quote session.id),
+          ("workspace", JsonObject.quote session.workspace),
+          ("title", JsonObject.quote session.title),
+        ])
+  response
 
 create_session :
   Ffi.Daemon ->
@@ -424,6 +444,15 @@ let remove_session daemon session_id =
   match SessionStore.delete_session session_id with
   | Err message -> session_error message
   | Ok _ ->
+    let _ =
+      PluginLifecycle.notify
+        daemon
+        "session/deleted"
+        ""
+        session_id
+        (JsonObject.object_of_pairs [
+          ("session_id", JsonObject.quote session_id),
+        ])
     let home = Paths.app_home ()
     let _ =
       if home == "" then

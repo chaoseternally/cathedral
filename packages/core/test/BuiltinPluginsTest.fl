@@ -45,7 +45,13 @@ let rpc_request key method = {
 suite "Cathedral.Core.BuiltinPlugins" {
   test "cathedral-prompts, cathedral-skills and cathedral-core-tools are registered as enabled-by-default builtins" {
     expect (List.map .id BuiltinPlugins.builtin_plugins)
-    |> to.equal ["cathedral-prompts", "cathedral-skills", "cathedral-core-tools", "cathedral-btw"]
+    |> to.equal [
+      "cathedral-prompts",
+      "cathedral-skills",
+      "cathedral-core-tools",
+      "cathedral-btw",
+      "cathedral-hooks",
+    ]
     let prompts = BuiltinPlugins.lookup_def "cathedral-prompts"
     expect (prompts |> Option.map .name |> Option.with_default "") |> to.equal "Prompts"
     expect (prompts |> Option.map .version |> Option.with_default "") |> to.equal "1.0.0"
