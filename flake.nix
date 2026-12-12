@@ -2,7 +2,7 @@
   description = "Cathedral — lightweight AI agent harness (Flick/Go core + Vue 3 ADE)";
 
   inputs = {
-    flick.url = "git+file:///home/chaos/gits/flick-lang";
+    flick.url = "github:bondiano/flick-lang";
     nixpkgs.follows = "flick/nixpkgs";
   };
 

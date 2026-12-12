@@ -6,17 +6,17 @@
         "rust-overlay": "rust-overlay"
       },
       "locked": {
-        "lastModified": 1796746205,
-        "narHash": "sha256-nltjNnXKrJ5Kmd1KLpvLtRuze28OvrsfOjVbLyCnAo8=",
-        "ref": "refs/heads/main",
-        "rev": "5ae496d8b1e61c6ea3c9f01d9cdc17cc8ef899eb",
-        "revCount": 2346,
-        "type": "git",
-        "url": "file:///home/chaos/gits/flick-lang"
+        "lastModified": 1797079883,
+        "narHash": "sha256-1YDfc/mjTwgdmPyKTE0HlSHBhdyQlBRJVXHgMyYQA7Q=",
+        "owner": "bondiano",
+        "repo": "flick-lang",
+        "rev": "0a8ea75b73851a8b2de238dd63426aefacefd697",
+        "type": "github"
       },
       "original": {
-        "type": "git",
-        "url": "file:///home/chaos/gits/flick-lang"
+        "owner": "bondiano",
+        "repo": "flick-lang",
+        "type": "github"
       }
     },
     "nixpkgs": {
