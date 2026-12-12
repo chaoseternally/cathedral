@@ -13,9 +13,11 @@ import type { UiNode, FieldNode, ChartItem } from './protocol.ts';
 export function mountUi(
   root: HTMLElement,
   node: UiNode,
+  numbers: ReturnType<typeof import('./uiNumbers').uiNumbers>,
   reply: (values: Record<string, unknown>) => void,
   initial?: Record<string, unknown>,
   readOnly?: boolean,
+  draft?: (values: Record<string, unknown>) => void,
 ): ((children: UiNode[]) => void) | undefined {
   const css = `
 .cu{font-family:var(--font-sans,system-ui,sans-serif);color:var(--text,#ebeae6);font-size:13px;line-height:1.5;display:flex;flex-direction:column;gap:12px;max-width:100%;}
@@ -121,7 +123,41 @@ export function mountUi(
 .cu-seg input:disabled{cursor:not-allowed;}
 .cu-seg input:disabled+.cu-seg-text{opacity:.55;cursor:not-allowed;}
 @media (prefers-reduced-motion:reduce){.cu-switch,.cu-switch::after{transition:none;}}
-.cu {overflow-wrap:anywhere}
+.cu{overflow-wrap:anywhere;container-type:inline-size;min-width:0;}
+.cu-spark{display:block;width:100%;max-width:220px;color:var(--accent)}
+.cu-scroll{overflow:auto;max-width:100%;max-height:360px}
+.cu-scroll th{position:sticky;top:0;background:var(--surface)}
+.cu-scroll td,.cu-scroll th{min-width:6em;white-space:pre-wrap;font-variant-numeric:tabular-nums}
+.cu-sort{padding:0;border:0;background:none;color:inherit;text-align:start;width:100%}
+.cu-sort::after{content:" ↕";color:var(--text-muted)}
+[aria-sort=ascending] .cu-sort::after{content:" ↑";color:var(--accent)}
+[aria-sort=descending] .cu-sort::after{content:" ↓";color:var(--accent)}
+.cu-events{list-style:none;margin:0;padding:0 0 0 6px}
+.cu-events li{position:relative;display:flex;gap:4px 12px;flex-wrap:wrap;padding:0 0 12px 14px;border-left:1px solid var(--border)}
+.cu-events li::before{content:"";position:absolute;top:6px;left:-4px;width:7px;height:7px;background:var(--accent);border-radius:50%}
+.cu-events li:last-child{border-color:transparent;padding-bottom:0}
+.cu-events span{flex:1 1 120px}
+.cu-events time{color:var(--text-muted);font-variant-numeric:tabular-nums}
+.cu-alert{padding:10px 12px;background:var(--surface);border-inline-start:3px solid var(--tone);white-space:pre-wrap}
+.cu-alert strong{color:var(--tone)}
+.cu-meter{width:100%;height:5px;appearance:none;border:0;border-radius:4px;background:var(--border);overflow:hidden;accent-color:var(--accent);}
+.cu-meter::-webkit-progress-bar{background:var(--border);}
+.cu-meter::-webkit-progress-value{background:var(--accent);}
+.cu-meter::-moz-progress-bar{background:var(--accent);}
+.cu-chart-tip{padding:4px 6px;font-size:12px;text-align:center;font-variant-numeric:tabular-nums;color:var(--text);background:var(--surface);border-radius:5px;}
+.cu-chart-tip:empty{display:none}
+.cu-legend-item,.cu-bar,.cu-donut-svg circle{cursor:help}
+.cu-bar-value,.cu-legend-value,.cu-legend-pct{white-space:normal;min-width:0}
+.cu-control,.cu-range,.cu-segmented,.cu-btn,.cu-label{min-width:0;max-width:100%}
+@container (max-width:360px){
+  .cu-columns{grid-template-columns:minmax(0,1fr)}
+  .cu-bar{grid-template-columns:minmax(0,1fr) minmax(0,auto);gap:4px}
+  .cu-bar-track{grid-row:2;grid-column:1/-1;min-width:0}
+  .cu-bar-label{white-space:normal}
+  .cu-legend-item{flex-wrap:wrap;gap:4px}
+  .cu-segmented{border-radius:8px}
+  .cu-axis{font-size:13px}
+}
 
 `;
   function element<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string | number) {
@@ -225,7 +261,7 @@ export function mountUi(
               ? Math.min(100, Math.max(0, (current - min) / (max - min) * 100))
               : 0;
             input.style.setProperty('--cu-fill', pct + '%');
-            out.value = input.value;
+            out.value = numbers.format(input.valueAsNumber);
           };
           input.oninput = syncRange;
           syncRange();
@@ -240,17 +276,27 @@ export function mountUi(
 
   function chart(type: 'line' | 'donut' | 'bars', items: ChartItem[], unit?: string) {
     const NS = 'http://www.w3.org/2000/svg';
-    const fmt = new Intl.NumberFormat('ru-RU', {maximumSignificantDigits: 12});
+
     const fmtAxis = new Intl.NumberFormat('ru-RU', {notation: 'compact', maximumFractionDigits: 1});
     const fmtPct = new Intl.NumberFormat('ru-RU', {style: 'percent', maximumFractionDigits: 1});
     const palette = Array.from({length: 8}, (_, i) => 'var(--cu-c' + (i + 1) + ')');
-    const text = (value: number) => fmt.format(value) + (unit ? ' ' + unit : '');
+    const text = (value: number) => numbers.format(value, unit);
     const svgEl = (tag: string, attrs: Record<string, string | number>) => {
       const el = document.createElementNS(NS, tag);
       for (const [key, val] of Object.entries(attrs)) el.setAttribute(key, String(val));
       return el;
     };
     const box = element('div', 'chart');
+    const tip = element('div', 'chart-tip');
+    function describe(target: Element, detail: string) {
+      target.setAttribute('aria-label', detail);
+      for (const event of ['pointerenter', 'focus', 'click']) {
+        target.addEventListener(event, () => { tip.textContent = detail; });
+      }
+      for (const event of ['pointerleave', 'blur']) {
+        target.addEventListener(event, () => { if (tip.textContent === detail) tip.textContent = ''; });
+      }
+    }
     const values = items.map(i => i.value);
     const max = Math.max(...values);
     const min = Math.min(...values);
@@ -277,9 +323,11 @@ export function mountUi(
         fill.style.background = palette[i % palette.length];
         track.append(fill);
         row.append(name, track, element('span', 'bar-value', amount));
+        row.tabIndex = 0;
+        describe(row, name.textContent + ' — ' + amount);
         rows.append(row);
       });
-      box.append(rows);
+      box.append(rows, tip);
       return box;
     }
     const svg = svgEl('svg', {'aria-hidden': 'true', 'class': 'cu-' + type + '-svg'});
@@ -303,29 +351,33 @@ export function mountUi(
           Number(digits.replace(',', '.')) === Number(percent.replace(/[^\d,]/g, '').replace(',', '.')) ? '' : suffix);
         row.append(dot, element('span', '', category), element('span', 'legend-value', text(value)),
           element('span', 'legend-pct', percent));
+        row.tabIndex = 0;
+        const detail = category + ' — ' + text(value) + ' (' + percent + ')';
+        describe(row, detail);
+        describe(svg.lastElementChild!, detail);
         legend.append(row);
       });
       const center = element('div', 'donut-center');
-      center.append(element('span', 'donut-total', fmt.format(total)));
-      if (unit) center.append(element('span', 'donut-unit', unit));
+      center.append(element('span', 'donut-total', text(total)));
+
       donutBox.append(svg, center);
       wrap.append(donutBox, legend);
-      box.append(wrap);
+      box.append(wrap, tip);
       return box;
     }
     const W = 360, H = 170, padL = 46, padR = 10, padT = 12, padB = 26;
-    const span = max - min;
-    const pad = span ? span * .08 : Math.abs(max) * .1 || 1;
-    const lo = min - pad, hi = max + pad;
+    const axis = numbers.ticks(min, max);
+    const lo = axis[0], hi = axis[axis.length - 1];
     const x = (i: number) => items.length === 1 ? padL + (W - padL - padR) / 2 : padL + i * (W - padL - padR) / (items.length - 1);
     const y = (value: number) => padT + (1 - (value - lo) / (hi - lo)) * (H - padT - padB);
     const wrap = element('div', 'line-wrap');
     svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
-    for (const tick of [hi, (lo + hi) / 2, lo]) {
+    for (const tick of axis) {
       const yy = y(tick);
       svg.append(svgEl('line', {x1: padL, x2: W - padR, y1: yy, y2: yy, 'class': 'cu-line-grid'}));
       const label = svgEl('text', {x: padL - 6, y: yy + 3, 'text-anchor': 'end', 'class': 'cu-axis'});
-      label.textContent = fmtAxis.format(tick);
+      const full = numbers.format(tick);
+      label.textContent = full.length <= 6 ? full : fmtAxis.format(tick);
       svg.append(label);
     }
     const longest = Math.max(...items.map(item => item.label.length));
@@ -363,16 +415,146 @@ export function mountUi(
     return box;
   }
 
+  function meter(label: string, value: number, max: number) {
+    const bar = element('progress', 'meter');
+    bar.max = max;
+    bar.value = value;
+    bar.setAttribute('aria-label', label);
+    return bar;
+  }
+
+  function sparkline(values: number[], unit?: string) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 160 36');
+    svg.setAttribute('class', 'cu-spark');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', values.map(v => numbers.format(v, unit)).join(', '));
+    const min = Math.min(...values);
+    const max = Math.max(...values);
+    const points = values.map((v, i) => {
+      const x = values.length === 1 ? 80 : 3 + 154 * i / (values.length - 1);
+      const y = max === min ? 18 : 33 - 30 * (v - min) / (max - min);
+      return [x, y];
+    });
+    const line = document.createElementNS(svg.namespaceURI, 'polyline');
+    line.setAttribute('points', points.join(' '));
+    line.setAttribute('fill', 'none');
+    line.setAttribute('stroke', 'currentColor');
+    line.setAttribute('stroke-width', '2');
+    const last = document.createElementNS(svg.namespaceURI, 'circle');
+    const [x, y] = points[points.length - 1];
+    last.setAttribute('cx', String(x));
+    last.setAttribute('cy', String(y));
+    last.setAttribute('r', '3');
+    last.setAttribute('fill', 'currentColor');
+    svg.append(line, last);
+    return svg;
+  }
+
+  function table(n: Extract<UiNode, { t: 'table' }>) {
+    const wrap = element('div', 'block');
+    const filter = element('input', 'control');
+    filter.type = 'search';
+    filter.placeholder = 'Поиск по таблице';
+    filter.setAttribute('aria-label', filter.placeholder);
+    const scroll = element('div', 'scroll');
+    const grid = element('table');
+    grid.setAttribute('aria-label', n.title || 'Данные');
+    const header = grid.createTHead().insertRow();
+    const body = grid.createTBody();
+    const empty = element('span', 'label', 'Совпадений нет');
+    empty.setAttribute('role', 'status');
+    const collator = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' });
+    let sort = -1;
+    let direction = 1;
+    const rows = n.rows.map(values => {
+      const row = element('tr');
+      const cells = values.map(v => typeof v === 'number' ? numbers.format(v) : v);
+      for (const text of cells) row.append(element('td', '', text));
+      return { row, values, search: [...cells, ...values].join(' ').toLowerCase() };
+    });
+    function update() {
+      const query = filter.value.trim().toLowerCase();
+      const visible = rows.filter(r => r.search.includes(query));
+      if (sort >= 0) visible.sort((a, b) => {
+        const left = a.values[sort], right = b.values[sort];
+        return direction * (typeof left === 'number' && typeof right === 'number'
+          ? left - right : collator.compare(String(left), String(right)));
+      });
+      body.replaceChildren(...visible.map(r => r.row));
+      empty.hidden = visible.length > 0;
+    }
+    n.columns.forEach((label, i) => {
+      const th = element('th');
+      th.scope = 'col';
+      const button = element('button', 'sort', label);
+      button.type = 'button';
+      button.onclick = () => {
+        direction = sort === i ? -direction : 1;
+        if (sort >= 0) header.cells[sort].removeAttribute('aria-sort');
+        sort = i;
+        th.setAttribute('aria-sort', direction === 1 ? 'ascending' : 'descending');
+        update();
+      };
+      th.append(button);
+      header.append(th);
+    });
+    filter.oninput = update;
+    update();
+    scroll.append(grid);
+    wrap.append(filter, scroll, empty);
+    return wrap;
+  }
+
   function render(n: UiNode): HTMLElement {
     const box = element('div', 'block');
     if ('title' in n && n.title) box.append(element('strong', 'title', n.title));
     switch (n.t) {
       case 'field': return field(n);
       case 'line': case 'bars': case 'donut': box.append(chart(n.t, n.items, n.unit)); break;
-      case 'stat':
+      case 'stat': {
         box.className = 'cu-stat cu-stat--' + (n.tone ?? 'default');
-        box.append(element('span', 'stat-label', n.label), element('strong', 'stat-value', n.value));
+        box.append(element('span', 'stat-label', n.label), element('strong', 'stat-value',
+          typeof n.value === 'number' ? numbers.format(n.value, n.unit) : n.value));
+        const gauge = numbers.gauge(n.value, n.unit, n.max);
+        if (gauge) box.append(meter(n.label, gauge.value, gauge.max));
+        if (n.trend) box.append(sparkline(n.trend, n.unit));
         break;
+      }
+      case 'progress': {
+        const max = n.max ?? 100;
+        const value = n.max === undefined && !n.unit ? numbers.format(n.value, '%')
+          : numbers.format(n.value) + ' / ' + numbers.format(max, n.unit);
+        box.append(element('span', 'label', n.label), element('strong', '', value), meter(n.label, n.value, max));
+        break;
+      }
+      case 'sparkline':
+        box.append(element('span', 'label', n.label),
+          element('strong', '', numbers.format(n.values[n.values.length - 1], n.unit)),
+          sparkline(n.values, n.unit));
+        break;
+      case 'table':
+        box.append(table(n));
+        break;
+      case 'timeline': {
+        const list = element('ol', 'events');
+        for (const event of n.items) {
+          const item = element('li');
+          item.append(element('time', '', event.time), element('span', '', event.label));
+          list.append(item);
+        }
+        box.append(list);
+        break;
+      }
+      case 'alert': {
+        const tone = n.tone ?? 'info';
+        const colors = { info: 'accent', success: 'ok', warn: 'warn', danger: 'danger' };
+        const labels = { info: 'Информация', success: 'Готово', warn: 'Внимание', danger: 'Ошибка' };
+        box.classList.add('cu-alert');
+        box.style.setProperty('--tone', 'var(--' + colors[tone] + ')');
+        box.append(element('strong', '', labels[tone]), element('span', '', n.text));
+        break;
+      }
       case 'steps':
         return steps(n.items);
       case 'chips':
@@ -411,16 +593,18 @@ export function mountUi(
         const form = element('form', 'form');
         form.append(...n.c.map(render));
         if (!readOnly) {
+          const values = () => Object.fromEntries(Array.from(fields, ([key, get]) => [key, get()]));
+          if (draft) form.oninput = () => draft(values());
           const submit = element('button', 'btn cu-submit', 'Отправить');
           submit.type = 'button';
           submit.onclick = () => {
             for (const control of form.querySelectorAll('input, select')) {
               if (!(control as HTMLInputElement | HTMLSelectElement).reportValidity()) return;
             }
-            reply(Object.fromEntries(Array.from(fields, ([key, get]) => [key, get()])));
+            reply(values());
           };
           form.onkeydown = event => {
-            if (event.key === 'Enter' && !event.isComposing && event.target instanceof HTMLInputElement) {
+            if (event.key === 'Enter' && !event.isComposing && event.target instanceof HTMLInputElement && event.target.type !== 'search') {
               event.preventDefault();
               submit.click();
             }

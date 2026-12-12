@@ -112,3 +112,21 @@ test('titled forms are supported and invalid forms never replace the composer', 
   assert.equal(findPendingComposerForm([assistant(trailingForm().replace('ui', 'ui Title'))])?.code, FORM);
   assert.equal(findPendingComposerForm([assistant(trailingForm().replace(FORM, '{"t":"form","c":[]}'))]), null);
 });
+
+test('switching sessions isolates unsubmitted fields; fork and rewind follow active message IDs', async () => {
+  const { formDraft, replyFormSource } = await import('../src/composerUiForm.ts');
+  const workspace = {};
+  const original = assistant(trailingForm());
+  const draft = formDraft(workspace, 'session', original.id);
+  draft.save({ count: 0 });
+  assert.equal(formDraft(workspace, 'other', original.id).initial, undefined);
+  assert.deepEqual(formDraft(workspace, 'session', original.id).initial, { count: 0 });
+  const fork = { ...original, id: 'cloned' };
+  assert.deepEqual(replyFormSource([fork], original.id, fork.id), { messageId: fork.id, code: FORM });
+  assert.equal(replyFormSource([fork], original.id, 'missing'), null);
+  const history = [original, { author: 'user', id: 'reply', content: 'answer' }];
+  draft.clear();
+  assert.equal(findPendingComposerForm(history), null);
+  assert.equal(findPendingComposerForm(history.slice(0, 1))?.messageId, original.id);
+  assert.equal(formDraft(workspace, 'session', original.id).initial, undefined);
+});

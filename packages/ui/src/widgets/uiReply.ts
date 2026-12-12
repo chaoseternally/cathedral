@@ -13,6 +13,7 @@
  * snapshot of these values (see ChatMessage.vue); editing the bubble still
  * re-opens the full form via UiBlock.vue.
  */
+import { uiNumbers } from './uiNumbers';
 import type { FieldNode, UiNode } from './protocol';
 import { resolveUi } from './uiStream';
 
@@ -83,7 +84,10 @@ export function decodeUiReply(content: string): UiReply | null {
   };
 }
 
+const { format } = uiNumbers();
+
 function formatReplyValue(value: unknown): string {
+  if (typeof value === 'number') return format(value);
   if (value === null) return 'null';
   if (Array.isArray(value)) return value.map((item) => formatReplyValue(item)).join(', ');
   if (typeof value === 'object') {

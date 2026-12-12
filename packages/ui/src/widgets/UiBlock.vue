@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, toRaw, useId, useTemplateRef, watch } from 'vue';
 import type { UiSource } from './parseWidgets';
 import { createUiGroup, diffUi, type UiView } from './uiStream';
+import { uiNumbers } from './uiNumbers';
 import { mountUi } from './uiRuntime';
 import { buildWidgetSrcdoc, readThemeTokens } from './widgetSrcdoc';
 
@@ -12,6 +13,7 @@ const props = defineProps<{
   disabled?: boolean;
   readOnly?: boolean;
   initial?: Record<string, unknown>;
+  onDraft?: (values: Record<string, unknown>) => void;
   onReply?: (values: Record<string, unknown>) => void;
 }>();
 
@@ -27,6 +29,7 @@ const inactive = computed(() => props.disabled || props.live || props.blocks?.so
 
 // Only application code enters srcdoc. The parent sends validated data and patch indices.
 const srcdoc = buildWidgetSrcdoc(`<main style="display:grid;gap:12px;grid-template-columns:minmax(0,1fr)"></main><script>
+  const numbers = (${uiNumbers.toString()})();
   const mount = (${mountUi.toString()});
   const root = document.querySelector('main');
   const appenders = [];
@@ -60,7 +63,8 @@ const srcdoc = buildWidgetSrcdoc(`<main style="display:grid;gap:12px;grid-templa
       }
       const body = document.createElement('div');
       section.append(body);
-      appenders[index] = mount(body, view.node, values => window.cathedral.reply(values), initial, readOnly || !!view.error);
+      appenders[index] = mount(body, view.node, numbers, values => window.cathedral.reply(values), initial, readOnly || !!view.error,
+        values => parent.postMessage({type:'ui:draft', widgetId:${JSON.stringify(widgetId)}, values}, '*'));
     }
   });
 <\/script>`, widgetId, readThemeTokens());
@@ -106,6 +110,9 @@ function receive(event: MessageEvent) {
       break;
     case 'cathedral:error':
       failure.value = String(msg.message);
+      break;
+    case 'ui:draft':
+      if (!props.readOnly) props.onDraft?.(msg.values);
       break;
     case 'cathedral:reply':
       if (!inactive.value && !props.readOnly) props.onReply?.(msg.data);

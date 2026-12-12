@@ -310,6 +310,7 @@ test('uiGuide: compact, registry-derived, and complete', () => {
   assert.ok(guide.length < 3000, `guide is compact (got ${guide.length} chars)`);
   assert.match(guide, /```ui\n\{"t":"form"/);
   for (const kind of [
+    'table', 'timeline', 'progress', 'sparkline', 'alert',
     'row',
     'columns',
     'card',
@@ -373,4 +374,44 @@ test('session 73: server tabs keep titles and all original data', () => {
     ],
   };
   assert.deepEqual(parseUi(j(dashboard)), dashboard);
+});
+
+test('readable axes, localized units, currency and bounded stat meters', async () => {
+  const { uiNumbers } = await import('../src/widgets/uiNumbers.ts');
+  const { format, ticks, gauge } = uiNumbers();
+  assert.deepEqual(gauge('74%'), { value: 74, max: 100 });
+  assert.deepEqual(gauge('12,4 из 16 ГБ'), { value: 12.4, max: 16 });
+  assert.equal(gauge('42 с (−38%)'), undefined);
+  assert.equal(gauge(101, '%'), undefined);
+  assert.deepEqual(ticks(6.5, 24.1), [5, 10, 15, 20, 25]);
+  assert.deepEqual(ticks(-.2, .2), [-.2, -.1, 0, .1, .2]);
+  assert.ok(ticks(0, 0).length >= 3);
+  assert.equal(format(.3), '0,3');
+  assert.equal(format(74, '%').replace(/\s/g, ''), '74%');
+  assert.match(format(12.4, 'USD'), /12,40.*\$/);
+  const meter = { t: 'stat', label: 'CPU', value: 74, unit: '%', max: 100 };
+  assert.deepEqual(parseUi(j(meter)), meter);
+  throwsWith(j({...meter, max: 60}), /meter/);
+});
+
+test('extended catalogue accepts typed data and rejects malformed nested values', () => {
+  const table = { t: 'table', columns: ['Процесс', 'МБ'], rows: [['node', 28], ['redis', 10]] };
+  const nodes = [
+    table,
+    { t: 'timeline', items: [{ time: '12:00', label: 'Запуск' }] },
+    { t: 'alert', text: 'Пройдено', tone: 'success' },
+    { t: 'progress', label: 'Сборка', value: 0, max: 8 },
+    { t: 'sparkline', label: 'Цена', values: [1, 4, -1], unit: 'USD' },
+    { t: 'stat', label: 'Цена', value: 4, trend: [1, 4] },
+  ];
+  const card = { t: 'card', c: nodes };
+  assert.deepEqual(parseUi(j(card)), card);
+  throwsWith(j({...table, rows: [['node']]}), /rows\[0\]/);
+  throwsWith(j({...table, rows: [['node', {}]]}), /rows\[0\]\[1\]/);
+  throwsWith(j({...table, columns: ['a', 'a']}), /duplicate/);
+  throwsWith(j({...nodes[1], items: [{ time:'12', label:'x', html:'bad' }]}), /unknown property/);
+  throwsWith(j({...nodes[2], tone:'unknown'}), /tone/);
+  throwsWith(j({...nodes[3], value:9}), /positive max/);
+  throwsWith(j({...nodes[4], values:[]}), /values/);
+  throwsWith(j({...nodes[5], trend:['bad']}), /trend\[0\]/);
 });

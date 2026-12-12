@@ -59,6 +59,42 @@ export interface StatNode {
   label: string;
   value: string | number;
   tone?: StatTone;
+  unit?: string;
+  max?: number;
+  trend?: number[];
+}
+
+export interface TableNode {
+  t: 'table';
+  columns: string[];
+  rows: (string | number)[][];
+  title?: string;
+}
+
+export interface ProgressNode {
+  t: 'progress';
+  label: string;
+  value: number;
+  max?: number;
+  unit?: string;
+}
+
+export interface SparklineNode {
+  t: 'sparkline';
+  label: string;
+  values: number[];
+  unit?: string;
+}
+
+export interface TimelineNode {
+  t: 'timeline';
+  items: { time: string; label: string }[];
+}
+
+export interface AlertNode {
+  t: 'alert';
+  text: string;
+  tone?: StatTone | 'info';
 }
 
 export interface ChipsNode {
@@ -111,6 +147,11 @@ export type UiNode =
   | CardNode
   | FormNode
   | TabsNode
+  | TableNode
+  | ProgressNode
+  | SparklineNode
+  | TimelineNode
+  | AlertNode
   | StatNode
   | ChipsNode
   | StepsNode
@@ -152,27 +193,47 @@ interface NodeSpec {
 const REGISTRY: Record<UiNode['t'], NodeSpec> = {
   row: {
     allowed: ['t', 'c', 'title'],
-    summary: '{c:[node...],title?} horizontal layout container',
+    summary: '{c:[node...],title?}',
   },
   columns: {
     allowed: ['t', 'c', 'title'],
-    summary: '{c:[node...],title?} side-by-side layout container',
+    summary: '{c:[node...],title?}',
   },
   card: {
     allowed: ['t', 'c', 'title'],
-    summary: '{c:[node...],title?} grouped surface container',
+    summary: '{c:[node...],title?}',
   },
   form: {
     allowed: ['t', 'c', 'title'],
-    summary: '{c:[node...],title?} root-only container; includes a submit button',
+    summary: '{c:[node...],title?}',
   },
   tabs: {
     allowed: ['t', 'c', 'title'],
-    summary: '{c:[card...],title?} each child card requires a title (the tab label)',
+    summary: '{c:[card...],title?}',
+  },
+  table: {
+    allowed: ['t', 'title', 'columns', 'rows'],
+    summary: '{title?,columns:[string],rows:[[string|number]]} sortable, filterable',
+  },
+  progress: {
+    allowed: ['t', 'label', 'value', 'max', 'unit'],
+    summary: '{label,value,max?,unit?} 0..max (default 100)',
+  },
+  sparkline: {
+    allowed: ['t', 'label', 'values', 'unit'],
+    summary: '{label,values:[number],unit?} mini trend',
+  },
+  timeline: {
+    allowed: ['t', 'items'],
+    summary: '{items:[{time,label}]} chronological strings',
+  },
+  alert: {
+    allowed: ['t', 'text', 'tone'],
+    summary: '{text,tone?} info|success|warn|danger',
   },
   stat: {
-    allowed: ['t', 'label', 'value', 'tone'],
-    summary: '{label,value,tone?} value is string|number; tone is success|danger|warn',
+    allowed: ['t', 'label', 'value', 'tone', 'unit', 'max', 'trend'],
+    summary: '{label,value,tone?,unit?,max?,trend?:[number]} numeric value in [0,max] for meter, unit e.g. %, USD; tone is success|danger|warn',
   },
   chips: {
     allowed: ['t', 'items'],
@@ -184,27 +245,27 @@ const REGISTRY: Record<UiNode['t'], NodeSpec> = {
   },
   bars: {
     allowed: ['t', 'items', 'title', 'unit'],
-    summary: '{title?,unit?,items:[{label,value}...]} bar chart; values must be >= 0',
+    summary: '{title?,unit?,items:[{label,value}...]} values >= 0',
   },
   line: {
     allowed: ['t', 'items', 'title', 'unit'],
-    summary: '{title?,unit?,items:[{label,value}...]} line chart; values are any finite numbers',
+    summary: '{title?,unit?,items:[{label,value}...]}',
   },
   donut: {
     allowed: ['t', 'items', 'title', 'unit'],
-    summary: '{title?,unit?,items:[{label,value}...]} donut chart; values >= 0 with a positive total',
+    summary: '{title?,unit?,items:[{label,value}...]} values >= 0, sum > 0',
   },
   field: {
     allowed: ['t', 'name', 'label', 'type', 'options', 'min', 'max', 'step', 'required', 'initial'],
     summary:
       '{name,label,type,options?,min?,max?,step?,required?,initial?} ' +
       'type is text|number|slider|select|radio|switch|checks|segmented; ' +
-      'options (unique strings) required for select|radio|checks|segmented, forbidden otherwise; ' +
-      'min/max/step only for number|slider; initial must match type (choice initial must be in options)',
+      'unique string options only for the last four (required); ' +
+      'min/max/step only for number|slider; typed initial',
   },
   button: {
     allowed: ['t', 'label', 'value'],
-    summary: '{label,value} standalone action (never inside a form); value is the reply string',
+    summary: '{label,value} value:string',
   },
 };
 
@@ -280,6 +341,17 @@ function stringArray(
     }
     return s;
   });
+}
+
+function list(value: unknown, path: string): unknown[] {
+  if (!Array.isArray(value) || !value.length || value.length > UI_LIMITS.maxItems) {
+    fail(path, `expected 1..${UI_LIMITS.maxItems} items`);
+  }
+  return value;
+}
+
+function series(value: unknown, path: string): number[] {
+  return list(value, path).map((v, i) => reqFiniteNumber(v, `${path}[${i}]`, 'value'));
 }
 
 function chartItems(
@@ -509,6 +581,55 @@ function validateNode(raw: unknown, path: string, depth: number, ctx: Context): 
       if (title !== undefined) node.title = title;
       return node;
     }
+    case 'table': {
+      const columns = stringArray(raw.columns, `${path}.columns`, 'columns', { unique: true });
+      const rows = list(raw.rows, `${path}.rows`).map((row, i) => {
+        const rowPath = `${path}.rows[${i}]`;
+        if (!Array.isArray(row) || row.length !== columns.length) fail(rowPath, 'expected one cell per column');
+        return row.map((cell, j) => {
+          const cellPath = `${rowPath}[${j}]`;
+          return typeof cell === 'string' ? reqString(cell, cellPath, 'cell', true) : reqFiniteNumber(cell, cellPath, 'cell');
+        });
+      });
+      const node: TableNode = { t: kind, columns, rows };
+      if (raw.title !== undefined) node.title = containerTitle(raw, path);
+      return node;
+    }
+    case 'progress': {
+      const label = reqString(raw.label, `${path}.label`, 'label');
+      const value = reqFiniteNumber(raw.value, `${path}.value`, 'value');
+      const max = raw.max === undefined ? 100 : reqFiniteNumber(raw.max, `${path}.max`, 'max');
+      if (max <= 0 || value < 0 || value > max) fail(path, 'expected 0 <= value <= positive max');
+      const node: ProgressNode = { t: kind, label, value };
+      if (raw.max !== undefined) node.max = max;
+      if (raw.unit !== undefined) node.unit = reqString(raw.unit, `${path}.unit`, 'unit');
+      return node;
+    }
+    case 'sparkline': {
+      const label = reqString(raw.label, `${path}.label`, 'label');
+      const node: SparklineNode = { t: kind, label, values: series(raw.values, `${path}.values`) };
+      if (raw.unit !== undefined) node.unit = reqString(raw.unit, `${path}.unit`, 'unit');
+      return node;
+    }
+    case 'timeline': {
+      const items = list(raw.items, `${path}.items`).map((item, i) => {
+        const at = `${path}.items[${i}]`;
+        if (!isRecord(item)) fail(at, 'expected event');
+        checkUnknownProps(item, at, ['time', 'label']);
+        return { time: reqString(item.time, `${at}.time`, 'time'), label: reqString(item.label, `${at}.label`, 'label') };
+      });
+      return { t: kind, items };
+    }
+    case 'alert': {
+      const node: AlertNode = { t: kind, text: reqString(raw.text, `${path}.text`, 'text') };
+      if (raw.tone !== undefined) {
+        if (raw.tone !== 'info' && raw.tone !== 'success' && raw.tone !== 'warn' && raw.tone !== 'danger') {
+          fail(`${path}.tone`, 'expected info|success|warn|danger');
+        }
+        node.tone = raw.tone;
+      }
+      return node;
+    }
     case 'stat': {
       const label = reqString(raw.label, `${path}.label`, 'label');
       let value: string | number;
@@ -520,6 +641,14 @@ function validateNode(raw: unknown, path: string, depth: number, ctx: Context): 
         fail(`${path}.value`, 'value must be a string or number');
       }
       const node: StatNode = { t: 'stat', label, value };
+      if (raw.trend !== undefined) node.trend = series(raw.trend, `${path}.trend`);
+      if (raw.unit !== undefined) node.unit = reqString(raw.unit, `${path}.unit`, 'unit');
+      if (raw.max !== undefined) {
+        node.max = reqFiniteNumber(raw.max, `${path}.max`, 'max');
+        if (node.max <= 0 || typeof value !== 'number' || value < 0 || value > node.max) {
+          fail(path, 'meter requires positive max and numeric value in [0,max]');
+        }
+      }
       if (raw.tone !== undefined) {
         if (raw.tone !== 'success' && raw.tone !== 'danger' && raw.tone !== 'warn') {
           fail(`${path}.tone`, 'tone must be one of "success"|"danger"|"warn"');
@@ -614,12 +743,12 @@ export function layoutDecoder(header: Record<string, unknown>) {
  */
 export function uiGuide(): string {
   const nodes = (Object.keys(REGISTRY) as UiNode['t'][])
-    .map((kind) => `- ${kind}: {"t":"${kind}",${REGISTRY[kind].summary.slice(1)}`)
+    .map(kind => `"${kind}" ${REGISTRY[kind].summary}`)
     .join('\n');
   return [
-    'When a visual or choice helps, prefer a fenced `ui` block with one JSON object. Put a form last, with no text after it, to use the composer.',
-    'Declarative data only: no HTML, scripts, or arbitrary code; unknown properties are rejected.',
-    'Nodes:',
+    'For visuals or choices use one JSON object per `ui` fence. End with a form to replace the composer.',
+    'Data only. Use only listed properties.',
+    'Node t → properties (? optional):',
     nodes,
     'Charts: use unit for shared units, keep numbers out of category labels.',
     'Rules: form is root-only with built-in submit; field only inside form, unique name, form needs >= 1 field;',

@@ -22,7 +22,7 @@ import {
 import AgentChangesBar from './execution/AgentChangesBar.vue';
 import TurnParts from './execution/TurnParts.vue';
 import { formatDuration } from './execution/toolMeta';
-import { completedFormSource } from '../composerUiForm';
+import { replyFormSource } from '../composerUiForm';
 import UiBlock from '../widgets/UiBlock.vue';
 import {
   buildUiReplySnapshot,
@@ -154,18 +154,18 @@ function onUiReply(values: Record<string, unknown>) {
 const uiReply = computed(() =>
   props.message.author === 'user' ? decodeUiReply(props.message.content ?? '') : null,
 );
-const uiReplySourceCode = computed(() => {
+const uiReplySource = computed(() => {
   const reply = uiReply.value;
   if (!reply) return null;
   const messages = workspace?.messagesBySession.value[props.message.session_id] ?? [];
-  return completedFormSource(messages.find(node => node.id === reply.messageId));
+  return replyFormSource(messages, reply.messageId, props.message.parent_id);
 });
 const uiReplySnapshot = computed(() =>
-  uiReply.value && uiReplySourceCode.value
-    ? buildUiReplySnapshot(uiReply.value.values, uiReplySourceCode.value)
+  uiReply.value && uiReplySource.value
+    ? buildUiReplySnapshot(uiReply.value.values, uiReplySource.value.code)
     : null,
 );
-const uiReplyFormCode = computed(() => (uiReplySnapshot.value ? uiReplySourceCode.value : null));
+const uiReplyFormCode = computed(() => (uiReplySnapshot.value ? uiReplySource.value?.code : null));
 const uiReplyFallbackText = computed(() =>
   uiReply.value ? formatUiReplyValues(uiReply.value.values) : '',
 );
@@ -197,7 +197,7 @@ function cancelEdit() {
 
 function submitFormEdit(values: Record<string, unknown>) {
   if (!uiReply.value) return;
-  editDraft.value = encodeUiReply(uiReply.value.messageId, values);
+  editDraft.value = encodeUiReply(uiReplySource.value?.messageId ?? uiReply.value.messageId, values);
   void submitEdit();
 }
 

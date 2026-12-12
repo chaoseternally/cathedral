@@ -12,7 +12,7 @@ import {
   visibleCountToRevealTurn,
 } from '../chatWindow';
 import { useWorkspace } from '../context';
-import { findPendingComposerForm } from '../composerUiForm';
+import { findPendingComposerForm, formDraft } from '../composerUiForm';
 import { errorMessage } from '../lib/errors';
 import { usePluginHost } from '../plugins/context';
 import UiBlock from '../widgets/UiBlock.vue';
@@ -62,6 +62,9 @@ const timeline = computed(() => buildChatTimeline(messages.value, sessionApprova
 const pendingUiForm = computed(() =>
   findPendingComposerForm(messages.value, { streaming: Boolean(stream.value?.active) }),
 );
+const draft = computed(() => pendingUiForm.value
+  ? formDraft(workspace, props.sessionId, pendingUiForm.value.messageId)
+  : null);
 const dismissedUiFormId = ref<string | null>(null);
 const uiFormSubmitting = ref(false);
 const showUiForm = computed(
@@ -90,6 +93,7 @@ function showFormComposer() {
 async function onUiFormReply(values: Record<string, unknown>) {
   const pending = pendingUiForm.value;
   if (!pending || uiFormDisabled.value) return;
+  const submitted = draft.value;
   uiFormSubmitting.value = true;
   try {
     // Low-level send like a widget reply: only the encoded form answer goes
@@ -97,7 +101,10 @@ async function onUiFormReply(values: Record<string, unknown>) {
     const sent = await workspace.sendMessage(props.sessionId, encodeUiReply(pending.messageId, values));
     // A sent answer becomes the last (user) message, so the pending form
     // clears itself; only a refused send keeps the form open for a retry.
-    if (sent) dismissedUiFormId.value = null;
+    if (sent) {
+      submitted?.clear();
+      if (dismissedUiFormId.value === pending.messageId) dismissedUiFormId.value = null;
+    }
   } catch (error) {
     workspace.showNotice(errorMessage(error));
   } finally {
@@ -586,6 +593,8 @@ function onFork(messageId: string) {
     <UiBlock
       :key="pendingUiForm.messageId"
       :code="pendingUiForm.code"
+      :initial="draft?.initial"
+      :on-draft="draft?.save"
       :disabled="uiFormDisabled"
       :on-reply="onUiFormReply"
     />
