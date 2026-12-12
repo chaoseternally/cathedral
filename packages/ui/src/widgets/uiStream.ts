@@ -1,4 +1,4 @@
-import { layoutDecoder, parseUi, UI_LIMITS, validateUi, type UiNode } from './protocol';
+import { layoutDecoder, partialLayout, parseUi, UI_LIMITS, validateUi, type UiNode } from './protocol';
 import type { UiSource } from './parseWidgets';
 
 export interface UiView {
@@ -153,7 +153,9 @@ export function createUiGroup() {
           view.node = result.node;
           if (result.repaired) view.note = 'Исправлен синтаксис JSON';
         } catch (error) {
-          view.error = String(error);
+          const partial = partialLayout(code);
+          if (partial) view.node = partial.node;
+          view.error = partial?.warning ?? String(error);
         }
       }
       cache[index] = { source, live, stream, view };

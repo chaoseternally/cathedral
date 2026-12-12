@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { isUiFormCode } from '../../composerUiForm';
 import { useWorkspace } from '../../context';
 import { parseFileLineAttr, renderMarkdownBlocks } from '../../markdown';
 import { groupWidgets, parseWidgetSegments } from '../../widgets/parseWidgets';
@@ -20,7 +21,20 @@ const workspace = useWorkspace();
 // Interactive widgets are carved out before Markdown rendering so their
 // fences never leak into the plain-text path; everything else renders as
 // before, block by block, so streaming only patches the trailing block.
-const segments = computed(() => groupWidgets(parseWidgetSegments(props.text)));
+const segments = computed(() => {
+  const parts = parseWidgetSegments(props.text);
+  // The composer and submitted snapshot already show the form title.
+  if (!props.live && props.onUiReply) {
+    let end = parts.length - 1;
+    const tail = parts[end];
+    if (tail?.kind === 'markdown' && !tail.text.trim()) end--;
+    const last = parts[end];
+    if (end > 0 && last.kind === 'ui' && last.closed && isUiFormCode(last.code)) {
+      parts.splice(end);
+    }
+  }
+  return groupWidgets(parts);
+});
 
 function onClick(event: MouseEvent | KeyboardEvent) {
   const target = (event.target as HTMLElement | null)?.closest?.('.md-file-ref') as HTMLElement | null;

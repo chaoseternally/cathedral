@@ -60,7 +60,7 @@ const srcdoc = buildWidgetSrcdoc(`<main style="display:grid;gap:12px;grid-templa
       }
       const body = document.createElement('div');
       section.append(body);
-      appenders[index] = mount(body, view.node, values => window.cathedral.reply(values), initial, readOnly);
+      appenders[index] = mount(body, view.node, values => window.cathedral.reply(values), initial, readOnly || !!view.error);
     }
   });
 <\/script>`, widgetId, readThemeTokens());

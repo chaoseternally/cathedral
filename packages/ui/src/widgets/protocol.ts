@@ -76,20 +76,15 @@ export interface ChartItem {
   value: number;
 }
 
-export interface BarsNode {
-  t: 'bars';
+interface ChartProps {
+  title?: string;
+  unit?: string;
   items: ChartItem[];
 }
 
-export interface LineNode {
-  t: 'line';
-  items: ChartItem[];
-}
-
-export interface DonutNode {
-  t: 'donut';
-  items: ChartItem[];
-}
+export interface BarsNode extends ChartProps { t: 'bars' }
+export interface LineNode extends ChartProps { t: 'line' }
+export interface DonutNode extends ChartProps { t: 'donut' }
 
 export interface FieldNode {
   t: 'field';
@@ -188,16 +183,16 @@ const REGISTRY: Record<UiNode['t'], NodeSpec> = {
     summary: '{items:[string...]} ordered steps',
   },
   bars: {
-    allowed: ['t', 'items'],
-    summary: '{items:[{label,value}...]} bar chart; values must be >= 0',
+    allowed: ['t', 'items', 'title', 'unit'],
+    summary: '{title?,unit?,items:[{label,value}...]} bar chart; values must be >= 0',
   },
   line: {
-    allowed: ['t', 'items'],
-    summary: '{items:[{label,value}...]} line chart; values are any finite numbers',
+    allowed: ['t', 'items', 'title', 'unit'],
+    summary: '{title?,unit?,items:[{label,value}...]} line chart; values are any finite numbers',
   },
   donut: {
-    allowed: ['t', 'items'],
-    summary: '{items:[{label,value}...]} donut chart; values >= 0 with a positive total',
+    allowed: ['t', 'items', 'title', 'unit'],
+    summary: '{title?,unit?,items:[{label,value}...]} donut chart; values >= 0 with a positive total',
   },
   field: {
     allowed: ['t', 'name', 'label', 'type', 'options', 'min', 'max', 'step', 'required', 'initial'],
@@ -218,6 +213,7 @@ interface Context {
   inForm: boolean;
   fieldNames: Set<string>;
   fieldCount: number;
+  skipped?: string[];
 }
 
 function fail(path: string, message: string): never {
@@ -325,7 +321,36 @@ function children(
   if (c.length > UI_LIMITS.maxChildren) {
     fail(`${path}.c`, `c exceeds ${UI_LIMITS.maxChildren} children`);
   }
-  return c.map((child, i) => validateNode(child, `${path}.c[${i}]`, depth + 1, ctx));
+  return validateChildren(c, path, ctx, (child, childPath) => validateNode(child, childPath, depth + 1, ctx));
+}
+
+// Only the read-only fallback opts into skipping broken siblings. All limits still apply.
+function validateChildren<T>(items: unknown[], path: string, ctx: Context, check: (child: unknown, path: string) => T): T[] {
+  const children: T[] = [];
+  for (const [i, child] of items.entries()) {
+    const childPath = `${path}.c[${i}]`;
+    try {
+      children.push(check(child, childPath));
+    } catch (error) {
+      if (!ctx.skipped || ctx.inForm || ctx.nodes > UI_LIMITS.maxNodes) throw error;
+      ctx.skipped.push(childPath);
+    }
+  }
+  if (!children.length) fail(path, 'no valid children');
+  return children;
+}
+
+export function partialLayout(source: string): { node: UiNode; warning: string } | undefined {
+  if (source.length > UI_LIMITS.maxSourceChars) return;
+  try {
+    const raw: unknown = JSON.parse(source);
+    if (!isRecord(raw) || !['card', 'row', 'columns', 'tabs'].some(t => raw.t === t)) return;
+    const skipped: string[] = [];
+    const node = validateNode(raw, '$', 1, { ...newContext(), skipped });
+    if (skipped.length) return { node, warning: `Пропущены некорректные элементы — ${skipped.slice(0, 3).join(', ')}${skipped.length > 3 ? '…' : ''}` };
+  } catch {
+    // The caller retains the original strict diagnostic.
+  }
 }
 
 function containerTitle(raw: Record<string, unknown>, path: string): string | undefined {
@@ -473,8 +498,7 @@ function validateNode(raw: unknown, path: string, depth: number, ctx: Context): 
       if (c.length > UI_LIMITS.maxChildren) {
         fail(`${path}.c`, `c exceeds ${UI_LIMITS.maxChildren} children`);
       }
-      const cards = c.map((child, i) => {
-        const childPath = `${path}.c[${i}]`;
+      const cards = validateChildren(c, path, ctx, (child, childPath) => {
         const node = validateNode(child, childPath, depth + 1, ctx);
         if (node.t !== 'card') fail(`${childPath}.t`, 'tabs children must be card nodes');
         if (node.title === undefined) fail(`${childPath}.title`, 'card in tabs requires a title');
@@ -509,11 +533,13 @@ function validateNode(raw: unknown, path: string, depth: number, ctx: Context): 
     case 'steps':
       return { t: 'steps', items: stringArray(raw.items, `${path}.items`, 'items') };
     case 'bars':
-      return { t: 'bars', items: chartItems(raw.items, `${path}.items`, 'bars') };
     case 'line':
-      return { t: 'line', items: chartItems(raw.items, `${path}.items`, 'line') };
-    case 'donut':
-      return { t: 'donut', items: chartItems(raw.items, `${path}.items`, 'donut') };
+    case 'donut': {
+      const node: BarsNode | LineNode | DonutNode = { t: kind, items: chartItems(raw.items, `${path}.items`, kind) };
+      if (raw.title !== undefined) node.title = reqString(raw.title, `${path}.title`, 'title');
+      if (raw.unit !== undefined) node.unit = reqString(raw.unit, `${path}.unit`, 'unit');
+      return node;
+    }
     case 'field':
       return validateField(raw, path, ctx);
     case 'button': {
@@ -595,6 +621,7 @@ export function uiGuide(): string {
     'Declarative data only: no HTML, scripts, or arbitrary code; unknown properties are rejected.',
     'Nodes:',
     nodes,
+    'Charts: use unit for shared units, keep numbers out of category labels.',
     'Rules: form is root-only with built-in submit; field only inside form, unique name, form needs >= 1 field;',
     'button is standalone (never inside form); tabs children are cards with required titles.',
     `Limits: depth <= ${UI_LIMITS.maxDepth}, nodes <= ${UI_LIMITS.maxNodes}, ` +

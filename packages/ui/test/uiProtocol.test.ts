@@ -335,3 +335,42 @@ test('uiGuide: compact, registry-derived, and complete', () => {
   assert.match(guide, /button is standalone/);
   assert.match(guide, /built-in submit/);
 });
+
+test('chart title and unit are optional, validated strings on every chart', () => {
+  for (const t of ['bars', 'line', 'donut']) {
+    const chart = { t, title: 'Расходы', unit: '$', items: [{ label: 'Пн', value: 12 }] };
+    assert.deepEqual(parseUi(j(chart)), chart);
+    throwsWith(j({ ...chart, title: 1 }), /\$\.title:/);
+    throwsWith(j({ ...chart, unit: ' ' }), /\$\.unit:/);
+    throwsWith(j({ ...chart, html: 'x' }), /\$\.html:/);
+  }
+});
+
+test('session 73: server tabs keep titles and all original data', () => {
+  const dashboard = {
+    t: 'tabs',
+    c: [
+      { t: 'card', title: 'Обзор', c: [{ t: 'row', c: [
+        { t: 'stat', label: 'CPU', value: '74%' },
+        { t: 'stat', label: 'RAM', value: '12,4 из 16 ГБ' },
+        { t: 'stat', label: 'Диск', value: '320 из 512 ГБ' },
+      ] }] },
+      { t: 'card', title: 'Процессы', c: [{
+        t: 'bars', title: 'Топ-5 процессов по потреблению RAM, МБ',
+        items: [
+          { label: 'postgres · 3 280 МБ', value: 3280 },
+          { label: 'java · 2 450 МБ', value: 2450 },
+          { label: 'node · 1 680 МБ', value: 1680 },
+          { label: 'redis-server · 960 МБ', value: 960 },
+          { label: 'prometheus · 740 МБ', value: 740 },
+        ],
+      }] },
+      { t: 'card', title: 'Сеть', c: [{
+        t: 'line', title: 'Суммарный входящий и исходящий трафик за 12 часов, ГБ за час',
+        items: [8.4, 7.2, 6.5, 7.8, 10.6, 15.3, 19.8, 24.1, 21.7, 17.4, 20.2, 22.6]
+          .map((value, i) => ({ label: `${12 - i} ч назад`, value })),
+      }] },
+    ],
+  };
+  assert.deepEqual(parseUi(j(dashboard)), dashboard);
+});

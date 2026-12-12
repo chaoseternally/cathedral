@@ -21,14 +21,18 @@ export function isUiFormCode(code: string): boolean {
   }
 }
 
+export function completedFormSource(message?: MessageNode): string | null {
+  if (message?.author !== 'assistant' || (message.status && message.status !== 'done')) return null;
+  const part = resolveMessageParts(message).at(-1);
+  return part?.part_type === 'text' ? extractTrailingUiFormCode(part.text) : null;
+}
+
 export function findPendingComposerForm(
   messages: readonly MessageNode[],
   options: { streaming?: boolean } = {},
 ): PendingUiForm | null {
   const last = messages.at(-1);
-  if (options.streaming || last?.author !== 'assistant' || (last.status && last.status !== 'done')) return null;
-  const part = resolveMessageParts(last).at(-1);
-  if (part?.part_type !== 'text') return null;
-  const code = extractTrailingUiFormCode(part.text);
+  if (options.streaming || !last) return null;
+  const code = completedFormSource(last);
   return code && isUiFormCode(code) ? { messageId: last.id, code } : null;
 }

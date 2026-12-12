@@ -95,3 +95,15 @@ test('incremental layouts preserve validated references and enforce the cumulati
   assert.equal(stream.preview(tree(4)), b);
   assert.throws(() => resolveUi(tree(4) + ']}'), /maximum node count/);
 });
+
+test('a bad chart leaves valid siblings visible, but strict validation and forms still fail closed', () => {
+  const bad = { t: 'bars', items: [] };
+  const code = JSON.stringify({ t: 'tabs', c: [{t:'card', title:'Обзор', c:[stat, bad]}] });
+  assert.throws(() => resolveUi(code));
+  const [view] = createUiGroup()([block(code, true)], false);
+  assert.match(view.error, /\$\.c\[0\]\.c\[1\]/);
+  assert.deepEqual(view.node.c[0].c, [stat]);
+  const field = { t:'field', name:'test', type:'text', label:'Имя' };
+  const form = JSON.stringify({t:'form', c:[field, bad]});
+  assert.equal(createUiGroup()([block(form, true)], false)[0].node, undefined);
+});

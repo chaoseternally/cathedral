@@ -7,6 +7,7 @@ register('./ts-extension-hooks.mjs', import.meta.url);
 const {
   UI_REPLY_KIND,
   UI_REPLY_VERSION,
+  buildUiReplySnapshot,
   decodeUiReply,
   encodeUiReply,
   formatUiReplyValues,
@@ -83,6 +84,76 @@ test('decodeUiReply: null for malformed or newer-version payloads', () => {
 test('decodeUiReply: tolerates surrounding whitespace only', () => {
   const encoded = encodeUiReply('m', { a: 1 });
   assert.deepEqual(decodeUiReply(`\n ${encoded} \n`)?.values, { a: 1 });
+});
+
+const FORM_CODE = JSON.stringify({
+  t: 'form',
+  title: 'Профиль',
+  c: [
+    {
+      t: 'card',
+      c: [
+        { t: 'field', name: 'name', label: 'Имя', type: 'text', initial: 'по умолчанию' },
+        { t: 'field', name: 'agree', label: 'Согласен', type: 'switch' },
+        { t: 'field', name: 'missing', label: 'Не отправлено', type: 'text', initial: 'игнорируется' },
+      ],
+    },
+    {
+      t: 'columns',
+      c: [
+        { t: 'field', name: 'tags', label: 'Теги', type: 'checks', options: ['a', 'b'] },
+        { t: 'field', name: 'mode', label: 'Режим', type: 'segmented', options: ['x', 'y'] },
+      ],
+    },
+  ],
+});
+
+test('buildUiReplySnapshot: form title, field order/labels, localized switch, actual values only', () => {
+  const snapshot = buildUiReplySnapshot(
+    { mode: 'y', agree: false, tags: ['a', 'b'], name: 'Ada' },
+    FORM_CODE,
+  );
+  assert.deepEqual(snapshot, {
+    title: 'Профиль',
+    entries: [
+      { name: 'name', label: 'Имя', text: 'Ada' },
+      { name: 'agree', label: 'Согласен', text: 'Нет' },
+      { name: 'tags', label: 'Теги', text: 'a, b' },
+      { name: 'mode', label: 'Режим', text: 'y' },
+    ],
+  });
+  assert.equal(buildUiReplySnapshot({ agree: true }, FORM_CODE)?.entries[0].text, 'Да');
+});
+
+test('buildUiReplySnapshot: unexpected submitted keys are kept after known fields, unlocalized', () => {
+  const snapshot = buildUiReplySnapshot(
+    { extra: 7, name: 'Ada', forged: true, empty: [] },
+    FORM_CODE,
+  );
+  assert.deepEqual(snapshot?.entries, [
+    { name: 'name', label: 'Имя', text: 'Ada' },
+    { name: 'extra', label: 'extra', text: '7' },
+    { name: 'forged', label: 'forged', text: 'true' },
+    { name: 'empty', label: 'empty', text: '—' },
+  ]);
+});
+
+test('buildUiReplySnapshot: null for invalid or non-form code, snapshot for repaired form JSON', () => {
+  assert.equal(buildUiReplySnapshot({ name: 'Ada' }, '{not json'), null);
+  assert.equal(buildUiReplySnapshot({ name: 'Ada' }, ''), null);
+  assert.equal(
+    buildUiReplySnapshot({ name: 'Ada' }, JSON.stringify({ t: 'stat', label: 'L', value: 1 })),
+    null,
+  );
+  const trailingComma = '{"t":"form","title":"T","c":[{"t":"field","name":"name","label":"Имя","type":"text"},],}';
+  assert.deepEqual(buildUiReplySnapshot({ name: 'Ada' }, trailingComma), {
+    title: 'T',
+    entries: [{ name: 'name', label: 'Имя', text: 'Ada' }],
+  });
+});
+
+test('buildUiReplySnapshot: empty submitted values keep the title with no entries', () => {
+  assert.deepEqual(buildUiReplySnapshot({}, FORM_CODE), { title: 'Профиль', entries: [] });
 });
 
 test('formatUiReplyValues: one line per field, arrays joined, empty marked', () => {

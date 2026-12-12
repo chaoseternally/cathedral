@@ -9,9 +9,12 @@
  *     "values": { ...form field values... } }
  *
  * `messageId` links the reply to the assistant message whose final fenced
- * `ui` form was submitted, so the user bubble can re-render that form
- * read-only with these values (see ChatMessage.vue / UiBlock.vue).
+ * `ui` form was submitted, so the user bubble can show a compact read-only
+ * snapshot of these values (see ChatMessage.vue); editing the bubble still
+ * re-opens the full form via UiBlock.vue.
  */
+import type { FieldNode, UiNode } from './protocol';
+import { resolveUi } from './uiStream';
 
 export const UI_REPLY_VERSION = 1;
 export const UI_REPLY_KIND = 'ui-reply';
@@ -102,4 +105,56 @@ export function formatUiReplyValues(values: Record<string, unknown>): string {
   const entries = Object.entries(values ?? {});
   if (entries.length === 0) return '(без значений)';
   return entries.map(([name, value]) => `${name}: ${formatReplyValue(value)}`).join('\n');
+}
+
+export interface UiReplySnapshotEntry {
+  name: string;
+  label: string;
+  text: string;
+}
+
+export interface UiReplySnapshot {
+  title?: string;
+  entries: UiReplySnapshotEntry[];
+}
+
+function collectFormFields(node: UiNode, out: FieldNode[] = []): FieldNode[] {
+  if (node.t === 'field') out.push(node);
+  else if ('c' in node) for (const child of node.c) collectFormFields(child, out);
+  return out;
+}
+
+function formatSnapshotValue(field: FieldNode | undefined, value: unknown): string {
+  if (field?.type === 'switch' && typeof value === 'boolean') return value ? 'Да' : 'Нет';
+  const text = formatReplyValue(value);
+  return text === '' ? '—' : text;
+}
+
+// Show submitted values in field order, including extra keys, without applying defaults.
+export function buildUiReplySnapshot(
+  values: Record<string, unknown>,
+  code: string,
+): UiReplySnapshot | null {
+  if (!isPlainObject(values) || typeof code !== 'string' || !code.trim()) return null;
+  let node: UiNode;
+  try {
+    node = resolveUi(code).node;
+  } catch {
+    return null;
+  }
+  if (node.t !== 'form') return null;
+  const fields = collectFormFields(node);
+  const byName = new Map(fields.map((field) => [field.name, field]));
+  const entries: UiReplySnapshotEntry[] = [];
+  for (const field of fields) {
+    if (Object.hasOwn(values, field.name)) {
+      entries.push({ name: field.name, label: field.label, text: formatSnapshotValue(field, values[field.name]) });
+    }
+  }
+  for (const [name, value] of Object.entries(values)) {
+    if (!byName.has(name)) entries.push({ name, label: name, text: formatSnapshotValue(undefined, value) });
+  }
+  const snapshot: UiReplySnapshot = { entries };
+  if (node.title) snapshot.title = node.title;
+  return snapshot;
 }

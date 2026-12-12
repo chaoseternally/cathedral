@@ -22,9 +22,10 @@ import {
 import AgentChangesBar from './execution/AgentChangesBar.vue';
 import TurnParts from './execution/TurnParts.vue';
 import { formatDuration } from './execution/toolMeta';
-import { findPendingComposerForm } from '../composerUiForm';
+import { completedFormSource } from '../composerUiForm';
 import UiBlock from '../widgets/UiBlock.vue';
 import {
+  buildUiReplySnapshot,
   decodeUiReply,
   encodeUiReply,
   formatUiReplyValues,
@@ -153,13 +154,18 @@ function onUiReply(values: Record<string, unknown>) {
 const uiReply = computed(() =>
   props.message.author === 'user' ? decodeUiReply(props.message.content ?? '') : null,
 );
-const uiReplyFormCode = computed(() => {
+const uiReplySourceCode = computed(() => {
   const reply = uiReply.value;
   if (!reply) return null;
   const messages = workspace?.messagesBySession.value[props.message.session_id] ?? [];
-  const source = messages.find(node => node.id === reply.messageId);
-  return source && findPendingComposerForm([source])?.code;
+  return completedFormSource(messages.find(node => node.id === reply.messageId));
 });
+const uiReplySnapshot = computed(() =>
+  uiReply.value && uiReplySourceCode.value
+    ? buildUiReplySnapshot(uiReply.value.values, uiReplySourceCode.value)
+    : null,
+);
+const uiReplyFormCode = computed(() => (uiReplySnapshot.value ? uiReplySourceCode.value : null));
 const uiReplyFallbackText = computed(() =>
   uiReply.value ? formatUiReplyValues(uiReply.value.values) : '',
 );
@@ -627,8 +633,19 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
         </button>
       </div>
     </div>
-    <div v-else-if="uiReply && uiReplyFormCode" class="msg-ui-reply">
-      <UiBlock :code="uiReplyFormCode" :initial="uiReply.values" read-only />
+    <div v-else-if="uiReplySnapshot" class="msg-ui-reply-snapshot">
+      <div v-if="uiReplySnapshot.title" class="msg-ui-reply-title">{{ uiReplySnapshot.title }}</div>
+      <dl v-if="uiReplySnapshot.entries.length" class="msg-ui-reply-list">
+        <div
+          v-for="entry in uiReplySnapshot.entries"
+          :key="entry.name"
+          class="msg-ui-reply-row"
+        >
+          <dt class="msg-ui-reply-label">{{ entry.label }}</dt>
+          <dd class="msg-ui-reply-value">{{ entry.text }}</dd>
+        </div>
+      </dl>
+      <div v-else class="msg-ui-reply-empty">(без значений)</div>
     </div>
     <div v-else-if="uiReply" class="msg-body" style="white-space: pre-wrap">{{ uiReplyFallbackText }}</div>
     <div v-else-if="message.author !== 'assistant' && message.content" class="msg-body" style="white-space: pre-wrap">{{ message.content }}</div>
@@ -685,7 +702,55 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
   line-height: 1.5;
 }
 
-.msg-ui-reply {
+.msg-ui-reply-snapshot {
   margin: 4px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--ds-radius-lg, 8px);
+  background: var(--surface, transparent);
+}
+
+.msg-ui-reply-title {
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.msg-ui-reply-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 8px 16px;
+  margin: 0;
+}
+
+.msg-ui-reply-title + .msg-ui-reply-list {
+  margin-top: 8px;
+}
+
+.msg-ui-reply-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.msg-ui-reply-label {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.msg-ui-reply-value {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.msg-ui-reply-empty {
+  font-size: 13px;
+  color: var(--text-muted);
 }
 </style>
