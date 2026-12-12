@@ -415,3 +415,12 @@ test('extended catalogue accepts typed data and rejects malformed nested values'
   throwsWith(j({...nodes[4], values:[]}), /values/);
   throwsWith(j({...nodes[5], trend:['bad']}), /trend\[0\]/);
 });
+
+test('donut: only omit a redundant percentage for a full percentage distribution', async () => {
+  const { uiNumbers } = await import('../src/widgets/uiNumbers.ts');
+  const { donutShare } = uiNumbers();
+  assert.equal(donutShare(40, 100, '%'), null);
+  assert.equal(donutShare(40, 99.99999999999999, '%'), null);
+  assert.equal(donutShare(40, 80, '%')?.replace(/\s/g, ''), '50%');
+  assert.equal(donutShare(40, 100, 'USD')?.replace(/\s/g, ''), '40%');
+});

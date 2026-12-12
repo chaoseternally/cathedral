@@ -44,5 +44,12 @@ export function uiNumbers() {
     if (max && Number.isFinite(max) && value >= 0 && value <= max) return { value, max };
   }
 
-  return { format, ticks, gauge };
+  const percent = new Intl.NumberFormat('ru-RU', { style: 'percent', maximumFractionDigits: 1 });
+  function donutShare(value: number, total: number, unit?: string) {
+    // When percentages already describe the full circle, the value is the share.
+    if (unit?.trim() === '%' && Math.abs(total - 100) < 1e-9) return null;
+    return percent.format(value / total);
+  }
+
+  return { format, ticks, gauge, donutShare };
 }

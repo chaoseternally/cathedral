@@ -278,8 +278,11 @@ export function mountUi(
     const NS = 'http://www.w3.org/2000/svg';
 
     const fmtAxis = new Intl.NumberFormat('ru-RU', {notation: 'compact', maximumFractionDigits: 1});
-    const fmtPct = new Intl.NumberFormat('ru-RU', {style: 'percent', maximumFractionDigits: 1});
-    const palette = Array.from({length: 8}, (_, i) => 'var(--cu-c' + (i + 1) + ')');
+    // Keep the theme palette for small charts. Spread larger sets around
+    // the hue wheel in golden-angle order so neighbours stay distinct.
+    const colorAt = (i: number) => items.length <= 8
+      ? 'var(--cu-c' + (i + 1) + ')'
+      : 'hsl(' + Math.round((172 + i * 137.508) % 360) + ', 53%, ' + (i % 2 ? 56 : 44) + '%)';
     const text = (value: number) => numbers.format(value, unit);
     const svgEl = (tag: string, attrs: Record<string, string | number>) => {
       const el = document.createElementNS(NS, tag);
@@ -320,7 +323,7 @@ export function mountUi(
         track.setAttribute('aria-valuetext', amount);
         const fill = element('div', 'bar-fill');
         fill.style.width = (max > 0 ? value / max * 100 : 0) + '%';
-        fill.style.background = palette[i % palette.length];
+        fill.style.background = colorAt(i);
         track.append(fill);
         row.append(name, track, element('span', 'bar-value', amount));
         row.tabIndex = 0;
@@ -338,7 +341,7 @@ export function mountUi(
       const legend = element('div', 'legend');
       let offset = 0;
       items.forEach(({label, value}, i) => {
-        const color = palette[i % palette.length];
+        const color = colorAt(i);
         const size = total > 0 ? value / total * 100 : 0;
         svg.append(svgEl('circle', {cx: 20, cy: 20, r: 16, fill: 'none', stroke: color, pathLength: 100,
           'stroke-width': 6, 'stroke-dasharray': size + ' 100', 'stroke-dashoffset': -offset}));
@@ -346,13 +349,15 @@ export function mountUi(
         const row = element('div', 'legend-item');
         const dot = element('span', 'swatch');
         dot.style.background = color;
-        const percent = fmtPct.format(value / total);
+        const share = numbers.donutShare(value, total, unit);
+        const amount = text(value);
         const category = label.replace(/\s+·\s+([\d.,]+)\s*%$/, (suffix, digits: string) =>
-          Number(digits.replace(',', '.')) === Number(percent.replace(/[^\d,]/g, '').replace(',', '.')) ? '' : suffix);
-        row.append(dot, element('span', '', category), element('span', 'legend-value', text(value)),
-          element('span', 'legend-pct', percent));
+          Number(digits.replace(',', '.')) === (share ? Number(share.replace(/[^\d,]/g, '').replace(',', '.')) : value)
+            ? '' : suffix);
+        row.append(dot, element('span', '', category), element('span', 'legend-value', amount));
+        if (share) row.append(element('span', 'legend-pct', share));
         row.tabIndex = 0;
-        const detail = category + ' — ' + text(value) + ' (' + percent + ')';
+        const detail = category + ' — ' + amount + (share ? ' (' + share + ')' : '');
         describe(row, detail);
         describe(svg.lastElementChild!, detail);
         legend.append(row);

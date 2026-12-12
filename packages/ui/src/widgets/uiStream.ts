@@ -30,7 +30,7 @@ class Cursor {
   }
 }
 
-// Only repair punctuation. Never complete strings, invent fields or activate a truncated action.
+// Never complete strings, invent fields or activate a truncated action.
 function repair(source: string): UiNode | undefined {
   if (source.length > UI_LIMITS.maxSourceChars) return;
   const cursor = new Cursor();
@@ -48,9 +48,15 @@ function repair(source: string): UiNode | undefined {
     }
     cursor.step(ch);
   }
-  if (cursor.quoted || (!start && !cursor.stack.length)) return;
+  if (cursor.quoted) return;
   const fixed = clean + source.slice(start) + cursor.stack.reverse().join('');
-  const node = parseUi(fixed);
+  if (fixed.length > UI_LIMITS.maxSourceChars) return;
+  const raw = JSON.parse(fixed);
+  // Some models copy the optional field flag onto the form (#77).
+  // Only false is redundant. Never infer requirements for individual fields.
+  if (raw?.t === 'form' && raw.required === false) delete raw.required;
+  else if (!start && !cursor.stack.length) return;
+  const node = validateUi(raw);
   function interactive(n: UiNode): boolean {
     return n.t === 'form' || n.t === 'button' || ('c' in n && n.c.some(interactive));
   }
@@ -151,7 +157,7 @@ export function createUiGroup() {
         try {
           const result = resolveUi(code);
           view.node = result.node;
-          if (result.repaired) view.note = 'Исправлен синтаксис JSON';
+          if (result.repaired) view.note = 'Разметка исправлена автоматически';
         } catch (error) {
           const partial = partialLayout(code);
           if (partial) view.node = partial.node;

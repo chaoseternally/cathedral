@@ -25,8 +25,7 @@ check-flick:
 
 # Go-юниттесты FFI-примитивов: flick build не копирует *_test.go в dist, поэтому
 # тесты кладутся рядом со сгенерированным модулем и запускаются через go test.
-check-go:
-    @flick build --package core
+check-go: build-core
     @cp packages/core/src/Cathedral/Core/*_test.go packages/core/dist/go/main/
     @cd packages/core/dist/go/main && GOFLAGS=-mod=mod go test -count=1 .
 
@@ -37,9 +36,13 @@ check-ui:
         echo "packages/ui not yet scaffolded (skipping check-ui)"; \
     fi
 
+build-core:
+    @node packages/ui/scripts/ui-guide.mjs
+    @flick build --package core
+    @node packages/ui/scripts/ui-guide.mjs --binary
+
 # Сборка ядра (Flick -> Go) и Vue SPA
-build:
-    @if [ -f flick.toml ]; then flick build --package core; fi
+build: build-core
     @if [ -f packages/ui/package.json ]; then pnpm --dir packages/ui build; fi
 
 # Обычный запуск Cathedral с реальными провайдерами (agy acp, OpenCode Go, Codex OAuth)
@@ -47,6 +50,7 @@ run port="8787":
     @if [ ! -x packages/core/dist/flick-main ]; then \
         echo "Build core first: just build"; exit 1; \
     fi
+    @node packages/ui/scripts/ui-guide.mjs --binary
     CATHEDRAL_PORT="{{port}}" \
     CATHEDRAL_FAKE_LLM=0 \
     CATHEDRAL_STATIC_DIR="packages/ui/dist" \
@@ -58,6 +62,7 @@ sandbox port="0":
     @if [ ! -x packages/core/dist/flick-main ]; then \
         echo "Build core first: just build"; exit 1; \
     fi
+    @node packages/ui/scripts/ui-guide.mjs --binary
     @tmpdb="$(mktemp -t cathedral-sandbox-XXXXXX.db)"; \
     trap 'rm -f "$tmpdb" "$tmpdb-wal" "$tmpdb-shm"' EXIT; \
     echo "Starting Cathedral sandbox (db=$tmpdb, fake LLM enabled)..."; \

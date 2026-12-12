@@ -107,3 +107,21 @@ test('a bad chart leaves valid siblings visible, but strict validation and forms
   const form = JSON.stringify({t:'form', c:[field, bad]});
   assert.equal(createUiGroup()([block(form, true)], false)[0].node, undefined);
 });
+
+test('session 77: optional form flag is redundant, field requirements remain strict', () => {
+  const c = ['frontend', 'backend', 'database'].map(name => ({
+    t: 'field', type: 'select', name, label: name, options: ['A', 'B'], required: true,
+  }));
+  const form = { t: 'form', title: 'Шаг 2 — Технологии', c: [
+    ...c, { t: 'field', type: 'checks', name: 'extras', label: 'Дополнительно', options: ['Redis'] },
+  ] };
+  const raw = JSON.stringify({ ...form, required: false });
+  assert.deepEqual(resolveUi(raw), { node: form, repaired: true });
+  assert.equal(findPendingComposerForm([{ id: 'step2', author: 'assistant', content: fence(raw) }])?.code, raw);
+  assert.deepEqual(resolveUi(raw.slice(0, -1) + ',}').node, form);
+  assert.throws(() => resolveUi(raw.slice(0, -1)));
+  for (const flags of [{required: true}, {required: 'false'}, {required: false, script: 'x'}]) {
+    assert.throws(() => resolveUi(JSON.stringify({ ...form, ...flags })));
+  }
+  assert.throws(() => resolveUi(JSON.stringify({ ...form, required: false, c: [c[0], c[0]] })));
+});

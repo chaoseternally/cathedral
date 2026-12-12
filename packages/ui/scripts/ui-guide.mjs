@@ -7,6 +7,18 @@ const start = original.indexOf('"Interactive widgets:\\n"');
 const end = original.indexOf('    ++ "For custom simulations', start);
 if (start < 0 || end < 0) throw new Error('Missing widget instructions');
 const prefix = original.slice(0, original.indexOf('\n', start) + 1);
-const updated = prefix + '    ++ ' + JSON.stringify(uiGuide() + '\n') + '\n' + original.slice(end);
-if (process.argv.includes('--write')) writeFileSync(path, updated);
-else if (updated !== original) throw new Error('Run node packages/ui/scripts/ui-guide.mjs --write');
+const guide = uiGuide() + '\n';
+const updated = prefix + '    ++ ' + JSON.stringify(guide) + '\n' + original.slice(end);
+if (updated !== original) {
+  if (!process.argv.includes('--write')) throw new Error('Run node packages/ui/scripts/ui-guide.mjs --write');
+  writeFileSync(path, updated);
+}
+
+// Flick embeds this entire string literal in the Go executable.
+if (process.argv.includes('--binary')) {
+  const binary = new URL('../../core/dist/flick-main', import.meta.url);
+  if (!readFileSync(binary).includes(guide)) {
+    console.error('Widget catalog in flick-main is stale. Run just build and restart Cathedral.');
+    process.exitCode = 1;
+  }
+}
