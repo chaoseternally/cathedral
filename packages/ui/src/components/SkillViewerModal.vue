@@ -3,8 +3,9 @@
  * Read-only viewer for one activated skill: name, source badge, the SKILL.md
  * location, its description and the complete rendered body the model receives.
  * The body comes from the message snapshot when there is one, otherwise from
- * `GET /api/skills/:name`; it is never truncated. The renderer is the composer's
- * own zero-dependency Markdown one.
+ * the `cathedral-skills` plugin route
+ * (`GET /api/plugins/cathedral-skills/api/skills/:name`); it is never
+ * truncated. The renderer is the composer's own zero-dependency Markdown one.
  */
 import { computed, ref, watch } from 'vue';
 import { api } from '../api';

@@ -133,22 +133,22 @@ type alias PendingForecast = {
 
 /// The inspector mirrors the real turn assembly (`SessionTurn.start`):
 /// the stored prompt (global setting + project context) gains the
-/// immutable base prompt, the widget capability layer and the layer-5
-/// skill catalog before the
-/// context-builder sees it, so the snapshot shows the actual assembled
-/// prompt, catalog included. Returns the catalog and the build prompt.
+/// immutable base prompt and the widget capability layer before the
+/// context-builder sees it. The layer-5 skill catalog is not hardcoded
+/// here either: `cathedral-skills` injects it on the `context_builder`
+/// wrap, so the snapshot shows the catalog exactly once when the plugin is
+/// enabled and not at all when it is disabled. Returns the (empty) catalog
+/// slot and the build prompt.
 inspector_prompt :
   Ffi.Daemon ->
   Context.SessionContextData ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   (String, String)
-let inspector_prompt daemon data =
-  let skill_catalog = AgentContext.skill_catalog_section (Skills.discover daemon)
+let inspector_prompt _daemon data =
   let with_capabilities =
     AgentContext.append_section
       (AgentContext.ensure_base data.system_prompt)
       AgentContext.widget_instructions
-  let build_prompt = AgentContext.append_section with_capabilities skill_catalog
-  (skill_catalog, build_prompt)
+  ("", with_capabilities)
 
 /// The shared forecast: stored history (including each turn's persisted
 /// skills and references) plus the pending additions, against the budget of

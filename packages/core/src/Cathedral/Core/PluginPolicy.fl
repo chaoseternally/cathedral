@@ -42,7 +42,10 @@ type alias Request = {
 
 /// One `policy/decide` exchange. Tests substitute this with Layer.succeed.
 service PolicyProbe =
-  ask : String -> Request ->{} Result String String
+  ask :
+    String ->
+    Request ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+    Result String String
 
 decision_name : Policy.Decision -> String
 let decision_name decision =
@@ -103,7 +106,10 @@ let response_verdict raw =
         ({ decision = Policy.Denied; reason = Some "invalid policy decision" })
     | None -> ({ decision = Policy.Denied; reason = Some "invalid policy response" })
 
-safe_ask : Request -> String ->{PolicyProbe} Verdict
+safe_ask :
+  Request ->
+  String ->{PolicyProbe, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Verdict
 let safe_ask request plugin_id =
   match PolicyProbe.ask plugin_id request with
   | Err message -> ({ decision = Policy.Denied; reason = Some "policy plugin failed: \{message}" })
@@ -114,7 +120,11 @@ let tighter current next =
   let decision = strictest current.decision next.decision
   if decision != current.decision then ({ decision = decision; reason = next.reason }) else current
 
-run_wraps : Request -> List String -> Verdict ->{PolicyProbe} Verdict
+run_wraps :
+  Request ->
+  List String ->
+  Verdict ->{PolicyProbe, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Verdict
 let rec run_wraps request ids current =
   match ids with
   | [] -> current
@@ -127,7 +137,11 @@ let rec run_wraps request ids current =
 /// Applies wrap adapters, then an override, always keeping the built-in
 /// decision as an unremovable floor. The reason is authoritative: a deny
 /// carries the message that caused it.
-evaluate_verdict : Request -> List String -> Option String ->{PolicyProbe} Verdict
+evaluate_verdict :
+  Request ->
+  List String ->
+  Option String ->{PolicyProbe, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Verdict
 let evaluate_verdict request wrap_ids override_id =
   let base : Verdict = { decision = decision_of request.default_decision; reason = None }
   let overridden =
@@ -136,13 +150,22 @@ let evaluate_verdict request wrap_ids override_id =
     | Some plugin_id -> tighter base (safe_ask (with_decision request base.decision) plugin_id)
   run_wraps request wrap_ids overridden
 
-evaluate : Request -> List String -> Option String ->{PolicyProbe} Policy.Decision
+evaluate :
+  Request ->
+  List String ->
+  Option String ->{PolicyProbe, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Policy.Decision
 let evaluate request wrap_ids override_id = (evaluate_verdict request wrap_ids override_id).decision
 
 /// One decision call over an already discovered record list, so the
 /// `PolicyProbe` implementation stays free of database effects.
 raw_call_with :
-  Ffi.Daemon -> String -> List Plugins.PluginRecord -> String -> Request ->{} Result String String
+  Ffi.Daemon ->
+  String ->
+  List Plugins.PluginRecord ->
+  String ->
+  Request ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Result String String
 let raw_call_with daemon project_id records plugin_id request =
   match List.find (_.info.id == plugin_id) records with
   | None -> Err "policy plugin not found: \{plugin_id}"
@@ -151,7 +174,11 @@ let raw_call_with daemon project_id records plugin_id request =
 
 /// Production entry; discovery happens once per decision.
 decide_verdict_with_records :
-  Ffi.Daemon -> String -> List Plugins.PluginRecord -> Request ->{} Verdict
+  Ffi.Daemon ->
+  String ->
+  List Plugins.PluginRecord ->
+  Request ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Verdict
 let decide_verdict_with_records daemon project_id records request =
   let wraps = PluginPorts.resolve_wrap_chain "policy" records |> List.map .info.id
   let override = PluginPorts.resolve_override "policy" records |> Option.map .info.id

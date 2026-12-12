@@ -146,7 +146,7 @@ test('setPluginEnabled sends enable_dependencies and surfaces cascaded_disabled'
 test('loader ignores builtin plugins without a registered UI module', async () => {
   const originalListPlugins = api.listPlugins;
   api.listPlugins = (async () => ({
-    plugins: [pluginInfo({ id: 'cathedral-skills', name: 'Skills' })],
+    plugins: [pluginInfo({ id: 'cathedral-git', name: 'Git' })],
     conflicts: [],
   })) as never;
   const host = createPluginHost(workspaceStub());

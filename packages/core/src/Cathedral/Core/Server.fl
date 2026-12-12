@@ -37,7 +37,6 @@ import Cathedral.Core.Api.SessionWidgetRepair as SessionWidgetRepairApi
 import Cathedral.Core.Api.Sessions as SessionsApi
 import Cathedral.Core.Api.SessionWorktree as SessionWorktreeApi
 import Cathedral.Core.Api.Settings as SettingsApi
-import Cathedral.Core.Api.Skills as SkillsApi
 import Cathedral.Core.Api.Subagents as SubagentsApi
 import Cathedral.Core.Api.TerminalConfig as TerminalConfigApi
 import Cathedral.Core.Api.Terminals as TerminalsApi
@@ -232,8 +231,6 @@ let route_api daemon request segments =
   | ["", "api", "subagents"] -> SubagentsApi.handle_collection daemon request
   | ["", "api", "subagents", task_id] -> SubagentsApi.handle_task daemon request task_id
   | ["", "api", "subagents", task_id, "cancel"] -> SubagentsApi.handle_cancel daemon request task_id
-  | ["", "api", "skills"] -> SkillsApi.handle_collection daemon request
-  | ["", "api", "skills", skill_name] -> SkillsApi.handle_by_name daemon request skill_name
   | ["", "api", "mcp"] -> McpApi.handle daemon request
   | ["", "api", "mcp", server_id] -> McpApi.handle_by_id daemon request server_id
   | ["", "api", "mcp", server_id, "tools"] -> McpApi.handle_tools daemon request server_id

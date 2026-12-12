@@ -317,7 +317,7 @@ jsonpath "$.forecast_tokens" > 0
 jsonpath "$.over_limit" == false
 
 # 12. v0.2 Skills, MCP, Crons & Subagents
-GET {{host}}/api/skills
+GET {{host}}/api/plugins/cathedral-skills/api/skills
 HTTP 200
 [Asserts]
 jsonpath "$.skills" isCollection

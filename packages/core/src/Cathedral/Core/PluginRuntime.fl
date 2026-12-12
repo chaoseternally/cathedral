@@ -5,6 +5,7 @@
 /// validation stays in the API module.
 module Cathedral.Core.PluginRuntime exposing (call, call_cached, session_project)
 
+import Host
 import FileSystem
 import Path
 import Cathedral.Core.BuiltinPlugins as BuiltinPlugins
@@ -57,7 +58,10 @@ type alias Dispatch = {
 }
 
 /// Dispatches on the record's transport; built-ins never spawn a process.
-dispatch : Dispatch ->{} Result String String
+/// The in-process handler receives the daemon and the project id and runs
+/// with the ambient turn-path effects, exactly like core code.
+dispatch :
+  Dispatch ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path} Result String String
 let dispatch request =
   match request.record.core with
   | None -> Err "plugin has no core runtime"
@@ -66,7 +70,14 @@ let dispatch request =
     | Some message -> Err message
     | None ->
       match core.transport with
-      | Plugins.BuiltinTransport key -> BuiltinPlugins.invoke_rpc key request.method request.params
+      | Plugins.BuiltinTransport key ->
+        BuiltinPlugins.invoke_rpc {
+          daemon = request.daemon
+          project_id = request.project_id
+          key = key
+          method = request.method
+          params = request.params
+        }
       | Plugins.StdioJsonRpc config ->
         let _ =
           Ffi.plugin_rpc_configure
@@ -92,7 +103,13 @@ let dispatch request =
             request.method
             request.params
 
-call : Ffi.Daemon -> String -> Plugins.PluginRecord -> String -> String ->{} Result String String
+call :
+  Ffi.Daemon ->
+  String ->
+  Plugins.PluginRecord ->
+  String ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Result String String
 let call daemon project_id record method params =
   dispatch {
     daemon = daemon
@@ -104,7 +121,12 @@ let call daemon project_id record method params =
   }
 
 call_cached :
-  Ffi.Daemon -> String -> Plugins.PluginRecord -> String -> String ->{} Result String String
+  Ffi.Daemon ->
+  String ->
+  Plugins.PluginRecord ->
+  String ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Result String String
 let call_cached daemon project_id record method params =
   dispatch {
     daemon = daemon

@@ -64,8 +64,8 @@ let parse_frontmatter fallback_name content =
     (String.split "\n" content)
 
 /// A skill name is one path segment: it can never traverse out of a skills
-/// root or select a nested file, and `/api/skills/:name` can never read a path
-/// the discovery rules did not produce.
+/// root or select a nested file, and the skills-by-name route can never read
+/// a path the discovery rules did not produce.
 valid_name : String -> Bool
 let valid_name raw =
   let name = String.trim raw

@@ -42,10 +42,14 @@ function errorText(error: unknown): string {
 
 /**
  * Registry of in-process built-in UI plugin modules, keyed by plugin id.
- * Empty in Wave 0; Wave 1 adds `cathedral-prompts` / `cathedral-skills`.
- * Tests may instead pass their own registry via `PluginLoaderOptions`.
+ * Enabled built-ins with an entry here activate through the exact same
+ * `host.createApi` path as external ESM plugins; disabling the plugin
+ * deactivates the module and removes its contributions. Tests may instead
+ * pass their own registry via `PluginLoaderOptions`.
  */
-export const builtinUiModules: Record<string, () => Promise<PluginModule>> = {};
+export const builtinUiModules: Record<string, () => Promise<PluginModule>> = {
+  'cathedral-skills': () => import('./builtins/skillsPlugin'),
+};
 
 export interface PluginLoaderOptions {
   /** Overrides the module-level {@link builtinUiModules} registry. */

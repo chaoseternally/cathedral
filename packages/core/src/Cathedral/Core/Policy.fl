@@ -66,7 +66,6 @@ let tool_effects = [
   ("edit", Contract.FsWrite),
   ("shell", Contract.Shell),
   ("web_fetch", Contract.Net),
-  ("use_skill", Contract.FsRead),
   ("subagent_spawn", Contract.Subagent),
   ("subagent_wait", Contract.Subagent),
   ("subagent_status", Contract.Subagent),
@@ -74,6 +73,10 @@ let tool_effects = [
 ]
 
 /// Maps a built-in tool name to its effect kind, or `None` when unknown.
+/// Plugin tools (for example `cathedral-skills`' `use_skill`) are absent on
+/// purpose: their effect comes from the resolved plugin definition, so a
+/// disabled plugin's tool is unknown here and cannot run through the
+/// built-in path.
 tool_effect : String -> Option Contract.EffectKind
 let tool_effect name =
   List.find (fun (tool, _) -> tool == name) tool_effects

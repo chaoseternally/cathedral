@@ -1,14 +1,161 @@
 module BuiltinPluginsTest
 
+import FileSystem
+import Path
 import Cathedral.Core.BuiltinPlugins as BuiltinPlugins
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Plugins as Plugins
+import Cathedral.Core.PluginPorts as PluginPorts
+import Cathedral.Core.PluginTools as PluginTools
+import Cathedral.Core.SkillsPlugin as SkillsPlugin
+import Cathedral.Core.Storage.Db as Db
 import Test exposing (expect, to)
 
+/// Handlers run with the ambient turn-path effects; the stub layers below
+/// satisfy them in tests (the dispatch cases here never touch the daemon).
+empty_db :
+  {
+    query : String -> List Db.SqlParam ->{} Result String Db.Rows
+    exec : String -> List Db.SqlParam ->{} Result String Int
+    exec_batch : List Db.Statement ->{} Result String Int
+  }
+let empty_db = {
+  query = fun _ _ -> Ok ({ columns = []; rows = [] })
+  exec = fun _ _ -> Ok 0
+  exec_batch = fun _ -> Ok 0
+}
+
+fx_layers : Layer none none {Db.Db, Path.Path, FileSystem.FileSystem}
+let fx_layers = Layer.merge (Layer.merge (Layer.succeed Db.Db empty_db) Path.layer) FileSystem.node
+
+daemon : Ffi.Daemon
+let daemon = Ffi.daemon_handle "test-daemon"
+
+rpc_request : String -> String -> BuiltinPlugins.RpcRequest
+let rpc_request key method = {
+  daemon = daemon
+  project_id = ""
+  key = key
+  method = method
+  params = "{}"
+}
+
 suite "Cathedral.Core.BuiltinPlugins" {
-  test "wave 0 registry starts empty" {
-    expect BuiltinPlugins.builtin_plugins |> to.equal []
-    expect (BuiltinPlugins.lookup_def "cathedral-prompts") |> to.equal None
-    expect (BuiltinPlugins.invoke_rpc "cathedral-prompts" "tools/list" "{}")
-    |> to.equal (Err "builtin plugin handler not found: cathedral-prompts")
+  test "cathedral-skills is registered as an enabled-by-default builtin" {
+    expect (List.map .id BuiltinPlugins.builtin_plugins) |> to.equal ["cathedral-skills"]
+    let def = BuiltinPlugins.skills_def
+    expect def.name |> to.equal "Skills"
+    expect def.version |> to.equal "1.0.0"
+    expect def.description
+    |> to.equal "SKILL.md discovery, prompt catalog injection, and use_skill tool"
+    expect def.has_core |> to.equal true
+    expect def.capabilities |> to.equal ["fs_read"]
+    expect (List.map ("\{_1.port}:\{_1.mode}:\{_1.priority}") def.ports)
+    |> to.equal ["context_builder:wrap:0", "tools:wrap:0"]
+    let record = Plugins.builtin_records_with [] "" [def] |> List.head
+    expect (record |> Option.map .info.source |> Option.with_default "")
+    |> to.equal "builtin"
+    expect (record |> Option.map .info.default_enabled |> Option.with_default false)
+    |> to.equal true
+    expect (record |> Option.map .info.enabled |> Option.with_default false) |> to.equal true
+    let disabled =
+      Plugins.builtin_records_with [{ plugin_id = "cathedral-skills"; enabled = false }] "" [def]
+      |> List.head
+    expect (disabled |> Option.map .info.enabled |> Option.with_default true) |> to.equal false
+    expect (disabled |> Option.map .info.default_enabled |> Option.with_default false)
+    |> to.equal true
+  }
+
+  test "the skills tools/list parses as the use_skill plugin tool" {
+    let records =
+      Plugins.builtin_records_with [] "" [BuiltinPlugins.skills_def]
+      |> Plugins.resolve_records
+    let record = List.head records
+    let defs =
+      record
+      |> Option.map (fun item -> (PluginTools.parse_defs item SkillsPlugin.tools_list_json).defs)
+      |> Option.with_default []
+    expect (List.map .name defs) |> to.equal ["use_skill"]
+    expect (defs |> List.head |> Option.map .plugin_id |> Option.with_default "")
+    |> to.equal "cathedral-skills"
+    expect (defs |> List.head |> Option.map .description |> Option.with_default "")
+    |> to.equal
+      "Load the full SKILL.md instructions of one available skill by name. The prompt carries only the skill catalog (names and descriptions); call this to read a skill's complete instructions on demand."
+  }
+
+  test "skills wraps the tools and context_builder ports only while enabled" {
+    let enabled_records =
+      Plugins.builtin_records_with [] "" [BuiltinPlugins.skills_def]
+      |> Plugins.resolve_records
+    expect (List.map .info.id (PluginPorts.resolve_wrap_chain "tools" enabled_records))
+    |> to.equal ["cathedral-skills"]
+    expect (List.map .info.id (PluginPorts.resolve_wrap_chain "context_builder" enabled_records))
+    |> to.equal ["cathedral-skills"]
+    let disabled_records =
+      Plugins.builtin_records_with [{ plugin_id = "cathedral-skills"; enabled = false }] "" [
+        BuiltinPlugins.skills_def,
+      ]
+      |> Plugins.resolve_records
+    expect (PluginPorts.resolve_wrap_chain "tools" disabled_records) |> to.equal []
+    expect (PluginPorts.resolve_wrap_chain "context_builder" disabled_records) |> to.equal []
+  }
+
+  test "an external plugin with priority above zero overrides use_skill" {
+    let external : Plugins.PluginRecord = {
+      info = {
+        id = "my-skills"
+        name = "my-skills"
+        version = "1"
+        description = ""
+        api_version = 1
+        source = "project"
+        enabled = true
+        default_enabled = false
+        requires = []
+        dependents = []
+        capabilities = ["fs_read", "core_override"]
+        entry_url = None
+        style_urls = []
+        theme_urls = []
+        shell_override = false
+        prompts_dir = None
+        error_text = None
+        has_core = true
+        core_status = "stopped"
+        core_ports = [
+          { port = "tools"; mode = "override"; priority = 5; tool_name = Some "use_skill" },
+        ]
+      }
+      root = "my-skills"
+      core =
+        Some {
+          transport = Plugins.StdioJsonRpc { command = ["my-skills"] }
+          timeout_ms = 15000
+          ports = [
+            { port = "tools"; mode = "override"; priority = 5; tool_name = Some "use_skill" },
+          ]
+        }
+    }
+    let records =
+      List.append (Plugins.builtin_records_with [] "" [BuiltinPlugins.skills_def]) [external]
+      |> Plugins.resolve_records
+    let winner = PluginPorts.resolve_override "tool:use_skill" records
+    expect (winner |> Option.map .info.id |> Option.with_default "")
+    |> to.equal "my-skills"
+    expect (winner |> Option.map .info.source |> Option.with_default "")
+    |> to.equal "project"
+  }
+
+  test "the catalog wrap appends once and never duplicates" {
+    let catalog = "<available_skills>\n- plan: Writes plans\n</available_skills>"
+    expect (SkillsPlugin.prompt_with_catalog "BASE" "") |> to.equal "BASE"
+    expect (SkillsPlugin.prompt_with_catalog "BASE" catalog)
+    |> to.equal "BASE\n\n\{catalog}"
+    let with_summary = "BASE\n\nСводка предыдущей части диалога\nSUMMARY"
+    expect (SkillsPlugin.prompt_with_catalog with_summary catalog)
+    |> to.equal "BASE\n\n\{catalog}\n\nСводка предыдущей части диалога\nSUMMARY"
+    let already = "BASE\n\n\{catalog}"
+    expect (SkillsPlugin.prompt_with_catalog already catalog) |> to.equal already
   }
 
   test "builtin_def carries builtin defaults" {
@@ -38,20 +185,24 @@ suite "Cathedral.Core.BuiltinPlugins" {
 
   test "rpc handler registration replaces by key and dispatches" {
     let handlers =
-      BuiltinPlugins.register_rpc_handler [] "cathedral-skills" (fun method _ -> Ok method)
+      BuiltinPlugins.register_rpc_handler [] "cathedral-skills" (fun _ _ method _ -> Ok method)
     let replaced =
-      BuiltinPlugins.register_rpc_handler handlers "cathedral-skills" (fun _ _ -> Ok "new")
-    expect (BuiltinPlugins.call_rpc_with replaced "cathedral-skills" "tools/list" "{}")
-    |> to.equal (Ok "new")
-    expect (BuiltinPlugins.call_rpc_with replaced "missing" "tools/list" "{}")
-    |> to.equal (Err "builtin plugin handler not found: missing")
+      BuiltinPlugins.register_rpc_handler handlers "cathedral-skills" (fun _ _ _ _ -> Ok "new")
+    let dispatched = provide fx_layers {
+      BuiltinPlugins.call_rpc_with replaced (rpc_request "cathedral-skills" "tools/list")
+    }
+    expect dispatched |> to.equal (Ok "new")
+    let missing = provide fx_layers {
+      BuiltinPlugins.call_rpc_with replaced (rpc_request "missing" "tools/list")
+    }
+    expect missing |> to.equal (Err "builtin plugin handler not found: missing")
     expect (BuiltinPlugins.find_rpc_handler replaced "cathedral-skills" |> Option.is_some)
     |> to.equal true
   }
 
   test "http handler registration replaces by key" {
     handler : BuiltinPlugins.HttpHandler
-    let handler = fun _ _ path ->
+    let handler = fun _ _ _ path ->
       Some {
         status = 200
         content_type = "text/plain"
@@ -61,7 +212,7 @@ suite "Cathedral.Core.BuiltinPlugins" {
       }
     let handlers = BuiltinPlugins.register_http_handler [] "cathedral-prompts" handler
     let replaced =
-      BuiltinPlugins.register_http_handler handlers "cathedral-prompts" (fun _ _ _ -> None)
+      BuiltinPlugins.register_http_handler handlers "cathedral-prompts" (fun _ _ _ _ -> None)
     expect (BuiltinPlugins.find_http_handler replaced "cathedral-prompts" |> Option.is_some)
     |> to.equal true
     expect (BuiltinPlugins.find_http_handler replaced "missing" |> Option.is_none)

@@ -1641,6 +1641,27 @@ func (s *sqliteStore) pluginKVDelete(pluginID, key string) error {
 	return err
 }
 
+// builtinPluginEnabled is the tri-state check for a built-in plugin: an
+// explicit plugin_states row wins, otherwise the built-in default
+// (enabled) applies. A missing store also keeps the default, so Go-side
+// paths without a database behave as before.
+func (s *sqliteStore) builtinPluginEnabled(pluginID string) (bool, error) {
+	if s == nil || s.db == nil {
+		return true, nil
+	}
+	var enabled int
+	err := s.db.QueryRow(
+		"SELECT enabled FROM plugin_states WHERE plugin_id = ?", pluginID,
+	).Scan(&enabled)
+	if err == sql.ErrNoRows {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return enabled != 0, nil
+}
+
 // pluginEnabled is the admission check for process starts and calls: a
 // missing row is disabled, never an implicit allow.
 func (s *sqliteStore) pluginEnabled(pluginID string) (bool, error) {

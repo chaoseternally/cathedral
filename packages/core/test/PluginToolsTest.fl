@@ -1,9 +1,29 @@
 module PluginToolsTest
 
+import FileSystem
+import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Plugins as Plugins
 import Cathedral.Core.PluginTools as PluginTools
+import Cathedral.Core.Storage.Db as Db
 import Test exposing (expect, to)
+
+/// The tool port runs with the ambient turn-path effects (a built-in
+/// handler may need them); the stub layers below satisfy them in tests.
+empty_db :
+  {
+    query : String -> List Db.SqlParam ->{} Result String Db.Rows
+    exec : String -> List Db.SqlParam ->{} Result String Int
+    exec_batch : List Db.Statement ->{} Result String Int
+  }
+let empty_db = {
+  query = fun _ _ -> Ok ({ columns = []; rows = [] })
+  exec = fun _ _ -> Ok 0
+  exec_batch = fun _ -> Ok 0
+}
+
+fx_layers : Layer none none {Db.Db, Path.Path, FileSystem.FileSystem}
+let fx_layers = Layer.merge (Layer.merge (Layer.succeed Db.Db empty_db) Path.layer) FileSystem.node
 
 record : String -> List String -> Plugins.PluginRecord
 let record id capabilities = {
@@ -75,7 +95,7 @@ suite "Cathedral.Core.PluginTools" {
       Layer.succeed PluginTools.ToolPort {
         invoke = fun _ -> Ok "{\"ok\":true,\"output\":\"hi\"}"
       }
-    let result = provide port { PluginTools.invoke_and_parse "{}" }
+    let result = provide fx_layers { provide port { PluginTools.invoke_and_parse "{}" } }
     expect (result |> Result.map .output) |> to.equal (Ok "hi")
   }
 
@@ -84,7 +104,7 @@ suite "Cathedral.Core.PluginTools" {
       Layer.succeed PluginTools.ToolPort {
         invoke = fun _ -> Ok "{\"ok\":\"yes\",\"output\":\"hi\"}"
       }
-    let result = provide port { PluginTools.invoke_and_parse "{}" }
+    let result = provide fx_layers { provide port { PluginTools.invoke_and_parse "{}" } }
     expect (Result.is_err result) |> to.equal true
   }
 

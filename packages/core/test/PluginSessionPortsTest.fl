@@ -1,8 +1,29 @@
 module PluginSessionPortsTest
 
+import Host
+import FileSystem
+import Path
 import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.PluginSessionPorts as Ports
+import Cathedral.Core.Storage.Db as Db
 import Test exposing (expect, to)
+
+/// Adapter calls run with the ambient turn-path effects (a built-in handler
+/// may need them); the stub layers below satisfy them in tests.
+empty_db :
+  {
+    query : String -> List Db.SqlParam ->{} Result String Db.Rows
+    exec : String -> List Db.SqlParam ->{} Result String Int
+    exec_batch : List Db.Statement ->{} Result String Int
+  }
+let empty_db = {
+  query = fun _ _ -> Ok ({ columns = []; rows = [] })
+  exec = fun _ _ -> Ok 0
+  exec_batch = fun _ -> Ok 0
+}
+
+fx_layers : Layer none none {Db.Db, Path.Path, FileSystem.FileSystem}
+let fx_layers = Layer.merge (Layer.merge (Layer.succeed Db.Db empty_db) Path.layer) FileSystem.node
 
 request : Ports.ContextBuildRequest
 let request = {
@@ -53,18 +74,22 @@ suite "Cathedral.Core.PluginSessionPorts" {
       build = fun _ -> Err "builtin must not run"
     }
     let call : {
-      build : String -> Ports.ContextBuildRequest ->{} Result String Ports.ContextBuildResult
+      build : String ->
+        Ports.ContextBuildRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+        Result String Ports.ContextBuildResult
     } = {
       build = fun id current ->
         let prefix = if id == "override" then "" else current.system_prompt
         Ok (answer "\{prefix}\{id}|")
     }
-    let result = provide (Layer.succeed Ports.ContextAdapterCall call) {
-      provide (Layer.succeed Ports.ContextBuilder builtin) {
-        Ports.apply_context
-          (Some { plugin_id = "override" })
-          [{ plugin_id = "w1" }, { plugin_id = "w2" }]
-          request
+    let result = provide fx_layers {
+      provide (Layer.succeed Ports.ContextAdapterCall call) {
+        provide (Layer.succeed Ports.ContextBuilder builtin) {
+          Ports.apply_context
+            (Some { plugin_id = "override" })
+            [{ plugin_id = "w1" }, { plugin_id = "w2" }]
+            request
+        }
       }
     }
     expect
@@ -79,13 +104,17 @@ suite "Cathedral.Core.PluginSessionPorts" {
       build = fun _ -> Ok (answer "B|")
     }
     let call : {
-      build : String -> Ports.ContextBuildRequest ->{} Result String Ports.ContextBuildResult
+      build : String ->
+        Ports.ContextBuildRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+        Result String Ports.ContextBuildResult
     } = {
       build = fun id current -> Ok (answer "\{current.system_prompt}\{id}|")
     }
-    let result = provide (Layer.succeed Ports.ContextAdapterCall call) {
-      provide (Layer.succeed Ports.ContextBuilder builtin) {
-        Ports.apply_context None [{ plugin_id = "w1" }] request
+    let result = provide fx_layers {
+      provide (Layer.succeed Ports.ContextAdapterCall call) {
+        provide (Layer.succeed Ports.ContextBuilder builtin) {
+          Ports.apply_context None [{ plugin_id = "w1" }] request
+        }
       }
     }
     expect
@@ -100,7 +129,9 @@ suite "Cathedral.Core.PluginSessionPorts" {
       build = fun _ -> Ok (blocks_result ["base"])
     }
     let call : {
-      build : String -> Ports.ContextBuildRequest ->{} Result String Ports.ContextBuildResult
+      build : String ->
+        Ports.ContextBuildRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+        Result String Ports.ContextBuildResult
     } = {
       build = fun id _ ->
         match id with
@@ -108,12 +139,14 @@ suite "Cathedral.Core.PluginSessionPorts" {
         | "w2" -> Ok (blocks_result ["b"])
         | _ -> Ok (blocks_result [])
     }
-    let result = provide (Layer.succeed Ports.ContextAdapterCall call) {
-      provide (Layer.succeed Ports.ContextBuilder builtin) {
-        Ports.apply_context
-          None
-          [{ plugin_id = "w1" }, { plugin_id = "w2" }, { plugin_id = "w3" }]
-          request
+    let result = provide fx_layers {
+      provide (Layer.succeed Ports.ContextAdapterCall call) {
+        provide (Layer.succeed Ports.ContextBuilder builtin) {
+          Ports.apply_context
+            None
+            [{ plugin_id = "w1" }, { plugin_id = "w2" }, { plugin_id = "w3" }]
+            request
+        }
       }
     }
     expect
@@ -153,7 +186,8 @@ suite "Cathedral.Core.PluginSessionPorts" {
       tools = []
     }
     let runner : {
-      run : Ports.AgentLoopRequest ->{} Result String Ports.AgentLoopResult
+      run : Ports.AgentLoopRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+        Result String Ports.AgentLoopResult
     } = {
       run = fun current ->
         Ok
@@ -166,8 +200,8 @@ suite "Cathedral.Core.PluginSessionPorts" {
             cancelled = false
           })
     }
-    let result = provide (Layer.succeed Ports.AgentLoopRunner runner) {
-      Ports.run_agent_loop_with request
+    let result = provide fx_layers {
+      provide (Layer.succeed Ports.AgentLoopRunner runner) { Ports.run_agent_loop_with request }
     }
     expect (Result.map .content result) |> to.equal (Ok "ses")
   }

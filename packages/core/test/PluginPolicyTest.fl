@@ -1,8 +1,29 @@
 module PluginPolicyTest
 
+import Host
+import FileSystem
+import Path
 import Cathedral.Core.PluginPolicy as PluginPolicy
 import Cathedral.Core.Policy as Policy
+import Cathedral.Core.Storage.Db as Db
 import Test exposing (expect, to)
+
+/// The probe seam now runs with the ambient turn-path effects (a built-in
+/// handler may need them); the stub layers below satisfy them in tests.
+empty_db :
+  {
+    query : String -> List Db.SqlParam ->{} Result String Db.Rows
+    exec : String -> List Db.SqlParam ->{} Result String Int
+    exec_batch : List Db.Statement ->{} Result String Int
+  }
+let empty_db = {
+  query = fun _ _ -> Ok ({ columns = []; rows = [] })
+  exec = fun _ _ -> Ok 0
+  exec_batch = fun _ -> Ok 0
+}
+
+fx_layers : Layer none none {Db.Db, Path.Path, FileSystem.FileSystem}
+let fx_layers = Layer.merge (Layer.merge (Layer.succeed Db.Db empty_db) Path.layer) FileSystem.node
 
 request : String -> PluginPolicy.Request
 let request default_decision = {
@@ -14,16 +35,29 @@ let request default_decision = {
   default_decision = default_decision
 }
 
-run : Result String String -> String -> List String -> Option String ->{} Policy.Decision
+run :
+  Result String String ->
+  String ->
+  List String ->
+  Option String ->{Host.Environment, Async}
+  Policy.Decision
 let run result default_decision wraps override =
   let prompt = Layer.succeed PluginPolicy.PolicyProbe { ask = fun _ _ -> result }
-  (provide prompt { PluginPolicy.evaluate_verdict (request default_decision) wraps override }).decision
+  (provide fx_layers {
+    provide prompt { PluginPolicy.evaluate_verdict (request default_decision) wraps override }
+  }).decision
 
 run_verdict :
-  Result String String -> String -> List String -> Option String ->{} PluginPolicy.Verdict
+  Result String String ->
+  String ->
+  List String ->
+  Option String ->{Host.Environment, Async}
+  PluginPolicy.Verdict
 let run_verdict result default_decision wraps override =
   let prompt = Layer.succeed PluginPolicy.PolicyProbe { ask = fun _ _ -> result }
-  provide prompt { PluginPolicy.evaluate_verdict (request default_decision) wraps override }
+  provide fx_layers {
+    provide prompt { PluginPolicy.evaluate_verdict (request default_decision) wraps override }
+  }
 
 suite "Cathedral.Core.PluginPolicy" {
   test "a deny reason survives as a structured verdict" {

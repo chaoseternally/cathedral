@@ -133,7 +133,7 @@ function fail(message, extra) {
 
   server = await start({ home: homePrec, cwd: workspace, db });
   try {
-    const skills = await get(server.host, '/api/skills');
+    const skills = await get(server.host, '/api/plugins/cathedral-skills/api/skills');
     const dup = (skills.body.skills || []).find((entry) => entry.name === 'dup');
     if (!dup || !dup.description.includes('global')) fail('global skill did not win', skills.body);
     if (!(skills.body.skills || []).some((entry) => entry.name === 'compat')) fail('~/.agents/skills compatibility root disappeared', skills.body);

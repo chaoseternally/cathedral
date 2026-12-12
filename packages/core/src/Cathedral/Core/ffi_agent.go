@@ -368,6 +368,9 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 				toolPayload = openAIToolsFromSpecs(ctx, tools)
 			} else {
 				toolPayload = builtInOpenAIToolsFor(ctx)
+				if !d.skillsPluginEnabled() {
+					toolPayload = withoutUseSkillTool(toolPayload)
+				}
 			}
 		}
 		out.Thinking, out.Content, out.Calls, err = d.streamOpenAICompatStepWith(
