@@ -413,6 +413,21 @@ func withoutUseSkillTool(tools []map[string]any) []map[string]any {
 	return filtered
 }
 
+// withoutCoreTools drops the seven `cathedral-core-tools` definitions
+// from a built-in tool payload; used when that plugin is disabled, on
+// the legacy paths that still take the static built-in list.
+func withoutCoreTools(tools []map[string]any) []map[string]any {
+	filtered := make([]map[string]any, 0, len(tools))
+	for _, tool := range tools {
+		fn, _ := tool["function"].(map[string]any)
+		name, _ := fn["name"].(string)
+		if !isCoreTool(name) {
+			filtered = append(filtered, tool)
+		}
+	}
+	return filtered
+}
+
 func builtInOpenAIToolsFor(ctx context.Context) []map[string]any {
 	tools := builtInOpenAITools()
 	if subagentRuntimeOf(ctx) == nil {
@@ -472,6 +487,9 @@ func (d *cathedralDaemon) streamOpenAICompatStep(
 		toolPayload = builtInOpenAIToolsFor(ctx)
 		if !d.skillsPluginEnabled() {
 			toolPayload = withoutUseSkillTool(toolPayload)
+		}
+		if !d.coreToolsPluginEnabled() {
+			toolPayload = withoutCoreTools(toolPayload)
 		}
 	}
 	return d.streamOpenAICompatStepWith(

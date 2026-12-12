@@ -211,6 +211,19 @@ execute_tool :
   ToolExec
 let execute_tool run effect_name =
   match run.plugin with
+  | Some def when def.plugin_id == "cathedral-core-tools" ->
+    let raw =
+      BuiltinTools.execute
+        ({
+          daemon = run.input.daemon
+          session_id = run.input.session_id
+          call_id = run.call_id
+          tool = run.tool
+          args = run.args
+          effect = effect_name
+          detail = run.detail
+        })
+    ({ ok = raw.ok; output = raw.output; message = raw.message; duration_ms = raw.duration_ms })
   | Some def ->
     let exec =
       PluginTools.execute

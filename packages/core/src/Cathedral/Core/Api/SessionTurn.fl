@@ -520,8 +520,9 @@ let finish_slash env assistant_id user history content =
         Ffi.broadcast_token env.daemon env.session.id assistant_id text env.model
     AgentRun.Completed (slash_acc text)
   // A `/tool` name is known when it is a built-in tool or a currently
-  // resolved plugin tool (for example `cathedral-skills`' `use_skill`,
-  // which has no built-in effect entry and disappears with its plugin).
+  // resolved plugin tool (for example `cathedral-skills`' `use_skill` and
+  // the `cathedral-core-tools` seven, which have no built-in effect entry
+  // and disappear with their plugin).
   let plugin_tool =
     PluginTools.find
       env.daemon

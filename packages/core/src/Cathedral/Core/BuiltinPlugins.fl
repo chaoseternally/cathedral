@@ -5,7 +5,8 @@
 /// dispatch and `/api/plugins/<id>/*` routing then pick them up through the
 /// exact same pipeline as external `stdio-jsonrpc` plugins.
 ///
-/// Wave 1 registers `cathedral-prompts` and `cathedral-skills` here. Because
+/// Wave 1 registers `cathedral-prompts` and `cathedral-skills` here and
+/// Wave 2 adds `cathedral-core-tools`. Because
 /// this module is a leaf of the import graph, HTTP handlers whose logic needs
 /// plugin discovery (`Cathedral.Core.Prompts` -> `Cathedral.Core.Plugins` ->
 /// this module) are bound in `Cathedral.Core.Api.Plugins` at dispatch time.
@@ -16,6 +17,7 @@ import FileSystem
 import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.CoreToolsPlugin as CoreToolsPlugin
 import Cathedral.Core.SkillsPlugin as SkillsPlugin
 import Cathedral.Core.Storage.Db as Db
 
@@ -119,13 +121,34 @@ let skills_def = {
   ]
 }
 
+/// The `cathedral-core-tools` built-in: the workspace file, search, shell
+/// and web tools (`read`, `write`, `edit`, `glob`, `grep`, `shell`,
+/// `web_fetch`) on the `tools` wrap port at the built-in priority 0, so
+/// an external plugin with `priority > 0` on `tool:<name>` overrides one
+/// tool while the other six keep coming from here, and disabling the
+/// plugin removes all seven together.
+core_tools_def : BuiltinPluginDef
+let core_tools_def = {
+  ...builtin_def "cathedral-core-tools"
+  name = "Core Tools"
+  version = "1.0.0"
+  description =
+    "Built-in workspace file, search, shell, and web tools (read, write, edit, glob, grep, shell, web_fetch)"
+  capabilities = ["fs_read", "fs_write", "shell", "net"]
+  has_core = true
+  ports = [{ port = "tools"; mode = "wrap"; priority = 0; tool_name = None }]
+}
+
 /// Built-in plugin manifests, in registration order.
 builtin_plugins : List BuiltinPluginDef
-let builtin_plugins = [prompts_def, skills_def]
+let builtin_plugins = [prompts_def, skills_def, core_tools_def]
 
 /// In-process RPC handlers keyed by transport key (`BuiltinTransport key`).
 rpc_handlers : List RpcHandlerRegistration
-let rpc_handlers = [{ key = "cathedral-skills"; handler = SkillsPlugin.rpc_handler }]
+let rpc_handlers = [
+  { key = "cathedral-skills"; handler = SkillsPlugin.rpc_handler },
+  { key = "cathedral-core-tools"; handler = CoreToolsPlugin.rpc_handler },
+]
 
 /// In-process HTTP handlers keyed by plugin id.
 http_handlers : List HttpHandlerRegistration

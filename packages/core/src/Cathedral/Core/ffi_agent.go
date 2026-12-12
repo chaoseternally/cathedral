@@ -371,6 +371,9 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 				if !d.skillsPluginEnabled() {
 					toolPayload = withoutUseSkillTool(toolPayload)
 				}
+				if !d.coreToolsPluginEnabled() {
+					toolPayload = withoutCoreTools(toolPayload)
+				}
 			}
 		}
 		out.Thinking, out.Content, out.Calls, err = d.streamOpenAICompatStepWith(

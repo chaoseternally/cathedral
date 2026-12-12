@@ -486,6 +486,9 @@ func (d *cathedralDaemon) executeToolWithCallID(ctx context.Context, sessionID, 
 	if effect == "" {
 		return "", fmt.Errorf("unknown tool: %s", name)
 	}
+	if isCoreTool(name) && !d.coreToolsPluginEnabled() {
+		return "", fmt.Errorf("unknown tool: %s (cathedral-core-tools is disabled)", name)
+	}
 	if subagentRuntimeOf(ctx) != nil && strings.HasPrefix(name, "subagent_") {
 		out := "subagents cannot spawn or control other subagents"
 		d.hub.broadcast(map[string]any{
@@ -705,7 +708,9 @@ func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID,
 	// the same semantics as the Flick BuiltinTools path; see
 	// acp_mcp_builtins.go. Anything else unknown is an error, never an
 	// empty-but-ok result.
-	if builtinOut, builtinErr, handled := d.runBuiltinToolGo(ctx, wsRoot, name, args); handled {
+	if isCoreTool(name) && !d.coreToolsPluginEnabled() {
+		err = fmt.Errorf("unknown tool: %s (cathedral-core-tools is disabled)", name)
+	} else if builtinOut, builtinErr, handled := d.runBuiltinToolGo(ctx, wsRoot, name, args); handled {
 		out, err = builtinOut, builtinErr
 	} else {
 		switch name {
@@ -1123,6 +1128,38 @@ func (d *cathedralDaemon) skillsPluginEnabled() bool {
 	}
 	return enabled
 }
+
+// coreToolsPluginEnabled reports whether the `cathedral-core-tools`
+// built-in plugin is effectively enabled (explicit plugin_states row
+// wins, built-in default is enabled). The Go-side surfaces — the legacy
+// OpenAI tool list, the ACP/MCP builtin catalog and execution, and the
+// Go tool dispatcher — honor it so disabling the plugin removes all
+// seven tools there too; the native Flick loop gets the same answer
+// from plugin discovery.
+func (d *cathedralDaemon) coreToolsPluginEnabled() bool {
+	if d == nil || d.store == nil {
+		return true
+	}
+	enabled, err := d.store.builtinPluginEnabled("cathedral-core-tools")
+	if err != nil {
+		return true
+	}
+	return enabled
+}
+
+// coreToolNames is the tool set owned by the `cathedral-core-tools`
+// built-in plugin.
+var coreToolNames = map[string]bool{
+	"read":      true,
+	"write":     true,
+	"edit":      true,
+	"glob":      true,
+	"grep":      true,
+	"shell":     true,
+	"web_fetch": true,
+}
+
+func isCoreTool(name string) bool { return coreToolNames[name] }
 
 // loadSkillContent returns the complete SKILL.md of one discovered skill
 // for the `use_skill` tool (ACP/MCP path; the native loop loads it in

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -153,5 +154,78 @@ func TestACPMcpBuiltinToolsExecute(t *testing.T) {
 	_, isErr = callTool(11, "web_fetch", map[string]any{"url": "http://127.0.0.1:1/nope"})
 	if !isErr {
 		t.Fatalf("web_fetch dead port: expected isError, got ok")
+	}
+}
+
+// Disabling the `cathedral-core-tools` built-in plugin removes all seven
+// tools from the Go-side surfaces (ACP/MCP catalog, the Go dispatcher and
+// the static OpenAI tool list) while the other tools stay.
+func TestCoreToolsPluginDisabledGates(t *testing.T) {
+	wsDir := t.TempDir()
+	store := newCheckpointTestStore(t)
+	if _, err := store.db.Exec(`CREATE TABLE IF NOT EXISTS plugin_states ( plugin_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL )`); err != nil {
+		t.Fatalf("create plugin_states: %v", err)
+	}
+	if _, err := store.db.Exec(`INSERT INTO plugin_states(plugin_id, enabled) VALUES('cathedral-core-tools', 0)`); err != nil {
+		t.Fatalf("disable core-tools: %v", err)
+	}
+	d := &cathedralDaemon{
+		store:        store,
+		hub:          newWSHub(),
+		workspaceDir: wsDir,
+		acpSessions:  map[string]*agyACPSession{},
+		approvals:    map[string]*pendingApproval{},
+	}
+	if d.coreToolsPluginEnabled() {
+		t.Fatal("coreToolsPluginEnabled must be false after explicit disable")
+	}
+
+	coreSeven := []string{"read", "write", "edit", "glob", "grep", "shell", "web_fetch"}
+
+	// ACP/MCP catalog drops the seven but keeps subagent_* and use_skill.
+	srv := &acpMcpServer{daemon: d}
+	sess := &acpMcpSession{sessionID: "ses_mcp", workspaceDir: wsDir, pluginToolMap: map[string]string{}}
+	listed := map[string]bool{}
+	for _, tool := range srv.listTools(sess) {
+		listed[tool.Name] = true
+	}
+	for _, name := range coreSeven {
+		if listed[name] {
+			t.Fatalf("tools/list still offers %q while cathedral-core-tools is disabled", name)
+		}
+	}
+	for _, name := range []string{"subagent_spawn", "use_skill"} {
+		if !listed[name] {
+			t.Fatalf("tools/list lost %q while cathedral-core-tools is disabled", name)
+		}
+	}
+
+	// Execution is refused on the Go dispatcher and the builtin path.
+	if _, err := d.executeToolWithCallID(context.Background(), "ses_mcp", "call_1", "read", map[string]string{"path": "hello.txt"}); err == nil || !strings.Contains(err.Error(), "cathedral-core-tools is disabled") {
+		t.Fatalf("read while disabled: err=%v", err)
+	}
+	if _, err := d.executeToolWithCallID(context.Background(), "ses_mcp", "call_2", "shell", map[string]string{"command": "echo hi"}); err == nil || !strings.Contains(err.Error(), "cathedral-core-tools is disabled") {
+		t.Fatalf("shell while disabled: err=%v", err)
+	}
+	if _, err, handled := d.runBuiltinToolGo(context.Background(), wsDir, "grep", map[string]string{"query": "x"}); !handled || err == nil {
+		t.Fatalf("grep builtin while disabled: handled=%v err=%v", handled, err)
+	}
+
+	// The static OpenAI payload filter drops the seven.
+	openAI := map[string]bool{}
+	for _, tool := range withoutCoreTools(builtInOpenAITools()) {
+		fn, _ := tool["function"].(map[string]any)
+		name, _ := fn["name"].(string)
+		openAI[name] = true
+	}
+	for _, name := range coreSeven {
+		if openAI[name] {
+			t.Fatalf("OpenAI tools still offer %q while cathedral-core-tools is disabled", name)
+		}
+	}
+	for _, name := range []string{"subagent_spawn", "use_skill"} {
+		if !openAI[name] {
+			t.Fatalf("OpenAI tools lost %q while cathedral-core-tools is disabled", name)
+		}
 	}
 }

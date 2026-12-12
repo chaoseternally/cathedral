@@ -75,8 +75,11 @@ execute :
   ToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
   Option Contract.HttpResponse
 let execute call =
+  // `cathedral-core-tools` definitions execute through `BuiltinTools`
+  // below (the old built-in path), exactly like an unresolved built-in.
+  let plugin = Option.filter (_.plugin_id != "cathedral-core-tools") call.plugin
   let result =
-    match call.plugin with
+    match plugin with
     | Some def ->
       let exec =
         PluginTools.execute

@@ -57,15 +57,9 @@ let rule_for_name profile name =
   | None -> Contract.Deny
 
 /// The single tool -> effect table: the Go transport never decides it.
+/// Only the still-hardcoded `subagent_*` tools remain here until Wave 4.
 tool_effects : List (String, Contract.EffectKind)
 let tool_effects = [
-  ("read", Contract.FsRead),
-  ("glob", Contract.FsRead),
-  ("grep", Contract.FsRead),
-  ("write", Contract.FsWrite),
-  ("edit", Contract.FsWrite),
-  ("shell", Contract.Shell),
-  ("web_fetch", Contract.Net),
   ("subagent_spawn", Contract.Subagent),
   ("subagent_wait", Contract.Subagent),
   ("subagent_status", Contract.Subagent),
@@ -73,10 +67,11 @@ let tool_effects = [
 ]
 
 /// Maps a built-in tool name to its effect kind, or `None` when unknown.
-/// Plugin tools (for example `cathedral-skills`' `use_skill`) are absent on
-/// purpose: their effect comes from the resolved plugin definition, so a
-/// disabled plugin's tool is unknown here and cannot run through the
-/// built-in path.
+/// Plugin tools are absent on purpose: `cathedral-skills`' `use_skill`
+/// and the seven `cathedral-core-tools` tools (`read`, `write`, `edit`,
+/// `glob`, `grep`, `shell`, `web_fetch`) get their effect from the
+/// resolved plugin definition, so a disabled plugin's tool is unknown
+/// here and cannot run through the built-in path.
 tool_effect : String -> Option Contract.EffectKind
 let tool_effect name =
   List.find (fun (tool, _) -> tool == name) tool_effects
