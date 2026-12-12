@@ -13,10 +13,13 @@ const props = defineProps<{
   parts: readonly MessagePart[];
   message?: MessageNode;
   sessionId?: string;
+  messageId?: string;
   live?: boolean;
+  onWidgetReply?: (text: string) => void;
 }>();
 
 const resolvedSessionId = computed(() => props.sessionId || props.message?.session_id || '');
+const resolvedMessageId = computed(() => props.messageId || props.message?.id || '');
 
 type DisplaySegment =
   | { type: 'tools'; calls: ToolCallLog[] }
@@ -140,6 +143,9 @@ function childSnapshots(calls: readonly { child?: AcpChildSnapshot | null }[]): 
             v-else-if="entry.part.part_type === 'text' && entry.part.text.trim()"
             :text="entry.part.text"
             :live="false"
+            :session-id="resolvedSessionId || undefined"
+            :message-id="resolvedMessageId || undefined"
+            :on-widget-reply="onWidgetReply"
           />
         </template>
       </div>
@@ -150,6 +156,9 @@ function childSnapshots(calls: readonly { child?: AcpChildSnapshot | null }[]): 
         v-if="entry.part.part_type === 'text' && entry.part.text.trim()"
         :text="entry.part.text"
         :live="false"
+        :session-id="resolvedSessionId || undefined"
+        :message-id="resolvedMessageId || undefined"
+        :on-widget-reply="onWidgetReply"
       />
     </template>
   </template>
@@ -179,6 +188,9 @@ function childSnapshots(calls: readonly { child?: AcpChildSnapshot | null }[]): 
         v-else-if="entry.part.part_type === 'text' && entry.part.text.trim()"
         :text="entry.part.text"
         :live="live && entry.index === lastIndex"
+        :session-id="resolvedSessionId || undefined"
+        :message-id="resolvedMessageId || undefined"
+        :on-widget-reply="onWidgetReply"
       />
     </template>
   </template>

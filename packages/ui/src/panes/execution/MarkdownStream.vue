@@ -2,18 +2,23 @@
 import { computed } from 'vue';
 import { useWorkspace } from '../../context';
 import { parseFileLineAttr, renderMarkdownBlocks } from '../../markdown';
+import { parseWidgetSegments } from '../../widgets/parseWidgets';
+import WidgetBlock from '../../widgets/WidgetBlock.vue';
 
 const props = defineProps<{
   text: string;
   live?: boolean;
+  sessionId?: string;
+  messageId?: string;
+  onWidgetReply?: (text: string) => void;
 }>();
 
 const workspace = useWorkspace();
 
-// Each top-level Markdown block renders in its own keyed wrapper so Vue only
-// patches the trailing open block as tokens stream in, leaving completed
-// blocks' DOM (text selection, copy button feedback, tables) untouched.
-const blocks = computed(() => renderMarkdownBlocks(props.text));
+// Interactive widgets are carved out before Markdown rendering so their
+// fences never leak into the plain-text path; everything else renders as
+// before, block by block, so streaming only patches the trailing block.
+const segments = computed(() => parseWidgetSegments(props.text));
 
 function onClick(event: MouseEvent | KeyboardEvent) {
   const target = (event.target as HTMLElement | null)?.closest?.('.md-file-ref') as HTMLElement | null;
@@ -28,12 +33,29 @@ function onClick(event: MouseEvent | KeyboardEvent) {
 
 <template>
   <div class="msg-body md-body" @click="onClick" @keydown.enter="onClick">
-    <div
-      v-for="(html, idx) in blocks"
-      :key="idx"
-      class="md-block"
-      v-html="html"
-    /><span v-if="live" class="stream-cursor" />
+    <template v-for="(segment, segIdx) in segments" :key="segIdx">
+      <template v-if="segment.kind === 'markdown'">
+        <div
+          v-for="(html, idx) in renderMarkdownBlocks(segment.text)"
+          :key="idx"
+          class="md-block"
+          v-html="html"
+        />
+      </template>
+      <WidgetBlock
+        v-else
+        :key="`widget-${segment.index}`"
+        :code="segment.code"
+        :title="segment.title"
+        :closed="segment.closed"
+        :index="segment.index"
+        :session-id="sessionId"
+        :message-id="messageId"
+        :live="live"
+        :on-widget-reply="onWidgetReply"
+      />
+    </template>
+    <span v-if="live" class="stream-cursor" />
   </div>
 </template>
 

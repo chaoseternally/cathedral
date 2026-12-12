@@ -1,0 +1,357 @@
+/// Interactive-widget doctor endpoints: `POST /api/sessions/:id/widget-repair`
+/// runs one stateless native step that fixes a broken widget, and
+/// `POST /api/sessions/:id/messages/:message_id/widget-patch` persists a
+/// repaired widget back into the assistant message it came from. Neither
+/// endpoint starts a turn: no draft is checkpointed, nothing is broadcast,
+/// and the repair reply is never persisted as a chat message.
+module Cathedral.Core.Api.SessionWidgetRepair exposing (
+  doctor_prompt,
+  handle_patch,
+  handle_repair,
+  patch_text_parts,
+  strip_code_fences,
+)
+
+import Crypto
+import Host
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.AgentContext as AgentContext
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Roles as Roles
+import Cathedral.Core.Router as Router
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Messages as MessageStore
+import Cathedral.Core.Storage.Sessions as SessionStore
+import Cathedral.Core.Storage.Settings as SettingsStore
+
+/// The one system prompt every repair step runs under (a `doctor` role's
+/// own prompt, when configured, is appended after it).
+doctor_prompt : String
+let doctor_prompt =
+  "You are Cathedral Widget Doctor. Fix ONLY the broken HTML/CSS/JS widget code based on the browser error. Return ONLY the fixed raw HTML/CSS/JS code without markdown code fences or explanations. The widget runs in an offline sandboxed iframe with CSP `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:` — remove any external scripts, CDNs, stylesheets, or fetch calls and rewrite with inline vanilla JS/SVG/Canvas. Keep `cathedral.reply(data, label)` calls strictly inside user click handlers."
+
+type alias WidgetRepairRequest = {
+  original : String
+  original_error : String
+  previous : Option String
+  browser_error : String
+  attempt : Option Int
+  attempt_limit : Option Int
+} deriving Schema
+
+type alias WidgetRepairBody = {
+  code : String
+  provider : String
+  model : String
+} deriving Schema
+
+type alias WidgetPatchRequest = {
+  original_code : String
+  repaired_code : String
+} deriving Schema
+
+type alias WidgetPatchBody = { updated : Bool }
+  deriving Schema
+
+repair_request_json : PureCodec Json WidgetRepairRequest
+let repair_request_json =
+  ignore_extra_fields
+    (codec WidgetRepairRequest.schema {
+      original = on_missing (fun () -> "") (field "original" String.json)
+      original_error = on_missing (fun () -> "") (field "original_error" String.json)
+      previous = field "previous" (option_as_nullish String.json)
+      browser_error = on_missing (fun () -> "") (field "error" String.json)
+      attempt = field "attempt" (option_as_nullish Int.json)
+      attempt_limit = field "limit" (option_as_nullish Int.json)
+    })
+
+patch_request_json : PureCodec Json WidgetPatchRequest
+let patch_request_json =
+  ignore_extra_fields
+    (codec WidgetPatchRequest.schema {
+      original_code = field "original_code" String.json
+      repaired_code = field "repaired_code" String.json
+    })
+
+/// The resolved doctor pairing: a native provider/model, the role thinking
+/// mode when the doctor role supplied it, and any extra role prompt to
+/// append to the doctor system prompt.
+type alias RepairModel = {
+  provider : String
+  model : String
+  thinking : String
+  extra_prompt : String
+}
+
+setting_or_empty : String ->{Db.Db, Db.SecretBox} String
+let setting_or_empty key = Option.with_default "" (SettingsStore.get_option key)
+
+enabled_pair : String -> String -> Bool
+let enabled_pair provider model =
+  String.trim provider != ""
+    && String.trim model != ""
+    && Contract.is_acp_provider (String.trim provider) == false
+
+catalog_valid : Ffi.Daemon -> String -> String ->{} Bool
+let catalog_valid daemon provider model =
+  if Ffi.is_fake daemon then
+    true
+  else
+    let info = Ffi.catalog_model_info daemon provider model
+    match
+      Router.validate_model {
+        provider = provider
+        model = model
+        found = info.found
+        context_limit = info.context_limit
+      }
+    with
+    | Ok _ -> true
+    | Err _ -> false
+
+usable_pair : Ffi.Daemon -> (String, String) ->{} Bool
+let usable_pair daemon pair =
+  let (provider, model) = pair
+  enabled_pair provider model && catalog_valid daemon provider model
+
+/// The first usable native pair in list order (doctor candidates are
+/// checked by the caller before this fallback chain).
+usable_first : Ffi.Daemon -> List (String, String) ->{} Option (String, String)
+let rec usable_first daemon pairs =
+  match List.head pairs with
+  | None -> None
+  | Some (provider, model) ->
+    if usable_pair daemon (provider, model) then
+      Some (String.trim provider, String.trim model)
+    else
+      usable_first daemon (List.drop 1 pairs)
+
+doctor_role : List Ffi.RoleData -> Option Ffi.RoleData
+let doctor_role = List.find (fun role -> String.to_lower (String.trim role.name) == "doctor") _
+
+/// Steps 2 and 3 of the model resolution: the session's own native pair,
+/// then the default chat pair (and the legacy default pair after it),
+/// exactly the settings the `/btw` resolution reads.
+fallback_model : Ffi.Daemon -> Ffi.SessionData ->{Db.Db, Db.SecretBox} Result String RepairModel
+let fallback_model daemon session =
+  let candidates = [
+    (session.provider, session.model),
+    (setting_or_empty "default_chat_provider", setting_or_empty "default_chat_model"),
+    (setting_or_empty "default_provider", setting_or_empty "default_model"),
+  ]
+  match usable_first daemon candidates with
+  | Some (provider, model) ->
+    Ok { provider = provider; model = model; thinking = ""; extra_prompt = "" }
+  | None ->
+    if Ffi.is_fake daemon then
+      let model = if String.trim session.model == "" then "fake" else String.trim session.model
+      Ok ({ provider = "fake"; model = model; thinking = ""; extra_prompt = "" })
+    else
+      Err
+        "no native model is available for widget repair: select a native model for this chat or configure the default chat model in Settings"
+
+/// Priority: a usable `doctor` role (by name, case-insensitive) wins; any
+/// other case falls through to `fallback_model`.
+resolve_model :
+  Ffi.Daemon -> Ffi.SessionData ->{Db.Db, Db.SecretBox, Roles.RoleStore} Result String RepairModel
+let resolve_model daemon session =
+  let roles =
+    match Roles.RoleStore.list () with
+    | Ok roles -> roles
+    | Err _ -> []
+  match doctor_role roles with
+  | Some role ->
+    if usable_pair daemon (role.provider, role.model) then
+      Ok {
+        provider = String.trim role.provider
+        model = String.trim role.model
+        thinking = role.thinking
+        extra_prompt = role.prompt
+      }
+    else
+      fallback_model daemon session
+  | None -> fallback_model daemon session
+
+doctor_system_prompt : String -> String
+let doctor_system_prompt = AgentContext.append_section doctor_prompt
+
+repair_message : String -> String -> String ->{Crypto.Crypto, Host.Clock} Ffi.MessageData
+let repair_message session_id author content = {
+  id = Ffi.new_id "msg"
+  session_id = session_id
+  parent_id = ""
+  author = author
+  model = ""
+  thinking = ""
+  content = content
+  tool_calls = []
+  attachments = []
+  context = None
+  parts = []
+  created_at = Ffi.now_rfc3339 ()
+  ttft_ms = 0
+  duration_ms = 0
+  output_tokens = 0
+  status = "done"
+}
+
+original_text : String -> WidgetRepairRequest -> String
+let original_text error_text body =
+  "The widget below failed in the browser. Fix ONLY the broken HTML/CSS/JS and return only the fixed code.\n\nBrowser error:\n\{error_text}\n\nWidget code:\n\{body.original}"
+
+/// The doctor transcript: a single user message on the first attempt (or
+/// whenever no previous repair exists); afterwards the original failure,
+/// the previous repair as the assistant turn, and the new browser error as
+/// the closing user turn.
+build_messages : String -> WidgetRepairRequest ->{Crypto.Crypto, Host.Clock} List Ffi.MessageData
+let build_messages session_id body =
+  let attempt = Option.with_default 1 body.attempt
+  let previous = Option.with_default "" body.previous
+  if attempt > 1 && String.trim previous != "" then
+    let first_error =
+      if String.trim body.original_error != "" then body.original_error else body.browser_error
+    let attempt_text =
+      match body.attempt_limit with
+      | Some limit -> " (attempt \{attempt} of \{limit})"
+      | None -> " (attempt \{attempt})"
+    [
+      repair_message session_id "user" (original_text first_error body),
+      repair_message session_id "assistant" previous,
+      repair_message
+        session_id
+        "user"
+        ("The repaired widget still fails in the browser\{attempt_text}. Browser error:\n\{body.browser_error}\n\nThe previous repaired code is in the message above. Fix it and return only the fixed code."),
+    ]
+  else
+    let error_text =
+      if String.trim body.browser_error != "" then body.browser_error else body.original_error
+    [repair_message session_id "user" (original_text error_text body)]
+
+/// Strips one outer markdown fence (```widget / ```html / ```) when the
+/// model wrapped its answer anyway; raw code passes through untouched.
+strip_code_fences : String -> String
+let strip_code_fences text =
+  let lines = String.split "\n" (String.trim text)
+  let without_open =
+    match lines with
+    | [first, ...rest] -> if String.starts_with "```" (String.trim first) then rest else lines
+    | [] -> []
+  let without_close =
+    match List.reverse without_open with
+    | [last, ...rest] -> if String.trim last == "```" then List.reverse rest else without_open
+    | [] -> []
+  String.trim (String.join "\n" without_close)
+
+/// Applies one first-occurrence replacement to every text part, reporting
+/// whether any part changed. Non-text parts ride along untouched.
+patch_text_parts : String -> String -> List Ffi.MessagePart -> (Bool, List Ffi.MessagePart)
+let patch_text_parts original_code repaired_code parts =
+  let step acc part =
+    let (hit, kept) = acc
+    if part.part_type == "text" then
+      let (part_hit, new_text) =
+        MessageStore.replace_first_once original_code repaired_code part.text
+      (
+        hit || part_hit,
+        List.append kept [
+          { part_type = part.part_type; text = new_text; tool_calls = part.tool_calls },
+        ],
+      )
+    else
+      (hit, List.append kept [part])
+  List.fold_left step (false, []) parts
+
+run_repair :
+  Ffi.Daemon ->
+  Ffi.SessionData ->
+  WidgetRepairRequest ->{Db.Db, Db.SecretBox, Roles.RoleStore, Crypto.Crypto, Host.Clock}
+  Option Contract.HttpResponse
+let run_repair daemon session body =
+  match resolve_model daemon session with
+  | Err message -> Http.error_response 400 message
+  | Ok model ->
+    let step =
+      Ffi.llm_step_silent
+        daemon
+        session.id
+        model.provider
+        model.model
+        model.thinking
+        (doctor_system_prompt model.extra_prompt)
+        []
+        (build_messages session.id body)
+    if step.message != "" then
+      Http.error_response 400 step.message
+    else
+      Http.json_response
+        200
+        WidgetRepairBody.schema
+        ({
+          code = strip_code_fences step.content
+          provider = model.provider
+          model = model.model
+        })
+
+/// POST /api/sessions/:id/widget-repair.
+handle_repair :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Db.SecretBox, Roles.RoleStore, Crypto.Crypto, Host.Clock}
+  Option Contract.HttpResponse
+let handle_repair daemon request session_id =
+  match request.method with
+  | "POST" ->
+    match Http.decode_codec repair_request_json request.body with
+    | None -> Http.error_response 400 "invalid json"
+    | Some body ->
+      match SessionStore.get_session session_id with
+      | Err _ -> Http.error_response 404 "session not found"
+      | Ok session -> run_repair daemon session body
+  | _ -> Http.method_not_allowed
+
+/// Applies the patch body to one verified assistant message: the first
+/// occurrence in `content` and in each text part, saved back only when at
+/// least one of them actually changed.
+apply_patch : Ffi.MessageData -> WidgetPatchRequest ->{Db.Db} Option Contract.HttpResponse
+let apply_patch message body =
+  let (content_hit, new_content) =
+    MessageStore.replace_first_once body.original_code body.repaired_code message.content
+  let (parts_hit, new_parts) = patch_text_parts body.original_code body.repaired_code message.parts
+  if content_hit || parts_hit then
+    match MessageStore.save_message_content message.id new_content new_parts with
+    | Err problem -> Http.error_response 500 problem
+    | Ok _ -> Http.json_response 200 WidgetPatchBody.schema ({ updated = true })
+  else
+    Http.json_response 200 WidgetPatchBody.schema ({ updated = false })
+
+/// The loaded message must belong to the addressed session and be an
+/// assistant reply; anything else is not a patchable widget host.
+patch_loaded :
+  String -> Ffi.MessageData -> WidgetPatchRequest ->{Db.Db} Option Contract.HttpResponse
+let patch_loaded session_id message body =
+  if message.session_id != session_id then
+    Http.error_response 404 "message not found"
+  else if message.author != "assistant" then
+    Http.error_response 400 "message is not an assistant message"
+  else
+    apply_patch message body
+
+patch_message : String -> String -> WidgetPatchRequest ->{Db.Db} Option Contract.HttpResponse
+let patch_message session_id message_id body =
+  match MessageStore.get_message message_id with
+  | Err problem -> Http.error_response 500 problem
+  | Ok None -> Http.error_response 404 "message not found"
+  | Ok (Some message) -> patch_loaded session_id message body
+
+/// POST /api/sessions/:id/messages/:message_id/widget-patch.
+handle_patch :
+  Ffi.Daemon -> Contract.HttpRequest -> String -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_patch _daemon request session_id message_id =
+  match request.method with
+  | "POST" ->
+    match Http.decode_codec patch_request_json request.body with
+    | None -> Http.error_response 400 "invalid json"
+    | Some body -> patch_message session_id message_id body
+  | _ -> Http.method_not_allowed

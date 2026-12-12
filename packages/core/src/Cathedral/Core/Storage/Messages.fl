@@ -378,6 +378,42 @@ let session_compactions session_id =
     [Db.SqlText session_id]
   |> Result.map (List.map compaction_of _.rows)
 
+/// One message by id, or `None` when no such row exists.
+get_message : String ->{Db.Db} Result String (Option Ffi.MessageData)
+let get_message message_id =
+  Db.Db.query "\{message_columns} WHERE id = ?" [Db.SqlText message_id]
+  |> Result.map (List.head _.rows |> Option.map message_of)
+
+/// Replaces the first exact occurrence of `needle` in `subject` with
+/// `replacement`, reporting whether anything changed. An empty needle never
+/// matches, so a missing `original_code` cannot splice at position zero.
+replace_first_once : String -> String -> String -> (Bool, String)
+let replace_first_once needle replacement subject =
+  if needle == "" then
+    (false, subject)
+  else
+    match String.index_of needle subject with
+    | None -> (false, subject)
+    | Some index -> (
+      true,
+      String.slice 0 index subject
+        ++ replacement
+        ++ String.slice (index + String.length needle) (String.length subject) subject,
+    )
+
+/// Persists only the text of one message (`content` and `parts_json`); every
+/// other column — authorship, counters, lifecycle — stays untouched. This is
+/// the widget-patch write path: a repaired widget replaces its broken code
+/// in place without rewriting the whole row.
+save_message_content : String -> String -> List Ffi.MessagePart ->{Db.Db} Result String Unit
+let save_message_content message_id content parts =
+  Db.Db.exec "UPDATE messages SET content = ?, parts_json = ? WHERE id = ?" [
+    Db.SqlText content,
+    Db.SqlText (encode_parts parts),
+    Db.SqlText message_id,
+  ]
+  |> Result.map (fun _ -> ())
+
 insert_sql : String
 let insert_sql =
   "INSERT INTO messages(id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, context_json, parts_json, created_at, ttft_ms, duration_ms, output_tokens, status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"

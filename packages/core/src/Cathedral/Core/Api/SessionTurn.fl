@@ -1189,7 +1189,8 @@ let start daemon session info ref =
       (InstructionsRuntime.section_for_session daemon session.id)
   let layers : AgentContext.Layers = {
     role_prompt = configured_prompt
-    capability_instructions = Subagents.roles_section roles
+    capability_instructions =
+      AgentContext.join_layers [Subagents.roles_section roles, AgentContext.widget_instructions]
     project_context = project_context
     skill_catalog = AgentContext.skill_catalog_section (Skills.discover daemon)
     dynamic_context = ""

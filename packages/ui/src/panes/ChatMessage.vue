@@ -100,6 +100,18 @@ const checkpoints = computed(
 const streaming = computed(
   () => Boolean(workspace?.streamingBySession.value[props.message.session_id]?.active),
 );
+
+/**
+ * A widget's `cathedral.reply(...)` becomes a plain user turn in this
+ * session — but only while no turn is streaming (mid-turn sends would be
+ * queued/steered by the composer path, which a widget click must not do).
+ * Drafts and attachments are intentionally left alone: the low-level send
+ * carries only the widget's own text.
+ */
+function onWidgetReply(text: string) {
+  if (!text || !workspace || streaming.value) return;
+  void workspace.sendMessage(props.message.session_id, text);
+}
 /** This message's own pre_turn checkpoint (user turns); drives Rewind + edit checkbox. */
 const ownCheckpoint = computed(() => checkpointForMessage(checkpoints.value, props.message.id));
 const showRewind = computed(() => canRewind(ownCheckpoint.value, streaming.value) && props.message.author === 'user');
@@ -423,8 +435,22 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
         </button>
       </span>
     </div>
-    <TurnParts v-if="message.author === 'assistant' && parts.length" :parts="parts" :message="message" />
-    <TurnParts v-else-if="message.author === 'error' && errorParts.length" :parts="errorParts" :message="message" />
+    <TurnParts
+      v-if="message.author === 'assistant' && parts.length"
+      :parts="parts"
+      :message="message"
+      :session-id="message.session_id"
+      :message-id="message.id"
+      :on-widget-reply="onWidgetReply"
+    />
+    <TurnParts
+      v-else-if="message.author === 'error' && errorParts.length"
+      :parts="errorParts"
+      :message="message"
+      :session-id="message.session_id"
+      :message-id="message.id"
+      :on-widget-reply="onWidgetReply"
+    />
     <AgentChangesBar v-if="message.author === 'assistant' && parts.length" :parts="parts" />
     <div v-if="attachments.length" class="msg-attachments" aria-label="Изображения">
       <button

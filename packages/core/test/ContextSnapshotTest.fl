@@ -355,6 +355,9 @@ suite "Cathedral.Core.Context branch and snapshot" {
     expect (String.starts_with AgentContext.base_prompt prompt) |> to.equal true
     expect (index_of "GLOBAL" prompt < index_of "<available_skills>" prompt)
     |> to.equal true
+    expect (String.contains "Interactive widgets:" prompt) |> to.equal true
+    expect (index_of "Interactive widgets:" prompt < index_of "<available_skills>" prompt)
+    |> to.equal true
     expect (index_of "<available_skills>" prompt < index_of "Сводка предыдущей" prompt)
     |> to.equal true
     expect (index_of "Сводка предыдущей" prompt < index_of "DYNBODY" prompt)

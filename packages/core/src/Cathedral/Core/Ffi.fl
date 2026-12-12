@@ -655,6 +655,23 @@ llm_step_with_tools :
   LlmStepResult
 foreign effect llm_step_with_tools from "./acp_stream.go" "ffiLLMStepWithTools"
 
+/// One stateless native step with no WS broadcast, no checkpointing and no
+/// session-usage recording: the widget-repair doctor (and any other
+/// one-shot completion) runs through here so its deltas never reach the
+/// chat feed. Tools are offered only when the caller passes specs (the
+/// doctor passes `[]`); ACP providers are refused in Go.
+llm_step_silent :
+  Daemon ->
+  String ->
+  String ->
+  String ->
+  String ->
+  String ->
+  List Contract.PluginToolDef ->
+  List MessageData ->{}
+  LlmStepResult
+foreign effect llm_step_silent from "./ffi_agent.go" "ffiLLMStepSilent"
+
 /// Publishes a streaming checkpoint as the live draft snapshot of its
 /// turn, ahead of (and independently of) the DB row `Storage.Messages`
 /// just wrote.

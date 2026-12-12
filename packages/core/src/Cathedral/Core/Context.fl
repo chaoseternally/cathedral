@@ -625,11 +625,13 @@ let prompt_view input view chain =
 
 /// The prompt the inspector displays: the one the provider actually
 /// receives, in spec layer order. The stored/assembled base (already
-/// leading with the Cathedral base prompt) gains the skill catalog
-/// (layer 5, names and descriptions only — skipped for an assembled
-/// prompt, which carries its own), the explicitly attached skill bodies,
-/// and finally the dynamic layer: the compaction summary (unless an
-/// assembled prompt folded it in) and the context-builder blocks.
+/// leading with the Cathedral base prompt) gains the widget capability
+/// layer and the skill catalog (layer 5, names and descriptions only —
+/// both skipped for an assembled prompt, which carries its own), the
+/// explicitly attached skill bodies, and finally the dynamic layer: the
+/// compaction summary (unless an assembled prompt folded it in) and the
+/// context-builder blocks. Token accounting stays on the stored base plus
+/// the catalog, exactly as before.
 snapshot_prompt : SnapshotInput -> PromptView -> CompactionView -> String
 let snapshot_prompt input parts view =
   let assembled_present = Option.is_some input.assembled
@@ -637,7 +639,9 @@ let snapshot_prompt input parts view =
     if assembled_present then
       parts.base
     else
-      AgentContext.append_section parts.base input.skill_catalog
+      AgentContext.append_section
+        (AgentContext.append_section parts.base AgentContext.widget_instructions)
+        input.skill_catalog
   let dynamic_summary = if assembled_present then "" else summary_system_section view.summary
   "\{prompt_with_skills with_catalog input.skills}\{dynamic_summary}\{render_extra_blocks input.extra_blocks}"
 

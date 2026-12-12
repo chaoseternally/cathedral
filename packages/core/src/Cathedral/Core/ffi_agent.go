@@ -799,3 +799,60 @@ func ffiLLMStep(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal, providerVal
 	)
 	return stepResultValue(step)
 }
+
+// ffiLLMStepSilent is one stateless native provider step for callers that
+// must not touch the chat feed: the widget-repair doctor. Unlike llmStep it
+// never broadcasts deltas, never checkpoints a draft and never records
+// session usage — the callbacks are no-ops and only the finished step
+// returns. Tools are included only when the caller passes specs (the
+// doctor passes none); ACP providers are refused because they own the
+// session's child process.
+func ffiLLMStepSilent(_ *flickrt.Fiber, daemonVal, sessionVal, providerVal, modelVal, thinkingVal, systemVal, toolsVal, historyVal flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemonVal)
+	sessionID := flickrt.AsString(sessionVal)
+	provider := flickrt.AsString(providerVal)
+	model := flickrt.AsString(modelVal)
+	thinking := flickrt.AsString(thinkingVal)
+	systemPrompt := flickrt.AsString(systemVal)
+	history := []messageRecord{}
+	for _, item := range valuesFromList(historyVal) {
+		history = append(history, messageFromValue(item))
+	}
+	startedAt := time.Now()
+	var out llmStepData
+	if isACPProvider(provider) && !d.fakeLLM && provider != "fake" {
+		out.ErrorMessage = "silent step requires a native provider, not ACP"
+		out.DurationMs = time.Since(startedAt).Milliseconds()
+		return stepResultValue(out)
+	}
+	noopText := func(string) {}
+	noopUsage := func(providerUsage) {}
+	ctx := context.Background()
+	var err error
+	if d.fakeLLM || provider == "fake" || provider == "" {
+		out.Thinking, out.Content, err = d.streamFake(ctx, model, thinking, history, noopText, noopText)
+	} else {
+		baseURL, bearer, credErr := d.openAICompatCredentials(provider)
+		if credErr != nil {
+			out.ErrorMessage = credErr.Error()
+			out.DurationMs = time.Since(startedAt).Milliseconds()
+			return stepResultValue(out)
+		}
+		msgs := d.buildOpenAIMessages(withCathedralBasePrompt(systemPrompt), history)
+		specs := toolSpecsFromValue(toolsVal)
+		withTools := len(specs) > 0
+		var toolPayload []map[string]any
+		if withTools {
+			toolPayload = openAIToolsFromSpecs(ctx, specs)
+		}
+		out.Thinking, out.Content, _, err = d.streamOpenAICompatStepWith(
+			ctx, sessionID, provider, baseURL, bearer, model, thinking, msgs, toolPayload, withTools,
+			noopUsage, noopText, noopText, noopText,
+		)
+	}
+	if err != nil {
+		out.ErrorMessage = err.Error()
+	}
+	out.DurationMs = time.Since(startedAt).Milliseconds()
+	return stepResultValue(out)
+}

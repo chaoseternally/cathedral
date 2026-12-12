@@ -33,6 +33,7 @@ import Cathedral.Core.Api.SessionContext as SessionContextApi
 import Cathedral.Core.Api.SessionFork as SessionForkApi
 import Cathedral.Core.Api.SessionQueue as SessionQueueApi
 import Cathedral.Core.Api.SessionTurn as TurnApi
+import Cathedral.Core.Api.SessionWidgetRepair as SessionWidgetRepairApi
 import Cathedral.Core.Api.Sessions as SessionsApi
 import Cathedral.Core.Api.SessionWorktree as SessionWorktreeApi
 import Cathedral.Core.Api.Settings as SettingsApi
@@ -80,6 +81,10 @@ let handle_http daemon request =
   | ["", "api", "sessions", session_id, "btw"] -> SessionBtwApi.handle daemon request session_id
   | ["", "api", "sessions", session_id, "btw", "cancel"] ->
     SessionBtwApi.handle_cancel daemon request session_id
+  | ["", "api", "sessions", session_id, "widget-repair"] ->
+    SessionWidgetRepairApi.handle_repair daemon request session_id
+  | ["", "api", "sessions", session_id, "messages", message_id, "widget-patch"] ->
+    SessionWidgetRepairApi.handle_patch daemon request session_id message_id
   | ["", "api", "sessions", session_id, "queue"] ->
     SessionQueueApi.handle_collection daemon request session_id
   | ["", "api", "sessions", session_id, "queue", item_id] ->

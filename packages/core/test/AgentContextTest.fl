@@ -74,6 +74,35 @@ suite "Cathedral.Core.AgentContext layer assembly" {
   }
 }
 
+suite "Cathedral.Core.AgentContext widget instructions" {
+  test "widget_instructions documents the fenced widget block and its rules" {
+    let text = AgentContext.widget_instructions
+    expect (String.starts_with "Interactive widgets:" text) |> to.equal true
+    expect (String.contains "```widget Optional title" text) |> to.equal true
+    expect (String.contains "Use sparingly" text) |> to.equal true
+    expect (String.contains "sandboxed offline iframe" text) |> to.equal true
+    expect (String.contains "no external scripts, CDNs, or fetch calls" text) |> to.equal true
+    expect (String.contains "--bg" text) |> to.equal true
+    expect (String.contains "--danger" text) |> to.equal true
+    expect (String.contains "cathedral.reply(data, label)" text) |> to.equal true
+    expect (String.contains "only works inside a user click handler" text) |> to.equal true
+  }
+
+  test "widget instructions ride the capability layer of an assembled prompt" {
+    let layers : AgentContext.Layers = {
+      role_prompt = "ROLE"
+      capability_instructions =
+        AgentContext.join_layers ["CAPABILITY", AgentContext.widget_instructions]
+      project_context = ""
+      skill_catalog = ""
+      dynamic_context = ""
+    }
+    let assembled = AgentContext.assemble layers
+    expect (String.contains "CAPABILITY\n\nInteractive widgets:" assembled) |> to.equal true
+    expect (String.contains AgentContext.widget_instructions assembled) |> to.equal true
+  }
+}
+
 suite "Cathedral.Core.AgentContext skill catalog and use_skill" {
   test "the catalog carries names and descriptions, never SKILL.md bodies" {
     let catalog =

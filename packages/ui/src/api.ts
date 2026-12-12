@@ -179,6 +179,36 @@ export const api = {
     jsonFetch<{ messages: MessageNode[]; active_turn?: MessageNode | null }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/messages${all ? '?all=1' : ''}`,
     ),
+  /**
+   * Asks the daemon's native model to repair a broken interactive widget.
+   * `previous` is the last candidate that still failed its probe; `error`
+   * is that candidate's runtime error (`original_error` on the first try).
+   */
+  widgetRepair: (
+    sessionId: string,
+    payload: {
+      original: string;
+      original_error: string;
+      previous?: string;
+      error: string;
+      attempt: number;
+      limit: number;
+    },
+  ) =>
+    jsonFetch<{ code: string; provider: string; model: string }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/widget-repair`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  /** Persists a verified widget repair into the assistant message it came from. */
+  widgetPatch: (
+    sessionId: string,
+    messageId: string,
+    payload: { original_code: string; repaired_code: string },
+  ) =>
+    jsonFetch<{ updated: boolean }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/widget-patch`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
   sendMessage: (
     sessionId: string,
     content: string,

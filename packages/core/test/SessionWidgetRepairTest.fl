@@ -1,0 +1,71 @@
+module SessionWidgetRepairTest
+
+import Cathedral.Core.Api.SessionWidgetRepair as WidgetRepair
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Messages as MessageStore
+import Test exposing (expect, to)
+
+text_part : String -> Ffi.MessagePart
+let text_part text = { part_type = "text"; text = text; tool_calls = [] }
+
+suite "Cathedral.Core.Api.SessionWidgetRepair fence stripping" {
+  test "strips a widget/title fence pair" {
+    expect (WidgetRepair.strip_code_fences "```widget My chart\n<div>x</div>\n```")
+      |> to.equal "<div>x</div>"
+  }
+
+  test "strips html and bare fences" {
+    expect (WidgetRepair.strip_code_fences "```html\n<p>a</p>\n```\n") |> to.equal "<p>a</p>"
+    expect (WidgetRepair.strip_code_fences "```\n<p>b</p>\n```") |> to.equal "<p>b</p>"
+  }
+
+  test "raw code passes through trimmed, an unclosed fence loses only its opener" {
+    expect (WidgetRepair.strip_code_fences "  <p>raw</p>  ") |> to.equal "<p>raw</p>"
+    expect (WidgetRepair.strip_code_fences "```widget\n<p>open</p>") |> to.equal "<p>open</p>"
+    expect (WidgetRepair.strip_code_fences "") |> to.equal ""
+  }
+}
+
+suite "Cathedral.Core.Api.SessionWidgetRepair text patching" {
+  test "replaces the first occurrence in every text part and reports the hit" {
+    let parts = [
+      text_part "before BROKEN after BROKEN",
+      { part_type = "thinking"; text = "BROKEN stays"; tool_calls = [] },
+      text_part "second BROKEN part",
+    ]
+    let (hit, patched) = WidgetRepair.patch_text_parts "BROKEN" "FIXED" parts
+    expect hit |> to.equal true
+    expect (List.map .text patched)
+    |> to.equal ["before FIXED after BROKEN", "BROKEN stays", "second FIXED part"]
+    expect (List.map .part_type patched) |> to.equal ["text", "thinking", "text"]
+  }
+
+  test "no occurrence (or an empty needle) is not a hit" {
+    let parts = [text_part "clean"]
+    expect (WidgetRepair.patch_text_parts "BROKEN" "FIXED" parts)
+    |> to.equal (false, [text_part "clean"])
+    expect (WidgetRepair.patch_text_parts "" "FIXED" parts)
+    |> to.equal (false, [text_part "clean"])
+  }
+}
+
+suite "Cathedral.Core.Storage.Messages replace_first_once" {
+  test "splices only the first occurrence" {
+    expect (MessageStore.replace_first_once "aa" "b" "aaaa") |> to.equal (true, "baa")
+    expect (MessageStore.replace_first_once "x" "y" "nothing here")
+    |> to.equal (false, "nothing here")
+    expect (MessageStore.replace_first_once "" "y" "untouched") |> to.equal (false, "untouched")
+  }
+}
+
+suite "Cathedral.Core.Api.SessionWidgetRepair doctor prompt" {
+  test "the doctor prompt forbids fences, externals and fetch" {
+    let prompt = WidgetRepair.doctor_prompt
+    expect (String.starts_with "You are Cathedral Widget Doctor." prompt) |> to.equal true
+    expect (String.contains "without markdown code fences or explanations" prompt)
+    |> to.equal true
+    expect (String.contains "remove any external scripts, CDNs, stylesheets, or fetch calls" prompt)
+    |> to.equal true
+    expect (String.contains "cathedral.reply(data, label)" prompt) |> to.equal true
+  }
+}
