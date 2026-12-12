@@ -1,0 +1,171 @@
+/// The in-process handler behind the `cathedral-core-tools` built-in
+/// plugin: the workspace file, search, shell and web tools (`read`,
+/// `write`, `edit`, `glob`, `grep`, `shell`, `web_fetch`) on the `tools`
+/// wrap port at the built-in priority 0. Registered in
+/// `Cathedral.Core.BuiltinPlugins`; discovery and runtime dispatch reach
+/// it through the same pipeline as an external `stdio-jsonrpc` plugin, and
+/// disabling the plugin removes all seven tools together (an external
+/// plugin with `priority > 0` on `tool:<name>` still overrides one tool
+/// while the other six keep coming from here).
+///
+/// Execution note: the turn paths (`AgentRun`, `Api.Tools`) route
+/// `cathedral-core-tools` definitions to `BuiltinTools.execute` instead of
+/// `PluginTools.execute`, so the rich streaming/bwrap/approval behaviour
+/// (live shell output, the bwrap sandbox, the log/broadcast wrapper and
+/// the `HttpClient`-backed `web_fetch`) is byte-for-byte the old built-in
+/// path. The `tools/call` handler below implements the same tools over
+/// the plugin RPC contract (the five pure workspace tools via
+/// `BuiltinTools`, `shell` via the Go `Ffi.execute_tool` primitive) for
+/// direct plugin-protocol callers; `web_fetch` needs the `HttpClient`
+/// service, which the RPC handler effect set does not carry, so it is
+/// only reachable through the turn-path dispatch above.
+module Cathedral.Core.CoreToolsPlugin exposing (
+  rpc_handler,
+  tools_list_json,
+)
+
+import Host
+import FileSystem
+import Path
+import Cathedral.Core.BuiltinTools as BuiltinTools
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.Storage.Db as Db
+
+/// The seven tool definitions advertised by `tools/list`, byte-identical
+/// to the specs that used to live in `PluginTools.builtin_specs`: the
+/// plugin pipeline validates each effect against the declared
+/// capabilities (`fs_read`, `fs_write`, `shell`, `net`) and assigns this
+/// plugin's id.
+tools_list_json : String
+let tools_list_json =
+  "[{\"name\":\"read\",\"description\":\"Read a text file from the current project workspace with 1-based line numbers. Supports line ranges via offset and limit.\",\"effect\":\"fs_read\",\"parameters_json\":\"{\\\"properties\\\":{\\\"limit\\\":{\\\"description\\\":\\\"Maximum number of lines to return (default 400, max 2000).\\\",\\\"type\\\":\\\"integer\\\"},\\\"offset\\\":{\\\"description\\\":\\\"1-based starting line number (default 1).\\\",\\\"type\\\":\\\"integer\\\"},\\\"path\\\":{\\\"description\\\":\\\"Relative path to the file inside the workspace.\\\",\\\"type\\\":\\\"string\\\"}},\\\"required\\\":[\\\"path\\\"],\\\"type\\\":\\\"object\\\"}\"},{\"name\":\"write\",\"description\":\"Create or overwrite a file in the current project workspace.\",\"effect\":\"fs_write\",\"parameters_json\":\"{\\\"properties\\\":{\\\"content\\\":{\\\"description\\\":\\\"Full file contents.\\\",\\\"type\\\":\\\"string\\\"},\\\"path\\\":{\\\"description\\\":\\\"Relative path to write.\\\",\\\"type\\\":\\\"string\\\"}},\\\"required\\\":[\\\"path\\\",\\\"content\\\"],\\\"type\\\":\\\"object\\\"}\"},{\"name\":\"edit\",\"description\":\"Replace an exact text snippet in a workspace file. Fails if `old` matches more than once unless `replace_all` is true.\",\"effect\":\"fs_write\",\"parameters_json\":\"{\\\"properties\\\":{\\\"new\\\":{\\\"description\\\":\\\"Replacement text.\\\",\\\"type\\\":\\\"string\\\"},\\\"old\\\":{\\\"description\\\":\\\"Exact existing text to replace.\\\",\\\"type\\\":\\\"string\\\"},\\\"path\\\":{\\\"description\\\":\\\"Relative path to the file.\\\",\\\"type\\\":\\\"string\\\"},\\\"replace_all\\\":{\\\"description\\\":\\\"Replace every occurrence instead of requiring a unique match (default false).\\\",\\\"type\\\":\\\"boolean\\\"}},\\\"required\\\":[\\\"path\\\",\\\"old\\\",\\\"new\\\"],\\\"type\\\":\\\"object\\\"}\"},{\"name\":\"glob\",\"description\":\"Find workspace files matching a glob pattern (e.g. '**/*.fl' or 'packages/ui/**/*').\",\"effect\":\"fs_read\",\"parameters_json\":\"{\\\"properties\\\":{\\\"pattern\\\":{\\\"description\\\":\\\"Glob pattern relative to workspace root.\\\",\\\"type\\\":\\\"string\\\"}},\\\"required\\\":[\\\"pattern\\\"],\\\"type\\\":\\\"object\\\"}\"},{\"name\":\"grep\",\"description\":\"Search workspace text files for a literal substring or regular expression. Optional glob/path filters narrow the search; binary files are skipped and text files of any size are scanned.\",\"effect\":\"fs_read\",\"parameters_json\":\"{\\\"properties\\\":{\\\"glob\\\":{\\\"description\\\":\\\"Only search files matching this workspace-relative glob (default '**/*', e.g. 'packages/ui/**/*.ts').\\\",\\\"type\\\":\\\"string\\\"},\\\"ignore_case\\\":{\\\"description\\\":\\\"Case-insensitive matching (default false).\\\",\\\"type\\\":\\\"boolean\\\"},\\\"max_results\\\":{\\\"description\\\":\\\"Maximum number of matching lines to return (default 200, max 2000).\\\",\\\"type\\\":\\\"integer\\\"},\\\"path\\\":{\\\"description\\\":\\\"Restrict the search to this file or directory (workspace-relative).\\\",\\\"type\\\":\\\"string\\\"},\\\"query\\\":{\\\"description\\\":\\\"Substring (or regex, when regex=true) to search for.\\\",\\\"type\\\":\\\"string\\\"},\\\"regex\\\":{\\\"description\\\":\\\"Treat query as a Go regular expression (default false).\\\",\\\"type\\\":\\\"boolean\\\"}},\\\"required\\\":[\\\"query\\\"],\\\"type\\\":\\\"object\\\"}\"},{\"name\":\"shell\",\"description\":\"Run a shell command in the workspace (guarded by policy/approval and bwrap sandbox). Output streams live and the command is killed after the timeout.\",\"effect\":\"shell\",\"parameters_json\":\"{\\\"properties\\\":{\\\"command\\\":{\\\"description\\\":\\\"Bash command to execute.\\\",\\\"type\\\":\\\"string\\\"},\\\"timeout\\\":{\\\"description\\\":\\\"Seconds before the command is killed (default 300; pass 0 to disable).\\\",\\\"type\\\":\\\"integer\\\"}},\\\"required\\\":[\\\"command\\\"],\\\"type\\\":\\\"object\\\"}\"},{\"name\":\"web_fetch\",\"description\":\"Fetch text content from an HTTP/HTTPS URL (guarded by net policy).\",\"effect\":\"net\",\"parameters_json\":\"{\\\"properties\\\":{\\\"url\\\":{\\\"description\\\":\\\"URL to fetch.\\\",\\\"type\\\":\\\"string\\\"}},\\\"required\\\":[\\\"url\\\"],\\\"type\\\":\\\"object\\\"}\"}]"
+
+/// One `tools/call` result in the envelope `PluginTools.parse_call_result`
+/// decodes: an `ok` flag, the output text and a message for failures.
+call_result_json : Bool -> String -> String
+let call_result_json ok text =
+  let flag = if ok then "true" else "false"
+  JsonObject.object_of_pairs [
+    ("ok", flag),
+    ("output", JsonObject.quote text),
+    ("message", JsonObject.quote (if ok then "" else text)),
+  ]
+
+/// The arguments of one `tools/call` as name/value pairs. The caller sends
+/// a JSON object in `arguments_json`; string values decode to their text
+/// and every other JSON value keeps its raw fragment (`123`, `true`), so
+/// the numeric/boolean arguments survive to the tool implementations.
+call_args : String -> List (String, String)
+let call_args params =
+  let fields = JsonObject.fields params
+  let arguments_json = Option.with_default "{}" (JsonObject.string_field "arguments_json" fields)
+  let arg_fields = JsonObject.fields arguments_json
+  List.map
+    (fun (key, raw) ->
+      match JsonObject.string_field key arg_fields with
+      | Some value -> (key, value)
+      | None -> (key, raw)
+    )
+    arg_fields
+
+first_non_empty : List String -> String
+let first_non_empty values =
+  List.find (fun value -> String.trim value != "") values |> Option.with_default ""
+
+call_field : String -> String -> String
+let call_field key params =
+  Option.with_default "" (JsonObject.string_field key (JsonObject.fields params))
+
+/// Runs `shell` through the Go primitive (streaming output, bwrap
+/// sandbox, timeout, log/broadcast wrapper), exactly as
+/// `BuiltinTools.execute` delegates it.
+call_shell :
+  Ffi.Daemon ->
+  String ->
+  List (String, String) ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String
+let call_shell daemon params args =
+  let flat = shell_flat args
+  let raw =
+    Ffi.execute_tool
+      daemon
+      (call_field "session_id" params)
+      (call_field "call_id" params)
+      "shell"
+      flat
+      "shell"
+      (BuiltinTools.arg_of "command" args)
+  if raw.ok then
+    call_result_json true raw.output
+  else
+    call_result_json false (first_non_empty [raw.message, raw.output])
+
+/// The flat `[name, value, ...]` argument list `Ffi.execute_tool` takes.
+shell_flat : List (String, String) -> List String
+let shell_flat = List.flat_map (fun (key, value) -> [key, value]) _
+
+/// Runs one workspace tool against the session workspace with the shared
+/// `BuiltinTools` normalization, so the plugin tool answers exactly like
+/// the old built-in did.
+call_workspace_tool :
+  Ffi.Daemon ->
+  String ->
+  String ->
+  List (String, String) ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Result String String
+let call_workspace_tool daemon session_id tool args =
+  match BuiltinTools.normalize_tool_args tool args with
+  | Err message -> Ok (call_result_json false message)
+  | Ok norm ->
+    let ws = BuiltinTools.workspace_for_session daemon session_id
+    let result =
+      match tool with
+      | "read" -> BuiltinTools.read_tool ws norm
+      | "write" -> BuiltinTools.write_tool ws norm
+      | "edit" -> BuiltinTools.edit_tool ws norm
+      | "glob" -> BuiltinTools.glob_tool ws norm
+      | "grep" -> BuiltinTools.grep_tool ws norm
+      | _ -> Err "unknown tool: \{tool}"
+    match result with
+    | Ok output -> Ok (call_result_json true output)
+    | Err message -> Ok (call_result_json false message)
+
+/// One `tools/call` exchange for this plugin's tools.
+call_tool :
+  Ffi.Daemon ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Result String String
+let call_tool daemon params =
+  let wanted =
+    first_non_empty [
+      call_field "tool" params,
+      call_field "name" params,
+    ]
+  let args = call_args params
+  match wanted with
+  | "shell" -> Ok (call_shell daemon params args)
+  | "web_fetch" ->
+    Ok
+      (call_result_json
+        false
+        "web_fetch runs through the core-tools turn dispatch (BuiltinTools), not the plugin RPC handler")
+  | "read" -> call_workspace_tool daemon (call_field "session_id" params) wanted args
+  | "write" -> call_workspace_tool daemon (call_field "session_id" params) wanted args
+  | "edit" -> call_workspace_tool daemon (call_field "session_id" params) wanted args
+  | "glob" -> call_workspace_tool daemon (call_field "session_id" params) wanted args
+  | "grep" -> call_workspace_tool daemon (call_field "session_id" params) wanted args
+  | _ -> Ok (call_result_json false "unknown tool: \{wanted}")
+
+/// The in-process RPC handler for `BuiltinTransport "cathedral-core-tools"`.
+rpc_handler :
+  Ffi.Daemon ->
+  String ->
+  String ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Result String String
+let rpc_handler daemon _project_id method params =
+  match method with
+  | "tools/list" -> Ok tools_list_json
+  | "tools/call" -> call_tool daemon params
+  | other -> Err "unknown method for cathedral-core-tools: \{other}"

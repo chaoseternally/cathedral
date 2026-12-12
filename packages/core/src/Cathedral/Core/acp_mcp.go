@@ -467,6 +467,17 @@ func (s *acpMcpServer) listTools(sess *acpMcpSession) []mcpToolSchema {
 		}
 		tools = filtered
 	}
+	// The seven file/shell/web tools belong to the `cathedral-core-tools`
+	// built-in plugin: a disabled plugin offers none of them over MCP.
+	if s.daemon != nil && !s.daemon.coreToolsPluginEnabled() {
+		filtered := make([]mcpToolSchema, 0, len(tools))
+		for _, tool := range tools {
+			if !isCoreTool(tool.Name) {
+				filtered = append(filtered, tool)
+			}
+		}
+		tools = filtered
+	}
 
 	// Discover enabled project plugin tools from the daemon's plugin pool.
 	if s.daemon != nil && s.daemon.plugins != nil && sess != nil && sess.projectID != "" {
@@ -1196,6 +1207,9 @@ func normalizeToolArgs(tool string, raw map[string]string) (map[string]string, e
 // wsRoot. Returns handled=false for any other tool name so the caller keeps
 // its existing dispatch (shell, subagent_*).
 func (d *cathedralDaemon) runBuiltinToolGo(ctx context.Context, wsRoot, name string, args map[string]string) (out string, err error, handled bool) {
+	if isCoreTool(name) && !d.coreToolsPluginEnabled() {
+		return "", fmt.Errorf("unknown tool: %s (cathedral-core-tools is disabled)", name), true
+	}
 	// web_fetch was never arg-normalized (matching BuiltinTools.run_tool).
 	if name != "web_fetch" {
 		normArgs, normErr := normalizeToolArgs(name, args)

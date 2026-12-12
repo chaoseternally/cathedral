@@ -2,7 +2,9 @@ module BuiltinPluginsTest
 
 import FileSystem
 import Path
+import Cathedral.Contract as Contract
 import Cathedral.Core.BuiltinPlugins as BuiltinPlugins
+import Cathedral.Core.CoreToolsPlugin as CoreToolsPlugin
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Plugins as Plugins
 import Cathedral.Core.PluginPorts as PluginPorts
@@ -41,9 +43,9 @@ let rpc_request key method = {
 }
 
 suite "Cathedral.Core.BuiltinPlugins" {
-  test "cathedral-prompts and cathedral-skills are registered as enabled-by-default builtins" {
+  test "cathedral-prompts, cathedral-skills and cathedral-core-tools are registered as enabled-by-default builtins" {
     expect (List.map .id BuiltinPlugins.builtin_plugins)
-    |> to.equal ["cathedral-prompts", "cathedral-skills"]
+    |> to.equal ["cathedral-prompts", "cathedral-skills", "cathedral-core-tools"]
     let prompts = BuiltinPlugins.lookup_def "cathedral-prompts"
     expect (prompts |> Option.map .name |> Option.with_default "") |> to.equal "Prompts"
     expect (prompts |> Option.map .version |> Option.with_default "") |> to.equal "1.0.0"
@@ -108,6 +110,127 @@ suite "Cathedral.Core.BuiltinPlugins" {
       |> Plugins.resolve_records
     expect (PluginPorts.resolve_wrap_chain "tools" disabled_records) |> to.equal []
     expect (PluginPorts.resolve_wrap_chain "context_builder" disabled_records) |> to.equal []
+  }
+
+  test "cathedral-core-tools is discovered as a builtin enabled by default" {
+    let def = BuiltinPlugins.core_tools_def
+    expect def.name |> to.equal "Core Tools"
+    expect def.version |> to.equal "1.0.0"
+    expect def.description
+    |> to.equal
+      "Built-in workspace file, search, shell, and web tools (read, write, edit, glob, grep, shell, web_fetch)"
+    expect def.has_core |> to.equal true
+    expect def.capabilities |> to.equal ["fs_read", "fs_write", "shell", "net"]
+    expect (List.map ("\{_1.port}:\{_1.mode}:\{_1.priority}") def.ports)
+    |> to.equal ["tools:wrap:0"]
+    let record = Plugins.builtin_records_with [] "" [def] |> List.head
+    expect (record |> Option.map .info.source |> Option.with_default "")
+    |> to.equal "builtin"
+    expect (record |> Option.map .info.default_enabled |> Option.with_default false)
+    |> to.equal true
+    expect (record |> Option.map .info.enabled |> Option.with_default false) |> to.equal true
+    let disabled =
+      Plugins.builtin_records_with [{ plugin_id = "cathedral-core-tools"; enabled = false }] "" [
+        def,
+      ]
+      |> List.head
+    expect (disabled |> Option.map .info.enabled |> Option.with_default true) |> to.equal false
+    expect (disabled |> Option.map .info.default_enabled |> Option.with_default false)
+    |> to.equal true
+  }
+
+  test "the core-tools tools/list parses as the seven plugin tools" {
+    let records =
+      Plugins.builtin_records_with [] "" [BuiltinPlugins.core_tools_def]
+      |> Plugins.resolve_records
+    let record = List.head records
+    let scan_errors =
+      record
+      |> Option.map
+        (fun item -> (PluginTools.parse_defs item CoreToolsPlugin.tools_list_json).errors)
+      |> Option.with_default [("missing", "no record")]
+    expect scan_errors |> to.equal []
+    let defs =
+      record
+      |> Option.map (fun item -> (PluginTools.parse_defs item CoreToolsPlugin.tools_list_json).defs)
+      |> Option.with_default []
+    expect (List.map .name defs)
+    |> to.equal ["read", "write", "edit", "glob", "grep", "shell", "web_fetch"]
+    expect (List.map .effect defs)
+    |> to.equal [
+      Contract.FsRead,
+      Contract.FsWrite,
+      Contract.FsWrite,
+      Contract.FsRead,
+      Contract.FsRead,
+      Contract.Shell,
+      Contract.Net,
+    ]
+    expect (List.map .plugin_id defs)
+    |> to.equal (List.repeat 7 "cathedral-core-tools")
+  }
+
+  test "core-tools wraps the tools port only while enabled" {
+    let enabled_records =
+      Plugins.builtin_records_with [] "" [BuiltinPlugins.core_tools_def]
+      |> Plugins.resolve_records
+    expect (List.map .info.id (PluginPorts.resolve_wrap_chain "tools" enabled_records))
+    |> to.equal ["cathedral-core-tools"]
+    let disabled_records =
+      Plugins.builtin_records_with [{ plugin_id = "cathedral-core-tools"; enabled = false }] "" [
+        BuiltinPlugins.core_tools_def,
+      ]
+      |> Plugins.resolve_records
+    expect (PluginPorts.resolve_wrap_chain "tools" disabled_records) |> to.equal []
+  }
+
+  test "an external plugin with priority above zero overrides read" {
+    let external : Plugins.PluginRecord = {
+      info = {
+        id = "my-reader"
+        name = "my-reader"
+        version = "1"
+        description = ""
+        api_version = 1
+        source = "project"
+        enabled = true
+        default_enabled = false
+        requires = []
+        dependents = []
+        capabilities = ["fs_read", "core_override"]
+        entry_url = None
+        style_urls = []
+        theme_urls = []
+        shell_override = false
+        prompts_dir = None
+        error_text = None
+        has_core = true
+        core_status = "stopped"
+        core_ports = [
+          { port = "tools"; mode = "override"; priority = 5; tool_name = Some "read" },
+        ]
+      }
+      root = "my-reader"
+      core =
+        Some {
+          transport = Plugins.StdioJsonRpc { command = ["my-reader"] }
+          timeout_ms = 15000
+          ports = [
+            { port = "tools"; mode = "override"; priority = 5; tool_name = Some "read" },
+          ]
+        }
+    }
+    let records =
+      List.append (Plugins.builtin_records_with [] "" [BuiltinPlugins.core_tools_def]) [external]
+      |> Plugins.resolve_records
+    let winner = PluginPorts.resolve_override "tool:read" records
+    expect (winner |> Option.map .info.id |> Option.with_default "")
+    |> to.equal "my-reader"
+    expect (winner |> Option.map .info.source |> Option.with_default "")
+    |> to.equal "project"
+    // The built-in wrap stays in place for the other six tools.
+    expect (List.map .info.id (PluginPorts.resolve_wrap_chain "tools" records))
+    |> to.equal ["cathedral-core-tools"]
   }
 
   test "an external plugin with priority above zero overrides use_skill" {
