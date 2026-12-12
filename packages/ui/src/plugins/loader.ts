@@ -42,12 +42,14 @@ function errorText(error: unknown): string {
 
 /**
  * Registry of in-process built-in UI plugin modules, keyed by plugin id.
- * The dynamic import keeps the module namespace's `activate`/`deactivate`
- * exports as the `PluginModule` PluginLoader drives. Tests may instead
+ * Enabled built-ins with an entry here activate through the exact same
+ * `host.createApi` path as external ESM plugins; disabling the plugin
+ * deactivates the module and removes its contributions. Tests may instead
  * pass their own registry via `PluginLoaderOptions`.
  */
 export const builtinUiModules: Record<string, () => Promise<PluginModule>> = {
   'cathedral-prompts': () => import('./builtins/promptsPlugin'),
+  'cathedral-skills': () => import('./builtins/skillsPlugin'),
 };
 
 export interface PluginLoaderOptions {

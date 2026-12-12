@@ -73,3 +73,14 @@ export function invalidateSkills(projectId?: string): void {
   if (projectId === undefined) skillsCache.clear();
   else skillsCache.delete(projectId);
 }
+
+/**
+ * Seeds the per-project skills cache from a listing the caller already
+ * fetched (the `cathedral-skills` UI plugin fetches through
+ * `ui.callBackend`). An empty list is cached too: that is exactly what a
+ * disabled plugin reports, and it keeps the palette skill-free until the
+ * plugin is enabled and re-primes the cache.
+ */
+export function primeSkills(projectId: string, skills: SkillMeta[]): void {
+  skillsCache.set(projectId || '', { skills, at: Date.now() });
+}

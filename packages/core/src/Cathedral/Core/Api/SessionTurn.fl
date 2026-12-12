@@ -519,10 +519,20 @@ let finish_slash env assistant_id user history content =
       else
         Ffi.broadcast_token env.daemon env.session.id assistant_id text env.model
     AgentRun.Completed (slash_acc text)
+  // A `/tool` name is known when it is a built-in tool or a currently
+  // resolved plugin tool (for example `cathedral-skills`' `use_skill`,
+  // which has no built-in effect entry and disappears with its plugin).
+  let plugin_tool =
+    PluginTools.find
+      env.daemon
+      (PluginRuntime.session_project env.daemon env.session.id)
+      parsed.tool
+    |> Option.filter (_.plugin_id != "")
+  let known_tool = Option.is_some (Policy.tool_effect parsed.tool) || Option.is_some plugin_tool
   let outcome =
-    match Policy.tool_effect parsed.tool with
-    | None -> reply "Ошибка инструмента: unsupported /tool \{parsed.tool}"
-    | Some _ ->
+    if not known_tool then
+      reply "Ошибка инструмента: unsupported /tool \{parsed.tool}"
+    else
       let log = AgentRun.run_one input "" parsed.tool "" parsed.args
       if Ffi.turn_cancelled env.daemon env.session.id then
         AgentRun.Cancelled (slash_acc "")
@@ -1179,9 +1189,10 @@ let start daemon session info ref =
   // be stripped by the hook): the configured global system prompt occupies
   // the role-prompt slot of a main session, the subagent-roles listing is
   // the capability layer, then the project context (workspace path, then
-  // AGENTS.md / CLAUDE.md), then the skill catalog (names and descriptions
-  // only — full SKILL.md bodies load through `use_skill`). The dynamic
-  // layer (compaction summary, plugin blocks) joins in `run_turn`.
+  // AGENTS.md / CLAUDE.md). The skill catalog is not hardcoded here: the
+  // `cathedral-skills` plugin injects it on the `context_builder` wrap in
+  // `run_turn`, so disabling the plugin removes it. The dynamic layer
+  // (compaction summary, plugin blocks) joins in `run_turn`.
   let workspace = HookRuntime.session_workspace daemon session.id
   let project_context =
     AgentContext.append_section
@@ -1192,7 +1203,7 @@ let start daemon session info ref =
     capability_instructions =
       AgentContext.join_layers [Subagents.roles_section roles, AgentContext.widget_instructions]
     project_context = project_context
-    skill_catalog = AgentContext.skill_catalog_section (Skills.discover daemon)
+    skill_catalog = ""
     dynamic_context = ""
   }
   let system_prompt = AgentContext.layers_text layers

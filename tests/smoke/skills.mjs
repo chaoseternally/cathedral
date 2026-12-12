@@ -169,7 +169,7 @@ function userMessage(payload) {
 
 /** Discovery, sources and precedence, plus the detail route and its guards. */
 async function verifyDiscovery(j) {
-  const listed = await j('/api/skills');
+  const listed = await j('/api/plugins/cathedral-skills/api/skills');
   if (listed.status !== 200) fail('skill listing failed', listed);
   const byName = Object.fromEntries((listed.body.skills || []).map((skill) => [skill.name, skill]));
   for (const name of ['go-backend', 'agents-only', 'project-only', 'plan']) {
@@ -186,16 +186,16 @@ async function verifyDiscovery(j) {
   if (JSON.stringify(listed.body).includes('"path"')) fail('skill listing still exposes the old `path` field', listed.body);
   if (JSON.stringify(listed.body).includes(LONG_BODY)) fail('the listing must not inline skill bodies', listed.body);
 
-  const detail = await j('/api/skills/go-backend');
+  const detail = await j('/api/plugins/cathedral-skills/api/skills/go-backend');
   if (detail.status !== 200) fail('skill detail failed', detail);
   if (detail.body.content !== LONG_BODY) fail('skill detail body is not the whole SKILL.md', detail.body.content?.length);
   if (detail.body.source !== 'global' || !detail.body.description.includes('Go service')) {
     fail('skill detail lost its metadata', detail.body);
   }
 
-  const missing = await j('/api/skills/nope');
+  const missing = await j('/api/plugins/cathedral-skills/api/skills/nope');
   if (missing.status !== 404) fail('a missing skill must be 404', missing);
-  const traversal = await j('/api/skills/' + encodeURIComponent('../secrets'));
+  const traversal = await j('/api/plugins/cathedral-skills/api/skills/' + encodeURIComponent('../secrets'));
   if (traversal.status !== 400) fail('a traversal skill name must be 400', traversal);
 }
 
@@ -347,7 +347,7 @@ try {
   }
   const after = (await j('/api/sessions/' + sessionId + '/messages')).body.messages.length;
   if (after !== before) fail('a refused turn still persisted a message', { before, after });
-  const stillListed = (await j('/api/skills')).body.skills.map((skill) => skill.name);
+  const stillListed = (await j('/api/plugins/cathedral-skills/api/skills')).body.skills.map((skill) => skill.name);
   if (stillListed.includes('agents-only')) fail('a deleted skill is still discovered', stillListed);
 
   const invalid = await post('/api/sessions/' + sessionId + '/messages', {

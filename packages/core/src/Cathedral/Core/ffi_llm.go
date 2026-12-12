@@ -398,6 +398,21 @@ func builtInOpenAITools() []map[string]any {
 	}
 }
 
+// withoutUseSkillTool drops the `use_skill` definition from a built-in
+// tool payload; used when the `cathedral-skills` plugin is disabled, on the
+// legacy paths that still take the static built-in list.
+func withoutUseSkillTool(tools []map[string]any) []map[string]any {
+	filtered := make([]map[string]any, 0, len(tools))
+	for _, tool := range tools {
+		fn, _ := tool["function"].(map[string]any)
+		name, _ := fn["name"].(string)
+		if name != "use_skill" {
+			filtered = append(filtered, tool)
+		}
+	}
+	return filtered
+}
+
 func builtInOpenAIToolsFor(ctx context.Context) []map[string]any {
 	tools := builtInOpenAITools()
 	if subagentRuntimeOf(ctx) == nil {
@@ -455,6 +470,9 @@ func (d *cathedralDaemon) streamOpenAICompatStep(
 	toolPayload := []map[string]any(nil)
 	if includeTools {
 		toolPayload = builtInOpenAIToolsFor(ctx)
+		if !d.skillsPluginEnabled() {
+			toolPayload = withoutUseSkillTool(toolPayload)
+		}
 	}
 	return d.streamOpenAICompatStepWith(
 		ctx, sessionID, provider, baseURL, bearer, model, thinking, msgs, toolPayload, includeTools,

@@ -446,7 +446,11 @@ let rpc_params request path =
   }
 
 rpc_response :
-  Ffi.Daemon -> String -> PluginCore.PluginRecord -> String ->{Db.Db} Option Contract.HttpResponse
+  Ffi.Daemon ->
+  String ->
+  PluginCore.PluginRecord ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Option Contract.HttpResponse
 let rpc_response daemon project_id record params =
   match PluginRuntime.call daemon project_id record "http/handle" params with
   | Err message -> Http.error_response 502 message

@@ -105,15 +105,17 @@ suite "Cathedral.Core.BuiltinTools normalize" {
     |> to.equal (Err "missing required parameter \"pattern\" (expected: pattern)")
   }
 
-  test "use_skill takes a required name and reads like other fs tools" {
+  test "use_skill args still normalize for the cathedral-skills plugin tool" {
     expect (Tools.normalize_tool_args "use_skill" [("name", "plan")])
     |> to.equal (Ok [("name", "plan")])
     expect (Tools.normalize_tool_args "use_skill" [("skill", "plan")])
     |> to.equal (Ok [("name", "plan")])
     expect (Tools.normalize_tool_args "use_skill" [])
     |> to.equal (Err "missing required parameter \"name\" (expected: name)")
-    expect (Tools.is_flick_tool "use_skill") |> to.equal true
-    expect (Policy.tool_effect "use_skill") |> to.equal (Some Contract.FsRead)
+    // The tool itself is owned by the cathedral-skills plugin now: it is
+    // not a Flick built-in and has no built-in policy effect entry.
+    expect (Tools.is_flick_tool "use_skill") |> to.equal false
+    expect (Policy.tool_effect "use_skill") |> to.equal None
     expect (Policy.tool_detail "use_skill" [("name", "plan")]) |> to.equal "plan"
   }
 

@@ -48,7 +48,8 @@ let log_problem plugin_id name message = provide Log.console {
 /// The single `tools/call` transport seam. Production provides a layer that
 /// closes over the validated record; tests substitute a deterministic one.
 service ToolPort =
-  invoke : String ->{} Result String String
+  invoke :
+    String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path} Result String String
 
 /// Accepts either a bare array of definitions or `{ "tools": [ ... ] }`.
 decode_items : String -> List Unknown
@@ -151,7 +152,11 @@ let parse_defs record raw =
     ({ defs = []; errors = [] })
     (decode_items raw)
 
-tools_of : Ffi.Daemon -> String -> Plugins.PluginRecord ->{Db.Db} List Contract.PluginToolDef
+tools_of :
+  Ffi.Daemon ->
+  String ->
+  Plugins.PluginRecord ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  List Contract.PluginToolDef
 let tools_of daemon project_id record =
   match PluginRuntime.call_cached daemon project_id record "tools/list" "{}" with
   | Err message ->
@@ -172,7 +177,7 @@ let has_tools_binding record =
 defs_by_plugin :
   Ffi.Daemon ->
   String ->
-  List Plugins.PluginRecord ->{Db.Db}
+  List Plugins.PluginRecord ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   List (String, List Contract.PluginToolDef)
 let defs_by_plugin daemon project_id records =
   records
@@ -192,6 +197,10 @@ let def_named name defs = List.find (_.name == name) defs
 /// copy for the LLM step, while tool resolution reads this literal. The
 /// `parameters_json` bytes match what Go's `json.Marshal` produced for the
 /// same schema (sorted keys, compact), so resolution output is unchanged.
+/// `use_skill` is not here anymore: it is contributed by the
+/// `cathedral-skills` built-in plugin on the `tools` wrap port, so it
+/// appears in resolution only while that plugin is enabled (and an external
+/// plugin with `priority > 0` can override it).
 builtin_specs : List Contract.PluginToolDef
 let builtin_specs = [
   {
@@ -254,15 +263,6 @@ let builtin_specs = [
     effect = Contract.Net
     parameters_json =
       "{\"properties\":{\"url\":{\"description\":\"URL to fetch.\",\"type\":\"string\"}},\"required\":[\"url\"],\"type\":\"object\"}"
-  },
-  {
-    plugin_id = ""
-    name = "use_skill"
-    description =
-      "Load the full SKILL.md instructions of one available skill by name. The prompt carries only the skill catalog (names and descriptions); call this to read a skill's complete instructions on demand."
-    effect = Contract.FsRead
-    parameters_json =
-      "{\"properties\":{\"name\":{\"description\":\"Name of the skill from the available skills catalog.\",\"type\":\"string\"}},\"required\":[\"name\"],\"type\":\"object\"}"
   },
   {
     plugin_id = ""
@@ -343,7 +343,11 @@ let add_unique acc def =
   else
     ({ names = List.append acc.names [def.name]; defs = List.append acc.defs [def] })
 
-resolve : Ffi.Daemon -> String -> List Plugins.PluginRecord ->{Db.Db} List Contract.PluginToolDef
+resolve :
+  Ffi.Daemon ->
+  String ->
+  List Plugins.PluginRecord ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  List Contract.PluginToolDef
 let resolve daemon project_id records =
   let table = defs_by_plugin daemon project_id records
   let builtins = List.map builtin_def builtin_specs
@@ -444,7 +448,9 @@ type alias ToolRequest = {
   detail : String
 }
 
-invoke_and_parse : String ->{ToolPort} Result String ExecResult
+invoke_and_parse :
+  String ->{ToolPort, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Result String ExecResult
 let invoke_and_parse params =
   match ToolPort.invoke params with
   | Err message -> Err message
@@ -455,7 +461,7 @@ call_checked :
   String ->
   Plugins.PluginRecord ->
   ToolRequest ->
-  List Plugins.PluginRecord ->{Db.Db}
+  List Plugins.PluginRecord ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String ExecResult
 let call_checked daemon project_id record request records =
   let current = List.find (_.name == request.def.name) (resolve daemon project_id records)

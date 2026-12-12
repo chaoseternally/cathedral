@@ -1,5 +1,9 @@
-/// /api/skills: discovery and one skill's content. Roots, parsing and name
-/// validation are Cathedral.Core.Skills; this module only shapes the route.
+/// Skills HTTP endpoints, now served by the `cathedral-skills` built-in
+/// plugin (see Cathedral.Core.SkillsPlugin) under
+/// `/api/plugins/cathedral-skills/api/skills[/<name>]` instead of the removed
+/// legacy `/api/skills` routes: discovery and one skill's content. Roots,
+/// parsing and name validation are Cathedral.Core.Skills; this module only
+/// shapes the route.
 module Cathedral.Core.Api.Skills exposing (handle_by_name, handle_collection)
 
 import FileSystem

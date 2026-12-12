@@ -67,6 +67,13 @@ foreign effect gzip_b64_decode from "./ffi_db.go" "ffiGzipB64Decode"
 create_daemon : Store -> String -> String -> Bool ->{} Daemon
 foreign effect create_daemon from "./ffi_daemon.go" "ffiCreateDaemon"
 
+/// Wraps a raw daemon handle string. Production values come from
+/// `create_daemon`; pure tests use this to exercise dispatch paths that
+/// never dereference the handle (for example a missing-handler lookup or a
+/// `tools/list` answer that ignores the daemon).
+daemon_handle : String -> Daemon
+let daemon_handle raw = raw
+
 /// Graceful shutdown: cancel every active turn and wait briefly (~2s) for
 /// their final checkpoint flush before the store is closed.
 cancel_all_turns : Daemon ->{} Unit

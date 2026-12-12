@@ -1107,6 +1107,23 @@ func skillCatalogSection(skills []discoveredSkill) string {
 		strings.Join(lines, "\n") + "\n</available_skills>"
 }
 
+// skillsPluginEnabled reports whether the `cathedral-skills` built-in
+// plugin is effectively enabled (explicit plugin_states row wins, built-in
+// default is enabled). The Go-side skill surfaces — the subagent prompt
+// catalog, the ACP/MCP `use_skill` tool and the legacy built-in tool list —
+// honor it so disabling the plugin removes skills there too; the native
+// Flick loop gets the same answer from plugin discovery.
+func (d *cathedralDaemon) skillsPluginEnabled() bool {
+	if d == nil || d.store == nil {
+		return true
+	}
+	enabled, err := d.store.builtinPluginEnabled("cathedral-skills")
+	if err != nil {
+		return true
+	}
+	return enabled
+}
+
 // loadSkillContent returns the complete SKILL.md of one discovered skill
 // for the `use_skill` tool (ACP/MCP path; the native loop loads it in
 // Flick). The name must be a single segment naming a discovered skill.
@@ -1698,12 +1715,17 @@ func (d *cathedralDaemon) runSubagentTask(ctx context.Context, cancel context.Ca
 	ws := d.workspaceForSession(task.SessionID)
 	// Spec layer order: base prompt, the role's own prompt, the configured
 	// global prompt, project context, then the skill catalog (names and
-	// descriptions only; bodies load through `use_skill`).
+	// descriptions only; bodies load through `use_skill`). The catalog
+	// layer is present only while the `cathedral-skills` plugin is enabled.
+	skillCatalog := ""
+	if d.skillsPluginEnabled() {
+		skillCatalog = skillCatalogSection(discoverSkills(ws))
+	}
 	sysPrompt := joinPromptLayers(
 		role.Prompt,
 		firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"]),
 		d.projectInstructionsSection(ws),
-		skillCatalogSection(discoverSkills(ws)),
+		skillCatalog,
 	)
 	_, reply, _, streamErr := d.streamProvider(
 		ctx, task.ID, "", role.Provider, role.Model, role.Thinking, sysPrompt,

@@ -32,11 +32,12 @@ import Cathedral.Core.Storage.Sessions as SessionStore
 type alias ExecResult = { ok : Bool; output : String; message : String; duration_ms : Int }
 
 /// The tools executed here instead of through the Go dispatcher.
-/// `use_skill` is one of them: it loads a skill's full `SKILL.md` on
-/// demand (see `use_skill_tool`), the catalog in the prompt carries only
-/// names and descriptions.
+/// `use_skill` is not one of them anymore: it is a `cathedral-skills`
+/// plugin tool (`Cathedral.Core.SkillsPlugin` calls `use_skill_tool` below
+/// to load a skill's full `SKILL.md` on demand; the catalog in the prompt
+/// carries only names and descriptions).
 flick_tools : List String
-let flick_tools = ["read", "write", "edit", "glob", "grep", "web_fetch", "use_skill"]
+let flick_tools = ["read", "write", "edit", "glob", "grep", "web_fetch"]
 
 /// Whether `tool` is one of the Flick-executed tools.
 is_flick_tool : String -> Bool

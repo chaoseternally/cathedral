@@ -456,6 +456,17 @@ func (s *acpMcpServer) listTools(sess *acpMcpSession) []mcpToolSchema {
 	if !acpMcpBuiltinsDisabled() {
 		tools = append(tools, acpMcpBuiltinSchemas()...)
 	}
+	// `use_skill` belongs to the `cathedral-skills` built-in plugin: a
+	// disabled plugin offers no skill tool over MCP either.
+	if s.daemon != nil && !s.daemon.skillsPluginEnabled() {
+		filtered := tools[:0]
+		for _, tool := range tools {
+			if tool.Name != "use_skill" {
+				filtered = append(filtered, tool)
+			}
+		}
+		tools = filtered
+	}
 
 	// Discover enabled project plugin tools from the daemon's plugin pool.
 	if s.daemon != nil && s.daemon.plugins != nil && sess != nil && sess.projectID != "" {
@@ -1199,6 +1210,9 @@ func (d *cathedralDaemon) runBuiltinToolGo(ctx context.Context, wsRoot, name str
 
 	switch name {
 	case "use_skill":
+		if !d.skillsPluginEnabled() {
+			return "", fmt.Errorf("unknown tool: use_skill (cathedral-skills is disabled)"), true
+		}
 		out, err = loadSkillContent(wsRoot, args["name"])
 		return out, err, true
 

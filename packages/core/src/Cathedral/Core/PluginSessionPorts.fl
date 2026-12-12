@@ -55,7 +55,10 @@ service ContextBuilder =
   build : ContextBuildRequest ->{} Result String ContextBuildResult
 
 service ContextAdapterCall =
-  build : String -> ContextBuildRequest ->{} Result String ContextBuildResult
+  build :
+    String ->
+    ContextBuildRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+    Result String ContextBuildResult
 
 type alias ContextAdapter = { plugin_id : String }
 
@@ -104,7 +107,7 @@ let merge_result previous next = {
 apply_one :
   ContextBuildRequest ->
   ContextAdapter ->
-  Result String ContextBuildResult ->{ContextAdapterCall}
+  Result String ContextBuildResult ->{ContextAdapterCall, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String ContextBuildResult
 let apply_one request adapter current =
   match current with
@@ -116,7 +119,7 @@ let apply_one request adapter current =
 apply_wraps :
   ContextBuildRequest ->
   List ContextAdapter ->
-  Result String ContextBuildResult ->{ContextAdapterCall}
+  Result String ContextBuildResult ->{ContextAdapterCall, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String ContextBuildResult
 let rec apply_wraps request wraps current =
   match List.head wraps with
@@ -128,7 +131,7 @@ let rec apply_wraps request wraps current =
 apply_context :
   Option ContextAdapter ->
   List ContextAdapter ->
-  ContextBuildRequest ->{ContextBuilder, ContextAdapterCall}
+  ContextBuildRequest ->{ContextBuilder, ContextAdapterCall, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String ContextBuildResult
 let apply_context override wraps request =
   let base =
@@ -198,7 +201,7 @@ plugin_context_build :
   Ffi.Daemon ->
   String ->
   Plugins.PluginRecord ->
-  ContextBuildRequest ->{}
+  ContextBuildRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String ContextBuildResult
 let plugin_context_build daemon project record request =
   PluginRuntime.call
@@ -229,7 +232,11 @@ let build_context daemon request =
   let wraps =
     PluginPorts.resolve_wrap_chain "context_builder" records
     |> List.map (fun record -> ({ plugin_id = record.info.id }))
-  let call : { build : String -> ContextBuildRequest ->{} Result String ContextBuildResult } = {
+  let call : {
+    build : String ->
+      ContextBuildRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+      Result String ContextBuildResult
+  } = {
     build = fun id current ->
       match List.find (_.info.id == id) records with
       | Some record -> plugin_context_build daemon project record current
@@ -316,7 +323,7 @@ run_plugin_compaction :
   Ffi.Daemon ->
   String ->
   Plugins.PluginRecord ->
-  CompactRequest ->{Db.Db, Crypto.Crypto}
+  CompactRequest ->{Host.Environment, Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Async}
   Result String CompactResult
 let run_plugin_compaction daemon project record request =
   match
@@ -404,9 +411,13 @@ type alias AgentLoopResult = {
 } deriving Schema
 
 service AgentLoopRunner =
-  run : AgentLoopRequest ->{} Result String AgentLoopResult
+  run :
+    AgentLoopRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+    Result String AgentLoopResult
 
-run_agent_loop_with : AgentLoopRequest ->{AgentLoopRunner} Result String AgentLoopResult
+run_agent_loop_with :
+  AgentLoopRequest ->{AgentLoopRunner, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  Result String AgentLoopResult
 let run_agent_loop_with request = AgentLoopRunner.run request
 
 type alias AgentLoopAdapter = { plugin_id : String }
@@ -431,7 +442,10 @@ let run_agent_loop daemon request =
     | None -> Err "agent_loop plugin not found"
     | Some record ->
       let project = PluginRuntime.session_project daemon request.session_id
-      let runner : { run : AgentLoopRequest ->{} Result String AgentLoopResult } = {
+      let runner : {
+        run : AgentLoopRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+          Result String AgentLoopResult
+      } = {
         run = fun current ->
           PluginRuntime.call
             daemon

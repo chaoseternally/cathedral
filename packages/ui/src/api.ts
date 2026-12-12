@@ -508,8 +508,19 @@ export const api = {
   listHookLogs: (limit = 50) =>
     jsonFetch<{ logs: HookExecutionLog[] }>(`/api/hooks/logs?limit=${limit}`),
 
-  listSkills: () => jsonFetch<{ skills: SkillMeta[] }>('/api/skills'),
-  skill: (name: string) => jsonFetch<SkillDetail>(`/api/skills/${encodeURIComponent(name)}`),
+  // Skills live behind the `cathedral-skills` built-in plugin; a disabled
+  // plugin answers 404 and the list degrades to no skills (the composer
+  // palette and settings then simply offer none).
+  listSkills: async (): Promise<{ skills: SkillMeta[] }> => {
+    try {
+      return await jsonFetch<{ skills: SkillMeta[] }>('/api/plugins/cathedral-skills/api/skills');
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('404')) return { skills: [] };
+      throw error;
+    }
+  },
+  skill: (name: string) =>
+    jsonFetch<SkillDetail>(`/api/plugins/cathedral-skills/api/skills/${encodeURIComponent(name)}`),
 
   listPlugins: (projectId = '') =>
     jsonFetch<PluginListResponse>(
