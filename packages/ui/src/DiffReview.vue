@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import { api } from './api';
+import PluginSlot from './plugins/PluginSlot.vue';
 import { CatButton, CatIcon, CatSelect, CatTextarea } from './ui';
 import type { CatSelectOption } from './ui';
 import {
@@ -59,6 +60,15 @@ const staleIds = ref<Record<string, boolean>>({});
 let raf = 0;
 let observer: ResizeObserver | null = null;
 let tokenCache = new Map<string, Token[]>();
+
+/** Context handed to `cathedral-git:diff-toolbar` sub-slot items. */
+const diffToolbarContext = computed(() => ({
+  projectId: props.projectId,
+  variant: props.variant,
+  truncated: props.truncated,
+  loading: props.loading,
+  fileCount: props.files.length,
+}));
 
 const layout = computed(() => buildDiffLayout(props.files, collapsedFiles.value));
 const visibleSections = computed(() =>
@@ -268,6 +278,7 @@ onBeforeUnmount(() => {
           Развернуть все
         </CatButton>
         <span v-if="truncated" class="file-meta warn">diff усечён</span>
+        <PluginSlot name="cathedral-git:diff-toolbar" :context="diffToolbarContext" />
       </span>
     </div>
 

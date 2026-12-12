@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { api } from '../api';
 import { useWorkspace } from '../context';
+import { useBuiltinEnabled } from '../plugins/context';
 import { errorMessage } from '../lib/errors';
 import type { WorktreeActionResult, WorktreeStatus } from '../types';
 import {
@@ -20,7 +21,9 @@ const props = defineProps<{ sessionId: string }>();
 const workspace = useWorkspace();
 
 const session = computed(() => workspace.sessions.value.find((s) => s.id === props.sessionId) ?? null);
-const enabled = computed(() => isWorktreeSession(session.value));
+/** Worktree controls belong to `cathedral-worktree` (which requires `cathedral-git`). */
+const worktreePluginEnabled = useBuiltinEnabled('cathedral-worktree');
+const enabled = computed(() => worktreePluginEnabled.value && isWorktreeSession(session.value));
 const branch = computed(() => session.value?.worktree_branch || '');
 
 const status = ref<WorktreeStatus | null>(null);

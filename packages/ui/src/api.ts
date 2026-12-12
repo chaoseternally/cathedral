@@ -121,27 +121,27 @@ export const api = {
       }),
     }),
   enableWorktree: (sessionId: string, baseBranch = '') =>
-    jsonFetch<Session>(`/api/sessions/${encodeURIComponent(sessionId)}/worktree`, {
+    jsonFetch<Session>(`/api/plugins/cathedral-worktree/api/sessions/${encodeURIComponent(sessionId)}/worktree`, {
       method: 'POST',
       body: JSON.stringify(baseBranch ? { base_branch: baseBranch } : {}),
     }),
   worktreeStatus: (sessionId: string) =>
-    jsonFetch<WorktreeStatus>(`/api/sessions/${encodeURIComponent(sessionId)}/worktree/status`),
+    jsonFetch<WorktreeStatus>(`/api/plugins/cathedral-worktree/api/sessions/${encodeURIComponent(sessionId)}/worktree/status`),
   mergeWorktree: (
     sessionId: string,
     payload: { strategy: 'merge' | 'squash'; commit_message?: string; auto_commit: boolean },
   ) =>
-    jsonFetch<WorktreeActionResult>(`/api/sessions/${encodeURIComponent(sessionId)}/worktree/merge`, {
+    jsonFetch<WorktreeActionResult>(`/api/plugins/cathedral-worktree/api/sessions/${encodeURIComponent(sessionId)}/worktree/merge`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
   discardWorktree: (sessionId: string, force = false) =>
-    jsonFetch<WorktreeActionResult>(`/api/sessions/${encodeURIComponent(sessionId)}/worktree/discard`, {
+    jsonFetch<WorktreeActionResult>(`/api/plugins/cathedral-worktree/api/sessions/${encodeURIComponent(sessionId)}/worktree/discard`, {
       method: 'POST',
       body: JSON.stringify({ force }),
     }),
   projectBranches: (projectId: string) =>
-    jsonFetch<WorktreeBranches>(`/api/projects/${encodeURIComponent(projectId)}/git/branches`),
+    jsonFetch<WorktreeBranches>(`/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-git/api/git/branches`),
   updateSession: (
     id: string,
     patch: { title?: string; provider?: string; model?: string; thinking?: string },
@@ -590,10 +590,10 @@ export const api = {
       `/api/workspace/file${projectQuery(project, 'path=' + encodeURIComponent(path))}`,
     ),
   workspaceGit: (project = '') =>
-    jsonFetch<{ root: string; is_git: boolean; changes: GitChange[] }>(`/api/workspace/git${projectQuery(project)}`),
+    jsonFetch<{ root: string; is_git: boolean; changes: GitChange[] }>(`/api/plugins/cathedral-git/api/workspace/git${projectQuery(project)}`),
   workspaceDiff: (path = '', project = '') =>
     jsonFetch<{ path: string; diff: string }>(
-      `/api/workspace/diff${projectQuery(project, path ? 'path=' + encodeURIComponent(path) : '')}`,
+      `/api/plugins/cathedral-git/api/workspace/diff${projectQuery(project, path ? 'path=' + encodeURIComponent(path) : '')}`,
     ),
 
   projectFile: (projectId: string, path: string) =>
@@ -601,24 +601,24 @@ export const api = {
       `/api/projects/${encodeURIComponent(projectId)}/file?path=${encodeURIComponent(path)}`,
     ),
   projectGitStatus: (projectId: string) =>
-    jsonFetch<GitStatus>(`/api/projects/${encodeURIComponent(projectId)}/git/status`),
+    jsonFetch<GitStatus>(`/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-git/api/git/status`),
   projectGitDiff: (projectId: string, scope: string, path = '') => {
     const query = `scope=${encodeURIComponent(scope)}${path ? '&path=' + encodeURIComponent(path) : ''}`;
-    return jsonFetch<GitDiffResponse>(`/api/projects/${encodeURIComponent(projectId)}/git/diff?${query}`);
+    return jsonFetch<GitDiffResponse>(`/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-git/api/git/diff?${query}`);
   },
   projectStage: (projectId: string, path: string) =>
     jsonFetch<{ head: string; staged: GitStatus['staged']; unstaged: GitStatus['unstaged']; path: string; action: string }>(
-      `/api/projects/${encodeURIComponent(projectId)}/git/stage`,
+      `/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-git/api/git/stage`,
       { method: 'POST', body: JSON.stringify({ path }) },
     ),
   projectUnstage: (projectId: string, path: string) =>
     jsonFetch<{ head: string; staged: GitStatus['staged']; unstaged: GitStatus['unstaged']; path: string; action: string }>(
-      `/api/projects/${encodeURIComponent(projectId)}/git/unstage`,
+      `/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-git/api/git/unstage`,
       { method: 'POST', body: JSON.stringify({ path }) },
     ),
   projectCommit: (projectId: string, message: string) =>
     jsonFetch<{ commit: string; output: string }>(
-      `/api/projects/${encodeURIComponent(projectId)}/git/commit`,
+      `/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-git/api/git/commit`,
       { method: 'POST', body: JSON.stringify({ message }) },
     ),
 

@@ -88,6 +88,7 @@ let dispatch request =
             config.command
             core.timeout_ms
             request.record.info.capabilities
+            request.record.info.requires
         if request.use_cache then
           Ffi.plugin_rpc_call_cached
             request.daemon

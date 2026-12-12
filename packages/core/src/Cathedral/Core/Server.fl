@@ -32,7 +32,6 @@ import Cathedral.Core.Api.SessionQueue as SessionQueueApi
 import Cathedral.Core.Api.SessionTurn as TurnApi
 import Cathedral.Core.Api.SessionWidgetRepair as SessionWidgetRepairApi
 import Cathedral.Core.Api.Sessions as SessionsApi
-import Cathedral.Core.Api.SessionWorktree as SessionWorktreeApi
 import Cathedral.Core.Api.Settings as SettingsApi
 import Cathedral.Core.Api.Subagents as SubagentsApi
 import Cathedral.Core.Api.TerminalConfig as TerminalConfigApi
@@ -91,14 +90,6 @@ let handle_http daemon request =
   | ["", "api", "sessions", session_id, "rewind"] ->
     SessionCheckpointsApi.handle_rewind daemon request session_id
   | ["", "api", "sessions", session_id, "steer"] -> TurnApi.handle_steer daemon request session_id
-  | ["", "api", "sessions", session_id, "worktree"] ->
-    SessionWorktreeApi.handle_enable daemon request session_id
-  | ["", "api", "sessions", session_id, "worktree", "status"] ->
-    SessionWorktreeApi.handle_status daemon request session_id
-  | ["", "api", "sessions", session_id, "worktree", "merge"] ->
-    SessionWorktreeApi.handle_merge daemon request session_id
-  | ["", "api", "sessions", session_id, "worktree", "discard"] ->
-    SessionWorktreeApi.handle_discard daemon request session_id
   | ["", "api", "sessions", session_id, action] -> sessions_action daemon request session_id action
   | segments -> route_non_session daemon request segments
 
@@ -214,8 +205,6 @@ let route_api daemon request segments =
     ProjectsApi.handle_layout daemon request project_id
   | ["", "api", "projects", project_id, "file"] ->
     ProjectGitApi.handle_file daemon request project_id
-  | ["", "api", "projects", project_id, "git", action] ->
-    project_git_action daemon request project_id action
   | ["", "api", "projects", project_id, "terminals"] ->
     TerminalsApi.handle_project daemon request project_id
   | ["", "api", "terminals", terminal_id] -> TerminalsApi.handle_item daemon request terminal_id
@@ -236,9 +225,6 @@ let route_api daemon request segments =
   | ["", "api", "workspace", "files"] -> WorkspaceApi.handle_files daemon request
   | ["", "api", "workspace", "tree"] -> WorkspaceApi.handle_tree daemon request
   | ["", "api", "workspace", "file"] -> WorkspaceApi.handle_file daemon request
-  | ["", "api", "workspace", "git"] -> WorkspaceApi.handle_git daemon request
-  | ["", "api", "workspace", "git", "branches"] -> WorkspaceApi.handle_branches daemon request
-  | ["", "api", "workspace", "diff"] -> WorkspaceApi.handle_diff daemon request
   | _ -> provider_route daemon request segments
 
 provider_route :
@@ -256,20 +242,4 @@ let provider_route daemon request segments =
   | ["", "api", "providers", "acp-launch"] -> ProvidersApi.handle_acp_launch daemon request
   | ["", "api", "providers", provider_id, "secret"] ->
     ProvidersApi.handle_secret daemon request provider_id
-  | _ -> None
-
-project_git_action :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->
-  String ->
-  String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
-  Option Contract.HttpResponse
-let project_git_action daemon request project_id action =
-  match action with
-  | "status" -> ProjectGitApi.handle_status daemon request project_id
-  | "diff" -> ProjectGitApi.handle_diff daemon request project_id
-  | "commit" -> ProjectGitApi.handle_commit daemon request project_id
-  | "stage" -> ProjectGitApi.handle_index daemon request project_id ProjectGitApi.Stage
-  | "unstage" -> ProjectGitApi.handle_index daemon request project_id ProjectGitApi.Unstage
-  | "branches" -> ProjectGitApi.handle_branches daemon request project_id
   | _ -> None

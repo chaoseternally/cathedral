@@ -1,0 +1,129 @@
+/// The in-process handlers behind the `cathedral-git` built-in plugin:
+/// the git HTTP routes formerly served at `/api/projects/:id/git/*` (now
+/// `/api/projects/:id/plugins/cathedral-git/api/git/*`) and
+/// `/api/workspace/git*` (now `/api/plugins/cathedral-git/api/workspace/*`),
+/// plus the exported `git` service (`status` / `branches` / `diff`) that
+/// inter-plugin `service/call` targets — for `stdio-jsonrpc` callers the
+/// Go host runs the same service in-process (`ffi_plugin_service.go`).
+/// Registered in `Cathedral.Core.BuiltinPlugins`; disabling the plugin
+/// 404s every route here through the `/api/plugins/<id>` gate.
+module Cathedral.Core.GitPlugin exposing (http_handler, rpc_handler)
+
+import Crypto
+import Host
+import FileSystem
+import Path
+import Http.Client as HttpClient
+import Cathedral.Contract as Contract
+import Cathedral.Core.Api.ProjectGit as ProjectGitApi
+import Cathedral.Core.Api.Workspace as WorkspaceApi
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.Storage.Db as Db
+
+/// Git runs through the std `ChildProcess` service and hunk hashes through
+/// `Crypto`; the plugin handlers provide both locally so their declared
+/// rows stay the narrow `BuiltinPlugins` handler rows (the same Go/FL
+/// adapters the ambient layer installs either way).
+git_layers : Layer none none {Host.Process, Crypto.Crypto}
+let git_layers = Layer.merge Host.process Crypto.system
+
+project_id_of : String -> Contract.HttpRequest -> String
+let project_id_of project_id request =
+  if project_id != "" then
+    project_id
+  else
+    let by_id = Http.query_param "project_id" request
+    if by_id != "" then by_id else Http.query_param "project" request
+
+project_action :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->
+  String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let project_action daemon request project_id action =
+  match action with
+  | "status" -> ProjectGitApi.handle_status daemon request project_id
+  | "diff" -> ProjectGitApi.handle_diff daemon request project_id
+  | "commit" -> ProjectGitApi.handle_commit daemon request project_id
+  | "stage" -> ProjectGitApi.handle_index daemon request project_id ProjectGitApi.Stage
+  | "unstage" -> ProjectGitApi.handle_index daemon request project_id ProjectGitApi.Unstage
+  | "branches" -> ProjectGitApi.handle_branches daemon request project_id
+  | _ -> None
+
+/// The HTTP handler mounted at `/api/plugins/cathedral-git/api/...` (and
+/// the project-scoped mount). The subpath is what follows the plugin's
+/// `/api` mount: `git/<action>` for the project routes and
+/// `workspace/git`, `workspace/git/branches`, `workspace/diff` for the
+/// daemon-workspace routes. Any other subpath is `None` (a 404).
+http_handler :
+  Ffi.Daemon ->
+  String ->
+  Contract.HttpRequest ->
+  String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+  Option Contract.HttpResponse
+let http_handler daemon project_id request path = provide git_layers {
+  let segments = List.filter (!= "") (String.split "/" path)
+  let effective = project_id_of project_id request
+  match segments with
+  | ["git", action] -> project_action daemon request effective action
+  | ["workspace", "git"] -> WorkspaceApi.handle_git daemon request
+  | ["workspace", "git", "branches"] -> WorkspaceApi.handle_branches daemon request
+  | ["workspace", "diff"] -> WorkspaceApi.handle_diff daemon request
+  | _ -> None
+}
+
+/// Flattens the service-call params this plugin reads (`project_id`,
+/// `project`, `scope`, `path`) into a synthetic request's query pairs.
+service_pairs : String -> List String
+let service_pairs params =
+  let fields = JsonObject.fields params
+  let field key = Option.with_default "" (JsonObject.string_field key fields)
+  let wanted = [
+    ("project_id", field "project_id"),
+    ("project", field "project"),
+    ("scope", field "scope"),
+    ("path", field "path"),
+  ]
+  List.flat_map
+    (fun (key, value) -> if value == "" then [] else [key, value])
+    (List.filter (fun (_, value) -> value != "") wanted)
+
+service_request : String -> String -> Contract.HttpRequest
+let service_request method params = {
+  method = "GET"
+  path = "/git/\{method}"
+  host = ""
+  origin = ""
+  tls = false
+  query = ""
+  query_pairs = service_pairs params
+  body = "{}"
+}
+
+service_result : Option Contract.HttpResponse -> Result String String
+let service_result response =
+  match response with
+  | None -> Err "cathedral-git route not found"
+  | Some response -> if response.status >= 400 then Err response.body else Ok response.body
+
+/// The in-process RPC handler for `BuiltinTransport "cathedral-git"`: the
+/// exported `git` service methods, answered with the same JSON bodies the
+/// HTTP routes produce.
+rpc_handler :
+  Ffi.Daemon ->
+  String ->
+  String ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Result String String
+let rpc_handler daemon project_id method params = provide git_layers {
+  let request = service_request method params
+  let effective = project_id_of project_id request
+  match method with
+  | "status" -> service_result (ProjectGitApi.handle_status daemon request effective)
+  | "branches" -> service_result (ProjectGitApi.handle_branches daemon request effective)
+  | "diff" -> service_result (ProjectGitApi.handle_diff daemon request effective)
+  | other -> Err "unknown method for cathedral-git: \{other}"
+}

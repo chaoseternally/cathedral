@@ -51,6 +51,8 @@ suite "Cathedral.Core.BuiltinPlugins" {
       "cathedral-core-tools",
       "cathedral-btw",
       "cathedral-hooks",
+      "cathedral-git",
+      "cathedral-worktree",
     ]
     let prompts = BuiltinPlugins.lookup_def "cathedral-prompts"
     expect (prompts |> Option.map .name |> Option.with_default "") |> to.equal "Prompts"
@@ -106,6 +108,70 @@ suite "Cathedral.Core.BuiltinPlugins" {
     expect (disabled |> Option.map .info.enabled |> Option.with_default true) |> to.equal false
     expect (disabled |> Option.map .info.default_enabled |> Option.with_default false)
     |> to.equal true
+  }
+
+  test "cathedral-git and cathedral-worktree are registered with the dependency edge" {
+    let git = BuiltinPlugins.git_def
+    expect git.id |> to.equal "cathedral-git"
+    expect git.name |> to.equal "Git"
+    expect git.version |> to.equal "1.0.0"
+    expect git.description |> to.equal "Git status, diff, staging, branches, and commit"
+    expect git.capabilities |> to.equal ["fs_read", "fs_write"]
+    expect git.requires |> to.equal []
+    expect git.has_core |> to.equal true
+    expect git.ports |> to.equal []
+
+    let worktree = BuiltinPlugins.worktree_def
+    expect worktree.id |> to.equal "cathedral-worktree"
+    expect worktree.name |> to.equal "Git Worktrees"
+    expect worktree.version |> to.equal "1.0.0"
+    expect worktree.description |> to.equal "Per-session isolated git worktrees"
+    expect worktree.capabilities |> to.equal ["fs_read", "fs_write"]
+    expect worktree.requires |> to.equal ["cathedral-git"]
+    expect worktree.has_core |> to.equal true
+    expect worktree.ports |> to.equal []
+
+    let records =
+      Plugins.builtin_records_with [] "" [git, worktree] |> Plugins.resolve_records
+    let git_record = Plugins.record_of_id records "cathedral-git"
+    let worktree_record = Plugins.record_of_id records "cathedral-worktree"
+    expect (git_record |> Option.map .info.source |> Option.with_default "")
+    |> to.equal "builtin"
+    expect (git_record |> Option.map .info.default_enabled |> Option.with_default false)
+    |> to.equal true
+    expect (git_record |> Option.map .info.enabled |> Option.with_default false) |> to.equal true
+    expect (git_record |> Option.map .info.dependents |> Option.with_default [])
+    |> to.equal ["cathedral-worktree"]
+    expect (worktree_record |> Option.map .info.requires |> Option.with_default [])
+    |> to.equal ["cathedral-git"]
+    expect (worktree_record |> Option.map .info.enabled |> Option.with_default false)
+    |> to.equal true
+    expect (worktree_record |> Option.map .info.default_enabled |> Option.with_default false)
+    |> to.equal true
+    expect (Plugins.enabled_transitive_dependents records "cathedral-git")
+    |> to.equal ["cathedral-worktree"]
+    expect (Plugins.is_effectively_enabled records "cathedral-worktree") |> to.equal true
+  }
+
+  test "disabling cathedral-git cascades effective disable to cathedral-worktree" {
+    let disabled_records =
+      Plugins.builtin_records_with [{ plugin_id = "cathedral-git"; enabled = false }] "" [
+        BuiltinPlugins.git_def,
+        BuiltinPlugins.worktree_def,
+      ]
+      |> Plugins.resolve_records
+    let git_record = Plugins.record_of_id disabled_records "cathedral-git"
+    let worktree_record = Plugins.record_of_id disabled_records "cathedral-worktree"
+    expect (git_record |> Option.map .info.enabled |> Option.with_default true) |> to.equal false
+    expect (worktree_record |> Option.map .info.enabled |> Option.with_default true)
+    |> to.equal false
+    expect (Plugins.is_effectively_enabled disabled_records "cathedral-worktree")
+    |> to.equal false
+    expect (Plugins.unmet_dependencies disabled_records "cathedral-worktree")
+    |> to.equal ["cathedral-git"]
+    // A cascade disable has nothing left to cascade to once git is off.
+    expect (Plugins.enabled_transitive_dependents disabled_records "cathedral-git")
+    |> to.equal []
   }
 
   test "the skills tools/list parses as the use_skill plugin tool" {

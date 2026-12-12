@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { useWorkspace } from '../context';
+import { useBuiltinEnabled } from '../plugins/context';
 import { CatButton, CatIcon, CatTextarea } from '../ui';
 
 const workspace = useWorkspace();
+/** The whole Git surface belongs to `cathedral-git`; hiding it follows the plugin toggle. */
+const gitEnabled = useBuiltinEnabled('cathedral-git');
 const {
   activeProject,
   isGitRepo,
@@ -35,15 +38,15 @@ async function unstageAll() {
 </script>
 
 <template>
-  <div v-if="!activeProject" class="git-empty">
+  <div v-if="gitEnabled && !activeProject" class="git-empty">
     <strong>Git — в проекте</strong>
     <span class="mono">Открой папку проекта, чтобы видеть индекс и рабочую копию.</span>
   </div>
-  <div v-else-if="!isGitRepo" class="git-empty">
+  <div v-else-if="gitEnabled && activeProject && !isGitRepo" class="git-empty">
     <strong>Репозиторий не найден</strong>
     <span class="mono">{{ activeProject.root_path }}</span>
   </div>
-  <template v-else>
+  <template v-else-if="gitEnabled">
     <div class="git-top-action">
       <CatButton variant="secondary" size="sm" block :disabled="gitChangeCount === 0" @click="openFullDiffTab">
         <CatIcon name="git" :size="13" />

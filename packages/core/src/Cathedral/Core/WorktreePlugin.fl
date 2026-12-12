@@ -1,0 +1,45 @@
+/// The in-process HTTP handler behind the `cathedral-worktree` built-in
+/// plugin: the per-session worktree routes formerly served at
+/// `/api/sessions/:id/worktree*`, now mounted under
+/// `/api/plugins/cathedral-worktree/api/sessions/:id/worktree*`
+/// (`SessionWorktreeApi`). The plugin requires `cathedral-git`, so the
+/// dependency graph cascades a git disable onto it. Cleanup of a
+/// worktree on session delete deliberately stays in
+/// `Cathedral.Core.Api.Sessions` (kernel): a disabled plugin must never
+/// be able to orphan worktree directories or branches. Registered in
+/// `Cathedral.Core.BuiltinPlugins`; disabling the plugin 404s every
+/// route here through the `/api/plugins/<id>` gate.
+module Cathedral.Core.WorktreePlugin exposing (http_handler)
+
+import Crypto
+import Host
+import FileSystem
+import Path
+import Http.Client as HttpClient
+import Cathedral.Contract as Contract
+import Cathedral.Core.Api.SessionWorktree as SessionWorktreeApi
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Db as Db
+
+/// The HTTP handler mounted at `/api/plugins/cathedral-worktree/api/...`:
+/// the subpath is what follows the plugin's `/api` mount — `sessions/<id>
+/// /worktree` (enable) plus its `status` / `merge` / `discard` actions.
+/// Any other subpath is `None` (a 404 from the host).
+http_handler :
+  Ffi.Daemon ->
+  String ->
+  Contract.HttpRequest ->
+  String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+  Option Contract.HttpResponse
+let http_handler daemon _project_id request path =
+  let segments = List.filter (!= "") (String.split "/" path)
+  match segments with
+  | ["sessions", session_id, "worktree"] ->
+    SessionWorktreeApi.handle_enable daemon request session_id
+  | ["sessions", session_id, "worktree", "status"] ->
+    SessionWorktreeApi.handle_status daemon request session_id
+  | ["sessions", session_id, "worktree", "merge"] ->
+    SessionWorktreeApi.handle_merge daemon request session_id
+  | ["sessions", session_id, "worktree", "discard"] ->
+    SessionWorktreeApi.handle_discard daemon request session_id
+  | _ -> None

@@ -1,4 +1,7 @@
-/// /api/projects/:id/{file,git/*}: path, scope and commit rules live here.
+/// File reading at `/api/projects/:id/file` plus the `cathedral-git`
+/// built-in's project git routes (mounted under
+/// `/api/projects/:id/plugins/cathedral-git/api/git/*` by
+/// `Cathedral.Core.GitPlugin`): path, scope and commit rules live here.
 /// File reading is `Storage.Fs`, git itself is `Cathedral.Core.Git`.
 module Cathedral.Core.Api.ProjectGit exposing (
   IndexAction(..),

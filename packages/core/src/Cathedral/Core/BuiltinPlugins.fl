@@ -20,8 +20,10 @@ import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.CoreToolsPlugin as CoreToolsPlugin
+import Cathedral.Core.GitPlugin as GitPlugin
 import Cathedral.Core.HooksPlugin as HooksPlugin
 import Cathedral.Core.SkillsPlugin as SkillsPlugin
+import Cathedral.Core.WorktreePlugin as WorktreePlugin
 import Cathedral.Core.Storage.Db as Db
 
 /// One in-process RPC exchange: the daemon, the project id ("" when global),
@@ -172,9 +174,50 @@ let hooks_def = {
   ports = [{ port = "lifecycle"; mode = "wrap"; priority = 0; tool_name = None }]
 }
 
+/// The `cathedral-git` built-in: git status, diff, staging, branches and
+/// commit over HTTP, plus the exported `git` service other plugins call
+/// through inter-plugin `service/call` (its UI also exposes the
+/// `cathedral-git:diff-toolbar` sub-slot in `DiffReview`).
+git_def : BuiltinPluginDef
+let git_def = {
+  ...builtin_def "cathedral-git"
+  name = "Git"
+  version = "1.0.0"
+  description = "Git status, diff, staging, branches, and commit"
+  capabilities = ["fs_read", "fs_write"]
+  requires = []
+  has_core = true
+  ports = []
+}
+
+/// The `cathedral-worktree` built-in: per-session isolated git worktrees.
+/// It requires `cathedral-git`, so disabling git cascades onto it (the
+/// dependency graph's end-to-end proof); worktree removal on session
+/// delete stays in `Cathedral.Core.Api.Sessions` so a disabled plugin can
+/// never orphan a worktree.
+worktree_def : BuiltinPluginDef
+let worktree_def = {
+  ...builtin_def "cathedral-worktree"
+  name = "Git Worktrees"
+  version = "1.0.0"
+  description = "Per-session isolated git worktrees"
+  capabilities = ["fs_read", "fs_write"]
+  requires = ["cathedral-git"]
+  has_core = true
+  ports = []
+}
+
 /// Built-in plugin manifests, in registration order.
 builtin_plugins : List BuiltinPluginDef
-let builtin_plugins = [prompts_def, skills_def, core_tools_def, btw_def, hooks_def]
+let builtin_plugins = [
+  prompts_def,
+  skills_def,
+  core_tools_def,
+  btw_def,
+  hooks_def,
+  git_def,
+  worktree_def,
+]
 
 /// In-process RPC handlers keyed by transport key (`BuiltinTransport key`).
 rpc_handlers : List RpcHandlerRegistration
@@ -182,6 +225,7 @@ let rpc_handlers = [
   { key = "cathedral-skills"; handler = SkillsPlugin.rpc_handler },
   { key = "cathedral-core-tools"; handler = CoreToolsPlugin.rpc_handler },
   { key = "cathedral-hooks"; handler = HooksPlugin.rpc_handler },
+  { key = "cathedral-git"; handler = GitPlugin.rpc_handler },
 ]
 
 /// In-process HTTP handlers keyed by plugin id.
@@ -189,6 +233,8 @@ http_handlers : List HttpHandlerRegistration
 let http_handlers = [
   { key = "cathedral-skills"; handler = SkillsPlugin.http_handler },
   { key = "cathedral-hooks"; handler = HooksPlugin.http_handler },
+  { key = "cathedral-git"; handler = GitPlugin.http_handler },
+  { key = "cathedral-worktree"; handler = WorktreePlugin.http_handler },
 ]
 
 /// Appends a manifest unless its id is already registered (first wins,
