@@ -1212,6 +1212,18 @@ let start_layers daemon session configured_prompt roles =
     dynamic_context = ""
   })
 
+/// The available-roles listing belongs to the `cathedral-subagents`
+/// built-in plugin: while it is disabled the prompt carries no roles
+/// section (and the `subagent_*` tools are not offered either).
+prompt_roles : Ffi.Daemon ->{Db.Db, Roles.RoleStore} List Ffi.RoleData
+let prompt_roles daemon =
+  if Ffi.subagents_plugin_enabled daemon |> not then
+    []
+  else
+    match Roles.RoleStore.list () with
+    | Ok roles -> roles
+    | Err _ -> []
+
 start :
   Ffi.Daemon ->
   Ffi.SessionData ->
@@ -1224,10 +1236,7 @@ let start daemon session info ref =
       SettingsStore.get_option "system_prompt",
       SettingsStore.get_option "default_system_prompt",
     ]
-  let roles =
-    match Roles.RoleStore.list () with
-    | Ok roles -> roles
-    | Err _ -> []
+  let roles = prompt_roles daemon
   let layers = start_layers daemon session configured_prompt roles
   let system_prompt = AgentContext.layers_text layers
   let hook =

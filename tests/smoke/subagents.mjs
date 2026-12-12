@@ -81,7 +81,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function waitTask(sessionId, taskId) {
   for (let i = 0; i < 100; i++) {
-    const tasks = await get('/api/subagents?session_id=' + sessionId);
+    const tasks = await get('/api/plugins/cathedral-subagents/api/subagents?session_id=' + sessionId);
     const task = (tasks.body.tasks || []).find((item) => item.id === taskId);
     if (task && task.status !== 'running') return task;
     await sleep(100);
@@ -91,7 +91,7 @@ async function waitTask(sessionId, taskId) {
 
 async function waitTerminal(sessionId, taskId) {
   for (let i = 0; i < 150; i++) {
-    const tasks = await get('/api/subagents?session_id=' + sessionId);
+    const tasks = await get('/api/plugins/cathedral-subagents/api/subagents?session_id=' + sessionId);
     const task = (tasks.body.tasks || []).find((item) => item.id === taskId);
     if (task && ['done', 'failed', 'cancelled'].includes(task.status)) return task;
     await sleep(100);
@@ -102,7 +102,7 @@ async function waitTerminal(sessionId, taskId) {
 try {
   await startDaemon();
   await post('/api/settings/default-model', { provider: 'fake', model: 'fake-default' });
-  const role = await post('/api/roles', {
+  const role = await post('/api/plugins/cathedral-subagents/api/roles', {
     name: 'sub-smoke',
     provider: 'fake',
     model: 'fake-default',
@@ -112,7 +112,7 @@ try {
   expect(role.status === 201 && role.body.thinking === 'high', 'role with thinking', role);
   const roleId = role.body.id;
 
-  const badRole = await post('/api/roles', {
+  const badRole = await post('/api/plugins/cathedral-subagents/api/roles', {
     name: 'bad-model',
     provider: 'fake',
     model: 'fake-no-window',
@@ -120,16 +120,16 @@ try {
     policy_overrides: [],
   });
   const badSession = await post('/api/sessions', { title: 'Bad Role' });
-  const badSpawn = await post('/api/subagents', {
+  const badSpawn = await post('/api/plugins/cathedral-subagents/api/subagents', {
     session_id: badSession.body.id,
     role_id: badRole.body.id,
     prompt: 'should not start',
   });
   expect(badSpawn.status === 400 && /invalid model|context window/.test(badSpawn.body.error || ''), 'invalid role model refused', badSpawn);
-  const badTasks = await get('/api/subagents?session_id=' + badSession.body.id);
+  const badTasks = await get('/api/plugins/cathedral-subagents/api/subagents?session_id=' + badSession.body.id);
   expect((badTasks.body.tasks || []).length === 0, 'invalid role created no task', badTasks.body);
 
-  const missing = await post('/api/subagents', {
+  const missing = await post('/api/plugins/cathedral-subagents/api/subagents', {
     session_id: badSession.body.id,
     role_id: 'role_missing',
     prompt: 'no role',
@@ -141,7 +141,7 @@ try {
   const waitSession = await post('/api/sessions', { title: 'Sub Wait' });
   const waitSid = waitSession.body.id;
   const longPrompt = 'word '.repeat(80);
-  const spawned = await post('/api/subagents', { session_id: waitSid, role_id: roleId, prompt: longPrompt });
+  const spawned = await post('/api/plugins/cathedral-subagents/api/subagents', { session_id: waitSid, role_id: roleId, prompt: longPrompt });
   expect(spawned.status === 201 && spawned.body.status === 'running', 'spawn returns immediately', spawned);
   const waited = await post('/api/tools/run', {
     session_id: waitSid,
@@ -156,7 +156,7 @@ try {
   // idle completion starts exactly one combined notification turn
   const autoSession = await post('/api/sessions', { title: 'Sub Auto' });
   const autoSid = autoSession.body.id;
-  const autoSpawn = await post('/api/subagents', { session_id: autoSid, role_id: roleId, prompt: 'short sub task' });
+  const autoSpawn = await post('/api/plugins/cathedral-subagents/api/subagents', { session_id: autoSid, role_id: roleId, prompt: 'short sub task' });
   const autoTask = await waitTask(autoSid, autoSpawn.body.id);
   expect(autoTask.status === 'done' && autoTask.result_text.includes('[fake:fake-default]'), 'task result persisted', autoTask);
   let autoMessages = { body: { messages: [] } };
@@ -177,7 +177,7 @@ try {
   // and can be cancelled before it ever reaches the provider.
   const queueSession = await post('/api/sessions', { title: 'Sub Queue' });
   const queueSid = queueSession.body.id;
-  const firstRun = await post('/api/subagents', {
+  const firstRun = await post('/api/plugins/cathedral-subagents/api/subagents', {
     session_id: queueSid,
     role_id: roleId,
     prompt: 'word '.repeat(500),
@@ -185,27 +185,27 @@ try {
   expect(firstRun.status === 201 && firstRun.body.status === 'running', 'first run admitted', firstRun);
   expect(typeof firstRun.body.started_at === 'string' && firstRun.body.started_at !== '', 'admitted run records started_at', firstRun.body);
   await sleep(40);
-  const secondRun = await post('/api/subagents', {
+  const secondRun = await post('/api/plugins/cathedral-subagents/api/subagents', {
     session_id: queueSid,
     role_id: roleId,
     prompt: 'word '.repeat(500),
   });
   expect(secondRun.status === 201 && secondRun.body.status === 'queued', 'second run waits for a slot', secondRun);
   expect(secondRun.body.started_at === '', 'queued run has no started_at', secondRun.body);
-  const queuedCancel = await post('/api/subagents/' + secondRun.body.id + '/cancel', {});
+  const queuedCancel = await post('/api/plugins/cathedral-subagents/api/subagents/' + secondRun.body.id + '/cancel', {});
   expect(queuedCancel.status === 200 && /cancelled/.test(queuedCancel.body.status || ''), 'queued run cancels', queuedCancel);
-  const queuedTask = await get('/api/subagents/' + secondRun.body.id);
+  const queuedTask = await get('/api/plugins/cathedral-subagents/api/subagents/' + secondRun.body.id);
   expect(queuedTask.body.status === 'cancelled' && queuedTask.body.error_text === 'cancelled by user', 'queued cancellation persisted', queuedTask.body);
 
   // promotion: a task left in the queue starts when the slot frees, records
   // started_at, and finishes without another spawn.
-  const promotedRun = await post('/api/subagents', {
+  const promotedRun = await post('/api/plugins/cathedral-subagents/api/subagents', {
     session_id: queueSid,
     role_id: roleId,
     prompt: 'promoted task',
   });
   expect(promotedRun.status === 201 && promotedRun.body.status === 'queued' && promotedRun.body.started_at === '', 'promotion candidate waits', promotedRun);
-  await post('/api/subagents/' + firstRun.body.id + '/cancel', {});
+  await post('/api/plugins/cathedral-subagents/api/subagents/' + firstRun.body.id + '/cancel', {});
   const cancelledFirst = await waitTask(queueSid, firstRun.body.id);
   expect(cancelledFirst.status === 'cancelled', 'running run cancels', cancelledFirst);
   const promoted = await waitTerminal(queueSid, promotedRun.body.id);
@@ -217,7 +217,7 @@ try {
   // daemon restart fails a running task and never restarts it
   const restartSession = await post('/api/sessions', { title: 'Sub Restart' });
   const restartSid = restartSession.body.id;
-  const restartSpawn = await post('/api/subagents', {
+  const restartSpawn = await post('/api/plugins/cathedral-subagents/api/subagents', {
     session_id: restartSid,
     role_id: roleId,
     prompt: 'word '.repeat(500),
@@ -225,7 +225,7 @@ try {
   await sleep(80);
   await stopDaemon();
   await startDaemon();
-  const restartedTasks = await get('/api/subagents?session_id=' + restartSid);
+  const restartedTasks = await get('/api/plugins/cathedral-subagents/api/subagents?session_id=' + restartSid);
   const restartedTask = (restartedTasks.body.tasks || [])[0];
   expect(restartSpawn.body.id === restartedTask?.id, 'task survives restart record', restartedTasks.body);
   expect(restartedTask.status === 'failed' && restartedTask.error_text === 'daemon restarted', 'running task failed after restart', restartedTask);
@@ -234,7 +234,7 @@ try {
   const forkSource = await post('/api/sessions', { title: 'Sub Fork Source' });
   const forkSid = forkSource.body.id;
   await post('/api/sessions/' + forkSid + '/messages', { content: 'root for fork' });
-  const forkSpawn = await post('/api/subagents', { session_id: forkSid, role_id: roleId, prompt: 'fork task' });
+  const forkSpawn = await post('/api/plugins/cathedral-subagents/api/subagents', { session_id: forkSid, role_id: roleId, prompt: 'fork task' });
   const forkWaited = await post('/api/tools/run', {
     session_id: forkSid,
     tool: 'subagent_wait',
@@ -245,20 +245,36 @@ try {
   const head = (sourceMessages.body.messages || []).slice(-1)[0];
   const forked = await post('/api/sessions/' + forkSid + '/fork', { message_id: head.id });
   expect(forked.status === 201, 'fork created', forked);
-  const forkTasks = await get('/api/subagents?session_id=' + forked.body.session.id);
+  const forkTasks = await get('/api/plugins/cathedral-subagents/api/subagents?session_id=' + forked.body.session.id);
   expect((forkTasks.body.tasks || []).length === 0, 'fork sees no tasks', forkTasks.body);
-  const sourceTasks = await get('/api/subagents?session_id=' + forkSid);
+  const sourceTasks = await get('/api/plugins/cathedral-subagents/api/subagents?session_id=' + forkSid);
   expect((sourceTasks.body.tasks || []).length === 1, 'source keeps its task', sourceTasks.body);
 
   const deleteSession = await post('/api/sessions', { title: 'Sub Delete' });
   const deleteSid = deleteSession.body.id;
-  await post('/api/subagents', { session_id: deleteSid, role_id: roleId, prompt: 'word '.repeat(500) });
+  await post('/api/plugins/cathedral-subagents/api/subagents', { session_id: deleteSid, role_id: roleId, prompt: 'word '.repeat(500) });
   const deleted = await del('/api/sessions/' + deleteSid);
   expect(deleted.status === 200, 'delete parent chat', deleted);
-  const deletedTasks = await get('/api/subagents?session_id=' + deleteSid);
+  const deletedTasks = await get('/api/plugins/cathedral-subagents/api/subagents?session_id=' + deleteSid);
   expect((deletedTasks.body.tasks || []).length === 0, 'tasks removed with the chat', deletedTasks.body);
 
-  console.log('Subagents ok: role/model validation, admission queue + queued cancel + promotion, wait without duplicate turn, one combined notification turn, restart failure, fork isolation, delete cleanup');
+  // disable/enable gate: the plugin namespace 404s while disabled and the
+  // legacy unprefixed routes stay gone; re-enabling restores the routes.
+  const put = (url, payload) => j(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  const disabled = await put('/api/plugins/cathedral-subagents', { enabled: false });
+  expect(disabled.status === 200 && disabled.body.enabled === false, 'disable cathedral-subagents', disabled);
+  const rolesWhileDisabled = await get('/api/plugins/cathedral-subagents/api/roles');
+  expect(rolesWhileDisabled.status === 404, 'roles 404 while disabled', rolesWhileDisabled);
+  const tasksWhileDisabled = await get('/api/plugins/cathedral-subagents/api/subagents');
+  expect(tasksWhileDisabled.status === 404, 'subagents 404 while disabled', tasksWhileDisabled);
+  const legacy = await get('/api/roles');
+  expect(legacy.status === 404, 'legacy /api/roles route removed', legacy);
+  const enabled = await put('/api/plugins/cathedral-subagents', { enabled: true });
+  expect(enabled.status === 200 && enabled.body.enabled === true, 're-enable cathedral-subagents', enabled);
+  const rolesRestored = await get('/api/plugins/cathedral-subagents/api/roles');
+  expect(rolesRestored.status === 200 && (rolesRestored.body.roles || []).some((r) => r.id === roleId), 'roles restored after re-enable', rolesRestored);
+
+  console.log('Subagents ok: role/model validation, admission queue + queued cancel + promotion, wait without duplicate turn, one combined notification turn, restart failure, fork isolation, delete cleanup, plugin disable/enable gate');
 } finally {
   await stopDaemon();
   fs.rmSync(dir, { recursive: true, force: true });

@@ -22,7 +22,6 @@ import Cathedral.Core.Api.ProjectGit as ProjectGitApi
 import Cathedral.Core.Api.Projects as ProjectsApi
 import Cathedral.Core.Api.Providers as ProvidersApi
 import Cathedral.Core.Api.ProvidersUsage as ProvidersUsageApi
-import Cathedral.Core.Api.Roles as RolesApi
 import Cathedral.Core.Api.SessionBranches as SessionBranchesApi
 import Cathedral.Core.Api.SessionCheckpoints as SessionCheckpointsApi
 import Cathedral.Core.Api.SessionContext as SessionContextApi
@@ -31,7 +30,6 @@ import Cathedral.Core.Api.SessionQueue as SessionQueueApi
 import Cathedral.Core.Api.SessionTurn as TurnApi
 import Cathedral.Core.Api.Sessions as SessionsApi
 import Cathedral.Core.Api.Settings as SettingsApi
-import Cathedral.Core.Api.Subagents as SubagentsApi
 import Cathedral.Core.Api.Tools as ToolsApi
 import Cathedral.Core.Api.Workspace as WorkspaceApi
 import Cathedral.Core.Ffi as Ffi
@@ -184,8 +182,6 @@ let route_api daemon request segments =
   | ["", "api", "settings"] -> SettingsApi.handle_setting daemon request
   | ["", "api", "settings", "default-model"] -> SettingsApi.handle daemon request
   | ["", "api", "settings", "policy"] -> SettingsApi.handle_policy daemon request
-  | ["", "api", "roles"] -> RolesApi.handle daemon request
-  | ["", "api", "roles", role_id] -> RolesApi.handle_by_id daemon request role_id
   | ["", "api", "config", "export"] -> ConfigApi.handle_export daemon request
   | ["", "api", "config", "import"] -> ConfigApi.handle_import daemon request
   | ["", "api", "context", "config"] -> ContextApi.handle daemon request
@@ -199,9 +195,6 @@ let route_api daemon request segments =
   | ["", "api", "approvals"] -> ApprovalsApi.handle_list daemon request
   | ["", "api", "approvals", approval_id] -> ApprovalsApi.handle_resolve daemon request approval_id
   | ["", "api", "tools", "run"] -> ToolsApi.handle daemon request
-  | ["", "api", "subagents"] -> SubagentsApi.handle_collection daemon request
-  | ["", "api", "subagents", task_id] -> SubagentsApi.handle_task daemon request task_id
-  | ["", "api", "subagents", task_id, "cancel"] -> SubagentsApi.handle_cancel daemon request task_id
   | ["", "api", "crons"] -> CronsApi.handle daemon request
   | ["", "api", "crons", cron_id] -> CronsApi.handle_by_id daemon request cron_id
   | ["", "api", "plugins"] -> PluginsApi.handle_collection daemon request

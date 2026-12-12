@@ -1,5 +1,8 @@
-/// /api/subagents: list, spawn, read and cancel. Role lookup and model
-/// validation happen here; the primitive persists and launches the run.
+/// The `cathedral-subagents` plugin's subagent routes (mounted at
+/// `/api/plugins/cathedral-subagents/api/subagents` by
+/// `Cathedral.Core.SubagentsPlugin`): list, spawn, read and cancel. Role
+/// lookup and model validation happen here; the primitive persists and
+/// launches the run.
 module Cathedral.Core.Api.Subagents exposing (handle_collection, handle_task, handle_cancel)
 
 import Crypto

@@ -102,9 +102,15 @@ export const api = {
       body: JSON.stringify({ config }),
     }),
 
-  listRoles: () => jsonFetch<{ roles: Role[] }>('/api/roles'),
-  createRole: (role: Omit<Role, 'id'>) => jsonFetch<Role>('/api/roles', { method: 'POST', body: JSON.stringify(role) }),
-  deleteRole: (id: string) => jsonFetch<{ deleted: string }>(`/api/roles/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  // Roles live in the `cathedral-subagents` built-in plugin; a disabled
+  // plugin 404s (the settings loader treats that as an empty list).
+  listRoles: () => jsonFetch<{ roles: Role[] }>('/api/plugins/cathedral-subagents/api/roles'),
+  createRole: (role: Omit<Role, 'id'>) =>
+    jsonFetch<Role>('/api/plugins/cathedral-subagents/api/roles', { method: 'POST', body: JSON.stringify(role) }),
+  deleteRole: (id: string) =>
+    jsonFetch<{ deleted: string }>(`/api/plugins/cathedral-subagents/api/roles/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
 
   listSessions: (project = '') =>
     jsonFetch<{ sessions: Session[] }>(`/api/sessions${projectQuery(project)}`),
@@ -572,11 +578,11 @@ export const api = {
 
   listSubagents: (sessionId = '') =>
     jsonFetch<{ tasks: SubagentTask[] }>(
-      `/api/subagents${sessionId ? '?session_id=' + encodeURIComponent(sessionId) : ''}`,
+      `/api/plugins/cathedral-subagents/api/subagents${sessionId ? '?session_id=' + encodeURIComponent(sessionId) : ''}`,
     ),
   cancelSubagent: (id: string) =>
     jsonFetch<{ cancelled: string; status: string }>(
-      `/api/subagents/${encodeURIComponent(id)}/cancel`,
+      `/api/plugins/cathedral-subagents/api/subagents/${encodeURIComponent(id)}/cancel`,
       { method: 'POST' },
     ),
 

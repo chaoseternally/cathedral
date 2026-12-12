@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue';
 import { useWorkspace } from '../context';
 import { isSubagentActive } from '../subagents';
+import { subagentsPluginEnabled } from '../plugins/builtins/subagentsPlugin';
 import { executionStatus } from '../panes/execution/toolMeta';
 import { CatButton, CatIcon, CatInput } from '../ui';
 
@@ -33,26 +34,28 @@ async function submitCron() {
 </script>
 
 <template>
-  <div class="sec-row">
-    <span>Сабагенты</span>
-    <span class="mono">{{ subagentTasks.length }}</span>
-  </div>
-  <div v-if="!subagentTasks.length" class="git-empty-note">Запускаются основным агентом через роли.</div>
-  <div v-for="task in subagentTasks" :key="task.id" class="list-item">
-    <span class="item-left">
-      <span class="dot" :class="executionStatus(task.status).tone" />
-      <span class="item-label mono">{{ task.role_snapshot?.name || 'role' }} · {{ executionStatus(task.status).label }}</span>
-    </span>
-    <CatButton
-      v-if="isSubagentActive(task.status)"
-      variant="ghost"
-      size="xs"
-      title="Остановить сабагента"
-      @click="cancelSubagentTask(task.id)"
-    >
-      Стоп
-    </CatButton>
-  </div>
+  <template v-if="subagentsPluginEnabled">
+    <div class="sec-row">
+      <span>Сабагенты</span>
+      <span class="mono">{{ subagentTasks.length }}</span>
+    </div>
+    <div v-if="!subagentTasks.length" class="git-empty-note">Запускаются основным агентом через роли.</div>
+    <div v-for="task in subagentTasks" :key="task.id" class="list-item">
+      <span class="item-left">
+        <span class="dot" :class="executionStatus(task.status).tone" />
+        <span class="item-label mono">{{ task.role_snapshot?.name || 'role' }} · {{ executionStatus(task.status).label }}</span>
+      </span>
+      <CatButton
+        v-if="isSubagentActive(task.status)"
+        variant="ghost"
+        size="xs"
+        title="Остановить сабагента"
+        @click="cancelSubagentTask(task.id)"
+      >
+        Стоп
+      </CatButton>
+    </div>
+  </template>
 
   <div class="sec-row jobs-cron-head">
     <span>Кроны ({{ crons.length }})</span>

@@ -13,6 +13,7 @@ import Cathedral.Core.Plugins as Plugins
 import Cathedral.Core.PluginPorts as PluginPorts
 import Cathedral.Core.PluginTools as PluginTools
 import Cathedral.Core.SkillsPlugin as SkillsPlugin
+import Cathedral.Core.SubagentsPlugin as SubagentsPlugin
 import Cathedral.Core.Storage.Db as Db
 import Test exposing (expect, to)
 
@@ -57,6 +58,7 @@ suite "Cathedral.Core.BuiltinPlugins" {
       "cathedral-git",
       "cathedral-worktree",
       "cathedral-terminal",
+      "cathedral-subagents",
       "cathedral-mcp",
       "cathedral-widgets",
     ]
@@ -223,6 +225,75 @@ suite "Cathedral.Core.BuiltinPlugins" {
     expect (WidgetsPlugin.prompt_with_widgets "BASE" false) |> to.equal "BASE"
     let already = "BASE\n\n\{AgentContext.widget_instructions}"
     expect (WidgetsPlugin.prompt_with_widgets already true) |> to.equal already
+  }
+
+  test "cathedral-subagents is discovered as an enabled-by-default builtin" {
+    let def = BuiltinPlugins.subagents_def
+    expect def.id |> to.equal "cathedral-subagents"
+    expect def.name |> to.equal "Subagents & Roles"
+    expect def.version |> to.equal "1.0.0"
+    expect def.description
+    |> to.equal "Subagent roles, delegation lifecycle, and subagent_* tools"
+    expect def.capabilities |> to.equal ["net"]
+    expect def.has_core |> to.equal true
+    expect (List.map ("\{_1.port}:\{_1.mode}:\{_1.priority}") def.ports)
+    |> to.equal ["tools:wrap:0"]
+    expect def.requires |> to.equal []
+    let record = Plugins.builtin_records_with [] "" [def] |> List.head
+    expect (record |> Option.map .info.source |> Option.with_default "") |> to.equal "builtin"
+    expect (record |> Option.map .info.default_enabled |> Option.with_default false)
+    |> to.equal true
+    expect (record |> Option.map .info.enabled |> Option.with_default false) |> to.equal true
+    let disabled =
+      Plugins.builtin_records_with [{ plugin_id = "cathedral-subagents"; enabled = false }] "" [
+        def,
+      ]
+      |> List.head
+    expect (disabled |> Option.map .info.enabled |> Option.with_default true) |> to.equal false
+    expect (disabled |> Option.map .info.default_enabled |> Option.with_default false)
+    |> to.equal true
+  }
+
+  test "the subagents tools/list parses as the four subagent plugin tools" {
+    let records =
+      Plugins.builtin_records_with [] "" [BuiltinPlugins.subagents_def]
+      |> Plugins.resolve_records
+    let record = List.head records
+    let scan_errors =
+      record
+      |> Option.map
+        (fun item -> (PluginTools.parse_defs item SubagentsPlugin.tools_list_json).errors)
+      |> Option.with_default [("missing", "no record")]
+    expect scan_errors |> to.equal []
+    let defs =
+      record
+      |> Option.map (fun item -> (PluginTools.parse_defs item SubagentsPlugin.tools_list_json).defs)
+      |> Option.with_default []
+    expect (List.map .name defs)
+    |> to.equal ["subagent_spawn", "subagent_wait", "subagent_cancel", "subagent_status"]
+    expect (List.map .effect defs)
+    |> to.equal [
+      Contract.Subagent,
+      Contract.Subagent,
+      Contract.Subagent,
+      Contract.Subagent,
+    ]
+    expect (List.map .plugin_id defs)
+    |> to.equal (List.repeat 4 "cathedral-subagents")
+  }
+
+  test "subagents wraps the tools port only while enabled" {
+    let enabled_records =
+      Plugins.builtin_records_with [] "" [BuiltinPlugins.subagents_def]
+      |> Plugins.resolve_records
+    expect (List.map .info.id (PluginPorts.resolve_wrap_chain "tools" enabled_records))
+    |> to.equal ["cathedral-subagents"]
+    let disabled_records =
+      Plugins.builtin_records_with [{ plugin_id = "cathedral-subagents"; enabled = false }] "" [
+        BuiltinPlugins.subagents_def,
+      ]
+      |> Plugins.resolve_records
+    expect (PluginPorts.resolve_wrap_chain "tools" disabled_records) |> to.equal []
   }
 
   test "cathedral-git and cathedral-worktree are registered with the dependency edge" {

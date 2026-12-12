@@ -8,7 +8,6 @@ import SettingsChatTab from './settings/SettingsChatTab.vue';
 import SettingsContextTab from './settings/SettingsContextTab.vue';
 import SettingsPolicyTab from './settings/SettingsPolicyTab.vue';
 import SettingsProvidersTab from './settings/SettingsProvidersTab.vue';
-import SettingsRolesTab from './settings/SettingsRolesTab.vue';
 import SettingsSkillsTab from './settings/SettingsSkillsTab.vue';
 import SettingsSyncTab from './settings/SettingsSyncTab.vue';
 import SettingsThemeTab from './settings/SettingsThemeTab.vue';
@@ -38,7 +37,6 @@ const navGroups: SettingsNavGroup[] = [
     heading: 'Агенты',
     items: [
       { id: 'policy', label: 'Права', icon: 'shield' },
-      { id: 'roles', label: 'Роли сабагентов', icon: 'users' },
       { id: 'skills', label: 'Skills & MCP', icon: 'globe' },
     ],
   },
@@ -115,7 +113,6 @@ const pluginSectionComponent = computed(
         <SettingsProvidersTab v-if="settingsTab === 'providers'" />
         <SettingsChatTab v-else-if="settingsTab === 'chat'" />
         <SettingsPolicyTab v-else-if="settingsTab === 'policy'" />
-        <SettingsRolesTab v-else-if="settingsTab === 'roles'" />
         <SettingsContextTab v-else-if="settingsTab === 'context'" />
         <SettingsSyncTab v-else-if="settingsTab === 'sync'" />
         <SettingsSkillsTab v-else-if="settingsTab === 'skills'" />

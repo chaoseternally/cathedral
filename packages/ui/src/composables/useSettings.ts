@@ -206,7 +206,15 @@ export function useSettings(deps: SettingsDeps) {
       roles.value = (await api.listRoles()).roles;
       rolesLoaded = true;
     } catch (err) {
-      deps.showNotice('Не удалось загрузить роли: ' + errorMessage(err));
+      // A disabled `cathedral-subagents` plugin 404s the roles route: that
+      // is an empty list, not an error — startup and the settings shell
+      // must carry on without it.
+      if (errorMessage(err).startsWith('404')) {
+        roles.value = [];
+        rolesLoaded = true;
+      } else {
+        deps.showNotice('Не удалось загрузить роли: ' + errorMessage(err));
+      }
     }
   }
 

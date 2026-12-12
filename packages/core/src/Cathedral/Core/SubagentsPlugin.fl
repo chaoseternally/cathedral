@@ -1,0 +1,219 @@
+/// The in-process handlers behind the `cathedral-subagents` built-in
+/// plugin: the `subagent_*` tools (`tools/list` / `tools/call`), the
+/// exported `subagents` service (`list` / `status` for inter-plugin
+/// `service/call`), and the HTTP routes formerly served at `/api/roles`
+/// and `/api/subagents` (now mounted under
+/// `/api/plugins/cathedral-subagents/api/...`). Registered in
+/// `Cathedral.Core.BuiltinPlugins`; disabling the plugin removes the
+/// tools, the service and the routes together (the `/api/plugins/<id>`
+/// gate 404s every route, the tools port drops the definitions, and the
+/// Go surfaces gate on the same tri-state row). Session-delete cleanup
+/// of existing subagent tasks stays in core (`Storage.Sessions`) so a
+/// disabled plugin can never orphan task rows.
+///
+/// Execution note: the turn paths (`AgentRun`, `Api.Tools`) route
+/// `cathedral-subagents` definitions to `BuiltinTools.execute` instead of
+/// `PluginTools.execute`, exactly like `cathedral-core-tools`, so the Go
+/// dispatcher's `subagent_*` execution (admission queue, cancellation,
+/// delivery scheduling) keeps its single broadcast/log wrapper. The
+/// `tools/call` handler below implements the same tools over the plugin
+/// RPC contract (delegate to the Go `Ffi.execute_tool` primitive) for
+/// direct plugin-protocol callers.
+module Cathedral.Core.SubagentsPlugin exposing (
+  http_handler,
+  rpc_handler,
+  tools_list_json,
+)
+
+import Crypto
+import Host
+import FileSystem
+import Path
+import Http.Client as HttpClient
+import Cathedral.Contract as Contract
+import Cathedral.Core.Api.Roles as RolesApi
+import Cathedral.Core.Api.Subagents as SubagentsApi
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.Policy as Policy
+import Cathedral.Core.Roles as Roles
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Roles as StorageRoles
+
+/// The production role store: the same `Storage.Roles` adapter the app
+/// layer installs, provided locally so the built-in handlers keep the
+/// narrow `BuiltinPlugins` handler rows (the routes run with exactly the
+/// same persistence either way).
+role_layer : Layer none none {Roles.RoleStore}
+let role_layer =
+  let store : {
+    list : Unit ->{Db.Db} Result String (List Roles.RoleData)
+    upsert : Roles.RoleData ->{Db.Db} Result String Unit
+    delete : String ->{Db.Db} Result String Unit
+  } = {
+    list = fun () -> StorageRoles.list ()
+    upsert = StorageRoles.upsert
+    delete = StorageRoles.delete
+  }
+  Layer.succeed Roles.RoleStore store
+
+/// The layers the `list` service method needs beyond the RPC handler row:
+/// role lookup for a spawn-shaped collection read plus ids and timestamps.
+service_layers : Layer none none {Roles.RoleStore, Crypto.Crypto, Host.Clock}
+let service_layers = Layer.merge role_layer (Layer.merge Crypto.system Host.clock)
+
+/// The four tool definitions advertised by `tools/list`, byte-identical
+/// to the specs that used to live in `PluginTools.builtin_specs`: the
+/// plugin pipeline validates the `subagent` effect against the declared
+/// capabilities and assigns this plugin's id.
+tools_list_json : String
+let tools_list_json =
+  "[{\"name\":\"subagent_spawn\",\"description\":\"Start a background subagent with an existing role. Returns immediately; use subagent_wait to collect its result.\",\"effect\":\"subagent\",\"parameters_json\":\"{\\\"properties\\\":{\\\"prompt\\\":{\\\"description\\\":\\\"Self-contained assignment and facts for the subagent.\\\",\\\"type\\\":\\\"string\\\"},\\\"role\\\":{\\\"description\\\":\\\"Existing role id or name.\\\",\\\"type\\\":\\\"string\\\"}},\\\"required\\\":[\\\"role\\\",\\\"prompt\\\"],\\\"type\\\":\\\"object\\\"}\"},{\"name\":\"subagent_wait\",\"description\":\"Wait for subagent tasks in this chat and return their status and last message.\",\"effect\":\"subagent\",\"parameters_json\":\"{\\\"properties\\\":{\\\"task_ids\\\":{\\\"description\\\":\\\"Comma-separated task ids; empty waits for all.\\\",\\\"type\\\":\\\"string\\\"}},\\\"type\\\":\\\"object\\\"}\"},{\"name\":\"subagent_cancel\",\"description\":\"Cancel a running subagent task.\",\"effect\":\"subagent\",\"parameters_json\":\"{\\\"properties\\\":{\\\"task_id\\\":{\\\"description\\\":\\\"Task id to stop.\\\",\\\"type\\\":\\\"string\\\"}},\\\"required\\\":[\\\"task_id\\\"],\\\"type\\\":\\\"object\\\"}\"},{\"name\":\"subagent_status\",\"description\":\"List recent subagent tasks of this chat with status and results.\",\"effect\":\"subagent\",\"parameters_json\":\"{\\\"properties\\\":{\\\"task_ids\\\":{\\\"description\\\":\\\"Comma-separated task ids; empty lists all.\\\",\\\"type\\\":\\\"string\\\"}},\\\"type\\\":\\\"object\\\"}\"}]"
+
+/// One `tools/call` result in the envelope `PluginTools.parse_call_result`
+/// decodes: an `ok` flag, the output text and a message for failures.
+call_result_json : Bool -> String -> String
+let call_result_json ok text =
+  let flag = if ok then "true" else "false"
+  JsonObject.object_of_pairs [
+    ("ok", flag),
+    ("output", JsonObject.quote text),
+    ("message", JsonObject.quote (if ok then "" else text)),
+  ]
+
+call_field : String -> String -> String
+let call_field key params =
+  Option.with_default "" (JsonObject.string_field key (JsonObject.fields params))
+
+first_non_empty : List String -> String
+let first_non_empty values =
+  List.find (fun value -> String.trim value != "") values |> Option.with_default ""
+
+/// The arguments of one `tools/call` as name/value pairs. The caller sends
+/// a JSON object in `arguments_json`; string values decode to their text.
+call_args : String -> List (String, String)
+let call_args params =
+  let fields = JsonObject.fields params
+  let arguments_json = Option.with_default "{}" (JsonObject.string_field "arguments_json" fields)
+  let arg_fields = JsonObject.fields arguments_json
+  List.map
+    (fun (key, raw) ->
+      match JsonObject.string_field key arg_fields with
+      | Some value -> (key, value)
+      | None -> (key, raw)
+    )
+    arg_fields
+
+/// The flat `[name, value, ...]` argument list `Ffi.execute_tool` takes.
+args_flat : List (String, String) -> List String
+let args_flat = List.flat_map (fun (key, value) -> [key, value]) _
+
+subagent_tools : List String
+let subagent_tools = ["subagent_spawn", "subagent_wait", "subagent_cancel", "subagent_status"]
+
+/// One `tools/call` exchange for this plugin's tools: delegate to the Go
+/// dispatcher, which owns the admission queue, cancellation and delivery
+/// scheduling for `subagent_*` (the same primitive `BuiltinTools` uses).
+call_tool :
+  Ffi.Daemon ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Result String String
+let call_tool daemon params =
+  let wanted =
+    first_non_empty [
+      call_field "tool" params,
+      call_field "name" params,
+    ]
+  if List.contains wanted subagent_tools |> not then
+    Ok (call_result_json false "unknown tool: \{wanted}")
+  else
+    let args = call_args params
+    let raw =
+      Ffi.execute_tool
+        daemon
+        (call_field "session_id" params)
+        (call_field "call_id" params)
+        wanted
+        (args_flat args)
+        "subagent"
+        (Policy.tool_detail wanted args)
+    if raw.ok then
+      Ok (call_result_json true raw.output)
+    else
+      Ok (call_result_json false (first_non_empty [raw.message, raw.output]))
+
+service_request : String -> List String -> Contract.HttpRequest
+let service_request path pairs = {
+  method = "GET"
+  path = path
+  host = ""
+  origin = ""
+  tls = false
+  query = ""
+  query_pairs = pairs
+  body = "{}"
+}
+
+service_result : Option Contract.HttpResponse -> Result String String
+let service_result response =
+  match response with
+  | None -> Err "cathedral-subagents route not found"
+  | Some response -> if response.status >= 400 then Err response.body else Ok response.body
+
+/// The exported `subagents` service (`list`): the collection read behind
+/// `GET /subagents`, optionally scoped to one session.
+service_list :
+  Ffi.Daemon ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Result String String
+let service_list daemon params = provide service_layers {
+  let session_id = call_field "session_id" params
+  let pairs = if session_id == "" then [] else ["session_id", session_id]
+  service_result (SubagentsApi.handle_collection daemon (service_request "/subagents" pairs))
+}
+
+/// The exported `subagents` service (`status`): one task by id.
+service_status : Ffi.Daemon -> String ->{} Result String String
+let service_status daemon params =
+  let task_id = first_non_empty [call_field "task_id" params, call_field "id" params]
+  service_result
+    (SubagentsApi.handle_task daemon (service_request "/subagents/\{task_id}" []) task_id)
+
+/// The in-process RPC handler for `BuiltinTransport "cathedral-subagents"`:
+/// the `subagent_*` tools plus the exported `subagents` service methods,
+/// answered with the same JSON bodies the HTTP routes produce.
+rpc_handler :
+  Ffi.Daemon ->
+  String ->
+  String ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Result String String
+let rpc_handler daemon _project_id method params =
+  match method with
+  | "tools/list" -> Ok tools_list_json
+  | "tools/call" -> call_tool daemon params
+  | "list" -> service_list daemon params
+  | "status" -> service_status daemon params
+  | other -> Err "unknown method for cathedral-subagents: \{other}"
+
+/// The HTTP handler mounted at `/api/plugins/cathedral-subagents/api/...`.
+/// The subpath is what follows the plugin's `/api` mount: `roles`,
+/// `roles/<id>`, `subagents`, `subagents/<task_id>` and
+/// `subagents/<task_id>/cancel` — the same shapes the legacy `/api/roles`
+/// and `/api/subagents` routes served. Any other subpath is `None` (a 404).
+http_handler :
+  Ffi.Daemon ->
+  String ->
+  Contract.HttpRequest ->
+  String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+  Option Contract.HttpResponse
+let http_handler daemon _project_id request path = provide role_layer {
+  let segments = List.filter (!= "") (String.split "/" path)
+  match segments with
+  | ["roles"] -> RolesApi.handle daemon request
+  | ["roles", role_id] -> RolesApi.handle_by_id daemon request role_id
+  | ["subagents"] -> SubagentsApi.handle_collection daemon request
+  | ["subagents", task_id] -> SubagentsApi.handle_task daemon request task_id
+  | ["subagents", task_id, "cancel"] -> SubagentsApi.handle_cancel daemon request task_id
+  | _ -> None
+}

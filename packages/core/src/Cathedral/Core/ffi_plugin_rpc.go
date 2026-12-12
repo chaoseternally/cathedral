@@ -1097,6 +1097,8 @@ var builtinPluginRequires = map[string][]string{
 	"cathedral-hooks":      {},
 	"cathedral-git":        {},
 	"cathedral-worktree":   {"cathedral-git"},
+	"cathedral-terminal":   {},
+	"cathedral-subagents":  {},
 }
 
 func builtinPluginRequiresOf(pluginID string) ([]string, bool) {
@@ -1180,10 +1182,10 @@ func (p *pluginPool) hasConfig(projectID, pluginID string) bool {
 }
 
 // serviceTargetAvailable reports whether `target` is a registered service
-// provider: the built-in `cathedral-git` service, or a configured
-// external core plugin process.
+// provider: the built-in `cathedral-git` and `cathedral-subagents`
+// services, or a configured external core plugin process.
 func (d *cathedralDaemon) serviceTargetAvailable(projectID, target string) bool {
-	if target == "cathedral-git" {
+	if target == "cathedral-git" || target == "cathedral-subagents" {
 		return true
 	}
 	return d != nil && d.plugins.hasConfig(projectID, target)
@@ -1191,8 +1193,9 @@ func (d *cathedralDaemon) serviceTargetAvailable(projectID, target string) bool 
 
 // callPluginService executes one permitted inter-plugin service call for
 // the caller's project: the built-in git service runs in-process against
-// the caller's workspace; an external target is admitted through the pool
-// and called over its stdio JSON-RPC.
+// the caller's workspace and the built-in subagents service against the
+// task store; an external target is admitted through the pool and called
+// over its stdio JSON-RPC.
 func (d *cathedralDaemon) callPluginService(projectID, target, method string, params json.RawMessage) (any, error) {
 	if target == "cathedral-git" {
 		root, err := d.pluginWorkingDir(projectID)
@@ -1200,6 +1203,9 @@ func (d *cathedralDaemon) callPluginService(projectID, target, method string, pa
 			return nil, err
 		}
 		return gitServiceCall(root, method, params)
+	}
+	if target == "cathedral-subagents" {
+		return d.subagentsServiceCall(method, params)
 	}
 	if d.plugins == nil {
 		return nil, fmt.Errorf("service target %s is unavailable", target)
@@ -1271,6 +1277,61 @@ func gitServiceCall(root, method string, params json.RawMessage) (any, error) {
 		return gitServiceDiff(root, strings.TrimSpace(in.Scope), strings.TrimSpace(in.Path))
 	default:
 		return nil, fmt.Errorf("unknown method for cathedral-git: %s", method)
+	}
+}
+
+// --- cathedral-subagents service -------------------------------------------
+
+// subagentsServiceCall runs the exported `subagents` service in-process,
+// mirroring the Flick handler (SubagentsPlugin.rpc_handler): `list`
+// returns recent tasks of one session (or all when no session is given),
+// `status` returns one task by id. The host callback already enforced
+// that the caller declared `cathedral-subagents` in `requires` and that
+// the plugin is effectively enabled.
+func (d *cathedralDaemon) subagentsServiceCall(method string, params json.RawMessage) (any, error) {
+	var in struct {
+		SessionID string `json:"session_id"`
+		TaskID    string `json:"task_id"`
+		ID        string `json:"id"`
+	}
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &in); err != nil {
+			return nil, fmt.Errorf("invalid service/call params for cathedral-subagents: %w", err)
+		}
+	}
+	switch method {
+	case "list":
+		var (
+			tasks []subagentTaskRecord
+			err   error
+		)
+		if strings.TrimSpace(in.SessionID) != "" {
+			tasks, err = d.store.listSubagentTasks(in.SessionID)
+		} else {
+			tasks, err = d.store.listAllSubagentTasks(200)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if tasks == nil {
+			tasks = []subagentTaskRecord{}
+		}
+		return map[string]any{"tasks": tasks}, nil
+	case "status":
+		taskID := strings.TrimSpace(in.TaskID)
+		if taskID == "" {
+			taskID = strings.TrimSpace(in.ID)
+		}
+		if taskID == "" {
+			return nil, fmt.Errorf("task_id is required")
+		}
+		task, err := d.store.getSubagentTask(taskID)
+		if err != nil || task == nil {
+			return nil, fmt.Errorf("subagent task not found: %s", taskID)
+		}
+		return task, nil
+	default:
+		return nil, fmt.Errorf("unknown method for cathedral-subagents: %s", method)
 	}
 }
 

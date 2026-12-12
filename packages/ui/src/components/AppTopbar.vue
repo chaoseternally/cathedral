@@ -4,6 +4,7 @@ import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
 import { CatButton, CatIcon, CatKbd } from '../ui';
 import { terminalPluginEnabled } from '../plugins/builtins/terminalPlugin';
+import { subagentsPluginEnabled } from '../plugins/builtins/subagentsPlugin';
 import ApprovalCenter from './ApprovalCenter.vue';
 import ProviderUsageBar from './ProviderUsageBar.vue';
 import SubagentMonitor from './SubagentMonitor.vue';
@@ -81,7 +82,7 @@ function toggleTheme() {
     <div class="tb-right">
       <ProviderUsageBar />
       <ApprovalCenter />
-      <SubagentMonitor />
+      <SubagentMonitor v-if="subagentsPluginEnabled" />
       <span class="topbar-sep" aria-hidden="true" />
       <CatButton variant="secondary" size="xs" title="Ветки диалога (Alt+B)" @click="openBranchesModal">
         <CatIcon name="branch" :size="13" />

@@ -484,6 +484,17 @@ func (s *acpMcpServer) listTools(sess *acpMcpSession) []mcpToolSchema {
 		}
 		tools = filtered
 	}
+	// The four `subagent_*` tools belong to the `cathedral-subagents`
+	// built-in plugin: a disabled plugin offers none of them over MCP.
+	if s.daemon != nil && !s.daemon.subagentsPluginEnabled() {
+		filtered := make([]mcpToolSchema, 0, len(tools))
+		for _, tool := range tools {
+			if !isSubagentTool(tool.Name) {
+				filtered = append(filtered, tool)
+			}
+		}
+		tools = filtered
+	}
 
 	// Discover enabled project plugin tools from the daemon's plugin pool.
 	if s.daemon != nil && s.daemon.plugins != nil && sess != nil && sess.projectID != "" {
@@ -1221,6 +1232,9 @@ func normalizeToolArgs(tool string, raw map[string]string) (map[string]string, e
 func (d *cathedralDaemon) runBuiltinToolGo(ctx context.Context, wsRoot, name string, args map[string]string) (out string, err error, handled bool) {
 	if isCoreTool(name) && !d.coreToolsPluginEnabled() {
 		return "", fmt.Errorf("unknown tool: %s (cathedral-core-tools is disabled)", name), true
+	}
+	if isSubagentTool(name) && !d.subagentsPluginEnabled() {
+		return "", fmt.Errorf("unknown tool: %s (cathedral-subagents is disabled)", name), true
 	}
 	// web_fetch was never arg-normalized (matching BuiltinTools.run_tool).
 	if name != "web_fetch" {

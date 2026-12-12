@@ -8,8 +8,8 @@
 /// Wave 1 registers `cathedral-prompts` and `cathedral-skills` here,
 /// Wave 2 adds `cathedral-core-tools`, `cathedral-btw` and
 /// `cathedral-hooks`, Wave 3 adds `cathedral-git`, `cathedral-worktree`
-/// and `cathedral-terminal`, and Wave 4 adds `cathedral-mcp` and
-/// `cathedral-widgets`. Because
+/// and `cathedral-terminal`, and Wave 4 adds `cathedral-subagents`,
+/// `cathedral-mcp` and `cathedral-widgets`. Because
 /// this module is a leaf of the import graph, HTTP handlers whose logic needs
 /// plugin discovery (`Cathedral.Core.Prompts` -> `Cathedral.Core.Plugins` ->
 /// this module) are bound in `Cathedral.Core.Api.Plugins` at dispatch time.
@@ -27,6 +27,7 @@ import Cathedral.Core.GitPlugin as GitPlugin
 import Cathedral.Core.HooksPlugin as HooksPlugin
 import Cathedral.Core.McpPlugin as McpPlugin
 import Cathedral.Core.SkillsPlugin as SkillsPlugin
+import Cathedral.Core.SubagentsPlugin as SubagentsPlugin
 import Cathedral.Core.WorktreePlugin as WorktreePlugin
 import Cathedral.Core.Storage.Db as Db
 
@@ -229,6 +230,26 @@ let terminal_def = {
   ports = []
 }
 
+/// The `cathedral-subagents` built-in: subagent roles, the delegation
+/// lifecycle and the `subagent_*` tools on the `tools` wrap port at the
+/// built-in priority 0, plus the exported `subagents` service and the
+/// roles/subagents HTTP routes under
+/// `/api/plugins/cathedral-subagents/api/...`. Disabling it removes the
+/// tools (native, ACP/MCP and legacy payloads alike), the service, the
+/// routes and the roles listing in the system prompt together; cleanup of
+/// existing subagent tasks on session delete stays in core.
+subagents_def : BuiltinPluginDef
+let subagents_def = {
+  ...builtin_def "cathedral-subagents"
+  name = "Subagents & Roles"
+  version = "1.0.0"
+  description = "Subagent roles, delegation lifecycle, and subagent_* tools"
+  capabilities = ["net"]
+  requires = []
+  has_core = true
+  ports = [{ port = "tools"; mode = "wrap"; priority = 0; tool_name = None }]
+}
+
 /// The `cathedral-mcp` built-in: the external MCP server bridge on the
 /// `tools` wrap port at the built-in priority 0 plus the MCP server rows
 /// over HTTP (handlers in `Cathedral.Core.McpPlugin`, mounted under
@@ -277,6 +298,7 @@ let builtin_plugins = [
   git_def,
   worktree_def,
   terminal_def,
+  subagents_def,
   mcp_def,
   widgets_def,
 ]
@@ -288,6 +310,7 @@ let rpc_handlers = [
   { key = "cathedral-core-tools"; handler = CoreToolsPlugin.rpc_handler },
   { key = "cathedral-hooks"; handler = HooksPlugin.rpc_handler },
   { key = "cathedral-git"; handler = GitPlugin.rpc_handler },
+  { key = "cathedral-subagents"; handler = SubagentsPlugin.rpc_handler },
   { key = "cathedral-mcp"; handler = McpPlugin.rpc_handler },
 ]
 
@@ -298,6 +321,7 @@ let http_handlers = [
   { key = "cathedral-hooks"; handler = HooksPlugin.http_handler },
   { key = "cathedral-git"; handler = GitPlugin.http_handler },
   { key = "cathedral-worktree"; handler = WorktreePlugin.http_handler },
+  { key = "cathedral-subagents"; handler = SubagentsPlugin.http_handler },
   { key = "cathedral-mcp"; handler = McpPlugin.http_handler },
 ]
 
