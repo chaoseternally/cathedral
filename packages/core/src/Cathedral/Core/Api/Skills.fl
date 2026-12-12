@@ -3,6 +3,7 @@
 module Cathedral.Core.Api.Skills exposing (handle_by_name, handle_collection)
 
 import FileSystem
+import Host
 import Path
 import Schema
 import Cathedral.Contract as Contract

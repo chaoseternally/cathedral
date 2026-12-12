@@ -9,6 +9,7 @@
 module Cathedral.Core.BuiltinTools exposing (..)
 
 import Bytes
+import Crypto
 import FileSystem
 import Host
 import Http.Client as HttpClient

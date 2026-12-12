@@ -14,6 +14,7 @@ module Cathedral.Core.AppLayer exposing (
 import Crypto
 import FileSystem
 import Host
+import Http.Client
 import Http.FetchClient as FetchClient
 import Path
 import Row exposing (Truth(..))
