@@ -612,7 +612,20 @@ export type {
   PluginPortConflict,
   PromptTemplate,
 } from '../.flick/contract/Cathedral/Contract.js';
-import type { PluginContextBlock } from '../.flick/contract/Cathedral/Contract.js';
+import type { PluginContextBlock, PluginInfo as ContractPluginInfo } from '../.flick/contract/Cathedral/Contract.js';
+
+/**
+ * `PluginInfo` plus the Wave-0 built-in plugin graph fields. Older
+ * daemons (and the contract build before the Wave-0 contract lands) omit
+ * `default_enabled` / `requires` / `dependents`; the loader normalizes
+ * them defensively (see `plugins/loader.ts`). Once the contract gains
+ * the fields as required, this intersection simply keeps them required.
+ */
+export type ExtendedPluginInfo = ContractPluginInfo & {
+  default_enabled?: boolean;
+  requires?: string[];
+  dependents?: string[];
+};
 
 export interface McpServer {
   id: string;

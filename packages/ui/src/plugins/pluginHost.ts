@@ -36,6 +36,7 @@ import type {
   SidebarPanelContribution,
   SlashCommandContribution,
   SlotEntry,
+  SubSlotContribution,
   TabTypeContribution,
   ToolRendererContribution,
   TopbarWidgetContribution,
@@ -63,6 +64,17 @@ export function matchesKeybinding(event: KeyEvent, binding: KeybindingContributi
     event.altKey === Boolean(binding.alt) &&
     event.shiftKey === Boolean(binding.shift)
   );
+}
+
+/** Ascending `order`, descending `priority`, ascending registration sequence. */
+export function compareSubSlotEntries(
+  a: SlotEntry<SubSlotContribution>,
+  b: SlotEntry<SubSlotContribution>,
+): number {
+  if (a.order !== b.order) return a.order - b.order;
+  const byPriority = (b.value.priority ?? 0) - (a.value.priority ?? 0);
+  if (byPriority !== 0) return byPriority;
+  return a.seq - b.seq;
 }
 
 export function isEditableTarget(target: EventTarget | null): boolean {
@@ -98,6 +110,14 @@ export interface PluginHost {
   resolveToolRenderer(tool: string): Component | undefined;
   resolveMessageRenderer(kind: string): Component | undefined;
   createApi(pluginId: string, projectId?: string): CathedralUiApi;
+  /**
+   * Live, sorted view of the items registered for one named sub-slot
+   * (ascending `order`, descending `priority`, ascending registration
+   * sequence). Items disappear when their plugin is deactivated.
+   */
+  slotItems(slotId: string): ComputedRef<SlotEntry<SubSlotContribution>[]>;
+  /** Alias for {@link slotItems}. */
+  resolveSlotItems(slotId: string): ComputedRef<SlotEntry<SubSlotContribution>[]>;
   deactivatePlugin(pluginId: string): void;
   bumpPlugins(): void;
   dispose(): void;
@@ -136,6 +156,8 @@ export function createPluginHost(
     { pluginId: string; value: MessageRendererContribution; seq: number }[]
   >([]);
   const bindings = shallowRef<KeybindingEntry[]>([]);
+  const namedSlots = shallowRef(new Map<string, SlotEntry<SubSlotContribution>[]>());
+  const namedSlotViews = new Map<string, ComputedRef<SlotEntry<SubSlotContribution>[]>>();
   const pluginsVersion = ref(0);
   const disposers = new Map<string, Set<Disposer>>();
   const listeners = new Map<string, Set<EventListener>>();
@@ -165,6 +187,44 @@ export function createPluginHost(
     return track(pluginId, () => {
       target.value = target.value.filter((item) => item !== entry);
     });
+  }
+
+  function setNamedSlotItems(slotId: string, items: SlotEntry<SubSlotContribution>[]) {
+    const next = new Map(namedSlots.value);
+    if (items.length) next.set(slotId, items);
+    else next.delete(slotId);
+    namedSlots.value = next;
+  }
+
+  function registerSlotItem(
+    slotId: string,
+    pluginId: string,
+    item: SubSlotContribution,
+  ): Disposer {
+    const entry: SlotEntry<SubSlotContribution> = {
+      pluginId,
+      value: { ...item, component: markRaw(item.component) },
+      order: item.order ?? 0,
+      seq: ++seq,
+    };
+    setNamedSlotItems(slotId, [...(namedSlots.value.get(slotId) ?? []), entry]);
+    return track(pluginId, () => {
+      setNamedSlotItems(
+        slotId,
+        (namedSlots.value.get(slotId) ?? []).filter((candidate) => candidate !== entry),
+      );
+    });
+  }
+
+  function slotItems(slotId: string): ComputedRef<SlotEntry<SubSlotContribution>[]> {
+    let view = namedSlotViews.get(slotId);
+    if (!view) {
+      view = computed(() =>
+        [...(namedSlots.value.get(slotId) ?? [])].sort(compareSubSlotEntries),
+      );
+      namedSlotViews.set(slotId, view);
+    }
+    return view;
   }
 
   function onKeydown(event: KeyboardEvent) {
@@ -335,6 +395,7 @@ export function createPluginHost(
       addSlot(topbarWidgets, pluginId, { ...widget, component: markRaw(widget.component) }, widget.order),
     registerSettingsSection: (section) =>
       addSlot(settingsSections, pluginId, { ...section, component: markRaw(section.component) }, section.order),
+    registerSlotItem: (slotId, item) => registerSlotItem(slotId, pluginId, item),
     registerKeybinding: (binding) => {
       const entry: KeybindingEntry = { ...binding, pluginId, seq: ++seq };
       bindings.value = [...bindings.value, entry];
@@ -374,6 +435,8 @@ export function createPluginHost(
     resolveToolRenderer: (tool) => lastBy(toolRenderers, (item) => item.tool === tool)?.component,
     resolveMessageRenderer: (kind) => lastBy(messageRenderers, (item) => item.kind === kind)?.component,
     createApi: apiFor,
+    slotItems,
+    resolveSlotItems: slotItems,
     deactivatePlugin,
     bumpPlugins: () => {
       pluginsVersion.value += 1;

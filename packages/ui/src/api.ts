@@ -516,10 +516,21 @@ export const api = {
     jsonFetch<PluginListResponse>(
       `/api/plugins${projectId ? '?project_id=' + encodeURIComponent(projectId) : ''}`,
     ),
-  setPluginEnabled: (id: string, enabled: boolean, projectId = '') =>
-    jsonFetch<PluginInfo>(
+  setPluginEnabled: (
+    id: string,
+    enabled: boolean,
+    projectId = '',
+    options?: SetPluginEnabledOptions,
+  ) =>
+    jsonFetch<PluginToggleResponse>(
       `/api/plugins/${encodeURIComponent(id)}${projectId ? '?project_id=' + encodeURIComponent(projectId) : ''}`,
-      { method: 'PUT', body: JSON.stringify({ enabled }) },
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          enabled,
+          ...(options?.enable_dependencies ? { enable_dependencies: true } : {}),
+        }),
+      },
     ),
   listPrompts: (projectId = '') =>
     jsonFetch<{ prompts: PromptTemplate[] }>(
@@ -652,6 +663,21 @@ export interface SendMessageResponse {
   status?: string;
   cancelled?: boolean;
 }
+
+export interface SetPluginEnabledOptions {
+  /** Enable this plugin's disabled `requires` dependencies in the same request. */
+  enable_dependencies?: boolean;
+}
+
+/**
+ * `PUT /api/plugins/:id` answer. Wave-0 daemons return
+ * `{ enabled, cascaded_disabled? }`; older daemons return the full
+ * `PluginInfo`, hence the `Partial<PluginInfo>` intersection.
+ */
+export type PluginToggleResponse = {
+  enabled: boolean;
+  cascaded_disabled?: string[];
+} & Partial<PluginInfo>;
 
 /** `/api/plugins`: discovery plus enabled override conflicts when the daemon reports them. */
 export interface PluginListResponse {

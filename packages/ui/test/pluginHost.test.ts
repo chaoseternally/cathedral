@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPluginHost, isEditableTarget, matchesKeybinding } from '../src/plugins/pluginHost.ts';
+import {
+  compareSubSlotEntries,
+  createPluginHost,
+  isEditableTarget,
+  matchesKeybinding,
+} from '../src/plugins/pluginHost.ts';
 import { pluginApiPath } from '../src/api.ts';
 import type { WsEvent } from '../src/types.ts';
 import type { WorkspaceContext } from '../src/context.ts';
@@ -138,5 +143,76 @@ test('plugin backend routes and events keep their project scope and dispose toge
   assert.deepEqual(seen, ['p1:1']);
 
   disposeFailing();
+  host.dispose();
+});
+
+test('named sub-slots sort by order, then priority, then sequence', () => {
+  const host = createPluginHost(workspace);
+  const api = host.createApi('cathedral-git');
+  api.registerSlotItem('cathedral-git:diff-toolbar', {
+    id: 'last',
+    order: 2,
+    component: component('last'),
+  });
+  api.registerSlotItem('cathedral-git:diff-toolbar', {
+    id: 'first-low-priority',
+    order: 1,
+    priority: 1,
+    component: component('first-low-priority'),
+  });
+  api.registerSlotItem('cathedral-git:diff-toolbar', {
+    id: 'first-high-priority',
+    order: 1,
+    priority: 9,
+    component: component('first-high-priority'),
+  });
+  api.registerSlotItem('cathedral-git:diff-toolbar', {
+    id: 'first-later',
+    order: 1,
+    priority: 9,
+    component: component('first-later'),
+  });
+  api.registerSlotItem('other-slot', { id: 'elsewhere', component: component('elsewhere') });
+
+  const sorted = host.slotItems('cathedral-git:diff-toolbar').value;
+  assert.deepEqual(
+    sorted.map((entry) => entry.value.id),
+    ['first-high-priority', 'first-later', 'first-low-priority', 'last'],
+  );
+  // resolveSlotItems is the same live view.
+  assert.equal(host.resolveSlotItems('cathedral-git:diff-toolbar'), host.slotItems('cathedral-git:diff-toolbar'));
+  assert.deepEqual(host.slotItems('other-slot').value.map((entry) => entry.value.id), ['elsewhere']);
+  assert.deepEqual(host.slotItems('missing').value, []);
+  assert.ok(compareSubSlotEntries(sorted[0], sorted[1]) < 0);
+  host.dispose();
+});
+
+test('sub-slot items are cleaned up by their disposer and on deactivatePlugin', () => {
+  const host = createPluginHost(workspace);
+  const git = host.createApi('cathedral-git');
+  const other = host.createApi('other-plugin');
+  const dispose = git.registerSlotItem('cathedral-git:diff-toolbar', {
+    id: 'git-item',
+    component: component('git'),
+  });
+  other.registerSlotItem('cathedral-git:diff-toolbar', {
+    id: 'other-item',
+    component: component('other'),
+  });
+
+  assert.deepEqual(
+    host.slotItems('cathedral-git:diff-toolbar').value.map((entry) => entry.value.id),
+    ['git-item', 'other-item'],
+  );
+
+  dispose();
+  dispose();
+  assert.deepEqual(
+    host.slotItems('cathedral-git:diff-toolbar').value.map((entry) => entry.value.id),
+    ['other-item'],
+  );
+
+  host.deactivatePlugin('other-plugin');
+  assert.deepEqual(host.slotItems('cathedral-git:diff-toolbar').value, []);
   host.dispose();
 });
