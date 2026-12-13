@@ -14,7 +14,7 @@ import {
   sourceTone,
 } from '../../plugins/pluginSettings';
 import type { ExtendedPluginInfo, PluginInfo, PluginPortBinding } from '../../types';
-import { CatBadge, CatCallout, CatEmptyState, CatSwitch } from '../../ui';
+import { CatBadge, CatCallout, CatEmptyState, CatIcon, CatSwitch } from '../../ui';
 
 const workspace = useWorkspace();
 const pluginHost = usePluginHost();
@@ -23,6 +23,7 @@ const { activeProject } = workspace;
 
 const busy = ref('');
 const status = ref('');
+const expandedIds = ref<Record<string, boolean>>({});
 const plugins = computed(() => sortPluginsForSettings(loader.plugins.value));
 const uiConflicts = pluginHost.overrideConflicts;
 const coreConflicts = computed(() => loader.conflicts.value ?? []);
@@ -109,6 +110,17 @@ async function toggle(info: ExtendedPluginInfo, enabled: boolean) {
 function errorFor(info: PluginInfo): string {
   return info.error_text || loader.runtimeErrors.value[info.id] || '';
 }
+
+function isExpanded(id: string): boolean {
+  return Boolean(expandedIds.value[id]);
+}
+
+function toggleDetails(id: string) {
+  expandedIds.value = {
+    ...expandedIds.value,
+    [id]: !expandedIds.value[id],
+  };
+}
 </script>
 
 <template>
@@ -145,46 +157,83 @@ function errorFor(info: PluginInfo): string {
     description="Добавьте plugin.json в .cathedral/plugins/<id>/ или ~/.cathedral/plugins/<id>/."
   />
 
-  <div v-else class="provider-card">
-    <div v-for="info in plugins" :key="info.id" class="plugin-row">
-      <div class="plugin-row-main">
-        <div class="plugin-title">
-          <strong>{{ info.name }}</strong>
-          <span class="mono plugin-id">{{ info.id }}</span>
-          <CatBadge :tone="sourceTone(info.source)">{{ sourceLabel(info.source) }}</CatBadge>
-          <CatBadge v-if="info.shell_override" tone="warn">shell override</CatBadge>
-          <CatBadge v-if="info.has_core" :tone="coreTone(info)">core: {{ coreStatus(info) }}</CatBadge>
-          <CatBadge v-for="capability in warnCapabilities(info)" :key="capability" tone="warn">
-            {{ capability }}
-          </CatBadge>
-          <CatBadge v-if="info.api_version !== 1" tone="err">api v{{ info.api_version }}</CatBadge>
-        </div>
-        <div v-if="info.description" class="settings-sub">{{ info.description }}</div>
-        <div class="plugin-meta mono">
-          v{{ info.version }}
-          <template v-if="info.capabilities.length"> · {{ info.capabilities.join(' · ') }}</template>
-        </div>
-        <div v-if="requiresOf(info).length" class="plugin-ports mono">
-          <span>Требует:</span>
-          <CatBadge v-for="req in requiresOf(info)" :key="req" tone="info">{{ req }}</CatBadge>
-        </div>
-        <div v-if="dependentsOf(info).length" class="plugin-ports mono">
-          <span>Нужен для:</span>
-          <CatBadge v-for="dep in dependentsOf(info)" :key="dep" tone="neutral">{{ dep }}</CatBadge>
-        </div>
-        <div v-if="info.has_core" class="plugin-ports mono">
-          <span>Порты:</span>
-          <span v-if="!corePorts(info).length">—</span>
-          <span v-for="port in corePorts(info)" :key="port">{{ port }}</span>
-        </div>
-        <div v-if="errorFor(info)" class="plugin-error mono">{{ errorFor(info) }}</div>
+  <div v-else class="plugins-list">
+    <div
+      v-for="info in plugins"
+      :key="info.id"
+      class="plugin-row"
+      :class="{ 'is-expanded': isExpanded(info.id) }"
+    >
+      <div class="plugin-row-head">
+        <button
+          type="button"
+          class="plugin-toggle"
+          :aria-expanded="isExpanded(info.id)"
+          @click="toggleDetails(info.id)"
+        >
+          <CatIcon
+            :name="isExpanded(info.id) ? 'chevron-down' : 'chevron-right'"
+            :size="12"
+            class="plugin-chev"
+            aria-hidden="true"
+          />
+          <span class="plugin-summary">
+            <span class="plugin-title">
+              <strong class="plugin-name">{{ info.name }}</strong>
+              <CatBadge :tone="sourceTone(info.source)">{{ sourceLabel(info.source) }}</CatBadge>
+              <CatBadge v-for="capability in warnCapabilities(info)" :key="capability" tone="warn">
+                {{ capability }}
+              </CatBadge>
+              <CatBadge v-if="info.shell_override" tone="warn">shell override</CatBadge>
+              <CatBadge v-if="info.api_version !== 1" tone="err">api v{{ info.api_version }}</CatBadge>
+            </span>
+            <span v-if="info.description" class="plugin-desc">{{ info.description }}</span>
+          </span>
+        </button>
+        <CatSwitch
+          class="plugin-switch"
+          :model-value="info.enabled"
+          :disabled="Boolean(info.error_text) || busy === info.id"
+          :aria-label="`${info.name}: ${info.enabled ? 'включён' : 'выключен'}`"
+          :title="info.enabled ? 'Выключить' : 'Включить'"
+          @update:model-value="(value: boolean) => toggle(info, value)"
+        />
       </div>
-      <CatSwitch
-        :model-value="info.enabled"
-        :disabled="Boolean(info.error_text) || busy === info.id"
-        :label="info.enabled ? 'Включён' : 'Выключен'"
-        @update:model-value="(value: boolean) => toggle(info, value)"
-      />
+      <div v-if="errorFor(info)" class="plugin-error mono">{{ errorFor(info) }}</div>
+      <div v-show="isExpanded(info.id)" class="plugin-details">
+        <div class="plugin-detail-row">
+          <span class="plugin-detail-label">ID</span>
+          <span class="mono plugin-detail-value">{{ info.id }}</span>
+        </div>
+        <div class="plugin-detail-row">
+          <span class="plugin-detail-label">Версия</span>
+          <span class="mono plugin-detail-value">v{{ info.version }}</span>
+        </div>
+        <div v-if="info.has_core" class="plugin-detail-row">
+          <span class="plugin-detail-label">Core</span>
+          <CatBadge :tone="coreTone(info)">{{ coreStatus(info) }}</CatBadge>
+        </div>
+        <div v-if="info.capabilities.length" class="plugin-detail-row">
+          <span class="plugin-detail-label">Права</span>
+          <span class="mono plugin-detail-value">{{ info.capabilities.join(' · ') }}</span>
+        </div>
+        <div v-if="requiresOf(info).length" class="plugin-detail-row">
+          <span class="plugin-detail-label">Требует</span>
+          <span class="plugin-detail-chips">
+            <CatBadge v-for="req in requiresOf(info)" :key="req" tone="info">{{ req }}</CatBadge>
+          </span>
+        </div>
+        <div v-if="dependentsOf(info).length" class="plugin-detail-row">
+          <span class="plugin-detail-label">Нужен для</span>
+          <span class="plugin-detail-chips">
+            <CatBadge v-for="dep in dependentsOf(info)" :key="dep" tone="neutral">{{ dep }}</CatBadge>
+          </span>
+        </div>
+        <div v-if="info.has_core && corePorts(info).length" class="plugin-detail-row">
+          <span class="plugin-detail-label">Порты</span>
+          <span class="mono plugin-detail-value">{{ corePorts(info).join(' · ') }}</span>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -195,23 +244,62 @@ function errorFor(info: PluginInfo): string {
 </template>
 
 <style scoped>
+.plugins-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--ds-border);
+  border-radius: var(--ds-radius-md);
+  background: var(--ds-bg-panel);
+  overflow: hidden;
+}
+
 .plugin-row {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--ds-border);
+  flex-direction: column;
+  border-bottom: 1px solid var(--ds-border-subtle);
 }
 
 .plugin-row:last-child {
   border-bottom: 0;
 }
 
-.plugin-row-main {
+.plugin-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  transition: background-color var(--ds-dur-fast) var(--ds-ease);
+}
+
+.plugin-row-head:hover {
+  background: var(--ds-bg-elev);
+}
+
+.plugin-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.plugin-chev {
+  flex: none;
+  color: var(--ds-text-dim);
+}
+
+.plugin-summary {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
+  flex: 1;
   min-width: 0;
 }
 
@@ -219,24 +307,70 @@ function errorFor(info: PluginInfo): string {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 
-.plugin-id,
-.plugin-meta {
-  color: var(--ds-text-dim);
+.plugin-name {
+  font-size: var(--ds-text-sm);
+  font-weight: 600;
+  color: var(--ds-text);
+}
+
+.plugin-desc {
   font-size: var(--ds-text-xs);
+  color: var(--ds-text-dim);
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.plugin-ports {
+.plugin-row.is-expanded .plugin-desc {
+  white-space: normal;
+}
+
+.plugin-switch {
+  flex: none;
+}
+
+.plugin-details {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px 10px 32px;
+  border-top: 1px solid var(--ds-border-subtle);
+  background: var(--ds-bg-elev);
+}
+
+.plugin-detail-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--ds-text-xs);
+  min-width: 0;
+}
+
+.plugin-detail-label {
+  flex: none;
+  width: 72px;
+  color: var(--ds-text-dim);
+}
+
+.plugin-detail-value {
+  color: var(--ds-text-muted);
+  word-break: break-word;
+  min-width: 0;
+}
+
+.plugin-detail-chips {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  color: var(--ds-text-dim);
-  font-size: var(--ds-text-xs);
+  min-width: 0;
 }
 
 .plugin-error {
+  padding: 0 12px 8px 32px;
   color: var(--ds-err);
   font-size: var(--ds-text-xs);
   word-break: break-word;

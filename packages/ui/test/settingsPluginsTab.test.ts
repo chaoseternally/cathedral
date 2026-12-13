@@ -113,7 +113,8 @@ import { defineComponent, h } from 'vue';
 export const CatBadge = defineComponent({ props: { tone: { type: String, default: 'neutral' } }, setup: (_p, { slots }) => () => h('span', { class: 'cat-badge' }, slots.default?.()) });
 export const CatCallout = defineComponent({ setup: (_p, { slots }) => () => h('div', {}, slots.default?.()) });
 export const CatEmptyState = defineComponent({ props: { title: { type: String, default: '' } }, setup: (p) => () => h('div', {}, p.title) });
-export const CatSwitch = defineComponent({ props: { modelValue: { type: Boolean, default: false }, label: { type: String, default: '' } }, setup: (p) => () => h('button', {}, p.label) });
+export const CatIcon = defineComponent({ props: { name: { type: String, default: '' }, size: { type: Number, default: 14 } }, setup: (p) => () => h('span', { class: 'cat-icon', 'data-icon': p.name }) });
+export const CatSwitch = defineComponent({ props: { modelValue: { type: Boolean, default: false }, label: { type: String, default: '' } }, setup: (p) => () => h('button', { class: p.label ? 'cat-switch-row' : 'cat-switch-row is-bare' }, p.label) });
 `;
 
 test('SettingsPluginsTab renders source badges, graph chips and sorted rows', async () => {
@@ -158,6 +159,10 @@ test('SettingsPluginsTab renders source badges, graph chips and sorted rows', as
     // Built-ins sort before global/project rows.
     assert.ok(html.indexOf('cathedral-git') < html.indexOf('ext-tool'));
     assert.ok(html.indexOf('ext-tool') < html.indexOf('proj-tool'));
+    // Rows start collapsed and switches render bare (no wide label box).
+    assert.match(html, /aria-expanded="false"/);
+    assert.match(html, /cat-switch-row is-bare/);
+    assert.doesNotMatch(html, />(Включён|Выключен)<\/button>/);
     host.dispose();
   } finally {
     cleanup();
