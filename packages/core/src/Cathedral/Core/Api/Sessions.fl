@@ -12,7 +12,6 @@ import Http.Client as HttpClient
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.SessionTurn as TurnApi
 import Cathedral.Core.HooksRuntime as HookRuntime
-import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.PluginLifecycle as PluginLifecycle
 import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Config as Config
@@ -224,16 +223,7 @@ let create_from_body daemon body =
     | _ -> false
   let _ =
     if created then
-      PluginLifecycle.notify
-        daemon
-        "session/created"
-        ""
-        session.id
-        (JsonObject.object_of_pairs [
-          ("session_id", JsonObject.quote session.id),
-          ("workspace", JsonObject.quote session.workspace),
-          ("title", JsonObject.quote session.title),
-        ])
+      PluginLifecycle.notify_session_created daemon session.id session.workspace session.title
   response
 
 create_session :
@@ -444,15 +434,7 @@ let remove_session daemon session_id =
   match SessionStore.delete_session session_id with
   | Err message -> session_error message
   | Ok _ ->
-    let _ =
-      PluginLifecycle.notify
-        daemon
-        "session/deleted"
-        ""
-        session_id
-        (JsonObject.object_of_pairs [
-          ("session_id", JsonObject.quote session_id),
-        ])
+    let _ = PluginLifecycle.notify_session_deleted daemon session_id
     let home = Paths.app_home ()
     let _ =
       if home == "" then

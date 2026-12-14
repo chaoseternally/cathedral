@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"flick.app/flickrt"
-	"github.com/robfig/cron/v3"
 	"os/exec"
-	"strings"
 )
 
 func ffiInvalidateModelCache(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
@@ -103,26 +101,11 @@ func ffiScheduleCron(_ *flickrt.Fiber, daemonVal, recordVal flickrt.Value) flick
 
 // ffiUnscheduleCron removes one cron from the scheduler before its row is
 // deleted by Flick (Storage.Crons); any run still active for the cron is
-// cancelled so no goroutine outlives its row.
+// cancelled so no goroutine outlives its row. ffiCronValid lives in
+// ffi_plugin_crons.go, which carries the plugin `crons` host service.
 func ffiUnscheduleCron(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	id := flickrt.AsString(idVal)
-	d.cronMu.Lock()
-	if entryID, ok := d.cronEntries[id]; ok {
-		d.cronSched.Remove(entryID)
-		delete(d.cronEntries, id)
-	}
-	d.cronMu.Unlock()
-	d.cancelCronRunsForCron(id)
+	takeDaemon(daemonVal).unscheduleCron(flickrt.AsString(idVal))
 	return flickrt.Unit
-}
-
-func ffiCronValid(_ *flickrt.Fiber, scheduleVal flickrt.Value) flickrt.Value {
-	schedule := strings.TrimSpace(flickrt.AsString(scheduleVal))
-	if _, err := cron.ParseStandard(schedule); err != nil {
-		return flickrt.Err(err.Error())
-	}
-	return flickrt.Ok(flickrt.Unit)
 }
 
 // ffiCommandAvailable reports whether a CLI is on PATH.

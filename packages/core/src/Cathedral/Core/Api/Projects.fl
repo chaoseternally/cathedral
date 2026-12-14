@@ -11,9 +11,11 @@ import Crypto
 import FileSystem
 import Path
 import Schema
+import Host
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
+import Cathedral.Core.PluginLifecycle as PluginLifecycle
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Projects as ProjectStore
 
@@ -58,9 +60,9 @@ let handle _daemon request =
 
 handle_open :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, FileSystem.FileSystem, Async, Path.Path, Host.Environment}
   Option Contract.HttpResponse
-let handle_open _daemon request =
+let handle_open daemon request =
   match request.method with
   | "POST" ->
     match Http.decode_codec open_request_json request.body with
@@ -69,7 +71,12 @@ let handle_open _daemon request =
       let path = Option.with_default "" body.path
       match ProjectStore.open path with
       | Err message -> Http.error_response 400 message
-      | Ok project -> Http.json_response 200 Contract.Project.schema project
+      | Ok project ->
+        // Selecting/opening a project is the server-visible project switch:
+        // notify `lifecycle` subscribers (fail-open, verdict discarded). The
+        // previous selection is UI state the server does not track.
+        let _ = PluginLifecycle.notify_project_switched daemon project.id ""
+        Http.json_response 200 Contract.Project.schema project
   | _ -> Http.method_not_allowed
 
 save_layout : Ffi.Daemon -> String -> String ->{Db.Db} Option Contract.HttpResponse

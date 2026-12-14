@@ -47,6 +47,17 @@ let run_with probe wraps =
   let layer = Layer.succeed PluginLifecycle.LifecycleProbe { call = probe }
   provide fx_layers { provide layer { PluginLifecycle.evaluate request wraps } }
 
+run_request_with :
+  (String ->
+    PluginLifecycle.LifecycleRequest ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+    Result String String) ->
+  PluginLifecycle.LifecycleRequest ->
+  List String ->{Host.Environment, Async}
+  Hooks.ChainResult
+let run_request_with probe req wraps =
+  let layer = Layer.succeed PluginLifecycle.LifecycleProbe { call = probe }
+  provide fx_layers { provide layer { PluginLifecycle.evaluate req wraps } }
+
 suite "Cathedral.Core.PluginLifecycle" {
   test "legacy and lifecycle event names map both ways" {
     expect (PluginLifecycle.lifecycle_name_for "tool_call") |> to.equal "tool/before"
@@ -60,6 +71,60 @@ suite "Cathedral.Core.PluginLifecycle" {
     expect (PluginLifecycle.hook_event_for "turn/after") |> to.equal "turn_end"
     expect (PluginLifecycle.hook_event_for "session/created") |> to.equal ""
     expect (Hooks.lifecycle_name_for "tool_call") |> to.equal "tool/before"
+    expect (PluginLifecycle.lifecycle_name_for "session_created") |> to.equal "session/created"
+    expect (PluginLifecycle.lifecycle_name_for "session_deleted") |> to.equal "session/deleted"
+    expect (PluginLifecycle.lifecycle_name_for "project_switched") |> to.equal "project/switched"
+    expect (PluginLifecycle.lifecycle_name_for "file_changed") |> to.equal "file/changed"
+    expect (PluginLifecycle.hook_event_for "session/deleted") |> to.equal ""
+    expect (PluginLifecycle.hook_event_for "project/switched") |> to.equal ""
+    expect (PluginLifecycle.hook_event_for "file/changed") |> to.equal ""
+  }
+
+  test "observational payload builders carry their event fields" {
+    expect (PluginLifecycle.session_created_payload "ses_1" "/tmp/ws" "Title")
+    |> to.equal "{\"session_id\":\"ses_1\",\"workspace\":\"/tmp/ws\",\"title\":\"Title\"}"
+    expect (PluginLifecycle.session_deleted_payload "ses_1")
+    |> to.equal "{\"session_id\":\"ses_1\"}"
+    expect (PluginLifecycle.project_switched_payload "prj_1" "prj_0")
+    |> to.equal "{\"project_id\":\"prj_1\",\"previous_project_id\":\"prj_0\"}"
+    expect (PluginLifecycle.file_changed_payload "prj_1" "src/main.fl")
+    |> to.equal "{\"project_id\":\"prj_1\",\"path\":\"src/main.fl\"}"
+  }
+
+  test "session, project and file lifecycle events dispatch to subscribers" {
+    let echo_event = fun _ req -> Ok "{\"patch\":{\"seen\":\"\{req.event}\"}}"
+    let dispatch event payload =
+      run_request_with
+        echo_event
+        { event = event; hook_event = ""; tool = ""; session_id = "ses"; payload = payload }
+        ["watcher"]
+    let created =
+      dispatch "session/created" (PluginLifecycle.session_created_payload "ses" "ws" "t")
+    expect (Hooks.payload_text "seen" created.payload) |> to.equal "session/created"
+    let deleted = dispatch "session/deleted" (PluginLifecycle.session_deleted_payload "ses")
+    expect (Hooks.payload_text "seen" deleted.payload) |> to.equal "session/deleted"
+    let switched = dispatch "project/switched" (PluginLifecycle.project_switched_payload "prj_1" "")
+    expect (Hooks.payload_text "seen" switched.payload) |> to.equal "project/switched"
+    let changed = dispatch "file/changed" (PluginLifecycle.file_changed_payload "prj_1" "a.txt")
+    expect (Hooks.payload_text "seen" changed.payload) |> to.equal "file/changed"
+    expect (Hooks.payload_text "path" changed.payload) |> to.equal "a.txt"
+  }
+
+  test "observational lifecycle events fail open when a subscriber errors" {
+    let broken = fun _ _ -> Err "plugin exploded"
+    let req : PluginLifecycle.LifecycleRequest = {
+      event = "file/changed"
+      hook_event = ""
+      tool = ""
+      session_id = ""
+      payload = PluginLifecycle.file_changed_payload "prj_1" "a.txt"
+    }
+    let result = run_request_with broken req ["watcher"]
+    expect result.decision.action |> to.equal Contract.Continue
+    expect result.payload |> to.equal req.payload
+    let garbled = run_request_with (fun _ _ -> Ok "not json") req ["watcher"]
+    expect garbled.decision.action |> to.equal Contract.Continue
+    expect garbled.payload |> to.equal req.payload
   }
 
   test "parse_result reads blocked, action and payload verdicts" {
