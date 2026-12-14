@@ -1,5 +1,7 @@
 module PluginsTest
 
+import Cathedral.Contract as Contract
+import Cathedral.Core.Api.Plugins as PluginsApi
 import Cathedral.Core.Plugins as Plugins
 import Test exposing (expect, to)
 
@@ -30,6 +32,7 @@ let record_with id source enabled error_text requires = {
     has_core = false
     core_status = "none"
     core_ports = []
+    settings = []
   }
   root = id
   core = None
@@ -37,6 +40,17 @@ let record_with id source enabled error_text requires = {
 
 record : String -> String -> Bool -> List String -> Plugins.PluginRecord
 let record id source enabled requires = record_with id source enabled None requires
+
+setting_field : String -> Contract.PluginSettingKind -> Bool -> Contract.PluginSettingField
+let setting_field key setting_type required = {
+  key = key
+  label = key
+  setting_type = setting_type
+  description = ""
+  default_json = "null"
+  options = ["fast", "safe"]
+  required = required
+}
 
 suite "Cathedral.Core.Plugins" {
   test "parses a valid manifest and keeps relative assets" {
@@ -151,6 +165,69 @@ suite "Cathedral.Core.Plugins" {
     |> to.equal true
   }
 
+  test "parses valid wasm core metadata with defaults and ports" {
+    let raw =
+      "{\"id\":\"wasm-demo\",\"api_version\":1,\"capabilities\":[\"core_override\",\"fs_read\"],\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"./dist/plugin.wasm\",\"timeout_ms\":5000,\"ports\":[{\"port\":\"tools\",\"mode\":\"wrap\",\"priority\":7}]}}}"
+    let manifest = Plugins.parse_manifest "fallback" raw
+    expect (Option.is_none manifest.error_text) |> to.equal true
+    expect
+      (Option.map .transport manifest.core
+        |> Option.map Plugins.transport_name
+        |> Option.with_default "")
+    |> to.equal "wasm"
+    expect
+      (Option.map .transport manifest.core
+        |> Option.map Plugins.transport_module
+        |> Option.with_default "")
+    |> to.equal "dist/plugin.wasm"
+    expect
+      (Option.map .transport manifest.core
+        |> Option.map Plugins.transport_command
+        |> Option.with_default ["x"])
+    |> to.equal []
+    expect (Option.map .timeout_ms manifest.core |> Option.with_default 0) |> to.equal 5000
+    let ports = Option.map .ports manifest.core |> Option.with_default []
+    expect (List.length ports) |> to.equal 1
+    expect (List.head ports |> Option.map .port) |> to.equal (Some "tools")
+    let info = Plugins.manifest_info "" "global" manifest true
+    expect info.has_core |> to.equal true
+    expect (List.length info.core_ports) |> to.equal 1
+  }
+
+  test "wasm core timeout defaults when absent or zero" {
+    let raw =
+      "{\"id\":\"wasm-demo\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"plugin.wasm\"}}}"
+    let manifest = Plugins.parse_manifest "fallback" raw
+    expect (Option.is_none manifest.error_text) |> to.equal true
+    expect (Option.map .timeout_ms manifest.core |> Option.with_default 0) |> to.equal 15000
+    let zero =
+      Plugins.parse_manifest
+        "fallback"
+        "{\"id\":\"wasm-demo\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"plugin.wasm\",\"timeout_ms\":0}}}"
+    expect (Option.is_none zero.error_text) |> to.equal true
+    expect (Option.map .timeout_ms zero.core |> Option.with_default 0) |> to.equal 15000
+  }
+
+  test "malformed wasm core metadata is disabled with an error" {
+    let invalid = [
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"wasm\"}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"\"}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"../escape.wasm\"}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"/abs/plugin.wasm\"}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"sub/../../escape.wasm\"}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"plugin.txt\"}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"capabilities\":[],\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"plugin.wasm\",\"ports\":[{\"port\":\"policy\",\"mode\":\"override\"}]}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"plugin.wasm\",\"ports\":[{\"port\":\"unknown\",\"mode\":\"wrap\"}]}}}",
+    ]
+    let parsed = List.map (Plugins.parse_manifest "fallback") invalid
+    expect (List.all (Option.is_some _.error_text) parsed) |> to.equal true
+    expect
+      (List.all
+        (fun manifest -> Plugins.manifest_info "" "global" manifest true |> .enabled |> not)
+        parsed)
+    |> to.equal true
+  }
+
   test "global discovery wins over a project plugin with the same id" {
     let project = {
       info = {
@@ -174,6 +251,7 @@ suite "Cathedral.Core.Plugins" {
         has_core = false
         core_status = "none"
         core_ports = []
+        settings = []
       }
       root = "/project/demo"
       core = None
@@ -200,6 +278,7 @@ suite "Cathedral.Core.Plugins" {
         has_core = false
         core_status = "none"
         core_ports = []
+        settings = []
       }
       root = "/global/demo"
       core = None
@@ -312,6 +391,73 @@ suite "Cathedral.Core.Plugins" {
         tool_name = Some "edit"
       }
         |> Result.is_err)
+    |> to.equal true
+  }
+
+  test "known capabilities are registered and unknown ones are rejected" {
+    expect Plugins.known_capabilities
+    |> to.equal [
+      "fs_read",
+      "fs_write",
+      "shell",
+      "net",
+      "mcp",
+      "subagent",
+      "core_override",
+      "ui_slot",
+      "llm",
+      "sessions_read",
+      "sessions_write",
+      "cron",
+      "ui_ask",
+    ]
+    expect (Plugins.capabilities_problem ["fs_read", "llm"] |> Option.is_none) |> to.equal true
+    expect (Plugins.capabilities_problem ["shelll"])
+    |> to.equal (Some "unknown capability: shelll")
+    let ok =
+      Plugins.parse_manifest
+        "fallback"
+        "{\"id\":\"demo\",\"api_version\":1,\"capabilities\":[\"fs_read\",\"shell\",\"llm\",\"sessions_read\",\"sessions_write\",\"cron\",\"ui_ask\",\"mcp\",\"subagent\"]}"
+    expect (Option.is_none ok.error_text) |> to.equal true
+    let typo =
+      Plugins.parse_manifest
+        "fallback"
+        "{\"id\":\"demo\",\"api_version\":1,\"capabilities\":[\"fs_read\",\"shelll\"]}"
+    expect (Option.is_some typo.error_text) |> to.equal true
+    expect (Plugins.manifest_info "" "global" typo true |> .enabled) |> to.equal false
+    let future =
+      Plugins.parse_manifest
+        "fallback"
+        "{\"id\":\"demo\",\"api_version\":1,\"capabilities\":[\"teleport\"]}"
+    expect (Option.is_some future.error_text) |> to.equal true
+  }
+
+  test "builtin registry entries with unknown capabilities are rejected" {
+    let def = {
+      id = "cathedral-prompts"
+      name = "Prompts"
+      version = "1"
+      description = ""
+      api_version = 1
+      capabilities = ["bogus_capability"]
+      entry = None
+      styles = []
+      themes = []
+      shell_override = false
+      prompts_dir = None
+      requires = []
+      has_core = false
+      timeout_ms = 0
+      ports = []
+    }
+    let found = Plugins.builtin_records_with [] "" [def]
+    expect (List.head found |> Option.map .info.enabled |> Option.with_default true)
+    |> to.equal false
+    expect
+      (List.head found
+        |> Option.map .info.error_text
+        |> Option.with_default None
+        |> Option.is_some)
     |> to.equal true
   }
 
@@ -458,5 +604,125 @@ suite "Cathedral.Core.Plugins" {
         |> Option.with_default None
         |> Option.is_some)
     |> to.equal true
+  }
+
+  test "parses contributes.settings with every kind and default spelling" {
+    let raw =
+      "{\"id\":\"configured\",\"api_version\":1,\"contributes\":{\"settings\":[{\"key\":\"api_url\",\"label\":\"API URL\",\"type\":\"string\",\"description\":\"Base URL\",\"default\":\"https://example.test\",\"required\":true},{\"key\":\"api_key\",\"type\":\"secret\"},{\"key\":\"retries\",\"label\":\"Retries\",\"type\":\"number\",\"default_value\":3},{\"key\":\"verbose\",\"type\":\"boolean\",\"default\":true},{\"key\":\"mode\",\"type\":\"select\",\"options\":[\"fast\",\"safe\"],\"default\":\"fast\"}]}}"
+    let manifest = Plugins.parse_manifest "fallback" raw
+    expect (Option.is_none manifest.error_text) |> to.equal true
+    expect (List.length manifest.settings) |> to.equal 5
+    let url =
+      List.head manifest.settings
+      |> Option.with_default (setting_field "x" Contract.SettingString false)
+    expect url.key |> to.equal "api_url"
+    expect url.label |> to.equal "API URL"
+    expect url.setting_type |> to.equal Contract.SettingString
+    expect url.required |> to.equal true
+    expect (Contract.setting_default_text url) |> to.equal "https://example.test"
+    let secret =
+      List.get 1 manifest.settings
+      |> Option.with_default (setting_field "x" Contract.SettingSecret false)
+    expect secret.label |> to.equal "api_key"
+    expect (Contract.is_secret_setting secret) |> to.equal true
+    let retries =
+      List.get 2 manifest.settings
+      |> Option.with_default (setting_field "x" Contract.SettingNumber false)
+    expect retries.default_json |> to.equal "3"
+    let info = Plugins.manifest_info "" "global" manifest true
+    expect (List.length info.settings) |> to.equal 5
+    expect (List.map .key info.settings)
+    |> to.equal ["api_url", "api_key", "retries", "verbose", "mode"]
+    let mode =
+      List.get 4 manifest.settings
+      |> Option.with_default (setting_field "x" Contract.SettingSelect false)
+    expect mode.options |> to.equal ["fast", "safe"]
+    expect (Contract.setting_default_text mode) |> to.equal "fast"
+  }
+
+  test "a manifest without settings keeps an empty settings list" {
+    let manifest = Plugins.parse_manifest "fallback" manifest_json
+    expect manifest.settings |> to.equal []
+    expect (Option.is_none manifest.error_text) |> to.equal true
+  }
+
+  test "malformed contributes.settings is disabled with an error" {
+    let invalid = [
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"settings\":[{\"key\":\"bad key\",\"type\":\"string\"}]}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"settings\":[{\"key\":\"\",\"type\":\"string\"}]}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"settings\":[{\"key\":\"x\",\"type\":\"widget\"}]}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"settings\":[{\"key\":\"mode\",\"type\":\"select\"}]}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"settings\":[{\"key\":\"mode\",\"type\":\"select\",\"options\":[]}]}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"settings\":[{\"key\":\"x\",\"type\":\"string\"},{\"key\":\"x\",\"type\":\"number\"}]}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"settings\":[{\"key\":\"x\",\"type\":\"string\",\"required\":\"yes\"}]}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"settings\":{}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"settings\":[\"x\"]}}",
+    ]
+    let parsed = List.map (Plugins.parse_manifest "fallback") invalid
+    expect (List.all (Option.is_some _.error_text) parsed) |> to.equal true
+    expect
+      (List.all
+        (fun manifest -> Plugins.manifest_info "" "global" manifest true |> .enabled |> not)
+        parsed)
+    |> to.equal true
+  }
+
+  test "setting keys are 1-64 chars of letters digits dot dash underscore" {
+    expect (Plugins.valid_setting_key "a.b-c_d9") |> to.equal true
+    expect (Plugins.valid_setting_key "Api.Key_1") |> to.equal true
+    expect (Plugins.valid_setting_key "") |> to.equal false
+    expect (Plugins.valid_setting_key "   ") |> to.equal false
+    expect (Plugins.valid_setting_key "a/b") |> to.equal false
+    expect (Plugins.valid_setting_key "a:b") |> to.equal false
+    expect (Plugins.valid_setting_key "a b") |> to.equal false
+    expect
+      (Plugins.valid_setting_key
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    |> to.equal false
+  }
+
+  test "submitted setting values are validated per kind" {
+    let number = setting_field "retries" Contract.SettingNumber true
+    expect (PluginsApi.validate_setting_value number " 42 ") |> to.equal (Ok "42")
+    expect (PluginsApi.validate_setting_value number "2.5") |> to.equal (Ok "2.5")
+    expect (PluginsApi.validate_setting_value number "abc" |> Result.is_err) |> to.equal true
+    expect (PluginsApi.validate_setting_value number "" |> Result.is_err) |> to.equal true
+    let optional_number = setting_field "retries" Contract.SettingNumber false
+    expect (PluginsApi.validate_setting_value optional_number "") |> to.equal (Ok "")
+    let boolean = setting_field "verbose" Contract.SettingBoolean false
+    expect (PluginsApi.validate_setting_value boolean "TRUE") |> to.equal (Ok "true")
+    expect (PluginsApi.validate_setting_value boolean "0") |> to.equal (Ok "false")
+    expect (PluginsApi.validate_setting_value boolean "yes" |> Result.is_err) |> to.equal true
+    let select = setting_field "mode" Contract.SettingSelect true
+    expect (PluginsApi.validate_setting_value select "fast") |> to.equal (Ok "fast")
+    expect (PluginsApi.validate_setting_value select "slow" |> Result.is_err) |> to.equal true
+    let text = setting_field "api_url" Contract.SettingString true
+    expect (PluginsApi.validate_setting_value text " https://x.test ")
+    |> to.equal (Ok "https://x.test")
+    expect (PluginsApi.validate_setting_value text "  " |> Result.is_err) |> to.equal true
+    let secret = setting_field "api_key" Contract.SettingSecret false
+    expect (PluginsApi.validate_setting_value secret "s3cr3t") |> to.equal (Ok "s3cr3t")
+  }
+
+  test "setting values mask secrets and keep plain values" {
+    let secret = setting_field "api_key" Contract.SettingSecret false
+    expect (PluginsApi.masked_value secret true "s3cr3t")
+    |> to.equal { key = "api_key"; value = ""; has_value = true; is_secret = true }
+    expect (PluginsApi.masked_value secret false "")
+    |> to.equal { key = "api_key"; value = ""; has_value = false; is_secret = true }
+    let text = setting_field "api_url" Contract.SettingString false
+    expect (PluginsApi.masked_value text true "https://x.test")
+    |> to.equal { key = "api_url"; value = "https://x.test"; has_value = true; is_secret = false }
+  }
+
+  test "PUT bodies parse as values objects or flat maps" {
+    expect
+      (PluginsApi.request_setting_values
+        "{\"values\":{\"retries\":3,\"verbose\":true,\"api_url\":\"https://x.test\"}}")
+    |> to.equal (Ok [("retries", "3"), ("verbose", "true"), ("api_url", "https://x.test")])
+    expect (PluginsApi.request_setting_values "{\"retries\":3}")
+    |> to.equal (Ok [("retries", "3")])
+    expect (PluginsApi.request_setting_values "not json" |> Result.is_err) |> to.equal true
+    expect (PluginsApi.request_setting_values "{}") |> to.equal (Ok [])
   }
 }

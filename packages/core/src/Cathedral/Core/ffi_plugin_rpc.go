@@ -133,6 +133,46 @@ func resolvePluginExecutable(root, name string) (string, error) {
 	return target, nil
 }
 
+// pluginDataDir is the per-plugin writable directory
+// `<home>/.cathedral/plugin-data/<pluginID>`. The id is re-validated here
+// (not only in validateLaunchConfig) and the result is checked to be a
+// direct child of the plugin-data directory, so a crafted id can never
+// traverse out of it.
+func pluginDataDir(pluginID string) (string, error) {
+	if !validPluginID(pluginID) {
+		return "", errors.New("invalid plugin id")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("plugin data dir: %w", err)
+	}
+	if strings.TrimSpace(home) == "" {
+		return "", errors.New("plugin data dir: home directory is missing")
+	}
+	parent := filepath.Join(home, ".cathedral", "plugin-data")
+	dir := filepath.Clean(filepath.Join(parent, pluginID))
+	if filepath.Dir(dir) != filepath.Clean(parent) || filepath.Base(dir) != pluginID {
+		return "", errors.New("invalid plugin id")
+	}
+	return dir, nil
+}
+
+// ensurePluginDataDir creates the per-plugin data directory (0700,
+// tightened even when it already existed with looser permissions).
+func ensurePluginDataDir(pluginID string) (string, error) {
+	dir, err := pluginDataDir(pluginID)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("plugin data dir: %w", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return "", fmt.Errorf("plugin data dir: %w", err)
+	}
+	return dir, nil
+}
+
 // pluginProcessEnv keeps host credentials out of the child's ambient
 // environment. Only shell/locale plumbing and explicit plugin coordinates pass.
 func pluginProcessEnv(cfg pluginLaunchConfig, cwd string) []string {
@@ -157,6 +197,9 @@ func pluginProcessEnv(cfg pluginLaunchConfig, cwd string) []string {
 		"CATHEDRAL_PROJECT_ID="+cfg.ProjectID,
 		"CATHEDRAL_WORKSPACE="+cwd,
 	)
+	if dataDir, err := pluginDataDir(cfg.PluginID); err == nil {
+		env = append(env, "CATHEDRAL_PLUGIN_DATA_DIR="+dataDir)
+	}
 	return env
 }
 
@@ -166,6 +209,13 @@ func buildPluginCommand(cfg pluginLaunchConfig, cwd string) (*exec.Cmd, error) {
 		return nil, err
 	}
 	args := append([]string{exe}, cfg.Command[1:]...)
+	// Writable per-plugin data dir, created for both the bwrap and the
+	// plain-exec paths; buildPluginCommand fails closed when it cannot
+	// be created rather than launching without a writable home for data.
+	dataDir, err := ensurePluginDataDir(cfg.PluginID)
+	if err != nil {
+		return nil, err
+	}
 	if bwrapBin, lookupErr := exec.LookPath("bwrap"); lookupErr == nil && pluginBwrapEnabled() {
 		bwrapArgs := []string{"--die-with-parent", "--unshare-pid", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"}
 		// Runtime-only mounts: never the host root, home, daemon config or
@@ -200,15 +250,21 @@ func buildPluginCommand(cfg pluginLaunchConfig, cwd string) (*exec.Cmd, error) {
 			selectedCwd = cwd
 			bwrapArgs = append(bwrapArgs, workspaceMount, cwd, cwd)
 		}
+		// Writable plugin data dir alongside the workspace mount and
+		// before the read-only plugin root / --chdir, so later mounts
+		// can never shadow or make it read-only.
+		bwrapArgs = append(bwrapArgs, "--bind", dataDir, dataDir)
 		bwrapArgs = append(bwrapArgs, "--ro-bind", cfg.Root, cfg.Root)
 		bwrapArgs = append(bwrapArgs, "--chdir", selectedCwd, "--")
 		bwrapArgs = append(bwrapArgs, args...)
 		cmd := exec.Command(bwrapBin, bwrapArgs...)
 		cmd.Dir = selectedCwd
+		cmd.Env = pluginProcessEnv(cfg, cwd)
 		return cmd, nil
 	}
 	cmd := exec.Command(exe, cfg.Command[1:]...)
 	cmd.Dir = cwd
+	cmd.Env = pluginProcessEnv(cfg, cwd)
 	return cmd, nil
 }
 
@@ -574,6 +630,19 @@ func (p *pluginProcess) handleCallback(method string, params json.RawMessage) (a
 			return nil, badParams(err.Error())
 		}
 		return map[string]any{"ok": true}, nil
+	case "llm/complete":
+		return p.handleLLMComplete(params)
+	case "jobs/start", "jobs/update", "jobs/finish", "jobs/list", "jobs/cancel":
+		// Background jobs need no extra capability beyond an enabled plugin:
+		// every record is scoped to cfg.PluginID inside the handler.
+		return p.handlePluginJobs(method, params)
+	case "ui/ask":
+		if !hasCapability(p.cfg.Capabilities, pluginAskCapability) {
+			return nil, &pluginRPCError{Code: -32001, Message: "ui_ask capability required"}
+		}
+		return p.handlePluginAsk(params)
+	case "crons/list", "crons/create", "crons/delete", "crons/trigger":
+		return p.handleCronsCallback(method, params)
 	case "service/call":
 		var in struct {
 			Target string          `json:"target"`
@@ -595,6 +664,24 @@ func (p *pluginProcess) handleCallback(method string, params json.RawMessage) (a
 			return nil, &pluginRPCError{Code: -32603, Message: err.Error()}
 		}
 		return result, nil
+	case "sessions/list", "sessions/get", "sessions/messages":
+		if !hasCapability(p.cfg.Capabilities, "sessions_read") {
+			return nil, &pluginRPCError{Code: -32001, Message: "sessions_read capability required"}
+		}
+		return p.handlePluginSessions(method, params)
+	case "sessions/create", "sessions/send":
+		if !hasCapability(p.cfg.Capabilities, "sessions_write") {
+			return nil, &pluginRPCError{Code: -32001, Message: "sessions_write capability required"}
+		}
+		return p.handlePluginSessions(method, params)
+	case "subagents/spawn", "subagents/cancel", "subagents/wait":
+		if !hasCapability(p.cfg.Capabilities, "subagent") {
+			return nil, &pluginRPCError{Code: -32001, Message: "subagent capability required"}
+		}
+		if !p.daemon.subagentsPluginEnabled() {
+			return nil, &pluginRPCError{Code: -32001, Message: "subagents denied: cathedral-subagents plugin is disabled"}
+		}
+		return p.handlePluginSubagents(method, params)
 	default:
 		return nil, &pluginRPCError{Code: -32601, Message: "unknown plugin method: " + method}
 	}
@@ -650,6 +737,9 @@ func (p *pluginProcess) waitLoop(cmd *exec.Cmd, done chan struct{}) {
 	p.mu.Unlock()
 	p.clearCache()
 	p.failPending(errors.New(errText))
+	if p.daemon != nil {
+		p.daemon.cancelPluginArtifacts(p.cfg.PluginID)
+	}
 }
 
 func killPluginGroup(cmd *exec.Cmd) {
@@ -702,6 +792,9 @@ func (p *pluginProcess) stop(reason string, eager bool) {
 	}
 	p.failPending(errors.New("plugin process stopped: " + reason))
 	p.clearCache()
+	if p.daemon != nil {
+		p.daemon.cancelPluginArtifacts(p.cfg.PluginID)
+	}
 }
 
 // ============================================================================
@@ -894,6 +987,9 @@ func (d *cathedralDaemon) stopPlugins() {
 	if d != nil && d.plugins != nil {
 		d.plugins.stopAll()
 	}
+	if d != nil {
+		d.stopWasmPlugins()
+	}
 }
 
 func validateLaunchConfig(projectID, pluginID, root string, command []string, timeoutMS int) (pluginLaunchConfig, error) {
@@ -972,16 +1068,24 @@ func ffiPluginRPCCallCached(_ *flickrt.Fiber, daemonVal, projectVal, pluginVal, 
 
 func ffiPluginCoreStatus(_ *flickrt.Fiber, daemonVal, projectVal, pluginVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
+	projectID := flickrt.AsString(projectVal)
+	pluginID := flickrt.AsString(pluginVal)
+	if pool := d.wasmPool(); pool != nil && pool.hasConfig(projectID, pluginID) {
+		return pool.status(projectID, pluginID)
+	}
 	if d.plugins == nil {
 		return "stopped"
 	}
-	return d.plugins.status(flickrt.AsString(projectVal), flickrt.AsString(pluginVal))
+	return d.plugins.status(projectID, pluginID)
 }
 
 func ffiStopPluginProcess(_ *flickrt.Fiber, daemonVal, pluginVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	if d.plugins != nil {
 		d.plugins.stopPlugin(flickrt.AsString(pluginVal))
+	}
+	if pool := d.wasmPool(); pool != nil {
+		pool.stopPlugin(flickrt.AsString(pluginVal))
 	}
 	return flickrt.Unit
 }
@@ -1188,7 +1292,16 @@ func (d *cathedralDaemon) serviceTargetAvailable(projectID, target string) bool 
 	if target == "cathedral-git" || target == "cathedral-subagents" {
 		return true
 	}
-	return d != nil && d.plugins.hasConfig(projectID, target)
+	if d == nil {
+		return false
+	}
+	if d.plugins != nil && d.plugins.hasConfig(projectID, target) {
+		return true
+	}
+	if pool := d.wasmPool(); pool != nil {
+		return pool.hasConfig(projectID, target)
+	}
+	return false
 }
 
 // callPluginService executes one permitted inter-plugin service call for
@@ -1206,6 +1319,16 @@ func (d *cathedralDaemon) callPluginService(projectID, target, method string, pa
 	}
 	if target == "cathedral-subagents" {
 		return d.subagentsServiceCall(method, params)
+	}
+	if len(params) == 0 {
+		params = json.RawMessage("{}")
+	}
+	if pool := d.wasmPool(); pool != nil && pool.hasConfig(projectID, target) && (d.plugins == nil || !d.plugins.hasConfig(projectID, target)) {
+		result, err := d.callWasmPlugin(projectID, target, method, params)
+		if err != nil {
+			return nil, err
+		}
+		return json.RawMessage(result), nil
 	}
 	if d.plugins == nil {
 		return nil, fmt.Errorf("service target %s is unavailable", target)

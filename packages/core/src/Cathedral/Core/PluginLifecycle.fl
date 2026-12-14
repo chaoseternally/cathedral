@@ -14,12 +14,21 @@ module Cathedral.Core.PluginLifecycle exposing (
   LifecycleRequest,
   changed_keys,
   evaluate,
+  file_changed_payload,
   hook_event_for,
   lifecycle_name_for,
   notify,
+  notify_file_changed,
+  notify_for_project,
+  notify_project_switched,
+  notify_session_created,
+  notify_session_deleted,
   parse_result,
+  project_switched_payload,
   run_event,
   run_lifecycle_event,
+  session_created_payload,
+  session_deleted_payload,
 )
 
 import Host
@@ -325,3 +334,109 @@ notify :
 let notify daemon event tool session_id payload =
   let _ = run_lifecycle_event daemon event tool session_id payload
   ()
+
+/// Production entry for a lifecycle request in an explicitly known project
+/// (no session to derive it from, like `project/switched` or `file/changed`):
+/// discovery uses `project_id` verbatim and the legacy `hook_event` rides
+/// along exactly as in `run_lifecycle_event`.
+run_lifecycle_event_in_project :
+  Ffi.Daemon ->
+  String ->
+  LifecycleRequest ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Hooks.ChainResult
+let run_lifecycle_event_in_project daemon project_id request =
+  let records = Plugins.discover_records daemon project_id
+  run_with_records daemon project_id records request
+
+/// Fire-and-forget variant of `run_lifecycle_event_in_project`.
+notify_for_project :
+  Ffi.Daemon ->
+  String ->
+  LifecycleRequest ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Unit
+let notify_for_project daemon project_id request =
+  let _ = run_lifecycle_event_in_project daemon project_id request
+  ()
+
+/// The `session/created` payload: the new session's id, workspace hint and title.
+session_created_payload : String -> String -> String -> String
+let session_created_payload session_id workspace title =
+  JsonObject.object_of_pairs [
+    ("session_id", JsonObject.quote session_id),
+    ("workspace", JsonObject.quote workspace),
+    ("title", JsonObject.quote title),
+  ]
+
+/// The `session/deleted` payload: the deleted session's id.
+session_deleted_payload : String -> String
+let session_deleted_payload session_id =
+  JsonObject.object_of_pairs [
+    ("session_id", JsonObject.quote session_id),
+  ]
+
+/// The `project/switched` payload: the newly selected project and the one it
+/// replaced (`""` when the server does not know a previous selection — the
+/// active project is UI state, so the server only sees selection requests).
+project_switched_payload : String -> String -> String
+let project_switched_payload project_id previous_project_id =
+  JsonObject.object_of_pairs [
+    ("project_id", JsonObject.quote project_id),
+    ("previous_project_id", JsonObject.quote previous_project_id),
+  ]
+
+/// The `file/changed` payload emitted for one workspace file change.
+file_changed_payload : String -> String -> String
+let file_changed_payload project_id path =
+  JsonObject.object_of_pairs [
+    ("project_id", JsonObject.quote project_id),
+    ("path", JsonObject.quote path),
+  ]
+
+/// Observational emitter for a created session (fail-open, verdict discarded).
+notify_session_created :
+  Ffi.Daemon ->
+  String ->
+  String ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Unit
+let notify_session_created daemon session_id workspace title =
+  notify daemon "session/created" "" session_id (session_created_payload session_id workspace title)
+
+/// Observational emitter for a deleted session (fail-open, verdict discarded).
+notify_session_deleted :
+  Ffi.Daemon -> String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path} Unit
+let notify_session_deleted daemon session_id =
+  notify daemon "session/deleted" "" session_id (session_deleted_payload session_id)
+
+/// Observational emitter for a project selection (fail-open, verdict discarded).
+notify_project_switched :
+  Ffi.Daemon ->
+  String ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Unit
+let notify_project_switched daemon project_id previous_project_id =
+  notify_for_project daemon project_id {
+    event = "project/switched"
+    hook_event = hook_event_for "project/switched"
+    tool = ""
+    session_id = ""
+    payload = project_switched_payload project_id previous_project_id
+  }
+
+/// Observational emitter for one workspace file change (fail-open, verdict
+/// discarded). Callers are the seams that observe a change (the workspace
+/// watcher, file-writing tools); this helper owns the event shape and the
+/// explicit-project dispatch so they stay one-liners.
+notify_file_changed :
+  Ffi.Daemon ->
+  String ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Unit
+let notify_file_changed daemon project_id path =
+  notify_for_project daemon project_id {
+    event = "file/changed"
+    hook_event = hook_event_for "file/changed"
+    tool = ""
+    session_id = ""
+    payload = file_changed_payload project_id path
+  }

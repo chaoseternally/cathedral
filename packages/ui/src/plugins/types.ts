@@ -20,6 +20,7 @@ import type {
   nextTick,
 } from 'vue';
 import type { WorkspaceContext } from '../context';
+import type { Session } from '../types';
 
 export type Disposer = () => void;
 
@@ -148,6 +149,49 @@ export interface PluginEvent<T = unknown> {
   data: T;
 }
 
+export type NotifyTone = 'info' | 'success' | 'warn' | 'danger';
+
+export interface NotifyOptions {
+  title: string;
+  body?: string;
+  tone?: NotifyTone;
+}
+
+/** The plugin-facing slice of a workspace session. */
+export interface SessionSummary {
+  id: string;
+  title: string;
+  provider?: string;
+  model?: string;
+}
+
+/** Composer draft/send helpers bound to the active (or a given) session. */
+export interface ComposerActions {
+  getDraft(sessionId?: string): string;
+  setDraft(text: string, sessionId?: string): void;
+  send(text?: string, sessionId?: string): Promise<void>;
+}
+
+/** Session listing/opening helpers over the current workspace sessions. */
+export interface SessionsActions {
+  list(): SessionSummary[];
+  activeId(): string;
+  open(sessionId: string): void;
+  create(opts?: { title?: string }): Promise<string>;
+}
+
+export interface OpenTabOptions {
+  id?: string;
+  title?: string;
+  props?: Record<string, unknown>;
+}
+
+/** Tab helpers over the workspace layout (plugin-registered tab kinds). */
+export interface TabsActions {
+  open(kind: string, opts?: OpenTabOptions): void;
+  close(tabId: string): void;
+}
+
 /** The object handed to `activate(api)` of every UI plugin. */
 export interface CathedralUiApi {
   pluginId: string;
@@ -160,6 +204,14 @@ export interface CathedralUiApi {
   callBackend(path: string, init?: RequestInit): Promise<Response>;
   /** Subscribes to `plugin:<pluginId>:<event>` for this activation's project. */
   onEvent<T = unknown>(event: string, handler: (payload: PluginEvent<T>) => void): Disposer;
+  /** Typed composer helpers; the session defaults to the active chat. */
+  composer: ComposerActions;
+  /** Typed session helpers over the current workspace sessions. */
+  sessions: SessionsActions;
+  /** Typed tab helpers over the workspace layout. */
+  tabs: TabsActions;
+  /** Shows a transient notice in the shell status line. */
+  notify(opts: NotifyOptions): void;
   registerActivityItem(item: ActivityItemContribution): Disposer;
   registerSidebarPanel(panel: SidebarPanelContribution): Disposer;
   registerTabType(tab: TabTypeContribution): Disposer;

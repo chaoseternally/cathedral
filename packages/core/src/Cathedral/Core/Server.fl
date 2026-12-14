@@ -148,6 +148,33 @@ let handle_acp_elicitation daemon request elicitation_id =
   else
     Http.error_response 405 "method not allowed"
 
+/// Plugin background jobs: the host-tracked list (`GET /api/plugin-jobs`)
+/// and one cancellation (`POST /api/plugin-jobs/:id/cancel`). The records
+/// themselves live in Go beside the `jobs/*` plugin callbacks.
+handle_plugin_jobs : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
+let handle_plugin_jobs daemon request =
+  if request.method == "GET" then
+    Http.raw_json_response 200 (Ffi.list_plugin_jobs daemon)
+  else
+    Http.error_response 405 "method not allowed"
+
+handle_plugin_job_cancel :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+let handle_plugin_job_cancel daemon request job_id =
+  if request.method == "POST" then
+    handle_acp_result (Ffi.cancel_plugin_job daemon job_id)
+  else
+    Http.error_response 405 "method not allowed"
+
+/// `POST /api/plugin-asks/:ask_id` answers a pending `ui/ask` plugin call
+/// with `{cancelled?, value?}` (see `Ffi.resolve_plugin_ask`).
+handle_plugin_ask : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+let handle_plugin_ask daemon request ask_id =
+  if request.method == "POST" then
+    handle_acp_result (Ffi.resolve_plugin_ask daemon ask_id request.body)
+  else
+    Http.error_response 405 "method not allowed"
+
 sessions_acp_action :
   Ffi.Daemon -> Contract.HttpRequest -> String -> String ->{} Option Contract.HttpResponse
 let sessions_acp_action daemon request session_id action =
@@ -203,7 +230,14 @@ let route_api daemon request segments =
     CronsApi.handle_run_by_id daemon request cron_id run_id
   | ["", "api", "crons", cron_id, "runs", run_id, "cancel"] ->
     CronsApi.handle_cancel_run daemon request cron_id run_id
+  | ["", "api", "plugin-jobs"] -> handle_plugin_jobs daemon request
+  | ["", "api", "plugin-jobs", job_id, "cancel"] -> handle_plugin_job_cancel daemon request job_id
+  | ["", "api", "plugin-asks", ask_id] -> handle_plugin_ask daemon request ask_id
   | ["", "api", "plugins"] -> PluginsApi.handle_collection daemon request
+  | ["", "api", "plugins", plugin_id, "settings"] ->
+    PluginsApi.handle_settings daemon request plugin_id ""
+  | ["", "api", "projects", project_id, "plugins", plugin_id, "settings"] ->
+    PluginsApi.handle_settings daemon request plugin_id project_id
   | ["", "api", "plugins", plugin_id] -> PluginsApi.handle_by_id daemon request plugin_id
   | ["", "api", "fs", "dirs"] -> FsApi.handle daemon request
   | ["", "api", "workspace", "files"] -> WorkspaceApi.handle_files daemon request

@@ -538,9 +538,11 @@ foreign effect cancel_subagent from "./ffi_subagents.go" "ffiCancelSubagent"
 /// Whether the `cathedral-subagents` built-in plugin is effectively enabled
 /// (explicit `plugin_states` row wins, built-in default is enabled). The
 /// turn path reads it to skip injecting the available-roles listing into
-/// the system prompt while the plugin is disabled.
+/// the system prompt while the plugin is disabled. The implementation
+/// lives in ffi_plugin_sessions.go alongside the `subagents/*` plugin host
+/// service, whose callback gate reads the same state.
 subagents_plugin_enabled : Daemon ->{} Bool
-foreign effect subagents_plugin_enabled from "./ffi_subagents.go" "ffiSubagentsPluginEnabled"
+foreign effect subagents_plugin_enabled from "./ffi_plugin_sessions.go" "ffiPluginSubagentsEnabled"
 
 /// One provider step and the turn primitives. The step streams deltas over
 /// WS and returns only the finished step; looping and tools are Flick.
@@ -673,7 +675,10 @@ foreign effect llm_step_with_tools from "./acp_stream.go" "ffiLLMStepWithTools"
 /// session-usage recording: the widget-repair doctor (and any other
 /// one-shot completion) runs through here so its deltas never reach the
 /// chat feed. Tools are offered only when the caller passes specs (the
-/// doctor passes `[]`); ACP providers are refused in Go.
+/// doctor passes `[]`); ACP providers are refused in Go. The implementation
+/// lives in `ffi_plugin_llm.go` next to the plugin `llm/complete` host
+/// service built on the same machinery; this used declaration is what makes
+/// `flick build` bundle that file.
 llm_step_silent :
   Daemon ->
   String ->
@@ -684,7 +689,7 @@ llm_step_silent :
   List Contract.PluginToolDef ->
   List MessageData ->{}
   LlmStepResult
-foreign effect llm_step_silent from "./ffi_agent.go" "ffiLLMStepSilent"
+foreign effect llm_step_silent from "./ffi_plugin_llm.go" "ffiLLMStepSilent"
 
 /// Publishes a streaming checkpoint as the live draft snapshot of its
 /// turn, ahead of (and independently of) the DB row `Storage.Messages`
@@ -830,7 +835,7 @@ foreign effect unschedule_cron from "./ffi_misc.go" "ffiUnscheduleCron"
 /// `Cron.parse` takes six fields and rejects descriptors. The scheduler moves
 /// to Flick in Phase 5, so this stays a primitive until then.
 cron_valid : String -> Result String Unit
-foreign effect cron_valid from "./ffi_misc.go" "ffiCronValid"
+foreign effect cron_valid from "./ffi_plugin_crons.go" "ffiCronValid"
 
 /// The next fire time of a standard cron schedule (robfig/cron), RFC 3339
 /// UTC, or `None` when the schedule does not parse.
@@ -885,6 +890,44 @@ foreign effect plugin_core_status from "./ffi_plugin_rpc.go" "ffiPluginCoreStatu
 /// included) and makes late starts fail until configured again.
 stop_plugin_process : Daemon -> String ->{} Unit
 foreign effect stop_plugin_process from "./ffi_plugin_rpc.go" "ffiStopPluginProcess"
+
+/// Configure one `wasm` core plugin: module path (relative to the plugin
+/// root), timeout, capabilities and declared `requires`; an identical
+/// repeat leaves the cached compiled module untouched, a different launch
+/// retires the previous generation (same rule as `plugin_rpc_configure`).
+plugin_wasm_configure :
+  Daemon -> String -> String -> String -> String -> Int -> List String -> List String ->{} Unit
+foreign effect plugin_wasm_configure from "./ffi_plugin_wasm_runtime.go" "ffiPluginWasmConfigure"
+
+/// One JSON-RPC request into the plugin's WASM guest (`cathedral_call`).
+/// Timeout is the configured per-plugin value (default 15000 ms).
+plugin_wasm_call : Daemon -> String -> String -> String -> String ->{} Result String String
+foreign effect plugin_wasm_call from "./ffi_plugin_wasm_runtime.go" "ffiPluginWasmCall"
+
+/// Stops the WASM generation owned by this plugin id and makes late starts
+/// fail until configured again.
+plugin_wasm_stop : Daemon -> String ->{} Unit
+foreign effect plugin_wasm_stop from "./ffi_plugin_wasm_runtime.go" "ffiPluginWasmStop"
+
+/// Stops every WASM plugin generation (daemon shutdown).
+plugin_wasm_stop_all : Daemon ->{} Unit
+foreign effect plugin_wasm_stop_all from "./ffi_plugin_wasm_runtime.go" "ffiPluginWasmStopAll"
+
+/// Plugin background jobs (`jobs/*` host callbacks in `ffi_plugin_jobs.go`):
+/// the in-memory job list as JSON text, and one job cancellation by id.
+/// These used declarations are what make `flick build` bundle
+/// `ffi_plugin_jobs.go`, which also owns the `ui/ask` pending-ask registry.
+list_plugin_jobs : Daemon ->{} String
+foreign effect list_plugin_jobs from "./ffi_plugin_jobs.go" "ffiListPluginJobs"
+
+cancel_plugin_job : Daemon -> String ->{} Result String String
+foreign effect cancel_plugin_job from "./ffi_plugin_jobs.go" "ffiCancelPluginJob"
+
+/// Answers one pending `ui/ask` request: the body is the raw JSON
+/// `{cancelled?, value?}` and the result is the resolved
+/// `{answered, cancelled, value}` JSON the waiting plugin call receives.
+resolve_plugin_ask : Daemon -> String -> String ->{} Result String String
+foreign effect resolve_plugin_ask from "./ffi_plugin_jobs.go" "ffiResolvePluginAsk"
 
 type alias ModelCatalogJson = { models_json : String; errors_json : String; cached : Bool }
 

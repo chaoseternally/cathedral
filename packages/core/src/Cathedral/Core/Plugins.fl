@@ -61,6 +61,39 @@ let has_null = PluginStore.has_null
 valid_id : String -> Bool
 let valid_id = PluginStore.valid_id
 
+/// Every capability a manifest may declare. The first eight predate the
+/// host-service expansion; `llm`, `sessions_read`, `sessions_write`,
+/// `cron` and `ui_ask` are reserved for the Step 2/3 host services.
+/// Anything outside this registry fails manifest validation cleanly
+/// instead of silently passing (a typo must not look like a grant).
+known_capabilities : List String
+let known_capabilities = [
+  "fs_read",
+  "fs_write",
+  "shell",
+  "net",
+  "mcp",
+  "subagent",
+  "core_override",
+  "ui_slot",
+  "llm",
+  "sessions_read",
+  "sessions_write",
+  "cron",
+  "ui_ask",
+]
+
+/// The first unknown declared capability, if any.
+capabilities_problem : List String -> Option String
+let capabilities_problem capabilities =
+  match
+    List.find
+      (fun capability -> List.contains (String.trim capability) known_capabilities |> not)
+      capabilities
+  with
+  | Some capability -> Some "unknown capability: \{String.trim capability}"
+  | None -> None
+
 /// Rejects absolute paths, `..`, `.`, empty segments and NUL bytes.
 /// `Storage.Fs.plugin_asset_path` repeats the containment check after
 /// resolving symlinks.
@@ -119,13 +152,21 @@ let asset_url project_id id path =
     "\{base}/assets/\{path}"
 
 /// How a core plugin is reached. Built-ins run in-process under a handler
-/// key; external plugins run as a sandboxed `stdio-jsonrpc` process. Both
-/// share the same `PluginRuntime.call` pipeline.
-type PluginTransport = BuiltinTransport String | StdioJsonRpc CoreCommandConfig
+/// key; external plugins run as a sandboxed `stdio-jsonrpc` process or as a
+/// `wasm` module executed by the wazero runtime. All share the same
+/// `PluginRuntime.call` pipeline.
+type PluginTransport =
+  | BuiltinTransport String
+  | StdioJsonRpc CoreCommandConfig
+  | WasmTransport CoreWasmConfig
   deriving Eq, Show
 
 /// The command of an external `stdio-jsonrpc` core plugin.
 type alias CoreCommandConfig = { command : List String }
+
+/// The module of an external `wasm` core plugin: a relative `.wasm` path
+/// inside the plugin directory (validated like other asset paths).
+type alias CoreWasmConfig = { module_path : String }
 
 /// Validated `contributes.core` metadata. `timeout_ms` defaults to 15s and
 /// never reaches the process layer as zero or negative.
@@ -140,18 +181,29 @@ let transport_name transport =
   match transport with
   | BuiltinTransport _ -> "builtin"
   | StdioJsonRpc _ -> "stdio-jsonrpc"
+  | WasmTransport _ -> "wasm"
 
 transport_command : PluginTransport -> List String
 let transport_command transport =
   match transport with
   | BuiltinTransport _ -> []
   | StdioJsonRpc config -> config.command
+  | WasmTransport _ -> []
+
+/// The `.wasm` module relative path of a `wasm` transport ("" otherwise).
+transport_module : PluginTransport -> String
+let transport_module transport =
+  match transport with
+  | WasmTransport config -> config.module_path
+  | BuiltinTransport _ -> ""
+  | StdioJsonRpc _ -> ""
 
 is_builtin_transport : PluginTransport -> Bool
 let is_builtin_transport transport =
   match transport with
   | BuiltinTransport _ -> true
   | StdioJsonRpc _ -> false
+  | WasmTransport _ -> false
 
 /// The transport of a discovered record, when it has a core runtime.
 record_transport : PluginRecord -> Option PluginTransport
@@ -179,6 +231,7 @@ type alias Manifest = {
   prompts_dir : Option String
   requires : List String
   core : Option CoreManifest
+  settings : List Contract.PluginSettingField
   error_text : Option String
 }
 
@@ -197,6 +250,7 @@ let empty_manifest fallback_id = {
   prompts_dir = None
   requires = []
   core = None
+  settings = []
   error_text = None
 }
 
@@ -339,6 +393,20 @@ let validate_core_command command =
     else
       Ok command
 
+validate_core_wasm_module : String -> Result String String
+let validate_core_wasm_module module_path =
+  let trimmed = String.trim module_path
+  if trimmed == "" then
+    Err "core wasm module is required"
+  else
+    match validate_relative_path trimmed with
+    | Err message -> Err "core wasm module: \{message}"
+    | Ok relative ->
+      if String.ends_with ".wasm" relative then
+        Ok relative
+      else
+        Err "core wasm module must be a .wasm path"
+
 validate_core : CoreManifest -> Result String CoreManifest
 let validate_core core =
   match core.transport with
@@ -353,6 +421,31 @@ let validate_core core =
         timeout_ms = core.timeout_ms
         ports = core.ports
       }
+  | WasmTransport config ->
+    match validate_core_wasm_module config.module_path with
+    | Err message -> Err message
+    | Ok module_path ->
+      Ok {
+        transport = WasmTransport { module_path = module_path }
+        timeout_ms = core.timeout_ms
+        ports = core.ports
+      }
+
+core_transport_of : String -> String -> List String -> String -> PluginTransport
+let core_transport_of transport_name_raw handler_key command module_path =
+  if transport_name_raw == "builtin" then
+    BuiltinTransport handler_key
+  else if transport_name_raw == "wasm" then
+    WasmTransport { module_path = module_path }
+  else
+    StdioJsonRpc { command = command }
+
+core_transport_problem : String -> Option String
+let core_transport_problem transport_name_raw =
+  if List.contains transport_name_raw ["builtin", "stdio-jsonrpc", "wasm"] then
+    None
+  else
+    Some "unsupported core transport: \{transport_name_raw}"
 
 parse_core : String -> List String -> List (String, String) -> CoreParse
 let parse_core fallback_id capabilities manifest_fields =
@@ -370,18 +463,11 @@ let parse_core fallback_id capabilities manifest_fields =
           | Some handler -> Some handler
           | None -> string_field "key" fields
         )
-    let transport =
-      if transport_name_raw == "builtin" then
-        BuiltinTransport handler_key
-      else
-        StdioJsonRpc { command = command }
+    let module_path = Option.with_default "" (string_field "module" fields)
+    let transport = core_transport_of transport_name_raw handler_key command module_path
     let raw_timeout = Option.with_default default_core_timeout (int_field "timeout_ms" fields)
     let timeout_ms = if raw_timeout <= 0 then default_core_timeout else raw_timeout
-    let unsupported =
-      if transport_name_raw == "builtin" || transport_name_raw == "stdio-jsonrpc" then
-        None
-      else
-        Some "unsupported core transport: \{transport_name_raw}"
+    let unsupported = core_transport_problem transport_name_raw
     match core_ports capabilities fields with
     | Err message -> {
       core = Some { transport = transport; timeout_ms = timeout_ms; ports = [] }
@@ -400,6 +486,158 @@ let parse_core fallback_id capabilities manifest_fields =
         | Err message -> { core = Some core; problem = Some message }
         | Ok valid -> { core = Some valid; problem = None }
 
+/// A setting key is 1-64 chars of `[a-zA-Z0-9_.-]`: it becomes the suffix of
+/// the KV key `settings:<key>`, so separators outside this set are refused.
+is_setting_key_char : String -> Bool
+let is_setting_key_char char =
+  String.length char == 1
+    && String.contains char "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
+
+valid_setting_key : String -> Bool
+let valid_setting_key key =
+  let trimmed = String.trim key
+  String.is_non_empty trimmed
+    && String.length trimmed <= 64
+    && List.all is_setting_key_char (String.chars trimmed)
+
+/// Rejects a field with an invalid key (`[a-zA-Z0-9_.-]{1,64}`) or a
+/// `select` without options.
+validate_setting_field : Contract.PluginSettingField -> Result String Contract.PluginSettingField
+let validate_setting_field field =
+  let key = String.trim field.key
+  if valid_setting_key key |> not then
+    Err "invalid key for plugin setting: \{key}"
+  else if field.setting_type == Contract.SettingSelect && List.is_empty field.options then
+    Err "plugin setting \{key} requires options"
+  else
+    Ok {
+      key = key
+      label = if String.trim field.label == "" then key else String.trim field.label
+      setting_type = field.setting_type
+      description = field.description
+      default_json = field.default_json
+      options =
+        if field.setting_type == Contract.SettingSelect then
+          List.map String.trim field.options |> List.filter (!= "")
+        else
+          []
+      required = field.required
+    }
+
+/// The first duplicate key of a settings list, if any.
+duplicate_setting_key : List Contract.PluginSettingField -> Option String
+let rec duplicate_setting_key fields =
+  match fields with
+  | [] -> None
+  | [field, ...rest] ->
+    if List.any (_.key == field.key) rest then Some field.key else duplicate_setting_key rest
+
+/// The validation problem of a declared settings list, if any: every field
+/// valid and keys unique.
+settings_problem : List Contract.PluginSettingField -> Option String
+let settings_problem fields =
+  match List.find (fun field -> (validate_setting_field field |> Result.is_err)) fields with
+  | Some field ->
+    match validate_setting_field field with
+    | Err message -> Some message
+    | Ok _ -> None
+  | None ->
+    match duplicate_setting_key fields with
+    | Some key -> Some "duplicate plugin setting key: \{key}"
+    | None -> None
+
+/// The raw default JSON text of one manifest setting entry. `default` and
+/// `default_value` carry the JSON value itself; `default_json` may carry it
+/// either directly or as a string holding JSON text. Absent means `"null"`.
+setting_default_json : List (String, String) -> String
+let setting_default_json fields =
+  match raw_field "default_json" fields with
+  | Some raw ->
+    match string_field "default_json" fields with
+    | Some text -> if String.trim text == "" then "null" else text
+    | None -> raw
+  | None ->
+    match raw_field "default_value" fields with
+    | Some raw -> raw
+    | None -> Option.with_default "null" (raw_field "default" fields)
+
+one_setting : Unknown -> Result String Contract.PluginSettingField
+let one_setting item =
+  match Codec.decode_result (Codec.entries Json.json) item with
+  | Err _ -> Err "plugin setting must be an object"
+  | Ok entries ->
+    let fields = List.map (fun (key, value) -> (key, Json.stringify value)) entries
+    let key = Option.with_default "" (string_field "key" fields) |> String.trim
+    let type_raw =
+      Option.with_default
+        ""
+        (
+          match string_field "type" fields with
+          | Some value -> Some value
+          | None -> string_field "setting_type" fields
+        )
+    let required =
+      match raw_field "required" fields with
+      | None -> Ok false
+      | Some _ ->
+        match bool_field "required" fields with
+        | Some value -> Ok value
+        | None -> Err "plugin setting \{key} required must be a boolean"
+    match Contract.plugin_setting_kind_of type_raw with
+    | None -> Err "invalid type for plugin setting \{key}: \{String.trim type_raw}"
+    | Some setting_kind ->
+      match required with
+      | Err message -> Err message
+      | Ok required_value ->
+        validate_setting_field {
+          key = key
+          label = Option.with_default "" (string_field "label" fields)
+          setting_type = setting_kind
+          description = Option.with_default "" (string_field "description" fields)
+          default_json = setting_default_json fields
+          options = string_list_field "options" fields
+          required = required_value
+        }
+
+collect_setting :
+  Result String (List Contract.PluginSettingField) ->
+  Unknown ->
+  Result String (List Contract.PluginSettingField)
+let collect_setting acc item = do {
+  settings <- acc
+  field <- one_setting item
+  Ok (List.append [field] settings)
+}
+
+/// Parses and validates `contributes.settings`; absent means no settings.
+plugin_settings : List (String, String) -> Result String (List Contract.PluginSettingField)
+let plugin_settings contributes =
+  match raw_field "settings" contributes with
+  | None -> Ok []
+  | Some raw ->
+    let not_a_list = "plugin settings must be a list"
+    (Json.parse raw |> Result.map_err (fun _ -> not_a_list))
+    |> Result.bind (fun input ->
+      Codec.decode_result (Codec.json (Schema.list Schema.unknown)) input
+      |> Result.map_err (fun _ -> not_a_list)
+    )
+    |> Result.bind (fun items ->
+      List.fold_left collect_setting (Ok []) items |> Result.map List.reverse
+    )
+    |> Result.bind (fun fields ->
+      match settings_problem fields with
+      | Some message -> Err message
+      | None -> Ok fields
+    )
+
+/// The first problem of a list of optional problems, if any.
+first_problem : List (Option String) -> Option String
+let rec first_problem problems =
+  match problems with
+  | [] -> None
+  | [Some message, ..._] -> Some message
+  | [None, ...rest] -> first_problem rest
+
 parse_manifest : String -> String -> Manifest
 let parse_manifest fallback_id raw =
   let fields = JsonObject.fields raw
@@ -415,6 +653,7 @@ let parse_manifest fallback_id raw =
   let capabilities = string_list_field "capabilities" fields
   let requires = normalize_requires (string_list_field "requires" fields)
   let core_parse = parse_core id capabilities contributes
+  let settings_parse = plugin_settings contributes
   let path_problem =
     match path_error "entry" (Option.with_default [] (Option.map ([_]) entry)) with
     | Some message -> Some message
@@ -425,6 +664,10 @@ let parse_manifest fallback_id raw =
         match path_error "themes" themes with
         | Some message -> Some message
         | None -> Option.bind (path_error "prompts_dir" [_]) prompts_dir
+  let settings_problem_text =
+    match settings_parse with
+    | Err message -> Some message
+    | Ok _ -> None
   let error_message =
     if fields == [] then
       Some "plugin.json is not a valid JSON object"
@@ -433,12 +676,13 @@ let parse_manifest fallback_id raw =
     else if api_version != 1 then
       Some "unsupported api_version: \{api_version}"
     else
-      match requires_problem id requires with
-      | Some message -> Some message
-      | None ->
-        match path_problem with
-        | Some message -> Some message
-        | None -> core_parse.problem
+      first_problem [
+        capabilities_problem capabilities,
+        requires_problem id requires,
+        path_problem,
+        settings_problem_text,
+        core_parse.problem,
+      ]
   {
     id = id
     name = Option.with_default id (string_field "name" fields)
@@ -453,6 +697,7 @@ let parse_manifest fallback_id raw =
     prompts_dir = Option.bind (validate_relative_path >> Result.to_option) prompts_dir
     requires = requires
     core = core_parse.core
+    settings = Result.with_default [] settings_parse
     error_text = error_message
   }
 
@@ -489,6 +734,7 @@ let manifest_info project_id source manifest enabled = {
     match manifest.core with
     | Some core -> core.ports
     | None -> []
+  settings = manifest.settings
 }
 
 state_enabled : List PluginStore.PluginStateData -> String -> Bool
@@ -701,9 +947,12 @@ let builtin_record_of states project_id def =
     else if def.api_version != 1 then
       Some "unsupported api_version: \{def.api_version}"
     else
-      match requires_problem def.id requires with
+      match capabilities_problem def.capabilities with
       | Some message -> Some message
-      | None -> builtin_ports_problem def.capabilities def.ports
+      | None ->
+        match requires_problem def.id requires with
+        | Some message -> Some message
+        | None -> builtin_ports_problem def.capabilities def.ports
   let manifest = {
     id = def.id
     name = def.name
@@ -718,6 +967,7 @@ let builtin_record_of states project_id def =
     prompts_dir = Option.bind (validate_relative_path >> Result.to_option) def.prompts_dir
     requires = requires
     core = core
+    settings = []
     error_text = error_text
   }
   let enabled = state_enabled_with_default states true def.id

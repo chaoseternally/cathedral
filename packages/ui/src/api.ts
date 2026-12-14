@@ -30,7 +30,9 @@ import type {
   ContextRefPayload,
   ModelInfo,
   PendingApproval,
+  PluginAskAnswer,
   PluginInfo,
+  PluginJob,
   PluginPortConflict,
   PolicyProfile,
   Project,
@@ -576,6 +578,24 @@ export const api = {
         }),
       },
     ),
+  /**
+   * Declarative plugin settings (`GET|PUT /api/plugins/:id/settings`).
+   * Secret values are masked by the daemon (`value: ''`, `has_value` tells
+   * whether one is stored); an empty secret on save keeps the stored one.
+   */
+  pluginSettings: (id: string, projectId = '') =>
+    jsonFetch<PluginSettingsResponse>(
+      `/api/plugins/${encodeURIComponent(id)}/settings${projectId ? '?project_id=' + encodeURIComponent(projectId) : ''}`,
+    ),
+  savePluginSettings: (
+    id: string,
+    values: Record<string, string | number | boolean>,
+    projectId = '',
+  ) =>
+    jsonFetch<PluginSettingsResponse>(
+      `/api/plugins/${encodeURIComponent(id)}/settings${projectId ? '?project_id=' + encodeURIComponent(projectId) : ''}`,
+      { method: 'PUT', body: JSON.stringify({ values }) },
+    ),
   // Prompts live in the `cathedral-prompts` built-in plugin; the UI reaches
   // them through `ui.callBackend(...)` (see plugins/builtins/promptsPlugin.ts).
   // MCP server rows live in the `cathedral-mcp` built-in plugin; a disabled
@@ -619,6 +639,18 @@ export const api = {
       `/api/plugins/cathedral-subagents/api/subagents/${encodeURIComponent(id)}/cancel`,
       { method: 'POST' },
     ),
+
+  listPluginJobs: () => jsonFetch<{ jobs: PluginJob[] }>('/api/plugin-jobs'),
+  cancelPluginJob: (id: string) =>
+    jsonFetch<{ ok: boolean; job: PluginJob }>(
+      `/api/plugin-jobs/${encodeURIComponent(id)}/cancel`,
+      { method: 'POST' },
+    ),
+  resolvePluginAsk: (askId: string, body: { cancelled?: boolean; value?: string }) =>
+    jsonFetch<PluginAskAnswer>(`/api/plugin-asks/${encodeURIComponent(askId)}`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   exportConfig: (includeSecrets: boolean) =>
     jsonFetch<{ bundle: string; roles_count: number }>(`/api/config/export?include_secrets=${includeSecrets ? '1' : '0'}`),
@@ -750,6 +782,20 @@ export type PluginToggleResponse = {
   enabled: boolean;
   cascaded_disabled?: string[];
 } & Partial<PluginInfo>;
+
+/** One stored plugin setting as served by the settings endpoints; secrets are masked. */
+export interface PluginSettingValue {
+  key: string;
+  value: string;
+  has_value: boolean;
+  is_secret: boolean;
+}
+
+/** `GET|PUT /api/plugins/:id/settings` answer. */
+export interface PluginSettingsResponse {
+  plugin_id: string;
+  values: PluginSettingValue[];
+}
 
 /** `/api/plugins`: discovery plus enabled override conflicts when the daemon reports them. */
 export interface PluginListResponse {

@@ -4,17 +4,20 @@ import { api } from '../../api';
 import { useWorkspace } from '../../context';
 import { usePluginHost, usePluginLoader } from '../../plugins/context';
 import {
-  cascadeDisableMessage,
+  coercePluginSettingValue,
   dependentsOf,
-  enableDependenciesMessage,
-  planPluginToggle,
+  pluginSettingDefault,
+  pluginSettingsOf,
   requiresOf,
+  runPluginToggle,
   sortPluginsForSettings,
   sourceLabel,
   sourceTone,
 } from '../../plugins/pluginSettings';
+import type { PluginSettingFieldLike } from '../../plugins/pluginSettings';
+import type { CapabilityConsentRequest } from '../../plugins/pluginSettings';
 import type { ExtendedPluginInfo, PluginInfo, PluginPortBinding } from '../../types';
-import { CatBadge, CatCallout, CatEmptyState, CatIcon, CatSwitch } from '../../ui';
+import { CatBadge, CatButton, CatCallout, CatEmptyState, CatIcon, CatModal, CatSwitch } from '../../ui';
 
 const workspace = useWorkspace();
 const pluginHost = usePluginHost();
@@ -30,7 +33,67 @@ const coreConflicts = computed(() => loader.conflicts.value ?? []);
 const projectId = computed(() => activeProject.value?.id || '');
 
 const WARN_CAPABILITIES = ['core_override', 'shell', 'fs_write', 'net'];
-const CONFIRM_CAPABILITIES = ['core_override', 'shell'];
+
+// The one confirmation modal serves both the capability consent (enable)
+// and the plain cascade / enable-dependencies messages; its promise
+// resolves only from the modal's own Cancel / confirm buttons, so the
+// API is never called before the user confirms.
+type PendingConfirm =
+  | { kind: 'consent'; request: CapabilityConsentRequest; resolve: (value: boolean) => void }
+  | {
+      kind: 'message';
+      title: string;
+      message: string;
+      confirmLabel: string;
+      resolve: (value: boolean) => void;
+    };
+
+const pendingConfirm = ref<PendingConfirm | null>(null);
+
+function askConsent(request: CapabilityConsentRequest): Promise<boolean> {
+  return new Promise((resolve) => {
+    pendingConfirm.value = { kind: 'consent', request, resolve };
+  });
+}
+
+function askMessage(message: string, confirmLabel: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    pendingConfirm.value = {
+      kind: 'message',
+      title: confirmLabel === 'Выключить' ? 'Выключить плагин?' : 'Подтверждение',
+      message,
+      confirmLabel,
+      resolve,
+    };
+  });
+}
+
+function settleConfirm(value: boolean) {
+  const pending = pendingConfirm.value;
+  pendingConfirm.value = null;
+  pending?.resolve(value);
+}
+
+const consentRequest = computed(() =>
+  pendingConfirm.value?.kind === 'consent' ? pendingConfirm.value.request : null,
+);
+const pendingMessage = computed(() =>
+  pendingConfirm.value?.kind === 'message' ? pendingConfirm.value : null,
+);
+const confirmTitle = computed(() => {
+  if (consentRequest.value) return `Включить плагин «${consentRequest.value.info.name}»?`;
+  return pendingMessage.value?.title ?? '';
+});
+const confirmLabel = computed(() =>
+  pendingMessage.value ? pendingMessage.value.confirmLabel : 'Включить',
+);
+
+function riskTone(risk: string): 'ok' | 'warn' | 'err' | 'neutral' {
+  if (risk === 'low') return 'ok';
+  if (risk === 'medium') return 'warn';
+  if (risk === 'high') return 'err';
+  return 'neutral';
+}
 
 function coreStatus(info: PluginInfo): string {
   return typeof info.core_status === 'string' && info.core_status ? info.core_status : 'stopped';
@@ -59,30 +122,11 @@ function warnCapabilities(info: PluginInfo): string[] {
   );
 }
 
-function requiresConfirmation(info: PluginInfo, enabled: boolean): boolean {
-  if (!enabled) return false;
-  return (Array.isArray(info.capabilities) ? info.capabilities : []).some((capability) =>
-    CONFIRM_CAPABILITIES.includes(capability),
-  );
-}
-
 onMounted(() => {
   void loader.sync();
 });
 
-async function toggle(info: ExtendedPluginInfo, enabled: boolean) {
-  if (requiresConfirmation(info, enabled)) {
-    const requested = warnCapabilities(info).join(', ') || 'shell';
-    if (!window.confirm(`Плагин «${info.name}» запрашивает права: ${requested}. Включить?`)) return;
-  }
-  const plan = planPluginToggle(info, enabled, loader.plugins.value);
-  let enableDependencies = false;
-  if (plan.action === 'confirm-cascade') {
-    if (!window.confirm(cascadeDisableMessage(info, plan.dependents))) return;
-  } else if (plan.action === 'confirm-enable-dependencies') {
-    if (!window.confirm(enableDependenciesMessage(info, plan.missing))) return;
-    enableDependencies = true;
-  }
+async function applyToggle(info: ExtendedPluginInfo, enabled: boolean, enableDependencies: boolean) {
   busy.value = info.id;
   status.value = '';
   try {
@@ -107,6 +151,17 @@ async function toggle(info: ExtendedPluginInfo, enabled: boolean) {
   }
 }
 
+async function toggle(info: ExtendedPluginInfo, enabled: boolean) {
+  // CatSwitch stays controlled (`:model-value="info.enabled"`): nothing
+  // changes until `apply` runs, which `runPluginToggle` reaches only
+  // after the consent / confirmation modal resolves true.
+  await runPluginToggle(info, enabled, loader.plugins.value, {
+    confirmConsent: askConsent,
+    confirmMessage: askMessage,
+    apply: applyToggle,
+  });
+}
+
 function errorFor(info: PluginInfo): string {
   return info.error_text || loader.runtimeErrors.value[info.id] || '';
 }
@@ -116,10 +171,108 @@ function isExpanded(id: string): boolean {
 }
 
 function toggleDetails(id: string) {
+  const expanding = !expandedIds.value[id];
   expandedIds.value = {
     ...expandedIds.value,
-    [id]: !expandedIds.value[id],
+    [id]: expanding,
   };
+  if (expanding) {
+    const info = plugins.value.find((plugin) => plugin.id === id);
+    if (info && pluginSettingsOf(info).length > 0) void loadPluginSettings(info);
+  }
+}
+
+// --- Declarative plugin settings form ---------------------------------------
+
+const settingFormValues = ref<Record<string, Record<string, string | boolean>>>({});
+const settingHasSecret = ref<Record<string, Record<string, boolean>>>({});
+const settingLoadedFor = ref<Record<string, boolean>>({});
+const settingSavingFor = ref('');
+
+function settingModelValue(info: ExtendedPluginInfo, field: PluginSettingFieldLike): string | boolean {
+  const stored = settingFormValues.value[info.id]?.[field.key];
+  if (stored !== undefined) return stored;
+  return pluginSettingDefault(field);
+}
+
+function hasStoredSecret(info: ExtendedPluginInfo, key: string): boolean {
+  return settingHasSecret.value[info.id]?.[key] === true;
+}
+
+function settingBooleanValue(info: ExtendedPluginInfo, field: PluginSettingFieldLike): boolean {
+  const value = settingModelValue(info, field);
+  return value === true || value === 'true';
+}
+
+function setSettingValue(
+  info: ExtendedPluginInfo,
+  field: PluginSettingFieldLike,
+  value: string | boolean,
+) {
+  settingFormValues.value = {
+    ...settingFormValues.value,
+    [info.id]: { ...(settingFormValues.value[info.id] ?? {}), [field.key]: value },
+  };
+}
+
+function onSettingInput(info: ExtendedPluginInfo, field: PluginSettingFieldLike, event: Event) {
+  const target = event.target as HTMLInputElement | HTMLSelectElement | null;
+  if (target) setSettingValue(info, field, target.value);
+}
+
+function applySettingsResponse(
+  info: ExtendedPluginInfo,
+  values: Array<{ key: string; value: string; has_value: boolean }>,
+) {
+  const next: Record<string, string | boolean> = { ...(settingFormValues.value[info.id] ?? {}) };
+  const secrets: Record<string, boolean> = { ...(settingHasSecret.value[info.id] ?? {}) };
+  for (const field of pluginSettingsOf(info)) {
+    const wire = values.find((value) => value.key === field.key);
+    if (field.type === 'secret') {
+      next[field.key] = '';
+      secrets[field.key] = wire?.has_value === true;
+    } else if (field.type === 'boolean') {
+      next[field.key] = wire ? wire.value === 'true' : pluginSettingDefault(field);
+    } else if (wire) {
+      next[field.key] = wire.value;
+    } else {
+      next[field.key] = pluginSettingDefault(field);
+    }
+  }
+  settingFormValues.value = { ...settingFormValues.value, [info.id]: next };
+  settingHasSecret.value = { ...settingHasSecret.value, [info.id]: secrets };
+}
+
+async function loadPluginSettings(info: ExtendedPluginInfo) {
+  if (settingLoadedFor.value[info.id]) return;
+  try {
+    const response = await api.pluginSettings(info.id, projectId.value);
+    applySettingsResponse(info, response.values ?? []);
+    settingLoadedFor.value = { ...settingLoadedFor.value, [info.id]: true };
+  } catch (error) {
+    status.value = error instanceof Error ? error.message : String(error);
+  }
+}
+
+async function savePluginSettings(info: ExtendedPluginInfo) {
+  const values: Record<string, string | number | boolean> = {};
+  for (const field of pluginSettingsOf(info)) {
+    const raw = settingModelValue(info, field);
+    // An empty secret keeps the stored one (the daemon never returns it).
+    if (field.type === 'secret' && (raw === '' || raw === false)) continue;
+    values[field.key] = coercePluginSettingValue(field, raw);
+  }
+  settingSavingFor.value = info.id;
+  status.value = '';
+  try {
+    const response = await api.savePluginSettings(info.id, values, projectId.value);
+    applySettingsResponse(info, response.values ?? []);
+    status.value = `${info.name}: настройки сохранены`;
+  } catch (error) {
+    status.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    settingSavingFor.value = '';
+  }
 }
 </script>
 
@@ -233,9 +386,124 @@ function toggleDetails(id: string) {
           <span class="plugin-detail-label">Порты</span>
           <span class="mono plugin-detail-value">{{ corePorts(info).join(' · ') }}</span>
         </div>
+        <div v-if="pluginSettingsOf(info).length" class="plugin-settings">
+          <div class="plugin-settings-title">Настройки</div>
+          <div
+            v-for="field in pluginSettingsOf(info)"
+            :key="field.key"
+            class="plugin-setting-row"
+          >
+            <label
+              class="plugin-setting-label"
+              :for="`plugin-setting-${info.id}-${field.key}`"
+            >
+              {{ field.label }}
+              <span v-if="field.required" class="plugin-setting-required">*</span>
+            </label>
+            <input
+              v-if="field.type === 'string'"
+              :id="`plugin-setting-${info.id}-${field.key}`"
+              class="plugin-setting-input"
+              type="text"
+              :value="settingModelValue(info, field)"
+              @input="(event: Event) => onSettingInput(info, field, event)"
+            />
+            <input
+              v-else-if="field.type === 'secret'"
+              :id="`plugin-setting-${info.id}-${field.key}`"
+              class="plugin-setting-input"
+              type="password"
+              autocomplete="off"
+              :placeholder="
+                hasStoredSecret(info, field.key) ? 'Сохранено — пусто значит не менять' : ''
+              "
+              :value="settingModelValue(info, field)"
+              @input="(event: Event) => onSettingInput(info, field, event)"
+            />
+            <input
+              v-else-if="field.type === 'number'"
+              :id="`plugin-setting-${info.id}-${field.key}`"
+              class="plugin-setting-input"
+              type="number"
+              :value="settingModelValue(info, field)"
+              @input="(event: Event) => onSettingInput(info, field, event)"
+            />
+            <select
+              v-else-if="field.type === 'select'"
+              :id="`plugin-setting-${info.id}-${field.key}`"
+              class="plugin-setting-input"
+              :value="settingModelValue(info, field)"
+              @change="(event: Event) => onSettingInput(info, field, event)"
+            >
+              <option v-for="option in field.options" :key="option" :value="option">
+                {{ option }}
+              </option>
+            </select>
+            <CatSwitch
+              v-else-if="field.type === 'boolean'"
+              :model-value="settingBooleanValue(info, field)"
+              :aria-label="field.label"
+              @update:model-value="(value: boolean) => setSettingValue(info, field, value)"
+            />
+            <p v-if="field.description" class="plugin-setting-desc">{{ field.description }}</p>
+          </div>
+          <div class="plugin-setting-actions">
+            <CatButton
+              class="plugin-setting-save"
+              variant="primary"
+              :loading="settingSavingFor === info.id"
+              @click="savePluginSettings(info)"
+            >
+              Сохранить
+            </CatButton>
+          </div>
+        </div>
       </div>
     </div>
   </div>
+
+  <CatModal
+    :open="pendingConfirm !== null"
+    :title="confirmTitle"
+    :subtitle="consentRequest?.info.id"
+    size="md"
+    @close="settleConfirm(false)"
+  >
+    <template v-if="consentRequest">
+      <p class="plugin-consent-intro">Плагин запрашивает следующие права:</p>
+      <ul class="plugin-consent-list">
+        <li
+          v-for="detail in consentRequest.capabilities"
+          :key="detail.capability"
+          class="plugin-consent-row"
+        >
+          <span class="plugin-consent-copy">
+            <strong>{{ detail.label }}</strong>
+            <span class="mono plugin-consent-capability">{{ detail.capability }}</span>
+            <span class="plugin-consent-desc">{{ detail.description }}</span>
+          </span>
+          <CatBadge :tone="riskTone(detail.risk)">{{ detail.riskLabel }}</CatBadge>
+        </li>
+      </ul>
+      <div v-if="consentRequest.requires.length" class="plugin-consent-deps">
+        <span>Требует:</span>
+        <CatBadge v-for="req in consentRequest.requires" :key="req" tone="info">{{ req }}</CatBadge>
+      </div>
+      <p v-if="consentRequest.missingDependencies.length" class="plugin-consent-missing">
+        Недостающие зависимости будут включены тоже:
+        {{ consentRequest.missingDependencies.join(', ') }}
+      </p>
+    </template>
+    <p v-else-if="pendingMessage" class="plugin-consent-message">{{ pendingMessage.message }}</p>
+    <template #footer>
+      <CatButton class="plugin-consent-cancel" variant="secondary" @click="settleConfirm(false)">
+        Отмена
+      </CatButton>
+      <CatButton class="plugin-consent-confirm" variant="primary" @click="settleConfirm(true)">
+        {{ confirmLabel }}
+      </CatButton>
+    </template>
+  </CatModal>
 
   <div v-if="status" class="sec-row">
     <span>{{ status }}</span>
@@ -367,6 +635,119 @@ function toggleDetails(id: string) {
   flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
+}
+
+.plugin-consent-intro,
+.plugin-consent-message,
+.plugin-consent-missing {
+  margin: 0;
+  font-size: var(--ds-text-sm);
+  color: var(--ds-text);
+}
+
+.plugin-consent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plugin-consent-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: var(--ds-radius-md);
+  background: var(--ds-bg-panel);
+}
+
+.plugin-consent-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: var(--ds-text-sm);
+  color: var(--ds-text);
+}
+
+.plugin-consent-capability {
+  color: var(--ds-text-dim);
+  font-size: var(--ds-text-xs);
+}
+
+.plugin-consent-desc {
+  color: var(--ds-text-muted);
+  font-size: var(--ds-text-xs);
+  line-height: 1.4;
+}
+
+.plugin-consent-deps {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--ds-text-xs);
+  color: var(--ds-text-dim);
+}
+
+.plugin-consent-missing {
+  color: var(--ds-text-muted);
+  font-size: var(--ds-text-xs);
+}
+
+.plugin-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--ds-border-subtle);
+}
+
+.plugin-settings-title {
+  font-size: var(--ds-text-xs);
+  font-weight: 600;
+  color: var(--ds-text);
+}
+
+.plugin-setting-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.plugin-setting-label {
+  font-size: var(--ds-text-xs);
+  color: var(--ds-text-muted);
+}
+
+.plugin-setting-required {
+  color: var(--ds-err);
+}
+
+.plugin-setting-input {
+  max-width: 320px;
+  padding: 5px 8px;
+  border: 1px solid var(--ds-border);
+  border-radius: var(--ds-radius-sm);
+  background: var(--ds-bg-panel);
+  color: var(--ds-text);
+  font-size: var(--ds-text-sm);
+}
+
+.plugin-setting-desc {
+  margin: 0;
+  font-size: var(--ds-text-xs);
+  color: var(--ds-text-dim);
+  line-height: 1.4;
+}
+
+.plugin-setting-actions {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .plugin-error {

@@ -9,6 +9,7 @@ import { useBtw } from './composables/useBtw';
 import { useCrons } from './composables/useCrons';
 import { useLiveFeed } from './composables/useLiveFeed';
 import { useNotices } from './composables/useNotices';
+import { usePluginJobs } from './composables/usePluginJobs';
 import { useProjects } from './composables/useProjects';
 import { useSessions } from './composables/useSessions';
 import { useSettings } from './composables/useSettings';
@@ -81,6 +82,8 @@ export function createWorkspace() {
   });
 
   const cronsState = useCrons({ showNotice: notices.showNotice });
+
+  const pluginJobsState = usePluginJobs({ showNotice: notices.showNotice });
 
   const projects = useProjects({
     showNotice: notices.showNotice,
@@ -275,6 +278,9 @@ export function createWorkspace() {
       if (event.session_id) sessions.applyQueueUpdated(event.session_id, event.items);
     },
     onCronRunUpdated: (run) => cronsState.applyCronRun(run),
+    onPluginJobUpdated: (job) => pluginJobsState.applyPluginJob(job),
+    onPluginAskRequested: (ask) => pluginJobsState.applyPluginAskRequested(ask),
+    onPluginAskResolved: (askId) => pluginJobsState.applyPluginAskResolved(askId),
   });
 
   /** App.vue wires this to the plugin host once it exists. */
@@ -415,6 +421,7 @@ export function createWorkspace() {
     ...terminals,
     ...settings,
     ...cronsState,
+    ...pluginJobsState,
     ...projects,
     defaultChatSessionId,
     commandPaletteOpen,

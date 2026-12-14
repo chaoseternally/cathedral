@@ -56,7 +56,7 @@ type activeTurn struct {
 // it and starts the new turn. References keep the turn-request wire shape
 // (`kind`/`target`).
 type steerRequest struct {
-	Content       string `json:"content"`
+	Content       string   `json:"content"`
 	AttachmentIDs []string `json:"attachment_ids"`
 	Skills        []string `json:"skills"`
 	References    []struct {
@@ -107,29 +107,29 @@ func subagentRuntimeOf(ctx context.Context) *subagentRuntime {
 }
 
 type cathedralDaemon struct {
-	store            *sqliteStore
-	hub              *wsHub
-	cronSched        *cron.Cron
-	cronMu           sync.Mutex
-	cronEntries      map[string]cron.EntryID
+	store       *sqliteStore
+	hub         *wsHub
+	cronSched   *cron.Cron
+	cronMu      sync.Mutex
+	cronEntries map[string]cron.EntryID
 	// Active cron runs by run id (see ffi_cron.go). The run id doubles as
 	// the ephemeral "session" of a headless run, so workspace resolution
 	// for its tool calls goes through this registry.
-	cronRunMu        sync.Mutex
-	activeCronRuns   map[string]*activeCronRun
-	approvalMu       sync.Mutex
-	approvals        map[string]*pendingApproval
-	elicitationMu    sync.Mutex
-	elicitations     map[string]*pendingElicitation
-	turnsMu          sync.Mutex
-	activeTurns      map[string]*activeTurn
-	activeTurnsByID  map[string]*activeTurn
+	cronRunMu       sync.Mutex
+	activeCronRuns  map[string]*activeCronRun
+	approvalMu      sync.Mutex
+	approvals       map[string]*pendingApproval
+	elicitationMu   sync.Mutex
+	elicitations    map[string]*pendingElicitation
+	turnsMu         sync.Mutex
+	activeTurns     map[string]*activeTurn
+	activeTurnsByID map[string]*activeTurn
 	// Side-chat (/btw) runs live apart from the session's main turn: a btw
 	// never shares the activeTurn slot, so it cannot cancel, checkpoint or
 	// settle the turn streaming beside it (and vice versa).
-	btwMu            sync.Mutex
-	btwTurns         map[string]*btwTurn
-	btwTurnsByID     map[string]*btwTurn
+	btwMu        sync.Mutex
+	btwTurns     map[string]*btwTurn
+	btwTurnsByID map[string]*btwTurn
 	// pendingSteers holds at most one not-yet-launched steer payload per
 	// session (keyed by session, not by turn, so it survives the steered
 	// turn's unregistration in endTurnByID until the post-turn drain in
@@ -139,38 +139,47 @@ type cathedralDaemon struct {
 	// registered at startup; the detached-turn supervisor runs it after a
 	// turn settles. Guarded by turnsMu; nil until registered.
 	turnDrainCallback flickrt.Value
-	acpMu            sync.Mutex
-	acpSessions      map[string]*agyACPSession
-	acpAuthMu        sync.Mutex
-	acpAuth          map[string]acpAuthCacheEntry
-	mcpMu            sync.Mutex
-	mcpServer        *acpMcpServer
-	modelsMu         sync.Mutex
-	modelsFetchMu    sync.Mutex
-	cachedModels     []modelInfo
-	cachedModErrs    map[string]string
-	acpModelLimits   map[string]int
-	modelsFetched    time.Time
-	modelsGeneration uint64
-	staticDir        string
-	workspaceDir     string
-	fakeLLM          bool
-	terminalsMu      sync.Mutex
-	terminals        map[string]*ptyTerminal
-	terminalsClosed  bool
-	terminalWSMu     sync.Mutex
-	terminalWS       map[flickrt.Value]*terminalSub
-	subagentMu       sync.Mutex
-	subagentCancels  map[string]context.CancelFunc
-	subagentQueue    []queuedSubagent
-	subagentActive   int
-	subagentLimit    int
-	notifyMu         sync.Mutex
-	subagentWaits    map[string]int
-	compactMu        sync.Mutex
-	compacting       map[string]bool
-	plugins          *pluginPool
-	watcher          *workspaceWatcher
+	acpMu             sync.Mutex
+	acpSessions       map[string]*agyACPSession
+	acpAuthMu         sync.Mutex
+	acpAuth           map[string]acpAuthCacheEntry
+	mcpMu             sync.Mutex
+	mcpServer         *acpMcpServer
+	modelsMu          sync.Mutex
+	modelsFetchMu     sync.Mutex
+	cachedModels      []modelInfo
+	cachedModErrs     map[string]string
+	acpModelLimits    map[string]int
+	modelsFetched     time.Time
+	modelsGeneration  uint64
+	staticDir         string
+	workspaceDir      string
+	fakeLLM           bool
+	terminalsMu       sync.Mutex
+	terminals         map[string]*ptyTerminal
+	terminalsClosed   bool
+	terminalWSMu      sync.Mutex
+	terminalWS        map[flickrt.Value]*terminalSub
+	subagentMu        sync.Mutex
+	subagentCancels   map[string]context.CancelFunc
+	subagentQueue     []queuedSubagent
+	subagentActive    int
+	subagentLimit     int
+	notifyMu          sync.Mutex
+	subagentWaits     map[string]int
+	compactMu         sync.Mutex
+	compacting        map[string]bool
+	plugins           *pluginPool
+	wasmMu            sync.Mutex
+	wasmPlugins       *wasmPool
+	watcher           *workspaceWatcher
+	// Plugin background jobs and pending ui/ask requests, keyed by job/ask
+	// id (see ffi_plugin_jobs.go). Maps are lazily created so test daemons
+	// built by hand behave the same as ffiCreateDaemon ones.
+	pluginJobsMu sync.Mutex
+	pluginJobs   map[string]*pluginJobRecord
+	pluginAsksMu sync.Mutex
+	pluginAsks   map[string]*pendingPluginAsk
 }
 
 func (d *cathedralDaemon) cancelActiveTurn(sessionID string, steer bool) (*activeTurn, bool) {
@@ -1194,7 +1203,7 @@ func (d *cathedralDaemon) coreToolsPluginEnabled() bool {
 // built-in plugin is effectively enabled (explicit plugin_states row
 // wins, built-in default is enabled). The Go-side surfaces — the legacy
 // OpenAI tool list, the ACP/MCP catalog and execution, the Go tool
-// dispatcher and the roles prompt listing (via ffiSubagentsPluginEnabled)
+// dispatcher and the roles prompt listing (via ffiPluginSubagentsEnabled)
 // — honor it so disabling the plugin removes the four `subagent_*` tools
 // there too; the native Flick loop gets the same answer from plugin
 // discovery. Session-delete cleanup of existing tasks does not consult
@@ -2306,6 +2315,8 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 		staticDir:       flickrt.AsString(staticVal),
 		workspaceDir:    absWorkspace,
 		fakeLLM:         flickrt.AsBool(fakeVal),
+		pluginJobs:      map[string]*pluginJobRecord{},
+		pluginAsks:      map[string]*pendingPluginAsk{},
 	}
 	d.plugins = newPluginPool(d)
 	d.watcher = newWorkspaceWatcher(d)

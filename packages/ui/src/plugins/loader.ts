@@ -88,6 +88,7 @@ export function normalizePluginInfo(info: PluginInfo): ExtendedPluginInfo {
         : info.source === 'builtin',
     requires: stringList(extended.requires),
     dependents: stringList(extended.dependents),
+    settings: Array.isArray(info.settings) ? info.settings : [],
   };
 }
 
