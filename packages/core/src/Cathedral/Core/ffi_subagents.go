@@ -233,13 +233,6 @@ func ffiLaunchSubagent(_ *flickrt.Fiber, daemonVal, taskVal flickrt.Value) flick
 	return flickrt.Ok(subagentTaskValue(task))
 }
 
-// ffiSubagentsPluginEnabled reports whether the `cathedral-subagents`
-// built-in plugin is effectively enabled (explicit plugin_states row
-// wins, built-in default is enabled).
-func ffiSubagentsPluginEnabled(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
-	return takeDaemon(daemonVal).subagentsPluginEnabled()
-}
-
 func ffiCancelSubagent(_ *flickrt.Fiber, daemonVal, sessionVal, idVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	taskID := strings.TrimSpace(flickrt.AsString(idVal))

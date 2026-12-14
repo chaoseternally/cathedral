@@ -1194,7 +1194,7 @@ func (d *cathedralDaemon) coreToolsPluginEnabled() bool {
 // built-in plugin is effectively enabled (explicit plugin_states row
 // wins, built-in default is enabled). The Go-side surfaces — the legacy
 // OpenAI tool list, the ACP/MCP catalog and execution, the Go tool
-// dispatcher and the roles prompt listing (via ffiSubagentsPluginEnabled)
+// dispatcher and the roles prompt listing (via ffiPluginSubagentsEnabled)
 // — honor it so disabling the plugin removes the four `subagent_*` tools
 // there too; the native Flick loop gets the same answer from plugin
 // discovery. Session-delete cleanup of existing tasks does not consult
