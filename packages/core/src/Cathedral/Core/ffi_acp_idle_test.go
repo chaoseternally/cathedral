@@ -27,6 +27,150 @@ func newCatalogTestStore(t *testing.T) *sqliteStore {
 	return store
 }
 
+func TestACPIdleTimeoutFromEnv(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want time.Duration
+	}{
+		{"", acpIdleDefaultTimeout},
+		{"0", 0},
+		{"-5", 0},
+		{"120", 120 * time.Second},
+		{"30s", acpIdleMinTimeout}, // clamped up to the floor
+		{"5m", 5 * time.Minute},
+		{"nonsense", acpIdleDefaultTimeout},
+	}
+	for _, tc := range cases {
+		t.Setenv("CATHEDRAL_ACP_IDLE_TIMEOUT", tc.raw)
+		if got := acpIdleTimeout(); got != tc.want {
+			t.Errorf("acpIdleTimeout(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func idleSession(provider string, lastActive time.Time) *agyACPSession {
+	done := make(chan struct{})
+	close(done) // already dead: close() must return without waiting
+	s := &agyACPSession{provider: provider, doneCh: done}
+	s.lastActive.Store(lastActive.UnixNano())
+	return s
+}
+
+func TestReapIdleACPSessionsKeepsBusyRecentAndUntracked(t *testing.T) {
+	t.Setenv("CATHEDRAL_ACP_IDLE_TIMEOUT", "10m")
+	store := newCatalogTestStore(t)
+	if _, err := store.db.Exec("INSERT INTO sessions(id, acp_session_id) VALUES('ses_idle','acp-keep-me')"); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	now := time.Now()
+	old := now.Add(-time.Hour)
+	d := &cathedralDaemon{
+		store: store,
+		acpSessions: map[string]*agyACPSession{
+			"ses_idle":      idleSession("agy-acp", old),
+			"ses_busy":      idleSession("agy-acp", old),
+			"ses_recent":    idleSession("agy-acp", now.Add(-time.Minute)),
+			"ses_untouched": {provider: "agy-acp", doneCh: closedChan()},
+		},
+		activeTurns:     map[string]*activeTurn{"ses_busy": {}},
+		btwTurns:        map[string]*btwTurn{},
+		approvals:       map[string]*pendingApproval{},
+		elicitations:    map[string]*pendingElicitation{},
+		pendingSteers:   map[string]*steerRequest{},
+		subagentCancels: map[string]context.CancelFunc{},
+	}
+
+	d.reapIdleACPSessions(now)
+
+	if _, ok := d.acpSessions["ses_idle"]; ok {
+		t.Fatal("idle session was not evicted")
+	}
+	for _, kept := range []string{"ses_busy", "ses_recent", "ses_untouched"} {
+		if _, ok := d.acpSessions[kept]; !ok {
+			t.Fatalf("%s must survive the reaper", kept)
+		}
+	}
+	// Eviction is a process decision: the provider session id stays so the
+	// next turn can resume the very same session.
+	if got := store.getSessionACPID("ses_idle"); got != "acp-keep-me" {
+		t.Fatalf("persisted acp session id = %q, want acp-keep-me", got)
+	}
+}
+
+func closedChan() chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}
+
+func TestReapIdleACPSessionsRespectsPendingInteraction(t *testing.T) {
+	t.Setenv("CATHEDRAL_ACP_IDLE_TIMEOUT", "10m")
+	now := time.Now()
+	old := now.Add(-time.Hour)
+	d := &cathedralDaemon{
+		acpSessions: map[string]*agyACPSession{
+			"ses_approval":   idleSession("agy-acp", old),
+			"ses_elicit":     idleSession("agy-acp", old),
+			"ses_btw":        idleSession("agy-acp", old),
+			"ses_steer":      idleSession("agy-acp", old),
+			"ses_steer_done": idleSession("agy-acp", old),
+		},
+		activeTurns: map[string]*activeTurn{},
+		btwTurns:    map[string]*btwTurn{"ses_btw": {}},
+		approvals: map[string]*pendingApproval{
+			"apr_1": {ID: "apr_1", SessionID: "ses_approval"},
+		},
+		elicitations: map[string]*pendingElicitation{
+			"el_1": {ID: "el_1", SessionID: "ses_elicit"},
+		},
+		pendingSteers:   map[string]*steerRequest{"ses_steer": {Content: "next"}},
+		subagentCancels: map[string]context.CancelFunc{},
+	}
+
+	d.reapIdleACPSessions(now)
+
+	for _, kept := range []string{"ses_approval", "ses_elicit", "ses_btw", "ses_steer"} {
+		if _, ok := d.acpSessions[kept]; !ok {
+			t.Fatalf("%s is still waiting on the live agent and must not be evicted", kept)
+		}
+	}
+	if _, ok := d.acpSessions["ses_steer_done"]; ok {
+		t.Fatal("idle session without pending work should be evicted")
+	}
+}
+
+func TestReapIdleACPSessionsKeepsRunningSubagentSession(t *testing.T) {
+	t.Setenv("CATHEDRAL_ACP_IDLE_TIMEOUT", "10m")
+	store := newCatalogTestStore(t)
+	if _, err := store.db.Exec("INSERT INTO subagent_tasks(id, session_id, status) VALUES('task_1','ses_sub','running')"); err != nil {
+		t.Fatalf("seed subagent: %v", err)
+	}
+	now := time.Now()
+	old := now.Add(-time.Hour)
+	d := &cathedralDaemon{
+		store: store,
+		acpSessions: map[string]*agyACPSession{
+			"ses_sub":  idleSession("agy-acp", old),
+			"ses_free": idleSession("agy-acp", old),
+		},
+		activeTurns:     map[string]*activeTurn{},
+		btwTurns:        map[string]*btwTurn{},
+		approvals:       map[string]*pendingApproval{},
+		elicitations:    map[string]*pendingElicitation{},
+		pendingSteers:   map[string]*steerRequest{},
+		subagentCancels: map[string]context.CancelFunc{},
+	}
+
+	d.reapIdleACPSessions(now)
+
+	if _, ok := d.acpSessions["ses_sub"]; !ok {
+		t.Fatal("session with a running subagent must not be evicted")
+	}
+	if _, ok := d.acpSessions["ses_free"]; ok {
+		t.Fatal("idle session without subagents should be evicted")
+	}
+}
+
 func TestPersistedModelCatalogSkipsProbe(t *testing.T) {
 	store := newCatalogTestStore(t)
 	snapshot := modelCatalogSnapshot{

@@ -256,7 +256,7 @@ func acpForceNew(history []messageRecord, watermark, savedACPID string) bool {
 // buildACPContextPrompt decides how much history to transfer to ACP once we
 // know whether the ACP session was actually resumed (`reused`) or freshly
 // created (`!reused`). A fresh session (including a fallback from a failed
-// session/load or an unprompted warmed session) always receives the system
+// session/load or a respawned idle session) always receives the system
 // prompt plus the last acpHistoryReplayMessages prior messages; a resumed
 // session only receives the delta after watermark.
 func (d *cathedralDaemon) buildACPContextPrompt(systemPrompt string, history []messageRecord, watermark string, reused bool) acpContextPrefix {
@@ -589,6 +589,8 @@ func (d *cathedralDaemon) streamACP(
 		s.mu.Lock()
 	}
 	defer s.mu.Unlock()
+	// The idle reaper counts from the end of the turn, not its start.
+	defer func() { s.touch() }()
 
 	prefix := d.buildACPContextPrompt(systemPrompt, history, watermark, reused)
 	contextPrefix := prefix.Text
@@ -1046,6 +1048,7 @@ func (d *cathedralDaemon) bindIdleSession(s *agyACPSession, sessionID string) {
 	if d == nil || s == nil || sessionID == "" {
 		return
 	}
+	s.touch()
 	s.idleMu.Lock()
 	if s.idleUnknownSeen == nil {
 		s.idleUnknownSeen = map[string]bool{}

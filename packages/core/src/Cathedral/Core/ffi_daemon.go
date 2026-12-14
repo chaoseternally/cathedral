@@ -141,6 +141,8 @@ type cathedralDaemon struct {
 	turnDrainCallback flickrt.Value
 	acpMu             sync.Mutex
 	acpSessions       map[string]*agyACPSession
+	acpLifecycleMu    sync.Mutex
+	acpLifecycle      *acpLifecycle
 	acpAuthMu         sync.Mutex
 	acpAuth           map[string]acpAuthCacheEntry
 	mcpMu             sync.Mutex
@@ -2327,6 +2329,7 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 	// A persisted catalog is served as-is (probe-free); only a machine that
 	// never cached one pays for the first probe.
 	d.installPersistedModelCatalog()
+	d.startACPLifecycle()
 	return putHandle(d)
 }
 
