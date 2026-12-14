@@ -148,16 +148,20 @@ External ESM plugins cannot `import` from `'vue'` directly (there is no runtime 
 "core": {
   "transport": "wasm",
   "module": "./plugin.wasm",
+  "stateful": false,
   "timeout_ms": 15000,
   "ports": [...]
 }
 ```
-- Runs in an in-process `wazero` interpreter with context-deadline cancellation (`timeout_ms`).
+- Runs in an in-process `wazero` interpreter with context-deadline cancellation (`timeout_ms`) and a hard **64 MiB** (`1024` pages) memory ceiling per instance.
+- **Instance lifecycle**:
+  - **`stateful: false` (default)**: fresh instance per `cathedral_call` from the cached compiled module, closed immediately after the call — zero retained RAM or memory leaks between calls.
+  - **`stateful: true`**: keeps a warm instance between calls, bounded by optional `cathedral_free(ptr, len)`, automatic recycle when linear memory exceeds **16 MiB**, and a **60s idle TTL** that closes idle instances while keeping the compiled module cached.
 - **WASI (`wasi_snapshot_preview1`)**:
   - Writable `data_dir` is preopened at `data` (`CATHEDRAL_PLUGIN_DATA_DIR=/data`; use relative paths like `"probe.txt"` on the preopened fd).
   - Workspace is preopened at `workspace` only when `fs_write` (rw) or `fs_read` (ro) is declared.
 - **Guest ABI**:
-  - Exports: `memory`, `cathedral_alloc(size: i32) -> ptr: i32`, `cathedral_call(method_ptr: i32, method_len: i32, params_ptr: i32, params_len: i32) -> packed_ptr_len: i64` (`(ptr << 32) | len` pointing to JSON `{"result": ...}` or `{"error": {"code": ..., "message": ...}}`).
+  - Exports: `memory`, `cathedral_alloc(size: i32) -> ptr: i32`, `cathedral_call(method_ptr: i32, method_len: i32, params_ptr: i32, params_len: i32) -> packed_ptr_len: i64` (`(ptr << 32) | len` pointing to JSON `{"result": ...}` or `{"error": {"code": ..., "message": ...}}`), and optional `cathedral_free(ptr: i32, len: i32)`.
   - Host import: module `"cathedral"`, function `host_call(method_ptr, method_len, params_ptr, params_len) -> packed_ptr_len: i64` — routes to the exact same host callbacks as `stdio-jsonrpc`.
 
 ---

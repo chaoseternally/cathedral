@@ -166,7 +166,10 @@ type alias CoreCommandConfig = { command : List String }
 
 /// The module of an external `wasm` core plugin: a relative `.wasm` path
 /// inside the plugin directory (validated like other asset paths).
-type alias CoreWasmConfig = { module_path : String }
+/// `stateful` defaults to `false` (ephemeral per-call instance); `true` keeps
+/// a warm instance bounded by high-water memory recycle, idle TTL, and
+/// optional `cathedral_free`.
+type alias CoreWasmConfig = { module_path : String; stateful : Bool }
 
 /// Validated `contributes.core` metadata. `timeout_ms` defaults to 15s and
 /// never reaches the process layer as zero or negative.
@@ -426,17 +429,17 @@ let validate_core core =
     | Err message -> Err message
     | Ok module_path ->
       Ok {
-        transport = WasmTransport { module_path = module_path }
+        transport = WasmTransport { module_path = module_path; stateful = config.stateful }
         timeout_ms = core.timeout_ms
         ports = core.ports
       }
 
-core_transport_of : String -> String -> List String -> String -> PluginTransport
-let core_transport_of transport_name_raw handler_key command module_path =
+core_transport_of : String -> String -> List String -> CoreWasmConfig -> PluginTransport
+let core_transport_of transport_name_raw handler_key command wasm_config =
   if transport_name_raw == "builtin" then
     BuiltinTransport handler_key
   else if transport_name_raw == "wasm" then
-    WasmTransport { module_path = module_path }
+    WasmTransport wasm_config
   else
     StdioJsonRpc { command = command }
 
@@ -464,7 +467,12 @@ let parse_core fallback_id capabilities manifest_fields =
           | None -> string_field "key" fields
         )
     let module_path = Option.with_default "" (string_field "module" fields)
-    let transport = core_transport_of transport_name_raw handler_key command module_path
+    let stateful = Option.with_default false (bool_field "stateful" fields)
+    let transport =
+      core_transport_of transport_name_raw handler_key command {
+        module_path = module_path
+        stateful = stateful
+      }
     let raw_timeout = Option.with_default default_core_timeout (int_field "timeout_ms" fields)
     let timeout_ms = if raw_timeout <= 0 then default_core_timeout else raw_timeout
     let unsupported = core_transport_problem transport_name_raw
