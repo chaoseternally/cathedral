@@ -538,9 +538,11 @@ foreign effect cancel_subagent from "./ffi_subagents.go" "ffiCancelSubagent"
 /// Whether the `cathedral-subagents` built-in plugin is effectively enabled
 /// (explicit `plugin_states` row wins, built-in default is enabled). The
 /// turn path reads it to skip injecting the available-roles listing into
-/// the system prompt while the plugin is disabled.
+/// the system prompt while the plugin is disabled. The implementation
+/// lives in ffi_plugin_sessions.go alongside the `subagents/*` plugin host
+/// service, whose callback gate reads the same state.
 subagents_plugin_enabled : Daemon ->{} Bool
-foreign effect subagents_plugin_enabled from "./ffi_subagents.go" "ffiSubagentsPluginEnabled"
+foreign effect subagents_plugin_enabled from "./ffi_plugin_sessions.go" "ffiPluginSubagentsEnabled"
 
 /// One provider step and the turn primitives. The step streams deltas over
 /// WS and returns only the finished step; looping and tools are Flick.

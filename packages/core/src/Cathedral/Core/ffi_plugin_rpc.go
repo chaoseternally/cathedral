@@ -651,6 +651,24 @@ func (p *pluginProcess) handleCallback(method string, params json.RawMessage) (a
 			return nil, &pluginRPCError{Code: -32603, Message: err.Error()}
 		}
 		return result, nil
+	case "sessions/list", "sessions/get", "sessions/messages":
+		if !hasCapability(p.cfg.Capabilities, "sessions_read") {
+			return nil, &pluginRPCError{Code: -32001, Message: "sessions_read capability required"}
+		}
+		return p.handlePluginSessions(method, params)
+	case "sessions/create", "sessions/send":
+		if !hasCapability(p.cfg.Capabilities, "sessions_write") {
+			return nil, &pluginRPCError{Code: -32001, Message: "sessions_write capability required"}
+		}
+		return p.handlePluginSessions(method, params)
+	case "subagents/spawn", "subagents/cancel", "subagents/wait":
+		if !hasCapability(p.cfg.Capabilities, "subagent") {
+			return nil, &pluginRPCError{Code: -32001, Message: "subagent capability required"}
+		}
+		if !p.daemon.subagentsPluginEnabled() {
+			return nil, &pluginRPCError{Code: -32001, Message: "subagents denied: cathedral-subagents plugin is disabled"}
+		}
+		return p.handlePluginSubagents(method, params)
 	default:
 		return nil, &pluginRPCError{Code: -32601, Message: "unknown plugin method: " + method}
 	}
