@@ -237,6 +237,7 @@ suite "Cathedral.Core.PluginLifecycle" {
         core_ports = [
           { port = "lifecycle"; mode = "wrap"; priority = 5; tool_name = None },
         ]
+        settings = []
       }
       root = "my-lifecycle"
       core =

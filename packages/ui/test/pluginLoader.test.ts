@@ -62,6 +62,13 @@ test('normalizePluginInfo defaults Wave-0 graph fields defensively', () => {
 
   const projectDefault = normalizePluginInfo(pluginInfo({ id: 'p', source: 'project' }) as never);
   assert.equal(projectDefault.default_enabled, false);
+
+  // Older daemons omit declarative settings; the loader fills `[]` and
+  // keeps a declared list untouched.
+  assert.deepEqual(builtin.settings, []);
+  const declared = [{ key: 'retries', label: 'Retries' }];
+  const withSettings = normalizePluginInfo(pluginInfo({ settings: declared }) as never);
+  assert.deepEqual(withSettings.settings, declared);
 });
 
 test('loader activates and deactivates a builtin UI module from the registry', async () => {

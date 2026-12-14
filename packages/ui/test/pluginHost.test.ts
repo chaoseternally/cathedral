@@ -9,7 +9,7 @@ import {
 import { pluginApiPath } from '../src/api.ts';
 import type { WsEvent } from '../src/types.ts';
 import type { WorkspaceContext } from '../src/context.ts';
-import type { Component } from 'vue';
+import { ref, shallowRef, type Component } from 'vue';
 
 const workspace = {} as WorkspaceContext;
 const component = (name: string) => ({ name }) as unknown as Component;
@@ -215,4 +215,148 @@ test('sub-slot items are cleaned up by their disposer and on deactivatePlugin', 
   host.deactivatePlugin('other-plugin');
   assert.deepEqual(host.slotItems('cathedral-git:diff-toolbar').value, []);
   host.dispose();
+});
+
+type AnyRecord = Record<string, any>;
+
+function fakeWorkspace() {
+  const sessions = shallowRef<AnyRecord[]>([
+    { id: 's1', title: 'One', provider: 'fake', model: 'm1' },
+    { id: 's2', title: 'Two' },
+  ]);
+  const drafts = ref<Record<string, string>>({ s1: 'hello draft' });
+  const layoutRoot = ref<AnyRecord>({
+    type: 'leaf',
+    id: 'p1',
+    activeTabId: null,
+    tabs: [] as AnyRecord[],
+  });
+  const notices: string[] = [];
+  const sent: Array<[string, string]> = [];
+  const openedChats: string[] = [];
+  const closedTabs: Array<[string, string]> = [];
+  const workspace = {
+    sessions,
+    drafts,
+    defaultChatSessionId: ref('s1'),
+    layoutRoot,
+    showNotice: (text: string) => notices.push(text),
+    updateDraft: (sessionId: string, text: string) => {
+      drafts.value = { ...drafts.value, [sessionId]: text };
+    },
+    sendChatMessage: async (sessionId: string, text: string) => {
+      sent.push([sessionId, text]);
+      return text.trim() !== '';
+    },
+    openChatTab: async (session: AnyRecord) => {
+      openedChats.push(session.id);
+    },
+    createNewChat: async () => {
+      sessions.value = [{ id: 's3', title: 'Сессия #3' }, ...sessions.value];
+    },
+    patchSession: (sessionId: string, updated: AnyRecord) => {
+      sessions.value = sessions.value.map((session) => (session.id === sessionId ? updated : session));
+    },
+    openTab: (tab: AnyRecord) => {
+      const leaf = layoutRoot.value;
+      const existing = leaf.tabs.find((item: AnyRecord) => item.id === tab.id);
+      if (existing) Object.assign(existing, tab);
+      else leaf.tabs = [...leaf.tabs, tab];
+      leaf.activeTabId = tab.id;
+    },
+    closeTab: async (paneId: string, tabId: string) => {
+      closedTabs.push([paneId, tabId]);
+      const leaf = layoutRoot.value;
+      leaf.tabs = leaf.tabs.filter((item: AnyRecord) => item.id !== tabId);
+    },
+  } as unknown as WorkspaceContext;
+  return { workspace, sessions, drafts, layoutRoot, notices, sent, openedChats, closedTabs };
+}
+
+test('composer actions read, write and send drafts for the active or a given session', async () => {
+  const fake = fakeWorkspace();
+  const api = createPluginHost(fake.workspace).createApi('demo');
+
+  assert.equal(api.composer.getDraft(), 'hello draft');
+  assert.equal(api.composer.getDraft('s2'), '');
+  api.composer.setDraft('edited', 's2');
+  assert.equal(api.composer.getDraft('s2'), 'edited');
+  api.composer.setDraft('active edit');
+  assert.equal(fake.drafts.value.s1, 'active edit');
+
+  await api.composer.send();
+  assert.deepEqual(fake.sent, [['s1', 'active edit']]);
+  await api.composer.send('explicit text', 's2');
+  assert.deepEqual(fake.sent, [
+    ['s1', 'active edit'],
+    ['s2', 'explicit text'],
+  ]);
+  await assert.rejects(() => api.composer.send('   ', 's2'), /not sent/);
+});
+
+test('session actions list, open and create sessions in the workspace', async () => {
+  const fake = fakeWorkspace();
+  const host = createPluginHost(fake.workspace);
+  const api = host.createApi('demo');
+
+  assert.deepEqual(api.sessions.list(), [
+    { id: 's1', title: 'One', provider: 'fake', model: 'm1' },
+    { id: 's2', title: 'Two' },
+  ]);
+  assert.equal(api.sessions.activeId(), 's1');
+  api.sessions.open('s2');
+  assert.deepEqual(fake.openedChats, ['s2']);
+  assert.throws(() => api.sessions.open('missing'), /unknown session/);
+
+  const created = await api.sessions.create();
+  assert.equal(created, 's3');
+  assert.equal(api.sessions.list()[0].id, 's3');
+  host.dispose();
+});
+
+test('tab actions open plugin tabs with props and close them by id', () => {
+  const fake = fakeWorkspace();
+  const api = createPluginHost(fake.workspace).createApi('demo');
+  api.registerTabType({ kind: 'demo:settings', component: component('settings') });
+
+  api.tabs.open('demo:settings', { id: 'main', title: 'Demo settings', props: { tab: 'x' } });
+  const leaf = fake.layoutRoot.value;
+  assert.equal(leaf.tabs.length, 1);
+  assert.equal(leaf.tabs[0].id, 'demo:settings:main');
+  assert.equal(leaf.tabs[0].kind, 'demo:settings');
+  assert.equal(leaf.tabs[0].title, 'Demo settings');
+  assert.deepEqual(leaf.tabs[0].props, { tab: 'x' });
+
+  // Re-opening retargets the same tab with refreshed title/props.
+  api.tabs.open('demo:settings', { id: 'main', title: 'Renamed', props: { tab: 'y' } });
+  assert.equal(leaf.tabs.length, 1);
+  assert.equal(leaf.tabs[0].title, 'Renamed');
+  assert.deepEqual(leaf.tabs[0].props, { tab: 'y' });
+
+  api.tabs.close('demo:settings:main');
+  assert.deepEqual(fake.closedTabs, [['p1', 'demo:settings:main']]);
+  // Unknown tabs are a no-op, and an empty kind is rejected.
+  api.tabs.close('missing');
+  assert.equal(fake.closedTabs.length, 1);
+  assert.throws(() => api.tabs.open(''), /kind is required/);
+});
+
+test('notify joins title and body onto the workspace notice', () => {
+  const fake = fakeWorkspace();
+  const api = createPluginHost(fake.workspace).createApi('demo');
+  api.notify({ title: 'Saved', tone: 'success' });
+  api.notify({ title: 'Heads up', body: 'Restart needed', tone: 'warn' });
+  api.notify({ title: '', body: '' });
+  assert.deepEqual(fake.notices, ['Saved', 'Heads up: Restart needed']);
+});
+
+test('actions stay inert on a workspace without session state', async () => {
+  const api = createPluginHost({} as WorkspaceContext).createApi('demo');
+  assert.equal(api.composer.getDraft(), '');
+  assert.deepEqual(api.sessions.list(), []);
+  assert.equal(api.sessions.activeId(), '');
+  api.composer.setDraft('nowhere');
+  api.notify({ title: 'No shell' });
+  api.tabs.close('anything');
+  await assert.rejects(() => api.composer.send('hi'), /no active session/);
 });

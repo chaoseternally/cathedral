@@ -12,9 +12,13 @@ import {
   capabilityConsentRequest,
   capabilityDetail,
   cascadeDisableMessage,
+  coercePluginSettingValue,
+  decodeSettingDefault,
   enableDependenciesMessage,
   missingDependencies,
   planPluginToggle,
+  pluginSettingDefault,
+  pluginSettingsOf,
   requiresCapabilityConsent,
   runPluginToggle,
   sortPluginsForSettings,
@@ -286,6 +290,58 @@ test('toggle flow: cascade disable still confirms through the modal message', as
   assert.equal(messages[0][1], 'Выключить');
 });
 
+test('declarative settings normalize both contract and manifest spellings', () => {
+  assert.deepEqual(pluginSettingsOf(pluginInfo() as never), []);
+  const info = pluginInfo({
+    settings: [
+      {
+        key: 'api_url',
+        label: 'API URL',
+        setting_type: 'string',
+        description: 'Base URL',
+        default_json: '"https://example.test"',
+        options: [],
+        required: true,
+      },
+      { key: 'api_key', type: 'secret' },
+      { key: 'retries', label: 'Retries', type: 'number', default_value: 3 },
+      { key: 'verbose', type: 'boolean', default: true },
+      { key: 'mode', type: 'select', options: ['fast', 'safe'], default_json: '"fast"' },
+      { key: '', type: 'string' },
+      'junk',
+    ],
+  }) as never;
+  const fields = pluginSettingsOf(info);
+  assert.deepEqual(
+    fields.map((field) => [field.key, field.type]),
+    [
+      ['api_url', 'string'],
+      ['api_key', 'secret'],
+      ['retries', 'number'],
+      ['verbose', 'boolean'],
+      ['mode', 'select'],
+    ],
+  );
+  assert.equal(fields[0].label, 'API URL');
+  assert.equal(fields[0].required, true);
+  assert.equal(fields[0].description, 'Base URL');
+  assert.equal(fields[1].label, 'api_key');
+  assert.equal(fields[2].default_json, '3');
+  assert.equal(fields[3].default_json, 'true');
+  assert.deepEqual(fields[4].options, ['fast', 'safe']);
+
+  assert.equal(decodeSettingDefault('"abc"'), 'abc');
+  assert.equal(decodeSettingDefault('42'), 42);
+  assert.equal(decodeSettingDefault('null'), '');
+  assert.equal(pluginSettingDefault(fields[3]), true);
+  assert.equal(pluginSettingDefault(fields[1]), '');
+  assert.equal(pluginSettingDefault(fields[0]), 'https://example.test');
+
+  assert.equal(coercePluginSettingValue(fields[2], '7'), 7);
+  assert.equal(coercePluginSettingValue(fields[3], 'true'), true);
+  assert.equal(coercePluginSettingValue(fields[0], 'https://x.test'), 'https://x.test');
+});
+
 test('SettingsPluginsTab uses the CatModal consent dialog instead of window.confirm', () => {
   const source = readFileSync(
     new URL('../src/components/settings/SettingsPluginsTab.vue', import.meta.url),
@@ -359,6 +415,114 @@ test('SettingsPluginsTab renders source badges, graph chips and sorted rows', as
     // The consent modal is closed until a sensitive toggle asks for it.
     assert.match(html, /cat-modal-closed/);
     assert.doesNotMatch(html, /cat-modal-stub/);
+    host.dispose();
+  } finally {
+    cleanup();
+    delete globalRef.__wave0ApiStub;
+    delete globalRef.__wave0WorkspaceStub;
+  }
+});
+
+const configured = pluginInfo({
+  id: 'cfg-plugin',
+  name: 'Configured',
+  settings: [
+    {
+      key: 'api_url',
+      label: 'API URL',
+      setting_type: 'string',
+      description: 'Base URL',
+      default_json: '"https://example.test"',
+      options: [],
+      required: true,
+    },
+    { key: 'api_key', label: 'API Key', type: 'secret', description: '', default_json: 'null', options: [], required: false },
+    { key: 'retries', label: 'Retries', setting_type: 'number', description: '', default_json: '3', options: [], required: false },
+    { key: 'verbose', label: 'Verbose', setting_type: 'boolean', description: '', default_json: 'true', options: [], required: false },
+    {
+      key: 'mode',
+      label: 'Mode',
+      setting_type: 'select',
+      description: '',
+      default_json: '"fast"',
+      options: ['fast', 'safe'],
+      required: false,
+    },
+  ],
+});
+
+test('SettingsPluginsTab renders an auto-generated form for declarative settings', async () => {
+  const globalRef = globalThis as AnyRecord;
+  const calls: AnyRecord[] = [];
+  globalRef.__wave0ApiStub = {
+    setPluginEnabled: async () => ({ enabled: true }),
+    pluginSettings: async (id: string, projectId: string) => {
+      calls.push({ method: 'GET', id, projectId });
+      return {
+        plugin_id: id,
+        values: [
+          { key: 'api_url', value: 'https://stored.test', has_value: true, is_secret: false },
+          { key: 'api_key', value: '', has_value: true, is_secret: true },
+          { key: 'retries', value: '5', has_value: true, is_secret: false },
+          { key: 'verbose', value: 'false', has_value: true, is_secret: false },
+          { key: 'mode', value: 'safe', has_value: true, is_secret: false },
+        ],
+      };
+    },
+    savePluginSettings: async (id: string, values: AnyRecord, projectId: string) => {
+      calls.push({ method: 'PUT', id, values, projectId });
+      return { plugin_id: id, values: [] };
+    },
+  };
+  globalRef.__wave0WorkspaceStub = { activeProject: ref(null) };
+  const { component, cleanup } = await loadSfc('../src/components/settings/SettingsPluginsTab.vue', {
+    specifiers: {
+      '../../api': 'stub:stub-api.ts',
+      '../../context': 'stub:stub-context.ts',
+      '../../ui': 'stub:stub-ui.ts',
+      '../../plugins/context': srcUrl('plugins/context.ts'),
+      '../../plugins/pluginSettings': srcUrl('plugins/pluginSettings.ts'),
+    },
+    stubs: {
+      'stub-api.ts': `export const api = globalThis.__wave0ApiStub;`,
+      'stub-context.ts': `export function useWorkspace() { return globalThis.__wave0WorkspaceStub; }`,
+      'stub-ui.ts': stubUi,
+    },
+  });
+  try {
+    const workspace = {} as WorkspaceContext;
+    const host = createPluginHost(workspace);
+    const loader: AnyRecord = {
+      plugins: shallowRef([configured]),
+      conflicts: shallowRef([]),
+      runtimeErrors: shallowRef({}),
+      loading: ref(false),
+      lastError: ref(''),
+      sync: async () => {},
+    };
+    const app = createSSRApp(component);
+    app.provide(pluginHostKey, host);
+    app.provide(pluginLoaderKey, loader);
+    const html = await renderToString(app);
+
+    // The form renders from the declared fields with their defaults.
+    assert.match(html, /Настройки/);
+    assert.match(html, /API URL/);
+    assert.match(html, /API Key/);
+    assert.match(html, /Retries/);
+    assert.match(html, /Verbose/);
+    assert.match(html, /Mode/);
+    assert.match(html, /type="password"/);
+    assert.match(html, /type="number"/);
+    assert.match(html, /<select/);
+    assert.match(html, /<option value="fast"/);
+    assert.match(html, /<option value="safe"/);
+    assert.match(html, /Base URL/);
+    assert.match(html, /https:\/\/example\.test/);
+    assert.match(html, /plugin-setting-save/);
+    assert.match(html, /Сохранить/);
+    // Nothing is fetched until the row is expanded.
+    assert.deepEqual(calls, []);
     host.dispose();
   } finally {
     cleanup();

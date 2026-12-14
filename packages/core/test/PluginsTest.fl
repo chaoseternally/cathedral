@@ -1,5 +1,7 @@
 module PluginsTest
 
+import Cathedral.Contract as Contract
+import Cathedral.Core.Api.Plugins as PluginsApi
 import Cathedral.Core.Plugins as Plugins
 import Test exposing (expect, to)
 
@@ -30,6 +32,7 @@ let record_with id source enabled error_text requires = {
     has_core = false
     core_status = "none"
     core_ports = []
+    settings = []
   }
   root = id
   core = None
@@ -37,6 +40,17 @@ let record_with id source enabled error_text requires = {
 
 record : String -> String -> Bool -> List String -> Plugins.PluginRecord
 let record id source enabled requires = record_with id source enabled None requires
+
+setting_field : String -> Contract.PluginSettingKind -> Bool -> Contract.PluginSettingField
+let setting_field key setting_type required = {
+  key = key
+  label = key
+  setting_type = setting_type
+  description = ""
+  default_json = "null"
+  options = ["fast", "safe"]
+  required = required
+}
 
 suite "Cathedral.Core.Plugins" {
   test "parses a valid manifest and keeps relative assets" {
@@ -174,6 +188,7 @@ suite "Cathedral.Core.Plugins" {
         has_core = false
         core_status = "none"
         core_ports = []
+        settings = []
       }
       root = "/project/demo"
       core = None
@@ -200,6 +215,7 @@ suite "Cathedral.Core.Plugins" {
         has_core = false
         core_status = "none"
         core_ports = []
+        settings = []
       }
       root = "/global/demo"
       core = None
@@ -525,5 +541,125 @@ suite "Cathedral.Core.Plugins" {
         |> Option.with_default None
         |> Option.is_some)
     |> to.equal true
+  }
+
+  test "parses contributes.settings with every kind and default spelling" {
+    let raw =
+      "{\"id\":\"configured\",\"api_version\":1,\"contributes\":{\"settings\":[{\"key\":\"api_url\",\"label\":\"API URL\",\"type\":\"string\",\"description\":\"Base URL\",\"default\":\"https://example.test\",\"required\":true},{\"key\":\"api_key\",\"type\":\"secret\"},{\"key\":\"retries\",\"label\":\"Retries\",\"type\":\"number\",\"default_value\":3},{\"key\":\"verbose\",\"type\":\"boolean\",\"default\":true},{\"key\":\"mode\",\"type\":\"select\",\"options\":[\"fast\",\"safe\"],\"default\":\"fast\"}]}}"
+    let manifest = Plugins.parse_manifest "fallback" raw
+    expect (Option.is_none manifest.error_text) |> to.equal true
+    expect (List.length manifest.settings) |> to.equal 5
+    let url =
+      List.head manifest.settings
+      |> Option.with_default (setting_field "x" Contract.SettingString false)
+    expect url.key |> to.equal "api_url"
+    expect url.label |> to.equal "API URL"
+    expect url.setting_type |> to.equal Contract.SettingString
+    expect url.required |> to.equal true
+    expect (Contract.setting_default_text url) |> to.equal "https://example.test"
+    let secret =
+      List.get 1 manifest.settings
+      |> Option.with_default (setting_field "x" Contract.SettingSecret false)
+    expect secret.label |> to.equal "api_key"
+    expect (Contract.is_secret_setting secret) |> to.equal true
+    let retries =
+      List.get 2 manifest.settings
+      |> Option.with_default (setting_field "x" Contract.SettingNumber false)
+    expect retries.default_json |> to.equal "3"
+    let info = Plugins.manifest_info "" "global" manifest true
+    expect (List.length info.settings) |> to.equal 5
+    expect (List.map .key info.settings)
+    |> to.equal ["api_url", "api_key", "retries", "verbose", "mode"]
+    let mode =
+      List.get 4 manifest.settings
+      |> Option.with_default (setting_field "x" Contract.SettingSelect false)
+    expect mode.options |> to.equal ["fast", "safe"]
+    expect (Contract.setting_default_text mode) |> to.equal "fast"
+  }
+
+  test "a manifest without settings keeps an empty settings list" {
+    let manifest = Plugins.parse_manifest "fallback" manifest_json
+    expect manifest.settings |> to.equal []
+    expect (Option.is_none manifest.error_text) |> to.equal true
+  }
+
+  test "malformed contributes.settings is disabled with an error" {
+    let invalid = [
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"settings\":[{\"key\":\"bad key\",\"type\":\"string\"}]}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"settings\":[{\"key\":\"\",\"type\":\"string\"}]}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"settings\":[{\"key\":\"x\",\"type\":\"widget\"}]}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"settings\":[{\"key\":\"mode\",\"type\":\"select\"}]}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"settings\":[{\"key\":\"mode\",\"type\":\"select\",\"options\":[]}]}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"settings\":[{\"key\":\"x\",\"type\":\"string\"},{\"key\":\"x\",\"type\":\"number\"}]}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"settings\":[{\"key\":\"x\",\"type\":\"string\",\"required\":\"yes\"}]}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"settings\":{}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"settings\":[\"x\"]}}",
+    ]
+    let parsed = List.map (Plugins.parse_manifest "fallback") invalid
+    expect (List.all (Option.is_some _.error_text) parsed) |> to.equal true
+    expect
+      (List.all
+        (fun manifest -> Plugins.manifest_info "" "global" manifest true |> .enabled |> not)
+        parsed)
+    |> to.equal true
+  }
+
+  test "setting keys are 1-64 chars of letters digits dot dash underscore" {
+    expect (Plugins.valid_setting_key "a.b-c_d9") |> to.equal true
+    expect (Plugins.valid_setting_key "Api.Key_1") |> to.equal true
+    expect (Plugins.valid_setting_key "") |> to.equal false
+    expect (Plugins.valid_setting_key "   ") |> to.equal false
+    expect (Plugins.valid_setting_key "a/b") |> to.equal false
+    expect (Plugins.valid_setting_key "a:b") |> to.equal false
+    expect (Plugins.valid_setting_key "a b") |> to.equal false
+    expect
+      (Plugins.valid_setting_key
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    |> to.equal false
+  }
+
+  test "submitted setting values are validated per kind" {
+    let number = setting_field "retries" Contract.SettingNumber true
+    expect (PluginsApi.validate_setting_value number " 42 ") |> to.equal (Ok "42")
+    expect (PluginsApi.validate_setting_value number "2.5") |> to.equal (Ok "2.5")
+    expect (PluginsApi.validate_setting_value number "abc" |> Result.is_err) |> to.equal true
+    expect (PluginsApi.validate_setting_value number "" |> Result.is_err) |> to.equal true
+    let optional_number = setting_field "retries" Contract.SettingNumber false
+    expect (PluginsApi.validate_setting_value optional_number "") |> to.equal (Ok "")
+    let boolean = setting_field "verbose" Contract.SettingBoolean false
+    expect (PluginsApi.validate_setting_value boolean "TRUE") |> to.equal (Ok "true")
+    expect (PluginsApi.validate_setting_value boolean "0") |> to.equal (Ok "false")
+    expect (PluginsApi.validate_setting_value boolean "yes" |> Result.is_err) |> to.equal true
+    let select = setting_field "mode" Contract.SettingSelect true
+    expect (PluginsApi.validate_setting_value select "fast") |> to.equal (Ok "fast")
+    expect (PluginsApi.validate_setting_value select "slow" |> Result.is_err) |> to.equal true
+    let text = setting_field "api_url" Contract.SettingString true
+    expect (PluginsApi.validate_setting_value text " https://x.test ")
+    |> to.equal (Ok "https://x.test")
+    expect (PluginsApi.validate_setting_value text "  " |> Result.is_err) |> to.equal true
+    let secret = setting_field "api_key" Contract.SettingSecret false
+    expect (PluginsApi.validate_setting_value secret "s3cr3t") |> to.equal (Ok "s3cr3t")
+  }
+
+  test "setting values mask secrets and keep plain values" {
+    let secret = setting_field "api_key" Contract.SettingSecret false
+    expect (PluginsApi.masked_value secret true "s3cr3t")
+    |> to.equal { key = "api_key"; value = ""; has_value = true; is_secret = true }
+    expect (PluginsApi.masked_value secret false "")
+    |> to.equal { key = "api_key"; value = ""; has_value = false; is_secret = true }
+    let text = setting_field "api_url" Contract.SettingString false
+    expect (PluginsApi.masked_value text true "https://x.test")
+    |> to.equal { key = "api_url"; value = "https://x.test"; has_value = true; is_secret = false }
+  }
+
+  test "PUT bodies parse as values objects or flat maps" {
+    expect
+      (PluginsApi.request_setting_values
+        "{\"values\":{\"retries\":3,\"verbose\":true,\"api_url\":\"https://x.test\"}}")
+    |> to.equal (Ok [("retries", "3"), ("verbose", "true"), ("api_url", "https://x.test")])
+    expect (PluginsApi.request_setting_values "{\"retries\":3}")
+    |> to.equal (Ok [("retries", "3")])
+    expect (PluginsApi.request_setting_values "not json" |> Result.is_err) |> to.equal true
+    expect (PluginsApi.request_setting_values "{}") |> to.equal (Ok [])
   }
 }

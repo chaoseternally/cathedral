@@ -5,6 +5,10 @@
 module Cathedral.Core.Api.Plugins exposing (
   handle_collection,
   handle_by_id,
+  handle_settings,
+  validate_setting_value,
+  request_setting_values,
+  masked_value,
   handle_asset,
   asset_target,
   handle_api,
@@ -84,6 +88,7 @@ let with_status status info = {
   has_core = info.has_core
   core_status = if info.has_core then status else info.core_status
   core_ports = info.core_ports
+  settings = info.settings
 }
 
 record_status : Ffi.Daemon -> String -> Contract.PluginInfo ->{} Contract.PluginInfo
@@ -238,6 +243,258 @@ let handle_by_id daemon request plugin_id =
           plugin_id
           enabled
           (Option.with_default false body.enable_dependencies)
+  | _ -> Http.method_not_allowed
+
+/// Declarative plugin settings (`contributes.settings`): values live in the
+/// plugin KV store under `settings:<key>`. Secret values are sealed with
+/// `SecretBox` before they reach KV and are masked (never returned) on read;
+/// an empty secret in a PUT means "keep the stored one".
+settings_kv_key : String -> String
+let settings_kv_key key = "settings:\{key}"
+
+required_error : Contract.PluginSettingField -> Result String String
+let required_error field = Err "setting \{field.key} is required"
+
+validate_text_setting : Contract.PluginSettingField -> String -> Result String String
+let validate_text_setting = (if _1.required && _2 == "" then required_error _1 else Ok _2)
+
+validate_number_setting : Contract.PluginSettingField -> String -> Result String String
+let validate_number_setting field text =
+  if text == "" then
+    if field.required then required_error field else Ok ""
+  else if Option.is_some (Float.parse text) || Option.is_some (Int.parse text) then
+    Ok text
+  else
+    Err "setting \{field.key} must be a number"
+
+validate_boolean_setting : Contract.PluginSettingField -> String -> Result String String
+let validate_boolean_setting field text =
+  let lowered = String.to_lower text
+  if lowered == "true" || lowered == "1" then
+    Ok "true"
+  else if lowered == "false" || lowered == "0" then
+    Ok "false"
+  else if text == "" && (field.required |> not) then
+    Ok ""
+  else
+    Err "setting \{field.key} must be a boolean"
+
+validate_select_setting : Contract.PluginSettingField -> String -> Result String String
+let validate_select_setting field text =
+  if List.contains text field.options then
+    Ok text
+  else
+    Err "setting \{field.key} must be one of: \{String.join ", " field.options}"
+
+/// Validates one submitted text value against its declared field and returns
+/// the canonical stored text. Numbers keep the submitted spelling once they
+/// parse; booleans normalize to `true`/`false`; empty is allowed only for
+/// optional fields.
+validate_setting_value : Contract.PluginSettingField -> String -> Result String String
+let validate_setting_value field raw =
+  let text = String.trim raw
+  match field.setting_type with
+  | Contract.SettingString -> validate_text_setting field text
+  | Contract.SettingSecret -> validate_text_setting field text
+  | Contract.SettingNumber -> validate_number_setting field text
+  | Contract.SettingBoolean -> validate_boolean_setting field text
+  | Contract.SettingSelect -> validate_select_setting field text
+
+/// The plain text of a stored KV value: sealed secrets are unsealed,
+/// everything else is stored as-is.
+decode_setting_value : Contract.PluginSettingField -> String ->{Db.SecretBox} Result String String
+let decode_setting_value = (if Contract.is_secret_setting _1 then Db.SecretBox.unseal _2 else Ok _2)
+
+masked_value : Contract.PluginSettingField -> Bool -> String -> Contract.PluginSettingValue
+let masked_value field has_value value =
+  if Contract.is_secret_setting field then
+    ({ key = field.key; value = ""; has_value = has_value && value != ""; is_secret = true })
+  else
+    ({ key = field.key; value = value; has_value = has_value; is_secret = false })
+
+/// The masked wire value of one field from its stored KV text (if any),
+/// falling back to the declared default.
+setting_wire_value :
+  Contract.PluginSettingField ->
+  Option String ->{Db.SecretBox}
+  Result String Contract.PluginSettingValue
+let setting_wire_value field stored =
+  match stored with
+  | Some raw -> Result.map (masked_value field true) (decode_setting_value field raw)
+  | None -> Ok (masked_value field false (Contract.setting_default_text field))
+
+setting_values_loop :
+  String ->
+  List Contract.PluginSettingField ->
+  List Contract.PluginSettingValue ->{Db.Db, Db.SecretBox}
+  Result String (List Contract.PluginSettingValue)
+let rec setting_values_loop plugin_id fields acc =
+  match fields with
+  | [] -> Ok acc
+  | [field, ...rest] ->
+    let stored_result = PluginStore.kv_get plugin_id (settings_kv_key field.key)
+    let value_result =
+      match stored_result with
+      | Err message -> Err message
+      | Ok stored -> setting_wire_value field stored
+    let next_result =
+      match value_result with
+      | Err message -> Err message
+      | Ok value -> setting_values_loop plugin_id rest (List.append acc [value])
+    next_result
+
+/// Every declared field's wire value, in declaration order.
+setting_values :
+  String ->
+  List Contract.PluginSettingField ->{Db.Db, Db.SecretBox}
+  Result String (List Contract.PluginSettingValue)
+let setting_values plugin_id fields = setting_values_loop plugin_id fields []
+
+/// The plain text of one raw JSON fragment: strings unquoted, `null` empty,
+/// numbers/booleans in their raw spelling.
+setting_value_text : String -> String
+let setting_value_text raw =
+  match PluginCore.decode_field Schema.string raw with
+  | Some text -> text
+  | None -> if String.trim raw == "null" then "" else String.trim raw
+
+/// The submitted values of a PUT body: either the `values` object or the
+/// top-level object itself, as flat `(key, text)` pairs.
+request_setting_values : String -> Result String (List (String, String))
+let request_setting_values body =
+  match JsonObject.parse body with
+  | Err _ -> Err "invalid json"
+  | Ok fields ->
+    match PluginCore.raw_field "values" fields with
+    | Some raw ->
+      Ok (List.map (fun (key, value) -> (key, setting_value_text value)) (JsonObject.fields raw))
+    | None -> Ok (List.map (fun (key, value) -> (key, setting_value_text value)) fields)
+
+/// The validated pair to persist for one submitted value, or `None` when an
+/// empty secret keeps the stored value.
+validate_one_setting :
+  String ->
+  Contract.PluginSettingField ->
+  String ->{Db.Db}
+  Result String (Option (Contract.PluginSettingField, String))
+let validate_one_setting plugin_id field text =
+  if Contract.is_secret_setting field && String.trim text == "" then
+    match PluginStore.kv_get plugin_id (settings_kv_key field.key) with
+    | Err message -> Err message
+    | Ok (Some _) -> Ok None
+    | Ok None ->
+      if field.required && Contract.setting_default_text field == "" then
+        required_error field |> Result.map (fun _ -> None)
+      else
+        Ok None
+  else
+    Result.map (fun value -> Some (field, value)) (validate_setting_value field text)
+
+/// Prepends one validated pair (if any) to the validated tail.
+combine_validated :
+  Result String (Option (Contract.PluginSettingField, String)) ->
+  Result String (List (Contract.PluginSettingField, String)) ->
+  Result String (List (Contract.PluginSettingField, String))
+let combine_validated one_result tail_result = do {
+  one <- one_result
+  tail <- tail_result
+  Ok
+    (
+      match one with
+      | None -> tail
+      | Some pair -> List.append [pair] tail
+    )
+}
+
+/// Validates submitted pairs against the declared fields. Unknown keys are
+/// rejected; an empty secret keeps the stored value (and still satisfies a
+/// required secret when one is already stored). Returns the `(field, text)`
+/// pairs to persist.
+validated_settings :
+  String ->
+  List Contract.PluginSettingField ->
+  List (String, String) ->{Db.Db}
+  Result String (List (Contract.PluginSettingField, String))
+let rec validated_settings plugin_id fields pairs =
+  match pairs with
+  | [] -> Ok []
+  | [(key, text), ...rest] ->
+    match List.find (_.key == key) fields with
+    | None -> Err "unknown setting: \{key}"
+    | Some field ->
+      let one_result = validate_one_setting plugin_id field text
+      let tail_result = validated_settings plugin_id fields rest
+      combine_validated one_result tail_result
+
+seal_setting_value : Contract.PluginSettingField -> String ->{Db.SecretBox} Result String String
+let seal_setting_value =
+  (if Contract.is_secret_setting _1 && _2 != "" then Db.SecretBox.seal _2 else Ok _2)
+
+/// Persists validated values, sealing secrets before they reach KV.
+store_settings :
+  String -> List (Contract.PluginSettingField, String) ->{Db.Db, Db.SecretBox} Result String Unit
+let rec store_settings plugin_id pairs =
+  match pairs with
+  | [] -> Ok ()
+  | [(field, value), ...rest] ->
+    let sealed_result = seal_setting_value field value
+    let stored_result =
+      match sealed_result with
+      | Err message -> Err message
+      | Ok sealed -> PluginStore.kv_set plugin_id (settings_kv_key field.key) sealed
+    let next_result =
+      match stored_result with
+      | Err message -> Err message
+      | Ok _ -> store_settings plugin_id rest
+    next_result
+
+settings_response :
+  String -> List Contract.PluginSettingField ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
+let settings_response plugin_id fields =
+  match setting_values plugin_id fields with
+  | Err message -> Http.error_response 500 message
+  | Ok values ->
+    Http.json_response
+      200
+      Contract.PluginSettingsResponse.schema
+      ({ plugin_id = plugin_id; values = values })
+
+handle_settings_values :
+  String ->
+  List Contract.PluginSettingField ->
+  Contract.HttpRequest ->{Db.Db, Db.SecretBox}
+  Option Contract.HttpResponse
+let handle_settings_values plugin_id fields request =
+  match request_setting_values request.body with
+  | Err message -> Http.error_response 400 message
+  | Ok pairs ->
+    match validated_settings plugin_id fields pairs with
+    | Err message -> Http.error_response 400 message
+    | Ok validated ->
+      match store_settings plugin_id validated with
+      | Err message -> Http.error_response 500 message
+      | Ok _ -> settings_response plugin_id fields
+
+/// `GET|PUT /api/plugins/:id/settings` (and the project-scoped equivalent
+/// when `project_id` is non-empty): the declarative settings of one plugin.
+/// Settings stay editable while the plugin is disabled.
+handle_settings :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->
+  String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path}
+  Option Contract.HttpResponse
+let handle_settings daemon request plugin_id scoped_project_id =
+  let project_id = if scoped_project_id != "" then scoped_project_id else project_param request
+  match request.method with
+  | "GET" ->
+    match PluginCore.find_record daemon project_id plugin_id with
+    | None -> Http.error_response 404 "plugin not found"
+    | Some record -> settings_response plugin_id record.info.settings
+  | "PUT" ->
+    match PluginCore.find_record daemon project_id plugin_id with
+    | None -> Http.error_response 404 "plugin not found"
+    | Some record -> handle_settings_values plugin_id record.info.settings request
   | _ -> Http.method_not_allowed
 
 type alias AssetTarget = {

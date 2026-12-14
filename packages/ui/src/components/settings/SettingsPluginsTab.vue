@@ -4,13 +4,17 @@ import { api } from '../../api';
 import { useWorkspace } from '../../context';
 import { usePluginHost, usePluginLoader } from '../../plugins/context';
 import {
+  coercePluginSettingValue,
   dependentsOf,
+  pluginSettingDefault,
+  pluginSettingsOf,
   requiresOf,
   runPluginToggle,
   sortPluginsForSettings,
   sourceLabel,
   sourceTone,
 } from '../../plugins/pluginSettings';
+import type { PluginSettingFieldLike } from '../../plugins/pluginSettings';
 import type { CapabilityConsentRequest } from '../../plugins/pluginSettings';
 import type { ExtendedPluginInfo, PluginInfo, PluginPortBinding } from '../../types';
 import { CatBadge, CatButton, CatCallout, CatEmptyState, CatIcon, CatModal, CatSwitch } from '../../ui';
@@ -167,10 +171,108 @@ function isExpanded(id: string): boolean {
 }
 
 function toggleDetails(id: string) {
+  const expanding = !expandedIds.value[id];
   expandedIds.value = {
     ...expandedIds.value,
-    [id]: !expandedIds.value[id],
+    [id]: expanding,
   };
+  if (expanding) {
+    const info = plugins.value.find((plugin) => plugin.id === id);
+    if (info && pluginSettingsOf(info).length > 0) void loadPluginSettings(info);
+  }
+}
+
+// --- Declarative plugin settings form ---------------------------------------
+
+const settingFormValues = ref<Record<string, Record<string, string | boolean>>>({});
+const settingHasSecret = ref<Record<string, Record<string, boolean>>>({});
+const settingLoadedFor = ref<Record<string, boolean>>({});
+const settingSavingFor = ref('');
+
+function settingModelValue(info: ExtendedPluginInfo, field: PluginSettingFieldLike): string | boolean {
+  const stored = settingFormValues.value[info.id]?.[field.key];
+  if (stored !== undefined) return stored;
+  return pluginSettingDefault(field);
+}
+
+function hasStoredSecret(info: ExtendedPluginInfo, key: string): boolean {
+  return settingHasSecret.value[info.id]?.[key] === true;
+}
+
+function settingBooleanValue(info: ExtendedPluginInfo, field: PluginSettingFieldLike): boolean {
+  const value = settingModelValue(info, field);
+  return value === true || value === 'true';
+}
+
+function setSettingValue(
+  info: ExtendedPluginInfo,
+  field: PluginSettingFieldLike,
+  value: string | boolean,
+) {
+  settingFormValues.value = {
+    ...settingFormValues.value,
+    [info.id]: { ...(settingFormValues.value[info.id] ?? {}), [field.key]: value },
+  };
+}
+
+function onSettingInput(info: ExtendedPluginInfo, field: PluginSettingFieldLike, event: Event) {
+  const target = event.target as HTMLInputElement | HTMLSelectElement | null;
+  if (target) setSettingValue(info, field, target.value);
+}
+
+function applySettingsResponse(
+  info: ExtendedPluginInfo,
+  values: Array<{ key: string; value: string; has_value: boolean }>,
+) {
+  const next: Record<string, string | boolean> = { ...(settingFormValues.value[info.id] ?? {}) };
+  const secrets: Record<string, boolean> = { ...(settingHasSecret.value[info.id] ?? {}) };
+  for (const field of pluginSettingsOf(info)) {
+    const wire = values.find((value) => value.key === field.key);
+    if (field.type === 'secret') {
+      next[field.key] = '';
+      secrets[field.key] = wire?.has_value === true;
+    } else if (field.type === 'boolean') {
+      next[field.key] = wire ? wire.value === 'true' : pluginSettingDefault(field);
+    } else if (wire) {
+      next[field.key] = wire.value;
+    } else {
+      next[field.key] = pluginSettingDefault(field);
+    }
+  }
+  settingFormValues.value = { ...settingFormValues.value, [info.id]: next };
+  settingHasSecret.value = { ...settingHasSecret.value, [info.id]: secrets };
+}
+
+async function loadPluginSettings(info: ExtendedPluginInfo) {
+  if (settingLoadedFor.value[info.id]) return;
+  try {
+    const response = await api.pluginSettings(info.id, projectId.value);
+    applySettingsResponse(info, response.values ?? []);
+    settingLoadedFor.value = { ...settingLoadedFor.value, [info.id]: true };
+  } catch (error) {
+    status.value = error instanceof Error ? error.message : String(error);
+  }
+}
+
+async function savePluginSettings(info: ExtendedPluginInfo) {
+  const values: Record<string, string | number | boolean> = {};
+  for (const field of pluginSettingsOf(info)) {
+    const raw = settingModelValue(info, field);
+    // An empty secret keeps the stored one (the daemon never returns it).
+    if (field.type === 'secret' && (raw === '' || raw === false)) continue;
+    values[field.key] = coercePluginSettingValue(field, raw);
+  }
+  settingSavingFor.value = info.id;
+  status.value = '';
+  try {
+    const response = await api.savePluginSettings(info.id, values, projectId.value);
+    applySettingsResponse(info, response.values ?? []);
+    status.value = `${info.name}: настройки сохранены`;
+  } catch (error) {
+    status.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    settingSavingFor.value = '';
+  }
 }
 </script>
 
@@ -283,6 +385,78 @@ function toggleDetails(id: string) {
         <div v-if="info.has_core && corePorts(info).length" class="plugin-detail-row">
           <span class="plugin-detail-label">Порты</span>
           <span class="mono plugin-detail-value">{{ corePorts(info).join(' · ') }}</span>
+        </div>
+        <div v-if="pluginSettingsOf(info).length" class="plugin-settings">
+          <div class="plugin-settings-title">Настройки</div>
+          <div
+            v-for="field in pluginSettingsOf(info)"
+            :key="field.key"
+            class="plugin-setting-row"
+          >
+            <label
+              class="plugin-setting-label"
+              :for="`plugin-setting-${info.id}-${field.key}`"
+            >
+              {{ field.label }}
+              <span v-if="field.required" class="plugin-setting-required">*</span>
+            </label>
+            <input
+              v-if="field.type === 'string'"
+              :id="`plugin-setting-${info.id}-${field.key}`"
+              class="plugin-setting-input"
+              type="text"
+              :value="settingModelValue(info, field)"
+              @input="(event: Event) => onSettingInput(info, field, event)"
+            />
+            <input
+              v-else-if="field.type === 'secret'"
+              :id="`plugin-setting-${info.id}-${field.key}`"
+              class="plugin-setting-input"
+              type="password"
+              autocomplete="off"
+              :placeholder="
+                hasStoredSecret(info, field.key) ? 'Сохранено — пусто значит не менять' : ''
+              "
+              :value="settingModelValue(info, field)"
+              @input="(event: Event) => onSettingInput(info, field, event)"
+            />
+            <input
+              v-else-if="field.type === 'number'"
+              :id="`plugin-setting-${info.id}-${field.key}`"
+              class="plugin-setting-input"
+              type="number"
+              :value="settingModelValue(info, field)"
+              @input="(event: Event) => onSettingInput(info, field, event)"
+            />
+            <select
+              v-else-if="field.type === 'select'"
+              :id="`plugin-setting-${info.id}-${field.key}`"
+              class="plugin-setting-input"
+              :value="settingModelValue(info, field)"
+              @change="(event: Event) => onSettingInput(info, field, event)"
+            >
+              <option v-for="option in field.options" :key="option" :value="option">
+                {{ option }}
+              </option>
+            </select>
+            <CatSwitch
+              v-else-if="field.type === 'boolean'"
+              :model-value="settingBooleanValue(info, field)"
+              :aria-label="field.label"
+              @update:model-value="(value: boolean) => setSettingValue(info, field, value)"
+            />
+            <p v-if="field.description" class="plugin-setting-desc">{{ field.description }}</p>
+          </div>
+          <div class="plugin-setting-actions">
+            <CatButton
+              class="plugin-setting-save"
+              variant="primary"
+              :loading="settingSavingFor === info.id"
+              @click="savePluginSettings(info)"
+            >
+              Сохранить
+            </CatButton>
+          </div>
         </div>
       </div>
     </div>
@@ -523,6 +697,57 @@ function toggleDetails(id: string) {
 .plugin-consent-missing {
   color: var(--ds-text-muted);
   font-size: var(--ds-text-xs);
+}
+
+.plugin-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--ds-border-subtle);
+}
+
+.plugin-settings-title {
+  font-size: var(--ds-text-xs);
+  font-weight: 600;
+  color: var(--ds-text);
+}
+
+.plugin-setting-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.plugin-setting-label {
+  font-size: var(--ds-text-xs);
+  color: var(--ds-text-muted);
+}
+
+.plugin-setting-required {
+  color: var(--ds-err);
+}
+
+.plugin-setting-input {
+  max-width: 320px;
+  padding: 5px 8px;
+  border: 1px solid var(--ds-border);
+  border-radius: var(--ds-radius-sm);
+  background: var(--ds-bg-panel);
+  color: var(--ds-text);
+  font-size: var(--ds-text-sm);
+}
+
+.plugin-setting-desc {
+  margin: 0;
+  font-size: var(--ds-text-xs);
+  color: var(--ds-text-dim);
+  line-height: 1.4;
+}
+
+.plugin-setting-actions {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .plugin-error {
