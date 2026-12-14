@@ -673,7 +673,10 @@ foreign effect llm_step_with_tools from "./acp_stream.go" "ffiLLMStepWithTools"
 /// session-usage recording: the widget-repair doctor (and any other
 /// one-shot completion) runs through here so its deltas never reach the
 /// chat feed. Tools are offered only when the caller passes specs (the
-/// doctor passes `[]`); ACP providers are refused in Go.
+/// doctor passes `[]`); ACP providers are refused in Go. The implementation
+/// lives in `ffi_plugin_llm.go` next to the plugin `llm/complete` host
+/// service built on the same machinery; this used declaration is what makes
+/// `flick build` bundle that file.
 llm_step_silent :
   Daemon ->
   String ->
@@ -684,7 +687,7 @@ llm_step_silent :
   List Contract.PluginToolDef ->
   List MessageData ->{}
   LlmStepResult
-foreign effect llm_step_silent from "./ffi_agent.go" "ffiLLMStepSilent"
+foreign effect llm_step_silent from "./ffi_plugin_llm.go" "ffiLLMStepSilent"
 
 /// Publishes a streaming checkpoint as the live draft snapshot of its
 /// turn, ahead of (and independently of) the DB row `Storage.Messages`
