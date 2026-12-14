@@ -215,7 +215,14 @@ foreign effect acp_auth_check from "./acp_dialect.go" "ffiAcpAuthCheck"
 acp_launch_override : Daemon -> String ->{} AcpLaunchData
 foreign effect acp_launch_override from "./acp_dialect.go" "ffiAcpLaunchOverride"
 
-acp_set_launch_override : Daemon -> String -> String -> String -> String ->{} Result String Unit
+type alias AcpLaunchOverride = {
+  provider : String
+  command : String
+  args_text : String
+  env_text : String
+}
+
+acp_set_launch_override : Daemon -> AcpLaunchOverride ->{} Result String Unit
 foreign effect acp_set_launch_override from "./acp_dialect.go" "ffiSetAcpLaunchOverride"
 
 /// One queued turn_end hook payload from a synthetic ACP turn finalized in
@@ -232,7 +239,14 @@ foreign effect take_pending_turn_end_hooks from "./acp_stream.go" "ffiTakePendin
 /// Starts a compaction on its own goroutine and returns immediately; progress
 /// arrives as `context_compact_started` / `context_compacted` /
 /// `context_compact_failed` WS events.
-start_compaction : Daemon -> String -> String -> String -> String ->{} Result String Unit
+type alias StartCompactionRequest = {
+  session_id : String
+  provider : String
+  model : String
+  custom_instructions : String
+}
+
+start_compaction : Daemon -> StartCompactionRequest ->{} Result String Unit
 foreign effect start_compaction from "./ffi_daemon.go" "ffiStartCompaction"
 
 /// Sessions: rows carry provider/model per chat; the fork and branch rules
@@ -291,8 +305,17 @@ foreign effect worktree_create from "./ffi_worktree.go" "ffiWorktreeCreate"
 worktree_status : String -> String -> String -> String ->{} WorktreeStatusData
 foreign effect worktree_status from "./ffi_worktree.go" "ffiWorktreeStatus"
 
-worktree_merge :
-  String -> String -> String -> String -> String -> String -> Bool ->{} WorktreeMergeData
+type alias WorktreeMergeRequest = {
+  source_workspace : String
+  worktree_path : String
+  worktree_branch : String
+  base_branch : String
+  strategy : String
+  message : String
+  auto_commit : Bool
+}
+
+worktree_merge : WorktreeMergeRequest ->{} WorktreeMergeData
 foreign effect worktree_merge from "./ffi_worktree.go" "ffiWorktreeMerge"
 
 worktree_remove : String -> String -> String ->{} Result String Unit
@@ -501,11 +524,26 @@ foreign effect list_approvals from "./ffi_sessions.go" "ffiListApprovals"
 resolve_approval : Daemon -> String -> Bool ->{} Result String Bool
 foreign effect resolve_approval from "./ffi_sessions.go" "ffiResolveApproval"
 
-request_approval : Daemon -> String -> String -> String -> String ->{} Result String Bool
+type alias ApprovalRequest = {
+  session_id : String
+  tool : String
+  effect : String
+  detail : String
+}
+
+request_approval : Daemon -> ApprovalRequest ->{} Result String Bool
 foreign effect request_approval from "./ffi_sessions.go" "ffiRequestApproval"
 
-execute_tool :
-  Daemon -> String -> String -> String -> List String -> String -> String ->{} ToolRunResult
+type alias ExecuteToolRequest = {
+  session_id : String
+  call_id : String
+  tool : String
+  args : List String
+  effect : String
+  detail : String
+}
+
+execute_tool : Daemon -> ExecuteToolRequest ->{} ToolRunResult
 foreign effect execute_tool from "./ffi_sessions.go" "ffiExecuteTool"
 
 /// Subagent rows: validation and task shape are Flick; the primitive only
@@ -644,31 +682,33 @@ foreign effect repair_orphan_streaming from "./ffi_agent.go" "ffiRepairOrphanStr
 arm_turn_cancel_finalizer : Daemon ->{} Unit
 foreign effect arm_turn_cancel_finalizer from "./ffi_agent.go" "ffiArmTurnCancelFinalizer"
 
-llm_step :
-  Daemon ->
-  String ->
-  String ->
-  String ->
-  String ->
-  String ->
-  String ->
-  Bool ->
-  List MessageData ->{}
-  LlmStepResult
+type alias LlmStepRequest = {
+  session_id : String
+  message_id : String
+  provider : String
+  model : String
+  thinking : String
+  system_prompt : String
+  use_tools : Bool
+  history : List MessageData
+}
+
+llm_step : Daemon -> LlmStepRequest ->{} LlmStepResult
 foreign effect llm_step from "./ffi_agent.go" "ffiLLMStep"
 
-llm_step_with_tools :
-  Daemon ->
-  String ->
-  String ->
-  String ->
-  String ->
-  String ->
-  String ->
-  Bool ->
-  List Contract.PluginToolDef ->
-  List MessageData ->{}
-  LlmStepResult
+type alias LlmStepWithToolsRequest = {
+  session_id : String
+  message_id : String
+  provider : String
+  model : String
+  thinking : String
+  system_prompt : String
+  use_tools : Bool
+  tools : List Contract.PluginToolDef
+  history : List MessageData
+}
+
+llm_step_with_tools : Daemon -> LlmStepWithToolsRequest ->{} LlmStepResult
 foreign effect llm_step_with_tools from "./acp_stream.go" "ffiLLMStepWithTools"
 
 /// One stateless native step with no WS broadcast, no checkpointing and no
@@ -679,16 +719,17 @@ foreign effect llm_step_with_tools from "./acp_stream.go" "ffiLLMStepWithTools"
 /// lives in `ffi_plugin_llm.go` next to the plugin `llm/complete` host
 /// service built on the same machinery; this used declaration is what makes
 /// `flick build` bundle that file.
-llm_step_silent :
-  Daemon ->
-  String ->
-  String ->
-  String ->
-  String ->
-  String ->
-  List Contract.PluginToolDef ->
-  List MessageData ->{}
-  LlmStepResult
+type alias LlmStepSilentRequest = {
+  session_id : String
+  provider : String
+  model : String
+  thinking : String
+  system_prompt : String
+  tools : List Contract.PluginToolDef
+  history : List MessageData
+}
+
+llm_step_silent : Daemon -> LlmStepSilentRequest ->{} LlmStepResult
 foreign effect llm_step_silent from "./ffi_plugin_llm.go" "ffiLLMStepSilent"
 
 /// Publishes a streaming checkpoint as the live draft snapshot of its
@@ -704,13 +745,27 @@ foreign effect broadcast_message_created from "./ffi_agent.go" "ffiBroadcastMess
 
 /// Broadcasts `usage_updated` after `Storage.Sessions.save_usage` stored
 /// one model request's usage.
-broadcast_usage_updated : Daemon -> String -> String -> Int -> Int ->{} Unit
+type alias UsageBroadcast = {
+  session_id : String
+  model : String
+  input_tokens : Int
+  output_tokens : Int
+}
+
+broadcast_usage_updated : Daemon -> UsageBroadcast ->{} Unit
 foreign effect broadcast_usage_updated from "./acp_dialect.go" "ffiBroadcastUsageUpdated"
 
 broadcast_turn_done : Daemon -> String -> Bool -> MessageData ->{} Unit
 foreign effect broadcast_turn_done from "./ffi_agent.go" "ffiBroadcastTurnDone"
 
-broadcast_token : Daemon -> String -> String -> String -> String ->{} Unit
+type alias TokenBroadcast = {
+  session_id : String
+  message_id : String
+  delta : String
+  model : String
+}
+
+broadcast_token : Daemon -> TokenBroadcast ->{} Unit
 foreign effect broadcast_token from "./ffi_agent.go" "ffiBroadcastToken"
 
 /// Side chat (`/btw`): a read-only run that lives in its own registry beside
@@ -729,49 +784,109 @@ foreign effect cancel_btw from "./ffi_btw.go" "ffiCancelBtw"
 btw_cancelled : Daemon -> String ->{} Bool
 foreign effect btw_cancelled from "./ffi_btw.go" "ffiBtwCancelled"
 
-llm_step_btw :
-  Daemon ->
-  String ->
-  String ->
-  String ->
-  String ->
-  String ->
-  String ->
-  Bool ->
-  List Contract.PluginToolDef ->
-  List MessageData ->{}
-  LlmStepResult
+type alias LlmStepBtwRequest = {
+  session_id : String
+  btw_id : String
+  provider : String
+  model : String
+  thinking : String
+  system_prompt : String
+  use_tools : Bool
+  tools : List Contract.PluginToolDef
+  history : List MessageData
+}
+
+llm_step_btw : Daemon -> LlmStepBtwRequest ->{} LlmStepResult
 foreign effect llm_step_btw from "./ffi_btw.go" "ffiLLMStepBtw"
 
-broadcast_btw_done : Daemon -> String -> String -> String -> String ->{} Unit
+type alias BtwDoneBroadcast = {
+  session_id : String
+  btw_id : String
+  status : String
+  text : String
+}
+
+broadcast_btw_done : Daemon -> BtwDoneBroadcast ->{} Unit
 foreign effect broadcast_btw_done from "./ffi_btw.go" "ffiBroadcastBtwDone"
 
 broadcast_btw_error : Daemon -> String -> String -> String ->{} Unit
 foreign effect broadcast_btw_error from "./ffi_btw.go" "ffiBroadcastBtwError"
 
-broadcast_btw_tool :
-  Daemon -> String -> String -> String -> String -> String -> String -> String -> Int ->{} Unit
+type alias BtwToolBroadcast = {
+  session_id : String
+  btw_id : String
+  call_id : String
+  tool : String
+  detail : String
+  status : String
+  output : String
+  duration_ms : Int
+}
+
+broadcast_btw_tool : Daemon -> BtwToolBroadcast ->{} Unit
 foreign effect broadcast_btw_tool from "./ffi_btw.go" "ffiBroadcastBtwTool"
 
 schedule_subagent_delivery : Daemon -> String ->{} Unit
 foreign effect schedule_subagent_delivery from "./ffi_agent.go" "ffiScheduleSubagentDelivery"
 
-broadcast_tool_error : Daemon -> String -> String -> String -> String -> String ->{} Unit
+type alias ToolErrorBroadcast = {
+  session_id : String
+  call_id : String
+  tool : String
+  detail : String
+  output : String
+}
+
+broadcast_tool_error : Daemon -> ToolErrorBroadcast ->{} Unit
 foreign effect broadcast_tool_error from "./ffi_agent.go" "ffiBroadcastToolError"
 
-broadcast_tool_started : Daemon -> String -> String -> String -> String -> String ->{} Unit
+type alias ToolStartedBroadcast = {
+  session_id : String
+  call_id : String
+  tool : String
+  detail : String
+  arguments : String
+}
+
+broadcast_tool_started : Daemon -> ToolStartedBroadcast ->{} Unit
 foreign effect broadcast_tool_started from "./acp_tracker.go" "ffiPluginBroadcastToolStarted"
 
-broadcast_tool_finished :
-  Daemon -> String -> String -> String -> String -> String -> String -> String -> Int ->{} Unit
+type alias ToolFinishedBroadcast = {
+  session_id : String
+  call_id : String
+  tool : String
+  detail : String
+  status : String
+  output : String
+  arguments : String
+  duration_ms : Int
+}
+
+broadcast_tool_finished : Daemon -> ToolFinishedBroadcast ->{} Unit
 foreign effect broadcast_tool_finished from "./ffi_agent.go" "ffiPluginBroadcastToolFinished"
 
-compact_once : Daemon -> String -> String -> String -> Bool -> String ->{} Result String Unit
+type alias CompactionRequest = {
+  session_id : String
+  provider : String
+  model : String
+  auto : Bool
+  custom_instructions : String
+}
+
+compact_once : Daemon -> CompactionRequest ->{} Result String Unit
 foreign effect compact_once from "./acp_dialect_opencode.go" "ffiCompactOnce"
 
 /// Broadcasts `context_compacted` after a plugin compaction was persisted
 /// by `Cathedral.Core.Storage.Messages.persist_plugin_compaction`.
-broadcast_context_compacted : Daemon -> String -> Int -> Bool -> String -> String ->{} Unit
+type alias ContextCompactedBroadcast = {
+  session_id : String
+  compacted_count : Int
+  auto : Bool
+  summary : String
+  covered_through_id : String
+}
+
+broadcast_context_compacted : Daemon -> ContextCompactedBroadcast ->{} Unit
 foreign effect broadcast_context_compacted from "./ffi_plugin_ports.go" "ffiBroadcastContextCompacted"
 
 /// Skills: discovery, resolution and snapshotting live in Cathedral.Core.Skills;
@@ -862,25 +977,50 @@ type alias HookCommandResult = {
   duration_ms : Int
 } deriving Schema
 
-run_hook_command :
-  String -> List String -> String -> String -> String -> String -> Int ->{} HookCommandResult
+type alias HookCommandRequest = {
+  workspace : String
+  command : List String
+  event : String
+  tool : String
+  session_id : String
+  payload : String
+  timeout_ms : Int
+}
+
+run_hook_command : HookCommandRequest ->{} HookCommandResult
 foreign effect run_hook_command from "./ffi_hooks.go" "ffiRunHookCommand"
 
 /// Configure one core plugin process. The launch is identified by project id,
 /// plugin id, root, command, timeout, capabilities and declared `requires`
 /// (the last gates inter-plugin `service/call` in Go); an identical repeat
 /// leaves a running process untouched, a different launch stops it.
-plugin_rpc_configure :
-  Daemon -> String -> String -> String -> List String -> Int -> List String -> List String ->{} Unit
+type alias PluginRpcConfig = {
+  project_id : String
+  plugin_id : String
+  root : String
+  command : List String
+  timeout_ms : Int
+  capabilities : List String
+  requires : List String
+}
+
+plugin_rpc_configure : Daemon -> PluginRpcConfig ->{} Unit
 foreign effect plugin_rpc_configure from "./ffi_plugin_rpc.go" "ffiPluginRPCConfigure"
 
 /// One JSON-RPC request over the plugin's stdio. Timeout is the configured
 /// per-process value (default 15000 ms).
-plugin_rpc_call : Daemon -> String -> String -> String -> String ->{} Result String String
+type alias PluginCallData = {
+  project_id : String
+  plugin_id : String
+  method : String
+  params : String
+}
+
+plugin_rpc_call : Daemon -> PluginCallData ->{} Result String String
 foreign effect plugin_rpc_call from "./ffi_plugin_rpc.go" "ffiPluginRPCCall"
 
 /// Same call shape, memoized for the lifetime of the process instance.
-plugin_rpc_call_cached : Daemon -> String -> String -> String -> String ->{} Result String String
+plugin_rpc_call_cached : Daemon -> PluginCallData ->{} Result String String
 foreign effect plugin_rpc_call_cached from "./ffi_plugin_rpc.go" "ffiPluginRPCCallCached"
 
 plugin_core_status : Daemon -> String -> String ->{} String
@@ -895,22 +1035,23 @@ foreign effect stop_plugin_process from "./ffi_plugin_rpc.go" "ffiStopPluginProc
 /// root), timeout, capabilities and declared `requires`; an identical
 /// repeat leaves the cached compiled module untouched, a different launch
 /// retires the previous generation (same rule as `plugin_rpc_configure`).
-plugin_wasm_configure :
-  Daemon ->
-  String ->
-  String ->
-  String ->
-  String ->
-  Bool ->
-  Int ->
-  List String ->
-  List String ->{}
-  Unit
+type alias PluginWasmConfig = {
+  project_id : String
+  plugin_id : String
+  root : String
+  module_path : String
+  stateful : Bool
+  timeout_ms : Int
+  capabilities : List String
+  requires : List String
+}
+
+plugin_wasm_configure : Daemon -> PluginWasmConfig ->{} Unit
 foreign effect plugin_wasm_configure from "./ffi_plugin_wasm_runtime.go" "ffiPluginWasmConfigure"
 
 /// One JSON-RPC request into the plugin's WASM guest (`cathedral_call`).
 /// Timeout is the configured per-plugin value (default 15000 ms).
-plugin_wasm_call : Daemon -> String -> String -> String -> String ->{} Result String String
+plugin_wasm_call : Daemon -> PluginCallData ->{} Result String String
 foreign effect plugin_wasm_call from "./ffi_plugin_wasm_runtime.go" "ffiPluginWasmCall"
 
 /// Stops the WASM generation owned by this plugin id and makes late starts
@@ -1008,8 +1149,13 @@ foreign effect register_ws_socket from "./ffi_http_ws.go" "ffiRegisterWSocket"
 unregister_ws_socket : Daemon -> Http.WebSocket.WebSocket ->{} Unit
 foreign effect unregister_ws_socket from "./ffi_http_ws.go" "ffiUnregisterWSocket"
 
-watch_workspace :
-  Daemon -> Http.WebSocket.WebSocket -> String -> List String -> List String ->{} Unit
+type alias WatchWorkspaceData = {
+  project_id : String
+  dirs : List String
+  files : List String
+}
+
+watch_workspace : Daemon -> Http.WebSocket.WebSocket -> WatchWorkspaceData ->{} Unit
 foreign effect watch_workspace from "./ffi_watcher.go" "ffiWatchWorkspace"
 
 stop_watcher : Daemon ->{} Unit

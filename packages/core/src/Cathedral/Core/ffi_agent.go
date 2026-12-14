@@ -716,7 +716,16 @@ func toolSpecsFromValue(value flickrt.Value) []toolSpec {
 
 // ffiPluginBroadcastToolFinished emits the finished half of the same pair, so
 // plugin tools share the UI, duration and log rules with built-ins.
-func ffiPluginBroadcastToolFinished(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, toolVal, detailVal, statusVal, outputVal, argumentsVal, durationVal flickrt.Value) flickrt.Value {
+func ffiPluginBroadcastToolFinished(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	sessionVal := rec.Get("session_id")
+	callVal := rec.Get("call_id")
+	toolVal := rec.Get("tool")
+	detailVal := rec.Get("detail")
+	statusVal := rec.Get("status")
+	outputVal := rec.Get("output")
+	argumentsVal := rec.Get("arguments")
+	durationVal := rec.Get("duration_ms")
 	d := takeDaemon(daemonVal)
 	sessionID := flickrt.AsString(sessionVal)
 	callID := flickrt.AsString(callVal)
@@ -764,7 +773,12 @@ func ffiBroadcastTurnDone(_ *flickrt.Fiber, daemonVal, sessionVal, cancelledVal,
 	return flickrt.Unit
 }
 
-func ffiBroadcastToken(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal, deltaVal, modelVal flickrt.Value) flickrt.Value {
+func ffiBroadcastToken(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	sessionVal := rec.Get("session_id")
+	messageVal := rec.Get("message_id")
+	deltaVal := rec.Get("delta")
+	modelVal := rec.Get("model")
 	d := takeDaemon(daemonVal)
 	d.hub.broadcast(map[string]any{
 		"type":       "token_delta",
@@ -783,7 +797,13 @@ func ffiScheduleSubagentDelivery(_ *flickrt.Fiber, daemonVal, sessionVal flickrt
 	return flickrt.Unit
 }
 
-func ffiBroadcastToolError(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, toolVal, detailVal, outputVal flickrt.Value) flickrt.Value {
+func ffiBroadcastToolError(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	sessionVal := rec.Get("session_id")
+	callVal := rec.Get("call_id")
+	toolVal := rec.Get("tool")
+	detailVal := rec.Get("detail")
+	outputVal := rec.Get("output")
 	d := takeDaemon(daemonVal)
 	sessionID := flickrt.AsString(sessionVal)
 	callID := flickrt.AsString(callVal)
@@ -799,7 +819,16 @@ func ffiBroadcastToolError(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, too
 	return flickrt.Unit
 }
 
-func ffiLLMStep(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal, providerVal, modelVal, thinkingVal, systemVal, toolsVal, historyVal flickrt.Value) flickrt.Value {
+func ffiLLMStep(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	sessionVal := rec.Get("session_id")
+	messageVal := rec.Get("message_id")
+	providerVal := rec.Get("provider")
+	modelVal := rec.Get("model")
+	thinkingVal := rec.Get("thinking")
+	systemVal := rec.Get("system_prompt")
+	toolsVal := rec.Get("use_tools")
+	historyVal := rec.Get("history")
 	d := takeDaemon(daemonVal)
 	sessionID := flickrt.AsString(sessionVal)
 	messageID := flickrt.AsString(messageVal)

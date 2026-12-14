@@ -10,6 +10,7 @@
 /// call sites consume, so wiring this port in place of the direct
 /// `HooksRuntime` call changes nothing else.
 module Cathedral.Core.PluginLifecycle exposing (
+  HookEventData,
   LifecycleProbe,
   LifecycleRequest,
   changed_keys,
@@ -56,6 +57,13 @@ type alias LifecycleRequest = {
   session_id : String
   payload : String
 } deriving Schema
+
+type alias HookEventData = {
+  event : String
+  tool : String
+  session_id : String
+  payload : String
+}
 
 /// The result one plugin returned: a block verdict, a replacement payload
 /// (as JSON text) or a patch object, plus the keys it claims to have touched.
@@ -248,18 +256,31 @@ let evaluate request plugin_ids =
 request_json : LifecycleRequest -> String
 let request_json = Http.encode_json LifecycleRequest.schema
 
+type alias RawCallWithData = {
+  project_id : String
+  records : List Plugins.PluginRecord
+  plugin_id : String
+  request : LifecycleRequest
+}
+
 raw_call_with :
   Ffi.Daemon ->
-  String ->
-  List Plugins.PluginRecord ->
-  String ->
-  LifecycleRequest ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  RawCallWithData ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
-let raw_call_with daemon project_id records plugin_id request =
+let raw_call_with daemon data =
+  let project_id = data.project_id
+  let records = data.records
+  let plugin_id = data.plugin_id
+  let request = data.request
   match List.find (_.info.id == plugin_id) records with
   | None -> Err "lifecycle plugin not found: \{plugin_id}"
   | Some record ->
-    PluginRuntime.call daemon project_id record "lifecycle/event" (request_json request)
+    PluginRuntime.call daemon {
+      project_id = project_id
+      record = record
+      method = "lifecycle/event"
+      params = request_json request
+    }
 
 /// Dispatches one event to the enabled `lifecycle` wraps of an already
 /// discovered record list, in `resolve_wrap_chain` priority order; disabled
@@ -274,7 +295,13 @@ let run_with_records daemon project_id records request =
   let wraps = PluginPorts.resolve_wrap_chain "lifecycle" records |> List.map .info.id
   let layer =
     Layer.succeed LifecycleProbe {
-      call = raw_call_with daemon project_id records
+      call = fun plugin_id request ->
+        raw_call_with daemon {
+          project_id = project_id
+          records = records
+          plugin_id = plugin_id
+          request = request
+        }
     }
   provide layer { evaluate request wraps }
 
@@ -283,12 +310,13 @@ let run_with_records daemon project_id records request =
 /// `cathedral-hooks` chain.
 run_lifecycle_event :
   Ffi.Daemon ->
-  String ->
-  String ->
-  String ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  HookEventData ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Hooks.ChainResult
-let run_lifecycle_event daemon event tool session_id payload =
+let run_lifecycle_event daemon data =
+  let event = data.event
+  let tool = data.tool
+  let session_id = data.session_id
+  let payload = data.payload
   let project_id = PluginRuntime.session_project daemon session_id
   let records = Plugins.discover_records daemon project_id
   let request = {
@@ -304,12 +332,13 @@ let run_lifecycle_event daemon event tool session_id payload =
 /// lifecycle name is derived, the legacy name is preserved verbatim.
 run_event :
   Ffi.Daemon ->
-  String ->
-  String ->
-  String ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  HookEventData ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Hooks.ChainResult
-let run_event daemon hook_event tool session_id payload =
+let run_event daemon data =
+  let hook_event = data.event
+  let tool = data.tool
+  let session_id = data.session_id
+  let payload = data.payload
   let project_id = PluginRuntime.session_project daemon session_id
   let records = Plugins.discover_records daemon project_id
   let request = {
@@ -326,13 +355,10 @@ let run_event daemon hook_event tool session_id payload =
 /// discarded and every failure stays inside the port.
 notify :
   Ffi.Daemon ->
-  String ->
-  String ->
-  String ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  HookEventData ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Unit
-let notify daemon event tool session_id payload =
-  let _ = run_lifecycle_event daemon event tool session_id payload
+let notify daemon data =
+  let _ = run_lifecycle_event daemon data
   ()
 
 /// Production entry for a lifecycle request in an explicitly known project
@@ -400,13 +426,23 @@ notify_session_created :
   String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Unit
 let notify_session_created daemon session_id workspace title =
-  notify daemon "session/created" "" session_id (session_created_payload session_id workspace title)
+  notify daemon {
+    event = "session/created"
+    tool = ""
+    session_id = session_id
+    payload = session_created_payload session_id workspace title
+  }
 
 /// Observational emitter for a deleted session (fail-open, verdict discarded).
 notify_session_deleted :
   Ffi.Daemon -> String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path} Unit
 let notify_session_deleted daemon session_id =
-  notify daemon "session/deleted" "" session_id (session_deleted_payload session_id)
+  notify daemon {
+    event = "session/deleted"
+    tool = ""
+    session_id = session_id
+    payload = session_deleted_payload session_id
+  }
 
 /// Observational emitter for a project selection (fail-open, verdict discarded).
 notify_project_switched :

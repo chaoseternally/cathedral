@@ -377,7 +377,15 @@ func ffiWorktreeStatus(_ *flickrt.Fiber, sourceVal, wtPathVal, branchVal, baseVa
 	)
 }
 
-func ffiWorktreeMerge(_ *flickrt.Fiber, sourceVal, wtPathVal, branchVal, baseVal, strategyVal, messageVal, autoCommitVal flickrt.Value) flickrt.Value {
+func ffiWorktreeMerge(_ *flickrt.Fiber, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	sourceVal := rec.Get("source_workspace")
+	wtPathVal := rec.Get("worktree_path")
+	branchVal := rec.Get("worktree_branch")
+	baseVal := rec.Get("base_branch")
+	strategyVal := rec.Get("strategy")
+	messageVal := rec.Get("message")
+	autoCommitVal := rec.Get("auto_commit")
 	info := worktreeMerge(flickrt.AsString(sourceVal),
 		flickrt.AsString(wtPathVal), flickrt.AsString(branchVal), flickrt.AsString(baseVal),
 		flickrt.AsString(strategyVal), flickrt.AsString(messageVal), flickrt.AsBool(autoCommitVal),

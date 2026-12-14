@@ -1020,7 +1020,15 @@ func validateLaunchConfig(projectID, pluginID, root string, command []string, ti
 	return cfg, nil
 }
 
-func ffiPluginRPCConfigure(_ *flickrt.Fiber, daemonVal, projectVal, pluginVal, rootVal, commandVal, timeoutVal, capsVal, requiresVal flickrt.Value) flickrt.Value {
+func ffiPluginRPCConfigure(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	projectVal := rec.Get("project_id")
+	pluginVal := rec.Get("plugin_id")
+	rootVal := rec.Get("root")
+	commandVal := rec.Get("command")
+	timeoutVal := rec.Get("timeout_ms")
+	capsVal := rec.Get("capabilities")
+	requiresVal := rec.Get("requires")
 	d := takeDaemon(daemonVal)
 	cfg, err := validateLaunchConfig(
 		flickrt.AsString(projectVal),
@@ -1050,19 +1058,21 @@ func pluginRPCResult(d *cathedralDaemon, projectID, pluginID, method, params str
 	return flickrt.Ok(result)
 }
 
-func ffiPluginRPCCall(_ *flickrt.Fiber, daemonVal, projectVal, pluginVal, methodVal, paramsVal flickrt.Value) flickrt.Value {
+func ffiPluginRPCCall(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
 	return pluginRPCResult(
 		takeDaemon(daemonVal),
-		flickrt.AsString(projectVal), flickrt.AsString(pluginVal),
-		flickrt.AsString(methodVal), flickrt.AsString(paramsVal), false,
+		flickrt.FieldString(rec.Get("project_id")), flickrt.FieldString(rec.Get("plugin_id")),
+		flickrt.FieldString(rec.Get("method")), flickrt.FieldString(rec.Get("params")), false,
 	)
 }
 
-func ffiPluginRPCCallCached(_ *flickrt.Fiber, daemonVal, projectVal, pluginVal, methodVal, paramsVal flickrt.Value) flickrt.Value {
+func ffiPluginRPCCallCached(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
 	return pluginRPCResult(
 		takeDaemon(daemonVal),
-		flickrt.AsString(projectVal), flickrt.AsString(pluginVal),
-		flickrt.AsString(methodVal), flickrt.AsString(paramsVal), true,
+		flickrt.FieldString(rec.Get("project_id")), flickrt.FieldString(rec.Get("plugin_id")),
+		flickrt.FieldString(rec.Get("method")), flickrt.FieldString(rec.Get("params")), true,
 	)
 }
 

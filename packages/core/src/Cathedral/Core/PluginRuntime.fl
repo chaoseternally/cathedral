@@ -5,6 +5,7 @@
 /// manifest and core block are valid. HTTP response validation stays in
 /// the API module.
 module Cathedral.Core.PluginRuntime exposing (
+  CallParams,
   call,
   call_cached,
   session_project,
@@ -87,47 +88,47 @@ let dispatch request =
         }
       | Plugins.StdioJsonRpc config ->
         let _ =
-          Ffi.plugin_rpc_configure
-            request.daemon
-            request.project_id
-            request.record.info.id
-            request.record.root
-            config.command
-            core.timeout_ms
-            request.record.info.capabilities
-            request.record.info.requires
+          Ffi.plugin_rpc_configure request.daemon {
+            project_id = request.project_id
+            plugin_id = request.record.info.id
+            root = request.record.root
+            command = config.command
+            timeout_ms = core.timeout_ms
+            capabilities = request.record.info.capabilities
+            requires = request.record.info.requires
+          }
         if request.use_cache then
-          Ffi.plugin_rpc_call_cached
-            request.daemon
-            request.project_id
-            request.record.info.id
-            request.method
-            request.params
+          Ffi.plugin_rpc_call_cached request.daemon {
+            project_id = request.project_id
+            plugin_id = request.record.info.id
+            method = request.method
+            params = request.params
+          }
         else
-          Ffi.plugin_rpc_call
-            request.daemon
-            request.project_id
-            request.record.info.id
-            request.method
-            request.params
+          Ffi.plugin_rpc_call request.daemon {
+            project_id = request.project_id
+            plugin_id = request.record.info.id
+            method = request.method
+            params = request.params
+          }
       | Plugins.WasmTransport config ->
         let _ =
-          Ffi.plugin_wasm_configure
-            request.daemon
-            request.project_id
-            request.record.info.id
-            request.record.root
-            config.module_path
-            config.stateful
-            core.timeout_ms
-            request.record.info.capabilities
-            request.record.info.requires
-        Ffi.plugin_wasm_call
-          request.daemon
-          request.project_id
-          request.record.info.id
-          request.method
-          request.params
+          Ffi.plugin_wasm_configure request.daemon {
+            project_id = request.project_id
+            plugin_id = request.record.info.id
+            root = request.record.root
+            module_path = config.module_path
+            stateful = config.stateful
+            timeout_ms = core.timeout_ms
+            capabilities = request.record.info.capabilities
+            requires = request.record.info.requires
+          }
+        Ffi.plugin_wasm_call request.daemon {
+          project_id = request.project_id
+          plugin_id = request.record.info.id
+          method = request.method
+          params = request.params
+        }
 
 /// Stops one plugin's external runtime on its transport; built-ins run
 /// in-process and have nothing to stop.
@@ -143,36 +144,37 @@ let stop_plugin daemon record =
 stop_all : Ffi.Daemon ->{} Unit
 let stop_all daemon = Ffi.plugin_wasm_stop_all daemon
 
+type alias CallParams = {
+  project_id : String
+  record : Plugins.PluginRecord
+  method : String
+  params : String
+}
+
 call :
   Ffi.Daemon ->
-  String ->
-  Plugins.PluginRecord ->
-  String ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  CallParams ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
-let call daemon project_id record method params =
+let call daemon data =
   dispatch {
     daemon = daemon
-    project_id = project_id
-    record = record
+    project_id = data.project_id
+    record = data.record
     use_cache = false
-    method = method
-    params = params
+    method = data.method
+    params = data.params
   }
 
 call_cached :
   Ffi.Daemon ->
-  String ->
-  Plugins.PluginRecord ->
-  String ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  CallParams ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
-let call_cached daemon project_id record method params =
+let call_cached daemon data =
   dispatch {
     daemon = daemon
-    project_id = project_id
-    record = record
+    project_id = data.project_id
+    record = data.record
     use_cache = true
-    method = method
-    params = params
+    method = data.method
+    params = data.params
   }

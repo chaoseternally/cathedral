@@ -282,15 +282,15 @@ let run_repair daemon session body =
   | Err message -> Http.error_response 400 message
   | Ok model ->
     let step =
-      Ffi.llm_step_silent
-        daemon
-        session.id
-        model.provider
-        model.model
-        model.thinking
-        (doctor_system_prompt model.extra_prompt)
-        []
-        (build_messages session.id body)
+      Ffi.llm_step_silent daemon {
+        session_id = session.id
+        provider = model.provider
+        model = model.model
+        thinking = model.thinking
+        system_prompt = doctor_system_prompt model.extra_prompt
+        tools = []
+        history = build_messages session.id body
+      }
     if step.message != "" then
       Http.error_response 400 step.message
     else

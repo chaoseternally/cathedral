@@ -768,7 +768,16 @@ func (d *cathedralDaemon) callWasmPlugin(projectID, pluginID, method string, par
 // FFI entry points
 // ============================================================================
 
-func ffiPluginWasmConfigure(_ *flickrt.Fiber, daemonVal, projectVal, pluginVal, rootVal, moduleVal, statefulVal, timeoutVal, capsVal, requiresVal flickrt.Value) flickrt.Value {
+func ffiPluginWasmConfigure(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	projectVal := rec.Get("project_id")
+	pluginVal := rec.Get("plugin_id")
+	rootVal := rec.Get("root")
+	moduleVal := rec.Get("module_path")
+	statefulVal := rec.Get("stateful")
+	timeoutVal := rec.Get("timeout_ms")
+	capsVal := rec.Get("capabilities")
+	requiresVal := rec.Get("requires")
 	d := takeDaemon(daemonVal)
 	cfg, err := validateWasmLaunchConfig(
 		flickrt.AsString(projectVal),
@@ -784,7 +793,12 @@ func ffiPluginWasmConfigure(_ *flickrt.Fiber, daemonVal, projectVal, pluginVal, 
 	return flickrt.Unit
 }
 
-func ffiPluginWasmCall(_ *flickrt.Fiber, daemonVal, projectVal, pluginVal, methodVal, paramsVal flickrt.Value) flickrt.Value {
+func ffiPluginWasmCall(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	projectVal := rec.Get("project_id")
+	pluginVal := rec.Get("plugin_id")
+	methodVal := rec.Get("method")
+	paramsVal := rec.Get("params")
 	d := takeDaemon(daemonVal)
 	pool := d.wasmPool()
 	if pool == nil {

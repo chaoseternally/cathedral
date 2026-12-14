@@ -359,7 +359,15 @@ func (p *pluginProcess) handleLLMComplete(params json.RawMessage) (any, *pluginR
 // returns. Tools are included only when the caller passes specs (the
 // doctor passes none); ACP providers are refused because they own the
 // session's child process.
-func ffiLLMStepSilent(_ *flickrt.Fiber, daemonVal, sessionVal, providerVal, modelVal, thinkingVal, systemVal, toolsVal, historyVal flickrt.Value) flickrt.Value {
+func ffiLLMStepSilent(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	sessionVal := rec.Get("session_id")
+	providerVal := rec.Get("provider")
+	modelVal := rec.Get("model")
+	thinkingVal := rec.Get("thinking")
+	systemVal := rec.Get("system_prompt")
+	toolsVal := rec.Get("tools")
+	historyVal := rec.Get("history")
 	d := takeDaemon(daemonVal)
 	sessionID := flickrt.AsString(sessionVal)
 	provider := flickrt.AsString(providerVal)

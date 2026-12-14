@@ -501,7 +501,12 @@ func ffiAcpLaunchOverride(_ *flickrt.Fiber, daemonVal, providerVal flickrt.Value
 // override texts (empty clears a piece). Saving clears the provider's auth
 // conclusion and invalidates the model catalog, since the next launch may
 // resolve entirely different models.
-func ffiSetAcpLaunchOverride(_ *flickrt.Fiber, daemonVal, providerVal, commandVal, argsVal, envVal flickrt.Value) flickrt.Value {
+func ffiSetAcpLaunchOverride(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	providerVal := rec.Get("provider")
+	commandVal := rec.Get("command")
+	argsVal := rec.Get("args_text")
+	envVal := rec.Get("env_text")
 	d := takeDaemon(daemonVal)
 	provider := strings.ToLower(strings.TrimSpace(flickrt.AsString(providerVal)))
 	switch provider {
@@ -617,7 +622,12 @@ func (acpPlainDialect) subagentInputDetail(upd map[string]any) (string, string, 
 
 // ffiBroadcastUsageUpdated fans one stored usage report out to the UI. The
 // row is written by Flick (Storage.Sessions.save_usage).
-func ffiBroadcastUsageUpdated(_ *flickrt.Fiber, daemonVal, sessionVal, modelVal, inputVal, outputVal flickrt.Value) flickrt.Value {
+func ffiBroadcastUsageUpdated(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	sessionVal := rec.Get("session_id")
+	modelVal := rec.Get("model")
+	inputVal := rec.Get("input_tokens")
+	outputVal := rec.Get("output_tokens")
 	takeDaemon(daemonVal).hub.broadcast(map[string]any{
 		"type":              "usage_updated",
 		"session_id":        flickrt.AsString(sessionVal),

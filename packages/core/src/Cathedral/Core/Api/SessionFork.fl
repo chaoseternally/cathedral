@@ -40,14 +40,21 @@ let find_mapped old_id ids =
   | Some (_, mapped) -> mapped
   | None -> ""
 
-fork_compaction :
-  Ffi.SessionData ->
-  List Ffi.MessageData ->
-  List Ffi.CompactionData ->
-  List (String, String) ->
-  String ->{Crypto.Crypto}
-  Option Ffi.CompactionData
-let fork_compaction forked chain compactions ids now =
+type alias ForkCompactionData = {
+  forked : Ffi.SessionData
+  chain : List Ffi.MessageData
+  compactions : List Ffi.CompactionData
+  ids : List (String, String)
+  now : String
+}
+
+fork_compaction : ForkCompactionData ->{Crypto.Crypto} Option Ffi.CompactionData
+let fork_compaction data =
+  let forked = data.forked
+  let chain = data.chain
+  let compactions = data.compactions
+  let ids = data.ids
+  let now = data.now
   let pick =
     Context.latest_compaction_pick
       ({
@@ -161,6 +168,30 @@ let copy_all_attachments home forked_id now pairs =
     pairs
     []
 
+forked_session : Ffi.SessionData -> String -> String -> String -> Ffi.SessionData
+let forked_session session forked_id now active_head_id =
+  ({
+    id = forked_id
+    // A fork is a new chat, not the same isolation: it lands back in the
+    // source workspace (when the parent was worktree-isolated) instead of
+    // sharing the parent's worktree directory.
+    workspace =
+      if session.worktree_path != "" && session.source_workspace != "" then
+        session.source_workspace
+      else
+        session.workspace
+    title = "\{session.title} · fork"
+    provider = session.provider
+    model = session.model
+    thinking_by_model = session.thinking_by_model
+    active_head_id = active_head_id
+    created_at = now
+    worktree_path = ""
+    worktree_branch = ""
+    base_branch = ""
+    source_workspace = ""
+  })
+
 persist_fork :
   Ffi.Daemon ->
   Ffi.SessionData ->
@@ -184,28 +215,7 @@ let persist_fork _daemon session session_id chain =
       let _ = AttachmentStore.remove_attachment_dir (Attachments.session_dir home forked_id)
       ()
   let active_head_id = cloned |> List.last |> Option.map .id |> Option.with_default ""
-  let forked =
-    ({
-      id = forked_id
-      // A fork is a new chat, not the same isolation: it lands back in the
-      // source workspace (when the parent was worktree-isolated) instead of
-      // sharing the parent's worktree directory.
-      workspace =
-        if session.worktree_path != "" && session.source_workspace != "" then
-          session.source_workspace
-        else
-          session.workspace
-      title = "\{session.title} · fork"
-      provider = session.provider
-      model = session.model
-      thinking_by_model = session.thinking_by_model
-      active_head_id = active_head_id
-      created_at = now
-      worktree_path = ""
-      worktree_branch = ""
-      base_branch = ""
-      source_workspace = ""
-    })
+  let forked = forked_session session forked_id now active_head_id
   let compactions =
     match MessageStore.session_compactions session_id with
     | Ok records -> records
@@ -219,7 +229,13 @@ let persist_fork _daemon session session_id chain =
       MessageStore.insert_fork
         forked
         cloned
-        (fork_compaction forked chain compactions ids now)
+        (fork_compaction {
+          forked = forked
+          chain = chain
+          compactions = compactions
+          ids = ids
+          now = now
+        })
         copied
     with
     | Err message ->

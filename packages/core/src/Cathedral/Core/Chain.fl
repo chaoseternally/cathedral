@@ -2,8 +2,21 @@
 /// Shared by SessionTree (message rows) and Context (context messages).
 module Cathedral.Core.Chain exposing (chain)
 
-chain_step : (a -> String) -> (a -> String) -> List a -> String -> List a -> List a
-let rec chain_step id_of parent_of all current acc =
+type alias ChainStepParams a = {
+  id_of : a -> String
+  parent_of : a -> String
+  all : List a
+  current : String
+  acc : List a
+}
+
+chain_step : ChainStepParams a -> List a
+let rec chain_step data =
+  let id_of = data.id_of
+  let parent_of = data.parent_of
+  let all = data.all
+  let current = data.current
+  let acc = data.acc
   if current == "" then
     acc
   else
@@ -13,9 +26,16 @@ let rec chain_step id_of parent_of all current acc =
       if List.any (fun seen -> id_of seen == current) acc then
         acc
       else
-        chain_step id_of parent_of all (parent_of node) (List.append [node] acc)
+        chain_step {
+          id_of = id_of
+          parent_of = parent_of
+          all = all
+          current = parent_of node
+          acc = List.append [node] acc
+        }
 
 /// The nodes from the root to `target`, using the given id and parent
 /// accessors. An empty target, a missing node and a repeated id end the walk.
 chain : (a -> String) -> (a -> String) -> List a -> String -> List a
-let chain id_of parent_of all target = chain_step id_of parent_of all target []
+let chain id_of parent_of all target =
+  chain_step { id_of = id_of; parent_of = parent_of; all = all; current = target; acc = [] }

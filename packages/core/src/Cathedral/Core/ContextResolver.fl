@@ -8,6 +8,7 @@ module Cathedral.Core.ContextResolver exposing (
   DirFile,
   DirLimits,
   DirWalk,
+  DirWalkParams,
   FileSlice,
   SessionExchange,
   SessionSlice,
@@ -208,9 +209,23 @@ type alias DirWalk = {
 empty_walk : DirWalk
 let empty_walk = { files = []; shown_bytes = 0; counts = no_counts; dirs = 0; full = false }
 
-dir_walk : List DirFile -> Int -> DirCounts -> Int -> Bool -> DirWalk
-let dir_walk files shown counts dirs full =
-  ({ files = files; shown_bytes = shown; counts = counts; dirs = dirs; full = full })
+type alias DirWalkParams = {
+  files : List DirFile
+  shown_bytes : Int
+  counts : DirCounts
+  dirs : Int
+  full : Bool
+}
+
+dir_walk : DirWalkParams -> DirWalk
+let dir_walk data =
+  ({
+    files = data.files
+    shown_bytes = data.shown_bytes
+    counts = data.counts
+    dirs = data.dirs
+    full = data.full
+  })
 
 rel_path : String -> String -> String
 let rel_path = (if _1 == "" then _2 else "\{_1}/\{_2}")
@@ -233,68 +248,106 @@ let notice_line = (if _2 <= 0 then "" else "…[\{_1}: \{_2}]")
 
 /// Reads one candidate file within the per-file, per-directory and total caps.
 /// A skipped file is always counted, never dropped silently.
-add_file :
-  String ->
-  String ->
-  DirLimits ->
-  DirWalk ->
-  Ffi.DirEntry ->{FileSystem.FileSystem, Async, Path.Path}
-  DirWalk
-let add_file root rel limits walk entry =
+type alias AddFileData = {
+  root : String
+  rel : String
+  limits : DirLimits
+  walk : DirWalk
+  entry : Ffi.DirEntry
+}
+
+add_file : AddFileData ->{FileSystem.FileSystem, Async, Path.Path} DirWalk
+let add_file data =
+  let root = data.root
+  let rel = data.rel
+  let limits = data.limits
+  let walk = data.walk
+  let entry = data.entry
   let path = rel_path rel entry.name
   if walk.full then
-    dir_walk walk.files walk.shown_bytes (skipped walk.counts) walk.dirs walk.full
+    dir_walk {
+      files = walk.files
+      shown_bytes = walk.shown_bytes
+      counts = skipped walk.counts
+      dirs = walk.dirs
+      full = walk.full
+    }
   else
     match Fs.read_context_file root path limits.max_file_bytes with
-    | Err _ -> dir_walk walk.files walk.shown_bytes (skipped walk.counts) walk.dirs walk.full
+    | Err _ ->
+      dir_walk {
+        files = walk.files
+        shown_bytes = walk.shown_bytes
+        counts = skipped walk.counts
+        dirs = walk.dirs
+        full = walk.full
+      }
     | Ok view ->
       let size = bytes_of view.content
       if view.is_binary then
-        dir_walk
-          walk.files
-          walk.shown_bytes
-          (counts_of
-            walk.counts.omitted
-            (walk.counts.binary + 1)
-            walk.counts.symlinks
-            walk.counts.ignored)
-          walk.dirs
-          walk.full
+        dir_walk {
+          files = walk.files
+          shown_bytes = walk.shown_bytes
+          counts =
+            counts_of
+              walk.counts.omitted
+              (walk.counts.binary + 1)
+              walk.counts.symlinks
+              walk.counts.ignored
+          dirs = walk.dirs
+          full = walk.full
+        }
       else if file_fits limits walk size |> not then
-        dir_walk walk.files walk.shown_bytes (skipped walk.counts) walk.dirs walk.full
+        dir_walk {
+          files = walk.files
+          shown_bytes = walk.shown_bytes
+          counts = skipped walk.counts
+          dirs = walk.dirs
+          full = walk.full
+        }
       else
         let files =
           List.append walk.files [
             { path = path; content = view.content; truncated = view.truncated },
           ]
         let full = List.length files >= limits.max_files
-        dir_walk files (walk.shown_bytes + size) walk.counts walk.dirs full
+        dir_walk {
+          files = files
+          shown_bytes = walk.shown_bytes + size
+          counts = walk.counts
+          dirs = walk.dirs
+          full = full
+        }
 
 bump_symlinks : DirWalk -> DirWalk
 let bump_symlinks walk =
-  dir_walk
-    walk.files
-    walk.shown_bytes
-    (counts_of
-      walk.counts.omitted
-      walk.counts.binary
-      (walk.counts.symlinks + 1)
-      walk.counts.ignored)
-    walk.dirs
-    walk.full
+  dir_walk {
+    files = walk.files
+    shown_bytes = walk.shown_bytes
+    counts =
+      counts_of
+        walk.counts.omitted
+        walk.counts.binary
+        (walk.counts.symlinks + 1)
+        walk.counts.ignored
+    dirs = walk.dirs
+    full = walk.full
+  }
 
 bump_ignored : DirWalk -> DirWalk
 let bump_ignored walk =
-  dir_walk
-    walk.files
-    walk.shown_bytes
-    (counts_of
-      walk.counts.omitted
-      walk.counts.binary
-      walk.counts.symlinks
-      (walk.counts.ignored + 1))
-    walk.dirs
-    walk.full
+  dir_walk {
+    files = walk.files
+    shown_bytes = walk.shown_bytes
+    counts =
+      counts_of
+        walk.counts.omitted
+        walk.counts.binary
+        walk.counts.symlinks
+        (walk.counts.ignored + 1)
+    dirs = walk.dirs
+    full = walk.full
+  }
 
 child_dirs : String -> List String -> List Ffi.DirEntry -> List Ffi.DirEntry
 let child_dirs rel ignored entries =
@@ -326,7 +379,13 @@ let fold_entry ctx ignored acc entry =
   else if List.contains path ignored then
     bump_ignored acc
   else
-    add_file ctx.root ctx.rel ctx.limits acc entry
+    add_file {
+      root = ctx.root
+      rel = ctx.rel
+      limits = ctx.limits
+      walk = acc
+      entry = entry
+    }
 
 rec {
   /// Walks one directory level: files are folded in place, ignored names and
@@ -347,7 +406,14 @@ rec {
           let sorted = List.sort_with (String.to_lower _.name) entries
           let paths = List.map (rel_path ctx.rel _.name) sorted
           let ignored = Git.git_ignored ctx.root paths
-          let here = dir_walk walk.files walk.shown_bytes walk.counts (walk.dirs + 1) walk.full
+          let here =
+            dir_walk {
+              files = walk.files
+              shown_bytes = walk.shown_bytes
+              counts = walk.counts
+              dirs = walk.dirs + 1
+              full = walk.full
+            }
           let folded = List.fold_effect (fold_entry ctx ignored) here sorted
           let dirs = child_dirs ctx.rel ignored sorted
           if within_depth ctx.limits ctx.depth |> not then

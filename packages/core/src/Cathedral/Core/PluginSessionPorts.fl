@@ -204,12 +204,12 @@ plugin_context_build :
   ContextBuildRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String ContextBuildResult
 let plugin_context_build daemon project record request =
-  PluginRuntime.call
-    daemon
-    project
-    record
-    "context/build"
-    (Http.encode_json ContextBuildRequest.schema request)
+  PluginRuntime.call daemon {
+    project_id = project
+    record = record
+    method = "context/build"
+    params = Http.encode_json ContextBuildRequest.schema request
+  }
   |> Result.bind decode_context_result
 
 records_of :
@@ -280,13 +280,13 @@ type alias CompactorAdapter = { plugin_id : String }
 builtin_compactor : Ffi.Daemon -> { compact : CompactRequest ->{} Result String CompactResult }
 let builtin_compactor daemon = {
   compact = fun request ->
-    Ffi.compact_once
-      daemon
-      request.session_id
-      request.provider
-      request.model
-      request.auto
-      request.custom_instructions
+    Ffi.compact_once daemon {
+      session_id = request.session_id
+      provider = request.provider
+      model = request.model
+      auto = request.auto
+      custom_instructions = request.custom_instructions
+    }
     |> Result.map (fun _ -> ({ summary = ""; covered_until_id = "" }))
 }
 
@@ -327,12 +327,12 @@ run_plugin_compaction :
   Result String CompactResult
 let run_plugin_compaction daemon project record request =
   match
-    PluginRuntime.call
-      daemon
-      project
-      record
-      "compactor/compact"
-      (Http.encode_json CompactRequest.schema request)
+    PluginRuntime.call daemon {
+      project_id = project
+      record = record
+      method = "compactor/compact"
+      params = Http.encode_json CompactRequest.schema request
+    }
   with
   | Err message -> Err message
   | Ok raw ->
@@ -352,13 +352,13 @@ let run_plugin_compaction daemon project record request =
         | Err message -> Err message
         | Ok count ->
           let _ =
-            Ffi.broadcast_context_compacted
-              daemon
-              request.session_id
-              count
-              request.auto
-              result.summary
-              result.covered_until_id
+            Ffi.broadcast_context_compacted daemon {
+              session_id = request.session_id
+              compacted_count = count
+              auto = request.auto
+              summary = result.summary
+              covered_through_id = result.covered_until_id
+            }
           Ok result
 
 run_compaction_with :
@@ -447,12 +447,12 @@ let run_agent_loop daemon request =
           Result String AgentLoopResult
       } = {
         run = fun current ->
-          PluginRuntime.call
-            daemon
-            project
-            record
-            "agent_loop/run"
-            (Http.encode_json AgentLoopRequest.schema current)
+          PluginRuntime.call daemon {
+            project_id = project
+            record = record
+            method = "agent_loop/run"
+            params = Http.encode_json AgentLoopRequest.schema current
+          }
           |> Result.bind (fun raw ->
             Http.decode AgentLoopResult.schema raw
             |> Result.from_option "invalid agent_loop/run response"

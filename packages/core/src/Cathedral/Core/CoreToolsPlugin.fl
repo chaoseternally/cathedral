@@ -88,14 +88,14 @@ call_shell :
 let call_shell daemon params args =
   let flat = shell_flat args
   let raw =
-    Ffi.execute_tool
-      daemon
-      (call_field "session_id" params)
-      (call_field "call_id" params)
-      "shell"
-      flat
-      "shell"
-      (BuiltinTools.arg_of "command" args)
+    Ffi.execute_tool daemon {
+      session_id = call_field "session_id" params
+      call_id = call_field "call_id" params
+      tool = "shell"
+      args = flat
+      effect = "shell"
+      detail = BuiltinTools.arg_of "command" args
+    }
   if raw.ok then
     call_result_json true raw.output
   else

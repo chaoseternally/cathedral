@@ -141,7 +141,17 @@ func ffiBtwCancelled(_ *flickrt.Fiber, daemonVal, btwVal flickrt.Value) flickrt.
 // ffiLLMStepBtw is the side-chat provider step: same native step machinery
 // as the main turn, addressed by btwID so deltas, usage recording and
 // checkpointing stay off the main feed and out of the messages table.
-func ffiLLMStepBtw(_ *flickrt.Fiber, daemonVal, sessionVal, btwVal, providerVal, modelVal, thinkingVal, systemVal, toolsVal, specsVal, historyVal flickrt.Value) flickrt.Value {
+func ffiLLMStepBtw(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	sessionVal := rec.Get("session_id")
+	btwVal := rec.Get("btw_id")
+	providerVal := rec.Get("provider")
+	modelVal := rec.Get("model")
+	thinkingVal := rec.Get("thinking")
+	systemVal := rec.Get("system_prompt")
+	toolsVal := rec.Get("use_tools")
+	specsVal := rec.Get("tools")
+	historyVal := rec.Get("history")
 	d := takeDaemon(daemonVal)
 	sessionID := flickrt.AsString(sessionVal)
 	btwID := flickrt.AsString(btwVal)
@@ -158,7 +168,12 @@ func ffiLLMStepBtw(_ *flickrt.Fiber, daemonVal, sessionVal, btwVal, providerVal,
 	return stepResultValue(step)
 }
 
-func ffiBroadcastBtwDone(_ *flickrt.Fiber, daemonVal, sessionVal, btwVal, statusVal, textVal flickrt.Value) flickrt.Value {
+func ffiBroadcastBtwDone(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	sessionVal := rec.Get("session_id")
+	btwVal := rec.Get("btw_id")
+	statusVal := rec.Get("status")
+	textVal := rec.Get("text")
 	takeDaemon(daemonVal).hub.broadcast(map[string]any{
 		"type":       "btw_done",
 		"session_id": flickrt.AsString(sessionVal),
@@ -179,7 +194,16 @@ func ffiBroadcastBtwError(_ *flickrt.Fiber, daemonVal, sessionVal, btwVal, error
 	return flickrt.Unit
 }
 
-func ffiBroadcastBtwTool(_ *flickrt.Fiber, daemonVal, sessionVal, btwVal, callVal, toolVal, detailVal, statusVal, outputVal, durationVal flickrt.Value) flickrt.Value {
+func ffiBroadcastBtwTool(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	sessionVal := rec.Get("session_id")
+	btwVal := rec.Get("btw_id")
+	callVal := rec.Get("call_id")
+	toolVal := rec.Get("tool")
+	detailVal := rec.Get("detail")
+	statusVal := rec.Get("status")
+	outputVal := rec.Get("output")
+	durationVal := rec.Get("duration_ms")
 	takeDaemon(daemonVal).hub.broadcast(map[string]any{
 		"type":        "btw_tool",
 		"session_id":  flickrt.AsString(sessionVal),

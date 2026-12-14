@@ -201,14 +201,22 @@ let enable_plugin records plugin_id enable_dependencies =
   else
     Http.error_response 400 "missing/disabled dependencies: \{String.join ", " unmet}"
 
+type alias SetStateData = {
+  project_id : String
+  plugin_id : String
+  enabled : Bool
+  enable_dependencies : Bool
+}
+
 set_state :
   Ffi.Daemon ->
-  String ->
-  String ->
-  Bool ->
-  Bool ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  SetStateData ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
-let set_state daemon project_id plugin_id enabled enable_dependencies =
+let set_state daemon data =
+  let project_id = data.project_id
+  let plugin_id = data.plugin_id
+  let enabled = data.enabled
+  let enable_dependencies = data.enable_dependencies
   let records = PluginCore.discover_records daemon project_id
   match PluginCore.record_of_id records plugin_id with
   | None -> Http.error_response 404 "plugin not found"
@@ -234,12 +242,12 @@ let handle_by_id daemon request plugin_id =
       match body.enabled with
       | None -> Http.error_response 400 "enabled is required"
       | Some enabled ->
-        set_state
-          daemon
-          (project_param request)
-          plugin_id
-          enabled
-          (Option.with_default false body.enable_dependencies)
+        set_state daemon {
+          project_id = project_param request
+          plugin_id = plugin_id
+          enabled = enabled
+          enable_dependencies = Option.with_default false body.enable_dependencies
+        }
   | _ -> Http.method_not_allowed
 
 /// Declarative plugin settings (`contributes.settings`): values live in the
@@ -716,7 +724,14 @@ rpc_response :
   String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let rpc_response daemon project_id record params =
-  match PluginRuntime.call daemon project_id record "http/handle" params with
+  match
+    PluginRuntime.call daemon {
+      project_id = project_id
+      record = record
+      method = "http/handle"
+      params = params
+    }
+  with
   | Err message -> Http.error_response 502 message
   | Ok raw ->
     match parse_response raw with
@@ -771,14 +786,22 @@ let builtin_http_handlers =
 /// In-process dispatch for a built-in plugin: the registered handler sees
 /// the daemon, the project id, the original request and the subpath after
 /// `/api`, with the standard host effects.
+type alias BuiltinResponseData = {
+  project_id : String
+  request : Contract.HttpRequest
+  key : String
+  path : String
+}
+
 builtin_response :
   Ffi.Daemon ->
-  String ->
-  Contract.HttpRequest ->
-  String ->
-  String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+  BuiltinResponseData ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
   Option Contract.HttpResponse
-let builtin_response daemon project_id request key path =
+let builtin_response daemon data =
+  let project_id = data.project_id
+  let request = data.request
+  let key = data.key
+  let path = data.path
   match BuiltinPlugins.find_http_handler builtin_http_handlers key with
   | None -> Http.error_response 404 "plugin has no http handler"
   | Some handler ->
@@ -807,5 +830,10 @@ let handle_api daemon request target =
       else
         match PluginCore.record_transport record with
         | Some (PluginCore.BuiltinTransport key) ->
-          builtin_response daemon project_id request key target.path
+          builtin_response daemon {
+            project_id = project_id
+            request = request
+            key = key
+            path = target.path
+          }
         | _ -> rpc_response daemon project_id record (rpc_params request target.path)

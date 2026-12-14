@@ -46,13 +46,9 @@ let evaluate = HookEvaluate.evaluate
 /// of its session.
 run_event :
   Ffi.Daemon ->
-  String ->
-  String ->
-  String ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  PluginLifecycle.HookEventData ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Hooks.ChainResult
-let run_event daemon event tool session_id payload =
-  PluginLifecycle.run_event daemon event tool session_id payload
+let run_event daemon data = PluginLifecycle.run_event daemon data
 
 /// Fires turn_end for synthetic ACP turns finalized in Go: their payloads
 /// were queued in the store at finalize time (Go cannot run this chain)
@@ -61,5 +57,15 @@ drain_pending_turn_end :
   Ffi.Daemon ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async} Unit
 let drain_pending_turn_end daemon =
   let pending = Ffi.take_pending_turn_end_hooks daemon
-  let _ = List.map_effect (run_event daemon "turn_end" "" _1.session_id _1.payload) pending
+  let _ =
+    List.map_effect
+      (fun item ->
+        run_event daemon {
+          event = "turn_end"
+          tool = ""
+          session_id = item.session_id
+          payload = item.payload
+        }
+      )
+      pending
   ()

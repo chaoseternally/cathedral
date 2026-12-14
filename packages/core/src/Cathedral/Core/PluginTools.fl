@@ -157,7 +157,14 @@ tools_of :
   Plugins.PluginRecord ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   List Contract.PluginToolDef
 let tools_of daemon project_id record =
-  match PluginRuntime.call_cached daemon project_id record "tools/list" "{}" with
+  match
+    PluginRuntime.call_cached daemon {
+      project_id = project_id
+      record = record
+      method = "tools/list"
+      params = "{}"
+    }
+  with
   | Err message ->
     let _ = log_problem record.info.id "tools/list" message
     []
@@ -340,14 +347,22 @@ let invoke_and_parse params =
   | Err message -> Err message
   | Ok raw -> parse_call_result raw
 
+type alias CallCheckedData = {
+  project_id : String
+  record : Plugins.PluginRecord
+  request : ToolRequest
+  records : List Plugins.PluginRecord
+}
+
 call_checked :
   Ffi.Daemon ->
-  String ->
-  Plugins.PluginRecord ->
-  ToolRequest ->
-  List Plugins.PluginRecord ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  CallCheckedData ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String ExecResult
-let call_checked daemon project_id record request records =
+let call_checked daemon data =
+  let project_id = data.project_id
+  let record = data.record
+  let request = data.request
+  let records = data.records
   let current = List.find (_.name == request.def.name) (resolve daemon project_id records)
   let problem =
     if not record.info.enabled then
@@ -369,7 +384,13 @@ let call_checked daemon project_id record request records =
       call_params request.def.name request.session_id request.call_id request.arguments_json
     let layer =
       Layer.succeed ToolPort {
-        invoke = PluginRuntime.call daemon project_id record "tools/call"
+        invoke = fun params ->
+          PluginRuntime.call daemon {
+            project_id = project_id
+            record = record
+            method = "tools/call"
+            params = params
+          }
       }
     provide layer { invoke_and_parse params }
 
@@ -386,7 +407,13 @@ let call daemon request =
   let records = Plugins.discover_records daemon project_id
   match List.find (_.info.id == request.def.plugin_id) records with
   | None -> Err "plugin not found: \{request.def.plugin_id}"
-  | Some record -> call_checked daemon project_id record request records
+  | Some record ->
+    call_checked daemon {
+      project_id = project_id
+      record = record
+      request = request
+      records = records
+    }
 
 result_record : String -> String -> Int -> ExecResult
 let result_record output message duration_ms = {
@@ -407,13 +434,13 @@ let execute daemon request =
   let effect = Contract.EffectKind.value def.effect
   let started = Host.Clock.current_time_millis ()
   let _ =
-    Ffi.broadcast_tool_started
-      daemon
-      request.session_id
-      request.call_id
-      def.name
-      request.detail
-      request.arguments_json
+    Ffi.broadcast_tool_started daemon {
+      session_id = request.session_id
+      call_id = request.call_id
+      tool = def.name
+      detail = request.detail
+      arguments = request.arguments_json
+    }
   match call daemon request with
   | Ok result ->
     let duration_ms = Int.truncate (Host.Clock.current_time_millis () - started)
@@ -429,16 +456,16 @@ let execute daemon request =
         status = status
       }
     let _ =
-      Ffi.broadcast_tool_finished
-        daemon
-        request.session_id
-        request.call_id
-        def.name
-        request.detail
-        status
-        output
-        request.arguments_json
-        duration_ms
+      Ffi.broadcast_tool_finished daemon {
+        session_id = request.session_id
+        call_id = request.call_id
+        tool = def.name
+        detail = request.detail
+        status = status
+        output = output
+        arguments = request.arguments_json
+        duration_ms = duration_ms
+      }
     ({ ok = result.ok; output = output; message = result.message; duration_ms = duration_ms })
   | Err message ->
     let duration_ms = Int.truncate (Host.Clock.current_time_millis () - started)
@@ -452,14 +479,14 @@ let execute daemon request =
         status = Contract.ToolStatus.value Contract.ToolError
       }
     let _ =
-      Ffi.broadcast_tool_finished
-        daemon
-        request.session_id
-        request.call_id
-        def.name
-        request.detail
-        (Contract.ToolStatus.value Contract.ToolError)
-        message
-        request.arguments_json
-        duration_ms
+      Ffi.broadcast_tool_finished daemon {
+        session_id = request.session_id
+        call_id = request.call_id
+        tool = def.name
+        detail = request.detail
+        status = Contract.ToolStatus.value Contract.ToolError
+        output = message
+        arguments = request.arguments_json
+        duration_ms = duration_ms
+      }
     result_record "" message duration_ms

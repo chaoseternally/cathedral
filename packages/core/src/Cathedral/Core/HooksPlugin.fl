@@ -36,14 +36,15 @@ let hook_layer =
   let runner : { exec : Contract.HookRule -> Hooks.HookContext ->{} Hooks.CommandExecResult } = {
     exec = fun rule context ->
       let result =
-        Ffi.run_hook_command
-          context.workspace
-          rule.command
-          context.event
-          context.tool
-          context.session_id
-          context.payload
-          rule.timeout_ms
+        Ffi.run_hook_command {
+          workspace = context.workspace
+          command = rule.command
+          event = context.event
+          tool = context.tool
+          session_id = context.session_id
+          payload = context.payload
+          timeout_ms = rule.timeout_ms
+        }
       ({
         stdout = result.stdout
         stderr = result.stderr

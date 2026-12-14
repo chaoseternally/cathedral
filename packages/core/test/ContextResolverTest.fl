@@ -83,21 +83,36 @@ suite "Cathedral.Core.ContextResolver" {
     let empty = Resolver.empty_walk
     expect (Resolver.file_fits limits empty 65536) |> to.equal true
     expect (Resolver.file_fits limits empty 65537) |> to.equal false
-    let full = Resolver.dir_walk (List.repeat 25 (dir_file "f" "x")) 0 Resolver.no_counts 1 false
+    let full =
+      Resolver.dir_walk {
+        files = List.repeat 25 (dir_file "f" "x")
+        shown_bytes = 0
+        counts = Resolver.no_counts
+        dirs = 1
+        full = false
+      }
     expect (Resolver.file_fits limits full 1) |> to.equal false
-    let near_total = Resolver.dir_walk [] 200000 Resolver.no_counts 1 false
+    let near_total =
+      Resolver.dir_walk {
+        files = []
+        shown_bytes = 200000
+        counts = Resolver.no_counts
+        dirs = 1
+        full = false
+      }
     expect (Resolver.file_fits limits near_total 4800) |> to.equal true
     expect (Resolver.file_fits limits near_total 4801) |> to.equal false
   }
 
   test "a directory block lists the tree, the excerpts and every omission" {
     let walk =
-      Resolver.dir_walk
-        [dir_file "src/a.ts" "let a = 1", dir_file "src/lib/b.ts" "export const b = 2"]
-        24
-        (Resolver.counts_of 3 2 1 4)
-        2
-        true
+      Resolver.dir_walk {
+        files = [dir_file "src/a.ts" "let a = 1", dir_file "src/lib/b.ts" "export const b = 2"]
+        shown_bytes = 24
+        counts = Resolver.counts_of 3 2 1 4
+        dirs = 2
+        full = true
+      }
     let block = Resolver.dir_block "src" walk
     expect (String.starts_with "<dir path=\"src\" files=\"2\" bytes=\"24\">" block)
     |> to.equal true
@@ -110,7 +125,14 @@ suite "Cathedral.Core.ContextResolver" {
   }
 
   test "an empty directory block has no notices to report" {
-    let walk = Resolver.dir_walk [] 0 Resolver.no_counts 1 false
+    let walk =
+      Resolver.dir_walk {
+        files = []
+        shown_bytes = 0
+        counts = Resolver.no_counts
+        dirs = 1
+        full = false
+      }
     expect (Resolver.dir_block "empty" walk)
     |> to.equal "<dir path=\"empty\" files=\"0\" bytes=\"0\">\n</dir>"
   }

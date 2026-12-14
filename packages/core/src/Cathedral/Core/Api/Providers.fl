@@ -47,9 +47,19 @@ type alias ClearedBody = { cleared : String }
 type alias AuthBody = { auth_url : String }
   deriving Schema
 
-acp_provider_row :
-  Ffi.Daemon -> String -> String -> String -> Bool ->{Host.Environment} ProviderData
-let acp_provider_row daemon id name subtitle stock =
+type alias AcpProviderRowData = {
+  id : String
+  name : String
+  subtitle : String
+  stock : Bool
+}
+
+acp_provider_row : Ffi.Daemon -> AcpProviderRowData ->{Host.Environment} ProviderData
+let acp_provider_row daemon data =
+  let id = data.id
+  let name = data.name
+  let subtitle = data.subtitle
+  let stock = data.stock
   let ov = Ffi.acp_launch_override daemon id
   let auth = Ffi.acp_auth_check daemon id false
   let configured = stock || (ov.command != "" && Ffi.command_available ov.command)
@@ -76,19 +86,24 @@ let acp_provider_rows daemon =
       || (Ffi.command_available "codex" && Ffi.command_available "npx")
   let opencode = Ffi.command_available "opencode2" || Ffi.command_available "opencode"
   [
-    acp_provider_row
-      daemon
-      "agy-acp"
-      "Antigravity CLI"
-      "Gemini / Claude через локальный agy acp"
-      agy,
-    acp_provider_row daemon "codex-acp" "Codex ACP" "OpenAI Codex через codex-acp / npx" codex,
-    acp_provider_row
-      daemon
-      "opencode-acp"
-      "OpenCode ACP"
-      "Модели через локальный opencode acp"
-      opencode,
+    acp_provider_row daemon {
+      id = "agy-acp"
+      name = "Antigravity CLI"
+      subtitle = "Gemini / Claude через локальный agy acp"
+      stock = agy
+    },
+    acp_provider_row daemon {
+      id = "codex-acp"
+      name = "Codex ACP"
+      subtitle = "OpenAI Codex через codex-acp / npx"
+      stock = codex
+    },
+    acp_provider_row daemon {
+      id = "opencode-acp"
+      name = "OpenCode ACP"
+      subtitle = "Модели через локальный opencode acp"
+      stock = opencode
+    },
   ]
 
 provider_rows : Ffi.Daemon ->{Db.Db, Db.SecretBox, Host.Environment} List ProviderData
@@ -263,7 +278,12 @@ let handle_acp_launch daemon request =
       let provider = String.trim body.provider
       if acp_provider_ok provider then
         match
-          Ffi.acp_set_launch_override daemon provider body.command body.args_text body.env_text
+          Ffi.acp_set_launch_override daemon {
+            provider = provider
+            command = body.command
+            args_text = body.args_text
+            env_text = body.env_text
+          }
         with
         | Ok _ ->
           let _ = Ffi.invalidate_model_cache daemon

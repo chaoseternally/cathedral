@@ -153,20 +153,30 @@ let btw_tools daemon session_id =
   |> List.filter (List.contains _.name read_only_tools)
 
 /// Broadcasts one `btw_tool` frame and builds the matching transcript log.
-emit_tool :
-  BtwEnv -> Ffi.LlmToolCall -> String -> Contract.ToolStatus -> String ->{} Ffi.ToolCallData
-let emit_tool env call detail status output =
+type alias EmitToolData = {
+  call : Ffi.LlmToolCall
+  detail : String
+  status : Contract.ToolStatus
+  output : String
+}
+
+emit_tool : BtwEnv -> EmitToolData ->{} Ffi.ToolCallData
+let emit_tool env data =
+  let call = data.call
+  let detail = data.detail
+  let status = data.status
+  let output = data.output
   let _ =
-    Ffi.broadcast_btw_tool
-      env.daemon
-      env.session_id
-      env.btw_id
-      call.id
-      call.name
-      detail
-      (Contract.ToolStatus.value status)
-      output
-      0
+    Ffi.broadcast_btw_tool env.daemon {
+      session_id = env.session_id
+      btw_id = env.btw_id
+      call_id = call.id
+      tool = call.name
+      detail = detail
+      status = Contract.ToolStatus.value status
+      output = output
+      duration_ms = 0
+    }
   ({
     call_id = call.id
     tool = call.name
@@ -188,19 +198,21 @@ run_allowed :
   Ffi.ToolCallData
 let run_allowed env call detail args =
   let _ =
-    Ffi.broadcast_btw_tool
-      env.daemon
-      env.session_id
-      env.btw_id
-      call.id
-      call.name
-      detail
-      "running"
-      ""
-      0
+    Ffi.broadcast_btw_tool env.daemon {
+      session_id = env.session_id
+      btw_id = env.btw_id
+      call_id = call.id
+      tool = call.name
+      detail = detail
+      status = "running"
+      output = ""
+      duration_ms = 0
+    }
   match BuiltinTools.run_tool env.workspace call.name args with
-  | Ok output -> emit_tool env call detail Contract.ToolOk output
-  | Err message -> emit_tool env call detail Contract.ToolError message
+  | Ok output ->
+    emit_tool env { call = call; detail = detail; status = Contract.ToolOk; output = output }
+  | Err message ->
+    emit_tool env { call = call; detail = detail; status = Contract.ToolError; output = message }
 
 /// Executes one provider tool call under the read-only allow-list. The
 /// allow-list is enforced here (not only in the offered specs), so a
@@ -212,17 +224,22 @@ execute_call :
 let execute_call env call =
   match Http.parse_tool_args call.arguments with
   | Err message ->
-    emit_tool env call call.arguments Contract.ToolError "invalid tool arguments JSON: \{message}"
+    emit_tool env {
+      call = call
+      detail = call.arguments
+      status = Contract.ToolError
+      output = "invalid tool arguments JSON: \{message}"
+    }
   | Ok flat ->
     let args = Http.pairs flat
     let detail = Policy.tool_detail call.name args
     if List.contains call.name read_only_tools |> not then
-      emit_tool
-        env
-        call
-        detail
-        Contract.ToolError
-        "tool \{call.name} is not allowed in /btw (read-only tools only: read, grep, glob)"
+      emit_tool env {
+        call = call
+        detail = detail
+        status = Contract.ToolError
+        output = "tool \{call.name} is not allowed in /btw (read-only tools only: read, grep, glob)"
+      }
     else
       run_allowed env call detail args
 
@@ -262,7 +279,13 @@ let step_message env step logs = {
 
 finish_btw : BtwEnv -> String -> String ->{} Unit
 let finish_btw env status text =
-  let _ = Ffi.broadcast_btw_done env.daemon env.session_id env.btw_id status text
+  let _ =
+    Ffi.broadcast_btw_done env.daemon {
+      session_id = env.session_id
+      btw_id = env.btw_id
+      status = status
+      text = text
+    }
   Ffi.end_btw env.daemon env.session_id env.btw_id
 
 finish_error : BtwEnv -> String ->{} Unit
@@ -287,17 +310,17 @@ let rec btw_loop env transcript text step_index =
     finish_btw env "done" text
   else
     let step =
-      Ffi.llm_step_btw
-        env.daemon
-        env.session_id
-        env.btw_id
-        env.provider
-        env.model
-        ""
-        env.system_prompt
-        true
-        env.tools
-        transcript
+      Ffi.llm_step_btw env.daemon {
+        session_id = env.session_id
+        btw_id = env.btw_id
+        provider = env.provider
+        model = env.model
+        thinking = ""
+        system_prompt = env.system_prompt
+        use_tools = true
+        tools = env.tools
+        history = transcript
+      }
     let text = append_text text step.content
     if step.cancelled || Ffi.btw_cancelled env.daemon env.btw_id then
       finish_btw env "cancelled" text

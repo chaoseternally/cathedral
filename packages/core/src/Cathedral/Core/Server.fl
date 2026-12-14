@@ -61,10 +61,8 @@ let handle_http daemon request =
   | ["", "api", "sessions", session_id] -> SessionsApi.handle_by_id daemon request session_id
   | ["", "api", "sessions", session_id, "attachments"] ->
     AttachmentsApi.handle_collection daemon request session_id
-  | ["", "api", "sessions", session_id, "attachments", attachment_id] ->
-    AttachmentsApi.handle_item daemon request session_id attachment_id ""
-  | ["", "api", "sessions", session_id, "attachments", attachment_id, area] ->
-    attachments_item daemon request session_id attachment_id area
+  | ["", "api", "sessions", _session_id, "attachments", _attachment_id, ..._rest] ->
+    session_attachment_route daemon request segments
   | ["", "api", "sessions", session_id, "context", "estimate"] ->
     SessionContextApi.handle_context_estimate daemon request session_id
   | ["", "api", "sessions", session_id, "queue"] ->
@@ -102,17 +100,72 @@ let route_non_session daemon request segments =
 
 /// One attachment sub-resource (`thumbnail` or `text`); anything else is not
 /// a route this daemon serves.
-attachments_item :
+type alias AttachmentsItemData = {
+  request : Contract.HttpRequest
+  session_id : String
+  attachment_id : String
+  area : String
+}
+
+attachment_file :
   Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->
-  String ->
   String ->{Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let attachments_item daemon request session_id attachment_id area =
-  match area with
-  | "thumbnail" -> AttachmentsApi.handle_item daemon request session_id attachment_id "thumbnail"
-  | "text" -> AttachmentsApi.handle_item daemon request session_id attachment_id "text"
+let attachment_file daemon request session_id attachment_id =
+  attachments_item daemon {
+    request = request
+    session_id = session_id
+    attachment_id = attachment_id
+    area = ""
+  }
+
+session_attachment_route :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  List String ->{Db.Db, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let session_attachment_route daemon request segments =
+  match segments with
+  | ["", "api", "sessions", session_id, "attachments", attachment_id] ->
+    attachment_file daemon request session_id attachment_id
+  | ["", "api", "sessions", session_id, "attachments", attachment_id, area] ->
+    attachments_item daemon {
+      request = request
+      session_id = session_id
+      attachment_id = attachment_id
+      area = area
+    }
+  | _ -> None
+
+attachments_item :
+  Ffi.Daemon ->
+  AttachmentsItemData ->{Db.Db, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let attachments_item daemon data =
+  match data.area with
+  | "" ->
+    AttachmentsApi.handle_item daemon {
+      request = data.request
+      session_id = data.session_id
+      attachment_id = data.attachment_id
+      area = ""
+    }
+  | "thumbnail" ->
+    AttachmentsApi.handle_item daemon {
+      request = data.request
+      session_id = data.session_id
+      attachment_id = data.attachment_id
+      area = "thumbnail"
+    }
+  | "text" ->
+    AttachmentsApi.handle_item daemon {
+      request = data.request
+      session_id = data.session_id
+      attachment_id = data.attachment_id
+      area = "text"
+    }
   | _ -> None
 
 sessions_action :

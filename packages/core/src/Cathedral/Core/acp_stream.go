@@ -1613,7 +1613,17 @@ func ffiTakePendingTurnEndHooks(_ *flickrt.Fiber, daemonVal flickrt.Value) flick
 // ffiLLMStepWithTools is the resolved-tool variant: Flick already merged
 // built-ins, wrap additions and overrides; Go only converts to the provider
 // payload and keeps the existing availability restrictions.
-func ffiLLMStepWithTools(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal, providerVal, modelVal, thinkingVal, systemVal, toolsVal, specsVal, historyVal flickrt.Value) flickrt.Value {
+func ffiLLMStepWithTools(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	sessionVal := rec.Get("session_id")
+	messageVal := rec.Get("message_id")
+	providerVal := rec.Get("provider")
+	modelVal := rec.Get("model")
+	thinkingVal := rec.Get("thinking")
+	systemVal := rec.Get("system_prompt")
+	toolsVal := rec.Get("use_tools")
+	specsVal := rec.Get("tools")
+	historyVal := rec.Get("history")
 	d := takeDaemon(daemonVal)
 	sessionID := flickrt.AsString(sessionVal)
 	messageID := flickrt.AsString(messageVal)

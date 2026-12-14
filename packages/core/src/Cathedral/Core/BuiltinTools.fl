@@ -605,8 +605,21 @@ type alias GrepFile = { full : String; rel : String }
 
 type alias GrepAcc = { hits : List String }
 
-grep_line_step : GrepFile -> (String -> Bool) -> List String -> List String -> Int -> List String
-let grep_line_step file matcher lines hits index =
+type alias GrepLineStepData = {
+  file : GrepFile
+  matcher : String -> Bool
+  lines : List String
+  hits : List String
+  index : Int
+}
+
+grep_line_step : GrepLineStepData -> List String
+let grep_line_step data =
+  let file = data.file
+  let matcher = data.matcher
+  let lines = data.lines
+  let hits = data.hits
+  let index = data.index
   let line = Option.with_default "" (List.get index lines)
   if matcher line then List.append hits ["\{file.rel}:\{index + 1}:\{String.trim line}"] else hits
 
@@ -624,7 +637,15 @@ let grep_file_hits file matcher accumulated =
       | Some text ->
         let lines = String.split "\n" (String.replace_all "\r\n" "\n" text)
         List.fold_left
-          (grep_line_step file matcher lines)
+          (fun hits index ->
+            grep_line_step {
+              file = file
+              matcher = matcher
+              lines = lines
+              hits = hits
+              index = index
+            }
+          )
           accumulated
           (List.range 0 (List.length lines))
 
@@ -861,14 +882,14 @@ let execute call =
     execute_flick call
   else
     let raw =
-      Ffi.execute_tool
-        call.daemon
-        call.session_id
-        call.call_id
-        call.tool
-        (Http.flatten_pairs call.args)
-        call.effect
-        call.detail
+      Ffi.execute_tool call.daemon {
+        session_id = call.session_id
+        call_id = call.call_id
+        tool = call.tool
+        args = Http.flatten_pairs call.args
+        effect = call.effect
+        detail = call.detail
+      }
     ({ ok = raw.ok; output = raw.output; message = raw.message; duration_ms = raw.duration_ms })
 
 /// Routes one call: `use_skill` loads through the daemon's skill
@@ -889,13 +910,13 @@ let execute_flick call =
   let started = Host.Clock.current_time_millis ()
   let arguments = args_json call.args
   let _ =
-    Ffi.broadcast_tool_started
-      call.daemon
-      call.session_id
-      call.call_id
-      call.tool
-      call.detail
-      arguments
+    Ffi.broadcast_tool_started call.daemon {
+      session_id = call.session_id
+      call_id = call.call_id
+      tool = call.tool
+      detail = call.detail
+      arguments = arguments
+    }
   let ws = workspace_for_session call.daemon call.session_id
   let result = run_call_tool call.daemon ws call.tool call.args
   let duration_ms = Int.truncate (Host.Clock.current_time_millis () - started)
@@ -912,16 +933,16 @@ let execute_flick call =
           status = "ok"
         })
     let _ =
-      Ffi.broadcast_tool_finished
-        call.daemon
-        call.session_id
-        call.call_id
-        call.tool
-        call.detail
-        "ok"
-        output
-        arguments
-        duration_ms
+      Ffi.broadcast_tool_finished call.daemon {
+        session_id = call.session_id
+        call_id = call.call_id
+        tool = call.tool
+        detail = call.detail
+        status = "ok"
+        output = output
+        arguments = arguments
+        duration_ms = duration_ms
+      }
     ({ ok = true; output = output; message = ""; duration_ms = duration_ms })
   | Err message ->
     let _ =
@@ -935,14 +956,14 @@ let execute_flick call =
           status = "error"
         })
     let _ =
-      Ffi.broadcast_tool_finished
-        call.daemon
-        call.session_id
-        call.call_id
-        call.tool
-        call.detail
-        "error"
-        message
-        arguments
-        duration_ms
+      Ffi.broadcast_tool_finished call.daemon {
+        session_id = call.session_id
+        call_id = call.call_id
+        tool = call.tool
+        detail = call.detail
+        status = "error"
+        output = message
+        arguments = arguments
+        duration_ms = duration_ms
+      }
     ({ ok = false; output = message; message = message; duration_ms = duration_ms })

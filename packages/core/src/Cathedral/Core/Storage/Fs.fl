@@ -531,14 +531,21 @@ let rec has_ignored_dir ignores segments =
   | [_] -> false
   | [segment, ...rest] -> List.contains segment ignores || has_ignored_dir ignores rest
 
-walk_step :
-  String ->
-  List String ->
-  Int ->
-  List String ->
-  String ->{FileSystem.FileSystem, Async, Path.Path}
-  List String
-let walk_step root ignores limit acc rel =
+type alias WalkStepData = {
+  root : String
+  ignores : List String
+  limit : Int
+  acc : List String
+  rel : String
+}
+
+walk_step : WalkStepData ->{FileSystem.FileSystem, Async, Path.Path} List String
+let walk_step data =
+  let root = data.root
+  let ignores = data.ignores
+  let limit = data.limit
+  let acc = data.acc
+  let rel = data.rel
   if limit > 0 && List.length acc >= limit then
     acc
   else if has_ignored_dir ignores (String.split "/" rel) then
@@ -556,7 +563,19 @@ fallback_walk : String -> List String -> Int ->{FileSystem.FileSystem, Async, Pa
 let fallback_walk root ignores limit =
   match attempt (fun () -> FileSystem.read_directory true root) with
   | Err _ -> []
-  | Ok paths -> List.fold_effect (walk_step root ignores limit) [] paths
+  | Ok paths ->
+    List.fold_effect
+      (fun acc rel ->
+        walk_step {
+          root = root
+          ignores = ignores
+          limit = limit
+          acc = acc
+          rel = rel
+        }
+      )
+      []
+      paths
 
 /// Every workspace file up to the limit lives in `Cathedral.Core.Git`
 /// (`Git.walk_files`: the `git ls-files` branch over this fallback).

@@ -159,18 +159,31 @@ let evaluate request wrap_ids override_id = (evaluate_verdict request wrap_ids o
 
 /// One decision call over an already discovered record list, so the
 /// `PolicyProbe` implementation stays free of database effects.
+type alias RawCallWithData = {
+  project_id : String
+  records : List Plugins.PluginRecord
+  plugin_id : String
+  request : Request
+}
+
 raw_call_with :
   Ffi.Daemon ->
-  String ->
-  List Plugins.PluginRecord ->
-  String ->
-  Request ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  RawCallWithData ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
-let raw_call_with daemon project_id records plugin_id request =
+let raw_call_with daemon data =
+  let project_id = data.project_id
+  let records = data.records
+  let plugin_id = data.plugin_id
+  let request = data.request
   match List.find (_.info.id == plugin_id) records with
   | None -> Err "policy plugin not found: \{plugin_id}"
   | Some record ->
-    PluginRuntime.call daemon project_id record "policy/decide" (request_json request)
+    PluginRuntime.call daemon {
+      project_id = project_id
+      record = record
+      method = "policy/decide"
+      params = request_json request
+    }
 
 /// Production entry; discovery happens once per decision.
 decide_verdict_with_records :
@@ -184,7 +197,13 @@ let decide_verdict_with_records daemon project_id records request =
   let override = PluginPorts.resolve_override "policy" records |> Option.map .info.id
   let layer =
     Layer.succeed PolicyProbe {
-      ask = raw_call_with daemon project_id records
+      ask = fun plugin_id request ->
+        raw_call_with daemon {
+          project_id = project_id
+          records = records
+          plugin_id = plugin_id
+          request = request
+        }
     }
   provide layer { evaluate_verdict request wraps override }
 

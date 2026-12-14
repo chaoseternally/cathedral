@@ -453,14 +453,22 @@ let active_messages _daemon session_id head count =
   | Err _ -> []
   | Ok all -> SessionTree.active_branch all head |> List.drop count
 
+type alias HandlePluginCompactData = {
+  session_id : String
+  provider : String
+  model : String
+  custom : String
+}
+
 handle_plugin_compact :
   Ffi.Daemon ->
-  String ->
-  String ->
-  String ->
-  String ->{Host.Environment, Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Async}
+  HandlePluginCompactData ->{Host.Environment, Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let handle_plugin_compact daemon session_id provider model custom =
+let handle_plugin_compact daemon data =
+  let session_id = data.session_id
+  let provider = data.provider
+  let model = data.model
+  let custom = data.custom
   match Ffi.session_context_data daemon session_id with
   | Err message -> Http.error_response (compact_status message) message
   | Ok data ->
@@ -497,12 +505,12 @@ let handle_compact daemon request session_id =
       auto = false
     }
     let hook =
-      HookRuntime.run_event
-        daemon
-        "session_before_compact"
-        ""
-        session_id
-        (Http.encode_json Hooks.CompactPayload.schema payload)
+      HookRuntime.run_event daemon {
+        event = "session_before_compact"
+        tool = ""
+        session_id = session_id
+        payload = (Http.encode_json Hooks.CompactPayload.schema payload)
+      }
     match hook.decision.action with
     | Contract.Block ->
       Http.error_response
@@ -511,9 +519,22 @@ let handle_compact daemon request session_id =
     | _ ->
       let custom = Hooks.payload_text "custom_instructions" hook.payload
       match PluginSessionPorts.compactor_override daemon session_id with
-      | Some _ -> handle_plugin_compact daemon session_id provider model custom
+      | Some _ ->
+        handle_plugin_compact daemon {
+          session_id = session_id
+          provider = provider
+          model = model
+          custom = custom
+        }
       | None ->
-        match Ffi.start_compaction daemon session_id provider model custom with
+        match
+          Ffi.start_compaction daemon {
+            session_id = session_id
+            provider = provider
+            model = model
+            custom_instructions = custom
+          }
+        with
         | Ok _ ->
           Http.json_response
             202

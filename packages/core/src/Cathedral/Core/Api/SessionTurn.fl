@@ -337,12 +337,12 @@ let compact_hook input auto =
     auto = auto
   }
   let hook =
-    HookRuntime.run_event
-      input.daemon
-      "session_before_compact"
-      ""
-      input.session_id
-      (Http.encode_json Hooks.CompactPayload.schema payload)
+    HookRuntime.run_event input.daemon {
+      event = "session_before_compact"
+      tool = ""
+      session_id = input.session_id
+      payload = (Http.encode_json Hooks.CompactPayload.schema payload)
+    }
   match hook.decision.action with
   | Contract.Block -> CompactBlocked
   | _ -> CompactAllowed (Hooks.payload_text "custom_instructions" hook.payload)
@@ -498,14 +498,22 @@ let slash_acc text = {
   gen_output_tokens = 0
 }
 
+type alias FinishSlashData = {
+  assistant_id : String
+  user : Ffi.MessageData
+  history : List Ffi.MessageData
+  content : String
+}
+
 finish_slash :
   TurnEnv ->
-  String ->
-  Ffi.MessageData ->
-  List Ffi.MessageData ->
-  String ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment}
+  FinishSlashData ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment}
   Option Contract.HttpResponse
-let finish_slash env assistant_id user history content =
+let finish_slash env data =
+  let assistant_id = data.assistant_id
+  let user = data.user
+  let history = data.history
+  let content = data.content
   let parsed = AgentRun.slash content |> Option.with_default ({ tool = ""; args = [] })
   let input =
     ({
@@ -525,7 +533,12 @@ let finish_slash env assistant_id user history content =
       if text == "" then
         ()
       else
-        Ffi.broadcast_token env.daemon env.session.id assistant_id text env.model
+        Ffi.broadcast_token env.daemon {
+          session_id = env.session.id
+          message_id = assistant_id
+          delta = text
+          model = env.model
+        }
     AgentRun.Completed (slash_acc text)
   // A `/tool` name is known when it is a built-in tool or a currently
   // resolved plugin tool (for example `cathedral-skills`' `use_skill` and
@@ -542,7 +555,13 @@ let finish_slash env assistant_id user history content =
     if not known_tool then
       reply "Ошибка инструмента: unsupported /tool \{parsed.tool}"
     else
-      let log = AgentRun.run_one input "" parsed.tool "" parsed.args
+      let log =
+        AgentRun.run_one input {
+          call_id = ""
+          tool = parsed.tool
+          arguments = ""
+          args = parsed.args
+        }
       if Ffi.turn_cancelled env.daemon env.session.id then
         AgentRun.Cancelled (slash_acc "")
       else if log.status == Contract.ToolStatus.value Contract.ToolOk then
@@ -559,20 +578,21 @@ emit_turn_end :
   Unit
 let emit_turn_end env content cancelled acc =
   let _ =
-    HookRuntime.run_event
-      env.daemon
-      "turn_end"
-      ""
-      env.session.id
-      (Http.encode_json Hooks.TurnEndPayload.schema {
-        session_id = env.session.id
-        workspace = HookRuntime.session_workspace env.daemon env.session.id
-        provider = env.provider
-        model = env.model
-        cancelled = cancelled
-        assistant_content = content
-        tool_calls_count = List.length acc.logs
-      })
+    HookRuntime.run_event env.daemon {
+      event = "turn_end"
+      tool = ""
+      session_id = env.session.id
+      payload =
+        (Http.encode_json Hooks.TurnEndPayload.schema {
+          session_id = env.session.id
+          workspace = HookRuntime.session_workspace env.daemon env.session.id
+          provider = env.provider
+          model = env.model
+          cancelled = cancelled
+          assistant_content = content
+          tool_calls_count = List.length acc.logs
+        })
+    }
   ()
 
 cancelled_content : Bool -> AgentRun.Acc -> String
@@ -601,19 +621,30 @@ let outcome_bits provider steered outcome =
 /// After the settled assistant row lands: usage, the conditional head
 /// advance and the ACP-sync watermark, in the order the old finish path
 /// persisted them.
-persist_finish_usage : TurnEnv -> String -> String -> String -> AgentRun.Acc ->{Db.Db} Unit
-let persist_finish_usage env author user_id assistant_id acc =
+type alias PersistFinishUsageData = {
+  author : String
+  user_id : String
+  assistant_id : String
+  acc : AgentRun.Acc
+}
+
+persist_finish_usage : TurnEnv -> PersistFinishUsageData ->{Db.Db} Unit
+let persist_finish_usage env data =
+  let author = data.author
+  let user_id = data.user_id
+  let assistant_id = data.assistant_id
+  let acc = data.acc
   let _ =
     if acc.input_tokens > 0 || acc.output_tokens > 0 then
       match SessionStore.save_usage env.session.id env.model acc.input_tokens acc.output_tokens with
       | Err _ -> ()
       | Ok _ ->
-        Ffi.broadcast_usage_updated
-          env.daemon
-          env.session.id
-          env.model
-          acc.input_tokens
-          acc.output_tokens
+        Ffi.broadcast_usage_updated env.daemon {
+          session_id = env.session.id
+          model = env.model
+          input_tokens = acc.input_tokens
+          output_tokens = acc.output_tokens
+        }
   let _ =
     if author == "assistant" then
       match SessionStore.advance_session_head env.session.id user_id assistant_id with
@@ -664,7 +695,13 @@ let finish_turn env assistant_id user run =
       status = status
     })
   let _ = MessageStore.upsert_message assistant
-  let _ = persist_finish_usage env author user.id assistant_id acc
+  let _ =
+    persist_finish_usage env {
+      author = author
+      user_id = user.id
+      assistant_id = assistant_id
+      acc = acc
+    }
   let _ = Ffi.broadcast_turn_done env.daemon env.session.id cancelled assistant
   let _ = emit_turn_end env content cancelled acc
   let _ = Ffi.end_turn env.daemon env.session.id assistant_id
@@ -787,7 +824,13 @@ run_turn :
   Option Contract.HttpResponse
 let run_turn input =
   match AgentRun.slash input.content with
-  | Some _ -> finish_slash input.env input.assistant_id input.user input.history input.content
+  | Some _ ->
+    finish_slash input.env {
+      assistant_id = input.assistant_id
+      user = input.user
+      history = input.history
+      content = input.content
+    }
   | None ->
     let request = {
       session_id = input.env.session.id
@@ -963,7 +1006,13 @@ let launch_queued_first daemon session_id =
       ()
     else
       let _ =
-        QueueStore.enqueue session_id item.content item.attachment_ids item.skills item.references
+        QueueStore.enqueue {
+          session_id = session_id
+          content = item.content
+          attachment_ids = item.attachment_ids
+          skills = item.skills
+          references = item.references
+        }
       let _ = QueueStore.broadcast_updated daemon session_id
       ()
 
@@ -1240,19 +1289,20 @@ let start daemon session info ref =
   let layers = start_layers daemon session configured_prompt roles
   let system_prompt = AgentContext.layers_text layers
   let hook =
-    HookRuntime.run_event
-      daemon
-      "before_agent_start"
-      ""
-      session.id
-      (Http.encode_json StartHookPayload.schema {
-        session_id = session.id
-        workspace = HookRuntime.session_workspace daemon session.id
-        provider = session.provider
-        model = session.model
-        system_prompt = system_prompt
-        content = ref.content
-      })
+    HookRuntime.run_event daemon {
+      event = "before_agent_start"
+      tool = ""
+      session_id = session.id
+      payload =
+        (Http.encode_json StartHookPayload.schema {
+          session_id = session.id
+          workspace = HookRuntime.session_workspace daemon session.id
+          provider = session.provider
+          model = session.model
+          system_prompt = system_prompt
+          content = ref.content
+        })
+    }
   match hook.decision.action with
   | Contract.Block ->
     Http.error_response 403 (Option.with_default "blocked by hook" hook.decision.reason)
@@ -1354,19 +1404,33 @@ let steer_payload daemon session_id payload =
   | Ok session ->
     match load_attachments session_id daemon payload.attachment_ids with
     | Err message -> Http.ffi_error message
-    | Ok attachments -> steer_skilled daemon session_id session payload attachments
+    | Ok attachments ->
+      steer_skilled daemon {
+        session_id = session_id
+        session = session
+        payload = payload
+        attachments = attachments
+      }
 
 /// The validated tail of `steer_payload`: skills must resolve and the
 /// payload must carry text or an attachment, then the payload either
 /// launches fresh (no active turn) or parks in the pending-steer slot.
+type alias SteerSkilledData = {
+  session_id : String
+  session : Ffi.SessionData
+  payload : SteerPayload
+  attachments : List Contract.Attachment
+}
+
 steer_skilled :
   Ffi.Daemon ->
-  String ->
-  Ffi.SessionData ->
-  SteerPayload ->
-  List Contract.Attachment ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  SteerSkilledData ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
-let steer_skilled daemon session_id session payload attachments =
+let steer_skilled daemon data =
+  let session_id = data.session_id
+  let session = data.session
+  let payload = data.payload
+  let attachments = data.attachments
   match Skills.resolve daemon payload.skills with
   | Err message -> Http.ffi_error message
   | Ok _ ->

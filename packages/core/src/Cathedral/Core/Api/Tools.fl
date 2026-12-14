@@ -119,12 +119,12 @@ let execute call =
     output = result.output
   }
   let hook =
-    HookRuntime.run_event
-      call.daemon
-      "tool_result"
-      call.tool
-      call.session_id
-      (Http.encode_json Hooks.ToolResultPayload.schema payload)
+    HookRuntime.run_event call.daemon {
+      event = "tool_result"
+      tool = call.tool
+      session_id = call.session_id
+      payload = (Http.encode_json Hooks.ToolResultPayload.schema payload)
+    }
   let patched = Hooks.patched_key "output" hook
   let output = if patched then Hooks.payload_text "output" hook.payload else result.output
   match hook.decision.action with
@@ -200,12 +200,12 @@ let handle_call request =
     args = JsonObject.json_value request.raw_args
   }
   let hook =
-    HookRuntime.run_event
-      request.daemon
-      "tool_call"
-      request.tool
-      request.session_id
-      (Http.encode_json Hooks.ToolCallPayload.schema payload)
+    HookRuntime.run_event request.daemon {
+      event = "tool_call"
+      tool = request.tool
+      session_id = request.session_id
+      payload = (Http.encode_json Hooks.ToolCallPayload.schema payload)
+    }
   let args =
     if Hooks.patched_key "args" hook then
       use_hook_args (Hooks.payload_raw "args" hook.payload) request.args

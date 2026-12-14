@@ -2430,7 +2430,12 @@ func ffiSessionContextData(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value
 
 // ffiStartCompaction validates the session, starts the compaction goroutine and
 // returns immediately; the HTTP response is 202 and progress streams over WS.
-func ffiStartCompaction(_ *flickrt.Fiber, daemonVal, sessionVal, providerVal, modelVal, customVal flickrt.Value) flickrt.Value {
+func ffiStartCompaction(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	sessionVal := rec.Get("session_id")
+	providerVal := rec.Get("provider")
+	modelVal := rec.Get("model")
+	customVal := rec.Get("custom_instructions")
 	custom := flickrt.AsString(customVal)
 	d := takeDaemon(daemonVal)
 	sessionID := flickrt.AsString(sessionVal)

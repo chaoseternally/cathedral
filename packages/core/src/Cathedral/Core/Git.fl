@@ -676,14 +676,21 @@ let git_commit root message =
     let text_output = if output.truncated then "\{trimmed}\n[output truncated]" else trimmed
     Ok ({ commit = sha; output = text_output })
 
-diff_collect :
-  String ->
-  String ->
-  List String ->
-  List String ->
-  (List DiffFile, Bool) ->{Host.Process, Crypto.Crypto, Async}
-  (List DiffFile, Bool)
-let diff_collect root mode extra path_args acc =
+type alias DiffCollectData = {
+  root : String
+  mode : String
+  extra : List String
+  path_args : List String
+  acc : (List DiffFile, Bool)
+}
+
+diff_collect : DiffCollectData ->{Host.Process, Crypto.Crypto, Async} (List DiffFile, Bool)
+let diff_collect data =
+  let root = data.root
+  let mode = data.mode
+  let extra = data.extra
+  let path_args = data.path_args
+  let acc = data.acc
   let args = List.append ["diff", "--no-color", "--no-ext-diff"] (List.append extra path_args)
   match run_git root project_diff_limit "" args with
   | Err _ -> acc
@@ -738,7 +745,13 @@ let project_diff root mode rel =
   let want_unstaged = mode == "unstaged" || mode == "all"
   let after_staged =
     if want_staged then
-      diff_collect root "staged" ["--cached"] path_args ([], false)
+      diff_collect {
+        root = root
+        mode = "staged"
+        extra = ["--cached"]
+        path_args = path_args
+        acc = ([], false)
+      }
     else
       ([], false)
   let after_unstaged =
@@ -753,7 +766,14 @@ diff_unstaged :
   (List DiffFile, Bool) ->{Host.Process, Crypto.Crypto, FileSystem.FileSystem, Path.Path, Async}
   (List DiffFile, Bool)
 let diff_unstaged root rel path_args acc =
-  let collected = diff_collect root "unstaged" [] path_args acc
+  let collected =
+    diff_collect {
+      root = root
+      mode = "unstaged"
+      extra = []
+      path_args = path_args
+      acc = acc
+    }
   let status = git_status root
   List.fold_effect (diff_untracked_step root rel) collected status.unstaged
 

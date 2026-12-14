@@ -93,14 +93,21 @@ let get_item session_id id =
   |> Result.map (List.head _.rows |> Option.map item_of)
 
 /// Appends one item at the tail position and returns the stored row.
-enqueue :
-  String ->
-  String ->
-  List String ->
-  List String ->
-  List Contract.ContextRefInput ->{Db.Db, Crypto.Crypto}
-  Result String QueueItem
-let enqueue session_id content attachment_ids skills references =
+type alias EnqueueData = {
+  session_id : String
+  content : String
+  attachment_ids : List String
+  skills : List String
+  references : List Contract.ContextRefInput
+}
+
+enqueue : EnqueueData ->{Db.Db, Crypto.Crypto} Result String QueueItem
+let enqueue data =
+  let session_id = data.session_id
+  let content = data.content
+  let attachment_ids = data.attachment_ids
+  let skills = data.skills
+  let references = data.references
   let id = Ffi.new_id "queue"
   match
     Db.Db.exec

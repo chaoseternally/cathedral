@@ -45,8 +45,16 @@ func hookCommandResult(stdout, stderr string, exitCode int, timedOut bool, durat
 // workspace as cwd, a hard timeout and 64 KiB caps on both streams.
 func ffiRunHookCommand(
 	_ *flickrt.Fiber,
-	workspaceVal, commandVal, eventVal, toolVal, sessionVal, payloadVal, timeoutVal flickrt.Value,
+	dataVal flickrt.Value,
 ) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	workspaceVal := rec.Get("workspace")
+	commandVal := rec.Get("command")
+	eventVal := rec.Get("event")
+	toolVal := rec.Get("tool")
+	sessionVal := rec.Get("session_id")
+	payloadVal := rec.Get("payload")
+	timeoutVal := rec.Get("timeout_ms")
 	command := stringsFromList(commandVal)
 	timeout := int(flickrt.AsInt(timeoutVal))
 	if timeout <= 0 {

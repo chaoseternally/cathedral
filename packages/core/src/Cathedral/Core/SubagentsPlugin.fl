@@ -129,14 +129,14 @@ let call_tool daemon params =
   else
     let args = call_args params
     let raw =
-      Ffi.execute_tool
-        daemon
-        (call_field "session_id" params)
-        (call_field "call_id" params)
-        wanted
-        (args_flat args)
-        "subagent"
-        (Policy.tool_detail wanted args)
+      Ffi.execute_tool daemon {
+        session_id = call_field "session_id" params
+        call_id = call_field "call_id" params
+        tool = wanted
+        args = args_flat args
+        effect = "subagent"
+        detail = Policy.tool_detail wanted args
+      }
     if raw.ok then
       Ok (call_result_json true raw.output)
     else

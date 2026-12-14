@@ -549,7 +549,11 @@ func isIgnoredWatchFilename(name string) bool {
 // FFI entry points
 // ============================================================================
 
-func ffiWatchWorkspace(_ *flickrt.Fiber, daemonVal, socketVal, projectIDVal, dirsVal, filesVal flickrt.Value) flickrt.Value {
+func ffiWatchWorkspace(_ *flickrt.Fiber, daemonVal, socketVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	projectIDVal := rec.Get("project_id")
+	dirsVal := rec.Get("dirs")
+	filesVal := rec.Get("files")
 	d := takeDaemon(daemonVal)
 	projectID := flickrt.AsString(projectIDVal)
 	dirs := stringsFromList(dirsVal)

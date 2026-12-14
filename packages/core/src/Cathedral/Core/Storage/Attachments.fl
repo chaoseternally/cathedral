@@ -166,14 +166,23 @@ let write_owner_text_after_dir path text =
 /// Validated image write: both images are decoded and validated before
 /// anything is written, so a bad thumbnail never leaves a half-uploaded
 /// attachment behind; a failed thumbnail write removes the original.
+type alias WriteAttachmentFileData = {
+  path : String
+  mime : String
+  data_url : String
+  thumbnail : String
+  thumbnail_base : String
+}
+
 write_attachment_file :
-  String ->
-  String ->
-  String ->
-  String ->
-  String ->{FileSystem.FileSystem, Async, Path.Path}
+  WriteAttachmentFileData ->{FileSystem.FileSystem, Async, Path.Path}
   Result String AttachmentFileResult
-let write_attachment_file path mime data_url thumbnail thumbnail_base =
+let write_attachment_file data =
+  let path = data.path
+  let mime = data.mime
+  let data_url = data.data_url
+  let thumbnail = data.thumbnail
+  let thumbnail_base = data.thumbnail_base
   let trimmed_path = String.trim path
   let declared = String.to_lower (String.trim mime)
   let thumb_base = String.trim thumbnail_base

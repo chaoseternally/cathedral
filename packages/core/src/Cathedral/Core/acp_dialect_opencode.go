@@ -585,7 +585,13 @@ func idleOutcomeNumber(v any) (int64, bool) {
 	}
 }
 
-func ffiCompactOnce(_ *flickrt.Fiber, daemonVal, sessionVal, providerVal, modelVal, autoVal, customVal flickrt.Value) flickrt.Value {
+func ffiCompactOnce(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	sessionVal := rec.Get("session_id")
+	providerVal := rec.Get("provider")
+	modelVal := rec.Get("model")
+	autoVal := rec.Get("auto")
+	customVal := rec.Get("custom_instructions")
 	d := takeDaemon(daemonVal)
 	sessionID := flickrt.AsString(sessionVal)
 	sess, err := d.store.getSession(sessionID)

@@ -156,7 +156,12 @@ let watch_of text =
 handle_ws_text : Ffi.Daemon -> WebSocket.WebSocket -> String ->{} Unit
 let handle_ws_text daemon ws text =
   match watch_of text with
-  | Some req -> Ffi.watch_workspace daemon ws req.project_id req.dirs req.files
+  | Some req ->
+    Ffi.watch_workspace daemon ws {
+      project_id = req.project_id
+      dirs = req.dirs
+      files = req.files
+    }
   | None -> ()
 
 /// Serves one UI socket: register it, announce it, then read until the peer

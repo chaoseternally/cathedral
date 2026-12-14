@@ -101,7 +101,7 @@ func TestCancelTurnUnblocksPendingApproval(t *testing.T) {
 
 	done := make(chan flickrt.Value, 1)
 	go func() {
-		done <- ffiRequestApproval(nil, handle, "ses_1", "shell", "shell", "rm -rf /")
+		done <- ffiRequestApproval(nil, handle, flatRecord([]string{"session_id", "tool", "effect", "detail"}, []flickrt.Value{"ses_1", "shell", "shell", "rm -rf /"}))
 	}()
 
 	// Wait until the request is actually pending.
@@ -170,7 +170,7 @@ func TestCancelTurnKillsRunningShell(t *testing.T) {
 	args := []flickrt.Value{"command", cmdStr, "timeout", "0", "no_bwrap", "1"}
 	done := make(chan flickrt.Value, 1)
 	go func() {
-		done <- ffiExecuteTool(nil, handle, "ses_1", "call_sleep", "shell", args, "shell", cmdStr)
+		done <- ffiExecuteTool(nil, handle, flatRecord([]string{"session_id", "call_id", "tool", "args", "effect", "detail"}, []flickrt.Value{"ses_1", "call_sleep", "shell", args, "shell", cmdStr}))
 	}()
 
 	// Wait until the background sleep is running and has recorded its pid.

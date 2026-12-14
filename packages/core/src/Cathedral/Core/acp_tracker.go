@@ -1622,7 +1622,13 @@ func (t *acpToolTracker) pollIdleOutcomes() bool {
 
 // ffiPluginBroadcastToolStarted announces a plugin tool invocation before the
 // call runs, so the UI shows the same running state as a built-in tool.
-func ffiPluginBroadcastToolStarted(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, toolVal, detailVal, argumentsVal flickrt.Value) flickrt.Value {
+func ffiPluginBroadcastToolStarted(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	sessionVal := rec.Get("session_id")
+	callVal := rec.Get("call_id")
+	toolVal := rec.Get("tool")
+	detailVal := rec.Get("detail")
+	argumentsVal := rec.Get("arguments")
 	d := takeDaemon(daemonVal)
 	d.hub.broadcast(map[string]any{
 		"type":       "tool_started",

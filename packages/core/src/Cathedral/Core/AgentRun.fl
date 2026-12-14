@@ -3,6 +3,7 @@
 /// live in Ffi; everything that decides what happens next lives here.
 module Cathedral.Core.AgentRun exposing (
   Acc,
+  RunOneData,
   CallsState,
   RunInput,
   TurnOutcome(..),
@@ -271,12 +272,12 @@ let execute_hooked run =
     output = result.output
   }
   let hook =
-    HookRuntime.run_event
-      run.input.daemon
-      "tool_result"
-      run.tool
-      run.input.session_id
-      (Http.encode_json Hooks.ToolResultPayload.schema payload)
+    HookRuntime.run_event run.input.daemon {
+      event = "tool_result"
+      tool = run.tool
+      session_id = run.input.session_id
+      payload = (Http.encode_json Hooks.ToolResultPayload.schema payload)
+    }
   let output =
     if result.ok then
       Hooks.tool_output true result.output "" hook
@@ -286,13 +287,13 @@ let execute_hooked run =
   | Contract.Block ->
     let reason = Option.with_default "blocked by hook" hook.decision.reason
     let _ =
-      Ffi.broadcast_tool_error
-        run.input.daemon
-        run.input.session_id
-        run.call_id
-        run.tool
-        run.detail
-        reason
+      Ffi.broadcast_tool_error run.input.daemon {
+        session_id = run.input.session_id
+        call_id = run.call_id
+        tool = run.tool
+        detail = run.detail
+        output = reason
+      }
     tool_record run Contract.ToolError reason result.duration_ms
   | _ ->
     tool_record
@@ -313,13 +314,13 @@ let deny_hooked run output =
       status = Contract.ToolStatus.value Contract.ToolDenied
     }
   let _ =
-    Ffi.broadcast_tool_error
-      run.input.daemon
-      run.input.session_id
-      run.call_id
-      run.tool
-      run.detail
-      output
+    Ffi.broadcast_tool_error run.input.daemon {
+      session_id = run.input.session_id
+      call_id = run.call_id
+      tool = run.tool
+      detail = run.detail
+      output = output
+    }
   tool_record run Contract.ToolError output 0
 
 approve_hooked :
@@ -377,14 +378,22 @@ let baseline_decision profile builtin plugin =
   | (None, Some effect) -> decide effect
   | (None, None) -> Policy.Allowed
 
+type alias RunOneData = {
+  call_id : String
+  tool : String
+  arguments : String
+  args : List (String, String)
+}
+
 run_one :
   RunInput ->
-  String ->
-  String ->
-  String ->
-  List (String, String) ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
+  RunOneData ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
   Ffi.ToolCallData
-let run_one input call_id tool arguments args =
+let run_one input data =
+  let call_id = data.call_id
+  let tool = data.tool
+  let arguments = data.arguments
+  let args = data.args
   let arguments_json = if String.trim arguments == "" then "{}" else arguments
   let project_id = PluginRuntime.session_project input.daemon input.session_id
   let plugin_def =
@@ -402,7 +411,14 @@ let run_one input call_id tool arguments args =
   | None ->
     let detail = Policy.tool_detail tool args
     let output = "unknown tool: \{tool}"
-    let _ = Ffi.broadcast_tool_error input.daemon input.session_id call_id tool detail output
+    let _ =
+      Ffi.broadcast_tool_error input.daemon {
+        session_id = input.session_id
+        call_id = call_id
+        tool = tool
+        detail = detail
+        output = output
+      }
     ({
       call_id = call_id
       tool = tool
@@ -439,12 +455,12 @@ let run_known run =
     args = JsonObject.json_value run.arguments_json
   }
   let call_hook =
-    HookRuntime.run_event
-      run.input.daemon
-      "tool_call"
-      run.tool
-      run.input.session_id
-      (Http.encode_json Hooks.ToolCallPayload.schema call_payload)
+    HookRuntime.run_event run.input.daemon {
+      event = "tool_call"
+      tool = run.tool
+      session_id = run.input.session_id
+      payload = (Http.encode_json Hooks.ToolCallPayload.schema call_payload)
+    }
   let raw_args = Hooks.payload_raw "args" call_hook.payload
   let args_patched = Hooks.patched_key "args" call_hook
   let hooked_args = Http.parse_tool_args raw_args
@@ -478,13 +494,13 @@ let run_known run =
   | Contract.Block ->
     let reason = Option.with_default "blocked by hook" call_hook.decision.reason
     let _ =
-      Ffi.broadcast_tool_error
-        run.input.daemon
-        run.input.session_id
-        run.call_id
-        run.tool
-        detail
-        reason
+      Ffi.broadcast_tool_error run.input.daemon {
+        session_id = run.input.session_id
+        call_id = run.call_id
+        tool = run.tool
+        detail = detail
+        output = reason
+      }
     tool_record hooked Contract.ToolError reason 0
   | _ -> dispatch_tool hooked
 
@@ -505,13 +521,13 @@ let run_call input call =
     | Err message ->
       let output = "invalid tool arguments JSON: \{message}"
       let _ =
-        Ffi.broadcast_tool_error
-          input.daemon
-          input.session_id
-          call.id
-          call.name
-          call.arguments
-          output
+        Ffi.broadcast_tool_error input.daemon {
+          session_id = input.session_id
+          call_id = call.id
+          tool = call.name
+          detail = call.arguments
+          output = output
+        }
       Some
         ({
           call_id = call.id
@@ -523,7 +539,14 @@ let run_call input call =
           duration_ms = 0
           child = None
         })
-    | Ok flat -> Some (run_one input call.id call.name call.arguments (Http.pairs flat))
+    | Ok flat ->
+      Some
+        (run_one input {
+          call_id = call.id
+          tool = call.name
+          arguments = call.arguments
+          args = Http.pairs flat
+        })
 
 /// Calls run one by one against `acc` (the totals before this batch): after
 /// each finished call the draft is checkpointed with that call included, so
@@ -598,12 +621,12 @@ let context_pass input state =
     messages = state.transcript
   }
   let hook =
-    HookRuntime.run_event
-      input.daemon
-      "context"
-      ""
-      input.session_id
-      (Http.encode_json ContextPayload.schema payload)
+    HookRuntime.run_event input.daemon {
+      event = "context"
+      tool = ""
+      session_id = input.session_id
+      payload = (Http.encode_json ContextPayload.schema payload)
+    }
   // The context hook may rewrite the mutable layers, but it can never
   // strip or move the immutable Cathedral base prompt: it is restored
   // as the leading layer after the hook runs.
@@ -685,17 +708,17 @@ let loop_step input tools step_index state =
   | Some reason -> AgentLoop.Done (Failed state.acc reason)
   | None ->
     let step =
-      Ffi.llm_step_with_tools
-        input.daemon
-        input.session_id
-        input.assistant_id
-        input.provider
-        input.model
-        input.thinking
-        pass.system_prompt
-        with_tools
-        tools
-        pass.transcript
+      Ffi.llm_step_with_tools input.daemon {
+        session_id = input.session_id
+        message_id = input.assistant_id
+        provider = input.provider
+        model = input.model
+        thinking = input.thinking
+        system_prompt = pass.system_prompt
+        use_tools = with_tools
+        tools = tools
+        history = pass.transcript
+      }
     let next = accumulate state.acc step
     let _ = checkpoint_acc input next
     if step.cancelled || step.message != "" || List.is_empty step.tool_calls || not with_tools then

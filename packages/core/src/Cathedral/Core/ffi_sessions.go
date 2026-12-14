@@ -395,7 +395,12 @@ func ffiResolveApproval(_ *flickrt.Fiber, daemonVal, idVal, allowVal flickrt.Val
 
 // ffiRequestApproval blocks this request (not the transport) until the user
 // answers or five minutes pass.
-func ffiRequestApproval(_ *flickrt.Fiber, daemonVal, sessionVal, toolVal, effectVal, detailVal flickrt.Value) flickrt.Value {
+func ffiRequestApproval(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	sessionVal := rec.Get("session_id")
+	toolVal := rec.Get("tool")
+	effectVal := rec.Get("effect")
+	detailVal := rec.Get("detail")
 	d := takeDaemon(daemonVal)
 	sessionID := flickrt.AsString(sessionVal)
 	ap := &pendingApproval{
@@ -426,7 +431,14 @@ func argsFromFlat(value flickrt.Value) map[string]string {
 
 // ffiExecuteTool is the execution primitive: policy was already decided in
 // Flick, so this only runs the tool, logs it and emits WS events.
-func ffiExecuteTool(_ *flickrt.Fiber, daemonVal, sessionVal, callVal, nameVal, argsVal, effectVal, detailVal flickrt.Value) flickrt.Value {
+func ffiExecuteTool(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+	rec := flickrt.AsRecord(dataVal)
+	sessionVal := rec.Get("session_id")
+	callVal := rec.Get("call_id")
+	nameVal := rec.Get("tool")
+	argsVal := rec.Get("args")
+	effectVal := rec.Get("effect")
+	detailVal := rec.Get("detail")
 	d := takeDaemon(daemonVal)
 	sessionID := flickrt.AsString(sessionVal)
 	callID := flickrt.AsString(callVal)

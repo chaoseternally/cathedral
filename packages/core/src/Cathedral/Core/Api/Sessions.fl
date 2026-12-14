@@ -105,14 +105,20 @@ let project_key_for source =
   | Ok (Some id) -> id
   | _ -> ProjectStore.base_name source
 
+type alias BlankSessionData = {
+  workspace : String
+  title : String
+  provider : String
+  model : String
+}
+
 blank_session :
-  Ffi.Daemon ->
-  String ->
-  String ->
-  String ->
-  String ->{Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox}
-  Ffi.SessionData
-let blank_session daemon workspace title provider model =
+  Ffi.Daemon -> BlankSessionData ->{Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox} Ffi.SessionData
+let blank_session daemon data =
+  let workspace = data.workspace
+  let title = data.title
+  let provider = data.provider
+  let model = data.model
   ({
     id = Ffi.new_id "ses"
     workspace = if workspace == "" then Ffi.workspace_name daemon else workspace
@@ -211,7 +217,13 @@ let create_from_body daemon body =
       SettingsStore.get_option "default_model",
     ]
   let (provider, model) = if model == "" then ("", "") else (provider, model)
-  let session = blank_session daemon workspace title provider model
+  let session =
+    blank_session daemon {
+      workspace = workspace
+      title = title
+      provider = provider
+      model = model
+    }
   let response =
     if Option.with_default false body.use_worktree then
       create_worktree_session daemon body session
