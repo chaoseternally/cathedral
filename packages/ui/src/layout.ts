@@ -20,6 +20,8 @@ export interface TabItem {
   line?: number;
   scope?: string;
   terminalId?: string;
+  /** Plugin-tab payload, handed to the tab component as part of the tab. */
+  props?: Record<string, unknown>;
 }
 
 /** Builds the code tab for `path`, optionally aimed at a 1-based line. */

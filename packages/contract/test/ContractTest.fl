@@ -20,6 +20,15 @@ let decode_of schema raw =
     | Ok value -> Ok value
     | Err _ -> Err "does not match"
 
+decode_codec_of : PureCodec Json a -> String -> Result String a
+let decode_codec_of codec raw =
+  match Json.parse raw with
+  | Err _ -> Err "invalid json"
+  | Ok input ->
+    match Codec.decode_result codec input with
+    | Ok value -> Ok value
+    | Err _ -> Err "does not match"
+
 suite "Cathedral.Contract" {
   test "validates a complete role" {
     let role : Contract.Role = {
@@ -109,6 +118,55 @@ suite "Cathedral.Contract" {
     expect (json_of Contract.PolicyProfile.schema Contract.default_policy)
       |> to.equal
         "{\"fs_read\":\"allow\",\"fs_write\":\"ask\",\"mcp\":\"ask\",\"net\":\"deny\",\"shell\":\"ask\",\"subagent\":\"allow\",\"use_bwrap\":true}"
+  }
+
+  test "plugin setting fields keep their wire kinds and defaults" {
+    let field : Contract.PluginSettingField = {
+      key = "api_url"
+      label = "API URL"
+      setting_type = Contract.SettingString
+      description = "Base URL"
+      default_json = "\"https://example.test\""
+      options = []
+      required = true
+    }
+    expect (Contract.setting_default_text field) |> to.equal "https://example.test"
+    expect (Contract.is_secret_setting field) |> to.equal false
+    expect (Contract.plugin_setting_kind_of " SELECT ") |> to.equal (Some Contract.SettingSelect)
+    expect (Contract.plugin_setting_kind_of "bogus") |> to.equal None
+    expect (Contract.plugin_setting_kind_name Contract.SettingSecret) |> to.equal "secret"
+    expect (json_of Contract.PluginSettingKind.schema Contract.SettingBoolean)
+    |> to.equal "\"boolean\""
+    let decoded =
+      decode_of
+        Contract.PluginSettingField.schema
+        "{\"key\":\"retries\",\"label\":\"Retries\",\"setting_type\":\"number\",\"description\":\"\",\"default_json\":\"3\",\"options\":[],\"required\":false}"
+    expect decoded
+    |> to.equal
+      (Ok {
+        key = "retries"
+        label = "Retries"
+        setting_type = Contract.SettingNumber
+        description = ""
+        default_json = "3"
+        options = []
+        required = false
+      })
+    let secret = { ...field; setting_type = Contract.SettingSecret }
+    expect (Contract.is_secret_setting secret) |> to.equal true
+  }
+
+  test "plugin info without settings decodes with an empty settings list" {
+    let raw =
+      "{\"id\":\"demo\",\"name\":\"Demo\",\"version\":\"1\",\"description\":\"\",\"api_version\":1,\"source\":\"global\",\"enabled\":true,\"default_enabled\":false,\"requires\":[],\"dependents\":[],\"capabilities\":[],\"entry_url\":null,\"style_urls\":[],\"theme_urls\":[],\"shell_override\":false,\"prompts_dir\":null,\"error_text\":null,\"has_core\":false,\"core_status\":\"none\",\"core_ports\":[]}"
+    expect (decode_codec_of Contract.plugin_info_json raw |> Result.map .settings)
+    |> to.equal (Ok [])
+    let with_settings =
+      "{\"id\":\"demo\",\"name\":\"Demo\",\"version\":\"1\",\"description\":\"\",\"api_version\":1,\"source\":\"global\",\"enabled\":true,\"default_enabled\":false,\"requires\":[],\"dependents\":[],\"capabilities\":[],\"entry_url\":null,\"style_urls\":[],\"theme_urls\":[],\"shell_override\":false,\"prompts_dir\":null,\"error_text\":null,\"has_core\":false,\"core_status\":\"none\",\"core_ports\":[],\"settings\":[{\"key\":\"retries\",\"label\":\"Retries\",\"setting_type\":\"number\",\"description\":\"\",\"default_json\":\"3\",\"options\":[],\"required\":false}]}"
+    expect
+      (decode_codec_of Contract.plugin_info_json with_settings
+        |> Result.map (List.map .key _.settings))
+    |> to.equal (Ok ["retries"])
   }
 
   test "a role override decodes to typed effect and level" {

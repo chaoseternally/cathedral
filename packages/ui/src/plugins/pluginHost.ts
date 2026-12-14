@@ -19,6 +19,7 @@ import {
   type ShallowRef,
 } from 'vue';
 import type { WorkspaceContext } from '../context';
+import type { LayoutNode, LeafNode } from '../layout';
 import type { WsEvent } from '../types';
 import type {
   ActivityItemContribution,
@@ -347,6 +348,55 @@ export function createPluginHost(
     });
   }
 
+  function activeSessionId(): string {
+    const fromLayout = workspace.defaultChatSessionId?.value ?? '';
+    if (fromLayout) return fromLayout;
+    return workspace.sessions?.value?.[0]?.id ?? '';
+  }
+
+  function resolveSessionId(sessionId?: string): string {
+    return sessionId && sessionId.trim() ? sessionId : activeSessionId();
+  }
+
+  function workspaceSessions() {
+    return workspace.sessions?.value ?? [];
+  }
+
+  function collectLeaves(node: LayoutNode): LeafNode[] {
+    if (node.type === 'leaf') return [node];
+    return [...collectLeaves(node.a), ...collectLeaves(node.b)];
+  }
+
+  async function renameCreatedSession(sessionId: string, title: string): Promise<void> {
+    try {
+      // Best-effort rename through the sessions API (the workspace rename
+      // flow is tied to its inline rename draft state, not callable here).
+      const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title }),
+      });
+      if (!res.ok) throw new Error(`rename failed: ${res.status}`);
+      const updated = (await res.json()) as Parameters<
+        NonNullable<WorkspaceContext['patchSession']>
+      >[1];
+      if (typeof workspace.patchSession === 'function') workspace.patchSession(sessionId, updated);
+    } catch {
+      // The chat already exists under a generated title; keep it usable
+      // locally instead of failing the create over a rename error.
+      const created = workspaceSessions().find((session) => session.id === sessionId);
+      if (created && typeof workspace.patchSession === 'function') {
+        workspace.patchSession(sessionId, { ...created, title });
+      }
+    }
+  }
+
+  function tabIdFor(kind: string, id?: string): string {
+    if (!id) return `${kind}:main`;
+    if (id === kind || id.startsWith(`${kind}:`)) return id;
+    return `${kind}:${id}`;
+  }
+
   const apiFor = (pluginId: string, projectId = ''): CathedralUiApi => ({
     pluginId,
     projectId,
@@ -358,6 +408,114 @@ export function createPluginHost(
         ? backend(pluginId, projectId, path, init)
         : Promise.reject(new Error('plugin backend transport is not configured')),
     onEvent: (event, handler) => onPluginEvent(pluginId, projectId, event, handler),
+    composer: {
+      getDraft: (sessionId) => {
+        const id = resolveSessionId(sessionId);
+        return id ? (workspace.drafts?.value?.[id] ?? '') : '';
+      },
+      setDraft: (text, sessionId) => {
+        const id = resolveSessionId(sessionId);
+        if (!id || typeof workspace.updateDraft !== 'function') return;
+        workspace.updateDraft(id, text);
+      },
+      send: async (text, sessionId) => {
+        const id = resolveSessionId(sessionId);
+        if (!id) throw new Error('composer.send: no active session');
+        const content = text ?? (workspace.drafts?.value?.[id] ?? '');
+        if (typeof workspace.sendChatMessage === 'function') {
+          const sent = await workspace.sendChatMessage(id, content);
+          if (!sent) throw new Error('composer.send: message was not sent');
+          return;
+        }
+        if (typeof workspace.sendMessage === 'function') {
+          const sent = await workspace.sendMessage(id, content);
+          if (!sent) throw new Error('composer.send: message was not sent');
+          return;
+        }
+        throw new Error('composer.send is not available in this workspace');
+      },
+    },
+    sessions: {
+      list: () =>
+        workspaceSessions().map((session) => ({
+          id: session.id,
+          title: session.title,
+          ...(session.provider ? { provider: session.provider } : {}),
+          ...(session.model ? { model: session.model } : {}),
+        })),
+      activeId: () => activeSessionId(),
+      open: (sessionId) => {
+        const session = workspaceSessions().find((item) => item.id === sessionId);
+        if (!session) throw new Error(`sessions.open: unknown session ${sessionId}`);
+        if (typeof workspace.openChatTab !== 'function') {
+          throw new Error('sessions.open is not available in this workspace');
+        }
+        try {
+          void Promise.resolve(workspace.openChatTab(session)).catch(() => {});
+        } catch {
+          // openChatTab failures surface through the workspace notices.
+        }
+      },
+      create: async (opts) => {
+        if (typeof workspace.createNewChat !== 'function') {
+          throw new Error('sessions.create is not available in this workspace');
+        }
+        const before = new Set(workspaceSessions().map((session) => session.id));
+        await workspace.createNewChat();
+        const created = workspaceSessions().find((session) => !before.has(session.id));
+        const id = created?.id ?? activeSessionId();
+        if (!id) throw new Error('sessions.create: no session was created');
+        if (opts?.title && created && created.title !== opts.title) {
+          await renameCreatedSession(id, opts.title);
+        }
+        return id;
+      },
+    },
+    tabs: {
+      open: (kind, opts) => {
+        if (!kind || !kind.trim()) throw new Error('tabs.open: kind is required');
+        if (typeof workspace.openTab !== 'function') {
+          throw new Error('tabs.open is not available in this workspace');
+        }
+        const tabId = tabIdFor(kind, opts?.id);
+        const title = opts?.title && opts.title.trim() ? opts.title : kind;
+        const props = opts?.props ? { ...opts.props } : undefined;
+        // `openTab` retargets an existing tab but only refreshes the builtin
+        // fields; plugin title/props must be updated in place first.
+        if (workspace.layoutRoot?.value) {
+          for (const leaf of collectLeaves(workspace.layoutRoot.value)) {
+            const existing = leaf.tabs.find((tab) => tab.id === tabId);
+            if (existing) {
+              existing.kind = kind;
+              existing.title = title;
+              if (props) existing.props = props;
+            }
+          }
+        }
+        workspace.openTab({ id: tabId, kind, title, ...(props ? { props } : {}) });
+      },
+      close: (tabId) => {
+        if (!tabId || !workspace.layoutRoot?.value || typeof workspace.closeTab !== 'function') return;
+        for (const leaf of collectLeaves(workspace.layoutRoot.value)) {
+          const tab = leaf.tabs.find((item) => item.id === tabId || item.id.endsWith(`:${tabId}`));
+          if (tab) {
+            try {
+              void Promise.resolve(workspace.closeTab(leaf.id, tab.id)).catch(() => {});
+            } catch {
+              // closeTab failures surface through the workspace notices.
+            }
+            return;
+          }
+        }
+      },
+    },
+    notify: (opts) => {
+      const title = opts?.title ?? '';
+      const body = opts?.body ?? '';
+      if (!title && !body) return;
+      const text = body ? `${title}: ${body}` : title;
+      if (typeof workspace.showNotice === 'function') workspace.showNotice(text);
+    },
     registerActivityItem: (item) =>
       addSlot(activityItems, pluginId, { ...item, icon: item.icon ? markRaw(item.icon) : undefined }, item.order),
     registerSidebarPanel: (panel) =>

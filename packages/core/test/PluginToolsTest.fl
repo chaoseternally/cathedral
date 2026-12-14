@@ -48,6 +48,7 @@ let record id capabilities = {
     has_core = true
     core_status = "stopped"
     core_ports = []
+    settings = []
   }
   root = id
   core = None

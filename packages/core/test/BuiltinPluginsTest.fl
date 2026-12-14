@@ -491,6 +491,7 @@ suite "Cathedral.Core.BuiltinPlugins" {
         core_ports = [
           { port = "tools"; mode = "override"; priority = 5; tool_name = Some "read" },
         ]
+        settings = []
       }
       root = "my-reader"
       core =
@@ -540,6 +541,7 @@ suite "Cathedral.Core.BuiltinPlugins" {
         core_ports = [
           { port = "tools"; mode = "override"; priority = 5; tool_name = Some "use_skill" },
         ]
+        settings = []
       }
       root = "my-skills"
       core =

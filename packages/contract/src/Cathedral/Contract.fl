@@ -3,6 +3,10 @@
 /// is defined once here.
 module Cathedral.Contract exposing (..)
 
+import Codec
+import Json
+import Schema
+
 /// Supported v0.1 LLM / Agent provider kinds.
 untagged type ProviderKind =
   | OpenCodeGo = "opencode-go"
@@ -740,6 +744,86 @@ type alias PluginToolDef = {
   parameters_json : String
 } deriving Schema
 
+/// The input kind of one declarative plugin setting (`contributes.settings`).
+untagged type PluginSettingKind =
+  | SettingString = "string"
+  | SettingSecret = "secret"
+  | SettingNumber = "number"
+  | SettingBoolean = "boolean"
+  | SettingSelect = "select"
+  deriving Eq, Ord, Show, Schema
+
+/// Parses a wire setting kind; unknown kinds are `None` so manifest
+/// validation can reject them instead of guessing an input type.
+plugin_setting_kind_of : String -> Option PluginSettingKind
+let plugin_setting_kind_of raw =
+  match PluginSettingKind.parse (String.to_lower (String.trim raw)) with
+  | Ok parsed -> Some parsed
+  | Err _ -> None
+
+/// The wire spelling of a setting kind.
+plugin_setting_kind_name : PluginSettingKind -> String
+let plugin_setting_kind_name setting_kind =
+  match setting_kind with
+  | SettingString -> "string"
+  | SettingSecret -> "secret"
+  | SettingNumber -> "number"
+  | SettingBoolean -> "boolean"
+  | SettingSelect -> "select"
+
+/// One declarative plugin setting from `contributes.settings` in
+/// `plugin.json`. `default_json` is the raw JSON text of the default
+/// (`""`/`"null"` when there is none), so numbers and booleans keep their
+/// type without a separate value field; `options` is non-empty only for
+/// `select` fields. The bare word `type` is a reserved Flick word, so the
+/// field rides the wire as `setting_type` (the manifest parser also accepts
+/// the shorter `type` spelling).
+type alias PluginSettingField = {
+  key : String
+  label : String
+  setting_type : PluginSettingKind
+  description : String
+  default_json : String
+  options : List String
+  required : Bool
+} deriving Schema
+
+/// True when a setting field is a secret: its value is sealed at rest and
+/// masked on read.
+is_secret_setting : PluginSettingField -> Bool
+let is_secret_setting field = field.setting_type == SettingSecret
+
+/// The plain-text form of a field's default: JSON strings are unquoted,
+/// numbers/booleans keep their raw spelling, and no default is `""`.
+setting_default_text : PluginSettingField -> String
+let setting_default_text field =
+  let raw = String.trim field.default_json
+  if raw == "" || raw == "null" then
+    ""
+  else
+    match Json.parse raw with
+    | Err _ -> raw
+    | Ok input ->
+      match Codec.decode_result (Codec.json Schema.string) input with
+      | Ok text -> text
+      | Err _ -> raw
+
+/// One stored setting value as served by the settings endpoints. Secret
+/// values are never returned: `value` is `""` and `has_value` reports only
+/// whether a secret is stored.
+type alias PluginSettingValue = {
+  key : String
+  value : String
+  has_value : Bool
+  is_secret : Bool
+} deriving Schema
+
+/// Response of `GET|PUT /api/plugins/:id/settings`.
+type alias PluginSettingsResponse = {
+  plugin_id : String
+  values : List PluginSettingValue
+} deriving Schema
+
 /// One discovered plugin, shaped for the Settings list and the UI loader.
 /// `source` is `builtin`, `project` or `global`; assets are only served for
 /// records that exist on disk. `default_enabled` is true only for built-ins
@@ -770,7 +854,39 @@ type alias PluginInfo = {
   has_core : Bool
   core_status : String
   core_ports : List PluginPortBinding
+  /// Declarative settings from `contributes.settings`; `[]` for plugins
+  /// that declare none, so older records and fixtures stay valid.
+  settings : List PluginSettingField
 } deriving Schema
+
+/// The `PluginInfo` codec: `settings` defaults to `[]` when absent, so
+/// records serialized before declarative settings existed still decode.
+plugin_info_json : PureCodec Json PluginInfo
+let plugin_info_json = codec PluginInfo.schema {
+  id = field "id" String.json
+  name = field "name" String.json
+  version = field "version" String.json
+  description = field "description" String.json
+  api_version = field "api_version" Int.json
+  source = field "source" String.json
+  enabled = field "enabled" Codec.bool
+  default_enabled = field "default_enabled" Codec.bool
+  requires = field "requires" (Codec.list String.json)
+  dependents = field "dependents" (Codec.list String.json)
+  capabilities = field "capabilities" (Codec.list String.json)
+  entry_url = field "entry_url" (option_as_null String.json)
+  style_urls = field "style_urls" (Codec.list String.json)
+  theme_urls = field "theme_urls" (Codec.list String.json)
+  shell_override = field "shell_override" Codec.bool
+  prompts_dir = field "prompts_dir" (option_as_null String.json)
+  error_text = field "error_text" (option_as_null String.json)
+  has_core = field "has_core" Codec.bool
+  core_status = field "core_status" String.json
+  core_ports = field "core_ports" (Codec.list (Codec.json PluginPortBinding.schema))
+  settings = on_missing
+    (fun () -> [])
+    (field "settings" (Codec.list (Codec.json PluginSettingField.schema)))
+}
 
 /// One Markdown prompt template (`/name` command). `source` is `project`,
 /// `global` or `plugin:<id>`; first name wins in that order.

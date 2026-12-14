@@ -610,6 +610,10 @@ export type {
   PluginManifestUi,
   PluginPortBinding,
   PluginPortConflict,
+  PluginSettingField,
+  PluginSettingKind,
+  PluginSettingValue,
+  PluginSettingsResponse,
   PromptTemplate,
 } from '../.flick/contract/Cathedral/Contract.js';
 import type { PluginContextBlock, PluginInfo as ContractPluginInfo } from '../.flick/contract/Cathedral/Contract.js';
