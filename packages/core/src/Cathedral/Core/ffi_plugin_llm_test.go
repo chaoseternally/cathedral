@@ -202,6 +202,7 @@ func pluginLLMNativeProc(t *testing.T, srvURL string) *pluginProcess {
 		ThinkingModes: []string{"low", "high"}, DefaultThinking: "low",
 	}}
 	proc.daemon.modelsFetched = time.Now()
+	proc.daemon.modelsLoaded = true
 	return proc
 }
 

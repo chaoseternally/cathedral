@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -154,6 +155,9 @@ type agyACPSession struct {
 	prompted        bool
 	supportsImages  *bool
 	lastUsageSize   int
+	// lastActive is the Unix-nano time of the last turn start/end, read by the
+	// idle reaper. It is atomic so the reaper never waits on s.mu.
+	lastActive atomic.Int64
 	// availableCommands mirrors the agent's latest
 	// available_commands_update (or session/new|load setup), for the UI's
 	// slash-command palette. lastSentCommands dedupes broadcasts.
@@ -330,6 +334,25 @@ func (s *agyACPSession) isAlive() bool {
 	default:
 		return !s.closed
 	}
+}
+
+// touch records activity for the idle reaper (turn start, turn end, reuse).
+func (s *agyACPSession) touch() {
+	if s == nil {
+		return
+	}
+	s.lastActive.Store(time.Now().UnixNano())
+}
+
+// lastActiveAt is the zero time until the session has been touched once.
+func (s *agyACPSession) lastActiveAt() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	if n := s.lastActive.Load(); n > 0 {
+		return time.Unix(0, n)
+	}
+	return time.Time{}
 }
 
 func (s *agyACPSession) allocID() int {

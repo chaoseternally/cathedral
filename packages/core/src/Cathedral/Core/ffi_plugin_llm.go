@@ -150,7 +150,7 @@ func (d *cathedralDaemon) resolvePluginLLMModel(ctx context.Context, reqProvider
 }
 
 // catalogProviderForModel finds the provider owning a model id in the fake
-// catalog or the fresh cached catalog.
+// catalog or the catalog currently held in memory.
 func (d *cathedralDaemon) catalogProviderForModel(ctx context.Context, model string) string {
 	for _, m := range fakeModels() {
 		if m.ID == model {
@@ -160,7 +160,7 @@ func (d *cathedralDaemon) catalogProviderForModel(ctx context.Context, model str
 	d.ensureModelCatalog(ctx)
 	d.modelsMu.Lock()
 	defer d.modelsMu.Unlock()
-	if !d.modelCatalogFreshLocked() {
+	if !d.modelsLoaded {
 		return ""
 	}
 	for _, m := range d.cachedModels {
@@ -180,7 +180,7 @@ func (d *cathedralDaemon) catalogFirstModelForProvider(ctx context.Context, prov
 	d.ensureModelCatalog(ctx)
 	d.modelsMu.Lock()
 	defer d.modelsMu.Unlock()
-	if !d.modelCatalogFreshLocked() {
+	if !d.modelsLoaded {
 		return ""
 	}
 	for _, m := range d.cachedModels {
@@ -197,9 +197,9 @@ func (d *cathedralDaemon) firstUsableCatalogModel(ctx context.Context) (string, 
 	d.ensureModelCatalog(ctx)
 	d.modelsMu.Lock()
 	models := append([]modelInfo(nil), d.cachedModels...)
-	fresh := d.modelCatalogFreshLocked()
+	loaded := d.modelsLoaded
 	d.modelsMu.Unlock()
-	if !fresh {
+	if !loaded {
 		return "", ""
 	}
 	for _, m := range models {

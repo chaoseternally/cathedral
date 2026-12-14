@@ -86,6 +86,9 @@ node tests/smoke/btw.mjs "$HOST"
 echo "Verifying ACP context switching, compaction and forks..."
 node tests/smoke/acp.mjs "$BIN"
 
+echo "Verifying ACP probes stay off the read path..."
+node tests/smoke/acp-probe.mjs "$BIN"
+
 echo "Verifying subagent delegation lifecycle..."
 node tests/smoke/subagents.mjs "$BIN"
 
@@ -600,6 +603,16 @@ mockServer.listen(0, "127.0.0.1", async () => {
             body: JSON.stringify({ allow: true }),
           });
         } else if (msg.type === "connected") {
+          // This scenario is about the OpenAI-compat loop: park every ACP
+          // provider on a nonexistent binary so a machine with real agents
+          // installed does not spend its time on unrelated probe handshakes.
+          for (const provider of ["agy-acp", "codex-acp", "opencode-acp"]) {
+            await fetch(host + "/api/providers/acp-launch", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ provider, command: "/nonexistent/cathedral-smoke", args_text: "", env_text: "" }),
+            });
+          }
           const sRes = await fetch(host + "/api/sessions", {
             method: "POST",
             headers: { "Content-Type": "application/json" },

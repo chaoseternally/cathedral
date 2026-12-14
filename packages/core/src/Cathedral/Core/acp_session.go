@@ -8,9 +8,12 @@ import (
 	"errors"
 	"flick.app/flickrt"
 	"io"
+	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -715,92 +718,6 @@ func startACPSessionWithMCP(ctx context.Context, provider, workspaceDir, savedAC
 	return s, nil
 }
 
-// selectACPModel applies a model through the agent's preferred RPC and drains
-// the trailing usage_update so the window is learned before the first prompt.
-func selectACPModel(ctx context.Context, s *agyACPSession, model string, onUpdate func(map[string]any)) error {
-	id := s.allocID()
-	var req map[string]any
-	if s.modelConfigID != "" {
-		req = map[string]any{
-			"jsonrpc": "2.0",
-			"id":      id,
-			"method":  "session/set_config_option",
-			"params": map[string]any{
-				"sessionId": s.acpSessionID,
-				"configId":  s.modelConfigID,
-				"value":     model,
-			},
-		}
-	} else {
-		req = map[string]any{
-			"jsonrpc": "2.0",
-			"id":      id,
-			"method":  "session/set_model",
-			"params": map[string]any{
-				"sessionId": s.acpSessionID,
-				"modelId":   model,
-			},
-		}
-	}
-	if err := s.writeRPC(req); err != nil {
-		return err
-	}
-	res, err := s.waitForResponse(ctx, id, onUpdate, nil)
-	if err != nil {
-		return err
-	}
-	if b, mErr := json.Marshal(res); mErr == nil {
-		var setup acpSessionSetup
-		if json.Unmarshal(b, &setup) == nil {
-			s.applySetup(setup)
-		}
-	}
-	s.currentModel = model
-	return nil
-}
-
-// warmACPSession starts an ACP process for an existing session and selects its
-// model in the background so the window can reach the UI before the first turn.
-func (d *cathedralDaemon) warmACPSession(sessionID string) {
-	if sessionID == "" {
-		return
-	}
-	sess, err := d.store.getSession(sessionID)
-	if err != nil || sess == nil || !isACPProvider(sess.Provider) || sess.Model == "" {
-		return
-	}
-	provider, model := sess.Provider, sess.Model
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		s, _, err := d.getOrCreateACPSession(ctx, provider, sessionID, false)
-		if err != nil {
-			return
-		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if !s.isAlive() {
-			return
-		}
-		active := func() string { return firstNonEmpty(model, s.currentModel) }
-		onUpdate := func(params map[string]any) {
-			size := d.acpUsageUpdate(sessionID, provider, active(), params, func(u providerUsage) {
-				_ = d.recordSessionUsage(sessionID, active(), u)
-			})
-			if size > s.lastUsageSize {
-				s.lastUsageSize = size
-			}
-		}
-		if model != s.currentModel {
-			_ = selectACPModel(ctx, s, model, onUpdate)
-		}
-		s.drainUpdates(250*time.Millisecond, onUpdate)
-		if s.lastUsageSize > 0 {
-			d.broadcastModelLimit(sessionID, provider, active(), s.lastUsageSize)
-		}
-	}()
-}
-
 func (d *cathedralDaemon) broadcastModelLimit(sessionID, provider, model string, limit int) {
 	if sessionID == "" || limit <= 0 {
 		return
@@ -952,6 +869,7 @@ func (d *cathedralDaemon) closeACPSession(sessionID string, clearPersisted bool)
 }
 
 func (d *cathedralDaemon) closeAllACPSessions() {
+	d.stopACPLifecycle()
 	d.acpMu.Lock()
 	all := make([]*agyACPSession, 0, len(d.acpSessions))
 	for id, s := range d.acpSessions {
@@ -1167,4 +1085,256 @@ func (d *cathedralDaemon) handleACPAgentRequest(ctx context.Context, s *agyACPSe
 func ffiCloseACP(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
 	takeDaemon(daemonVal).closeAllACPSessions()
 	return flickrt.Unit
+}
+
+// Idle lifecycle for ACP agent processes.
+//
+// A turn spawns `agy acp`/`opencode acp`/`codex-acp` and, until this reaper
+// existed, nothing ever stopped it: a chat opened once kept a 200 MB agent on
+// the machine for days. The reaper closes a session that has been idle for
+// acpIdleTimeout and leaves the persisted ACP session id in place, so the next
+// turn respawns the agent and resumes the very same provider-side session
+// (session/resume, then session/load, then session/new — the same fallback
+// chain a daemon restart uses).
+const (
+	// acpIdleDefaultTimeout is deliberately generous: respawning costs a
+	// handshake (and a full history replay when the agent cannot resume).
+	acpIdleDefaultTimeout = 15 * time.Minute
+	// acpIdleMinTimeout keeps a misconfigured env from turning the reaper into
+	// a spawn loop.
+	acpIdleMinTimeout = 60 * time.Second
+	// acpIdleReapTick only bounds how late an eviction happens, not its cause.
+	acpIdleReapTick = 30 * time.Second
+	// acpIdleCloseTimeout bounds the best-effort session/close before the kill.
+	acpIdleCloseTimeout = 3 * time.Second
+)
+
+// acpIdleTimeout reads CATHEDRAL_ACP_IDLE_TIMEOUT (Go duration, or bare
+// seconds); 0 disables eviction.
+func acpIdleTimeout() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("CATHEDRAL_ACP_IDLE_TIMEOUT"))
+	if raw == "" {
+		return acpIdleDefaultTimeout
+	}
+	if n, err := strconv.Atoi(raw); err == nil {
+		if n <= 0 {
+			return 0
+		}
+		return time.Duration(n) * time.Second
+	}
+	parsed, err := time.ParseDuration(raw)
+	if err != nil {
+		return acpIdleDefaultTimeout
+	}
+	if parsed <= 0 {
+		return 0
+	}
+	if parsed < acpIdleMinTimeout {
+		return acpIdleMinTimeout
+	}
+	return parsed
+}
+
+// acpLifecycle is the reaper goroutine and its stop signal.
+type acpLifecycle struct {
+	stop chan struct{}
+	done chan struct{}
+	once sync.Once
+}
+
+// startACPLifecycle launches the idle reaper once per daemon.
+func (d *cathedralDaemon) startACPLifecycle() {
+	if d == nil || acpIdleTimeout() == 0 {
+		return
+	}
+	d.acpLifecycleMu.Lock()
+	if d.acpLifecycle != nil {
+		d.acpLifecycleMu.Unlock()
+		return
+	}
+	lifecycle := &acpLifecycle{stop: make(chan struct{}), done: make(chan struct{})}
+	d.acpLifecycle = lifecycle
+	d.acpLifecycleMu.Unlock()
+	go d.runACPLifecycle(lifecycle)
+}
+
+func (d *cathedralDaemon) stopACPLifecycle() {
+	if d == nil {
+		return
+	}
+	d.acpLifecycleMu.Lock()
+	lifecycle := d.acpLifecycle
+	d.acpLifecycle = nil
+	d.acpLifecycleMu.Unlock()
+	if lifecycle == nil {
+		return
+	}
+	lifecycle.once.Do(func() { close(lifecycle.stop) })
+	select {
+	case <-lifecycle.done:
+	case <-time.After(2 * time.Second):
+	}
+}
+
+func (d *cathedralDaemon) runACPLifecycle(lifecycle *acpLifecycle) {
+	defer close(lifecycle.done)
+	ticker := time.NewTicker(acpIdleReapTick)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-lifecycle.stop:
+			return
+		case <-ticker.C:
+			d.reapIdleACPSessions(time.Now())
+		}
+	}
+}
+
+// reapIdleACPSessions closes every ACP session idle past the timeout. The
+// persisted session id is intentionally untouched: eviction is a process
+// decision, not a provider-state reset.
+func (d *cathedralDaemon) reapIdleACPSessions(now time.Time) {
+	timeout := acpIdleTimeout()
+	if timeout == 0 {
+		return
+	}
+	d.acpMu.Lock()
+	candidates := make(map[string]*agyACPSession, len(d.acpSessions))
+	for sessionID, s := range d.acpSessions {
+		if s == nil {
+			continue
+		}
+		last := s.lastActiveAt()
+		// A session that was never touched has no activity baseline; leave it
+		// alone rather than guess.
+		if last.IsZero() || now.Sub(last) < timeout {
+			continue
+		}
+		candidates[sessionID] = s
+	}
+	d.acpMu.Unlock()
+	if len(candidates) == 0 {
+		return
+	}
+	for sessionID, s := range candidates {
+		// Busy checks take other locks, so they run outside acpMu.
+		if d.acpSessionBusy(sessionID) {
+			continue
+		}
+		d.acpMu.Lock()
+		current, ok := d.acpSessions[sessionID]
+		if !ok || current != s {
+			d.acpMu.Unlock()
+			continue
+		}
+		delete(d.acpSessions, sessionID)
+		d.acpMu.Unlock()
+		d.retireIdleACPSession(sessionID, s)
+	}
+}
+
+// retireIdleACPSession asks the agent to drop the session (best effort, only
+// when it advertised session/close or session/delete) and then stops the
+// process. Callers have already removed it from d.acpSessions.
+func (d *cathedralDaemon) retireIdleACPSession(sessionID string, s *agyACPSession) {
+	if s == nil {
+		return
+	}
+	s.cleanupNativeSession(acpIdleCloseTimeout)
+	s.close()
+	if d.hub != nil {
+		d.hub.broadcast(map[string]any{
+			"type":       "acp_session_idle_closed",
+			"session_id": sessionID,
+			"provider":   s.provider,
+		})
+	}
+}
+
+// acpSessionBusy reports whether anything still needs the live process: a
+// running (or steered) turn, a side chat, a pending approval or elicitation,
+// or a subagent the agent is still serving. An idle-chat tab is not activity.
+func (d *cathedralDaemon) acpSessionBusy(sessionID string) bool {
+	if sessionID == "" {
+		return true
+	}
+	if d.hasActiveTurn(sessionID) {
+		return true
+	}
+	if d.hasActiveBtw(sessionID) {
+		return true
+	}
+	if d.hasPendingSteer(sessionID) {
+		return true
+	}
+	if d.hasPendingApproval(sessionID) || d.hasPendingElicitation(sessionID) {
+		return true
+	}
+	return d.hasRunningSubagents(sessionID)
+}
+
+func (d *cathedralDaemon) hasActiveTurn(sessionID string) bool {
+	d.turnsMu.Lock()
+	defer d.turnsMu.Unlock()
+	return d.activeTurns[sessionID] != nil
+}
+
+func (d *cathedralDaemon) hasPendingSteer(sessionID string) bool {
+	d.turnsMu.Lock()
+	defer d.turnsMu.Unlock()
+	return d.pendingSteers[sessionID] != nil
+}
+
+func (d *cathedralDaemon) hasActiveBtw(sessionID string) bool {
+	d.btwMu.Lock()
+	defer d.btwMu.Unlock()
+	return d.btwTurns[sessionID] != nil
+}
+
+func (d *cathedralDaemon) hasPendingApproval(sessionID string) bool {
+	d.approvalMu.Lock()
+	defer d.approvalMu.Unlock()
+	for _, ap := range d.approvals {
+		if ap != nil && ap.SessionID == sessionID {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *cathedralDaemon) hasPendingElicitation(sessionID string) bool {
+	d.elicitationMu.Lock()
+	defer d.elicitationMu.Unlock()
+	for _, req := range d.elicitations {
+		if req != nil && req.SessionID == sessionID {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *cathedralDaemon) hasRunningSubagents(sessionID string) bool {
+	d.subagentMu.Lock()
+	for _, queued := range d.subagentQueue {
+		if queued.task.SessionID == sessionID {
+			d.subagentMu.Unlock()
+			return true
+		}
+	}
+	d.subagentMu.Unlock()
+	if d.store == nil {
+		return false
+	}
+	tasks, err := d.store.listSubagentTasks(sessionID)
+	if err != nil {
+		// A store error must not turn into an eviction of a possibly busy session.
+		return true
+	}
+	for _, task := range tasks {
+		switch task.Status {
+		case "running", "queued", "pending":
+			return true
+		}
+	}
+	return false
 }

@@ -66,9 +66,30 @@ permission requests, and lends it Cathedral's tools (below).
 | OpenCode ACP | `opencode-acp` | `opencode2`, else `opencode` | Runs `<binary> acp` |
 
 The provider card shows whether the binary was found and how many models it
-advertises. **Check sign-in** probes the cached auth conclusion on demand
-(refreshing re-probes): `ok`, `auth_required` (with the agent's hint), or
-`unavailable`.
+advertises. **Check sign-in** probes the cached auth conclusion on demand:
+`ok`, `auth_required` (with the agent's hint), or `unavailable`. For `agy`
+the conclusion comes from its own `agy usage --json` snapshot, so checking
+sign-in never opens an ACP session.
+
+### Process lifecycle
+
+An ACP agent process is started by a turn, not by a chat tab, a model switch
+or a settings read:
+
+- **The model catalog is cached, not re-probed.** The first daemon run on a
+  machine discovers the catalog with one probe session and stores it; later
+  runs serve that snapshot. Reading the catalog, the context window or the
+  auth state never spawns the agent — only an explicit refresh
+  (`?refresh=1`, the settings button) or a saved launch override does.
+- **A model switch within one provider reuses the running process**
+  (`session/set_config_option`, or `session/set_model` for legacy agents).
+- **Idle sessions are reclaimed.** A session with no turn, side chat,
+  pending approval/elicitation, steer or running subagent for 15 minutes is
+  closed: Cathedral sends a best-effort `session/close`, stops the process
+  and keeps the provider session id, so the next turn resumes the very same
+  session (`session/resume`, then `session/load`, then `session/new`).
+  `CATHEDRAL_ACP_IDLE_TIMEOUT` (Go duration or seconds, `0` disables) tunes
+  the window; the floor is 60 seconds.
 
 ### Launch overrides
 

@@ -141,6 +141,8 @@ type cathedralDaemon struct {
 	turnDrainCallback flickrt.Value
 	acpMu             sync.Mutex
 	acpSessions       map[string]*agyACPSession
+	acpLifecycleMu    sync.Mutex
+	acpLifecycle      *acpLifecycle
 	acpAuthMu         sync.Mutex
 	acpAuth           map[string]acpAuthCacheEntry
 	mcpMu             sync.Mutex
@@ -152,6 +154,10 @@ type cathedralDaemon struct {
 	acpModelLimits    map[string]int
 	modelsFetched     time.Time
 	modelsGeneration  uint64
+	// modelsLoaded is true once a catalog (persisted or freshly probed) is in
+	// memory. Read paths must not probe an ACP agent just because the snapshot
+	// is old; only a cache miss or an explicit refresh does.
+	modelsLoaded     bool
 	staticDir         string
 	workspaceDir      string
 	fakeLLM           bool
@@ -2320,6 +2326,10 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 	}
 	d.plugins = newPluginPool(d)
 	d.watcher = newWorkspaceWatcher(d)
+	// A persisted catalog is served as-is (probe-free); only a machine that
+	// never cached one pays for the first probe.
+	d.installPersistedModelCatalog()
+	d.startACPLifecycle()
 	return putHandle(d)
 }
 

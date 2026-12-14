@@ -1433,6 +1433,52 @@ func (s *sqliteStore) loadModelContextLimits() map[string]int {
 	return out
 }
 
+// modelCatalogSnapshot is the discovered provider catalog persisted between
+// daemon runs. Reading it back is what keeps a catalog read from spawning an
+// ACP agent: only an explicit refresh (or a machine with no snapshot at all)
+// pays for a probe session.
+type modelCatalogSnapshot struct {
+	Models    []modelInfo       `json:"models"`
+	Errors    map[string]string `json:"errors"`
+	FetchedAt time.Time         `json:"fetched_at"`
+}
+
+const modelCatalogSettingKey = "model_catalog_snapshot"
+
+// loadModelCatalog returns the persisted catalog; ok is false when the daemon
+// has never completed a refresh on this machine.
+func (s *sqliteStore) loadModelCatalog() (modelCatalogSnapshot, bool) {
+	var out modelCatalogSnapshot
+	if s == nil {
+		return out, false
+	}
+	raw, found, err := s.getSetting(modelCatalogSettingKey)
+	if err != nil || !found || strings.TrimSpace(raw) == "" {
+		return out, false
+	}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return modelCatalogSnapshot{}, false
+	}
+	if out.Errors == nil {
+		out.Errors = map[string]string{}
+	}
+	return out, true
+}
+
+func (s *sqliteStore) saveModelCatalog(snapshot modelCatalogSnapshot) {
+	if s == nil {
+		return
+	}
+	if snapshot.Errors == nil {
+		snapshot.Errors = map[string]string{}
+	}
+	raw, err := json.Marshal(snapshot)
+	if err != nil {
+		return
+	}
+	_ = s.setSetting(modelCatalogSettingKey, string(raw))
+}
+
 func (s *sqliteStore) saveModelContextLimit(provider, model string, limit int) error {
 	if s == nil || provider == "" || model == "" || limit <= 0 {
 		return nil

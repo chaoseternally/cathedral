@@ -396,31 +396,51 @@ var (
 	agyRefreshingNow bool
 )
 
+// startAntigravityRefreshLocked kicks off one background refresh when none is
+// already running. Caller holds agyUsageMu.
+func startAntigravityRefreshLocked() {
+	if agyRefreshingNow {
+		return
+	}
+	agyRefreshingNow = true
+	go func() {
+		defer func() {
+			agyUsageMu.Lock()
+			agyRefreshingNow = false
+			agyUsageMu.Unlock()
+		}()
+		runAntigravityRefresh()
+	}()
+}
+
 func antigravityUsageForRequest(force bool) quotaProviderUsage {
 	agyUsageMu.Lock()
 	if agyUsageCache != nil && !force {
-		if time.Since(agyLastAttempt) < antigravityUsageCacheTTL {
-			cached := *agyUsageCache
-			agyUsageMu.Unlock()
-			return cached
-		}
-		if !agyRefreshingNow {
-			agyRefreshingNow = true
-			go func() {
-				defer func() {
-					agyUsageMu.Lock()
-					agyRefreshingNow = false
-					agyUsageMu.Unlock()
-				}()
-				runAntigravityRefresh()
-			}()
-		}
 		cached := *agyUsageCache
+		if time.Since(agyLastAttempt) >= antigravityUsageCacheTTL {
+			startAntigravityRefreshLocked()
+		}
 		agyUsageMu.Unlock()
 		return cached
 	}
 	agyUsageMu.Unlock()
 	return runAntigravityRefresh()
+}
+
+// antigravityUsageSnapshot reports the last known usage snapshot without
+// running the CLI. A missing or stale snapshot only schedules the background
+// refresh: auth checks and quota chips must never block on the probe.
+func antigravityUsageSnapshot() (quotaProviderUsage, bool) {
+	agyUsageMu.Lock()
+	defer agyUsageMu.Unlock()
+	if agyUsageCache == nil {
+		startAntigravityRefreshLocked()
+		return quotaProviderUsage{}, false
+	}
+	if time.Since(agyLastAttempt) >= antigravityUsageCacheTTL {
+		startAntigravityRefreshLocked()
+	}
+	return *agyUsageCache, true
 }
 
 func runAntigravityRefresh() quotaProviderUsage {

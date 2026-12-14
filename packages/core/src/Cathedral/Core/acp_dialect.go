@@ -409,11 +409,54 @@ func (d *cathedralDaemon) acpAuthCached(provider string) (acpAuthCacheEntry, boo
 	return entry, true
 }
 
-// checkACPAuth returns the provider's auth conclusion, probing the catalog
-// only when forced (a fresh conclusion is reused otherwise; with no fresh
-// conclusion and no force the state stays "unknown" and nothing launches).
-// A probe is fetchACPModels, which records its own conclusion and never
-// calls back here, so the cache lock is never held across the probe.
+// acpAuthUsesCheapProbe reports whether a provider can answer auth without an
+// ACP handshake.
+func acpAuthUsesCheapProbe(provider string) bool {
+	return acpLaunchShort(provider) == "agy"
+}
+
+// acpAuthFromCheapProbe reaches an auth conclusion without opening an ACP
+// session. `agy` is judged from its own `agy usage --json` snapshot (cached,
+// refreshed in the background): a missing sign-in shows up there as the
+// definitive auth message, and opening `agy acp` just to learn it would pay
+// for a full ACP handshake and a throwaway session. Providers without such a
+// side channel return ok=false and fall back to the ACP probe.
+func (d *cathedralDaemon) acpAuthFromCheapProbe(provider string) (acpAuthCacheEntry, bool) {
+	if !acpAuthUsesCheapProbe(provider) {
+		return acpAuthCacheEntry{}, false
+	}
+	usage, ok := antigravityUsageSnapshot()
+	if !ok {
+		return acpAuthCacheEntry{}, false
+	}
+	switch {
+	case usage.Message == agySignInMessage:
+		return acpAuthCacheEntry{State: "auth_required", Hint: acpAuthHintFor(provider), At: time.Now()}, true
+	case usage.Status == "ready":
+		return acpAuthCacheEntry{State: "ok", At: time.Now()}, true
+	}
+	return acpAuthCacheEntry{}, false
+}
+
+// recordACPAuthEntry stores a conclusion reached outside a session start.
+func (d *cathedralDaemon) recordACPAuthEntry(provider string, entry acpAuthCacheEntry) {
+	if d == nil {
+		return
+	}
+	d.acpAuthMu.Lock()
+	defer d.acpAuthMu.Unlock()
+	if d.acpAuth == nil {
+		d.acpAuth = map[string]acpAuthCacheEntry{}
+	}
+	d.acpAuth[acpProviderFullID(provider)] = entry
+}
+
+// checkACPAuth returns the provider's auth conclusion, probing only when
+// forced (a fresh conclusion is reused otherwise; with no fresh conclusion and
+// no force the state stays "unknown" and nothing launches). A provider with a
+// cheap side channel (agy) answers from it; the remaining ones fall back to
+// fetchACPModels, which records its own conclusion and never calls back here,
+// so the cache lock is never held across the probe.
 func (d *cathedralDaemon) checkACPAuth(ctx context.Context, provider string, force bool) acpAuthCacheEntry {
 	if d == nil {
 		return acpAuthCacheEntry{State: "unknown"}
@@ -426,6 +469,16 @@ func (d *cathedralDaemon) checkACPAuth(ctx context.Context, provider string, for
 	}
 	if !d.acpProviderAvailableFor(provider) {
 		return acpAuthCacheEntry{State: "unavailable"}
+	}
+	if entry, ok := d.acpAuthFromCheapProbe(provider); ok {
+		d.recordACPAuthEntry(provider, entry)
+		return entry
+	}
+	if acpAuthUsesCheapProbe(provider) {
+		// The usage snapshot is still loading (or said nothing definitive):
+		// report unknown and let the next check answer, never fall back to
+		// opening an ACP session for an auth hint.
+		return acpAuthCacheEntry{State: "unknown"}
 	}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	_, err := d.fetchACPModels(cctx, provider)
