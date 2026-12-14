@@ -833,7 +833,7 @@ foreign effect unschedule_cron from "./ffi_misc.go" "ffiUnscheduleCron"
 /// `Cron.parse` takes six fields and rejects descriptors. The scheduler moves
 /// to Flick in Phase 5, so this stays a primitive until then.
 cron_valid : String -> Result String Unit
-foreign effect cron_valid from "./ffi_misc.go" "ffiCronValid"
+foreign effect cron_valid from "./ffi_plugin_crons.go" "ffiCronValid"
 
 /// The next fire time of a standard cron schedule (robfig/cron), RFC 3339
 /// UTC, or `None` when the schedule does not parse.

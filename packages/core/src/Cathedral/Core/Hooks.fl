@@ -107,10 +107,16 @@ let lifecycle_name_for hook_event =
   | "context" -> "turn/before"
   | "turn_end" -> "turn/after"
   | "session_before_compact" -> "session/before_compact"
+  | "session_created" -> "session/created"
+  | "session_deleted" -> "session/deleted"
+  | "project_switched" -> "project/switched"
+  | "file_changed" -> "file/changed"
   | other -> other
 
 /// Lifecycle-port event name -> legacy shell-hook event ("" when the
-/// lifecycle event has no legacy equivalent).
+/// lifecycle event has no legacy equivalent — including the pure lifecycle
+/// notifications `session/created`, `session/deleted`, `project/switched`
+/// and `file/changed`, which no shell-hook rule can select).
 hook_event_for : String -> String
 let hook_event_for event =
   match String.trim event with

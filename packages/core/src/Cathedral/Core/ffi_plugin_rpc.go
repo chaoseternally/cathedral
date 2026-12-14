@@ -632,6 +632,8 @@ func (p *pluginProcess) handleCallback(method string, params json.RawMessage) (a
 		return map[string]any{"ok": true}, nil
 	case "llm/complete":
 		return p.handleLLMComplete(params)
+	case "crons/list", "crons/create", "crons/delete", "crons/trigger":
+		return p.handleCronsCallback(method, params)
 	case "service/call":
 		var in struct {
 			Target string          `json:"target"`
