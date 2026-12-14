@@ -18,6 +18,7 @@ check-flick:
     @if [ -f flick.toml ]; then \
         flick fmt --check && \
         flick check --warnings-as-errors --diagnostics json && \
+        flick prove -p core && \
         flick test; \
     else \
         echo "flick.toml not yet scaffolded (skipping check-flick)"; \

@@ -1,0 +1,357 @@
+/// Property-based tests for Cathedral's pure total functions, plus the two
+/// effectful parsers (`Paths.clean`, `Git.parse_unified_diff`) driven through
+/// `Arbitrary.check` inside effect tests. Pure properties are `Test.property`
+/// checks over `Gen` generators; each run draws 100 values from the run seed.
+module PropertyTest exposing (..)
+
+import Arbitrary
+import Codec
+import Crypto
+import Gen
+import Json
+import Path
+import Schema
+import Cathedral.Core.Chain as Chain
+import Cathedral.Core.Git as Git
+import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.Paths as Paths
+import Cathedral.Core.Plugins as Plugins
+import Cathedral.Core.Providers as Providers
+import Cathedral.Core.SessionTree as SessionTree
+import Test exposing (expect, to)
+
+check_options : Arbitrary.CheckOptions
+let check_options = {
+  maxDiscards = None
+  maxShrinks = None
+  replay = None
+  runs = None
+  seed = None
+  size = None
+}
+
+/// `Paths.clean` invariants over the `Path` service: idempotent, never empty,
+/// no repeated separator, and a trailing separator only on the root.
+clean_invariants : String ->{Path.Path} Bool
+let clean_invariants path =
+  let cleaned = Paths.clean path
+  cleaned != ""
+    && Paths.clean cleaned == cleaned
+    && (String.contains "//" cleaned |> not)
+    && ((String.ends_with "/" cleaned |> not) || cleaned == "/")
+
+/// Outcome specification of `Hooks.validate_timeout`, restated independently
+/// of its body: `0` becomes the 5000 default, in-range values pass through,
+/// everything else is an error.
+timeout_spec_ok : Int -> Bool
+let timeout_spec_ok raw =
+  match Hooks.validate_timeout raw with
+  | Ok value -> (raw == 0 && value == 5000) || (value == raw && raw >= 100 && raw <= 60000)
+  | Err _ -> raw != 0 && (raw < 100 || raw > 60000)
+
+/// The masked form is fixed by the trimmed secret alone, identical on every
+/// call: empty stays empty, up to six characters are fully hidden, longer
+/// secrets show only their last four characters.
+mask_spec_ok : String -> Bool
+let mask_spec_ok raw =
+  let value = String.trim raw
+  let size = String.length value
+  let expected =
+    if value == "" then
+      ""
+    else if size <= 6 then
+      "••••"
+    else
+      "••••\{String.slice (size - 4) size value}"
+  Providers.mask_secret raw == expected && Providers.mask_secret raw == Providers.mask_secret raw
+
+decode_string : String -> Result String String
+let decode_string raw =
+  match Json.parse raw with
+  | Err _ -> Err "invalid json"
+  | Ok input ->
+    match Codec.decode_result (Codec.json Schema.string) input with
+    | Ok value -> Ok value
+    | Err _ -> Err "not a string"
+
+quote_round_trips : String -> Bool
+let quote_round_trips text = decode_string (JsonObject.quote text) == Ok text
+
+string_round_trips : String -> Bool
+let string_round_trips text =
+  match Codec.encode_result (Codec.json Schema.string) text with
+  | Err _ -> false
+  | Ok encoded -> decode_string (Json.stringify encoded) == Ok text
+
+result_is_err : Result String String -> Bool
+let result_is_err result =
+  match result with
+  | Err _ -> true
+  | Ok _ -> false
+
+/// Porcelain `-z` staged entries: one status character that is not blank,
+/// untracked or ignored, and never marked untracked.
+staged_entry_ok : Git.GitFileChange -> Bool
+let staged_entry_ok entry =
+  String.length entry.status == 1
+    && entry.status != " "
+    && entry.status != "?"
+    && entry.status != "!"
+    && entry.untracked == false
+
+/// Porcelain `-z` unstaged entries: either the untracked `??` marker or one
+/// status character that is not blank or ignored.
+unstaged_entry_ok : Git.GitFileChange -> Bool
+let unstaged_entry_ok entry =
+  (entry.status == "??" && entry.untracked)
+    || (String.length entry.status == 1
+      && entry.status != " "
+      && entry.status != "!"
+      && entry.untracked == false)
+
+status_invariants_ok : String -> Bool
+let status_invariants_ok raw =
+  let (staged, unstaged) = Git.parse_status_z raw
+  List.all staged_entry_ok staged && List.all unstaged_entry_ok unstaged
+
+/// Structural invariants of `Git.parse_unified_diff` on any input: the files
+/// carry the requested scope, hunk indexes run 0..n-1 in order, and every
+/// flushed hunk carries its 64-hex SHA-256 content hash.
+diff_invariants : String ->{Crypto.Crypto, Async} Bool
+let diff_invariants raw =
+  let files = Git.parse_unified_diff raw "unstaged"
+  List.all
+    (fun file ->
+      file.diff_scope == "unstaged"
+        && List.map .index file.hunks == List.range 0 (List.length file.hunks)
+        && List.all (String.length _.hunk_hash == 64) file.hunks
+    )
+    files
+
+type alias Node = { id : String; parent_id : String }
+
+nodes_from : String -> List String -> List Node
+let rec nodes_from parent ids =
+  match ids with
+  | [] -> []
+  | [first] -> [{ id = first; parent_id = parent }]
+  | [first, ...rest] -> List.append [{ id = first; parent_id = parent }] (nodes_from first rest)
+
+message_of : Node -> SessionTree.MessageData
+let message_of node = {
+  id = node.id
+  session_id = "ses_1"
+  parent_id = node.parent_id
+  author = "user"
+  model = ""
+  thinking = ""
+  content = node.id
+  tool_calls = []
+  attachments = []
+  context = None
+  parts = []
+  created_at = "2026-01-01T00:00:00Z"
+  ttft_ms = 0
+  duration_ms = 0
+  output_tokens = 0
+  status = "done"
+}
+
+unique_ids : List String -> Bool
+let rec unique_ids ids =
+  match ids with
+  | [] -> true
+  | [head, ...tail] -> (List.contains head tail |> not) && unique_ids tail
+
+safe_segment : Gen.Gen String
+let safe_segment = Gen.one_of ["a", "b.txt", "dir", "x-y_z.json", "A1", "deep"]
+
+safe_path : Gen.Gen String
+let safe_path = Gen.map (String.join "/") (Gen.list 4 safe_segment)
+
+setting_key_char : Gen.Gen String
+let setting_key_char = Gen.one_of ["a", "b", "Z", "0", "_", ".", "-", "x", "9", "Q"]
+
+setting_key : Gen.Gen String
+let setting_key =
+  Gen.map
+    (fun (first, rest) -> first ++ String.join "" rest)
+    (Gen.pair setting_key_char (Gen.list 15 setting_key_char))
+
+status_fragment : Gen.Gen String
+let status_fragment =
+  Gen.one_of [
+    "M  staged.txt",
+    " M work.txt",
+    "MM both.txt",
+    "?? fresh.txt",
+    "!! ignored.txt",
+    "R  new.txt",
+    "C  copy.txt",
+    "old.txt",
+    "x",
+    "",
+    "A  added.txt",
+  ]
+
+string_fragment : Gen.Gen String
+let string_fragment = Gen.one_of ["a", "\"", "\\", "\n", "\t", "é", "λ", "/", "{}", "\\n", "\u{0}"]
+
+tests : List Test.Test
+let tests = [
+  Test.effect_test
+    "Paths.clean is idempotent and normalized on arbitrary strings"
+    (task {
+      let result = provide Path.layer {
+        Arbitrary.check check_options clean_invariants (Arbitrary.from_schema Schema.string)
+      }
+      expect (Arbitrary.format_check_failure result) |> to.equal (None : Option String)
+    }),
+  Test.effect_test
+    "Paths.clean is idempotent and normalized on path-like strings"
+    (task {
+      let paths =
+        Arbitrary.map
+          (fun (absolute, segments) ->
+            if absolute then "/" ++ String.join "/" segments else String.join "/" segments
+          )
+          (Arbitrary.zip2
+            (Arbitrary.from_schema Schema.bool)
+            (Arbitrary.from_schema (Schema.list Schema.string)))
+      let result = provide Path.layer { Arbitrary.check check_options clean_invariants paths }
+      expect (Arbitrary.format_check_failure result) |> to.equal (None : Option String)
+    }),
+  Test.property "validate_relative_path accepts safe relative paths" safe_path (fun path ->
+    match Plugins.validate_relative_path path with
+    | Ok value -> Test.equal path value
+    | Err _ -> Test.is_true "a safe path was rejected" (path == "")
+  ),
+  Test.property
+    "validate_relative_path rejects absolute paths"
+    (Gen.map ("/" ++) safe_path)
+    (fun path ->
+      Test.is_true
+        "an absolute path was accepted"
+        (result_is_err (Plugins.validate_relative_path path))
+    ),
+  Test.property
+    "validate_relative_path rejects backslashes"
+    (Gen.map (++ "\\x") safe_path)
+    (fun path ->
+      Test.is_true
+        "a backslash path was accepted"
+        (result_is_err (Plugins.validate_relative_path path))
+    ),
+  Test.property
+    "validate_relative_path rejects dot-dot segments"
+    (Gen.map (fun (left, right) -> left ++ "/../" ++ right) (Gen.pair safe_path safe_path))
+    (fun path ->
+      Test.is_true
+        "a dot-dot path was accepted"
+        (result_is_err (Plugins.validate_relative_path path))
+    ),
+  Test.property
+    "validate_relative_path rejects NUL bytes"
+    (Gen.map (++ "\u{0}x") safe_path)
+    (fun path ->
+      Test.is_true "a NUL path was accepted" (result_is_err (Plugins.validate_relative_path path))
+    ),
+  Test.property "valid_setting_key accepts generated keys" setting_key (fun key ->
+    Test.is_true "a generated key was rejected" (Plugins.valid_setting_key key)
+  ),
+  Test.property
+    "valid_setting_key matches its 1..64 length bound"
+    (Gen.map (String.join "") (Gen.list 80 setting_key_char))
+    (fun key ->
+      Test.is_true
+        "validity disagrees with the length bound"
+        (Plugins.valid_setting_key key == (String.length key >= 1 && String.length key <= 64))
+    ),
+  Test.property
+    "valid_setting_key rejects keys with a slash"
+    (Gen.map (fun (left, right) -> left ++ "/" ++ right) (Gen.pair setting_key setting_key))
+    (fun key -> Test.is_true "a slashed key was accepted" (Plugins.valid_setting_key key |> not)),
+  Test.property
+    "validate_timeout matches its range specification"
+    (Gen.int (-100000) 100000)
+    (fun raw -> Test.is_true "timeout result breaks the specification" (timeout_spec_ok raw)),
+  Test.property "validate_timeout passes in-range values through" (Gen.int 100 60000) (fun raw ->
+    Test.equal (Ok raw) (Hooks.validate_timeout raw)
+  ),
+  Test.property
+    "mask_secret never leaks beyond the last four characters"
+    (Gen.string 24)
+    (fun secret -> Test.is_true "masked secret breaks its specification" (mask_spec_ok secret)),
+  Test.property "JsonObject.quote round-trips arbitrary strings" (Gen.string 30) (fun text ->
+    Test.is_true "quoted text did not round-trip" (quote_round_trips text)
+  ),
+  Test.property
+    "string codec round-trips quotes, escapes and unicode"
+    (Gen.map (String.join "") (Gen.list 12 string_fragment))
+    (fun text ->
+      Test.is_true
+        "string codec did not round-trip"
+        (quote_round_trips text && string_round_trips text)
+    ),
+  Test.property
+    "parse_status_z keeps its entry invariants on generated entries"
+    (Gen.map (fun parts -> String.join "\u{0}" parts ++ "\u{0}") (Gen.list 6 status_fragment))
+    (fun raw -> Test.is_true "status entries break their invariants" (status_invariants_ok raw)),
+  Test.property
+    "parse_status_z keeps its entry invariants on arbitrary strings"
+    (Gen.string 40)
+    (fun raw -> Test.is_true "status entries break their invariants" (status_invariants_ok raw)),
+  Test.effect_test
+    "parse_unified_diff keeps its invariants on generated diffs"
+    (task {
+      let template =
+        Arbitrary.map
+          (fun (name, body) ->
+            "diff --git a/\{name} b/\{name}\n--- a/\{name}\n+++ b/\{name}\n@@ -1,1 +1,1 @@\n-\{body}\n+\{body}"
+          )
+          (Arbitrary.zip2
+            (Arbitrary.from_schema Schema.string)
+            (Arbitrary.from_schema Schema.string))
+      let result = provide Crypto.system { Arbitrary.check check_options diff_invariants template }
+      expect (Arbitrary.format_check_failure result) |> to.equal (None : Option String)
+    }),
+  Test.effect_test
+    "parse_unified_diff is total on arbitrary text"
+    (task {
+      let texts =
+        Arbitrary.map (String.join "\n") (Arbitrary.from_schema (Schema.list Schema.string))
+      let result = provide Crypto.system { Arbitrary.check check_options diff_invariants texts }
+      expect (Arbitrary.format_check_failure result) |> to.equal (None : Option String)
+    }),
+  Test.property "Chain walks a generated chain root-first" (Gen.int 0 9) (fun count ->
+    let ids = List.initialize count ("n\{_}")
+    let nodes = nodes_from "" ids
+    let target = Option.with_default "" (List.last ids)
+    Test.equal ids (List.map .id (Chain.chain .id .parent_id nodes target))
+  ),
+  Test.property
+    "SessionTree.chain_to walks a generated chain root-first"
+    (Gen.int 0 9)
+    (fun count ->
+      let ids = List.initialize count ("n\{_}")
+      let messages = List.map message_of (nodes_from "" ids)
+      let target = Option.with_default "" (List.last ids)
+      Test.equal ids (List.map .id (SessionTree.chain_to messages target))
+    ),
+  Test.property
+    "Chain never repeats a node on arbitrary parent graphs"
+    (Gen.pair
+      (Gen.list 8 (Gen.pair (Gen.one_of ["a", "b", "c", ""]) (Gen.one_of ["a", "b", "c", ""])))
+      (Gen.one_of ["a", "b", "c", "x", ""]))
+    (fun (pairs, target) ->
+      let nodes = List.map (fun (id, parent) -> { id = id; parent_id = parent }) pairs
+      let walked = Chain.chain .id .parent_id nodes target
+      let walked_ids = List.map .id walked
+      Test.is_true
+        "chain repeats a node, invents one, or outgrows its input"
+        (unique_ids walked_ids
+          && List.all (List.contains _ (List.map .id nodes)) walked_ids
+          && List.length walked <= List.length nodes)
+    ),
+]

@@ -182,13 +182,19 @@ let validate_command command =
     else
       Ok (List.append [binary] (Option.with_default [] (List.tail command)))
 
+/// True when an effective hook timeout lies in the accepted range. The
+/// contract pins the range so `flick prove` checks the body against it; the
+/// `0` default is applied by `validate_timeout` before this test.
+timeout_in_range : Int -> Bool
+let timeout_in_range timeout where ensure (fun result ->
+  result == (timeout >= 100 && timeout <= 60000)
+) =
+  timeout >= 100 && timeout <= 60000
+
 validate_timeout : Int -> Result String Int
 let validate_timeout raw =
   let timeout = if raw == 0 then 5000 else raw
-  if timeout < 100 || timeout > 60000 then
-    Err "timeout_ms must be between 100 and 60000"
-  else
-    Ok timeout
+  if timeout_in_range timeout then Ok timeout else Err "timeout_ms must be between 100 and 60000"
 
 validate_policy : String -> Result String String
 let validate_policy policy =

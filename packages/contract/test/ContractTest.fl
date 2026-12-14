@@ -1,7 +1,9 @@
 module ContractTest
 
+import Arbitrary
 import Codec
 import Json
+import Schema
 import Cathedral.Contract as Contract
 import Test exposing (expect, to)
 
@@ -28,6 +30,24 @@ let decode_codec_of codec raw =
     match Codec.decode_result codec input with
     | Ok value -> Ok value
     | Err _ -> Err "does not match"
+
+check_options : Arbitrary.CheckOptions
+let check_options = {
+  maxDiscards = None
+  maxShrinks = None
+  replay = None
+  runs = None
+  seed = None
+  size = None
+}
+
+/// A value round-trips when encoding it to JSON text and decoding that text
+/// yields a value that encodes to the same text.
+round_trips : Schema a -> a -> Bool
+let round_trips schema value =
+  match decode_of schema (json_of schema value) with
+  | Ok decoded -> json_of schema decoded == json_of schema value
+  | Err _ -> false
 
 suite "Cathedral.Contract" {
   test "validates a complete role" {
@@ -173,5 +193,80 @@ suite "Cathedral.Contract" {
     expect
       (decode_of Contract.RolePolicyOverride.schema "{\"effect\":\"fs_read\",\"level\":\"allow\"}")
       |> to.equal (Ok { effect = Contract.FsRead; level = Contract.Allow })
+  }
+
+  test "PolicyProfile values round-trip through JSON" {
+    let result =
+      Arbitrary.check
+        check_options
+        (round_trips Contract.PolicyProfile.schema)
+        (Arbitrary.from_schema Contract.PolicyProfile.schema)
+    expect (Arbitrary.format_check_failure result) |> to.equal None
+  }
+
+  test "EffectKind values round-trip through JSON" {
+    let result =
+      Arbitrary.check
+        check_options
+        (round_trips Contract.EffectKind.schema)
+        (Arbitrary.from_schema Contract.EffectKind.schema)
+    expect (Arbitrary.format_check_failure result) |> to.equal None
+  }
+
+  test "PluginPort values round-trip through JSON" {
+    let result =
+      Arbitrary.check
+        check_options
+        (round_trips Contract.PluginPort.schema)
+        (Arbitrary.from_schema Contract.PluginPort.schema)
+    expect (Arbitrary.format_check_failure result) |> to.equal None
+  }
+
+  test "PluginMode values round-trip through JSON" {
+    let result =
+      Arbitrary.check
+        check_options
+        (round_trips Contract.PluginMode.schema)
+        (Arbitrary.from_schema Contract.PluginMode.schema)
+    expect (Arbitrary.format_check_failure result) |> to.equal None
+  }
+
+  test "PluginSource values round-trip through JSON" {
+    let result =
+      Arbitrary.check
+        check_options
+        (round_trips Contract.PluginSource.schema)
+        (Arbitrary.from_schema Contract.PluginSource.schema)
+    expect (Arbitrary.format_check_failure result) |> to.equal None
+  }
+
+  test "PluginSettingField values round-trip through JSON" {
+    let result =
+      Arbitrary.check
+        check_options
+        (round_trips Contract.PluginSettingField.schema)
+        (Arbitrary.from_schema Contract.PluginSettingField.schema)
+    expect (Arbitrary.format_check_failure result) |> to.equal None
+  }
+
+  test "PluginPortBinding values round-trip through JSON" {
+    // `priority` is the length of a generated string: values drawn from
+    // `Schema.int` alone are discarded almost always and exhaust the check.
+    let bindings =
+      Arbitrary.map
+        (fun (port, mode, priority, tool_name) -> {
+          port = port
+          mode = mode
+          priority = priority
+          tool_name = tool_name
+        })
+        (Arbitrary.zip4
+          (Arbitrary.from_schema Schema.string)
+          (Arbitrary.from_schema Schema.string)
+          (Arbitrary.map String.length (Arbitrary.from_schema Schema.string))
+          (Arbitrary.from_schema (Schema.option Schema.string)))
+    let result =
+      Arbitrary.check check_options (round_trips Contract.PluginPortBinding.schema) bindings
+    expect (Arbitrary.format_check_failure result) |> to.equal None
   }
 }
