@@ -32,14 +32,16 @@ module Cathedral.Core.PluginLifecycle exposing (
   session_deleted_payload,
 )
 
+import Codec
 import Host
+import Json
+import Schema
 import FileSystem
 import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Http as Http
-import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.Plugins as Plugins
 import Cathedral.Core.PluginPorts as PluginPorts
 import Cathedral.Core.PluginRuntime as PluginRuntime
@@ -91,50 +93,100 @@ let lifecycle_name_for = Hooks.lifecycle_name_for
 hook_event_for : String -> String
 let hook_event_for = Hooks.hook_event_for
 
+/// One `lifecycle/event` answer on the wire. `payload` and `patch` stay
+/// inert JSON: a string payload is unwrapped to its text, any other
+/// value is re-encoded as the new payload/patch text.
+type alias LifecycleResultWire = {
+  blocked : Option Bool
+  action : Option String
+  reason : Option String
+  payload : Option Unknown
+  patch : Option Unknown
+  patched : Option (List String)
+} deriving Schema
+
+lifecycle_result_wire_json : PureCodec Json LifecycleResultWire
+let lifecycle_result_wire_json =
+  ignore_extra_fields
+    (codec LifecycleResultWire.schema {
+      blocked = optional_field "blocked" Codec.bool
+      action = optional_field "action" String.json
+      reason = optional_field "reason" String.json
+      payload = optional_field "payload" (Codec.json Schema.unknown)
+      patch = optional_field "patch" (Codec.json Schema.unknown)
+      patched = optional_field "patched" (Codec.list String.json)
+    })
+
+/// Inert JSON data as compact text.
+unknown_text_of : Unknown -> String
+let unknown_text_of value =
+  match Codec.encode_result (Codec.json Schema.unknown) value with
+  | Ok json -> Json.stringify json
+  | Err _ -> "null"
+
 /// The payload text a plugin returned: a JSON string carrying the payload
-/// JSON, or a raw JSON object used directly as the new payload.
-payload_of : List (String, String) -> Option String
-let payload_of fields =
-  match JsonObject.raw_field "payload" fields with
-  | None -> None
-  | Some raw ->
-    if String.starts_with "\"" (String.trim raw) then
-      JsonObject.string_field "payload" fields
-    else
-      Some raw
+/// JSON, or any other JSON value used directly as the new payload.
+payload_text_of : Unknown -> String
+let payload_text_of value =
+  match Codec.decode_result (Codec.json Schema.string) value with
+  | Ok text -> text
+  | Err _ -> unknown_text_of value
+
+is_hook_action : Contract.HookAction -> String -> Bool
+let is_hook_action wanted raw =
+  match Contract.HookAction.parse raw with
+  | Ok action -> action == wanted
+  | Err _ -> false
 
 /// Parses one `lifecycle/event` result. Accepts the lifecycle verdict shape
 /// (`blocked`/`reason`, optional `payload`/`patch`) and the legacy chain
 /// shape (`action: "block"|"mutate"|"continue"`).
 parse_result : String -> Result String ParsedResult
 let parse_result raw =
-  match JsonObject.parse raw with
-  | Err _ -> Err "lifecycle plugin returned invalid json"
-  | Ok fields ->
-    let action = Option.with_default "" (JsonObject.string_field "action" fields)
-    let blocked =
-      Option.with_default false (JsonObject.bool_field "blocked" fields) || action == "block"
+  match Http.decode_codec lifecycle_result_wire_json raw with
+  | None -> Err "lifecycle plugin returned invalid json"
+  | Some wire ->
+    let action = Option.with_default "" wire.action
+    let blocked = Option.with_default false wire.blocked || is_hook_action Contract.Block action
     Ok
       ({
         blocked = blocked
         action = action
-        reason = JsonObject.string_field "reason" fields
-        payload = payload_of fields
-        patch_json = JsonObject.raw_field "patch" fields
-        patched = JsonObject.string_list_field "patched" fields
+        reason = wire.reason
+        payload = Option.map payload_text_of wire.payload
+        patch_json = Option.map unknown_text_of wire.patch
+        patched = Option.with_default [] wire.patched
       })
+
+/// Top-level fields of a dynamic JSON payload object as raw texts, in
+/// object order. Payloads are caller-shaped, so this stays entry-based
+/// (through the standard codec) rather than a fixed record.
+entries_of : String -> List (String, String)
+let entries_of raw =
+  match Json.parse raw with
+  | Err _ -> []
+  | Ok input ->
+    match Codec.decode_result (Codec.entries Json.json) input with
+    | Err _ -> []
+    | Ok entries -> List.map (fun (key, value) -> (key, Json.stringify value)) entries
+
+raw_value_of : String -> List (String, String) -> Option String
+let raw_value_of key entries =
+  match List.find (fun (name, _) -> name == key) entries with
+  | Some (_, value) -> Some value
+  | None -> None
 
 /// Top-level payload keys that were added or whose raw value changed.
 changed_keys : String -> String -> List String
 let changed_keys before after =
-  let before_fields = JsonObject.fields before
+  let before_entries = entries_of before
   List.filter_map
     (fun (key, value) ->
-      match JsonObject.raw_field key before_fields with
+      match raw_value_of key before_entries with
       | Some old when old == value -> None
       | _ -> Some key
     )
-    (JsonObject.fields after)
+    (entries_of after)
 
 type alias ChainState = {
   request : LifecycleRequest
@@ -187,7 +239,7 @@ let apply_result state plugin_id parsed =
       decision = Hooks.block_decision (block_reason plugin_id parsed.reason)
       request = state.request
     })
-  else if parsed.action == "mutate" || Option.is_some parsed.patch_json then
+  else if is_hook_action Contract.Mutate parsed.action || Option.is_some parsed.patch_json then
     ({
       payload = next_payload
       patched = patched
@@ -384,39 +436,98 @@ let notify_for_project daemon project_id request =
   let _ = run_lifecycle_event_in_project daemon project_id request
   ()
 
+/// The `session/created` payload shape.
+type alias SessionCreatedPayload = {
+  session_id : String
+  workspace : String
+  title : String
+} deriving Schema
+
+session_created_payload_json : PureCodec Json SessionCreatedPayload
+let session_created_payload_json = codec SessionCreatedPayload.schema {
+  session_id = field "session_id" String.json
+  workspace = field "workspace" String.json
+  title = field "title" String.json
+}
+
 /// The `session/created` payload: the new session's id, workspace hint and title.
 session_created_payload : String -> String -> String -> String
 let session_created_payload session_id workspace title =
-  JsonObject.object_of_pairs [
-    ("session_id", JsonObject.quote session_id),
-    ("workspace", JsonObject.quote workspace),
-    ("title", JsonObject.quote title),
-  ]
+  match
+    Codec.encode_result session_created_payload_json {
+      session_id = session_id
+      workspace = workspace
+      title = title
+    }
+  with
+  | Ok json -> Json.stringify json
+  | Err _ -> ""
+
+/// The `session/deleted` payload shape.
+type alias SessionDeletedPayload = { session_id : String }
+  deriving Schema
+
+session_deleted_payload_json : PureCodec Json SessionDeletedPayload
+let session_deleted_payload_json = codec SessionDeletedPayload.schema {
+  session_id = field "session_id" String.json
+}
 
 /// The `session/deleted` payload: the deleted session's id.
 session_deleted_payload : String -> String
 let session_deleted_payload session_id =
-  JsonObject.object_of_pairs [
-    ("session_id", JsonObject.quote session_id),
-  ]
+  match Codec.encode_result session_deleted_payload_json ({ session_id = session_id }) with
+  | Ok json -> Json.stringify json
+  | Err _ -> ""
+
+/// The `project/switched` payload shape.
+type alias ProjectSwitchedPayload = {
+  project_id : String
+  previous_project_id : String
+} deriving Schema
 
 /// The `project/switched` payload: the newly selected project and the one it
 /// replaced (`""` when the server does not know a previous selection — the
 /// active project is UI state, so the server only sees selection requests).
+project_switched_payload_json : PureCodec Json ProjectSwitchedPayload
+let project_switched_payload_json = codec ProjectSwitchedPayload.schema {
+  project_id = field "project_id" String.json
+  previous_project_id = field "previous_project_id" String.json
+}
+
 project_switched_payload : String -> String -> String
 let project_switched_payload project_id previous_project_id =
-  JsonObject.object_of_pairs [
-    ("project_id", JsonObject.quote project_id),
-    ("previous_project_id", JsonObject.quote previous_project_id),
-  ]
+  match
+    Codec.encode_result project_switched_payload_json {
+      project_id = project_id
+      previous_project_id = previous_project_id
+    }
+  with
+  | Ok json -> Json.stringify json
+  | Err _ -> ""
+
+/// The `file/changed` payload shape.
+type alias FileChangedPayload = {
+  project_id : String
+  path : String
+} deriving Schema
 
 /// The `file/changed` payload emitted for one workspace file change.
+file_changed_payload_json : PureCodec Json FileChangedPayload
+let file_changed_payload_json = codec FileChangedPayload.schema {
+  project_id = field "project_id" String.json
+  path = field "path" String.json
+}
+
 file_changed_payload : String -> String -> String
 let file_changed_payload project_id path =
-  JsonObject.object_of_pairs [
-    ("project_id", JsonObject.quote project_id),
-    ("path", JsonObject.quote path),
-  ]
+  match
+    Codec.encode_result file_changed_payload_json {
+      project_id = project_id
+      path = path
+    }
+  with
+  | Ok json -> Json.stringify json
+  | Err _ -> ""
 
 /// Observational emitter for a created session (fail-open, verdict discarded).
 notify_session_created :

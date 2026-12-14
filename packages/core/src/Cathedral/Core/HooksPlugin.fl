@@ -24,7 +24,7 @@ import Cathedral.Core.Api.Hooks as HooksApi
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.HookEvaluate as HookEvaluate
 import Cathedral.Core.Hooks as Hooks
-import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Db as Db
 
 /// The production shell-hook runner: the same `Ffi.run_hook_command`
@@ -55,27 +55,56 @@ let hook_layer =
   }
   Layer.succeed Hooks.HookRunner runner
 
+/// The `lifecycle/event` answer wire shape.
+type alias LifecycleResultBody = {
+  blocked : Bool
+  action : String
+  reason : String
+  payload : String
+  patched : List String
+} deriving Schema
+
 /// The `lifecycle/event` answer for one legacy chain result: the block
 /// verdict as `blocked` (plus `action` for legacy-shaped readers), the
 /// possibly patched payload as JSON text and the patched keys.
 lifecycle_result_json : Hooks.ChainResult -> String
 let lifecycle_result_json result =
-  let blocked = result.decision.action == Contract.Block
-  let reason = Option.with_default "" result.decision.reason
-  let patched = "[" ++ String.join "," (List.map JsonObject.quote result.patched) ++ "]"
-  JsonObject.object_of_pairs [
-    ("blocked", if blocked then "true" else "false"),
-    ("action", JsonObject.quote (Contract.HookAction.value result.decision.action)),
-    ("reason", JsonObject.quote reason),
-    ("payload", JsonObject.quote result.payload),
-    ("patched", patched),
-  ]
+  Http.encode_json LifecycleResultBody.schema {
+    blocked = result.decision.action == Contract.Block
+    action = Contract.HookAction.value result.decision.action
+    reason = Option.with_default "" result.decision.reason
+    payload = result.payload
+    patched = result.patched
+  }
 
-string_field : String -> String -> String
-let string_field key params =
-  JsonObject.fields params
-  |> JsonObject.string_field key
-  |> Option.with_default ""
+/// The fields of one `lifecycle/event` this handler reads.
+type alias EventParams = {
+  event : Option String
+  hook_event : Option String
+  tool : Option String
+  session_id : Option String
+  payload : Option String
+} deriving Schema
+
+event_params_json : PureCodec Json EventParams
+let event_params_json =
+  ignore_extra_fields
+    (codec EventParams.schema {
+      event = optional_field "event" String.json
+      hook_event = optional_field "hook_event" String.json
+      tool = optional_field "tool" String.json
+      session_id = optional_field "session_id" String.json
+      payload = optional_field "payload" String.json
+    })
+
+default_event_params : EventParams
+let default_event_params = {
+  event = None
+  hook_event = None
+  tool = None
+  session_id = None
+  payload = None
+}
 
 /// `lifecycle/event` for the `lifecycle` port: replays the legacy event
 /// (`hook_event`, falling back to the lifecycle name) through the shell-hook
@@ -85,13 +114,15 @@ handle_event :
   String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let handle_event daemon params =
-  let event = string_field "event" params
-  let hook_event = string_field "hook_event" params
+  let decoded =
+    Option.with_default default_event_params (Http.decode_codec event_params_json params)
+  let event = Option.with_default "" decoded.event
+  let hook_event = Option.with_default "" decoded.hook_event
   let legacy_event = if String.trim hook_event != "" then hook_event else Hooks.hook_event_for event
   let legacy_event = if String.trim legacy_event != "" then legacy_event else event
-  let tool = string_field "tool" params
-  let session_id = string_field "session_id" params
-  let payload = string_field "payload" params
+  let tool = Option.with_default "" decoded.tool
+  let session_id = Option.with_default "" decoded.session_id
+  let payload = Option.with_default "" decoded.payload
   let workspace = HookEvaluate.session_workspace daemon session_id
   let layers = Layer.merge (Layer.merge Crypto.system Host.clock) hook_layer
   let result = provide layers {

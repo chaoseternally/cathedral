@@ -43,7 +43,10 @@ error_body : String -> String
 let error_body message =
   match Codec.encode_result error_json ({ msg = message }) with
   | Ok json -> Json.stringify json
-  | Err _ -> "{\"error\":\"\"}"
+  | Err _ ->
+    match Codec.encode_result error_json ({ msg = "" }) with
+    | Ok json -> Json.stringify json
+    | Err _ -> ""
 
 encode : Schema a -> a -> Result String String
 let encode schema value =

@@ -14,7 +14,10 @@ module Cathedral.Core.SkillsPlugin exposing (
   tools_list_json,
 )
 
+import Codec
 import Host
+import Json
+import Schema
 import FileSystem
 import Path
 import Cathedral.Contract as Contract
@@ -22,9 +25,52 @@ import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.Api.Skills as SkillsApi
 import Cathedral.Core.BuiltinTools as BuiltinTools
 import Cathedral.Core.Ffi as Ffi
-import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.Http as Http
 import Cathedral.Core.Skills as Skills
 import Cathedral.Core.Storage.Db as Db
+
+/// Encodes `tools/list` definitions through the typed contract codec.
+encode_tools : List Contract.PluginToolDef -> String
+let encode_tools defs =
+  match Codec.encode_result (Codec.json (Schema.list Contract.PluginToolDef.schema)) defs with
+  | Ok json -> Json.stringify json
+  | Err _ -> ""
+
+/// The fields of one `tools/call` / `context/build` this handler reads.
+type alias CallParams = {
+  tool : Option String
+  name : Option String
+  arguments_json : Option String
+  system_prompt : Option String
+} deriving Schema
+
+call_params_json : PureCodec Json CallParams
+let call_params_json =
+  ignore_extra_fields
+    (codec CallParams.schema {
+      tool = optional_field "tool" String.json
+      name = optional_field "name" String.json
+      arguments_json = optional_field "arguments_json" String.json
+      system_prompt = optional_field "system_prompt" String.json
+    })
+
+default_call_params : CallParams
+let default_call_params = { tool = None; name = None; arguments_json = None; system_prompt = None }
+
+call_params_of : String -> CallParams
+let call_params_of params =
+  Option.with_default default_call_params (Http.decode_codec call_params_json params)
+
+/// The entries of a JSON arguments object, in object order; anything that
+/// is not a JSON object decodes to no entries.
+entries_of : String -> List (String, Json)
+let entries_of raw =
+  match Json.parse raw with
+  | Err _ -> []
+  | Ok input ->
+    match Codec.decode_result (Codec.entries Json.json) input with
+    | Err _ -> []
+    | Ok entries -> entries
 
 /// The `use_skill` definition advertised by `tools/list`, byte-identical to
 /// the spec that used to live in `PluginTools.builtin_specs`: the plugin
@@ -32,34 +78,36 @@ import Cathedral.Core.Storage.Db as Db
 /// `fs_read` capability and assigns this plugin's id.
 tools_list_json : String
 let tools_list_json =
-  "[{\"name\":\"use_skill\",\"description\":\"Load the full SKILL.md instructions of one available skill by name. The prompt carries only the skill catalog (names and descriptions); call this to read a skill's complete instructions on demand.\",\"effect\":\"fs_read\",\"parameters_json\":\"{\\\"properties\\\":{\\\"name\\\":{\\\"description\\\":\\\"Name of the skill from the available skills catalog.\\\",\\\"type\\\":\\\"string\\\"}},\\\"required\\\":[\\\"name\\\"],\\\"type\\\":\\\"object\\\"}\"}]"
+  encode_tools [
+    {
+      plugin_id = "cathedral-skills"
+      name = "use_skill"
+      description =
+        "Load the full SKILL.md instructions of one available skill by name. The prompt carries only the skill catalog (names and descriptions); call this to read a skill's complete instructions on demand."
+      effect = Contract.FsRead
+      parameters_json =
+        "{\"properties\":{\"name\":{\"description\":\"Name of the skill from the available skills catalog.\",\"type\":\"string\"}},\"required\":[\"name\"],\"type\":\"object\"}"
+    },
+  ]
 
 /// One `tools/call` result in the envelope `PluginTools.parse_call_result`
 /// decodes: an `ok` flag, the output text and a message for failures.
 call_result_json : Bool -> String -> String
 let call_result_json ok text =
-  let flag = if ok then "true" else "false"
-  JsonObject.object_of_pairs [
-    ("ok", flag),
-    ("output", JsonObject.quote text),
-    ("message", JsonObject.quote (if ok then "" else text)),
-  ]
-
-/// The arguments of one `tools/call` as name/value pairs. The caller sends
-/// a JSON object; anything else degrades to no pairs and the tool's own
-/// required-argument error.
-call_args : String -> List (String, String)
-let call_args params =
-  let fields = JsonObject.fields params
-  let arguments_json = Option.with_default "{}" (JsonObject.string_field "arguments_json" fields)
-  pairs_of arguments_json
+  Http.encode_json Contract.PluginCallResult.schema {
+    ok = ok
+    output = text
+    message = if ok then "" else text
+  }
 
 /// String pairs of a JSON arguments object, in object order.
 pairs_of : String -> List (String, String)
 let pairs_of raw =
-  JsonObject.fields raw
-  |> List.filter_map (fun (key, _) ->
-    JsonObject.string_field key (JsonObject.fields raw) |> Option.map (key, _)
+  entries_of raw
+  |> List.filter_map (fun (key, value) ->
+    match Codec.decode_result (Codec.json Schema.string) (Json.to_unknown value) with
+    | Ok text -> Some (key, text)
+    | Err _ -> None
   )
 
 /// Runs the one tool this plugin owns. Argument aliases and required
@@ -70,16 +118,20 @@ call_use_skill :
   String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let call_use_skill daemon params =
+  let decoded = call_params_of params
   let wanted =
-    let fields = JsonObject.fields params
     first_non_empty [
-      Option.with_default "" (JsonObject.string_field "tool" fields),
-      Option.with_default "" (JsonObject.string_field "name" fields),
+      Option.with_default "" decoded.tool,
+      Option.with_default "" decoded.name,
     ]
   if wanted != "" && wanted != "use_skill" then
     Ok (call_result_json false "unknown tool: \{wanted}")
   else
-    match BuiltinTools.normalize_tool_args "use_skill" (call_args params) with
+    match
+      BuiltinTools.normalize_tool_args
+        "use_skill"
+        (pairs_of (Option.with_default "{}" decoded.arguments_json))
+    with
     | Err message -> Ok (call_result_json false message)
     | Ok args ->
       match BuiltinTools.use_skill_tool daemon args with
@@ -112,6 +164,10 @@ let insert_before prompt marker catalog =
     let tail = String.slice at (String.length prompt) prompt
     "\{String.trim head}\n\n\{catalog}\{tail}"
 
+/// The `context/build` answer: only the (possibly extended) system prompt.
+type alias BuildContextResult = { system_prompt : String }
+  deriving Schema
+
 /// `context/build` for the `context_builder` wrap port: the incoming system
 /// prompt plus the available-skills catalog discovered for this daemon.
 /// Only `system_prompt` is returned; messages and extra blocks stay with
@@ -121,14 +177,10 @@ build_context :
   String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let build_context daemon params =
-  let system_prompt =
-    Option.with_default "" (JsonObject.string_field "system_prompt" (JsonObject.fields params))
+  let system_prompt = Option.with_default "" (call_params_of params).system_prompt
   let catalog = AgentContext.skill_catalog_section (Skills.discover daemon)
   let prompt = prompt_with_catalog system_prompt catalog
-  Ok
-    (JsonObject.object_of_pairs [
-      ("system_prompt", JsonObject.quote prompt),
-    ])
+  Ok (Http.encode_json BuildContextResult.schema ({ system_prompt = prompt }))
 
 /// The in-process RPC handler for `BuiltinTransport "cathedral-skills"`.
 rpc_handler :

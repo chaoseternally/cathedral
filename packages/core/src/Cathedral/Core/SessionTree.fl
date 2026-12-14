@@ -10,8 +10,15 @@ module Cathedral.Core.SessionTree exposing (
   visible_messages,
 )
 
+import Cathedral.Contract as Contract
 import Cathedral.Core.Chain as Chain
 import Cathedral.Core.Ffi as Ffi
+
+status_is : Contract.MessageStatus -> Ffi.MessageData -> Bool
+let status_is = (Contract.message_status_of _2.status == Some _1)
+
+author_is : Contract.MessageAuthor -> Ffi.MessageData -> Bool
+let author_is = (Contract.message_author_of _2.author == Some _1)
 
 /// The row shape as exposed by the FFI, re-exported so callers depend on the
 /// tree module rather than on the transport bindings.
@@ -24,7 +31,7 @@ let chain_to all target = Chain.chain .id .parent_id all target
 /// enter a displayed or provider branch. Legacy rows carry an empty status
 /// and count as done.
 visible_messages : List Ffi.MessageData -> List Ffi.MessageData
-let visible_messages all = List.filter (_.status != "streaming") all
+let visible_messages all = List.filter (status_is Contract.MessageStreaming >> not) all
 
 active_branch : List Ffi.MessageData -> String -> List Ffi.MessageData
 let active_branch all head =
@@ -38,7 +45,7 @@ let active_branch_with_errors all head =
   if head == "" then
     visible_messages all
   else
-    let errors = List.filter (_1.author == "error" && _1.parent_id == head) all
+    let errors = List.filter (author_is Contract.ErrorAuthor _1 && _1.parent_id == head) all
     List.append (visible_messages (chain_to all head)) errors
 
 /// The user message a regeneration of `target_id` replays: the target itself
@@ -52,7 +59,7 @@ let regenerate_user_for all target_id =
   | None -> None
   | Some target ->
     List.fold_left
-      (if _2.author == "user" then Some _2 else _1)
+      (if author_is Contract.UserAuthor _2 then Some _2 else _1)
       None
       (visible_messages (chain_to all target.id))
 
@@ -133,7 +140,11 @@ let clone_one next_id forked_id state old =
           output_tokens = old.output_tokens
           // A forked snapshot of a live draft is already interrupted: the
           // copy must never resurrect as someone else's streaming row.
-          status = if old.status == "streaming" then "interrupted" else old.status
+          status =
+            if status_is Contract.MessageStreaming old then
+              Contract.MessageStatus.value Contract.MessageInterrupted
+            else
+              old.status
         }),
       ]
     ids = List.append state.ids [(old.id, new_id)]

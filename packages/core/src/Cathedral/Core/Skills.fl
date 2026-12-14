@@ -139,7 +139,8 @@ let scan_root found root =
   | Ok entries ->
     List.fold_effect
       (fun acc entry ->
-        if entry.entry_kind != "dir" || (valid_name entry.name |> not) then
+        if Contract.context_ref_kind_of entry.entry_kind != Some Contract.Dir
+          || (valid_name entry.name |> not) then
           acc
         else
           match skill_at root entry.name with

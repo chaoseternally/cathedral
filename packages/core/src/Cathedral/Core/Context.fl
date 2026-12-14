@@ -406,7 +406,7 @@ let tool_call_tokens call =
 
 message_tokens : ContextMessage -> Int
 let message_tokens message =
-  if message.author == "error" then
+  if Contract.message_author_of message.author == Some Contract.ErrorAuthor then
     0
   else
     let calls = List.sum (List.map tool_call_tokens message.tool_calls)

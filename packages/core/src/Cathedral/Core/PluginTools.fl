@@ -24,7 +24,6 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Http as Http
-import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.Plugins as Plugins
 import Cathedral.Core.PluginPorts as PluginPorts
 import Cathedral.Core.PluginRuntime as PluginRuntime
@@ -50,6 +49,17 @@ service ToolPort =
   invoke :
     String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path} Result String String
 
+/// The `{ "tools": [ ... ] }` envelope alternative to a bare array.
+type alias ToolsEnvelope = { tools : Option (List Unknown) }
+  deriving Schema
+
+tools_envelope_json : PureCodec Json ToolsEnvelope
+let tools_envelope_json =
+  ignore_extra_fields
+    (codec ToolsEnvelope.schema {
+      tools = optional_field "tools" (Codec.list (Codec.json Schema.unknown))
+    })
+
 /// Accepts either a bare array of definitions or `{ "tools": [ ... ] }`.
 decode_items : String -> List Unknown
 let decode_items raw =
@@ -59,20 +69,39 @@ let decode_items raw =
     match Codec.decode_result (Codec.json (Schema.list Schema.unknown)) parsed with
     | Ok items -> items
     | Err _ ->
-      match JsonObject.raw_field "tools" (JsonObject.fields raw) with
-      | Some tools_raw ->
-        match Json.parse tools_raw with
-        | Err _ -> []
-        | Ok tools ->
-          Codec.decode_result (Codec.json (Schema.list Schema.unknown)) tools
-          |> Result.with_default []
+      match Http.decode_codec tools_envelope_json raw with
+      | Some envelope -> Option.with_default [] envelope.tools
       | None -> []
 
-parameters_of : List (String, String) -> String
-let parameters_of fields =
-  Option.with_default
-    (Option.with_default "{}" (JsonObject.raw_field "parameters" fields))
-    (JsonObject.string_field "parameters_json" fields)
+/// One wire tool definition as a plugin may send it: `parameters_json`
+/// (a JSON string) wins over a raw `parameters` object fragment.
+type alias ToolDefWire = {
+  name : Option String
+  description : Option String
+  effect : Option String
+  parameters_json : Option String
+  parameters : Option Unknown
+} deriving Schema
+
+tool_def_wire_json : PureCodec Json ToolDefWire
+let tool_def_wire_json =
+  ignore_extra_fields
+    (codec ToolDefWire.schema {
+      name = optional_field "name" String.json
+      description = optional_field "description" String.json
+      effect = optional_field "effect" String.json
+      parameters_json = optional_field "parameters_json" String.json
+      parameters = optional_field "parameters" (Codec.json Schema.unknown)
+    })
+
+parameters_of : ToolDefWire -> String
+let parameters_of wire =
+  match wire.parameters_json with
+  | Some text -> text
+  | None ->
+    match wire.parameters with
+    | Some value -> Http.unknown_text value
+    | None -> "{}"
 
 valid_parameters : String -> Bool
 let valid_parameters raw =
@@ -96,18 +125,17 @@ let name_ok name = valid_name (String.trim name)
 
 raw_def : Unknown -> Option (String, String, String, String)
 let raw_def item =
-  let fields =
-    match Codec.decode_result (Codec.entries Json.json) item with
-    | Ok entries -> List.map (fun (key, value) -> (key, Json.stringify value)) entries
-    | Err _ -> []
-  let name = Option.with_default "" (JsonObject.string_field "name" fields)
-  let description = Option.with_default "" (JsonObject.string_field "description" fields)
-  let effect = Option.with_default "" (JsonObject.string_field "effect" fields)
-  let parameters_json = parameters_of fields
-  if not (name_ok name) || not (valid_parameters parameters_json) then
-    None
-  else
-    Some (String.trim name, description, effect, parameters_json)
+  match Codec.decode_result tool_def_wire_json item with
+  | Err _ -> None
+  | Ok wire ->
+    let name = Option.with_default "" wire.name
+    let description = Option.with_default "" wire.description
+    let effect = Option.with_default "" wire.effect
+    let parameters_json = parameters_of wire
+    if not (name_ok name) || not (valid_parameters parameters_json) then
+      None
+    else
+      Some (String.trim name, description, effect, parameters_json)
 
 type alias DefScan = {
   defs : List Contract.PluginToolDef
@@ -178,7 +206,7 @@ has_tools_binding : Plugins.PluginRecord -> Bool
 let has_tools_binding record =
   match record.core with
   | None -> false
-  | Some core -> List.any (_.port == "tools") core.ports
+  | Some core -> List.any (Contract.plugin_port_of _.port == Some Contract.ToolsPort) core.ports
 
 defs_by_plugin :
   Ffi.Daemon ->
@@ -306,30 +334,46 @@ first_text : List String -> String
 let first_text values =
   List.find (fun value -> String.trim value != "") values |> Option.with_default ""
 
+/// One `tools/call` answer as sent on the wire. `ok` defaults to true
+/// when absent (the legacy shape), `error` is the legacy alias of
+/// `message`.
+type alias CallResultWire = {
+  ok : Option Bool
+  output : Option String
+  message : Option String
+  error_text : Option String
+} deriving Schema
+
+call_result_wire_json : PureCodec Json CallResultWire
+let call_result_wire_json =
+  ignore_extra_fields
+    (codec CallResultWire.schema {
+      ok = optional_field "ok" Codec.bool
+      output = optional_field "output" String.json
+      message = optional_field "message" String.json
+      error_text = optional_field "error" String.json
+    })
+
 parse_call_result : String -> Result String ExecResult
 let parse_call_result raw =
-  let fields = JsonObject.fields raw
-  if List.is_empty fields then
-    Err "invalid tools/call response"
-  else
-    let ok =
-      match JsonObject.raw_field "ok" fields with
-      | None -> Ok true
-      | Some _ ->
-        match JsonObject.bool_field "ok" fields with
-        | Some value -> Ok value
-        | None -> Err "invalid tools/call response: ok must be a boolean"
+  match Http.decode_codec call_result_wire_json raw with
+  | None -> Err "invalid tools/call response"
+  | Some wire ->
     let message =
       first_text [
-        Option.with_default "" (JsonObject.string_field "message" fields),
-        Option.with_default "" (JsonObject.string_field "error" fields),
+        Option.with_default "" wire.message,
+        Option.with_default "" wire.error_text,
       ]
-    match ok with
-    | Err message -> Err message
-    | Ok ok ->
-      match JsonObject.string_field "output" fields with
-      | Some output -> Ok ({ ok = ok; output = output; message = message; duration_ms = 0 })
-      | None -> Err "invalid tools/call response"
+    match wire.output with
+    | Some output ->
+      Ok
+        ({
+          ok = Option.with_default true wire.ok
+          output = output
+          message = message
+          duration_ms = 0
+        })
+    | None -> Err "invalid tools/call response"
 
 type alias ToolRequest = {
   def : Contract.PluginToolDef
@@ -423,6 +467,10 @@ let result_record output message duration_ms = {
   duration_ms = duration_ms
 }
 
+tool_status_text : Bool -> String
+let tool_status_text ok =
+  Contract.ToolStatus.value (if ok then Contract.ToolOk else Contract.ToolError)
+
 /// Executes one plugin tool with the same log and WS event rules as a
 /// built-in: a `tool_started`/`tool_finished` pair plus the tool journal row.
 execute :
@@ -444,7 +492,7 @@ let execute daemon request =
   match call daemon request with
   | Ok result ->
     let duration_ms = Int.truncate (Host.Clock.current_time_millis () - started)
-    let status = if result.ok then "ok" else "error"
+    let status = tool_status_text result.ok
     let output = if result.ok then result.output else first_text [result.message, result.output]
     let _ =
       SessionStore.log_tool {

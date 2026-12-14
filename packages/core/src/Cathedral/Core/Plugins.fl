@@ -337,35 +337,29 @@ let core_port capabilities item =
 /// override only, `lifecycle` is wrap only, every port takes wrap/override.
 port_mode_problem : Contract.PluginPortBinding -> Option String
 let port_mode_problem binding =
-  let override_only = binding.port == "compactor" || binding.port == "agent_loop"
-  let wrap_only = binding.port == "lifecycle"
-  if binding.mode != "wrap" && binding.mode != "override" then
+  let port = Contract.plugin_port_of binding.port
+  let mode = Contract.plugin_mode_of binding.mode
+  let override_only = port == Some Contract.CompactorPort || port == Some Contract.AgentLoopPort
+  let wrap_only = port == Some Contract.LifecyclePort
+  if mode != Some Contract.WrapMode && mode != Some Contract.OverrideMode then
     Some "unsupported mode for core port \{binding.port}: \{binding.mode}"
-  else if override_only && binding.mode != "override" then
+  else if override_only && mode != Some Contract.OverrideMode then
     Some "core port \{binding.port} supports override only"
-  else if wrap_only && binding.mode != "wrap" then
+  else if wrap_only && mode != Some Contract.WrapMode then
     Some "core port \{binding.port} supports wrap only"
   else
     None
 
 validate_core_port_shape : Contract.PluginPortBinding -> Result String Contract.PluginPortBinding
 let validate_core_port_shape binding =
-  let known_port =
-    List.contains binding.port [
-      "compactor",
-      "context_builder",
-      "policy",
-      "tools",
-      "agent_loop",
-      "lifecycle",
-    ]
-  if known_port |> not then
+  let port = Contract.plugin_port_of binding.port
+  if Option.is_none port then
     Err "unsupported core port: \{binding.port}"
   else
     match port_mode_problem binding with
     | Some message -> Err message
     | None ->
-      if binding.port != "tools" && Option.is_some binding.tool_name then
+      if port != Some Contract.ToolsPort && Option.is_some binding.tool_name then
         Err "tool_name is only valid for the tools port"
       else
         Ok binding
@@ -376,7 +370,8 @@ let validate_core_port capabilities binding =
   match validate_core_port_shape binding with
   | Err message -> Err message
   | Ok valid ->
-    if valid.mode == "override" && (List.contains "core_override" capabilities |> not) then
+    if Contract.plugin_mode_of valid.mode == Some Contract.OverrideMode
+      && (List.contains "core_override" capabilities |> not) then
       Err "core override requires the core_override capability"
     else
       Ok valid
@@ -711,7 +706,7 @@ let parse_manifest fallback_id raw =
 
 /// Built-ins are enabled by default; external plugins never are.
 default_enabled_for : String -> Bool
-let default_enabled_for source = source == "builtin"
+let default_enabled_for source = Contract.plugin_source_of source == Some Contract.SourceBuiltin
 
 /// Discovery precedence for equal ids (first name wins).
 discovery_precedence : List String
@@ -1023,7 +1018,7 @@ let scan_root states project_id found route =
   | Ok entries ->
     List.fold_effect
       (fun acc entry ->
-        if entry.entry_kind != "dir" then
+        if Contract.context_ref_kind_of entry.entry_kind != Some Contract.Dir then
           acc
         else
           match plugin_at states project_id route entry.name with

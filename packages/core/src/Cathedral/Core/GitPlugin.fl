@@ -19,7 +19,6 @@ import Cathedral.Core.Api.ProjectGit as ProjectGitApi
 import Cathedral.Core.Api.Workspace as WorkspaceApi
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
-import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.Storage.Db as Db
 
 /// Git runs through the std `ChildProcess` service and hunk hashes through
@@ -75,17 +74,37 @@ let http_handler daemon project_id request path = provide git_layers {
   | _ -> None
 }
 
+/// The service-call params this plugin reads.
+type alias ServiceParams = {
+  project_id : Option String
+  project : Option String
+  scope_text : Option String
+  path : Option String
+} deriving Schema
+
+service_params_json : PureCodec Json ServiceParams
+let service_params_json =
+  ignore_extra_fields
+    (codec ServiceParams.schema {
+      project_id = optional_field "project_id" String.json
+      project = optional_field "project" String.json
+      scope_text = optional_field "scope" String.json
+      path = optional_field "path" String.json
+    })
+
 /// Flattens the service-call params this plugin reads (`project_id`,
 /// `project`, `scope`, `path`) into a synthetic request's query pairs.
 service_pairs : String -> List String
 let service_pairs params =
-  let fields = JsonObject.fields params
-  let field key = Option.with_default "" (JsonObject.string_field key fields)
+  let decoded =
+    Option.with_default
+      ({ project_id = None; project = None; scope_text = None; path = None })
+      (Http.decode_codec service_params_json params)
   let wanted = [
-    ("project_id", field "project_id"),
-    ("project", field "project"),
-    ("scope", field "scope"),
-    ("path", field "path"),
+    ("project_id", Option.with_default "" decoded.project_id),
+    ("project", Option.with_default "" decoded.project),
+    ("scope", Option.with_default "" decoded.scope_text),
+    ("path", Option.with_default "" decoded.path),
   ]
   List.flat_map
     (fun (key, value) -> if value == "" then [] else [key, value])

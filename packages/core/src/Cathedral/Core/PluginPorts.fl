@@ -27,9 +27,16 @@ let builtin_priority = 0
 
 /// Port tie-breaking rank: project first, then global, then built-in, so an
 /// external binding always wins an equal-priority tie over a built-in one
-/// (discovery shadowing by id stays `global > project > builtin`).
+/// (discovery shadowing by id stays `global > project > builtin`). This is
+/// the shared `Contract.source_rank_of` the hook chain uses too.
 source_rank : String -> Int
-let source_rank source = if source == "project" then 0 else if source == "builtin" then 2 else 1
+let source_rank = Contract.source_rank_of
+
+port_is : Contract.PluginPort -> Contract.PluginPortBinding -> Bool
+let port_is = (Contract.plugin_port_of _2.port == Some _1)
+
+mode_is : Contract.PluginMode -> Contract.PluginPortBinding -> Bool
+let mode_is = (Contract.plugin_mode_of _2.mode == Some _1)
 
 compare_candidates : PortCandidate -> PortCandidate -> Ordering
 let compare_candidates left right =
@@ -62,24 +69,33 @@ let candidates_of records =
 binding_target : Contract.PluginPortBinding -> Option String
 let binding_target binding = Option.map String.trim binding.tool_name |> Option.filter (!= "")
 
+/// Do two wire port spellings name the same port? Known ports compare as
+/// `PluginPort` values; unknown spellings (already rejected by manifest
+/// validation) fall back to the raw text so equality stays predictable.
+same_port : String -> String -> Bool
+let same_port left right =
+  match (Contract.plugin_port_of left, Contract.plugin_port_of right) with
+  | (Some a, Some b) -> a == b
+  | _ -> left == right
+
 /// A `tool:<name>` key matches a targeted tools binding; the plain `tools`
 /// key matches the untargeted port-wide binding.
 matches_binding : String -> Contract.PluginPortBinding -> Bool
 let matches_binding key binding =
   if String.starts_with "tool:" key then
-    binding.port == "tools"
+    port_is Contract.ToolsPort binding
       && binding_target binding == Some (String.slice 5 (String.length key) key)
-  else if key == "tools" then
-    binding.port == "tools" && Option.is_none (binding_target binding)
+  else if Contract.plugin_port_of key == Some Contract.ToolsPort then
+    port_is Contract.ToolsPort binding && Option.is_none (binding_target binding)
   else
-    binding.port == key
+    same_port binding.port key
 
 override_candidates : String -> List Plugins.PluginRecord -> List PortCandidate
 let override_candidates key records =
   candidates_of records
   |> List.filter (fun candidate ->
     candidate.enabled
-      && candidate.binding.mode == "override"
+      && mode_is Contract.OverrideMode candidate.binding
       && candidate.binding.priority > builtin_priority
       && matches_binding key candidate.binding
   )
@@ -104,17 +120,18 @@ let resolve_override key records =
 resolve_wrap_chain : String -> List Plugins.PluginRecord -> List Plugins.PluginRecord
 let resolve_wrap_chain key records =
   candidates_of records
-  |> List.filter (_1.enabled && _1.binding.mode == "wrap" && matches_binding key _1.binding)
+  |> List.filter
+    (_1.enabled && mode_is Contract.WrapMode _1.binding && matches_binding key _1.binding)
   |> List.sort_by compare_candidates
   |> List.filter_map (record_of records _.plugin_id)
   |> List.dedupe
 
 conflict_key : Contract.PluginPortBinding -> String
 let conflict_key binding =
-  if binding.port == "tools" then
+  if port_is Contract.ToolsPort binding then
     match binding_target binding with
     | Some name -> "tool:\{name}"
-    | None -> "tools"
+    | None -> Contract.PluginPort.value Contract.ToolsPort
   else
     binding.port
 
@@ -126,7 +143,7 @@ let detect_conflicts records =
     candidates_of records
     |> List.filter (fun candidate ->
       candidate.enabled
-        && candidate.binding.mode == "override"
+        && mode_is Contract.OverrideMode candidate.binding
         && candidate.binding.priority > builtin_priority
     )
   let keys = List.dedupe (List.map (conflict_key _.binding) overrides)
