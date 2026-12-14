@@ -310,14 +310,6 @@ func approvalValue(ap *pendingApproval) flickrt.Value {
 
 
 
-// ffiWarmACPSession starts the session's ACP process in the background so
-// its context window is known before the first turn. The model row itself
-// is persisted by Flick (Storage.Sessions.update_session_model).
-func ffiWarmACPSession(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
-	takeDaemon(daemonVal).warmACPSession(flickrt.AsString(idVal))
-	return flickrt.Unit
-}
-
 func ffiCancelSubagents(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	d.cancelSubagentsForSession(flickrt.AsString(idVal))

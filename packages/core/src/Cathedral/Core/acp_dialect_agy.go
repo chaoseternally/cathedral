@@ -102,6 +102,10 @@ func ffiModelContextLimit(_ *flickrt.Fiber, daemonVal, providerVal, modelVal fli
 		return int32(0)
 	}
 	d.modelsMu.Lock()
+	if observed := d.acpModelLimits[provider+"::"+model]; observed > 0 && provider != "" {
+		d.modelsMu.Unlock()
+		return int32(observed)
+	}
 	limit := 0
 	for _, info := range d.cachedModels {
 		if info.ID == model && (provider == "" || info.Provider == provider) {
@@ -109,13 +113,9 @@ func ffiModelContextLimit(_ *flickrt.Fiber, daemonVal, providerVal, modelVal fli
 			break
 		}
 	}
-	fresh := d.modelCatalogFreshLocked()
 	d.modelsMu.Unlock()
-	if !fresh && provider != "" && d.providerConfigured(provider) {
-		// ensureModelCatalog takes modelsFetchMu itself; locking it here as
-		// well deadlocks this goroutine forever and wedges every later
-		// catalog read behind it.
-		go d.ensureModelCatalog(context.Background())
-	}
+	// Reading a window is a hot path (every composer keystroke re-estimates the
+	// forecast). It must never spawn an ACP agent: an unknown model keeps the
+	// last persisted answer until the user asks for a catalog refresh.
 	return int32(limit)
 }

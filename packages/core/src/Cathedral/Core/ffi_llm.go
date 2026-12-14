@@ -1527,6 +1527,9 @@ func (d *cathedralDaemon) invalidateModelCache() {
 	d.modelsMu.Lock()
 	d.modelsGeneration++
 	d.modelsFetched = time.Time{}
+	// A saved launch override or a settings change means the catalog a probe
+	// would report is unknown again; the next read refreshes it once.
+	d.modelsLoaded = false
 	d.modelsMu.Unlock()
 }
 
@@ -1836,10 +1839,6 @@ func (d *cathedralDaemon) fetchACPModels(ctx context.Context, provider string) (
 	return out, nil
 }
 
-// modelCatalogTTL bounds how long a discovered catalog is reused before a
-// refresh; the window of a model changes rarely, an API key or provider may.
-const modelCatalogTTL = 60 * time.Second
-
 // refreshModelCatalog queries every configured provider and replaces the cache.
 // The caller serializes concurrent refreshes with modelsFetchMu.
 func (d *cathedralDaemon) refreshModelCatalog(ctx context.Context) ([]modelInfo, map[string]string) {
@@ -1944,6 +1943,12 @@ func (d *cathedralDaemon) refreshModelCatalog(ctx context.Context) ([]modelInfo,
 		if len(models) > 0 || len(errs) == 0 {
 			d.modelsFetched = time.Now()
 		}
+		d.modelsLoaded = true
+		snapshot := modelCatalogSnapshot{Models: models, Errors: errs, FetchedAt: d.modelsFetched}
+		d.modelsMu.Unlock()
+		// Persist outside the lock: a read path must never wait on SQLite.
+		d.store.saveModelCatalog(snapshot)
+		return models, errs
 	}
 	d.modelsMu.Unlock()
 	return models, errs
@@ -1988,14 +1993,18 @@ func (d *cathedralDaemon) recordModelContextLimit(provider, model string, limit 
 	}
 }
 
-// ensureModelCatalog refreshes the catalog at most once per TTL.
+// ensureModelCatalog refreshes the catalog only when the daemon has no catalog
+// at all (first run on this machine, or a cache invalidation after a launch
+// override). A persisted snapshot is always considered usable, however stale:
+// refreshing it is an explicit caller decision (?refresh=1), never a side
+// effect of reading the context window or validating a model.
 func (d *cathedralDaemon) ensureModelCatalog(ctx context.Context) {
 	d.modelsFetchMu.Lock()
 	defer d.modelsFetchMu.Unlock()
 	d.modelsMu.Lock()
-	fresh := d.modelCatalogFreshLocked()
+	loaded := d.modelsLoaded
 	d.modelsMu.Unlock()
-	if fresh {
+	if loaded {
 		return
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -2003,12 +2012,28 @@ func (d *cathedralDaemon) ensureModelCatalog(ctx context.Context) {
 	_, _ = d.refreshModelCatalog(reqCtx)
 }
 
-func (d *cathedralDaemon) modelCatalogFreshLocked() bool {
-	return !d.modelsFetched.IsZero() && time.Since(d.modelsFetched) < modelCatalogTTL
+// installPersistedModelCatalog restores the snapshot saved by a previous
+// daemon run (or by this run's last explicit refresh).
+func (d *cathedralDaemon) installPersistedModelCatalog() {
+	if d.store == nil {
+		return
+	}
+	snapshot, ok := d.store.loadModelCatalog()
+	if !ok {
+		return
+	}
+	d.modelsMu.Lock()
+	d.cachedModels = snapshot.Models
+	d.cachedModErrs = snapshot.Errors
+	d.modelsFetched = snapshot.FetchedAt
+	d.modelsLoaded = true
+	d.modelsMu.Unlock()
 }
 
-// A fresh catalog can have no window for the requested model.
-func (d *cathedralDaemon) cachedModelLimit(provider, model string) (limit int, fresh bool) {
+// cachedModelLimit resolves a model's window from observed limits first, then
+// from the catalog currently held in memory. `known` reports that the catalog
+// is loaded rather than that it is fresh: a stale catalog still answers.
+func (d *cathedralDaemon) cachedModelLimit(provider, model string) (limit int, known bool) {
 	d.modelsMu.Lock()
 	defer d.modelsMu.Unlock()
 	if provider != "" {
@@ -2016,7 +2041,7 @@ func (d *cathedralDaemon) cachedModelLimit(provider, model string) (limit int, f
 			return observed, true
 		}
 	}
-	if !d.modelCatalogFreshLocked() {
+	if !d.modelsLoaded {
 		return 0, false
 	}
 	for _, m := range d.cachedModels {
@@ -2027,8 +2052,8 @@ func (d *cathedralDaemon) cachedModelLimit(provider, model string) (limit int, f
 	return 0, true
 }
 
-// findCatalogModel resolves an exact provider/model pair from the fresh
-// catalog. The fake provider is always available in test/sandbox mode.
+// findCatalogModel resolves an exact provider/model pair from the catalog held
+// in memory. The fake provider is always available in test/sandbox mode.
 func (d *cathedralDaemon) findCatalogModel(ctx context.Context, provider, model string) (modelInfo, bool) {
 	provider = strings.TrimSpace(provider)
 	model = strings.TrimSpace(model)
@@ -2046,7 +2071,7 @@ func (d *cathedralDaemon) findCatalogModel(ctx context.Context, provider, model 
 	d.ensureModelCatalog(ctx)
 	d.modelsMu.Lock()
 	defer d.modelsMu.Unlock()
-	if !d.modelCatalogFreshLocked() {
+	if !d.modelsLoaded {
 		return modelInfo{}, false
 	}
 	for _, m := range d.cachedModels {
@@ -2209,9 +2234,9 @@ func ffiWarmModels(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		d.modelsFetchMu.Lock()
-		_, _ = d.refreshModelCatalog(ctx)
-		d.modelsFetchMu.Unlock()
+		// No-op when a persisted catalog is already installed: warming the
+		// catalog must not spawn an ACP agent on every daemon start.
+		d.ensureModelCatalog(ctx)
 	}()
 	return flickrt.Unit
 }

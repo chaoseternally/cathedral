@@ -340,7 +340,6 @@ patch_model :
   Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db}
   Result (Option Contract.HttpResponse) Ffi.SessionData
 let patch_model session_id fields session =
-  let daemon = AppLayer.DaemonHost.daemon ()
   let provider_field = fields.provider
   let model_field = fields.model
   if Option.is_none provider_field && Option.is_none model_field then
@@ -354,9 +353,7 @@ let patch_model session_id fields session =
     |> Http.bind_result (fun _ ->
       match SessionStore.update_session_model session_id provider model with
       | Err message -> Err (session_error message)
-      | Ok _ ->
-        let _ = Ffi.warm_acp_session daemon session_id
-        Ok (with_model session provider model)
+      | Ok _ -> Ok (with_model session provider model)
     )
 
 set_thinking :

@@ -128,7 +128,7 @@ func ffiModelCatalogJSON(_ *flickrt.Fiber, daemonVal, refreshVal, includeLiveVal
 		modelsJSON = string(models)
 	} else {
 		d.modelsMu.Lock()
-		if !refresh && d.modelCatalogFreshLocked() {
+		if !refresh && d.modelsLoaded {
 			cachedModels := append([]modelInfo(nil), d.cachedModels...)
 			errs := map[string]string{}
 			for key, value := range d.cachedModErrs {

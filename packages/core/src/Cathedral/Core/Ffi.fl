@@ -444,12 +444,6 @@ type alias ToolRunResult = {
   duration_ms : Int
 }
 
-/// Starts the session's ACP process in the background and selects its
-/// model, so the window is known before the first turn. Persistence is
-/// `Cathedral.Core.Storage.Sessions`; this stays an ACP primitive.
-warm_acp_session : Daemon -> String ->{} Unit
-foreign effect warm_acp_session from "./ffi_sessions.go" "ffiWarmACPSession"
-
 close_acp_session : Daemon -> String -> Bool ->{} Result String Unit
 foreign effect close_acp_session from "./acp_transport.go" "ffiCloseACPSession"
 
