@@ -206,6 +206,21 @@ suite "Cathedral.Core.Plugins" {
         "{\"id\":\"wasm-demo\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"plugin.wasm\",\"timeout_ms\":0}}}"
     expect (Option.is_none zero.error_text) |> to.equal true
     expect (Option.map .timeout_ms zero.core |> Option.with_default 0) |> to.equal 15000
+    let default_stateful =
+      match Option.map .transport manifest.core with
+      | Some (Plugins.WasmTransport cfg) -> cfg.stateful
+      | _ -> true
+    expect default_stateful |> to.equal false
+    let stateful_manifest =
+      Plugins.parse_manifest
+        "fallback"
+        "{\"id\":\"wasm-demo\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"plugin.wasm\",\"stateful\":true}}}"
+    expect (Option.is_none stateful_manifest.error_text) |> to.equal true
+    let parsed_stateful =
+      match Option.map .transport stateful_manifest.core with
+      | Some (Plugins.WasmTransport cfg) -> cfg.stateful
+      | _ -> false
+    expect parsed_stateful |> to.equal true
   }
 
   test "malformed wasm core metadata is disabled with an error" {

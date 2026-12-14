@@ -39,13 +39,19 @@ import (
 // per-call timeout context (`WithCloseOnContextDone(true)`), so a runaway
 // guest is aborted cleanly and the closed instance is discarded.
 
-const wasmPluginDefaultTimeoutMS = pluginRPCDefaultTimeoutMS
+const (
+	wasmPluginDefaultTimeoutMS  = pluginRPCDefaultTimeoutMS
+	wasmPluginMaxMemoryPages    = 1024     // 64 MiB hard ceiling per instance
+	wasmPluginSoftMemLimitBytes = 16 << 20 // 16 MiB high-water recycle for stateful
+	wasmPluginDefaultIdleTTL    = 60 * time.Second
+)
 
 type wasmLaunchConfig struct {
 	ProjectID    string
 	PluginID     string
 	Root         string
 	Module       string
+	Stateful     bool
 	TimeoutMS    int
 	Capabilities []string
 	Requires     []string
@@ -58,6 +64,7 @@ func sameWasmLaunch(a, b wasmLaunchConfig) bool {
 		a.PluginID == b.PluginID &&
 		a.Root == b.Root &&
 		a.Module == b.Module &&
+		a.Stateful == b.Stateful &&
 		a.TimeoutMS == b.TimeoutMS &&
 		sameStringSlice(a.Capabilities, b.Capabilities) &&
 		sameStringSlice(a.Requires, b.Requires)
@@ -105,15 +112,18 @@ type wasmPlugin struct {
 	// capabilities/requires so host_call reuses handleCallback verbatim.
 	proc *pluginProcess
 
-	mu       sync.Mutex // serializes guest calls and instance lifecycle
-	stateMu  sync.Mutex
-	stopped  bool
-	cancel   context.CancelFunc
-	runtime  wazero.Runtime
-	compiled wazero.CompiledModule
-	mod      api.Module
-	wasiOn   bool
-	catOn    bool
+	mu                   sync.Mutex // serializes guest calls and instance lifecycle
+	stateMu              sync.Mutex
+	stopped              bool
+	cancel               context.CancelFunc
+	runtime              wazero.Runtime
+	compiled             wazero.CompiledModule
+	mod                  api.Module
+	idleTimer            *time.Timer
+	idleTTLOverride      time.Duration
+	softMemLimitOverride uint32
+	wasiOn               bool
+	catOn                bool
 }
 
 func newWasmPlugin(d *cathedralDaemon, cfg wasmLaunchConfig) *wasmPlugin {
@@ -163,10 +173,50 @@ func (w *wasmPlugin) stop() {
 }
 
 func (w *wasmPlugin) clearInstanceLocked() {
+	w.stopIdleTimerLocked()
 	if w.mod != nil {
 		_ = w.mod.Close(context.Background())
 		w.mod = nil
 	}
+}
+
+func (w *wasmPlugin) idleTTL() time.Duration {
+	if w.idleTTLOverride > 0 {
+		return w.idleTTLOverride
+	}
+	return wasmPluginDefaultIdleTTL
+}
+
+func (w *wasmPlugin) softMemLimit() uint32 {
+	if w.softMemLimitOverride > 0 {
+		return w.softMemLimitOverride
+	}
+	return wasmPluginSoftMemLimitBytes
+}
+
+func (w *wasmPlugin) stopIdleTimerLocked() {
+	if w.idleTimer != nil {
+		w.idleTimer.Stop()
+		w.idleTimer = nil
+	}
+}
+
+func (w *wasmPlugin) armIdleTimerLocked() {
+	w.stopIdleTimerLocked()
+	if !w.cfg.Stateful || w.mod == nil || w.isStopped() {
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(w.idleTTL(), func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.idleTimer != timer {
+			return
+		}
+		w.idleTimer = nil
+		w.clearInstanceLocked()
+	})
+	w.idleTimer = timer
 }
 
 func (w *wasmPlugin) setCancel(cancel context.CancelFunc) {
@@ -188,11 +238,16 @@ func (w *wasmPlugin) clearCancel(cancel context.CancelFunc) {
 
 // ensureInstanceLocked compiles (once per generation) and instantiates the
 // guest with WASI mounts and the "cathedral" host module. Caller holds mu.
+// Stateless plugins get a fresh instance per call (closed by caller);
+// stateful plugins reuse w.mod until recycled by soft memory limit or idle TTL.
 func (w *wasmPlugin) ensureInstanceLocked(ctx context.Context) (api.Module, error) {
-	if w.mod != nil && !w.mod.IsClosed() {
-		return w.mod, nil
+	if w.cfg.Stateful {
+		w.stopIdleTimerLocked()
+		if w.mod != nil && !w.mod.IsClosed() {
+			return w.mod, nil
+		}
+		w.mod = nil
 	}
-	w.mod = nil
 	if w.daemon == nil {
 		return nil, errors.New("wasm plugin daemon is unavailable")
 	}
@@ -207,7 +262,9 @@ func (w *wasmPlugin) ensureInstanceLocked(ctx context.Context) (api.Module, erro
 	if w.runtime == nil {
 		w.runtime = wazero.NewRuntimeWithConfig(
 			context.Background(),
-			wazero.NewRuntimeConfigInterpreter().WithCloseOnContextDone(true),
+			wazero.NewRuntimeConfigInterpreter().
+				WithCloseOnContextDone(true).
+				WithMemoryLimitPages(wasmPluginMaxMemoryPages),
 		)
 	}
 	if !w.catOn {
@@ -270,7 +327,9 @@ func (w *wasmPlugin) ensureInstanceLocked(ctx context.Context) (api.Module, erro
 	if err != nil {
 		return nil, fmt.Errorf("wasm instantiate: %w", err)
 	}
-	w.mod = mod
+	if w.cfg.Stateful {
+		w.mod = mod
+	}
 	return mod, nil
 }
 
@@ -377,6 +436,17 @@ func writeGuestBytes(m api.Module, ptr uint32, data []byte) bool {
 	return mem.Write(ptr, data)
 }
 
+func freeGuestBytes(ctx context.Context, m api.Module, ptr, length uint32) {
+	if m == nil || m.IsClosed() || length == 0 {
+		return
+	}
+	freeFn := m.ExportedFunction("cathedral_free")
+	if freeFn == nil {
+		return
+	}
+	_, _ = freeFn.Call(ctx, uint64(ptr), uint64(length))
+}
+
 // call runs one JSON-RPC request into the guest.
 func (w *wasmPlugin) call(method, paramsJSON string) (string, error) {
 	if strings.TrimSpace(method) == "" {
@@ -407,6 +477,9 @@ func (w *wasmPlugin) call(method, paramsJSON string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if !w.cfg.Stateful {
+		defer func() { _ = mod.Close(context.Background()) }()
+	}
 	alloc := mod.ExportedFunction("cathedral_alloc")
 	callFn := mod.ExportedFunction("cathedral_call")
 	if alloc == nil || callFn == nil {
@@ -418,6 +491,9 @@ func (w *wasmPlugin) call(method, paramsJSON string) (string, error) {
 	}
 	paramsPtr, ok := allocGuestBytes(ctx, mod, []byte(paramsJSON))
 	if !ok {
+		if w.cfg.Stateful {
+			freeGuestBytes(ctx, mod, methodPtr, uint32(len(method)))
+		}
 		return "", errors.New("wasm guest allocation failed for params")
 	}
 	results, err := callFn.Call(ctx,
@@ -427,14 +503,18 @@ func (w *wasmPlugin) call(method, paramsJSON string) (string, error) {
 	if err != nil {
 		// A timed-out / cancelled guest is closed by wazero; drop the
 		// instance so the next call re-instantiates cleanly.
-		w.clearInstanceLocked()
+		if w.cfg.Stateful {
+			w.clearInstanceLocked()
+		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return "", fmt.Errorf("plugin wasm %s timed out after %dms", method, timeoutMS)
 		}
 		return "", fmt.Errorf("plugin wasm %s failed: %w", method, err)
 	}
 	if len(results) == 0 {
-		w.clearInstanceLocked()
+		if w.cfg.Stateful {
+			w.clearInstanceLocked()
+		}
 		return "", errors.New("wasm guest returned no result")
 	}
 	packed := results[0]
@@ -447,8 +527,18 @@ func (w *wasmPlugin) call(method, paramsJSON string) (string, error) {
 	if !ok {
 		return "", errors.New("wasm guest response is outside guest memory")
 	}
-	// Copy: the guest slice is a live view and the instance may be reused.
+	// Copy: the guest slice is a live view and the instance may be closed or reused.
 	resp := append([]byte(nil), respBytes...)
+	if w.cfg.Stateful {
+		freeGuestBytes(ctx, mod, methodPtr, uint32(len(method)))
+		freeGuestBytes(ctx, mod, paramsPtr, uint32(len(paramsJSON)))
+		freeGuestBytes(ctx, mod, respPtr, respLen)
+		if mem.Size() > w.softMemLimit() {
+			w.clearInstanceLocked()
+		} else {
+			w.armIdleTimerLocked()
+		}
+	}
 	return decodeWasmResponse(resp)
 }
 
@@ -678,7 +768,7 @@ func (d *cathedralDaemon) callWasmPlugin(projectID, pluginID, method string, par
 // FFI entry points
 // ============================================================================
 
-func ffiPluginWasmConfigure(_ *flickrt.Fiber, daemonVal, projectVal, pluginVal, rootVal, moduleVal, timeoutVal, capsVal, requiresVal flickrt.Value) flickrt.Value {
+func ffiPluginWasmConfigure(_ *flickrt.Fiber, daemonVal, projectVal, pluginVal, rootVal, moduleVal, statefulVal, timeoutVal, capsVal, requiresVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	cfg, err := validateWasmLaunchConfig(
 		flickrt.AsString(projectVal),
@@ -687,6 +777,7 @@ func ffiPluginWasmConfigure(_ *flickrt.Fiber, daemonVal, projectVal, pluginVal, 
 		flickrt.AsString(moduleVal),
 		int(flickrt.AsInt(timeoutVal)),
 	)
+	cfg.Stateful = flickrt.AsBool(statefulVal)
 	cfg.Capabilities = stringsFromList(capsVal)
 	cfg.Requires = normalizePluginRequires(stringsFromList(requiresVal))
 	d.wasmPool().configure(cfg, err)

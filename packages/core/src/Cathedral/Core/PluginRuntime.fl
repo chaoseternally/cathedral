@@ -118,6 +118,7 @@ let dispatch request =
             request.record.info.id
             request.record.root
             config.module_path
+            config.stateful
             core.timeout_ms
             request.record.info.capabilities
             request.record.info.requires

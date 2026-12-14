@@ -896,7 +896,16 @@ foreign effect stop_plugin_process from "./ffi_plugin_rpc.go" "ffiStopPluginProc
 /// repeat leaves the cached compiled module untouched, a different launch
 /// retires the previous generation (same rule as `plugin_rpc_configure`).
 plugin_wasm_configure :
-  Daemon -> String -> String -> String -> String -> Int -> List String -> List String ->{} Unit
+  Daemon ->
+  String ->
+  String ->
+  String ->
+  String ->
+  Bool ->
+  Int ->
+  List String ->
+  List String ->{}
+  Unit
 foreign effect plugin_wasm_configure from "./ffi_plugin_wasm_runtime.go" "ffiPluginWasmConfigure"
 
 /// One JSON-RPC request into the plugin's WASM guest (`cathedral_call`).

@@ -109,6 +109,7 @@ func wasmExtendI32U() []byte       { return []byte{0xad} }
 func wasmI64Shl() []byte           { return []byte{0x86} }
 func wasmI64Or() []byte            { return []byte{0x84} }
 func wasmI32Load() []byte          { return []byte{0x28, 0x00, 0x00} }
+func wasmI32Store8() []byte        { return []byte{0x3a, 0x00, 0x00} }
 func wasmMemoryCopy() []byte       { return []byte{0xfc, 0x0a, 0x00, 0x00} }
 
 func wasmConcat(parts ...[]byte) []byte {
@@ -162,12 +163,13 @@ type wasmDataSeg struct {
 }
 
 type wasmModuleSpec struct {
-	types     [][]byte
-	imports   []wasmImportSpec
-	funcTypes []uint32
-	exports   []wasmExportSpec
-	bodies    [][]byte
-	data      []wasmDataSeg
+	types        [][]byte
+	imports      []wasmImportSpec
+	funcTypes    []uint32
+	extraGlobals [][]byte
+	exports      []wasmExportSpec
+	bodies       [][]byte
+	data         []wasmDataSeg
 }
 
 func assembleWasmModule(spec wasmModuleSpec) []byte {
@@ -196,7 +198,8 @@ func assembleWasmModule(spec wasmModuleSpec) []byte {
 	global := []byte{wtI32, 0x01}
 	global = append(global, wasmI32Const(1024)...)
 	global = append(global, 0x0b)
-	out = append(out, wasmSection(6, wasmVec([][]byte{global}))...)
+	globals := append([][]byte{global}, spec.extraGlobals...)
+	out = append(out, wasmSection(6, wasmVec(globals))...)
 	var expItems [][]byte
 	for _, e := range spec.exports {
 		item := wasmName(e.name)
@@ -577,5 +580,120 @@ func TestWasmPluginDataDirMountedAtData(t *testing.T) {
 	}
 	if string(content) != "mounted" {
 		t.Fatalf("probe content = %q, want mounted", content)
+	}
+}
+
+const (
+	wasmCounterRespPtr = 8400
+	wasmCounterResp    = `{"result":{"n":0,"f":0}}`
+)
+
+// counter module: Global 1 counts calls, Global 2 counts cathedral_free calls,
+// and cathedral_call patches the single-digit counters into wasmCounterResp.
+func wasmCounterModule() []byte {
+	typeFree := uint32(4)
+	types := append(wasmBaseTypes(), wasmFuncType([]byte{wtI32, wtI32}, nil))
+	zeroGlobal := func() []byte {
+		g := []byte{wtI32, 0x01}
+		g = append(g, wasmI32Const(0)...)
+		return append(g, 0x0b)
+	}
+	freeInstrs := wasmConcat(
+		wasmGlobalGet(2), wasmI32Const(1), wasmI32Add(), wasmGlobalSet(2),
+	)
+	callInstrs := wasmConcat(
+		wasmGlobalGet(1), wasmI32Const(1), wasmI32Add(), wasmGlobalSet(1),
+		wasmI32Const(wasmCounterRespPtr+15), wasmGlobalGet(1), wasmI32Const('0'), wasmI32Add(), wasmI32Store8(),
+		wasmI32Const(wasmCounterRespPtr+21), wasmGlobalGet(2), wasmI32Const('0'), wasmI32Add(), wasmI32Store8(),
+		wasmPackedConst(wasmCounterRespPtr, int32(len(wasmCounterResp))),
+	)
+	return assembleWasmModule(wasmModuleSpec{
+		types:        types,
+		funcTypes:    []uint32{wasmTypeAlloc, wasmTypeCall, typeFree},
+		extraGlobals: [][]byte{zeroGlobal(), zeroGlobal()},
+		exports: []wasmExportSpec{
+			{"memory", 0x02, 0},
+			{"cathedral_alloc", 0x00, 0},
+			{"cathedral_call", 0x00, 1},
+			{"cathedral_free", 0x00, 2},
+		},
+		bodies: [][]byte{
+			wasmAllocBody(),
+			wasmBody(wasmLocals(), callInstrs),
+			wasmBody(wasmLocals(), freeInstrs),
+		},
+		data: []wasmDataSeg{
+			{wasmCounterRespPtr, []byte(wasmCounterResp)},
+		},
+	})
+}
+
+func TestWasmPluginStatelessByDefault(t *testing.T) {
+	entry, _, _ := wasmTestSetup(t, nil, 15000, wasmCounterModule())
+	if entry.cfg.Stateful {
+		t.Fatalf("expected stateful=false by default")
+	}
+
+	out1, err := entry.call("ping", "{}")
+	if err != nil {
+		t.Fatalf("call 1: %v", err)
+	}
+	if out1 != `{"n":1,"f":0}` {
+		t.Fatalf("call 1 = %s, want {\"n\":1,\"f\":0}", out1)
+	}
+	if entry.mod != nil {
+		t.Fatalf("stateless plugin must not retain mod between calls")
+	}
+	if entry.compiled == nil {
+		t.Fatalf("stateless plugin should keep compiled module cached")
+	}
+
+	out2, err := entry.call("ping", "{}")
+	if err != nil {
+		t.Fatalf("call 2: %v", err)
+	}
+	if out2 != `{"n":1,"f":0}` {
+		t.Fatalf("call 2 = %s, want fresh instance {\"n\":1,\"f\":0}", out2)
+	}
+}
+
+func TestWasmPluginStatefulReuseFreeRecycleAndIdleTTL(t *testing.T) {
+	entry, _, _ := wasmTestSetup(t, nil, 15000, wasmCounterModule())
+	entry.cfg.Stateful = true
+
+	// Call 1 + Call 2 reuse the warm instance and invoke optional cathedral_free (3 buffers/call).
+	out1, err := entry.call("ping", "{}")
+	if err != nil || out1 != `{"n":1,"f":0}` {
+		t.Fatalf("call 1 = (%q, %v), want ({\"n\":1,\"f\":0}, nil)", out1, err)
+	}
+	if entry.mod == nil {
+		t.Fatalf("stateful plugin should keep warm mod between calls")
+	}
+	out2, err := entry.call("ping", "{}")
+	if err != nil || out2 != `{"n":2,"f":3}` {
+		t.Fatalf("call 2 = (%q, %v), want ({\"n\":2,\"f\":3}, nil)", out2, err)
+	}
+
+	// High-water soft memory limit recycles the instance immediately after call 3.
+	entry.softMemLimitOverride = 1
+	out3, err := entry.call("ping", "{}")
+	if err != nil || out3 != `{"n":3,"f":6}` {
+		t.Fatalf("call 3 = (%q, %v), want ({\"n\":3,\"f\":6}, nil)", out3, err)
+	}
+	if entry.mod != nil {
+		t.Fatalf("expected high-water soft limit to recycle mod")
+	}
+
+	// Call 4 gets a fresh instance; then idle TTL recycles it after 40ms.
+	entry.softMemLimitOverride = 0
+	entry.idleTTLOverride = 40 * time.Millisecond
+	out4, err := entry.call("ping", "{}")
+	if err != nil || out4 != `{"n":1,"f":0}` {
+		t.Fatalf("call 4 = (%q, %v), want ({\"n\":1,\"f\":0}, nil)", out4, err)
+	}
+	time.Sleep(120 * time.Millisecond)
+	out5, err := entry.call("ping", "{}")
+	if err != nil || out5 != `{"n":1,"f":0}` {
+		t.Fatalf("call 5 after idle TTL = (%q, %v), want ({\"n\":1,\"f\":0}, nil)", out5, err)
 	}
 }
