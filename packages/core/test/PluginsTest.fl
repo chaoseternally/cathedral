@@ -315,6 +315,73 @@ suite "Cathedral.Core.Plugins" {
     |> to.equal true
   }
 
+  test "known capabilities are registered and unknown ones are rejected" {
+    expect Plugins.known_capabilities
+    |> to.equal [
+      "fs_read",
+      "fs_write",
+      "shell",
+      "net",
+      "mcp",
+      "subagent",
+      "core_override",
+      "ui_slot",
+      "llm",
+      "sessions_read",
+      "sessions_write",
+      "cron",
+      "ui_ask",
+    ]
+    expect (Plugins.capabilities_problem ["fs_read", "llm"] |> Option.is_none) |> to.equal true
+    expect (Plugins.capabilities_problem ["shelll"])
+    |> to.equal (Some "unknown capability: shelll")
+    let ok =
+      Plugins.parse_manifest
+        "fallback"
+        "{\"id\":\"demo\",\"api_version\":1,\"capabilities\":[\"fs_read\",\"shell\",\"llm\",\"sessions_read\",\"sessions_write\",\"cron\",\"ui_ask\",\"mcp\",\"subagent\"]}"
+    expect (Option.is_none ok.error_text) |> to.equal true
+    let typo =
+      Plugins.parse_manifest
+        "fallback"
+        "{\"id\":\"demo\",\"api_version\":1,\"capabilities\":[\"fs_read\",\"shelll\"]}"
+    expect (Option.is_some typo.error_text) |> to.equal true
+    expect (Plugins.manifest_info "" "global" typo true |> .enabled) |> to.equal false
+    let future =
+      Plugins.parse_manifest
+        "fallback"
+        "{\"id\":\"demo\",\"api_version\":1,\"capabilities\":[\"teleport\"]}"
+    expect (Option.is_some future.error_text) |> to.equal true
+  }
+
+  test "builtin registry entries with unknown capabilities are rejected" {
+    let def = {
+      id = "cathedral-prompts"
+      name = "Prompts"
+      version = "1"
+      description = ""
+      api_version = 1
+      capabilities = ["bogus_capability"]
+      entry = None
+      styles = []
+      themes = []
+      shell_override = false
+      prompts_dir = None
+      requires = []
+      has_core = false
+      timeout_ms = 0
+      ports = []
+    }
+    let found = Plugins.builtin_records_with [] "" [def]
+    expect (List.head found |> Option.map .info.enabled |> Option.with_default true)
+    |> to.equal false
+    expect
+      (List.head found
+        |> Option.map .info.error_text
+        |> Option.with_default None
+        |> Option.is_some)
+    |> to.equal true
+  }
+
   test "builtin transport parses from a manifest and needs no command" {
     let manifest =
       Plugins.parse_manifest

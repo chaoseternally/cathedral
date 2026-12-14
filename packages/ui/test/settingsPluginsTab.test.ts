@@ -1,15 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createSSRApp, defineComponent, h, ref, shallowRef } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 import { createPluginHost } from '../src/plugins/pluginHost.ts';
 import { pluginHostKey, pluginLoaderKey } from '../src/plugins/context.ts';
 import {
   activeDependents,
+  capabilitiesOf,
+  capabilityConsentDetails,
+  capabilityConsentRequest,
+  capabilityDetail,
   cascadeDisableMessage,
   enableDependenciesMessage,
   missingDependencies,
   planPluginToggle,
+  requiresCapabilityConsent,
+  runPluginToggle,
   sortPluginsForSettings,
   sourceLabel,
   sourceTone,
@@ -108,12 +115,198 @@ test('dependency graph helpers drive cascade and enable-dependencies flows', () 
   assert.match(enableDependenciesMessage(worktree, ['cathedral-git']), /cathedral-git/);
 });
 
+test('capability consent details cover every known capability with labels and risk', () => {
+  const known = [
+    'fs_read',
+    'fs_write',
+    'shell',
+    'net',
+    'mcp',
+    'subagent',
+    'core_override',
+    'ui_slot',
+    'llm',
+    'sessions_read',
+    'sessions_write',
+    'cron',
+    'ui_ask',
+  ];
+  for (const capability of known) {
+    const detail = capabilityDetail(capability);
+    assert.equal(detail.capability, capability);
+    assert.ok(detail.label.length > 0, `${capability} label`);
+    assert.ok(detail.description.length > 0, `${capability} description`);
+    assert.ok(['low', 'medium', 'high'].includes(detail.risk), `${capability} risk`);
+    assert.ok(detail.riskLabel.length > 0, `${capability} riskLabel`);
+  }
+  assert.equal(capabilityDetail('shell').risk, 'high');
+  assert.equal(capabilityDetail('core_override').risk, 'high');
+  assert.equal(capabilityDetail('fs_read').risk, 'low');
+  assert.equal(capabilityDetail('llm').label, 'Вызовы LLM');
+  assert.equal(capabilityDetail('ui_ask').risk, 'low');
+  // Unknown capabilities are shown, never silently hidden.
+  const unknown = capabilityDetail('teleport');
+  assert.equal(unknown.label, 'teleport');
+  assert.equal(unknown.riskLabel, 'Неизвестное право');
+
+  const info = pluginInfo({ capabilities: [' shell ', 'shell', '', 'net'] });
+  assert.deepEqual(capabilitiesOf(info), ['shell', 'net']);
+  assert.deepEqual(
+    capabilityConsentDetails(info).map((detail) => detail.capability),
+    ['shell', 'net'],
+  );
+});
+
+test('capability consent opens for non-builtin and sensitive enables only', () => {
+  const externalShell = pluginInfo({ source: 'global', enabled: false, capabilities: ['fs_read'] });
+  assert.equal(requiresCapabilityConsent(externalShell, true), true);
+  assert.equal(requiresCapabilityConsent(externalShell, false), false);
+
+  const builtinLow = pluginInfo({ source: 'builtin', enabled: false, capabilities: ['fs_read', 'ui_slot'] });
+  assert.equal(requiresCapabilityConsent(builtinLow, true), false);
+
+  const builtinShell = pluginInfo({ source: 'builtin', enabled: false, capabilities: ['shell'] });
+  assert.equal(requiresCapabilityConsent(builtinShell, true), true);
+
+  const builtinNewSensitive = pluginInfo({ source: 'builtin', enabled: false, capabilities: ['cron'] });
+  assert.equal(requiresCapabilityConsent(builtinNewSensitive, true), true);
+
+  const noCaps = pluginInfo({ source: 'global', enabled: false, capabilities: [] });
+  assert.equal(requiresCapabilityConsent(noCaps, true), false);
+});
+
+test('consent request lists capabilities, requires and missing dependencies', () => {
+  const dep = pluginInfo({ id: 'dep', name: 'Dep', source: 'builtin', enabled: false });
+  const info = pluginInfo({
+    id: 'needs-dep',
+    name: 'Needs Dep',
+    source: 'global',
+    enabled: false,
+    capabilities: ['shell', 'llm'],
+    requires: ['dep'],
+  });
+  const request = capabilityConsentRequest(info, [info, dep]);
+  assert.deepEqual(
+    request.capabilities.map((detail) => detail.capability),
+    ['shell', 'llm'],
+  );
+  assert.deepEqual(request.requires, ['dep']);
+  assert.deepEqual(request.missingDependencies, ['dep']);
+});
+
+test('toggle flow: cancelling consent leaves the plugin untouched, confirming enables it', async () => {
+  const sensitive = pluginInfo({
+    id: 'ext-shell',
+    name: 'Ext Shell',
+    source: 'global',
+    enabled: false,
+    capabilities: ['shell', 'net'],
+  });
+  const plugins = [sensitive];
+
+  const applied: Array<[string, boolean, boolean]> = [];
+  const seenConsents: string[][] = [];
+  const cancelled = await runPluginToggle(sensitive, true, plugins, {
+    confirmConsent: async (request) => {
+      seenConsents.push(request.capabilities.map((detail) => detail.capability));
+      return false;
+    },
+    confirmMessage: async () => true,
+    apply: async (info, enabled, enableDependencies) => {
+      applied.push([info.id, enabled, enableDependencies]);
+    },
+  });
+  assert.equal(cancelled, 'cancelled');
+  assert.deepEqual(applied, []);
+  assert.deepEqual(seenConsents, [['shell', 'net']]);
+
+  const confirmed = await runPluginToggle(sensitive, true, plugins, {
+    confirmConsent: async () => true,
+    confirmMessage: async () => {
+      throw new Error('plain message must not show after consent');
+    },
+    apply: async (info, enabled, enableDependencies) => {
+      applied.push([info.id, enabled, enableDependencies]);
+    },
+  });
+  assert.equal(confirmed, 'completed');
+  assert.deepEqual(applied, [['ext-shell', true, false]]);
+});
+
+test('toggle flow: consent covers missing dependencies (enable_dependencies)', async () => {
+  const dep = pluginInfo({ id: 'dep', name: 'Dep', source: 'builtin', enabled: false });
+  const info = pluginInfo({
+    id: 'needs-dep',
+    name: 'Needs Dep',
+    source: 'global',
+    enabled: false,
+    capabilities: ['llm'],
+    requires: ['dep'],
+  });
+  const applied: Array<[string, boolean, boolean]> = [];
+  let messages = 0;
+  const outcome = await runPluginToggle(info, true, [info, dep], {
+    confirmConsent: async (request) => {
+      assert.deepEqual(request.missingDependencies, ['dep']);
+      return true;
+    },
+    confirmMessage: async () => {
+      messages += 1;
+      return true;
+    },
+    apply: async (plugin, enabled, enableDependencies) => {
+      applied.push([plugin.id, enabled, enableDependencies]);
+    },
+  });
+  assert.equal(outcome, 'completed');
+  assert.equal(messages, 0);
+  assert.deepEqual(applied, [['needs-dep', true, true]]);
+});
+
+test('toggle flow: cascade disable still confirms through the modal message', async () => {
+  const applied: Array<[string, boolean, boolean]> = [];
+  const messages: Array<[string, string]> = [];
+  const host = {
+    confirmConsent: async () => {
+      throw new Error('no consent on disable');
+    },
+    confirmMessage: async (message: string, label: string) => {
+      messages.push([message, label]);
+      return messages.length > 1;
+    },
+    apply: async (info: AnyRecord, enabled: boolean, enableDependencies: boolean) => {
+      applied.push([info.id, enabled, enableDependencies]);
+    },
+  };
+  assert.equal(await runPluginToggle(git, false, all, host), 'cancelled');
+  assert.deepEqual(applied, []);
+  assert.equal(await runPluginToggle(git, false, all, host), 'completed');
+  assert.deepEqual(applied, [['cathedral-git', false, false]]);
+  assert.match(messages[0][0], /Worktree/);
+  assert.equal(messages[0][1], 'Выключить');
+});
+
+test('SettingsPluginsTab uses the CatModal consent dialog instead of window.confirm', () => {
+  const source = readFileSync(
+    new URL('../src/components/settings/SettingsPluginsTab.vue', import.meta.url),
+    'utf8',
+  );
+  assert.equal(source.includes('window.confirm'), false);
+  assert.match(source, /CatModal/);
+  assert.match(source, /plugin-consent-confirm/);
+  assert.match(source, /plugin-consent-cancel/);
+  assert.match(source, /Отмена/);
+  assert.match(source, /runPluginToggle/);
+});
+
 const stubUi = `
 import { defineComponent, h } from 'vue';
 export const CatBadge = defineComponent({ props: { tone: { type: String, default: 'neutral' } }, setup: (_p, { slots }) => () => h('span', { class: 'cat-badge' }, slots.default?.()) });
+export const CatButton = defineComponent({ props: { variant: { type: String, default: 'secondary' } }, setup: (_p, { slots, attrs }) => () => h('button', { class: attrs.class || 'cat-button-stub' }, slots.default?.()) });
 export const CatCallout = defineComponent({ setup: (_p, { slots }) => () => h('div', {}, slots.default?.()) });
 export const CatEmptyState = defineComponent({ props: { title: { type: String, default: '' } }, setup: (p) => () => h('div', {}, p.title) });
 export const CatIcon = defineComponent({ props: { name: { type: String, default: '' }, size: { type: Number, default: 14 } }, setup: (p) => () => h('span', { class: 'cat-icon', 'data-icon': p.name }) });
+export const CatModal = defineComponent({ props: { open: { type: Boolean, default: false }, title: { type: String, default: '' }, subtitle: { type: String, default: '' } }, setup: (p, { slots }) => () => p.open ? h('div', { class: 'cat-modal-stub' }, [h('h3', {}, p.title), slots.default?.(), slots.footer?.()]) : h('div', { class: 'cat-modal-closed' }, p.title) });
 export const CatSwitch = defineComponent({ props: { modelValue: { type: Boolean, default: false }, label: { type: String, default: '' } }, setup: (p) => () => h('button', { class: p.label ? 'cat-switch-row' : 'cat-switch-row is-bare' }, p.label) });
 `;
 
@@ -163,6 +356,9 @@ test('SettingsPluginsTab renders source badges, graph chips and sorted rows', as
     assert.match(html, /aria-expanded="false"/);
     assert.match(html, /cat-switch-row is-bare/);
     assert.doesNotMatch(html, />(Включён|Выключен)<\/button>/);
+    // The consent modal is closed until a sensitive toggle asks for it.
+    assert.match(html, /cat-modal-closed/);
+    assert.doesNotMatch(html, /cat-modal-stub/);
     host.dispose();
   } finally {
     cleanup();

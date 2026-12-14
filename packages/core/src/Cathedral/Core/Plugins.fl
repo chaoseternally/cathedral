@@ -61,6 +61,39 @@ let has_null = PluginStore.has_null
 valid_id : String -> Bool
 let valid_id = PluginStore.valid_id
 
+/// Every capability a manifest may declare. The first eight predate the
+/// host-service expansion; `llm`, `sessions_read`, `sessions_write`,
+/// `cron` and `ui_ask` are reserved for the Step 2/3 host services.
+/// Anything outside this registry fails manifest validation cleanly
+/// instead of silently passing (a typo must not look like a grant).
+known_capabilities : List String
+let known_capabilities = [
+  "fs_read",
+  "fs_write",
+  "shell",
+  "net",
+  "mcp",
+  "subagent",
+  "core_override",
+  "ui_slot",
+  "llm",
+  "sessions_read",
+  "sessions_write",
+  "cron",
+  "ui_ask",
+]
+
+/// The first unknown declared capability, if any.
+capabilities_problem : List String -> Option String
+let capabilities_problem capabilities =
+  match
+    List.find
+      (fun capability -> List.contains (String.trim capability) known_capabilities |> not)
+      capabilities
+  with
+  | Some capability -> Some "unknown capability: \{String.trim capability}"
+  | None -> None
+
 /// Rejects absolute paths, `..`, `.`, empty segments and NUL bytes.
 /// `Storage.Fs.plugin_asset_path` repeats the containment check after
 /// resolving symlinks.
@@ -433,12 +466,15 @@ let parse_manifest fallback_id raw =
     else if api_version != 1 then
       Some "unsupported api_version: \{api_version}"
     else
-      match requires_problem id requires with
+      match capabilities_problem capabilities with
       | Some message -> Some message
       | None ->
-        match path_problem with
+        match requires_problem id requires with
         | Some message -> Some message
-        | None -> core_parse.problem
+        | None ->
+          match path_problem with
+          | Some message -> Some message
+          | None -> core_parse.problem
   {
     id = id
     name = Option.with_default id (string_field "name" fields)
@@ -701,9 +737,12 @@ let builtin_record_of states project_id def =
     else if def.api_version != 1 then
       Some "unsupported api_version: \{def.api_version}"
     else
-      match requires_problem def.id requires with
+      match capabilities_problem def.capabilities with
       | Some message -> Some message
-      | None -> builtin_ports_problem def.capabilities def.ports
+      | None ->
+        match requires_problem def.id requires with
+        | Some message -> Some message
+        | None -> builtin_ports_problem def.capabilities def.ports
   let manifest = {
     id = def.id
     name = def.name

@@ -4,17 +4,16 @@ import { api } from '../../api';
 import { useWorkspace } from '../../context';
 import { usePluginHost, usePluginLoader } from '../../plugins/context';
 import {
-  cascadeDisableMessage,
   dependentsOf,
-  enableDependenciesMessage,
-  planPluginToggle,
   requiresOf,
+  runPluginToggle,
   sortPluginsForSettings,
   sourceLabel,
   sourceTone,
 } from '../../plugins/pluginSettings';
+import type { CapabilityConsentRequest } from '../../plugins/pluginSettings';
 import type { ExtendedPluginInfo, PluginInfo, PluginPortBinding } from '../../types';
-import { CatBadge, CatCallout, CatEmptyState, CatIcon, CatSwitch } from '../../ui';
+import { CatBadge, CatButton, CatCallout, CatEmptyState, CatIcon, CatModal, CatSwitch } from '../../ui';
 
 const workspace = useWorkspace();
 const pluginHost = usePluginHost();
@@ -30,7 +29,67 @@ const coreConflicts = computed(() => loader.conflicts.value ?? []);
 const projectId = computed(() => activeProject.value?.id || '');
 
 const WARN_CAPABILITIES = ['core_override', 'shell', 'fs_write', 'net'];
-const CONFIRM_CAPABILITIES = ['core_override', 'shell'];
+
+// The one confirmation modal serves both the capability consent (enable)
+// and the plain cascade / enable-dependencies messages; its promise
+// resolves only from the modal's own Cancel / confirm buttons, so the
+// API is never called before the user confirms.
+type PendingConfirm =
+  | { kind: 'consent'; request: CapabilityConsentRequest; resolve: (value: boolean) => void }
+  | {
+      kind: 'message';
+      title: string;
+      message: string;
+      confirmLabel: string;
+      resolve: (value: boolean) => void;
+    };
+
+const pendingConfirm = ref<PendingConfirm | null>(null);
+
+function askConsent(request: CapabilityConsentRequest): Promise<boolean> {
+  return new Promise((resolve) => {
+    pendingConfirm.value = { kind: 'consent', request, resolve };
+  });
+}
+
+function askMessage(message: string, confirmLabel: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    pendingConfirm.value = {
+      kind: 'message',
+      title: confirmLabel === 'Выключить' ? 'Выключить плагин?' : 'Подтверждение',
+      message,
+      confirmLabel,
+      resolve,
+    };
+  });
+}
+
+function settleConfirm(value: boolean) {
+  const pending = pendingConfirm.value;
+  pendingConfirm.value = null;
+  pending?.resolve(value);
+}
+
+const consentRequest = computed(() =>
+  pendingConfirm.value?.kind === 'consent' ? pendingConfirm.value.request : null,
+);
+const pendingMessage = computed(() =>
+  pendingConfirm.value?.kind === 'message' ? pendingConfirm.value : null,
+);
+const confirmTitle = computed(() => {
+  if (consentRequest.value) return `Включить плагин «${consentRequest.value.info.name}»?`;
+  return pendingMessage.value?.title ?? '';
+});
+const confirmLabel = computed(() =>
+  pendingMessage.value ? pendingMessage.value.confirmLabel : 'Включить',
+);
+
+function riskTone(risk: string): 'ok' | 'warn' | 'err' | 'neutral' {
+  if (risk === 'low') return 'ok';
+  if (risk === 'medium') return 'warn';
+  if (risk === 'high') return 'err';
+  return 'neutral';
+}
 
 function coreStatus(info: PluginInfo): string {
   return typeof info.core_status === 'string' && info.core_status ? info.core_status : 'stopped';
@@ -59,30 +118,11 @@ function warnCapabilities(info: PluginInfo): string[] {
   );
 }
 
-function requiresConfirmation(info: PluginInfo, enabled: boolean): boolean {
-  if (!enabled) return false;
-  return (Array.isArray(info.capabilities) ? info.capabilities : []).some((capability) =>
-    CONFIRM_CAPABILITIES.includes(capability),
-  );
-}
-
 onMounted(() => {
   void loader.sync();
 });
 
-async function toggle(info: ExtendedPluginInfo, enabled: boolean) {
-  if (requiresConfirmation(info, enabled)) {
-    const requested = warnCapabilities(info).join(', ') || 'shell';
-    if (!window.confirm(`Плагин «${info.name}» запрашивает права: ${requested}. Включить?`)) return;
-  }
-  const plan = planPluginToggle(info, enabled, loader.plugins.value);
-  let enableDependencies = false;
-  if (plan.action === 'confirm-cascade') {
-    if (!window.confirm(cascadeDisableMessage(info, plan.dependents))) return;
-  } else if (plan.action === 'confirm-enable-dependencies') {
-    if (!window.confirm(enableDependenciesMessage(info, plan.missing))) return;
-    enableDependencies = true;
-  }
+async function applyToggle(info: ExtendedPluginInfo, enabled: boolean, enableDependencies: boolean) {
   busy.value = info.id;
   status.value = '';
   try {
@@ -105,6 +145,17 @@ async function toggle(info: ExtendedPluginInfo, enabled: boolean) {
   } finally {
     busy.value = '';
   }
+}
+
+async function toggle(info: ExtendedPluginInfo, enabled: boolean) {
+  // CatSwitch stays controlled (`:model-value="info.enabled"`): nothing
+  // changes until `apply` runs, which `runPluginToggle` reaches only
+  // after the consent / confirmation modal resolves true.
+  await runPluginToggle(info, enabled, loader.plugins.value, {
+    confirmConsent: askConsent,
+    confirmMessage: askMessage,
+    apply: applyToggle,
+  });
 }
 
 function errorFor(info: PluginInfo): string {
@@ -237,6 +288,49 @@ function toggleDetails(id: string) {
     </div>
   </div>
 
+  <CatModal
+    :open="pendingConfirm !== null"
+    :title="confirmTitle"
+    :subtitle="consentRequest?.info.id"
+    size="md"
+    @close="settleConfirm(false)"
+  >
+    <template v-if="consentRequest">
+      <p class="plugin-consent-intro">Плагин запрашивает следующие права:</p>
+      <ul class="plugin-consent-list">
+        <li
+          v-for="detail in consentRequest.capabilities"
+          :key="detail.capability"
+          class="plugin-consent-row"
+        >
+          <span class="plugin-consent-copy">
+            <strong>{{ detail.label }}</strong>
+            <span class="mono plugin-consent-capability">{{ detail.capability }}</span>
+            <span class="plugin-consent-desc">{{ detail.description }}</span>
+          </span>
+          <CatBadge :tone="riskTone(detail.risk)">{{ detail.riskLabel }}</CatBadge>
+        </li>
+      </ul>
+      <div v-if="consentRequest.requires.length" class="plugin-consent-deps">
+        <span>Требует:</span>
+        <CatBadge v-for="req in consentRequest.requires" :key="req" tone="info">{{ req }}</CatBadge>
+      </div>
+      <p v-if="consentRequest.missingDependencies.length" class="plugin-consent-missing">
+        Недостающие зависимости будут включены тоже:
+        {{ consentRequest.missingDependencies.join(', ') }}
+      </p>
+    </template>
+    <p v-else-if="pendingMessage" class="plugin-consent-message">{{ pendingMessage.message }}</p>
+    <template #footer>
+      <CatButton class="plugin-consent-cancel" variant="secondary" @click="settleConfirm(false)">
+        Отмена
+      </CatButton>
+      <CatButton class="plugin-consent-confirm" variant="primary" @click="settleConfirm(true)">
+        {{ confirmLabel }}
+      </CatButton>
+    </template>
+  </CatModal>
+
   <div v-if="status" class="sec-row">
     <span>{{ status }}</span>
     <span class="mono">{{ loader.loading.value ? 'синхронизация…' : '' }}</span>
@@ -367,6 +461,68 @@ function toggleDetails(id: string) {
   flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
+}
+
+.plugin-consent-intro,
+.plugin-consent-message,
+.plugin-consent-missing {
+  margin: 0;
+  font-size: var(--ds-text-sm);
+  color: var(--ds-text);
+}
+
+.plugin-consent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plugin-consent-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: var(--ds-radius-md);
+  background: var(--ds-bg-panel);
+}
+
+.plugin-consent-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: var(--ds-text-sm);
+  color: var(--ds-text);
+}
+
+.plugin-consent-capability {
+  color: var(--ds-text-dim);
+  font-size: var(--ds-text-xs);
+}
+
+.plugin-consent-desc {
+  color: var(--ds-text-muted);
+  font-size: var(--ds-text-xs);
+  line-height: 1.4;
+}
+
+.plugin-consent-deps {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--ds-text-xs);
+  color: var(--ds-text-dim);
+}
+
+.plugin-consent-missing {
+  color: var(--ds-text-muted);
+  font-size: var(--ds-text-xs);
 }
 
 .plugin-error {

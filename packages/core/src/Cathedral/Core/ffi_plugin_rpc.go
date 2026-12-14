@@ -133,6 +133,46 @@ func resolvePluginExecutable(root, name string) (string, error) {
 	return target, nil
 }
 
+// pluginDataDir is the per-plugin writable directory
+// `<home>/.cathedral/plugin-data/<pluginID>`. The id is re-validated here
+// (not only in validateLaunchConfig) and the result is checked to be a
+// direct child of the plugin-data directory, so a crafted id can never
+// traverse out of it.
+func pluginDataDir(pluginID string) (string, error) {
+	if !validPluginID(pluginID) {
+		return "", errors.New("invalid plugin id")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("plugin data dir: %w", err)
+	}
+	if strings.TrimSpace(home) == "" {
+		return "", errors.New("plugin data dir: home directory is missing")
+	}
+	parent := filepath.Join(home, ".cathedral", "plugin-data")
+	dir := filepath.Clean(filepath.Join(parent, pluginID))
+	if filepath.Dir(dir) != filepath.Clean(parent) || filepath.Base(dir) != pluginID {
+		return "", errors.New("invalid plugin id")
+	}
+	return dir, nil
+}
+
+// ensurePluginDataDir creates the per-plugin data directory (0700,
+// tightened even when it already existed with looser permissions).
+func ensurePluginDataDir(pluginID string) (string, error) {
+	dir, err := pluginDataDir(pluginID)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("plugin data dir: %w", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return "", fmt.Errorf("plugin data dir: %w", err)
+	}
+	return dir, nil
+}
+
 // pluginProcessEnv keeps host credentials out of the child's ambient
 // environment. Only shell/locale plumbing and explicit plugin coordinates pass.
 func pluginProcessEnv(cfg pluginLaunchConfig, cwd string) []string {
@@ -157,6 +197,9 @@ func pluginProcessEnv(cfg pluginLaunchConfig, cwd string) []string {
 		"CATHEDRAL_PROJECT_ID="+cfg.ProjectID,
 		"CATHEDRAL_WORKSPACE="+cwd,
 	)
+	if dataDir, err := pluginDataDir(cfg.PluginID); err == nil {
+		env = append(env, "CATHEDRAL_PLUGIN_DATA_DIR="+dataDir)
+	}
 	return env
 }
 
@@ -166,6 +209,13 @@ func buildPluginCommand(cfg pluginLaunchConfig, cwd string) (*exec.Cmd, error) {
 		return nil, err
 	}
 	args := append([]string{exe}, cfg.Command[1:]...)
+	// Writable per-plugin data dir, created for both the bwrap and the
+	// plain-exec paths; buildPluginCommand fails closed when it cannot
+	// be created rather than launching without a writable home for data.
+	dataDir, err := ensurePluginDataDir(cfg.PluginID)
+	if err != nil {
+		return nil, err
+	}
 	if bwrapBin, lookupErr := exec.LookPath("bwrap"); lookupErr == nil && pluginBwrapEnabled() {
 		bwrapArgs := []string{"--die-with-parent", "--unshare-pid", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"}
 		// Runtime-only mounts: never the host root, home, daemon config or
@@ -200,15 +250,21 @@ func buildPluginCommand(cfg pluginLaunchConfig, cwd string) (*exec.Cmd, error) {
 			selectedCwd = cwd
 			bwrapArgs = append(bwrapArgs, workspaceMount, cwd, cwd)
 		}
+		// Writable plugin data dir alongside the workspace mount and
+		// before the read-only plugin root / --chdir, so later mounts
+		// can never shadow or make it read-only.
+		bwrapArgs = append(bwrapArgs, "--bind", dataDir, dataDir)
 		bwrapArgs = append(bwrapArgs, "--ro-bind", cfg.Root, cfg.Root)
 		bwrapArgs = append(bwrapArgs, "--chdir", selectedCwd, "--")
 		bwrapArgs = append(bwrapArgs, args...)
 		cmd := exec.Command(bwrapBin, bwrapArgs...)
 		cmd.Dir = selectedCwd
+		cmd.Env = pluginProcessEnv(cfg, cwd)
 		return cmd, nil
 	}
 	cmd := exec.Command(exe, cfg.Command[1:]...)
 	cmd.Dir = cwd
+	cmd.Env = pluginProcessEnv(cfg, cwd)
 	return cmd, nil
 }
 
