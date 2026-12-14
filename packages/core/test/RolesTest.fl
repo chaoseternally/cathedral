@@ -1,5 +1,7 @@
 module RolesTest
 
+import Cathedral.Contract as Contract
+import Cathedral.Core.Api.Roles as RolesApi
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Roles as Roles
 import Cathedral.Core.Storage.Db as Db
@@ -16,6 +18,18 @@ let role_data id provider name model =
     policy_overrides = []
     prompt = ""
   })
+
+put_request : String -> String -> Contract.HttpRequest
+let put_request path body = {
+  method = "PUT"
+  path = path
+  host = ""
+  origin = ""
+  tls = false
+  query = ""
+  query_pairs = []
+  body = body
+}
 
 suite "Cathedral.Core.Roles" {
   test "fills the generated id and the provider default" {
@@ -63,5 +77,75 @@ suite "Cathedral.Core.Roles" {
     match Roles.prepare "role_x" (role_data "" "" "  " "fake-default") with
     | Ok _ -> expect false |> to.be_true
     | Err message -> expect message |> to.equal "name and model are required"
+  }
+
+  test "updates an existing role via PUT and preserves policy_overrides when omitted" {
+    let existing : Ffi.RoleData = {
+      id = "role_1"
+      name = "Plan"
+      provider = "opencode-go"
+      model = "m1"
+      thinking = "low"
+      policy_overrides = [{ effect = "fs_write"; level = "deny" }]
+      prompt = "old prompt"
+    }
+    let store : {
+      list : Unit ->{Db.Db} Result String (List Roles.RoleData)
+      upsert : Roles.RoleData ->{Db.Db} Result String Unit
+      delete : String ->{Db.Db} Result String Unit
+    } = {
+      list = fun () -> Ok [existing]
+      upsert = fun _ -> Ok ()
+      delete = fun _ -> Ok ()
+    }
+    let db : {
+      query : String -> List Db.SqlParam ->{} Result String Db.Rows
+      exec : String -> List Db.SqlParam ->{} Result String Int
+      exec_batch : List Db.Statement ->{} Result String Int
+    } = {
+      query = fun _ _ -> Ok ({ columns = []; rows = [] })
+      exec = fun _ _ -> Ok 0
+      exec_batch = fun _ -> Ok 0
+    }
+    let request =
+      put_request
+        "/api/plugins/cathedral-subagents/api/roles/role_1"
+        "{\"name\":\"Planner\",\"provider\":\"fake\",\"model\":\"m2\",\"thinking\":\"high\",\"prompt\":\"new prompt\"}"
+    let response = provide (Layer.merge
+      (Layer.succeed Db.Db db)
+      (Layer.succeed Roles.RoleStore store)) { RolesApi.handle_by_id_live request "role_1" }
+    expect (Option.map .status response) |> to.equal (Some 200)
+    expect (Option.map (String.contains "Planner" _.body) response) |> to.equal (Some true)
+    expect (Option.map (String.contains "fs_write" _.body) response) |> to.equal (Some true)
+    expect (Option.map (String.contains "new prompt" _.body) response) |> to.equal (Some true)
+  }
+
+  test "returns 404 when updating a missing role via PUT" {
+    let store : {
+      list : Unit ->{Db.Db} Result String (List Roles.RoleData)
+      upsert : Roles.RoleData ->{Db.Db} Result String Unit
+      delete : String ->{Db.Db} Result String Unit
+    } = {
+      list = fun () -> Ok []
+      upsert = fun _ -> Ok ()
+      delete = fun _ -> Ok ()
+    }
+    let db : {
+      query : String -> List Db.SqlParam ->{} Result String Db.Rows
+      exec : String -> List Db.SqlParam ->{} Result String Int
+      exec_batch : List Db.Statement ->{} Result String Int
+    } = {
+      query = fun _ _ -> Ok ({ columns = []; rows = [] })
+      exec = fun _ _ -> Ok 0
+      exec_batch = fun _ -> Ok 0
+    }
+    let request =
+      put_request
+        "/api/plugins/cathedral-subagents/api/roles/missing"
+        "{\"name\":\"Planner\",\"provider\":\"fake\",\"model\":\"m2\"}"
+    let response = provide (Layer.merge
+      (Layer.succeed Db.Db db)
+      (Layer.succeed Roles.RoleStore store)) { RolesApi.handle_by_id_live request "missing" }
+    expect (Option.map .status response) |> to.equal (Some 404)
   }
 }

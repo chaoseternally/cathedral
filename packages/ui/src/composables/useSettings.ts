@@ -459,25 +459,31 @@ export function useSettings(deps: SettingsDeps) {
     })),
   );
 
-  const roleModelOptions = computed<SelectOption[]>(() =>
-    availableModels.value
-      .filter((model) => model.provider === newRoleProvider.value && model.context_limit > 0)
+  function roleModelsFor(provider: string): SelectOption[] {
+    return availableModels.value
+      .filter((model) => model.provider === provider && model.context_limit > 0)
       .map((model) => ({
         value: model.id,
         label: model.name || model.id,
         hint: formatContextTokens(model.context_limit),
-      })),
-  );
+      }));
+  }
 
-  const roleThinkingOptions = computed<SelectOption[]>(() => {
+  function roleThinkingFor(provider: string, modelId: string): SelectOption[] {
     const model = availableModels.value.find(
-      (item) => item.provider === newRoleProvider.value && item.id === newRoleModel.value,
+      (item) => item.provider === provider && item.id === modelId,
     );
     return [
       { value: '', label: 'Без thinking' },
       ...(model?.thinking_modes ?? []).map((mode) => ({ value: mode, label: mode })),
     ];
-  });
+  }
+
+  const roleModelOptions = computed<SelectOption[]>(() => roleModelsFor(newRoleProvider.value));
+
+  const roleThinkingOptions = computed<SelectOption[]>(() =>
+    roleThinkingFor(newRoleProvider.value, newRoleModel.value),
+  );
 
   const selectedModelLimit = computed(() => {
     const { provider, model } = parseModelKey(selectedModelKey.value);
@@ -671,6 +677,19 @@ export function useSettings(deps: SettingsDeps) {
     newRolePrompt.value = '';
   }
 
+  async function updateRole(id: string, patch: Omit<Role, 'id'>) {
+    const updated = await api.updateRole(id, {
+      name: patch.name.trim(),
+      provider: patch.provider,
+      model: patch.model.trim(),
+      thinking: patch.thinking?.trim() || undefined,
+      policy_overrides: patch.policy_overrides,
+      prompt: patch.prompt?.trim() || undefined,
+    });
+    roles.value = roles.value.map((role) => (role.id === id ? updated : role));
+    return updated;
+  }
+
   async function removeRole(id: string) {
     await api.deleteRole(id);
     roles.value = roles.value.filter((role) => role.id !== id);
@@ -757,6 +776,8 @@ export function useSettings(deps: SettingsDeps) {
     roleProviderOptions,
     roleModelOptions,
     roleThinkingOptions,
+    roleModelsFor,
+    roleThinkingFor,
     selectedModelLimit,
     applyProviders,
     refreshModels,
@@ -790,6 +811,7 @@ export function useSettings(deps: SettingsDeps) {
     applyAcpRetry,
     saveDefaultModel,
     addRole,
+    updateRole,
     removeRole,
     refreshExport,
     applyImport,

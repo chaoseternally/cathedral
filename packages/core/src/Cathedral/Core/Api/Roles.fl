@@ -1,8 +1,8 @@
 /// The `cathedral-subagents` plugin's roles routes (mounted at
 /// `/api/plugins/cathedral-subagents/api/roles` by
-/// `Cathedral.Core.SubagentsPlugin`): list, create and delete user-defined
-/// roles. Ids, defaults and validation are Flick rules; SQLite
-/// persistence stays a primitive.
+/// `Cathedral.Core.SubagentsPlugin`): list, create, update and delete
+/// user-defined roles. Ids, defaults and validation are Flick rules;
+/// SQLite persistence stays a primitive.
 module Cathedral.Core.Api.Roles exposing (handle, handle_by_id, handle_by_id_live, handle_live)
 
 import Crypto
@@ -87,10 +87,48 @@ let handle_live request =
   | "POST" -> create_role request
   | _ -> Http.method_not_allowed
 
+apply_role_update :
+  String -> RoleRequest -> Ffi.RoleData ->{Db.Db, Roles.RoleStore} Option Contract.HttpResponse
+let apply_role_update id req existing =
+  let candidate : Ffi.RoleData = {
+    id = id
+    name = Option.with_default "" req.name
+    provider = Option.with_default "" req.provider
+    model = Option.with_default "" req.model
+    thinking = Option.with_default "" req.thinking
+    policy_overrides =
+      match req.policy_overrides with
+      | Some overrides -> List.map to_ffi_override overrides
+      | None -> existing.policy_overrides
+    prompt = Option.with_default "" req.prompt
+  }
+  match Roles.prepare id candidate with
+  | Err message -> Http.error_response 400 message
+  | Ok role ->
+    match Roles.RoleStore.upsert role with
+    | Err message -> Http.error_response 500 message
+    | Ok _ -> Http.json_response 200 Ffi.RoleData.schema role
+
+update_role : Contract.HttpRequest -> String ->{Db.Db, Roles.RoleStore} Option Contract.HttpResponse
+let update_role request id =
+  if id == "" then
+    Http.error_response 404 "not found"
+  else
+    match Http.decode_codec role_request_json request.body with
+    | None -> Http.error_response 400 "invalid json"
+    | Some req ->
+      match Roles.RoleStore.list () with
+      | Err message -> Http.error_response 500 message
+      | Ok existing_roles ->
+        match List.find (_.id == id) existing_roles with
+        | None -> Http.error_response 404 "role not found"
+        | Some existing -> apply_role_update id req existing
+
 handle_by_id_live :
   Contract.HttpRequest -> String ->{Db.Db, Roles.RoleStore} Option Contract.HttpResponse
 let handle_by_id_live request id =
   match request.method with
+  | "PUT" -> update_role request id
   | "DELETE" ->
     if id == "" then
       Http.error_response 404 "not found"

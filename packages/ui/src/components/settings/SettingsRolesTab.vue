@@ -1,7 +1,17 @@
 <script setup lang="ts">
+import { ref } from 'vue';
 import { useWorkspace } from '../../context';
 import SelectMenu from '../../SelectMenu.vue';
+import type { Role } from '../../types';
 import { CatButton, CatEmptyState, CatIcon, CatInput, CatTextarea } from '../../ui';
+
+interface RoleDraft {
+  name: string;
+  provider: string;
+  model: string;
+  thinking: string;
+  prompt: string;
+}
 
 const workspace = useWorkspace();
 const {
@@ -14,11 +24,144 @@ const {
   roleProviderOptions,
   roleModelOptions,
   roleThinkingOptions,
+  roleModelsFor,
+  roleThinkingFor,
   providerName,
   modelName,
   addRole,
+  updateRole,
   removeRole,
 } = workspace;
+
+const expandedIds = ref<Record<string, boolean>>({});
+const drafts = ref<Record<string, RoleDraft>>({});
+const savingId = ref('');
+const errorById = ref<Record<string, string>>({});
+const savedId = ref('');
+
+function draftFromRole(role: Role): RoleDraft {
+  return {
+    name: role.name,
+    provider: role.provider,
+    model: role.model,
+    thinking: role.thinking || '',
+    prompt: role.prompt || '',
+  };
+}
+
+function isExpanded(id: string): boolean {
+  return Boolean(expandedIds.value[id]);
+}
+
+function toggleRole(role: Role) {
+  const expanding = !expandedIds.value[role.id];
+  if (expanding) {
+    drafts.value = { ...drafts.value, [role.id]: draftFromRole(role) };
+    const nextErrors = { ...errorById.value };
+    delete nextErrors[role.id];
+    errorById.value = nextErrors;
+    if (savedId.value === role.id) savedId.value = '';
+  }
+  expandedIds.value = { ...expandedIds.value, [role.id]: expanding };
+}
+
+function setDraftProvider(roleId: string, provider: string) {
+  const draft = drafts.value[roleId];
+  if (!draft) return;
+  const models = roleModelsFor(provider);
+  const modelValid = models.some((option) => option.value === draft.model);
+  const nextModel = modelValid ? draft.model : '';
+  const thinkingValid =
+    nextModel && roleThinkingFor(provider, nextModel).some((option) => option.value === draft.thinking);
+  drafts.value = {
+    ...drafts.value,
+    [roleId]: {
+      ...draft,
+      provider,
+      model: nextModel,
+      thinking: thinkingValid ? draft.thinking : '',
+    },
+  };
+  if (savedId.value === roleId) savedId.value = '';
+}
+
+function setDraftModel(roleId: string, model: string) {
+  const draft = drafts.value[roleId];
+  if (!draft) return;
+  const thinkingValid = roleThinkingFor(draft.provider, model).some(
+    (option) => option.value === draft.thinking,
+  );
+  drafts.value = {
+    ...drafts.value,
+    [roleId]: {
+      ...draft,
+      model,
+      thinking: thinkingValid ? draft.thinking : '',
+    },
+  };
+  if (savedId.value === roleId) savedId.value = '';
+}
+
+function isDirty(role: Role): boolean {
+  const draft = drafts.value[role.id];
+  if (!draft) return false;
+  return (
+    draft.name.trim() !== role.name.trim() ||
+    draft.provider !== role.provider ||
+    draft.model.trim() !== role.model.trim() ||
+    draft.thinking.trim() !== (role.thinking || '').trim() ||
+    draft.prompt.trim() !== (role.prompt || '').trim()
+  );
+}
+
+function canSave(role: Role): boolean {
+  const draft = drafts.value[role.id];
+  if (!draft) return false;
+  return Boolean(
+    draft.name.trim() &&
+      draft.provider &&
+      draft.model.trim() &&
+      savingId.value !== role.id &&
+      isDirty(role),
+  );
+}
+
+function resetDraft(role: Role) {
+  drafts.value = { ...drafts.value, [role.id]: draftFromRole(role) };
+  const nextErrors = { ...errorById.value };
+  delete nextErrors[role.id];
+  errorById.value = nextErrors;
+  if (savedId.value === role.id) savedId.value = '';
+}
+
+async function saveRole(role: Role) {
+  const draft = drafts.value[role.id];
+  if (!draft || !canSave(role)) return;
+  savingId.value = role.id;
+  savedId.value = '';
+  const nextErrors = { ...errorById.value };
+  delete nextErrors[role.id];
+  errorById.value = nextErrors;
+  try {
+    const updated = await updateRole(role.id, {
+      name: draft.name,
+      provider: draft.provider,
+      model: draft.model,
+      thinking: draft.thinking,
+      policy_overrides: role.policy_overrides,
+      prompt: draft.prompt,
+    });
+    drafts.value = { ...drafts.value, [role.id]: draftFromRole(updated) };
+    savedId.value = role.id;
+  } catch (err) {
+    errorById.value = {
+      ...errorById.value,
+      [role.id]: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    savingId.value = '';
+  }
+}
 </script>
 
 <template>
@@ -83,26 +226,119 @@ const {
     description="Добавьте роль выше, чтобы делегировать задачи сабагентам с нужным провайдером и моделью."
   />
   <div v-if="roles.length" class="role-list">
-    <div v-for="role in roles" :key="role.id" class="role-row">
-      <div class="role-row-main">
-        <strong class="role-row-name">{{ role.name }}</strong>
-        <span class="role-row-meta mono">
-          {{ providerName(role.provider) }} / {{ modelName(role.provider, role.model) }}
-          <template v-if="role.thinking"> · thinking: {{ role.thinking }}</template>
-          <template v-if="role.prompt"> · промпт роли задан</template>
-        </span>
+    <div
+      v-for="role in roles"
+      :key="role.id"
+      class="role-row"
+      :class="{ 'is-expanded': isExpanded(role.id) }"
+    >
+      <div class="role-row-head">
+        <button
+          type="button"
+          class="role-toggle"
+          :aria-expanded="isExpanded(role.id)"
+          @click="toggleRole(role)"
+        >
+          <CatIcon
+            :name="isExpanded(role.id) ? 'chevron-down' : 'chevron-right'"
+            :size="12"
+            class="role-chev"
+            aria-hidden="true"
+          />
+          <span class="role-row-main">
+            <strong class="role-row-name">{{ role.name }}</strong>
+            <span class="role-row-meta mono">
+              {{ providerName(role.provider) }} / {{ modelName(role.provider, role.model) }}
+              <template v-if="role.thinking"> · thinking: {{ role.thinking }}</template>
+              <template v-if="role.prompt"> · промпт роли задан</template>
+            </span>
+          </span>
+        </button>
+        <CatButton
+          variant="ghost"
+          size="xs"
+          icon-only
+          class="role-del-btn"
+          title="Удалить роль"
+          aria-label="Удалить роль"
+          @click="removeRole(role.id)"
+        >
+          <CatIcon name="trash" :size="13" />
+        </CatButton>
       </div>
-      <CatButton
-        variant="ghost"
-        size="xs"
-        icon-only
-        class="role-del-btn"
-        title="Удалить роль"
-        aria-label="Удалить роль"
-        @click="removeRole(role.id)"
-      >
-        <CatIcon name="trash" :size="13" />
-      </CatButton>
+      <div v-if="isExpanded(role.id) && drafts[role.id]" class="role-details">
+        <div class="role-edit-row">
+          <CatInput
+            v-model="drafts[role.id]!.name"
+            size="sm"
+            placeholder="Имя роли"
+            class="role-name"
+            aria-label="Имя роли"
+          />
+          <SelectMenu
+            class="role-provider"
+            :model-value="drafts[role.id]!.provider"
+            :options="roleProviderOptions"
+            placeholder="Провайдер"
+            :title="drafts[role.id]!.provider ? providerName(drafts[role.id]!.provider) : 'Провайдер роли'"
+            @update:model-value="(value) => setDraftProvider(role.id, value)"
+          />
+          <SelectMenu
+            class="role-model"
+            :model-value="drafts[role.id]!.model"
+            :options="roleModelsFor(drafts[role.id]!.provider)"
+            :disabled="!roleModelsFor(drafts[role.id]!.provider).length"
+            placeholder="Модель"
+            :title="
+              drafts[role.id]!.model
+                ? modelName(drafts[role.id]!.provider, drafts[role.id]!.model)
+                : 'Модель роли'
+            "
+            search-placeholder="Поиск по модели…"
+            @update:model-value="(value) => setDraftModel(role.id, value)"
+          />
+          <SelectMenu
+            class="role-thinking"
+            :model-value="drafts[role.id]!.thinking"
+            :options="roleThinkingFor(drafts[role.id]!.provider, drafts[role.id]!.model)"
+            placeholder="thinking"
+            title="Режим thinking роли"
+            @update:model-value="(value) => (drafts[role.id]!.thinking = value)"
+          />
+        </div>
+        <CatTextarea
+          v-model="drafts[role.id]!.prompt"
+          class="role-edit-prompt"
+          :rows="3"
+          placeholder="Промпт роли (необязательно): специализация сабагента после базового промпта Cathedral"
+          aria-label="Промпт роли"
+        />
+        <div class="role-edit-actions">
+          <span v-if="errorById[role.id]" class="role-edit-error">{{ errorById[role.id] }}</span>
+          <span v-else-if="savedId === role.id && !isDirty(role)" class="role-edit-saved">
+            Сохранено
+          </span>
+          <div class="role-edit-buttons">
+            <CatButton
+              v-if="isDirty(role)"
+              variant="ghost"
+              size="sm"
+              :disabled="savingId === role.id"
+              @click="resetDraft(role)"
+            >
+              Сбросить
+            </CatButton>
+            <CatButton
+              variant="primary"
+              size="sm"
+              :disabled="!canSave(role)"
+              @click="saveRole(role)"
+            >
+              {{ savingId === role.id ? 'Сохранение…' : 'Сохранить' }}
+            </CatButton>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -123,15 +359,39 @@ const {
 
 .role-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 9px 12px;
+  flex-direction: column;
   border-bottom: 1px solid var(--ds-border-subtle);
 }
 
 .role-row:last-child {
   border-bottom: 0;
+}
+
+.role-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+}
+
+.role-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.role-chev {
+  flex: none;
+  color: var(--ds-text-dim);
 }
 
 .role-row-main {
@@ -154,5 +414,45 @@ const {
 
 .role-del-btn:hover {
   color: var(--ds-err);
+}
+
+.role-details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px 32px;
+  border-top: 1px solid var(--ds-border-subtle);
+  background: var(--ds-bg-elev);
+}
+
+.role-edit-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.role-edit-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.role-edit-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.role-edit-error {
+  font-size: var(--ds-text-xs);
+  color: var(--ds-err);
+}
+
+.role-edit-saved {
+  font-size: var(--ds-text-xs);
+  color: var(--ds-ok);
 }
 </style>

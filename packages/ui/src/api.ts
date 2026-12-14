@@ -124,6 +124,11 @@ export const api = {
   listRoles: () => jsonFetch<{ roles: Role[] }>('/api/plugins/cathedral-subagents/api/roles'),
   createRole: (role: Omit<Role, 'id'>) =>
     jsonFetch<Role>('/api/plugins/cathedral-subagents/api/roles', { method: 'POST', body: JSON.stringify(role) }),
+  updateRole: (id: string, role: Omit<Role, 'id'>) =>
+    jsonFetch<Role>(`/api/plugins/cathedral-subagents/api/roles/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(role),
+    }),
   deleteRole: (id: string) =>
     jsonFetch<{ deleted: string }>(`/api/plugins/cathedral-subagents/api/roles/${encodeURIComponent(id)}`, {
       method: 'DELETE',
