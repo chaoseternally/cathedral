@@ -11,6 +11,10 @@ module Cathedral.Core.Api.SessionCheckpoints exposing (
   valid_mode,
   rewind_head_for,
   prompt_text_for,
+  handle_rewind_live,
+  handle_preview_live,
+  handle_list_live,
+  capture_pre_turn_live,
 )
 
 import Codec
@@ -19,6 +23,7 @@ import Host
 import Json
 import Schema
 import FileSystem
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.HooksRuntime as HookRuntime
@@ -92,20 +97,19 @@ let prompt_text_for target messages =
       | Some parent -> parent.content
       | None -> ""
 
-session_root : Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async} String
-let session_root = HookRuntime.session_workspace
+session_root : String ->{AppLayer.DaemonHost, Db.Db, FileSystem.FileSystem, Async} String
+let session_root = HookRuntime.session_workspace (AppLayer.DaemonHost.daemon ()) _
 
 /// Snapshots the session workspace into a hidden git tree and stores its row.
 /// A non-git workspace (or any git failure) stores nothing and answers
 /// `None`: checkpoints are a soft capability, never a turn failure.
 capture_checkpoint :
-  Ffi.Daemon ->
   Ffi.SessionData ->
   String ->
-  String ->{Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
+  String ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
   Option Contract.SessionCheckpoint
-let capture_checkpoint daemon session message_id checkpoint_kind =
-  let root = session_root daemon session.id
+let capture_checkpoint session message_id checkpoint_kind =
+  let root = session_root session.id
   let checkpoint_id = Ffi.new_id "chk"
   let finish raw =
     match Http.decode Ffi.CheckpointSnapshotData.schema raw with
@@ -132,13 +136,12 @@ let capture_checkpoint daemon session message_id checkpoint_kind =
 
 /// The `pre_turn` checkpoint of a just-persisted user message: the files as
 /// they were before this turn's agent run starts editing them.
-capture_pre_turn :
-  Ffi.Daemon ->
+capture_pre_turn_live :
   Ffi.SessionData ->
-  String ->{Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
+  String ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
   Unit
-let capture_pre_turn daemon session message_id =
-  let _ = capture_checkpoint daemon session message_id "pre_turn"
+let capture_pre_turn_live session message_id =
+  let _ = capture_checkpoint session message_id "pre_turn"
   ()
 
 type alias TargetRequest = {
@@ -204,18 +207,17 @@ let target_message_of messages target_message_id checkpoint_message_id =
   let wanted = if target_message_id != "" then target_message_id else checkpoint_message_id
   if wanted == "" then None else List.find (_.id == wanted) messages
 
-handle_list :
-  Ffi.Daemon ->
+handle_list_live :
   Contract.HttpRequest ->
-  String ->{Db.Db, FileSystem.FileSystem, Async}
+  String ->{AppLayer.DaemonHost, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let handle_list daemon request session_id =
+let handle_list_live request session_id =
   match request.method with
   | "GET" ->
     match SessionStore.get_session session_id with
     | Err _ -> Http.error_response 404 "session not found"
     | Ok _ ->
-      let available = Ffi.checkpoint_git_available (session_root daemon session_id)
+      let available = Ffi.checkpoint_git_available (session_root session_id)
       let rows =
         match CheckpointStore.list_for_session session_id with
         | Err _ -> []
@@ -231,26 +233,24 @@ let preview_file_of file = {
   deletions = file.deletions
 }
 
-handle_preview :
-  Ffi.Daemon ->
+handle_preview_live :
   Contract.HttpRequest ->
-  String ->{Db.Db, FileSystem.FileSystem, Async}
+  String ->{AppLayer.DaemonHost, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let handle_preview daemon request session_id =
+let handle_preview_live request session_id =
   match request.method with
   | "POST" ->
     match Http.decode_codec target_request_json request.body with
     | None -> Http.error_response 400 "invalid json"
-    | Some body -> handle_preview_target daemon request session_id body
+    | Some body -> handle_preview_target request session_id body
   | _ -> Http.method_not_allowed
 
 handle_preview_target :
-  Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->
-  TargetRequest ->{Db.Db, FileSystem.FileSystem, Async}
+  TargetRequest ->{AppLayer.DaemonHost, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let handle_preview_target daemon _request session_id body =
+let handle_preview_target _request session_id body =
   match SessionStore.get_session session_id with
   | Err _ -> Http.error_response 404 "session not found"
   | Ok _ ->
@@ -259,7 +259,7 @@ let handle_preview_target daemon _request session_id body =
     match resolve_checkpoint session_id target_id checkpoint_id with
     | Err response -> response
     | Ok checkpoint ->
-      let root = session_root daemon session_id
+      let root = session_root session_id
       match Ffi.checkpoint_preview root checkpoint.tree_sha with
       | Err message -> Http.ffi_error message
       | Ok raw ->
@@ -286,15 +286,14 @@ type alias RewindPlan = {
 }
 
 rewind_files :
-  Ffi.Daemon ->
   Ffi.SessionData ->
-  Contract.SessionCheckpoint ->{Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
+  Contract.SessionCheckpoint ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
   Result (Option Contract.HttpResponse) (Option Contract.SessionCheckpoint, Int)
-let rewind_files daemon session checkpoint =
-  match capture_checkpoint daemon session "" "safety" with
+let rewind_files session checkpoint =
+  match capture_checkpoint session "" "safety" with
   | None -> Err (Http.error_response 400 "git is not available in this workspace")
   | Some safety ->
-    let root = session_root daemon session.id
+    let root = session_root session.id
     match Ffi.checkpoint_restore root checkpoint.tree_sha with
     | Err message -> Err (Http.ffi_error message)
     | Ok raw ->
@@ -303,11 +302,11 @@ let rewind_files daemon session checkpoint =
       | Some restored -> Ok (Some safety, restored.files_changed)
 
 move_head :
-  Ffi.Daemon ->
   String ->
-  Option Ffi.MessageData ->{Db.Db}
+  Option Ffi.MessageData ->{AppLayer.DaemonHost, Db.Db}
   Result (Option Contract.HttpResponse) String
-let move_head daemon session_id target =
+let move_head session_id target =
+  let daemon = AppLayer.DaemonHost.daemon ()
   let head = rewind_head_for target
   match SessionStore.set_session_head session_id head with
   | Err message -> Err (Http.error_response 500 message)
@@ -317,23 +316,18 @@ let move_head daemon session_id target =
     Ok head
 
 apply_rewind :
-  Ffi.Daemon ->
   Ffi.SessionData ->
   RewindPlan ->
-  List Ffi.MessageData ->{Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
+  List Ffi.MessageData ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let apply_rewind daemon session plan messages =
+let apply_rewind session plan messages =
   let restore_files = plan.mode != "chat"
-  let files_result =
-    if restore_files then rewind_files daemon session plan.checkpoint else Ok (None, 0)
+  let files_result = if restore_files then rewind_files session plan.checkpoint else Ok (None, 0)
   match files_result with
   | Err response -> response
   | Ok (safety, files_changed) ->
     let move_result =
-      if plan.mode == "files" then
-        Ok session.active_head_id
-      else
-        move_head daemon session.id plan.target
+      if plan.mode == "files" then Ok session.active_head_id else move_head session.id plan.target
     match move_result with
     | Err response -> response
     | Ok head ->
@@ -353,21 +347,19 @@ let apply_rewind daemon session plan messages =
         })
 
 validate_plan :
-  Ffi.Daemon ->
   Ffi.SessionData ->
   RewindRequest ->
   List Ffi.MessageData ->{Db.Db}
   Result (Option Contract.HttpResponse) RewindPlan
-let validate_plan _daemon session body messages =
+let validate_plan session body messages =
   let mode = String.trim (Option.with_default "" body.mode)
   if valid_mode mode |> not then
     Err (Http.error_response 400 "mode must be one of both, chat, files")
   else
     let target_id = String.trim (Option.with_default "" body.target_message_id)
     let checkpoint_id = String.trim (Option.with_default "" body.checkpoint_id)
-    match resolve_checkpoint session.id target_id checkpoint_id with
-    | Err response -> Err response
-    | Ok checkpoint ->
+    resolve_checkpoint session.id target_id checkpoint_id
+    |> Result.bind (fun checkpoint ->
       let target = target_message_of messages target_id checkpoint.message_id
       if target_id != "" && Option.is_none target then
         Err (Http.error_response 404 "message not found")
@@ -384,26 +376,26 @@ let validate_plan _daemon session body messages =
             mode = mode
             restore_prompt = Option.with_default false body.restore_prompt
           })
+    )
 
-handle_rewind :
-  Ffi.Daemon ->
+handle_rewind_live :
   Contract.HttpRequest ->
-  String ->{Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
+  String ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let handle_rewind daemon request session_id =
+let handle_rewind_live request session_id =
   match request.method with
   | "POST" ->
     match Http.decode_codec rewind_request_json request.body with
     | None -> Http.error_response 400 "invalid json"
-    | Some body -> rewind_session daemon session_id body
+    | Some body -> rewind_session session_id body
   | _ -> Http.method_not_allowed
 
 rewind_session :
-  Ffi.Daemon ->
   String ->
-  RewindRequest ->{Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
+  RewindRequest ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let rewind_session daemon session_id body =
+let rewind_session session_id body =
+  let daemon = AppLayer.DaemonHost.daemon ()
   match SessionStore.get_session session_id with
   | Err _ -> Http.error_response 404 "session not found"
   | Ok session ->
@@ -413,6 +405,45 @@ let rewind_session daemon session_id body =
       match MessageStore.session_messages session_id with
       | Err message -> Http.error_response 500 message
       | Ok messages ->
-        match validate_plan daemon session body messages with
+        match validate_plan session body messages with
         | Err response -> response
-        | Ok plan -> apply_rewind daemon session plan messages
+        | Ok plan -> apply_rewind session plan messages
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
+handle_rewind :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_rewind daemon request session_id = provide (AppLayer.daemon_layer daemon) {
+  handle_rewind_live request session_id
+}
+
+handle_preview :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_preview daemon request session_id = provide (AppLayer.daemon_layer daemon) {
+  handle_preview_live request session_id
+}
+
+handle_list :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_list daemon request session_id = provide (AppLayer.daemon_layer daemon) {
+  handle_list_live request session_id
+}
+
+capture_pre_turn :
+  Ffi.Daemon ->
+  Ffi.SessionData ->
+  String ->{Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
+  Unit
+let capture_pre_turn daemon session message_id = provide (AppLayer.daemon_layer daemon) {
+  capture_pre_turn_live session message_id
+}

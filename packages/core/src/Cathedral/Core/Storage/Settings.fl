@@ -22,15 +22,12 @@ let secret_value = (if Config.is_secret_key _1 then Db.SecretBox.unseal _2 else 
 
 get : String ->{Db.Db, Db.SecretBox} Result String (Option String)
 let get key =
-  match Db.Db.query "SELECT value FROM settings WHERE key = ?" [Db.SqlText key] with
-  | Err message -> Err message
-  | Ok rows ->
+  Db.Db.query "SELECT value FROM settings WHERE key = ?" [Db.SqlText key]
+  |> Http.bind_eff (fun rows ->
     match List.head rows.rows with
     | None -> Ok None
-    | Some row ->
-      match secret_value key (Db.cell 0 row) with
-      | Err message -> Err message
-      | Ok value -> Ok (Some value)
+    | Some row -> secret_value key (Db.cell 0 row) |> Result.map Some
+  )
 
 /// The optional read `Ffi.get_setting` used to provide: a database failure
 /// and an absent row both mean "not configured".
@@ -67,9 +64,7 @@ let upsert key value =
 set : String -> String ->{Db.Db, Db.SecretBox} Result String Unit
 let set key value =
   if Config.is_secret_key key && value != "" then
-    match Db.SecretBox.seal value with
-    | Err message -> Err message
-    | Ok sealed -> upsert key sealed
+    Db.SecretBox.seal value |> Http.bind_eff (upsert key)
   else
     upsert key value
 
@@ -80,15 +75,10 @@ let delete key =
 decode_row : List (Option String) ->{Db.SecretBox} Result String (String, String)
 let decode_row row =
   let key = Db.cell 0 row
-  match secret_value key (Db.cell 1 row) with
-  | Err message -> Err message
-  | Ok value -> Ok (key, value)
+  secret_value key (Db.cell 1 row) |> Result.map (key, _)
 
 /// Every setting except the opaque terminal profile, sorted by key.
 list_all : Unit ->{Db.Db, Db.SecretBox} Result String (List (String, String))
 let list_all () =
-  match
-    Db.Db.query "SELECT key, value FROM settings WHERE key <> 'terminal_config' ORDER BY key ASC" []
-  with
-  | Err message -> Err message
-  | Ok rows -> Result.all (List.map_effect decode_row rows.rows)
+  Db.Db.query "SELECT key, value FROM settings WHERE key <> 'terminal_config' ORDER BY key ASC" []
+  |> Http.bind_eff (fun rows -> Result.all (List.map_effect decode_row rows.rows))

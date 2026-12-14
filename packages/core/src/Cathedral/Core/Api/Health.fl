@@ -1,6 +1,7 @@
 /// GET /api/health.
-module Cathedral.Core.Api.Health exposing (handle)
+module Cathedral.Core.Api.Health exposing (handle, handle_live)
 
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -8,8 +9,9 @@ import Cathedral.Core.Http as Http
 type alias HealthBody = { status : String; version : String; fake_llm : Bool }
   deriving Schema
 
-handle : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
-let handle daemon request =
+handle_live : Contract.HttpRequest ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+let handle_live request =
+  let daemon = AppLayer.DaemonHost.daemon ()
   match request.method with
   | "GET" ->
     Http.json_response
@@ -17,3 +19,9 @@ let handle daemon request =
       HealthBody.schema
       ({ status = "ok"; version = "0.1.0"; fake_llm = Ffi.is_fake daemon })
   | _ -> Http.method_not_allowed
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
+handle : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
+let handle daemon request = provide (AppLayer.daemon_layer daemon) { handle_live request }

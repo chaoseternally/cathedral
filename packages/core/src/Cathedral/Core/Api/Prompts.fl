@@ -6,12 +6,13 @@
 /// plugin's `BuiltinPlugins.HttpHandler`; `Cathedral.Core.Api.Plugins`
 /// binds it into the built-in registry (importing it from the leaf
 /// `BuiltinPlugins` module would cycle through `Cathedral.Core.Plugins`).
-module Cathedral.Core.Api.Prompts exposing (handle_builtin)
+module Cathedral.Core.Api.Prompts exposing (handle_builtin, handle_builtin_live)
 
 import Host
 import FileSystem
 import Path
 import Schema
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -47,19 +48,19 @@ resolve_project_id : String -> Contract.HttpRequest -> String
 let resolve_project_id = (if _1 != "" then _1 else project_param _2)
 
 list_prompts :
-  Ffi.Daemon ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
-let list_prompts daemon project_id =
+let list_prompts project_id =
+  let daemon = AppLayer.DaemonHost.daemon ()
   Http.json_response 200 PromptsBody.schema ({ prompts = PromptCore.discover daemon project_id })
 
 expand_prompt :
-  Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->
-  Option String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Option String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
-let expand_prompt daemon request project_id prompt_name =
+let expand_prompt request project_id prompt_name =
+  let daemon = AppLayer.DaemonHost.daemon ()
   match request.method with
   | "POST" ->
     match Http.decode_codec expand_request_json request.body with
@@ -91,24 +92,33 @@ let expand_prompt daemon request project_id prompt_name =
 ///   `POST /expand/<name>`
 ///
 /// Any other subpath is `None`, which the dispatch turns into a 404.
+handle_builtin_live :
+  String ->
+  Contract.HttpRequest ->
+  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Option Contract.HttpResponse
+let handle_builtin_live project_id request path =
+  let effective_project_id = resolve_project_id project_id request
+  let segments = List.filter (!= "") (String.split "/" path)
+  match segments with
+  | ["prompts"] ->
+    if request.method == "GET" then list_prompts effective_project_id else Http.method_not_allowed
+  | ["prompts", prompt_name, "expand"] ->
+    expand_prompt request effective_project_id (Some prompt_name)
+  | ["expand"] -> expand_prompt request effective_project_id None
+  | ["expand", prompt_name] -> expand_prompt request effective_project_id (Some prompt_name)
+  | [prompt_name, "expand"] -> expand_prompt request effective_project_id (Some prompt_name)
+  | _ -> None
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
 handle_builtin :
   Ffi.Daemon ->
   String ->
   Contract.HttpRequest ->
   String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
-let handle_builtin daemon project_id request path =
-  let effective_project_id = resolve_project_id project_id request
-  let segments = List.filter (!= "") (String.split "/" path)
-  match segments with
-  | ["prompts"] ->
-    if request.method == "GET" then
-      list_prompts daemon effective_project_id
-    else
-      Http.method_not_allowed
-  | ["prompts", prompt_name, "expand"] ->
-    expand_prompt daemon request effective_project_id (Some prompt_name)
-  | ["expand"] -> expand_prompt daemon request effective_project_id None
-  | ["expand", prompt_name] -> expand_prompt daemon request effective_project_id (Some prompt_name)
-  | [prompt_name, "expand"] -> expand_prompt daemon request effective_project_id (Some prompt_name)
-  | _ -> None
+let handle_builtin daemon project_id request path = provide (AppLayer.daemon_layer daemon) {
+  handle_builtin_live project_id request path
+}

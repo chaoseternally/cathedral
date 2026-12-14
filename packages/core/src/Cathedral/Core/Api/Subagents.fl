@@ -3,11 +3,19 @@
 /// `Cathedral.Core.SubagentsPlugin`): list, spawn, read and cancel. Role
 /// lookup and model validation happen here; the primitive persists and
 /// launches the run.
-module Cathedral.Core.Api.Subagents exposing (handle_collection, handle_task, handle_cancel)
+module Cathedral.Core.Api.Subagents exposing (
+  handle_collection,
+  handle_task,
+  handle_cancel,
+  handle_cancel_live,
+  handle_task_live,
+  handle_collection_live,
+)
 
 import Crypto
 import Host
 import Schema
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -37,11 +45,11 @@ let spawn_request_json =
       role_id = optional_field "role_id" String.json
     })
 
-handle_collection :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, Host.Clock, Roles.RoleStore}
+handle_collection_live :
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Crypto.Crypto, Db.Db, Host.Clock, Roles.RoleStore}
   Option Contract.HttpResponse
-let handle_collection daemon request =
+let handle_collection_live request =
+  let daemon = AppLayer.DaemonHost.daemon ()
   match request.method with
   | "GET" ->
     let session_id =
@@ -49,14 +57,13 @@ let handle_collection daemon request =
     match Ffi.list_subagent_tasks daemon session_id 200 with
     | Err message -> Http.error_response 500 message
     | Ok tasks -> Http.json_response 200 TasksBody.schema ({ tasks = tasks })
-  | "POST" -> spawn daemon request
+  | "POST" -> spawn request
   | _ -> Http.method_not_allowed
 
 spawn :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, Host.Clock, Roles.RoleStore}
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Crypto.Crypto, Db.Db, Host.Clock, Roles.RoleStore}
   Option Contract.HttpResponse
-let spawn daemon request =
+let spawn request =
   match Http.decode_codec spawn_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
   | Some body ->
@@ -73,15 +80,15 @@ let spawn daemon request =
       | Ok roles ->
         match Subagents.find_role roles role_key with
         | Err message -> Http.error_response 400 message
-        | Ok role -> start daemon session_id prompt role
+        | Ok role -> start session_id prompt role
 
 start :
-  Ffi.Daemon ->
   String ->
   String ->
-  Subagents.RoleData ->{Crypto.Crypto, Db.Db, Host.Clock}
+  Subagents.RoleData ->{AppLayer.DaemonHost, Crypto.Crypto, Db.Db, Host.Clock}
   Option Contract.HttpResponse
-let start daemon session_id prompt role =
+let start session_id prompt role =
+  let daemon = AppLayer.DaemonHost.daemon ()
   let info = Ffi.catalog_model_info daemon role.provider role.model
   let check : Router.ModelCheck = {
     provider = role.provider
@@ -132,8 +139,10 @@ let start daemon session_id prompt role =
       | Err message -> Http.error_response 400 message
       | Ok created -> Http.json_response 201 Ffi.SubagentTaskData.schema created
 
-handle_task : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
-let handle_task daemon request id =
+handle_task_live :
+  Contract.HttpRequest -> String ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+let handle_task_live request id =
+  let daemon = AppLayer.DaemonHost.daemon ()
   match request.method with
   | "GET" ->
     match Ffi.get_subagent_task daemon id with
@@ -141,17 +150,40 @@ let handle_task daemon request id =
     | Ok record -> Http.json_response 200 Ffi.SubagentTaskData.schema record
   | _ -> Http.method_not_allowed
 
-handle_cancel : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
-let handle_cancel daemon request id =
+handle_cancel_live :
+  Contract.HttpRequest -> String ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+let handle_cancel_live request id =
   match request.method with
-  | "POST" -> cancel daemon id
+  | "POST" -> cancel id
   | _ -> Http.method_not_allowed
 
-cancel : Ffi.Daemon -> String ->{} Option Contract.HttpResponse
-let cancel daemon id =
+cancel : String ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+let cancel id =
+  let daemon = AppLayer.DaemonHost.daemon ()
   match Ffi.get_subagent_task daemon id with
   | Err _ -> Http.error_response 404 "task not found"
   | Ok record ->
     match Ffi.cancel_subagent daemon record.session_id id with
     | Err message -> Http.error_response 400 message
     | Ok status -> Http.json_response 200 CancelBody.schema ({ cancelled = id; status = status })
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
+handle_cancel : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+let handle_cancel daemon request id = provide (AppLayer.daemon_layer daemon) {
+  handle_cancel_live request id
+}
+
+handle_task : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+let handle_task daemon request id = provide (AppLayer.daemon_layer daemon) {
+  handle_task_live request id
+}
+
+handle_collection :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, Host.Clock, Roles.RoleStore}
+  Option Contract.HttpResponse
+let handle_collection daemon request = provide (AppLayer.daemon_layer daemon) {
+  handle_collection_live request
+}

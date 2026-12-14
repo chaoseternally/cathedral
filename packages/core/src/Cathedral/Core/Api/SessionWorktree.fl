@@ -10,6 +10,10 @@ module Cathedral.Core.Api.SessionWorktree exposing (
   handle_enable,
   handle_merge,
   handle_status,
+  handle_discard_live,
+  handle_merge_live,
+  handle_enable_live,
+  handle_status_live,
 )
 
 import Codec
@@ -17,6 +21,7 @@ import Crypto
 import Host
 import Path
 import FileSystem
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -63,8 +68,9 @@ let session_or_404 session_id =
   | Ok session -> Ok session
 
 /// The project root the worktree was (or will be) created from.
-source_of : Ffi.Daemon -> Ffi.SessionData ->{Path.Path} String
-let source_of daemon session =
+source_of : Ffi.SessionData ->{AppLayer.DaemonHost, Path.Path} String
+let source_of session =
+  let daemon = AppLayer.DaemonHost.daemon ()
   if session.worktree_path != "" && session.source_workspace != "" then
     session.source_workspace
   else if String.starts_with "/" session.workspace then
@@ -72,10 +78,10 @@ let source_of daemon session =
   else
     Ffi.workspace_dir daemon
 
-status_of : Ffi.Daemon -> Ffi.SessionData ->{Path.Path} Ffi.WorktreeStatusData
-let status_of daemon session =
+status_of : Ffi.SessionData ->{AppLayer.DaemonHost, Path.Path} Ffi.WorktreeStatusData
+let status_of session =
   Ffi.worktree_status
-    (source_of daemon session)
+    (source_of session)
     session.worktree_path
     session.worktree_branch
     session.base_branch
@@ -116,42 +122,42 @@ not_enabled : Option Contract.HttpResponse
 let not_enabled =
   action_response 409 (empty_action "worktree is not enabled for this session" false)
 
-handle_status :
-  Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db, Path.Path} Option Contract.HttpResponse
-let handle_status daemon request session_id =
+handle_status_live :
+  Contract.HttpRequest ->
+  String ->{AppLayer.DaemonHost, Db.Db, Path.Path}
+  Option Contract.HttpResponse
+let handle_status_live request session_id =
   match request.method with
   | "GET" ->
     match session_or_404 session_id with
     | Err response -> response
-    | Ok session -> Http.json_response 200 Contract.WorktreeStatus.schema (status_of daemon session)
+    | Ok session -> Http.json_response 200 Contract.WorktreeStatus.schema (status_of session)
   | _ -> Http.method_not_allowed
 
-handle_enable :
-  Ffi.Daemon ->
+handle_enable_live :
   Contract.HttpRequest ->
-  String ->{Db.Db, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  String ->{AppLayer.DaemonHost, Db.Db, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let handle_enable daemon request session_id =
+let handle_enable_live request session_id =
   match request.method with
   | "POST" ->
     match session_or_404 session_id with
     | Err response -> response
-    | Ok session -> enable_guard daemon request session_id session
+    | Ok session -> enable_guard request session_id session
   | _ -> Http.method_not_allowed
 
 enable_guard :
-  Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->
-  Ffi.SessionData ->{Db.Db, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let enable_guard daemon request session_id session =
+let enable_guard request session_id session =
   if session.worktree_path != "" then
     Http.error_response 409 "worktree is already enabled for this session"
   else if (Worktree.can_enable_worktree (session.active_head_id != "") |> not) then
     Http.error_response 409 "worktree can only be enabled before the first message"
   else
-    enable_on daemon request session_id session
+    enable_on request session_id session
 
 requested_base : Contract.HttpRequest -> String
 let requested_base request =
@@ -208,13 +214,12 @@ let create_enabled data =
     store_enabled session_id updated
 
 enable_on :
-  Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->
-  Ffi.SessionData ->{Db.Db, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let enable_on daemon request session_id session =
-  let source = source_of daemon session
+let enable_on request session_id session =
+  let source = source_of session
   match Ffi.worktree_branches source with
   | Err message -> Http.error_response 400 message
   | Ok branches ->
@@ -267,23 +272,25 @@ let enable_at_home source base session_id session =
       session = session
     }
 
-handle_merge :
-  Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db, Path.Path} Option Contract.HttpResponse
-let handle_merge daemon request session_id =
+handle_merge_live :
+  Contract.HttpRequest ->
+  String ->{AppLayer.DaemonHost, Db.Db, Path.Path}
+  Option Contract.HttpResponse
+let handle_merge_live request session_id =
   match request.method with
   | "POST" ->
     match session_or_404 session_id with
     | Err response -> response
-    | Ok session -> merge_on daemon request session_id session
+    | Ok session -> merge_on request session_id session
   | _ -> Http.method_not_allowed
 
 merge_on :
-  Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->
-  Ffi.SessionData ->{Db.Db, Path.Path}
+  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db, Path.Path}
   Option Contract.HttpResponse
-let merge_on daemon request session_id session =
+let merge_on request session_id session =
+  let daemon = AppLayer.DaemonHost.daemon ()
   if session.worktree_path == "" then
     not_enabled
   else if Ffi.turn_active daemon session_id then
@@ -291,14 +298,11 @@ let merge_on daemon request session_id session =
       409
       (empty_action "session is streaming; wait for the turn to finish before merging" false)
   else
-    merge_body daemon request session
+    merge_body request session
 
 merge_body :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->
-  Ffi.SessionData ->{Db.Db, Path.Path}
-  Option Contract.HttpResponse
-let merge_body _daemon request session =
+  Contract.HttpRequest -> Ffi.SessionData ->{Db.Db, Path.Path} Option Contract.HttpResponse
+let merge_body request session =
   match Http.decode_codec merge_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
   | Some body ->
@@ -321,45 +325,42 @@ let run_merge session strategy body =
     }
   action_response (if result.ok then 200 else 409) (merge_action result)
 
-handle_discard :
-  Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db, Path.Path} Option Contract.HttpResponse
-let handle_discard daemon request session_id =
+handle_discard_live :
+  Contract.HttpRequest ->
+  String ->{AppLayer.DaemonHost, Db.Db, Path.Path}
+  Option Contract.HttpResponse
+let handle_discard_live request session_id =
   match request.method with
   | "POST" ->
     match session_or_404 session_id with
     | Err response -> response
-    | Ok session -> discard_on daemon request session_id session
+    | Ok session -> discard_on request session_id session
   | _ -> Http.method_not_allowed
 
 discard_on :
-  Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->
-  Ffi.SessionData ->{Db.Db, Path.Path}
+  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db, Path.Path}
   Option Contract.HttpResponse
-let discard_on daemon request session_id session =
-  if session.worktree_path == "" then
-    not_enabled
-  else
-    discard_check daemon request session_id session
+let discard_on request session_id session =
+  if session.worktree_path == "" then not_enabled else discard_check request session_id session
 
 discard_check :
-  Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->
-  Ffi.SessionData ->{Db.Db, Path.Path}
+  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db, Path.Path}
   Option Contract.HttpResponse
-let discard_check daemon request session_id session =
+let discard_check request session_id session =
   let force =
     match Http.decode_codec discard_request_json request.body with
     | None -> false
     | Some body -> Option.with_default false body.force
-  let status = status_of daemon session
+  let status = status_of session
   let safe = Worktree.can_discard_without_force status.dirty_files status.ahead_commits
   if (not force) && (safe |> not) then
     action_response 409 (needs_force status)
   else
-    discard_now daemon session_id session
+    discard_now session_id session
 
 needs_force : Ffi.WorktreeStatusData -> Contract.WorktreeActionResult
 let needs_force status = {
@@ -370,8 +371,9 @@ let needs_force status = {
 }
 
 discard_now :
-  Ffi.Daemon -> String -> Ffi.SessionData ->{Db.Db, Path.Path} Option Contract.HttpResponse
-let discard_now daemon session_id session =
+  String -> Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db, Path.Path} Option Contract.HttpResponse
+let discard_now session_id session =
+  let daemon = AppLayer.DaemonHost.daemon ()
   let _ = Ffi.close_acp_session daemon session_id true
   let _ = Ffi.worktree_remove session.source_workspace session.worktree_path session.worktree_branch
   match SessionStore.clear_session_worktree session_id session.source_workspace with
@@ -381,3 +383,33 @@ let discard_now daemon session_id session =
       ...(empty_action "worktree discarded" false)
       ok = true
     }
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
+handle_discard :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db, Path.Path} Option Contract.HttpResponse
+let handle_discard daemon request session_id = provide (AppLayer.daemon_layer daemon) {
+  handle_discard_live request session_id
+}
+
+handle_merge :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db, Path.Path} Option Contract.HttpResponse
+let handle_merge daemon request session_id = provide (AppLayer.daemon_layer daemon) {
+  handle_merge_live request session_id
+}
+
+handle_enable :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_enable daemon request session_id = provide (AppLayer.daemon_layer daemon) {
+  handle_enable_live request session_id
+}
+
+handle_status :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db, Path.Path} Option Contract.HttpResponse
+let handle_status daemon request session_id = provide (AppLayer.daemon_layer daemon) {
+  handle_status_live request session_id
+}

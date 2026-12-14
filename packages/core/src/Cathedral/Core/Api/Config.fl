@@ -1,9 +1,15 @@
 /// /api/config/export and /api/config/import: secret classification and the
 /// bundle defaults live in Cathedral.Core.Config; the `cath1_` document is
 /// `Storage.Bundle` over the thin gzip/base64 primitive.
-module Cathedral.Core.Api.Config exposing (handle_export, handle_import)
+module Cathedral.Core.Api.Config exposing (
+  handle_export,
+  handle_import,
+  handle_import_live,
+  handle_export_live,
+)
 
 import Schema
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Config as Config
 import Cathedral.Core.Ffi as Ffi
@@ -68,9 +74,8 @@ let encode_bundle input =
       ExportBody.schema
       ({ bundle = encoded; roles_count = List.length input.roles })
 
-handle_export :
-  Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
-let handle_export _daemon request =
+handle_export_live : Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
+let handle_export_live request =
   match request.method with
   | "GET" ->
     let params = Http.pairs request.query_pairs
@@ -104,22 +109,23 @@ let handle_export _daemon request =
 optional_setting : String -> String ->{Db.Db, Db.SecretBox} List (Result String Unit)
 let optional_setting = (if _2 == "" then [] else [SettingsStore.set _1 _2])
 
-apply_plugin_state : Ffi.Daemon -> PluginStore.PluginStateData ->{Db.Db} Result String Unit
-let apply_plugin_state daemon state =
-  match PluginStore.set_enabled state.plugin_id state.enabled with
-  | Err message -> Err message
-  | Ok _ ->
+apply_plugin_state : PluginStore.PluginStateData ->{AppLayer.DaemonHost, Db.Db} Result String Unit
+let apply_plugin_state state =
+  let daemon = AppLayer.DaemonHost.daemon ()
+  PluginStore.set_enabled state.plugin_id state.enabled
+  |> Http.bind_eff (fun _ ->
     if state.enabled then
       Ok ()
     else
       let _ = Ffi.stop_plugin_process daemon state.plugin_id
       Ok ()
+  )
 
 set_plugin_kv : PluginStore.PluginKvData ->{Db.Db} Result String Unit
 let set_plugin_kv row = PluginStore.kv_set_at row.plugin_id row.key row.value row.updated_at
 
-apply_import : Ffi.Daemon -> Bundle.Bundle ->{Db.Db, Db.SecretBox} Result String Unit
-let apply_import daemon config =
+apply_import : Bundle.Bundle ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox} Result String Unit
+let apply_import config =
   let roles = List.map_effect RoleStore.upsert config.roles
   let hooks = List.map_effect HookStore.upsert config.hooks
   let model =
@@ -131,17 +137,17 @@ let apply_import daemon config =
     List.append config.settings config.secrets
     |> List.filter (fun (key, _) -> key != "terminal_config")
     |> List.map_effect (fun (key, value) -> SettingsStore.set key value)
-  let plugin_states = List.map_effect (apply_plugin_state daemon) config.plugin_states
+  let plugin_states = List.map_effect (apply_plugin_state) config.plugin_states
   let plugin_kv = List.map_effect set_plugin_kv config.plugin_kv
   let writes = List.concat [roles, hooks, model, theme, settings, plugin_states, plugin_kv]
   Result.all writes |> Result.map (fun _ -> ())
 
-import_bundle : Ffi.Daemon -> String ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
-let import_bundle daemon bundle =
+import_bundle : String ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox} Option Contract.HttpResponse
+let import_bundle bundle =
   match Bundle.decode bundle with
   | Err message -> Http.error_response 400 message
   | Ok config ->
-    match apply_import daemon config with
+    match apply_import config with
     | Err message -> Http.error_response 500 message
     | Ok _ ->
       Http.json_response
@@ -149,9 +155,9 @@ let import_bundle daemon bundle =
         ImportBody.schema
         ({ imported_roles = List.length config.roles; theme = config.theme })
 
-handle_import :
-  Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
-let handle_import daemon request =
+handle_import_live :
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox} Option Contract.HttpResponse
+let handle_import_live request =
   match request.method with
   | "POST" ->
     match Http.decode_codec import_request_json request.body with
@@ -161,5 +167,20 @@ let handle_import daemon request =
       if String.starts_with "cath1_" bundle |> not then
         Http.error_response 400 "bundle must start with cath1_"
       else
-        import_bundle daemon bundle
+        import_bundle bundle
   | _ -> Http.method_not_allowed
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
+handle_import :
+  Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
+let handle_import daemon request = provide (AppLayer.daemon_layer daemon) {
+  handle_import_live request
+}
+
+handle_export :
+  Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
+let handle_export daemon request = provide (AppLayer.daemon_layer daemon) {
+  handle_export_live request
+}

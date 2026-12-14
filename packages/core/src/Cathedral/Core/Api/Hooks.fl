@@ -3,13 +3,23 @@
 /// `/api/plugins/cathedral-hooks/api/hooks...` (the legacy `/api/hooks`
 /// routes are gone, so disabling the plugin 404s them). Validation, ids
 /// and defaults live in Cathedral.Core.Hooks.
-module Cathedral.Core.Api.Hooks exposing (handle, handle_builtin, handle_logs, handle_by_id)
+module Cathedral.Core.Api.Hooks exposing (
+  handle,
+  handle_builtin,
+  handle_logs,
+  handle_by_id,
+  handle_by_id_live,
+  handle_builtin_live,
+  handle_logs_live,
+  handle_live,
+)
 
 import Crypto
 import FileSystem
 import Host
 import Schema
 import Path
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.HookEvaluate as HookEvaluate
@@ -69,29 +79,28 @@ let rule_of request =
       source = "global"
     })
 
-list_all :
-  Ffi.Daemon -> String ->{Path.Path, Db.Db, FileSystem.FileSystem, Async} List Contract.HookRule
-let list_all _daemon workspace =
+list_all : String ->{Path.Path, Db.Db, FileSystem.FileSystem, Async} List Contract.HookRule
+let list_all workspace =
   let global = Hooks.valid_rules (HookStore.list () |> Result.with_default [])
   let project = Hooks.valid_rules (HookStore.read_project workspace |> Result.with_default [])
   List.append global project
 
-handle :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Crypto.Crypto, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+handle_live :
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Crypto.Crypto, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let handle daemon request =
+let handle_live request =
+  let daemon = AppLayer.DaemonHost.daemon ()
   match request.method with
   | "GET" ->
     let workspace =
       ProjectStore.workspace_root daemon (Http.query_param "project" request)
       |> Result.with_default (HookEvaluate.workspace_root daemon)
-    Http.json_response 200 HooksBody.schema ({ hooks = list_all daemon workspace })
-  | "POST" -> create daemon request
+    Http.json_response 200 HooksBody.schema ({ hooks = list_all workspace })
+  | "POST" -> create request
   | _ -> Http.method_not_allowed
 
-create : Ffi.Daemon -> Contract.HttpRequest ->{Crypto.Crypto, Db.Db} Option Contract.HttpResponse
-let create _daemon request =
+create : Contract.HttpRequest ->{Crypto.Crypto, Db.Db} Option Contract.HttpResponse
+let create request =
   match Http.decode_codec hook_rule_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
   | Some request_body ->
@@ -102,8 +111,8 @@ let create _daemon request =
       | Err message -> Http.error_response 500 message
       | Ok _ -> Http.json_response 201 Contract.HookRule.schema rule
 
-handle_logs : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
-let handle_logs _daemon request =
+handle_logs_live : Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
+let handle_logs_live request =
   match request.method with
   | "GET" ->
     let limit = Http.query_param "limit" request |> Int.parse |> Option.with_default 50
@@ -115,25 +124,24 @@ let handle_logs _daemon request =
 /// The built-in plugin HTTP handler: `path` is the subpath after the
 /// `/api` mount (`/hooks`, `/hooks/logs`, `/hooks/<id>`). Anything else is
 /// `None` (a 404 from the plugin host), matching the former route shapes.
-handle_builtin :
-  Ffi.Daemon ->
+handle_builtin_live :
   String ->
   Contract.HttpRequest ->
-  String ->{Host.Environment, Crypto.Crypto, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  String ->{AppLayer.DaemonHost, Host.Environment, Crypto.Crypto, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let handle_builtin daemon _project_id request path =
+let handle_builtin_live _project_id request path =
   if path == "/hooks" || path == "/hooks/" || path == "/" || path == "" then
-    handle daemon request
+    handle_live request
   else if path == "/hooks/logs" then
-    handle_logs daemon request
+    handle_logs_live request
   else if String.starts_with "/hooks/" path then
     let id = String.slice (String.length "/hooks/") (String.length path) path
-    handle_by_id daemon request id
+    handle_by_id_live request id
   else
     None
 
-handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
-let handle_by_id _daemon request id =
+handle_by_id_live : Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_by_id_live request id =
   match request.method with
   | "DELETE" ->
     if String.starts_with "proj:" id then
@@ -145,3 +153,30 @@ let handle_by_id _daemon request id =
       | Err message -> Http.error_response 500 message
       | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = id })
   | _ -> Http.method_not_allowed
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
+handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_by_id daemon request id = provide (AppLayer.daemon_layer daemon) {
+  handle_by_id_live request id
+}
+
+handle_builtin :
+  Ffi.Daemon ->
+  String ->
+  Contract.HttpRequest ->
+  String ->{Host.Environment, Crypto.Crypto, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_builtin daemon _project_id request path = provide (AppLayer.daemon_layer daemon) {
+  handle_builtin_live _project_id request path
+}
+
+handle_logs : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
+let handle_logs daemon request = provide (AppLayer.daemon_layer daemon) { handle_logs_live request }
+
+handle :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Crypto.Crypto, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle daemon request = provide (AppLayer.daemon_layer daemon) { handle_live request }

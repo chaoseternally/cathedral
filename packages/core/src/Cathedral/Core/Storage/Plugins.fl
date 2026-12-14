@@ -78,14 +78,14 @@ let set_enabled plugin_id enabled =
 
 kv_get : String -> String ->{Db.Db} Result String (Option String)
 let kv_get plugin_id key =
-  match validate_scope plugin_id key with
-  | Err message -> Err message
-  | Ok _ ->
+  validate_scope plugin_id key
+  |> Http.bind_eff (fun _ ->
     Db.Db.query "SELECT value FROM plugin_kv WHERE plugin_id = ? AND key = ?" [
       Db.SqlText plugin_id,
       Db.SqlText key,
     ]
     |> Result.map (List.head _.rows |> Option.map (Db.cell 0))
+  )
 
 insert_kv : String -> String -> String -> String ->{Db.Db} Result String Unit
 let insert_kv plugin_id key value updated_at =
@@ -117,14 +117,14 @@ let kv_set_at plugin_id key value updated_at =
 
 kv_delete : String -> String ->{Db.Db} Result String Unit
 let kv_delete plugin_id key =
-  match validate_scope plugin_id key with
-  | Err message -> Err message
-  | Ok _ ->
+  validate_scope plugin_id key
+  |> Http.bind_eff (fun _ ->
     Db.Db.exec "DELETE FROM plugin_kv WHERE plugin_id = ? AND key = ?" [
       Db.SqlText plugin_id,
       Db.SqlText key,
     ]
     |> Result.map (fun _ -> ())
+  )
 
 kv_row : List (Option String) -> PluginKvData
 let kv_row row = {

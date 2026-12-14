@@ -3,8 +3,9 @@
 /// `/api/settings/terminal-config` route is gone, so disabling the plugin
 /// 404s it): the opaque pasted profile. The origin guard and body limits are
 /// transport primitives; this module owns the envelope.
-module Cathedral.Core.Api.TerminalConfig exposing (handle)
+module Cathedral.Core.Api.TerminalConfig exposing (handle, handle_live)
 
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -33,8 +34,8 @@ let max_body_bytes = 6 * max_config_bytes + 1024
 no_store : Option Contract.HttpResponse -> Option Contract.HttpResponse
 let no_store = Http.with_cache_control "no-store"
 
-handle : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
-let handle daemon request =
+handle_live : Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
+let handle_live request =
   if Ffi.terminal_request_allowed request.host request.origin request.tls |> not then
     Http.response 403 "text/plain; charset=utf-8" "" "forbidden terminal origin\n"
   else
@@ -42,11 +43,11 @@ let handle daemon request =
     | "GET" ->
       let config = Option.with_default "" (SettingsStore.get_option config_key)
       no_store (Http.json_response 200 ConfigBody.schema ({ config = config }))
-    | "POST" -> save daemon request
+    | "POST" -> save request
     | _ -> no_store (Http.error_response 405 "method not allowed")
 
-save : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
-let save _daemon request =
+save : Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
+let save request =
   if Http.byte_length request.body > max_body_bytes then
     no_store (Http.error_response 413 "request body too large")
   else
@@ -67,3 +68,9 @@ let save _daemon request =
       match SettingsStore.set config_key config with
       | Err message -> no_store (Http.error_response 500 message)
       | Ok _ -> no_store (Http.json_response 200 ConfigBody.schema ({ config = config }))
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
+handle : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
+let handle daemon request = provide (AppLayer.daemon_layer daemon) { handle_live request }

@@ -6,6 +6,7 @@ module Cathedral.Core.Storage.Projects exposing (..)
 import Crypto
 import FileSystem
 import Path
+import Cathedral.Core.Http as Http
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Storage.Db as Db
@@ -30,19 +31,18 @@ let project_columns = "SELECT id, name, root_path, layout_json, last_opened_at F
 
 list : Unit ->{Db.Db, FileSystem.FileSystem, Async, Path.Path} Result String (List Contract.Project)
 let list () =
-  match Db.Db.query "\{project_columns} ORDER BY last_opened_at DESC" [] with
-  | Err message -> Err message
-  | Ok rows -> Ok (List.map_effect project_of rows.rows)
+  Db.Db.query "\{project_columns} ORDER BY last_opened_at DESC" []
+  |> Http.bind_eff (fun rows -> Ok (List.map_effect project_of rows.rows))
 
 get :
   String ->{Db.Db, FileSystem.FileSystem, Async, Path.Path} Result String (Option Contract.Project)
 let get id =
-  match Db.Db.query "\{project_columns} WHERE id = ?" [Db.SqlText id] with
-  | Err message -> Err message
-  | Ok rows ->
+  Db.Db.query "\{project_columns} WHERE id = ?" [Db.SqlText id]
+  |> Http.bind_eff (fun rows ->
     match List.head rows.rows with
     | None -> Ok None
     | Some row -> Ok (Some (project_of row))
+  )
 
 base_name : String -> String
 let base_name root =
@@ -70,56 +70,52 @@ let touch_project id name root =
 
 store_root : String ->{Crypto.Crypto, Db.Db} Result String String
 let store_root root =
-  match id_for_root root with
-  | Err message -> Err message
-  | Ok (Some id) -> touch_project id (base_name root) root |> Result.map (fun _ -> id)
-  | Ok None ->
-    let id = Ffi.new_id "prj"
-    insert_project id (base_name root) root |> Result.map (fun _ -> id)
+  id_for_root root
+  |> Http.bind_eff (fun existing ->
+    match existing with
+    | Some id -> touch_project id (base_name root) root |> Result.map (fun _ -> id)
+    | None ->
+      let id = Ffi.new_id "prj"
+      insert_project id (base_name root) root |> Result.map (fun _ -> id)
+  )
 
 /// Registers the folder (or refreshes its timestamp) and returns the row.
 open :
   String ->{Crypto.Crypto, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String Contract.Project
 let open path =
-  match Fs.canonical_project_dir path with
-  | Err message -> Err message
-  | Ok root ->
-    match store_root root with
-    | Err message -> Err message
-    | Ok id ->
-      match get id with
-      | Err message -> Err message
-      | Ok (Some project) -> Ok project
-      | Ok None -> Err "project not found"
+  Fs.canonical_project_dir path
+  |> Http.bind_eff store_root
+  |> Http.bind_eff get
+  |> Result.bind (fun existing ->
+    match existing with
+    | Some project -> Ok project
+    | None -> Err "project not found"
+  )
 
 delete : String ->{Db.Db} Result String Unit
 let delete id =
-  match Db.Db.exec "DELETE FROM projects WHERE id = ?" [Db.SqlText id] with
-  | Err message -> Err message
-  | Ok affected -> if affected == 0 then Err "project not found" else Ok ()
+  Db.Db.exec "DELETE FROM projects WHERE id = ?" [Db.SqlText id]
+  |> Result.bind (if _ == 0 then Err "project not found" else Ok ())
 
 save_layout : String -> String ->{Db.Db} Result String Unit
 let save_layout id layout =
-  match
-    Db.Db.exec "UPDATE projects SET layout_json = ? WHERE id = ?" [Db.SqlText layout, Db.SqlText id]
-  with
-  | Err message -> Err message
-  | Ok affected -> if affected == 0 then Err "project not found" else Ok ()
+  Db.Db.exec "UPDATE projects SET layout_json = ? WHERE id = ?" [Db.SqlText layout, Db.SqlText id]
+  |> Result.bind (if _ == 0 then Err "project not found" else Ok ())
 
 /// The root of one registered project, with the errors the removed
 /// `Ffi.project_root` produced: an unknown id is "project not found" and a
 /// folder that is no longer a directory is unavailable.
 project_root : String ->{Db.Db, FileSystem.FileSystem, Async} Result String String
 let project_root id =
-  match Db.Db.query "SELECT root_path FROM projects WHERE id = ?" [Db.SqlText id] with
-  | Err message -> Err message
-  | Ok rows ->
+  Db.Db.query "SELECT root_path FROM projects WHERE id = ?" [Db.SqlText id]
+  |> Http.bind_eff (fun rows ->
     match List.head rows.rows with
     | None -> Err "project not found"
     | Some row ->
       let root = Db.cell 0 row
       if Fs.path_is_dir root then Ok root else Err "project folder is unavailable: \{root}"
+  )
 
 /// The selected project's root, the daemon workspace when no project is
 /// selected, and the same user-facing errors the Go handler produced.
@@ -129,11 +125,11 @@ let workspace_root daemon project =
   if id == "" then
     Ok (Ffi.workspace_dir daemon)
   else
-    match Db.Db.query "SELECT root_path FROM projects WHERE id = ?" [Db.SqlText id] with
-    | Err message -> Err message
-    | Ok rows ->
+    Db.Db.query "SELECT root_path FROM projects WHERE id = ?" [Db.SqlText id]
+    |> Http.bind_eff (fun rows ->
       match List.head rows.rows with
       | None -> Err "unknown project: \{id}"
       | Some row ->
         let root = Db.cell 0 row
         if Fs.path_is_dir root then Ok root else Err "project folder is unavailable: \{root}"
+    )

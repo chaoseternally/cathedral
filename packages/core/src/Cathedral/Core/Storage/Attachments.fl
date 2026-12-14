@@ -7,6 +7,7 @@ module Cathedral.Core.Storage.Attachments exposing (..)
 import FileSystem
 import Path
 import PlatformError
+import Cathedral.Core.Http as Http
 import Cathedral.Contract as Contract
 import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Storage.Db as Db
@@ -63,9 +64,8 @@ let columns =
 
 get : String ->{Db.Db} Result String (Option AttachmentRow)
 let get id =
-  match Db.Db.query "\{columns} WHERE id = ?" [Db.SqlText id] with
-  | Err message -> Err message
-  | Ok rows -> Ok (List.head rows.rows |> Option.map row_of)
+  Db.Db.query "\{columns} WHERE id = ?" [Db.SqlText id]
+  |> Result.map (List.head _.rows |> Option.map row_of)
 
 insert : AttachmentRow ->{Db.Db} Result String Unit
 let insert row =
@@ -132,9 +132,7 @@ let chmod_owner_file path =
 write_owner_bytes :
   String -> List Int ->{FileSystem.FileSystem, Async, Path.Path} Result String Unit
 let write_owner_bytes path bytes =
-  match ensure_parent_dir path with
-  | Err message -> Err message
-  | Ok _ -> write_owner_bytes_after_dir path bytes
+  ensure_parent_dir path |> Http.bind_eff (fun _ -> write_owner_bytes_after_dir path bytes)
 
 write_owner_bytes_after_dir : String -> List Int ->{FileSystem.FileSystem, Async} Result String Unit
 let write_owner_bytes_after_dir path bytes =
@@ -149,9 +147,7 @@ let write_owner_bytes_after_dir path bytes =
 /// The text twin of `write_owner_bytes`, through `write_file_string`.
 write_owner_text : String -> String ->{FileSystem.FileSystem, Async, Path.Path} Result String Unit
 let write_owner_text path text =
-  match ensure_parent_dir path with
-  | Err message -> Err message
-  | Ok _ -> write_owner_text_after_dir path text
+  ensure_parent_dir path |> Http.bind_eff (fun _ -> write_owner_text_after_dir path text)
 
 write_owner_text_after_dir : String -> String ->{FileSystem.FileSystem, Async} Result String Unit
 let write_owner_text_after_dir path text =
@@ -189,9 +185,8 @@ let write_attachment_file data =
   if trimmed_path == "" then
     Err "bad_request: attachment path is required"
   else
-    match Attachments.decode_image_data_url data_url with
-    | Err message -> Err message
-    | Ok (data_mime, data) ->
+    Attachments.decode_image_data_url data_url
+    |> Http.bind_eff (fun (data_mime, data) ->
       write_checked_image
         ({
           path = trimmed_path
@@ -201,6 +196,7 @@ let write_attachment_file data =
           data_mime = data_mime
           data = data
         })
+    )
 
 type alias CheckedImage = {
   path : String
@@ -217,9 +213,10 @@ let write_checked_image image =
   if image.data_mime != "" && image.data_mime != image.declared then
     Err "bad_request: image data URL MIME does not match the request"
   else
-    match Attachments.validate_image image.data image.declared with
-    | Err message -> Err message
-    | Ok _ -> write_validated_image image.path image.data image.thumb_base image.thumbnail
+    Attachments.validate_image image.data image.declared
+    |> Http.bind_eff (fun _ ->
+      write_validated_image image.path image.data image.thumb_base image.thumbnail
+    )
 
 /// The thumbnail decoded, validated against its own data URL and named,
 /// before either file is written.
@@ -228,9 +225,8 @@ let prepare_thumbnail thumb_base thumbnail =
   if thumb_base == "" then
     Ok None
   else
-    match Attachments.decode_image_data_url thumbnail with
-    | Err message -> Err message
-    | Ok (thumb_mime, thumb) -> check_thumbnail thumb_base thumb_mime thumb
+    Attachments.decode_image_data_url thumbnail
+    |> Result.bind (fun (thumb_mime, thumb) -> check_thumbnail thumb_base thumb_mime thumb)
 
 check_thumbnail : String -> String -> List Int -> Result String (Option (List Int, String))
 let check_thumbnail thumb_base thumb_mime thumb =
@@ -245,9 +241,8 @@ write_validated_image :
   String ->{FileSystem.FileSystem, Async, Path.Path}
   Result String AttachmentFileResult
 let write_validated_image path data thumb_base thumbnail =
-  match prepare_thumbnail thumb_base thumbnail with
-  | Err message -> Err message
-  | Ok thumb_opt -> write_image_and_thumbnail path data thumb_opt
+  prepare_thumbnail thumb_base thumbnail
+  |> Http.bind_eff (write_image_and_thumbnail path data)
 
 write_image_and_thumbnail :
   String ->
@@ -294,16 +289,14 @@ let write_text_attachment_file path content data_url =
   if trimmed_path == "" then
     Err "bad_request: attachment path is required"
   else
-    match Attachments.decode_text_payload content data_url with
-    | Err message -> Err message
-    | Ok data -> write_validated_text trimmed_path data
+    Attachments.decode_text_payload content data_url
+    |> Http.bind_eff (write_validated_text trimmed_path)
 
 write_validated_text :
   String -> List Int ->{FileSystem.FileSystem, Async, Path.Path} Result String TextAttachmentResult
 let write_validated_text path data =
-  match Attachments.validate_text_bytes data with
-  | Err message -> Err message
-  | Ok _ -> write_validated_text_body path data
+  Attachments.validate_text_bytes data
+  |> Http.bind_eff (fun _ -> write_validated_text_body path data)
 
 write_validated_text_body :
   String -> List Int ->{FileSystem.FileSystem, Async, Path.Path} Result String TextAttachmentResult

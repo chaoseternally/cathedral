@@ -48,12 +48,10 @@ let bundle_codec =
 
 encode : Bundle ->{} Result String String
 let encode bundle =
-  match Codec.encode_result bundle_codec bundle with
-  | Err _ -> Err "bundle cannot be encoded"
-  | Ok json ->
-    match Ffi.gzip_b64_encode (Json.stringify json) with
-    | Err message -> Err message
-    | Ok body -> Ok "cath1_\{body}"
+  Codec.encode_result bundle_codec bundle
+  |> Result.map_err (fun _ -> "bundle cannot be encoded")
+  |> Http.bind_eff (fun json -> Ffi.gzip_b64_encode (Json.stringify json))
+  |> Result.map ("cath1_\{_}")
 
 global_hook : Contract.HookRule -> Contract.HookRule
 let global_hook hook = {
@@ -75,9 +73,8 @@ let decode raw =
   if String.starts_with "cath1_" text |> not then
     Err "bundle must start with cath1_"
   else
-    match Ffi.gzip_b64_decode (String.slice 6 (String.length text) text) with
-    | Err message -> Err message
-    | Ok json ->
+    Ffi.gzip_b64_decode (String.slice 6 (String.length text) text)
+    |> Result.bind (fun json ->
       match Http.decode_codec bundle_codec json with
       | None -> Err "invalid bundle json"
       | Some bundle ->
@@ -93,3 +90,4 @@ let decode raw =
             plugin_states = bundle.plugin_states
             plugin_kv = bundle.plugin_kv
           })
+    )

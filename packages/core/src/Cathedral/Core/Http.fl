@@ -9,17 +9,24 @@ import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.JsonObject as JsonObject
 
-/// Domain failures exchanged across the HTTP boundary. The FFI still reports
-/// strings until it is moved behind Flick services; `ffi_error` maps them at
-/// that single edge.
+/// Domain failures exchanged across the HTTP boundary: one typed ADT (the
+/// `Errors AppErrors` row below, aliased as `DomainError`) instead of ad-hoc
+/// `"not_found: …"` string prefixes at call sites. The FFI still reports
+/// strings; `classify_error` maps them at that single edge, and domain code
+/// constructs or matches the typed variants directly.
 type error NotFound = NotFound String
 type error BadRequest = BadRequest String
 type error Forbidden = Forbidden String
 type error Conflict = Conflict String
+type error PayloadTooLarge = PayloadTooLarge String
 type error Internal = Internal String
 
 type AppErrors : ErrorRow
-type let AppErrors = {; NotFound, BadRequest, Forbidden, Conflict, Internal}
+type let AppErrors = {; NotFound, BadRequest, Forbidden, Conflict, PayloadTooLarge, Internal}
+
+/// The typed domain-error ADT: `NotFound String | BadRequest String |
+/// Forbidden String | Conflict String | PayloadTooLarge String | Internal String`.
+type alias DomainError = Errors AppErrors
 
 /// `error` is a keyword, so the wire label lives in the codec, not the record.
 type alias ErrorBody = { msg : String }
@@ -81,6 +88,8 @@ let classify_error message =
     Forbidden (strip "forbidden:")
   else if String.starts_with "conflict:" message then
     Conflict (strip "conflict:")
+  else if String.starts_with "payload_too_large:" message then
+    PayloadTooLarge (strip "payload_too_large:")
   else
     Internal message
 
@@ -91,6 +100,7 @@ let error_status failure =
   | BadRequest _ -> 400
   | Forbidden _ -> 403
   | Conflict _ -> 409
+  | PayloadTooLarge _ -> 413
   | Internal _ -> 500
 
 error_message : Errors AppErrors -> String
@@ -100,10 +110,33 @@ let error_message failure =
   | BadRequest message -> message
   | Forbidden message -> message
   | Conflict message -> message
+  | PayloadTooLarge message -> message
   | Internal message -> message
 
 respond : Errors AppErrors -> Option Contract.HttpResponse
 let respond failure = error_response (error_status failure) (error_message failure)
+
+/// The single mapper from a typed domain error to its HTTP response; domain
+/// code raises `DomainError` values instead of formatting prefixed strings.
+domain_error_response : DomainError -> Option Contract.HttpResponse
+let domain_error_response failure = respond failure
+
+/// Sequencing for effectful `Result String` pipelines: `Result.bind`'s
+/// continuation must be pure, so a service/FFI call in the next step goes
+/// through this row-polymorphic bind instead of a hand-written Err arm.
+bind_eff : (a ->{r} Result String b) -> Result String a ->{r} Result String b
+let bind_eff next result =
+  match result with
+  | Err message -> Err message
+  | Ok value -> next value
+
+/// The same effectful sequencing over any error type (e.g. the
+/// `Result (Option HttpResponse)` of the Api validation helpers).
+bind_result : (a ->{r} Result e b) -> Result e a ->{r} Result e b
+let bind_result next result =
+  match result with
+  | Err failure -> Err failure
+  | Ok value -> next value
 
 /// One FFI result mapped to its HTTP response. Domain code no longer repeats
 /// `match classify_error`; only callers with a different status policy use

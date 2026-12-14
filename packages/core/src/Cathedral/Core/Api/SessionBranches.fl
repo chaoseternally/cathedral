@@ -1,8 +1,16 @@
 /// /api/sessions/:id/branches, /branch and /cancel. The router supplies the
 /// session id; tree selection is SessionTree, SQLite/ACP are primitives.
-module Cathedral.Core.Api.SessionBranches exposing (handle_branches, handle_branch, handle_cancel)
+module Cathedral.Core.Api.SessionBranches exposing (
+  handle_branches,
+  handle_branch,
+  handle_cancel,
+  handle_cancel_live,
+  handle_branch_live,
+  handle_branches_live,
+)
 
 import Schema
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Storage.Db as Db
@@ -33,9 +41,8 @@ let branch_request_json =
       head_id = optional_field "head_id" String.json
     })
 
-handle_branches :
-  Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
-let handle_branches _daemon _request session_id =
+handle_branches_live : Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_branches_live _request session_id =
   match SessionStore.get_session session_id with
   | Err _ -> Http.error_response 404 "session not found"
   | Ok session ->
@@ -50,8 +57,10 @@ let handle_branches _daemon _request session_id =
     })
     |> Http.json_response 200 BranchesBody.schema
 
-handle_branch : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
-let handle_branch daemon request session_id =
+handle_branch_live :
+  Contract.HttpRequest -> String ->{AppLayer.DaemonHost, Db.Db} Option Contract.HttpResponse
+let handle_branch_live request session_id =
+  let daemon = AppLayer.DaemonHost.daemon ()
   match request.method with
   | "POST" ->
     match Http.decode_codec branch_request_json request.body with
@@ -76,8 +85,10 @@ let handle_branch daemon request session_id =
             ({ session_id = session_id; active_head_id = head_id })
   | _ -> Http.method_not_allowed
 
-handle_cancel : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
-let handle_cancel daemon request session_id =
+handle_cancel_live :
+  Contract.HttpRequest -> String ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+let handle_cancel_live request session_id =
+  let daemon = AppLayer.DaemonHost.daemon ()
   match request.method with
   | "POST" ->
     Http.json_response
@@ -85,3 +96,22 @@ let handle_cancel daemon request session_id =
       CancelBody.schema
       ({ session_id = session_id; cancelled = Ffi.cancel_turn daemon session_id false false })
   | _ -> Http.method_not_allowed
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
+handle_cancel : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+let handle_cancel daemon request session_id = provide (AppLayer.daemon_layer daemon) {
+  handle_cancel_live request session_id
+}
+
+handle_branch : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_branch daemon request session_id = provide (AppLayer.daemon_layer daemon) {
+  handle_branch_live request session_id
+}
+
+handle_branches :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_branches daemon _request session_id = provide (AppLayer.daemon_layer daemon) {
+  handle_branches_live _request session_id
+}

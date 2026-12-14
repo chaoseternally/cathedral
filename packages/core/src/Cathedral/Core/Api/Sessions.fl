@@ -1,6 +1,13 @@
 /// /api/sessions: list, create, read, patch and delete. The router extracts
 /// `session_id`; model validation is Router, branch/fork rules are SessionTree.
-module Cathedral.Core.Api.Sessions exposing (handle_collection, handle_by_id, handle_messages)
+module Cathedral.Core.Api.Sessions exposing (
+  handle_collection,
+  handle_by_id,
+  handle_messages,
+  handle_messages_live,
+  handle_by_id_live,
+  handle_collection_live,
+)
 
 import Codec
 import Crypto
@@ -9,6 +16,7 @@ import Schema
 import Path
 import FileSystem
 import Http.Client as HttpClient
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.SessionTurn as TurnApi
 import Cathedral.Core.HooksRuntime as HookRuntime
@@ -87,8 +95,9 @@ let with_model session provider model = { ...session; provider = provider; model
 
 /// The real project root a new worktree is created from: the requested
 /// workspace when it is a path, otherwise the daemon workspace.
-source_root_for : Ffi.Daemon -> String ->{Path.Path} String
-let source_root_for daemon workspace =
+source_root_for : String ->{AppLayer.DaemonHost, Path.Path} String
+let source_root_for workspace =
+  let daemon = AppLayer.DaemonHost.daemon ()
   let root = String.trim workspace
   if root == "" || root == Ffi.workspace_name daemon then
     Ffi.workspace_dir daemon
@@ -113,8 +122,10 @@ type alias BlankSessionData = {
 }
 
 blank_session :
-  Ffi.Daemon -> BlankSessionData ->{Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox} Ffi.SessionData
-let blank_session daemon data =
+  BlankSessionData ->{AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox}
+  Ffi.SessionData
+let blank_session data =
+  let daemon = AppLayer.DaemonHost.daemon ()
   let workspace = data.workspace
   let title = data.title
   let provider = data.provider
@@ -175,13 +186,12 @@ let create_worktree_from source base session =
     | Ok _ -> insert_worktree source dest branch named
 
 create_worktree_session :
-  Ffi.Daemon ->
   CreateRequest ->
-  Ffi.SessionData ->{Db.Db, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let create_worktree_session daemon body session =
+let create_worktree_session body session =
   let workspace = String.trim (Option.with_default "" body.workspace)
-  let source = source_root_for daemon workspace
+  let source = source_root_for workspace
   match Ffi.worktree_branches source with
   | Err message -> Http.error_response 400 message
   | Ok branches -> create_with_base source branches body session
@@ -200,10 +210,10 @@ let create_with_base source branches body session =
   | Ok base -> create_worktree_from source base session
 
 create_from_body :
-  Ffi.Daemon ->
-  CreateRequest ->{Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  CreateRequest ->{AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let create_from_body daemon body =
+let create_from_body body =
+  let daemon = AppLayer.DaemonHost.daemon ()
   let workspace = String.trim (Option.with_default "" body.workspace)
   let title = String.trim (Option.with_default "" body.title)
   let provider =
@@ -218,7 +228,7 @@ let create_from_body daemon body =
     ]
   let (provider, model) = if model == "" then ("", "") else (provider, model)
   let session =
-    blank_session daemon {
+    blank_session {
       workspace = workspace
       title = title
       provider = provider
@@ -226,7 +236,7 @@ let create_from_body daemon body =
     }
   let response =
     if Option.with_default false body.use_worktree then
-      create_worktree_session daemon body session
+      create_worktree_session body session
     else
       insert_plain session
   let created =
@@ -239,13 +249,12 @@ let create_from_body daemon body =
   response
 
 create_session :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let create_session daemon request =
+let create_session request =
   match Http.decode_codec create_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
-  | Some body -> create_from_body daemon body
+  | Some body -> create_from_body body
 
 /// A chat belongs to the workspace it was created in. Legacy rows store the
 /// daemon workspace basename, newer ones store the canonical root path.
@@ -261,10 +270,10 @@ let session_in_workspace root name session =
 /// `GET /api/sessions` lists the chats of the requested workspace only:
 /// `?project=<id>` selects a project, otherwise the daemon workspace is used.
 sessions_for :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Db.Db, Path.Path, FileSystem.FileSystem, Async}
   Result String (List Ffi.SessionData)
-let sessions_for daemon request =
+let sessions_for request =
+  let daemon = AppLayer.DaemonHost.daemon ()
   let project = String.trim (Http.query_param "project" request)
   let root =
     if project == "" then
@@ -272,35 +281,33 @@ let sessions_for daemon request =
     else
       ProjectStore.workspace_root daemon project
   let key = if project == "" then Ffi.workspace_name daemon else project
-  match root with
-  | Err message -> Err message
-  | Ok dir ->
-    match SessionStore.list_sessions () with
-    | Err message -> Err message
-    | Ok sessions ->
+  root
+  |> Http.bind_eff (fun dir ->
+    SessionStore.list_sessions ()
+    |> Http.bind_eff (fun sessions ->
       let flagged = List.map_effect (session_in_workspace dir key _1, _1) sessions
       Ok (flagged |> List.filter (fun (keep, _) -> keep) |> List.map (fun (_, session) -> session))
+    )
+  )
 
-handle_collection :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+handle_collection_live :
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let handle_collection daemon request =
+let handle_collection_live request =
   match request.method with
   | "GET" ->
-    match sessions_for daemon request with
+    match sessions_for request with
     | Err message -> Http.error_response 500 message
     | Ok sessions -> Http.json_response 200 SessionsBody.schema ({ sessions = sessions })
-  | "POST" -> create_session daemon request
+  | "POST" -> create_session request
   | _ -> Http.method_not_allowed
 
 patch_title :
-  Ffi.Daemon ->
   String ->
   PatchRequest ->
   Ffi.SessionData ->{Db.Db}
   Result (Option Contract.HttpResponse) Ffi.SessionData
-let patch_title _daemon session_id fields session =
+let patch_title session_id fields session =
   match fields.title with
   | None -> Ok session
   | Some raw ->
@@ -312,8 +319,10 @@ let patch_title _daemon session_id fields session =
       | Err message -> Err (session_error message)
       | Ok _ -> Ok (with_title session title)
 
-validate_target : Ffi.Daemon -> String -> String ->{} Result (Option Contract.HttpResponse) Unit
-let validate_target daemon provider model =
+validate_target :
+  String -> String ->{AppLayer.DaemonHost} Result (Option Contract.HttpResponse) Unit
+let validate_target provider model =
+  let daemon = AppLayer.DaemonHost.daemon ()
   let info = Ffi.catalog_model_info daemon provider model
   let check : Router.ModelCheck = {
     provider = provider
@@ -326,12 +335,12 @@ let validate_target daemon provider model =
   | Ok _ -> Ok ()
 
 patch_model :
-  Ffi.Daemon ->
   String ->
   PatchRequest ->
-  Ffi.SessionData ->{Db.Db}
+  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db}
   Result (Option Contract.HttpResponse) Ffi.SessionData
-let patch_model daemon session_id fields session =
+let patch_model session_id fields session =
+  let daemon = AppLayer.DaemonHost.daemon ()
   let provider_field = fields.provider
   let model_field = fields.model
   if Option.is_none provider_field && Option.is_none model_field then
@@ -340,34 +349,33 @@ let patch_model daemon session_id fields session =
     let provider = String.trim (Option.with_default session.provider provider_field)
     let model = String.trim (Option.with_default session.model model_field)
     let (provider, model) = if model == "" then ("", "") else (provider, model)
-    let validate = if model == "" then Ok () else validate_target daemon provider model
-    match validate with
-    | Err response -> Err response
-    | Ok _ ->
+    let validate = if model == "" then Ok () else validate_target provider model
+    validate
+    |> Http.bind_result (fun _ ->
       match SessionStore.update_session_model session_id provider model with
       | Err message -> Err (session_error message)
       | Ok _ ->
         let _ = Ffi.warm_acp_session daemon session_id
         Ok (with_model session provider model)
+    )
 
 set_thinking :
-  Ffi.Daemon ->
   String ->
   Ffi.SessionData ->
   String ->{Db.Db}
   Result (Option Contract.HttpResponse) Ffi.SessionData
-let set_thinking _daemon session_id session mode =
+let set_thinking session_id session mode =
   match SessionStore.set_session_thinking session_id session.model mode with
   | Err message -> Err (session_error message)
   | Ok _ -> Ok session
 
 patch_thinking :
-  Ffi.Daemon ->
   String ->
   PatchRequest ->
-  Ffi.SessionData ->{Db.Db}
+  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db}
   Result (Option Contract.HttpResponse) Ffi.SessionData
-let patch_thinking daemon session_id fields session =
+let patch_thinking session_id fields session =
+  let daemon = AppLayer.DaemonHost.daemon ()
   match fields.thinking with
   | None -> Ok session
   | Some raw ->
@@ -376,7 +384,7 @@ let patch_thinking daemon session_id fields session =
     else
       let mode = String.trim raw
       if mode == "" then
-        set_thinking daemon session_id session mode
+        set_thinking session_id session mode
       else
         let info = Ffi.catalog_model_info daemon session.provider session.model
         if info.found |> not then
@@ -384,48 +392,48 @@ let patch_thinking daemon session_id fields session =
         else if List.contains mode info.thinking_modes |> not then
           Err (Http.error_response 400 "thinking mode is not supported by this model")
         else
-          set_thinking daemon session_id session mode
+          set_thinking session_id session mode
 
-reload :
-  Ffi.Daemon ->
-  String ->
-  Ffi.SessionData ->{Db.Db}
-  Result (Option Contract.HttpResponse) Ffi.SessionData
-let reload _daemon session_id _ =
+reload : String -> Ffi.SessionData ->{Db.Db} Result (Option Contract.HttpResponse) Ffi.SessionData
+let reload session_id _ =
   match SessionStore.get_session session_id with
   | Err message -> Err (Http.error_response 404 message)
   | Ok session -> Ok session
 
 apply_patches :
-  Ffi.Daemon -> String -> PatchRequest -> Ffi.SessionData ->{Db.Db} Option Contract.HttpResponse
-let apply_patches daemon session_id fields session =
-  match patch_title daemon session_id fields session with
+  String ->
+  PatchRequest ->
+  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db}
+  Option Contract.HttpResponse
+let apply_patches session_id fields session =
+  match patch_title session_id fields session with
   | Err response -> response
   | Ok titled ->
-    match patch_model daemon session_id fields titled with
+    match patch_model session_id fields titled with
     | Err response -> response
     | Ok modeled ->
-      match patch_thinking daemon session_id fields modeled with
+      match patch_thinking session_id fields modeled with
       | Err response -> response
       | Ok thought ->
-        match reload daemon session_id thought with
+        match reload session_id thought with
         | Err response -> response
         | Ok updated -> Http.json_response 200 Ffi.SessionData.schema updated
 
-patch_session : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
-let patch_session daemon request session_id =
+patch_session :
+  Contract.HttpRequest -> String ->{AppLayer.DaemonHost, Db.Db} Option Contract.HttpResponse
+let patch_session request session_id =
   match Http.decode_codec patch_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
   | Some patch ->
     match SessionStore.get_session session_id with
     | Err _ -> Http.error_response 404 "session not found"
-    | Ok session -> apply_patches daemon session_id patch session
+    | Ok session -> apply_patches session_id patch session
 
 remove_session :
-  Ffi.Daemon ->
-  String ->{Db.Db, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
+  String ->{AppLayer.DaemonHost, Db.Db, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
   Option Contract.HttpResponse
-let remove_session daemon session_id =
+let remove_session session_id =
+  let daemon = AppLayer.DaemonHost.daemon ()
   // Hidden checkpoint refs die with the session (best effort): resolve the
   // workspace while the session row still carries its hint.
   let _ = Ffi.checkpoint_delete_refs (HookRuntime.session_workspace daemon session_id) session_id
@@ -455,24 +463,26 @@ let remove_session daemon session_id =
         AttachmentStore.remove_attachment_dir (Attachments.session_dir home session_id)
     Http.json_response 200 Contract.DeletedBody.schema ({ deleted = session_id })
 
-handle_by_id :
-  Ffi.Daemon ->
+handle_by_id_live :
   Contract.HttpRequest ->
-  String ->{Db.Db, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
+  String ->{AppLayer.DaemonHost, Db.Db, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
   Option Contract.HttpResponse
-let handle_by_id daemon request session_id =
+let handle_by_id_live request session_id =
   match request.method with
   | "GET" ->
     match SessionStore.get_session session_id with
     | Err message -> session_error message
     | Ok session -> Http.json_response 200 Ffi.SessionData.schema session
-  | "PATCH" -> patch_session daemon request session_id
-  | "DELETE" -> remove_session daemon session_id
+  | "PATCH" -> patch_session request session_id
+  | "DELETE" -> remove_session session_id
   | _ -> Http.method_not_allowed
 
 messages_body :
-  Ffi.Daemon -> Contract.HttpRequest -> Ffi.SessionData ->{Db.Db} Option Contract.HttpResponse
-let messages_body daemon request session =
+  Contract.HttpRequest ->
+  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db}
+  Option Contract.HttpResponse
+let messages_body request session =
+  let daemon = AppLayer.DaemonHost.daemon ()
   // A streaming draft with no live turn behind it is an orphan: settle it
   // (interrupted, or deleted when empty) before listing, so it rejoins the
   // visible history instead of staying hidden forever.
@@ -489,16 +499,45 @@ let messages_body daemon request session =
     let active_turn = Ffi.active_turn_message daemon session.id
     Http.json_response 200 MessagesBody.schema ({ messages = messages; active_turn = active_turn })
 
-handle_messages :
-  Ffi.Daemon ->
+handle_messages_live :
   Contract.HttpRequest ->
-  String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  String ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
-let handle_messages daemon request session_id =
+let handle_messages_live request session_id =
+  let daemon = AppLayer.DaemonHost.daemon ()
   match request.method with
   | "POST" -> TurnApi.handle daemon request session_id
   | "GET" ->
     match SessionStore.get_session session_id with
     | Err message -> session_error message
-    | Ok session -> messages_body daemon request session
+    | Ok session -> messages_body request session
   | _ -> Http.method_not_allowed
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
+handle_messages :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  Option Contract.HttpResponse
+let handle_messages daemon request session_id = provide (AppLayer.daemon_layer daemon) {
+  handle_messages_live request session_id
+}
+
+handle_by_id :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
+  Option Contract.HttpResponse
+let handle_by_id daemon request session_id = provide (AppLayer.daemon_layer daemon) {
+  handle_by_id_live request session_id
+}
+
+handle_collection :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_collection daemon request = provide (AppLayer.daemon_layer daemon) {
+  handle_collection_live request
+}
