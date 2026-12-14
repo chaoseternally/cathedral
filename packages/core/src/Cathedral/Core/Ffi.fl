@@ -779,9 +779,41 @@ type alias CronData = {
   schedule : String
   prompt : String
   role_id : String
+  workspace : String
+  provider : String
+  model : String
+  thinking : String
+  permission_mode : String
   enabled : Bool
   last_run_at : String
   created_at : String
+} deriving Schema
+
+/// One recorded cron execution: the executor snapshot it ran with plus the
+/// full agent output. `tool_calls` and `parts` decode from the JSON columns
+/// in exactly the message shapes (`ToolCallData` / `MessagePart`), so the
+/// UI can hand them straight to its turn-parts renderer.
+type alias CronRunData = {
+  id : String
+  cron_id : String
+  status : String
+  trigger : String
+  workspace : String
+  provider : String
+  model : String
+  thinking : String
+  permission_mode : String
+  prompt : String
+  thinking_text : String
+  content : String
+  tool_calls : List ToolCallData
+  parts : List MessagePart
+  error_text : String
+  duration_ms : Int
+  input_tokens : Int
+  output_tokens : Int
+  started_at : String
+  finished_at : String
 } deriving Schema
 
 /// (Re)schedules one stored cron row in the Go scheduler; the row itself
@@ -799,6 +831,21 @@ foreign effect unschedule_cron from "./ffi_misc.go" "ffiUnscheduleCron"
 /// to Flick in Phase 5, so this stays a primitive until then.
 cron_valid : String -> Result String Unit
 foreign effect cron_valid from "./ffi_misc.go" "ffiCronValid"
+
+/// The next fire time of a standard cron schedule (robfig/cron), RFC 3339
+/// UTC, or `None` when the schedule does not parse.
+cron_next_run : String ->{} Option String
+foreign effect cron_next_run from "./ffi_cron.go" "ffiCronNextRun"
+
+/// Starts a real background agent run for one cron row now (`trigger` is
+/// `"schedule"` or `"manual"`) and returns the new run id. The run row is
+/// persisted before this returns, so a following read already sees it.
+trigger_cron_run : Daemon -> CronData -> String ->{} Result String String
+foreign effect trigger_cron_run from "./ffi_cron.go" "ffiTriggerCronRun"
+
+/// Cancels one active cron run by id; `false` when no such run is active.
+cancel_cron_run : Daemon -> String ->{} Bool
+foreign effect cancel_cron_run from "./ffi_cron.go" "ffiCancelCronRun"
 
 /// Hook rows and command execution. The rule shape is the shared contract;
 /// matching, ordering and interpretation live in Cathedral.Core.Hooks.

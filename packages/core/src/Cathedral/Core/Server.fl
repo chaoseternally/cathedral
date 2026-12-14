@@ -197,6 +197,12 @@ let route_api daemon request segments =
   | ["", "api", "tools", "run"] -> ToolsApi.handle daemon request
   | ["", "api", "crons"] -> CronsApi.handle daemon request
   | ["", "api", "crons", cron_id] -> CronsApi.handle_by_id daemon request cron_id
+  | ["", "api", "crons", cron_id, "run"] -> CronsApi.handle_run daemon request cron_id
+  | ["", "api", "crons", cron_id, "runs"] -> CronsApi.handle_runs daemon request cron_id
+  | ["", "api", "crons", cron_id, "runs", run_id] ->
+    CronsApi.handle_run_by_id daemon request cron_id run_id
+  | ["", "api", "crons", cron_id, "runs", run_id, "cancel"] ->
+    CronsApi.handle_cancel_run daemon request cron_id run_id
   | ["", "api", "plugins"] -> PluginsApi.handle_collection daemon request
   | ["", "api", "plugins", plugin_id] -> PluginsApi.handle_by_id daemon request plugin_id
   | ["", "api", "fs", "dirs"] -> FsApi.handle daemon request

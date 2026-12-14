@@ -262,14 +262,46 @@ const sessionQueueDDL = `CREATE TABLE IF NOT EXISTS session_queue (
 const sessionQueueIndexDDL = `CREATE INDEX IF NOT EXISTS idx_session_queue_session ON session_queue(session_id, position, created_at)`
 
 type cronRecord struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Schedule  string `json:"schedule"`
-	Prompt    string `json:"prompt"`
-	RoleID    string `json:"role_id"`
-	Enabled   bool   `json:"enabled"`
-	LastRunAt string `json:"last_run_at"`
-	CreatedAt string `json:"created_at"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Schedule       string `json:"schedule"`
+	Prompt         string `json:"prompt"`
+	RoleID         string `json:"role_id"`
+	Workspace      string `json:"workspace"`
+	Provider       string `json:"provider"`
+	Model          string `json:"model"`
+	Thinking       string `json:"thinking"`
+	PermissionMode string `json:"permission_mode"`
+	Enabled        bool   `json:"enabled"`
+	LastRunAt      string `json:"last_run_at"`
+	CreatedAt      string `json:"created_at"`
+}
+
+// cronRunRecord is one recorded cron execution. ToolCalls/Parts are the
+// parsed shapes (the same JSON the messages table carries, so the WS
+// broadcast and the HTTP `run` body agree field for field); the JSON
+// columns are derived from them only at the SQL edge.
+type cronRunRecord struct {
+	ID             string             `json:"id"`
+	CronID         string             `json:"cron_id"`
+	Status         string             `json:"status"`
+	Trigger        string             `json:"trigger"`
+	Workspace      string             `json:"workspace"`
+	Provider       string             `json:"provider"`
+	Model          string             `json:"model"`
+	Thinking       string             `json:"thinking"`
+	PermissionMode string             `json:"permission_mode"`
+	Prompt         string             `json:"prompt"`
+	ThinkingText   string             `json:"thinking_text"`
+	Content        string             `json:"content"`
+	ToolCalls      []toolCallLog      `json:"tool_calls"`
+	Parts          []messagePartRecord `json:"parts"`
+	ErrorText      string             `json:"error_text"`
+	DurationMs     int64              `json:"duration_ms"`
+	InputTokens    int                `json:"input_tokens"`
+	OutputTokens   int                `json:"output_tokens"`
+	StartedAt      string             `json:"started_at"`
+	FinishedAt     string             `json:"finished_at"`
 }
 
 type subagentTaskRecord struct {
@@ -423,6 +455,7 @@ func newSQLiteStore(dbPath string) (*sqliteStore, error) {
 	if err := store.ensureSessionWorktreeColumns(); err != nil {
 		return nil, err
 	}
+	store.ensureCronSchema()
 	return store, nil
 }
 
@@ -1411,23 +1444,244 @@ func (s *sqliteStore) saveModelContextLimit(provider, model string, limit int) e
 	return err
 }
 
+const cronColumnsSQL = "id, name, schedule, prompt, role_id, workspace, provider, model, thinking, permission_mode, enabled, last_run_at, created_at"
+
+const cronRunsDDL = `CREATE TABLE IF NOT EXISTS cron_runs (
+	id TEXT PRIMARY KEY,
+	cron_id TEXT NOT NULL,
+	status TEXT NOT NULL,
+	trigger TEXT NOT NULL DEFAULT 'schedule',
+	workspace TEXT NOT NULL DEFAULT '',
+	provider TEXT NOT NULL DEFAULT '',
+	model TEXT NOT NULL DEFAULT '',
+	thinking TEXT NOT NULL DEFAULT '',
+	permission_mode TEXT NOT NULL DEFAULT 'read_only',
+	prompt TEXT NOT NULL DEFAULT '',
+	thinking_text TEXT NOT NULL DEFAULT '',
+	content TEXT NOT NULL DEFAULT '',
+	tool_calls_json TEXT NOT NULL DEFAULT '',
+	parts_json TEXT NOT NULL DEFAULT '',
+	error_text TEXT NOT NULL DEFAULT '',
+	duration_ms INTEGER NOT NULL DEFAULT 0,
+	input_tokens INTEGER NOT NULL DEFAULT 0,
+	output_tokens INTEGER NOT NULL DEFAULT 0,
+	started_at TEXT NOT NULL,
+	finished_at TEXT NOT NULL DEFAULT '',
+	FOREIGN KEY (cron_id) REFERENCES crons(id) ON DELETE CASCADE
+)`
+
+const cronRunsIndexDDL = `CREATE INDEX IF NOT EXISTS idx_cron_runs_cron ON cron_runs(cron_id, started_at DESC)`
+
+// ensureCronSchema mirrors the Flick schema (Storage.Schema) for Go-side
+// readers: the crons table plus its executor columns on older databases,
+// and the cron_runs table with its index. Duplicate-column errors from the
+// ALTERs are the expected no-op on migrated databases.
+func (s *sqliteStore) ensureCronSchema() {
+	if s == nil || s.db == nil {
+		return
+	}
+	_, _ = s.db.Exec(`CREATE TABLE IF NOT EXISTS crons (
+		id TEXT PRIMARY KEY, name TEXT NOT NULL, schedule TEXT NOT NULL, prompt TEXT NOT NULL,
+		role_id TEXT NOT NULL DEFAULT '', workspace TEXT NOT NULL DEFAULT '', provider TEXT NOT NULL DEFAULT '',
+		model TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', permission_mode TEXT NOT NULL DEFAULT 'read_only',
+		enabled INTEGER NOT NULL DEFAULT 1, last_run_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)`)
+	for _, ddl := range []string{
+		"ALTER TABLE crons ADD COLUMN workspace TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE crons ADD COLUMN provider TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE crons ADD COLUMN model TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE crons ADD COLUMN thinking TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE crons ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'read_only'",
+		cronRunsDDL,
+		cronRunsIndexDDL,
+	} {
+		_, _ = s.db.Exec(ddl)
+	}
+}
+
+func normalizePermissionMode(mode string) string {
+	if strings.TrimSpace(mode) == "" {
+		return "read_only"
+	}
+	return strings.TrimSpace(mode)
+}
+
+func scanCronRecord(scan func(dest ...any) error) (cronRecord, error) {
+	var c cronRecord
+	var en int
+	err := scan(&c.ID, &c.Name, &c.Schedule, &c.Prompt, &c.RoleID, &c.Workspace, &c.Provider, &c.Model, &c.Thinking, &c.PermissionMode, &en, &c.LastRunAt, &c.CreatedAt)
+	if err != nil {
+		return c, err
+	}
+	c.Enabled = en != 0
+	c.PermissionMode = normalizePermissionMode(c.PermissionMode)
+	return c, nil
+}
+
 func (s *sqliteStore) listCrons() ([]cronRecord, error) {
-	rows, err := s.db.Query("SELECT id, name, schedule, prompt, role_id, enabled, last_run_at, created_at FROM crons ORDER BY created_at DESC")
+	rows, err := s.db.Query("SELECT " + cronColumnsSQL + " FROM crons ORDER BY created_at DESC")
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []cronRecord{}
 	for rows.Next() {
-		var c cronRecord
-		var en int
-		if err := rows.Scan(&c.ID, &c.Name, &c.Schedule, &c.Prompt, &c.RoleID, &en, &c.LastRunAt, &c.CreatedAt); err != nil {
+		c, err := scanCronRecord(rows.Scan)
+		if err != nil {
 			return nil, err
 		}
-		c.Enabled = en != 0
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+func (s *sqliteStore) getCron(id string) (*cronRecord, error) {
+	row := s.db.QueryRow("SELECT "+cronColumnsSQL+" FROM crons WHERE id = ?", id)
+	c, err := scanCronRecord(row.Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// upsertCron persists one cron row (the Go twin of Storage.Crons.upsert_cron,
+// used by tests and daemon-side writers; HTTP writes stay in Flick).
+func (s *sqliteStore) upsertCron(c cronRecord) error {
+	_, err := s.db.Exec(
+		`INSERT INTO crons(id, name, schedule, prompt, role_id, workspace, provider, model, thinking, permission_mode, enabled, last_run_at, created_at)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+		 ON CONFLICT(id) DO UPDATE SET name=excluded.name, schedule=excluded.schedule, prompt=excluded.prompt, role_id=excluded.role_id, workspace=excluded.workspace, provider=excluded.provider, model=excluded.model, thinking=excluded.thinking, permission_mode=excluded.permission_mode, enabled=excluded.enabled, last_run_at=excluded.last_run_at`,
+		c.ID, c.Name, c.Schedule, c.Prompt, c.RoleID, c.Workspace, c.Provider, c.Model, c.Thinking, normalizePermissionMode(c.PermissionMode), boolInt(c.Enabled), c.LastRunAt, c.CreatedAt,
+	)
+	return err
+}
+
+func (s *sqliteStore) touchCronLastRun(cronID, at string) error {
+	_, err := s.db.Exec("UPDATE crons SET last_run_at = ? WHERE id = ?", at, cronID)
+	return err
+}
+
+const cronRunColumnsSQL = "id, cron_id, status, trigger, workspace, provider, model, thinking, permission_mode, prompt, thinking_text, content, tool_calls_json, parts_json, error_text, duration_ms, input_tokens, output_tokens, started_at, finished_at"
+
+// encodeCronRunJSON renders one parsed list for its JSON column: the empty
+// list is "" (the messages convention), never "[]".
+func encodeCronRunJSON[T any](items []T) string {
+	if len(items) == 0 {
+		return ""
+	}
+	raw, err := json.Marshal(items)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+func decodeCronRunJSON[T any](raw string) []T {
+	out := []T{}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return out
+	}
+	_ = json.Unmarshal([]byte(raw), &out)
+	if out == nil {
+		out = []T{}
+	}
+	return out
+}
+
+// upsertCronRun inserts the run on first use and refreshes its mutable
+// progress on every later checkpoint, mirroring upsertMessage.
+func (s *sqliteStore) upsertCronRun(run cronRunRecord) error {
+	_, err := s.db.Exec(
+		`INSERT INTO cron_runs(id, cron_id, status, trigger, workspace, provider, model, thinking, permission_mode, prompt, thinking_text, content, tool_calls_json, parts_json, error_text, duration_ms, input_tokens, output_tokens, started_at, finished_at)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		 ON CONFLICT(id) DO UPDATE SET status=excluded.status, thinking_text=excluded.thinking_text, content=excluded.content, tool_calls_json=excluded.tool_calls_json, parts_json=excluded.parts_json, error_text=excluded.error_text, duration_ms=excluded.duration_ms, input_tokens=excluded.input_tokens, output_tokens=excluded.output_tokens, finished_at=excluded.finished_at`,
+		run.ID, run.CronID, run.Status, run.Trigger, run.Workspace, run.Provider, run.Model, run.Thinking, normalizePermissionMode(run.PermissionMode), run.Prompt, run.ThinkingText, run.Content, encodeCronRunJSON(run.ToolCalls), encodeCronRunJSON(normalizedParts(run.Parts)), run.ErrorText, run.DurationMs, run.InputTokens, run.OutputTokens, run.StartedAt, run.FinishedAt,
+	)
+	return err
+}
+
+// normalizedParts guarantees the JSON shape the Flick decoders (and the UI)
+// expect: parts always carry a tool_calls array, never null.
+func normalizedParts(parts []messagePartRecord) []messagePartRecord {
+	out := make([]messagePartRecord, 0, len(parts))
+	for _, part := range parts {
+		if part.ToolCalls == nil {
+			part.ToolCalls = []toolCallLog{}
+		}
+		out = append(out, part)
+	}
+	return out
+}
+
+func scanCronRunRecord(scan func(dest ...any) error) (cronRunRecord, error) {
+	var run cronRunRecord
+	var toolCallsJSON, partsJSON string
+	err := scan(&run.ID, &run.CronID, &run.Status, &run.Trigger, &run.Workspace, &run.Provider, &run.Model, &run.Thinking, &run.PermissionMode, &run.Prompt, &run.ThinkingText, &run.Content, &toolCallsJSON, &partsJSON, &run.ErrorText, &run.DurationMs, &run.InputTokens, &run.OutputTokens, &run.StartedAt, &run.FinishedAt)
+	if err != nil {
+		return run, err
+	}
+	run.PermissionMode = normalizePermissionMode(run.PermissionMode)
+	run.ToolCalls = decodeCronRunJSON[toolCallLog](toolCallsJSON)
+	run.Parts = normalizedParts(decodeCronRunJSON[messagePartRecord](partsJSON))
+	return run, nil
+}
+
+func (s *sqliteStore) getCronRun(id string) (cronRunRecord, bool, error) {
+	row := s.db.QueryRow("SELECT "+cronRunColumnsSQL+" FROM cron_runs WHERE id = ?", id)
+	run, err := scanCronRunRecord(row.Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return run, false, nil
+	}
+	if err != nil {
+		return run, false, err
+	}
+	return run, true, nil
+}
+
+func (s *sqliteStore) listCronRuns(cronID string, limit int) ([]cronRunRecord, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.Query("SELECT "+cronRunColumnsSQL+" FROM cron_runs WHERE cron_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?", cronID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []cronRunRecord{}
+	for rows.Next() {
+		run, err := scanCronRunRecord(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, run)
+	}
+	return out, rows.Err()
+}
+
+// failRunningCronRuns settles runs a previous process left behind at daemon
+// startup: they can never finish now, so they read as failed instead of
+// running forever.
+func (s *sqliteStore) failRunningCronRuns(reason string) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err := s.db.Exec(
+		"UPDATE cron_runs SET status = 'failed', error_text = ?, finished_at = ? WHERE status = 'running'",
+		reason, now,
+	)
+	return err
+}
+
+// cancelCronRunRow marks a still-running row cancelled without touching its
+// accumulated output; the runner's final upsert rewrites the same terminal
+// state with the full record.
+func (s *sqliteStore) cancelCronRunRow(id, now string) error {
+	_, err := s.db.Exec(
+		"UPDATE cron_runs SET status = 'cancelled', error_text = 'cancelled', finished_at = ? WHERE id = ? AND status = 'running'",
+		now, id,
+	)
+	return err
 }
 
 

@@ -5,12 +5,12 @@ import { usePluginHost } from '../plugins/context';
 import { CatButton, CatIcon } from '../ui';
 import SidebarChats from './SidebarChats.vue';
 import SidebarFileTree from './SidebarFileTree.vue';
+import SidebarCrons from './SidebarCrons.vue';
 import SidebarGit from './SidebarGit.vue';
-import SidebarJobs from './SidebarJobs.vue';
 
 const workspace = useWorkspace();
 const pluginHost = usePluginHost();
-const { leftTab, createNewChat } = workspace;
+const { leftTab, createNewChat, openCronModal } = workspace;
 
 const pluginPanels = computed(() =>
   [...pluginHost.sidebarPanels.value].sort((a, b) => a.order - b.order || a.seq - b.seq),
@@ -20,7 +20,7 @@ const pluginPanelComponent = computed(() => pluginPanel.value?.value.component);
 
 const title = computed(
   () =>
-    ({ chats: 'Чаты', files: 'Файлы', git: 'Git', jobs: 'Задачи' })[leftTab.value] ||
+    ({ chats: 'Чаты', files: 'Файлы', git: 'Git', crons: 'Кроны', jobs: 'Кроны' })[leftTab.value] ||
     pluginPanel.value?.value.title ||
     leftTab.value,
 );
@@ -34,12 +34,22 @@ const title = computed(
         <CatIcon name="plus" :size="12" />
         Новый
       </CatButton>
+      <CatButton
+        v-else-if="leftTab === 'crons'"
+        variant="secondary"
+        size="xs"
+        title="Новый крон"
+        @click="openCronModal(null, 'settings')"
+      >
+        <CatIcon name="plus" :size="12" />
+        Новый
+      </CatButton>
     </div>
     <div class="pane-scroll">
       <SidebarChats v-if="leftTab === 'chats'" />
       <SidebarFileTree v-else-if="leftTab === 'files'" />
       <SidebarGit v-else-if="leftTab === 'git'" />
-      <SidebarJobs v-else-if="leftTab === 'jobs'" />
+      <SidebarCrons v-else-if="leftTab === 'crons'" />
       <component :is="pluginPanelComponent" v-else-if="pluginPanelComponent" />
     </div>
   </aside>

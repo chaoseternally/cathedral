@@ -56,11 +56,11 @@ const extraItems = computed(() =>
       <button
         type="button"
         class="act-btn"
-        :class="{ active: leftOpen && leftTab === 'jobs' }"
-        :aria-pressed="leftOpen && leftTab === 'jobs'"
-        aria-label="Задачи"
-        title="Задачи"
-        @click="toggleLeft('jobs')"
+        :class="{ active: leftOpen && leftTab === 'crons' }"
+        :aria-pressed="leftOpen && leftTab === 'crons'"
+        aria-label="Кроны"
+        title="Кроны"
+        @click="toggleLeft('crons')"
       >
         <CatIcon name="clock" class="ico" :size="15" />
       </button>

@@ -1,10 +1,24 @@
-/// Cron rows: storage only. The scheduler and `cron_valid` stay Go
-/// primitives (`Ffi.load_crons`, `Ffi.cron_valid`); scheduling a changed
-/// row goes through `Ffi.schedule_cron`/`Ffi.unschedule_cron`.
+/// Cron rows and their recorded runs: storage only. The scheduler and
+/// `cron_valid` stay Go primitives (`Ffi.load_crons`, `Ffi.cron_valid`);
+/// scheduling a changed row goes through `Ffi.schedule_cron`/
+/// `Ffi.unschedule_cron`, and executing a run (which writes `cron_runs`
+/// through the Go store) goes through `Ffi.trigger_cron_run`.
+///
+/// `tool_calls_json` / `parts_json` keep the exact shapes `Storage.Messages`
+/// writes for messages — empty list as `""`, decoded with the same codecs —
+/// so a run's `tool_calls` / `parts` are the UI's `ToolCallLog[]` /
+/// `MessagePart[]` verbatim.
 module Cathedral.Core.Storage.Crons exposing (..)
 
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Messages as MessageStore
+
+/// Legacy rows (written before the column existed) read as `read_only`.
+normalize_permission_mode : String -> String
+let normalize_permission_mode raw =
+  let mode = String.trim raw
+  if mode == "" then "read_only" else mode
 
 cron_of : List (Option String) -> Ffi.CronData
 let cron_of row = {
@@ -13,34 +27,125 @@ let cron_of row = {
   schedule = Db.cell 2 row
   prompt = Db.cell 3 row
   role_id = Db.cell 4 row
-  enabled = Db.cell_bool 5 row
-  last_run_at = Db.cell 6 row
-  created_at = Db.cell 7 row
+  workspace = Db.cell 5 row
+  provider = Db.cell 6 row
+  model = Db.cell 7 row
+  thinking = Db.cell 8 row
+  permission_mode = normalize_permission_mode (Db.cell 9 row)
+  enabled = Db.cell_bool 10 row
+  last_run_at = Db.cell 11 row
+  created_at = Db.cell 12 row
 }
+
+cron_columns : String
+let cron_columns =
+  "SELECT id, name, schedule, prompt, role_id, workspace, provider, model, thinking, permission_mode, enabled, last_run_at, created_at FROM crons"
 
 list_crons : Unit ->{Db.Db} Result String (List Ffi.CronData)
 let list_crons () =
-  Db.Db.query
-    "SELECT id, name, schedule, prompt, role_id, enabled, last_run_at, created_at FROM crons ORDER BY created_at DESC"
-    []
+  Db.Db.query "\{cron_columns} ORDER BY created_at DESC" []
   |> Result.map (List.map cron_of _.rows)
+
+get_cron : String ->{Db.Db} Result String (Option Ffi.CronData)
+let get_cron id =
+  Db.Db.query "\{cron_columns} WHERE id = ?" [Db.SqlText id]
+  |> Result.map (List.head _.rows |> Option.map cron_of)
 
 upsert_cron : Ffi.CronData ->{Db.Db} Result String Unit
 let upsert_cron cron =
   Db.Db.exec
-    "INSERT INTO crons(id, name, schedule, prompt, role_id, enabled, last_run_at, created_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, schedule=excluded.schedule, prompt=excluded.prompt, role_id=excluded.role_id, enabled=excluded.enabled"
+    "INSERT INTO crons(id, name, schedule, prompt, role_id, workspace, provider, model, thinking, permission_mode, enabled, last_run_at, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, schedule=excluded.schedule, prompt=excluded.prompt, role_id=excluded.role_id, workspace=excluded.workspace, provider=excluded.provider, model=excluded.model, thinking=excluded.thinking, permission_mode=excluded.permission_mode, enabled=excluded.enabled, last_run_at=excluded.last_run_at"
     [
       Db.SqlText cron.id,
       Db.SqlText cron.name,
       Db.SqlText cron.schedule,
       Db.SqlText cron.prompt,
       Db.SqlText cron.role_id,
+      Db.SqlText cron.workspace,
+      Db.SqlText cron.provider,
+      Db.SqlText cron.model,
+      Db.SqlText cron.thinking,
+      Db.SqlText (normalize_permission_mode cron.permission_mode),
       Db.SqlBool cron.enabled,
       Db.SqlText cron.last_run_at,
       Db.SqlText cron.created_at,
     ]
   |> Result.map (fun _ -> ())
 
+/// Deletes the cron's runs first, then the cron row, in one batch (the
+/// table's `ON DELETE CASCADE` covers readers that skip this, but the
+/// explicit pair keeps the order obvious under `foreign_keys = OFF` too).
 delete_cron : String ->{Db.Db} Result String Unit
 let delete_cron id =
-  Db.Db.exec "DELETE FROM crons WHERE id = ?" [Db.SqlText id] |> Result.map (fun _ -> ())
+  Db.Db.exec_batch [
+    ({ sql = "DELETE FROM cron_runs WHERE cron_id = ?"; params = [Db.SqlText id] }),
+    ({ sql = "DELETE FROM crons WHERE id = ?"; params = [Db.SqlText id] }),
+  ]
+  |> Result.map (fun _ -> ())
+
+run_of : List (Option String) -> Ffi.CronRunData
+let run_of row = {
+  id = Db.cell 0 row
+  cron_id = Db.cell 1 row
+  status = Db.cell 2 row
+  trigger = Db.cell 3 row
+  workspace = Db.cell 4 row
+  provider = Db.cell 5 row
+  model = Db.cell 6 row
+  thinking = Db.cell 7 row
+  permission_mode = normalize_permission_mode (Db.cell 8 row)
+  prompt = Db.cell 9 row
+  thinking_text = Db.cell 10 row
+  content = Db.cell 11 row
+  tool_calls = MessageStore.decode_tool_calls (Db.cell 12 row)
+  parts = MessageStore.decode_parts (Db.cell 13 row)
+  error_text = Db.cell 14 row
+  duration_ms = Db.cell_int 15 row
+  input_tokens = Db.cell_int 16 row
+  output_tokens = Db.cell_int 17 row
+  started_at = Db.cell 18 row
+  finished_at = Db.cell 19 row
+}
+
+run_columns : String
+let run_columns =
+  "SELECT id, cron_id, status, trigger, workspace, provider, model, thinking, permission_mode, prompt, thinking_text, content, tool_calls_json, parts_json, error_text, duration_ms, input_tokens, output_tokens, started_at, finished_at FROM cron_runs"
+
+/// Newest runs first; `rowid` breaks `started_at` ties (same-second starts)
+/// towards the later insert.
+list_cron_runs : String -> Int ->{Db.Db} Result String (List Ffi.CronRunData)
+let list_cron_runs cron_id limit =
+  Db.Db.query "\{run_columns} WHERE cron_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?" [
+    Db.SqlText cron_id,
+    Db.SqlInt limit,
+  ]
+  |> Result.map (List.map run_of _.rows)
+
+/// Lightweight run pointer for listing crons: only `id`/`status`, so the
+/// list endpoint never reads or decodes `content`/`thinking_text`/
+/// `parts_json`/`tool_calls_json` for every recent run.
+type alias CronRunStatus = { id : String; status : String }
+
+run_status_of : List (Option String) -> CronRunStatus
+let run_status_of row = {
+  id = Db.cell 0 row
+  status = Db.cell 1 row
+}
+
+list_cron_run_statuses : String -> Int ->{Db.Db} Result String (List CronRunStatus)
+let list_cron_run_statuses cron_id limit =
+  Db.Db.query
+    "SELECT id, status FROM cron_runs WHERE cron_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?"
+    [
+      Db.SqlText cron_id,
+      Db.SqlInt limit,
+    ]
+  |> Result.map (List.map run_status_of _.rows)
+
+get_cron_run : String -> String ->{Db.Db} Result String (Option Ffi.CronRunData)
+let get_cron_run cron_id run_id =
+  Db.Db.query "\{run_columns} WHERE cron_id = ? AND id = ?" [
+    Db.SqlText cron_id,
+    Db.SqlText run_id,
+  ]
+  |> Result.map (List.head _.rows |> Option.map run_of)

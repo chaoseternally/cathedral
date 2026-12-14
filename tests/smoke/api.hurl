@@ -339,11 +339,60 @@ POST {{host}}/api/crons
 {
   "name": "nightly",
   "schedule": "0 3 * * *",
-  "prompt": "check repo"
+  "prompt": "check repo",
+  "provider": "fake",
+  "model": "fake-default",
+  "permission_mode": "read_only"
 }
 HTTP 201
+[Asserts]
+jsonpath "$.permission_mode" == "read_only"
+jsonpath "$.workspace" == ""
+jsonpath "$.last_run_status" == ""
+jsonpath "$.running_run_id" == ""
+jsonpath "$.next_run_at" isString
 [Captures]
 cron_id: jsonpath "$.id"
+
+PATCH {{host}}/api/crons/{{cron_id}}
+{
+  "enabled": false,
+  "permission_mode": "workspace_auto"
+}
+HTTP 200
+[Asserts]
+jsonpath "$.enabled" == false
+jsonpath "$.permission_mode" == "workspace_auto"
+jsonpath "$.next_run_at" == ""
+
+PATCH {{host}}/api/crons/{{cron_id}}
+{
+  "enabled": true,
+  "permission_mode": "bogus"
+}
+HTTP 400
+
+POST {{host}}/api/crons/{{cron_id}}/run
+HTTP 201
+[Asserts]
+jsonpath "$.run.status" == "running"
+jsonpath "$.run.trigger" == "manual"
+jsonpath "$.run.prompt" == "check repo"
+jsonpath "$.run.parts" isCollection
+jsonpath "$.run.tool_calls" isCollection
+[Captures]
+cron_run_id: jsonpath "$.run.id"
+
+GET {{host}}/api/crons/{{cron_id}}/runs/{{cron_run_id}}
+HTTP 200
+[Asserts]
+jsonpath "$.run.id" == "{{cron_run_id}}"
+jsonpath "$.run.cron_id" == "{{cron_id}}"
+
+GET {{host}}/api/crons/{{cron_id}}/runs
+HTTP 200
+[Asserts]
+jsonpath "$.runs" isCollection
 
 DELETE {{host}}/api/crons/{{cron_id}}
 HTTP 200

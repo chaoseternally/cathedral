@@ -105,7 +105,9 @@ export function parseWorkspaceLayout(raw: string): WorkspaceLayout | null {
   const state = parsed as Partial<WorkspaceLayout>;
   if (!isValidNode(state.layout, 0)) return null;
   const layout = dedupeNodeIds(state.layout as LayoutNode);
-  const leftTab = typeof state.leftTab === 'string' && state.leftTab ? state.leftTab : 'chats';
+  const rawLeftTab = typeof state.leftTab === 'string' && state.leftTab ? state.leftTab : 'chats';
+  // The old «Задачи» tab was renamed to «Кроны»; normalize persisted layouts.
+  const leftTab = rawLeftTab === 'jobs' ? 'crons' : rawLeftTab;
   const leftWidth = typeof state.leftWidth === 'number' && state.leftWidth >= 160 && state.leftWidth <= 800 ? Math.round(state.leftWidth) : 245;
   return {
     version: 1,

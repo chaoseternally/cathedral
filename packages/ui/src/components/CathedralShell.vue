@@ -2,7 +2,7 @@
 import { computed } from 'vue';
 import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
-import { BranchesModal, CommandPalette, ProjectPickerModal, SettingsModal, TerminalPane } from '../lazy';
+import { BranchesModal, CommandPalette, CronModal, ProjectPickerModal, SettingsModal, TerminalPane } from '../lazy';
 import { CatIcon } from '../ui';
 
 const workspace = useWorkspace();
@@ -14,6 +14,7 @@ const {
   pickerOpen,
   settingsOpen,
   branchesOpen,
+  cronModalOpen,
   commandPaletteOpen,
   closeCommandPalette,
   uiNotice,
@@ -73,6 +74,7 @@ const splitPaneComponent = computed(() => pluginHost.resolveComponent('builtin:s
     <CommandPalette v-if="commandPaletteOpen" @close="closeCommandPalette" />
     <SettingsModal v-if="settingsOpen" />
     <BranchesModal v-if="branchesOpen" />
+    <CronModal v-if="cronModalOpen" />
   </div>
 </template>
 

@@ -635,15 +635,49 @@ export interface McpServer {
   url: string;
 }
 
+export type CronPermissionMode = 'read_only' | 'workspace_auto';
+
 export interface CronJob {
   id: string;
   name: string;
   schedule: string;
   prompt: string;
   role_id: string;
+  workspace: string;
+  provider: string;
+  model: string;
+  thinking: string;
+  permission_mode: CronPermissionMode;
   enabled: boolean;
   last_run_at: string;
   created_at: string;
+  /** RFC3339 or "" when disabled. */
+  next_run_at: string;
+  last_run_status: '' | 'running' | 'done' | 'failed' | 'cancelled';
+  running_run_id: string;
+}
+
+export interface CronRun {
+  id: string;
+  cron_id: string;
+  status: 'running' | 'done' | 'failed' | 'cancelled';
+  trigger: 'schedule' | 'manual';
+  workspace: string;
+  provider: string;
+  model: string;
+  thinking: string;
+  permission_mode: CronPermissionMode;
+  prompt: string;
+  thinking_text: string;
+  content: string;
+  tool_calls: ToolCallLog[];
+  parts: MessagePart[];
+  error_text: string;
+  duration_ms: number;
+  input_tokens: number;
+  output_tokens: number;
+  started_at: string;
+  finished_at: string;
 }
 
 export interface BackgroundJob {
@@ -714,6 +748,7 @@ export interface WsEvent {
     | 'acp_retry'
     | 'acp_context'
     | 'queue_updated'
+    | 'cron_run_updated'
     | 'workspace_changed'
     | `plugin:${string}`;
   session_id?: string;
@@ -779,6 +814,8 @@ export interface WsEvent {
   cost_currency?: string;
   provider?: string;
   project_id?: string;
+  /** cron_run_updated: the full run snapshot (tool_calls/parts are [] when empty). */
+  run?: CronRun;
   git_changed?: boolean;
   dirs?: string[];
   files?: string[];

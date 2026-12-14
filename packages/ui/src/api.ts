@@ -14,6 +14,8 @@ import type {
   ContextEstimateRequest,
   ContextInfo,
   CronJob,
+  CronPermissionMode,
+  CronRun,
   FileView,
   FsDirListing,
   GitChange,
@@ -59,6 +61,19 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error(`${res.status} ${txt}`);
   }
   return res.json() as Promise<T>;
+}
+
+export interface CronPayload {
+  name: string;
+  schedule: string;
+  prompt: string;
+  role_id?: string;
+  workspace?: string;
+  provider?: string;
+  model?: string;
+  thinking?: string;
+  permission_mode?: CronPermissionMode;
+  enabled?: boolean;
 }
 
 export const api = {
@@ -572,9 +587,28 @@ export const api = {
     jsonFetch<{ deleted: string }>(`/api/plugins/cathedral-mcp/api/servers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   listCrons: () => jsonFetch<{ crons: CronJob[] }>('/api/crons'),
-  createCron: (c: { name: string; schedule: string; prompt: string; role_id?: string }) =>
+  getCron: (id: string) => jsonFetch<CronJob>(`/api/crons/${encodeURIComponent(id)}`),
+  createCron: (c: CronPayload) =>
     jsonFetch<CronJob>('/api/crons', { method: 'POST', body: JSON.stringify(c) }),
+  updateCron: (id: string, patch: Partial<CronPayload>) =>
+    jsonFetch<CronJob>(`/api/crons/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
   deleteCron: (id: string) => jsonFetch<{ deleted: string }>(`/api/crons/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  runCron: (id: string) =>
+    jsonFetch<{ run: CronRun }>(`/api/crons/${encodeURIComponent(id)}/run`, { method: 'POST' }),
+  listCronRuns: (id: string) =>
+    jsonFetch<{ runs: CronRun[] }>(`/api/crons/${encodeURIComponent(id)}/runs`),
+  getCronRun: (cronId: string, runId: string) =>
+    jsonFetch<{ run: CronRun }>(
+      `/api/crons/${encodeURIComponent(cronId)}/runs/${encodeURIComponent(runId)}`,
+    ),
+  cancelCronRun: (cronId: string, runId: string) =>
+    jsonFetch<{ cancelled: string }>(
+      `/api/crons/${encodeURIComponent(cronId)}/runs/${encodeURIComponent(runId)}/cancel`,
+      { method: 'POST' },
+    ),
 
   listSubagents: (sessionId = '') =>
     jsonFetch<{ tasks: SubagentTask[] }>(

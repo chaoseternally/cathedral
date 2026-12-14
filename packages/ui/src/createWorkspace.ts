@@ -6,6 +6,7 @@ import { useFiles } from './composables/useFiles';
 import { useGit } from './composables/useGit';
 import { useLayout } from './composables/useLayout';
 import { useBtw } from './composables/useBtw';
+import { useCrons } from './composables/useCrons';
 import { useLiveFeed } from './composables/useLiveFeed';
 import { useNotices } from './composables/useNotices';
 import { useProjects } from './composables/useProjects';
@@ -78,6 +79,8 @@ export function createWorkspace() {
     loadTerminalConfig: () => terminals.loadTerminalConfig(),
     activeProjectId: () => currentProjectId(),
   });
+
+  const cronsState = useCrons({ showNotice: notices.showNotice });
 
   const projects = useProjects({
     showNotice: notices.showNotice,
@@ -271,6 +274,7 @@ export function createWorkspace() {
     onQueueUpdated: (event) => {
       if (event.session_id) sessions.applyQueueUpdated(event.session_id, event.items);
     },
+    onCronRunUpdated: (run) => cronsState.applyCronRun(run),
   });
 
   /** App.vue wires this to the plugin host once it exists. */
@@ -410,6 +414,7 @@ export function createWorkspace() {
     ...git,
     ...terminals,
     ...settings,
+    ...cronsState,
     ...projects,
     defaultChatSessionId,
     commandPaletteOpen,

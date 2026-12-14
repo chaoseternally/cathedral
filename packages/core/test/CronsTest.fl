@@ -1,0 +1,266 @@
+module CronsTest
+
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Crons as CronStore
+import Cathedral.Core.Storage.Db as Db
+import Test exposing (expect, to)
+
+rows_db :
+  List (List (Option String)) ->
+  {
+    query : String -> List Db.SqlParam ->{} Result String Db.Rows
+    exec : String -> List Db.SqlParam ->{} Result String Int
+    exec_batch : List Db.Statement ->{} Result String Int
+  }
+let rows_db rows = {
+  query = fun _ _ -> Ok ({ columns = []; rows = rows })
+  exec = fun _ _ -> Ok 1
+  exec_batch = fun _ -> Ok 1
+}
+
+param_text : Db.SqlParam -> String
+let param_text param =
+  match param with
+  | Db.SqlNull -> "N"
+  | Db.SqlInt value -> "I:\{show value}"
+  | Db.SqlText value -> "T:\{value}"
+  | Db.SqlBool value -> "B:\{show value}"
+
+statement_text : Db.Statement -> String
+let statement_text statement =
+  "\{statement.sql}|\{String.join "," (List.map param_text statement.params)}"
+
+capture_query_db :
+  {
+    query : String -> List Db.SqlParam ->{} Result String Db.Rows
+    exec : String -> List Db.SqlParam ->{} Result String Int
+    exec_batch : List Db.Statement ->{} Result String Int
+  }
+let capture_query_db = {
+  query = fun sql params -> Err ("QUERY:\{statement_text ({ sql = sql; params = params })}")
+  exec = fun _ _ -> Ok 1
+  exec_batch = fun _ -> Ok 1
+}
+
+capture_db :
+  {
+    query : String -> List Db.SqlParam ->{} Result String Db.Rows
+    exec : String -> List Db.SqlParam ->{} Result String Int
+    exec_batch : List Db.Statement ->{} Result String Int
+  }
+let capture_db = {
+  query = fun _ _ -> Ok ({ columns = []; rows = [] })
+  exec = fun sql params -> Err ("EXEC:\{statement_text ({ sql = sql; params = params })}")
+  exec_batch = fun statements ->
+    Err ("BATCH:\{String.join ";;" (List.map statement_text statements)}")
+}
+
+sample_cron : Ffi.CronData
+let sample_cron = {
+  id = "cron_1"
+  name = "nightly"
+  schedule = "0 3 * * *"
+  prompt = "check repo"
+  role_id = ""
+  workspace = "/tmp/ws"
+  provider = "fake"
+  model = "fake-default"
+  thinking = "low"
+  permission_mode = "workspace_auto"
+  enabled = true
+  last_run_at = "2026-01-01T03:00:00Z"
+  created_at = "2026-01-01T00:00:00Z"
+}
+
+cron_row : List (Option String)
+let cron_row =
+  List.map Some [
+    "cron_1",
+    "nightly",
+    "0 3 * * *",
+    "check repo",
+    "role_9",
+    "/tmp/ws",
+    "fake",
+    "fake-default",
+    "low",
+    "workspace_auto",
+    "1",
+    "2026-01-01T03:00:00Z",
+    "2026-01-01T00:00:00Z",
+  ]
+
+suite "Cathedral.Core.Storage.Crons" {
+  test "list_crons maps the executor columns" {
+    let outcome = provide (Layer.succeed Db.Db (rows_db [cron_row])) { CronStore.list_crons () }
+    match outcome with
+    | Ok [cron] ->
+      expect cron.id |> to.equal "cron_1"
+      expect cron.role_id |> to.equal "role_9"
+      expect cron.workspace |> to.equal "/tmp/ws"
+      expect cron.provider |> to.equal "fake"
+      expect cron.model |> to.equal "fake-default"
+      expect cron.thinking |> to.equal "low"
+      expect cron.permission_mode |> to.equal "workspace_auto"
+      expect cron.enabled |> to.equal true
+      expect cron.last_run_at |> to.equal "2026-01-01T03:00:00Z"
+    | other -> expect (show other) |> to.equal "Ok [cron]"
+  }
+
+  test "a legacy empty permission_mode reads as read_only" {
+    let legacy =
+      List.map Some [
+        "cron_1",
+        "nightly",
+        "0 3 * * *",
+        "check repo",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "1",
+        "",
+        "2026-01-01T00:00:00Z",
+      ]
+    let outcome = provide (Layer.succeed Db.Db (rows_db [legacy])) { CronStore.list_crons () }
+    match outcome with
+    | Ok [cron] -> expect cron.permission_mode |> to.equal "read_only"
+    | other -> expect (show other) |> to.equal "Ok [cron]"
+  }
+
+  test "get_cron is None when no row matches" {
+    let outcome = provide (Layer.succeed Db.Db (rows_db [])) { CronStore.get_cron "cron_missing" }
+    expect outcome |> to.equal (Ok None)
+  }
+
+  test "upsert_cron writes every field including permission_mode" {
+    let outcome = provide (Layer.succeed Db.Db capture_db) { CronStore.upsert_cron sample_cron }
+    match outcome with
+    | Ok _ -> expect "ok" |> to.equal "unexpected ok"
+    | Err text ->
+      expect
+        (String.contains
+          "INSERT INTO crons(id, name, schedule, prompt, role_id, workspace, provider, model, thinking, permission_mode, enabled, last_run_at, created_at)"
+          text)
+      |> to.equal true
+      expect (String.contains "permission_mode=excluded.permission_mode" text) |> to.equal true
+      expect (String.contains "T:/tmp/ws" text) |> to.equal true
+      expect (String.contains "T:workspace_auto" text) |> to.equal true
+      expect (String.contains "B:true" text) |> to.equal true
+  }
+
+  test "delete_cron removes runs before the cron row in one batch" {
+    let outcome = provide (Layer.succeed Db.Db capture_db) { CronStore.delete_cron "cron_1" }
+    match outcome with
+    | Ok _ -> expect "ok" |> to.equal "unexpected ok"
+    | Err text ->
+      expect (String.contains "DELETE FROM cron_runs WHERE cron_id = ?" text) |> to.equal true
+      expect (String.contains "DELETE FROM crons WHERE id = ?" text) |> to.equal true
+      expect (List.length (String.split ";;" text) == 2) |> to.equal true
+  }
+
+  test "run rows decode tool_calls and parts in the message shapes" {
+    let tool_calls =
+      "[{\"call_id\":\"c1\",\"tool\":\"read\",\"detail\":\"hello.txt\",\"arguments\":\"{\\\"path\\\":\\\"hello.txt\\\"}\",\"status\":\"ok\",\"output\":\"hello\",\"duration_ms\":3}]"
+    let parts =
+      "[{\"part_type\":\"thinking\",\"text\":\"thought\",\"tool_calls\":[]},{\"part_type\":\"tools\",\"text\":\"\",\"tool_calls\":[{\"call_id\":\"c1\",\"tool\":\"read\",\"detail\":\"hello.txt\",\"status\":\"ok\",\"output\":\"hello\"}]},{\"part_type\":\"text\",\"text\":\"answer\",\"tool_calls\":[]}]"
+    let row =
+      List.map Some [
+        "cronrun_1",
+        "cron_1",
+        "done",
+        "manual",
+        "/tmp/ws",
+        "fake",
+        "fake-default",
+        "low",
+        "read_only",
+        "check repo",
+        "thought",
+        "answer",
+        tool_calls,
+        parts,
+        "",
+        "42",
+        "11",
+        "22",
+        "2026-01-01T03:00:00Z",
+        "2026-01-01T03:00:05Z",
+      ]
+    let outcome = provide (Layer.succeed Db.Db (rows_db [row])) {
+      CronStore.list_cron_runs "cron_1" 50
+    }
+    match outcome with
+    | Ok [run] ->
+      expect run.status |> to.equal "done"
+      expect run.trigger |> to.equal "manual"
+      expect run.content |> to.equal "answer"
+      expect run.thinking_text |> to.equal "thought"
+      expect run.duration_ms |> to.equal 42
+      expect run.input_tokens |> to.equal 11
+      expect run.output_tokens |> to.equal 22
+      expect (List.map .tool run.tool_calls) |> to.equal ["read"]
+      expect (List.map .part_type run.parts) |> to.equal ["thinking", "tools", "text"]
+      let tools_part =
+        List.get 1 run.parts
+        |> Option.with_default {
+          part_type = ""
+          text = ""
+          tool_calls = []
+        }
+      expect (List.map .tool tools_part.tool_calls) |> to.equal ["read"]
+    | other -> expect (show other) |> to.equal "Ok [run]"
+  }
+
+  test "get_cron_run is None when no row matches" {
+    let outcome = provide (Layer.succeed Db.Db (rows_db [])) {
+      CronStore.get_cron_run "cron_1" "cronrun_missing"
+    }
+    expect outcome |> to.equal (Ok None)
+  }
+
+  test "list_cron_run_statuses maps only id and status" {
+    let rows =
+      List.map (List.map Some) [
+        ["cronrun_2", "running"],
+        ["cronrun_1", "done"],
+      ]
+    let outcome = provide (Layer.succeed Db.Db (rows_db rows)) {
+      CronStore.list_cron_run_statuses "cron_1" 50
+    }
+    match outcome with
+    | Ok runs ->
+      expect (List.map .id runs) |> to.equal ["cronrun_2", "cronrun_1"]
+      expect (List.map .status runs) |> to.equal ["running", "done"]
+    | other -> expect (show other) |> to.equal "Ok runs"
+  }
+
+  test "list_cron_run_statuses selects only id and status" {
+    let outcome = provide (Layer.succeed Db.Db capture_query_db) {
+      CronStore.list_cron_run_statuses "cron_1" 50
+    }
+    match outcome with
+    | Ok _ -> expect "ok" |> to.equal "unexpected ok"
+    | Err text ->
+      expect
+        (String.contains
+          "SELECT id, status FROM cron_runs WHERE cron_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?"
+          text)
+      |> to.equal true
+      expect (String.contains "content" text) |> to.equal false
+      expect (String.contains "thinking_text" text) |> to.equal false
+      expect (String.contains "parts_json" text) |> to.equal false
+      expect (String.contains "tool_calls_json" text) |> to.equal false
+      expect (String.contains "T:cron_1" text) |> to.equal true
+      expect (String.contains "I:50" text) |> to.equal true
+  }
+
+  test "normalize_permission_mode defaults the empty legacy value" {
+    expect (CronStore.normalize_permission_mode "")
+    |> to.equal "read_only"
+    expect (CronStore.normalize_permission_mode " workspace_auto ")
+    |> to.equal "workspace_auto"
+  }
+}

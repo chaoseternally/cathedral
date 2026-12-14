@@ -78,14 +78,19 @@ func roleValue(role roleRecord) flickrt.Value {
 func cronFromValue(value flickrt.Value) cronRecord {
 	rec := flickrt.AsRecord(value)
 	return cronRecord{
-		ID:        flickrt.FieldString(rec.Get("id")),
-		Name:      flickrt.FieldString(rec.Get("name")),
-		Schedule:  flickrt.FieldString(rec.Get("schedule")),
-		Prompt:    flickrt.FieldString(rec.Get("prompt")),
-		RoleID:    flickrt.FieldString(rec.Get("role_id")),
-		Enabled:   flickrt.AsBool(rec.Get("enabled")),
-		LastRunAt: flickrt.FieldString(rec.Get("last_run_at")),
-		CreatedAt: flickrt.FieldString(rec.Get("created_at")),
+		ID:             flickrt.FieldString(rec.Get("id")),
+		Name:           flickrt.FieldString(rec.Get("name")),
+		Schedule:       flickrt.FieldString(rec.Get("schedule")),
+		Prompt:         flickrt.FieldString(rec.Get("prompt")),
+		RoleID:         flickrt.FieldString(rec.Get("role_id")),
+		Workspace:      flickrt.FieldString(rec.Get("workspace")),
+		Provider:       flickrt.FieldString(rec.Get("provider")),
+		Model:          flickrt.FieldString(rec.Get("model")),
+		Thinking:       flickrt.FieldString(rec.Get("thinking")),
+		PermissionMode: flickrt.FieldString(rec.Get("permission_mode")),
+		Enabled:        flickrt.AsBool(rec.Get("enabled")),
+		LastRunAt:      flickrt.FieldString(rec.Get("last_run_at")),
+		CreatedAt:      flickrt.FieldString(rec.Get("created_at")),
 	}
 }
 
@@ -97,7 +102,8 @@ func ffiScheduleCron(_ *flickrt.Fiber, daemonVal, recordVal flickrt.Value) flick
 }
 
 // ffiUnscheduleCron removes one cron from the scheduler before its row is
-// deleted by Flick (Storage.Crons).
+// deleted by Flick (Storage.Crons); any run still active for the cron is
+// cancelled so no goroutine outlives its row.
 func ffiUnscheduleCron(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	id := flickrt.AsString(idVal)
@@ -107,6 +113,7 @@ func ffiUnscheduleCron(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt
 		delete(d.cronEntries, id)
 	}
 	d.cronMu.Unlock()
+	d.cancelCronRunsForCron(id)
 	return flickrt.Unit
 }
 

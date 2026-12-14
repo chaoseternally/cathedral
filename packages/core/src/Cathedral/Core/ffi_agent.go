@@ -251,6 +251,11 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 	// A side-chat (/btw) step runs only against a native (or fake) provider:
 	// ACP would own the session's child process and checkpoint onto it.
 	isBtw := btwID != ""
+	// A headless cron run steps under the run id as an ephemeral session:
+	// its deltas must not broadcast as chat token/thinking frames and its
+	// usage must not rewrite a (nonexistent) session's measured context —
+	// the caller owns both (cron_run_updated + the run row).
+	isCron := cronRuntimeOf(ctx) != nil
 	if isBtw && isACPProvider(provider) && !d.fakeLLM && provider != "fake" {
 		return llmStepData{Cancelled: ctx.Err() != nil, ErrorMessage: "btw requires a native provider, not ACP"}
 	}
@@ -302,6 +307,9 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 			})
 			return
 		}
+		if isCron {
+			return
+		}
 		d.hub.broadcast(map[string]any{
 			"type": "thinking_delta", "session_id": sessionID, "message_id": assistantID, "delta": delta, "model": model, "ttft_ms": stampFirst(delta),
 		})
@@ -318,6 +326,9 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 			})
 			return
 		}
+		if isCron {
+			return
+		}
 		d.hub.broadcast(map[string]any{
 			"type": "token_delta", "session_id": sessionID, "message_id": assistantID, "delta": delta, "model": model, "ttft_ms": stampFirst(delta),
 		})
@@ -325,7 +336,7 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 	// Tool-call arguments are generated output too: they stamp TTFT and feed
 	// the live TPS estimate, but never render as message text.
 	onToolArgs := func(delta string) {
-		if delta == "" || isBtw {
+		if delta == "" || isBtw || isCron {
 			return
 		}
 		d.hub.broadcast(map[string]any{
@@ -337,8 +348,9 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 			out.Usage = usage
 			out.UsageSeen = true
 			// A btw run's usage must not rewrite the main session's
-			// measured context (it may even use a different model).
-			if !isBtw {
+			// measured context (it may even use a different model); a cron
+			// run's session is ephemeral and has no usage row at all.
+			if !isBtw && !isCron {
 				_ = d.recordSessionUsage(sessionID, model, usage)
 			}
 		}

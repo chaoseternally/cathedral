@@ -445,19 +445,34 @@ func withoutCoreTools(tools []map[string]any) []map[string]any {
 
 func builtInOpenAIToolsFor(ctx context.Context) []map[string]any {
 	tools := builtInOpenAITools()
-	if subagentRuntimeOf(ctx) == nil {
+	isSubagent := subagentRuntimeOf(ctx) != nil
+	cronRuntime := cronRuntimeOf(ctx)
+	readOnlyCron := cronRuntime != nil && cronRuntime.permissionMode != "workspace_auto"
+	if !isSubagent && !readOnlyCron {
 		return tools
 	}
 	filtered := make([]map[string]any, 0, len(tools))
 	for _, tool := range tools {
 		fn, _ := tool["function"].(map[string]any)
 		name, _ := fn["name"].(string)
-		if strings.HasPrefix(name, "subagent_") {
+		if isSubagent && strings.HasPrefix(name, "subagent_") {
+			continue
+		}
+		// A read-only cron is never even offered a mutating tool; the
+		// policy check in enforcePolicy stays as the backstop.
+		if readOnlyCron && !isReadOnlyTool(name) {
 			continue
 		}
 		filtered = append(filtered, tool)
 	}
 	return filtered
+}
+
+// isReadOnlyTool reports whether a built-in tool only reads (its effect is
+// fs_read), i.e. it may be offered to a read-only cron run.
+func isReadOnlyTool(name string) bool {
+	effect, _ := toolEffectAndDetail(name, map[string]string{})
+	return effect == "fs_read"
 }
 
 func parseToolArgs(raw string) (map[string]string, error) {

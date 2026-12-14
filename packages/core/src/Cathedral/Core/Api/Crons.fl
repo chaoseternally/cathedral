@@ -1,6 +1,24 @@
-/// /api/crons: validation and CRUD. The scheduler and background run stay in
-/// the transport; this module decides defaults and the response shape.
-module Cathedral.Core.Api.Crons exposing (handle, handle_by_id)
+/// /api/crons: validation, CRUD and run control. The scheduler and the
+/// agent execution stay in Go (`Ffi.schedule_cron`, `Ffi.trigger_cron_run`);
+/// this module decides defaults, the PATCH merge and the response shapes.
+///
+/// Wire shapes (the UI matches these 1:1):
+/// - `CronJob`: every `CronData` field plus `next_run_at` (next fire time,
+///   `""` when disabled), `last_run_status` (latest run's status or `""`)
+///   and `running_run_id` (the active run's id or `""`).
+/// - `CronRun`: `Ffi.CronRunData` — executor snapshot, `prompt`,
+///   `thinking_text`, `content`, parsed `tool_calls` / `parts` (the message
+///   shapes the turn-parts renderer consumes), `error_text`, token counts,
+///   `duration_ms`, `started_at` / `finished_at`.
+/// - WS `cron_run_updated`: `{ type, run }` with the same `CronRun` shape.
+module Cathedral.Core.Api.Crons exposing (
+  handle,
+  handle_by_id,
+  handle_run,
+  handle_runs,
+  handle_run_by_id,
+  handle_cancel_run,
+)
 
 import Crypto
 import Host
@@ -11,7 +29,35 @@ import Cathedral.Core.Storage.Crons as CronStore
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Http as Http
 
-type alias CronsBody = { crons : List Ffi.CronData }
+type alias CronJob = {
+  id : String
+  name : String
+  schedule : String
+  prompt : String
+  role_id : String
+  workspace : String
+  provider : String
+  model : String
+  thinking : String
+  permission_mode : String
+  enabled : Bool
+  last_run_at : String
+  created_at : String
+  next_run_at : String
+  last_run_status : String
+  running_run_id : String
+} deriving Schema
+
+type alias CronsBody = { crons : List CronJob }
+  deriving Schema
+
+type alias CronRunBody = { run : Ffi.CronRunData }
+  deriving Schema
+
+type alias CronRunsBody = { runs : List Ffi.CronRunData }
+  deriving Schema
+
+type alias CancelledBody = { cancelled : String }
   deriving Schema
 
 type alias CronRequest = {
@@ -20,6 +66,12 @@ type alias CronRequest = {
   schedule : Option String
   prompt : Option String
   role_id : Option String
+  workspace : Option String
+  provider : Option String
+  model : Option String
+  thinking : Option String
+  permission_mode : Option String
+  enabled : Option Bool
   last_run_at : Option String
 } deriving Schema
 
@@ -32,8 +84,72 @@ let cron_request_json =
       schedule = optional_field "schedule" String.json
       prompt = optional_field "prompt" String.json
       role_id = optional_field "role_id" String.json
+      workspace = optional_field "workspace" String.json
+      provider = optional_field "provider" String.json
+      model = optional_field "model" String.json
+      thinking = optional_field "thinking" String.json
+      permission_mode = optional_field "permission_mode" String.json
+      enabled = optional_field "enabled" Codec.bool
       last_run_at = optional_field "last_run_at" String.json
     })
+
+/// Headless permission modes a cron may run under: `read_only` (reads
+/// allowed, every mutation denied) or `workspace_auto` (asks auto-allowed
+/// inside the cron workspace, explicit denies stay denied).
+permission_modes : List String
+let permission_modes = ["read_only", "workspace_auto"]
+
+normalize_permission_mode : String -> String
+let normalize_permission_mode raw =
+  let mode = String.trim raw
+  if mode == "" then "read_only" else mode
+
+valid_permission_mode : String -> Bool
+let valid_permission_mode = List.contains _ permission_modes
+
+/// The public job shape: the stored row plus its computed run pointers.
+/// The newest runs decide `last_run_status` / `running_run_id`; a scan of
+/// the recent window finds a still-running older run behind a finished one.
+cron_job : Ffi.CronData ->{Db.Db} CronJob
+let cron_job cron =
+  let runs = CronStore.list_cron_run_statuses cron.id 50 |> Result.with_default []
+  let latest_status =
+    match List.head runs with
+    | Some run -> run.status
+    | None -> ""
+  let running_id =
+    match List.find (_.status == "running") runs with
+    | Some run -> run.id
+    | None -> ""
+  let next_run =
+    if cron.enabled then Ffi.cron_next_run cron.schedule |> Option.with_default "" else ""
+  {
+    id = cron.id
+    name = cron.name
+    schedule = cron.schedule
+    prompt = cron.prompt
+    role_id = cron.role_id
+    workspace = cron.workspace
+    provider = cron.provider
+    model = cron.model
+    thinking = cron.thinking
+    permission_mode = CronStore.normalize_permission_mode cron.permission_mode
+    enabled = cron.enabled
+    last_run_at = cron.last_run_at
+    created_at = cron.created_at
+    next_run_at = next_run
+    last_run_status = latest_status
+    running_run_id = running_id
+  }
+
+job_response : Int -> Ffi.CronData ->{Db.Db} Option Contract.HttpResponse
+let job_response status cron = Http.json_response status CronJob.schema (cron_job cron)
+
+text_or : String -> Option String -> String
+let text_or = Option.with_default
+
+trimmed_or : String -> Option String -> String
+let trimmed_or fallback value = String.trim (Option.with_default fallback value)
 
 handle :
   Ffi.Daemon ->
@@ -44,7 +160,8 @@ let handle daemon request =
   | "GET" ->
     match CronStore.list_crons () with
     | Err message -> Http.error_response 500 message
-    | Ok crons -> Http.json_response 200 CronsBody.schema ({ crons = crons })
+    | Ok crons ->
+      Http.json_response 200 CronsBody.schema ({ crons = List.map_effect cron_job crons })
   | "POST" -> create daemon request
   | _ -> Http.method_not_allowed
 
@@ -58,8 +175,11 @@ let create daemon request =
   | Some body ->
     let name = String.trim (Option.with_default "" body.name)
     let schedule = String.trim (Option.with_default "" body.schedule)
+    let permission_mode = normalize_permission_mode (Option.with_default "" body.permission_mode)
     if name == "" || schedule == "" then
       Http.error_response 400 "name and schedule are required"
+    else if not (valid_permission_mode permission_mode) then
+      Http.error_response 400 "invalid permission_mode: \{permission_mode}"
     else
       match Ffi.cron_valid schedule with
       | Err message -> Http.error_response 400 "invalid cron schedule: \{message}"
@@ -72,7 +192,12 @@ let create daemon request =
             schedule = schedule
             prompt = Option.with_default "" body.prompt
             role_id = Option.with_default "" body.role_id
-            enabled = true
+            workspace = trimmed_or "" body.workspace
+            provider = trimmed_or "" body.provider
+            model = trimmed_or "" body.model
+            thinking = trimmed_or "" body.thinking
+            permission_mode = permission_mode
+            enabled = Option.with_default true body.enabled
             last_run_at = Option.with_default "" body.last_run_at
             created_at = Ffi.now_rfc3339 ()
           })
@@ -80,14 +205,157 @@ let create daemon request =
         | Err message -> Http.error_response 500 message
         | Ok _ ->
           let _ = Ffi.schedule_cron daemon record
-          Http.json_response 201 Ffi.CronData.schema record
+          job_response 201 record
 
-handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+handle_by_id :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Crypto.Crypto, Host.Clock}
+  Option Contract.HttpResponse
 let handle_by_id daemon request id =
   match request.method with
+  | "GET" ->
+    match CronStore.get_cron id with
+    | Err message -> Http.error_response 500 message
+    | Ok None -> Http.error_response 404 "cron not found"
+    | Ok (Some cron) -> job_response 200 cron
+  | "PATCH" -> patch daemon request id
   | "DELETE" ->
     let _ = Ffi.unschedule_cron daemon id
     match CronStore.delete_cron id with
     | Err message -> Http.error_response 500 message
     | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = id })
+  | _ -> Http.method_not_allowed
+
+/// Partial update: every provided field replaces the stored one, omitted
+/// fields keep their values. `id` / `created_at` / `last_run_at` are not
+/// patchable through the body (`last_run_at` is owned by the runner).
+patch :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Crypto.Crypto, Host.Clock}
+  Option Contract.HttpResponse
+let patch daemon request id =
+  match CronStore.get_cron id with
+  | Err message -> Http.error_response 500 message
+  | Ok None -> Http.error_response 404 "cron not found"
+  | Ok (Some current) ->
+    match Http.decode_codec cron_request_json request.body with
+    | None -> Http.error_response 400 "invalid json"
+    | Some body -> patch_with daemon current body
+
+patch_with :
+  Ffi.Daemon ->
+  Ffi.CronData ->
+  CronRequest ->{Db.Db, Crypto.Crypto, Host.Clock}
+  Option Contract.HttpResponse
+let patch_with daemon current body =
+  let name = trimmed_or current.name body.name
+  let schedule = trimmed_or current.schedule body.schedule
+  let permission_mode =
+    normalize_permission_mode (text_or current.permission_mode body.permission_mode)
+  if String.trim name == "" then
+    Http.error_response 400 "name must not be empty"
+  else if not (valid_permission_mode permission_mode) then
+    Http.error_response 400 "invalid permission_mode: \{permission_mode}"
+  else
+    match Ffi.cron_valid schedule with
+    | Err message -> Http.error_response 400 "invalid cron schedule: \{message}"
+    | Ok _ ->
+      let record = {
+        id = current.id
+        name = name
+        schedule = schedule
+        prompt = text_or current.prompt body.prompt
+        role_id = text_or current.role_id body.role_id
+        workspace = trimmed_or current.workspace body.workspace
+        provider = trimmed_or current.provider body.provider
+        model = trimmed_or current.model body.model
+        thinking = trimmed_or current.thinking body.thinking
+        permission_mode = permission_mode
+        enabled = Option.with_default current.enabled body.enabled
+        last_run_at = current.last_run_at
+        created_at = current.created_at
+      }
+      match CronStore.upsert_cron record with
+      | Err message -> Http.error_response 500 message
+      | Ok _ ->
+        let _ = Ffi.schedule_cron daemon record
+        job_response 200 record
+
+/// `POST /api/crons/:id/run`: starts a manual run now and answers with the
+/// just-persisted (still running) run row.
+handle_run :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Crypto.Crypto, Host.Clock}
+  Option Contract.HttpResponse
+let handle_run daemon request id =
+  match request.method with
+  | "POST" ->
+    match CronStore.get_cron id with
+    | Err message -> Http.error_response 500 message
+    | Ok None -> Http.error_response 404 "cron not found"
+    | Ok (Some cron) ->
+      match Ffi.trigger_cron_run daemon cron "manual" with
+      | Err message -> Http.error_response 500 message
+      | Ok run_id ->
+        match CronStore.get_cron_run id run_id with
+        | Err message -> Http.error_response 500 message
+        | Ok None -> Http.error_response 500 "cron run was not recorded"
+        | Ok (Some run) -> Http.json_response 201 CronRunBody.schema ({ run = run })
+  | _ -> Http.method_not_allowed
+
+/// `GET /api/crons/:id/runs`: the cron's runs, newest first (windowed).
+handle_runs :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Crypto.Crypto, Host.Clock}
+  Option Contract.HttpResponse
+let handle_runs _daemon request id =
+  match request.method with
+  | "GET" ->
+    match CronStore.get_cron id with
+    | Err message -> Http.error_response 500 message
+    | Ok None -> Http.error_response 404 "cron not found"
+    | Ok (Some _) ->
+      match CronStore.list_cron_runs id 50 with
+      | Err message -> Http.error_response 500 message
+      | Ok runs -> Http.json_response 200 CronRunsBody.schema ({ runs = runs })
+  | _ -> Http.method_not_allowed
+
+/// `GET /api/crons/:id/runs/:runId`.
+handle_run_by_id :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->
+  String ->{Db.Db, Crypto.Crypto, Host.Clock}
+  Option Contract.HttpResponse
+let handle_run_by_id _daemon request id run_id =
+  match request.method with
+  | "GET" ->
+    match CronStore.get_cron_run id run_id with
+    | Err message -> Http.error_response 500 message
+    | Ok None -> Http.error_response 404 "cron run not found"
+    | Ok (Some run) -> Http.json_response 200 CronRunBody.schema ({ run = run })
+  | _ -> Http.method_not_allowed
+
+/// `POST /api/crons/:id/runs/:runId/cancel`: cancels the run when it is
+/// still active; the terminal row (and its WS update) follows from the
+/// runner itself. Answering with the run id is idempotent for finished runs.
+handle_cancel_run :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->
+  String ->{Db.Db, Crypto.Crypto, Host.Clock}
+  Option Contract.HttpResponse
+let handle_cancel_run daemon request id run_id =
+  match request.method with
+  | "POST" ->
+    match CronStore.get_cron_run id run_id with
+    | Err message -> Http.error_response 500 message
+    | Ok None -> Http.error_response 404 "cron run not found"
+    | Ok (Some _) ->
+      let _ = Ffi.cancel_cron_run daemon run_id
+      Http.json_response 200 CancelledBody.schema ({ cancelled = run_id })
   | _ -> Http.method_not_allowed

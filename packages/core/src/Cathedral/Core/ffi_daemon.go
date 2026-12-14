@@ -112,6 +112,11 @@ type cathedralDaemon struct {
 	cronSched        *cron.Cron
 	cronMu           sync.Mutex
 	cronEntries      map[string]cron.EntryID
+	// Active cron runs by run id (see ffi_cron.go). The run id doubles as
+	// the ephemeral "session" of a headless run, so workspace resolution
+	// for its tool calls goes through this registry.
+	cronRunMu        sync.Mutex
+	activeCronRuns   map[string]*activeCronRun
 	approvalMu       sync.Mutex
 	approvals        map[string]*pendingApproval
 	elicitationMu    sync.Mutex
@@ -422,6 +427,33 @@ func (d *cathedralDaemon) enforcePolicy(ctx context.Context, sessionID, tool, ef
 			rule = "deny"
 		}
 	}
+	runtime := cronRuntimeOf(ctx)
+	if runtime == nil {
+		runtime = d.cronRuntimeForSession(sessionID)
+	}
+	if runtime != nil {
+		// Headless cron runs have no interactive approver: a decision must
+		// never park on the approval channel. Role policy overrides apply
+		// first (an explicit deny stays denied); then the cron's
+		// permission mode decides what remains:
+		// - read_only: fs_read allowed, every other effect denied.
+		// - workspace_auto: any remaining ask becomes allow (tools already
+		//   resolve inside the cron workspace).
+		if level, ok := runtime.overrides[effect]; ok {
+			rule = level
+		}
+		if runtime.permissionMode == "workspace_auto" {
+			if rule == "ask" {
+				rule = "allow"
+			}
+		} else if effect == "fs_read" {
+			if rule != "deny" {
+				rule = "allow"
+			}
+		} else {
+			rule = "deny"
+		}
+	}
 	if rule == "allow" {
 		return nil
 	}
@@ -521,6 +553,12 @@ func toolArgsJSON(args map[string]string) string {
 }
 
 func (d *cathedralDaemon) workspaceForSession(sessionID string) string {
+	// A cron run's id is its ephemeral session: its tools (including the
+	// MCP-routed ones, whose call context carries no cron runtime) resolve
+	// against the cron's workspace while the run is registered.
+	if ws := d.cronWorkspace(sessionID); ws != "" {
+		return ws
+	}
 	if d.store != nil && strings.TrimSpace(sessionID) != "" {
 		if sess, err := d.store.getSession(sessionID); err == nil && sess != nil {
 			if ws := strings.TrimSpace(sess.Workspace); ws != "" {
@@ -1705,7 +1743,7 @@ func (d *cathedralDaemon) scheduleCron(c cronRecord) {
 		return
 	}
 	entryID, err := d.cronSched.AddFunc(c.Schedule, func() {
-		d.spawnBackgroundJob("cron", c.Name, c.Prompt, c.RoleID)
+		_, _ = d.startScheduledCronRun(c)
 	})
 	if err == nil {
 		d.cronEntries[c.ID] = entryID
@@ -2238,6 +2276,7 @@ func (d *cathedralDaemon) spawnBackgroundJob(kind, title, prompt, roleID string)
 func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVal flickrt.Value) flickrt.Value {
 	store := takeStore(storeVal)
 	_ = store.failRunningSubagents("daemon restarted")
+	_ = store.failRunningCronRuns("daemon restarted")
 	_ = store.recoverInterruptedTurns()
 
 	workspace := flickrt.AsString(workspaceVal)
@@ -2250,6 +2289,7 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 		hub:             newWSHub(),
 		cronSched:       cron.New(),
 		cronEntries:     map[string]cron.EntryID{},
+		activeCronRuns:  map[string]*activeCronRun{},
 		approvals:       map[string]*pendingApproval{},
 		elicitations:    map[string]*pendingElicitation{},
 		activeTurns:     map[string]*activeTurn{},

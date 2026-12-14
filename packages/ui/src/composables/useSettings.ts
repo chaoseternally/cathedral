@@ -9,7 +9,6 @@ import type {
   AcpAuthInfo,
   AcpLaunchData,
   CompactionConfig,
-  CronJob,
   HookExecutionLog,
   HookRule,
   McpServer,
@@ -100,7 +99,6 @@ export function useSettings(deps: SettingsDeps) {
   const roles = shallowRef<Role[]>([]);
   const skills = shallowRef<SkillMeta[]>([]);
   const mcpServers = shallowRef<McpServer[]>([]);
-  const crons = shallowRef<CronJob[]>([]);
   const hooks = shallowRef<HookRule[]>([]);
   const hookLogs = shallowRef<HookExecutionLog[]>([]);
 
@@ -121,9 +119,6 @@ export function useSettings(deps: SettingsDeps) {
   const opencodeKey = ref('');
   const codexToken = ref('');
   const providerStatusMsg = ref('');
-  const newCronName = ref('');
-  const newCronSched = ref('0 3 * * *');
-  const newCronPrompt = ref('');
   const newHookName = ref('');
   const newHookEvent = ref('tool_call');
   const newHookMatch = ref('write, edit');
@@ -167,7 +162,6 @@ export function useSettings(deps: SettingsDeps) {
   let skillsLoaded = false;
   let compactionLoaded = false;
   let policyLoaded = false;
-  let cronsLoaded = false;
   let hooksLoaded = false;
   let roleDefaultsApplied = false;
 
@@ -249,16 +243,6 @@ export function useSettings(deps: SettingsDeps) {
       compactionLoaded = true;
     } catch (err) {
       deps.showNotice('Не удалось загрузить настройки контекста: ' + errorMessage(err));
-    }
-  }
-
-  async function loadCrons(force = false) {
-    if (cronsLoaded && !force) return;
-    try {
-      crons.value = (await api.listCrons()).crons;
-      cronsLoaded = true;
-    } catch (err) {
-      deps.showNotice('Не удалось загрузить кроны: ' + errorMessage(err));
     }
   }
 
@@ -692,23 +676,6 @@ export function useSettings(deps: SettingsDeps) {
     roles.value = roles.value.filter((role) => role.id !== id);
   }
 
-  async function addCron() {
-    if (!newCronName.value.trim() || !newCronSched.value.trim() || !newCronPrompt.value.trim()) return;
-    const cron = await api.createCron({
-      name: newCronName.value.trim(),
-      schedule: newCronSched.value.trim(),
-      prompt: newCronPrompt.value.trim(),
-    });
-    crons.value = [cron, ...crons.value];
-    newCronName.value = '';
-    newCronPrompt.value = '';
-  }
-
-  async function removeCron(id: string) {
-    await api.deleteCron(id);
-    crons.value = crons.value.filter((cron) => cron.id !== id);
-  }
-
   async function refreshExport() {
     try {
       syncBundle.value = (await api.exportConfig(includeSecrets.value)).bundle;
@@ -747,7 +714,6 @@ export function useSettings(deps: SettingsDeps) {
     roles,
     skills,
     mcpServers,
-    crons,
     hooks,
     hookLogs,
     newHookName,
@@ -776,9 +742,6 @@ export function useSettings(deps: SettingsDeps) {
     opencodeKey,
     codexToken,
     providerStatusMsg,
-    newCronName,
-    newCronSched,
-    newCronPrompt,
     compactionConfig,
     compactLimit,
     compactPercent,
@@ -802,7 +765,6 @@ export function useSettings(deps: SettingsDeps) {
     loadCompaction,
     loadPolicyProfile,
     savePolicyProfile,
-    loadCrons,
     loadHooks,
     refreshHookLogs,
     addHook,
@@ -829,8 +791,6 @@ export function useSettings(deps: SettingsDeps) {
     saveDefaultModel,
     addRole,
     removeRole,
-    addCron,
-    removeCron,
     refreshExport,
     applyImport,
     copySyncBundle,
