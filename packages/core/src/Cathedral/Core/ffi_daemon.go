@@ -171,6 +171,13 @@ type cathedralDaemon struct {
 	compacting       map[string]bool
 	plugins          *pluginPool
 	watcher          *workspaceWatcher
+	// Plugin background jobs and pending ui/ask requests, keyed by job/ask
+	// id (see ffi_plugin_jobs.go). Maps are lazily created so test daemons
+	// built by hand behave the same as ffiCreateDaemon ones.
+	pluginJobsMu sync.Mutex
+	pluginJobs   map[string]*pluginJobRecord
+	pluginAsksMu sync.Mutex
+	pluginAsks   map[string]*pendingPluginAsk
 }
 
 func (d *cathedralDaemon) cancelActiveTurn(sessionID string, steer bool) (*activeTurn, bool) {
@@ -2306,6 +2313,8 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 		staticDir:       flickrt.AsString(staticVal),
 		workspaceDir:    absWorkspace,
 		fakeLLM:         flickrt.AsBool(fakeVal),
+		pluginJobs:      map[string]*pluginJobRecord{},
+		pluginAsks:      map[string]*pendingPluginAsk{},
 	}
 	d.plugins = newPluginPool(d)
 	d.watcher = newWorkspaceWatcher(d)

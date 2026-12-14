@@ -691,6 +691,45 @@ export interface BackgroundJob {
   updated_at: string;
 }
 
+/** One host-tracked plugin background job (`jobs/*` callbacks). */
+export interface PluginJob {
+  id: string;
+  job_id: string;
+  plugin_id: string;
+  project_id: string;
+  title: string;
+  detail?: string;
+  error?: string;
+  status: 'running' | 'queued' | 'done' | 'failed' | 'cancelled' | string;
+  progress: number;
+  created_at: string;
+  updated_at: string;
+  started_at: string;
+  finished_at?: string;
+  duration_ms: number;
+}
+
+export type PluginAskKind = 'confirm' | 'text' | 'select';
+
+/** One pending `ui/ask` request from a plugin, shown as a modal. */
+export interface PluginAskRequest {
+  ask_id: string;
+  plugin_id: string;
+  project_id?: string;
+  title: string;
+  message?: string;
+  kind: PluginAskKind;
+  options: string[];
+  default_value?: string;
+  timeout_ms?: number;
+}
+
+export interface PluginAskAnswer {
+  answered: boolean;
+  cancelled: boolean;
+  value: string;
+}
+
 /**
  * One item of the persistent server-side queue (`session_queue`). References
  * arrive with the Flick schema spelling (`ref_kind`); `kind` is accepted for
@@ -749,6 +788,9 @@ export interface WsEvent {
     | 'acp_context'
     | 'queue_updated'
     | 'cron_run_updated'
+    | 'plugin_job_updated'
+    | 'plugin_ask_requested'
+    | 'plugin_ask_resolved'
     | 'workspace_changed'
     | `plugin:${string}`;
   session_id?: string;
@@ -814,6 +856,17 @@ export interface WsEvent {
   cost_currency?: string;
   provider?: string;
   project_id?: string;
+  /** plugin_job_updated: the full host-tracked job snapshot. */
+  plugin_job?: PluginJob;
+  job_id?: string;
+  /** plugin_ask_requested: the pending ask awaiting the user's answer. */
+  ask_id?: string;
+  title?: string;
+  /** plugin_ask_requested / plugin_ask_resolved discriminator fields. */
+  kind?: string;
+  options?: string[];
+  default_value?: string;
+  timeout_ms?: number;
   /** cron_run_updated: the full run snapshot (tool_calls/parts are [] when empty). */
   run?: CronRun;
   git_changed?: boolean;

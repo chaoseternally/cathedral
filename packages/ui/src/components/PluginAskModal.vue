@@ -1,0 +1,144 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue';
+import { useWorkspace } from '../context';
+import { pluginAskConfirmValue } from '../pluginJobs';
+import { CatButton, CatInput, CatModal } from '../ui';
+
+const workspace = useWorkspace();
+const { pendingPluginAsk, resolvePluginAsk } = workspace;
+
+const entered = ref('');
+const selected = ref('');
+const submitting = ref(false);
+
+const ask = computed(() => pendingPluginAsk.value);
+const title = computed(() => ask.value?.title || 'Запрос плагина');
+const subtitle = computed(() => (ask.value?.plugin_id ? `Плагин ${ask.value.plugin_id}` : ''));
+
+watch(
+  () => ask.value?.ask_id,
+  () => {
+    submitting.value = false;
+    entered.value = ask.value?.default_value || '';
+    selected.value = ask.value?.default_value || ask.value?.options[0] || '';
+  },
+  { immediate: true },
+);
+
+async function answer(cancelled: boolean, value: string) {
+  if (submitting.value) return;
+  submitting.value = true;
+  try {
+    await resolvePluginAsk({ cancelled, value });
+  } finally {
+    submitting.value = false;
+  }
+}
+
+function onConfirm() {
+  if (!ask.value) return;
+  void answer(false, pluginAskConfirmValue(ask.value));
+}
+
+function onSubmitText() {
+  void answer(false, entered.value);
+}
+
+function onSubmitSelect() {
+  void answer(false, selected.value);
+}
+
+function onCancel() {
+  void answer(true, '');
+}
+</script>
+
+<template>
+  <CatModal
+    :open="!!ask"
+    :title="title"
+    :subtitle="subtitle"
+    size="sm"
+    @close="onCancel"
+  >
+    <div v-if="ask">
+      <p v-if="ask.message" class="plugin-ask-message">{{ ask.message }}</p>
+
+      <CatInput
+        v-if="ask.kind === 'text'"
+        v-model="entered"
+        aria-label="Ответ плагину"
+        placeholder="Введите ответ"
+        @keydown.enter.prevent="onSubmitText"
+      />
+
+      <div v-else-if="ask.kind === 'select'" class="plugin-ask-options" role="radiogroup" aria-label="Варианты ответа">
+        <label v-for="option in ask.options" :key="option" class="plugin-ask-option">
+          <input v-model="selected" type="radio" name="plugin-ask-option" :value="option" />
+          <span>{{ option }}</span>
+        </label>
+      </div>
+
+      <p v-else class="plugin-ask-message">Плагин спрашивает подтверждение.</p>
+    </div>
+
+    <template #footer>
+      <CatButton variant="ghost" size="sm" :disabled="submitting" @click="onCancel">Отмена</CatButton>
+      <CatButton
+        v-if="ask?.kind === 'text'"
+        variant="primary"
+        size="sm"
+        :disabled="submitting"
+        @click="onSubmitText"
+      >
+        Ответить
+      </CatButton>
+      <CatButton
+        v-else-if="ask?.kind === 'select'"
+        variant="primary"
+        size="sm"
+        :disabled="submitting || !selected"
+        @click="onSubmitSelect"
+      >
+        Выбрать
+      </CatButton>
+      <CatButton v-else variant="primary" size="sm" :disabled="submitting" @click="onConfirm">
+        Подтвердить
+      </CatButton>
+    </template>
+  </CatModal>
+</template>
+
+<style scoped>
+.plugin-ask-message {
+  margin: 0;
+  color: var(--ds-text);
+  font-size: var(--ds-text-md);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.plugin-ask-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plugin-ask-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--ds-border);
+  border-radius: var(--ds-radius-md);
+  background: var(--ds-bg);
+  color: var(--ds-text);
+  font-size: var(--ds-text-base);
+  cursor: pointer;
+}
+
+.plugin-ask-option:hover {
+  border-color: var(--ds-border-strong);
+}
+</style>

@@ -30,7 +30,9 @@ import type {
   ContextRefPayload,
   ModelInfo,
   PendingApproval,
+  PluginAskAnswer,
   PluginInfo,
+  PluginJob,
   PluginPortConflict,
   PolicyProfile,
   Project,
@@ -619,6 +621,18 @@ export const api = {
       `/api/plugins/cathedral-subagents/api/subagents/${encodeURIComponent(id)}/cancel`,
       { method: 'POST' },
     ),
+
+  listPluginJobs: () => jsonFetch<{ jobs: PluginJob[] }>('/api/plugin-jobs'),
+  cancelPluginJob: (id: string) =>
+    jsonFetch<{ ok: boolean; job: PluginJob }>(
+      `/api/plugin-jobs/${encodeURIComponent(id)}/cancel`,
+      { method: 'POST' },
+    ),
+  resolvePluginAsk: (askId: string, body: { cancelled?: boolean; value?: string }) =>
+    jsonFetch<PluginAskAnswer>(`/api/plugin-asks/${encodeURIComponent(askId)}`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   exportConfig: (includeSecrets: boolean) =>
     jsonFetch<{ bundle: string; roles_count: number }>(`/api/config/export?include_secrets=${includeSecrets ? '1' : '0'}`),

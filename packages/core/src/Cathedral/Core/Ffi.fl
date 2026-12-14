@@ -891,6 +891,22 @@ foreign effect plugin_core_status from "./ffi_plugin_rpc.go" "ffiPluginCoreStatu
 stop_plugin_process : Daemon -> String ->{} Unit
 foreign effect stop_plugin_process from "./ffi_plugin_rpc.go" "ffiStopPluginProcess"
 
+/// Plugin background jobs (`jobs/*` host callbacks in `ffi_plugin_jobs.go`):
+/// the in-memory job list as JSON text, and one job cancellation by id.
+/// These used declarations are what make `flick build` bundle
+/// `ffi_plugin_jobs.go`, which also owns the `ui/ask` pending-ask registry.
+list_plugin_jobs : Daemon ->{} String
+foreign effect list_plugin_jobs from "./ffi_plugin_jobs.go" "ffiListPluginJobs"
+
+cancel_plugin_job : Daemon -> String ->{} Result String String
+foreign effect cancel_plugin_job from "./ffi_plugin_jobs.go" "ffiCancelPluginJob"
+
+/// Answers one pending `ui/ask` request: the body is the raw JSON
+/// `{cancelled?, value?}` and the result is the resolved
+/// `{answered, cancelled, value}` JSON the waiting plugin call receives.
+resolve_plugin_ask : Daemon -> String -> String ->{} Result String String
+foreign effect resolve_plugin_ask from "./ffi_plugin_jobs.go" "ffiResolvePluginAsk"
+
 type alias ModelCatalogJson = { models_json : String; errors_json : String; cached : Bool }
 
 /// The terminal origin guard, pure: loopback host only (`localhost` or a

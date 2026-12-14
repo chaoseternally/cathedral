@@ -18,6 +18,7 @@ import SplitPane from './SplitPane.vue';
 import ChatPane from './panes/ChatPane.vue';
 import ChatComposer from './panes/ChatComposer.vue';
 import ChatMessage from './panes/ChatMessage.vue';
+import PluginAskModal from './components/PluginAskModal.vue';
 import { DiffReview } from './lazy';
 
 const workspace = createWorkspace();
@@ -58,4 +59,5 @@ onBeforeUnmount(() => {
 
 <template>
   <component :is="shellComponent" />
+  <PluginAskModal />
 </template>

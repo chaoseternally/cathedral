@@ -632,6 +632,15 @@ func (p *pluginProcess) handleCallback(method string, params json.RawMessage) (a
 		return map[string]any{"ok": true}, nil
 	case "llm/complete":
 		return p.handleLLMComplete(params)
+	case "jobs/start", "jobs/update", "jobs/finish", "jobs/list", "jobs/cancel":
+		// Background jobs need no extra capability beyond an enabled plugin:
+		// every record is scoped to cfg.PluginID inside the handler.
+		return p.handlePluginJobs(method, params)
+	case "ui/ask":
+		if !hasCapability(p.cfg.Capabilities, pluginAskCapability) {
+			return nil, &pluginRPCError{Code: -32001, Message: "ui_ask capability required"}
+		}
+		return p.handlePluginAsk(params)
 	case "crons/list", "crons/create", "crons/delete", "crons/trigger":
 		return p.handleCronsCallback(method, params)
 	case "service/call":
@@ -728,6 +737,9 @@ func (p *pluginProcess) waitLoop(cmd *exec.Cmd, done chan struct{}) {
 	p.mu.Unlock()
 	p.clearCache()
 	p.failPending(errors.New(errText))
+	if p.daemon != nil {
+		p.daemon.cancelPluginArtifacts(p.cfg.PluginID)
+	}
 }
 
 func killPluginGroup(cmd *exec.Cmd) {
@@ -780,6 +792,9 @@ func (p *pluginProcess) stop(reason string, eager bool) {
 	}
 	p.failPending(errors.New("plugin process stopped: " + reason))
 	p.clearCache()
+	if p.daemon != nil {
+		p.daemon.cancelPluginArtifacts(p.cfg.PluginID)
+	}
 }
 
 // ============================================================================

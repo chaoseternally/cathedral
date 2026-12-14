@@ -18,10 +18,13 @@ import type {
   ContextInfo,
   CronRun,
   MessageNode,
+  PluginAskRequest,
+  PluginJob,
   StreamState,
   SubagentTask,
   WsEvent,
 } from '../types';
+import { pluginAskFromEvent } from '../pluginJobs';
 import { appendTextPart, upsertToolPart } from '../turnParts';
 import { emptyStream } from './useSessions';
 
@@ -83,6 +86,12 @@ export interface LiveFeedDeps {
   onQueueUpdated?(event: WsEvent): void;
   /** A cron run snapshot arrived (running updates and the settled run). */
   onCronRunUpdated?(run: CronRun): void;
+  /** A plugin background job snapshot arrived (`jobs/*` lifecycle). */
+  onPluginJobUpdated?(job: PluginJob): void;
+  /** A plugin is blocked in `ui/ask` waiting for the user. */
+  onPluginAskRequested?(ask: PluginAskRequest): void;
+  /** A pending `ui/ask` settled (answered, cancelled, timeout, plugin stop). */
+  onPluginAskResolved?(askId: string): void;
 }
 
 interface DeltaBuffer {
@@ -496,6 +505,14 @@ export function useLiveFeed(deps: LiveFeedDeps) {
       deps.onWorkspaceChanged?.(ev);
     } else if (ev.type === 'cron_run_updated' && ev.run) {
       deps.onCronRunUpdated?.(ev.run);
+    } else if (ev.type === 'plugin_job_updated' && ev.plugin_job) {
+      deps.onPluginJobUpdated?.(ev.plugin_job);
+    } else if (ev.type === 'plugin_ask_requested') {
+      const ask = pluginAskFromEvent(ev);
+      if (ask) deps.onPluginAskRequested?.(ask);
+    } else if (ev.type === 'plugin_ask_resolved') {
+      const askId = ev.ask_id || ev.id;
+      if (askId) deps.onPluginAskResolved?.(askId);
     } else if (ev.type === 'queue_updated' && ev.session_id) {
       deps.onQueueUpdated?.(ev);
     } else if (ev.type === 'message_created' && ev.session_id && ev.message) {

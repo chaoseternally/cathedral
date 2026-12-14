@@ -12,10 +12,27 @@ import {
   subagentName,
   subagentPreview,
 } from '../subagents';
-import type { SubagentTask } from '../types';
+import {
+  isPluginJobActive,
+  pluginJobDurationLabel,
+  pluginJobProgress,
+  pluginJobProgressLabel,
+  sortPluginJobs,
+} from '../pluginJobs';
+import type { PluginJob, SubagentTask } from '../types';
 
 const workspace = useWorkspace();
-const { subagentTasks, sessions, refreshSubagentTasks, cancelSubagentTask, openChatTab, showNotice } = workspace;
+const {
+  subagentTasks,
+  pluginJobs,
+  sessions,
+  refreshSubagentTasks,
+  loadPluginJobs,
+  cancelSubagentTask,
+  cancelPluginJob,
+  openChatTab,
+  showNotice,
+} = workspace;
 
 const FINISHED_PAGE = 5;
 
@@ -32,6 +49,8 @@ const panelStyle = ref<Record<string, string>>({});
 
 const counts = computed(() => countSubagents(subagentTasks.value));
 const ordered = computed(() => sortSubagents(subagentTasks.value));
+const orderedPluginJobs = computed(() => sortPluginJobs(pluginJobs.value));
+const activePluginJobs = computed(() => orderedPluginJobs.value.filter((job) => isPluginJobActive(job.status)));
 const active = computed(() => ordered.value.filter((task) => isSubagentActive(task.status)));
 const finished = computed(() => ordered.value.filter((task) => !isSubagentActive(task.status)));
 const visibleFinished = computed(() =>
@@ -99,6 +118,23 @@ async function openParent(task: SubagentTask) {
   } catch {
     showNotice('Не удалось открыть родительский чат');
   }
+}
+
+const cancellingPluginJob = ref('');
+
+async function stopPluginJob(job: PluginJob) {
+  if (cancellingPluginJob.value) return;
+  cancellingPluginJob.value = job.id;
+  try {
+    await cancelPluginJob(job.id);
+  } finally {
+    cancellingPluginJob.value = '';
+  }
+}
+
+function refreshAllJobs() {
+  void refreshSubagentTasks();
+  void loadPluginJobs();
 }
 
 async function stopTask(task: SubagentTask) {
@@ -177,7 +213,7 @@ function openPanel() {
     placePanel();
     panelEl.value?.focus();
   });
-  void refreshSubagentTasks();
+  refreshAllJobs();
 }
 
 function close(restoreFocus = false) {
@@ -225,7 +261,7 @@ watch(
 );
 
 watch(
-  () => open.value && counts.value.active > 0,
+  () => open.value && (counts.value.active > 0 || activePluginJobs.value.length > 0),
   (needsTicks) => {
     stopTickTimer();
     if (!needsTicks) return;
@@ -247,7 +283,7 @@ function onOpenRequest() {
 }
 
 onMounted(() => {
-  void refreshSubagentTasks();
+  refreshAllJobs();
   document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('cathedral:open-subagents', onOpenRequest);
 });
@@ -299,14 +335,54 @@ onBeforeUnmount(() => {
             class="sa-icon-btn"
             title="Обновить"
             aria-label="Обновить список сабагентов"
-            @click="refreshSubagentTasks()"
+            @click="refreshAllJobs()"
           >
             <CatIcon name="refresh" :size="13" />
           </button>
         </header>
 
         <template v-if="!selected">
-          <div v-if="subagentTasks.length" class="sa-scroll">
+          <div v-if="subagentTasks.length || orderedPluginJobs.length" class="sa-scroll">
+            <section v-if="orderedPluginJobs.length" class="sa-section">
+              <div class="sa-section-head">
+                <span>Задачи плагинов</span>
+                <span class="mono">{{ activePluginJobs.length }} / {{ orderedPluginJobs.length }}</span>
+              </div>
+              <div v-for="job in orderedPluginJobs" :key="job.id" class="sa-row sa-plugin-job">
+                <span class="sa-row-icon"><CatIcon name="bot" :size="13" /></span>
+                <span class="sa-row-main">
+                  <span class="sa-row-line">
+                    <span class="sa-name">{{ job.title }}</span>
+                    <span class="sa-status" :class="`sa-status--${executionStatus(job.status).tone}`">
+                      <span v-if="!executionStatus(job.status).icon" class="sa-dot" :class="{ 'sa-dot--pulse': job.status === 'running' }" />
+                      {{ executionStatus(job.status).label }}
+                    </span>
+                    <span v-if="pluginJobDurationLabel(job, now)" class="sa-row-time mono">
+                      {{ pluginJobDurationLabel(job, now) }}
+                    </span>
+                  </span>
+                  <span class="sa-row-task">{{ job.detail || job.error || job.plugin_id }}</span>
+                  <span v-if="isPluginJobActive(job.status) || job.progress" class="sa-plugin-progress">
+                    <span class="sa-plugin-progress-bar" :style="{ width: `${pluginJobProgress(job)}%` }" />
+                  </span>
+                  <span class="sa-row-parent">
+                    {{ job.plugin_id }}<template v-if="isPluginJobActive(job.status)"> · {{ pluginJobProgressLabel(job) }}</template>
+                  </span>
+                </span>
+                <button
+                  v-if="isPluginJobActive(job.status)"
+                  type="button"
+                  class="sa-icon-btn sa-plugin-stop"
+                  :title="`Остановить задачу «${job.title}»`"
+                  :aria-label="`Остановить задачу ${job.title}`"
+                  :disabled="cancellingPluginJob === job.id"
+                  @click.stop="stopPluginJob(job)"
+                >
+                  <CatIcon name="stop" :size="12" />
+                </button>
+              </div>
+            </section>
+
             <section v-if="active.length" class="sa-section">
               <div class="sa-section-head">
                 <span>Активные</span>
@@ -764,6 +840,40 @@ onBeforeUnmount(() => {
   margin-top: 4px;
   color: var(--text-dim);
   flex: none;
+}
+
+.sa-plugin-job {
+  cursor: default;
+}
+
+.sa-plugin-job:hover {
+  background: transparent;
+}
+
+.sa-plugin-stop {
+  flex: none;
+  margin-top: 1px;
+}
+
+.sa-plugin-stop:hover:not(:disabled) {
+  color: var(--err);
+}
+
+.sa-plugin-progress {
+  display: block;
+  height: 4px;
+  margin-top: 3px;
+  border-radius: 99px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.sa-plugin-progress-bar {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 200ms ease;
 }
 
 .sa-more {
