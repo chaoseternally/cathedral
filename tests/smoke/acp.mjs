@@ -212,19 +212,15 @@ try {
   const po = prompts().find((p) => p.prompt.includes('original acp message'));
   expect(po && po.sessionId === p4.sessionId, 'original branch keeps its ACP session', { expected: p4.sessionId, got: po?.sessionId });
 
-  // Switching to opencode-acp and codex-acp starts a fresh process for each ACP provider
-  // and applies configOptions-based model selection.
+  // Switching to opencode-acp and codex-acp applies configOptions-based model
+  // selection on the next turn. The daemon does not warm a process just
+  // because the model changed: reading the forecast must answer without
+  // spawning an agent, and the first turn is what learns the window.
   await patch('/api/sessions/' + sessionId, { provider: 'opencode-acp', model: 'opencode-pro' });
-  let warmCtx = null;
-  for (let i = 0; i < 60; i++) {
-    const probed = await get('/api/sessions/' + sessionId + '/context');
-    if (probed.status === 200 && probed.body.model_limit_tokens === 1000000) {
-      warmCtx = probed.body;
-      break;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  expect(warmCtx && warmCtx.model_limit_tokens === 1000000, 'ACP window is learned before the first prompt', warmCtx);
+  const promptsBefore = prompts().length;
+  const coldCtx = await get('/api/sessions/' + sessionId + '/context');
+  expect(coldCtx.status === 200, 'context forecast answers after a provider switch', coldCtx);
+  expect(prompts().length === promptsBefore, 'model switch does not start a turn or warm a process', prompts());
   const ocTurn = await post('/api/sessions/' + sessionId + '/messages', { content: 'opencode acp message with-tools' });
   expect(ocTurn.status === 201 && ocTurn.body.assistant_message.content.includes('opencode ACP response'), 'opencode-acp turn', ocTurn);
   const ocMsg = ocTurn.body.assistant_message;
