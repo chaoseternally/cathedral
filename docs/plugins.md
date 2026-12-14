@@ -1,0 +1,192 @@
+# Building Plugins for Cathedral
+
+Cathedral plugins extend the UI (native ESM in the browser), the core daemon (`stdio-jsonrpc` 2.0 or `wasm` via `wazero`), or both.
+
+For a high-level overview of all extensibility layers (`AGENTS.md`, skills, prompt templates, roles, hooks, and plugins), see [extensibility.md](extensibility.md).
+
+---
+
+## 1. Discovery, Precedence, and Enablement
+
+External plugins are directories containing a `plugin.json` manifest, scanned in first-id-wins order:
+
+1. `~/.cathedral/plugins/<dir>/` (`global`)
+2. `<workspace>/.cathedral/plugins/<dir>/` (`project`)
+3. Built-in manifests (`builtin`)
+
+- **Global beats project** with the same `id`: a repository cannot shadow your global plugin.
+- **External plugins are disabled by default** until you turn them on in **Settings → Plugins**.
+- **Consent modal**: enabling an external plugin (or any plugin requesting sensitive capabilities) opens a consent dialog listing every declared capability with its risk level and any `requires` dependencies.
+- **Dependency graph**: if plugin `B` declares `requires: ["A"]`, `B` is effectively enabled only while `A` is enabled; disabling `A` cascades to `B`.
+
+---
+
+## 2. Manifest (`plugin.json`)
+
+```json
+{
+  "id": "my-bot",
+  "name": "My Bot",
+  "version": "0.1.0",
+  "description": "Persona bot with persistent memory",
+  "api_version": 1,
+  "capabilities": ["ui_slot", "llm", "sessions_read"],
+  "requires": ["cathedral-git"],
+  "contributes": {
+    "prompts_dir": "./prompts",
+    "settings": [
+      {
+        "key": "api_key",
+        "label": "External Key",
+        "type": "secret",
+        "required": false,
+        "description": "Stored encrypted in plugin KV"
+      },
+      {
+        "key": "mode",
+        "label": "Mode",
+        "type": "select",
+        "options": ["fast", "deep"],
+        "default": "fast"
+      }
+    ],
+    "ui": {
+      "entry": "./ui/entry.js",
+      "styles": ["./ui/style.css"]
+    },
+    "core": {
+      "transport": "stdio-jsonrpc",
+      "command": ["./bin/my-bot"],
+      "timeout_ms": 15000,
+      "ports": [
+        { "port": "context_builder", "mode": "wrap", "priority": 10 },
+        { "port": "tools", "mode": "wrap", "priority": 10 }
+      ]
+    }
+  }
+}
+```
+
+### Rules
+- `id`: `[a-z0-9_-]{1,80}`.
+- All asset paths (`prompts_dir`, `ui.entry`, `ui.styles`, `core.module`, relative `core.command`) must be relative, use `/`, and stay inside the plugin directory (symlinks escaping the plugin root are rejected).
+- `api_version`: `1`.
+
+### Known `capabilities`
+
+Unknown capabilities fail manifest validation and keep the plugin disabled.
+
+| Capability | Purpose |
+| --- | --- |
+| `ui_slot` | UI plugin contributions |
+| `fs_read` | `fs_read` tool effect; read-only workspace mount in `bwrap` / WASI (`/workspace`) |
+| `fs_write` | `fs_write` tool effect; read-write workspace mount in `bwrap` / WASI (`/workspace`) |
+| `shell` | `shell` tool effect |
+| `net` | `net` tool effect; disables `--unshare-net` in `bwrap` |
+| `mcp` | `mcp` tool effect |
+| `subagent` | `subagent` tool effect; `subagents/spawn`, `subagents/cancel`, `subagents/wait` callbacks |
+| `core_override` | Required for `mode: "override"` on core ports (`priority > 0` to beat built-ins at `0`) |
+| `llm` | `llm/complete` host callback |
+| `sessions_read` | `sessions/list`, `sessions/get`, `sessions/messages` host callbacks |
+| `sessions_write` | `sessions/create`, `sessions/send` host callbacks |
+| `cron` | `crons/list`, `crons/create`, `crons/delete`, `crons/trigger` host callbacks |
+| `ui_ask` | `ui/ask` interactive user prompt callback |
+
+---
+
+## 3. Declarative Settings (`contributes.settings`)
+
+Declare typed fields in `contributes.settings` to get an auto-generated form in **Settings → Plugins** without writing Vue code:
+
+- **Keys**: `[a-zA-Z0-9_.-]{1,64}`, unique per plugin.
+- **Types** (`type` or `setting_type`): `"string"`, `"secret"`, `"number"`, `"boolean"`, `"select"` (requires non-empty `options`).
+- **Storage**: persisted in per-plugin KV under `settings:<key>` via `GET/PUT /api/plugins/:id/settings` (and project-scoped `/api/projects/:project_id/plugins/:id/settings`).
+- **Secrets**: sealed via `SecretBox` at rest, masked on `GET` (`value: ""`, `has_value: true`), and preserved on `PUT` when an empty string is submitted.
+
+---
+
+## 4. UI Plugins (`contributes.ui`)
+
+Your `entry` ESM module exports `activate(api)` and optional `deactivate()`. Every `register*` method returns a `Disposer` automatically cleaned up on deactivation or project switch.
+
+External ESM plugins cannot `import` from `'vue'` directly (there is no runtime import map); use `api.vue` (`h`, `defineComponent`, `ref`, `shallowRef`, `computed`, `watch`, `onMounted`, `onUnmounted`, `markRaw`, `nextTick`).
+
+### `CathedralUiApi` Surface
+- **Identity & communication**: `pluginId`, `projectId`, `pluginsVersion`, `callBackend(path, init?)` (routes to `/api/plugins/<id>/*` or project-scoped), `onEvent(event, handler)` (subscribes to `plugin:<id>:<event>` WS frames).
+- **Registrations**:
+  - `registerActivityItem`, `registerSidebarPanel`, `registerTabType`, `registerTopbarWidget`, `registerSettingsSection`
+  - `registerToolRenderer`, `registerMessageRenderer`
+  - `registerComposerAction`, `registerSlashCommand`
+  - `registerKeybinding`, `registerSlotItem(slotId, item)`
+  - `overrideComponent(id, component, { priority? })` for `cathedral:shell`, `builtin:topbar`, `builtin:activity-bar`, `builtin:sidebar`, `builtin:split-pane`, `builtin:chat-pane`, `builtin:composer`, `builtin:message-item`, `builtin:diff-view`
+- **Action helpers**:
+  - `composer.getDraft(sessionId?)`, `composer.setDraft(text, sessionId?)`, `composer.send(text?, sessionId?)`
+  - `sessions.list()`, `sessions.activeId()`, `sessions.open(sessionId)`, `sessions.create({ title? })`
+  - `tabs.open(kind, { id?, title?, props? })`, `tabs.close(tabId)`
+  - `notify({ title, body?, tone? })`
+- **Store**: `workspace` (live `WorkspaceContext`).
+
+---
+
+## 5. Core Transports & Sandboxes
+
+### Option A: `stdio-jsonrpc`
+```json
+"core": {
+  "transport": "stdio-jsonrpc",
+  "command": ["./bin/plugin"],
+  "timeout_ms": 15000,
+  "ports": [...]
+}
+```
+- Speaks newline-delimited JSON-RPC 2.0 on stdin/stdout (4 MiB line limit).
+- Runs in a `bwrap` sandbox (disable with `CATHEDRAL_PLUGIN_BWRAP=0`): `--unshare-pid`, `--unshare-net` unless `net` capability, workspace mounted `--bind` (`fs_write`) or `--ro-bind` (`fs_read`), plugin root `--ro-bind`.
+- **Writable `data_dir`**: `~/.cathedral/plugin-data/<id>` (`0700`) is mounted writable and exported as `CATHEDRAL_PLUGIN_DATA_DIR` (alongside `CATHEDRAL_PLUGIN_ID`, `CATHEDRAL_PLUGIN_ROOT`, `CATHEDRAL_PROJECT_ID`, `CATHEDRAL_WORKSPACE`).
+
+### Option B: `wasm` (`wazero`)
+```json
+"core": {
+  "transport": "wasm",
+  "module": "./plugin.wasm",
+  "timeout_ms": 15000,
+  "ports": [...]
+}
+```
+- Runs in an in-process `wazero` interpreter with context-deadline cancellation (`timeout_ms`).
+- **WASI (`wasi_snapshot_preview1`)**:
+  - Writable `data_dir` is preopened at `data` (`CATHEDRAL_PLUGIN_DATA_DIR=/data`; use relative paths like `"probe.txt"` on the preopened fd).
+  - Workspace is preopened at `workspace` only when `fs_write` (rw) or `fs_read` (ro) is declared.
+- **Guest ABI**:
+  - Exports: `memory`, `cathedral_alloc(size: i32) -> ptr: i32`, `cathedral_call(method_ptr: i32, method_len: i32, params_ptr: i32, params_len: i32) -> packed_ptr_len: i64` (`(ptr << 32) | len` pointing to JSON `{"result": ...}` or `{"error": {"code": ..., "message": ...}}`).
+  - Host import: module `"cathedral"`, function `host_call(method_ptr, method_len, params_ptr, params_len) -> packed_ptr_len: i64` — routes to the exact same host callbacks as `stdio-jsonrpc`.
+
+---
+
+## 6. Core Ports
+
+| Port | Mode | Methods | Notes |
+| --- | --- | --- | --- |
+| `tools` | `wrap` / `override` | `tools/list`, `tools/call` | Effects gated by `capabilities`; `tool_name` overrides a single tool |
+| `policy` | `wrap` / `override` | `policy/decide` | Can only tighten verdicts; errors/timeouts fail closed (`deny`) |
+| `context_builder` | `wrap` / `override` | `context/build` | Returns `{system_prompt?, extra_blocks?}`; base prompt cannot be stripped |
+| `compactor` | `override` only | `compactor/compact` | `{messages, ...}` → `{summary, covered_until_id}` |
+| `agent_loop` | `override` only | `agent_loop/run` | Replaces the turn loop |
+| `lifecycle` | `wrap` only | `lifecycle/event` | Fail-open observational chain; events include `turn/before`, `turn/after`, `tool/before`, `tool/after`, `session/before_compact`, `session/created`, `session/deleted`, `project/switched`, `file/changed` |
+
+Core plugins also serve HTTP via `http/handle` (`{method, path, query_pairs, body}` → `{status, content_type, body}`), reached from the UI via `api.callBackend(...)`.
+
+---
+
+## 7. Host Callbacks (Plugin → Cathedral)
+
+Both `stdio-jsonrpc` and `wasm` plugins can call these host methods:
+
+- **Per-plugin KV**: `kv/get`, `kv/set`, `kv/delete`, `kv/list` (secret-looking keys encrypted at rest).
+- **WebSocket push**: `ws/emit` `{event, data}` → broadcasts `plugin:<id>:<event>` to the UI.
+- **Inter-plugin calls**: `service/call` `{target, method, params}` (requires `target` in `requires` and enabled; e.g. `cathedral-git` `status`/`branches`/`diff`, `cathedral-subagents` `list`/`status`).
+- **LLM completion** (`llm` capability): `llm/complete` `{provider?, model?, thinking?, system_prompt?, messages, timeout_ms?}` → `{content, thinking, provider, model, input_tokens, output_tokens}`. Uses native providers only (no ACP, no key/baseURL overrides, base prompt preserved, timeout clamped 1–120s).
+- **Sessions** (`sessions_read` / `sessions_write`): `sessions/list`, `sessions/get`, `sessions/messages`, `sessions/create`, `sessions/send`. Strictly scoped to the plugin's active project/workspace; `sessions/send` validates the model and enqueues into the session turn queue.
+- **Subagents** (`subagent` capability + `cathedral-subagents` enabled): `subagents/spawn`, `subagents/cancel`, `subagents/wait`. Routed through `Policy` (`allow`/`ask`/`deny`) and enforces `depth = 1`.
+- **Crons** (`cron` capability): `crons/list`, `crons/create`, `crons/delete`, `crons/trigger`. Scoped to `[plugin:<id>]` ownership and project workspace.
+- **Background jobs** (no extra capability): `jobs/start`, `jobs/update`, `jobs/finish`, `jobs/list`, `jobs/cancel`. Tracks long-running work in the UI Jobs panel without hitting `timeout_ms`.
+- **Interactive prompt** (`ui_ask` capability): `ui/ask` `{title, message?, kind: "confirm"|"text"|"select", options?, default_value?, timeout_ms?}` → `{answered, cancelled, value}`.

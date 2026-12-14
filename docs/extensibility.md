@@ -215,9 +215,11 @@ its use of the MCP bridge are visible to Cathedral.
 ## Plugins
 
 A plugin extends Cathedral either in the browser (**UI plugin**, native
-ESM), as a supervised process (**core plugin**, `stdio-jsonrpc`), or both.
-Eleven features ship as **built-in plugins**, enabled by default and
-toggleable in Settings → Plugins:
+ESM), as a core extension (**core plugin**, `stdio-jsonrpc` or `wasm`), or
+both. For the full plugin authoring guide (manifest schema, UI actions API,
+declarative settings, WASM ABI, `data_dir`, and all host callbacks), see
+[plugins.md](plugins.md). Eleven features ship as **built-in plugins**,
+enabled by default and toggleable in Settings → Plugins:
 
 | Plugin | Provides | Turning it off removes |
 | --- | --- | --- |
@@ -363,12 +365,16 @@ Rules of the road:
   `{method, path, query_pairs, body}` → `{status, content_type, body}`,
   reached from its UI half via `callBackend`.
 - Callbacks from plugin to daemon: `kv/get|set|delete|list` (per-plugin
-  key-value storage; secret-looking keys are encrypted at rest) and
-  `ws/emit` (push a `plugin:<id>:<event>` to its UI half).
-- External core plugins run under the plugin `bwrap` sandbox described in
-  [agents-and-safety.md](agents-and-safety.md). The command must be a
-  bare name resolved on `PATH` or a relative path inside the plugin
-  directory.
+  key-value storage; secret-looking keys are encrypted at rest), `ws/emit`
+  (push `plugin:<id>:<event>` to its UI half), `service/call` (inter-plugin
+  calls to `requires`), `jobs/*` (background jobs), plus capability-gated
+  host services (`llm/complete`, `sessions/*`, `subagents/*`, `crons/*`, and
+  `ui/ask`). See [plugins.md](plugins.md) for schemas and capability names.
+- External `stdio-jsonrpc` plugins run under the plugin `bwrap` sandbox
+  described in [agents-and-safety.md](agents-and-safety.md), with a writable
+  per-plugin `CATHEDRAL_PLUGIN_DATA_DIR` (`~/.cathedral/plugin-data/<id>`).
+  `wasm` plugins run in-process via `wazero` with the same host callbacks
+  and WASI `data` mount.
 - `timeout_ms` defaults to 15,000 and is also the ceiling for lifecycle
   and tool calls; a hung plugin call times out instead of hanging a turn.
 
