@@ -109,61 +109,58 @@ let enqueue data =
   let skills = data.skills
   let references = data.references
   let id = Ffi.new_id "queue"
-  match
-    Db.Db.exec
-      "INSERT INTO session_queue(id, session_id, position, content, attachment_ids_json, skills_json, references_json, created_at) VALUES(?, ?, COALESCE((SELECT MAX(position) FROM session_queue WHERE session_id = ?), 0) + 1, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
-      [
-        Db.SqlText id,
-        Db.SqlText session_id,
-        Db.SqlText session_id,
-        Db.SqlText content,
-        Db.SqlText (encode_ids attachment_ids),
-        Db.SqlText (encode_ids skills),
-        Db.SqlText (encode_refs references),
-      ]
-  with
-  | Err message -> Err message
-  | Ok _ ->
-    match get_item session_id id with
-    | Err message -> Err message
-    | Ok (Some item) -> Ok item
-    | Ok None -> Err "queue item missing after insert"
+  Db.Db.exec
+    "INSERT INTO session_queue(id, session_id, position, content, attachment_ids_json, skills_json, references_json, created_at) VALUES(?, ?, COALESCE((SELECT MAX(position) FROM session_queue WHERE session_id = ?), 0) + 1, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
+    [
+      Db.SqlText id,
+      Db.SqlText session_id,
+      Db.SqlText session_id,
+      Db.SqlText content,
+      Db.SqlText (encode_ids attachment_ids),
+      Db.SqlText (encode_ids skills),
+      Db.SqlText (encode_refs references),
+    ]
+  |> Http.bind_eff (fun _ ->
+    get_item session_id id
+    |> Result.bind (fun existing ->
+      match existing with
+      | Some item -> Ok item
+      | None -> Err "queue item missing after insert"
+    )
+  )
 
 update_item : String -> QueueItem ->{Db.Db} Result String QueueItem
 let update_item session_id item =
   let id = item.id
-  match
-    Db.Db.exec
-      "UPDATE session_queue SET content = ?, attachment_ids_json = ?, skills_json = ?, references_json = ? WHERE session_id = ? AND id = ?"
-      [
-        Db.SqlText item.content,
-        Db.SqlText (encode_ids item.attachment_ids),
-        Db.SqlText (encode_ids item.skills),
-        Db.SqlText (encode_refs item.references),
-        Db.SqlText session_id,
-        Db.SqlText id,
-      ]
-  with
-  | Err message -> Err message
-  | Ok affected ->
-    if affected == 0 then
-      Err "not_found: queue item not found"
-    else
-      match get_item session_id id with
-      | Err message -> Err message
-      | Ok (Some item) -> Ok item
-      | Ok None -> Err "not_found: queue item not found"
-
-delete_item : String -> String ->{Db.Db} Result String Bool
-let delete_item session_id id =
-  match
-    Db.Db.exec "DELETE FROM session_queue WHERE session_id = ? AND id = ?" [
+  Db.Db.exec
+    "UPDATE session_queue SET content = ?, attachment_ids_json = ?, skills_json = ?, references_json = ? WHERE session_id = ? AND id = ?"
+    [
+      Db.SqlText item.content,
+      Db.SqlText (encode_ids item.attachment_ids),
+      Db.SqlText (encode_ids item.skills),
+      Db.SqlText (encode_refs item.references),
       Db.SqlText session_id,
       Db.SqlText id,
     ]
-  with
-  | Err message -> Err message
-  | Ok affected -> Ok (affected > 0)
+  |> Http.bind_eff (fun affected ->
+    if affected == 0 then
+      Err "not_found: queue item not found"
+    else
+      get_item session_id id
+      |> Result.bind (fun existing ->
+        match existing with
+        | Some found -> Ok found
+        | None -> Err "not_found: queue item not found"
+      )
+  )
+
+delete_item : String -> String ->{Db.Db} Result String Bool
+let delete_item session_id id =
+  Db.Db.exec "DELETE FROM session_queue WHERE session_id = ? AND id = ?" [
+    Db.SqlText session_id,
+    Db.SqlText id,
+  ]
+  |> Result.map (> 0)
 
 peek_first : String ->{Db.Db} Result String (Option QueueItem)
 let peek_first session_id = list_items session_id |> Result.map List.head
@@ -172,14 +169,14 @@ let peek_first session_id = list_items session_id |> Result.map List.head
 /// it yields None instead of a double launch.
 take_first : String ->{Db.Db} Result String (Option QueueItem)
 let take_first session_id =
-  match peek_first session_id with
-  | Err message -> Err message
-  | Ok None -> Ok None
-  | Ok (Some item) ->
-    match delete_item session_id item.id with
-    | Err message -> Err message
-    | Ok true -> Ok (Some item)
-    | Ok false -> Ok None
+  peek_first session_id
+  |> Http.bind_eff (fun existing ->
+    match existing with
+    | None -> Ok None
+    | Some item ->
+      delete_item session_id item.id
+      |> Result.map (if _ then Some item else None)
+  )
 
 clear_session : String ->{Db.Db} Result String Unit
 let clear_session session_id =

@@ -1,7 +1,7 @@
 /// /api/tools/run: the PolicyLayer decides allow/ask/deny in Flick;
 /// `BuiltinTools` then executes the already-approved tool — the six
 /// file/net tools in Flick, `shell`/`subagent_*` through the Go primitive.
-module Cathedral.Core.Api.Tools exposing (handle)
+module Cathedral.Core.Api.Tools exposing (handle, handle_live)
 
 import Crypto
 import Host
@@ -9,6 +9,7 @@ import Schema
 import Path
 import FileSystem
 import Http.Client as HttpClient
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.BuiltinTools as BuiltinTools
 import Cathedral.Core.Ffi as Ffi
@@ -251,11 +252,11 @@ let dispatch_rule call decision reason =
       | None -> ""
     deny call "denied by policy (\{call.effect})\{suffix}"
 
-handle :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
+handle_live :
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
   Option Contract.HttpResponse
-let handle daemon request =
+let handle_live request =
+  let daemon = AppLayer.DaemonHost.daemon ()
   match request.method with
   | "POST" ->
     match Http.decode_codec tool_run_request_json request.body with
@@ -304,3 +305,12 @@ let handle daemon request =
               plugin = plugin
             })
   | _ -> Http.method_not_allowed
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
+handle :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
+  Option Contract.HttpResponse
+let handle daemon request = provide (AppLayer.daemon_layer daemon) { handle_live request }

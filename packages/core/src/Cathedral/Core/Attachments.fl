@@ -212,9 +212,8 @@ let parse_data_url raw =
 /// the decoded form is still held to `max_bytes` by the validators.
 decode_data_url : Int -> String -> String -> Result String (String, List Int)
 let decode_data_url max_bytes too_large raw =
-  match parse_data_url raw with
-  | Err message -> Err message
-  | Ok (declared, payload) ->
+  parse_data_url raw
+  |> Result.bind (fun (declared, payload) ->
     if String.length payload > max_base64_chars max_bytes then
       Err too_large
     else
@@ -222,6 +221,7 @@ let decode_data_url max_bytes too_large raw =
       | None -> Err "bad_request: image data URL is not valid base64"
       | Some data ->
         if List.is_empty data then Err "bad_request: image is empty" else Ok (declared, data)
+  )
 
 /// An image data URL under the 10 MiB cap: declared MIME and decoded bytes.
 decode_image_data_url : String -> Result String (String, List Int)
@@ -281,15 +281,13 @@ let decode_text_payload content data_url =
   else if String.trim data_url == "" then
     Err "bad_request: text attachment content is required"
   else
-    match
-      decode_data_url max_text_bytes "bad_request: text attachment exceeds the 2 MiB limit" data_url
-    with
-    | Err message -> Err message
-    | Ok (declared, data) ->
+    decode_data_url max_text_bytes "bad_request: text attachment exceeds the 2 MiB limit" data_url
+    |> Result.bind (fun (declared, data) ->
       if declared != "" && declared != "text/plain" then
         Err "bad_request: text attachment data URL must be text/plain"
       else
         Ok data
+    )
 
 session_dir : String -> String ->{Path.Path} String
 let session_dir home session_id = Paths.clean "\{home}/attachments/\{session_id}"

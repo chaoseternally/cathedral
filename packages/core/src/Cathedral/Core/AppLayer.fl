@@ -6,7 +6,9 @@ module Cathedral.Core.AppLayer exposing (
   AppLive,
   AppServices,
   ApprovalGate,
+  DaemonHost,
   SubagentServices,
+  daemon_layer,
   layer,
   live,
 )
@@ -26,9 +28,21 @@ import Cathedral.Core.Roles as Roles
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Roles as StorageRoles
 
+/// The daemon handle, provided once in `Main` (via `live` below) and consumed
+/// from the effect row by `Server` and the `Api/*` handlers instead of being
+/// threaded through every signature. The value itself is the opaque FFI
+/// handle; the Go primitives and sibling-owned kernel modules still take it
+/// explicitly at this edge.
+service DaemonHost =
+  daemon : Unit ->{} Ffi.Daemon
+
+daemon_layer : Ffi.Daemon -> Layer none none {DaemonHost}
+let daemon_layer daemon = Layer.succeed DaemonHost { daemon = fun () -> daemon }
+
 /// Everything the daemon provides once around the HTTP transport.
 type AppServices : ServiceRow
-type let AppServices = {Db.Db, Db.SecretBox, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore}
+type let AppServices =
+  {DaemonHost, Db.Db, Db.SecretBox, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore}
 
 /// Agent turns run hooks and approvals; a missing policy prompt is added.
 type ApprovalGate : ServiceRow -> ServiceRow
@@ -108,8 +122,8 @@ let role_layer =
 layer : Ffi.Store -> Ffi.Daemon -> Layer none none AppServices
 let layer store daemon =
   Layer.merge
-    (Layer.merge (approval_layer daemon) hook_layer)
-    (Layer.merge role_layer (Db.live store))
+    (Layer.merge (daemon_layer daemon) (approval_layer daemon))
+    (Layer.merge (Layer.merge hook_layer role_layer) (Db.live store))
 
 live : Ffi.Store -> Ffi.Daemon -> Layer none none AppLive
 let live store daemon =

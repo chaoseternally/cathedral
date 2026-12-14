@@ -2,7 +2,13 @@
 /// serve the original (or the thumbnail / text body), delete. The session id in
 /// the URL is always re-checked against the stored row, so an attachment id from
 /// another session is a 404.
-module Cathedral.Core.Api.Attachments exposing (HandleItemData, handle_collection, handle_item)
+module Cathedral.Core.Api.Attachments exposing (
+  HandleItemData,
+  handle_collection,
+  handle_item,
+  handle_item_live,
+  handle_collection_live,
+)
 
 import FileSystem
 import Crypto
@@ -11,6 +17,7 @@ import FileSystem
 import Host
 import Schema
 import Path
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Ffi as Ffi
@@ -234,11 +241,10 @@ let upload_with_home home session_id fields =
         })
 
 upload :
-  Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async, Crypto.Crypto, Host.Environment}
   Option Contract.HttpResponse
-let upload _daemon request session_id =
+let upload request session_id =
   match SessionStore.get_session session_id with
   | Err _ -> Http.error_response 404 "session not found"
   | Ok _ ->
@@ -251,26 +257,27 @@ let upload _daemon request session_id =
       else
         upload_with_home home session_id fields
 
-handle_collection :
-  Ffi.Daemon ->
+handle_collection_live :
   Contract.HttpRequest ->
-  String ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async, Crypto.Crypto, Host.Environment}
+  String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async, Crypto.Crypto, Host.Environment}
   Option Contract.HttpResponse
-let handle_collection daemon request session_id =
+let handle_collection_live request session_id =
   match request.method with
-  | "POST" -> upload daemon request session_id
+  | "POST" -> upload request session_id
   | _ -> Http.method_not_allowed
 
 owned_row : String -> String ->{Db.Db} Result String AttachmentStore.AttachmentRow
 let owned_row session_id attachment_id =
-  match AttachmentStore.get attachment_id with
-  | Err message -> Err message
-  | Ok None -> Err "not_found: attachment not found"
-  | Ok (Some row) ->
-    if row.attachment.session_id != session_id then
-      Err "not_found: attachment not found"
-    else
-      Ok row
+  AttachmentStore.get attachment_id
+  |> Result.bind (fun existing ->
+    match existing with
+    | None -> Err "not_found: attachment not found"
+    | Some row ->
+      if row.attachment.session_id != session_id then
+        Err "not_found: attachment not found"
+      else
+        Ok row
+  )
 
 serve : String -> String ->{FileSystem.FileSystem, Async} Option Contract.HttpResponse
 let serve content_type path =
@@ -308,9 +315,9 @@ type alias HandleItemData = {
   area : String
 }
 
-handle_item :
-  Ffi.Daemon -> HandleItemData ->{Db.Db, FileSystem.FileSystem, Async} Option Contract.HttpResponse
-let handle_item _daemon data =
+handle_item_live :
+  HandleItemData ->{Db.Db, FileSystem.FileSystem, Async} Option Contract.HttpResponse
+let handle_item_live data =
   let request = data.request
   let session_id = data.session_id
   let attachment_id = data.attachment_id
@@ -333,3 +340,19 @@ let handle_item _daemon data =
         serve row.attachment.mime row.storage_path
     | "DELETE" -> delete row
     | _ -> Http.method_not_allowed
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
+handle_item :
+  Ffi.Daemon -> HandleItemData ->{Db.Db, FileSystem.FileSystem, Async} Option Contract.HttpResponse
+let handle_item daemon data = provide (AppLayer.daemon_layer daemon) { handle_item_live data }
+
+handle_collection :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async, Crypto.Crypto, Host.Environment}
+  Option Contract.HttpResponse
+let handle_collection daemon request session_id = provide (AppLayer.daemon_layer daemon) {
+  handle_collection_live request session_id
+}

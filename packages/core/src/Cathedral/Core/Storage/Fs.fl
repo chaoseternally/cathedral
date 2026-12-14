@@ -19,6 +19,7 @@ import Host
 import Path
 import PlatformError
 import Stream
+import Cathedral.Core.Http as Http
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Paths as Paths
@@ -211,12 +212,12 @@ let fs_dirs raw_input =
     Err "path is required"
   else
     let clean = Paths.clean (Path.resolve [raw])
-    match existing_dir clean with
-    | Err message -> Err message
-    | Ok clean ->
+    existing_dir clean
+    |> Http.bind_eff (fun clean ->
       match attempt (fun () -> FileSystem.read_directory false clean) with
       | Err failure -> Err (platform_error_text failure)
       | Ok names -> Ok (fs_dirs_body home clean names)
+    )
 
 fs_dirs_body :
   String -> String -> List String ->{FileSystem.FileSystem, Async, Path.Path} Ffi.FsDirs
@@ -360,9 +361,8 @@ let read_capped_file root rel limit_raw =
   if String.trim rel == "" then
     Err "path is required"
   else
-    match resolve_workspace_path root rel with
-    | Err message -> Err message
-    | Ok candidate -> read_resolved_file view_path candidate limit
+    resolve_workspace_path root rel
+    |> Http.bind_eff (read_resolved_file view_path _ limit)
 
 read_resolved_file :
   String ->

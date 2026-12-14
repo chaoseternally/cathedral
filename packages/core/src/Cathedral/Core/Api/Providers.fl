@@ -6,12 +6,18 @@ module Cathedral.Core.Api.Providers exposing (
   handle_acp_launch,
   handle_codex_oauth_start,
   handle_secret,
+  handle_secret_live,
+  handle_acp_launch_live,
+  handle_acp_auth_live,
+  handle_codex_oauth_start_live,
+  handle_live,
 )
 
 import Bytes
 import Crypto
 import Host
 import Schema
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Config as Config
 import Cathedral.Core.Ffi as Ffi
@@ -54,8 +60,9 @@ type alias AcpProviderRowData = {
   stock : Bool
 }
 
-acp_provider_row : Ffi.Daemon -> AcpProviderRowData ->{Host.Environment} ProviderData
-let acp_provider_row daemon data =
+acp_provider_row : AcpProviderRowData ->{AppLayer.DaemonHost, Host.Environment} ProviderData
+let acp_provider_row data =
+  let daemon = AppLayer.DaemonHost.daemon ()
   let id = data.id
   let name = data.name
   let subtitle = data.subtitle
@@ -78,27 +85,27 @@ let acp_provider_row daemon data =
     launch_env_text = ov.env_text
   })
 
-acp_provider_rows : Ffi.Daemon ->{Host.Environment} List ProviderData
-let acp_provider_rows daemon =
+acp_provider_rows : Unit ->{AppLayer.DaemonHost, Host.Environment} List ProviderData
+let acp_provider_rows () =
   let agy = Ffi.command_available "agy"
   let codex =
     Ffi.command_available "codex-acp"
       || (Ffi.command_available "codex" && Ffi.command_available "npx")
   let opencode = Ffi.command_available "opencode2" || Ffi.command_available "opencode"
   [
-    acp_provider_row daemon {
+    acp_provider_row {
       id = "agy-acp"
       name = "Antigravity CLI"
       subtitle = "Gemini / Claude через локальный agy acp"
       stock = agy
     },
-    acp_provider_row daemon {
+    acp_provider_row {
       id = "codex-acp"
       name = "Codex ACP"
       subtitle = "OpenAI Codex через codex-acp / npx"
       stock = codex
     },
-    acp_provider_row daemon {
+    acp_provider_row {
       id = "opencode-acp"
       name = "OpenCode ACP"
       subtitle = "Модели через локальный opencode acp"
@@ -106,8 +113,9 @@ let acp_provider_rows daemon =
     },
   ]
 
-provider_rows : Ffi.Daemon ->{Db.Db, Db.SecretBox, Host.Environment} List ProviderData
-let provider_rows daemon =
+provider_rows :
+  Unit ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox, Host.Environment} List ProviderData
+let provider_rows () =
   let (oc_source, oc_hint) =
     Providers.secret_source
       (Host.Environment.env "OPENCODE_GO_API_KEY")
@@ -163,7 +171,7 @@ let provider_rows daemon =
         launch_env_text = ""
       }),
     ]
-    (acp_provider_rows daemon)
+    (acp_provider_rows ())
 
 fake_provider : ProviderData
 let fake_provider =
@@ -182,24 +190,22 @@ let fake_provider =
     launch_env_text = ""
   })
 
-handle :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, Db.SecretBox, Host.Environment}
+handle_live :
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox, Host.Environment}
   Option Contract.HttpResponse
-let handle daemon _ =
+let handle_live _ =
+  let daemon = AppLayer.DaemonHost.daemon ()
   let fake = Ffi.is_fake daemon
-  let rows = provider_rows daemon
+  let rows = provider_rows ()
   let all = if fake then List.append rows [fake_provider] else rows
   Http.json_response
     200
     ProvidersBody.schema
     ({ fake_llm = fake; encrypted = true; providers = all })
 
-handle_codex_oauth_start :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, Db.SecretBox, Async}
-  Option Contract.HttpResponse
-let handle_codex_oauth_start _daemon request =
+handle_codex_oauth_start_live :
+  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, Db.SecretBox, Async} Option Contract.HttpResponse
+let handle_codex_oauth_start_live request =
   match request.method with
   | "POST" ->
     try
@@ -244,8 +250,9 @@ let acp_provider_ok = List.contains _ ["agy-acp", "codex-acp", "opencode-acp"]
 
 /// GET /api/providers/acp-auth?provider=…&refresh=1 — the cached auth
 /// conclusion, probing the provider only on refresh.
-handle_acp_auth : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
-let handle_acp_auth daemon request =
+handle_acp_auth_live : Contract.HttpRequest ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+let handle_acp_auth_live request =
+  let daemon = AppLayer.DaemonHost.daemon ()
   match request.method with
   | "GET" ->
     let params = Http.pairs request.query_pairs
@@ -268,8 +275,9 @@ let handle_acp_auth daemon request =
 
 /// POST /api/providers/acp-launch — persist one provider's launch override
 /// and answer with the saved texts.
-handle_acp_launch : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
-let handle_acp_launch daemon request =
+handle_acp_launch_live : Contract.HttpRequest ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+let handle_acp_launch_live request =
+  let daemon = AppLayer.DaemonHost.daemon ()
   match request.method with
   | "POST" ->
     match Http.decode_codec launch_request_json request.body with
@@ -293,14 +301,16 @@ let handle_acp_launch daemon request =
         Http.error_response 400 "unknown ACP provider"
   | _ -> Http.method_not_allowed
 
-handle_secret : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
-let handle_secret daemon request id =
+handle_secret_live :
+  Contract.HttpRequest -> String ->{AppLayer.DaemonHost, Db.Db} Option Contract.HttpResponse
+let handle_secret_live request id =
   match request.method with
-  | "DELETE" -> clear_secret daemon id
+  | "DELETE" -> clear_secret id
   | _ -> Http.method_not_allowed
 
-clear_secret : Ffi.Daemon -> String ->{Db.Db} Option Contract.HttpResponse
-let clear_secret daemon id =
+clear_secret : String ->{AppLayer.DaemonHost, Db.Db} Option Contract.HttpResponse
+let clear_secret id =
+  let daemon = AppLayer.DaemonHost.daemon ()
   match id with
   | "opencode-go" ->
     let _ = SettingsStore.delete "opencode_go_api_key"
@@ -312,3 +322,35 @@ let clear_secret daemon id =
     let _ = Ffi.invalidate_model_cache daemon
     Http.json_response 200 ClearedBody.schema ({ cleared = id })
   | _ -> Http.error_response 400 "unknown provider"
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
+handle_secret : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_secret daemon request id = provide (AppLayer.daemon_layer daemon) {
+  handle_secret_live request id
+}
+
+handle_acp_launch : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
+let handle_acp_launch daemon request = provide (AppLayer.daemon_layer daemon) {
+  handle_acp_launch_live request
+}
+
+handle_acp_auth : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
+let handle_acp_auth daemon request = provide (AppLayer.daemon_layer daemon) {
+  handle_acp_auth_live request
+}
+
+handle_codex_oauth_start :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, Db.SecretBox, Async}
+  Option Contract.HttpResponse
+let handle_codex_oauth_start daemon request = provide (AppLayer.daemon_layer daemon) {
+  handle_codex_oauth_start_live request
+}
+
+handle :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Db.Db, Db.SecretBox, Host.Environment}
+  Option Contract.HttpResponse
+let handle daemon _ignored = provide (AppLayer.daemon_layer daemon) { handle_live _ignored }

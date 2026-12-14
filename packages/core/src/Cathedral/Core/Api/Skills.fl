@@ -4,12 +4,18 @@
 /// legacy `/api/skills` routes: discovery and one skill's content. Roots,
 /// parsing and name validation are Cathedral.Core.Skills; this module only
 /// shapes the route.
-module Cathedral.Core.Api.Skills exposing (handle_by_name, handle_collection)
+module Cathedral.Core.Api.Skills exposing (
+  handle_by_name,
+  handle_collection,
+  handle_by_name_live,
+  handle_collection_live,
+)
 
 import FileSystem
 import Host
 import Path
 import Schema
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -20,11 +26,11 @@ import Cathedral.Core.Skills as Skills
 type alias SkillsBody = { skills : List Contract.SkillSummary }
   deriving Schema
 
-handle_collection :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+handle_collection_live :
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
-let handle_collection daemon _ =
+let handle_collection_live _ =
+  let daemon = AppLayer.DaemonHost.daemon ()
   Http.json_response 200 SkillsBody.schema ({ skills = Skills.discover daemon })
 
 /// The route parameter arrives percent-encoded, so `%` is rejected as well: a
@@ -32,18 +38,18 @@ let handle_collection daemon _ =
 routable_name : String -> Bool
 let routable_name name = Skills.valid_name name && (String.contains "%" name |> not)
 
-handle_by_name :
-  Ffi.Daemon ->
+handle_by_name_live :
   Contract.HttpRequest ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
-let handle_by_name daemon _request name =
+let handle_by_name_live _request name =
+  let daemon = AppLayer.DaemonHost.daemon ()
   let requested = String.trim name
   if routable_name requested |> not then
-    Http.ffi_error "bad_request: invalid skill name '\{requested}'"
+    Http.domain_error_response (Http.BadRequest "invalid skill name '\{requested}'")
   else
     match List.find (_.name == requested) (Skills.discover daemon) with
-    | None -> Http.ffi_error "not_found: Skill '\{requested}' not found"
+    | None -> Http.domain_error_response (Http.NotFound "Skill '\{requested}' not found")
     | Some skill ->
       match Fs.read_text_file skill.location with
       | Err message -> Http.error_response 500 message
@@ -58,3 +64,23 @@ let handle_by_name daemon _request name =
             location = skill.location
             content = content
           })
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
+handle_by_name :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Option Contract.HttpResponse
+let handle_by_name daemon _request name = provide (AppLayer.daemon_layer daemon) {
+  handle_by_name_live _request name
+}
+
+handle_collection :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Option Contract.HttpResponse
+let handle_collection daemon _ignored = provide (AppLayer.daemon_layer daemon) {
+  handle_collection_live _ignored
+}

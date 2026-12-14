@@ -110,11 +110,11 @@ apply_one :
   Result String ContextBuildResult ->{ContextAdapterCall, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String ContextBuildResult
 let apply_one request adapter current =
-  match current with
-  | Err message -> Err message
-  | Ok result ->
+  current
+  |> Http.bind_eff (fun result ->
     ContextAdapterCall.build adapter.plugin_id (request_with_result request result)
     |> Result.map (merge_result result)
+  )
 
 apply_wraps :
   ContextBuildRequest ->
@@ -326,31 +326,24 @@ run_plugin_compaction :
   CompactRequest ->{Host.Environment, Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Async}
   Result String CompactResult
 let run_plugin_compaction daemon project record request =
-  match
-    PluginRuntime.call daemon {
-      project_id = project
-      record = record
-      method = "compactor/compact"
-      params = Http.encode_json CompactRequest.schema request
-    }
-  with
-  | Err message -> Err message
-  | Ok raw ->
+  PluginRuntime.call daemon {
+    project_id = project
+    record = record
+    method = "compactor/compact"
+    params = Http.encode_json CompactRequest.schema request
+  }
+  |> Http.bind_eff (fun raw ->
     match Http.decode CompactResult.schema raw with
     | None -> Err "invalid compactor/compact response"
     | Some result ->
       let chain = active_ids daemon request.session_id
-      match validate_covered chain result.covered_until_id with
-      | Err message -> Err message
-      | Ok _ ->
-        match
-          MessageStore.persist_plugin_compaction
-            request.session_id
-            result.covered_until_id
-            result.summary
-        with
-        | Err message -> Err message
-        | Ok count ->
+      validate_covered chain result.covered_until_id
+      |> Http.bind_eff (fun _ ->
+        MessageStore.persist_plugin_compaction
+          request.session_id
+          result.covered_until_id
+          result.summary
+        |> Http.bind_eff (fun count ->
           let _ =
             Ffi.broadcast_context_compacted daemon {
               session_id = request.session_id
@@ -360,6 +353,9 @@ let run_plugin_compaction daemon project record request =
               covered_through_id = result.covered_until_id
             }
           Ok result
+        )
+      )
+  )
 
 run_compaction_with :
   Ffi.Daemon ->

@@ -38,6 +38,7 @@ module Cathedral.Core.ContextResolver exposing (
 import Bytes
 import FileSystem
 import Path
+import Cathedral.Core.Http as Http
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Git as Git
@@ -675,10 +676,7 @@ dedupe_step :
   Result String (List ResolvedInput) ->
   Contract.ContextRefInput ->
   Result String (List ResolvedInput)
-let dedupe_step acc input =
-  match acc with
-  | Err message -> Err message
-  | Ok found -> dedupe_kind found input
+let dedupe_step acc input = acc |> Result.bind (dedupe_kind _ input)
 
 /// Requested references in request order, deduplicated by (kind, target). A
 /// blank target is ignored: the composer sends it for a bare `@`.
@@ -714,6 +712,5 @@ resolve :
   List Contract.ContextRefInput ->{Host.Process, Db.Db, Path.Path, FileSystem.FileSystem, Async}
   Result String (List Contract.ReferenceSnapshot)
 let resolve daemon root inputs =
-  match dedupe_inputs inputs with
-  | Err message -> Err message
-  | Ok wanted -> Ok (List.map_effect (resolve_one daemon root) wanted)
+  dedupe_inputs inputs
+  |> Http.bind_eff (fun wanted -> Ok (List.map_effect (resolve_one daemon root) wanted))
