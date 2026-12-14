@@ -13,18 +13,56 @@ service RoleStore =
 
 type alias RoleData = Ffi.RoleData
 
+/// Effective role policy overrides: only named effects and levels are accepted;
+/// a repeated effect keeps the last value so the persisted list is canonical.
+valid_effects : List String
+let valid_effects = ["fs_read", "fs_write", "shell", "net", "mcp", "subagent"]
+
+valid_levels : List String
+let valid_levels = ["allow", "ask", "deny"]
+
+add_override :
+  Result String (List Ffi.RolePolicyOverride) ->
+  Ffi.RolePolicyOverride ->
+  Result String (List Ffi.RolePolicyOverride)
+let add_override acc override =
+  match acc with
+  | Err message -> Err message
+  | Ok overrides ->
+    if List.any ((==) override.effect) valid_effects |> not then
+      Err "unknown policy override effect: \{override.effect}"
+    else if List.any ((==) override.level) valid_levels |> not then
+      Err "unknown policy override level: \{override.level}"
+    else if List.any
+      (fun (item : Ffi.RolePolicyOverride) -> item.effect == override.effect)
+      overrides then
+      Ok
+        (List.map
+          (fun (item : Ffi.RolePolicyOverride) ->
+            if item.effect == override.effect then override else item
+          )
+          overrides)
+    else
+      Ok (List.append overrides [override])
+
+normalize_overrides : List Ffi.RolePolicyOverride -> Result String (List Ffi.RolePolicyOverride)
+let normalize_overrides overrides = List.fold_left add_override (Ok []) overrides
+
 prepare : String -> Ffi.RoleData -> Result String Ffi.RoleData
 let prepare generated_id role =
   if String.trim role.name == "" || String.trim role.model == "" then
     Err "name and model are required"
   else
-    Ok
-      ({
-        id = if role.id == "" then generated_id else role.id
-        name = role.name
-        provider = if role.provider == "" then "opencode-go" else role.provider
-        model = role.model
-        thinking = role.thinking
-        policy_overrides = role.policy_overrides
-        prompt = role.prompt
-      })
+    match normalize_overrides role.policy_overrides with
+    | Err message -> Err message
+    | Ok overrides ->
+      Ok
+        ({
+          id = if role.id == "" then generated_id else role.id
+          name = role.name
+          provider = if role.provider == "" then "opencode-go" else role.provider
+          model = role.model
+          thinking = role.thinking
+          policy_overrides = overrides
+          prompt = role.prompt
+        })

@@ -221,7 +221,9 @@ inside a subagent, and spawning or controlling other subagents is always
 denied — no nested subagents, even if the profile allows the `subagent`
 effect. A role may override the level for a specific effect (see
 [extensibility.md](extensibility.md)); that override still passes through
-the same ask→deny tightening for subagents.
+the same ask→deny tightening for subagents, and the tools of an
+overridden-to-deny (or `ask`) effect are not even offered to the
+subagent's model.
 
 ## Approvals
 

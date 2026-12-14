@@ -1,9 +1,19 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useWorkspace } from '../../context';
 import SelectMenu from '../../SelectMenu.vue';
-import type { Role } from '../../types';
+import type { PermissionLevel, Role } from '../../types';
 import { CatButton, CatEmptyState, CatIcon, CatInput, CatTextarea } from '../../ui';
+import PolicyRuleList from '../PolicyRuleList.vue';
+import {
+  allowedToolsForRole,
+  levelsToRoleOverrides,
+  profileLevels,
+  roleOverridesToLevels,
+  samePolicyLevels,
+  type EffectKey,
+  type PolicyLevels,
+} from '../../policy';
 
 interface RoleDraft {
   name: string;
@@ -11,6 +21,7 @@ interface RoleDraft {
   model: string;
   thinking: string;
   prompt: string;
+  policy_overrides: PolicyLevels;
 }
 
 const workspace = useWorkspace();
@@ -31,7 +42,19 @@ const {
   addRole,
   updateRole,
   removeRole,
+  policyProfile,
 } = workspace;
+
+const basePolicy = computed<PolicyLevels>(() =>
+  profileLevels(policyProfile?.value as Parameters<typeof profileLevels>[0]),
+);
+
+onMounted(() => {
+  const load = workspace.loadPolicyProfile;
+  if (typeof load === 'function') {
+    void Promise.resolve(load()).catch(() => undefined);
+  }
+});
 
 const expandedIds = ref<Record<string, boolean>>({});
 const drafts = ref<Record<string, RoleDraft>>({});
@@ -46,6 +69,7 @@ function draftFromRole(role: Role): RoleDraft {
     model: role.model,
     thinking: role.thinking || '',
     prompt: role.prompt || '',
+    policy_overrides: roleOverridesToLevels(role.policy_overrides),
   };
 }
 
@@ -102,6 +126,32 @@ function setDraftModel(roleId: string, model: string) {
   if (savedId.value === roleId) savedId.value = '';
 }
 
+function setRoleEffectLevel(roleId: string, effect: EffectKey, level: PermissionLevel | '') {
+  const draft = drafts.value[roleId];
+  if (!draft) return;
+  const next: PolicyLevels = { ...draft.policy_overrides };
+  if (level === '') delete next[effect];
+  else next[effect] = level;
+  drafts.value = {
+    ...drafts.value,
+    [roleId]: {
+      ...draft,
+      policy_overrides: next,
+    },
+  };
+  if (savedId.value === roleId) savedId.value = '';
+}
+
+function roleAllowedTools(roleId: string): string[] {
+  const draft = drafts.value[roleId];
+  if (!draft) return [];
+  return allowedToolsForRole(draft.policy_overrides, basePolicy.value);
+}
+
+function roleOverrideCount(role: Role): number {
+  return levelsToRoleOverrides(roleOverridesToLevels(role.policy_overrides)).length;
+}
+
 function isDirty(role: Role): boolean {
   const draft = drafts.value[role.id];
   if (!draft) return false;
@@ -110,7 +160,8 @@ function isDirty(role: Role): boolean {
     draft.provider !== role.provider ||
     draft.model.trim() !== role.model.trim() ||
     draft.thinking.trim() !== (role.thinking || '').trim() ||
-    draft.prompt.trim() !== (role.prompt || '').trim()
+    draft.prompt.trim() !== (role.prompt || '').trim() ||
+    !samePolicyLevels(draft.policy_overrides, roleOverridesToLevels(role.policy_overrides))
   );
 }
 
@@ -148,7 +199,7 @@ async function saveRole(role: Role) {
       provider: draft.provider,
       model: draft.model,
       thinking: draft.thinking,
-      policy_overrides: role.policy_overrides,
+      policy_overrides: levelsToRoleOverrides(draft.policy_overrides),
       prompt: draft.prompt,
     });
     drafts.value = { ...drafts.value, [role.id]: draftFromRole(updated) };
@@ -251,6 +302,10 @@ async function saveRole(role: Role) {
               {{ providerName(role.provider) }} / {{ modelName(role.provider, role.model) }}
               <template v-if="role.thinking"> · thinking: {{ role.thinking }}</template>
               <template v-if="role.prompt"> · промпт роли задан</template>
+              <template v-if="roleOverrideCount(role)">
+                · политика: {{ roleOverrideCount(role) }}
+              </template>
+              <template v-else> · политика: как в общей</template>
             </span>
           </span>
         </button>
@@ -313,6 +368,28 @@ async function saveRole(role: Role) {
           placeholder="Промпт роли (необязательно): специализация сабагента после базового промпта Cathedral"
           aria-label="Промпт роли"
         />
+        <div class="role-policy">
+          <div class="role-policy-head">
+            <span class="role-policy-title">Политика роли</span>
+            <span class="role-policy-hint">
+              Отдельные правила для эффектов и инструментов сабагента. Внутри сабагента
+              «Спрашивать» становится запретом, а вложенные сабагенты запрещены всегда.
+            </span>
+          </div>
+          <PolicyRuleList
+            :levels="drafts[role.id]!.policy_overrides"
+            allow-inherit
+            :aria-label-prefix="`Политика роли ${role.name}`"
+            @update:level="(effect, level) => setRoleEffectLevel(role.id, effect, level)"
+          />
+          <div class="role-policy-tools">
+            <span class="role-policy-tools-label">Инструменты роли:</span>
+            <span v-if="roleAllowedTools(role.id).length" class="mono role-policy-tools-list">
+              {{ roleAllowedTools(role.id).join(', ') }}
+            </span>
+            <span v-else class="role-policy-tools-empty">ни одного инструмента</span>
+          </div>
+        </div>
         <div class="role-edit-actions">
           <span v-if="errorById[role.id]" class="role-edit-error">{{ errorById[role.id] }}</span>
           <span v-else-if="savedId === role.id && !isDirty(role)" class="role-edit-saved">
@@ -430,6 +507,50 @@ async function saveRole(role: Role) {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.role-policy {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.role-policy-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.role-policy-title {
+  font-size: var(--ds-text-base);
+  font-weight: 600;
+  color: var(--ds-text);
+}
+
+.role-policy-hint {
+  font-size: var(--ds-text-xs);
+  line-height: 1.4;
+  color: var(--ds-text-muted);
+}
+
+.role-policy-tools {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--ds-text-xs);
+}
+
+.role-policy-tools-label {
+  color: var(--ds-text-muted);
+}
+
+.role-policy-tools-list {
+  color: var(--ds-text);
+}
+
+.role-policy-tools-empty {
+  color: var(--ds-text-dim);
 }
 
 .role-edit-actions {

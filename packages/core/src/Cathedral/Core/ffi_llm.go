@@ -445,7 +445,8 @@ func withoutCoreTools(tools []map[string]any) []map[string]any {
 
 func builtInOpenAIToolsFor(ctx context.Context) []map[string]any {
 	tools := builtInOpenAITools()
-	isSubagent := subagentRuntimeOf(ctx) != nil
+	runtime := subagentRuntimeOf(ctx)
+	isSubagent := runtime != nil
 	cronRuntime := cronRuntimeOf(ctx)
 	readOnlyCron := cronRuntime != nil && cronRuntime.permissionMode != "workspace_auto"
 	if !isSubagent && !readOnlyCron {
@@ -457,6 +458,17 @@ func builtInOpenAIToolsFor(ctx context.Context) []map[string]any {
 		name, _ := fn["name"].(string)
 		if isSubagent && strings.HasPrefix(name, "subagent_") {
 			continue
+		}
+		// A role policy override that denies (or asks, which becomes deny
+		// without an approver) an effect also hides its tools from the
+		// subagent, so the model is not offered actions it can never run.
+		if isSubagent {
+			effect, _ := toolEffectAndDetail(name, map[string]string{})
+			if effect != "" {
+				if level, ok := runtime.overrides[effect]; ok && level != "allow" {
+					continue
+				}
+			}
 		}
 		// A read-only cron is never even offered a mutating tool; the
 		// policy check in enforcePolicy stays as the backstop.

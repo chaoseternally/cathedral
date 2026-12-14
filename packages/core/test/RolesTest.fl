@@ -79,6 +79,39 @@ suite "Cathedral.Core.Roles" {
     | Err message -> expect message |> to.equal "name and model are required"
   }
 
+  test "normalizes valid policy overrides and keeps the last per effect" {
+    let role : Ffi.RoleData = {
+      ...(role_data "role_1" "fake" "Plan" "m")
+      policy_overrides = [
+        { effect = "fs_write"; level = "deny" },
+        { effect = "fs_read"; level = "allow" },
+        { effect = "fs_write"; level = "ask" },
+      ]
+    }
+    match Roles.prepare "role_x" role with
+    | Ok prepared ->
+      expect (List.map (_1.effect, _1.level) prepared.policy_overrides)
+      |> to.equal [("fs_write", "ask"), ("fs_read", "allow")]
+    | Err _ -> expect false |> to.be_true
+  }
+
+  test "rejects an unknown policy override effect or level" {
+    let bad_effect : Ffi.RoleData = {
+      ...(role_data "role_1" "fake" "Plan" "m")
+      policy_overrides = [{ effect = "root"; level = "allow" }]
+    }
+    match Roles.prepare "role_x" bad_effect with
+    | Ok _ -> expect false |> to.be_true
+    | Err message -> expect message |> to.equal "unknown policy override effect: root"
+    let bad_level : Ffi.RoleData = {
+      ...(role_data "role_1" "fake" "Plan" "m")
+      policy_overrides = [{ effect = "shell"; level = "always" }]
+    }
+    match Roles.prepare "role_x" bad_level with
+    | Ok _ -> expect false |> to.be_true
+    | Err message -> expect message |> to.equal "unknown policy override level: always"
+  }
+
   test "updates an existing role via PUT and preserves policy_overrides when omitted" {
     let existing : Ffi.RoleData = {
       id = "role_1"

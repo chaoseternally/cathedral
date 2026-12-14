@@ -101,8 +101,14 @@ The Settings form requires a name, a provider, and a model; the thinking
 mode is optional, and the optional **role prompt** becomes the role's own
 slice of the assembled system prompt (after Cathedral's immutable base
 prompt, alongside your global prompt, project instructions, and the skill
-catalog). The roles API and import bundles also accept per-effect
-`policy_overrides`; the Settings form creates roles without them.
+catalog). Each role also carries its own **Policy** section in the same
+expanded editor: per effect (`fs_read`, `fs_write`, `shell`, `net`, `mcp`,
+`subagent`) you pick «По умолчанию» (inherit the global profile),
+«Разрешить», «Спрашивать» or «Запретить», see which tools the effect
+covers, and a live summary of the tools the role can actually invoke.
+Inside a subagent `ask` becomes `deny` and nested subagents are always
+denied, so those are reflected in the summary. The roles API and import
+bundles still accept the same per-effect `policy_overrides`.
 
 The main agent's prompt carries a listing of your roles (id, name, provider,
 model), so it can delegate without guessing; the listing goes away with the

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { createSSRApp, defineComponent, h, onMounted, ref, watch } from 'vue';
 import { renderToString } from 'vue/server-renderer';
-import { loadSfc } from './sfc.ts';
+import { loadSfc, srcUrl } from './sfc.ts';
 
 // subagentsPlugin.ts imports types extensionless (bundler-style).
 register('./ts-extension-hooks.mjs', import.meta.url);
@@ -114,10 +114,13 @@ test('SettingsRolesTab renders expandable role rows', async () => {
       '../../context': 'stub:stub-context.ts',
       '../../SelectMenu.vue': 'stub:stub-select.ts',
       '../../ui': 'stub:stub-ui.ts',
+      '../../policy': srcUrl('policy.ts'),
+      '../PolicyRuleList.vue': 'stub:stub-policy-rules.ts',
     },
     stubs: {
       'stub-context.ts': `export function useWorkspace() { return globalThis.__subagentsRolesWorkspaceStub; }`,
       'stub-select.ts': `import { defineComponent, h } from 'vue'; export default defineComponent({ props: ['modelValue', 'options'], setup() { return () => h('div', { class: 'select-stub' }); } });`,
+      'stub-policy-rules.ts': `import { defineComponent, h } from 'vue'; export default defineComponent({ props: ['levels', 'allowInherit', 'ariaLabelPrefix'], setup() { return () => h('div', { class: 'policy-rules-stub' }); } });`,
       'stub-ui.ts': `
         import { defineComponent, h } from 'vue';
         const passthrough = (tag) => defineComponent({
@@ -139,6 +142,50 @@ test('SettingsRolesTab renders expandable role rows', async () => {
     assert.match(html, /role-toggle/);
   } finally {
     delete globalRef.__subagentsRolesWorkspaceStub;
+    cleanup();
+  }
+});
+
+test('role policy helpers map effective subagent tools and overrides', async () => {
+  const policy = await import('../src/policy.ts');
+  const levels = policy.roleOverridesToLevels([
+    { effect: 'fs_write', level: 'allow' },
+    { effect: 'net', level: 'deny' },
+    { effect: 'bogus', level: 'allow' },
+  ]);
+  assert.deepEqual(levels, { fs_write: 'allow', net: 'deny' });
+  assert.deepEqual(policy.levelsToRoleOverrides(levels), [
+    { effect: 'fs_write', level: 'allow' },
+    { effect: 'net', level: 'deny' },
+  ]);
+  assert.equal(policy.effectiveSubagentLevel('shell', {}, policy.DEFAULT_POLICY_LEVELS), 'deny');
+  assert.equal(policy.effectiveSubagentLevel('subagent', { subagent: 'allow' }), 'deny');
+  const tools = policy.allowedToolsForRole(levels, policy.DEFAULT_POLICY_LEVELS);
+  assert.ok(tools.includes('read'));
+  assert.ok(tools.includes('use_skill'));
+  assert.ok(tools.includes('write'));
+  assert.ok(!tools.includes('shell'));
+  assert.ok(!tools.includes('web_fetch'));
+  assert.ok(!tools.includes('subagent_spawn'));
+});
+
+test('PolicyRuleList renders effect metadata and an inherit choice', async () => {
+  const { component, cleanup } = await loadSfc('../src/components/PolicyRuleList.vue', {
+    specifiers: { '../policy': srcUrl('policy.ts') },
+  });
+  try {
+    const html = await renderToString(
+      createSSRApp(component, {
+        levels: { fs_write: 'allow' },
+        allowInherit: true,
+        ariaLabelPrefix: 'Политика роли Scout',
+      }),
+    );
+    assert.match(html, /По умолчанию/);
+    assert.match(html, /read, glob, grep, use_skill/);
+    assert.match(html, /subagent_spawn/);
+    assert.match(html, /aria-label="Политика роли Scout: Запись и правка"/);
+  } finally {
     cleanup();
   }
 });

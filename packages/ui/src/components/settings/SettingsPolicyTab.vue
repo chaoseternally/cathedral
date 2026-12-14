@@ -3,11 +3,11 @@ import { computed } from 'vue';
 import { useWorkspace } from '../../context';
 import type { PermissionLevel, PolicyProfile } from '../../types';
 import { CatBadge, CatButton, CatSwitch } from '../../ui';
+import PolicyRuleList from '../PolicyRuleList.vue';
+import type { EffectKey } from '../../policy';
 
 const workspace = useWorkspace();
 const { policyProfile, policySaving, policyStatus, savePolicyProfile } = workspace;
-
-type EffectKey = 'fs_read' | 'fs_write' | 'shell' | 'net' | 'mcp' | 'subagent';
 
 interface PolicyPreset {
   id: string;
@@ -63,21 +63,6 @@ const PRESETS: PolicyPreset[] = [
   },
 ];
 
-const EFFECTS: Array<{ key: EffectKey; label: string; description: string }> = [
-  { key: 'fs_read', label: 'Чтение файлов', description: 'read, glob, grep' },
-  { key: 'fs_write', label: 'Запись и правка', description: 'write, edit' },
-  { key: 'shell', label: 'Команды shell', description: 'bash-команды в рабочей директории' },
-  { key: 'net', label: 'Сеть', description: 'web_fetch и сетевые запросы' },
-  { key: 'mcp', label: 'MCP-инструменты', description: 'вызовы внешних MCP-серверов' },
-  { key: 'subagent', label: 'Сабагенты', description: 'запуск и управление сабагентами' },
-];
-
-const LEVELS: Array<{ value: PermissionLevel; label: string }> = [
-  { value: 'allow', label: 'Разрешить' },
-  { value: 'ask', label: 'Спрашивать' },
-  { value: 'deny', label: 'Запретить' },
-];
-
 function matchesPreset(current: PolicyProfile, target: PolicyProfile): boolean {
   return (
     current.fs_read === target.fs_read &&
@@ -102,7 +87,8 @@ function applyPreset(preset: PolicyPreset) {
   void savePolicyProfile(policyProfile.value);
 }
 
-function setEffectLevel(key: EffectKey, level: PermissionLevel) {
+function setEffectLevel(key: EffectKey, level: PermissionLevel | '') {
+  if (!level) return;
   policyProfile.value = {
     ...policyProfile.value,
     [key]: level,
@@ -141,31 +127,7 @@ function setEffectLevel(key: EffectKey, level: PermissionLevel) {
     </button>
   </div>
 
-  <div class="policy-rules">
-    <div v-for="eff in EFFECTS" :key="eff.key" class="policy-rule-row">
-      <div class="policy-rule-meta">
-        <span class="policy-rule-label">{{ eff.label }}</span>
-        <span class="policy-rule-desc">{{ eff.description }}</span>
-      </div>
-      <div class="policy-segmented" role="radiogroup" :aria-label="eff.label">
-        <button
-          v-for="opt in LEVELS"
-          :key="opt.value"
-          type="button"
-          class="policy-seg-btn"
-          :class="[
-            opt.value,
-            { active: policyProfile[eff.key] === opt.value },
-          ]"
-          :aria-checked="policyProfile[eff.key] === opt.value"
-          role="radio"
-          @click="setEffectLevel(eff.key, opt.value)"
-        >
-          {{ opt.label }}
-        </button>
-      </div>
-    </div>
-  </div>
+  <PolicyRuleList :levels="policyProfile" @update:level="setEffectLevel" />
 
   <CatSwitch
     v-model="policyProfile.use_bwrap"
@@ -231,97 +193,6 @@ function setEffectLevel(key: EffectKey, level: PermissionLevel) {
   font-size: var(--ds-text-xs);
   line-height: 1.4;
   color: var(--ds-text-muted);
-}
-
-.policy-rules {
-  display: flex;
-  flex-direction: column;
-  flex: none;
-  border: 1px solid var(--ds-border);
-  border-radius: var(--ds-radius-md);
-  background: var(--ds-bg-panel);
-  overflow: hidden;
-}
-
-.policy-rule-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 7px 12px;
-  border-bottom: 1px solid var(--ds-border-subtle);
-}
-
-.policy-rule-row:last-child {
-  border-bottom: 0;
-}
-
-.policy-rule-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.policy-rule-label {
-  font-size: var(--ds-text-base);
-  font-weight: 500;
-  color: var(--ds-text);
-}
-
-.policy-rule-desc {
-  font-size: var(--ds-text-xs);
-  color: var(--ds-text-dim);
-}
-
-.policy-segmented {
-  display: inline-flex;
-  border: 1px solid var(--ds-border-strong);
-  border-radius: var(--ds-radius-sm);
-  background: var(--ds-bg);
-  overflow: hidden;
-  flex-shrink: 0;
-}
-
-.policy-seg-btn {
-  padding: 5px 10px;
-  font-size: var(--ds-text-xs);
-  border: none;
-  border-right: 1px solid var(--ds-border);
-  background: transparent;
-  color: var(--ds-text-muted);
-  cursor: pointer;
-  transition: background-color var(--ds-dur-fast) var(--ds-ease), color var(--ds-dur-fast) var(--ds-ease);
-}
-
-.policy-seg-btn:last-child {
-  border-right: none;
-}
-
-.policy-seg-btn:hover {
-  color: var(--ds-text);
-  background: var(--ds-bg-hover);
-}
-
-.policy-seg-btn.active {
-  font-weight: 600;
-  color: var(--ds-text);
-  background: var(--ds-bg-elev);
-}
-
-.policy-seg-btn.allow.active {
-  color: var(--ds-ok);
-  background: var(--ds-ok-soft);
-}
-
-.policy-seg-btn.ask.active {
-  color: var(--ds-warn);
-  background: var(--ds-warn-soft);
-}
-
-.policy-seg-btn.deny.active {
-  color: var(--ds-err);
-  background: var(--ds-err-soft);
 }
 
 .settings-save-status {
