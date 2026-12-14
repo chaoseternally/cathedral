@@ -165,6 +165,69 @@ suite "Cathedral.Core.Plugins" {
     |> to.equal true
   }
 
+  test "parses valid wasm core metadata with defaults and ports" {
+    let raw =
+      "{\"id\":\"wasm-demo\",\"api_version\":1,\"capabilities\":[\"core_override\",\"fs_read\"],\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"./dist/plugin.wasm\",\"timeout_ms\":5000,\"ports\":[{\"port\":\"tools\",\"mode\":\"wrap\",\"priority\":7}]}}}"
+    let manifest = Plugins.parse_manifest "fallback" raw
+    expect (Option.is_none manifest.error_text) |> to.equal true
+    expect
+      (Option.map .transport manifest.core
+        |> Option.map Plugins.transport_name
+        |> Option.with_default "")
+    |> to.equal "wasm"
+    expect
+      (Option.map .transport manifest.core
+        |> Option.map Plugins.transport_module
+        |> Option.with_default "")
+    |> to.equal "dist/plugin.wasm"
+    expect
+      (Option.map .transport manifest.core
+        |> Option.map Plugins.transport_command
+        |> Option.with_default ["x"])
+    |> to.equal []
+    expect (Option.map .timeout_ms manifest.core |> Option.with_default 0) |> to.equal 5000
+    let ports = Option.map .ports manifest.core |> Option.with_default []
+    expect (List.length ports) |> to.equal 1
+    expect (List.head ports |> Option.map .port) |> to.equal (Some "tools")
+    let info = Plugins.manifest_info "" "global" manifest true
+    expect info.has_core |> to.equal true
+    expect (List.length info.core_ports) |> to.equal 1
+  }
+
+  test "wasm core timeout defaults when absent or zero" {
+    let raw =
+      "{\"id\":\"wasm-demo\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"plugin.wasm\"}}}"
+    let manifest = Plugins.parse_manifest "fallback" raw
+    expect (Option.is_none manifest.error_text) |> to.equal true
+    expect (Option.map .timeout_ms manifest.core |> Option.with_default 0) |> to.equal 15000
+    let zero =
+      Plugins.parse_manifest
+        "fallback"
+        "{\"id\":\"wasm-demo\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"plugin.wasm\",\"timeout_ms\":0}}}"
+    expect (Option.is_none zero.error_text) |> to.equal true
+    expect (Option.map .timeout_ms zero.core |> Option.with_default 0) |> to.equal 15000
+  }
+
+  test "malformed wasm core metadata is disabled with an error" {
+    let invalid = [
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"wasm\"}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"\"}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"../escape.wasm\"}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"/abs/plugin.wasm\"}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"sub/../../escape.wasm\"}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"plugin.txt\"}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"capabilities\":[],\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"plugin.wasm\",\"ports\":[{\"port\":\"policy\",\"mode\":\"override\"}]}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"plugin.wasm\",\"ports\":[{\"port\":\"unknown\",\"mode\":\"wrap\"}]}}}",
+    ]
+    let parsed = List.map (Plugins.parse_manifest "fallback") invalid
+    expect (List.all (Option.is_some _.error_text) parsed) |> to.equal true
+    expect
+      (List.all
+        (fun manifest -> Plugins.manifest_info "" "global" manifest true |> .enabled |> not)
+        parsed)
+    |> to.equal true
+  }
+
   test "global discovery wins over a project plugin with the same id" {
     let project = {
       info = {

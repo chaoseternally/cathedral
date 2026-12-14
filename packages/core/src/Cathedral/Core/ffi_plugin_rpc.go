@@ -987,6 +987,9 @@ func (d *cathedralDaemon) stopPlugins() {
 	if d != nil && d.plugins != nil {
 		d.plugins.stopAll()
 	}
+	if d != nil {
+		d.stopWasmPlugins()
+	}
 }
 
 func validateLaunchConfig(projectID, pluginID, root string, command []string, timeoutMS int) (pluginLaunchConfig, error) {
@@ -1065,16 +1068,24 @@ func ffiPluginRPCCallCached(_ *flickrt.Fiber, daemonVal, projectVal, pluginVal, 
 
 func ffiPluginCoreStatus(_ *flickrt.Fiber, daemonVal, projectVal, pluginVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
+	projectID := flickrt.AsString(projectVal)
+	pluginID := flickrt.AsString(pluginVal)
+	if pool := d.wasmPool(); pool != nil && pool.hasConfig(projectID, pluginID) {
+		return pool.status(projectID, pluginID)
+	}
 	if d.plugins == nil {
 		return "stopped"
 	}
-	return d.plugins.status(flickrt.AsString(projectVal), flickrt.AsString(pluginVal))
+	return d.plugins.status(projectID, pluginID)
 }
 
 func ffiStopPluginProcess(_ *flickrt.Fiber, daemonVal, pluginVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	if d.plugins != nil {
 		d.plugins.stopPlugin(flickrt.AsString(pluginVal))
+	}
+	if pool := d.wasmPool(); pool != nil {
+		pool.stopPlugin(flickrt.AsString(pluginVal))
 	}
 	return flickrt.Unit
 }
@@ -1281,7 +1292,16 @@ func (d *cathedralDaemon) serviceTargetAvailable(projectID, target string) bool 
 	if target == "cathedral-git" || target == "cathedral-subagents" {
 		return true
 	}
-	return d != nil && d.plugins.hasConfig(projectID, target)
+	if d == nil {
+		return false
+	}
+	if d.plugins != nil && d.plugins.hasConfig(projectID, target) {
+		return true
+	}
+	if pool := d.wasmPool(); pool != nil {
+		return pool.hasConfig(projectID, target)
+	}
+	return false
 }
 
 // callPluginService executes one permitted inter-plugin service call for
@@ -1299,6 +1319,16 @@ func (d *cathedralDaemon) callPluginService(projectID, target, method string, pa
 	}
 	if target == "cathedral-subagents" {
 		return d.subagentsServiceCall(method, params)
+	}
+	if len(params) == 0 {
+		params = json.RawMessage("{}")
+	}
+	if pool := d.wasmPool(); pool != nil && pool.hasConfig(projectID, target) && (d.plugins == nil || !d.plugins.hasConfig(projectID, target)) {
+		result, err := d.callWasmPlugin(projectID, target, method, params)
+		if err != nil {
+			return nil, err
+		}
+		return json.RawMessage(result), nil
 	}
 	if d.plugins == nil {
 		return nil, fmt.Errorf("service target %s is unavailable", target)

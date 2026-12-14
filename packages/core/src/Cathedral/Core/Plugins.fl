@@ -152,13 +152,21 @@ let asset_url project_id id path =
     "\{base}/assets/\{path}"
 
 /// How a core plugin is reached. Built-ins run in-process under a handler
-/// key; external plugins run as a sandboxed `stdio-jsonrpc` process. Both
-/// share the same `PluginRuntime.call` pipeline.
-type PluginTransport = BuiltinTransport String | StdioJsonRpc CoreCommandConfig
+/// key; external plugins run as a sandboxed `stdio-jsonrpc` process or as a
+/// `wasm` module executed by the wazero runtime. All share the same
+/// `PluginRuntime.call` pipeline.
+type PluginTransport =
+  | BuiltinTransport String
+  | StdioJsonRpc CoreCommandConfig
+  | WasmTransport CoreWasmConfig
   deriving Eq, Show
 
 /// The command of an external `stdio-jsonrpc` core plugin.
 type alias CoreCommandConfig = { command : List String }
+
+/// The module of an external `wasm` core plugin: a relative `.wasm` path
+/// inside the plugin directory (validated like other asset paths).
+type alias CoreWasmConfig = { module_path : String }
 
 /// Validated `contributes.core` metadata. `timeout_ms` defaults to 15s and
 /// never reaches the process layer as zero or negative.
@@ -173,18 +181,29 @@ let transport_name transport =
   match transport with
   | BuiltinTransport _ -> "builtin"
   | StdioJsonRpc _ -> "stdio-jsonrpc"
+  | WasmTransport _ -> "wasm"
 
 transport_command : PluginTransport -> List String
 let transport_command transport =
   match transport with
   | BuiltinTransport _ -> []
   | StdioJsonRpc config -> config.command
+  | WasmTransport _ -> []
+
+/// The `.wasm` module relative path of a `wasm` transport ("" otherwise).
+transport_module : PluginTransport -> String
+let transport_module transport =
+  match transport with
+  | WasmTransport config -> config.module_path
+  | BuiltinTransport _ -> ""
+  | StdioJsonRpc _ -> ""
 
 is_builtin_transport : PluginTransport -> Bool
 let is_builtin_transport transport =
   match transport with
   | BuiltinTransport _ -> true
   | StdioJsonRpc _ -> false
+  | WasmTransport _ -> false
 
 /// The transport of a discovered record, when it has a core runtime.
 record_transport : PluginRecord -> Option PluginTransport
@@ -374,6 +393,20 @@ let validate_core_command command =
     else
       Ok command
 
+validate_core_wasm_module : String -> Result String String
+let validate_core_wasm_module module_path =
+  let trimmed = String.trim module_path
+  if trimmed == "" then
+    Err "core wasm module is required"
+  else
+    match validate_relative_path trimmed with
+    | Err message -> Err "core wasm module: \{message}"
+    | Ok relative ->
+      if String.ends_with ".wasm" relative then
+        Ok relative
+      else
+        Err "core wasm module must be a .wasm path"
+
 validate_core : CoreManifest -> Result String CoreManifest
 let validate_core core =
   match core.transport with
@@ -388,6 +421,31 @@ let validate_core core =
         timeout_ms = core.timeout_ms
         ports = core.ports
       }
+  | WasmTransport config ->
+    match validate_core_wasm_module config.module_path with
+    | Err message -> Err message
+    | Ok module_path ->
+      Ok {
+        transport = WasmTransport { module_path = module_path }
+        timeout_ms = core.timeout_ms
+        ports = core.ports
+      }
+
+core_transport_of : String -> String -> List String -> String -> PluginTransport
+let core_transport_of transport_name_raw handler_key command module_path =
+  if transport_name_raw == "builtin" then
+    BuiltinTransport handler_key
+  else if transport_name_raw == "wasm" then
+    WasmTransport { module_path = module_path }
+  else
+    StdioJsonRpc { command = command }
+
+core_transport_problem : String -> Option String
+let core_transport_problem transport_name_raw =
+  if List.contains transport_name_raw ["builtin", "stdio-jsonrpc", "wasm"] then
+    None
+  else
+    Some "unsupported core transport: \{transport_name_raw}"
 
 parse_core : String -> List String -> List (String, String) -> CoreParse
 let parse_core fallback_id capabilities manifest_fields =
@@ -405,18 +463,11 @@ let parse_core fallback_id capabilities manifest_fields =
           | Some handler -> Some handler
           | None -> string_field "key" fields
         )
-    let transport =
-      if transport_name_raw == "builtin" then
-        BuiltinTransport handler_key
-      else
-        StdioJsonRpc { command = command }
+    let module_path = Option.with_default "" (string_field "module" fields)
+    let transport = core_transport_of transport_name_raw handler_key command module_path
     let raw_timeout = Option.with_default default_core_timeout (int_field "timeout_ms" fields)
     let timeout_ms = if raw_timeout <= 0 then default_core_timeout else raw_timeout
-    let unsupported =
-      if transport_name_raw == "builtin" || transport_name_raw == "stdio-jsonrpc" then
-        None
-      else
-        Some "unsupported core transport: \{transport_name_raw}"
+    let unsupported = core_transport_problem transport_name_raw
     match core_ports capabilities fields with
     | Err message -> {
       core = Some { transport = transport; timeout_ms = timeout_ms; ports = [] }

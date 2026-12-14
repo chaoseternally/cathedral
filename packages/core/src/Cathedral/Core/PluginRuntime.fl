@@ -1,9 +1,16 @@
 /// Shared core-runtime gate: one JSON-RPC method is dispatched on the
 /// plugin's transport — in-process for `BuiltinTransport`, through a
-/// sandboxed process for `StdioJsonRpc` — but only for an effectively
-/// enabled plugin whose manifest and core block are valid. HTTP response
-/// validation stays in the API module.
-module Cathedral.Core.PluginRuntime exposing (call, call_cached, session_project)
+/// sandboxed process for `StdioJsonRpc`, or into a wazero guest for
+/// `WasmTransport` — but only for an effectively enabled plugin whose
+/// manifest and core block are valid. HTTP response validation stays in
+/// the API module.
+module Cathedral.Core.PluginRuntime exposing (
+  call,
+  call_cached,
+  session_project,
+  stop_all,
+  stop_plugin,
+)
 
 import Host
 import FileSystem
@@ -103,6 +110,37 @@ let dispatch request =
             request.record.info.id
             request.method
             request.params
+      | Plugins.WasmTransport config ->
+        let _ =
+          Ffi.plugin_wasm_configure
+            request.daemon
+            request.project_id
+            request.record.info.id
+            request.record.root
+            config.module_path
+            core.timeout_ms
+            request.record.info.capabilities
+            request.record.info.requires
+        Ffi.plugin_wasm_call
+          request.daemon
+          request.project_id
+          request.record.info.id
+          request.method
+          request.params
+
+/// Stops one plugin's external runtime on its transport; built-ins run
+/// in-process and have nothing to stop.
+stop_plugin : Ffi.Daemon -> Plugins.PluginRecord ->{} Unit
+let stop_plugin daemon record =
+  match Plugins.record_transport record with
+  | Some (Plugins.BuiltinTransport _) -> ()
+  | Some (Plugins.WasmTransport _) -> Ffi.plugin_wasm_stop daemon record.info.id
+  | Some (Plugins.StdioJsonRpc _) -> Ffi.stop_plugin_process daemon record.info.id
+  | None -> Ffi.stop_plugin_process daemon record.info.id
+
+/// Stops every WASM plugin generation owned by the daemon (shutdown).
+stop_all : Ffi.Daemon ->{} Unit
+let stop_all daemon = Ffi.plugin_wasm_stop_all daemon
 
 call :
   Ffi.Daemon ->

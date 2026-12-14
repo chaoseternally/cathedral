@@ -118,13 +118,10 @@ let handle_collection daemon request =
       })
   | _ -> Http.method_not_allowed
 
-/// Stops an external process; built-ins run in-process and have none.
+/// Stops an external runtime (process or WASM guest); built-ins run
+/// in-process and have none.
 stop_external : Ffi.Daemon -> PluginCore.PluginRecord ->{} Unit
-let stop_external daemon record =
-  match PluginCore.record_transport record with
-  | Some (PluginCore.BuiltinTransport _) -> ()
-  | Some (PluginCore.StdioJsonRpc _) -> Ffi.stop_plugin_process daemon record.info.id
-  | None -> Ffi.stop_plugin_process daemon record.info.id
+let stop_external = PluginRuntime.stop_plugin
 
 /// Persists `enabled` for one id; `Err` is the storage message.
 persist_enabled : String -> Bool ->{Db.Db} Result String Unit

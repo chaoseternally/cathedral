@@ -891,6 +891,28 @@ foreign effect plugin_core_status from "./ffi_plugin_rpc.go" "ffiPluginCoreStatu
 stop_plugin_process : Daemon -> String ->{} Unit
 foreign effect stop_plugin_process from "./ffi_plugin_rpc.go" "ffiStopPluginProcess"
 
+/// Configure one `wasm` core plugin: module path (relative to the plugin
+/// root), timeout, capabilities and declared `requires`; an identical
+/// repeat leaves the cached compiled module untouched, a different launch
+/// retires the previous generation (same rule as `plugin_rpc_configure`).
+plugin_wasm_configure :
+  Daemon -> String -> String -> String -> String -> Int -> List String -> List String ->{} Unit
+foreign effect plugin_wasm_configure from "./ffi_plugin_wasm_runtime.go" "ffiPluginWasmConfigure"
+
+/// One JSON-RPC request into the plugin's WASM guest (`cathedral_call`).
+/// Timeout is the configured per-plugin value (default 15000 ms).
+plugin_wasm_call : Daemon -> String -> String -> String -> String ->{} Result String String
+foreign effect plugin_wasm_call from "./ffi_plugin_wasm_runtime.go" "ffiPluginWasmCall"
+
+/// Stops the WASM generation owned by this plugin id and makes late starts
+/// fail until configured again.
+plugin_wasm_stop : Daemon -> String ->{} Unit
+foreign effect plugin_wasm_stop from "./ffi_plugin_wasm_runtime.go" "ffiPluginWasmStop"
+
+/// Stops every WASM plugin generation (daemon shutdown).
+plugin_wasm_stop_all : Daemon ->{} Unit
+foreign effect plugin_wasm_stop_all from "./ffi_plugin_wasm_runtime.go" "ffiPluginWasmStopAll"
+
 /// Plugin background jobs (`jobs/*` host callbacks in `ffi_plugin_jobs.go`):
 /// the in-memory job list as JSON text, and one job cancellation by id.
 /// These used declarations are what make `flick build` bundle
