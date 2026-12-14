@@ -14,6 +14,7 @@ import Host
 import Path
 import PlatformError
 import Stream
+import Cathedral.Core.Http as Http
 import Cathedral.Contract as Contract
 import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Storage.Fs as Fs
@@ -116,35 +117,28 @@ let run_git root max_out stdin_text args =
     |> ChildProcess.set_env [("LC_ALL", "C"), ("GIT_OPTIONAL_LOCKS", "0")]
   let command = if stdin_text == "" then base else ChildProcess.set_stdin stdin_text base
   scope {
-    match
+    (
+      try Ok (ChildProcess.spawn command) with
+      | PlatformError.PlatformError reason ->
+        Err (Fs.platform_error_text (PlatformError.PlatformError reason))
+    )
+    |> Http.bind_eff (fun child ->
+      let merged = Stream.merge_result (ChildProcess.stderr child) (ChildProcess.stdout child)
+      let initial = { out_chunks = []; err_chunks = []; seen = 0; truncated = false }
       (
-        try Ok (ChildProcess.spawn command) with
+        try Ok (Stream.run_fold initial (run_step max_out) merged) with
         | PlatformError.PlatformError reason ->
           Err (Fs.platform_error_text (PlatformError.PlatformError reason))
       )
-    with
-    | Err text -> Err text
-    | Ok child ->
-      let merged = Stream.merge_result (ChildProcess.stderr child) (ChildProcess.stdout child)
-      let initial = { out_chunks = []; err_chunks = []; seen = 0; truncated = false }
-      match
+      |> Http.bind_eff (fun acc ->
         (
-          try Ok (Stream.run_fold initial (run_step max_out) merged) with
+          try Ok (ChildProcess.wait child) with
           | PlatformError.PlatformError reason ->
             Err (Fs.platform_error_text (PlatformError.PlatformError reason))
         )
-      with
-      | Err text -> Err text
-      | Ok acc ->
-        match
-          (
-            try Ok (ChildProcess.wait child) with
-            | PlatformError.PlatformError reason ->
-              Err (Fs.platform_error_text (PlatformError.PlatformError reason))
-          )
-        with
-        | Err text -> Err text
-        | Ok code -> git_exit_result code acc
+        |> Http.bind_eff (git_exit_result _ acc)
+      )
+    )
   }
 
 /// The stdout of a git run whose failure the caller ignores (empty on error),
@@ -641,9 +635,7 @@ let git_status root =
 git_index : String -> String -> String ->{Host.Process, Async} Result String Unit
 let git_index root action rel =
   if action == "stage" then
-    match run_git root 1048576 "" ["add", "--", rel] with
-    | Ok _ -> Ok ()
-    | Err message -> Err message
+    run_git root 1048576 "" ["add", "--", rel] |> Result.map (fun _ -> ())
   else
     match run_git root 1048576 "" ["restore", "--staged", "--", rel] with
     | Ok _ -> Ok ()
@@ -657,17 +649,14 @@ let git_index root action rel =
           ["rm", "--cached", "--ignore-unmatch", "--", rel]
         else
           ["reset", "-q", "HEAD", "--", rel]
-      match run_git root 1048576 "" fallback_args with
-      | Ok _ -> Ok ()
-      | Err message -> Err message
+      run_git root 1048576 "" fallback_args |> Result.map (fun _ -> ())
 
 /// Commits the index with `message` and reports the short HEAD plus the
 /// trimmed commit output (with the old truncation marker past 1 MiB).
 git_commit : String -> String ->{Host.Process, Async} Result String Contract.CommitResult
 let git_commit root message =
-  match run_git root 1048576 "" ["commit", "-m", message] with
-  | Err text -> Err text
-  | Ok output ->
+  run_git root 1048576 "" ["commit", "-m", message]
+  |> Http.bind_eff (fun output ->
     let sha =
       match run_git root 1024 "" ["rev-parse", "--short", "HEAD"] with
       | Ok rev -> String.trim rev.stdout
@@ -675,6 +664,7 @@ let git_commit root message =
     let trimmed = String.trim output.stdout
     let text_output = if output.truncated then "\{trimmed}\n[output truncated]" else trimmed
     Ok ({ commit = sha; output = text_output })
+  )
 
 type alias DiffCollectData = {
   root : String

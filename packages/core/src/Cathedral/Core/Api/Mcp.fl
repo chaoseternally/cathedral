@@ -2,7 +2,14 @@
 /// (`Cathedral.Core.McpPlugin`) under `/api/plugins/cathedral-mcp/api/servers`
 /// instead of the removed legacy `/api/mcp` routes. The tools/list probe
 /// stays a transport fallback.
-module Cathedral.Core.Api.Mcp exposing (handle, handle_by_id, handle_tools)
+module Cathedral.Core.Api.Mcp exposing (
+  handle,
+  handle_by_id,
+  handle_tools,
+  handle_tools_live,
+  handle_by_id_live,
+  handle_live,
+)
 
 import ChildProcess
 import Duration
@@ -11,6 +18,7 @@ import Host
 import PlatformError
 import Crypto
 import Schema
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -42,18 +50,19 @@ let mcp_request_json =
       url = optional_field "url" String.json
     })
 
-handle : Ffi.Daemon -> Contract.HttpRequest ->{Crypto.Crypto, Db.Db} Option Contract.HttpResponse
-let handle daemon request =
+handle_live :
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Crypto.Crypto, Db.Db} Option Contract.HttpResponse
+let handle_live request =
   match request.method with
   | "GET" ->
     match McpStore.list () with
     | Err message -> Http.error_response 500 message
     | Ok servers -> Http.json_response 200 McpBody.schema ({ servers = servers })
-  | "POST" -> create daemon request
+  | "POST" -> create request
   | _ -> Http.method_not_allowed
 
-create : Ffi.Daemon -> Contract.HttpRequest ->{Crypto.Crypto, Db.Db} Option Contract.HttpResponse
-let create _daemon request =
+create : Contract.HttpRequest ->{Crypto.Crypto, Db.Db} Option Contract.HttpResponse
+let create request =
   match Http.decode_codec mcp_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
   | Some body ->
@@ -74,8 +83,8 @@ let create _daemon request =
       | Err message -> Http.error_response 500 message
       | Ok _ -> Http.json_response 201 McpStore.McpData.schema record
 
-handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
-let handle_by_id _daemon request id =
+handle_by_id_live : Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_by_id_live request id =
   match request.method with
   | "DELETE" ->
     match McpStore.delete id with
@@ -83,14 +92,13 @@ let handle_by_id _daemon request id =
     | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = id })
   | _ -> Http.method_not_allowed
 
-handle_tools :
-  Ffi.Daemon ->
+handle_tools_live :
   Contract.HttpRequest ->
-  String ->{Db.Db, Host.Process, Async}
+  String ->{AppLayer.DaemonHost, Db.Db, Host.Process, Async}
   Option Contract.HttpResponse
-let handle_tools daemon request id =
+let handle_tools_live request id =
   match request.method with
-  | "POST" -> probe daemon id
+  | "POST" -> probe id
   | _ -> Http.method_not_allowed
 
 /// One `tools/list` probe: stdin carries `initialize` then `tools/list`
@@ -122,8 +130,8 @@ let probe_command command args =
     String.slice 0 (128 * 1024) (Effect.race_all_first [read, timed_out])
   }
 
-probe : Ffi.Daemon -> String ->{Db.Db, Host.Process, Async} Option Contract.HttpResponse
-let probe _daemon id =
+probe : String ->{Db.Db, Host.Process, Async} Option Contract.HttpResponse
+let probe id =
   match McpStore.list () with
   | Err message -> Http.error_response 500 message
   | Ok servers ->
@@ -135,3 +143,23 @@ let probe _daemon id =
         Http.json_response 200 ProbeBody.schema ({ server = server.name; raw = raw })
       with
       | PlatformError.PlatformError reason -> Http.error_response 502 (show reason)
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
+handle_tools :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Host.Process, Async}
+  Option Contract.HttpResponse
+let handle_tools daemon request id = provide (AppLayer.daemon_layer daemon) {
+  handle_tools_live request id
+}
+
+handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_by_id daemon request id = provide (AppLayer.daemon_layer daemon) {
+  handle_by_id_live request id
+}
+
+handle : Ffi.Daemon -> Contract.HttpRequest ->{Crypto.Crypto, Db.Db} Option Contract.HttpResponse
+let handle daemon request = provide (AppLayer.daemon_layer daemon) { handle_live request }

@@ -18,11 +18,18 @@ module Cathedral.Core.Api.Crons exposing (
   handle_runs,
   handle_run_by_id,
   handle_cancel_run,
+  handle_cancel_run_live,
+  handle_run_by_id_live,
+  handle_runs_live,
+  handle_run_live,
+  handle_by_id_live,
+  handle_live,
 )
 
 import Crypto
 import Host
 import Schema
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Storage.Crons as CronStore
@@ -151,25 +158,24 @@ let text_or = Option.with_default
 trimmed_or : String -> Option String -> String
 let trimmed_or fallback value = String.trim (Option.with_default fallback value)
 
-handle :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Crypto.Crypto, Host.Clock, Db.Db}
+handle_live :
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db}
   Option Contract.HttpResponse
-let handle daemon request =
+let handle_live request =
   match request.method with
   | "GET" ->
     match CronStore.list_crons () with
     | Err message -> Http.error_response 500 message
     | Ok crons ->
       Http.json_response 200 CronsBody.schema ({ crons = List.map_effect cron_job crons })
-  | "POST" -> create daemon request
+  | "POST" -> create request
   | _ -> Http.method_not_allowed
 
 create :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Crypto.Crypto, Host.Clock, Db.Db}
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db}
   Option Contract.HttpResponse
-let create daemon request =
+let create request =
+  let daemon = AppLayer.DaemonHost.daemon ()
   match Http.decode_codec cron_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
   | Some body ->
@@ -207,19 +213,19 @@ let create daemon request =
           let _ = Ffi.schedule_cron daemon record
           job_response 201 record
 
-handle_by_id :
-  Ffi.Daemon ->
+handle_by_id_live :
   Contract.HttpRequest ->
-  String ->{Db.Db, Crypto.Crypto, Host.Clock}
+  String ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, Host.Clock}
   Option Contract.HttpResponse
-let handle_by_id daemon request id =
+let handle_by_id_live request id =
+  let daemon = AppLayer.DaemonHost.daemon ()
   match request.method with
   | "GET" ->
     match CronStore.get_cron id with
     | Err message -> Http.error_response 500 message
     | Ok None -> Http.error_response 404 "cron not found"
     | Ok (Some cron) -> job_response 200 cron
-  | "PATCH" -> patch daemon request id
+  | "PATCH" -> patch request id
   | "DELETE" ->
     let _ = Ffi.unschedule_cron daemon id
     match CronStore.delete_cron id with
@@ -231,25 +237,24 @@ let handle_by_id daemon request id =
 /// fields keep their values. `id` / `created_at` / `last_run_at` are not
 /// patchable through the body (`last_run_at` is owned by the runner).
 patch :
-  Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Db.Db, Crypto.Crypto, Host.Clock}
+  String ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, Host.Clock}
   Option Contract.HttpResponse
-let patch daemon request id =
+let patch request id =
   match CronStore.get_cron id with
   | Err message -> Http.error_response 500 message
   | Ok None -> Http.error_response 404 "cron not found"
   | Ok (Some current) ->
     match Http.decode_codec cron_request_json request.body with
     | None -> Http.error_response 400 "invalid json"
-    | Some body -> patch_with daemon current body
+    | Some body -> patch_with current body
 
 patch_with :
-  Ffi.Daemon ->
   Ffi.CronData ->
-  CronRequest ->{Db.Db, Crypto.Crypto, Host.Clock}
+  CronRequest ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, Host.Clock}
   Option Contract.HttpResponse
-let patch_with daemon current body =
+let patch_with current body =
+  let daemon = AppLayer.DaemonHost.daemon ()
   let name = trimmed_or current.name body.name
   let schedule = trimmed_or current.schedule body.schedule
   let permission_mode =
@@ -285,12 +290,12 @@ let patch_with daemon current body =
 
 /// `POST /api/crons/:id/run`: starts a manual run now and answers with the
 /// just-persisted (still running) run row.
-handle_run :
-  Ffi.Daemon ->
+handle_run_live :
   Contract.HttpRequest ->
-  String ->{Db.Db, Crypto.Crypto, Host.Clock}
+  String ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, Host.Clock}
   Option Contract.HttpResponse
-let handle_run daemon request id =
+let handle_run_live request id =
+  let daemon = AppLayer.DaemonHost.daemon ()
   match request.method with
   | "POST" ->
     match CronStore.get_cron id with
@@ -307,12 +312,9 @@ let handle_run daemon request id =
   | _ -> Http.method_not_allowed
 
 /// `GET /api/crons/:id/runs`: the cron's runs, newest first (windowed).
-handle_runs :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->
-  String ->{Db.Db, Crypto.Crypto, Host.Clock}
-  Option Contract.HttpResponse
-let handle_runs _daemon request id =
+handle_runs_live :
+  Contract.HttpRequest -> String ->{Db.Db, Crypto.Crypto, Host.Clock} Option Contract.HttpResponse
+let handle_runs_live request id =
   match request.method with
   | "GET" ->
     match CronStore.get_cron id with
@@ -325,13 +327,12 @@ let handle_runs _daemon request id =
   | _ -> Http.method_not_allowed
 
 /// `GET /api/crons/:id/runs/:runId`.
-handle_run_by_id :
-  Ffi.Daemon ->
+handle_run_by_id_live :
   Contract.HttpRequest ->
   String ->
   String ->{Db.Db, Crypto.Crypto, Host.Clock}
   Option Contract.HttpResponse
-let handle_run_by_id _daemon request id run_id =
+let handle_run_by_id_live request id run_id =
   match request.method with
   | "GET" ->
     match CronStore.get_cron_run id run_id with
@@ -343,13 +344,13 @@ let handle_run_by_id _daemon request id run_id =
 /// `POST /api/crons/:id/runs/:runId/cancel`: cancels the run when it is
 /// still active; the terminal row (and its WS update) follows from the
 /// runner itself. Answering with the run id is idempotent for finished runs.
-handle_cancel_run :
-  Ffi.Daemon ->
+handle_cancel_run_live :
   Contract.HttpRequest ->
   String ->
-  String ->{Db.Db, Crypto.Crypto, Host.Clock}
+  String ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, Host.Clock}
   Option Contract.HttpResponse
-let handle_cancel_run daemon request id run_id =
+let handle_cancel_run_live request id run_id =
+  let daemon = AppLayer.DaemonHost.daemon ()
   match request.method with
   | "POST" ->
     match CronStore.get_cron_run id run_id with
@@ -359,3 +360,59 @@ let handle_cancel_run daemon request id run_id =
       let _ = Ffi.cancel_cron_run daemon run_id
       Http.json_response 200 CancelledBody.schema ({ cancelled = run_id })
   | _ -> Http.method_not_allowed
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
+handle_cancel_run :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->
+  String ->{Db.Db, Crypto.Crypto, Host.Clock}
+  Option Contract.HttpResponse
+let handle_cancel_run daemon request id run_id = provide (AppLayer.daemon_layer daemon) {
+  handle_cancel_run_live request id run_id
+}
+
+handle_run_by_id :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->
+  String ->{Db.Db, Crypto.Crypto, Host.Clock}
+  Option Contract.HttpResponse
+let handle_run_by_id daemon request id run_id = provide (AppLayer.daemon_layer daemon) {
+  handle_run_by_id_live request id run_id
+}
+
+handle_runs :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Crypto.Crypto, Host.Clock}
+  Option Contract.HttpResponse
+let handle_runs daemon request id = provide (AppLayer.daemon_layer daemon) {
+  handle_runs_live request id
+}
+
+handle_run :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Crypto.Crypto, Host.Clock}
+  Option Contract.HttpResponse
+let handle_run daemon request id = provide (AppLayer.daemon_layer daemon) {
+  handle_run_live request id
+}
+
+handle_by_id :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Crypto.Crypto, Host.Clock}
+  Option Contract.HttpResponse
+let handle_by_id daemon request id = provide (AppLayer.daemon_layer daemon) {
+  handle_by_id_live request id
+}
+
+handle :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Crypto.Crypto, Host.Clock, Db.Db}
+  Option Contract.HttpResponse
+let handle daemon request = provide (AppLayer.daemon_layer daemon) { handle_live request }

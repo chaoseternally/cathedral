@@ -127,7 +127,7 @@ let scan_root found root =
   | Ok entries ->
     List.fold_effect
       (fun acc entry ->
-        if entry.entry_kind != "file" then
+        if Contract.context_ref_kind_of entry.entry_kind != Some Contract.File then
           acc
         else
           match prompt_at root entry.name with

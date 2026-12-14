@@ -3,8 +3,10 @@
 /// no FFI so the chain is testable with `Layer.succeed` alone.
 module Cathedral.Core.Hooks exposing (..)
 
+import Codec
+import Json
+import Schema
 import Cathedral.Contract as Contract
-import Cathedral.Core.JsonObject as JsonObject
 
 /// What a command adapter returns for one rule and one event payload.
 type alias CommandExecResult = {
@@ -215,7 +217,11 @@ let validate_rule rule = do {
       fail_policy = policy
       enabled = rule.enabled
       priority = rule.priority
-      source = if String.trim rule.source == "" then "global" else String.trim rule.source
+      source =
+        if String.trim rule.source == "" then
+          Contract.PluginSource.value Contract.SourceGlobal
+        else
+          String.trim rule.source
     })
 }
 
@@ -225,8 +231,10 @@ valid_rules : List Contract.HookRule -> List Contract.HookRule
 let valid_rules rules =
   rules |> List.filter_map (fun rule -> validate_rule rule |> Result.to_option)
 
+/// Shared with `PluginPorts`: the one source ordering (project, global,
+/// built-in) both chains rank by.
 source_rank : String -> Int
-let source_rank source = if source == "project" then 0 else 1
+let source_rank = Contract.source_rank_of
 
 compare_rules : Contract.HookRule -> Contract.HookRule -> Ordering
 let compare_rules left right =
@@ -249,65 +257,139 @@ let select_hooks rules event tool =
   |> List.sort_by compare_rules
 
 decode_field : Schema a -> String -> Option a
-let decode_field = JsonObject.decode_field
+let decode_field schema raw =
+  match Json.parse raw with
+  | Err _ -> None
+  | Ok input -> Codec.decode_result (Codec.json schema) input |> Result.to_option
 
-/// Interprets one finished command invocation by exit code and stdout.
-interpret_result : Contract.HookRule -> CommandExecResult -> Contract.HookDecision
-let interpret_result rule result =
-  let stderr = String.trim result.stderr
-  let stdout = String.trim result.stdout
-  let reason_or_default raw = if raw == "" then "blocked by hook \{rule.name}" else raw
-  if result.timed_out then
-    fail_or_continue rule "hook timed out"
-  else if result.exit_code == 2 then
-    block_decision (reason_or_default stderr)
-  else if result.exit_code == 0 && stdout == "" then
-    continue_decision
-  else if result.exit_code == 0 then
-    let fields = JsonObject.fields result.stdout
-    let action = Option.with_default "" (value_of "action" fields)
-    let reason = value_of "reason" fields
+/// Entries of a dynamic JSON object through the standard codec; anything
+/// that is not a JSON object has no entries. Payloads and patches are
+/// caller-shaped, so this stays entry-based rather than a fixed record.
+entries_of : String -> List (String, Json)
+let entries_of raw =
+  match Json.parse raw with
+  | Err _ -> []
+  | Ok input ->
+    match Codec.decode_result (Codec.entries Json.json) input with
+    | Err _ -> []
+    | Ok entries -> entries
+
+entry_of : String -> List (String, Json) -> Option Json
+let entry_of key entries =
+  match List.find (fun (name, _) -> name == key) entries with
+  | Some (_, value) -> Some value
+  | None -> None
+
+/// One hook command answer on stdout (`exit_code == 0`): an action word,
+/// an optional reason and an optional inert patch value.
+type alias HookResponseWire = {
+  action : Option String
+  reason : Option String
+  patch : Option Unknown
+} deriving Schema
+
+hook_response_wire_json : PureCodec Json HookResponseWire
+let hook_response_wire_json =
+  ignore_extra_fields
+    (codec HookResponseWire.schema {
+      action = optional_field "action" String.json
+      reason = optional_field "reason" String.json
+      patch = optional_field "patch" (Codec.json Schema.unknown)
+    })
+
+hook_response_of : String -> Option HookResponseWire
+let hook_response_of raw =
+  match Json.parse raw with
+  | Err _ -> None
+  | Ok input -> Codec.decode_result hook_response_wire_json input |> Result.to_option
+
+unknown_text_of : Unknown -> String
+let unknown_text_of value =
+  match Codec.encode_result (Codec.json Schema.unknown) value with
+  | Ok json -> Json.stringify json
+  | Err _ -> "null"
+
+blocked_reason : Contract.HookRule -> String -> String
+let blocked_reason rule raw = if raw == "" then "blocked by hook \{rule.name}" else raw
+
+/// The decision for a successful (`exit_code == 0`) hook response body.
+interpret_stdout : Contract.HookRule -> String -> Contract.HookDecision
+let interpret_stdout rule stdout =
+  match hook_response_of stdout with
+  | None -> fail_or_continue rule "invalid hook response"
+  | Some wire ->
+    let action = Option.with_default "" wire.action
+    let reason = wire.reason
     match Contract.HookAction.parse action with
     | Err _ -> fail_or_continue rule "invalid hook response"
     | Ok Contract.Continue -> { action = Contract.Continue; reason = reason; patch_json = None }
     | Ok Contract.Mutate -> {
       action = Contract.Mutate
       reason = reason
-      patch_json = field_of "patch" fields
+      patch_json = Option.map unknown_text_of wire.patch
     }
-    | Ok Contract.Block -> block_decision (reason_or_default (Option.with_default "" reason))
+    | Ok Contract.Block -> block_decision (blocked_reason rule (Option.with_default "" reason))
+
+/// Interprets one finished command invocation by exit code and stdout.
+interpret_result : Contract.HookRule -> CommandExecResult -> Contract.HookDecision
+let interpret_result rule result =
+  let stderr = String.trim result.stderr
+  let stdout = String.trim result.stdout
+  if result.timed_out then
+    fail_or_continue rule "hook timed out"
+  else if result.exit_code == 2 then
+    block_decision (blocked_reason rule stderr)
+  else if result.exit_code == 0 && stdout == "" then
+    continue_decision
+  else if result.exit_code == 0 then
+    interpret_stdout rule result.stdout
   else
     let message = if stderr == "" then "hook exited with code \{result.exit_code}" else stderr
     fail_or_continue rule message
 
 value_of : String -> List (String, String) -> Option String
-let value_of key fields = JsonObject.string_field key fields
+let value_of key fields =
+  match List.find (fun (name, _) -> name == key) fields with
+  | Some (_, raw) -> decode_field Schema.string raw
+  | None -> None
 
 field_of : String -> List (String, String) -> Option String
-let field_of = JsonObject.raw_field
+let field_of key fields =
+  match List.find (fun (name, _) -> name == key) fields with
+  | Some (_, raw) -> Some raw
+  | None -> None
 
 /// Reads a string field of a raw JSON payload, or `""`.
 payload_text : String -> String -> String
-let payload_text key payload = JsonObject.fields payload |> value_of key |> Option.with_default ""
+let payload_text key payload =
+  match entry_of key (entries_of payload) with
+  | Some value ->
+    match Codec.decode_result (Codec.json Schema.string) (Json.to_unknown value) with
+    | Ok text -> text
+    | Err _ -> ""
+  | None -> ""
 
 /// Reads a raw JSON fragment (object, array, number) of a payload.
 payload_raw : String -> String -> String
 let payload_raw key payload =
-  JsonObject.fields payload |> field_of key |> Option.with_default "null"
+  match entry_of key (entries_of payload) with
+  | Some value -> Json.stringify value
+  | None -> "null"
 
 /// Applies a mutate patch to the payload object; absent keys are added and
 /// present keys are replaced.
 apply_patch : String -> String -> String
 let apply_patch payload patch =
-  let patch_fields = JsonObject.fields patch
   let merged =
-    patch_fields
+    entries_of patch
     |> List.fold_left
       (fun fields (key, value) ->
         List.append (List.filter (fun (name, _) -> name != key) fields) [(key, value)]
       )
-      (JsonObject.fields payload)
-  JsonObject.object_of_pairs merged
+      (entries_of payload)
+  match Codec.encode_result (Codec.entries Json.json) merged with
+  | Ok json -> Json.stringify json
+  | Err _ -> payload
 
 type alias ChainState = {
   payload : String
@@ -337,7 +419,7 @@ let tool_output ok original message result =
 patched_keys : Contract.HookDecision -> List String
 let patched_keys decision =
   match decision.patch_json with
-  | Some patch -> JsonObject.fields patch |> List.map (fun (key, _) -> key)
+  | Some patch -> entries_of patch |> List.map (fun (key, _) -> key)
   | None -> []
 
 stop_chain : ChainState -> Contract.HookDecision -> ChainResult

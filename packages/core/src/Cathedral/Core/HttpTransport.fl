@@ -164,12 +164,27 @@ let handle_ws_text daemon ws text =
     }
   | None -> ()
 
+/// The greeting frame sent to every UI socket on connect.
+type alias ConnectedFrame = { frame_type : String }
+  deriving Schema
+
+connected_json : PureCodec Json ConnectedFrame
+let connected_json = codec ConnectedFrame.schema {
+  frame_type = field "type" String.json
+}
+
+connected_text : String
+let connected_text =
+  match Codec.encode_result connected_json ({ frame_type = "connected" }) with
+  | Ok json -> Json.stringify json
+  | Err _ -> ""
+
 /// Serves one UI socket: register it, announce it, then read until the peer
 /// closes, at which point it leaves the hub.
 ws_on_socket : Ffi.Daemon -> WebSocket.WebSocket ->{Async; WebSocket.WebSocketError} Unit
 let ws_on_socket daemon ws =
   let _ = Ffi.register_ws_socket daemon ws
-  let _ = WebSocket.send_text ws "{\"type\":\"connected\"}"
+  let _ = WebSocket.send_text ws connected_text
   loop : Unit ->{Async; WebSocket.WebSocketError} Unit
   let rec loop () =
     match WebSocket.receive ws with

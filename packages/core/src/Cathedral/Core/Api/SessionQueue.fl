@@ -3,7 +3,14 @@
 /// ids travel here. Every mutation broadcasts `queue_updated`; the daemon
 /// drains the head item after a completed turn (SessionTurn), even with no
 /// browser attached. `promote` turns one item into an immediate steer.
-module Cathedral.Core.Api.SessionQueue exposing (handle_collection, handle_item, handle_promote)
+module Cathedral.Core.Api.SessionQueue exposing (
+  handle_collection,
+  handle_item,
+  handle_promote,
+  handle_promote_live,
+  handle_item_live,
+  handle_collection_live,
+)
 
 import Codec
 import Crypto
@@ -12,6 +19,7 @@ import Schema
 import Path
 import FileSystem
 import Http.Client as HttpClient
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.SessionTurn as TurnApi
 import Cathedral.Core.Ffi as Ffi
@@ -62,14 +70,16 @@ let rec check_attachments session_id ids =
   match List.head ids with
   | None -> Ok ()
   | Some id ->
-    match AttachmentStore.get id with
-    | Err message -> Err message
-    | Ok None -> Err "not_found: attachment not found"
-    | Ok (Some row) ->
-      if row.attachment.session_id != session_id then
-        Err "not_found: attachment not found"
-      else
-        check_attachments session_id (List.drop 1 ids)
+    AttachmentStore.get id
+    |> Http.bind_eff (fun existing ->
+      match existing with
+      | None -> Err "not_found: attachment not found"
+      | Some row ->
+        if row.attachment.session_id != session_id then
+          Err "not_found: attachment not found"
+        else
+          check_attachments session_id (List.drop 1 ids)
+    )
 
 /// The validation a queued or edited item must pass before it can ever
 /// launch: known attachments of this session, resolvable skills, and some
@@ -82,25 +92,25 @@ type alias CheckPayloadData = {
 }
 
 check_payload :
-  Ffi.Daemon ->
-  CheckPayloadData ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  CheckPayloadData ->{AppLayer.DaemonHost, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String Unit
-let check_payload daemon data =
+let check_payload data =
+  let daemon = AppLayer.DaemonHost.daemon ()
   let session_id = data.session_id
   let content = data.content
   let attachment_ids = data.attachment_ids
   let skills = data.skills
-  match check_attachments session_id attachment_ids with
-  | Err message -> Err message
-  | Ok _ ->
-    match Skills.resolve daemon skills with
-    | Err message -> Err message
-    | Ok _ ->
+  check_attachments session_id attachment_ids
+  |> Http.bind_eff (fun _ ->
+    Skills.resolve daemon skills
+    |> Http.bind_eff (fun _ ->
       let has_attachments = List.is_empty attachment_ids |> not
       if String.trim content != "" || has_attachments then
         Ok ()
       else
         Err "bad_request: content is required"
+    )
+  )
 
 session_missing : String ->{Db.Db} Bool
 let session_missing session_id =
@@ -109,17 +119,17 @@ let session_missing session_id =
   | Ok _ -> false
 
 post_collection :
-  Ffi.Daemon ->
   String ->
-  QueueRequest ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  QueueRequest ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
-let post_collection daemon session_id body =
+let post_collection session_id body =
+  let daemon = AppLayer.DaemonHost.daemon ()
   let content = Option.with_default "" body.content
   let attachment_ids = Option.with_default [] body.attachment_ids
   let skills = Option.with_default [] body.skills
   let references = Option.with_default [] body.references
   match
-    check_payload daemon {
+    check_payload {
       session_id = session_id
       content = content
       attachment_ids = attachment_ids
@@ -150,12 +160,11 @@ let post_collection daemon session_id body =
           TurnApi.launch_queued_first daemon session_id
       Http.json_response 201 QueueItemBody.schema ({ item = item })
 
-handle_collection :
-  Ffi.Daemon ->
+handle_collection_live :
   Contract.HttpRequest ->
-  String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  String ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
-let handle_collection daemon request session_id =
+let handle_collection_live request session_id =
   if session_missing session_id then
     Http.error_response 404 "session not found"
   else
@@ -168,16 +177,16 @@ let handle_collection daemon request session_id =
     | "POST" ->
       match Http.decode_codec queue_request_json request.body with
       | None -> Http.error_response 400 "invalid json"
-      | Some body -> post_collection daemon session_id body
+      | Some body -> post_collection session_id body
     | _ -> Http.method_not_allowed
 
 patch_existing :
-  Ffi.Daemon ->
   String ->
   QueueStore.QueueItem ->
-  QueueRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  QueueRequest ->{AppLayer.DaemonHost, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let patch_existing daemon session_id existing body =
+let patch_existing session_id existing body =
+  let daemon = AppLayer.DaemonHost.daemon ()
   let merged = {
     ...existing
     content = Option.with_default existing.content body.content
@@ -186,7 +195,7 @@ let patch_existing daemon session_id existing body =
     references = Option.with_default existing.references body.references
   }
   match
-    check_payload daemon {
+    check_payload {
       session_id = session_id
       content = merged.content
       attachment_ids = merged.attachment_ids
@@ -201,13 +210,13 @@ let patch_existing daemon session_id existing body =
       let _ = QueueStore.broadcast_updated daemon session_id
       Http.json_response 200 QueueItemBody.schema ({ item = item })
 
-handle_item :
-  Ffi.Daemon ->
+handle_item_live :
   Contract.HttpRequest ->
   String ->
-  String ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  String ->{AppLayer.DaemonHost, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let handle_item daemon request session_id item_id =
+let handle_item_live request session_id item_id =
+  let daemon = AppLayer.DaemonHost.daemon ()
   if session_missing session_id then
     Http.error_response 404 "session not found"
   else
@@ -219,7 +228,7 @@ let handle_item daemon request session_id item_id =
         match QueueStore.get_item session_id item_id with
         | Err message -> Http.error_response 500 message
         | Ok None -> Http.error_response 404 "queue item not found"
-        | Ok (Some existing) -> patch_existing daemon session_id existing body
+        | Ok (Some existing) -> patch_existing session_id existing body
     | "DELETE" ->
       match QueueStore.delete_item session_id item_id with
       | Err message -> Http.error_response 500 message
@@ -230,11 +239,11 @@ let handle_item daemon request session_id item_id =
     | _ -> Http.method_not_allowed
 
 promote_existing :
-  Ffi.Daemon ->
   String ->
-  QueueStore.QueueItem ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  QueueStore.QueueItem ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
-let promote_existing daemon session_id item =
+let promote_existing session_id item =
+  let daemon = AppLayer.DaemonHost.daemon ()
   let payload : TurnApi.SteerPayload = {
     content = item.content
     attachment_ids = item.attachment_ids
@@ -259,13 +268,13 @@ let promote_existing daemon session_id item =
     let _ = QueueStore.broadcast_updated daemon session_id
     response
 
-handle_promote :
-  Ffi.Daemon ->
+handle_promote_live :
   Contract.HttpRequest ->
   String ->
-  String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  String ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
-let handle_promote daemon request session_id item_id =
+let handle_promote_live request session_id item_id =
+  let daemon = AppLayer.DaemonHost.daemon ()
   if session_missing session_id then
     Http.error_response 404 "session not found"
   else
@@ -280,5 +289,37 @@ let handle_promote daemon request session_id item_id =
         | Ok false -> Http.error_response 404 "queue item not found"
         | Ok true ->
           let _ = QueueStore.broadcast_updated daemon session_id
-          promote_existing daemon session_id item
+          promote_existing session_id item
     | _ -> Http.method_not_allowed
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
+handle_promote :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->
+  String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  Option Contract.HttpResponse
+let handle_promote daemon request session_id item_id = provide (AppLayer.daemon_layer daemon) {
+  handle_promote_live request session_id item_id
+}
+
+handle_item :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->
+  String ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_item daemon request session_id item_id = provide (AppLayer.daemon_layer daemon) {
+  handle_item_live request session_id item_id
+}
+
+handle_collection :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  Option Contract.HttpResponse
+let handle_collection daemon request session_id = provide (AppLayer.daemon_layer daemon) {
+  handle_collection_live request session_id
+}

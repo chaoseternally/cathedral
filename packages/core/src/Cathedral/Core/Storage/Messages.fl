@@ -10,6 +10,7 @@ import Codec
 import Crypto
 import Json
 import Schema
+import Cathedral.Core.Http as Http
 import Cathedral.Contract as Contract
 import Cathedral.Core.Chain as Chain
 import Cathedral.Core.Ffi as Ffi
@@ -458,11 +459,8 @@ let upsert_message message =
 /// instead of forking it. The stored message is assembled here, in Flick.
 append_message : Ffi.MessageData ->{Db.Db} Result String Ffi.MessageData
 let append_message message =
-  match
-    Db.Db.query "SELECT active_head_id FROM sessions WHERE id = ?" [Db.SqlText message.session_id]
-  with
-  | Err problem -> Err problem
-  | Ok rows ->
+  Db.Db.query "SELECT active_head_id FROM sessions WHERE id = ?" [Db.SqlText message.session_id]
+  |> Http.bind_eff (fun rows ->
     match List.head rows.rows with
     | None -> Err "session not found"
     | Some row ->
@@ -492,6 +490,7 @@ let append_message message =
         })
       Db.Db.exec_batch [insert_statement stored, head_statement]
       |> Result.map (fun _ -> stored)
+  )
 
 session_statement : Ffi.SessionData -> String -> Db.Statement
 let session_statement session thinking_json =
@@ -583,20 +582,17 @@ let persist_plugin_compaction session_id covered summary =
   else if String.trim summary == "" then
     Err "summary is required"
   else
-    match
-      Db.Db.query "SELECT active_head_id FROM sessions WHERE id = ?" [Db.SqlText session_id]
-    with
-    | Err message -> Err message
-    | Ok rows ->
+    Db.Db.query "SELECT active_head_id FROM sessions WHERE id = ?" [Db.SqlText session_id]
+    |> Http.bind_eff (fun rows ->
       match List.head rows.rows with
       | None -> Err "session not found"
       | Some row -> persist_with_head session_id covered_id summary (Db.cell 0 row)
+    )
 
 persist_with_head : String -> String -> String -> String ->{Db.Db, Crypto.Crypto} Result String Int
 let persist_with_head session_id covered summary head =
-  match session_messages session_id with
-  | Err message -> Err message
-  | Ok messages ->
+  session_messages session_id
+  |> Http.bind_eff (fun messages ->
     let chain = Chain.chain .id .parent_id messages head
     let ids = List.map .id chain
     let index = index_of ids covered
@@ -627,9 +623,8 @@ let persist_with_head session_id covered summary head =
           sql = "DELETE FROM session_usage WHERE session_id = ?"
           params = [Db.SqlText session_id]
         })
-      match Db.Db.exec_batch [insert, clear_usage] with
-      | Err message -> Err message
-      | Ok _ -> Ok (position + 1)
+      Db.Db.exec_batch [insert, clear_usage] |> Result.map (fun _ -> position + 1)
+  )
 
 /// 0-based position of `target` in `ids`, or `None` when absent.
 index_of : List String -> String -> Option Int

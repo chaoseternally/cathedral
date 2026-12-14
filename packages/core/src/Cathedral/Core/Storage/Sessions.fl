@@ -7,6 +7,7 @@ module Cathedral.Core.Storage.Sessions exposing (..)
 import Codec
 import Crypto
 import Json
+import Cathedral.Core.Http as Http
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Storage.Db as Db
@@ -81,12 +82,12 @@ let list_sessions () =
 /// One session row; a missing row is the domain error string.
 get_session : String ->{Db.Db} Result String Ffi.SessionData
 let get_session id =
-  match Db.Db.query "\{session_columns} WHERE id = ?" [Db.SqlText id] with
-  | Err message -> Err message
-  | Ok rows ->
+  Db.Db.query "\{session_columns} WHERE id = ?" [Db.SqlText id]
+  |> Result.bind (fun rows ->
     match List.head rows.rows with
     | None -> Err "session not found"
     | Some row -> Ok (session_of row)
+  )
 
 create_session : Ffi.SessionData ->{Db.Db} Result String Unit
 let create_session session =
@@ -136,11 +137,8 @@ let clear_session_worktree id source_workspace =
 
 rename_session : String -> String ->{Db.Db} Result String Unit
 let rename_session id title =
-  match
-    Db.Db.exec "UPDATE sessions SET title = ? WHERE id = ?" [Db.SqlText title, Db.SqlText id]
-  with
-  | Err message -> Err message
-  | Ok affected -> if affected == 0 then Err "session not found" else Ok ()
+  Db.Db.exec "UPDATE sessions SET title = ? WHERE id = ?" [Db.SqlText title, Db.SqlText id]
+  |> Result.bind (if _ == 0 then Err "session not found" else Ok ())
 
 update_session_model : String -> String -> String ->{Db.Db} Result String Unit
 let update_session_model id provider model =
@@ -155,9 +153,8 @@ let update_session_model id provider model =
 /// model in the persisted JSON object.
 set_session_thinking : String -> String -> String ->{Db.Db} Result String Unit
 let set_session_thinking id model mode =
-  match Db.Db.query "SELECT thinking_by_model_json FROM sessions WHERE id = ?" [Db.SqlText id] with
-  | Err message -> Err message
-  | Ok rows ->
+  Db.Db.query "SELECT thinking_by_model_json FROM sessions WHERE id = ?" [Db.SqlText id]
+  |> Http.bind_eff (fun rows ->
     match List.head rows.rows with
     | None -> Err "session not found"
     | Some row ->
@@ -172,15 +169,15 @@ let set_session_thinking id model mode =
         Db.SqlText id,
       ]
       |> Result.map (fun _ -> ())
+  )
 
 /// Deleting a session drops its tool journal and its queued sends first
 /// (the queue table also carries ON DELETE CASCADE); a missing session is
 /// the domain error and leaves the journal alone.
 delete_session : String ->{Db.Db} Result String Unit
 let delete_session id =
-  match Db.Db.exec "DELETE FROM sessions WHERE id = ?" [Db.SqlText id] with
-  | Err message -> Err message
-  | Ok affected ->
+  Db.Db.exec "DELETE FROM sessions WHERE id = ?" [Db.SqlText id]
+  |> Http.bind_eff (fun affected ->
     if affected == 0 then
       Err "session not found"
     else
@@ -188,6 +185,7 @@ let delete_session id =
       let _ = Db.Db.exec "DELETE FROM session_checkpoints WHERE session_id = ?" [Db.SqlText id]
       Db.Db.exec "DELETE FROM tool_logs WHERE session_id = ?" [Db.SqlText id]
       |> Result.map (fun _ -> ())
+  )
 
 set_session_head : String -> String ->{Db.Db} Result String Unit
 let set_session_head id head =
@@ -198,15 +196,12 @@ let set_session_head id head =
 /// turn that finished after the user steered cannot rewind the branch.
 advance_session_head : String -> String -> String ->{Db.Db} Result String Bool
 let advance_session_head id expected head =
-  match
-    Db.Db.exec "UPDATE sessions SET active_head_id = ? WHERE id = ? AND active_head_id = ?" [
-      Db.SqlText head,
-      Db.SqlText id,
-      Db.SqlText expected,
-    ]
-  with
-  | Err message -> Err message
-  | Ok affected -> Ok (affected > 0)
+  Db.Db.exec "UPDATE sessions SET active_head_id = ? WHERE id = ? AND active_head_id = ?" [
+    Db.SqlText head,
+    Db.SqlText id,
+    Db.SqlText expected,
+  ]
+  |> Result.map (> 0)
 
 clear_session_usage : String ->{Db.Db} Result String Unit
 let clear_session_usage id =

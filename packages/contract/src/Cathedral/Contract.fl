@@ -282,6 +282,41 @@ let references_of context =
   | None -> []
   | Some snapshot -> snapshot.references
 
+/// Who authored one stored message. The wire spelling is the untagged
+/// value; rows written before this type existed carry the same strings.
+untagged type MessageAuthor =
+  | UserAuthor = "user"
+  | AssistantAuthor = "assistant"
+  | ErrorAuthor = "error"
+  | SystemAuthor = "system"
+  deriving Eq, Ord, Show, Schema
+
+/// Parses a wire author; an unknown author is `None` so callers can fall
+/// through instead of guessing a role for a row they do not recognise.
+message_author_of : String -> Option MessageAuthor
+let message_author_of raw =
+  match MessageAuthor.parse (String.trim raw) with
+  | Ok parsed -> Some parsed
+  | Err _ -> None
+
+/// Lifecycle of one stored message row: a live draft is `streaming`, then
+/// it settles as done/cancelled/error, or `interrupted` after a crash.
+untagged type MessageStatus =
+  | MessageStreaming = "streaming"
+  | MessageDone = "done"
+  | MessageCancelled = "cancelled"
+  | MessageError = "error"
+  | MessageInterrupted = "interrupted"
+  deriving Eq, Ord, Show, Schema
+
+/// Parses a wire message status; legacy rows may carry `""` (done) or a
+/// spelling this type does not know, which stays `None`.
+message_status_of : String -> Option MessageStatus
+let message_status_of raw =
+  match MessageStatus.parse (String.trim raw) with
+  | Ok parsed -> Some parsed
+  | Err _ -> None
+
 /// Tree node of a conversation (branching via parent_id).
 type alias MessageNode = {
   id : String
@@ -708,10 +743,66 @@ type alias PluginManifestUi = {
   shell_override : Bool
 } deriving Schema
 
+/// The core ports a plugin may bind. Values ride the wire unchanged.
+untagged type PluginPort =
+  | CompactorPort = "compactor"
+  | ContextBuilderPort = "context_builder"
+  | PolicyPort = "policy"
+  | ToolsPort = "tools"
+  | AgentLoopPort = "agent_loop"
+  | LifecyclePort = "lifecycle"
+  deriving Eq, Ord, Show, Schema
+
+/// Parses a wire port name; an unknown port is `None` so manifest
+/// validation can reject it instead of silently ignoring the binding.
+plugin_port_of : String -> Option PluginPort
+let plugin_port_of raw =
+  match PluginPort.parse (String.trim raw) with
+  | Ok parsed -> Some parsed
+  | Err _ -> None
+
+/// How a port binding attaches to the built-in stage it targets.
+untagged type PluginMode = WrapMode = "wrap" | OverrideMode = "override"
+  deriving Eq, Ord, Show, Schema
+
+/// Parses a wire binding mode; an unknown mode is `None`.
+plugin_mode_of : String -> Option PluginMode
+let plugin_mode_of raw =
+  match PluginMode.parse (String.trim raw) with
+  | Ok parsed -> Some parsed
+  | Err _ -> None
+
+/// Where a plugin or hook rule was discovered. One type (and one rank)
+/// backs both the plugin-port tie-break and the hook-chain ordering, so
+/// the two can never drift apart again.
+untagged type PluginSource =
+  | SourceBuiltin = "builtin"
+  | SourceGlobal = "global"
+  | SourceProject = "project"
+  deriving Eq, Ord, Show, Schema
+
+/// Parses a wire plugin/hook source; unknown spellings are `None` and
+/// rank with `global` below, matching the historical fall-through.
+plugin_source_of : String -> Option PluginSource
+let plugin_source_of raw =
+  match PluginSource.parse (String.trim raw) with
+  | Ok parsed -> Some parsed
+  | Err _ -> None
+
+/// Discovery precedence rank: project first, then global, then built-in.
+source_rank_of : String -> Int
+let source_rank_of raw =
+  match plugin_source_of raw with
+  | Some SourceProject -> 0
+  | Some SourceBuiltin -> 2
+  | _ -> 1
+
 /// One core port binding declared by the plugin's `contributes.core.ports`.
 /// `mode` is `wrap` or `override`; `tool_name` is `tool:<name>` for a named
 /// tools override and `None` for a port-wide binding. The `lifecycle` port
-/// supports `wrap` mode only.
+/// supports `wrap` mode only. `port`/`mode` stay plain strings on the wire
+/// record (older stored records decode unchanged); compare them through
+/// `plugin_port_of` / `plugin_mode_of` instead of string literals.
 type alias PluginPortBinding = {
   port : String
   mode : String
@@ -733,6 +824,15 @@ type alias PluginPortConflict = {
   port : String
   winner_id : String
   plugin_ids : List String
+} deriving Schema
+
+/// One `tools/call` result envelope: an `ok` flag, the output text and a
+/// message for failures. This is the shape `PluginTools.parse_call_result`
+/// decodes and every built-in plugin handler encodes.
+type alias PluginCallResult = {
+  ok : Bool
+  output : String
+  message : String
 } deriving Schema
 
 /// A tool a core plugin contributes. The effect is enforced by PolicyLayer.

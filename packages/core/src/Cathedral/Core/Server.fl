@@ -1,13 +1,14 @@
 /// The single HTTP entry point: the Go transport calls `handle_http` for every
 /// request. This module is the route table: it splits the path once and hands
 /// each `Cathedral.Core.Api.*` module the parameters extracted in the pattern.
-module Cathedral.Core.Server exposing (handle_http)
+module Cathedral.Core.Server exposing (handle_http, handle_http_live)
 
 import Crypto
 import Host
 import Path
 import FileSystem
 import Http.Client as HttpClient
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.Approvals as ApprovalsApi
 import Cathedral.Core.Api.Attachments as AttachmentsApi
@@ -46,57 +47,55 @@ let rec decode_segments parts =
   | [] -> []
   | [head, ...tail] -> List.append [Http.percent_decode head] (decode_segments tail)
 
-handle_http :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
+handle_http_live :
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
-let handle_http daemon request =
+let handle_http_live request =
   // Decode per segment, after splitting: `%2F` inside an id stays data
   // (a skill named `../secrets` reaches validation as one segment and is
   // refused there), while `%3A` in a hook id reaches the `proj:` guard.
   let segments = decode_segments (String.split "/" request.path)
   match segments with
-  | ["", "api", "sessions"] -> SessionsApi.handle_collection daemon request
+  | ["", "api", "sessions"] -> SessionsApi.handle_collection_live request
   | ["", "api", "sessions", ""] -> Http.error_response 404 "not found"
-  | ["", "api", "sessions", session_id] -> SessionsApi.handle_by_id daemon request session_id
+  | ["", "api", "sessions", session_id] -> SessionsApi.handle_by_id_live request session_id
   | ["", "api", "sessions", session_id, "attachments"] ->
-    AttachmentsApi.handle_collection daemon request session_id
+    AttachmentsApi.handle_collection_live request session_id
   | ["", "api", "sessions", _session_id, "attachments", _attachment_id, ..._rest] ->
-    session_attachment_route daemon request segments
+    session_attachment_route request segments
   | ["", "api", "sessions", session_id, "context", "estimate"] ->
-    SessionContextApi.handle_context_estimate daemon request session_id
+    SessionContextApi.handle_context_estimate_live request session_id
   | ["", "api", "sessions", session_id, "queue"] ->
-    SessionQueueApi.handle_collection daemon request session_id
+    SessionQueueApi.handle_collection_live request session_id
   | ["", "api", "sessions", session_id, "queue", item_id] ->
-    SessionQueueApi.handle_item daemon request session_id item_id
+    SessionQueueApi.handle_item_live request session_id item_id
   | ["", "api", "sessions", session_id, "queue", item_id, "promote"] ->
-    SessionQueueApi.handle_promote daemon request session_id item_id
+    SessionQueueApi.handle_promote_live request session_id item_id
   | ["", "api", "sessions", session_id, "checkpoints"] ->
-    SessionCheckpointsApi.handle_list daemon request session_id
+    SessionCheckpointsApi.handle_list_live request session_id
   | ["", "api", "sessions", session_id, "rewind", "preview"] ->
-    SessionCheckpointsApi.handle_preview daemon request session_id
+    SessionCheckpointsApi.handle_preview_live request session_id
   | ["", "api", "sessions", session_id, "rewind"] ->
-    SessionCheckpointsApi.handle_rewind daemon request session_id
-  | ["", "api", "sessions", session_id, "steer"] -> TurnApi.handle_steer daemon request session_id
-  | ["", "api", "sessions", session_id, action] -> sessions_action daemon request session_id action
-  | segments -> route_non_session daemon request segments
+    SessionCheckpointsApi.handle_rewind_live request session_id
+  | ["", "api", "sessions", session_id, "steer"] -> TurnApi.handle_steer_live request session_id
+  | ["", "api", "sessions", session_id, action] -> sessions_action request session_id action
+  | segments -> route_non_session request segments
 
 route_non_session :
-  Ffi.Daemon ->
   Contract.HttpRequest ->
-  List String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
+  List String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
-let route_non_session daemon request segments =
+let route_non_session request segments =
   match segments with
   | ["", "api", "acp", "elicitations", elicitation_id] ->
-    handle_acp_elicitation daemon request elicitation_id
+    handle_acp_elicitation request elicitation_id
   | _ ->
     match PluginsApi.asset_target segments with
-    | Some target -> PluginsApi.handle_asset daemon request target
+    | Some target -> PluginsApi.handle_asset_live request target
     | None ->
       match PluginsApi.api_target segments with
-      | Some target -> PluginsApi.handle_api daemon request target
-      | None -> route_api daemon request segments
+      | Some target -> PluginsApi.handle_api_live request target
+      | None -> route_api request segments
 
 /// One attachment sub-resource (`thumbnail` or `text`); anything else is not
 /// a route this daemon serves.
@@ -108,13 +107,12 @@ type alias AttachmentsItemData = {
 }
 
 attachment_file :
-  Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->
-  String ->{Db.Db, FileSystem.FileSystem, Async}
+  String ->{AppLayer.DaemonHost, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let attachment_file daemon request session_id attachment_id =
-  attachments_item daemon {
+let attachment_file request session_id attachment_id =
+  attachments_item {
     request = request
     session_id = session_id
     attachment_id = attachment_id
@@ -122,16 +120,15 @@ let attachment_file daemon request session_id attachment_id =
   }
 
 session_attachment_route :
-  Ffi.Daemon ->
   Contract.HttpRequest ->
-  List String ->{Db.Db, FileSystem.FileSystem, Async}
+  List String ->{AppLayer.DaemonHost, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let session_attachment_route daemon request segments =
+let session_attachment_route request segments =
   match segments with
   | ["", "api", "sessions", session_id, "attachments", attachment_id] ->
-    attachment_file daemon request session_id attachment_id
+    attachment_file request session_id attachment_id
   | ["", "api", "sessions", session_id, "attachments", attachment_id, area] ->
-    attachments_item daemon {
+    attachments_item {
       request = request
       session_id = session_id
       attachment_id = attachment_id
@@ -140,27 +137,26 @@ let session_attachment_route daemon request segments =
   | _ -> None
 
 attachments_item :
-  Ffi.Daemon ->
-  AttachmentsItemData ->{Db.Db, FileSystem.FileSystem, Async}
+  AttachmentsItemData ->{AppLayer.DaemonHost, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let attachments_item daemon data =
+let attachments_item data =
   match data.area with
   | "" ->
-    AttachmentsApi.handle_item daemon {
+    AttachmentsApi.handle_item_live {
       request = data.request
       session_id = data.session_id
       attachment_id = data.attachment_id
       area = ""
     }
   | "thumbnail" ->
-    AttachmentsApi.handle_item daemon {
+    AttachmentsApi.handle_item_live {
       request = data.request
       session_id = data.session_id
       attachment_id = data.attachment_id
       area = "thumbnail"
     }
   | "text" ->
-    AttachmentsApi.handle_item daemon {
+    AttachmentsApi.handle_item_live {
       request = data.request
       session_id = data.session_id
       attachment_id = data.attachment_id
@@ -169,23 +165,22 @@ let attachments_item daemon data =
   | _ -> None
 
 sessions_action :
-  Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->
-  String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Host.Process, Crypto.Crypto, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Async, HttpClient.HttpClient}
+  String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Host.Process, Crypto.Crypto, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
-let sessions_action daemon request session_id action =
+let sessions_action request session_id action =
   match action with
-  | "messages" -> SessionsApi.handle_messages daemon request session_id
-  | "context" -> SessionContextApi.handle_context daemon request session_id
-  | "references" -> SessionContextApi.handle_references daemon request session_id
-  | "compact" -> SessionContextApi.handle_compact daemon request session_id
-  | "branches" -> SessionBranchesApi.handle_branches daemon request session_id
-  | "branch" -> SessionBranchesApi.handle_branch daemon request session_id
-  | "cancel" -> SessionBranchesApi.handle_cancel daemon request session_id
-  | "regenerate" -> TurnApi.handle_regenerate daemon request session_id
-  | "fork" -> SessionForkApi.handle daemon request session_id
-  | _ -> sessions_acp_action daemon request session_id action
+  | "messages" -> SessionsApi.handle_messages_live request session_id
+  | "context" -> SessionContextApi.handle_context_live request session_id
+  | "references" -> SessionContextApi.handle_references_live request session_id
+  | "compact" -> SessionContextApi.handle_compact_live request session_id
+  | "branches" -> SessionBranchesApi.handle_branches_live request session_id
+  | "branch" -> SessionBranchesApi.handle_branch_live request session_id
+  | "cancel" -> SessionBranchesApi.handle_cancel_live request session_id
+  | "regenerate" -> TurnApi.handle_regenerate_live request session_id
+  | "fork" -> SessionForkApi.handle_live request session_id
+  | _ -> sessions_acp_action request session_id action
 
 handle_acp_result : Result String String -> Option Contract.HttpResponse
 let handle_acp_result result =
@@ -194,8 +189,9 @@ let handle_acp_result result =
   | Err msg -> Http.error_response 400 msg
 
 handle_acp_elicitation :
-  Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
-let handle_acp_elicitation daemon request elicitation_id =
+  Contract.HttpRequest -> String ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+let handle_acp_elicitation request elicitation_id =
+  let daemon = AppLayer.DaemonHost.daemon ()
   if request.method == "POST" then
     handle_acp_result (Ffi.acp_resolve_elicitation daemon elicitation_id request.body)
   else
@@ -204,16 +200,18 @@ let handle_acp_elicitation daemon request elicitation_id =
 /// Plugin background jobs: the host-tracked list (`GET /api/plugin-jobs`)
 /// and one cancellation (`POST /api/plugin-jobs/:id/cancel`). The records
 /// themselves live in Go beside the `jobs/*` plugin callbacks.
-handle_plugin_jobs : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
-let handle_plugin_jobs daemon request =
+handle_plugin_jobs : Contract.HttpRequest ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+let handle_plugin_jobs request =
+  let daemon = AppLayer.DaemonHost.daemon ()
   if request.method == "GET" then
     Http.raw_json_response 200 (Ffi.list_plugin_jobs daemon)
   else
     Http.error_response 405 "method not allowed"
 
 handle_plugin_job_cancel :
-  Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
-let handle_plugin_job_cancel daemon request job_id =
+  Contract.HttpRequest -> String ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+let handle_plugin_job_cancel request job_id =
+  let daemon = AppLayer.DaemonHost.daemon ()
   if request.method == "POST" then
     handle_acp_result (Ffi.cancel_plugin_job daemon job_id)
   else
@@ -221,16 +219,19 @@ let handle_plugin_job_cancel daemon request job_id =
 
 /// `POST /api/plugin-asks/:ask_id` answers a pending `ui/ask` plugin call
 /// with `{cancelled?, value?}` (see `Ffi.resolve_plugin_ask`).
-handle_plugin_ask : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
-let handle_plugin_ask daemon request ask_id =
+handle_plugin_ask :
+  Contract.HttpRequest -> String ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+let handle_plugin_ask request ask_id =
+  let daemon = AppLayer.DaemonHost.daemon ()
   if request.method == "POST" then
     handle_acp_result (Ffi.resolve_plugin_ask daemon ask_id request.body)
   else
     Http.error_response 405 "method not allowed"
 
 sessions_acp_action :
-  Ffi.Daemon -> Contract.HttpRequest -> String -> String ->{} Option Contract.HttpResponse
-let sessions_acp_action daemon request session_id action =
+  Contract.HttpRequest -> String -> String ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+let sessions_acp_action request session_id action =
+  let daemon = AppLayer.DaemonHost.daemon ()
   match action with
   | "acp-controls" ->
     if request.method == "GET" then
@@ -251,66 +252,72 @@ let sessions_acp_action daemon request session_id action =
 
 /// Every non-session route, matched on the segments after the leading slash.
 route_api :
-  Ffi.Daemon ->
   Contract.HttpRequest ->
-  List String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
+  List String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
-let route_api daemon request segments =
+let route_api request segments =
   match segments with
-  | ["", "api", "health"] -> HealthApi.handle daemon request
-  | ["", "api", "models"] -> ModelsApi.handle daemon request
-  | ["", "api", "settings"] -> SettingsApi.handle_setting daemon request
-  | ["", "api", "settings", "default-model"] -> SettingsApi.handle daemon request
-  | ["", "api", "settings", "policy"] -> SettingsApi.handle_policy daemon request
-  | ["", "api", "config", "export"] -> ConfigApi.handle_export daemon request
-  | ["", "api", "config", "import"] -> ConfigApi.handle_import daemon request
-  | ["", "api", "context", "config"] -> ContextApi.handle daemon request
-  | ["", "api", "projects"] -> ProjectsApi.handle daemon request
-  | ["", "api", "projects", "open"] -> ProjectsApi.handle_open daemon request
-  | ["", "api", "projects", project_id] -> ProjectsApi.handle_by_id daemon request project_id
+  | ["", "api", "health"] -> HealthApi.handle_live request
+  | ["", "api", "models"] -> ModelsApi.handle_live request
+  | ["", "api", "settings"] -> SettingsApi.handle_setting_live request
+  | ["", "api", "settings", "default-model"] -> SettingsApi.handle_live request
+  | ["", "api", "settings", "policy"] -> SettingsApi.handle_policy_live request
+  | ["", "api", "config", "export"] -> ConfigApi.handle_export_live request
+  | ["", "api", "config", "import"] -> ConfigApi.handle_import_live request
+  | ["", "api", "context", "config"] -> ContextApi.handle_live request
+  | ["", "api", "projects"] -> ProjectsApi.handle_live request
+  | ["", "api", "projects", "open"] -> ProjectsApi.handle_open_live request
+  | ["", "api", "projects", project_id] -> ProjectsApi.handle_by_id_live request project_id
   | ["", "api", "projects", project_id, "layout"] ->
-    ProjectsApi.handle_layout daemon request project_id
-  | ["", "api", "projects", project_id, "file"] ->
-    ProjectGitApi.handle_file daemon request project_id
-  | ["", "api", "approvals"] -> ApprovalsApi.handle_list daemon request
-  | ["", "api", "approvals", approval_id] -> ApprovalsApi.handle_resolve daemon request approval_id
-  | ["", "api", "tools", "run"] -> ToolsApi.handle daemon request
-  | ["", "api", "crons"] -> CronsApi.handle daemon request
-  | ["", "api", "crons", cron_id] -> CronsApi.handle_by_id daemon request cron_id
-  | ["", "api", "crons", cron_id, "run"] -> CronsApi.handle_run daemon request cron_id
-  | ["", "api", "crons", cron_id, "runs"] -> CronsApi.handle_runs daemon request cron_id
+    ProjectsApi.handle_layout_live request project_id
+  | ["", "api", "projects", project_id, "file"] -> ProjectGitApi.handle_file_live request project_id
+  | ["", "api", "approvals"] -> ApprovalsApi.handle_list_live request
+  | ["", "api", "approvals", approval_id] -> ApprovalsApi.handle_resolve_live request approval_id
+  | ["", "api", "tools", "run"] -> ToolsApi.handle_live request
+  | ["", "api", "crons"] -> CronsApi.handle_live request
+  | ["", "api", "crons", cron_id] -> CronsApi.handle_by_id_live request cron_id
+  | ["", "api", "crons", cron_id, "run"] -> CronsApi.handle_run_live request cron_id
+  | ["", "api", "crons", cron_id, "runs"] -> CronsApi.handle_runs_live request cron_id
   | ["", "api", "crons", cron_id, "runs", run_id] ->
-    CronsApi.handle_run_by_id daemon request cron_id run_id
+    CronsApi.handle_run_by_id_live request cron_id run_id
   | ["", "api", "crons", cron_id, "runs", run_id, "cancel"] ->
-    CronsApi.handle_cancel_run daemon request cron_id run_id
-  | ["", "api", "plugin-jobs"] -> handle_plugin_jobs daemon request
-  | ["", "api", "plugin-jobs", job_id, "cancel"] -> handle_plugin_job_cancel daemon request job_id
-  | ["", "api", "plugin-asks", ask_id] -> handle_plugin_ask daemon request ask_id
-  | ["", "api", "plugins"] -> PluginsApi.handle_collection daemon request
+    CronsApi.handle_cancel_run_live request cron_id run_id
+  | ["", "api", "plugin-jobs"] -> handle_plugin_jobs request
+  | ["", "api", "plugin-jobs", job_id, "cancel"] -> handle_plugin_job_cancel request job_id
+  | ["", "api", "plugin-asks", ask_id] -> handle_plugin_ask request ask_id
+  | ["", "api", "plugins"] -> PluginsApi.handle_collection_live request
   | ["", "api", "plugins", plugin_id, "settings"] ->
-    PluginsApi.handle_settings daemon request plugin_id ""
+    PluginsApi.handle_settings_live request plugin_id ""
   | ["", "api", "projects", project_id, "plugins", plugin_id, "settings"] ->
-    PluginsApi.handle_settings daemon request plugin_id project_id
-  | ["", "api", "plugins", plugin_id] -> PluginsApi.handle_by_id daemon request plugin_id
-  | ["", "api", "fs", "dirs"] -> FsApi.handle daemon request
-  | ["", "api", "workspace", "files"] -> WorkspaceApi.handle_files daemon request
-  | ["", "api", "workspace", "tree"] -> WorkspaceApi.handle_tree daemon request
-  | ["", "api", "workspace", "file"] -> WorkspaceApi.handle_file daemon request
-  | _ -> provider_route daemon request segments
+    PluginsApi.handle_settings_live request plugin_id project_id
+  | ["", "api", "plugins", plugin_id] -> PluginsApi.handle_by_id_live request plugin_id
+  | ["", "api", "fs", "dirs"] -> FsApi.handle_live request
+  | ["", "api", "workspace", "files"] -> WorkspaceApi.handle_files_live request
+  | ["", "api", "workspace", "tree"] -> WorkspaceApi.handle_tree_live request
+  | ["", "api", "workspace", "file"] -> WorkspaceApi.handle_file_live request
+  | _ -> provider_route request segments
 
 provider_route :
-  Ffi.Daemon ->
   Contract.HttpRequest ->
-  List String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
+  List String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
-let provider_route daemon request segments =
+let provider_route request segments =
   match segments with
-  | ["", "api", "providers"] -> ProvidersApi.handle daemon request
-  | ["", "api", "providers", "usage"] -> ProvidersUsageApi.handle daemon request
+  | ["", "api", "providers"] -> ProvidersApi.handle_live request
+  | ["", "api", "providers", "usage"] -> ProvidersUsageApi.handle_live request
   | ["", "api", "providers", "codex", "oauth", "start"] ->
-    ProvidersApi.handle_codex_oauth_start daemon request
-  | ["", "api", "providers", "acp-auth"] -> ProvidersApi.handle_acp_auth daemon request
-  | ["", "api", "providers", "acp-launch"] -> ProvidersApi.handle_acp_launch daemon request
+    ProvidersApi.handle_codex_oauth_start_live request
+  | ["", "api", "providers", "acp-auth"] -> ProvidersApi.handle_acp_auth_live request
+  | ["", "api", "providers", "acp-launch"] -> ProvidersApi.handle_acp_launch_live request
   | ["", "api", "providers", provider_id, "secret"] ->
-    ProvidersApi.handle_secret daemon request provider_id
+    ProvidersApi.handle_secret_live request provider_id
   | _ -> None
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
+handle_http :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
+  Option Contract.HttpResponse
+let handle_http daemon request = provide (AppLayer.daemon_layer daemon) { handle_http_live request }

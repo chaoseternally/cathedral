@@ -2,7 +2,13 @@
 /// Filesystem and git access stay behind the FFI primitives.
 module Cathedral.Core.Workspace exposing (TreeEntry, ignore_dirs, tree_entries, parse_porcelain)
 
+import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
+
+/// Whether a raw FS entry kind names a directory, through the shared
+/// `ContextRefKind` ADT (`"dir"` / `"file"` on the wire).
+is_dir_entry : String -> Bool
+let is_dir_entry raw = Contract.context_ref_kind_of raw == Some Contract.Dir
 
 type alias TreeEntry = {
   name : String
@@ -22,7 +28,7 @@ let tree_entries rel entries ignored_paths =
       (fun entry ->
         let path = if rel == "" then entry.name else "\{rel}/\{entry.name}"
         let ignored =
-          if entry.entry_kind == "dir" then
+          if is_dir_entry entry.entry_kind then
             entry.name == ".git" || List.any (== path) ignored_paths
           else
             List.any (== path) ignored_paths
@@ -35,8 +41,8 @@ let tree_entries rel entries ignored_paths =
         })
       )
       entries
-  let dirs = List.filter (_.entry_kind == "dir") nodes
-  let rest = List.filter (_.entry_kind != "dir") nodes
+  let dirs = List.filter (is_dir_entry _.entry_kind) nodes
+  let rest = List.filter (is_dir_entry _.entry_kind |> not) nodes
   List.append
     (List.sort_with (String.to_lower _.name) dirs)
     (List.sort_with (String.to_lower _.name) rest)

@@ -15,6 +15,9 @@ module Cathedral.Core.Api.SessionWidgetRepair exposing (
   handle_repair,
   patch_text_parts,
   strip_code_fences,
+  handle_builtin_live,
+  handle_patch_live,
+  handle_repair_live,
 )
 
 import Crypto
@@ -23,6 +26,7 @@ import FileSystem
 import Path
 import Http.Client as HttpClient
 import Schema
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.Ffi as Ffi
@@ -103,8 +107,9 @@ let enabled_pair provider model =
     && String.trim model != ""
     && Contract.is_acp_provider (String.trim provider) == false
 
-catalog_valid : Ffi.Daemon -> String -> String ->{} Bool
-let catalog_valid daemon provider model =
+catalog_valid : String -> String ->{AppLayer.DaemonHost} Bool
+let catalog_valid provider model =
+  let daemon = AppLayer.DaemonHost.daemon ()
   if Ffi.is_fake daemon then
     true
   else
@@ -120,22 +125,22 @@ let catalog_valid daemon provider model =
     | Ok _ -> true
     | Err _ -> false
 
-usable_pair : Ffi.Daemon -> (String, String) ->{} Bool
-let usable_pair daemon pair =
+usable_pair : (String, String) ->{AppLayer.DaemonHost} Bool
+let usable_pair pair =
   let (provider, model) = pair
-  enabled_pair provider model && catalog_valid daemon provider model
+  enabled_pair provider model && catalog_valid provider model
 
 /// The first usable native pair in list order (doctor candidates are
 /// checked by the caller before this fallback chain).
-usable_first : Ffi.Daemon -> List (String, String) ->{} Option (String, String)
-let rec usable_first daemon pairs =
+usable_first : List (String, String) ->{AppLayer.DaemonHost} Option (String, String)
+let rec usable_first pairs =
   match List.head pairs with
   | None -> None
   | Some (provider, model) ->
-    if usable_pair daemon (provider, model) then
+    if usable_pair (provider, model) then
       Some (String.trim provider, String.trim model)
     else
-      usable_first daemon (List.drop 1 pairs)
+      usable_first (List.drop 1 pairs)
 
 doctor_role : List Ffi.RoleData -> Option Ffi.RoleData
 let doctor_role = List.find (fun role -> String.to_lower (String.trim role.name) == "doctor") _
@@ -143,14 +148,16 @@ let doctor_role = List.find (fun role -> String.to_lower (String.trim role.name)
 /// Steps 2 and 3 of the model resolution: the session's own native pair,
 /// then the default chat pair (and the legacy default pair after it),
 /// exactly the settings the `/btw` resolution reads.
-fallback_model : Ffi.Daemon -> Ffi.SessionData ->{Db.Db, Db.SecretBox} Result String RepairModel
-let fallback_model daemon session =
+fallback_model :
+  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox} Result String RepairModel
+let fallback_model session =
+  let daemon = AppLayer.DaemonHost.daemon ()
   let candidates = [
     (session.provider, session.model),
     (setting_or_empty "default_chat_provider", setting_or_empty "default_chat_model"),
     (setting_or_empty "default_provider", setting_or_empty "default_model"),
   ]
-  match usable_first daemon candidates with
+  match usable_first candidates with
   | Some (provider, model) ->
     Ok { provider = provider; model = model; thinking = ""; extra_prompt = "" }
   | None ->
@@ -164,15 +171,16 @@ let fallback_model daemon session =
 /// Priority: a usable `doctor` role (by name, case-insensitive) wins; any
 /// other case falls through to `fallback_model`.
 resolve_model :
-  Ffi.Daemon -> Ffi.SessionData ->{Db.Db, Db.SecretBox, Roles.RoleStore} Result String RepairModel
-let resolve_model daemon session =
+  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox, Roles.RoleStore}
+  Result String RepairModel
+let resolve_model session =
   let roles =
     match Roles.RoleStore.list () with
     | Ok roles -> roles
     | Err _ -> []
   match doctor_role roles with
   | Some role ->
-    if usable_pair daemon (role.provider, role.model) then
+    if usable_pair (role.provider, role.model) then
       Ok {
         provider = String.trim role.provider
         model = String.trim role.model
@@ -180,8 +188,8 @@ let resolve_model daemon session =
         extra_prompt = role.prompt
       }
     else
-      fallback_model daemon session
-  | None -> fallback_model daemon session
+      fallback_model session
+  | None -> fallback_model session
 
 doctor_system_prompt : String -> String
 let doctor_system_prompt = AgentContext.append_section doctor_prompt
@@ -273,12 +281,12 @@ let patch_text_parts original_code repaired_code parts =
   List.fold_left step (false, []) parts
 
 run_repair :
-  Ffi.Daemon ->
   Ffi.SessionData ->
-  WidgetRepairRequest ->{Db.Db, Db.SecretBox, Roles.RoleStore, Crypto.Crypto, Host.Clock}
+  WidgetRepairRequest ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox, Roles.RoleStore, Crypto.Crypto, Host.Clock}
   Option Contract.HttpResponse
-let run_repair daemon session body =
-  match resolve_model daemon session with
+let run_repair session body =
+  let daemon = AppLayer.DaemonHost.daemon ()
+  match resolve_model session with
   | Err message -> Http.error_response 400 message
   | Ok model ->
     let step =
@@ -304,12 +312,11 @@ let run_repair daemon session body =
         })
 
 /// POST /sessions/:id/widget-repair (under the plugin mount).
-handle_repair :
-  Ffi.Daemon ->
+handle_repair_live :
   Contract.HttpRequest ->
-  String ->{Db.Db, Db.SecretBox, Roles.RoleStore, Crypto.Crypto, Host.Clock}
+  String ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox, Roles.RoleStore, Crypto.Crypto, Host.Clock}
   Option Contract.HttpResponse
-let handle_repair daemon request session_id =
+let handle_repair_live request session_id =
   match request.method with
   | "POST" ->
     match Http.decode_codec repair_request_json request.body with
@@ -317,7 +324,7 @@ let handle_repair daemon request session_id =
     | Some body ->
       match SessionStore.get_session session_id with
       | Err _ -> Http.error_response 404 "session not found"
-      | Ok session -> run_repair daemon session body
+      | Ok session -> run_repair session body
   | _ -> Http.method_not_allowed
 
 /// Applies the patch body to one verified assistant message: the first
@@ -355,9 +362,8 @@ let patch_message session_id message_id body =
   | Ok (Some message) -> patch_loaded session_id message body
 
 /// POST /sessions/:id/messages/:message_id/widget-patch (under the plugin mount).
-handle_patch :
-  Ffi.Daemon -> Contract.HttpRequest -> String -> String ->{Db.Db} Option Contract.HttpResponse
-let handle_patch _daemon request session_id message_id =
+handle_patch_live : Contract.HttpRequest -> String -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_patch_live request session_id message_id =
   match request.method with
   | "POST" ->
     match Http.decode_codec patch_request_json request.body with
@@ -382,19 +388,46 @@ let role_store = {
 ///   (`handle_patch`)
 ///
 /// Any other subpath is `None`, which the dispatch turns into a 404.
+handle_builtin_live :
+  String ->
+  Contract.HttpRequest ->
+  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+  Option Contract.HttpResponse
+let handle_builtin_live _project_id request path = provide (Layer.succeed
+  Roles.RoleStore
+  role_store) {
+  let segments = List.filter (!= "") (String.split "/" path)
+  match segments with
+  | ["sessions", session_id, "widget-repair"] -> handle_repair_live request session_id
+  | ["sessions", session_id, "messages", message_id, "widget-patch"] ->
+    handle_patch_live request session_id message_id
+  | _ -> None
+}
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
 handle_builtin :
   Ffi.Daemon ->
   String ->
   Contract.HttpRequest ->
   String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
   Option Contract.HttpResponse
-let handle_builtin daemon _project_id request path = provide (Layer.succeed
-  Roles.RoleStore
-  role_store) {
-  let segments = List.filter (!= "") (String.split "/" path)
-  match segments with
-  | ["sessions", session_id, "widget-repair"] -> handle_repair daemon request session_id
-  | ["sessions", session_id, "messages", message_id, "widget-patch"] ->
-    handle_patch daemon request session_id message_id
-  | _ -> None
+let handle_builtin daemon _project_id request path = provide (AppLayer.daemon_layer daemon) {
+  handle_builtin_live _project_id request path
+}
+
+handle_patch :
+  Ffi.Daemon -> Contract.HttpRequest -> String -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_patch daemon request session_id message_id = provide (AppLayer.daemon_layer daemon) {
+  handle_patch_live request session_id message_id
+}
+
+handle_repair :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Db.SecretBox, Roles.RoleStore, Crypto.Crypto, Host.Clock}
+  Option Contract.HttpResponse
+let handle_repair daemon request session_id = provide (AppLayer.daemon_layer daemon) {
+  handle_repair_live request session_id
 }

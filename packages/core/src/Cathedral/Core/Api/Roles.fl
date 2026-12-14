@@ -3,9 +3,10 @@
 /// `Cathedral.Core.SubagentsPlugin`): list, create and delete user-defined
 /// roles. Ids, defaults and validation are Flick rules; SQLite
 /// persistence stays a primitive.
-module Cathedral.Core.Api.Roles exposing (handle, handle_by_id)
+module Cathedral.Core.Api.Roles exposing (handle, handle_by_id, handle_by_id_live, handle_live)
 
 import Crypto
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -59,17 +60,15 @@ let decode_role body =
     prompt = Option.with_default "" request.prompt
   })
 
-list_roles : Ffi.Daemon ->{Db.Db, Roles.RoleStore} Option Contract.HttpResponse
-let list_roles _daemon =
+list_roles : Unit ->{Db.Db, Roles.RoleStore} Option Contract.HttpResponse
+let list_roles () =
   match Roles.RoleStore.list () with
   | Err message -> Http.error_response 500 message
   | Ok roles -> Http.json_response 200 RolesBody.schema ({ roles = roles })
 
 create_role :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, Roles.RoleStore}
-  Option Contract.HttpResponse
-let create_role _daemon request =
+  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, Roles.RoleStore} Option Contract.HttpResponse
+let create_role request =
   match decode_role request.body with
   | None -> Http.error_response 400 "invalid json"
   | Some decoded ->
@@ -80,22 +79,17 @@ let create_role _daemon request =
       | Err message -> Http.error_response 500 message
       | Ok _ -> Http.json_response 201 Ffi.RoleData.schema role
 
-handle :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, Roles.RoleStore}
-  Option Contract.HttpResponse
-let handle _daemon request =
+handle_live :
+  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, Roles.RoleStore} Option Contract.HttpResponse
+let handle_live request =
   match request.method with
-  | "GET" -> list_roles _daemon
-  | "POST" -> create_role _daemon request
+  | "GET" -> list_roles ()
+  | "POST" -> create_role request
   | _ -> Http.method_not_allowed
 
-handle_by_id :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->
-  String ->{Db.Db, Roles.RoleStore}
-  Option Contract.HttpResponse
-let handle_by_id _daemon request id =
+handle_by_id_live :
+  Contract.HttpRequest -> String ->{Db.Db, Roles.RoleStore} Option Contract.HttpResponse
+let handle_by_id_live request id =
   match request.method with
   | "DELETE" ->
     if id == "" then
@@ -105,3 +99,21 @@ let handle_by_id _daemon request id =
       | Err message -> Http.error_response 500 message
       | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = id })
   | _ -> Http.method_not_allowed
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
+handle_by_id :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Roles.RoleStore}
+  Option Contract.HttpResponse
+let handle_by_id daemon request id = provide (AppLayer.daemon_layer daemon) {
+  handle_by_id_live request id
+}
+
+handle :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, Roles.RoleStore}
+  Option Contract.HttpResponse
+let handle daemon request = provide (AppLayer.daemon_layer daemon) { handle_live request }

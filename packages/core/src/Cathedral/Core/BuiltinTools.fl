@@ -236,10 +236,7 @@ with_resolved :
   String ->
   (String ->{FileSystem.FileSystem, Async, Path.Path} Result String String) ->{FileSystem.FileSystem, Async, Path.Path}
   Result String String
-let with_resolved ws raw_path body =
-  match Fs.resolve_workspace_path ws raw_path with
-  | Err message -> Err message
-  | Ok path -> body path
+let with_resolved ws raw_path body = Fs.resolve_workspace_path ws raw_path |> Http.bind_eff body
 
 write_text : String -> String ->{FileSystem.FileSystem, Async} Result String Unit
 let write_text path content =
@@ -324,10 +321,7 @@ let read_stat args path =
 
 read_contents :
   List (String, String) -> String ->{FileSystem.FileSystem, Async} Result String String
-let read_contents args path =
-  match read_bytes path with
-  | Err message -> Err message
-  | Ok bytes -> read_decoded args bytes
+let read_contents args path = read_bytes path |> Http.bind_eff (read_decoded args)
 
 read_decoded : List (String, String) -> List Int -> Result String String
 let read_decoded args bytes =
@@ -368,11 +362,11 @@ let write_tool ws args =
     let parent = Path.dirname path
     let _ =
       Fs.attempt (fun () -> FileSystem.make_directory { mode = Some 493; recursive = true } parent)
-    match write_text path content with
-    | Err message -> Err message
-    | Ok () ->
+    write_text path content
+    |> Result.bind (fun _ ->
       let verb = if existed then "overwrote" else "created"
       Ok "\{verb} \{raw_path} (\{line_count_of content} lines, \{Http.byte_length content} bytes)"
+    )
   )
 
 type alias SnippetAcc = { text : String; stopped : Bool }
@@ -442,10 +436,7 @@ let edit_resolved request path =
     edit_read_file request path
 
 edit_read_file : EditRequest -> String ->{FileSystem.FileSystem, Async} Result String String
-let edit_read_file request path =
-  match read_bytes path with
-  | Err message -> Err message
-  | Ok bytes -> edit_decoded request path bytes
+let edit_read_file request path = read_bytes path |> Http.bind_eff (edit_decoded request path)
 
 edit_decoded :
   EditRequest -> String -> List Int ->{FileSystem.FileSystem, Async} Result String String
@@ -476,15 +467,15 @@ let edit_body path request original =
         String.replace_all old_text new_text original
       else
         replace_first old_text new_text original
-    match write_text path updated with
-    | Err message -> Err message
-    | Ok () ->
+    write_text path updated
+    |> Result.bind (fun _ ->
       let label =
         if replace_all && count > 1 then
           "\{count} replacements (first at line \{line_num})"
         else
           "1 replacement at line \{line_num}"
       Ok "edited \{request.raw_path} (\{label})\n\{format_edit_snippet old_text new_text}"
+    )
 
 glob_skipped_dirs : List String
 let glob_skipped_dirs = [".git", "node_modules", ".flick", "dist"]
@@ -656,14 +647,11 @@ let grep_tool ws args =
   if query == "" then
     Err "query is required"
   else
-    match
-      line_matcher
-        query
-        (parse_bool_arg (arg_of "regex" args))
-        (parse_bool_arg (arg_of "ignore_case" args))
-    with
-    | Err message -> Err message
-    | Ok matcher -> grep_search ws args matcher
+    line_matcher
+      query
+      (parse_bool_arg (arg_of "regex" args))
+      (parse_bool_arg (arg_of "ignore_case" args))
+    |> Http.bind_eff (grep_search ws args)
 
 grep_search :
   String ->
@@ -677,9 +665,8 @@ let grep_search ws args matcher =
   let path_arg = arg_of "path" args
   let root_result =
     if String.trim path_arg == "" then Ok ws else Fs.resolve_workspace_path ws path_arg
-  match root_result with
-  | Err message -> Err message
-  | Ok root ->
+  root_result
+  |> Http.bind_eff (fun root ->
     let matched = if glob_pat == "**/*" then None else Some (glob_matches ws glob_pat)
     let prefix = relative_prefix ws root
     let files = grep_files root prefix
@@ -689,6 +676,7 @@ let grep_search ws args matcher =
         ({ hits = [] })
         files
     Ok (String.join "\n" (List.take max_hits acc.hits))
+  )
 
 grep_file_of : String -> String -> String ->{Path.Path} GrepFile
 let grep_file_of root prefix rel =
@@ -777,16 +765,12 @@ let truncate_text_bytes text limit =
 
 web_fetch_body : HttpResp.ClientResponse ->{HttpClient.HttpClient, Async} Result String String
 let web_fetch_body response =
-  match attempt_client (fun () -> HttpResp.text response) with
-  | Err message -> Err message
-  | Ok text -> Ok (truncate_text_bytes text 32768)
+  attempt_client (fun () -> HttpResp.text response) |> Result.map (truncate_text_bytes _ 32768)
 
 web_fetch_tool : List (String, String) ->{HttpClient.HttpClient, Async} Result String String
 let web_fetch_tool args =
   let url = arg_of "url" args
-  match attempt_client (fun () -> HttpClient.get url) with
-  | Err message -> Err message
-  | Ok response -> web_fetch_body response
+  attempt_client (fun () -> HttpClient.get url) |> Http.bind_eff web_fetch_body
 
 /// The full `SKILL.md` body of the named snapshot, or a `not_found` error.
 /// Pure over already-resolved snapshots so the tool's contract is testable
@@ -810,9 +794,8 @@ let use_skill_tool daemon args =
   if Skills.valid_name name |> not then
     Err "bad_request: invalid skill name '\{name}'"
   else
-    match Skills.resolve daemon [String.trim name] with
-    | Err message -> Err message
-    | Ok snapshots -> use_skill_from snapshots name
+    Skills.resolve daemon [String.trim name]
+    |> Http.bind_eff (use_skill_from _ name)
 
 /// Runs one of the six tools against an explicit workspace root.
 /// `web_fetch` was never arg-normalized in Go and is not normalized here.
@@ -825,9 +808,8 @@ run_tool :
   Result String String
 let run_tool ws tool args =
   let normalized = if tool == "web_fetch" then Ok args else normalize_tool_args tool args
-  match normalized with
-  | Err message -> Err message
-  | Ok norm ->
+  normalized
+  |> Http.bind_eff (fun norm ->
     match tool with
     | "read" -> read_tool ws norm
     | "write" -> write_tool ws norm
@@ -837,6 +819,7 @@ let run_tool ws tool args =
     | "web_fetch" -> web_fetch_tool norm
     | "use_skill" -> Err "use_skill loads through the daemon skill discovery"
     | _ -> Err "unknown tool: \{tool}"
+  )
 
 /// The broadcast/log JSON of the raw arguments, as the old Go
 /// `toolArgsJSON` marshalled the argument map: sorted keys, string

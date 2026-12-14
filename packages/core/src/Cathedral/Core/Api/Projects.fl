@@ -5,6 +5,10 @@ module Cathedral.Core.Api.Projects exposing (
   handle_open,
   handle_by_id,
   handle_layout,
+  handle_by_id_live,
+  handle_layout_live,
+  handle_open_live,
+  handle_live,
 )
 
 import Crypto
@@ -12,6 +16,7 @@ import FileSystem
 import Path
 import Schema
 import Host
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -46,11 +51,10 @@ let layout_request_json =
       layout = optional_field "layout" (Codec.json Schema.unknown)
     })
 
-handle :
-  Ffi.Daemon ->
+handle_live :
   Contract.HttpRequest ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
-let handle _daemon request =
+let handle_live request =
   match request.method with
   | "GET" ->
     match ProjectStore.list () with
@@ -58,11 +62,11 @@ let handle _daemon request =
     | Ok projects -> Http.json_response 200 ProjectsBody.schema ({ projects = projects })
   | _ -> Http.method_not_allowed
 
-handle_open :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, FileSystem.FileSystem, Async, Path.Path, Host.Environment}
+handle_open_live :
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Crypto.Crypto, Db.Db, FileSystem.FileSystem, Async, Path.Path, Host.Environment}
   Option Contract.HttpResponse
-let handle_open daemon request =
+let handle_open_live request =
+  let daemon = AppLayer.DaemonHost.daemon ()
   match request.method with
   | "POST" ->
     match Http.decode_codec open_request_json request.body with
@@ -79,8 +83,8 @@ let handle_open daemon request =
         Http.json_response 200 Contract.Project.schema project
   | _ -> Http.method_not_allowed
 
-save_layout : Ffi.Daemon -> String -> String ->{Db.Db} Option Contract.HttpResponse
-let save_layout _daemon id raw =
+save_layout : String -> String ->{Db.Db} Option Contract.HttpResponse
+let save_layout id raw =
   if raw != "" && Http.valid raw |> not then
     Http.error_response 400 "layout must be valid JSON"
   else if Http.byte_length raw > 512 * 1024 then
@@ -90,8 +94,9 @@ let save_layout _daemon id raw =
     | Err message -> Http.ffi_error message
     | Ok _ -> Http.json_response 200 LayoutBody.schema ({ saved = id; size = Http.byte_length raw })
 
-handle_layout : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
-let handle_layout daemon request id =
+handle_layout_live :
+  Contract.HttpRequest -> String ->{AppLayer.DaemonHost, Db.Db} Option Contract.HttpResponse
+let handle_layout_live request id =
   match request.method with
   | "PUT" ->
     match Http.decode_codec layout_request_json request.body with
@@ -103,14 +108,39 @@ let handle_layout daemon request id =
           provided
         else
           Option.map Http.unknown_text body.layout |> Option.with_default ""
-      save_layout daemon id raw
+      save_layout id raw
   | _ -> Http.method_not_allowed
 
-handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
-let handle_by_id _daemon request id =
+handle_by_id_live : Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_by_id_live request id =
   match request.method with
   | "DELETE" ->
     match ProjectStore.delete id with
     | Err message -> Http.ffi_error message
     | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = id })
   | _ -> None
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
+handle_by_id : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_by_id daemon request id = provide (AppLayer.daemon_layer daemon) {
+  handle_by_id_live request id
+}
+
+handle_layout : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_layout daemon request id = provide (AppLayer.daemon_layer daemon) {
+  handle_layout_live request id
+}
+
+handle_open :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, FileSystem.FileSystem, Async, Path.Path, Host.Environment}
+  Option Contract.HttpResponse
+let handle_open daemon request = provide (AppLayer.daemon_layer daemon) { handle_open_live request }
+
+handle :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Option Contract.HttpResponse
+let handle daemon request = provide (AppLayer.daemon_layer daemon) { handle_live request }

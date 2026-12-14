@@ -1,8 +1,9 @@
 /// /api/context/config: HTTP shape only; the rules live in Cathedral.Core.Context.
-module Cathedral.Core.Api.Context exposing (handle, load_config)
+module Cathedral.Core.Api.Context exposing (handle, load_config, handle_live, load_config_live)
 
 import Host
 import Schema
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Context as Context
 import Cathedral.Core.Ffi as Ffi
@@ -35,8 +36,8 @@ let to_body config =
     env_override = config.env_override
   })
 
-load_config : Ffi.Daemon ->{Db.Db, Db.SecretBox, Host.Environment} Context.ContextConfig
-let load_config _daemon =
+load_config_live : Unit ->{Db.Db, Db.SecretBox, Host.Environment} Context.ContextConfig
+let load_config_live () =
   Context.context_config
     ({
       setting_limit = SettingsStore.get_option "context_limit_tokens"
@@ -86,36 +87,46 @@ let decode_request body =
     project_instructions = request.project_instructions
   })
 
-save_settings : Ffi.Daemon -> List (String, String) ->{Db.Db, Db.SecretBox} Result String Unit
-let save_settings _daemon settings =
+save_settings : List (String, String) ->{Db.Db, Db.SecretBox} Result String Unit
+let save_settings settings =
   settings
   |> List.map_effect (fun (key, value) -> SettingsStore.set key value)
   |> Result.all
   |> Result.map (fun _ -> ())
 
-handle :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, Db.SecretBox, Host.Environment}
+handle_live :
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox, Host.Environment}
   Option Contract.HttpResponse
-let handle daemon request =
+let handle_live request =
   match request.method with
-  | "GET" -> Http.json_response 200 ConfigBody.schema (to_body (load_config daemon))
-  | "POST" -> handle_save daemon request
-  | "PATCH" -> handle_save daemon request
-  | "PUT" -> handle_save daemon request
+  | "GET" -> Http.json_response 200 ConfigBody.schema (to_body (load_config_live ()))
+  | "POST" -> handle_save request
+  | "PATCH" -> handle_save request
+  | "PUT" -> handle_save request
   | _ -> Http.method_not_allowed
 
 handle_save :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, Db.SecretBox, Host.Environment}
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox, Host.Environment}
   Option Contract.HttpResponse
-let handle_save daemon request =
+let handle_save request =
   match decode_request request.body with
   | None -> Http.error_response 400 "invalid json"
   | Some decoded ->
     match Context.validate_context_request decoded with
     | Err message -> Http.error_response 400 message
     | Ok _ ->
-      match save_settings daemon (Context.context_config_settings decoded) with
+      match save_settings (Context.context_config_settings decoded) with
       | Err message -> Http.error_response 500 message
-      | Ok _ -> Http.json_response 200 ConfigBody.schema (to_body (load_config daemon))
+      | Ok _ -> Http.json_response 200 ConfigBody.schema (to_body (load_config_live ()))
+
+/// Compatibility wrappers for sibling-owned callers that still pass the
+/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// service-based `_live` handler.
+handle :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->{Db.Db, Db.SecretBox, Host.Environment}
+  Option Contract.HttpResponse
+let handle daemon request = provide (AppLayer.daemon_layer daemon) { handle_live request }
+
+load_config : Ffi.Daemon ->{Db.Db, Db.SecretBox, Host.Environment} Context.ContextConfig
+let load_config daemon = provide (AppLayer.daemon_layer daemon) { load_config_live () }
