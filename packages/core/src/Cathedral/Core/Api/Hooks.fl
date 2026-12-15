@@ -19,6 +19,7 @@ import FileSystem
 import Host
 import Schema
 import Path
+import Cathedral.Core.Ids as Ids
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -67,7 +68,7 @@ let rule_of request =
   let raw_id = String.trim (Option.with_default "" request.id)
   Hooks.validate_rule
     ({
-      id = if raw_id == "" then Ffi.new_id "hook" else raw_id
+      id = if raw_id == "" then Ids.new_id "hook" else raw_id
       name = Option.with_default "" request.name
       event = Option.with_default "" request.event
       match_tool = Option.with_default [] request.match_tool

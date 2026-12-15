@@ -10,6 +10,7 @@ import Codec
 import Crypto
 import Json
 import Schema
+import Cathedral.Core.Ids as Ids
 import Cathedral.Core.Http as Http
 import Cathedral.Contract as Contract
 import Cathedral.Core.Chain as Chain
@@ -599,7 +600,7 @@ let persist_with_head session_id covered summary head =
     match index with
     | None -> Err "covered_until_id is not on the active branch"
     | Some position ->
-      let id = Ffi.new_id "cmp"
+      let id = Ids.new_id "cmp"
       let compaction = {
         id = id
         session_id = session_id

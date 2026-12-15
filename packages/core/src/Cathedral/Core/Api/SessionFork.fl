@@ -7,6 +7,7 @@ import Crypto
 import Host
 import Schema
 import Path
+import Cathedral.Core.Ids as Ids
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Attachments as Attachments
@@ -74,7 +75,7 @@ let fork_compaction data =
       else
         Some
           ({
-            id = Ffi.new_id "cmp"
+            id = Ids.new_id "cmp"
             session_id = forked.id
             covered_through_id = covered
             summary = previous.summary
@@ -230,9 +231,9 @@ persist_fork :
   List Ffi.MessageData ->{Path.Path, Host.Clock, Db.Db, FileSystem.FileSystem, Async, Crypto.Crypto, Host.Environment}
   Option Contract.HttpResponse
 let persist_fork session session_id chain =
-  let forked_id = Ffi.new_id "ses"
-  let now = Ffi.now_rfc3339 ()
-  let (cloned, ids, attachment_pairs) = SessionTree.clone_messages Ffi.new_id forked_id chain
+  let forked_id = Ids.new_id "ses"
+  let now = Ids.now_rfc3339 ()
+  let (cloned, ids, attachment_pairs) = SessionTree.clone_messages Ids.new_id forked_id chain
   let home = Paths.app_home ()
   let copy =
     if List.is_empty attachment_pairs then

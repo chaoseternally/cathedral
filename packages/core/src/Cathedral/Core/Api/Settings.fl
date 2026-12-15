@@ -1,18 +1,10 @@
 /// /api/settings/default-model: HTTP shape only; the rule lives in Cathedral.Core.Router.
-module Cathedral.Core.Api.Settings exposing (
-  handle,
-  handle_policy,
-  handle_setting,
-  handle_policy_live,
-  handle_setting_live,
-  handle_live,
-)
+module Cathedral.Core.Api.Settings exposing (handle_policy_live, handle_setting_live, handle_live)
 
 import Schema
-import Cathedral.Core.AppLayer as AppLayer
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Contract as Contract
 import Cathedral.Core.Config as Config
-import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Router as Router
 import Cathedral.Core.Storage.Db as Db
@@ -101,9 +93,9 @@ let handle_live request =
   | _ -> Http.method_not_allowed
 
 handle_setting_live :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox} Option Contract.HttpResponse
+  Contract.HttpRequest ->{Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost}
+  Option Contract.HttpResponse
 let handle_setting_live request =
-  let daemon = AppLayer.DaemonHost.daemon ()
   match request.method with
   | "POST" ->
     match Http.decode_codec setting_request_json request.body with
@@ -119,7 +111,7 @@ let handle_setting_live request =
         match SettingsStore.set key value with
         | Err message -> Http.error_response 500 message
         | Ok _ ->
-          let _ = Ffi.invalidate_model_cache daemon
+          let _ = WorkspaceHost.WorkspaceHost.invalidate_model_cache ()
           Http.json_response 200 SavedBody.schema ({ saved = key })
   | _ -> Http.method_not_allowed
 
@@ -135,20 +127,3 @@ let handle_policy_live request =
       | Err message -> Http.error_response 500 message
       | Ok _ -> Http.json_response 200 Contract.PolicyProfile.schema profile
   | _ -> Http.method_not_allowed
-
-/// Compatibility wrappers for sibling-owned callers that still pass the
-/// daemon explicitly: provide `DaemonHost` locally and delegate to the
-/// service-based `_live` handler.
-handle_policy : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db} Option Contract.HttpResponse
-let handle_policy daemon request = provide (AppLayer.daemon_layer daemon) {
-  handle_policy_live request
-}
-
-handle_setting :
-  Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
-let handle_setting daemon request = provide (AppLayer.daemon_layer daemon) {
-  handle_setting_live request
-}
-
-handle : Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
-let handle daemon request = provide (AppLayer.daemon_layer daemon) { handle_live request }

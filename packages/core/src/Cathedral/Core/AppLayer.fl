@@ -9,6 +9,7 @@ module Cathedral.Core.AppLayer exposing (
   DaemonHost,
   SubagentServices,
   daemon_layer,
+  host_layers,
   layer,
   live,
 )
@@ -21,9 +22,14 @@ import Http.FetchClient as FetchClient
 import Path
 import Row exposing (Truth(..))
 import Cathedral.Contract as Contract
+import Cathedral.Core.Adapters.SessionHost as SessionHost
+import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.HooksExec as HooksExec
 import Cathedral.Core.Policy as Policy
+import Cathedral.Core.ProvidersUsage as ProvidersUsage
 import Cathedral.Core.Roles as Roles
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Roles as StorageRoles
@@ -42,7 +48,7 @@ let daemon_layer daemon = Layer.succeed DaemonHost { daemon = fun () -> daemon }
 /// Everything the daemon provides once around the HTTP transport.
 type AppServices : ServiceRow
 type let AppServices =
-  {DaemonHost, Db.Db, Db.SecretBox, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore}
+  {DaemonHost, Db.Db, Db.SecretBox, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, ProvidersUsage.UsageService}
 
 /// Agent turns run hooks and approvals; a missing policy prompt is added.
 type ApprovalGate : ServiceRow -> ServiceRow
@@ -84,10 +90,10 @@ let approval_layer daemon =
 
 hook_layer : Layer none none {Hooks.HookRunner}
 let hook_layer =
-  let runner : { exec : Contract.HookRule -> Hooks.HookContext ->{} Hooks.CommandExecResult } = {
+  let runner : { exec : Contract.HookRule -> Hooks.HookContext ->{Async} Hooks.CommandExecResult } = {
     exec = fun rule context ->
-      let result =
-        Ffi.run_hook_command {
+      let result = provide (Layer.merge Host.clock Host.process) {
+        HooksExec.run {
           workspace = context.workspace
           command = rule.command
           event = context.event
@@ -96,6 +102,7 @@ let hook_layer =
           payload = context.payload
           timeout_ms = rule.timeout_ms
         }
+      }
       ({
         stdout = result.stdout
         stderr = result.stderr
@@ -119,11 +126,21 @@ let role_layer =
   }
   Layer.succeed Roles.RoleStore store
 
+host_layers :
+  Ffi.Daemon ->
+  Layer none none {RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost}
+let host_layers daemon =
+  Layer.merge
+    (RuntimeHost.live daemon)
+    (Layer.merge (WorkspaceHost.live daemon) (SessionHost.live daemon))
+
 layer : Ffi.Store -> Ffi.Daemon -> Layer none none AppServices
 let layer store daemon =
   Layer.merge
-    (Layer.merge (daemon_layer daemon) (approval_layer daemon))
-    (Layer.merge (Layer.merge hook_layer role_layer) (Db.live store))
+    (Layer.merge
+      (Layer.merge (daemon_layer daemon) (approval_layer daemon))
+      (Layer.merge (Layer.merge hook_layer role_layer) (Db.live store)))
+    (Layer.merge (host_layers daemon) ProvidersUsage.live)
 
 live : Ffi.Store -> Ffi.Daemon -> Layer none none AppLive
 let live store daemon =

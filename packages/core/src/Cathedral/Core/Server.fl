@@ -8,6 +8,9 @@ import Host
 import Path
 import FileSystem
 import Http.Client as HttpClient
+import Cathedral.Core.Adapters.SessionHost as SessionHost
+import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.Approvals as ApprovalsApi
@@ -36,6 +39,7 @@ import Cathedral.Core.Api.Workspace as WorkspaceApi
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Policy as Policy
+import Cathedral.Core.ProvidersUsage as ProvidersUsage
 import Cathedral.Core.Roles as Roles
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Db as Db
@@ -48,7 +52,7 @@ let rec decode_segments parts =
   | [head, ...tail] -> List.append [Http.percent_decode head] (decode_segments tail)
 
 handle_http_live :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
+  Contract.HttpRequest ->{SessionHost.SessionHost, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, ProvidersUsage.UsageService, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let handle_http_live request =
   // Decode per segment, after splitting: `%2F` inside an id stays data
@@ -83,7 +87,7 @@ let handle_http_live request =
 
 route_non_session :
   Contract.HttpRequest ->
-  List String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
+  List String ->{SessionHost.SessionHost, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, ProvidersUsage.UsageService, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let route_non_session request segments =
   match segments with
@@ -167,7 +171,7 @@ let attachments_item data =
 sessions_action :
   Contract.HttpRequest ->
   String ->
-  String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Host.Process, Crypto.Crypto, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Async, HttpClient.HttpClient}
+  String ->{WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Host.Process, Crypto.Crypto, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let sessions_action request session_id action =
   match action with
@@ -182,70 +186,70 @@ let sessions_action request session_id action =
   | "fork" -> SessionForkApi.handle_live request session_id
   | _ -> sessions_acp_action request session_id action
 
-handle_acp_result : Result String String -> Option Contract.HttpResponse
-let handle_acp_result result =
-  match result with
-  | Ok body -> Http.raw_json_response 200 body
-  | Err msg -> Http.error_response 400 msg
-
 handle_acp_elicitation :
-  Contract.HttpRequest -> String ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+  Contract.HttpRequest -> String ->{SessionHost.SessionHost} Option Contract.HttpResponse
 let handle_acp_elicitation request elicitation_id =
-  let daemon = AppLayer.DaemonHost.daemon ()
   if request.method == "POST" then
-    handle_acp_result (Ffi.acp_resolve_elicitation daemon elicitation_id request.body)
+    Http.raw_json_response
+      200
+      (SessionHost.SessionHost.acp_resolve_elicitation elicitation_id request.body)
+    catch
+    | SessionHost.SessionHostError msg -> Http.error_response 400 msg
   else
     Http.error_response 405 "method not allowed"
 
 /// Plugin background jobs: the host-tracked list (`GET /api/plugin-jobs`)
 /// and one cancellation (`POST /api/plugin-jobs/:id/cancel`). The records
 /// themselves live in Go beside the `jobs/*` plugin callbacks.
-handle_plugin_jobs : Contract.HttpRequest ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+handle_plugin_jobs : Contract.HttpRequest ->{RuntimeHost.RuntimeHost} Option Contract.HttpResponse
 let handle_plugin_jobs request =
-  let daemon = AppLayer.DaemonHost.daemon ()
   if request.method == "GET" then
-    Http.raw_json_response 200 (Ffi.list_plugin_jobs daemon)
+    Http.raw_json_response 200 (RuntimeHost.RuntimeHost.list_plugin_jobs ())
   else
     Http.error_response 405 "method not allowed"
 
 handle_plugin_job_cancel :
-  Contract.HttpRequest -> String ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+  Contract.HttpRequest -> String ->{RuntimeHost.RuntimeHost} Option Contract.HttpResponse
 let handle_plugin_job_cancel request job_id =
-  let daemon = AppLayer.DaemonHost.daemon ()
   if request.method == "POST" then
-    handle_acp_result (Ffi.cancel_plugin_job daemon job_id)
+    Http.raw_json_response 200 (RuntimeHost.RuntimeHost.cancel_plugin_job job_id) catch
+    | RuntimeHost.RuntimeHostError msg -> Http.error_response 400 msg
   else
     Http.error_response 405 "method not allowed"
 
 /// `POST /api/plugin-asks/:ask_id` answers a pending `ui/ask` plugin call
-/// with `{cancelled?, value?}` (see `Ffi.resolve_plugin_ask`).
+/// with `{cancelled?, value?}` (see `RuntimeHost.RuntimeHost.resolve_plugin_ask`).
 handle_plugin_ask :
-  Contract.HttpRequest -> String ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+  Contract.HttpRequest -> String ->{RuntimeHost.RuntimeHost} Option Contract.HttpResponse
 let handle_plugin_ask request ask_id =
-  let daemon = AppLayer.DaemonHost.daemon ()
   if request.method == "POST" then
-    handle_acp_result (Ffi.resolve_plugin_ask daemon ask_id request.body)
+    Http.raw_json_response 200 (RuntimeHost.RuntimeHost.resolve_plugin_ask ask_id request.body)
+    catch
+    | RuntimeHost.RuntimeHostError msg -> Http.error_response 400 msg
   else
     Http.error_response 405 "method not allowed"
 
 sessions_acp_action :
-  Contract.HttpRequest -> String -> String ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+  Contract.HttpRequest -> String -> String ->{SessionHost.SessionHost} Option Contract.HttpResponse
 let sessions_acp_action request session_id action =
-  let daemon = AppLayer.DaemonHost.daemon ()
   match action with
   | "acp-controls" ->
     if request.method == "GET" then
-      Http.raw_json_response 200 (Ffi.acp_session_controls daemon session_id)
+      Http.raw_json_response 200 (SessionHost.SessionHost.acp_session_controls session_id)
     else
       Http.error_response 405 "method not allowed"
   | "acp-mode" ->
     if request.method == "POST" then
-      handle_acp_result (Ffi.acp_set_mode daemon session_id request.body)
+      Http.raw_json_response 200 (SessionHost.SessionHost.acp_set_mode session_id request.body)
+      catch
+      | SessionHost.SessionHostError msg -> Http.error_response 400 msg
     else
       Http.error_response 405 "method not allowed"
   | "acp-config" ->
     if request.method == "POST" then
-      handle_acp_result (Ffi.acp_set_config daemon session_id request.body)
+      Http.raw_json_response 200 (SessionHost.SessionHost.acp_set_config session_id request.body)
+      catch
+      | SessionHost.SessionHostError msg -> Http.error_response 400 msg
     else
       Http.error_response 405 "method not allowed"
   | _ -> None
@@ -253,7 +257,7 @@ let sessions_acp_action request session_id action =
 /// Every non-session route, matched on the segments after the leading slash.
 route_api :
   Contract.HttpRequest ->
-  List String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
+  List String ->{SessionHost.SessionHost, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, ProvidersUsage.UsageService, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let route_api request segments =
   match segments with
@@ -299,7 +303,7 @@ let route_api request segments =
 
 provider_route :
   Contract.HttpRequest ->
-  List String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
+  List String ->{WorkspaceHost.WorkspaceHost, ProvidersUsage.UsageService, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let provider_route request segments =
   match segments with
@@ -320,4 +324,9 @@ handle_http :
   Ffi.Daemon ->
   Contract.HttpRequest ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
-let handle_http daemon request = provide (AppLayer.daemon_layer daemon) { handle_http_live request }
+let handle_http daemon request =
+  let layers =
+    Layer.merge
+      (AppLayer.daemon_layer daemon)
+      (Layer.merge (AppLayer.host_layers daemon) ProvidersUsage.live)
+  provide layers { handle_http_live request }

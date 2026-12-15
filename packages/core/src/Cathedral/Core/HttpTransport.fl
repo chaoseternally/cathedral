@@ -15,6 +15,7 @@ import Schema
 import FileSystem
 import Http.Client as HttpClient
 import Cathedral.Contract as Contract
+import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Http as Http
@@ -153,11 +154,11 @@ let watch_of text =
       else
         None
 
-handle_ws_text : Ffi.Daemon -> WebSocket.WebSocket -> String ->{} Unit
-let handle_ws_text daemon ws text =
+handle_ws_text : WebSocket.WebSocket -> String ->{RuntimeHost.RuntimeHost} Unit
+let handle_ws_text ws text =
   match watch_of text with
   | Some req ->
-    Ffi.watch_workspace daemon ws {
+    RuntimeHost.RuntimeHost.watch_workspace ws {
       project_id = req.project_id
       dirs = req.dirs
       files = req.files
@@ -182,39 +183,44 @@ let connected_text =
 /// Serves one UI socket: register it, announce it, then read until the peer
 /// closes, at which point it leaves the hub.
 ws_on_socket : Ffi.Daemon -> WebSocket.WebSocket ->{Async; WebSocket.WebSocketError} Unit
-let ws_on_socket daemon ws =
-  let _ = Ffi.register_ws_socket daemon ws
+let ws_on_socket daemon ws = provide (RuntimeHost.live daemon) {
+  let _ = RuntimeHost.RuntimeHost.register_ws_socket ws
   let _ = WebSocket.send_text ws connected_text
-  loop : Unit ->{Async; WebSocket.WebSocketError} Unit
+  loop : Unit ->{RuntimeHost.RuntimeHost, Async; WebSocket.WebSocketError} Unit
   let rec loop () =
     match WebSocket.receive ws with
-    | None -> Ffi.unregister_ws_socket daemon ws
+    | None -> RuntimeHost.RuntimeHost.unregister_ws_socket ws
     | Some (WebSocket.Text text) ->
-      handle_ws_text daemon ws text
+      handle_ws_text ws text
       loop ()
     | Some _ -> loop ()
   loop ()
+}
 
 /// Serves one terminal stream: Go forwards output and exit, this fiber reads
 /// binary input and resize frames.
 terminal_ws : Ffi.Daemon -> String -> WebSocket.WebSocket ->{Async; WebSocket.WebSocketError} Unit
-let terminal_ws daemon terminal_id ws =
-  match Ffi.register_terminal_ws daemon terminal_id ws with
+let terminal_ws daemon terminal_id ws = provide (RuntimeHost.live daemon) {
+  let registered =
+    (Ok (RuntimeHost.RuntimeHost.terminal_register_ws terminal_id ws)) catch
+    | RuntimeHost.RuntimeHostError _ -> Err ()
+  match registered with
   | Err _ -> ()
   | Ok _ ->
-    loop : Unit ->{Async; WebSocket.WebSocketError} Unit
+    loop : Unit ->{RuntimeHost.RuntimeHost, Async; WebSocket.WebSocketError} Unit
     let rec loop () =
       match WebSocket.receive ws with
-      | None -> Ffi.unregister_terminal_ws daemon ws
+      | None -> RuntimeHost.RuntimeHost.terminal_unregister_ws ws
       | Some (WebSocket.Binary bytes) ->
-        Ffi.terminal_write daemon terminal_id bytes
+        RuntimeHost.RuntimeHost.terminal_write terminal_id bytes
         loop ()
       | Some (WebSocket.Text text) ->
         match resize_of text with
-        | Some (cols, rows) -> Ffi.terminal_resize daemon terminal_id cols rows
+        | Some (cols, rows) -> RuntimeHost.RuntimeHost.terminal_resize terminal_id cols rows
         | None -> ()
         loop ()
     loop ()
+}
 
 /// The SPA fallback for a request the router did not answer.
 static_fallback :
@@ -272,13 +278,14 @@ let handler daemon static_dir =
       Some (StaticServer.make { ...StaticServer.static_options static_dir; spa = true })
   fun request ->
     match terminal_ws_target request with
-    | Some terminal_id ->
-      if Ffi.terminal_plugin_enabled daemon |> not then
+    | Some terminal_id -> provide (RuntimeHost.live daemon) {
+      if RuntimeHost.RuntimeHost.terminal_plugin_enabled () |> not then
         error_response_of 503 "cathedral-terminal is disabled"
-      else if Ffi.terminal_exists daemon terminal_id then
+      else if RuntimeHost.RuntimeHost.terminal_exists terminal_id then
         ServerResponse.websocket (terminal_ws daemon terminal_id)
       else
         error_response_of 404 "terminal not found"
+    }
     | None ->
       if request_is_ws request then
         ServerResponse.websocket (ws_on_socket daemon)

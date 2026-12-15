@@ -1,0 +1,101 @@
+/// Consolidated workspace & provider host seam: git worktrees, checkpoints,
+/// model catalog, ACP auth/launch overrides and usage probes.
+module Cathedral.Core.Adapters.WorkspaceHost exposing (..)
+
+import Fail
+import FileSystem
+import Host
+import Path
+import Cathedral.Core.CheckpointsGit as CheckpointsGit
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.WorktreeGit as WorktreeGit
+
+type error WorkspaceHostError = WorkspaceHostError String
+
+error_message : WorkspaceHostError -> String
+let error_message failure =
+  match failure with
+  | WorkspaceHostError text -> text
+
+raise : Result String a ->{; WorkspaceHostError} a
+let raise res =
+  match res with
+  | Ok value -> value
+  | Err reason -> Fail.fail (WorkspaceHostError reason)
+
+service WorkspaceHost =
+  worktree_branches : String ->{Host.Process, Async; WorkspaceHostError} List String
+  worktree_current_branch : String ->{Host.Process, Async} String
+  worktree_create :
+    String -> String -> String -> String ->{Host.Process, Async; WorkspaceHostError} Unit
+  worktree_status :
+    String -> String -> String -> String ->{Host.Process, Async} Ffi.WorktreeStatusData
+  worktree_merge : Ffi.WorktreeMergeRequest ->{Host.Process, Async} Ffi.WorktreeMergeData
+  worktree_remove : String -> String -> String ->{Host.Process, Async; WorkspaceHostError} Unit
+  checkpoint_git_available : String ->{Host.Process, Async} Bool
+  checkpoint_snapshot :
+    String ->
+    String ->
+    String ->{Host.Process, FileSystem.FileSystem, Path.Path, Async; WorkspaceHostError}
+    String
+  checkpoint_preview :
+    String ->
+    String ->{Host.Process, FileSystem.FileSystem, Path.Path, Async; WorkspaceHostError}
+    String
+  checkpoint_restore :
+    String ->
+    String ->{Host.Process, FileSystem.FileSystem, Path.Path, Async; WorkspaceHostError}
+    String
+  checkpoint_delete_refs : String -> String ->{Host.Process, Async} Bool
+  warm_models : Unit ->{} Unit
+  invalidate_model_cache : Unit ->{} Unit
+  is_fake : Unit ->{} Bool
+  model_context_limit : String -> String ->{} Int
+  catalog_model_info : String -> String ->{} Ffi.ModelInfo
+  model_catalog_json : Bool -> Bool ->{} Ffi.ModelCatalogJson
+  acp_auth_check : String -> Bool ->{} Ffi.AcpAuthInfo
+  acp_launch_override : String ->{} Ffi.AcpLaunchData
+  acp_set_launch_override : Ffi.AcpLaunchOverride ->{; WorkspaceHostError} Unit
+  command_available : String ->{} Bool
+  workspace_dir : Unit ->{} String
+  workspace_name : Unit ->{} String
+
+live : Ffi.Daemon -> Layer none none {WorkspaceHost}
+let live daemon =
+  Layer.succeed WorkspaceHost {
+    worktree_branches = fun root ->
+      try WorktreeGit.branches root with
+      | WorktreeGit.WorktreeGitError msg -> Fail.fail (WorkspaceHostError msg)
+    worktree_current_branch = WorktreeGit.current_branch
+    worktree_create = fun root branch base path ->
+      try WorktreeGit.create root branch base path with
+      | WorktreeGit.WorktreeGitError msg -> Fail.fail (WorkspaceHostError msg)
+    worktree_status = WorktreeGit.status
+    worktree_merge = WorktreeGit.merge
+    worktree_remove = fun root path branch ->
+      try WorktreeGit.remove root path branch with
+      | WorktreeGit.WorktreeGitError msg -> Fail.fail (WorkspaceHostError msg)
+    checkpoint_git_available = CheckpointsGit.git_available
+    checkpoint_snapshot = fun root session_id msg_id ->
+      try CheckpointsGit.snapshot root session_id msg_id with
+      | CheckpointsGit.CheckpointsGitError msg -> Fail.fail (WorkspaceHostError msg)
+    checkpoint_preview = fun root session_id ->
+      try CheckpointsGit.preview root session_id with
+      | CheckpointsGit.CheckpointsGitError msg -> Fail.fail (WorkspaceHostError msg)
+    checkpoint_restore = fun root session_id ->
+      try CheckpointsGit.restore root session_id with
+      | CheckpointsGit.CheckpointsGitError msg -> Fail.fail (WorkspaceHostError msg)
+    checkpoint_delete_refs = CheckpointsGit.delete_refs
+    warm_models = fun () -> Ffi.warm_models daemon
+    invalidate_model_cache = fun () -> Ffi.invalidate_model_cache daemon
+    is_fake = fun () -> Ffi.is_fake daemon
+    model_context_limit = Ffi.model_context_limit daemon
+    catalog_model_info = Ffi.catalog_model_info daemon
+    model_catalog_json = Ffi.model_catalog_json daemon
+    acp_auth_check = Ffi.acp_auth_check daemon
+    acp_launch_override = Ffi.acp_launch_override daemon
+    acp_set_launch_override = fun override -> Ffi.acp_set_launch_override daemon override |> raise
+    command_available = Ffi.command_available
+    workspace_dir = fun () -> Ffi.workspace_dir daemon
+    workspace_name = fun () -> Ffi.workspace_name daemon
+  }

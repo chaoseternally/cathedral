@@ -1,8 +1,7 @@
-/// Cron rows and their recorded runs: storage only. The scheduler and
-/// `cron_valid` stay Go primitives (`Ffi.load_crons`, `Ffi.cron_valid`);
-/// scheduling a changed row goes through `Ffi.schedule_cron`/
-/// `Ffi.unschedule_cron`, and executing a run (which writes `cron_runs`
-/// through the Go store) goes through `Ffi.trigger_cron_run`.
+/// Cron rows and their recorded runs: storage only. The scheduler seam is
+/// `Cathedral.Core.Adapters.RuntimeHost.RuntimeHost` (`load_crons`, `cron_valid`,
+/// `schedule_cron` / `unschedule_cron` and `trigger_cron_run`); a run itself
+/// writes `cron_runs` through the Go store behind that adapter.
 ///
 /// `tool_calls_json` / `parts_json` keep the exact shapes `Storage.Messages`
 /// writes for messages — empty list as `""`, decoded with the same codecs —

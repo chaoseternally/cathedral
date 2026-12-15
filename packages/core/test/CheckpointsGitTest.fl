@@ -1,0 +1,365 @@
+module CheckpointsGitTest
+
+import ChildProcess
+import FileSystem
+import Host
+import Path
+import PlatformError
+import Test exposing (expect, to)
+import Cathedral.Core.CheckpointsGit as CheckpointsGit
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+
+suite "Cathedral.Core.CheckpointsGit parsing" {
+  test "checkpoint ids are 1-128 chars of letters, digits, underscore and dash" {
+    expect (CheckpointsGit.valid_checkpoint_id "ses_1") |> to.equal true
+    expect (CheckpointsGit.valid_checkpoint_id "chk-1") |> to.equal true
+    expect (CheckpointsGit.valid_checkpoint_id (String.repeat 128 "a")) |> to.equal true
+    expect (CheckpointsGit.valid_checkpoint_id "") |> to.equal false
+    expect (CheckpointsGit.valid_checkpoint_id (String.repeat 129 "a")) |> to.equal false
+    expect (CheckpointsGit.valid_checkpoint_id "../escape") |> to.equal false
+    expect (CheckpointsGit.valid_checkpoint_id "chk/1") |> to.equal false
+    expect (CheckpointsGit.valid_checkpoint_id "a b") |> to.equal false
+    expect (CheckpointsGit.valid_checkpoint_id "ses.1") |> to.equal false
+  }
+
+  test "tree SHAs are exactly 40 or 64 hex chars" {
+    expect (CheckpointsGit.valid_tree_sha (String.repeat 40 "0")) |> to.equal true
+    expect (CheckpointsGit.valid_tree_sha (String.repeat 41 "0")) |> to.equal false
+    expect (CheckpointsGit.valid_tree_sha (String.repeat 64 "a")) |> to.equal true
+    expect (CheckpointsGit.valid_tree_sha (String.repeat 40 "A")) |> to.equal true
+    expect (CheckpointsGit.valid_tree_sha (String.repeat 39 "0")) |> to.equal false
+    expect (CheckpointsGit.valid_tree_sha (String.repeat 40 "g")) |> to.equal false
+    expect (CheckpointsGit.valid_tree_sha "--help") |> to.equal false
+    expect (CheckpointsGit.valid_tree_sha "") |> to.equal false
+  }
+
+  test "the ref name pins session and checkpoint under the hidden prefix" {
+    expect (CheckpointsGit.checkpoint_ref_name "ses_1" "chk_1")
+      |> to.equal "refs/cathedral/checkpoints/ses_1/chk_1"
+  }
+
+  test "numstat counts parse digits, binary dashes count 0, fragments are skipped" {
+    let raw = "1\t2\ta.txt\u{0}-\t-\tbin.dat\u{0}malformed\u{0}1\t2\u{0}"
+    expect (CheckpointsGit.parse_numstat raw)
+    |> to.equal [
+      { additions = 1; deletions = 2; path = "a.txt" },
+      { additions = 0; deletions = 0; path = "bin.dat" },
+    ]
+    expect (CheckpointsGit.parse_numstat "") |> to.equal []
+  }
+
+  test "name-status codes map to added, deleted and modified" {
+    expect (CheckpointsGit.status_for_code "A") |> to.equal "added"
+    expect (CheckpointsGit.status_for_code "D") |> to.equal "deleted"
+    expect (CheckpointsGit.status_for_code "M") |> to.equal "modified"
+    expect (CheckpointsGit.status_for_code "R100") |> to.equal "modified"
+  }
+
+  test "a preview joins name-status with numstat counts, sorted, with totals" {
+    let name_status = "M\u{0}a.txt\u{0}A\u{0}sub/b.txt\u{0}D\u{0}added.txt\u{0}"
+    let numstat = "0\t1\ta.txt\u{0}1\t0\tsub/b.txt\u{0}0\t1\tadded.txt\u{0}"
+    let expected = {
+      git_available = true
+      files = [
+        { path = "a.txt"; status = "modified"; additions = 0; deletions = 1 },
+        { path = "added.txt"; status = "deleted"; additions = 0; deletions = 1 },
+        { path = "sub/b.txt"; status = "added"; additions = 1; deletions = 0 },
+      ]
+      additions = 1
+      deletions = 2
+    }
+    expect (CheckpointsGit.parse_preview name_status numstat) |> to.equal expected
+    let empty = CheckpointsGit.parse_preview "M\u{0}\u{0}" ""
+    expect empty.files |> to.equal []
+    expect empty.additions |> to.equal 0
+    expect empty.deletions |> to.equal 0
+    expect empty.git_available |> to.equal true
+  }
+
+  test "ls-tree entries parse mode, sha and path, sorted by path" {
+    let raw =
+      "100644 blob abc123\tb.txt\u{0}100755 blob def456\tsub/run.sh\u{0}160000 commit 999999\tsubmod\u{0}badrecord\u{0}"
+    expect (CheckpointsGit.parse_ls_tree raw)
+    |> to.equal [
+      { mode = "100644"; sha = "abc123"; path = "b.txt" },
+      { mode = "100755"; sha = "def456"; path = "sub/run.sh" },
+      { mode = "160000"; sha = "999999"; path = "submod" },
+    ]
+    expect (CheckpointsGit.parse_ls_tree "") |> to.equal []
+  }
+
+  test "ref lists are trimmed lines with blanks dropped" {
+    expect (CheckpointsGit.parse_refs " refs/a \n\nrefs/b\n") |> to.equal ["refs/a", "refs/b"]
+    expect (CheckpointsGit.parse_refs "") |> to.equal []
+  }
+
+  test "safe relative paths clean dot segments and refuse escapes" {
+    provide Path.layer {
+      expect (CheckpointsGit.safe_relative "sub/../a.txt") |> to.equal (Ok "a.txt")
+      expect (CheckpointsGit.safe_relative "./a.txt") |> to.equal (Ok "a.txt")
+      expect (Result.is_err (CheckpointsGit.safe_relative "../evil")) |> to.equal true
+      expect (Result.is_err (CheckpointsGit.safe_relative "/abs/path")) |> to.equal true
+      expect (Result.is_err (CheckpointsGit.safe_relative ".")) |> to.equal true
+      expect (Result.is_err (CheckpointsGit.safe_relative "")) |> to.equal true
+      expect (CheckpointsGit.checkpoint_dest "/tmp/repo" "sub/b.txt")
+      |> to.equal (Ok "/tmp/repo/sub/b.txt")
+      expect (Result.is_err (CheckpointsGit.checkpoint_dest "/tmp/repo" "a/../../evil"))
+      |> to.equal true
+    }
+  }
+}
+
+// ============================================================================
+// Git integration: the Go `ffi_checkpoints_test.go` cases, run against real
+// repositories in temporary directories.
+// ============================================================================
+
+attempt : (Unit ->{r; PlatformError.PlatformError} a) ->{r} Result String a
+let attempt body =
+  try Ok (body ()) with
+  | PlatformError.PlatformError _ -> Err "platform error"
+
+/// One test-side git command with a test identity in the environment, its
+/// trimmed stdout. Setup only: the code under test runs git itself.
+git_setup : String -> List String ->{Host.Process, Async} Result String String
+let git_setup dir args =
+  let command =
+    ChildProcess.make "git" args
+    |> ChildProcess.set_cwd dir
+    |> ChildProcess.set_env [
+      ("GIT_AUTHOR_NAME", "Test"),
+      ("GIT_AUTHOR_EMAIL", "test@example.com"),
+      ("GIT_COMMITTER_NAME", "Test"),
+      ("GIT_COMMITTER_EMAIL", "test@example.com"),
+    ]
+  Result.map String.trim (attempt (fun () -> ChildProcess.string command))
+
+git_line : String -> List String ->{Host.Process, Async} String
+let git_line dir args = Option.with_default "" (Result.to_option (git_setup dir args))
+
+put_file : String -> String ->{Path.Path, FileSystem.FileSystem, Async} Unit
+let put_file path content =
+  let _ =
+    attempt (fun () ->
+      FileSystem.make_directory { mode = None; recursive = true } (Path.dirname path)
+    )
+  let _ = attempt (fun () -> FileSystem.write_file_string { flag = None; mode = None } path content)
+  ()
+
+read_text : String ->{FileSystem.FileSystem, Async} String
+let read_text path =
+  Option.with_default "" (Result.to_option (attempt (fun () -> FileSystem.read_file_string path)))
+
+read_bytes : String ->{FileSystem.FileSystem, Async} List Int
+let read_bytes path =
+  Option.with_default [] (Result.to_option (attempt (fun () -> FileSystem.read_file path)))
+
+path_exists : String ->{FileSystem.FileSystem, Async} Bool
+let path_exists path =
+  Option.with_default false (Result.to_option (attempt (fun () -> FileSystem.exists path)))
+
+remove_path : String ->{FileSystem.FileSystem, Async} Unit
+let remove_path path =
+  let _ = attempt (fun () -> FileSystem.remove { force = true; recursive = false } path)
+  ()
+
+temp_dir : String ->{FileSystem.FileSystem, Async} String
+let temp_dir prefix =
+  let made =
+    attempt (fun () -> FileSystem.make_temp_directory { directory = None; prefix = Some prefix })
+  Option.with_default "" (Result.to_option made)
+
+drop_dir : String ->{FileSystem.FileSystem, Async} Unit
+let drop_dir dir =
+  let _ = attempt (fun () -> FileSystem.remove { force = true; recursive = true } dir)
+  ()
+
+/// A fresh repository like the Go `newCheckpointRepo` fixture: a committed
+/// `a.txt`, `sub/b.txt` and a `*.log` gitignore.
+setup_repo : Unit ->{Path.Path, FileSystem.FileSystem, Host.Process, Async} String
+let setup_repo () =
+  let dir = temp_dir "cathedral-chk-repo-"
+  let _ = git_setup dir ["init", "-q"]
+  put_file (Path.join [dir, ".gitignore"]) "*.log\n"
+  put_file (Path.join [dir, "a.txt"]) "one\n"
+  put_file (Path.join [dir, "sub", "b.txt"]) "bee\n"
+  let _ = git_setup dir ["add", "-A"]
+  let _ = git_setup dir ["commit", "-qm", "init"]
+  dir
+
+snapshot_result :
+  String ->
+  String ->
+  String ->{Host.Process, FileSystem.FileSystem, Path.Path, Async}
+  Result String String
+let snapshot_result root session_id checkpoint_id =
+  try Ok (CheckpointsGit.snapshot root session_id checkpoint_id) with
+  | CheckpointsGit.CheckpointsGitError message -> Err message
+
+preview_result :
+  String -> String ->{Host.Process, FileSystem.FileSystem, Path.Path, Async} Result String String
+let preview_result root tree_sha =
+  try Ok (CheckpointsGit.preview root tree_sha) with
+  | CheckpointsGit.CheckpointsGitError message -> Err message
+
+restore_result :
+  String -> String ->{Host.Process, FileSystem.FileSystem, Path.Path, Async} Result String String
+let restore_result root tree_sha =
+  try Ok (CheckpointsGit.restore root tree_sha) with
+  | CheckpointsGit.CheckpointsGitError message -> Err message
+
+decode_snapshot : String -> Ffi.CheckpointSnapshotData
+let decode_snapshot raw =
+  Option.with_default
+    { git_available = false; tree_sha = ""; ref_name = "" }
+    (Http.decode Ffi.CheckpointSnapshotData.schema raw)
+
+decode_preview : String -> Ffi.CheckpointPreviewData
+let decode_preview raw =
+  Option.with_default
+    { git_available = false; files = []; additions = 0; deletions = 0 }
+    (Http.decode Ffi.CheckpointPreviewData.schema raw)
+
+decode_restore : String -> Ffi.CheckpointRestoreData
+let decode_restore raw =
+  Option.with_default
+    { git_available = false; files_changed = 0 }
+    (Http.decode Ffi.CheckpointRestoreData.schema raw)
+
+snapshot_of :
+  String ->
+  String ->
+  String ->{Host.Process, FileSystem.FileSystem, Path.Path, Async}
+  Ffi.CheckpointSnapshotData
+let snapshot_of root session_id checkpoint_id =
+  decode_snapshot
+    (Option.with_default "" (Result.to_option (snapshot_result root session_id checkpoint_id)))
+
+test_layers : Layer none none {FileSystem.FileSystem, Path.Path}
+let test_layers = Layer.merge Path.layer FileSystem.node
+
+suite "Cathedral.Core.CheckpointsGit git" {
+  test "snapshot, preview and restore round-trip the worktree" {
+    provide test_layers {
+      let repo = setup_repo ()
+      put_file (Path.join [repo, "new.txt"]) "fresh\n"
+      put_file (Path.join [repo, "ignored.log"]) "v1\n"
+      let index_before = read_bytes (Path.join [repo, ".git", "index"])
+      let head_before = git_line repo ["rev-parse", "HEAD"]
+      expect (CheckpointsGit.git_available repo) |> to.equal true
+      let snap = snapshot_of repo "ses_1" "chk_1"
+      expect snap.git_available |> to.equal true
+      expect snap.ref_name |> to.equal "refs/cathedral/checkpoints/ses_1/chk_1"
+      expect (CheckpointsGit.valid_tree_sha snap.tree_sha) |> to.equal true
+      expect (git_line repo ["rev-parse", snap.ref_name]) |> to.equal snap.tree_sha
+      // Work after the checkpoint: modify, delete, add, touch an ignored file.
+      put_file (Path.join [repo, "a.txt"]) "one\ntwo\n"
+      remove_path (Path.join [repo, "sub", "b.txt"])
+      put_file (Path.join [repo, "added.txt"]) "later\n"
+      put_file (Path.join [repo, "ignored.log"]) "v2\n"
+      let preview_raw =
+        Option.with_default "" (Result.to_option (preview_result repo snap.tree_sha))
+      let preview = decode_preview preview_raw
+      expect preview.git_available |> to.equal true
+      expect preview.files
+      |> to.equal [
+        { path = "a.txt"; status = "modified"; additions = 0; deletions = 1 },
+        { path = "added.txt"; status = "deleted"; additions = 0; deletions = 1 },
+        { path = "sub/b.txt"; status = "added"; additions = 1; deletions = 0 },
+      ]
+      expect preview.additions |> to.equal 1
+      expect preview.deletions |> to.equal 2
+      let restore_raw =
+        Option.with_default "" (Result.to_option (restore_result repo snap.tree_sha))
+      let restored = decode_restore restore_raw
+      expect restored.git_available |> to.equal true
+      expect restored.files_changed |> to.equal 3
+      expect (read_text (Path.join [repo, "a.txt"])) |> to.equal "one\n"
+      expect (read_text (Path.join [repo, "sub", "b.txt"])) |> to.equal "bee\n"
+      expect (path_exists (Path.join [repo, "added.txt"])) |> to.equal false
+      expect (path_exists (Path.join [repo, "new.txt"])) |> to.equal true
+      expect (read_text (Path.join [repo, "ignored.log"])) |> to.equal "v2\n"
+      // The user's real index and HEAD are untouched.
+      expect (read_bytes (Path.join [repo, ".git", "index"])) |> to.equal index_before
+      expect (git_line repo ["rev-parse", "HEAD"]) |> to.equal head_before
+      drop_dir repo
+    }
+  }
+
+  test "a safety snapshot round-trips back to the pre-rewind state" {
+    provide test_layers {
+      let repo = setup_repo ()
+      let original = snapshot_of repo "ses_1" "chk_original"
+      expect original.git_available |> to.equal true
+      put_file (Path.join [repo, "a.txt"]) "changed\n"
+      put_file (Path.join [repo, "extra.txt"]) "extra\n"
+      let safety = snapshot_of repo "ses_1" "chk_safety"
+      expect safety.git_available |> to.equal true
+      let _ =
+        Option.with_default "" (Result.to_option (restore_result repo original.tree_sha))
+      expect (read_text (Path.join [repo, "a.txt"])) |> to.equal "one\n"
+      let _ =
+        Option.with_default "" (Result.to_option (restore_result repo safety.tree_sha))
+      expect (read_text (Path.join [repo, "a.txt"])) |> to.equal "changed\n"
+      expect (read_text (Path.join [repo, "extra.txt"])) |> to.equal "extra\n"
+      drop_dir repo
+    }
+  }
+
+  test "checkpoints stay disabled outside a git work tree" {
+    provide test_layers {
+      let plain = temp_dir "cathedral-chk-plain-"
+      put_file (Path.join [plain, "a.txt"]) "one\n"
+      expect (CheckpointsGit.git_available plain) |> to.equal false
+      let snap = snapshot_of plain "ses_1" "chk_1"
+      expect snap.git_available |> to.equal false
+      expect snap.tree_sha |> to.equal ""
+      expect snap.ref_name |> to.equal ""
+      let zeros = String.repeat 40 "0"
+      let preview =
+        decode_preview (Option.with_default "" (Result.to_option (preview_result plain zeros)))
+      expect preview.git_available |> to.equal false
+      expect preview.files |> to.equal []
+      let restored =
+        decode_restore (Option.with_default "" (Result.to_option (restore_result plain zeros)))
+      expect restored.git_available |> to.equal false
+      expect restored.files_changed |> to.equal 0
+      drop_dir plain
+    }
+  }
+
+  test "deleting one session's refs leaves the other session alone" {
+    provide test_layers {
+      let repo = setup_repo ()
+      let _first = snapshot_of repo "ses_1" "chk_1"
+      let _second = snapshot_of repo "ses_1" "chk_2"
+      let other = snapshot_of repo "ses_2" "chk_other"
+      expect other.git_available |> to.equal true
+      let before =
+        git_line repo ["for-each-ref", "--format=%(refname)", "refs/cathedral/checkpoints/ses_1/"]
+      expect (List.length (CheckpointsGit.parse_refs before)) |> to.equal 2
+      expect (CheckpointsGit.delete_refs repo "ses_1") |> to.equal true
+      let after =
+        git_line repo ["for-each-ref", "--format=%(refname)", "refs/cathedral/checkpoints/ses_1/"]
+      expect after |> to.equal ""
+      let surviving =
+        git_line repo ["for-each-ref", "--format=%(refname)", "refs/cathedral/checkpoints/ses_2/"]
+      expect (CheckpointsGit.parse_refs surviving)
+      |> to.equal ["refs/cathedral/checkpoints/ses_2/chk_other"]
+      expect (CheckpointsGit.delete_refs repo "../escape") |> to.equal false
+      drop_dir repo
+    }
+  }
+
+  test "bad checkpoint ids and non-sha trees are rejected" {
+    provide test_layers {
+      let repo = setup_repo ()
+      expect (snapshot_result repo "../escape" "chk_1") |> to.equal (Err "invalid checkpoint id")
+      expect (snapshot_result repo "ses_1" "chk/1") |> to.equal (Err "invalid checkpoint id")
+      expect (preview_result repo "--help") |> to.equal (Err "invalid checkpoint tree")
+      expect (restore_result repo "--help") |> to.equal (Err "invalid checkpoint tree")
+      drop_dir repo
+    }
+  }
+}

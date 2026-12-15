@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -413,6 +414,29 @@ func (d *cathedralDaemon) acpAuthCached(provider string) (acpAuthCacheEntry, boo
 // ACP handshake.
 func acpAuthUsesCheapProbe(provider string) bool {
 	return acpLaunchShort(provider) == "agy"
+}
+
+const agySignInMessage = "Войдите в Antigravity через agy, чтобы видеть лимиты"
+
+type agyUsageSnapshot struct {
+	Provider string
+	Status   string
+	Message  string
+}
+
+var (
+	agyUsageMu     sync.Mutex
+	agyLastAttempt time.Time
+	agyUsageCache  *agyUsageSnapshot
+)
+
+func antigravityUsageSnapshot() (agyUsageSnapshot, bool) {
+	agyUsageMu.Lock()
+	defer agyUsageMu.Unlock()
+	if agyUsageCache == nil || time.Since(agyLastAttempt) >= 5*time.Minute {
+		return agyUsageSnapshot{}, false
+	}
+	return *agyUsageCache, true
 }
 
 // acpAuthFromCheapProbe reaches an auth conclusion without opening an ACP

@@ -1,0 +1,178 @@
+/// Shell-hook command execution: the Flick port of the Go `ffiRunHookCommand`
+/// (`ffi_hooks.go`). Runs one hook command with the event payload on stdin,
+/// the workspace as working directory, the hook context in the environment
+/// and a hard timeout, capturing stdout/stderr (64 KiB caps, as Go's
+/// `limitedBuffer`) and the exit code.
+///
+/// The Go runner execed `command[0]` with `command[1:]` directly; this port
+/// runs the same argv through `sh -c` with every element single-quoted, so
+/// shell hooks keep their usual `sh -c "..."` shape while a plain argv such
+/// as `["echo", "hello world"]` keeps its exact arguments. A command that
+/// cannot be started (or is killed by a signal) reports `exit_code = -1`,
+/// as Go's `exec.ExitError.ExitCode` did; a timeout reports
+/// `timed_out = true` with `exit_code = -1`.
+module Cathedral.Core.HooksExec exposing (run)
+
+import Bytes
+import ChildProcess
+import Host
+import PlatformError
+import Stream
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Fs as Fs
+
+/// The per-stream capture cap, Go's 64 KiB `limitedBuffer`.
+output_cap : Int
+let output_cap = 65536
+
+/// Go's default when `timeout_ms <= 0`.
+default_timeout_ms : Int
+let default_timeout_ms = 5000
+
+/// One finished run before the timeout/duration verdict is applied.
+type alias RawRun = { stdout : String; stderr : String; exit_code : Int }
+
+/// The answer for a missing/blank command, Go's early return.
+empty_command_result : Ffi.HookCommandResult
+let empty_command_result = {
+  stdout = ""
+  stderr = "empty hook command"
+  exit_code = -1
+  timed_out = false
+  duration_ms = 0
+}
+
+/// Output accumulator: chunks are prepended and reversed at the end, and
+/// only the first `output_cap` bytes of each stream are kept.
+type alias Capture = {
+  out_chunks : List (List Int)
+  err_chunks : List (List Int)
+  out_seen : Int
+  err_seen : Int
+}
+
+kept_bytes : Int -> List Int -> List Int
+let kept_bytes seen bytes =
+  let remaining = output_cap - seen
+  if remaining <= 0 then [] else List.take remaining bytes
+
+/// One merged chunk: `Ok` is stdout bytes, `Err` is stderr bytes (the
+/// `Stream.merge_result` order `Git.run_git` uses).
+capture_step : Capture -> Result (List Int) (List Int) -> Capture
+let capture_step acc chunk =
+  match chunk with
+  | Ok bytes ->
+    ({
+      ...acc
+      out_chunks = List.append [kept_bytes acc.out_seen bytes] acc.out_chunks
+      out_seen = acc.out_seen + List.length bytes
+    })
+  | Err bytes ->
+    ({
+      ...acc
+      err_chunks = List.append [kept_bytes acc.err_seen bytes] acc.err_chunks
+      err_seen = acc.err_seen + List.length bytes
+    })
+
+text_of_chunks : List (List Int) -> String
+let text_of_chunks chunks =
+  chunks
+  |> List.reverse
+  |> List.flat_map identity
+  |> Bytes.to_string
+  |> Option.with_default ""
+
+/// POSIX single-quoting: wrap in `'...'`, turning each embedded `'` into
+/// `'\''`, so the shell passes the argument through verbatim.
+shell_quote : String -> String
+let shell_quote arg = "'" ++ String.replace_all "'" "'\\''" arg ++ "'"
+
+script_of : List String -> String
+let script_of command = command |> List.map shell_quote |> String.join " "
+
+/// The `sh -c` command for one request: the quoted argv as the script, the
+/// workspace as cwd (only when non-blank, like Go's `cmd.Dir`), the payload
+/// on stdin and the hook context in the environment. The
+/// `CATHEDRAL_HOOK_*` names are the documented ones; `CATHEDRAL_EVENT` /
+/// `CATHEDRAL_TOOL` keep the names the Go runner exported.
+hook_command : Ffi.HookCommandRequest -> ChildProcess.Command
+let hook_command request =
+  let base = ChildProcess.make "sh" ["-c", script_of request.command]
+  let located =
+    if String.trim request.workspace == "" then
+      base
+    else
+      ChildProcess.set_cwd request.workspace base
+  located
+  |> ChildProcess.set_stdin request.payload
+  |> ChildProcess.set_env [
+    ("CATHEDRAL_EVENT", request.event),
+    ("CATHEDRAL_TOOL", request.tool),
+    ("CATHEDRAL_HOOK_EVENT", request.event),
+    ("CATHEDRAL_HOOK_TOOL", request.tool),
+    ("CATHEDRAL_SESSION_ID", request.session_id),
+    ("CATHEDRAL_WORKSPACE", request.workspace),
+  ]
+
+/// Runs the command to its end inside a scope (so an interruption stops the
+/// process group), draining both streams under the cap. A platform failure
+/// — spawn error, stream error, or a signal-ended `wait` — is the Go
+/// runner's `exit_code = -1` outcome, with the failure text on stderr.
+run_once : ChildProcess.Command ->{Host.Process, Async} RawRun
+let run_once command = scope {
+  try
+    let child = ChildProcess.spawn command
+    let merged = Stream.merge_result (ChildProcess.stderr child) (ChildProcess.stdout child)
+    let initial = { out_chunks = []; err_chunks = []; out_seen = 0; err_seen = 0 }
+    let acc = Stream.run_fold initial capture_step merged
+    let code = ChildProcess.wait child
+    {
+      stdout = text_of_chunks acc.out_chunks
+      stderr = text_of_chunks acc.err_chunks
+      exit_code = code
+    }
+  with
+  | PlatformError.PlatformError reason -> {
+    stdout = ""
+    stderr = Fs.platform_error_text (PlatformError.PlatformError reason)
+    exit_code = -1
+  }
+}
+
+is_empty_command : List String -> Bool
+let is_empty_command command =
+  match List.head command with
+  | None -> true
+  | Some head -> String.trim head == ""
+
+timeout_for : Ffi.HookCommandRequest -> Int
+let timeout_for request = if request.timeout_ms <= 0 then default_timeout_ms else request.timeout_ms
+
+/// Runs one hook command from its request, preserving `ffiRunHookCommand`:
+/// blank command -> `exit_code = -1` with `empty hook command` on stderr;
+/// `timeout_ms <= 0` means 5000 ms; a timeout reports `timed_out = true`
+/// and `exit_code = -1`; `duration_ms` is the wall-clock run time.
+run : Ffi.HookCommandRequest ->{Host.Process, Host.Clock, Async} Ffi.HookCommandResult
+let run request =
+  if is_empty_command request.command then
+    empty_command_result
+  else
+    let started = Host.Clock.current_time_millis ()
+    let attempted =
+      timeout_option (Int.to_float (timeout_for request)) (task { run_once (hook_command request) })
+    let duration_ms = Int.truncate (Host.Clock.current_time_millis () - started)
+    match attempted with
+    | None -> {
+      stdout = ""
+      stderr = ""
+      exit_code = -1
+      timed_out = true
+      duration_ms = duration_ms
+    }
+    | Some raw -> {
+      stdout = raw.stdout
+      stderr = raw.stderr
+      exit_code = raw.exit_code
+      timed_out = false
+      duration_ms = duration_ms
+    }

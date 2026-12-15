@@ -1,0 +1,93 @@
+module HooksExecTest
+
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.HooksExec as HooksExec
+import Test exposing (expect, to)
+
+base_request : Ffi.HookCommandRequest
+let base_request = {
+  workspace = ""
+  command = ["true"]
+  event = "tool_call"
+  tool = "write"
+  session_id = "ses_test"
+  payload = ""
+  timeout_ms = 5000
+}
+
+req : List String -> Ffi.HookCommandRequest
+let req command = { ...base_request; command = command }
+
+suite "Cathedral.Core.HooksExec" {
+  test "runs a plain argv with its arguments intact" {
+    let result = HooksExec.run (req ["echo", "hello"])
+    expect (String.trim result.stdout) |> to.equal "hello"
+    expect result.exit_code |> to.equal 0
+    expect result.timed_out |> to.equal false
+  }
+
+  test "runs an sh -c command and preserves quoted arguments" {
+    let shell = HooksExec.run (req ["sh", "-c", "echo from-shell"])
+    expect (String.trim shell.stdout) |> to.equal "from-shell"
+    expect shell.exit_code |> to.equal 0
+    let printf = HooksExec.run (req ["printf", "%s-%s", "a b", "c'd"])
+    expect printf.stdout |> to.equal "a b-c'd"
+    expect printf.exit_code |> to.equal 0
+  }
+
+  test "exports the hook context in the environment" {
+    let request = {
+      ...base_request
+      workspace = "."
+      command = [
+        "sh",
+        "-c",
+        "printf '%s|%s|%s|%s|%s|%s' \"$CATHEDRAL_HOOK_EVENT\" \"$CATHEDRAL_HOOK_TOOL\" \"$CATHEDRAL_SESSION_ID\" \"$CATHEDRAL_WORKSPACE\" \"$CATHEDRAL_EVENT\" \"$CATHEDRAL_TOOL\"",
+      ]
+    }
+    let result = HooksExec.run request
+    expect result.stdout |> to.equal "tool_call|write|ses_test|.|tool_call|write"
+    expect result.exit_code |> to.equal 0
+  }
+
+  test "feeds the payload to the command's stdin" {
+    let request = { ...base_request; command = ["cat"]; payload = "{\"x\":1}" }
+    let result = HooksExec.run request
+    expect result.stdout |> to.equal "{\"x\":1}"
+    expect result.exit_code |> to.equal 0
+  }
+
+  test "reports a non-zero exit code with both streams" {
+    let result = HooksExec.run (req ["sh", "-c", "echo out; echo err 1>&2; exit 3"])
+    expect result.exit_code |> to.equal 3
+    expect (String.trim result.stdout) |> to.equal "out"
+    expect (String.trim result.stderr) |> to.equal "err"
+    expect result.timed_out |> to.equal false
+  }
+
+  test "runs in the workspace directory" {
+    let request = { ...base_request; workspace = "/usr"; command = ["pwd"] }
+    let result = HooksExec.run request
+    expect (String.trim result.stdout) |> to.equal "/usr"
+    expect result.exit_code |> to.equal 0
+  }
+
+  test "times out a long-running command" {
+    let request = { ...base_request; command = ["sh", "-c", "sleep 5"]; timeout_ms = 100 }
+    let result = HooksExec.run request
+    expect result.timed_out |> to.equal true
+    expect result.exit_code |> to.equal (-1)
+    expect (result.duration_ms >= 90) |> to.be_true
+  }
+
+  test "blank commands fail with empty hook command" {
+    let missing = HooksExec.run (req [])
+    expect missing.exit_code |> to.equal (-1)
+    expect missing.stderr |> to.equal "empty hook command"
+    expect missing.timed_out |> to.equal false
+    expect missing.duration_ms |> to.equal 0
+    let blank = HooksExec.run (req ["  "])
+    expect blank.exit_code |> to.equal (-1)
+    expect blank.stderr |> to.equal "empty hook command"
+  }
+}

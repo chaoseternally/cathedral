@@ -1,0 +1,335 @@
+module WorktreeGitTest
+
+import ChildProcess
+import FileSystem
+import Host
+import Path
+import PlatformError
+import Test exposing (expect, to)
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.WorktreeGit as WorktreeGit
+
+suite "Cathedral.Core.WorktreeGit parsing" {
+  test "dirty paths split on NUL, keep the leading status column and sort" {
+    // ` M src/app.fl` is the case Go's TrimSpace mangled: the first entry's
+    // status column starts with a space, which is significant.
+    let raw = " M src/app.fl\u{0}?? feature.txt\u{0}"
+    expect (WorktreeGit.parse_dirty_paths raw) |> to.equal ["feature.txt", "src/app.fl"]
+    expect (WorktreeGit.parse_dirty_paths "") |> to.equal []
+  }
+
+  test "a rename or copy entry consumes the following old-path part" {
+    let rename = "R  new.txt\u{0}old.txt\u{0}?? fresh.txt\u{0}"
+    expect (WorktreeGit.parse_dirty_paths rename) |> to.equal ["fresh.txt", "new.txt"]
+    let copy = "C  copy.txt\u{0}orig.txt\u{0}"
+    expect (WorktreeGit.parse_dirty_paths copy) |> to.equal ["copy.txt"]
+  }
+
+  test "duplicates collapse and fragments shorter than a status are skipped" {
+    let raw = "?? a.txt\u{0}\u{0}x\u{0}?? a.txt\u{0} M a.txt\u{0}"
+    expect (WorktreeGit.parse_dirty_paths raw) |> to.equal ["a.txt"]
+  }
+
+  test "the ahead count parses digits and rejects everything else" {
+    expect (WorktreeGit.parse_ahead "3") |> to.equal 3
+    expect (WorktreeGit.parse_ahead " 12 \n") |> to.equal 12
+    expect (WorktreeGit.parse_ahead "0") |> to.equal 0
+    expect (WorktreeGit.parse_ahead "") |> to.equal 0
+    expect (WorktreeGit.parse_ahead "two") |> to.equal 0
+    expect (WorktreeGit.parse_ahead "-2") |> to.equal 0
+  }
+
+  test "unmerged diff lines are trimmed, blanks dropped and sorted" {
+    expect (WorktreeGit.parse_conflicts "b.txt\na.txt\n\n") |> to.equal ["a.txt", "b.txt"]
+    expect (WorktreeGit.parse_conflicts "") |> to.equal []
+  }
+
+  test "fallback porcelain conflicts pick U, AA and DD entries only" {
+    let raw =
+      "UU conflict.txt\u{0}AA both.txt\u{0}DD gone.txt\u{0} M ok.txt\u{0}?? new.txt\u{0}DU one.txt\u{0}"
+    expect (WorktreeGit.parse_conflict_entries raw)
+    |> to.equal ["both.txt", "conflict.txt", "gone.txt", "one.txt"]
+  }
+
+  test "branches keep their ref order and drop blank lines" {
+    expect (WorktreeGit.parse_branches "main\ndev\n\n") |> to.equal ["main", "dev"]
+    expect (WorktreeGit.parse_branches "") |> to.equal []
+  }
+}
+
+// ============================================================================
+// Git integration: the Go `ffi_worktree_test.go` cases, run against real
+// repositories in temporary directories.
+// ============================================================================
+
+attempt : (Unit ->{r; PlatformError.PlatformError} a) ->{r} Result String a
+let attempt body =
+  try Ok (body ()) with
+  | PlatformError.PlatformError _ -> Err "platform error"
+
+/// One test-side git command with a test identity in the environment, its
+/// trimmed stdout. Setup only: the code under test runs git itself.
+git_setup : String -> List String ->{Host.Process, Async} Result String String
+let git_setup dir args =
+  let command =
+    ChildProcess.make "git" args
+    |> ChildProcess.set_cwd dir
+    |> ChildProcess.set_env [
+      ("GIT_AUTHOR_NAME", "Test"),
+      ("GIT_AUTHOR_EMAIL", "test@example.com"),
+      ("GIT_COMMITTER_NAME", "Test"),
+      ("GIT_COMMITTER_EMAIL", "test@example.com"),
+    ]
+  Result.map String.trim (attempt (fun () -> ChildProcess.string command))
+
+git_line : String -> List String ->{Host.Process, Async} String
+let git_line dir args = Option.with_default "" (Result.to_option (git_setup dir args))
+
+put_file : String -> String ->{FileSystem.FileSystem, Async} Unit
+let put_file path content =
+  let _ = attempt (fun () -> FileSystem.write_file_string { flag = None; mode = None } path content)
+  ()
+
+read_text : String ->{FileSystem.FileSystem, Async} String
+let read_text path =
+  Option.with_default "" (Result.to_option (attempt (fun () -> FileSystem.read_file_string path)))
+
+path_exists : String ->{FileSystem.FileSystem, Async} Bool
+let path_exists path =
+  Option.with_default false (Result.to_option (attempt (fun () -> FileSystem.exists path)))
+
+temp_dir : String ->{FileSystem.FileSystem, Async} String
+let temp_dir prefix =
+  let made =
+    attempt (fun () -> FileSystem.make_temp_directory { directory = None; prefix = Some prefix })
+  Option.with_default "" (Result.to_option made)
+
+drop_dir : String ->{FileSystem.FileSystem, Async} Unit
+let drop_dir dir =
+  let _ = attempt (fun () -> FileSystem.remove { force = true; recursive = true } dir)
+  ()
+
+/// A fresh repository with one commit on `main` and a test identity in its
+/// config, like the Go `worktreeTestRepo` fixture. The identity lives in the
+/// repository config so the auto-commit path (`git commit` without `-c`) finds
+/// it from the worktree too.
+setup_repo : Unit ->{FileSystem.FileSystem, Path.Path, Host.Process, Async} String
+let setup_repo () =
+  let dir = temp_dir "cathedral-wt-repo-"
+  let _ = git_setup dir ["-c", "init.defaultBranch=main", "init", "-b", "main"]
+  let _ = git_setup dir ["config", "user.name", "Test"]
+  let _ = git_setup dir ["config", "user.email", "test@example.com"]
+  put_file (Path.join [dir, "app.txt"]) "base\n"
+  let _ = git_setup dir ["add", "-A"]
+  let _ = git_setup dir ["commit", "-m", "base"]
+  dir
+
+/// Commits one file in `dir` as the test identity.
+commit_file :
+  String ->
+  String ->
+  String ->
+  String ->{Path.Path, FileSystem.FileSystem, Host.Process, Async}
+  Unit
+let commit_file dir name content message =
+  put_file (Path.join [dir, name]) content
+  let _ = git_setup dir ["add", "-A"]
+  let _ = git_setup dir ["commit", "-m", message]
+  ()
+
+branches_of : String ->{Host.Process, Async} Result String (List String)
+let branches_of root =
+  try Ok (WorktreeGit.branches root) with
+  | WorktreeGit.WorktreeGitError message -> Err message
+
+create_wt : String -> String -> String -> String ->{Host.Process, Async} Result String Unit
+let create_wt source dest branch base =
+  try Ok (WorktreeGit.create source dest branch base) with
+  | WorktreeGit.WorktreeGitError message -> Err message
+
+remove_wt : String -> String -> String ->{Host.Process, Async} Result String Unit
+let remove_wt source wt_path branch =
+  try Ok (WorktreeGit.remove source wt_path branch) with
+  | WorktreeGit.WorktreeGitError message -> Err message
+
+/// A `merge` strategy request into `main` with no commit message yet; the
+/// callers narrow it further with record spread.
+base_request : String -> String -> String -> Ffi.WorktreeMergeRequest
+let base_request source wt_path branch = {
+  source_workspace = source
+  worktree_path = wt_path
+  worktree_branch = branch
+  base_branch = "main"
+  strategy = "merge"
+  message = ""
+  auto_commit = false
+}
+
+merge_request : String -> String -> String -> String -> Bool -> Ffi.WorktreeMergeRequest
+let merge_request source wt_path branch message auto_commit =
+  let base = base_request source wt_path branch
+  { ...base; message = message; auto_commit = auto_commit }
+
+test_layers : Layer none none {FileSystem.FileSystem, Path.Path}
+let test_layers = Layer.merge Path.layer FileSystem.node
+
+suite "Cathedral.Core.WorktreeGit git" {
+  test "branches and current branch, and a non-repository error" {
+    provide test_layers {
+      let repo = setup_repo ()
+      expect (branches_of repo) |> to.equal (Ok ["main"])
+      expect (WorktreeGit.current_branch repo) |> to.equal "main"
+      let plain = temp_dir "cathedral-wt-plain-"
+      expect (branches_of plain) |> to.equal (Err "not a git repository")
+      expect (WorktreeGit.current_branch plain) |> to.equal ""
+      expect (create_wt plain (Path.join [plain, "wt"]) "cathedral/x" "main")
+      |> to.equal (Err "project is not a git repository")
+      drop_dir plain
+      drop_dir repo
+    }
+  }
+
+  test "create, status, refused merge, auto-commit merge and remove" {
+    provide test_layers {
+      let repo = setup_repo ()
+      let hold = temp_dir "cathedral-wt-hold-"
+      let wt = Path.join [hold, "wt"]
+      expect (create_wt repo wt "cathedral/ses-test" "main") |> to.equal (Ok ())
+      let clean = WorktreeGit.status repo wt "cathedral/ses-test" "main"
+      expect clean.enabled |> to.equal true
+      expect clean.worktree_path |> to.equal wt
+      expect clean.source_workspace |> to.equal repo
+      expect clean.dirty_files |> to.equal 0
+      expect clean.ahead_commits |> to.equal 0
+      expect clean.conflicts_hint |> to.equal None
+      put_file (Path.join [wt, "feature.txt"]) "hello\n"
+      let dirty = WorktreeGit.status repo wt "cathedral/ses-test" "main"
+      expect dirty.dirty_files |> to.equal 1
+      expect dirty.dirty_file_paths |> to.equal ["feature.txt"]
+      let head_before = git_line repo ["rev-parse", "HEAD"]
+      let refused = WorktreeGit.merge (merge_request repo wt "cathedral/ses-test" "" false)
+      expect refused.ok |> to.equal false
+      expect refused.dirty |> to.equal true
+      expect refused.message |> to.equal "worktree has uncommitted changes"
+      expect (git_line repo ["rev-parse", "HEAD"]) |> to.equal head_before
+      let merged = WorktreeGit.merge (merge_request repo wt "cathedral/ses-test" "feat: hello" true)
+      expect merged.ok |> to.equal true
+      expect merged.auto_committed |> to.equal true
+      expect merged.message |> to.equal "merged cathedral/ses-test into main"
+      expect (git_line repo ["rev-parse", "HEAD"] == head_before) |> to.equal false
+      expect (read_text (Path.join [repo, "feature.txt"])) |> to.equal "hello\n"
+      let settled = WorktreeGit.status repo wt "cathedral/ses-test" "main"
+      expect settled.ahead_commits |> to.equal 0
+      expect settled.dirty_files |> to.equal 0
+      expect (remove_wt repo wt "cathedral/ses-test") |> to.equal (Ok ())
+      expect (path_exists wt) |> to.equal false
+      expect (branches_of repo) |> to.equal (Ok ["main"])
+      drop_dir hold
+      drop_dir repo
+    }
+  }
+
+  test "squash merge lands exactly one commit" {
+    provide test_layers {
+      let repo = setup_repo ()
+      let hold = temp_dir "cathedral-wt-hold-"
+      let wt = Path.join [hold, "wt"]
+      expect (create_wt repo wt "cathedral/sq" "main") |> to.equal (Ok ())
+      commit_file wt "a.txt" "a\n" "one"
+      commit_file wt "b.txt" "b\n" "two"
+      expect (WorktreeGit.status repo wt "cathedral/sq" "main").ahead_commits |> to.equal 2
+      expect (git_line repo ["rev-list", "--count", "HEAD"]) |> to.equal "1"
+      let squashing = base_request repo wt "cathedral/sq"
+      let merged =
+        WorktreeGit.merge { ...squashing; strategy = "squash"; message = "feat: squashed" }
+      expect merged.ok |> to.equal true
+      expect merged.message |> to.equal "squash merged cathedral/sq into main"
+      expect (git_line repo ["rev-list", "--count", "HEAD"]) |> to.equal "2"
+      expect (read_text (Path.join [repo, "a.txt"])) |> to.equal "a\n"
+      drop_dir hold
+      drop_dir repo
+    }
+  }
+
+  test "a conflicting merge is refused and the source restored" {
+    provide test_layers {
+      let repo = setup_repo ()
+      let hold = temp_dir "cathedral-wt-hold-"
+      let wt = Path.join [hold, "wt"]
+      expect (create_wt repo wt "cathedral/conf" "main") |> to.equal (Ok ())
+      commit_file wt "app.txt" "worktree\n" "wt change"
+      commit_file repo "app.txt" "main\n" "main change"
+      let head_before = git_line repo ["rev-parse", "HEAD"]
+      let merged = WorktreeGit.merge (merge_request repo wt "cathedral/conf" "" false)
+      expect merged.ok |> to.equal false
+      expect merged.conflict_files |> to.equal ["app.txt"]
+      expect merged.message |> to.equal "merge conflict"
+      expect merged.conflicts_hint
+      |> to.equal
+        (Some
+          "Merge was aborted and the base branch restored. Resolve the conflict in the worktree, commit, and merge again.")
+      expect (git_line repo ["rev-parse", "HEAD"]) |> to.equal head_before
+      expect (git_line repo ["status", "--porcelain"]) |> to.equal ""
+      expect (path_exists (Path.join [repo, ".git", "MERGE_HEAD"])) |> to.equal false
+      expect (read_text (Path.join [repo, "app.txt"])) |> to.equal "main\n"
+      drop_dir hold
+      drop_dir repo
+    }
+  }
+
+  test "a dirty source workspace refuses the merge" {
+    provide test_layers {
+      let repo = setup_repo ()
+      let hold = temp_dir "cathedral-wt-hold-"
+      let wt = Path.join [hold, "wt"]
+      expect (create_wt repo wt "cathedral/dirty-src" "main") |> to.equal (Ok ())
+      commit_file wt "feature.txt" "x\n" "feat"
+      put_file (Path.join [repo, "local.txt"]) "local\n"
+      let head_before = git_line repo ["rev-parse", "HEAD"]
+      let merged = WorktreeGit.merge (merge_request repo wt "cathedral/dirty-src" "" false)
+      expect merged.ok |> to.equal false
+      expect merged.source_dirty_files |> to.equal 1
+      expect merged.message
+      |> to.equal "source workspace has uncommitted changes: local.txt"
+      expect (git_line repo ["rev-parse", "HEAD"]) |> to.equal head_before
+      drop_dir hold
+      drop_dir repo
+    }
+  }
+
+  test "an untouched worktree merges as already up to date" {
+    provide test_layers {
+      let repo = setup_repo ()
+      let hold = temp_dir "cathedral-wt-hold-"
+      let wt = Path.join [hold, "wt"]
+      expect (create_wt repo wt "cathedral/idle" "main") |> to.equal (Ok ())
+      let merged = WorktreeGit.merge (merge_request repo wt "cathedral/idle" "" false)
+      expect merged.ok |> to.equal true
+      expect merged.message |> to.equal "already up to date"
+      expect merged.auto_committed |> to.equal false
+      drop_dir hold
+      drop_dir repo
+    }
+  }
+
+  test "removing a missing worktree reports the git error" {
+    provide test_layers {
+      let repo = setup_repo ()
+      let hold = temp_dir "cathedral-wt-hold-"
+      let failure = remove_wt repo (Path.join [hold, "nope"]) "cathedral/none"
+      expect (Result.is_err failure) |> to.equal true
+      drop_dir hold
+      drop_dir repo
+    }
+  }
+
+  test "an empty worktree path reports a disabled status" {
+    let st = WorktreeGit.status "/some/root" "" "" ""
+    expect st.enabled |> to.equal false
+    expect st.worktree_path |> to.equal ""
+    expect st.dirty_files |> to.equal 0
+    expect st.dirty_file_paths |> to.equal []
+    expect st.ahead_commits |> to.equal 0
+    expect st.conflicts_hint |> to.equal None
+  }
+}

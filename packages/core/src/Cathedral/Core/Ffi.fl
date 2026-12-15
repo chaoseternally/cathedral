@@ -8,11 +8,8 @@ module Cathedral.Core.Ffi exposing (..)
 
 import Crypto
 import DateTime
-import Host
 import Schema
 import Http.WebSocket
-import Http.Url as Url
-import Net
 import Cathedral.Contract as Contract
 import Cathedral.Core.Context as Context
 
@@ -109,16 +106,6 @@ type alias RoleData = {
 
 /// Attachment files are Flick functions over the std `FileSystem` service
 /// (`Cathedral.Core.Storage.Attachments`); there is no FFI primitive left.
-///
-/// UUID v7 with the caller's prefix, drawn from the std `Crypto` service.
-/// The time-ordered layout of v7 is preserved; on a crypto failure it
-/// falls back to v4 and finally to a random int (never an empty id).
-new_id : String ->{Crypto.Crypto} String
-let new_id prefix =
-  try prefix ++ "_" ++ Crypto.random_uuid_v7 () with
-  | Crypto.CryptoError _ ->
-    try prefix ++ "_" ++ Crypto.random_uuid_v4 () with
-    | Crypto.CryptoError _ -> prefix ++ "_" ++ show (Crypto.random_int ())
 
 invalidate_model_cache : Daemon ->{} Unit
 foreign effect invalidate_model_cache from "./ffi_misc.go" "ffiInvalidateModelCache"
@@ -293,18 +280,6 @@ type alias WorktreeMergeData = {
   auto_committed : Bool
 } deriving Schema
 
-worktree_branches : String ->{} Result String (List String)
-foreign effect worktree_branches from "./ffi_worktree.go" "ffiWorktreeBranches"
-
-worktree_current_branch : String ->{} String
-foreign effect worktree_current_branch from "./ffi_worktree.go" "ffiWorktreeCurrentBranch"
-
-worktree_create : String -> String -> String -> String ->{} Result String Unit
-foreign effect worktree_create from "./ffi_worktree.go" "ffiWorktreeCreate"
-
-worktree_status : String -> String -> String -> String ->{} WorktreeStatusData
-foreign effect worktree_status from "./ffi_worktree.go" "ffiWorktreeStatus"
-
 type alias WorktreeMergeRequest = {
   source_workspace : String
   worktree_path : String
@@ -314,12 +289,6 @@ type alias WorktreeMergeRequest = {
   message : String
   auto_commit : Bool
 }
-
-worktree_merge : WorktreeMergeRequest ->{} WorktreeMergeData
-foreign effect worktree_merge from "./ffi_worktree.go" "ffiWorktreeMerge"
-
-worktree_remove : String -> String -> String ->{} Result String Unit
-foreign effect worktree_remove from "./ffi_worktree.go" "ffiWorktreeRemove"
 
 /// One tool call inside an ACP child session, as persisted on the parent call.
 type alias AcpChildToolData = {
@@ -456,12 +425,6 @@ foreign effect cancel_subagents from "./ffi_sessions.go" "ffiCancelSubagents"
 cancel_turn : Daemon -> String -> Bool -> Bool ->{} Bool
 foreign effect cancel_turn from "./ffi_sessions.go" "ffiCancelTurn"
 
-/// UTC RFC 3339 with whole seconds, from the host clock.
-now_rfc3339 : Unit ->{Host.Clock} String
-let now_rfc3339 () =
-  let iso = DateTime.format_iso (DateTime.now ())
-  "\{String.slice 0 19 iso}Z"
-
 workspace_name : Daemon ->{} String
 foreign effect workspace_name from "./ffi_sessions.go" "ffiWorkspaceName"
 
@@ -496,21 +459,6 @@ type alias CheckpointRestoreData = {
   git_available : Bool
   files_changed : Int
 } deriving Schema
-
-checkpoint_git_available : String ->{} Bool
-foreign effect checkpoint_git_available from "./ffi_checkpoints.go" "ffiCheckpointGitAvailable"
-
-checkpoint_snapshot : String -> String -> String ->{} Result String String
-foreign effect checkpoint_snapshot from "./ffi_checkpoints.go" "ffiCheckpointSnapshot"
-
-checkpoint_preview : String -> String ->{} Result String String
-foreign effect checkpoint_preview from "./ffi_checkpoints.go" "ffiCheckpointPreview"
-
-checkpoint_restore : String -> String ->{} Result String String
-foreign effect checkpoint_restore from "./ffi_checkpoints.go" "ffiCheckpointRestore"
-
-checkpoint_delete_refs : String -> String ->{} Bool
-foreign effect checkpoint_delete_refs from "./ffi_checkpoints.go" "ffiCheckpointDeleteRefs"
 
 list_approvals : Daemon ->{} List ApprovalData
 foreign effect list_approvals from "./ffi_sessions.go" "ffiListApprovals"
@@ -981,9 +929,6 @@ type alias HookCommandRequest = {
   timeout_ms : Int
 }
 
-run_hook_command : HookCommandRequest ->{} HookCommandResult
-foreign effect run_hook_command from "./ffi_hooks.go" "ffiRunHookCommand"
-
 /// Configure one core plugin process. The launch is identified by project id,
 /// plugin id, root, command, timeout, capabilities and declared `requires`
 /// (the last gates inter-plugin `service/call` in Go); an identical repeat
@@ -1075,63 +1020,8 @@ foreign effect resolve_plugin_ask from "./ffi_plugin_jobs.go" "ffiResolvePluginA
 
 type alias ModelCatalogJson = { models_json : String; errors_json : String; cached : Bool }
 
-/// The terminal origin guard, pure: loopback host only (`localhost` or a
-/// loopback IP, with or without a port / brackets), and a browser Origin
-/// must be same-scheme and same-host. The `tls` flag only picks the scheme;
-/// callers pass the transport's reality (currently always plain HTTP).
-terminal_host_only : String -> String
-let terminal_host_only host =
-  if String.starts_with "[" host then
-    match String.split "]" host with
-    | [inside, ..._] -> String.slice 1 (String.length inside) inside
-    | [] -> host
-  else
-    match String.split ":" host with
-    | [name, _port] -> name
-    | _ -> host
-
-terminal_loopback : String -> Bool
-let terminal_loopback host =
-  let host_only = terminal_host_only host
-  String.to_lower host_only == "localhost"
-    || (
-      match Net.parse_ip host_only with
-      | Err _ -> false
-      | Ok ip ->
-        let text = Net.format_ip ip
-        String.starts_with "127." text || text == "::1"
-    )
-
-terminal_origin_ok : String -> String -> Bool -> Bool
-let terminal_origin_ok host origin tls =
-  match Url.from_string origin with
-  | Err _ -> false
-  | Ok parsed ->
-    match String.split "://" (Url.href parsed) with
-    | [scheme, rest] ->
-      let origin_host =
-        rest
-        |> String.split "/"
-        |> List.head
-        |> Option.with_default rest
-      let expected = if tls then "https" else "http"
-      scheme == expected && String.to_lower origin_host == String.to_lower host
-    | _ -> false
-
-terminal_request_allowed : String -> String -> Bool -> Bool
-let terminal_request_allowed host origin tls =
-  if terminal_loopback host |> not then
-    false
-  else if origin == "" then
-    true
-  else
-    terminal_origin_ok host origin tls
-
 command_available : String ->{} Bool
 foreign effect command_available from "./ffi_misc.go" "ffiCommandAvailable"
-
-fetch_providers_usage : Bool -> String -> String ->{} String
-foreign effect fetch_providers_usage from "./ffi_usage.go" "ffiFetchProvidersUsage"
 
 model_catalog_json : Daemon -> Bool -> Bool ->{} ModelCatalogJson
 foreign effect model_catalog_json from "./ffi_misc.go" "ffiModelCatalogJSON"

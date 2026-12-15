@@ -1,0 +1,23 @@
+/// Pure Flick ID and timestamp helpers (formerly host bindings in the root
+/// FFI module; backed by std `Crypto` and `DateTime` / `Host.Clock`).
+module Cathedral.Core.Ids exposing (new_id, now_rfc3339)
+
+import Crypto
+import DateTime
+import Host
+
+/// UUID v7 with the caller's prefix, drawn from the std `Crypto` service.
+/// The time-ordered layout of v7 is preserved; on a crypto failure it
+/// falls back to v4 and finally to a random int (never an empty id).
+new_id : String ->{Crypto.Crypto} String
+let new_id prefix =
+  try prefix ++ "_" ++ Crypto.random_uuid_v7 () with
+  | Crypto.CryptoError _ ->
+    try prefix ++ "_" ++ Crypto.random_uuid_v4 () with
+    | Crypto.CryptoError _ -> prefix ++ "_" ++ show (Crypto.random_int ())
+
+/// UTC RFC 3339 with whole seconds, from the host clock.
+now_rfc3339 : Unit ->{Host.Clock} String
+let now_rfc3339 () =
+  let iso = DateTime.format_iso (DateTime.now ())
+  "\{String.slice 0 19 iso}Z"

@@ -7,6 +7,7 @@ import Codec
 import Json
 import Schema
 import Cathedral.Contract as Contract
+import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Plugins as Plugins
@@ -46,11 +47,14 @@ let bundle_codec =
         (field "plugin_kv" (Codec.list (Codec.json Plugins.PluginKvData.schema)))
     })
 
-encode : Bundle ->{} Result String String
+encode : Bundle ->{RuntimeHost.RuntimeHost} Result String String
 let encode bundle =
   Codec.encode_result bundle_codec bundle
   |> Result.map_err (fun _ -> "bundle cannot be encoded")
-  |> Http.bind_eff (fun json -> Ffi.gzip_b64_encode (Json.stringify json))
+  |> Http.bind_eff (fun json ->
+    (Ok (RuntimeHost.RuntimeHost.gzip_b64_encode (Json.stringify json))) catch
+    | RuntimeHost.RuntimeHostError message -> Err message
+  )
   |> Result.map ("cath1_\{_}")
 
 global_hook : Contract.HookRule -> Contract.HookRule
@@ -67,13 +71,17 @@ let global_hook hook = {
   source = "global"
 }
 
-decode : String ->{} Result String Bundle
+decode : String ->{RuntimeHost.RuntimeHost} Result String Bundle
 let decode raw =
   let text = String.trim raw
   if String.starts_with "cath1_" text |> not then
     Err "bundle must start with cath1_"
   else
-    Ffi.gzip_b64_decode (String.slice 6 (String.length text) text)
+    let decoded =
+      (Ok (RuntimeHost.RuntimeHost.gzip_b64_decode (String.slice 6 (String.length text) text)))
+      catch
+      | RuntimeHost.RuntimeHostError message -> Err message
+    decoded
     |> Result.bind (fun json ->
       match Http.decode_codec bundle_codec json with
       | None -> Err "invalid bundle json"

@@ -29,6 +29,7 @@ import Schema
 import Path
 import FileSystem
 import Cathedral.Core.AppLayer as AppLayer
+import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.Prompts as PromptsApi
 import Cathedral.Core.Api.SessionBtw as SessionBtwApi
@@ -97,18 +98,17 @@ let with_status status info = {
   settings = info.settings
 }
 
-record_status : String -> Contract.PluginInfo ->{AppLayer.DaemonHost} Contract.PluginInfo
+record_status : String -> Contract.PluginInfo ->{RuntimeHost.RuntimeHost} Contract.PluginInfo
 let record_status project_id info =
-  let daemon = AppLayer.DaemonHost.daemon ()
-  with_status (Ffi.plugin_core_status daemon project_id info.id) info
+  with_status (RuntimeHost.RuntimeHost.plugin_core_status project_id info.id) info
 
 with_record_status :
-  String -> PluginCore.PluginRecord ->{AppLayer.DaemonHost} PluginCore.PluginRecord
+  String -> PluginCore.PluginRecord ->{RuntimeHost.RuntimeHost} PluginCore.PluginRecord
 let with_record_status project_id record =
   ({ info = record_status project_id record.info; root = record.root; core = record.core })
 
 handle_collection_live :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost}
   Option Contract.HttpResponse
 let handle_collection_live request =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -128,8 +128,8 @@ let handle_collection_live request =
 
 /// Stops an external runtime (process or WASM guest); built-ins run
 /// in-process and have none.
-stop_external : PluginCore.PluginRecord ->{AppLayer.DaemonHost} Unit
-let stop_external = PluginRuntime.stop_plugin (AppLayer.DaemonHost.daemon ()) _
+stop_external : PluginCore.PluginRecord ->{RuntimeHost.RuntimeHost} Unit
+let stop_external = PluginRuntime.stop_plugin_live
 
 /// Persists `enabled` for one id; `Err` is the storage message.
 persist_enabled : String -> Bool ->{Db.Db} Result String Unit
@@ -170,15 +170,17 @@ let toggle_response enabled cascaded_disabled =
   }
 
 disable_plugin :
-  List PluginCore.PluginRecord -> String ->{AppLayer.DaemonHost, Db.Db} Option Contract.HttpResponse
+  List PluginCore.PluginRecord ->
+  String ->{Db.Db, RuntimeHost.RuntimeHost}
+  Option Contract.HttpResponse
 let disable_plugin records plugin_id =
-  let daemon = AppLayer.DaemonHost.daemon ()
   let cascaded = PluginCore.enabled_transitive_dependents records plugin_id
   let targets = List.append [plugin_id] cascaded
   // Disabling the terminal plugin also closes every running PTY: its HTTP
   // and WebSocket gates refuse new sessions either way, but a shell started
   // while enabled must not outlive the plugin that owns it.
-  let _ = if List.contains "cathedral-terminal" targets then Ffi.close_all_terminals daemon
+  let _ =
+    if List.contains "cathedral-terminal" targets then RuntimeHost.RuntimeHost.terminal_close_all ()
   let _ =
     List.map_effect
       (fun target ->
@@ -217,7 +219,7 @@ type alias SetStateData = {
 }
 
 set_state :
-  SetStateData ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  SetStateData ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost}
   Option Contract.HttpResponse
 let set_state data =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -238,7 +240,7 @@ let set_state data =
 
 handle_by_id_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost}
   Option Contract.HttpResponse
 let handle_by_id_live request plugin_id =
   match request.method with
@@ -885,14 +887,14 @@ handle_by_id :
   Contract.HttpRequest ->
   String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
-let handle_by_id daemon request plugin_id = provide (AppLayer.daemon_layer daemon) {
-  handle_by_id_live request plugin_id
-}
+let handle_by_id daemon request plugin_id = provide (Layer.merge
+  (AppLayer.daemon_layer daemon)
+  (RuntimeHost.live daemon)) { handle_by_id_live request plugin_id }
 
 handle_collection :
   Ffi.Daemon ->
   Contract.HttpRequest ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
-let handle_collection daemon request = provide (AppLayer.daemon_layer daemon) {
-  handle_collection_live request
-}
+let handle_collection daemon request = provide (Layer.merge
+  (AppLayer.daemon_layer daemon)
+  (RuntimeHost.live daemon)) { handle_collection_live request }

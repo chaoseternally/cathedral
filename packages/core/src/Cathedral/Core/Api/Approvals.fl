@@ -1,16 +1,11 @@
 /// /api/approvals: the pending queue and the user's decision. The queue is
-/// daemon memory; this module only shapes it for the UI.
-module Cathedral.Core.Api.Approvals exposing (
-  handle_list,
-  handle_resolve,
-  handle_resolve_live,
-  handle_list_live,
-)
+/// daemon memory (the `Adapters.Acp` seam); this module only shapes it for
+/// the UI.
+module Cathedral.Core.Api.Approvals exposing (handle_resolve_live, handle_list_live)
 
 import Schema
-import Cathedral.Core.AppLayer as AppLayer
+import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Contract as Contract
-import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 
 type alias ApprovalsBody = { approvals : List Contract.Approval }
@@ -29,35 +24,25 @@ let resolve_request_json =
       allow = optional_field "allow" Codec.bool
     })
 
-handle_list_live : Contract.HttpRequest ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+handle_list_live : Contract.HttpRequest ->{SessionHost.SessionHost} Option Contract.HttpResponse
 let handle_list_live _ =
-  let daemon = AppLayer.DaemonHost.daemon ()
-  Http.json_response 200 ApprovalsBody.schema ({ approvals = Ffi.list_approvals daemon })
+  Http.json_response
+    200
+    ApprovalsBody.schema
+    ({ approvals = SessionHost.SessionHost.list_approvals () })
 
 handle_resolve_live :
-  Contract.HttpRequest -> String ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+  Contract.HttpRequest -> String ->{SessionHost.SessionHost} Option Contract.HttpResponse
 let handle_resolve_live request id =
-  let daemon = AppLayer.DaemonHost.daemon ()
   match request.method with
   | "POST" ->
     match Http.decode_codec resolve_request_json request.body with
     | None -> Http.error_response 400 "invalid json"
     | Some body ->
       let allow = Option.with_default false body.allow
-      match Ffi.resolve_approval daemon id allow with
-      | Err message -> Http.ffi_error message
-      | Ok resolved -> Http.json_response 200 ResolvedBody.schema ({ id = id; allow = resolved })
+      try
+        let resolved = SessionHost.SessionHost.resolve_approval id allow
+        Http.json_response 200 ResolvedBody.schema ({ id = id; allow = resolved })
+      with
+      | SessionHost.SessionHostError message -> Http.ffi_error message
   | _ -> Http.method_not_allowed
-
-/// Compatibility wrappers for sibling-owned callers that still pass the
-/// daemon explicitly: provide `DaemonHost` locally and delegate to the
-/// service-based `_live` handler.
-handle_resolve : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
-let handle_resolve daemon request id = provide (AppLayer.daemon_layer daemon) {
-  handle_resolve_live request id
-}
-
-handle_list : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
-let handle_list daemon _ignored = provide (AppLayer.daemon_layer daemon) {
-  handle_list_live _ignored
-}

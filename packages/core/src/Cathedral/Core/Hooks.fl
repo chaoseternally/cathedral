@@ -19,7 +19,7 @@ type alias CommandExecResult = {
 
 /// The command adapter, substituted by tests through `Layer.succeed`.
 service HookRunner =
-  exec : Contract.HookRule -> HookContext ->{} CommandExecResult
+  exec : Contract.HookRule -> HookContext ->{Async} CommandExecResult
 
 type alias HookContext = {
   workspace : String
@@ -512,5 +512,5 @@ let run_chain_with exec_fn input =
 
 /// The chain implemented as a service so tests substitute a deterministic
 /// command adapter with `Layer.succeed`.
-run_chain : ChainInput ->{HookRunner} ChainResult
+run_chain : ChainInput ->{HookRunner, Async} ChainResult
 let run_chain input = run_chain_with (fun rule context -> HookRunner.exec rule context) input

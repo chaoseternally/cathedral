@@ -17,6 +17,7 @@ import FileSystem
 import Host
 import Schema
 import Path
+import Cathedral.Core.Ids as Ids
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Attachments as Attachments
@@ -169,7 +170,7 @@ let persist input =
       width = stored.width
       height = stored.height
       has_thumbnail = stored.thumbnail_path != ""
-      created_at = Ffi.now_rfc3339 ()
+      created_at = Ids.now_rfc3339 ()
       attachment_kind = fields.attachment_kind
       line_count = stored.line_count
     }
@@ -188,7 +189,7 @@ upload_with_home :
   UploadFields ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async, Crypto.Crypto}
   Option Contract.HttpResponse
 let upload_with_home home session_id fields =
-  let attachment_id = Ffi.new_id "att"
+  let attachment_id = Ids.new_id "att"
   let path = Attachments.storage_path home session_id attachment_id fields.mime
   if fields.attachment_kind == Contract.Text then
     match AttachmentStore.write_text_attachment_file path fields.content fields.data_url with

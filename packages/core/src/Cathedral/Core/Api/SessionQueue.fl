@@ -19,6 +19,7 @@ import Schema
 import Path
 import FileSystem
 import Http.Client as HttpClient
+import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.SessionTurn as TurnApi
@@ -120,7 +121,7 @@ let session_missing session_id =
 
 post_collection :
   String ->
-  QueueRequest ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  QueueRequest ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto, SessionHost.SessionHost}
   Option Contract.HttpResponse
 let post_collection session_id body =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -154,7 +155,7 @@ let post_collection session_id body =
       // the client's check and this POST) must not strand: launch the
       // head right away, exactly like a drain.
       let _ =
-        if Ffi.turn_active daemon session_id then
+        if SessionHost.SessionHost.turn_active session_id then
           ()
         else
           TurnApi.launch_queued_first daemon session_id
@@ -162,7 +163,7 @@ let post_collection session_id body =
 
 handle_collection_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  String ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto, SessionHost.SessionHost}
   Option Contract.HttpResponse
 let handle_collection_live request session_id =
   if session_missing session_id then
@@ -320,6 +321,6 @@ handle_collection :
   Contract.HttpRequest ->
   String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
-let handle_collection daemon request session_id = provide (AppLayer.daemon_layer daemon) {
-  handle_collection_live request session_id
-}
+let handle_collection daemon request session_id = provide (Layer.merge
+  (AppLayer.daemon_layer daemon)
+  (SessionHost.live daemon)) { handle_collection_live request session_id }

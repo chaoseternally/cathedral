@@ -1,11 +1,6 @@
 /// /api/providers: status, secret removal and the Codex OAuth start. Env/vault
 /// precedence and masking are Flick; crypto and PATH checks are primitives.
 module Cathedral.Core.Api.Providers exposing (
-  handle,
-  handle_acp_auth,
-  handle_acp_launch,
-  handle_codex_oauth_start,
-  handle_secret,
   handle_secret_live,
   handle_acp_launch_live,
   handle_acp_auth_live,
@@ -17,8 +12,8 @@ import Bytes
 import Crypto
 import Host
 import Schema
-import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.Config as Config
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -60,16 +55,16 @@ type alias AcpProviderRowData = {
   stock : Bool
 }
 
-acp_provider_row : AcpProviderRowData ->{AppLayer.DaemonHost, Host.Environment} ProviderData
+acp_provider_row : AcpProviderRowData ->{WorkspaceHost.WorkspaceHost} ProviderData
 let acp_provider_row data =
-  let daemon = AppLayer.DaemonHost.daemon ()
   let id = data.id
   let name = data.name
   let subtitle = data.subtitle
   let stock = data.stock
-  let ov = Ffi.acp_launch_override daemon id
-  let auth = Ffi.acp_auth_check daemon id false
-  let configured = stock || (ov.command != "" && Ffi.command_available ov.command)
+  let ov = WorkspaceHost.WorkspaceHost.acp_launch_override id
+  let auth = WorkspaceHost.WorkspaceHost.acp_auth_check id false
+  let configured =
+    stock || (ov.command != "" && WorkspaceHost.WorkspaceHost.command_available ov.command)
   ({
     id = id
     name = name
@@ -85,13 +80,16 @@ let acp_provider_row data =
     launch_env_text = ov.env_text
   })
 
-acp_provider_rows : Unit ->{AppLayer.DaemonHost, Host.Environment} List ProviderData
+acp_provider_rows : Unit ->{WorkspaceHost.WorkspaceHost} List ProviderData
 let acp_provider_rows () =
-  let agy = Ffi.command_available "agy"
+  let agy = WorkspaceHost.WorkspaceHost.command_available "agy"
   let codex =
-    Ffi.command_available "codex-acp"
-      || (Ffi.command_available "codex" && Ffi.command_available "npx")
-  let opencode = Ffi.command_available "opencode2" || Ffi.command_available "opencode"
+    WorkspaceHost.WorkspaceHost.command_available "codex-acp"
+      || (WorkspaceHost.WorkspaceHost.command_available "codex"
+        && WorkspaceHost.WorkspaceHost.command_available "npx")
+  let opencode =
+    WorkspaceHost.WorkspaceHost.command_available "opencode2"
+      || WorkspaceHost.WorkspaceHost.command_available "opencode"
   [
     acp_provider_row {
       id = "agy-acp"
@@ -114,7 +112,7 @@ let acp_provider_rows () =
   ]
 
 provider_rows :
-  Unit ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox, Host.Environment} List ProviderData
+  Unit ->{WorkspaceHost.WorkspaceHost, Db.Db, Db.SecretBox, Host.Environment} List ProviderData
 let provider_rows () =
   let (oc_source, oc_hint) =
     Providers.secret_source
@@ -191,11 +189,10 @@ let fake_provider =
   })
 
 handle_live :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox, Host.Environment}
+  Contract.HttpRequest ->{WorkspaceHost.WorkspaceHost, Db.Db, Db.SecretBox, Host.Environment}
   Option Contract.HttpResponse
 let handle_live _ =
-  let daemon = AppLayer.DaemonHost.daemon ()
-  let fake = Ffi.is_fake daemon
+  let fake = WorkspaceHost.WorkspaceHost.is_fake ()
   let rows = provider_rows ()
   let all = if fake then List.append rows [fake_provider] else rows
   Http.json_response
@@ -250,16 +247,16 @@ let acp_provider_ok = List.contains _ ["agy-acp", "codex-acp", "opencode-acp"]
 
 /// GET /api/providers/acp-auth?provider=…&refresh=1 — the cached auth
 /// conclusion, probing the provider only on refresh.
-handle_acp_auth_live : Contract.HttpRequest ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+handle_acp_auth_live :
+  Contract.HttpRequest ->{WorkspaceHost.WorkspaceHost} Option Contract.HttpResponse
 let handle_acp_auth_live request =
-  let daemon = AppLayer.DaemonHost.daemon ()
   match request.method with
   | "GET" ->
     let params = Http.pairs request.query_pairs
     let provider = String.trim (Option.with_default "" (Http.param "provider" params))
     if acp_provider_ok provider then
       let refresh = Option.with_default "" (Http.param "refresh" params) == "1"
-      let info = Ffi.acp_auth_check daemon provider refresh
+      let info = WorkspaceHost.WorkspaceHost.acp_auth_check provider refresh
       Http.json_response
         200
         AcpAuthBody.schema
@@ -275,9 +272,9 @@ let handle_acp_auth_live request =
 
 /// POST /api/providers/acp-launch — persist one provider's launch override
 /// and answer with the saved texts.
-handle_acp_launch_live : Contract.HttpRequest ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+handle_acp_launch_live :
+  Contract.HttpRequest ->{WorkspaceHost.WorkspaceHost} Option Contract.HttpResponse
 let handle_acp_launch_live request =
-  let daemon = AppLayer.DaemonHost.daemon ()
   match request.method with
   | "POST" ->
     match Http.decode_codec launch_request_json request.body with
@@ -285,72 +282,42 @@ let handle_acp_launch_live request =
     | Some body ->
       let provider = String.trim body.provider
       if acp_provider_ok provider then
-        match
-          Ffi.acp_set_launch_override daemon {
-            provider = provider
-            command = body.command
-            args_text = body.args_text
-            env_text = body.env_text
-          }
+        try
+          let _ =
+            WorkspaceHost.WorkspaceHost.acp_set_launch_override {
+              provider = provider
+              command = body.command
+              args_text = body.args_text
+              env_text = body.env_text
+            }
+          let _ = WorkspaceHost.WorkspaceHost.invalidate_model_cache ()
+          Http.json_response
+            200
+            Ffi.AcpLaunchData.schema
+            (WorkspaceHost.WorkspaceHost.acp_launch_override provider)
         with
-        | Ok _ ->
-          let _ = Ffi.invalidate_model_cache daemon
-          Http.json_response 200 Ffi.AcpLaunchData.schema (Ffi.acp_launch_override daemon provider)
-        | Err message -> Http.error_response 400 message
+        | WorkspaceHost.WorkspaceHostError message -> Http.error_response 400 message
       else
         Http.error_response 400 "unknown ACP provider"
   | _ -> Http.method_not_allowed
 
 handle_secret_live :
-  Contract.HttpRequest -> String ->{AppLayer.DaemonHost, Db.Db} Option Contract.HttpResponse
+  Contract.HttpRequest -> String ->{WorkspaceHost.WorkspaceHost, Db.Db} Option Contract.HttpResponse
 let handle_secret_live request id =
   match request.method with
   | "DELETE" -> clear_secret id
   | _ -> Http.method_not_allowed
 
-clear_secret : String ->{AppLayer.DaemonHost, Db.Db} Option Contract.HttpResponse
+clear_secret : String ->{WorkspaceHost.WorkspaceHost, Db.Db} Option Contract.HttpResponse
 let clear_secret id =
-  let daemon = AppLayer.DaemonHost.daemon ()
   match id with
   | "opencode-go" ->
     let _ = SettingsStore.delete "opencode_go_api_key"
-    let _ = Ffi.invalidate_model_cache daemon
+    let _ = WorkspaceHost.WorkspaceHost.invalidate_model_cache ()
     Http.json_response 200 ClearedBody.schema ({ cleared = id })
   | "openai-codex" ->
     let _ = SettingsStore.delete "codex_access_token"
     let _ = SettingsStore.delete "codex_refresh_token"
-    let _ = Ffi.invalidate_model_cache daemon
+    let _ = WorkspaceHost.WorkspaceHost.invalidate_model_cache ()
     Http.json_response 200 ClearedBody.schema ({ cleared = id })
   | _ -> Http.error_response 400 "unknown provider"
-
-/// Compatibility wrappers for sibling-owned callers that still pass the
-/// daemon explicitly: provide `DaemonHost` locally and delegate to the
-/// service-based `_live` handler.
-handle_secret : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
-let handle_secret daemon request id = provide (AppLayer.daemon_layer daemon) {
-  handle_secret_live request id
-}
-
-handle_acp_launch : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
-let handle_acp_launch daemon request = provide (AppLayer.daemon_layer daemon) {
-  handle_acp_launch_live request
-}
-
-handle_acp_auth : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
-let handle_acp_auth daemon request = provide (AppLayer.daemon_layer daemon) {
-  handle_acp_auth_live request
-}
-
-handle_codex_oauth_start :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, Db.SecretBox, Async}
-  Option Contract.HttpResponse
-let handle_codex_oauth_start daemon request = provide (AppLayer.daemon_layer daemon) {
-  handle_codex_oauth_start_live request
-}
-
-handle :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, Db.SecretBox, Host.Environment}
-  Option Contract.HttpResponse
-let handle daemon _ignored = provide (AppLayer.daemon_layer daemon) { handle_live _ignored }

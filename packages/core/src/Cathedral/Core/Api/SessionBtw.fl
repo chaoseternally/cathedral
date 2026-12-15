@@ -24,6 +24,9 @@ import Schema
 import Path
 import FileSystem
 import Http.Client as HttpClient
+import Cathedral.Core.Ids as Ids
+import Cathedral.Core.Adapters.SessionHost as SessionHost
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.AgentContext as AgentContext
@@ -97,7 +100,7 @@ let truncate_output output =
 /// sees the chat exactly as the main turn would, question last.
 question_message : Ffi.SessionData -> String -> String ->{Crypto.Crypto, Host.Clock} Ffi.MessageData
 let question_message session _btw_id question = {
-  id = Ffi.new_id "msg"
+  id = Ids.new_id "msg"
   session_id = session.id
   parent_id = session.active_head_id
   author = "user"
@@ -108,7 +111,7 @@ let question_message session _btw_id question = {
   attachments = []
   context = None
   parts = []
-  created_at = Ffi.now_rfc3339 ()
+  created_at = Ids.now_rfc3339 ()
   ttft_ms = 0
   duration_ms = 0
   output_tokens = 0
@@ -121,15 +124,14 @@ let question_message session _btw_id question = {
 build_history :
   Ffi.SessionData ->
   String ->
-  String ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, Host.Clock}
+  String ->{Db.Db, Crypto.Crypto, Host.Clock, SessionHost.SessionHost}
   Result String (List Ffi.MessageData)
 let build_history session btw_id question =
-  let daemon = AppLayer.DaemonHost.daemon ()
   MessageStore.session_messages session.id
   |> Http.bind_eff (fun all ->
     let branch = SessionTree.active_branch all session.active_head_id
     let live =
-      match Ffi.active_turn_message daemon session.id with
+      match SessionHost.SessionHost.active_turn_message session.id with
       | Some draft -> if List.any (_.id == draft.id) branch then [] else [draft]
       | None -> []
     Ok (List.append branch (List.append live [question_message session btw_id question]))
@@ -137,16 +139,18 @@ let build_history session btw_id question =
 
 /// Base prompt plus the brief side-question instruction: answer the sidenote
 /// briefly, do not continue the main task, read-only tools only.
-btw_system_prompt : Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox} String
+btw_system_prompt : Ffi.SessionData ->{Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost} String
 let btw_system_prompt session =
-  let daemon = AppLayer.DaemonHost.daemon ()
   let configured =
     Config.first_non_empty [
       SettingsStore.get_option "system_prompt",
       SettingsStore.get_option "default_system_prompt",
     ]
   let workspace =
-    if String.trim session.workspace == "" then Ffi.workspace_dir daemon else session.workspace
+    if String.trim session.workspace == "" then
+      WorkspaceHost.WorkspaceHost.workspace_dir ()
+    else
+      session.workspace
   let instruction =
     "A side question (/btw) from the user about this chat. Answer briefly and to the point; do not continue the main task in the user's place. You may only inspect the workspace with the read-only tools read, grep and glob — never modify anything. "
       ++ "Workspace root: \{workspace}"
@@ -169,14 +173,14 @@ type alias EmitToolData = {
   output : String
 }
 
-emit_tool : BtwEnv -> EmitToolData ->{} Ffi.ToolCallData
+emit_tool : BtwEnv -> EmitToolData ->{SessionHost.SessionHost} Ffi.ToolCallData
 let emit_tool env data =
   let call = data.call
   let detail = data.detail
   let status = data.status
   let output = data.output
   let _ =
-    Ffi.broadcast_btw_tool env.daemon {
+    SessionHost.SessionHost.broadcast_btw_tool {
       session_id = env.session_id
       btw_id = env.btw_id
       call_id = call.id
@@ -203,11 +207,11 @@ run_allowed :
   BtwEnv ->
   Ffi.LlmToolCall ->
   String ->
-  List (String, String) ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  List (String, String) ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async, SessionHost.SessionHost}
   Ffi.ToolCallData
 let run_allowed env call detail args =
   let _ =
-    Ffi.broadcast_btw_tool env.daemon {
+    SessionHost.SessionHost.broadcast_btw_tool {
       session_id = env.session_id
       btw_id = env.btw_id
       call_id = call.id
@@ -228,7 +232,7 @@ let run_allowed env call detail args =
 /// hallucinated mutating call becomes an error result, never an execution.
 execute_call :
   BtwEnv ->
-  Ffi.LlmToolCall ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  Ffi.LlmToolCall ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async, SessionHost.SessionHost}
   Ffi.ToolCallData
 let execute_call env call =
   match Http.parse_tool_args call.arguments with
@@ -255,7 +259,7 @@ let execute_call env call =
 run_calls :
   BtwEnv ->
   List Ffi.LlmToolCall ->
-  List Ffi.ToolCallData ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  List Ffi.ToolCallData ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async, SessionHost.SessionHost}
   List Ffi.ToolCallData
 let rec run_calls env calls acc =
   match List.head calls with
@@ -268,7 +272,7 @@ let rec run_calls env calls acc =
 step_message :
   BtwEnv -> Ffi.LlmStepResult -> List Ffi.ToolCallData ->{Crypto.Crypto, Host.Clock} Ffi.MessageData
 let step_message env step logs = {
-  id = Ffi.new_id "step"
+  id = Ids.new_id "step"
   session_id = env.session_id
   parent_id = ""
   author = "assistant"
@@ -286,21 +290,21 @@ let step_message env step logs = {
   status = "done"
 }
 
-finish_btw : BtwEnv -> String -> String ->{} Unit
+finish_btw : BtwEnv -> String -> String ->{SessionHost.SessionHost} Unit
 let finish_btw env status text =
   let _ =
-    Ffi.broadcast_btw_done env.daemon {
+    SessionHost.SessionHost.broadcast_btw_done {
       session_id = env.session_id
       btw_id = env.btw_id
       status = status
       text = text
     }
-  Ffi.end_btw env.daemon env.session_id env.btw_id
+  SessionHost.SessionHost.end_btw env.session_id env.btw_id
 
-finish_error : BtwEnv -> String ->{} Unit
+finish_error : BtwEnv -> String ->{SessionHost.SessionHost} Unit
 let finish_error env message =
-  let _ = Ffi.broadcast_btw_error env.daemon env.session_id env.btw_id message
-  Ffi.end_btw env.daemon env.session_id env.btw_id
+  let _ = SessionHost.SessionHost.broadcast_btw_error env.session_id env.btw_id message
+  SessionHost.SessionHost.end_btw env.session_id env.btw_id
 
 /// The bounded provider loop: at most `max_steps` steps, tool calls executed
 /// read-only between steps. Cancellation (explicit, or superseded by a new
@@ -310,16 +314,16 @@ btw_loop :
   BtwEnv ->
   List Ffi.MessageData ->
   String ->
-  Int ->{Path.Path, Db.Db, Host.Environment, Host.Clock, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
+  Int ->{Path.Path, Db.Db, Host.Environment, Host.Clock, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, SessionHost.SessionHost}
   Unit
 let rec btw_loop env transcript text step_index =
-  if Ffi.btw_cancelled env.daemon env.btw_id then
+  if SessionHost.SessionHost.btw_cancelled env.btw_id then
     finish_btw env "cancelled" text
   else if step_index >= max_steps then
     finish_btw env "done" text
   else
     let step =
-      Ffi.llm_step_btw env.daemon {
+      SessionHost.SessionHost.llm_step_btw {
         session_id = env.session_id
         btw_id = env.btw_id
         provider = env.provider
@@ -331,7 +335,7 @@ let rec btw_loop env transcript text step_index =
         history = transcript
       }
     let text = append_text text step.content
-    if step.cancelled || Ffi.btw_cancelled env.daemon env.btw_id then
+    if step.cancelled || SessionHost.SessionHost.btw_cancelled env.btw_id then
       finish_btw env "cancelled" text
     else if step.message != "" then
       finish_error env step.message
@@ -349,13 +353,13 @@ let setting_or_empty key = Option.with_default "" (SettingsStore.get_option key)
 /// Resolves and validates the native pair the run answers with; the pure
 /// choice (which pair, in which order) lives in Router.btw_native_model.
 resolve_model :
-  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox} Result String (String, String, Bool)
+  Ffi.SessionData ->{Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost}
+  Result String (String, String, Bool)
 let resolve_model session =
-  let daemon = AppLayer.DaemonHost.daemon ()
   let choice =
     Router.btw_native_model
       ({
-        fake = Ffi.is_fake daemon
+        fake = WorkspaceHost.WorkspaceHost.is_fake ()
         session_provider = session.provider
         session_model = session.model
         btw_provider = setting_or_empty "btw_provider"
@@ -367,10 +371,10 @@ let resolve_model session =
       })
   if choice.ok |> not then
     Err choice.message
-  else if Ffi.is_fake daemon then
+  else if WorkspaceHost.WorkspaceHost.is_fake () then
     Ok (choice.provider, choice.model, true)
   else
-    let info = Ffi.catalog_model_info daemon choice.provider choice.model
+    let info = WorkspaceHost.WorkspaceHost.catalog_model_info choice.provider choice.model
     match
       Router.validate_model {
         provider = choice.provider
@@ -385,14 +389,14 @@ let resolve_model session =
 
 start_btw :
   Ffi.SessionData ->
-  String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
+  String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let start_btw session question =
   let daemon = AppLayer.DaemonHost.daemon ()
   match resolve_model session with
   | Err message -> Http.error_response 400 message
   | Ok (provider, model, _fake) ->
-    let btw_id = Ffi.new_id "btw"
+    let btw_id = Ids.new_id "btw"
     match build_history session btw_id question with
     | Err message -> Http.error_response 500 message
     | Ok history ->
@@ -406,11 +410,11 @@ let start_btw session question =
         tools = btw_tools session.id
         workspace = BuiltinTools.workspace_for_session daemon session.id
       }
-      let _ = Ffi.begin_btw daemon session.id btw_id question
+      let _ = SessionHost.SessionHost.begin_btw session.id btw_id question
       // Detached like a turn, but with no draft row to settle: the loop
       // itself ends the registry entry on every exit path.
       let _detached =
-        Ffi.spawn_detached_turn daemon session.id btw_id (fun _session_id _btw_id ->
+        SessionHost.SessionHost.spawn_detached_turn session.id btw_id (fun _session_id _btw_id ->
           btw_loop env history "" 0
         )
       Http.json_response
@@ -426,7 +430,7 @@ let start_btw session question =
 
 handle_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let handle_live request session_id =
   match request.method with
@@ -444,15 +448,14 @@ let handle_live request session_id =
   | _ -> Http.method_not_allowed
 
 handle_cancel_live :
-  Contract.HttpRequest -> String ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+  Contract.HttpRequest -> String ->{SessionHost.SessionHost} Option Contract.HttpResponse
 let handle_cancel_live request session_id =
-  let daemon = AppLayer.DaemonHost.daemon ()
   match request.method with
   | "POST" ->
     Http.json_response
       200
       BtwCancelBody.schema
-      ({ session_id = session_id; cancelled = Ffi.cancel_btw daemon session_id })
+      ({ session_id = session_id; cancelled = SessionHost.SessionHost.cancel_btw session_id })
   | _ -> Http.method_not_allowed
 
 /// The built-in HTTP handler for `cathedral-btw`. The subpath is what
@@ -465,7 +468,7 @@ let handle_cancel_live request session_id =
 handle_builtin_live :
   String ->
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let handle_builtin_live _project_id request path =
   let segments = List.filter (!= "") (String.split "/" path)
@@ -474,8 +477,17 @@ let handle_builtin_live _project_id request path =
   | ["sessions", session_id, "btw", "cancel"] -> handle_cancel_live request session_id
   | _ -> None
 
+/// The layers the daemon handle builds: the host seam plus the `/btw` one.
+btw_layers :
+  Ffi.Daemon ->
+  Layer none none {AppLayer.DaemonHost, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
+let btw_layers daemon =
+  Layer.merge
+    (AppLayer.daemon_layer daemon)
+    (Layer.merge (SessionHost.live daemon) (WorkspaceHost.live daemon))
+
 /// Compatibility wrappers for sibling-owned callers that still pass the
-/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// daemon explicitly: provide both layers locally and delegate to the
 /// service-based `_live` handler.
 handle_builtin :
   Ffi.Daemon ->
@@ -483,12 +495,12 @@ handle_builtin :
   Contract.HttpRequest ->
   String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
   Option Contract.HttpResponse
-let handle_builtin daemon _project_id request path = provide (AppLayer.daemon_layer daemon) {
+let handle_builtin daemon _project_id request path = provide (btw_layers daemon) {
   handle_builtin_live _project_id request path
 }
 
 handle_cancel : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
-let handle_cancel daemon request session_id = provide (AppLayer.daemon_layer daemon) {
+let handle_cancel daemon request session_id = provide (btw_layers daemon) {
   handle_cancel_live request session_id
 }
 
@@ -497,6 +509,6 @@ handle :
   Contract.HttpRequest ->
   String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
-let handle daemon request session_id = provide (AppLayer.daemon_layer daemon) {
+let handle daemon request session_id = provide (btw_layers daemon) {
   handle_live request session_id
 }

@@ -1,10 +1,9 @@
 /// /api/models: the catalog JSON and cache policy come from the primitive;
 /// this module owns the route and the response envelope.
-module Cathedral.Core.Api.Models exposing (handle, handle_live)
+module Cathedral.Core.Api.Models exposing (handle_live)
 
-import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.Http as Http
 import Cathedral.Core.JsonObject as JsonObject
 
@@ -15,13 +14,12 @@ type alias CatalogBody = {
   cached : Bool
 } deriving Schema
 
-handle_live : Contract.HttpRequest ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+handle_live : Contract.HttpRequest ->{WorkspaceHost.WorkspaceHost} Option Contract.HttpResponse
 let handle_live request =
-  let daemon = AppLayer.DaemonHost.daemon ()
   let params = Http.pairs request.query_pairs
   let refresh = Option.with_default "" (Http.param "refresh" params) == "1"
   let include_live = Option.with_default "" (Http.param "include_live" params) == "1"
-  let catalog = Ffi.model_catalog_json daemon refresh include_live
+  let catalog = WorkspaceHost.WorkspaceHost.model_catalog_json refresh include_live
   Http.json_response
     200
     CatalogBody.schema
@@ -30,9 +28,3 @@ let handle_live request =
       errors = JsonObject.json_value catalog.errors_json
       cached = catalog.cached
     })
-
-/// Compatibility wrappers for sibling-owned callers that still pass the
-/// daemon explicitly: provide `DaemonHost` locally and delegate to the
-/// service-based `_live` handler.
-handle : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
-let handle daemon request = provide (AppLayer.daemon_layer daemon) { handle_live request }

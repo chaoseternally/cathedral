@@ -38,6 +38,7 @@ module Cathedral.Core.ContextResolver exposing (
 import Bytes
 import FileSystem
 import Path
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.Http as Http
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -592,6 +593,12 @@ let session_block slice =
 same_root : String -> String ->{Path.Path} Bool
 let same_root left right = Paths.clean (String.trim left) == Paths.clean (String.trim right)
 
+/// The daemon's own workspace root, read through the `WorkspaceHost` seam.
+workspace_root : Ffi.Daemon ->{} String
+let workspace_root daemon = provide (WorkspaceHost.live daemon) {
+  WorkspaceHost.WorkspaceHost.workspace_dir ()
+}
+
 /// A session may be referenced only from a workspace the daemon can reach:
 /// its own root or one of the registered projects.
 accessible_workspace : Ffi.Daemon -> String ->{Db.Db, Path.Path, FileSystem.FileSystem, Async} Bool
@@ -599,7 +606,7 @@ let accessible_workspace daemon workspace =
   let target = String.trim workspace
   if target == "" then
     true
-  else if same_root target (Ffi.workspace_dir daemon) then
+  else if same_root target (workspace_root daemon) then
     true
   else
     match ProjectStore.list () with
