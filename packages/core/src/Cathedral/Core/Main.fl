@@ -10,6 +10,10 @@ import Crypto
 import FileSystem
 import Host
 import Cathedral.Core.Api.SessionTurn as TurnApi
+import Cathedral.Core.Adapters.LifecycleHost as LifecycleHost
+import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
+import Cathedral.Core.Adapters.SessionHost as SessionHost
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
@@ -52,7 +56,7 @@ let listen_line address =
 serve :
   Ffi.Daemon ->
   String ->
-  Float ->{Path.Path, Async, Host.Console, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, HttpClient.HttpClient, Http.Platform.HttpPlatform; Http.ServerError.ServeError, PlatformError.PlatformError}
+  Float ->{Path.Path, Async, Host.Console, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, HttpClient.HttpClient, Http.Platform.HttpPlatform, SessionHost.SessionHost; Http.ServerError.ServeError, PlatformError.PlatformError}
   Unit
 let serve daemon static_dir port =
   let handler = HttpTransport.handler daemon static_dir
@@ -61,12 +65,12 @@ let serve daemon static_dir port =
     // them through their Go contexts and let their final checkpoint flush
     // before the store closes (the post-serve cancel in `main` is a
     // backstop for anything still registered by then).
-    let _ = Ffi.arm_turn_cancel_finalizer daemon
+    let _ = SessionHost.SessionHost.arm_turn_cancel_finalizer ()
     // The detached-turn supervisor runs this drain after every turn
     // settles: a pending steer launches first, then the persistent
     // queue head after a completed turn.
     let _ =
-      Ffi.register_turn_drain daemon (fun session_id assistant_id ->
+      SessionHost.SessionHost.register_turn_drain (fun session_id assistant_id ->
         TurnApi.drain_after_turn daemon session_id assistant_id
       )
     let options : HttpServer.ServeOptions = {
@@ -124,14 +128,16 @@ let main () =
     (home, db_path, static_dir, workspace)
   }
   let fake_llm = read_env "CATHEDRAL_FAKE_LLM" "0" == "1"
-  let store = Ffi.open_store db_path
+  let store = provide LifecycleHost.live { LifecycleHost.LifecycleHost.open_store db_path }
   let _ =
     match provide (Db.live store) { Schema.migrate () } with
     | Ok _ -> ()
     | Err message -> fatal "cathedral schema init failed: \{message}"
-  let daemon = Ffi.create_daemon store static_dir workspace fake_llm
-  let _ = Ffi.load_crons daemon
-  let _ = Ffi.warm_models daemon
+  let daemon = provide LifecycleHost.live {
+    LifecycleHost.LifecycleHost.create_daemon store static_dir workspace fake_llm
+  }
+  let _ = provide (RuntimeHost.live daemon) { RuntimeHost.RuntimeHost.load_crons () }
+  let _ = provide (WorkspaceHost.live daemon) { WorkspaceHost.WorkspaceHost.warm_models () }
   let _ = provide (Layer.merge (AppLayer.live store daemon) HttpServer.layer_services) {
     let _ = HooksRuntime.drain_pending_turn_end daemon
     try serve daemon static_dir port with
@@ -141,10 +147,10 @@ let main () =
   // Graceful shutdown: cancel live turns first and let their final
   // checkpoint flush land, then close transports, and the store last so
   // the WAL is finished cleanly.
-  let _ = Ffi.cancel_all_turns daemon
-  let _ = Ffi.close_acp daemon
-  let _ = Ffi.close_acp_mcp daemon
-  let _ = Ffi.stop_terminals daemon
-  let _ = Ffi.stop_watcher daemon
-  let _ = Ffi.close_store store
+  let _ = provide LifecycleHost.live { LifecycleHost.LifecycleHost.cancel_all_turns daemon }
+  let _ = provide LifecycleHost.live { LifecycleHost.LifecycleHost.close_acp daemon }
+  let _ = provide LifecycleHost.live { LifecycleHost.LifecycleHost.close_acp_mcp daemon }
+  let _ = provide (RuntimeHost.live daemon) { RuntimeHost.RuntimeHost.terminal_stop () }
+  let _ = provide LifecycleHost.live { LifecycleHost.LifecycleHost.stop_watcher daemon }
+  let _ = provide LifecycleHost.live { LifecycleHost.LifecycleHost.close_store store }
   ()

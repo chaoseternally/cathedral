@@ -4,6 +4,7 @@
 /// copied into the compiled module by `flick build`. Go owns only the
 /// primitives behind these handles — SQLite, HTTP/WS, PTY, process transport —
 /// while Flick owns startup order, teardown and, in later stages, domain rules.
+@when "go"
 module Cathedral.Core.Ffi exposing (..)
 
 import Crypto
