@@ -220,6 +220,48 @@ func (d *cathedralDaemon) activeTurnContext(sessionID string) context.Context {
 	return context.Background()
 }
 
+// ffiCallContext normalizes the context a `cancel context` foreign binding
+// receives from flickrt: nil (direct Go test calls) becomes Background.
+func ffiCallContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+// mergeCallContexts returns a context cancelled when either parent is:
+// the calling fiber's context (cancel context binding) and a daemon-owned
+// context (live turn / btw run) may each be the one that fires first.
+func mergeCallContexts(primary, other context.Context) (context.Context, context.CancelFunc) {
+	primary = ffiCallContext(primary)
+	other = ffiCallContext(other)
+	if primary.Done() == nil {
+		return other, func() {}
+	}
+	if other.Done() == nil {
+		return primary, func() {}
+	}
+	merged, cancel := context.WithCancel(primary)
+	go func() {
+		select {
+		case <-other.Done():
+			cancel()
+		case <-merged.Done():
+		}
+	}()
+	return merged, cancel
+}
+
+// fiberTurnContext merges a call's fiber context with the live turn's
+// context for the session, so either fiber interruption or a turn
+// stop/steer cancellation unblocks the underlying operation.
+func (d *cathedralDaemon) fiberTurnContext(ctx context.Context, sessionID string) (context.Context, context.CancelFunc) {
+	if d == nil {
+		return ffiCallContext(ctx), func() {}
+	}
+	return mergeCallContexts(ctx, d.activeTurnContext(sessionID))
+}
+
 // cancelAllActiveTurns cancels every live turn for graceful shutdown and
 // waits up to timeout in total for their finish_turn flush to land, so the
 // final checkpoint of each turn is persisted before the store closes.
@@ -2594,7 +2636,7 @@ func ffiSessionContextData(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value
 
 // ffiStartCompaction validates the session, starts the compaction goroutine and
 // returns immediately; the HTTP response is 202 and progress streams over WS.
-func ffiStartCompaction(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+func ffiStartCompaction(ctx context.Context, daemonVal, dataVal flickrt.Value) flickrt.Value {
 	rec := flickrt.AsRecord(dataVal)
 	sessionVal := rec.Get("session_id")
 	providerVal := rec.Get("provider")
@@ -2606,6 +2648,12 @@ func ffiStartCompaction(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flic
 		return flickrt.Err("cathedral: unknown daemon handle")
 	}
 	sessionID := flickrt.AsString(sessionVal)
+	// The compaction goroutine below is detached and outlives this call
+	// (the fiber context is cancelled when the call returns), so it keeps
+	// its own timeout context; the fiber context only gates the launch.
+	if err := ffiCallContext(ctx).Err(); err != nil {
+		return flickrt.Err(err.Error())
+	}
 	sess, err := d.store.getSession(sessionID)
 	if err != nil {
 		return flickrt.Err(err.Error())

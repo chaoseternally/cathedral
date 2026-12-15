@@ -359,7 +359,7 @@ func (p *pluginProcess) handleLLMComplete(params json.RawMessage) (any, *pluginR
 // returns. Tools are included only when the caller passes specs (the
 // doctor passes none); ACP providers are refused because they own the
 // session's child process.
-func ffiLLMStepSilent(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+func ffiLLMStepSilent(ctx context.Context, daemonVal, dataVal flickrt.Value) flickrt.Value {
 	rec := flickrt.AsRecord(dataVal)
 	sessionVal := rec.Get("session_id")
 	providerVal := rec.Get("provider")
@@ -387,7 +387,7 @@ func ffiLLMStepSilent(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickr
 	}
 	noopText := func(string) {}
 	noopUsage := func(providerUsage) {}
-	ctx := context.Background()
+	ctx = ffiCallContext(ctx)
 	var err error
 	if d.fakeLLM || provider == "fake" || provider == "" {
 		out.Thinking, out.Content, err = d.streamFake(ctx, model, thinking, history, noopText, noopText)

@@ -19,7 +19,7 @@ type alias ApprovalRequest = {
 /// Service used when a rule is `ask` — in production backed by WS approval UI,
 /// in tests mocked with `Layer.succeed`.
 service PolicyPrompt =
-  confirm : ApprovalRequest ->{} Bool
+  confirm : ApprovalRequest ->{Async} Bool
 
 /// One question the Go transport asks the Flick policy before running a tool.
 /// `override` is the subagent role's explicit level for `effect`, when set.
@@ -118,7 +118,7 @@ let decide_tool = decide_tool_with Contract.default_policy
 /// - `Allowed` -> succeeds immediately
 /// - `Asked`   -> delegates to `PolicyPrompt.confirm`; fails when rejected
 /// - `Denied`  -> fails with PermissionDenied
-enforce : Decision -> ApprovalRequest ->{PolicyPrompt; PermissionDenied} Unit
+enforce : Decision -> ApprovalRequest ->{Async, PolicyPrompt; PermissionDenied} Unit
 let enforce decision request =
   match decision with
   | Allowed -> ()

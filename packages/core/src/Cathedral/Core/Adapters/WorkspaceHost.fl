@@ -47,13 +47,13 @@ service WorkspaceHost =
     String ->{Host.Process, FileSystem.FileSystem, Path.Path, Async; WorkspaceHostError}
     String
   checkpoint_delete_refs : String -> String ->{Host.Process, Async} Bool
-  warm_models : Unit ->{} Unit
+  warm_models : Unit ->{Async} Unit
   invalidate_model_cache : Unit ->{} Unit
   is_fake : Unit ->{} Bool
   model_context_limit : String -> String ->{} Int
-  catalog_model_info : String -> String ->{} Ffi.ModelInfo
-  model_catalog_json : Bool -> Bool ->{} Ffi.ModelCatalogJson
-  acp_auth_check : String -> Bool ->{} Ffi.AcpAuthInfo
+  catalog_model_info : String -> String ->{Async} Ffi.ModelInfo
+  model_catalog_json : Bool -> Bool ->{Async} Ffi.ModelCatalogJson
+  acp_auth_check : String -> Bool ->{Async} Ffi.AcpAuthInfo
   acp_launch_override : String ->{} Ffi.AcpLaunchData
   acp_set_launch_override : Ffi.AcpLaunchOverride ->{; WorkspaceHostError} Unit
   command_available : String ->{} Bool

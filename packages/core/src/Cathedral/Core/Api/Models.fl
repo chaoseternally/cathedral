@@ -14,7 +14,8 @@ type alias CatalogBody = {
   cached : Bool
 } deriving Schema
 
-handle_live : Contract.HttpRequest ->{WorkspaceHost.WorkspaceHost} Option Contract.HttpResponse
+handle_live :
+  Contract.HttpRequest ->{Async, WorkspaceHost.WorkspaceHost} Option Contract.HttpResponse
 let handle_live request =
   let params = Http.pairs request.query_pairs
   let refresh = Option.with_default "" (Http.param "refresh" params) == "1"

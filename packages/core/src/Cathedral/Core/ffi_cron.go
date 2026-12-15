@@ -516,10 +516,16 @@ func ffiCronNextRun(_ *flickrt.Fiber, scheduleVal flickrt.Value) flickrt.Value {
 	return flickrt.None
 }
 
-func ffiTriggerCronRun(_ *flickrt.Fiber, daemonVal, recordVal, triggerVal flickrt.Value) flickrt.Value {
+func ffiTriggerCronRun(ctx context.Context, daemonVal, recordVal, triggerVal flickrt.Value) flickrt.Value {
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
 		return flickrt.Err("cathedral: unknown daemon handle")
+	}
+	// The run itself is detached (it outlives this call), so it keeps its
+	// own daemon-owned context in startCronRun; the fiber context only
+	// gates whether the launch starts at all.
+	if err := ffiCallContext(ctx).Err(); err != nil {
+		return flickrt.Err(err.Error())
 	}
 	runID, err := d.startCronRun(cronFromValue(recordVal), flickrt.AsString(triggerVal))
 	if err != nil {

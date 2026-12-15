@@ -187,7 +187,7 @@ let sessions_action request session_id action =
   | _ -> sessions_acp_action request session_id action
 
 handle_acp_elicitation :
-  Contract.HttpRequest -> String ->{SessionHost.SessionHost} Option Contract.HttpResponse
+  Contract.HttpRequest -> String ->{Async, SessionHost.SessionHost} Option Contract.HttpResponse
 let handle_acp_elicitation request elicitation_id =
   if request.method == "POST" then
     Http.raw_json_response
@@ -230,7 +230,10 @@ let handle_plugin_ask request ask_id =
     Http.error_response 405 "method not allowed"
 
 sessions_acp_action :
-  Contract.HttpRequest -> String -> String ->{SessionHost.SessionHost} Option Contract.HttpResponse
+  Contract.HttpRequest ->
+  String ->
+  String ->{Async, SessionHost.SessionHost}
+  Option Contract.HttpResponse
 let sessions_acp_action request session_id action =
   match action with
   | "acp-controls" ->

@@ -353,7 +353,7 @@ let setting_or_empty key = Option.with_default "" (SettingsStore.get_option key)
 /// Resolves and validates the native pair the run answers with; the pure
 /// choice (which pair, in which order) lives in Router.btw_native_model.
 resolve_model :
-  Ffi.SessionData ->{Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost}
+  Ffi.SessionData ->{Async, Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost}
   Result String (String, String, Bool)
 let resolve_model session =
   let choice =

@@ -328,7 +328,7 @@ let patch_title session_id fields session =
       | Ok _ -> Ok (with_title session title)
 
 validate_target :
-  String -> String ->{WorkspaceHost.WorkspaceHost} Result (Option Contract.HttpResponse) Unit
+  String -> String ->{Async, WorkspaceHost.WorkspaceHost} Result (Option Contract.HttpResponse) Unit
 let validate_target provider model =
   let info = WorkspaceHost.WorkspaceHost.catalog_model_info provider model
   let check : Router.ModelCheck = {
@@ -344,7 +344,7 @@ let validate_target provider model =
 patch_model :
   String ->
   PatchRequest ->
-  Ffi.SessionData ->{Db.Db, WorkspaceHost.WorkspaceHost}
+  Ffi.SessionData ->{Async, Db.Db, WorkspaceHost.WorkspaceHost}
   Result (Option Contract.HttpResponse) Ffi.SessionData
 let patch_model session_id fields session =
   let provider_field = fields.provider
@@ -376,7 +376,7 @@ let set_thinking session_id session mode =
 patch_thinking :
   String ->
   PatchRequest ->
-  Ffi.SessionData ->{Db.Db, WorkspaceHost.WorkspaceHost}
+  Ffi.SessionData ->{Async, Db.Db, WorkspaceHost.WorkspaceHost}
   Result (Option Contract.HttpResponse) Ffi.SessionData
 let patch_thinking session_id fields session =
   match fields.thinking with
@@ -406,7 +406,7 @@ let reload session_id _ =
 apply_patches :
   String ->
   PatchRequest ->
-  Ffi.SessionData ->{Db.Db, WorkspaceHost.WorkspaceHost}
+  Ffi.SessionData ->{Async, Db.Db, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let apply_patches session_id fields session =
   match patch_title session_id fields session with
@@ -423,7 +423,9 @@ let apply_patches session_id fields session =
         | Ok updated -> Http.json_response 200 Ffi.SessionData.schema updated
 
 patch_session :
-  Contract.HttpRequest -> String ->{Db.Db, WorkspaceHost.WorkspaceHost} Option Contract.HttpResponse
+  Contract.HttpRequest ->
+  String ->{Async, Db.Db, WorkspaceHost.WorkspaceHost}
+  Option Contract.HttpResponse
 let patch_session request session_id =
   match Http.decode_codec patch_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
