@@ -2557,30 +2557,30 @@ func takeDaemon(value flickrt.Value) *cathedralDaemon {
 
 // ffiSessionContextData returns the raw context inputs; the forecast and
 // budget arithmetic live in Cathedral.Core.Context.
-func ffiSessionContextData(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value) flickrt.Value {
+func ffiSessionContextData(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value) (flickrt.Value, error) {
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown daemon handle")
+		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	sessionID := flickrt.AsString(sessionVal)
 	sess, err := d.store.getSession(sessionID)
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	if sess == nil {
-		return flickrt.Err("session not found")
+		return nil, errors.New("session not found")
 	}
 	all, err := d.store.listMessages(sessionID)
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	compactions, err := d.store.listCompactions(sessionID)
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	usage, _, err := d.store.getSessionUsage(sessionID)
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	settings, _ := d.store.getSettings()
 	systemPrompt := firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"])
@@ -2631,12 +2631,12 @@ func ffiSessionContextData(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value
 		[]string{"session_id", "active_head_id", "provider", "model", "system_prompt", "messages", "compactions", "usage"},
 		[]flickrt.Value{sess.ID, sess.ActiveHeadID, sess.Provider, sess.Model, systemPrompt, messages, compactRecords, usageRecord},
 	)
-	return flickrt.Ok(data)
+	return data, nil
 }
 
 // ffiStartCompaction validates the session, starts the compaction goroutine and
 // returns immediately; the HTTP response is 202 and progress streams over WS.
-func ffiStartCompaction(ctx context.Context, daemonVal, dataVal flickrt.Value) flickrt.Value {
+func ffiStartCompaction(ctx context.Context, daemonVal, dataVal flickrt.Value) (flickrt.Value, error) {
 	rec := flickrt.AsRecord(dataVal)
 	sessionVal := rec.Get("session_id")
 	providerVal := rec.Get("provider")
@@ -2645,21 +2645,21 @@ func ffiStartCompaction(ctx context.Context, daemonVal, dataVal flickrt.Value) f
 	custom := flickrt.AsString(customVal)
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown daemon handle")
+		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	sessionID := flickrt.AsString(sessionVal)
 	// The compaction goroutine below is detached and outlives this call
 	// (the fiber context is cancelled when the call returns), so it keeps
 	// its own timeout context; the fiber context only gates the launch.
 	if err := ffiCallContext(ctx).Err(); err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	sess, err := d.store.getSession(sessionID)
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	if sess == nil {
-		return flickrt.Err("session not found")
+		return nil, errors.New("session not found")
 	}
 	provider := firstNonEmpty(strings.TrimSpace(flickrt.AsString(providerVal)), sess.Provider)
 	model := firstNonEmpty(strings.TrimSpace(flickrt.AsString(modelVal)), sess.Model)
@@ -2670,7 +2670,7 @@ func ffiStartCompaction(ctx context.Context, daemonVal, dataVal flickrt.Value) f
 	}
 	if d.compacting[sessionID] {
 		d.compactMu.Unlock()
-		return flickrt.Err("compaction already running")
+		return nil, errors.New("compaction already running")
 	}
 	d.compacting[sessionID] = true
 	d.compactMu.Unlock()
@@ -2692,5 +2692,5 @@ func ffiStartCompaction(ctx context.Context, daemonVal, dataVal flickrt.Value) f
 			})
 		}
 	}()
-	return flickrt.Ok(flickrt.Unit)
+	return flickrt.Unit, nil
 }

@@ -39,12 +39,12 @@ import (
 // ffiCronValid reports whether schedule parses with the scheduler's own
 // parser. It lives here (not in ffi_misc.go) so the Flick build bundles this
 // file: `flick build` copies only Go files named by a foreign declaration.
-func ffiCronValid(_ *flickrt.Fiber, scheduleVal flickrt.Value) flickrt.Value {
+func ffiCronValid(_ *flickrt.Fiber, scheduleVal flickrt.Value) (flickrt.Value, error) {
 	schedule := strings.TrimSpace(flickrt.AsString(scheduleVal))
 	if _, err := cron.ParseStandard(schedule); err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	return flickrt.Ok(flickrt.Unit)
+	return flickrt.Unit, nil
 }
 
 const pluginCronCapability = "cron"

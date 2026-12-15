@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -516,22 +517,22 @@ func ffiCronNextRun(_ *flickrt.Fiber, scheduleVal flickrt.Value) flickrt.Value {
 	return flickrt.None
 }
 
-func ffiTriggerCronRun(ctx context.Context, daemonVal, recordVal, triggerVal flickrt.Value) flickrt.Value {
+func ffiTriggerCronRun(ctx context.Context, daemonVal, recordVal, triggerVal flickrt.Value) (flickrt.Value, error) {
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown daemon handle")
+		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	// The run itself is detached (it outlives this call), so it keeps its
 	// own daemon-owned context in startCronRun; the fiber context only
 	// gates whether the launch starts at all.
 	if err := ffiCallContext(ctx).Err(); err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	runID, err := d.startCronRun(cronFromValue(recordVal), flickrt.AsString(triggerVal))
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	return flickrt.Ok(runID)
+	return runID, nil
 }
 
 func ffiCancelCronRun(_ *flickrt.Fiber, daemonVal, runVal flickrt.Value) flickrt.Value {

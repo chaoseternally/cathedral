@@ -7,6 +7,7 @@ import (
 	"crypto/cipher"
 	"database/sql"
 	"encoding/base64"
+	"errors"
 	"flick.app/flickrt"
 	"fmt"
 	"strconv"
@@ -110,50 +111,50 @@ func scanRows(rows *sql.Rows) (flickrt.Value, error) {
 }
 
 // ffiDBQuery runs one SELECT with positional parameters.
-func ffiDBQuery(_ *flickrt.Fiber, storeVal, sqlVal, paramsVal flickrt.Value) flickrt.Value {
+func ffiDBQuery(_ *flickrt.Fiber, storeVal, sqlVal, paramsVal flickrt.Value) (flickrt.Value, error) {
 	store, ok := lookupStore(storeVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown store handle")
+		return nil, errors.New("cathedral: unknown store handle")
 	}
 	rows, err := store.db.Query(flickrt.AsString(sqlVal), sqlParamsFromValue(paramsVal)...)
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	result, err := scanRows(rows)
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	return flickrt.Ok(result)
+	return result, nil
 }
 
 // ffiDBExec runs INSERT/UPDATE/DELETE/DDL and reports affected rows.
-func ffiDBExec(_ *flickrt.Fiber, storeVal, sqlVal, paramsVal flickrt.Value) flickrt.Value {
+func ffiDBExec(_ *flickrt.Fiber, storeVal, sqlVal, paramsVal flickrt.Value) (flickrt.Value, error) {
 	store, ok := lookupStore(storeVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown store handle")
+		return nil, errors.New("cathedral: unknown store handle")
 	}
 	result, err := store.db.Exec(flickrt.AsString(sqlVal), sqlParamsFromValue(paramsVal)...)
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	affected, err := result.RowsAffected()
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	return flickrt.Ok(int32(affected))
+	return int32(affected), nil
 }
 
 // ffiDBExecBatch runs the statements in one transaction; any failure rolls the
 // whole batch back, so a migration never leaves half a schema behind.
-func ffiDBExecBatch(_ *flickrt.Fiber, storeVal, statementsVal flickrt.Value) flickrt.Value {
+func ffiDBExecBatch(_ *flickrt.Fiber, storeVal, statementsVal flickrt.Value) (flickrt.Value, error) {
 	store, ok := lookupStore(storeVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown store handle")
+		return nil, errors.New("cathedral: unknown store handle")
 	}
 	db := store.db
 	tx, err := db.Begin()
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	total := int64(0)
@@ -161,53 +162,53 @@ func ffiDBExecBatch(_ *flickrt.Fiber, storeVal, statementsVal flickrt.Value) fli
 		rec := flickrt.AsRecord(item)
 		result, err := tx.Exec(flickrt.FieldString(rec.Get("sql")), sqlParamsFromValue(rec.Get("params"))...)
 		if err != nil {
-			return flickrt.Err(err.Error())
+			return nil, err
 		}
 		affected, err := result.RowsAffected()
 		if err != nil {
-			return flickrt.Err(err.Error())
+			return nil, err
 		}
 		total += affected
 	}
 	if err := tx.Commit(); err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	return flickrt.Ok(int32(total))
+	return int32(total), nil
 }
 
 // ffiCryptoSeal encrypts with the store's AES-256-GCM key. The "enc1:" prefix
 // and the empty-value passthrough keep databases written by older releases
 // readable.
-func ffiCryptoSeal(_ *flickrt.Fiber, storeVal, plainVal flickrt.Value) flickrt.Value {
+func ffiCryptoSeal(_ *flickrt.Fiber, storeVal, plainVal flickrt.Value) (flickrt.Value, error) {
 	store, ok := lookupStore(storeVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown store handle")
+		return nil, errors.New("cathedral: unknown store handle")
 	}
 	stored, err := store.encryptValue(flickrt.AsString(plainVal))
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	return flickrt.Ok(stored)
+	return stored, nil
 }
 
 // ffiCryptoUnseal decrypts one "enc1:" value; plain text is returned as it is.
-func ffiCryptoUnseal(_ *flickrt.Fiber, storeVal, storedVal flickrt.Value) flickrt.Value {
+func ffiCryptoUnseal(_ *flickrt.Fiber, storeVal, storedVal flickrt.Value) (flickrt.Value, error) {
 	raw := flickrt.AsString(storedVal)
 	if !strings.HasPrefix(raw, "enc1:") {
-		return flickrt.Ok(raw)
+		return raw, nil
 	}
 	store, ok := lookupStore(storeVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown store handle")
+		return nil, errors.New("cathedral: unknown store handle")
 	}
 	if len(store.masterKey) != 32 {
-		return flickrt.Err("master key is missing")
+		return nil, errors.New("master key is missing")
 	}
 	plain, ok := decryptCiphertext(store.masterKey, strings.TrimPrefix(raw, "enc1:"))
 	if !ok {
-		return flickrt.Err("secret cannot be decrypted")
+		return nil, errors.New("secret cannot be decrypted")
 	}
-	return flickrt.Ok(plain)
+	return plain, nil
 }
 
 func decryptCiphertext(key []byte, encoded string) (string, bool) {
@@ -233,32 +234,32 @@ func decryptCiphertext(key []byte, encoded string) (string, bool) {
 
 // ffiGzipB64Encode compresses and base64url-encodes without padding, the body
 // of a `cath1_` bundle.
-func ffiGzipB64Encode(_ *flickrt.Fiber, textVal flickrt.Value) flickrt.Value {
+func ffiGzipB64Encode(_ *flickrt.Fiber, textVal flickrt.Value) (flickrt.Value, error) {
 	var compressed bytes.Buffer
 	writer := gzip.NewWriter(&compressed)
 	if _, err := writer.Write([]byte(flickrt.AsString(textVal))); err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	if err := writer.Close(); err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	return flickrt.Ok(base64.RawURLEncoding.EncodeToString(compressed.Bytes()))
+	return base64.RawURLEncoding.EncodeToString(compressed.Bytes()), nil
 }
 
 // ffiGzipB64Decode reverses ffiGzipB64Encode; the `cath1_` prefix is Flick's.
-func ffiGzipB64Decode(_ *flickrt.Fiber, textVal flickrt.Value) flickrt.Value {
+func ffiGzipB64Decode(_ *flickrt.Fiber, textVal flickrt.Value) (flickrt.Value, error) {
 	compressed, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(flickrt.AsString(textVal)))
 	if err != nil {
-		return flickrt.Err("invalid base64url")
+		return nil, errors.New("invalid base64url")
 	}
 	reader, err := gzip.NewReader(bytes.NewReader(compressed))
 	if err != nil {
-		return flickrt.Err("invalid gzip stream")
+		return nil, errors.New("invalid gzip stream")
 	}
 	defer reader.Close()
 	var out bytes.Buffer
 	if _, err := out.ReadFrom(reader); err != nil {
-		return flickrt.Err("invalid gzip stream")
+		return nil, errors.New("invalid gzip stream")
 	}
-	return flickrt.Ok(out.String())
+	return out.String(), nil
 }

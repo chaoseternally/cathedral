@@ -129,9 +129,8 @@ let main () =
   }
   let fake_llm = read_env "CATHEDRAL_FAKE_LLM" "0" == "1"
   let store =
-    match provide LifecycleHost.live { LifecycleHost.LifecycleHost.open_store db_path } with
-    | Ok opened -> opened
-    | Err message -> fatal "cathedral sqlite init failed: \{message}"
+    try provide LifecycleHost.live { LifecycleHost.LifecycleHost.open_store db_path } with
+    | Ffi.FfiDbError message -> fatal "cathedral sqlite init failed: \{message}"
   let _ =
     match provide (Db.live store) { Schema.migrate () } with
     | Ok _ -> ()

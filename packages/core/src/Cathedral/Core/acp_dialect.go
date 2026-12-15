@@ -578,7 +578,7 @@ func ffiAcpLaunchOverride(_ *flickrt.Fiber, daemonVal, providerVal flickrt.Value
 // override texts (empty clears a piece). Saving clears the provider's auth
 // conclusion and invalidates the model catalog, since the next launch may
 // resolve entirely different models.
-func ffiSetAcpLaunchOverride(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+func ffiSetAcpLaunchOverride(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) (flickrt.Value, error) {
 	rec := flickrt.AsRecord(dataVal)
 	providerVal := rec.Get("provider")
 	commandVal := rec.Get("command")
@@ -586,17 +586,17 @@ func ffiSetAcpLaunchOverride(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value)
 	envVal := rec.Get("env_text")
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown daemon handle")
+		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	provider := strings.ToLower(strings.TrimSpace(flickrt.AsString(providerVal)))
 	switch provider {
 	case "agy-acp", "codex-acp", "opencode-acp", "agy", "codex", "opencode":
 	default:
-		return flickrt.Err("unknown ACP provider")
+		return nil, errors.New("unknown ACP provider")
 	}
 	command := strings.TrimSpace(flickrt.AsString(commandVal))
 	if strings.ContainsAny(command, " \t\r\n") {
-		return flickrt.Err("команда запуска должна быть одним путём без пробелов")
+		return nil, errors.New("команда запуска должна быть одним путём без пробелов")
 	}
 	argsText := flickrt.AsString(argsVal)
 	envText := flickrt.AsString(envVal)
@@ -611,21 +611,21 @@ func ffiSetAcpLaunchOverride(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value)
 			key = strings.TrimSpace(trimmed[:idx])
 		}
 		if idx < 0 || key == "" || strings.ContainsAny(key, " \t") {
-			return flickrt.Err("строка env должна быть KEY=VALUE: " + trimmed)
+			return nil, errors.New("строка env должна быть KEY=VALUE: " + trimmed)
 		}
 	}
 	if d == nil || d.store == nil {
-		return flickrt.Err("store unavailable")
+		return nil, errors.New("store unavailable")
 	}
 	cmdKey, argsKey, envKey := acpLaunchSettingKeys(provider)
 	for key, value := range map[string]string{cmdKey: command, argsKey: argsText, envKey: envText} {
 		if err := d.store.setSetting(key, value); err != nil {
-			return flickrt.Err(err.Error())
+			return nil, err
 		}
 	}
 	d.clearACPAuth(acpProviderFullID(provider))
 	d.invalidateModelCache()
-	return flickrt.Ok(flickrt.Unit)
+	return flickrt.Unit, nil
 }
 
 // acpClientCapabilities advertises only what Cathedral actually serves:

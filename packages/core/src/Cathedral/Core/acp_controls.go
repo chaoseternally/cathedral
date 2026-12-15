@@ -379,31 +379,31 @@ func ffiACPSessionControls(ctx context.Context, daemonVal, sessionVal flickrt.Va
 	return string(b)
 }
 
-func ffiACPSetMode(ctx context.Context, daemonVal, sessionVal, bodyVal flickrt.Value) flickrt.Value {
+func ffiACPSetMode(ctx context.Context, daemonVal, sessionVal, bodyVal flickrt.Value) (flickrt.Value, error) {
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown daemon handle")
+		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	sessionID := flickrt.AsString(sessionVal)
 	var body struct {
 		ModeID string `json:"mode_id"`
 	}
 	if err := json.Unmarshal([]byte(flickrt.AsString(bodyVal)), &body); err != nil {
-		return flickrt.Err("invalid json body")
+		return nil, errors.New("invalid json body")
 	}
 	ctx, cancel := context.WithTimeout(ffiCallContext(ctx), 10*time.Second)
 	defer cancel()
 	if err := d.setACPMode(ctx, sessionID, body.ModeID); err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	b, _ := json.Marshal(d.snapshotACPControls(sessionID))
-	return flickrt.Ok(string(b))
+	return string(b), nil
 }
 
-func ffiACPSetConfig(ctx context.Context, daemonVal, sessionVal, bodyVal flickrt.Value) flickrt.Value {
+func ffiACPSetConfig(ctx context.Context, daemonVal, sessionVal, bodyVal flickrt.Value) (flickrt.Value, error) {
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown daemon handle")
+		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	sessionID := flickrt.AsString(sessionVal)
 	var body struct {
@@ -411,32 +411,32 @@ func ffiACPSetConfig(ctx context.Context, daemonVal, sessionVal, bodyVal flickrt
 		Value    any    `json:"value"`
 	}
 	if err := json.Unmarshal([]byte(flickrt.AsString(bodyVal)), &body); err != nil {
-		return flickrt.Err("invalid json body")
+		return nil, errors.New("invalid json body")
 	}
 	ctx, cancel := context.WithTimeout(ffiCallContext(ctx), 10*time.Second)
 	defer cancel()
 	if err := d.setACPConfigOption(ctx, sessionID, body.ConfigID, body.Value); err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	b, _ := json.Marshal(d.snapshotACPControls(sessionID))
-	return flickrt.Ok(string(b))
+	return string(b), nil
 }
 
-func ffiACPResolveElicitation(ctx context.Context, daemonVal, idVal, bodyVal flickrt.Value) flickrt.Value {
+func ffiACPResolveElicitation(ctx context.Context, daemonVal, idVal, bodyVal flickrt.Value) (flickrt.Value, error) {
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown daemon handle")
+		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	if err := ffiCallContext(ctx).Err(); err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	id := flickrt.AsString(idVal)
 	var reply acpElicitationReply
 	if err := json.Unmarshal([]byte(flickrt.AsString(bodyVal)), &reply); err != nil {
-		return flickrt.Err("invalid json body")
+		return nil, errors.New("invalid json body")
 	}
 	if err := d.resolveACPElicitation(id, reply); err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	return flickrt.Ok(`{"ok":true}`)
+	return `{"ok":true}`, nil
 }

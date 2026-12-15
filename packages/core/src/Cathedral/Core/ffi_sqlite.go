@@ -1879,12 +1879,12 @@ func (s *sqliteStore) logTool(sessionID, tool, effect, detail, output, status st
 // opaque handle back to Flick. The schema is Flick's (Storage.Schema). A
 // failure is returned as `Err` for Flick to report (via `fatal` in Main.fl);
 // the Go boundary never terminates the process itself.
-func ffiOpenStore(_ *flickrt.Fiber, dbPath flickrt.Value) flickrt.Value {
+func ffiOpenStore(_ *flickrt.Fiber, dbPath flickrt.Value) (flickrt.Value, error) {
 	store, err := newSQLiteStore(flickrt.AsString(dbPath))
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	return flickrt.Ok(putHandle(store))
+	return putHandle(store), nil
 }
 
 // ffiCloseStore is the graceful-shutdown counterpart of ffiOpenStore: it

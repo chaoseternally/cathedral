@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flick.app/flickrt"
 	"fmt"
 	"strings"
@@ -35,10 +36,10 @@ func subagentTaskValue(task subagentTaskRecord) flickrt.Value {
 	)
 }
 
-func ffiListSubagentTasks(_ *flickrt.Fiber, daemonVal, sessionVal, limitVal flickrt.Value) flickrt.Value {
+func ffiListSubagentTasks(_ *flickrt.Fiber, daemonVal, sessionVal, limitVal flickrt.Value) (flickrt.Value, error) {
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown daemon handle")
+		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	sessionID := strings.TrimSpace(flickrt.AsString(sessionVal))
 	limit := int(flickrt.AsInt(limitVal))
@@ -52,28 +53,28 @@ func ffiListSubagentTasks(_ *flickrt.Fiber, daemonVal, sessionVal, limitVal flic
 		tasks, err = d.store.listAllSubagentTasks(limit)
 	}
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	out := make([]flickrt.Value, 0, len(tasks))
 	for _, task := range tasks {
 		out = append(out, subagentTaskValue(task))
 	}
-	return flickrt.Ok(out)
+	return out, nil
 }
 
-func ffiGetSubagentTask(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
+func ffiGetSubagentTask(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) (flickrt.Value, error) {
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown daemon handle")
+		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	task, err := d.store.getSubagentTask(flickrt.AsString(idVal))
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	if task == nil {
-		return flickrt.Err("task not found")
+		return nil, errors.New("task not found")
 	}
-	return flickrt.Ok(subagentTaskValue(*task))
+	return subagentTaskValue(*task), nil
 }
 
 // launchSubagent persists one prepared task and either starts it or leaves it
@@ -230,35 +231,35 @@ func (d *cathedralDaemon) requestSubagentCancel(taskID string) (string, error) {
 }
 
 // ffiLaunchSubagent persists a Flick-prepared task and starts its run.
-func ffiLaunchSubagent(_ *flickrt.Fiber, daemonVal, taskVal flickrt.Value) flickrt.Value {
+func ffiLaunchSubagent(_ *flickrt.Fiber, daemonVal, taskVal flickrt.Value) (flickrt.Value, error) {
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown daemon handle")
+		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	task, err := d.launchSubagent(subagentTaskFromValue(taskVal))
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	return flickrt.Ok(subagentTaskValue(task))
+	return subagentTaskValue(task), nil
 }
 
-func ffiCancelSubagent(_ *flickrt.Fiber, daemonVal, sessionVal, idVal flickrt.Value) flickrt.Value {
+func ffiCancelSubagent(_ *flickrt.Fiber, daemonVal, sessionVal, idVal flickrt.Value) (flickrt.Value, error) {
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown daemon handle")
+		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	taskID := strings.TrimSpace(flickrt.AsString(idVal))
 	if taskID == "" {
-		return flickrt.Err("task_id is required")
+		return nil, errors.New("task_id is required")
 	}
 	sessionID := strings.TrimSpace(flickrt.AsString(sessionVal))
 	task, err := d.store.getSubagentTask(taskID)
 	if err != nil || task == nil || task.SessionID != sessionID {
-		return flickrt.Err("subagent task not found: " + taskID)
+		return nil, errors.New("subagent task not found: " + taskID)
 	}
 	message, err := d.requestSubagentCancel(taskID)
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	return flickrt.Ok(message)
+	return message, nil
 }
