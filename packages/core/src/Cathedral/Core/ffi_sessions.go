@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flick.app/flickrt"
 	"path/filepath"
 	"sort"
@@ -294,13 +295,13 @@ func approvalValue(ap *pendingApproval) flickrt.Value {
 	)
 }
 
-func ffiCancelSubagents(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
+func ffiCancelSubagents(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) (flickrt.Value, error) {
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown daemon handle")
+		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	d.cancelSubagentsForSession(flickrt.AsString(idVal))
-	return flickrt.Ok(flickrt.Unit)
+	return flickrt.Unit, nil
 }
 
 // cancelTurnWaitTimeout bounds how long a cancelling caller waits for the
@@ -352,10 +353,10 @@ func ffiListApprovals(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
 // ffiResolveApproval fans the user's decision back into the waiting turn. The
 // row is removed under the lock, so a double click or a second client gets
 // "approval not found" instead of resolving the same request twice.
-func ffiResolveApproval(_ *flickrt.Fiber, daemonVal, idVal, allowVal flickrt.Value) flickrt.Value {
+func ffiResolveApproval(_ *flickrt.Fiber, daemonVal, idVal, allowVal flickrt.Value) (flickrt.Value, error) {
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown daemon handle")
+		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	id := flickrt.AsString(idVal)
 	allow := flickrt.AsBool(allowVal)
@@ -366,16 +367,16 @@ func ffiResolveApproval(_ *flickrt.Fiber, daemonVal, idVal, allowVal flickrt.Val
 	}
 	d.approvalMu.Unlock()
 	if !ok {
-		return flickrt.Err("approval not found")
+		return nil, errors.New("approval not found")
 	}
 	ap.ch <- allow
 	d.hub.broadcast(map[string]any{"type": "approval_resolved", "id": id, "allow": allow, "reason": "user"})
-	return flickrt.Ok(allow)
+	return allow, nil
 }
 
 // ffiRequestApproval blocks this request (not the transport) until the user
 // answers or five minutes pass.
-func ffiRequestApproval(ctx context.Context, daemonVal, dataVal flickrt.Value) flickrt.Value {
+func ffiRequestApproval(ctx context.Context, daemonVal, dataVal flickrt.Value) (flickrt.Value, error) {
 	rec := flickrt.AsRecord(dataVal)
 	sessionVal := rec.Get("session_id")
 	toolVal := rec.Get("tool")
@@ -383,7 +384,7 @@ func ffiRequestApproval(ctx context.Context, daemonVal, dataVal flickrt.Value) f
 	detailVal := rec.Get("detail")
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown daemon handle")
+		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	sessionID := flickrt.AsString(sessionVal)
 	ap := &pendingApproval{
@@ -400,9 +401,9 @@ func ffiRequestApproval(ctx context.Context, daemonVal, dataVal flickrt.Value) f
 	defer cancelApproval()
 	allow, err := d.awaitApproval(approvalCtx, ap)
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	return flickrt.Ok(allow)
+	return allow, nil
 }
 
 func argsFromFlat(value flickrt.Value) map[string]string {

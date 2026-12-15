@@ -8,64 +8,46 @@ import (
 	"flick.app/flickrt"
 )
 
-// resultParts unpacks a flickrt.Result value into its tag and string payload.
-func resultParts(t *testing.T, value flickrt.Value) (string, string) {
-	t.Helper()
-	data, ok := value.(*flickrt.Data)
-	if !ok {
-		t.Fatalf("result = %T(%v), want *flickrt.Data", value, value)
-	}
-	fields := data.Fields()
-	if len(fields) != 1 {
-		t.Fatalf("result tag %q has %d fields, want 1", data.Tag, len(fields))
-	}
-	payload, _ := fields[0].(string)
-	return data.Tag, payload
-}
-
-func TestFFIOpenStoreFailureReturnsErr(t *testing.T) {
+func TestFFIOpenStoreFailureReturnsError(t *testing.T) {
 	// A parent path that is a regular file makes MkdirAll fail, which used
 	// to terminate the process from inside the FFI boundary.
 	blocker := filepath.Join(t.TempDir(), "blocker")
 	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
 		t.Fatalf("write blocker: %v", err)
 	}
-	result := ffiOpenStore(nil, filepath.Join(blocker, "cathedral.db"))
-	tag, message := resultParts(t, result)
-	if tag != "Failure" || message == "" {
-		t.Fatalf("ffiOpenStore(bad path) = (%q, %q), want Failure with a message", tag, message)
+	if _, err := ffiOpenStore(nil, filepath.Join(blocker, "cathedral.db")); err == nil || err.Error() == "" {
+		t.Fatalf("ffiOpenStore(bad path) error = %v, want a non-empty error", err)
 	}
 }
 
-func TestFFIUnknownHandlesReturnErrInsteadOfPanic(t *testing.T) {
+func TestFFIUnknownHandlesReturnErrorInsteadOfPanic(t *testing.T) {
 	cases := []struct {
 		name string
-		call func() flickrt.Value
+		call func() (flickrt.Value, error)
 	}{
-		{"db_query", func() flickrt.Value {
+		{"db_query", func() (flickrt.Value, error) {
 			return ffiDBQuery(nil, "h_missing", "SELECT 1", nil)
 		}},
-		{"db_exec", func() flickrt.Value {
+		{"db_exec", func() (flickrt.Value, error) {
 			return ffiDBExec(nil, "h_missing", "DELETE FROM sessions", nil)
 		}},
-		{"crypto_seal", func() flickrt.Value {
+		{"crypto_seal", func() (flickrt.Value, error) {
 			return ffiCryptoSeal(nil, "h_missing", "secret")
 		}},
-		{"session_context_data", func() flickrt.Value {
+		{"session_context_data", func() (flickrt.Value, error) {
 			return ffiSessionContextData(nil, "h_missing", "ses_1")
 		}},
-		{"trigger_cron_run", func() flickrt.Value {
+		{"trigger_cron_run", func() (flickrt.Value, error) {
 			return ffiTriggerCronRun(nil, "h_missing", nil, "manual")
 		}},
-		{"start_terminal", func() flickrt.Value {
+		{"start_terminal", func() (flickrt.Value, error) {
 			return ffiStartTerminal(nil, "h_missing", "proj", "/tmp")
 		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			tag, message := resultParts(t, tc.call())
-			if tag != "Failure" || message == "" {
-				t.Fatalf("%s with unknown handle = (%q, %q), want Failure with a message", tc.name, tag, message)
+			if _, err := tc.call(); err == nil || err.Error() == "" {
+				t.Fatalf("%s with unknown handle error = %v, want a non-empty error", tc.name, err)
 			}
 		})
 	}
@@ -87,10 +69,13 @@ func TestFFIShutdownEntrypointsTolerateUnknownHandles(t *testing.T) {
 }
 
 func TestFFICloseStoreDeletesHandle(t *testing.T) {
-	result := ffiOpenStore(nil, filepath.Join(t.TempDir(), "cathedral.db"))
-	tag, handle := resultParts(t, result)
-	if tag != "Success" || handle == "" {
-		t.Fatalf("ffiOpenStore = (%q, %q), want Success with a handle", tag, handle)
+	handleValue, err := ffiOpenStore(nil, filepath.Join(t.TempDir(), "cathedral.db"))
+	if err != nil {
+		t.Fatalf("ffiOpenStore error = %v, want success", err)
+	}
+	handle, _ := handleValue.(string)
+	if handle == "" {
+		t.Fatalf("ffiOpenStore handle = %q, want a non-empty handle", handle)
 	}
 	if _, ok := lookupStore(handle); !ok {
 		t.Fatalf("lookupStore(%q) = (_, false) before close, want the open store", handle)
@@ -105,7 +90,7 @@ func TestFFICloseStoreDeletesHandle(t *testing.T) {
 	if closed := ffiCloseStore(nil, handle); closed != flickrt.Unit {
 		t.Fatalf("second ffiCloseStore = %v, want Unit", closed)
 	}
-	if tag, _ := resultParts(t, ffiDBQuery(nil, handle, "SELECT 1", nil)); tag != "Failure" {
-		t.Fatalf("ffiDBQuery after close = %q, want Failure", tag)
+	if _, err := ffiDBQuery(nil, handle, "SELECT 1", nil); err == nil {
+		t.Fatalf("ffiDBQuery after close error = %v, want an error", err)
 	}
 }

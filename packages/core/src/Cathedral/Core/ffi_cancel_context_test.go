@@ -61,15 +61,6 @@ func collectEvent(t *testing.T, ch chan string, typeName string) map[string]any 
 	}
 }
 
-func resultTag(t *testing.T, v flickrt.Value) (*flickrt.Data, []flickrt.Value) {
-	t.Helper()
-	data, ok := v.(*flickrt.Data)
-	if !ok {
-		t.Fatalf("result is %T, want *flickrt.Data", v)
-	}
-	return data, data.Fields()
-}
-
 func TestActiveTurnContextFallsBackToBackground(t *testing.T) {
 	d, _ := newCancelTestDaemon(t.TempDir())
 
@@ -99,9 +90,14 @@ func TestCancelTurnUnblocksPendingApproval(t *testing.T) {
 	registerLiveTurn(d, "ses_1", "msg_asst")
 	handle := putHandle(d)
 
-	done := make(chan flickrt.Value, 1)
+	type approvalResult struct {
+		value flickrt.Value
+		err   error
+	}
+	done := make(chan approvalResult, 1)
 	go func() {
-		done <- ffiRequestApproval(nil, handle, flatRecord([]string{"session_id", "tool", "effect", "detail"}, []flickrt.Value{"ses_1", "shell", "shell", "rm -rf /"}))
+		value, err := ffiRequestApproval(nil, handle, flatRecord([]string{"session_id", "tool", "effect", "detail"}, []flickrt.Value{"ses_1", "shell", "shell", "rm -rf /"}))
+		done <- approvalResult{value: value, err: err}
 	}()
 
 	// Wait until the request is actually pending.
@@ -128,12 +124,8 @@ func TestCancelTurnUnblocksPendingApproval(t *testing.T) {
 		if elapsed := time.Since(started); elapsed > time.Second {
 			t.Fatalf("approval unblocked after %v, want <1s", elapsed)
 		}
-		data, fields := resultTag(t, res)
-		if data.Tag != "Failure" {
-			t.Fatalf("approval result tag = %q, want Failure (cancelled)", data.Tag)
-		}
-		if msg := flickrt.AsString(fields[0]); !strings.Contains(msg, "context canceled") {
-			t.Fatalf("approval error = %q, want context canceled", msg)
+		if res.err == nil || !strings.Contains(res.err.Error(), "context canceled") {
+			t.Fatalf("approval error = %v, want context canceled", res.err)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("ffiRequestApproval stayed blocked after turn cancel")

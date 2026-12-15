@@ -729,26 +729,26 @@ func ffiListPluginJobs(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value 
 	return string(body)
 }
 
-func ffiCancelPluginJob(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
+func ffiCancelPluginJob(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) (flickrt.Value, error) {
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown daemon handle")
+		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	job, found, _ := d.cancelPluginJob("", strings.TrimSpace(flickrt.AsString(idVal)))
 	if !found {
-		return flickrt.Err("not_found: plugin job not found")
+		return nil, errors.New("not_found: plugin job not found")
 	}
 	body, err := json.Marshal(map[string]any{"ok": true, "job": job})
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	return flickrt.Ok(string(body))
+	return string(body), nil
 }
 
-func ffiResolvePluginAsk(_ *flickrt.Fiber, daemonVal, idVal, bodyVal flickrt.Value) flickrt.Value {
+func ffiResolvePluginAsk(_ *flickrt.Fiber, daemonVal, idVal, bodyVal flickrt.Value) (flickrt.Value, error) {
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown daemon handle")
+		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	var body struct {
 		Cancelled *bool  `json:"cancelled"`
@@ -757,17 +757,17 @@ func ffiResolvePluginAsk(_ *flickrt.Fiber, daemonVal, idVal, bodyVal flickrt.Val
 	raw := strings.TrimSpace(flickrt.AsString(bodyVal))
 	if raw != "" {
 		if err := json.Unmarshal([]byte(raw), &body); err != nil {
-			return flickrt.Err("bad_request: invalid json body")
+			return nil, errors.New("bad_request: invalid json body")
 		}
 	}
 	cancelled := body.Cancelled != nil && *body.Cancelled
 	result, found := d.resolvePluginAsk(strings.TrimSpace(flickrt.AsString(idVal)), cancelled, body.Value)
 	if !found {
-		return flickrt.Err("not_found: plugin ask not found")
+		return nil, errors.New("not_found: plugin ask not found")
 	}
 	out, err := json.Marshal(result)
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	return flickrt.Ok(string(out))
+	return string(out), nil
 }

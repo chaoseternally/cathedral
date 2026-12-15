@@ -17,12 +17,6 @@ let error_message failure =
   match failure with
   | WorkspaceHostError text -> text
 
-raise : Result String a ->{; WorkspaceHostError} a
-let raise res =
-  match res with
-  | Ok value -> value
-  | Err reason -> Fail.fail (WorkspaceHostError reason)
-
 service WorkspaceHost =
   worktree_branches : String ->{Host.Process, Async; WorkspaceHostError} List String
   worktree_current_branch : String ->{Host.Process, Async} String
@@ -94,7 +88,9 @@ let live daemon =
     model_catalog_json = Ffi.model_catalog_json daemon
     acp_auth_check = Ffi.acp_auth_check daemon
     acp_launch_override = Ffi.acp_launch_override daemon
-    acp_set_launch_override = fun override -> Ffi.acp_set_launch_override daemon override |> raise
+    acp_set_launch_override = fun override ->
+      try Ffi.acp_set_launch_override daemon override with
+      | Ffi.FfiAcpError message -> Fail.fail (WorkspaceHostError message)
     command_available = Ffi.command_available
     workspace_dir = fun () -> Ffi.workspace_dir daemon
     workspace_name = fun () -> Ffi.workspace_name daemon

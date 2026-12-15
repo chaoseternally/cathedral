@@ -804,7 +804,7 @@ func ffiPluginWasmConfigure(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) 
 	return flickrt.Unit
 }
 
-func ffiPluginWasmCall(ctx context.Context, daemonVal, dataVal flickrt.Value) flickrt.Value {
+func ffiPluginWasmCall(ctx context.Context, daemonVal, dataVal flickrt.Value) (flickrt.Value, error) {
 	rec := flickrt.AsRecord(dataVal)
 	projectVal := rec.Get("project_id")
 	pluginVal := rec.Get("plugin_id")
@@ -812,21 +812,21 @@ func ffiPluginWasmCall(ctx context.Context, daemonVal, dataVal flickrt.Value) fl
 	paramsVal := rec.Get("params")
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown daemon handle")
+		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	pool := d.wasmPool()
 	if pool == nil {
-		return flickrt.Err("wasm plugin pool is not available")
+		return nil, errors.New("wasm plugin pool is not available")
 	}
 	entry, err := pool.admit(flickrt.AsString(projectVal), flickrt.AsString(pluginVal))
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	result, err := entry.callContext(ctx, flickrt.AsString(methodVal), flickrt.AsString(paramsVal))
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	return flickrt.Ok(result)
+	return result, nil
 }
 
 func ffiPluginWasmStop(_ *flickrt.Fiber, daemonVal, pluginVal flickrt.Value) flickrt.Value {

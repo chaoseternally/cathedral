@@ -407,16 +407,16 @@ func wsSendBytes(socket flickrt.Value, data []byte) (ok bool) {
 }
 
 // ffiStartTerminal starts an interactive shell in a project and returns its info.
-func ffiStartTerminal(_ *flickrt.Fiber, daemonVal, projectIDVal, rootVal flickrt.Value) flickrt.Value {
+func ffiStartTerminal(_ *flickrt.Fiber, daemonVal, projectIDVal, rootVal flickrt.Value) (flickrt.Value, error) {
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown daemon handle")
+		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	term, err := d.startTerminal(flickrt.AsString(projectIDVal), flickrt.AsString(rootVal))
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	return flickrt.Ok(terminalValue(term.info()))
+	return terminalValue(term.info()), nil
 }
 
 // ffiListTerminals returns the running terminals of one project.
@@ -440,10 +440,10 @@ func ffiTerminalExists(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt
 }
 
 // ffiCloseTerminal stops and forgets one terminal.
-func ffiCloseTerminal(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
+func ffiCloseTerminal(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) (flickrt.Value, error) {
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown daemon handle")
+		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	id := flickrt.AsString(idVal)
 	d.terminalsMu.Lock()
@@ -453,23 +453,23 @@ func ffiCloseTerminal(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.
 	}
 	d.terminalsMu.Unlock()
 	if term == nil {
-		return flickrt.Err("terminal not found")
+		return nil, errors.New("terminal not found")
 	}
 	term.terminate()
-	return flickrt.Ok(flickrt.Unit)
+	return flickrt.Unit, nil
 }
 
 // ffiRenameTerminal sets one shell's display title and returns its metadata.
-func ffiRenameTerminal(_ *flickrt.Fiber, daemonVal, idVal, titleVal flickrt.Value) flickrt.Value {
+func ffiRenameTerminal(_ *flickrt.Fiber, daemonVal, idVal, titleVal flickrt.Value) (flickrt.Value, error) {
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown daemon handle")
+		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	info, err := d.renameTerminal(flickrt.AsString(idVal), flickrt.AsString(titleVal))
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	return flickrt.Ok(terminalValue(info))
+	return terminalValue(info), nil
 }
 
 // ffiCloseAllTerminals terminates every running shell (plugin toggled off).
@@ -486,20 +486,20 @@ func ffiTerminalPluginEnabled(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt
 // ffiRegisterTerminalWS attaches one UI socket to a terminal: it sends the
 // ready frame and snapshot, then a goroutine forwards live output and the exit
 // frame. The Flick handler reads input and resize frames.
-func ffiRegisterTerminalWS(_ *flickrt.Fiber, daemonVal, idVal, socketVal flickrt.Value) flickrt.Value {
+func ffiRegisterTerminalWS(_ *flickrt.Fiber, daemonVal, idVal, socketVal flickrt.Value) (flickrt.Value, error) {
 	d, ok := lookupDaemon(daemonVal)
 	if !ok {
-		return flickrt.Err("cathedral: unknown daemon handle")
+		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	if !d.terminalPluginEnabled() {
-		return flickrt.Err("cathedral-terminal is disabled")
+		return nil, errors.New("cathedral-terminal is disabled")
 	}
 	id := flickrt.AsString(idVal)
 	d.terminalsMu.Lock()
 	term := d.terminals[id]
 	d.terminalsMu.Unlock()
 	if term == nil {
-		return flickrt.Err("terminal not found")
+		return nil, errors.New("terminal not found")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	sub := &terminalSub{ch: make(chan terminalEvent, 128), cancel: cancel}
@@ -515,13 +515,13 @@ func ffiRegisterTerminalWS(_ *flickrt.Fiber, daemonVal, idVal, socketVal flickrt
 	readyPayload, _ := json.Marshal(ready)
 	if !wsSendText(socketVal, string(readyPayload)) || !wsSendBytes(socketVal, snapshot) {
 		cleanup()
-		return flickrt.Ok(flickrt.Unit)
+		return flickrt.Unit, nil
 	}
 	if exited {
 		payload, _ := json.Marshal(terminalExitFrame{Type: "exit", Code: exitCode})
 		wsSendText(socketVal, string(payload))
 		cleanup()
-		return flickrt.Ok(flickrt.Unit)
+		return flickrt.Unit, nil
 	}
 	d.terminalWSMu.Lock()
 	d.terminalWS[socketVal] = sub
@@ -544,7 +544,7 @@ func ffiRegisterTerminalWS(_ *flickrt.Fiber, daemonVal, idVal, socketVal flickrt
 			}
 		}
 	}()
-	return flickrt.Ok(flickrt.Unit)
+	return flickrt.Unit, nil
 }
 
 // ffiUnregisterTerminalWS stops forwarding output to a socket the handler ends.
