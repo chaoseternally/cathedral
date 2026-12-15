@@ -1,6 +1,6 @@
 /// /api/crons: validation, CRUD and run control. The scheduler and the agent
-/// execution stay in Go (`Cron.CronService.schedule_cron`,
-/// `Cron.CronService.trigger_cron_run`); this module decides defaults, the
+/// execution stay in Go (`RuntimeHost.RuntimeHost.schedule_cron`,
+/// `RuntimeHost.RuntimeHost.trigger_cron_run`); this module decides defaults, the
 /// PATCH merge and the response shapes.
 ///
 /// Wire shapes (the UI matches these 1:1):
@@ -30,7 +30,7 @@ module Cathedral.Core.Api.Crons exposing (
 import Crypto
 import Host
 import Schema
-import Cathedral.Core.Adapters.Cron as Cron
+import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Storage.Crons as CronStore
@@ -118,7 +118,7 @@ let valid_permission_mode = List.contains _ permission_modes
 /// The public job shape: the stored row plus its computed run pointers.
 /// The newest runs decide `last_run_status` / `running_run_id`; a scan of
 /// the recent window finds a still-running older run behind a finished one.
-cron_job : Ffi.CronData ->{Db.Db, Cron.CronService} CronJob
+cron_job : Ffi.CronData ->{Db.Db, RuntimeHost.RuntimeHost} CronJob
 let cron_job cron =
   let runs = CronStore.list_cron_run_statuses cron.id 50 |> Result.with_default []
   let latest_status =
@@ -131,7 +131,7 @@ let cron_job cron =
     | None -> ""
   let next_run =
     if cron.enabled then
-      Cron.CronService.cron_next_run cron.schedule |> Option.with_default ""
+      RuntimeHost.RuntimeHost.cron_next_run cron.schedule |> Option.with_default ""
     else
       ""
   {
@@ -153,19 +153,19 @@ let cron_job cron =
     running_run_id = running_id
   }
 
-job_response : Int -> Ffi.CronData ->{Db.Db, Cron.CronService} Option Contract.HttpResponse
+job_response : Int -> Ffi.CronData ->{Db.Db, RuntimeHost.RuntimeHost} Option Contract.HttpResponse
 let job_response status cron = Http.json_response status CronJob.schema (cron_job cron)
 
 /// The scheduler's error text as a `Result`, for the 400/500 responses.
-validate_schedule : String ->{Cron.CronService} Result String Unit
+validate_schedule : String ->{RuntimeHost.RuntimeHost} Result String Unit
 let validate_schedule schedule =
-  try Ok (Cron.CronService.cron_valid schedule) with
-  | Cron.CronError message -> Err message
+  try Ok (RuntimeHost.RuntimeHost.cron_valid schedule) with
+  | RuntimeHost.RuntimeHostError message -> Err message
 
-start_run : Ffi.CronData -> String ->{Cron.CronService} Result String String
+start_run : Ffi.CronData -> String ->{RuntimeHost.RuntimeHost} Result String String
 let start_run cron trigger =
-  try Ok (Cron.CronService.trigger_cron_run cron trigger) with
-  | Cron.CronError message -> Err message
+  try Ok (RuntimeHost.RuntimeHost.trigger_cron_run cron trigger) with
+  | RuntimeHost.RuntimeHostError message -> Err message
 
 text_or : String -> Option String -> String
 let text_or = Option.with_default
@@ -174,7 +174,7 @@ trimmed_or : String -> Option String -> String
 let trimmed_or fallback value = String.trim (Option.with_default fallback value)
 
 handle_live :
-  Contract.HttpRequest ->{Cron.CronService, Crypto.Crypto, Host.Clock, Db.Db}
+  Contract.HttpRequest ->{RuntimeHost.RuntimeHost, Crypto.Crypto, Host.Clock, Db.Db}
   Option Contract.HttpResponse
 let handle_live request =
   match request.method with
@@ -187,7 +187,7 @@ let handle_live request =
   | _ -> Http.method_not_allowed
 
 create :
-  Contract.HttpRequest ->{Cron.CronService, Crypto.Crypto, Host.Clock, Db.Db}
+  Contract.HttpRequest ->{RuntimeHost.RuntimeHost, Crypto.Crypto, Host.Clock, Db.Db}
   Option Contract.HttpResponse
 let create request =
   match Http.decode_codec cron_request_json request.body with
@@ -224,12 +224,12 @@ let create request =
         match CronStore.upsert_cron record with
         | Err message -> Http.error_response 500 message
         | Ok _ ->
-          Cron.CronService.schedule_cron record
+          RuntimeHost.RuntimeHost.schedule_cron record
           job_response 201 record
 
 handle_by_id_live :
   Contract.HttpRequest ->
-  String ->{Cron.CronService, Db.Db, Crypto.Crypto, Host.Clock}
+  String ->{RuntimeHost.RuntimeHost, Db.Db, Crypto.Crypto, Host.Clock}
   Option Contract.HttpResponse
 let handle_by_id_live request id =
   match request.method with
@@ -240,7 +240,7 @@ let handle_by_id_live request id =
     | Ok (Some cron) -> job_response 200 cron
   | "PATCH" -> patch request id
   | "DELETE" ->
-    Cron.CronService.unschedule_cron id
+    RuntimeHost.RuntimeHost.unschedule_cron id
     match CronStore.delete_cron id with
     | Err message -> Http.error_response 500 message
     | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = id })
@@ -251,7 +251,7 @@ let handle_by_id_live request id =
 /// patchable through the body (`last_run_at` is owned by the runner).
 patch :
   Contract.HttpRequest ->
-  String ->{Cron.CronService, Db.Db, Crypto.Crypto, Host.Clock}
+  String ->{RuntimeHost.RuntimeHost, Db.Db, Crypto.Crypto, Host.Clock}
   Option Contract.HttpResponse
 let patch request id =
   match CronStore.get_cron id with
@@ -264,7 +264,7 @@ let patch request id =
 
 patch_with :
   Ffi.CronData ->
-  CronRequest ->{Cron.CronService, Db.Db, Crypto.Crypto, Host.Clock}
+  CronRequest ->{RuntimeHost.RuntimeHost, Db.Db, Crypto.Crypto, Host.Clock}
   Option Contract.HttpResponse
 let patch_with current body =
   let name = trimmed_or current.name body.name
@@ -297,14 +297,14 @@ let patch_with current body =
       match CronStore.upsert_cron record with
       | Err message -> Http.error_response 500 message
       | Ok _ ->
-        Cron.CronService.schedule_cron record
+        RuntimeHost.RuntimeHost.schedule_cron record
         job_response 200 record
 
 /// `POST /api/crons/:id/run`: starts a manual run now and answers with the
 /// just-persisted (still running) run row.
 handle_run_live :
   Contract.HttpRequest ->
-  String ->{Cron.CronService, Db.Db, Crypto.Crypto, Host.Clock}
+  String ->{RuntimeHost.RuntimeHost, Db.Db, Crypto.Crypto, Host.Clock}
   Option Contract.HttpResponse
 let handle_run_live request id =
   match request.method with
@@ -358,7 +358,7 @@ let handle_run_by_id_live request id run_id =
 handle_cancel_run_live :
   Contract.HttpRequest ->
   String ->
-  String ->{Cron.CronService, Db.Db, Crypto.Crypto, Host.Clock}
+  String ->{RuntimeHost.RuntimeHost, Db.Db, Crypto.Crypto, Host.Clock}
   Option Contract.HttpResponse
 let handle_cancel_run_live request id run_id =
   match request.method with
@@ -367,7 +367,7 @@ let handle_cancel_run_live request id run_id =
     | Err message -> Http.error_response 500 message
     | Ok None -> Http.error_response 404 "cron run not found"
     | Ok (Some _) ->
-      let _ = Cron.CronService.cancel_cron_run run_id
+      let _ = RuntimeHost.RuntimeHost.cancel_cron_run run_id
       Http.json_response 200 CancelledBody.schema ({ cancelled = run_id })
   | _ -> Http.method_not_allowed
 
@@ -380,7 +380,7 @@ handle_cancel_run :
   String ->
   String ->{Db.Db, Crypto.Crypto, Host.Clock}
   Option Contract.HttpResponse
-let handle_cancel_run daemon request id run_id = provide (Cron.live daemon) {
+let handle_cancel_run daemon request id run_id = provide (RuntimeHost.live daemon) {
   handle_cancel_run_live request id run_id
 }
 
@@ -390,7 +390,7 @@ handle_run_by_id :
   String ->
   String ->{Db.Db, Crypto.Crypto, Host.Clock}
   Option Contract.HttpResponse
-let handle_run_by_id daemon request id run_id = provide (Cron.live daemon) {
+let handle_run_by_id daemon request id run_id = provide (RuntimeHost.live daemon) {
   handle_run_by_id_live request id run_id
 }
 
@@ -399,24 +399,28 @@ handle_runs :
   Contract.HttpRequest ->
   String ->{Db.Db, Crypto.Crypto, Host.Clock}
   Option Contract.HttpResponse
-let handle_runs daemon request id = provide (Cron.live daemon) { handle_runs_live request id }
+let handle_runs daemon request id = provide (RuntimeHost.live daemon) {
+  handle_runs_live request id
+}
 
 handle_run :
   Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->{Db.Db, Crypto.Crypto, Host.Clock}
   Option Contract.HttpResponse
-let handle_run daemon request id = provide (Cron.live daemon) { handle_run_live request id }
+let handle_run daemon request id = provide (RuntimeHost.live daemon) { handle_run_live request id }
 
 handle_by_id :
   Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->{Db.Db, Crypto.Crypto, Host.Clock}
   Option Contract.HttpResponse
-let handle_by_id daemon request id = provide (Cron.live daemon) { handle_by_id_live request id }
+let handle_by_id daemon request id = provide (RuntimeHost.live daemon) {
+  handle_by_id_live request id
+}
 
 handle :
   Ffi.Daemon ->
   Contract.HttpRequest ->{Crypto.Crypto, Host.Clock, Db.Db}
   Option Contract.HttpResponse
-let handle daemon request = provide (Cron.live daemon) { handle_live request }
+let handle daemon request = provide (RuntimeHost.live daemon) { handle_live request }

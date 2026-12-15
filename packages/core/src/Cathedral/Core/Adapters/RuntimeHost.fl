@@ -1,0 +1,117 @@
+/// Consolidated runtime host seam: PTY terminals, cron scheduler, plugin
+/// process/WASM runtime and WebSocket hub behind one `service` + `Layer`.
+module Cathedral.Core.Adapters.RuntimeHost exposing (..)
+
+import Fail
+import Http.WebSocket
+import Cathedral.Contract as Contract
+import Cathedral.Core.Ffi as Ffi
+
+type error RuntimeHostError = RuntimeHostError String
+  deriving Eq, Show
+
+error_message : RuntimeHostError -> String
+let error_message failure =
+  match failure with
+  | RuntimeHostError text -> text
+
+typed : Result String a -> Result RuntimeHostError a
+let typed = Result.map_err RuntimeHostError
+
+terminal_status : String -> Contract.TerminalStatus
+let terminal_status status =
+  if status == "exited" then Contract.TerminalExited else Contract.TerminalRunning
+
+terminal_of : Ffi.TerminalInfoData -> Contract.TerminalInfo
+let terminal_of data = {
+  terminal_id = data.terminal_id
+  project_id = data.project_id
+  root = data.root
+  status = terminal_status data.status
+  exit_code = data.exit_code
+  cols = data.cols
+  rows = data.rows
+  buffered_bytes = data.buffered_bytes
+  created_at = data.created_at
+}
+
+service RuntimeHost =
+  terminal_start : String -> String ->{} Result RuntimeHostError Contract.TerminalInfo
+  terminal_list : String ->{} List Contract.TerminalInfo
+  terminal_exists : String ->{} Bool
+  terminal_close : String ->{} Result RuntimeHostError Unit
+  terminal_rename : String -> String ->{} Result RuntimeHostError Contract.TerminalInfo
+  terminal_close_all : Unit ->{} Unit
+  terminal_plugin_enabled : Unit ->{} Bool
+  terminal_register_ws : String -> Http.WebSocket.WebSocket ->{} Result RuntimeHostError Unit
+  terminal_unregister_ws : Http.WebSocket.WebSocket ->{} Unit
+  terminal_write : String -> List Int ->{} Unit
+  terminal_resize : String -> Int -> Int ->{} Unit
+  terminal_stop : Unit ->{} Unit
+  load_crons : Unit ->{} Unit
+  schedule_cron : Ffi.CronData ->{} Unit
+  unschedule_cron : String ->{} Unit
+  cron_valid : String ->{; RuntimeHostError} Unit
+  cron_next_run : String ->{} Option String
+  trigger_cron_run : Ffi.CronData -> String ->{; RuntimeHostError} String
+  cancel_cron_run : String ->{} Bool
+  plugin_rpc_configure : Ffi.PluginRpcConfig ->{} Unit
+  plugin_rpc_call : Ffi.PluginCallData ->{} Result RuntimeHostError String
+  plugin_rpc_call_cached : Ffi.PluginCallData ->{} Result RuntimeHostError String
+  plugin_core_status : String -> String ->{} String
+  stop_plugin_process : String ->{} Unit
+  plugin_wasm_configure : Ffi.PluginWasmConfig ->{} Unit
+  plugin_wasm_call : Ffi.PluginCallData ->{} Result RuntimeHostError String
+  plugin_wasm_stop : String ->{} Unit
+  plugin_wasm_stop_all : Unit ->{} Unit
+  list_plugin_jobs : Unit ->{} String
+  cancel_plugin_job : String ->{} Result RuntimeHostError String
+  resolve_plugin_ask : String -> String ->{} Result RuntimeHostError String
+  register_ws_socket : Http.WebSocket.WebSocket ->{} Unit
+  unregister_ws_socket : Http.WebSocket.WebSocket ->{} Unit
+
+live : Ffi.Daemon -> Layer none none {RuntimeHost}
+let live daemon =
+  Layer.succeed RuntimeHost {
+    terminal_start = fun project_id root ->
+      Ffi.start_terminal daemon project_id root |> typed |> Result.map terminal_of
+    terminal_list = fun project_id -> Ffi.list_terminals daemon project_id |> List.map terminal_of
+    terminal_exists = Ffi.terminal_exists daemon
+    terminal_close = typed << Ffi.close_terminal daemon
+    terminal_rename = fun id title ->
+      Ffi.rename_terminal daemon id title |> typed |> Result.map terminal_of
+    terminal_close_all = fun () -> Ffi.close_all_terminals daemon
+    terminal_plugin_enabled = fun () -> Ffi.terminal_plugin_enabled daemon
+    terminal_register_ws = fun id ws -> Ffi.register_terminal_ws daemon id ws |> typed
+    terminal_unregister_ws = Ffi.unregister_terminal_ws daemon
+    terminal_write = Ffi.terminal_write daemon
+    terminal_resize = Ffi.terminal_resize daemon
+    terminal_stop = fun () -> Ffi.stop_terminals daemon
+    load_crons = fun () -> Ffi.load_crons daemon
+    schedule_cron = Ffi.schedule_cron daemon
+    unschedule_cron = Ffi.unschedule_cron daemon
+    cron_valid = fun expr ->
+      match Ffi.cron_valid expr with
+      | Ok () -> ()
+      | Err reason -> Fail.fail (RuntimeHostError reason)
+    cron_next_run = Ffi.cron_next_run
+    trigger_cron_run = fun cron reason ->
+      match Ffi.trigger_cron_run daemon cron reason with
+      | Ok run_id -> run_id
+      | Err reason_err -> Fail.fail (RuntimeHostError reason_err)
+    cancel_cron_run = Ffi.cancel_cron_run daemon
+    plugin_rpc_configure = Ffi.plugin_rpc_configure daemon
+    plugin_rpc_call = typed << Ffi.plugin_rpc_call daemon
+    plugin_rpc_call_cached = typed << Ffi.plugin_rpc_call_cached daemon
+    plugin_core_status = Ffi.plugin_core_status daemon
+    stop_plugin_process = Ffi.stop_plugin_process daemon
+    plugin_wasm_configure = Ffi.plugin_wasm_configure daemon
+    plugin_wasm_call = typed << Ffi.plugin_wasm_call daemon
+    plugin_wasm_stop = Ffi.plugin_wasm_stop daemon
+    plugin_wasm_stop_all = fun () -> Ffi.plugin_wasm_stop_all daemon
+    list_plugin_jobs = fun () -> Ffi.list_plugin_jobs daemon
+    cancel_plugin_job = typed << Ffi.cancel_plugin_job daemon
+    resolve_plugin_ask = fun ask_id body -> Ffi.resolve_plugin_ask daemon ask_id body |> typed
+    register_ws_socket = Ffi.register_ws_socket daemon
+    unregister_ws_socket = Ffi.unregister_ws_socket daemon
+  }

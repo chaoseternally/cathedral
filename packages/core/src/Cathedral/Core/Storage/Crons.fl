@@ -1,5 +1,5 @@
 /// Cron rows and their recorded runs: storage only. The scheduler seam is
-/// `Cathedral.Core.Adapters.Cron.CronService` (`load_crons`, `cron_valid`,
+/// `Cathedral.Core.Adapters.RuntimeHost.RuntimeHost` (`load_crons`, `cron_valid`,
 /// `schedule_cron` / `unschedule_cron` and `trigger_cron_run`); a run itself
 /// writes `cron_runs` through the Go store behind that adapter.
 ///

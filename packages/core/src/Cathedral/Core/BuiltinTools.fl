@@ -5,7 +5,7 @@
 /// `executeToolRaw` wrapper: `tool_started`, the tool journal row through
 /// `Storage.Sessions.log_tool`, then `tool_finished`. Policy was already decided by the
 /// caller before this module runs; `shell` and the `subagent_*` tools still
-/// go through the Go `Ffi.execute_tool` dispatcher.
+/// go through the `SessionHost.SessionHost.execute_tool` dispatcher.
 module Cathedral.Core.BuiltinTools exposing (..)
 
 import Bytes
@@ -19,7 +19,7 @@ import Http.Method as Method
 import Path
 import RegExp
 import Cathedral.Contract as Contract
-import Cathedral.Core.Adapters.Turn as Turn
+import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.JsonObject as JsonObject
@@ -46,14 +46,18 @@ let is_flick_tool tool = List.contains tool flick_tools
 
 /// The workspace root for a session, with the old Go `workspaceForSession`
 /// rule: the session's own workspace when it names an existing directory,
-/// otherwise the daemon workspace.
+/// otherwise the daemon workspace (the `AcpService` seam, whose layer is
+/// provided from the caller's daemon handle).
 workspace_for_session : Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async} String
 let workspace_for_session daemon session_id =
   let hint =
     match SessionStore.get_session session_id with
     | Ok session -> String.trim session.workspace
     | Err _ -> ""
-  if hint != "" && Fs.path_is_dir hint then hint else Ffi.workspace_dir daemon
+  if hint != "" && Fs.path_is_dir hint then
+    hint
+  else
+    provide (SessionHost.live daemon) { SessionHost.SessionHost.workspace_dir () }
 
 /// The default argument of `key` in a pair list, last occurrence winning,
 /// as the old Go map built from the flat argument list behaved.
@@ -844,7 +848,7 @@ type alias ToolCall = {
 
 /// Executes one already-approved tool call. The six Flick tools run here
 /// with the log/broadcast wrapper the Go dispatcher used to own; every
-/// other tool delegates to `Ffi.execute_tool` untouched.
+/// other tool delegates to `SessionHost.SessionHost.execute_tool` untouched.
 type alias Call = {
   daemon : Ffi.Daemon
   session_id : String
@@ -857,7 +861,7 @@ type alias Call = {
 
 /// Executes one already-approved tool call. The six Flick tools run here
 /// with the log/broadcast wrapper the Go dispatcher used to own; every
-/// other tool delegates to `Ffi.execute_tool` untouched.
+/// other tool delegates to `SessionHost.SessionHost.execute_tool` untouched.
 execute :
   Call ->{Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async, Host.Environment}
   ExecResult
@@ -865,8 +869,8 @@ let execute call =
   if is_flick_tool call.tool then
     execute_flick call
   else
-    let raw = provide (Turn.live call.daemon) {
-      Turn.TurnService.execute_tool {
+    let raw = provide (SessionHost.live call.daemon) {
+      SessionHost.SessionHost.execute_tool {
         session_id = call.session_id
         call_id = call.call_id
         tool = call.tool
@@ -891,11 +895,11 @@ let run_call_tool daemon ws tool args =
 execute_flick :
   Call ->{Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async, Host.Environment}
   ExecResult
-let execute_flick call = provide (Turn.live call.daemon) {
+let execute_flick call = provide (SessionHost.live call.daemon) {
   let started = Host.Clock.current_time_millis ()
   let arguments = args_json call.args
   let _ =
-    Turn.TurnService.broadcast_tool_started {
+    SessionHost.SessionHost.broadcast_tool_started {
       session_id = call.session_id
       call_id = call.call_id
       tool = call.tool
@@ -913,7 +917,7 @@ let execute_flick call = provide (Turn.live call.daemon) {
 /// The settled end of one built-in call: the journal row, then the
 /// `tool_finished` broadcast carrying the same status and text.
 finish_flick : Call -> String -> Result String String -> Int ->{Crypto.Crypto, Db.Db} ExecResult
-let finish_flick call arguments result duration_ms = provide (Turn.live call.daemon) {
+let finish_flick call arguments result duration_ms = provide (SessionHost.live call.daemon) {
   let (ok, output, message) =
     match result with
     | Ok text -> (true, text, "")
@@ -930,7 +934,7 @@ let finish_flick call arguments result duration_ms = provide (Turn.live call.dae
       status = status
     }
   let _ =
-    Turn.TurnService.broadcast_tool_finished {
+    SessionHost.SessionHost.broadcast_tool_finished {
       session_id = call.session_id
       call_id = call.call_id
       tool = call.tool

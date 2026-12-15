@@ -1,0 +1,141 @@
+/// Consolidated session host seam: turns, queue/steer, LLM steps, btw side
+/// chats, subagents, ACP session controls and approvals.
+module Cathedral.Core.Adapters.SessionHost exposing (..)
+
+import Cathedral.Core.Context as Context
+import Cathedral.Core.Ffi as Ffi
+
+type error SessionHostError = SessionHostError String
+  deriving Eq, Show
+
+error_message : SessionHostError -> String
+let error_message failure =
+  match failure with
+  | SessionHostError text -> text
+
+typed : Result String a -> Result SessionHostError a
+let typed = Result.map_err SessionHostError
+
+service SessionHost =
+  begin_turn : String -> String ->{} Unit
+  end_turn : String -> String ->{} Unit
+  turn_cancelled : String ->{} Bool
+  turn_steered : String ->{} Bool
+  queue_steer : String -> String -> Int ->{} Bool
+  take_steer : String ->{} Option String
+  turn_steer_pending : String ->{} Bool
+  turn_active : String ->{} Bool
+  active_turn_id : String ->{} Option String
+  broadcast_queue_updated : String -> String ->{} Unit
+  spawn_detached_turn : (forall r. String -> String -> (String -> String ->{r} Unit) ->{r} Bool)
+  register_turn_drain : (forall r. (String -> String ->{r} Unit) ->{r} Unit)
+  wait_turn_slice : String -> String -> Int ->{} Bool
+  active_turn_message : String ->{} Option Ffi.MessageData
+  repair_orphan_streaming : String ->{} Unit
+  arm_turn_cancel_finalizer : Unit ->{} Unit
+  llm_step : Ffi.LlmStepRequest ->{} Ffi.LlmStepResult
+  llm_step_with_tools : Ffi.LlmStepWithToolsRequest ->{} Ffi.LlmStepResult
+  llm_step_silent : Ffi.LlmStepSilentRequest ->{} Ffi.LlmStepResult
+  publish_live_draft : Ffi.MessageData ->{} Unit
+  broadcast_message_created : Ffi.MessageData ->{} Unit
+  broadcast_usage_updated : Ffi.UsageBroadcast ->{} Unit
+  broadcast_turn_done : String -> Bool -> Ffi.MessageData ->{} Unit
+  broadcast_token : Ffi.TokenBroadcast ->{} Unit
+  broadcast_tool_error : Ffi.ToolErrorBroadcast ->{} Unit
+  broadcast_tool_started : Ffi.ToolStartedBroadcast ->{} Unit
+  broadcast_tool_finished : Ffi.ToolFinishedBroadcast ->{} Unit
+  broadcast_context_compacted : Ffi.ContextCompactedBroadcast ->{} Unit
+  start_compaction : Ffi.StartCompactionRequest ->{} Result SessionHostError Unit
+  compact_once : Ffi.CompactionRequest ->{} Result SessionHostError Unit
+  session_context_data : String ->{} Result SessionHostError Context.SessionContextData
+  execute_tool : Ffi.ExecuteToolRequest ->{} Ffi.ToolRunResult
+  begin_btw : String -> String -> String ->{} Unit
+  end_btw : String -> String ->{} Unit
+  cancel_btw : String ->{} Bool
+  btw_cancelled : String ->{} Bool
+  llm_step_btw : Ffi.LlmStepBtwRequest ->{} Ffi.LlmStepResult
+  broadcast_btw_done : Ffi.BtwDoneBroadcast ->{} Unit
+  broadcast_btw_error : String -> String -> String ->{} Unit
+  broadcast_btw_tool : Ffi.BtwToolBroadcast ->{} Unit
+  list_subagent_tasks : String -> Int ->{} Result SessionHostError (List Ffi.SubagentTaskData)
+  get_subagent_task : String ->{} Result SessionHostError Ffi.SubagentTaskData
+  launch_subagent : Ffi.SubagentTaskData ->{} Result SessionHostError Ffi.SubagentTaskData
+  cancel_subagent : String -> String ->{} Result SessionHostError String
+  cancel_subagents : String ->{} Result SessionHostError Unit
+  subagents_plugin_enabled : Unit ->{} Bool
+  schedule_subagent_delivery : String ->{} Unit
+  close_acp_session : String -> Bool ->{} Result SessionHostError Unit
+  acp_session_controls : String ->{} String
+  acp_set_mode : String -> String ->{} Result SessionHostError String
+  acp_set_config : String -> String ->{} Result SessionHostError String
+  acp_resolve_elicitation : String -> String ->{} Result SessionHostError String
+  workspace_dir : Unit ->{} String
+  workspace_name : Unit ->{} String
+  take_pending_turn_end_hooks : Unit ->{} List Ffi.PendingHookData
+  list_approvals : Unit ->{} List Ffi.ApprovalData
+  resolve_approval : String -> Bool ->{} Result SessionHostError Bool
+
+typed2 : (a -> b ->{} Result String c) -> a -> b ->{} Result SessionHostError c
+let typed2 f a b = f a b |> typed
+
+live : Ffi.Daemon -> Layer none none {SessionHost}
+let live daemon =
+  Layer.succeed SessionHost {
+    begin_turn = Ffi.begin_turn daemon
+    end_turn = Ffi.end_turn daemon
+    turn_cancelled = Ffi.turn_cancelled daemon
+    turn_steered = Ffi.turn_steered daemon
+    queue_steer = Ffi.queue_steer daemon
+    take_steer = Ffi.take_steer daemon
+    turn_steer_pending = Ffi.turn_steer_pending daemon
+    turn_active = Ffi.turn_active daemon
+    active_turn_id = Ffi.active_turn_id daemon
+    broadcast_queue_updated = Ffi.broadcast_queue_updated daemon
+    spawn_detached_turn = Ffi.spawn_detached_turn daemon
+    register_turn_drain = Ffi.register_turn_drain daemon
+    wait_turn_slice = Ffi.wait_turn_slice daemon
+    active_turn_message = Ffi.active_turn_message daemon
+    repair_orphan_streaming = Ffi.repair_orphan_streaming daemon
+    arm_turn_cancel_finalizer = fun () -> Ffi.arm_turn_cancel_finalizer daemon
+    llm_step = Ffi.llm_step daemon
+    llm_step_with_tools = Ffi.llm_step_with_tools daemon
+    llm_step_silent = Ffi.llm_step_silent daemon
+    publish_live_draft = Ffi.publish_live_draft daemon
+    broadcast_message_created = Ffi.broadcast_message_created daemon
+    broadcast_usage_updated = Ffi.broadcast_usage_updated daemon
+    broadcast_turn_done = Ffi.broadcast_turn_done daemon
+    broadcast_token = Ffi.broadcast_token daemon
+    broadcast_tool_error = Ffi.broadcast_tool_error daemon
+    broadcast_tool_started = Ffi.broadcast_tool_started daemon
+    broadcast_tool_finished = Ffi.broadcast_tool_finished daemon
+    broadcast_context_compacted = Ffi.broadcast_context_compacted daemon
+    start_compaction = fun req -> Ffi.start_compaction daemon req |> typed
+    compact_once = fun req -> Ffi.compact_once daemon req |> typed
+    session_context_data = fun session_id -> Ffi.session_context_data daemon session_id |> typed
+    execute_tool = Ffi.execute_tool daemon
+    begin_btw = Ffi.begin_btw daemon
+    end_btw = Ffi.end_btw daemon
+    cancel_btw = Ffi.cancel_btw daemon
+    btw_cancelled = Ffi.btw_cancelled daemon
+    llm_step_btw = Ffi.llm_step_btw daemon
+    broadcast_btw_done = Ffi.broadcast_btw_done daemon
+    broadcast_btw_error = Ffi.broadcast_btw_error daemon
+    broadcast_btw_tool = Ffi.broadcast_btw_tool daemon
+    list_subagent_tasks = typed2 (Ffi.list_subagent_tasks daemon)
+    get_subagent_task = typed << Ffi.get_subagent_task daemon
+    launch_subagent = typed << Ffi.launch_subagent daemon
+    cancel_subagent = typed2 (Ffi.cancel_subagent daemon)
+    cancel_subagents = typed << Ffi.cancel_subagents daemon
+    subagents_plugin_enabled = fun () -> Ffi.subagents_plugin_enabled daemon
+    schedule_subagent_delivery = Ffi.schedule_subagent_delivery daemon
+    close_acp_session = typed2 (Ffi.close_acp_session daemon)
+    acp_session_controls = Ffi.acp_session_controls daemon
+    acp_set_mode = fun session_id body -> Ffi.acp_set_mode daemon session_id body |> typed
+    acp_set_config = fun session_id body -> Ffi.acp_set_config daemon session_id body |> typed
+    acp_resolve_elicitation = fun id body -> Ffi.acp_resolve_elicitation daemon id body |> typed
+    workspace_dir = fun () -> Ffi.workspace_dir daemon
+    workspace_name = fun () -> Ffi.workspace_name daemon
+    take_pending_turn_end_hooks = fun () -> Ffi.take_pending_turn_end_hooks daemon
+    list_approvals = fun () -> Ffi.list_approvals daemon
+    resolve_approval = fun id allow -> Ffi.resolve_approval daemon id allow |> typed
+  }

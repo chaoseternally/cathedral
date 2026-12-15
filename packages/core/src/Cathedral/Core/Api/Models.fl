@@ -3,7 +3,7 @@
 module Cathedral.Core.Api.Models exposing (handle, handle_live)
 
 import Cathedral.Contract as Contract
-import Cathedral.Core.Adapters.Provider as Provider
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.JsonObject as JsonObject
@@ -15,12 +15,12 @@ type alias CatalogBody = {
   cached : Bool
 } deriving Schema
 
-handle_live : Contract.HttpRequest ->{Provider.ProviderService} Option Contract.HttpResponse
+handle_live : Contract.HttpRequest ->{WorkspaceHost.WorkspaceHost} Option Contract.HttpResponse
 let handle_live request =
   let params = Http.pairs request.query_pairs
   let refresh = Option.with_default "" (Http.param "refresh" params) == "1"
   let include_live = Option.with_default "" (Http.param "include_live" params) == "1"
-  let catalog = Provider.ProviderService.model_catalog_json refresh include_live
+  let catalog = WorkspaceHost.WorkspaceHost.model_catalog_json refresh include_live
   Http.json_response
     200
     CatalogBody.schema
@@ -34,4 +34,4 @@ let handle_live request =
 /// daemon explicitly: provide the provider service locally and delegate to the
 /// service-based `_live` handler.
 handle : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
-let handle daemon request = provide (Provider.live daemon) { handle_live request }
+let handle daemon request = provide (WorkspaceHost.live daemon) { handle_live request }

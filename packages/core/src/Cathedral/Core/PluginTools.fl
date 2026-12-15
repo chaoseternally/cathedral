@@ -21,7 +21,7 @@ import Schema
 import FileSystem
 import Path
 import Cathedral.Contract as Contract
-import Cathedral.Core.Adapters.Turn as Turn
+import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Http as Http
@@ -470,11 +470,11 @@ execute :
   Ffi.Daemon ->
   ToolRequest ->{Host.Environment, Path.Path, Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
   ExecResult
-let execute daemon request = provide (Turn.live daemon) {
+let execute daemon request = provide (SessionHost.live daemon) {
   let def = request.def
   let started = Host.Clock.current_time_millis ()
   let _ =
-    Turn.TurnService.broadcast_tool_started {
+    SessionHost.SessionHost.broadcast_tool_started {
       session_id = request.session_id
       call_id = request.call_id
       tool = def.name
@@ -493,7 +493,7 @@ let execute daemon request = provide (Turn.live daemon) {
 finish_tool :
   ToolRequest ->
   Result String ExecResult ->
-  Int ->{Turn.TurnService, Crypto.Crypto, Db.Db}
+  Int ->{SessionHost.SessionHost, Crypto.Crypto, Db.Db}
   ExecResult
 let finish_tool request result duration_ms =
   let def = request.def
@@ -518,7 +518,7 @@ let finish_tool request result duration_ms =
       status = status
     }
   let _ =
-    Turn.TurnService.broadcast_tool_finished {
+    SessionHost.SessionHost.broadcast_tool_finished {
       session_id = request.session_id
       call_id = request.call_id
       tool = def.name

@@ -19,7 +19,7 @@ import Path
 import FileSystem
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
-import Cathedral.Core.Adapters.Turn as Turn
+import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.Api.Context as ContextApi
 import Cathedral.Core.Attachments as Attachments
@@ -119,14 +119,14 @@ let compact_status message = if Http.ffi_status message == 404 then 404 else 409
 /// classify, with the turn seam provided on the spot.
 context_data : Ffi.Daemon -> String ->{} Result String Context.SessionContextData
 let context_data daemon session_id =
-  provide (Turn.live daemon) { Turn.TurnService.session_context_data session_id }
-  |> Result.map_err Turn.message
+  provide (SessionHost.live daemon) { SessionHost.SessionHost.session_context_data session_id }
+  |> Result.map_err SessionHost.error_message
 
 /// Starts a compaction on its own goroutine; progress arrives as WS events.
 compact_start : Ffi.Daemon -> Ffi.StartCompactionRequest ->{} Result String Unit
 let compact_start daemon request =
-  provide (Turn.live daemon) { Turn.TurnService.start_compaction request }
-  |> Result.map_err Turn.message
+  provide (SessionHost.live daemon) { SessionHost.SessionHost.start_compaction request }
+  |> Result.map_err SessionHost.error_message
 
 type alias CompactRequest = { provider : Option String; model : Option String }
   deriving Schema

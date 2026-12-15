@@ -14,7 +14,7 @@ module Cathedral.Core.Api.Terminals exposing (
 
 import FileSystem
 import Schema
-import Cathedral.Core.Adapters.Terminal as Terminal
+import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -42,7 +42,7 @@ let allowed request = Ffi.terminal_request_allowed request.host request.origin r
 /// `GET` lists and `POST` starts the shells of one project.
 handle_project_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Db.Db, FileSystem.FileSystem, Terminal.TerminalService, Async}
+  String ->{AppLayer.DaemonHost, Db.Db, FileSystem.FileSystem, RuntimeHost.RuntimeHost, Async}
   Option Contract.HttpResponse
 let handle_project_live request project_id =
   if allowed request |> not then
@@ -53,21 +53,21 @@ let handle_project_live request project_id =
       Http.json_response
         200
         Contract.TerminalList.schema
-        ({ terminals = Terminal.TerminalService.list project_id })
+        ({ terminals = RuntimeHost.RuntimeHost.terminal_list project_id })
     | "POST" ->
       let daemon = AppLayer.DaemonHost.daemon ()
       match ProjectStore.workspace_root daemon project_id with
       | Err message -> Http.ffi_error message
       | Ok root ->
-        match Terminal.TerminalService.start project_id root with
-        | Err failure -> Http.ffi_error (Terminal.message failure)
+        match RuntimeHost.RuntimeHost.terminal_start project_id root with
+        | Err failure -> Http.ffi_error (RuntimeHost.error_message failure)
         | Ok info -> Http.json_response 200 Contract.TerminalInfo.schema info
     | _ -> Http.method_not_allowed
 
 /// `PATCH` renames one shell (body `{"title": "..."}`, `name` accepted as an
 /// alias), `HEAD` reports liveness and `DELETE` stops one shell.
 handle_item_live :
-  Contract.HttpRequest -> String ->{Terminal.TerminalService} Option Contract.HttpResponse
+  Contract.HttpRequest -> String ->{RuntimeHost.RuntimeHost} Option Contract.HttpResponse
 let handle_item_live request terminal_id =
   if allowed request |> not then
     Http.error_response 403 "forbidden terminal origin"
@@ -75,17 +75,17 @@ let handle_item_live request terminal_id =
     match request.method with
     | "PATCH" -> rename request terminal_id
     | "HEAD" ->
-      if Terminal.TerminalService.exists terminal_id then
+      if RuntimeHost.RuntimeHost.terminal_exists terminal_id then
         Http.response 200 "application/json; charset=utf-8" "" ""
       else
         Http.error_response 404 "terminal not found"
     | "DELETE" ->
-      match Terminal.TerminalService.close terminal_id with
-      | Err failure -> Http.ffi_error (Terminal.message failure)
+      match RuntimeHost.RuntimeHost.terminal_close terminal_id with
+      | Err failure -> Http.ffi_error (RuntimeHost.error_message failure)
       | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = terminal_id })
     | _ -> Http.method_not_allowed
 
-rename : Contract.HttpRequest -> String ->{Terminal.TerminalService} Option Contract.HttpResponse
+rename : Contract.HttpRequest -> String ->{RuntimeHost.RuntimeHost} Option Contract.HttpResponse
 let rename request terminal_id =
   match Http.decode_codec rename_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
@@ -95,13 +95,13 @@ let rename request terminal_id =
     if title == "" then
       Http.error_response 400 "title is required"
     else
-      match Terminal.TerminalService.rename terminal_id title with
-      | Err failure -> Http.error_response 404 (Terminal.message failure)
+      match RuntimeHost.RuntimeHost.terminal_rename terminal_id title with
+      | Err failure -> Http.error_response 404 (RuntimeHost.error_message failure)
       | Ok info -> Http.json_response 200 Contract.TerminalInfo.schema info
 
 /// The layers the daemon handle builds: the host seam plus the terminal one.
-terminal_layers : Ffi.Daemon -> Layer none none {AppLayer.DaemonHost, Terminal.TerminalService}
-let terminal_layers daemon = Layer.merge (AppLayer.daemon_layer daemon) (Terminal.live daemon)
+terminal_layers : Ffi.Daemon -> Layer none none {AppLayer.DaemonHost, RuntimeHost.RuntimeHost}
+let terminal_layers daemon = Layer.merge (AppLayer.daemon_layer daemon) (RuntimeHost.live daemon)
 
 /// Compatibility wrappers for sibling-owned callers that still pass the
 /// daemon explicitly: provide both layers locally and delegate to the

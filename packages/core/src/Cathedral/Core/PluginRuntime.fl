@@ -18,7 +18,7 @@ import Host
 import FileSystem
 import Path
 import Cathedral.Core.BuiltinPlugins as BuiltinPlugins
-import Cathedral.Core.Adapters.PluginHost as PluginHostAdapter exposing (PluginHost)
+import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Paths as Paths
@@ -71,7 +71,7 @@ type alias Dispatch = {
 /// The in-process handler receives the daemon and the project id and runs
 /// with the ambient turn-path effects, exactly like core code.
 dispatch :
-  Dispatch ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, PluginHost}
+  Dispatch ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost}
   Result String String
 let dispatch request =
   match request.record.core with
@@ -91,7 +91,7 @@ let dispatch request =
         }
       | Plugins.StdioJsonRpc config ->
         let _ =
-          PluginHost.plugin_rpc_configure {
+          RuntimeHost.RuntimeHost.plugin_rpc_configure {
             project_id = request.project_id
             plugin_id = request.record.info.id
             root = request.record.root
@@ -107,12 +107,13 @@ let dispatch request =
           params = request.params
         }
         if request.use_cache then
-          PluginHost.plugin_rpc_call_cached data |> Result.map_err PluginHostAdapter.error_message
+          RuntimeHost.RuntimeHost.plugin_rpc_call_cached data
+          |> Result.map_err RuntimeHost.error_message
         else
-          PluginHost.plugin_rpc_call data |> Result.map_err PluginHostAdapter.error_message
+          RuntimeHost.RuntimeHost.plugin_rpc_call data |> Result.map_err RuntimeHost.error_message
       | Plugins.WasmTransport config ->
         let _ =
-          PluginHost.plugin_wasm_configure {
+          RuntimeHost.RuntimeHost.plugin_wasm_configure {
             project_id = request.project_id
             plugin_id = request.record.info.id
             root = request.record.root
@@ -122,32 +123,34 @@ let dispatch request =
             capabilities = request.record.info.capabilities
             requires = request.record.info.requires
           }
-        PluginHost.plugin_wasm_call {
+        RuntimeHost.RuntimeHost.plugin_wasm_call {
           project_id = request.project_id
           plugin_id = request.record.info.id
           method = request.method
           params = request.params
         }
-        |> Result.map_err PluginHostAdapter.error_message
+        |> Result.map_err RuntimeHost.error_message
 
 /// Stops one plugin's external runtime on its transport; built-ins run
 /// in-process and have nothing to stop.
-stop_plugin_live : Plugins.PluginRecord ->{PluginHost} Unit
+stop_plugin_live : Plugins.PluginRecord ->{RuntimeHost.RuntimeHost} Unit
 let stop_plugin_live record =
   match Plugins.record_transport record with
   | Some (Plugins.BuiltinTransport _) -> ()
-  | Some (Plugins.WasmTransport _) -> PluginHost.plugin_wasm_stop record.info.id
-  | Some (Plugins.StdioJsonRpc _) -> PluginHost.stop_plugin_process record.info.id
-  | None -> PluginHost.stop_plugin_process record.info.id
+  | Some (Plugins.WasmTransport _) -> RuntimeHost.RuntimeHost.plugin_wasm_stop record.info.id
+  | Some (Plugins.StdioJsonRpc _) -> RuntimeHost.RuntimeHost.stop_plugin_process record.info.id
+  | None -> RuntimeHost.RuntimeHost.stop_plugin_process record.info.id
 
 /// Compatibility wrapper for callers that still pass the daemon explicitly:
-/// provide `PluginHost` locally from it.
+/// provide `RuntimeHost.RuntimeHost` locally from it.
 stop_plugin : Ffi.Daemon -> Plugins.PluginRecord ->{} Unit
-let stop_plugin daemon record = provide (PluginHostAdapter.live daemon) { stop_plugin_live record }
+let stop_plugin daemon record = provide (RuntimeHost.live daemon) { stop_plugin_live record }
 
 /// Stops every WASM plugin generation owned by the daemon (shutdown).
 stop_all : Ffi.Daemon ->{} Unit
-let stop_all daemon = provide (PluginHostAdapter.live daemon) { PluginHost.plugin_wasm_stop_all () }
+let stop_all daemon = provide (RuntimeHost.live daemon) {
+  RuntimeHost.RuntimeHost.plugin_wasm_stop_all ()
+}
 
 type alias CallParams = {
   project_id : String
@@ -157,12 +160,12 @@ type alias CallParams = {
 }
 
 /// Compatibility wrapper for callers that still pass the daemon explicitly:
-/// provide the `PluginHost` seam locally from it.
+/// provide the `RuntimeHost.RuntimeHost` seam locally from it.
 call :
   Ffi.Daemon ->
   CallParams ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
-let call daemon data = provide (PluginHostAdapter.live daemon) {
+let call daemon data = provide (RuntimeHost.live daemon) {
   dispatch {
     daemon = daemon
     project_id = data.project_id
@@ -177,7 +180,7 @@ call_cached :
   Ffi.Daemon ->
   CallParams ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
-let call_cached daemon data = provide (PluginHostAdapter.live daemon) {
+let call_cached daemon data = provide (RuntimeHost.live daemon) {
   dispatch {
     daemon = daemon
     project_id = data.project_id

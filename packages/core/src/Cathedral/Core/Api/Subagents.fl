@@ -15,7 +15,7 @@ module Cathedral.Core.Api.Subagents exposing (
 import Crypto
 import Host
 import Schema
-import Cathedral.Core.Adapters.Subagent as Subagent
+import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -47,21 +47,21 @@ let spawn_request_json =
     })
 
 handle_collection_live :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Crypto.Crypto, Db.Db, Host.Clock, Roles.RoleStore, Subagent.SubagentService}
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Crypto.Crypto, Db.Db, Host.Clock, Roles.RoleStore, SessionHost.SessionHost}
   Option Contract.HttpResponse
 let handle_collection_live request =
   match request.method with
   | "GET" ->
     let session_id =
       Option.with_default "" (Http.param "session_id" (Http.pairs request.query_pairs))
-    match Subagent.SubagentService.list_subagent_tasks session_id 200 with
-    | Err failure -> Http.error_response 500 (Subagent.message failure)
+    match SessionHost.SessionHost.list_subagent_tasks session_id 200 with
+    | Err failure -> Http.error_response 500 (SessionHost.error_message failure)
     | Ok tasks -> Http.json_response 200 TasksBody.schema ({ tasks = tasks })
   | "POST" -> spawn request
   | _ -> Http.method_not_allowed
 
 spawn :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Crypto.Crypto, Db.Db, Host.Clock, Roles.RoleStore, Subagent.SubagentService}
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Crypto.Crypto, Db.Db, Host.Clock, Roles.RoleStore, SessionHost.SessionHost}
   Option Contract.HttpResponse
 let spawn request =
   match Http.decode_codec spawn_request_json request.body with
@@ -85,7 +85,7 @@ let spawn request =
 start :
   String ->
   String ->
-  Subagents.RoleData ->{AppLayer.DaemonHost, Crypto.Crypto, Db.Db, Host.Clock, Subagent.SubagentService}
+  Subagents.RoleData ->{AppLayer.DaemonHost, Crypto.Crypto, Db.Db, Host.Clock, SessionHost.SessionHost}
   Option Contract.HttpResponse
 let start session_id prompt role =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -135,39 +135,39 @@ let start session_id prompt role =
           started_at = ""
           finished_at = ""
         })
-      match Subagent.SubagentService.launch_subagent record with
-      | Err failure -> Http.error_response 400 (Subagent.message failure)
+      match SessionHost.SessionHost.launch_subagent record with
+      | Err failure -> Http.error_response 400 (SessionHost.error_message failure)
       | Ok created -> Http.json_response 201 Ffi.SubagentTaskData.schema created
 
 handle_task_live :
-  Contract.HttpRequest -> String ->{Subagent.SubagentService} Option Contract.HttpResponse
+  Contract.HttpRequest -> String ->{SessionHost.SessionHost} Option Contract.HttpResponse
 let handle_task_live request id =
   match request.method with
   | "GET" ->
-    match Subagent.SubagentService.get_subagent_task id with
+    match SessionHost.SessionHost.get_subagent_task id with
     | Err _ -> Http.error_response 404 "task not found"
     | Ok record -> Http.json_response 200 Ffi.SubagentTaskData.schema record
   | _ -> Http.method_not_allowed
 
 handle_cancel_live :
-  Contract.HttpRequest -> String ->{Subagent.SubagentService} Option Contract.HttpResponse
+  Contract.HttpRequest -> String ->{SessionHost.SessionHost} Option Contract.HttpResponse
 let handle_cancel_live request id =
   match request.method with
   | "POST" -> cancel id
   | _ -> Http.method_not_allowed
 
-cancel : String ->{Subagent.SubagentService} Option Contract.HttpResponse
+cancel : String ->{SessionHost.SessionHost} Option Contract.HttpResponse
 let cancel id =
-  match Subagent.SubagentService.get_subagent_task id with
+  match SessionHost.SessionHost.get_subagent_task id with
   | Err _ -> Http.error_response 404 "task not found"
   | Ok record ->
-    match Subagent.SubagentService.cancel_subagent record.session_id id with
-    | Err failure -> Http.error_response 400 (Subagent.message failure)
+    match SessionHost.SessionHost.cancel_subagent record.session_id id with
+    | Err failure -> Http.error_response 400 (SessionHost.error_message failure)
     | Ok status -> Http.json_response 200 CancelBody.schema ({ cancelled = id; status = status })
 
 /// The layers the daemon handle builds: the host seam plus the subagent one.
-subagent_layers : Ffi.Daemon -> Layer none none {AppLayer.DaemonHost, Subagent.SubagentService}
-let subagent_layers daemon = Layer.merge (AppLayer.daemon_layer daemon) (Subagent.live daemon)
+subagent_layers : Ffi.Daemon -> Layer none none {AppLayer.DaemonHost, SessionHost.SessionHost}
+let subagent_layers daemon = Layer.merge (AppLayer.daemon_layer daemon) (SessionHost.live daemon)
 
 /// Compatibility wrappers for sibling-owned callers that still pass the
 /// daemon explicitly: provide both layers locally and delegate to the

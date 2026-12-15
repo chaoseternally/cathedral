@@ -28,7 +28,7 @@ import Http.Client as HttpClient
 import Schema
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
-import Cathedral.Core.Adapters.Turn as Turn
+import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -290,8 +290,8 @@ let run_repair session body =
   match resolve_model session with
   | Err message -> Http.error_response 400 message
   | Ok model ->
-    let step = provide (Turn.live daemon) {
-      Turn.TurnService.llm_step_silent {
+    let step = provide (SessionHost.live daemon) {
+      SessionHost.SessionHost.llm_step_silent {
         session_id = session.id
         provider = model.provider
         model = model.model

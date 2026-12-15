@@ -16,9 +16,9 @@ import Schema
 import Path
 import FileSystem
 import Http.Client as HttpClient
-import Cathedral.Core.Adapters.Acp as Acp exposing (AcpService)
-import Cathedral.Core.Adapters.GitOps as GitOpsAdapter exposing (GitOps)
-import Cathedral.Core.Adapters.Subagent as SubagentAdapter exposing (SubagentService)
+import Cathedral.Core.Adapters.SessionHost as SessionHost
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
+
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.SessionTurn as TurnApi
@@ -98,15 +98,15 @@ let with_model session provider model = { ...session; provider = provider; model
 
 /// The real project root a new worktree is created from: the requested
 /// workspace when it is a path, otherwise the daemon workspace.
-source_root_for : String ->{AcpService, Path.Path} String
+source_root_for : String ->{SessionHost.SessionHost, Path.Path} String
 let source_root_for workspace =
   let root = String.trim workspace
-  if root == "" || root == AcpService.workspace_name () then
-    AcpService.workspace_dir ()
+  if root == "" || root == SessionHost.SessionHost.workspace_name () then
+    SessionHost.SessionHost.workspace_dir ()
   else if String.starts_with "/" root then
     Paths.clean root
   else
-    AcpService.workspace_dir ()
+    SessionHost.SessionHost.workspace_dir ()
 
 /// The `<data>/worktrees/<key>/<session>` segment key: the registered
 /// project id when the root is known, else its folder name.
@@ -124,7 +124,8 @@ type alias BlankSessionData = {
 }
 
 blank_session :
-  BlankSessionData ->{AcpService, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox} Ffi.SessionData
+  BlankSessionData ->{SessionHost.SessionHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox}
+  Ffi.SessionData
 let blank_session data =
   let workspace = data.workspace
   let title = data.title
@@ -132,7 +133,7 @@ let blank_session data =
   let model = data.model
   ({
     id = Ffi.new_id "ses"
-    workspace = if workspace == "" then AcpService.workspace_name () else workspace
+    workspace = if workspace == "" then SessionHost.SessionHost.workspace_name () else workspace
     title = if title == "" then "Новая сессия" else title
     provider = provider
     model = model
@@ -152,7 +153,11 @@ let insert_plain session =
   | Ok _ -> Http.json_response 201 Ffi.SessionData.schema session
 
 insert_worktree :
-  String -> String -> String -> Ffi.SessionData ->{Db.Db, GitOps} Option Contract.HttpResponse
+  String ->
+  String ->
+  String ->
+  Ffi.SessionData ->{Db.Db, WorkspaceHost.WorkspaceHost}
+  Option Contract.HttpResponse
 let insert_worktree source dest branch session =
   let isolated = {
     ...session
@@ -164,14 +169,14 @@ let insert_worktree source dest branch session =
   }
   match SessionStore.create_session isolated with
   | Err message ->
-    let _ = GitOps.worktree_remove source dest branch
+    let _ = WorkspaceHost.WorkspaceHost.worktree_remove source dest branch
     Http.error_response 500 message
   | Ok _ -> Http.json_response 201 Ffi.SessionData.schema isolated
 
 create_worktree_from :
   String ->
   String ->
-  Ffi.SessionData ->{Db.Db, GitOps, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Ffi.SessionData ->{Db.Db, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let create_worktree_from source base session =
   let home = Paths.app_home ()
@@ -181,36 +186,36 @@ let create_worktree_from source base session =
     let dest = Worktree.worktree_path_for home (project_key_for source) session.id
     let branch = Worktree.branch_name_for_session session.id
     let named = { ...session; base_branch = base }
-    match GitOps.worktree_create source dest branch base with
-    | Err failure -> Http.error_response 400 (GitOpsAdapter.error_message failure)
+    match WorkspaceHost.WorkspaceHost.worktree_create source dest branch base with
+    | Err failure -> Http.error_response 400 (WorkspaceHost.error_message failure)
     | Ok _ -> insert_worktree source dest branch named
 
 create_worktree_session :
   CreateRequest ->
-  Ffi.SessionData ->{AcpService, Db.Db, GitOps, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Ffi.SessionData ->{SessionHost.SessionHost, Db.Db, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let create_worktree_session body session =
   let workspace = String.trim (Option.with_default "" body.workspace)
   let source = source_root_for workspace
-  match GitOps.worktree_branches source with
-  | Err failure -> Http.error_response 400 (GitOpsAdapter.error_message failure)
+  match WorkspaceHost.WorkspaceHost.worktree_branches source with
+  | Err failure -> Http.error_response 400 (WorkspaceHost.error_message failure)
   | Ok branches -> create_with_base source branches body session
 
 create_with_base :
   String ->
   List String ->
   CreateRequest ->
-  Ffi.SessionData ->{Db.Db, GitOps, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Ffi.SessionData ->{Db.Db, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let create_with_base source branches body session =
   let requested = String.trim (Option.with_default "" body.base_branch)
-  let current = GitOps.worktree_current_branch source
+  let current = WorkspaceHost.WorkspaceHost.worktree_current_branch source
   match Worktree.resolve_base_branch requested branches current with
   | Err message -> Http.error_response 400 message
   | Ok base -> create_worktree_from source base session
 
 create_from_body :
-  CreateRequest ->{AcpService, AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, GitOps, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  CreateRequest ->{SessionHost.SessionHost, AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let create_from_body body =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -249,7 +254,7 @@ let create_from_body body =
   response
 
 create_session :
-  Contract.HttpRequest ->{AcpService, AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, GitOps, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{SessionHost.SessionHost, AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let create_session request =
   match Http.decode_codec create_request_json request.body with
@@ -270,17 +275,17 @@ let session_in_workspace root name session =
 /// `GET /api/sessions` lists the chats of the requested workspace only:
 /// `?project=<id>` selects a project, otherwise the daemon workspace is used.
 sessions_for :
-  Contract.HttpRequest ->{AcpService, AppLayer.DaemonHost, Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{SessionHost.SessionHost, AppLayer.DaemonHost, Db.Db, Path.Path, FileSystem.FileSystem, Async}
   Result String (List Ffi.SessionData)
 let sessions_for request =
   let daemon = AppLayer.DaemonHost.daemon ()
   let project = String.trim (Http.query_param "project" request)
   let root =
     if project == "" then
-      Ok (AcpService.workspace_dir ())
+      Ok (SessionHost.SessionHost.workspace_dir ())
     else
       ProjectStore.workspace_root daemon project
-  let key = if project == "" then AcpService.workspace_name () else project
+  let key = if project == "" then SessionHost.SessionHost.workspace_name () else project
   root
   |> Http.bind_eff (fun dir ->
     SessionStore.list_sessions ()
@@ -291,7 +296,7 @@ let sessions_for request =
   )
 
 handle_collection_live :
-  Contract.HttpRequest ->{AcpService, AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, GitOps, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{SessionHost.SessionHost, AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_collection_live request =
   match request.method with
@@ -427,17 +432,20 @@ let patch_session request session_id =
     | Ok session -> apply_patches session_id patch session
 
 remove_session :
-  String ->{AcpService, AppLayer.DaemonHost, Db.Db, GitOps, SubagentService, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
+  String ->{SessionHost.SessionHost, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
   Option Contract.HttpResponse
 let remove_session session_id =
   let daemon = AppLayer.DaemonHost.daemon ()
   // Hidden checkpoint refs die with the session (best effort): resolve the
   // workspace while the session row still carries its hint.
-  let _ = GitOps.checkpoint_delete_refs (HookRuntime.session_workspace daemon session_id) session_id
-  let _ = SubagentService.cancel_subagents session_id
+  let _ =
+    WorkspaceHost.WorkspaceHost.checkpoint_delete_refs
+      (HookRuntime.session_workspace daemon session_id)
+      session_id
+  let _ = SessionHost.SessionHost.cancel_subagents session_id
   let _ = Ffi.cancel_turn daemon session_id true false
   let _ = SessionStore.delete_subagent_tasks session_id
-  let _ = AcpService.close_acp_session session_id true
+  let _ = SessionHost.SessionHost.close_acp_session session_id true
   // Deleting an isolated chat removes its worktree and cathedral/* branch
   // (best-effort: a missing worktree must not block the row deletion).
   let _ =
@@ -445,7 +453,7 @@ let remove_session session_id =
     | Ok session ->
       if session.worktree_path != "" then
         let _ =
-          GitOps.worktree_remove
+          WorkspaceHost.WorkspaceHost.worktree_remove
             session.source_workspace
             session.worktree_path
             session.worktree_branch
@@ -465,7 +473,7 @@ let remove_session session_id =
 
 handle_by_id_live :
   Contract.HttpRequest ->
-  String ->{AcpService, AppLayer.DaemonHost, Db.Db, GitOps, SubagentService, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
+  String ->{SessionHost.SessionHost, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
   Option Contract.HttpResponse
 let handle_by_id_live request session_id =
   match request.method with
@@ -517,11 +525,15 @@ let handle_messages_live request session_id =
 /// still receive explicitly: `DaemonHost` plus the ACP, git and subagent
 /// seams the services-based handlers now take from the row.
 daemon_services_layer :
-  Ffi.Daemon -> Layer none none {AppLayer.DaemonHost, AcpService, GitOps, SubagentService}
+  Ffi.Daemon ->
+  Layer
+    none
+    none
+    {AppLayer.DaemonHost, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost}
 let daemon_services_layer daemon =
   Layer.merge
-    (Layer.merge (AppLayer.daemon_layer daemon) (Acp.live daemon))
-    (Layer.merge (GitOpsAdapter.live daemon) (SubagentAdapter.live daemon))
+    (AppLayer.daemon_layer daemon)
+    (Layer.merge (WorkspaceHost.live daemon) (SessionHost.live daemon))
 
 /// Compatibility wrappers for sibling-owned callers that still pass the
 /// daemon explicitly: provide the daemon services locally and delegate to the

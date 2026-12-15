@@ -9,7 +9,7 @@ module Cathedral.Core.Api.Approvals exposing (
 )
 
 import Schema
-import Cathedral.Core.Adapters.Acp as Acp exposing (AcpService)
+import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -30,11 +30,15 @@ let resolve_request_json =
       allow = optional_field "allow" Codec.bool
     })
 
-handle_list_live : Contract.HttpRequest ->{AcpService} Option Contract.HttpResponse
+handle_list_live : Contract.HttpRequest ->{SessionHost.SessionHost} Option Contract.HttpResponse
 let handle_list_live _ =
-  Http.json_response 200 ApprovalsBody.schema ({ approvals = AcpService.list_approvals () })
+  Http.json_response
+    200
+    ApprovalsBody.schema
+    ({ approvals = SessionHost.SessionHost.list_approvals () })
 
-handle_resolve_live : Contract.HttpRequest -> String ->{AcpService} Option Contract.HttpResponse
+handle_resolve_live :
+  Contract.HttpRequest -> String ->{SessionHost.SessionHost} Option Contract.HttpResponse
 let handle_resolve_live request id =
   match request.method with
   | "POST" ->
@@ -42,16 +46,18 @@ let handle_resolve_live request id =
     | None -> Http.error_response 400 "invalid json"
     | Some body ->
       let allow = Option.with_default false body.allow
-      match AcpService.resolve_approval id allow with
-      | Err failure -> Http.ffi_error (Acp.message failure)
+      match SessionHost.SessionHost.resolve_approval id allow with
+      | Err failure -> Http.ffi_error (SessionHost.error_message failure)
       | Ok resolved -> Http.json_response 200 ResolvedBody.schema ({ id = id; allow = resolved })
   | _ -> Http.method_not_allowed
 
 /// Compatibility wrappers for sibling-owned callers that still pass the
-/// daemon explicitly: provide `AcpService` locally and delegate to the
+/// daemon explicitly: provide `SessionHost.SessionHost` locally and delegate to the
 /// service-based `_live` handler.
 handle_resolve : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
-let handle_resolve daemon request id = provide (Acp.live daemon) { handle_resolve_live request id }
+let handle_resolve daemon request id = provide (SessionHost.live daemon) {
+  handle_resolve_live request id
+}
 
 handle_list : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
-let handle_list daemon _ignored = provide (Acp.live daemon) { handle_list_live _ignored }
+let handle_list daemon _ignored = provide (SessionHost.live daemon) { handle_list_live _ignored }

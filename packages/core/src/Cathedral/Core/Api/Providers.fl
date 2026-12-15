@@ -18,7 +18,7 @@ import Crypto
 import Host
 import Schema
 import Cathedral.Contract as Contract
-import Cathedral.Core.Adapters.Provider as Provider
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.Config as Config
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -60,16 +60,16 @@ type alias AcpProviderRowData = {
   stock : Bool
 }
 
-acp_provider_row : AcpProviderRowData ->{Provider.ProviderService} ProviderData
+acp_provider_row : AcpProviderRowData ->{WorkspaceHost.WorkspaceHost} ProviderData
 let acp_provider_row data =
   let id = data.id
   let name = data.name
   let subtitle = data.subtitle
   let stock = data.stock
-  let ov = Provider.ProviderService.acp_launch_override id
-  let auth = Provider.ProviderService.acp_auth_check id false
+  let ov = WorkspaceHost.WorkspaceHost.acp_launch_override id
+  let auth = WorkspaceHost.WorkspaceHost.acp_auth_check id false
   let configured =
-    stock || (ov.command != "" && Provider.ProviderService.command_available ov.command)
+    stock || (ov.command != "" && WorkspaceHost.WorkspaceHost.command_available ov.command)
   ({
     id = id
     name = name
@@ -85,16 +85,16 @@ let acp_provider_row data =
     launch_env_text = ov.env_text
   })
 
-acp_provider_rows : Unit ->{Provider.ProviderService} List ProviderData
+acp_provider_rows : Unit ->{WorkspaceHost.WorkspaceHost} List ProviderData
 let acp_provider_rows () =
-  let agy = Provider.ProviderService.command_available "agy"
+  let agy = WorkspaceHost.WorkspaceHost.command_available "agy"
   let codex =
-    Provider.ProviderService.command_available "codex-acp"
-      || (Provider.ProviderService.command_available "codex"
-        && Provider.ProviderService.command_available "npx")
+    WorkspaceHost.WorkspaceHost.command_available "codex-acp"
+      || (WorkspaceHost.WorkspaceHost.command_available "codex"
+        && WorkspaceHost.WorkspaceHost.command_available "npx")
   let opencode =
-    Provider.ProviderService.command_available "opencode2"
-      || Provider.ProviderService.command_available "opencode"
+    WorkspaceHost.WorkspaceHost.command_available "opencode2"
+      || WorkspaceHost.WorkspaceHost.command_available "opencode"
   [
     acp_provider_row {
       id = "agy-acp"
@@ -117,7 +117,7 @@ let acp_provider_rows () =
   ]
 
 provider_rows :
-  Unit ->{Provider.ProviderService, Db.Db, Db.SecretBox, Host.Environment} List ProviderData
+  Unit ->{WorkspaceHost.WorkspaceHost, Db.Db, Db.SecretBox, Host.Environment} List ProviderData
 let provider_rows () =
   let (oc_source, oc_hint) =
     Providers.secret_source
@@ -194,10 +194,10 @@ let fake_provider =
   })
 
 handle_live :
-  Contract.HttpRequest ->{Provider.ProviderService, Db.Db, Db.SecretBox, Host.Environment}
+  Contract.HttpRequest ->{WorkspaceHost.WorkspaceHost, Db.Db, Db.SecretBox, Host.Environment}
   Option Contract.HttpResponse
 let handle_live _ =
-  let fake = Provider.ProviderService.is_fake ()
+  let fake = WorkspaceHost.WorkspaceHost.is_fake ()
   let rows = provider_rows ()
   let all = if fake then List.append rows [fake_provider] else rows
   Http.json_response
@@ -253,7 +253,7 @@ let acp_provider_ok = List.contains _ ["agy-acp", "codex-acp", "opencode-acp"]
 /// GET /api/providers/acp-auth?provider=…&refresh=1 — the cached auth
 /// conclusion, probing the provider only on refresh.
 handle_acp_auth_live :
-  Contract.HttpRequest ->{Provider.ProviderService} Option Contract.HttpResponse
+  Contract.HttpRequest ->{WorkspaceHost.WorkspaceHost} Option Contract.HttpResponse
 let handle_acp_auth_live request =
   match request.method with
   | "GET" ->
@@ -261,7 +261,7 @@ let handle_acp_auth_live request =
     let provider = String.trim (Option.with_default "" (Http.param "provider" params))
     if acp_provider_ok provider then
       let refresh = Option.with_default "" (Http.param "refresh" params) == "1"
-      let info = Provider.ProviderService.acp_auth_check provider refresh
+      let info = WorkspaceHost.WorkspaceHost.acp_auth_check provider refresh
       Http.json_response
         200
         AcpAuthBody.schema
@@ -278,7 +278,7 @@ let handle_acp_auth_live request =
 /// POST /api/providers/acp-launch — persist one provider's launch override
 /// and answer with the saved texts.
 handle_acp_launch_live :
-  Contract.HttpRequest ->{Provider.ProviderService} Option Contract.HttpResponse
+  Contract.HttpRequest ->{WorkspaceHost.WorkspaceHost} Option Contract.HttpResponse
 let handle_acp_launch_live request =
   match request.method with
   | "POST" ->
@@ -288,7 +288,7 @@ let handle_acp_launch_live request =
       let provider = String.trim body.provider
       if acp_provider_ok provider then
         match
-          Provider.ProviderService.acp_set_launch_override {
+          WorkspaceHost.WorkspaceHost.acp_set_launch_override {
             provider = provider
             command = body.command
             args_text = body.args_text
@@ -296,34 +296,34 @@ let handle_acp_launch_live request =
           }
         with
         | Ok _ ->
-          let _ = Provider.ProviderService.invalidate_model_cache ()
+          let _ = WorkspaceHost.WorkspaceHost.invalidate_model_cache ()
           Http.json_response
             200
             Ffi.AcpLaunchData.schema
-            (Provider.ProviderService.acp_launch_override provider)
-        | Err failure -> Http.error_response 400 (Provider.error_message failure)
+            (WorkspaceHost.WorkspaceHost.acp_launch_override provider)
+        | Err failure -> Http.error_response 400 (WorkspaceHost.error_message failure)
       else
         Http.error_response 400 "unknown ACP provider"
   | _ -> Http.method_not_allowed
 
 handle_secret_live :
-  Contract.HttpRequest -> String ->{Provider.ProviderService, Db.Db} Option Contract.HttpResponse
+  Contract.HttpRequest -> String ->{WorkspaceHost.WorkspaceHost, Db.Db} Option Contract.HttpResponse
 let handle_secret_live request id =
   match request.method with
   | "DELETE" -> clear_secret id
   | _ -> Http.method_not_allowed
 
-clear_secret : String ->{Provider.ProviderService, Db.Db} Option Contract.HttpResponse
+clear_secret : String ->{WorkspaceHost.WorkspaceHost, Db.Db} Option Contract.HttpResponse
 let clear_secret id =
   match id with
   | "opencode-go" ->
     let _ = SettingsStore.delete "opencode_go_api_key"
-    let _ = Provider.ProviderService.invalidate_model_cache ()
+    let _ = WorkspaceHost.WorkspaceHost.invalidate_model_cache ()
     Http.json_response 200 ClearedBody.schema ({ cleared = id })
   | "openai-codex" ->
     let _ = SettingsStore.delete "codex_access_token"
     let _ = SettingsStore.delete "codex_refresh_token"
-    let _ = Provider.ProviderService.invalidate_model_cache ()
+    let _ = WorkspaceHost.WorkspaceHost.invalidate_model_cache ()
     Http.json_response 200 ClearedBody.schema ({ cleared = id })
   | _ -> Http.error_response 400 "unknown provider"
 
@@ -331,17 +331,19 @@ let clear_secret id =
 /// daemon explicitly: provide the provider service locally and delegate to the
 /// service-based `_live` handler.
 handle_secret : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
-let handle_secret daemon request id = provide (Provider.live daemon) {
+let handle_secret daemon request id = provide (WorkspaceHost.live daemon) {
   handle_secret_live request id
 }
 
 handle_acp_launch : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
-let handle_acp_launch daemon request = provide (Provider.live daemon) {
+let handle_acp_launch daemon request = provide (WorkspaceHost.live daemon) {
   handle_acp_launch_live request
 }
 
 handle_acp_auth : Ffi.Daemon -> Contract.HttpRequest ->{} Option Contract.HttpResponse
-let handle_acp_auth daemon request = provide (Provider.live daemon) { handle_acp_auth_live request }
+let handle_acp_auth daemon request = provide (WorkspaceHost.live daemon) {
+  handle_acp_auth_live request
+}
 
 handle_codex_oauth_start :
   Ffi.Daemon ->
@@ -353,4 +355,4 @@ handle :
   Ffi.Daemon ->
   Contract.HttpRequest ->{Db.Db, Db.SecretBox, Host.Environment}
   Option Contract.HttpResponse
-let handle daemon _ignored = provide (Provider.live daemon) { handle_live _ignored }
+let handle daemon _ignored = provide (WorkspaceHost.live daemon) { handle_live _ignored }

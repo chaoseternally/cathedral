@@ -24,7 +24,7 @@ import Schema
 import Path
 import FileSystem
 import Http.Client as HttpClient
-import Cathedral.Core.Adapters.Btw as Btw
+import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.AgentContext as AgentContext
@@ -170,14 +170,14 @@ type alias EmitToolData = {
   output : String
 }
 
-emit_tool : BtwEnv -> EmitToolData ->{Btw.BtwService} Ffi.ToolCallData
+emit_tool : BtwEnv -> EmitToolData ->{SessionHost.SessionHost} Ffi.ToolCallData
 let emit_tool env data =
   let call = data.call
   let detail = data.detail
   let status = data.status
   let output = data.output
   let _ =
-    Btw.BtwService.broadcast_btw_tool {
+    SessionHost.SessionHost.broadcast_btw_tool {
       session_id = env.session_id
       btw_id = env.btw_id
       call_id = call.id
@@ -204,11 +204,11 @@ run_allowed :
   BtwEnv ->
   Ffi.LlmToolCall ->
   String ->
-  List (String, String) ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async, Btw.BtwService}
+  List (String, String) ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async, SessionHost.SessionHost}
   Ffi.ToolCallData
 let run_allowed env call detail args =
   let _ =
-    Btw.BtwService.broadcast_btw_tool {
+    SessionHost.SessionHost.broadcast_btw_tool {
       session_id = env.session_id
       btw_id = env.btw_id
       call_id = call.id
@@ -229,7 +229,7 @@ let run_allowed env call detail args =
 /// hallucinated mutating call becomes an error result, never an execution.
 execute_call :
   BtwEnv ->
-  Ffi.LlmToolCall ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async, Btw.BtwService}
+  Ffi.LlmToolCall ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async, SessionHost.SessionHost}
   Ffi.ToolCallData
 let execute_call env call =
   match Http.parse_tool_args call.arguments with
@@ -256,7 +256,7 @@ let execute_call env call =
 run_calls :
   BtwEnv ->
   List Ffi.LlmToolCall ->
-  List Ffi.ToolCallData ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async, Btw.BtwService}
+  List Ffi.ToolCallData ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async, SessionHost.SessionHost}
   List Ffi.ToolCallData
 let rec run_calls env calls acc =
   match List.head calls with
@@ -287,21 +287,21 @@ let step_message env step logs = {
   status = "done"
 }
 
-finish_btw : BtwEnv -> String -> String ->{Btw.BtwService} Unit
+finish_btw : BtwEnv -> String -> String ->{SessionHost.SessionHost} Unit
 let finish_btw env status text =
   let _ =
-    Btw.BtwService.broadcast_btw_done {
+    SessionHost.SessionHost.broadcast_btw_done {
       session_id = env.session_id
       btw_id = env.btw_id
       status = status
       text = text
     }
-  Btw.BtwService.end_btw env.session_id env.btw_id
+  SessionHost.SessionHost.end_btw env.session_id env.btw_id
 
-finish_error : BtwEnv -> String ->{Btw.BtwService} Unit
+finish_error : BtwEnv -> String ->{SessionHost.SessionHost} Unit
 let finish_error env message =
-  let _ = Btw.BtwService.broadcast_btw_error env.session_id env.btw_id message
-  Btw.BtwService.end_btw env.session_id env.btw_id
+  let _ = SessionHost.SessionHost.broadcast_btw_error env.session_id env.btw_id message
+  SessionHost.SessionHost.end_btw env.session_id env.btw_id
 
 /// The bounded provider loop: at most `max_steps` steps, tool calls executed
 /// read-only between steps. Cancellation (explicit, or superseded by a new
@@ -311,16 +311,16 @@ btw_loop :
   BtwEnv ->
   List Ffi.MessageData ->
   String ->
-  Int ->{Path.Path, Db.Db, Host.Environment, Host.Clock, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Btw.BtwService}
+  Int ->{Path.Path, Db.Db, Host.Environment, Host.Clock, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, SessionHost.SessionHost}
   Unit
 let rec btw_loop env transcript text step_index =
-  if Btw.BtwService.btw_cancelled env.btw_id then
+  if SessionHost.SessionHost.btw_cancelled env.btw_id then
     finish_btw env "cancelled" text
   else if step_index >= max_steps then
     finish_btw env "done" text
   else
     let step =
-      Btw.BtwService.llm_step_btw {
+      SessionHost.SessionHost.llm_step_btw {
         session_id = env.session_id
         btw_id = env.btw_id
         provider = env.provider
@@ -332,7 +332,7 @@ let rec btw_loop env transcript text step_index =
         history = transcript
       }
     let text = append_text text step.content
-    if step.cancelled || Btw.BtwService.btw_cancelled env.btw_id then
+    if step.cancelled || SessionHost.SessionHost.btw_cancelled env.btw_id then
       finish_btw env "cancelled" text
     else if step.message != "" then
       finish_error env step.message
@@ -386,7 +386,7 @@ let resolve_model session =
 
 start_btw :
   Ffi.SessionData ->
-  String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Btw.BtwService}
+  String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, SessionHost.SessionHost}
   Option Contract.HttpResponse
 let start_btw session question =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -407,7 +407,7 @@ let start_btw session question =
         tools = btw_tools session.id
         workspace = BuiltinTools.workspace_for_session daemon session.id
       }
-      let _ = Btw.BtwService.begin_btw session.id btw_id question
+      let _ = SessionHost.SessionHost.begin_btw session.id btw_id question
       // Detached like a turn, but with no draft row to settle: the loop
       // itself ends the registry entry on every exit path.
       let _detached =
@@ -427,7 +427,7 @@ let start_btw session question =
 
 handle_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto, Btw.BtwService}
+  String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto, SessionHost.SessionHost}
   Option Contract.HttpResponse
 let handle_live request session_id =
   match request.method with
@@ -444,14 +444,15 @@ let handle_live request session_id =
         | Ok session -> start_btw session question
   | _ -> Http.method_not_allowed
 
-handle_cancel_live : Contract.HttpRequest -> String ->{Btw.BtwService} Option Contract.HttpResponse
+handle_cancel_live :
+  Contract.HttpRequest -> String ->{SessionHost.SessionHost} Option Contract.HttpResponse
 let handle_cancel_live request session_id =
   match request.method with
   | "POST" ->
     Http.json_response
       200
       BtwCancelBody.schema
-      ({ session_id = session_id; cancelled = Btw.BtwService.cancel_btw session_id })
+      ({ session_id = session_id; cancelled = SessionHost.SessionHost.cancel_btw session_id })
   | _ -> Http.method_not_allowed
 
 /// The built-in HTTP handler for `cathedral-btw`. The subpath is what
@@ -464,7 +465,7 @@ let handle_cancel_live request session_id =
 handle_builtin_live :
   String ->
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient, Btw.BtwService}
+  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient, SessionHost.SessionHost}
   Option Contract.HttpResponse
 let handle_builtin_live _project_id request path =
   let segments = List.filter (!= "") (String.split "/" path)
@@ -474,8 +475,8 @@ let handle_builtin_live _project_id request path =
   | _ -> None
 
 /// The layers the daemon handle builds: the host seam plus the `/btw` one.
-btw_layers : Ffi.Daemon -> Layer none none {AppLayer.DaemonHost, Btw.BtwService}
-let btw_layers daemon = Layer.merge (AppLayer.daemon_layer daemon) (Btw.live daemon)
+btw_layers : Ffi.Daemon -> Layer none none {AppLayer.DaemonHost, SessionHost.SessionHost}
+let btw_layers daemon = Layer.merge (AppLayer.daemon_layer daemon) (SessionHost.live daemon)
 
 /// Compatibility wrappers for sibling-owned callers that still pass the
 /// daemon explicitly: provide both layers locally and delegate to the

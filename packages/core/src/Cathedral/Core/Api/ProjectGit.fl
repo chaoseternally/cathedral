@@ -24,7 +24,7 @@ import Crypto
 import FileSystem
 import Host
 import Path
-import Cathedral.Core.Adapters.GitOps as GitOpsAdapter exposing (GitOps)
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -88,8 +88,8 @@ let index_action_name action =
 
 root_of :
   String ->
-  (String ->{GitOps, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
-    Option Contract.HttpResponse) ->{GitOps, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  (String ->{WorkspaceHost.WorkspaceHost, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+    Option Contract.HttpResponse) ->{WorkspaceHost.WorkspaceHost, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let root_of id handler =
   match ProjectStore.get id with
@@ -172,7 +172,7 @@ let empty_status root =
 
 handle_status_live :
   Contract.HttpRequest ->
-  String ->{GitOps, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{WorkspaceHost.WorkspaceHost, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_status_live request id =
   match request.method with
@@ -251,7 +251,7 @@ let diff_response root mode rel =
 
 handle_diff_live :
   Contract.HttpRequest ->
-  String ->{GitOps, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{WorkspaceHost.WorkspaceHost, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_diff_live request id =
   match request.method with
@@ -314,7 +314,7 @@ let index_at_root root request action =
 handle_index_live :
   Contract.HttpRequest ->
   String ->
-  IndexAction ->{GitOps, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  IndexAction ->{WorkspaceHost.WorkspaceHost, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_index_live request id action =
   match request.method with
@@ -355,7 +355,7 @@ let commit_at_root root request =
 
 handle_commit_live :
   Contract.HttpRequest ->
-  String ->{GitOps, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{WorkspaceHost.WorkspaceHost, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_commit_live request id =
   match request.method with
@@ -366,29 +366,29 @@ let handle_commit_live request id =
 /// base picker, plus the current branch.
 handle_branches_live :
   Contract.HttpRequest ->
-  String ->{GitOps, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{WorkspaceHost.WorkspaceHost, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_branches_live request id =
   match request.method with
   | "GET" ->
     root_of id (fun root ->
-      match GitOps.worktree_branches root with
-      | Err failure -> Http.error_response 400 (GitOpsAdapter.error_message failure)
+      match WorkspaceHost.WorkspaceHost.worktree_branches root with
+      | Err failure -> Http.error_response 400 (WorkspaceHost.error_message failure)
       | Ok branches ->
         Http.json_response
           200
           Contract.WorktreeBranches.schema
           ({
             branches = branches
-            current = GitOps.worktree_current_branch root
+            current = WorkspaceHost.WorkspaceHost.worktree_current_branch root
           })
     )
   | _ -> Http.method_not_allowed
 
 /// The `DaemonHost` and git services the compatibility wrappers below build
 /// from the daemon they still receive explicitly.
-daemon_layer : Ffi.Daemon -> Layer none none {AppLayer.DaemonHost, GitOps}
-let daemon_layer daemon = Layer.merge (AppLayer.daemon_layer daemon) (GitOpsAdapter.live daemon)
+daemon_layer : Ffi.Daemon -> Layer none none {AppLayer.DaemonHost, WorkspaceHost.WorkspaceHost}
+let daemon_layer daemon = Layer.merge (AppLayer.daemon_layer daemon) (WorkspaceHost.live daemon)
 
 /// Compatibility wrappers for sibling-owned callers that still pass the
 /// daemon explicitly: provide the daemon services locally and delegate to the

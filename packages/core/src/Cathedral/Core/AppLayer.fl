@@ -9,6 +9,7 @@ module Cathedral.Core.AppLayer exposing (
   DaemonHost,
   SubagentServices,
   daemon_layer,
+  host_layers,
   layer,
   live,
 )
@@ -21,16 +22,9 @@ import Http.FetchClient as FetchClient
 import Path
 import Row exposing (Truth(..))
 import Cathedral.Contract as Contract
-import Cathedral.Core.Adapters.Acp as Acp
-import Cathedral.Core.Adapters.Btw as Btw
-import Cathedral.Core.Adapters.Cron as Cron
-import Cathedral.Core.Adapters.GitOps as GitOps
-import Cathedral.Core.Adapters.PluginHost as PluginHost
-import Cathedral.Core.Adapters.Provider as Provider
-import Cathedral.Core.Adapters.Subagent as Subagent
-import Cathedral.Core.Adapters.Terminal as Terminal
-import Cathedral.Core.Adapters.Turn as Turn
-import Cathedral.Core.Adapters.WsHub as WsHub
+import Cathedral.Core.Adapters.SessionHost as SessionHost
+import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Policy as Policy
@@ -52,7 +46,7 @@ let daemon_layer daemon = Layer.succeed DaemonHost { daemon = fun () -> daemon }
 /// Everything the daemon provides once around the HTTP transport.
 type AppServices : ServiceRow
 type let AppServices =
-  {DaemonHost, Db.Db, Db.SecretBox, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, Terminal.TerminalService, GitOps.GitOps, Cron.CronService, Subagent.SubagentService, Btw.BtwService, PluginHost.PluginHost, Provider.ProviderService, Acp.AcpService, Turn.TurnService, WsHub.WsHub}
+  {DaemonHost, Db.Db, Db.SecretBox, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost}
 
 /// Agent turns run hooks and approvals; a missing policy prompt is added.
 type ApprovalGate : ServiceRow -> ServiceRow
@@ -129,19 +123,21 @@ let role_layer =
   }
   Layer.succeed Roles.RoleStore store
 
+host_layers :
+  Ffi.Daemon ->
+  Layer none none {RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost}
+let host_layers daemon =
+  Layer.merge
+    (RuntimeHost.live daemon)
+    (Layer.merge (WorkspaceHost.live daemon) (SessionHost.live daemon))
+
 layer : Ffi.Store -> Ffi.Daemon -> Layer none none AppServices
 let layer store daemon =
   Layer.merge
     (Layer.merge
       (Layer.merge (daemon_layer daemon) (approval_layer daemon))
       (Layer.merge (Layer.merge hook_layer role_layer) (Db.live store)))
-    (Layer.merge
-      (Layer.merge (Terminal.live daemon) (Layer.merge (GitOps.live daemon) (Cron.live daemon)))
-      (Layer.merge
-        (Layer.merge (Subagent.live daemon) (Btw.live daemon))
-        (Layer.merge
-          (Layer.merge (PluginHost.live daemon) (Provider.live daemon))
-          (Layer.merge (Acp.live daemon) (Layer.merge (Turn.live daemon) (WsHub.live daemon))))))
+    (host_layers daemon)
 
 live : Ffi.Store -> Ffi.Daemon -> Layer none none AppLive
 let live store daemon =

@@ -34,7 +34,7 @@ import FileSystem
 import Path
 import Http.Client as HttpClient
 import Cathedral.Contract as Contract
-import Cathedral.Core.Adapters.Turn as Turn
+import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.Api.Roles as RolesApi
 import Cathedral.Core.Api.Subagents as SubagentsApi
 import Cathedral.Core.Ffi as Ffi
@@ -211,8 +211,8 @@ let call_tool daemon params =
     Ok (call_result_json false "unknown tool: \{wanted}")
   else
     let args = pairs_of (Option.with_default "{}" decoded.arguments_json)
-    let raw = provide (Turn.live daemon) {
-      Turn.TurnService.execute_tool {
+    let raw = provide (SessionHost.live daemon) {
+      SessionHost.SessionHost.execute_tool {
         session_id = Option.with_default "" decoded.session_id
         call_id = Option.with_default "" decoded.call_id
         tool = wanted

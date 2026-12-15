@@ -15,8 +15,7 @@ import Schema
 import FileSystem
 import Http.Client as HttpClient
 import Cathedral.Contract as Contract
-import Cathedral.Core.Adapters.Terminal as Terminal
-import Cathedral.Core.Adapters.WsHub as WsHub
+import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Http as Http
@@ -184,13 +183,13 @@ let connected_text =
 /// Serves one UI socket: register it, announce it, then read until the peer
 /// closes, at which point it leaves the hub.
 ws_on_socket : Ffi.Daemon -> WebSocket.WebSocket ->{Async; WebSocket.WebSocketError} Unit
-let ws_on_socket daemon ws = provide (WsHub.live daemon) {
-  let _ = WsHub.WsHub.register_ws_socket ws
+let ws_on_socket daemon ws = provide (RuntimeHost.live daemon) {
+  let _ = RuntimeHost.RuntimeHost.register_ws_socket ws
   let _ = WebSocket.send_text ws connected_text
-  loop : Unit ->{WsHub.WsHub, Async; WebSocket.WebSocketError} Unit
+  loop : Unit ->{RuntimeHost.RuntimeHost, Async; WebSocket.WebSocketError} Unit
   let rec loop () =
     match WebSocket.receive ws with
-    | None -> WsHub.WsHub.unregister_ws_socket ws
+    | None -> RuntimeHost.RuntimeHost.unregister_ws_socket ws
     | Some (WebSocket.Text text) ->
       handle_ws_text daemon ws text
       loop ()
@@ -201,20 +200,20 @@ let ws_on_socket daemon ws = provide (WsHub.live daemon) {
 /// Serves one terminal stream: Go forwards output and exit, this fiber reads
 /// binary input and resize frames.
 terminal_ws : Ffi.Daemon -> String -> WebSocket.WebSocket ->{Async; WebSocket.WebSocketError} Unit
-let terminal_ws daemon terminal_id ws = provide (Terminal.live daemon) {
-  match Terminal.TerminalService.register_ws terminal_id ws with
+let terminal_ws daemon terminal_id ws = provide (RuntimeHost.live daemon) {
+  match RuntimeHost.RuntimeHost.terminal_register_ws terminal_id ws with
   | Err _ -> ()
   | Ok _ ->
-    loop : Unit ->{Terminal.TerminalService, Async; WebSocket.WebSocketError} Unit
+    loop : Unit ->{RuntimeHost.RuntimeHost, Async; WebSocket.WebSocketError} Unit
     let rec loop () =
       match WebSocket.receive ws with
-      | None -> Terminal.TerminalService.unregister_ws ws
+      | None -> RuntimeHost.RuntimeHost.terminal_unregister_ws ws
       | Some (WebSocket.Binary bytes) ->
-        Terminal.TerminalService.write terminal_id bytes
+        RuntimeHost.RuntimeHost.terminal_write terminal_id bytes
         loop ()
       | Some (WebSocket.Text text) ->
         match resize_of text with
-        | Some (cols, rows) -> Terminal.TerminalService.resize terminal_id cols rows
+        | Some (cols, rows) -> RuntimeHost.RuntimeHost.terminal_resize terminal_id cols rows
         | None -> ()
         loop ()
     loop ()
@@ -276,10 +275,10 @@ let handler daemon static_dir =
       Some (StaticServer.make { ...StaticServer.static_options static_dir; spa = true })
   fun request ->
     match terminal_ws_target request with
-    | Some terminal_id -> provide (Terminal.live daemon) {
-      if Terminal.TerminalService.plugin_enabled () |> not then
+    | Some terminal_id -> provide (RuntimeHost.live daemon) {
+      if RuntimeHost.RuntimeHost.terminal_plugin_enabled () |> not then
         error_response_of 503 "cathedral-terminal is disabled"
-      else if Terminal.TerminalService.exists terminal_id then
+      else if RuntimeHost.RuntimeHost.terminal_exists terminal_id then
         ServerResponse.websocket (terminal_ws daemon terminal_id)
       else
         error_response_of 404 "terminal not found"
