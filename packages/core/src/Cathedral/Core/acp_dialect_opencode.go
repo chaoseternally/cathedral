@@ -585,7 +585,7 @@ func idleOutcomeNumber(v any) (int64, bool) {
 	}
 }
 
-func ffiCompactOnce(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+func ffiCompactOnce(ctx context.Context, daemonVal, dataVal flickrt.Value) flickrt.Value {
 	rec := flickrt.AsRecord(dataVal)
 	sessionVal := rec.Get("session_id")
 	providerVal := rec.Get("provider")
@@ -604,7 +604,7 @@ func ffiCompactOnce(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.
 	if sess == nil {
 		return flickrt.Err("session not found")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ffiCallContext(ctx), 2*time.Minute)
 	defer cancel()
 	_, _, err = d.compactSessionBranch(ctx, sess, flickrt.AsString(providerVal), flickrt.AsString(modelVal), flickrt.AsBool(autoVal), flickrt.AsString(customVal))
 	if err != nil {

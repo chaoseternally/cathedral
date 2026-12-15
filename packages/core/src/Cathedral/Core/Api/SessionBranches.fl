@@ -58,13 +58,15 @@ let handle_branches_live _request session_id =
     })
     |> Http.json_response 200 BranchesBody.schema
 
-close_acp_best_effort : String ->{SessionHost.SessionHost} Unit
+close_acp_best_effort : String ->{Async, SessionHost.SessionHost} Unit
 let close_acp_best_effort session_id =
   SessionHost.SessionHost.close_acp_session session_id true catch
   | SessionHost.SessionHostError _ -> ()
 
 handle_branch_live :
-  Contract.HttpRequest -> String ->{Db.Db, SessionHost.SessionHost} Option Contract.HttpResponse
+  Contract.HttpRequest ->
+  String ->{Async, Db.Db, SessionHost.SessionHost}
+  Option Contract.HttpResponse
 let handle_branch_live request session_id =
   match request.method with
   | "POST" ->
@@ -112,7 +114,8 @@ let handle_cancel daemon request session_id = provide (SessionHost.live daemon) 
   handle_cancel_live request session_id
 }
 
-handle_branch : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+handle_branch :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{Async, Db.Db} Option Contract.HttpResponse
 let handle_branch daemon request session_id = provide (SessionHost.live daemon) {
   handle_branch_live request session_id
 }

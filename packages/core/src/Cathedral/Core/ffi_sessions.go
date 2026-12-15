@@ -1,13 +1,12 @@
 package main
 
 import (
+	"context"
 	"flick.app/flickrt"
 	"path/filepath"
 	"sort"
 	"time"
 )
-
-
 
 // acpChildValue encodes the persisted child snapshot as the schema's
 // Option AcpChildData (None on every non-subagent call).
@@ -288,27 +287,12 @@ func messageFromValue(value flickrt.Value) messageRecord {
 	}
 }
 
-
-
 func approvalValue(ap *pendingApproval) flickrt.Value {
 	return flatRecord(
 		[]string{"id", "session_id", "tool", "effect", "detail", "created_at"},
 		[]flickrt.Value{ap.ID, ap.SessionID, ap.Tool, ap.Effect, ap.Detail, ap.CreatedAt},
 	)
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 func ffiCancelSubagents(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
 	d, ok := lookupDaemon(daemonVal)
@@ -339,8 +323,6 @@ func ffiCancelTurn(_ *flickrt.Fiber, daemonVal, idVal, waitVal, steerVal flickrt
 	}
 	return cancelled
 }
-
-
 
 func ffiWorkspaceName(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
 	return filepath.Base(takeDaemon(daemonVal).workspaceDir)
@@ -393,7 +375,7 @@ func ffiResolveApproval(_ *flickrt.Fiber, daemonVal, idVal, allowVal flickrt.Val
 
 // ffiRequestApproval blocks this request (not the transport) until the user
 // answers or five minutes pass.
-func ffiRequestApproval(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+func ffiRequestApproval(ctx context.Context, daemonVal, dataVal flickrt.Value) flickrt.Value {
 	rec := flickrt.AsRecord(dataVal)
 	sessionVal := rec.Get("session_id")
 	toolVal := rec.Get("tool")
@@ -413,13 +395,15 @@ func ffiRequestApproval(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flic
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		ch:        make(chan bool, 1),
 	}
-	allow, err := d.awaitApproval(d.activeTurnContext(sessionID), ap)
+	// Fiber cancellation and turn stop/steer both unblock the wait.
+	approvalCtx, cancelApproval := d.fiberTurnContext(ctx, sessionID)
+	defer cancelApproval()
+	allow, err := d.awaitApproval(approvalCtx, ap)
 	if err != nil {
 		return flickrt.Err(err.Error())
 	}
 	return flickrt.Ok(allow)
 }
-
 
 func argsFromFlat(value flickrt.Value) map[string]string {
 	flat := valuesFromList(value)
@@ -432,7 +416,7 @@ func argsFromFlat(value flickrt.Value) map[string]string {
 
 // ffiExecuteTool is the execution primitive: policy was already decided in
 // Flick, so this only runs the tool, logs it and emits WS events.
-func ffiExecuteTool(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+func ffiExecuteTool(ctx context.Context, daemonVal, dataVal flickrt.Value) flickrt.Value {
 	rec := flickrt.AsRecord(dataVal)
 	sessionVal := rec.Get("session_id")
 	callVal := rec.Get("call_id")
@@ -455,7 +439,9 @@ func ffiExecuteTool(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.
 		defer turn.toolsRunning.Add(-1)
 	}
 	d.turnsMu.Unlock()
-	out, err := d.executeToolRaw(d.activeTurnContext(sessionID), sessionID, callID, name, argsFromFlat(argsVal), effect, detail)
+	toolCtx, cancelTool := d.fiberTurnContext(ctx, sessionID)
+	defer cancelTool()
+	out, err := d.executeToolRaw(toolCtx, sessionID, callID, name, argsFromFlat(argsVal), effect, detail)
 	durationMs := time.Since(started).Milliseconds()
 	message := ""
 	if err != nil {

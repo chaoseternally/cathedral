@@ -59,15 +59,15 @@ service RuntimeHost =
   unschedule_cron : String ->{} Unit
   cron_valid : String ->{; RuntimeHostError} Unit
   cron_next_run : String ->{} Option String
-  trigger_cron_run : Ffi.CronData -> String ->{; RuntimeHostError} String
+  trigger_cron_run : Ffi.CronData -> String ->{Async; RuntimeHostError} String
   cancel_cron_run : String ->{} Bool
   plugin_rpc_configure : Ffi.PluginRpcConfig ->{} Unit
-  plugin_rpc_call : Ffi.PluginCallData ->{; RuntimeHostError} String
-  plugin_rpc_call_cached : Ffi.PluginCallData ->{; RuntimeHostError} String
+  plugin_rpc_call : Ffi.PluginCallData ->{Async; RuntimeHostError} String
+  plugin_rpc_call_cached : Ffi.PluginCallData ->{Async; RuntimeHostError} String
   plugin_core_status : String -> String ->{} String
   stop_plugin_process : String ->{} Unit
   plugin_wasm_configure : Ffi.PluginWasmConfig ->{} Unit
-  plugin_wasm_call : Ffi.PluginCallData ->{; RuntimeHostError} String
+  plugin_wasm_call : Ffi.PluginCallData ->{Async; RuntimeHostError} String
   plugin_wasm_stop : String ->{} Unit
   plugin_wasm_stop_all : Unit ->{} Unit
   list_plugin_jobs : Unit ->{} String

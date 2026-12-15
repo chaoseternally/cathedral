@@ -141,7 +141,7 @@ func ffiBtwCancelled(_ *flickrt.Fiber, daemonVal, btwVal flickrt.Value) flickrt.
 // ffiLLMStepBtw is the side-chat provider step: same native step machinery
 // as the main turn, addressed by btwID so deltas, usage recording and
 // checkpointing stay off the main feed and out of the messages table.
-func ffiLLMStepBtw(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+func ffiLLMStepBtw(ctx context.Context, daemonVal, dataVal flickrt.Value) flickrt.Value {
 	rec := flickrt.AsRecord(dataVal)
 	sessionVal := rec.Get("session_id")
 	btwVal := rec.Get("btw_id")
@@ -159,8 +159,11 @@ func ffiLLMStepBtw(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.V
 	for _, item := range valuesFromList(historyVal) {
 		history = append(history, messageFromValue(item))
 	}
+	// Either the fiber or the btw run's own cancellation stops the step.
+	stepCtx, cancel := mergeCallContexts(ctx, d.btwContext(btwID))
+	defer cancel()
 	step := d.llmStep(
-		d.btwContext(btwID), sessionID, btwID,
+		stepCtx, sessionID, btwID,
 		flickrt.AsString(providerVal), flickrt.AsString(modelVal), flickrt.AsString(thinkingVal),
 		flickrt.AsString(systemVal), flickrt.AsBool(toolsVal), history,
 		toolSpecsFromValue(specsVal), true, btwID,

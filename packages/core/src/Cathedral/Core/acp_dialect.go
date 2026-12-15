@@ -539,10 +539,10 @@ func withACPAuthHint(provider string, err error) error {
 
 // ffiAcpAuthCheck reports a provider's auth conclusion (probing only when
 // forced) as a flat record for Ffi.AcpAuthInfo.
-func ffiAcpAuthCheck(_ *flickrt.Fiber, daemonVal, providerVal, forceVal flickrt.Value) flickrt.Value {
+func ffiAcpAuthCheck(ctx context.Context, daemonVal, providerVal, forceVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	provider := strings.TrimSpace(flickrt.AsString(providerVal))
-	entry := d.checkACPAuth(context.Background(), provider, flickrt.AsBool(forceVal))
+	entry := d.checkACPAuth(ffiCallContext(ctx), provider, flickrt.AsBool(forceVal))
 	state := entry.State
 	if state == "" {
 		state = "unknown"

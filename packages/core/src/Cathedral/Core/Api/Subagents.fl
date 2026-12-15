@@ -49,7 +49,7 @@ let spawn_request_json =
     })
 
 handle_collection_live :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Crypto.Crypto, Db.Db, Host.Clock, Roles.RoleStore, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
+  Contract.HttpRequest ->{Async, AppLayer.DaemonHost, Crypto.Crypto, Db.Db, Host.Clock, Roles.RoleStore, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let handle_collection_live request =
   match request.method with
@@ -65,7 +65,7 @@ let handle_collection_live request =
   | _ -> Http.method_not_allowed
 
 spawn :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Crypto.Crypto, Db.Db, Host.Clock, Roles.RoleStore, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
+  Contract.HttpRequest ->{Async, AppLayer.DaemonHost, Crypto.Crypto, Db.Db, Host.Clock, Roles.RoleStore, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let spawn request =
   match Http.decode_codec spawn_request_json request.body with
@@ -89,7 +89,7 @@ let spawn request =
 start :
   String ->
   String ->
-  Subagents.RoleData ->{AppLayer.DaemonHost, Crypto.Crypto, Db.Db, Host.Clock, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
+  Subagents.RoleData ->{Async, AppLayer.DaemonHost, Crypto.Crypto, Db.Db, Host.Clock, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let start session_id prompt role =
   let info = WorkspaceHost.WorkspaceHost.catalog_model_info role.provider role.model
@@ -194,7 +194,7 @@ let handle_task daemon request id = provide (subagent_layers daemon) { handle_ta
 
 handle_collection :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, Host.Clock, Roles.RoleStore}
+  Contract.HttpRequest ->{Async, Crypto.Crypto, Db.Db, Host.Clock, Roles.RoleStore}
   Option Contract.HttpResponse
 let handle_collection daemon request = provide (Layer.merge
   (subagent_layers daemon)

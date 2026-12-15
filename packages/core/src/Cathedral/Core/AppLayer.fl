@@ -73,7 +73,7 @@ type let AppLive =
 
 approval_layer : Ffi.Daemon -> Layer none none {Policy.PolicyPrompt}
 let approval_layer daemon =
-  let prompt : { confirm : Policy.ApprovalRequest ->{} Bool } = {
+  let prompt : { confirm : Policy.ApprovalRequest ->{Async} Bool } = {
     confirm = fun request ->
       try
         provide (SessionHost.live daemon) {

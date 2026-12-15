@@ -157,7 +157,7 @@ let validate_schedule schedule =
   try Ok (RuntimeHost.RuntimeHost.cron_valid schedule) with
   | RuntimeHost.RuntimeHostError message -> Err message
 
-start_run : Ffi.CronData -> String ->{RuntimeHost.RuntimeHost} Result String String
+start_run : Ffi.CronData -> String ->{Async, RuntimeHost.RuntimeHost} Result String String
 let start_run cron trigger =
   try Ok (RuntimeHost.RuntimeHost.trigger_cron_run cron trigger) with
   | RuntimeHost.RuntimeHostError message -> Err message
@@ -299,7 +299,7 @@ let patch_with current body =
 /// just-persisted (still running) run row.
 handle_run_live :
   Contract.HttpRequest ->
-  String ->{RuntimeHost.RuntimeHost, Db.Db, Crypto.Crypto, Host.Clock}
+  String ->{Async, RuntimeHost.RuntimeHost, Db.Db, Crypto.Crypto, Host.Clock}
   Option Contract.HttpResponse
 let handle_run_live request id =
   match request.method with

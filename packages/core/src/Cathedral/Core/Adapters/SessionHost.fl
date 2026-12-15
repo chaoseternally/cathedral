@@ -33,13 +33,13 @@ service SessionHost =
   broadcast_queue_updated : String -> String ->{} Unit
   spawn_detached_turn : (forall r. String -> String -> (String -> String ->{r} Unit) ->{r} Bool)
   register_turn_drain : (forall r. (String -> String ->{r} Unit) ->{r} Unit)
-  wait_turn_slice : String -> String -> Int ->{} Bool
+  wait_turn_slice : String -> String -> Int ->{Async} Bool
   active_turn_message : String ->{} Option Ffi.MessageData
   repair_orphan_streaming : String ->{} Unit
   arm_turn_cancel_finalizer : Unit ->{} Unit
-  llm_step : Ffi.LlmStepRequest ->{} Ffi.LlmStepResult
-  llm_step_with_tools : Ffi.LlmStepWithToolsRequest ->{} Ffi.LlmStepResult
-  llm_step_silent : Ffi.LlmStepSilentRequest ->{} Ffi.LlmStepResult
+  llm_step : Ffi.LlmStepRequest ->{Async} Ffi.LlmStepResult
+  llm_step_with_tools : Ffi.LlmStepWithToolsRequest ->{Async} Ffi.LlmStepResult
+  llm_step_silent : Ffi.LlmStepSilentRequest ->{Async} Ffi.LlmStepResult
   publish_live_draft : Ffi.MessageData ->{} Unit
   broadcast_message_created : Ffi.MessageData ->{} Unit
   broadcast_usage_updated : Ffi.UsageBroadcast ->{} Unit
@@ -49,15 +49,15 @@ service SessionHost =
   broadcast_tool_started : Ffi.ToolStartedBroadcast ->{} Unit
   broadcast_tool_finished : Ffi.ToolFinishedBroadcast ->{} Unit
   broadcast_context_compacted : Ffi.ContextCompactedBroadcast ->{} Unit
-  start_compaction : Ffi.StartCompactionRequest ->{; SessionHostError} Unit
-  compact_once : Ffi.CompactionRequest ->{; SessionHostError} Unit
+  start_compaction : Ffi.StartCompactionRequest ->{Async; SessionHostError} Unit
+  compact_once : Ffi.CompactionRequest ->{Async; SessionHostError} Unit
   session_context_data : String ->{; SessionHostError} Context.SessionContextData
-  execute_tool : Ffi.ExecuteToolRequest ->{} Ffi.ToolRunResult
+  execute_tool : Ffi.ExecuteToolRequest ->{Async} Ffi.ToolRunResult
   begin_btw : String -> String -> String ->{} Unit
   end_btw : String -> String ->{} Unit
   cancel_btw : String ->{} Bool
   btw_cancelled : String ->{} Bool
-  llm_step_btw : Ffi.LlmStepBtwRequest ->{} Ffi.LlmStepResult
+  llm_step_btw : Ffi.LlmStepBtwRequest ->{Async} Ffi.LlmStepResult
   broadcast_btw_done : Ffi.BtwDoneBroadcast ->{} Unit
   broadcast_btw_error : String -> String -> String ->{} Unit
   broadcast_btw_tool : Ffi.BtwToolBroadcast ->{} Unit
@@ -68,18 +68,21 @@ service SessionHost =
   cancel_subagents : String ->{; SessionHostError} Unit
   subagents_plugin_enabled : Unit ->{} Bool
   schedule_subagent_delivery : String ->{} Unit
-  close_acp_session : String -> Bool ->{; SessionHostError} Unit
-  acp_session_controls : String ->{} String
-  acp_set_mode : String -> String ->{; SessionHostError} String
-  acp_set_config : String -> String ->{; SessionHostError} String
-  acp_resolve_elicitation : String -> String ->{; SessionHostError} String
+  close_acp_session : String -> Bool ->{Async; SessionHostError} Unit
+  acp_session_controls : String ->{Async} String
+  acp_set_mode : String -> String ->{Async; SessionHostError} String
+  acp_set_config : String -> String ->{Async; SessionHostError} String
+  acp_resolve_elicitation : String -> String ->{Async; SessionHostError} String
   take_pending_turn_end_hooks : Unit ->{} List Ffi.PendingHookData
   list_approvals : Unit ->{} List Ffi.ApprovalData
   resolve_approval : String -> Bool ->{; SessionHostError} Bool
-  request_approval : Ffi.ApprovalRequest ->{; SessionHostError} Bool
+  request_approval : Ffi.ApprovalRequest ->{Async; SessionHostError} Bool
 
 raise2 : (a -> b ->{} Result String c) -> a -> b ->{; SessionHostError} c
 let raise2 f a b = f a b |> raise
+
+raise2_async : (a -> b ->{Async} Result String c) -> a -> b ->{Async; SessionHostError} c
+let raise2_async f a b = f a b |> raise
 
 live : Ffi.Daemon -> Layer none none {SessionHost}
 let live daemon =
@@ -132,7 +135,7 @@ let live daemon =
     cancel_subagents = raise << Ffi.cancel_subagents daemon
     subagents_plugin_enabled = fun () -> Ffi.subagents_plugin_enabled daemon
     schedule_subagent_delivery = Ffi.schedule_subagent_delivery daemon
-    close_acp_session = raise2 (Ffi.close_acp_session daemon)
+    close_acp_session = raise2_async (Ffi.close_acp_session daemon)
     acp_session_controls = Ffi.acp_session_controls daemon
     acp_set_mode = fun session_id body -> Ffi.acp_set_mode daemon session_id body |> raise
     acp_set_config = fun session_id body -> Ffi.acp_set_config daemon session_id body |> raise

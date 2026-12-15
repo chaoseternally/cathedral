@@ -84,8 +84,9 @@ foreign effect close_store from "./ffi_sqlite.go" "ffiCloseStore"
 load_crons : Daemon ->{} Unit
 foreign effect load_crons from "./ffi_sys.go" "ffiLoadCrons"
 
-warm_models : Daemon ->{} Unit
-foreign effect warm_models from "./ffi_llm.go" "ffiWarmModels"
+warm_models : Daemon ->{Async} Unit
+foreign warm_models from "./ffi_llm.go" "ffiWarmModels"
+  cancel context
 
 is_fake : Daemon ->{} Bool
 foreign effect is_fake from "./ffi_daemon.go" "ffiIsFake"
@@ -197,8 +198,9 @@ type alias AcpLaunchData = {
   env_text : String
 } deriving Schema
 
-acp_auth_check : Daemon -> String -> Bool ->{} AcpAuthInfo
-foreign effect acp_auth_check from "./acp_dialect.go" "ffiAcpAuthCheck"
+acp_auth_check : Daemon -> String -> Bool ->{Async} AcpAuthInfo
+foreign acp_auth_check from "./acp_dialect.go" "ffiAcpAuthCheck"
+  cancel context
 
 acp_launch_override : Daemon -> String ->{} AcpLaunchData
 foreign effect acp_launch_override from "./acp_dialect.go" "ffiAcpLaunchOverride"
@@ -234,8 +236,9 @@ type alias StartCompactionRequest = {
   custom_instructions : String
 }
 
-start_compaction : Daemon -> StartCompactionRequest ->{} Result String Unit
-foreign effect start_compaction from "./ffi_daemon.go" "ffiStartCompaction"
+start_compaction : Daemon -> StartCompactionRequest ->{Async} Result String Unit
+foreign start_compaction from "./ffi_daemon.go" "ffiStartCompaction"
+  cancel context
 
 /// Sessions: rows carry provider/model per chat; the fork and branch rules
 /// are Flick functions over these lists.
@@ -414,8 +417,9 @@ type alias ToolRunResult = {
   duration_ms : Int
 }
 
-close_acp_session : Daemon -> String -> Bool ->{} Result String Unit
-foreign effect close_acp_session from "./acp_transport.go" "ffiCloseACPSession"
+close_acp_session : Daemon -> String -> Bool ->{Async} Result String Unit
+foreign close_acp_session from "./acp_transport.go" "ffiCloseACPSession"
+  cancel context
 
 cancel_subagents : Daemon -> String ->{} Result String Unit
 foreign effect cancel_subagents from "./ffi_sessions.go" "ffiCancelSubagents"
@@ -429,8 +433,9 @@ foreign effect cancel_turn from "./ffi_sessions.go" "ffiCancelTurn"
 workspace_name : Daemon ->{} String
 foreign effect workspace_name from "./ffi_sessions.go" "ffiWorkspaceName"
 
-catalog_model_info : Daemon -> String -> String ->{} ModelInfo
-foreign effect catalog_model_info from "./acp_dialect_codex.go" "ffiCatalogModelInfo"
+catalog_model_info : Daemon -> String -> String ->{Async} ModelInfo
+foreign catalog_model_info from "./acp_dialect_codex.go" "ffiCatalogModelInfo"
+  cancel context
 
 /// File checkpoints: hidden git trees (see `ffi_checkpoints.go`). The
 /// snapshot/preview/restore primitives report JSON text the API layer
@@ -474,8 +479,9 @@ type alias ApprovalRequest = {
   detail : String
 }
 
-request_approval : Daemon -> ApprovalRequest ->{} Result String Bool
-foreign effect request_approval from "./ffi_sessions.go" "ffiRequestApproval"
+request_approval : Daemon -> ApprovalRequest ->{Async} Result String Bool
+foreign request_approval from "./ffi_sessions.go" "ffiRequestApproval"
+  cancel context
 
 type alias ExecuteToolRequest = {
   session_id : String
@@ -486,8 +492,9 @@ type alias ExecuteToolRequest = {
   detail : String
 }
 
-execute_tool : Daemon -> ExecuteToolRequest ->{} ToolRunResult
-foreign effect execute_tool from "./ffi_sessions.go" "ffiExecuteTool"
+execute_tool : Daemon -> ExecuteToolRequest ->{Async} ToolRunResult
+foreign execute_tool from "./ffi_sessions.go" "ffiExecuteTool"
+  cancel context
 
 /// Subagent rows: validation and task shape are Flick; the primitive only
 /// persists and launches the background run.
@@ -607,8 +614,9 @@ foreign effect register_turn_drain from "./ffi_agent.go" "ffiRegisterTurnDrain"
 
 /// Waits up to the given milliseconds for the turn producing the assistant
 /// message to end; the caller loops on it.
-wait_turn_slice : Daemon -> String -> String -> Int ->{} Bool
-foreign effect wait_turn_slice from "./ffi_agent.go" "ffiWaitTurnSlice"
+wait_turn_slice : Daemon -> String -> String -> Int ->{Async} Bool
+foreign wait_turn_slice from "./ffi_agent.go" "ffiWaitTurnSlice"
+  cancel context
 
 /// The live streaming draft of the session's active turn, for re-attaching
 /// a reopened chat; `None` when no turn is running.
@@ -636,8 +644,9 @@ type alias LlmStepRequest = {
   history : List MessageData
 }
 
-llm_step : Daemon -> LlmStepRequest ->{} LlmStepResult
-foreign effect llm_step from "./ffi_agent.go" "ffiLLMStep"
+llm_step : Daemon -> LlmStepRequest ->{Async} LlmStepResult
+foreign llm_step from "./ffi_agent.go" "ffiLLMStep"
+  cancel context
 
 type alias LlmStepWithToolsRequest = {
   session_id : String
@@ -651,8 +660,9 @@ type alias LlmStepWithToolsRequest = {
   history : List MessageData
 }
 
-llm_step_with_tools : Daemon -> LlmStepWithToolsRequest ->{} LlmStepResult
-foreign effect llm_step_with_tools from "./acp_stream.go" "ffiLLMStepWithTools"
+llm_step_with_tools : Daemon -> LlmStepWithToolsRequest ->{Async} LlmStepResult
+foreign llm_step_with_tools from "./acp_stream.go" "ffiLLMStepWithTools"
+  cancel context
 
 /// One stateless native step with no WS broadcast, no checkpointing and no
 /// session-usage recording: the widget-repair doctor (and any other
@@ -672,8 +682,9 @@ type alias LlmStepSilentRequest = {
   history : List MessageData
 }
 
-llm_step_silent : Daemon -> LlmStepSilentRequest ->{} LlmStepResult
-foreign effect llm_step_silent from "./ffi_plugin_llm.go" "ffiLLMStepSilent"
+llm_step_silent : Daemon -> LlmStepSilentRequest ->{Async} LlmStepResult
+foreign llm_step_silent from "./ffi_plugin_llm.go" "ffiLLMStepSilent"
+  cancel context
 
 /// Publishes a streaming checkpoint as the live draft snapshot of its
 /// turn, ahead of (and independently of) the DB row `Storage.Messages`
@@ -739,8 +750,9 @@ type alias LlmStepBtwRequest = {
   history : List MessageData
 }
 
-llm_step_btw : Daemon -> LlmStepBtwRequest ->{} LlmStepResult
-foreign effect llm_step_btw from "./ffi_btw.go" "ffiLLMStepBtw"
+llm_step_btw : Daemon -> LlmStepBtwRequest ->{Async} LlmStepResult
+foreign llm_step_btw from "./ffi_btw.go" "ffiLLMStepBtw"
+  cancel context
 
 type alias BtwDoneBroadcast = {
   session_id : String
@@ -816,8 +828,9 @@ type alias CompactionRequest = {
   custom_instructions : String
 }
 
-compact_once : Daemon -> CompactionRequest ->{} Result String Unit
-foreign effect compact_once from "./acp_dialect_opencode.go" "ffiCompactOnce"
+compact_once : Daemon -> CompactionRequest ->{Async} Result String Unit
+foreign compact_once from "./acp_dialect_opencode.go" "ffiCompactOnce"
+  cancel context
 
 /// Broadcasts `context_compacted` after a plugin compaction was persisted
 /// by `Cathedral.Core.Storage.Messages.persist_plugin_compaction`.
@@ -903,8 +916,9 @@ foreign effect cron_next_run from "./ffi_cron.go" "ffiCronNextRun"
 /// Starts a real background agent run for one cron row now (`trigger` is
 /// `"schedule"` or `"manual"`) and returns the new run id. The run row is
 /// persisted before this returns, so a following read already sees it.
-trigger_cron_run : Daemon -> CronData -> String ->{} Result String String
-foreign effect trigger_cron_run from "./ffi_cron.go" "ffiTriggerCronRun"
+trigger_cron_run : Daemon -> CronData -> String ->{Async} Result String String
+foreign trigger_cron_run from "./ffi_cron.go" "ffiTriggerCronRun"
+  cancel context
 
 /// Cancels one active cron run by id; `false` when no such run is active.
 cancel_cron_run : Daemon -> String ->{} Bool
@@ -956,12 +970,14 @@ type alias PluginCallData = {
   params : String
 }
 
-plugin_rpc_call : Daemon -> PluginCallData ->{} Result String String
-foreign effect plugin_rpc_call from "./ffi_plugin_rpc.go" "ffiPluginRPCCall"
+plugin_rpc_call : Daemon -> PluginCallData ->{Async} Result String String
+foreign plugin_rpc_call from "./ffi_plugin_rpc.go" "ffiPluginRPCCall"
+  cancel context
 
 /// Same call shape, memoized for the lifetime of the process instance.
-plugin_rpc_call_cached : Daemon -> PluginCallData ->{} Result String String
-foreign effect plugin_rpc_call_cached from "./ffi_plugin_rpc.go" "ffiPluginRPCCallCached"
+plugin_rpc_call_cached : Daemon -> PluginCallData ->{Async} Result String String
+foreign plugin_rpc_call_cached from "./ffi_plugin_rpc.go" "ffiPluginRPCCallCached"
+  cancel context
 
 plugin_core_status : Daemon -> String -> String ->{} String
 foreign effect plugin_core_status from "./ffi_plugin_rpc.go" "ffiPluginCoreStatus"
@@ -991,8 +1007,9 @@ foreign effect plugin_wasm_configure from "./ffi_plugin_wasm_runtime.go" "ffiPlu
 
 /// One JSON-RPC request into the plugin's WASM guest (`cathedral_call`).
 /// Timeout is the configured per-plugin value (default 15000 ms).
-plugin_wasm_call : Daemon -> PluginCallData ->{} Result String String
-foreign effect plugin_wasm_call from "./ffi_plugin_wasm_runtime.go" "ffiPluginWasmCall"
+plugin_wasm_call : Daemon -> PluginCallData ->{Async} Result String String
+foreign plugin_wasm_call from "./ffi_plugin_wasm_runtime.go" "ffiPluginWasmCall"
+  cancel context
 
 /// Stops the WASM generation owned by this plugin id and makes late starts
 /// fail until configured again.
@@ -1024,8 +1041,9 @@ type alias ModelCatalogJson = { models_json : String; errors_json : String; cach
 command_available : String ->{} Bool
 foreign effect command_available from "./ffi_misc.go" "ffiCommandAvailable"
 
-model_catalog_json : Daemon -> Bool -> Bool ->{} ModelCatalogJson
-foreign effect model_catalog_json from "./ffi_misc.go" "ffiModelCatalogJSON"
+model_catalog_json : Daemon -> Bool -> Bool ->{Async} ModelCatalogJson
+foreign model_catalog_json from "./ffi_misc.go" "ffiModelCatalogJSON"
+  cancel context
 
 /// One runtime WebSocket the `/ws` hub fans events out to.
 register_ws_socket : Daemon -> Http.WebSocket.WebSocket ->{} Unit
@@ -1052,17 +1070,21 @@ foreign effect close_acp from "./acp_session.go" "ffiCloseACP"
 close_acp_mcp : Daemon ->{} Unit
 foreign effect close_acp_mcp from "./acp_mcp.go" "ffiCloseACPMcp"
 
-acp_session_controls : Daemon -> String ->{} String
-foreign effect acp_session_controls from "./acp_controls.go" "ffiACPSessionControls"
+acp_session_controls : Daemon -> String ->{Async} String
+foreign acp_session_controls from "./acp_controls.go" "ffiACPSessionControls"
+  cancel context
 
-acp_set_mode : Daemon -> String -> String ->{} Result String String
-foreign effect acp_set_mode from "./acp_controls.go" "ffiACPSetMode"
+acp_set_mode : Daemon -> String -> String ->{Async} Result String String
+foreign acp_set_mode from "./acp_controls.go" "ffiACPSetMode"
+  cancel context
 
-acp_set_config : Daemon -> String -> String ->{} Result String String
-foreign effect acp_set_config from "./acp_controls.go" "ffiACPSetConfig"
+acp_set_config : Daemon -> String -> String ->{Async} Result String String
+foreign acp_set_config from "./acp_controls.go" "ffiACPSetConfig"
+  cancel context
 
-acp_resolve_elicitation : Daemon -> String -> String ->{} Result String String
-foreign effect acp_resolve_elicitation from "./acp_controls.go" "ffiACPResolveElicitation"
+acp_resolve_elicitation : Daemon -> String -> String ->{Async} Result String String
+foreign acp_resolve_elicitation from "./acp_controls.go" "ffiACPResolveElicitation"
+  cancel context
 
 /// One terminal's public metadata; `status` stays a plain string at the FFI
 /// boundary and is typed by the API layer.

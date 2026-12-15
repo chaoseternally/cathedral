@@ -67,7 +67,7 @@ type alias Dispatch = {
   params : String
 }
 
-call_rpc : Bool -> Ffi.PluginCallData ->{RuntimeHost.RuntimeHost} Result String String
+call_rpc : Bool -> Ffi.PluginCallData ->{Async, RuntimeHost.RuntimeHost} Result String String
 let call_rpc use_cache data =
   try
     Ok

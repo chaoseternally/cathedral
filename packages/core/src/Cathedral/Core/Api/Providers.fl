@@ -55,7 +55,7 @@ type alias AcpProviderRowData = {
   stock : Bool
 }
 
-acp_provider_row : AcpProviderRowData ->{WorkspaceHost.WorkspaceHost} ProviderData
+acp_provider_row : AcpProviderRowData ->{Async, WorkspaceHost.WorkspaceHost} ProviderData
 let acp_provider_row data =
   let id = data.id
   let name = data.name
@@ -80,7 +80,7 @@ let acp_provider_row data =
     launch_env_text = ov.env_text
   })
 
-acp_provider_rows : Unit ->{WorkspaceHost.WorkspaceHost} List ProviderData
+acp_provider_rows : Unit ->{Async, WorkspaceHost.WorkspaceHost} List ProviderData
 let acp_provider_rows () =
   let agy = WorkspaceHost.WorkspaceHost.command_available "agy"
   let codex =
@@ -112,7 +112,8 @@ let acp_provider_rows () =
   ]
 
 provider_rows :
-  Unit ->{WorkspaceHost.WorkspaceHost, Db.Db, Db.SecretBox, Host.Environment} List ProviderData
+  Unit ->{Async, WorkspaceHost.WorkspaceHost, Db.Db, Db.SecretBox, Host.Environment}
+  List ProviderData
 let provider_rows () =
   let (oc_source, oc_hint) =
     Providers.secret_source
@@ -189,7 +190,7 @@ let fake_provider =
   })
 
 handle_live :
-  Contract.HttpRequest ->{WorkspaceHost.WorkspaceHost, Db.Db, Db.SecretBox, Host.Environment}
+  Contract.HttpRequest ->{Async, WorkspaceHost.WorkspaceHost, Db.Db, Db.SecretBox, Host.Environment}
   Option Contract.HttpResponse
 let handle_live _ =
   let fake = WorkspaceHost.WorkspaceHost.is_fake ()
@@ -248,7 +249,7 @@ let acp_provider_ok = List.contains _ ["agy-acp", "codex-acp", "opencode-acp"]
 /// GET /api/providers/acp-auth?provider=…&refresh=1 — the cached auth
 /// conclusion, probing the provider only on refresh.
 handle_acp_auth_live :
-  Contract.HttpRequest ->{WorkspaceHost.WorkspaceHost} Option Contract.HttpResponse
+  Contract.HttpRequest ->{Async, WorkspaceHost.WorkspaceHost} Option Contract.HttpResponse
 let handle_acp_auth_live request =
   match request.method with
   | "GET" ->

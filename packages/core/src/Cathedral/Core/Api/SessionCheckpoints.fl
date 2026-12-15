@@ -308,7 +308,7 @@ let rewind_files session checkpoint =
 
 move_head :
   String ->
-  Option Ffi.MessageData ->{Db.Db, SessionHost.SessionHost}
+  Option Ffi.MessageData ->{Async, Db.Db, SessionHost.SessionHost}
   Result (Option Contract.HttpResponse) String
 let move_head session_id target =
   let head = rewind_head_for target
