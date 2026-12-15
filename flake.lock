@@ -6,11 +6,11 @@
         "rust-overlay": "rust-overlay"
       },
       "locked": {
-        "lastModified": 1797079883,
-        "narHash": "sha256-1YDfc/mjTwgdmPyKTE0HlSHBhdyQlBRJVXHgMyYQA7Q=",
+        "lastModified": 1797351277,
+        "narHash": "sha256-twQviu5ISqbPN5OGkRK7HbJSaO/uLheaxZwWCSMlk3c=",
         "owner": "bondiano",
         "repo": "flick-lang",
-        "rev": "0a8ea75b73851a8b2de238dd63426aefacefd697",
+        "rev": "bf54e4605caab7c699a20c855ea5417f573734d3",
         "type": "github"
       },
       "original": {
