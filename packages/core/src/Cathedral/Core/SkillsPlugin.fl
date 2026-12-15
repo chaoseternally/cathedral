@@ -42,6 +42,7 @@ type alias CallParams = {
   name : Option String
   arguments_json : Option String
   system_prompt : Option String
+  provider : Option String
 } deriving Schema
 
 call_params_json : PureCodec Json CallParams
@@ -52,10 +53,17 @@ let call_params_json =
       name = optional_field "name" String.json
       arguments_json = optional_field "arguments_json" String.json
       system_prompt = optional_field "system_prompt" String.json
+      provider = optional_field "provider" String.json
     })
 
 default_call_params : CallParams
-let default_call_params = { tool = None; name = None; arguments_json = None; system_prompt = None }
+let default_call_params = {
+  tool = None
+  name = None
+  arguments_json = None
+  system_prompt = None
+  provider = None
+}
 
 call_params_of : String -> CallParams
 let call_params_of params =
@@ -170,6 +178,8 @@ type alias BuildContextResult = { system_prompt : String }
 
 /// `context/build` for the `context_builder` wrap port: the incoming system
 /// prompt plus the available-skills catalog discovered for this daemon.
+/// ACP providers run their own harness which already discovers skills natively,
+/// so the catalog is injected only for direct API providers.
 /// Only `system_prompt` is returned; messages and extra blocks stay with
 /// the previous stage, exactly like a wrap that only edits the prompt.
 build_context :
@@ -177,9 +187,15 @@ build_context :
   String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let build_context daemon params =
-  let system_prompt = Option.with_default "" (call_params_of params).system_prompt
-  let catalog = AgentContext.skill_catalog_section (Skills.discover daemon)
-  let prompt = prompt_with_catalog system_prompt catalog
+  let decoded = call_params_of params
+  let system_prompt = Option.with_default "" decoded.system_prompt
+  let provider = Option.with_default "" decoded.provider
+  let prompt =
+    if Contract.is_acp_provider provider then
+      system_prompt
+    else
+      let catalog = AgentContext.skill_catalog_section (Skills.discover_for_model daemon)
+      prompt_with_catalog system_prompt catalog
   Ok (Http.encode_json BuildContextResult.schema ({ system_prompt = prompt }))
 
 /// The in-process RPC handler for `BuiltinTransport "cathedral-skills"`.
