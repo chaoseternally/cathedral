@@ -408,7 +408,10 @@ func wsSendBytes(socket flickrt.Value, data []byte) (ok bool) {
 
 // ffiStartTerminal starts an interactive shell in a project and returns its info.
 func ffiStartTerminal(_ *flickrt.Fiber, daemonVal, projectIDVal, rootVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	term, err := d.startTerminal(flickrt.AsString(projectIDVal), flickrt.AsString(rootVal))
 	if err != nil {
 		return flickrt.Err(err.Error())
@@ -438,7 +441,10 @@ func ffiTerminalExists(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt
 
 // ffiCloseTerminal stops and forgets one terminal.
 func ffiCloseTerminal(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	id := flickrt.AsString(idVal)
 	d.terminalsMu.Lock()
 	term := d.terminals[id]
@@ -455,7 +461,10 @@ func ffiCloseTerminal(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.
 
 // ffiRenameTerminal sets one shell's display title and returns its metadata.
 func ffiRenameTerminal(_ *flickrt.Fiber, daemonVal, idVal, titleVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	info, err := d.renameTerminal(flickrt.AsString(idVal), flickrt.AsString(titleVal))
 	if err != nil {
 		return flickrt.Err(err.Error())
@@ -478,7 +487,10 @@ func ffiTerminalPluginEnabled(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt
 // ready frame and snapshot, then a goroutine forwards live output and the exit
 // frame. The Flick handler reads input and resize frames.
 func ffiRegisterTerminalWS(_ *flickrt.Fiber, daemonVal, idVal, socketVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	if !d.terminalPluginEnabled() {
 		return flickrt.Err("cathedral-terminal is disabled")
 	}

@@ -517,7 +517,10 @@ func ffiCronNextRun(_ *flickrt.Fiber, scheduleVal flickrt.Value) flickrt.Value {
 }
 
 func ffiTriggerCronRun(_ *flickrt.Fiber, daemonVal, recordVal, triggerVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	runID, err := d.startCronRun(cronFromValue(recordVal), flickrt.AsString(triggerVal))
 	if err != nil {
 		return flickrt.Err(err.Error())

@@ -730,7 +730,10 @@ func ffiListPluginJobs(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value 
 }
 
 func ffiCancelPluginJob(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	job, found, _ := d.cancelPluginJob("", strings.TrimSpace(flickrt.AsString(idVal)))
 	if !found {
 		return flickrt.Err("not_found: plugin job not found")
@@ -743,7 +746,10 @@ func ffiCancelPluginJob(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickr
 }
 
 func ffiResolvePluginAsk(_ *flickrt.Fiber, daemonVal, idVal, bodyVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	var body struct {
 		Cancelled *bool  `json:"cancelled"`
 		Value     string `json:"value"`

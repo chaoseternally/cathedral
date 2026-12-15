@@ -254,9 +254,17 @@ func (d *cathedralDaemon) cancelAllActiveTurns(timeout time.Duration) {
 }
 
 // ffiCancelAllTurns is the shutdown FFI: cancel all active turns and give
-// them a short window (~2s) to flush their final checkpoint.
+// them a short window (~2s) to flush their final checkpoint. An unknown
+// handle is logged and treated as a no-op: shutdown must never crash here.
+// The handle is deliberately NOT deleted — Flick still uses the daemon for
+// the remaining teardown steps (close_acp, stop_terminals, ...).
 func ffiCancelAllTurns(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
-	takeDaemon(daemonVal).cancelAllActiveTurns(2 * time.Second)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "cathedral: cancel_all_turns with unknown daemon handle\n")
+		return flickrt.Unit
+	}
+	d.cancelAllActiveTurns(2 * time.Second)
 	return flickrt.Unit
 }
 
@@ -2393,7 +2401,14 @@ func (d *cathedralDaemon) spawnBackgroundJob(kind, title, prompt, roleID string)
 // ffiCreateDaemon is the FFI entry point: it builds the in-memory daemon
 // around an open store. Flick owns the startup order; this only wires state.
 func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVal flickrt.Value) flickrt.Value {
-	store := takeStore(storeVal)
+	store, ok := lookupStore(storeVal)
+	if !ok {
+		// No Result channel on this binding (see `create_daemon` in Ffi.fl):
+		// log and hand back an empty handle, which every Result-returning
+		// entrypoint now rejects cleanly via lookupDaemon.
+		fmt.Fprintf(os.Stderr, "cathedral: create_daemon with unknown store handle\n")
+		return ""
+	}
 	_ = store.failRunningSubagents("daemon restarted")
 	_ = store.failRunningCronRuns("daemon restarted")
 	_ = store.recoverInterruptedTurns()
@@ -2440,7 +2455,11 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 // ffiIsFake is the FFI entry point for the health route: the fake provider
 // switch, without exposing the whole daemon to Flick.
 func ffiIsFake(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
-	return takeDaemon(daemonVal).fakeLLM
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return false
+	}
+	return d.fakeLLM
 }
 
 // FFI handles: Flick carries opaque strings, Go owns the objects.
@@ -2452,26 +2471,55 @@ func putHandle(value any) string {
 	return id
 }
 
-func takeStore(value flickrt.Value) *sqliteStore {
+// lookupStore/lookupDaemon are the safe handle lookups: they return
+// (_, false) for an unknown or wrong-kind handle instead of panicking.
+// Every FFI entrypoint that can report a failure (Result-returning
+// bindings, and the shutdown entrypoints above) must use these and turn a
+// miss into an Err / logged no-op. takeStore/takeDaemon remain only for
+// legacy infallible callers whose handle Flick itself produced via
+// open_store/create_daemon in this process; a miss there is a programmer
+// error (defect), not host input.
+func lookupStore(value flickrt.Value) (*sqliteStore, bool) {
 	raw, ok := handleRegistry.Load(flickrt.AsString(value))
+	if !ok {
+		return nil, false
+	}
+	store, ok := raw.(*sqliteStore)
+	return store, ok
+}
+
+func lookupDaemon(value flickrt.Value) (*cathedralDaemon, bool) {
+	raw, ok := handleRegistry.Load(flickrt.AsString(value))
+	if !ok {
+		return nil, false
+	}
+	daemon, ok := raw.(*cathedralDaemon)
+	return daemon, ok
+}
+
+func takeStore(value flickrt.Value) *sqliteStore {
+	store, ok := lookupStore(value)
 	if !ok {
 		panic("cathedral: unknown store handle")
 	}
-	return raw.(*sqliteStore)
+	return store
 }
 
 func takeDaemon(value flickrt.Value) *cathedralDaemon {
-	raw, ok := handleRegistry.Load(flickrt.AsString(value))
+	daemon, ok := lookupDaemon(value)
 	if !ok {
 		panic("cathedral: unknown daemon handle")
 	}
-	return raw.(*cathedralDaemon)
+	return daemon
 }
 
 // ffiSessionContextData returns the raw context inputs; the forecast and
 // budget arithmetic live in Cathedral.Core.Context.
 func ffiSessionContextData(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	sessionID := flickrt.AsString(sessionVal)
 	sess, err := d.store.getSession(sessionID)
 	if err != nil {
@@ -2553,7 +2601,10 @@ func ffiStartCompaction(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flic
 	modelVal := rec.Get("model")
 	customVal := rec.Get("custom_instructions")
 	custom := flickrt.AsString(customVal)
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	sessionID := flickrt.AsString(sessionVal)
 	sess, err := d.store.getSession(sessionID)
 	if err != nil {

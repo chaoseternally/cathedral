@@ -592,7 +592,10 @@ func ffiCompactOnce(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.
 	modelVal := rec.Get("model")
 	autoVal := rec.Get("auto")
 	customVal := rec.Get("custom_instructions")
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	sessionID := flickrt.AsString(sessionVal)
 	sess, err := d.store.getSession(sessionID)
 	if err != nil {

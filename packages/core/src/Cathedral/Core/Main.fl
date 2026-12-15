@@ -124,7 +124,10 @@ let main () =
     (home, db_path, static_dir, workspace)
   }
   let fake_llm = read_env "CATHEDRAL_FAKE_LLM" "0" == "1"
-  let store = Ffi.open_store db_path
+  let store =
+    match Ffi.open_store db_path with
+    | Ok opened -> opened
+    | Err message -> fatal "cathedral sqlite init failed: \{message}"
   let _ =
     match provide (Db.live store) { Schema.migrate () } with
     | Ok _ -> ()

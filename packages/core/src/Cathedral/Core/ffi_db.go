@@ -111,7 +111,11 @@ func scanRows(rows *sql.Rows) (flickrt.Value, error) {
 
 // ffiDBQuery runs one SELECT with positional parameters.
 func ffiDBQuery(_ *flickrt.Fiber, storeVal, sqlVal, paramsVal flickrt.Value) flickrt.Value {
-	rows, err := takeStore(storeVal).db.Query(flickrt.AsString(sqlVal), sqlParamsFromValue(paramsVal)...)
+	store, ok := lookupStore(storeVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown store handle")
+	}
+	rows, err := store.db.Query(flickrt.AsString(sqlVal), sqlParamsFromValue(paramsVal)...)
 	if err != nil {
 		return flickrt.Err(err.Error())
 	}
@@ -124,7 +128,11 @@ func ffiDBQuery(_ *flickrt.Fiber, storeVal, sqlVal, paramsVal flickrt.Value) fli
 
 // ffiDBExec runs INSERT/UPDATE/DELETE/DDL and reports affected rows.
 func ffiDBExec(_ *flickrt.Fiber, storeVal, sqlVal, paramsVal flickrt.Value) flickrt.Value {
-	result, err := takeStore(storeVal).db.Exec(flickrt.AsString(sqlVal), sqlParamsFromValue(paramsVal)...)
+	store, ok := lookupStore(storeVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown store handle")
+	}
+	result, err := store.db.Exec(flickrt.AsString(sqlVal), sqlParamsFromValue(paramsVal)...)
 	if err != nil {
 		return flickrt.Err(err.Error())
 	}
@@ -138,7 +146,11 @@ func ffiDBExec(_ *flickrt.Fiber, storeVal, sqlVal, paramsVal flickrt.Value) flic
 // ffiDBExecBatch runs the statements in one transaction; any failure rolls the
 // whole batch back, so a migration never leaves half a schema behind.
 func ffiDBExecBatch(_ *flickrt.Fiber, storeVal, statementsVal flickrt.Value) flickrt.Value {
-	db := takeStore(storeVal).db
+	store, ok := lookupStore(storeVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown store handle")
+	}
+	db := store.db
 	tx, err := db.Begin()
 	if err != nil {
 		return flickrt.Err(err.Error())
@@ -167,7 +179,11 @@ func ffiDBExecBatch(_ *flickrt.Fiber, storeVal, statementsVal flickrt.Value) fli
 // and the empty-value passthrough keep databases written by older releases
 // readable.
 func ffiCryptoSeal(_ *flickrt.Fiber, storeVal, plainVal flickrt.Value) flickrt.Value {
-	stored, err := takeStore(storeVal).encryptValue(flickrt.AsString(plainVal))
+	store, ok := lookupStore(storeVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown store handle")
+	}
+	stored, err := store.encryptValue(flickrt.AsString(plainVal))
 	if err != nil {
 		return flickrt.Err(err.Error())
 	}
@@ -180,7 +196,10 @@ func ffiCryptoUnseal(_ *flickrt.Fiber, storeVal, storedVal flickrt.Value) flickr
 	if !strings.HasPrefix(raw, "enc1:") {
 		return flickrt.Ok(raw)
 	}
-	store := takeStore(storeVal)
+	store, ok := lookupStore(storeVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown store handle")
+	}
 	if len(store.masterKey) != 32 {
 		return flickrt.Err("master key is missing")
 	}
