@@ -31,6 +31,7 @@ import Schema
 import FileSystem
 import Path
 import Cathedral.Contract as Contract
+import Cathedral.Core.Adapters.Turn as Turn
 import Cathedral.Core.BuiltinTools as BuiltinTools
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -190,8 +191,8 @@ call_shell :
   String
 let call_shell daemon decoded args =
   let flat = shell_flat args
-  let raw =
-    Ffi.execute_tool daemon {
+  let raw = provide (Turn.live daemon) {
+    Turn.TurnService.execute_tool {
       session_id = Option.with_default "" decoded.session_id
       call_id = Option.with_default "" decoded.call_id
       tool = "shell"
@@ -199,6 +200,7 @@ let call_shell daemon decoded args =
       effect = "shell"
       detail = BuiltinTools.arg_of "command" args
     }
+  }
   if raw.ok then
     call_result_json true raw.output
   else

@@ -1,0 +1,58 @@
+/// The cron scheduler seam: Go owns the timer loop and the background agent
+/// runs (`ffi_misc.go` / `ffi_cron.go`), while this adapter exposes them as a
+/// typed `service` so API and storage code never calls `Ffi.*` directly.
+///
+/// Tests replace it with `Layer.succeed CronService` and never start the Go
+/// scheduler.
+module Cathedral.Core.Adapters.Cron exposing (..)
+
+import Cathedral.Core.Ffi as Ffi
+
+/// Expected failures of the scheduler seam, carrying the Go error text.
+type error CronError = CronError String
+  deriving Eq, Show
+
+service CronService =
+  load_crons : Unit ->{} Unit
+  schedule_cron : Ffi.CronData ->{} Unit
+  unschedule_cron : String ->{} Unit
+  cron_valid : String ->{; CronError} Unit
+  cron_next_run : String ->{} Option String
+  trigger_cron_run : Ffi.CronData -> String ->{; CronError} String
+  cancel_cron_run : String ->{} Bool
+
+cron_valid_impl : String ->{; CronError} Unit
+let cron_valid_impl schedule =
+  match Ffi.cron_valid schedule with
+  | Ok _ -> ()
+  | Err message -> Fail.fail (CronError message)
+
+trigger_cron_run_impl : Ffi.Daemon -> Ffi.CronData -> String ->{; CronError} String
+let trigger_cron_run_impl daemon cron trigger =
+  match Ffi.trigger_cron_run daemon cron trigger with
+  | Ok run_id -> run_id
+  | Err message -> Fail.fail (CronError message)
+
+cron_impl :
+  Ffi.Daemon ->
+  {
+    load_crons : Unit ->{} Unit
+    schedule_cron : Ffi.CronData ->{} Unit
+    unschedule_cron : String ->{} Unit
+    cron_valid : String ->{; CronError} Unit
+    cron_next_run : String ->{} Option String
+    trigger_cron_run : Ffi.CronData -> String ->{; CronError} String
+    cancel_cron_run : String ->{} Bool
+  }
+let cron_impl daemon = {
+  load_crons = fun () -> Ffi.load_crons daemon
+  schedule_cron = Ffi.schedule_cron daemon
+  unschedule_cron = Ffi.unschedule_cron daemon
+  cron_valid = cron_valid_impl
+  cron_next_run = Ffi.cron_next_run
+  trigger_cron_run = trigger_cron_run_impl daemon
+  cancel_cron_run = Ffi.cancel_cron_run daemon
+}
+
+live : Ffi.Daemon -> Layer none none {CronService}
+let live daemon = Layer.succeed CronService (cron_impl daemon)

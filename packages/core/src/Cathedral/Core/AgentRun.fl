@@ -23,6 +23,7 @@ import Path
 import FileSystem
 import Http.Client as HttpClient
 import Cathedral.Contract as Contract
+import Cathedral.Core.Adapters.Turn as Turn
 import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.AgentLoop as AgentLoop
 import Cathedral.Core.BuiltinTools as BuiltinTools
@@ -145,7 +146,7 @@ let accumulate acc step =
 /// never moves `active_head_id`; only finish_turn does.
 checkpoint_turn :
   RunInput -> Acc -> List Ffi.ToolCallData -> List Ffi.MessagePart ->{Db.Db, Host.Clock} Unit
-let checkpoint_turn input acc logs parts =
+let checkpoint_turn input acc logs parts = provide (Turn.live input.daemon) {
   let draft = {
     id = input.assistant_id
     session_id = input.session_id
@@ -165,8 +166,9 @@ let checkpoint_turn input acc logs parts =
     status = "streaming"
   }
   let _ = MessageStore.upsert_message draft
-  let _ = Ffi.publish_live_draft input.daemon draft
+  let _ = Turn.TurnService.publish_live_draft draft
   ()
+}
 
 checkpoint_acc : RunInput -> Acc ->{Host.Clock, Db.Db} Unit
 let checkpoint_acc = (checkpoint_turn _1 _2 _2.logs _2.parts)
@@ -259,7 +261,7 @@ let execute_tool run effect_name =
 execute_hooked :
   ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
   Ffi.ToolCallData
-let execute_hooked run =
+let execute_hooked run = provide (Turn.live run.input.daemon) {
   let effect_name = Policy.effect_name run.effect
   let result = execute_tool run effect_name
   let payload : Hooks.ToolResultPayload = {
@@ -287,7 +289,7 @@ let execute_hooked run =
   | Contract.Block ->
     let reason = Option.with_default "blocked by hook" hook.decision.reason
     let _ =
-      Ffi.broadcast_tool_error run.input.daemon {
+      Turn.TurnService.broadcast_tool_error {
         session_id = run.input.session_id
         call_id = run.call_id
         tool = run.tool
@@ -301,9 +303,10 @@ let execute_hooked run =
       (if result.ok then Contract.ToolOk else Contract.ToolError)
       output
       result.duration_ms
+}
 
 deny_hooked : ToolRun -> String ->{Db.Db, Crypto.Crypto} Ffi.ToolCallData
-let deny_hooked run output =
+let deny_hooked run output = provide (Turn.live run.input.daemon) {
   let _ =
     SessionStore.log_tool {
       session_id = run.input.session_id
@@ -314,7 +317,7 @@ let deny_hooked run output =
       status = Contract.ToolStatus.value Contract.ToolDenied
     }
   let _ =
-    Ffi.broadcast_tool_error run.input.daemon {
+    Turn.TurnService.broadcast_tool_error {
       session_id = run.input.session_id
       call_id = run.call_id
       tool = run.tool
@@ -322,6 +325,7 @@ let deny_hooked run output =
       output = output
     }
   tool_record run Contract.ToolError output 0
+}
 
 approve_hooked :
   ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
@@ -389,7 +393,7 @@ run_one :
   RunInput ->
   RunOneData ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
   Ffi.ToolCallData
-let run_one input data =
+let run_one input data = provide (Turn.live input.daemon) {
   let call_id = data.call_id
   let tool = data.tool
   let arguments = data.arguments
@@ -412,7 +416,7 @@ let run_one input data =
     let detail = Policy.tool_detail tool args
     let output = "unknown tool: \{tool}"
     let _ =
-      Ffi.broadcast_tool_error input.daemon {
+      Turn.TurnService.broadcast_tool_error {
         session_id = input.session_id
         call_id = call_id
         tool = tool
@@ -441,11 +445,12 @@ let run_one input data =
       arguments_json = arguments_json
       args = args
     }
+}
 
 run_known :
   ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
   Ffi.ToolCallData
-let run_known run =
+let run_known run = provide (Turn.live run.input.daemon) {
   let effect_name = Policy.effect_name run.effect
   let call_payload : Hooks.ToolCallPayload = {
     session_id = run.input.session_id
@@ -494,7 +499,7 @@ let run_known run =
   | Contract.Block ->
     let reason = Option.with_default "blocked by hook" call_hook.decision.reason
     let _ =
-      Ffi.broadcast_tool_error run.input.daemon {
+      Turn.TurnService.broadcast_tool_error {
         session_id = run.input.session_id
         call_id = run.call_id
         tool = run.tool
@@ -503,6 +508,7 @@ let run_known run =
       }
     tool_record hooked Contract.ToolError reason 0
   | _ -> dispatch_tool hooked
+}
 
 type alias CallsState = { logs : List Ffi.ToolCallData; cancelled : Bool }
 
@@ -510,18 +516,18 @@ run_call :
   RunInput ->
   Ffi.LlmToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment}
   Option Ffi.ToolCallData
-let run_call input call =
+let run_call input call = provide (Turn.live input.daemon) {
   // A pending steer also stops the batch here: the tool that just finished
   // keeps its log, the rest never start, and the loop ends softly below.
-  if Ffi.turn_cancelled input.daemon input.session_id
-    || Ffi.turn_steer_pending input.daemon input.session_id then
+  if Turn.TurnService.turn_cancelled input.session_id
+    || Turn.TurnService.turn_steer_pending input.session_id then
     None
   else
     match Http.parse_tool_args call.arguments with
     | Err message ->
       let output = "invalid tool arguments JSON: \{message}"
       let _ =
-        Ffi.broadcast_tool_error input.daemon {
+        Turn.TurnService.broadcast_tool_error {
           session_id = input.session_id
           call_id = call.id
           tool = call.name
@@ -547,6 +553,7 @@ let run_call input call =
           arguments = call.arguments
           args = Http.pairs flat
         })
+}
 
 /// Calls run one by one against `acc` (the totals before this batch): after
 /// each finished call the draft is checkpointed with that call included, so
@@ -557,9 +564,9 @@ run_calls_from :
   List Ffi.ToolCallData ->
   List Ffi.LlmToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment}
   CallsState
-let rec run_calls_from input acc logs calls =
+let rec run_calls_from input acc logs calls = provide (Turn.live input.daemon) {
   match List.head calls with
-  | None -> ({ logs = logs; cancelled = Ffi.turn_cancelled input.daemon input.session_id })
+  | None -> ({ logs = logs; cancelled = Turn.TurnService.turn_cancelled input.session_id })
   | Some call ->
     match run_call input call with
     | None -> ({ logs = logs; cancelled = true })
@@ -569,6 +576,7 @@ let rec run_calls_from input acc logs calls =
         List.append acc.parts [({ part_type = "tools"; text = ""; tool_calls = next_logs })]
       let _ = checkpoint_turn input acc (List.append acc.logs next_logs) parts
       run_calls_from input acc next_logs (List.drop 1 calls)
+}
 
 /// Every call runs until the turn is cancelled, checkpointing after each one.
 run_calls :
@@ -647,15 +655,16 @@ let context_pass input state =
 /// marker; SessionTurn launches the steer as its own next turn).
 finish_step :
   RunInput -> Acc -> Ffi.LlmStepResult ->{Crypto.Crypto} AgentLoop.LoopStep LoopState TurnOutcome
-let finish_step input next step =
+let finish_step input next step = provide (Turn.live input.daemon) {
   if step.cancelled then
     AgentLoop.Done (Cancelled next)
   else if step.message != "" then
     AgentLoop.Done (Failed next step.message)
-  else if Ffi.turn_steer_pending input.daemon input.session_id then
+  else if Turn.TurnService.turn_steer_pending input.session_id then
     AgentLoop.Done (Cancelled next)
   else
     AgentLoop.Done (Completed next)
+}
 
 /// Runs one step's tool batch, checkpoints it into the totals and either
 /// ends the turn (cancelled, or a steer arrived during the batch — the
@@ -667,7 +676,7 @@ after_tools :
   Ffi.LlmStepResult ->
   Acc ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
   AgentLoop.LoopStep LoopState TurnOutcome
-let after_tools input state step next =
+let after_tools input state step next = provide (Turn.live input.daemon) {
   let calls = run_calls input next step.tool_calls
   let tool_parts =
     if List.is_empty calls.logs then
@@ -686,7 +695,7 @@ let after_tools input state step next =
       duration_ms = next.duration_ms
       gen_output_tokens = next.gen_output_tokens
     })
-  if calls.cancelled || Ffi.turn_steer_pending input.daemon input.session_id then
+  if calls.cancelled || Turn.TurnService.turn_steer_pending input.session_id then
     AgentLoop.Done (Cancelled next_acc)
   else
     AgentLoop.Continue
@@ -694,6 +703,7 @@ let after_tools input state step next =
         transcript = List.append state.transcript [step_message input step calls.logs]
         acc = next_acc
       })
+}
 
 loop_step :
   RunInput ->
@@ -707,8 +717,8 @@ let loop_step input tools step_index state =
   match pass.blocked with
   | Some reason -> AgentLoop.Done (Failed state.acc reason)
   | None ->
-    let step =
-      Ffi.llm_step_with_tools input.daemon {
+    let step = provide (Turn.live input.daemon) {
+      Turn.TurnService.llm_step_with_tools {
         session_id = input.session_id
         message_id = input.assistant_id
         provider = input.provider
@@ -719,6 +729,7 @@ let loop_step input tools step_index state =
         tools = tools
         history = pass.transcript
       }
+    }
     let next = accumulate state.acc step
     let _ = checkpoint_acc input next
     if step.cancelled || step.message != "" || List.is_empty step.tool_calls || not with_tools then

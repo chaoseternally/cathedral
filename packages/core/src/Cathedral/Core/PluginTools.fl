@@ -21,6 +21,7 @@ import Schema
 import FileSystem
 import Path
 import Cathedral.Contract as Contract
+import Cathedral.Core.Adapters.Turn as Turn
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Http as Http
@@ -459,14 +460,6 @@ let call daemon request =
       records = records
     }
 
-result_record : String -> String -> Int -> ExecResult
-let result_record output message duration_ms = {
-  ok = false
-  output = output
-  message = message
-  duration_ms = duration_ms
-}
-
 tool_status_text : Bool -> String
 let tool_status_text ok =
   Contract.ToolStatus.value (if ok then Contract.ToolOk else Contract.ToolError)
@@ -477,64 +470,62 @@ execute :
   Ffi.Daemon ->
   ToolRequest ->{Host.Environment, Path.Path, Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
   ExecResult
-let execute daemon request =
+let execute daemon request = provide (Turn.live daemon) {
   let def = request.def
-  let effect = Contract.EffectKind.value def.effect
   let started = Host.Clock.current_time_millis ()
   let _ =
-    Ffi.broadcast_tool_started daemon {
+    Turn.TurnService.broadcast_tool_started {
       session_id = request.session_id
       call_id = request.call_id
       tool = def.name
       detail = request.detail
       arguments = request.arguments_json
     }
-  match call daemon request with
-  | Ok result ->
-    let duration_ms = Int.truncate (Host.Clock.current_time_millis () - started)
-    let status = tool_status_text result.ok
-    let output = if result.ok then result.output else first_text [result.message, result.output]
-    let _ =
-      SessionStore.log_tool {
-        session_id = request.session_id
-        tool = def.name
-        effect = effect
-        detail = request.detail
-        output = output
-        status = status
-      }
-    let _ =
-      Ffi.broadcast_tool_finished daemon {
-        session_id = request.session_id
-        call_id = request.call_id
-        tool = def.name
-        detail = request.detail
-        status = status
-        output = output
-        arguments = request.arguments_json
-        duration_ms = duration_ms
-      }
-    ({ ok = result.ok; output = output; message = result.message; duration_ms = duration_ms })
-  | Err message ->
-    let duration_ms = Int.truncate (Host.Clock.current_time_millis () - started)
-    let _ =
-      SessionStore.log_tool {
-        session_id = request.session_id
-        tool = def.name
-        effect = effect
-        detail = request.detail
-        output = message
-        status = Contract.ToolStatus.value Contract.ToolError
-      }
-    let _ =
-      Ffi.broadcast_tool_finished daemon {
-        session_id = request.session_id
-        call_id = request.call_id
-        tool = def.name
-        detail = request.detail
-        status = Contract.ToolStatus.value Contract.ToolError
-        output = message
-        arguments = request.arguments_json
-        duration_ms = duration_ms
-      }
-    result_record "" message duration_ms
+  let result = call daemon request
+  let duration_ms = Int.truncate (Host.Clock.current_time_millis () - started)
+  match result with
+  | Ok settled -> finish_tool request (Ok settled) duration_ms
+  | Err message -> finish_tool request (Err message) duration_ms
+}
+
+/// The settled end of one plugin tool call: the journal row with the same
+/// status and text the call reported, then the `tool_finished` broadcast.
+finish_tool :
+  ToolRequest ->
+  Result String ExecResult ->
+  Int ->{Turn.TurnService, Crypto.Crypto, Db.Db}
+  ExecResult
+let finish_tool request result duration_ms =
+  let def = request.def
+  let effect = Contract.EffectKind.value def.effect
+  let (ok, output, message) =
+    match result with
+    | Ok settled -> (
+      settled.ok,
+      (if settled.ok then settled.output else first_text [settled.message, settled.output]),
+      settled.message,
+    )
+    | Err problem -> (false, "", problem)
+  let text = if ok then output else message
+  let status = tool_status_text ok
+  let _ =
+    SessionStore.log_tool {
+      session_id = request.session_id
+      tool = def.name
+      effect = effect
+      detail = request.detail
+      output = text
+      status = status
+    }
+  let _ =
+    Turn.TurnService.broadcast_tool_finished {
+      session_id = request.session_id
+      call_id = request.call_id
+      tool = def.name
+      detail = request.detail
+      status = status
+      output = text
+      arguments = request.arguments_json
+      duration_ms = duration_ms
+    }
+  ({ ok = ok; output = output; message = message; duration_ms = duration_ms })

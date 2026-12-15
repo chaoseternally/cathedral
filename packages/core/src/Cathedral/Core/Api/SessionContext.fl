@@ -19,6 +19,7 @@ import Path
 import FileSystem
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
+import Cathedral.Core.Adapters.Turn as Turn
 import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.Api.Context as ContextApi
 import Cathedral.Core.Attachments as Attachments
@@ -114,6 +115,19 @@ let target_model = (if String.trim _1 != "" then _1 else _2.model)
 compact_status : String -> Int
 let compact_status message = if Http.ffi_status message == 404 then 404 else 409
 
+/// The session's context rows as the plain `Result String` the HTTP helpers
+/// classify, with the turn seam provided on the spot.
+context_data : Ffi.Daemon -> String ->{} Result String Context.SessionContextData
+let context_data daemon session_id =
+  provide (Turn.live daemon) { Turn.TurnService.session_context_data session_id }
+  |> Result.map_err Turn.message
+
+/// Starts a compaction on its own goroutine; progress arrives as WS events.
+compact_start : Ffi.Daemon -> Ffi.StartCompactionRequest ->{} Result String Unit
+let compact_start daemon request =
+  provide (Turn.live daemon) { Turn.TurnService.start_compaction request }
+  |> Result.map_err Turn.message
+
 type alias CompactRequest = { provider : Option String; model : Option String }
   deriving Schema
 
@@ -166,7 +180,7 @@ forecast_response :
   Option Contract.HttpResponse
 let forecast_response session_id pending =
   let daemon = AppLayer.DaemonHost.daemon ()
-  match Ffi.session_context_data daemon session_id with
+  match context_data daemon session_id with
   | Err message -> Http.error_response (session_status message) message
   | Ok data ->
     let (target_provider, target_model) = target data pending.provider pending.model
@@ -472,7 +486,7 @@ let handle_plugin_compact data =
   let provider = data.provider
   let model = data.model
   let custom = data.custom
-  match Ffi.session_context_data daemon session_id with
+  match context_data daemon session_id with
   | Err message -> Http.error_response (compact_status message) message
   | Ok data ->
     let chain = Context.active_chain data.active_head_id data.messages
@@ -531,7 +545,7 @@ let handle_compact_live request session_id =
         }
       | None ->
         match
-          Ffi.start_compaction daemon {
+          compact_start daemon {
             session_id = session_id
             provider = provider
             model = model

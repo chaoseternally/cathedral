@@ -26,6 +26,7 @@ import FileSystem
 import Http.Client as HttpClient
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
+import Cathedral.Core.Adapters.Turn as Turn
 import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.AgentRun as AgentRun
 import Cathedral.Core.Attachments as Attachments
@@ -300,12 +301,19 @@ type alias StartInput = {
   async_turn : Bool
 }
 
+/// The session's context rows as the plain `Result String` the HTTP helpers
+/// classify, with the turn seam provided on the spot.
+context_data : Ffi.Daemon -> String ->{} Result String Context.SessionContextData
+let context_data daemon session_id =
+  provide (Turn.live daemon) { Turn.TurnService.session_context_data session_id }
+  |> Result.map_err Turn.message
+
 snapshot_of :
   PrepInput ->
   String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String Context.ContextSnapshot
 let snapshot_of input draft =
-  Ffi.session_context_data input.daemon input.session_id
+  context_data input.daemon input.session_id
   |> Http.bind_eff (fun data ->
     Ok
       (Context.snapshot
@@ -358,18 +366,19 @@ refresh_after_compact :
   PrepInput ->
   Context.ContextSnapshot ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Prep
-let refresh_after_compact input snapshot =
-  if Ffi.turn_cancelled input.daemon input.session_id then
+let refresh_after_compact input snapshot = provide (Turn.live input.daemon) {
+  if Turn.TurnService.turn_cancelled input.session_id then
     Aborted
   else
     match snapshot_of input input.content with
     | Err _ -> Ready snapshot
     | Ok fresh -> Ready fresh
+}
 
 compact_request :
   PrepInput -> Bool -> String ->{Db.Db} Result String PluginSessionPorts.CompactRequest
 let compact_request input auto custom =
-  Ffi.session_context_data input.daemon input.session_id
+  context_data input.daemon input.session_id
   |> Http.bind_eff (fun data ->
     let chain = Context.active_chain data.active_head_id data.messages
     let view = Context.compaction_view chain data.compactions
@@ -431,8 +440,8 @@ after_over_compaction :
   PrepInput ->
   Context.ContextSnapshot ->{Host.Environment, Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
   Prep
-let after_over_compaction input _snapshot =
-  if Ffi.turn_cancelled input.daemon input.session_id then
+let after_over_compaction input _snapshot = provide (Turn.live input.daemon) {
+  if Turn.TurnService.turn_cancelled input.session_id then
     Aborted
   else
     match snapshot_of input input.content with
@@ -446,6 +455,7 @@ let after_over_compaction input _snapshot =
           fresh.limit_source
       else
         compact_auto input fresh
+}
 
 compact_over :
   PrepInput ->
@@ -636,7 +646,7 @@ type alias PersistFinishUsageData = {
 }
 
 persist_finish_usage : TurnEnv -> PersistFinishUsageData ->{Db.Db} Unit
-let persist_finish_usage env data =
+let persist_finish_usage env data = provide (Turn.live env.daemon) {
   let author = data.author
   let user_id = data.user_id
   let assistant_id = data.assistant_id
@@ -646,7 +656,7 @@ let persist_finish_usage env data =
       match SessionStore.save_usage env.session.id env.model acc.input_tokens acc.output_tokens with
       | Err _ -> ()
       | Ok _ ->
-        Ffi.broadcast_usage_updated env.daemon {
+        Turn.TurnService.broadcast_usage_updated {
           session_id = env.session.id
           model = env.model
           input_tokens = acc.input_tokens
@@ -663,6 +673,7 @@ let persist_finish_usage env data =
       | Ok _ -> ()
       | Err _ -> ()
   ()
+}
 
 finish_turn :
   TurnEnv ->
@@ -670,8 +681,8 @@ finish_turn :
   Ffi.MessageData ->
   AgentRun.TurnRun ->{Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async, Host.Environment}
   Option Contract.HttpResponse
-let finish_turn env assistant_id user run =
-  let steered = Ffi.turn_steered env.daemon assistant_id
+let finish_turn env assistant_id user run = provide (Turn.live env.daemon) {
+  let steered = Turn.TurnService.turn_steered assistant_id
   let (author, content, acc) = outcome_bits env.provider steered run.outcome
   let cancelled =
     match run.outcome with
@@ -709,13 +720,14 @@ let finish_turn env assistant_id user run =
       assistant_id = assistant_id
       acc = acc
     }
-  let _ = Ffi.broadcast_turn_done env.daemon env.session.id cancelled assistant
+  let _ = Turn.TurnService.broadcast_turn_done env.session.id cancelled assistant
   let _ = emit_turn_end env content cancelled acc
-  let _ = Ffi.end_turn env.daemon env.session.id assistant_id
+  let _ = Turn.TurnService.end_turn env.session.id assistant_id
   Http.json_response
     201
     TurnBody.schema
     ({ user_message = user; assistant_message = assistant; cancelled = cancelled })
+}
 
 empty_acc : AgentRun.Acc
 let empty_acc = {
@@ -775,56 +787,58 @@ plugin_loop :
   AgentRun.TurnRun
 let plugin_loop input history system_prompt =
   let daemon = input.env.daemon
-  let session_id = input.env.session.id
-  let project = PluginRuntime.session_project daemon session_id
-  let request = {
-    session_id = session_id
-    assistant_id = input.assistant_id
-    provider = input.env.provider
-    model = input.env.model
-    thinking = input.thinking
-    system_prompt = system_prompt
-    history = history
-    tools = PluginTools.list daemon project
-  }
-  match PluginSessionPorts.run_agent_loop daemon request with
-  | Err message -> ({ outcome = AgentRun.Failed empty_acc message })
-  | Ok result ->
-    let run_input = {
-      daemon = daemon
+  provide (Turn.live daemon) {
+    let session_id = input.env.session.id
+    let project = PluginRuntime.session_project daemon session_id
+    let request = {
       session_id = session_id
       assistant_id = input.assistant_id
-      parent_id = input.user.id
       provider = input.env.provider
       model = input.env.model
       thinking = input.thinking
       system_prompt = system_prompt
       history = history
-      max_steps = 0
+      tools = PluginTools.list daemon project
     }
-    let base_acc = plugin_base_acc result
-    let daemon_cancelled = Ffi.turn_cancelled daemon session_id
-    // Never zero the accumulated work on cancellation: run_calls guards on
-    // the turn's cancellation itself (a cancelled turn stops before the
-    // first call), so calls executed before a cancel stay in `logs`, and
-    // thinking/content always ride along into the settled reply.
-    let calls = AgentRun.run_calls run_input base_acc (List.map to_llm_call result.tool_calls)
-    let acc = {
-      thinking = result.thinking
-      content = result.content
-      logs = calls.logs
-      parts = plugin_preserved_parts result calls.logs
-      input_tokens = result.input_tokens
-      output_tokens = result.output_tokens
-      ttft_ms = 0
-      duration_ms = 0
-      gen_output_tokens = result.output_tokens
-    }
-    let steer_pending = Ffi.turn_steer_pending daemon session_id
-    if result.cancelled || daemon_cancelled || calls.cancelled || steer_pending then
-      ({ outcome = AgentRun.Cancelled acc })
-    else
-      ({ outcome = AgentRun.Completed acc })
+    match PluginSessionPorts.run_agent_loop daemon request with
+    | Err message -> ({ outcome = AgentRun.Failed empty_acc message })
+    | Ok result ->
+      let run_input = {
+        daemon = daemon
+        session_id = session_id
+        assistant_id = input.assistant_id
+        parent_id = input.user.id
+        provider = input.env.provider
+        model = input.env.model
+        thinking = input.thinking
+        system_prompt = system_prompt
+        history = history
+        max_steps = 0
+      }
+      let base_acc = plugin_base_acc result
+      let daemon_cancelled = Turn.TurnService.turn_cancelled session_id
+      // Never zero the accumulated work on cancellation: run_calls guards on
+      // the turn's cancellation itself (a cancelled turn stops before the
+      // first call), so calls executed before a cancel stay in `logs`, and
+      // thinking/content always ride along into the settled reply.
+      let calls = AgentRun.run_calls run_input base_acc (List.map to_llm_call result.tool_calls)
+      let acc = {
+        thinking = result.thinking
+        content = result.content
+        logs = calls.logs
+        parts = plugin_preserved_parts result calls.logs
+        input_tokens = result.input_tokens
+        output_tokens = result.output_tokens
+        ttft_ms = 0
+        duration_ms = 0
+        gen_output_tokens = result.output_tokens
+      }
+      let steer_pending = Turn.TurnService.turn_steer_pending session_id
+      if result.cancelled || daemon_cancelled || calls.cancelled || steer_pending then
+        ({ outcome = AgentRun.Cancelled acc })
+      else
+        ({ outcome = AgentRun.Completed acc })
+  }
 
 run_turn :
   RunInput ->{Path.Path, Db.Db, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
@@ -906,7 +920,7 @@ let drop_compacted session_id history =
 /// checkpointed as progress lands. It stays off the active branch (the head
 /// remains on the user message) until finish_turn settles it.
 start_draft : TurnEnv -> String -> Ffi.MessageData ->{Db.Db, Host.Clock} Unit
-let start_draft env assistant_id user =
+let start_draft env assistant_id user = provide (Turn.live env.daemon) {
   let draft =
     ({
       id = assistant_id
@@ -927,8 +941,9 @@ let start_draft env assistant_id user =
       status = "streaming"
     })
   let _ = MessageStore.upsert_message draft
-  let _ = Ffi.publish_live_draft env.daemon draft
+  let _ = Turn.TurnService.publish_live_draft draft
   ()
+}
 
 /// Polls the detached turn's completion slice until `finish_turn` (or the
 /// supervisor settling a failed child) closes it. Each slice is a foreign
@@ -937,10 +952,12 @@ let start_draft env assistant_id user =
 wait_turn_done : String -> String ->{AppLayer.DaemonHost} Unit
 let rec wait_turn_done session_id assistant_id =
   let daemon = AppLayer.DaemonHost.daemon ()
-  if Ffi.wait_turn_slice daemon session_id assistant_id 250 then
-    ()
-  else
-    wait_turn_done session_id assistant_id
+  provide (Turn.live daemon) {
+    if Ffi.wait_turn_slice daemon session_id assistant_id 250 then
+      ()
+    else
+      wait_turn_done session_id assistant_id
+  }
 
 /// The synchronous `201` answer built from the settled row the detached
 /// turn persisted, so sync and async runs produce identical replies.
@@ -1034,19 +1051,21 @@ drain_after_turn_live :
   Unit
 let drain_after_turn_live session_id assistant_id =
   let daemon = AppLayer.DaemonHost.daemon ()
-  match Ffi.take_steer daemon session_id with
-  | Some raw ->
-    match Http.decode_codec steer_payload_json raw with
-    | Some payload ->
-      let status = send_payload_async session_id payload
-      if status == 202 || status == 201 then
-        ()
-      else
-        let _ = Ffi.queue_steer daemon session_id raw 0
-        ()
-    | None -> ()
-  | None ->
-    if assistant_status session_id assistant_id == "done" then launch_queued_first_live session_id
+  provide (Turn.live daemon) {
+    match Turn.TurnService.take_steer session_id with
+    | Some raw ->
+      match Http.decode_codec steer_payload_json raw with
+      | Some payload ->
+        let status = send_payload_async session_id payload
+        if status == 202 || status == 201 then
+          ()
+        else
+          let _ = Turn.TurnService.queue_steer session_id raw 0
+          ()
+      | None -> ()
+    | None ->
+      if assistant_status session_id assistant_id == "done" then launch_queued_first_live session_id
+  }
 
 /// Starts the prepared turn detached from the HTTP request and answers:
 /// `202` immediately for async callers, or waits for the background turn
@@ -1059,7 +1078,7 @@ launch_turn :
   List Ffi.MessageData ->
   String ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
   Option Contract.HttpResponse
-let launch_turn input stored history assistant_id =
+let launch_turn input stored history assistant_id = provide (Turn.live input.env.daemon) {
   let run_input = {
     env = input.env
     assistant_id = assistant_id
@@ -1092,16 +1111,17 @@ let launch_turn input stored history assistant_id =
   else
     let _ = wait_turn_done input.env.session.id assistant_id
     final_turn_response input.env stored assistant_id
+}
 
 insert_and_run :
   StartInput ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
   Option Contract.HttpResponse
-let insert_and_run input =
+let insert_and_run input = provide (Turn.live input.env.daemon) {
   let proceed stored all =
     let history = drop_compacted input.env.session.id (SessionTree.active_branch all stored.id)
     let assistant_id = Ffi.new_id "msg"
     let _ = HookRuntime.drain_pending_turn_end input.env.daemon
-    let _ = Ffi.begin_turn input.env.daemon input.env.session.id assistant_id
+    let _ = Turn.TurnService.begin_turn input.env.session.id assistant_id
     let _ = start_draft input.env assistant_id stored
     let _ = Ffi.schedule_subagent_delivery input.env.daemon input.env.session.id
     launch_turn input stored history assistant_id
@@ -1140,10 +1160,11 @@ let insert_and_run input =
       // The pre_turn file checkpoint is taken now, before the detached
       // agent run can touch the workspace; a non-git workspace skips it.
       let _ = CheckpointApi.capture_pre_turn input.env.daemon input.env.session stored.id
-      let _ = Ffi.broadcast_message_created input.env.daemon stored
+      let _ = Turn.TurnService.broadcast_message_created stored
       match MessageStore.session_messages input.env.session.id with
       | Err message -> Http.error_response 500 message
       | Ok all -> proceed stored all
+}
 
 type alias StartPayload = {
   content : String
@@ -1456,26 +1477,28 @@ steer_active :
   Option Contract.HttpResponse
 let steer_active session_id session payload =
   let daemon = AppLayer.DaemonHost.daemon ()
-  let launch_fresh () =
-    send_turn session_id {
-      content = Some payload.content
-      parent_id = None
-      attachment_ids = Some payload.attachment_ids
-      skills = Some payload.skills
-      references = Some payload.references
-      async_turn = Some true
-    }
-  match Ffi.active_turn_id daemon session_id with
-  | None -> launch_fresh ()
-  | Some active_id ->
-    let mode = if Contract.is_acp_provider session.provider then 1 else 2
-    if Ffi.queue_steer daemon session_id (encode_steer payload) mode then
-      Http.json_response
-        202
-        SteerBody.schema
-        ({ session_id = session_id; status = "steering"; assistant_id = active_id })
-    else
-      launch_fresh ()
+  provide (Turn.live daemon) {
+    let launch_fresh () =
+      send_turn session_id {
+        content = Some payload.content
+        parent_id = None
+        attachment_ids = Some payload.attachment_ids
+        skills = Some payload.skills
+        references = Some payload.references
+        async_turn = Some true
+      }
+    match Turn.TurnService.active_turn_id session_id with
+    | None -> launch_fresh ()
+    | Some active_id ->
+      let mode = if Contract.is_acp_provider session.provider then 1 else 2
+      if Turn.TurnService.queue_steer session_id (encode_steer payload) mode then
+        Http.json_response
+          202
+          SteerBody.schema
+          ({ session_id = session_id; status = "steering"; assistant_id = active_id })
+      else
+        launch_fresh ()
+  }
 
 /// POST /api/sessions/:id/steer — the immediate sibling of
 /// POST /api/sessions/:id/queue (see Api.SessionQueue).

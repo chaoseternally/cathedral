@@ -3,8 +3,8 @@
 /// `/api/plugins/cathedral-terminal/api/terminals/:id` (the legacy
 /// `/api/projects/:id/terminals` and `/api/terminals/:id` routes are gone, so
 /// disabling the plugin 404s them). The shell process and its WebSocket stream
-/// are Go primitives; this module owns the HTTP contract and the loopback
-/// origin guard.
+/// are Go primitives behind `TerminalService`; this module owns the HTTP
+/// contract and the loopback origin guard.
 module Cathedral.Core.Api.Terminals exposing (
   handle_project,
   handle_item,
@@ -14,6 +14,7 @@ module Cathedral.Core.Api.Terminals exposing (
 
 import FileSystem
 import Schema
+import Cathedral.Core.Adapters.Terminal as Terminal
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -21,12 +22,7 @@ import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Projects as ProjectStore
 
-/// The untagged status a plain FFI string stands for.
-terminal_status : String -> Contract.TerminalStatus
-let terminal_status status =
-  if status == "exited" then Contract.TerminalExited else Contract.TerminalRunning
-
-/// One FFI row, typed into the shared contract.
+/// The rename body: `title` and its `name` alias.
 type alias RenameRequest = { title : Option String; name : Option String }
   deriving Schema
 
@@ -38,19 +34,6 @@ let rename_request_json =
       name = optional_field "name" String.json
     })
 
-terminal_of : Ffi.TerminalInfoData -> Contract.TerminalInfo
-let terminal_of data = {
-  terminal_id = data.terminal_id
-  project_id = data.project_id
-  root = data.root
-  status = terminal_status data.status
-  exit_code = data.exit_code
-  cols = data.cols
-  rows = data.rows
-  buffered_bytes = data.buffered_bytes
-  created_at = data.created_at
-}
-
 /// The terminal provides a host shell, so it answers only loopback hosts and
 /// same-origin browser requests.
 allowed : Contract.HttpRequest ->{} Bool
@@ -59,54 +42,51 @@ let allowed request = Ffi.terminal_request_allowed request.host request.origin r
 /// `GET` lists and `POST` starts the shells of one project.
 handle_project_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Db.Db, FileSystem.FileSystem, Async}
+  String ->{AppLayer.DaemonHost, Db.Db, FileSystem.FileSystem, Terminal.TerminalService, Async}
   Option Contract.HttpResponse
 let handle_project_live request project_id =
-  let daemon = AppLayer.DaemonHost.daemon ()
   if allowed request |> not then
     Http.error_response 403 "forbidden terminal origin"
   else
     match request.method with
     | "GET" ->
-      let terminals = Ffi.list_terminals daemon project_id
       Http.json_response
         200
         Contract.TerminalList.schema
-        ({ terminals = List.map terminal_of terminals })
+        ({ terminals = Terminal.TerminalService.list project_id })
     | "POST" ->
+      let daemon = AppLayer.DaemonHost.daemon ()
       match ProjectStore.workspace_root daemon project_id with
       | Err message -> Http.ffi_error message
       | Ok root ->
-        match Ffi.start_terminal daemon project_id root with
-        | Err message -> Http.ffi_error message
-        | Ok info -> Http.json_response 200 Contract.TerminalInfo.schema (terminal_of info)
+        match Terminal.TerminalService.start project_id root with
+        | Err failure -> Http.ffi_error (Terminal.message failure)
+        | Ok info -> Http.json_response 200 Contract.TerminalInfo.schema info
     | _ -> Http.method_not_allowed
 
 /// `PATCH` renames one shell (body `{"title": "..."}`, `name` accepted as an
 /// alias), `HEAD` reports liveness and `DELETE` stops one shell.
 handle_item_live :
-  Contract.HttpRequest -> String ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+  Contract.HttpRequest -> String ->{Terminal.TerminalService} Option Contract.HttpResponse
 let handle_item_live request terminal_id =
-  let daemon = AppLayer.DaemonHost.daemon ()
   if allowed request |> not then
     Http.error_response 403 "forbidden terminal origin"
   else
     match request.method with
     | "PATCH" -> rename request terminal_id
     | "HEAD" ->
-      if Ffi.terminal_exists daemon terminal_id then
+      if Terminal.TerminalService.exists terminal_id then
         Http.response 200 "application/json; charset=utf-8" "" ""
       else
         Http.error_response 404 "terminal not found"
     | "DELETE" ->
-      match Ffi.close_terminal daemon terminal_id with
-      | Err message -> Http.ffi_error message
+      match Terminal.TerminalService.close terminal_id with
+      | Err failure -> Http.ffi_error (Terminal.message failure)
       | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = terminal_id })
     | _ -> Http.method_not_allowed
 
-rename : Contract.HttpRequest -> String ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+rename : Contract.HttpRequest -> String ->{Terminal.TerminalService} Option Contract.HttpResponse
 let rename request terminal_id =
-  let daemon = AppLayer.DaemonHost.daemon ()
   match Http.decode_codec rename_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
   | Some body ->
@@ -115,15 +95,19 @@ let rename request terminal_id =
     if title == "" then
       Http.error_response 400 "title is required"
     else
-      match Ffi.rename_terminal daemon terminal_id title with
-      | Err message -> Http.error_response 404 message
-      | Ok info -> Http.json_response 200 Contract.TerminalInfo.schema (terminal_of info)
+      match Terminal.TerminalService.rename terminal_id title with
+      | Err failure -> Http.error_response 404 (Terminal.message failure)
+      | Ok info -> Http.json_response 200 Contract.TerminalInfo.schema info
+
+/// The layers the daemon handle builds: the host seam plus the terminal one.
+terminal_layers : Ffi.Daemon -> Layer none none {AppLayer.DaemonHost, Terminal.TerminalService}
+let terminal_layers daemon = Layer.merge (AppLayer.daemon_layer daemon) (Terminal.live daemon)
 
 /// Compatibility wrappers for sibling-owned callers that still pass the
-/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// daemon explicitly: provide both layers locally and delegate to the
 /// service-based `_live` handler.
 handle_item : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
-let handle_item daemon request terminal_id = provide (AppLayer.daemon_layer daemon) {
+let handle_item daemon request terminal_id = provide (terminal_layers daemon) {
   handle_item_live request terminal_id
 }
 
@@ -132,6 +116,6 @@ handle_project :
   Contract.HttpRequest ->
   String ->{Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let handle_project daemon request project_id = provide (AppLayer.daemon_layer daemon) {
+let handle_project daemon request project_id = provide (terminal_layers daemon) {
   handle_project_live request project_id
 }

@@ -1,0 +1,75 @@
+/// The provider seam: the model catalog, the cache invalidations, the ACP auth
+/// and launch overrides and the subscription usage probe that used to be called
+/// straight off `Ffi.*` by `Api/Providers.fl`, `Api/ProvidersUsage.fl` and
+/// `Api/Models.fl`.
+///
+/// Tests replace it with `Layer.succeed ProviderService` and never touch the
+/// daemon or the network; production builds the same record from the primitives
+/// in `live`.
+module Cathedral.Core.Adapters.Provider exposing (..)
+
+import Cathedral.Core.Ffi as Ffi
+
+/// A provider primitive refused the work. The text is the primitive's own
+/// message, which callers surface in their HTTP response.
+type error ProviderError = ProviderError String
+  deriving Eq, Show
+
+/// The failure text, for the routes that answer with the primitive's message.
+error_message : ProviderError -> String
+let error_message failure =
+  match failure with
+  | ProviderError message -> message
+
+/// Model catalog, ACP auth/launch overrides, PATH probes and provider usage.
+/// Every daemon handle lives inside the `live` record, never in a caller's row.
+service ProviderService =
+  warm_models : Unit ->{} Unit
+  invalidate_model_cache : Unit ->{} Unit
+  is_fake : Unit ->{} Bool
+  model_context_limit : String -> String ->{} Int
+  catalog_model_info : String -> String ->{} Ffi.ModelInfo
+  model_catalog_json : Bool -> Bool ->{} Ffi.ModelCatalogJson
+  acp_auth_check : String -> Bool ->{} Ffi.AcpAuthInfo
+  acp_launch_override : String ->{} Ffi.AcpLaunchData
+  acp_set_launch_override : Ffi.AcpLaunchOverride ->{} Result ProviderError Unit
+  fetch_providers_usage : Bool -> String -> String ->{} String
+  command_available : String ->{} Bool
+
+/// A primitive's `Result String` re-labelled as the seam's typed failure; the
+/// message itself is untouched.
+provider_result : Result String a -> Result ProviderError a
+let provider_result = Result.map_err ProviderError
+
+provider_impl :
+  Ffi.Daemon ->
+  {
+    warm_models : Unit ->{} Unit
+    invalidate_model_cache : Unit ->{} Unit
+    is_fake : Unit ->{} Bool
+    model_context_limit : String -> String ->{} Int
+    catalog_model_info : String -> String ->{} Ffi.ModelInfo
+    model_catalog_json : Bool -> Bool ->{} Ffi.ModelCatalogJson
+    acp_auth_check : String -> Bool ->{} Ffi.AcpAuthInfo
+    acp_launch_override : String ->{} Ffi.AcpLaunchData
+    acp_set_launch_override : Ffi.AcpLaunchOverride ->{} Result ProviderError Unit
+    fetch_providers_usage : Bool -> String -> String ->{} String
+    command_available : String ->{} Bool
+  }
+let provider_impl daemon = {
+  warm_models = fun () -> Ffi.warm_models daemon
+  invalidate_model_cache = fun () -> Ffi.invalidate_model_cache daemon
+  is_fake = fun () -> Ffi.is_fake daemon
+  model_context_limit = Ffi.model_context_limit daemon
+  catalog_model_info = Ffi.catalog_model_info daemon
+  model_catalog_json = Ffi.model_catalog_json daemon
+  acp_auth_check = Ffi.acp_auth_check daemon
+  acp_launch_override = Ffi.acp_launch_override daemon
+  acp_set_launch_override = fun override ->
+    provider_result (Ffi.acp_set_launch_override daemon override)
+  fetch_providers_usage = Ffi.fetch_providers_usage
+  command_available = Ffi.command_available
+}
+
+live : Ffi.Daemon -> Layer none none {ProviderService}
+let live daemon = Layer.succeed ProviderService (provider_impl daemon)

@@ -1,0 +1,69 @@
+/// The `/btw` side-chat seam: the Go-side run registry, the streaming step and
+/// the `btw_*` WebSocket broadcasts (`ffi_btw.go`) behind typed domain
+/// operations, so the plugin HTTP handler never calls `Ffi.*` directly.
+///
+/// Tests replace it with `Layer.succeed BtwService` and never start a provider
+/// step; production builds the record from the daemon handle in `live`.
+module Cathedral.Core.Adapters.Btw exposing (..)
+
+import Cathedral.Core.Ffi as Ffi
+
+/// A side-chat operation the primitives refused. The btw primitives answer
+/// with plain values today; the error type is the seam's place to carry their
+/// message the moment one of them can fail.
+type error BtwError = BtwError String
+  deriving Eq, Show
+
+/// The message behind a failure, for the callers that surface it.
+message : BtwError -> String
+let message failure =
+  match failure with
+  | BtwError text -> text
+
+/// One side chat runs beside the main turn — possibly while it streams —
+/// without persisting anything or moving the head.
+service BtwService =
+  /// Announce `btw_started` and cancel the session's previous side chat.
+  begin_btw : String -> String -> String ->{} Unit
+  /// Drop the run from the registry; the caller broadcasts the outcome first.
+  end_btw : String -> String ->{} Unit
+  /// Cancel the session's live side chat and report whether one was running.
+  cancel_btw : String ->{} Bool
+  /// Whether the named side chat was cancelled (explicitly or superseded).
+  btw_cancelled : String ->{} Bool
+  /// One provider step of a side chat: it streams `btw_delta` frames instead of
+  /// the main feed's token events and never checkpoints.
+  llm_step_btw : Ffi.LlmStepBtwRequest ->{} Ffi.LlmStepResult
+  /// Broadcast the finished answer (`status` is `"done"` or `"cancelled"`).
+  broadcast_btw_done : Ffi.BtwDoneBroadcast ->{} Unit
+  /// Broadcast a side chat that failed, with the provider's message.
+  broadcast_btw_error : String -> String -> String ->{} Unit
+  /// Broadcast one read-only tool call and its outcome.
+  broadcast_btw_tool : Ffi.BtwToolBroadcast ->{} Unit
+
+btw_impl :
+  Ffi.Daemon ->
+  {
+    begin_btw : String -> String -> String ->{} Unit
+    end_btw : String -> String ->{} Unit
+    cancel_btw : String ->{} Bool
+    btw_cancelled : String ->{} Bool
+    llm_step_btw : Ffi.LlmStepBtwRequest ->{} Ffi.LlmStepResult
+    broadcast_btw_done : Ffi.BtwDoneBroadcast ->{} Unit
+    broadcast_btw_error : String -> String -> String ->{} Unit
+    broadcast_btw_tool : Ffi.BtwToolBroadcast ->{} Unit
+  }
+let btw_impl daemon = {
+  begin_btw = fun session_id btw_id question -> Ffi.begin_btw daemon session_id btw_id question
+  end_btw = fun session_id btw_id -> Ffi.end_btw daemon session_id btw_id
+  cancel_btw = Ffi.cancel_btw daemon
+  btw_cancelled = Ffi.btw_cancelled daemon
+  llm_step_btw = Ffi.llm_step_btw daemon
+  broadcast_btw_done = Ffi.broadcast_btw_done daemon
+  broadcast_btw_error = fun session_id btw_id text ->
+    Ffi.broadcast_btw_error daemon session_id btw_id text
+  broadcast_btw_tool = Ffi.broadcast_btw_tool daemon
+}
+
+live : Ffi.Daemon -> Layer none none {BtwService}
+let live daemon = Layer.succeed BtwService (btw_impl daemon)

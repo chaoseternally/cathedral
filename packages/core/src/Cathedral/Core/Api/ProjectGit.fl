@@ -24,6 +24,7 @@ import Crypto
 import FileSystem
 import Host
 import Path
+import Cathedral.Core.Adapters.GitOps as GitOpsAdapter exposing (GitOps)
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -87,8 +88,8 @@ let index_action_name action =
 
 root_of :
   String ->
-  (String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
-    Option Contract.HttpResponse) ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  (String ->{GitOps, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+    Option Contract.HttpResponse) ->{GitOps, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let root_of id handler =
   match ProjectStore.get id with
@@ -171,7 +172,7 @@ let empty_status root =
 
 handle_status_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{GitOps, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_status_live request id =
   match request.method with
@@ -250,7 +251,7 @@ let diff_response root mode rel =
 
 handle_diff_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{GitOps, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_diff_live request id =
   match request.method with
@@ -313,7 +314,7 @@ let index_at_root root request action =
 handle_index_live :
   Contract.HttpRequest ->
   String ->
-  IndexAction ->{AppLayer.DaemonHost, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  IndexAction ->{GitOps, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_index_live request id action =
   match request.method with
@@ -354,7 +355,7 @@ let commit_at_root root request =
 
 handle_commit_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{GitOps, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_commit_live request id =
   match request.method with
@@ -365,31 +366,39 @@ let handle_commit_live request id =
 /// base picker, plus the current branch.
 handle_branches_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{GitOps, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_branches_live request id =
   match request.method with
   | "GET" ->
     root_of id (fun root ->
-      match Ffi.worktree_branches root with
-      | Err message -> Http.error_response 400 message
+      match GitOps.worktree_branches root with
+      | Err failure -> Http.error_response 400 (GitOpsAdapter.error_message failure)
       | Ok branches ->
         Http.json_response
           200
           Contract.WorktreeBranches.schema
-          ({ branches = branches; current = Ffi.worktree_current_branch root })
+          ({
+            branches = branches
+            current = GitOps.worktree_current_branch root
+          })
     )
   | _ -> Http.method_not_allowed
 
+/// The `DaemonHost` and git services the compatibility wrappers below build
+/// from the daemon they still receive explicitly.
+daemon_layer : Ffi.Daemon -> Layer none none {AppLayer.DaemonHost, GitOps}
+let daemon_layer daemon = Layer.merge (AppLayer.daemon_layer daemon) (GitOpsAdapter.live daemon)
+
 /// Compatibility wrappers for sibling-owned callers that still pass the
-/// daemon explicitly: provide `DaemonHost` locally and delegate to the
+/// daemon explicitly: provide the daemon services locally and delegate to the
 /// service-based `_live` handler.
 handle_branches :
   Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let handle_branches daemon request id = provide (AppLayer.daemon_layer daemon) {
+let handle_branches daemon request id = provide (daemon_layer daemon) {
   handle_branches_live request id
 }
 
@@ -398,7 +407,7 @@ handle_commit :
   Contract.HttpRequest ->
   String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let handle_commit daemon request id = provide (AppLayer.daemon_layer daemon) {
+let handle_commit daemon request id = provide (daemon_layer daemon) {
   handle_commit_live request id
 }
 
@@ -408,7 +417,7 @@ handle_index :
   String ->
   IndexAction ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let handle_index daemon request id action = provide (AppLayer.daemon_layer daemon) {
+let handle_index daemon request id action = provide (daemon_layer daemon) {
   handle_index_live request id action
 }
 
@@ -417,16 +426,14 @@ handle_diff :
   Contract.HttpRequest ->
   String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let handle_diff daemon request id = provide (AppLayer.daemon_layer daemon) {
-  handle_diff_live request id
-}
+let handle_diff daemon request id = provide (daemon_layer daemon) { handle_diff_live request id }
 
 handle_status :
   Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let handle_status daemon request id = provide (AppLayer.daemon_layer daemon) {
+let handle_status daemon request id = provide (daemon_layer daemon) {
   handle_status_live request id
 }
 
@@ -435,6 +442,4 @@ handle_file :
   Contract.HttpRequest ->
   String ->{Db.Db, Host.Process, Host.Environment, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
-let handle_file daemon request id = provide (AppLayer.daemon_layer daemon) {
-  handle_file_live request id
-}
+let handle_file daemon request id = provide (daemon_layer daemon) { handle_file_live request id }

@@ -1,0 +1,176 @@
+/// The turn seam: the turn registry, the pending-steer slot and the waiter
+/// (`ffi_agent.go` / `ffi_queue.go`), the LLM step transports (`ffi_agent.go`,
+/// `acp_stream.go`, `ffi_plugin_llm.go`), compaction (`ffi_daemon.go`,
+/// `acp_dialect_opencode.go`), the tool dispatcher (`ffi_sessions.go`) and the
+/// live WS broadcasts, all behind typed domain operations so the turn path,
+/// the agent loop and the plugin tool wrappers never call `Ffi.*` directly.
+///
+/// Tests replace it with `Layer.succeed TurnService` and never touch a real
+/// turn; production builds the record from the daemon handle in `live`.
+module Cathedral.Core.Adapters.Turn exposing (..)
+
+import Cathedral.Core.Context as Context
+import Cathedral.Core.Ffi as Ffi
+
+/// A turn primitive that refused the work. The message stays verbatim so the
+/// HTTP layer can still classify it (`Http.ffi_status`).
+type error TurnError = TurnError String
+  deriving Eq, Show
+
+/// The message behind a failure, for the callers that surface it.
+message : TurnError -> String
+let message failure =
+  match failure with
+  | TurnError text -> text
+
+/// A primitive's `Result String` re-labelled as the seam's typed failure; the
+/// message itself is untouched.
+typed : Result String a -> Result TurnError a
+let typed result = Result.map_err TurnError result
+
+/// One turn's lifecycle plus everything the agent loop, the compaction paths
+/// and the plugin tool wrappers ask of the daemon while it runs.
+service TurnService =
+  /// Register the turn (session id, assistant message id) as active.
+  begin_turn : String -> String ->{} Unit
+  /// Unregister the turn once its settled reply is persisted.
+  end_turn : String -> String ->{} Unit
+  /// Whether the session's turn was stopped by the user.
+  turn_cancelled : String ->{} Bool
+  /// True while the turn identified by its assistant message id was cancelled
+  /// by a steering message, not by the stop button.
+  turn_steered : String ->{} Bool
+  /// Record one steer payload for the session's active turn; `mode` picks the
+  /// cancellation policy (0 never, 1 always, 2 only while no tool runs). The
+  /// payload JSON is `{content, attachment_ids, skills, references}`. Returns
+  /// whether a turn was active.
+  queue_steer : String -> String -> Int ->{} Bool
+  /// Pop the session's pending steer payload as JSON, or None.
+  take_steer : String ->{} Option String
+  /// True while a steer payload waits for the session's active turn.
+  turn_steer_pending : String ->{} Bool
+  /// True while any turn is registered for the session.
+  turn_active : String ->{} Bool
+  /// The assistant message id of the session's active turn, or None.
+  active_turn_id : String ->{} Option String
+  /// Broadcast `queue_updated` with the session's queue items.
+  broadcast_queue_updated : String -> String ->{} Unit
+  /// Run the turn callback (session id, assistant id) as a child of the
+  /// daemon-lived server scope; returns whether the turn was detached.
+  spawn_detached_turn : (forall r. String -> String -> (String -> String ->{r} Unit) ->{r} Bool)
+  /// Register the post-turn drain callback (session id, assistant id).
+  register_turn_drain : (forall r. (String -> String ->{r} Unit) ->{r} Unit)
+  /// Wait up to the given milliseconds for the turn to end; the caller loops.
+  wait_turn_slice : String -> String -> Int ->{} Bool
+  /// The live streaming draft of the session's active turn, or None.
+  active_turn_message : String ->{} Option Ffi.MessageData
+  /// Settle a streaming draft whose turn is no longer live.
+  repair_orphan_streaming : String ->{} Unit
+  /// Register graceful-shutdown cancellation of every active turn.
+  arm_turn_cancel_finalizer : Unit ->{} Unit
+  /// One native LLM step with the built-in tool set.
+  llm_step : Ffi.LlmStepRequest ->{} Ffi.LlmStepResult
+  /// One native LLM step offering the given tool specs.
+  llm_step_with_tools : Ffi.LlmStepWithToolsRequest ->{} Ffi.LlmStepResult
+  /// One stateless step with no WS broadcast, checkpoint or usage recording.
+  llm_step_silent : Ffi.LlmStepSilentRequest ->{} Ffi.LlmStepResult
+  /// Publish a streaming checkpoint as the live draft snapshot of its turn.
+  publish_live_draft : Ffi.MessageData ->{} Unit
+  /// Broadcast `message_created` for a persisted message.
+  broadcast_message_created : Ffi.MessageData ->{} Unit
+  /// Broadcast `usage_updated` after the usage was stored.
+  broadcast_usage_updated : Ffi.UsageBroadcast ->{} Unit
+  /// Broadcast `turn_done` with the settled assistant message.
+  broadcast_turn_done : String -> Bool -> Ffi.MessageData ->{} Unit
+  /// Broadcast one streamed token delta.
+  broadcast_token : Ffi.TokenBroadcast ->{} Unit
+  /// Broadcast `tool_error` for a call that never produced a result.
+  broadcast_tool_error : Ffi.ToolErrorBroadcast ->{} Unit
+  /// Broadcast `tool_started`.
+  broadcast_tool_started : Ffi.ToolStartedBroadcast ->{} Unit
+  /// Broadcast `tool_finished`.
+  broadcast_tool_finished : Ffi.ToolFinishedBroadcast ->{} Unit
+  /// Broadcast `context_compacted` after a plugin compaction was persisted.
+  broadcast_context_compacted : Ffi.ContextCompactedBroadcast ->{} Unit
+  /// Start a compaction on its own goroutine and return immediately.
+  start_compaction : Ffi.StartCompactionRequest ->{} Result TurnError Unit
+  /// Run one compaction to completion.
+  compact_once : Ffi.CompactionRequest ->{} Result TurnError Unit
+  /// Raw rows and catalog windows for the Context Inspector.
+  session_context_data : String ->{} Result TurnError Context.SessionContextData
+  /// Run one already-approved tool through the host dispatcher.
+  execute_tool : Ffi.ExecuteToolRequest ->{} Ffi.ToolRunResult
+
+turn_impl :
+  Ffi.Daemon ->
+  {
+    begin_turn : String -> String ->{} Unit
+    end_turn : String -> String ->{} Unit
+    turn_cancelled : String ->{} Bool
+    turn_steered : String ->{} Bool
+    queue_steer : String -> String -> Int ->{} Bool
+    take_steer : String ->{} Option String
+    turn_steer_pending : String ->{} Bool
+    turn_active : String ->{} Bool
+    active_turn_id : String ->{} Option String
+    broadcast_queue_updated : String -> String ->{} Unit
+    spawn_detached_turn : (forall r. String -> String -> (String -> String ->{r} Unit) ->{r} Bool)
+    register_turn_drain : (forall r. (String -> String ->{r} Unit) ->{r} Unit)
+    wait_turn_slice : String -> String -> Int ->{} Bool
+    active_turn_message : String ->{} Option Ffi.MessageData
+    repair_orphan_streaming : String ->{} Unit
+    arm_turn_cancel_finalizer : Unit ->{} Unit
+    llm_step : Ffi.LlmStepRequest ->{} Ffi.LlmStepResult
+    llm_step_with_tools : Ffi.LlmStepWithToolsRequest ->{} Ffi.LlmStepResult
+    llm_step_silent : Ffi.LlmStepSilentRequest ->{} Ffi.LlmStepResult
+    publish_live_draft : Ffi.MessageData ->{} Unit
+    broadcast_message_created : Ffi.MessageData ->{} Unit
+    broadcast_usage_updated : Ffi.UsageBroadcast ->{} Unit
+    broadcast_turn_done : String -> Bool -> Ffi.MessageData ->{} Unit
+    broadcast_token : Ffi.TokenBroadcast ->{} Unit
+    broadcast_tool_error : Ffi.ToolErrorBroadcast ->{} Unit
+    broadcast_tool_started : Ffi.ToolStartedBroadcast ->{} Unit
+    broadcast_tool_finished : Ffi.ToolFinishedBroadcast ->{} Unit
+    broadcast_context_compacted : Ffi.ContextCompactedBroadcast ->{} Unit
+    start_compaction : Ffi.StartCompactionRequest ->{} Result TurnError Unit
+    compact_once : Ffi.CompactionRequest ->{} Result TurnError Unit
+    session_context_data : String ->{} Result TurnError Context.SessionContextData
+    execute_tool : Ffi.ExecuteToolRequest ->{} Ffi.ToolRunResult
+  }
+let turn_impl daemon = {
+  begin_turn = Ffi.begin_turn daemon
+  end_turn = Ffi.end_turn daemon
+  turn_cancelled = Ffi.turn_cancelled daemon
+  turn_steered = Ffi.turn_steered daemon
+  queue_steer = Ffi.queue_steer daemon
+  take_steer = Ffi.take_steer daemon
+  turn_steer_pending = Ffi.turn_steer_pending daemon
+  turn_active = Ffi.turn_active daemon
+  active_turn_id = Ffi.active_turn_id daemon
+  broadcast_queue_updated = Ffi.broadcast_queue_updated daemon
+  spawn_detached_turn = Ffi.spawn_detached_turn daemon
+  register_turn_drain = Ffi.register_turn_drain daemon
+  wait_turn_slice = Ffi.wait_turn_slice daemon
+  active_turn_message = Ffi.active_turn_message daemon
+  repair_orphan_streaming = Ffi.repair_orphan_streaming daemon
+  arm_turn_cancel_finalizer = fun () -> Ffi.arm_turn_cancel_finalizer daemon
+  llm_step = Ffi.llm_step daemon
+  llm_step_with_tools = Ffi.llm_step_with_tools daemon
+  llm_step_silent = Ffi.llm_step_silent daemon
+  publish_live_draft = Ffi.publish_live_draft daemon
+  broadcast_message_created = Ffi.broadcast_message_created daemon
+  broadcast_usage_updated = Ffi.broadcast_usage_updated daemon
+  broadcast_turn_done = Ffi.broadcast_turn_done daemon
+  broadcast_token = Ffi.broadcast_token daemon
+  broadcast_tool_error = Ffi.broadcast_tool_error daemon
+  broadcast_tool_started = Ffi.broadcast_tool_started daemon
+  broadcast_tool_finished = Ffi.broadcast_tool_finished daemon
+  broadcast_context_compacted = Ffi.broadcast_context_compacted daemon
+  start_compaction = fun request -> Ffi.start_compaction daemon request |> typed
+  compact_once = fun request -> Ffi.compact_once daemon request |> typed
+  session_context_data = fun session_id -> Ffi.session_context_data daemon session_id |> typed
+  execute_tool = Ffi.execute_tool daemon
+}
+
+live : Ffi.Daemon -> Layer none none {TurnService}
+let live daemon = Layer.succeed TurnService (turn_impl daemon)

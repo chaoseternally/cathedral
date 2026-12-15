@@ -1,0 +1,71 @@
+/// The subagent seam: task persistence and launch (`ffi_subagents.go`), the
+/// plugin gate (`ffi_plugin_sessions.go`) and the delivery broadcast
+/// (`ffi_agent.go`) behind typed domain operations, so the API routes and the
+/// turn path never call `Ffi.*` directly.
+///
+/// Tests replace it with `Layer.succeed SubagentService` and never launch a
+/// background subagent run; production builds the record from the daemon
+/// handle in `live`.
+module Cathedral.Core.Adapters.Subagent exposing (..)
+
+import Cathedral.Core.Ffi as Ffi
+
+/// A subagent operation the primitives refused. The message stays verbatim so
+/// the HTTP layer can still classify it.
+type error SubagentError = SubagentError String
+  deriving Eq, Show
+
+/// The message behind a failure, for the callers that surface it.
+message : SubagentError -> String
+let message failure =
+  match failure with
+  | SubagentError text -> text
+
+/// A primitive's `Result String` re-labelled as the seam's typed failure; the
+/// message itself is untouched.
+typed : Result String a -> Result SubagentError a
+let typed result = Result.map_err SubagentError result
+
+/// One background subagent task per role snapshot, launched by the
+/// `cathedral-subagents` plugin and delivered back into its session.
+service SubagentService =
+  /// The tasks of one session (`""` lists every session), newest first.
+  list_subagent_tasks : String -> Int ->{} Result SubagentError (List Ffi.SubagentTaskData)
+  /// One task by id.
+  get_subagent_task : String ->{} Result SubagentError Ffi.SubagentTaskData
+  /// Persist a task row and start its background run; the answer is the stored
+  /// row.
+  launch_subagent : Ffi.SubagentTaskData ->{} Result SubagentError Ffi.SubagentTaskData
+  /// Stop one task's run and return its new status.
+  cancel_subagent : String -> String ->{} Result SubagentError String
+  /// Stop every task of one session, for example when the session is deleted.
+  cancel_subagents : String ->{} Result SubagentError Unit
+  /// Whether the `cathedral-subagents` built-in plugin is effectively enabled.
+  subagents_plugin_enabled : Unit ->{} Bool
+  /// Queue the delivery that announces a finished task to its session.
+  schedule_subagent_delivery : String ->{} Unit
+
+subagent_impl :
+  Ffi.Daemon ->
+  {
+    list_subagent_tasks : String -> Int ->{} Result SubagentError (List Ffi.SubagentTaskData)
+    get_subagent_task : String ->{} Result SubagentError Ffi.SubagentTaskData
+    launch_subagent : Ffi.SubagentTaskData ->{} Result SubagentError Ffi.SubagentTaskData
+    cancel_subagent : String -> String ->{} Result SubagentError String
+    cancel_subagents : String ->{} Result SubagentError Unit
+    subagents_plugin_enabled : Unit ->{} Bool
+    schedule_subagent_delivery : String ->{} Unit
+  }
+let subagent_impl daemon = {
+  list_subagent_tasks = fun session_id limit ->
+    Ffi.list_subagent_tasks daemon session_id limit |> typed
+  get_subagent_task = fun task_id -> Ffi.get_subagent_task daemon task_id |> typed
+  launch_subagent = fun record -> Ffi.launch_subagent daemon record |> typed
+  cancel_subagent = fun session_id task_id -> Ffi.cancel_subagent daemon session_id task_id |> typed
+  cancel_subagents = fun session_id -> Ffi.cancel_subagents daemon session_id |> typed
+  subagents_plugin_enabled = fun () -> Ffi.subagents_plugin_enabled daemon
+  schedule_subagent_delivery = Ffi.schedule_subagent_delivery daemon
+}
+
+live : Ffi.Daemon -> Layer none none {SubagentService}
+let live daemon = Layer.succeed SubagentService (subagent_impl daemon)

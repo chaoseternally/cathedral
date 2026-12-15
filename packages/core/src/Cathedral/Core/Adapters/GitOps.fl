@@ -1,0 +1,78 @@
+/// The git seam: one operation per Go primitive in `ffi_worktree.go` and
+/// `ffi_checkpoints.go`, so `Api/*` callers see a service instead of the FFI
+/// handles.
+///
+/// Tests replace it with `Layer.succeed GitOps` and never touch git or the
+/// daemon; production builds the same record from the primitives in `live`.
+module Cathedral.Core.Adapters.GitOps exposing (..)
+
+import Cathedral.Core.Ffi as Ffi
+
+/// A git primitive refused the work (not a repository, dirty tree, unknown
+/// branch, no git binary). The text is the primitive's own message, which
+/// callers surface in their HTTP response.
+type error GitOpsError = GitOpsError String
+  deriving Eq, Show
+
+/// The failure text, for the routes that answer with the primitive's message.
+error_message : GitOpsError -> String
+let error_message failure =
+  match failure with
+  | GitOpsError message -> message
+
+/// Worktree lifecycle (`ffi_worktree.go`) and file checkpoints
+/// (`ffi_checkpoints.go`). Every path argument is a workspace root, never a
+/// daemon handle.
+service GitOps =
+  worktree_branches : String ->{} Result GitOpsError (List String)
+  worktree_current_branch : String ->{} String
+  worktree_create : String -> String -> String -> String ->{} Result GitOpsError Unit
+  worktree_status : String -> String -> String -> String ->{} Ffi.WorktreeStatusData
+  worktree_merge : Ffi.WorktreeMergeRequest ->{} Ffi.WorktreeMergeData
+  worktree_remove : String -> String -> String ->{} Result GitOpsError Unit
+  checkpoint_git_available : String ->{} Bool
+  checkpoint_snapshot : String -> String -> String ->{} Result GitOpsError String
+  checkpoint_preview : String -> String ->{} Result GitOpsError String
+  checkpoint_restore : String -> String ->{} Result GitOpsError String
+  checkpoint_delete_refs : String -> String ->{} Bool
+
+/// A primitive's `Result String` re-labelled as the seam's typed failure; the
+/// message itself is untouched.
+git_result : Result String a -> Result GitOpsError a
+let git_result = Result.map_err GitOpsError
+
+git_ops_impl :
+  {
+    worktree_branches : String ->{} Result GitOpsError (List String)
+    worktree_current_branch : String ->{} String
+    worktree_create : String -> String -> String -> String ->{} Result GitOpsError Unit
+    worktree_status : String -> String -> String -> String ->{} Ffi.WorktreeStatusData
+    worktree_merge : Ffi.WorktreeMergeRequest ->{} Ffi.WorktreeMergeData
+    worktree_remove : String -> String -> String ->{} Result GitOpsError Unit
+    checkpoint_git_available : String ->{} Bool
+    checkpoint_snapshot : String -> String -> String ->{} Result GitOpsError String
+    checkpoint_preview : String -> String ->{} Result GitOpsError String
+    checkpoint_restore : String -> String ->{} Result GitOpsError String
+    checkpoint_delete_refs : String -> String ->{} Bool
+  }
+let git_ops_impl = {
+  worktree_branches = git_result << Ffi.worktree_branches
+  worktree_current_branch = Ffi.worktree_current_branch
+  worktree_create = fun source dest branch base ->
+    git_result (Ffi.worktree_create source dest branch base)
+  worktree_status = Ffi.worktree_status
+  worktree_merge = Ffi.worktree_merge
+  worktree_remove = fun source path branch -> git_result (Ffi.worktree_remove source path branch)
+  checkpoint_git_available = Ffi.checkpoint_git_available
+  checkpoint_snapshot = fun root session_id checkpoint_id ->
+    git_result (Ffi.checkpoint_snapshot root session_id checkpoint_id)
+  checkpoint_preview = fun root tree_sha -> git_result (Ffi.checkpoint_preview root tree_sha)
+  checkpoint_restore = fun root tree_sha -> git_result (Ffi.checkpoint_restore root tree_sha)
+  checkpoint_delete_refs = Ffi.checkpoint_delete_refs
+}
+
+/// The daemon handle is unused: the git primitives take workspace paths. The
+/// parameter keeps every adapter layer built the same way (`Db.live`,
+/// `GitOps.live`) so `AppLayer` can merge them side by side.
+live : Ffi.Daemon -> Layer none none {GitOps}
+let live _daemon = Layer.succeed GitOps git_ops_impl

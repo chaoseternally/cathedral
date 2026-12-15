@@ -1,0 +1,94 @@
+/// The ACP seam: ACP session teardown (`acp_session.go`, `acp_transport.go`,
+/// `acp_mcp.go`), the session control primitives (`acp_controls.go`), the
+/// daemon workspace (`ffi_workspace.go`, `ffi_sessions.go`), the pending
+/// turn-end hooks (`acp_stream.go`) and the approval queue (`ffi_sessions.go`)
+/// behind typed domain operations, so the API routes never call `Ffi.*`
+/// directly.
+///
+/// `project_root` is deliberately absent: the FFI primitive is gone and a
+/// project's root is a store query (`Storage.Projects.project_root`).
+///
+/// Tests replace it with `Layer.succeed AcpService` and never spawn an ACP
+/// agent; production builds the record from the daemon handle in `live`.
+module Cathedral.Core.Adapters.Acp exposing (..)
+
+import Cathedral.Core.Ffi as Ffi
+
+/// A daemon primitive refused the operation. The message stays verbatim so
+/// the HTTP layer can still classify it.
+type error AcpError = AcpError String
+  deriving Eq, Show
+
+/// The message behind a failure, for the callers that surface it.
+message : AcpError -> String
+let message failure =
+  match failure with
+  | AcpError text -> text
+
+/// A primitive's `Result String` re-labelled as the seam's typed failure; the
+/// message itself is untouched.
+typed : Result String a -> Result AcpError a
+let typed result = Result.map_err AcpError result
+
+service AcpService =
+  /// Drop one session's ACP agent session; `true` abandons a live turn.
+  close_acp_session : String -> Bool ->{} Result AcpError Unit
+  /// Close every ACP agent session (daemon shutdown).
+  close_acp : Unit ->{} Unit
+  /// Close the ACP MCP bridge (daemon shutdown).
+  close_acp_mcp : Unit ->{} Unit
+  /// The session's advertised ACP controls, as the JSON text the UI reads.
+  acp_session_controls : String ->{} String
+  /// Switch the session's ACP mode; the answer is the mode's JSON object.
+  acp_set_mode : String -> String ->{} Result AcpError String
+  /// Set one ACP config option; the answer is the option's JSON object.
+  acp_set_config : String -> String ->{} Result AcpError String
+  /// Answer a pending elicitation with the given JSON payload.
+  acp_resolve_elicitation : String -> String ->{} Result AcpError String
+  /// The daemon's own workspace root, the fallback when no project is
+  /// selected.
+  workspace_dir : Unit ->{} String
+  /// The daemon workspace's folder name, the legacy session workspace key.
+  workspace_name : Unit ->{} String
+  /// Drain the turn-end hook payloads queued since the last call, so the
+  /// hook chain runs in Flick for turns finalized in Go.
+  take_pending_turn_end_hooks : Unit ->{} List Ffi.PendingHookData
+  /// The approval requests waiting for a decision.
+  list_approvals : Unit ->{} List Ffi.ApprovalData
+  /// Answer one pending approval; `true` allows the tool call.
+  resolve_approval : String -> Bool ->{} Result AcpError Bool
+
+acp_impl :
+  Ffi.Daemon ->
+  {
+    close_acp_session : String -> Bool ->{} Result AcpError Unit
+    close_acp : Unit ->{} Unit
+    close_acp_mcp : Unit ->{} Unit
+    acp_session_controls : String ->{} String
+    acp_set_mode : String -> String ->{} Result AcpError String
+    acp_set_config : String -> String ->{} Result AcpError String
+    acp_resolve_elicitation : String -> String ->{} Result AcpError String
+    workspace_dir : Unit ->{} String
+    workspace_name : Unit ->{} String
+    take_pending_turn_end_hooks : Unit ->{} List Ffi.PendingHookData
+    list_approvals : Unit ->{} List Ffi.ApprovalData
+    resolve_approval : String -> Bool ->{} Result AcpError Bool
+  }
+let acp_impl daemon = {
+  close_acp_session = fun session_id wait -> Ffi.close_acp_session daemon session_id wait |> typed
+  close_acp = fun () -> Ffi.close_acp daemon
+  close_acp_mcp = fun () -> Ffi.close_acp_mcp daemon
+  acp_session_controls = Ffi.acp_session_controls daemon
+  acp_set_mode = fun session_id body -> Ffi.acp_set_mode daemon session_id body |> typed
+  acp_set_config = fun session_id body -> Ffi.acp_set_config daemon session_id body |> typed
+  acp_resolve_elicitation = fun elicitation_id body ->
+    Ffi.acp_resolve_elicitation daemon elicitation_id body |> typed
+  workspace_dir = fun () -> Ffi.workspace_dir daemon
+  workspace_name = fun () -> Ffi.workspace_name daemon
+  take_pending_turn_end_hooks = fun () -> Ffi.take_pending_turn_end_hooks daemon
+  list_approvals = fun () -> Ffi.list_approvals daemon
+  resolve_approval = fun approval_id allow -> Ffi.resolve_approval daemon approval_id allow |> typed
+}
+
+live : Ffi.Daemon -> Layer none none {AcpService}
+let live daemon = Layer.succeed AcpService (acp_impl daemon)

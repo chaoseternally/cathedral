@@ -1,0 +1,27 @@
+/// The UI WebSocket hub seam: register and unregister a connection on the
+/// daemon's `/ws` hub. The Go primitives stay behind `live`; tests replace the
+/// service with `Layer.succeed WsHub` and never open a socket.
+module Cathedral.Core.Adapters.WsHub exposing (..)
+
+import Http.WebSocket
+import Cathedral.Core.Ffi as Ffi
+
+service WsHub =
+  /// Add one socket to the daemon's `/ws` hub.
+  register_ws_socket : Http.WebSocket.WebSocket ->{} Unit
+  /// Remove one socket from the daemon's `/ws` hub.
+  unregister_ws_socket : Http.WebSocket.WebSocket ->{} Unit
+
+ws_hub_impl :
+  Ffi.Daemon ->
+  {
+    register_ws_socket : Http.WebSocket.WebSocket ->{} Unit
+    unregister_ws_socket : Http.WebSocket.WebSocket ->{} Unit
+  }
+let ws_hub_impl daemon = {
+  register_ws_socket = Ffi.register_ws_socket daemon _
+  unregister_ws_socket = Ffi.unregister_ws_socket daemon _
+}
+
+live : Ffi.Daemon -> Layer none none {WsHub}
+let live daemon = Layer.succeed WsHub (ws_hub_impl daemon)
