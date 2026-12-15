@@ -42,6 +42,7 @@ roots, highest priority first:
 1. `~/.cathedral/skills/<name>/SKILL.md` (global)
 2. `~/.agents/skills/<name>/SKILL.md` (compatibility root)
 3. `<workspace>/.cathedral/skills/<name>/SKILL.md` (project)
+4. `<workspace>/.agents/skills/<name>/SKILL.md` (project compatibility root)
 
 First name wins across roots. The skill *name* and *description* come from
 `name:` / `description:` lines in the file (quotes stripped; the directory

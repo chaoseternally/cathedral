@@ -12,7 +12,7 @@ const { skills, mcpServers } = workspace;
     <div>
       <h3>Skills &amp; MCP</h3>
       <p class="settings-sub">
-        Скиллы читаются из <code>.cathedral/skills/*/SKILL.md</code> и <code>~/.agents/skills/</code>.
+        Скиллы читаются из <code>.cathedral/skills/*/SKILL.md</code>, <code>.agents/skills/*/SKILL.md</code> и <code>~/.agents/skills/</code>.
         Глобальные перекрывают <code>~/.agents</code>, а те — проектные.
       </p>
     </div>
