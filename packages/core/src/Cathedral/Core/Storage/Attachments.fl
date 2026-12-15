@@ -198,6 +198,36 @@ let write_attachment_file data =
         })
     )
 
+type alias CheckedImageBytes = {
+  path : String
+  declared : String
+  thumb_base : String
+  thumbnail_mime : String
+  thumbnail_data : List Int
+  data : List Int
+}
+
+write_image_bytes :
+  CheckedImageBytes ->{FileSystem.FileSystem, Async, Path.Path} Result String AttachmentFileResult
+let write_image_bytes image =
+  let trimmed_path = String.trim image.path
+  let declared = String.to_lower (String.trim image.declared)
+  let thumb_base = String.trim image.thumb_base
+  if trimmed_path == "" then
+    Err "bad_request: attachment path is required"
+  else
+    Attachments.validate_image image.data declared
+    |> Http.bind_eff (fun _ ->
+      if thumb_base == "" || List.is_empty image.thumbnail_data then
+        write_image_and_thumbnail trimmed_path image.data None
+      else
+        check_thumbnail
+          thumb_base
+          (String.to_lower (String.trim image.thumbnail_mime))
+          image.thumbnail_data
+        |> Http.bind_eff (write_image_and_thumbnail trimmed_path image.data)
+    )
+
 type alias CheckedImage = {
   path : String
   declared : String
@@ -276,6 +306,15 @@ let write_thumbnail_file path data thumb thumb_path =
     let _ = Fs.attempt (fun () -> FileSystem.remove ({ force = true; recursive = false }) path)
     Err ("attachment thumbnail write failed: \{message}")
   | Ok _ -> Ok ({ size = List.length data; thumbnail_path = thumb_path })
+
+write_text_bytes :
+  String -> List Int ->{FileSystem.FileSystem, Async, Path.Path} Result String TextAttachmentResult
+let write_text_bytes path data =
+  let trimmed_path = String.trim path
+  if trimmed_path == "" then
+    Err "bad_request: attachment path is required"
+  else
+    write_validated_text trimmed_path data
 
 /// Pasted text write: the payload is decoded, validated as text and only
 /// then stored verbatim; the result carries the stored size and line count.

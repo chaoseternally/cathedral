@@ -104,81 +104,22 @@ let validate_image data declared =
     else
       Ok detected
 
-/// One standard-base64 character (its byte) as a sextet, or -1 outside the
-/// alphabet. This is the standard `A-Za-z0-9+/` alphabet of a data URL,
-/// not the URL-safe one of `Bytes.decode_base64url`.
-base64_sextet : Int -> Int
-let base64_sextet byte =
-  if byte >= 65 && byte <= 90 then
-    byte - 65
-  else if byte >= 97 && byte <= 122 then
-    byte - 71
-  else if byte >= 48 && byte <= 57 then
-    byte + 4
-  else if byte == 43 then
-    62
-  else if byte == 47 then
-    63
-  else
-    0 - 1
-
-/// Trailing `=` padding of otherwise well-formed codes: 0, 1 or 2, or -1
-/// when the length and padding disagree (the padded form is a multiple of
-/// four characters; the raw form never has length 1 mod 4).
-base64_padding : List Int -> Int
-let base64_padding codes =
-  let length = List.length codes
-  let last = Option.with_default (0 - 1) (List.last codes)
-  let second_last =
-    if length >= 2 then Option.with_default (0 - 1) (List.get (length - 2) codes) else 0 - 1
-  let padding =
-    if last == 61 then
-      if second_last == 61 then 2 else 1
-    else
-      0
-  if padding == 0 && length % 4 == 1 then
-    0 - 1
-  else if padding > 0 && length % 4 != 0 then
-    0 - 1
-  else
-    padding
-
-/// One sextet folded into the bit accumulator: emits a byte (prepended to
-/// the reversed output) whenever at least eight bits are buffered.
-base64_step : (Int, Int, List Int) -> Int -> (Int, Int, List Int)
-let base64_step state sextet =
-  let (bits, available, reversed) = state
-  let merged = Int.shift_left bits 6 + sextet
-  let total = available + 6
-  if total >= 8 then
-    let used = total - 8
-    let byte = Int.bit_and (Int.shift_right_unsigned merged used) 255
-    let leftover = Int.bit_and merged (Int.shift_left 1 used - 1)
-    (leftover, used, List.append [byte] reversed)
-  else
-    (merged, total, reversed)
-
 /// Decodes standard base64 (padded or raw, CR/LF ignored, as the Go
 /// `StdEncoding`/`RawStdEncoding` pair accepted) into bytes; `None` for
 /// anything outside that grammar. Leftover trailing bits are dropped,
-/// again as Go dropped them. The payload text is first read as the UTF-8
-/// bytes it is encoded from, so the decoder works over `Bytes` values.
+/// again as Go dropped them. Delegates to native `Bytes.decode_base64url`
+/// after validating standard-alphabet characters so decoding is O(N).
 decode_standard_base64 : String -> Option (List Int)
 let decode_standard_base64 payload =
-  let codes =
-    Bytes.to_list (Bytes.encode_utf8 payload)
-    |> List.filter (_1 != 13 && _1 != 10)
-  let padding = base64_padding codes
-  if padding < 0 then
+  let cleaned = payload |> String.replace_all "\r" "" |> String.replace_all "\n" ""
+  if String.contains "-" cleaned || String.contains "_" cleaned then
     None
   else
-    let data_codes = List.take (List.length codes - padding) codes
-    let sextets = List.map base64_sextet data_codes
-    if List.any (< 0) sextets then
-      None
-    else
-      let (_, _, reversed) = List.fold_left base64_step (0, 0, []) sextets
-      Some (List.reverse reversed)
+    let url_safe =
+      cleaned
+      |> String.replace_all "+" "-"
+      |> String.replace_all "/" "_"
+    Bytes.decode_base64url url_safe |> Option.map Bytes.to_list
 
 /// The most payload characters that can decode to `max_bytes`: the encoded
 /// length of a full-cap payload. Checking it before decoding keeps an

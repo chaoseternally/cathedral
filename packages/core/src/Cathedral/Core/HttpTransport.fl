@@ -5,9 +5,9 @@
 /// SPA for every other path.
 module Cathedral.Core.HttpTransport exposing (handler)
 
+import ByteSize
 import Crypto
 import Codec
-import Crypto
 import Host
 import Json
 import Path
@@ -16,6 +16,7 @@ import FileSystem
 import Http.Client as HttpClient
 import Cathedral.Contract as Contract
 import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
+import Cathedral.Core.Api.Attachments as AttachmentsApi
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Http as Http
@@ -25,6 +26,7 @@ import Cathedral.Core.Server as Server
 import Cathedral.Core.Storage.Db as Db
 import Http.Headers as Headers
 import Http.Method as Method
+import Http.Multipart as Multipart
 import Http.Platform as Platform
 import Http.ServerError exposing (HttpServerError)
 import Http.ServerRequest as ServerRequest
@@ -263,6 +265,166 @@ let error_response_of status message =
   | Some resp -> response_of resp
   | None -> ServerResponse.text "" { ...ServerResponse.defaults; status = Some status }
 
+/// Matches `POST`/`PUT /api/sessions/<id>/attachments`.
+attachment_upload_session : ServerRequest.ServerRequest -> Option String
+let attachment_upload_session req =
+  let method = Method.to_string (ServerRequest.method req)
+  if method != "POST" && method != "PUT" then
+    None
+  else
+    match String.split "/" (url_path (ServerRequest.url req)) with
+    | ["", "api", "sessions", session_id, "attachments"] ->
+      if session_id == "" then None else Some session_id
+    | _ -> None
+
+content_type_base : ServerRequest.ServerRequest -> String
+let content_type_base req =
+  let raw = Option.with_default "" (Headers.get "content-type" (ServerRequest.headers req))
+  let head = Option.with_default raw (List.head (String.split ";" raw))
+  String.to_lower (String.trim head)
+
+is_raw_binary_mime : String -> Bool
+let is_raw_binary_mime ctype =
+  String.starts_with "image/" ctype || ctype == "text/plain" || ctype == "application/octet-stream"
+
+multipart_field : List (String, List String) -> String -> String
+let multipart_field fields key =
+  match List.find (fun (k, _) -> k == key) fields with
+  | Some (_, vals) -> Option.with_default "" (List.head vals)
+  | None -> ""
+
+multipart_file :
+  List (String, List Multipart.PersistedFile) -> String -> Option Multipart.PersistedFile
+let multipart_file files key =
+  match List.find (fun (k, _) -> k == key) files with
+  | Some (_, vals) -> List.head vals
+  | None -> None
+
+multipart_error_response :
+  Multipart.MultipartError ->{Async, Platform.HttpPlatform; PlatformError.PlatformError}
+  ServerResponse.ServerResponse
+let multipart_error_response err =
+  match err with
+  | Multipart.MultipartError reason ->
+    match reason with
+    | Multipart.FileTooLarge -> error_response_of 413 "attachment file is too large"
+    | Multipart.BodyTooLarge -> error_response_of 413 "request body is too large"
+    | Multipart.InternalError -> error_response_of 500 "failed to read multipart upload"
+    | _ -> error_response_of 400 "invalid multipart upload"
+
+handle_multipart_upload :
+  String ->
+  ServerRequest.ServerRequest ->{Async, Db.Db, Host.Clock, Path.Path, FileSystem.FileSystem, Crypto.Crypto, Host.Environment, Platform.HttpPlatform; PlatformError.PlatformError}
+  ServerResponse.ServerResponse
+let handle_multipart_upload session_id req =
+  let limits = {
+    ...Multipart.limits
+    maxFileSize = ByteSize.megabytes 11.0
+    maxTotalSize = ByteSize.megabytes 16.0
+    maxParts = Some 16
+  }
+  let res =
+    scope {
+      Multipart.with_limits
+        limits
+        (task {
+          let form = Multipart.persisted req
+          let fields = Multipart.fields form
+          let files = Multipart.files form
+          match multipart_file files "file" with
+          | None -> Ok (error_response_of 400 "file part is required")
+          | Some file ->
+            let data = FileSystem.read_file file.path
+            let (thumb_mime, thumb_data) =
+              match multipart_file files "thumbnail" with
+              | Some thumb -> (thumb.contentType, FileSystem.read_file thumb.path)
+              | None -> ("", [])
+            let att_kind = Contract.attachment_kind_of (multipart_field fields "kind")
+            let raw_mime = multipart_field fields "mime"
+            let mime = if raw_mime == "" then file.contentType else raw_mime
+            let raw_name = multipart_field fields "name"
+            let name = if raw_name == "" then file.name else raw_name
+            let width = Option.with_default 0 (Int.parse (multipart_field fields "width"))
+            let height = Option.with_default 0 (Int.parse (multipart_field fields "height"))
+            let resp =
+              AttachmentsApi.upload_binary session_id {
+                attachment_kind = att_kind
+                name = name
+                mime = mime
+                data = data
+                thumbnail_mime = thumb_mime
+                thumbnail_data = thumb_data
+                width = width
+                height = height
+              }
+            Ok
+              (
+                match resp with
+                | Some r -> response_of r
+                | None -> error_response_of 500 "failed to persist attachment"
+              )
+        })
+    }
+    catch
+    | Multipart.MultipartError reason -> Err (Multipart.MultipartError reason)
+  match res with
+  | Ok response -> response
+  | Err err -> multipart_error_response err
+
+handle_raw_binary_upload :
+  String ->
+  String ->
+  ServerRequest.ServerRequest ->{Async, Db.Db, Host.Clock, Path.Path, FileSystem.FileSystem, Crypto.Crypto, Host.Environment, Platform.HttpPlatform; HttpServerError, PlatformError.PlatformError}
+  ServerResponse.ServerResponse
+let handle_raw_binary_upload session_id ctype req =
+  let data = ServerRequest.bytes req
+  let params =
+    Http.pairs
+      (List.flat_map (fun (k, v) -> [k, v]) (UrlParams.to_list (ServerRequest.search_params req)))
+  let att_kind = Contract.attachment_kind_of (Option.with_default "" (Http.param "kind" params))
+  let name = Option.with_default "" (Http.param "name" params)
+  let raw_mime = Option.with_default "" (Http.param "mime" params)
+  let mime = if raw_mime == "" then ctype else raw_mime
+  let width = Option.with_default 0 (Int.parse (Option.with_default "" (Http.param "width" params)))
+  let height =
+    Option.with_default 0 (Int.parse (Option.with_default "" (Http.param "height" params)))
+  match
+    AttachmentsApi.upload_binary session_id {
+      attachment_kind = att_kind
+      name = name
+      mime = mime
+      data = data
+      thumbnail_mime = ""
+      thumbnail_data = []
+      width = width
+      height = height
+    }
+  with
+  | Some resp -> response_of resp
+  | None -> error_response_of 500 "failed to persist attachment"
+
+handle_http_or_upload :
+  Ffi.Daemon ->
+  Option (ServerRequest.ServerRequest ->{Async; HttpServerError} ServerResponse.ServerResponse) ->
+  ServerRequest.ServerRequest ->{Async, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Path.Path, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, HttpClient.HttpClient, Platform.HttpPlatform; HttpServerError, PlatformError.PlatformError}
+  ServerResponse.ServerResponse
+let handle_http_or_upload daemon static_handler request =
+  match attachment_upload_session request with
+  | Some session_id ->
+    let ctype = content_type_base request
+    if ctype == "multipart/form-data" then
+      handle_multipart_upload session_id request
+    else if is_raw_binary_mime ctype then
+      handle_raw_binary_upload session_id ctype request
+    else
+      match Server.handle_http daemon (request_of request) with
+      | Some resp -> response_of resp
+      | None -> static_fallback static_handler request
+  | None ->
+    match Server.handle_http daemon (request_of request) with
+    | Some resp -> response_of resp
+    | None -> static_fallback static_handler request
+
 /// The per-request handler `Http.Server.serve` runs: the WebSockets, then the
 /// existing router, then the built SPA. `static_dir` of `""` disables static.
 handler :
@@ -292,6 +454,4 @@ let handler daemon static_dir =
       else if request_too_large request then
         error_response_of 413 "request body is too large"
       else
-        match Server.handle_http daemon (request_of request) with
-        | Some resp -> response_of resp
-        | None -> static_fallback static_handler request
+        handle_http_or_upload daemon static_handler request

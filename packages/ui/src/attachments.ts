@@ -96,19 +96,6 @@ function canvasBlob(canvas: HTMLCanvasElement, mime: string, quality: number): P
   });
 }
 
-function canvasDataUrl(canvas: HTMLCanvasElement, mime: string, quality: number): string {
-  return canvas.toDataURL(mime, quality);
-}
-
-function dataUrlFromBlob(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('Не удалось прочитать изображение.'));
-    reader.readAsDataURL(blob);
-  });
-}
-
 async function downscaleOriginal(file: File, loaded: LoadedImage): Promise<{ blob: Blob; width: number; height: number }> {
   const size = fitted(loaded.width, loaded.height, MAX_LONG_SIDE);
   if (size.width === loaded.width && size.height === loaded.height) {
@@ -124,17 +111,25 @@ async function downscaleOriginal(file: File, loaded: LoadedImage): Promise<{ blo
   return { blob: await canvasBlob(canvas, file.type, quality), ...size };
 }
 
-function thumbnail(source: CanvasImageSource, width: number, height: number): string {
+async function thumbnail(source: CanvasImageSource, width: number, height: number): Promise<Blob | null> {
   const size = fitted(width, height, THUMBNAIL_SIDE);
   const canvas = document.createElement('canvas');
   canvas.width = size.width;
   canvas.height = size.height;
   const context = canvas.getContext('2d');
-  if (!context) return '';
+  if (!context) return null;
   context.drawImage(source, 0, 0, size.width, size.height);
-  const webp = canvasDataUrl(canvas, 'image/webp', 0.8);
-  if (webp.startsWith('data:image/webp')) return webp;
-  return canvasDataUrl(canvas, 'image/jpeg', 0.8);
+  try {
+    const webp = await canvasBlob(canvas, 'image/webp', 0.8);
+    if (webp.type === 'image/webp') return webp;
+  } catch {
+    // Fall back to JPEG below.
+  }
+  try {
+    return await canvasBlob(canvas, 'image/jpeg', 0.8);
+  } catch {
+    return null;
+  }
 }
 
 /** Builds a draft preview without uploading anything. */
@@ -158,15 +153,15 @@ export async function createDraftImage(file: File): Promise<ImageDraft> {
 export interface PreparedUpload {
   name: string;
   mime: string;
-  data_url: string;
-  thumbnail: string;
+  file: Blob;
+  thumbnail: Blob | null;
   width: number;
   height: number;
 }
 
 /**
  * Downscales PNG/JPEG above 2000px, leaves GIF/WebP untouched, and always
- * renders a ~320px thumbnail. Runs only when the user sends the message.
+ * renders a ~320px binary thumbnail. Runs only when the user sends the message.
  */
 export async function prepareUpload(draft: ImageDraft): Promise<PreparedUpload> {
   const loaded = await loadImage(draft.file);
@@ -175,12 +170,11 @@ export async function prepareUpload(draft: ImageDraft): Promise<PreparedUpload> 
     const original = modifiable
       ? await downscaleOriginal(draft.file, loaded)
       : { blob: draft.file, width: loaded.width, height: loaded.height };
-    const dataUrl = await dataUrlFromBlob(original.blob);
-    const thumb = thumbnail(loaded.image, loaded.width, loaded.height);
+    const thumb = await thumbnail(loaded.image, loaded.width, loaded.height);
     return {
       name: draft.name,
       mime: draft.mime,
-      data_url: dataUrl,
+      file: original.blob,
       thumbnail: thumb,
       width: original.width,
       height: original.height,

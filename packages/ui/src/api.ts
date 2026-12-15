@@ -283,26 +283,48 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ references: references.map((ref) => ({ ...ref })) }) },
     ),
   /**
-   * Images send a base64 `data_url`; text attachments send raw UTF-8 `content`
-   * with `kind: "text"`. The daemon validates both at the FFI boundary.
+   * Images upload as binary `multipart/form-data` (`file` + optional `thumbnail`
+   * Blobs, no base64); text attachments send raw UTF-8 `content` with
+   * `kind: "text"`.
    */
-  uploadAttachment: (
+  uploadAttachment: async (
     sessionId: string,
     payload: {
       name: string;
       mime?: string;
       kind?: AttachmentKind;
       content?: string;
+      file?: Blob;
       data_url?: string;
-      thumbnail?: string;
+      thumbnail?: Blob | string | null;
       width?: number;
       height?: number;
     },
-  ) =>
-    jsonFetch<Attachment>(`/api/sessions/${encodeURIComponent(sessionId)}/attachments`, {
+  ): Promise<Attachment> => {
+    const url = `/api/sessions/${encodeURIComponent(sessionId)}/attachments`;
+    if (payload.file instanceof Blob) {
+      const form = new FormData();
+      form.append('kind', payload.kind || 'image');
+      form.append('name', payload.name);
+      if (payload.mime) form.append('mime', payload.mime);
+      if (payload.width != null) form.append('width', String(payload.width));
+      if (payload.height != null) form.append('height', String(payload.height));
+      form.append('file', payload.file, payload.name);
+      if (payload.thumbnail instanceof Blob) {
+        form.append('thumbnail', payload.thumbnail, 'thumbnail');
+      }
+      const res = await fetch(url, { method: 'POST', body: form });
+      if (!res.ok) {
+        const txt = await res.text();
+        throw new Error(`${res.status} ${txt}`);
+      }
+      return res.json() as Promise<Attachment>;
+    }
+    return jsonFetch<Attachment>(url, {
       method: 'POST',
       body: JSON.stringify(payload),
-    }),
+    });
+  },
   deleteAttachment: (sessionId: string, attachmentId: string) =>
     jsonFetch<{ deleted: string }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}`,

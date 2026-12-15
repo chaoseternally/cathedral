@@ -119,6 +119,43 @@ async function json(host, url, method, payload) {
     const thumbnail = await bytes(server.host, '/api/sessions/' + session.id + '/attachments/' + attachment.id + '/thumbnail');
     if (thumbnail.status !== 200 || thumbnail.type !== 'image/png' || !thumbnail.body.equals(PNG)) fail('thumbnail was not served', thumbnail);
 
+    // Binary multipart/form-data POST (what the UI sends, zero base64).
+    const form = new FormData();
+    form.append('kind', 'image');
+    form.append('name', 'multi.png');
+    form.append('mime', 'image/png');
+    form.append('width', '1');
+    form.append('height', '1');
+    form.append('file', new Blob([PNG], { type: 'image/png' }), 'multi.png');
+    form.append('thumbnail', new Blob([PNG], { type: 'image/png' }), 'thumbnail');
+    const multipartRes = await fetch(server.host + '/api/sessions/' + session.id + '/attachments', {
+      method: 'POST',
+      body: form,
+    });
+    if (multipartRes.status !== 201) fail('multipart upload failed', { status: multipartRes.status, body: await multipartRes.text() });
+    const multiAtt = await multipartRes.json();
+    if (multiAtt.size !== PNG.length || multiAtt.mime !== 'image/png' || !multiAtt.has_thumbnail) {
+      fail('multipart metadata is wrong', multiAtt);
+    }
+    const multiOrig = await bytes(server.host, '/api/sessions/' + session.id + '/attachments/' + multiAtt.id);
+    if (multiOrig.status !== 200 || !multiOrig.body.equals(PNG)) fail('multipart image mismatch', multiOrig);
+
+    // Raw binary PUT with Content-Type: image/png.
+    const rawPut = await call(server.host, '/api/sessions/' + session.id + '/attachments?name=raw.png&width=1&height=1', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'image/png' },
+      body: PNG,
+    });
+    if (rawPut.status !== 201 || rawPut.body.size !== PNG.length || rawPut.body.has_thumbnail) {
+      fail('raw PUT upload failed', rawPut);
+    }
+    const rawBad = await call(server.host, '/api/sessions/' + session.id + '/attachments?name=bad.png', {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/png' },
+      body: Buffer.from('not a png'),
+    });
+    if (rawBad.status !== 400) fail('invalid raw image was accepted', rawBad);
+
     const badMime = await json(server.host, '/api/sessions/' + session.id + '/attachments', 'POST', {
       name: 'x.svg', mime: 'image/svg+xml', data_url: PNG_DATA, width: 1, height: 1,
     });
