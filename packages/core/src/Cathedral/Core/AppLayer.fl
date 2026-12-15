@@ -27,6 +27,7 @@ import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
 import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.HooksExec as HooksExec
 import Cathedral.Core.Policy as Policy
 import Cathedral.Core.ProvidersUsage as ProvidersUsage
 import Cathedral.Core.Roles as Roles
@@ -89,10 +90,10 @@ let approval_layer daemon =
 
 hook_layer : Layer none none {Hooks.HookRunner}
 let hook_layer =
-  let runner : { exec : Contract.HookRule -> Hooks.HookContext ->{} Hooks.CommandExecResult } = {
+  let runner : { exec : Contract.HookRule -> Hooks.HookContext ->{Async} Hooks.CommandExecResult } = {
     exec = fun rule context ->
-      let result =
-        Ffi.run_hook_command {
+      let result = provide (Layer.merge Host.clock Host.process) {
+        HooksExec.run {
           workspace = context.workspace
           command = rule.command
           event = context.event
@@ -101,6 +102,7 @@ let hook_layer =
           payload = context.payload
           timeout_ms = rule.timeout_ms
         }
+      }
       ({
         stdout = result.stdout
         stderr = result.stderr

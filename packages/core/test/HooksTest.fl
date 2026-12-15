@@ -127,7 +127,7 @@ let chain rules payload = {
 
 run_with :
   (Contract.HookRule -> Hooks.HookContext -> Hooks.CommandExecResult) ->
-  Hooks.ChainInput ->{}
+  Hooks.ChainInput ->{Async}
   Hooks.ChainResult
 let run_with exec input = provide (Layer.succeed Hooks.HookRunner { exec = exec }) {
   Hooks.run_chain input

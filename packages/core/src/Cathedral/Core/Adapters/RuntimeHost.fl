@@ -3,11 +3,13 @@
 module Cathedral.Core.Adapters.RuntimeHost exposing (..)
 
 import Fail
+import Host
 import Http.WebSocket
 import Net
 import Http.Url as Url
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.HooksExec as HooksExec
 
 type error RuntimeHostError = RuntimeHostError String
 
@@ -76,7 +78,8 @@ service RuntimeHost =
   watch_workspace : Http.WebSocket.WebSocket -> Ffi.WatchWorkspaceData ->{} Unit
   gzip_b64_encode : String ->{; RuntimeHostError} String
   gzip_b64_decode : String ->{; RuntimeHostError} String
-  run_hook_command : Ffi.HookCommandRequest ->{} Ffi.HookCommandResult
+  run_hook_command :
+    Ffi.HookCommandRequest ->{Host.Process, Host.Clock, Async} Ffi.HookCommandResult
 
 /// The terminal origin guard, pure: loopback host only (`localhost` or a
 /// loopback IP, with or without a port / brackets), and a browser Origin
@@ -170,5 +173,5 @@ let live daemon =
     watch_workspace = Ffi.watch_workspace daemon
     gzip_b64_encode = raise << Ffi.gzip_b64_encode
     gzip_b64_decode = raise << Ffi.gzip_b64_decode
-    run_hook_command = Ffi.run_hook_command
+    run_hook_command = HooksExec.run
   }

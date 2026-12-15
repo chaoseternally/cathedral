@@ -3,7 +3,10 @@
 module Cathedral.Core.Adapters.WorkspaceHost exposing (..)
 
 import Fail
+import FileSystem
 import Host
+import Path
+import Cathedral.Core.CheckpointsGit as CheckpointsGit
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.WorktreeGit as WorktreeGit
 
@@ -29,11 +32,21 @@ service WorkspaceHost =
     String -> String -> String -> String ->{Host.Process, Async} Ffi.WorktreeStatusData
   worktree_merge : Ffi.WorktreeMergeRequest ->{Host.Process, Async} Ffi.WorktreeMergeData
   worktree_remove : String -> String -> String ->{Host.Process, Async; WorkspaceHostError} Unit
-  checkpoint_git_available : String ->{} Bool
-  checkpoint_snapshot : String -> String -> String ->{; WorkspaceHostError} String
-  checkpoint_preview : String -> String ->{; WorkspaceHostError} String
-  checkpoint_restore : String -> String ->{; WorkspaceHostError} String
-  checkpoint_delete_refs : String -> String ->{} Bool
+  checkpoint_git_available : String ->{Host.Process, Async} Bool
+  checkpoint_snapshot :
+    String ->
+    String ->
+    String ->{Host.Process, FileSystem.FileSystem, Path.Path, Async; WorkspaceHostError}
+    String
+  checkpoint_preview :
+    String ->
+    String ->{Host.Process, FileSystem.FileSystem, Path.Path, Async; WorkspaceHostError}
+    String
+  checkpoint_restore :
+    String ->
+    String ->{Host.Process, FileSystem.FileSystem, Path.Path, Async; WorkspaceHostError}
+    String
+  checkpoint_delete_refs : String -> String ->{Host.Process, Async} Bool
   warm_models : Unit ->{} Unit
   invalidate_model_cache : Unit ->{} Unit
   is_fake : Unit ->{} Bool
@@ -62,12 +75,17 @@ let live daemon =
     worktree_remove = fun root path branch ->
       try WorktreeGit.remove root path branch with
       | WorktreeGit.WorktreeGitError msg -> Fail.fail (WorkspaceHostError msg)
-    checkpoint_git_available = Ffi.checkpoint_git_available
+    checkpoint_git_available = CheckpointsGit.git_available
     checkpoint_snapshot = fun root session_id msg_id ->
-      Ffi.checkpoint_snapshot root session_id msg_id |> raise
-    checkpoint_preview = fun root session_id -> Ffi.checkpoint_preview root session_id |> raise
-    checkpoint_restore = fun root session_id -> Ffi.checkpoint_restore root session_id |> raise
-    checkpoint_delete_refs = Ffi.checkpoint_delete_refs
+      try CheckpointsGit.snapshot root session_id msg_id with
+      | CheckpointsGit.CheckpointsGitError msg -> Fail.fail (WorkspaceHostError msg)
+    checkpoint_preview = fun root session_id ->
+      try CheckpointsGit.preview root session_id with
+      | CheckpointsGit.CheckpointsGitError msg -> Fail.fail (WorkspaceHostError msg)
+    checkpoint_restore = fun root session_id ->
+      try CheckpointsGit.restore root session_id with
+      | CheckpointsGit.CheckpointsGitError msg -> Fail.fail (WorkspaceHostError msg)
+    checkpoint_delete_refs = CheckpointsGit.delete_refs
     warm_models = fun () -> Ffi.warm_models daemon
     invalidate_model_cache = fun () -> Ffi.invalidate_model_cache daemon
     is_fake = fun () -> Ffi.is_fake daemon

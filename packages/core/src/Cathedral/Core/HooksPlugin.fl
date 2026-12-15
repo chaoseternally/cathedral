@@ -34,9 +34,11 @@ import Cathedral.Core.Storage.Db as Db
 /// exactly the same Go adapter either way).
 hook_layer : Ffi.Daemon -> Layer none none {Hooks.HookRunner}
 let hook_layer daemon =
-  let runner : { exec : Contract.HookRule -> Hooks.HookContext ->{} Hooks.CommandExecResult } = {
+  let runner : { exec : Contract.HookRule -> Hooks.HookContext ->{Async} Hooks.CommandExecResult } = {
     exec = fun rule context ->
-      let result = provide (RuntimeHost.live daemon) {
+      let result = provide (Layer.merge
+        (Layer.merge Host.clock Host.process)
+        (RuntimeHost.live daemon)) {
         RuntimeHost.RuntimeHost.run_hook_command {
           workspace = context.workspace
           command = rule.command

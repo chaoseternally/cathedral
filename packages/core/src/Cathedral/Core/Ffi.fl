@@ -460,21 +460,6 @@ type alias CheckpointRestoreData = {
   files_changed : Int
 } deriving Schema
 
-checkpoint_git_available : String ->{} Bool
-foreign effect checkpoint_git_available from "./ffi_checkpoints.go" "ffiCheckpointGitAvailable"
-
-checkpoint_snapshot : String -> String -> String ->{} Result String String
-foreign effect checkpoint_snapshot from "./ffi_checkpoints.go" "ffiCheckpointSnapshot"
-
-checkpoint_preview : String -> String ->{} Result String String
-foreign effect checkpoint_preview from "./ffi_checkpoints.go" "ffiCheckpointPreview"
-
-checkpoint_restore : String -> String ->{} Result String String
-foreign effect checkpoint_restore from "./ffi_checkpoints.go" "ffiCheckpointRestore"
-
-checkpoint_delete_refs : String -> String ->{} Bool
-foreign effect checkpoint_delete_refs from "./ffi_checkpoints.go" "ffiCheckpointDeleteRefs"
-
 list_approvals : Daemon ->{} List ApprovalData
 foreign effect list_approvals from "./ffi_sessions.go" "ffiListApprovals"
 
@@ -943,9 +928,6 @@ type alias HookCommandRequest = {
   payload : String
   timeout_ms : Int
 }
-
-run_hook_command : HookCommandRequest ->{} HookCommandResult
-foreign effect run_hook_command from "./ffi_hooks.go" "ffiRunHookCommand"
 
 /// Configure one core plugin process. The launch is identified by project id,
 /// plugin id, root, command, timeout, capabilities and declared `requires`

@@ -18,6 +18,7 @@ import Codec
 import Crypto
 import Host
 import Json
+import Path
 import Schema
 import FileSystem
 import Cathedral.Core.Ids as Ids
@@ -106,7 +107,7 @@ let session_root = HookRuntime.session_workspace (AppLayer.DaemonHost.daemon ())
 capture_checkpoint :
   Ffi.SessionData ->
   String ->
-  String ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, Host.Clock, FileSystem.FileSystem, Async}
+  String ->{Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, Host.Clock, FileSystem.FileSystem, Async}
   Option Contract.SessionCheckpoint
 let capture_checkpoint session message_id checkpoint_kind =
   let root = session_root session.id
@@ -140,7 +141,7 @@ let capture_checkpoint session message_id checkpoint_kind =
 /// they were before this turn's agent run starts editing them.
 capture_pre_turn_live :
   Ffi.SessionData ->
-  String ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, Host.Clock, FileSystem.FileSystem, Async}
+  String ->{Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, Host.Clock, FileSystem.FileSystem, Async}
   Unit
 let capture_pre_turn_live session message_id =
   let _ = capture_checkpoint session message_id "pre_turn"
@@ -211,7 +212,7 @@ let target_message_of messages target_message_id checkpoint_message_id =
 
 handle_list_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, FileSystem.FileSystem, Async}
+  String ->{Host.Process, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_list_live request session_id =
   match request.method with
@@ -237,7 +238,7 @@ let preview_file_of file = {
 
 handle_preview_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, FileSystem.FileSystem, Async}
+  String ->{Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_preview_live request session_id =
   match request.method with
@@ -250,7 +251,7 @@ let handle_preview_live request session_id =
 handle_preview_target :
   Contract.HttpRequest ->
   String ->
-  TargetRequest ->{AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, FileSystem.FileSystem, Async}
+  TargetRequest ->{Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_preview_target _request session_id body =
   match SessionStore.get_session session_id with
@@ -290,7 +291,7 @@ type alias RewindPlan = {
 
 rewind_files :
   Ffi.SessionData ->
-  Contract.SessionCheckpoint ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, Host.Clock, FileSystem.FileSystem, Async}
+  Contract.SessionCheckpoint ->{Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, Host.Clock, FileSystem.FileSystem, Async}
   Result (Option Contract.HttpResponse) (Option Contract.SessionCheckpoint, Int)
 let rewind_files session checkpoint =
   match capture_checkpoint session "" "safety" with
@@ -322,7 +323,7 @@ let move_head session_id target =
 apply_rewind :
   Ffi.SessionData ->
   RewindPlan ->
-  List Ffi.MessageData ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Host.Clock, FileSystem.FileSystem, Async}
+  List Ffi.MessageData ->{Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Host.Clock, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let apply_rewind session plan messages =
   let restore_files = plan.mode != "chat"
@@ -384,7 +385,7 @@ let validate_plan session body messages =
 
 handle_rewind_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Host.Clock, FileSystem.FileSystem, Async}
+  String ->{Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Host.Clock, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_rewind_live request session_id =
   match request.method with
@@ -396,7 +397,7 @@ let handle_rewind_live request session_id =
 
 rewind_session :
   String ->
-  RewindRequest ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Host.Clock, FileSystem.FileSystem, Async}
+  RewindRequest ->{Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Host.Clock, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let rewind_session session_id body =
   match SessionStore.get_session session_id with
@@ -425,6 +426,6 @@ capture_pre_turn :
   Ffi.SessionData ->
   String ->{Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
   Unit
-let capture_pre_turn daemon session message_id = provide (daemon_git_layer daemon) {
-  capture_pre_turn_live session message_id
-}
+let capture_pre_turn daemon session message_id = provide (Layer.merge
+  (Layer.merge Host.process Path.layer)
+  (daemon_git_layer daemon)) { capture_pre_turn_live session message_id }
