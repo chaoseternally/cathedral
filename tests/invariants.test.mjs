@@ -82,7 +82,7 @@ test('packages/ui/src/types.ts imports shared contract types instead of redeclar
 
 test('Core modules have zero direct Ffi.<fn> calls outside Adapters', () => {
   const coreRoot = path.join(root, 'packages/core/src/Cathedral/Core');
-  const exempt = new Set(['Ffi.fl', 'AppLayer.fl', 'Main.fl', 'Storage/Db.fl']);
+  const exempt = new Set(['Ffi.fl', 'Storage/Db.fl']);
   for (const file of walk(coreRoot, (f) => f.endsWith('.fl'))) {
     const rel = path.relative(coreRoot, file).replaceAll('\\', '/');
     if (rel.startsWith('Adapters/') || exempt.has(rel)) continue;

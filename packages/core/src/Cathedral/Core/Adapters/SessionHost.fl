@@ -76,6 +76,7 @@ service SessionHost =
   take_pending_turn_end_hooks : Unit ->{} List Ffi.PendingHookData
   list_approvals : Unit ->{} List Ffi.ApprovalData
   resolve_approval : String -> Bool ->{; SessionHostError} Bool
+  request_approval : Ffi.ApprovalRequest ->{; SessionHostError} Bool
 
 raise2 : (a -> b ->{} Result String c) -> a -> b ->{; SessionHostError} c
 let raise2 f a b = f a b |> raise
@@ -139,4 +140,5 @@ let live daemon =
     take_pending_turn_end_hooks = fun () -> Ffi.take_pending_turn_end_hooks daemon
     list_approvals = fun () -> Ffi.list_approvals daemon
     resolve_approval = fun id allow -> Ffi.resolve_approval daemon id allow |> raise
+    request_approval = fun req -> Ffi.request_approval daemon req |> raise
   }

@@ -1,0 +1,30 @@
+/// Daemon lifecycle seam: opening/closing the store and creating the
+/// daemon, plus the global shutdown primitives, behind one `service` +
+/// `Layer`. The handles are explicit parameters (not baked into `live`)
+/// because `open_store`/`create_daemon` produce them; every other host
+/// service bakes the daemon in instead. Raw `foreign` bindings stay in
+/// `Cathedral.Core.Ffi`; callers go through this service.
+module Cathedral.Core.Adapters.LifecycleHost exposing (..)
+
+import Cathedral.Core.Ffi as Ffi
+
+service LifecycleHost =
+  open_store : String ->{} Ffi.Store
+  close_store : Ffi.Store ->{} Unit
+  create_daemon : Ffi.Store -> String -> String -> Bool ->{} Ffi.Daemon
+  cancel_all_turns : Ffi.Daemon ->{} Unit
+  close_acp : Ffi.Daemon ->{} Unit
+  close_acp_mcp : Ffi.Daemon ->{} Unit
+  stop_watcher : Ffi.Daemon ->{} Unit
+
+live : Layer none none {LifecycleHost}
+let live =
+  Layer.succeed LifecycleHost {
+    open_store = Ffi.open_store
+    close_store = Ffi.close_store
+    create_daemon = Ffi.create_daemon
+    cancel_all_turns = Ffi.cancel_all_turns
+    close_acp = Ffi.close_acp
+    close_acp_mcp = Ffi.close_acp_mcp
+    stop_watcher = Ffi.stop_watcher
+  }

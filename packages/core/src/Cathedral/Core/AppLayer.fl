@@ -75,16 +75,17 @@ approval_layer : Ffi.Daemon -> Layer none none {Policy.PolicyPrompt}
 let approval_layer daemon =
   let prompt : { confirm : Policy.ApprovalRequest ->{} Bool } = {
     confirm = fun request ->
-      match
-        Ffi.request_approval daemon {
-          session_id = request.session_id
-          tool = request.tool
-          effect = request.effect
-          detail = request.detail
+      try
+        provide (SessionHost.live daemon) {
+          SessionHost.SessionHost.request_approval {
+            session_id = request.session_id
+            tool = request.tool
+            effect = request.effect
+            detail = request.detail
+          }
         }
       with
-      | Ok allow -> allow
-      | Err _ -> false
+      | SessionHost.SessionHostError _ -> false
   }
   Layer.succeed Policy.PolicyPrompt prompt
 
