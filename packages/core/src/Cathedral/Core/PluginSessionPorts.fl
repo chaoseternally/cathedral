@@ -274,11 +274,11 @@ type alias CompactResult = { summary : String; covered_until_id : String }
   deriving Schema
 
 service Compactor =
-  compact : CompactRequest ->{} Result String CompactResult
+  compact : CompactRequest ->{Async} Result String CompactResult
 
 type alias CompactorAdapter = { plugin_id : String }
 
-builtin_compactor : Ffi.Daemon -> { compact : CompactRequest ->{} Result String CompactResult }
+builtin_compactor : Ffi.Daemon -> { compact : CompactRequest ->{Async} Result String CompactResult }
 let builtin_compactor daemon = {
   compact = fun request ->
     provide (SessionHost.live daemon) {

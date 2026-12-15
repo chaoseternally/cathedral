@@ -2238,9 +2238,15 @@ func (d *cathedralDaemon) effectiveContextLimit(ctx context.Context, provider, m
 
 // ffiWarmModels is the FFI entry point: it starts the non-blocking model
 // catalog refresh the daemon used to start itself.
-func ffiWarmModels(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
+func ffiWarmModels(ctx context.Context, daemonVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	if d.fakeLLM {
+		return flickrt.Unit
+	}
+	// Warming runs detached after this call returns (the fiber context is
+	// cancelled then), so the goroutine keeps its own timeout context;
+	// the fiber context only gates whether warming starts at all.
+	if ffiCallContext(ctx).Err() != nil {
 		return flickrt.Unit
 	}
 	go func() {

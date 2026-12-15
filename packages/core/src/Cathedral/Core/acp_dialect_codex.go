@@ -113,9 +113,9 @@ func (d acpCodexDialect) subagentInputDetail(upd map[string]any) (agent, descrip
 }
 
 // ffiCatalogModelInfo resolves one catalog row for Router.validation in Flick.
-func ffiCatalogModelInfo(_ *flickrt.Fiber, daemonVal, providerVal, modelVal flickrt.Value) flickrt.Value {
+func ffiCatalogModelInfo(ctx context.Context, daemonVal, providerVal, modelVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
-	info, found := d.findCatalogModel(context.Background(), flickrt.AsString(providerVal), flickrt.AsString(modelVal))
+	info, found := d.findCatalogModel(ffiCallContext(ctx), flickrt.AsString(providerVal), flickrt.AsString(modelVal))
 	modes := make([]flickrt.Value, 0, len(info.ThinkingModes))
 	for _, mode := range info.ThinkingModes {
 		modes = append(modes, mode)

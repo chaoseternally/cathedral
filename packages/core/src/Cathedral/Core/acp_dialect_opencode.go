@@ -585,27 +585,30 @@ func idleOutcomeNumber(v any) (int64, bool) {
 	}
 }
 
-func ffiCompactOnce(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+func ffiCompactOnce(ctx context.Context, daemonVal, dataVal flickrt.Value) (flickrt.Value, error) {
 	rec := flickrt.AsRecord(dataVal)
 	sessionVal := rec.Get("session_id")
 	providerVal := rec.Get("provider")
 	modelVal := rec.Get("model")
 	autoVal := rec.Get("auto")
 	customVal := rec.Get("custom_instructions")
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return nil, errors.New("cathedral: unknown daemon handle")
+	}
 	sessionID := flickrt.AsString(sessionVal)
 	sess, err := d.store.getSession(sessionID)
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	if sess == nil {
-		return flickrt.Err("session not found")
+		return nil, errors.New("session not found")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ffiCallContext(ctx), 2*time.Minute)
 	defer cancel()
 	_, _, err = d.compactSessionBranch(ctx, sess, flickrt.AsString(providerVal), flickrt.AsString(modelVal), flickrt.AsBool(autoVal), flickrt.AsString(customVal))
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	return flickrt.Ok(flickrt.Unit)
+	return flickrt.Unit, nil
 }

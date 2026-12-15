@@ -964,7 +964,7 @@ let start_draft env assistant_id user = provide (SessionHost.live env.daemon) {
 /// supervisor settling a failed child) closes it. Each slice is a foreign
 /// call, so a request fiber interrupted by a lost connection notices at the
 /// boundary and abandons the wait — the background turn keeps running.
-wait_turn_done : String -> String ->{AppLayer.DaemonHost} Unit
+wait_turn_done : String -> String ->{Async, AppLayer.DaemonHost} Unit
 let rec wait_turn_done session_id assistant_id =
   let daemon = AppLayer.DaemonHost.daemon ()
   provide (SessionHost.live daemon) {
@@ -1584,7 +1584,7 @@ let lookup_regenerate_user all target_id =
 
 switch_head_for_regenerate :
   String ->
-  Ffi.MessageData ->{SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, AppLayer.DaemonHost, Db.Db}
+  Ffi.MessageData ->{Async, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, AppLayer.DaemonHost, Db.Db}
   Result (Option Contract.HttpResponse) Unit
 let switch_head_for_regenerate session_id user =
   match SessionStore.set_session_head session_id user.id with
@@ -1598,7 +1598,9 @@ let switch_head_for_regenerate session_id user =
 /// The model checks `with_session` performs, run before the head moves: a
 /// regeneration refused for an unavailable model must leave the branch as-is.
 regenerate_model_problem :
-  Ffi.SessionData -> Ffi.MessageData ->{WorkspaceHost.WorkspaceHost} Option Contract.HttpResponse
+  Ffi.SessionData ->
+  Ffi.MessageData ->{Async, WorkspaceHost.WorkspaceHost}
+  Option Contract.HttpResponse
 let regenerate_model_problem session user =
   if String.trim session.model == "" then
     Http.error_response 400 "Сначала выберите модель для этого чата."

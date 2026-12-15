@@ -116,7 +116,7 @@ func ffiCommandAvailable(_ *flickrt.Fiber, nameVal flickrt.Value) flickrt.Value 
 
 // ffiModelCatalogJSON returns the catalog pieces as JSON text: `errors` is a
 // provider map, which Schema cannot represent, so the route assembles the body.
-func ffiModelCatalogJSON(_ *flickrt.Fiber, daemonVal, refreshVal, includeLiveVal flickrt.Value) flickrt.Value {
+func ffiModelCatalogJSON(ctx context.Context, daemonVal, refreshVal, includeLiveVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	refresh := flickrt.AsBool(refreshVal)
 	includeLive := flickrt.AsBool(includeLiveVal)
@@ -144,7 +144,7 @@ func ffiModelCatalogJSON(_ *flickrt.Fiber, daemonVal, refreshVal, includeLiveVal
 		}
 		d.modelsMu.Unlock()
 		d.modelsFetchMu.Lock()
-		models, errs := d.refreshModelCatalog(context.Background())
+		models, errs := d.refreshModelCatalog(ffiCallContext(ctx))
 		d.modelsFetchMu.Unlock()
 		modelsJSONBytes, _ := json.Marshal(models)
 		errsJSONBytes, _ := json.Marshal(errs)

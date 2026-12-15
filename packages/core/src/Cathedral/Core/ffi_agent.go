@@ -504,7 +504,7 @@ func ffiSpawnDetachedTurn(fb *flickrt.Fiber, daemonVal, sessionVal, messageVal, 
 			d.settleFailedTurn(sessionID, assistantID)
 			return flickrt.Unit
 		})
-			_ = flickrt.FiberSpawn(fb, owner, supervisor, task)
+		_ = flickrt.FiberSpawn(fb, owner, supervisor, task)
 		detached = true
 	}()
 	if detached {
@@ -534,6 +534,13 @@ func ffiRegisterTurnDrain(_ *flickrt.Fiber, daemonVal, callbackVal flickrt.Value
 // assistantID to end and reports whether it has; a turn that is not
 // registered (already ended, or never began) counts as done.
 func (d *cathedralDaemon) waitTurnSlice(assistantID string, ms int) bool {
+	return d.waitTurnSliceContext(context.Background(), assistantID, ms)
+}
+
+// waitTurnSliceContext is waitTurnSlice with a caller context: when it is
+// cancelled the slice ends early (reported as not done) so an interrupted
+// fiber stops looping instead of waiting out the slice.
+func (d *cathedralDaemon) waitTurnSliceContext(ctx context.Context, assistantID string, ms int) bool {
 	if ms <= 0 {
 		ms = 250
 	}
@@ -543,9 +550,12 @@ func (d *cathedralDaemon) waitTurnSlice(assistantID string, ms int) bool {
 	if turn == nil {
 		return true
 	}
+	ctx = ffiCallContext(ctx)
 	select {
 	case <-turn.done:
 		return true
+	case <-ctx.Done():
+		return false
 	case <-time.After(time.Duration(ms) * time.Millisecond):
 		return false
 	}
@@ -555,10 +565,10 @@ func (d *cathedralDaemon) waitTurnSlice(assistantID string, ms int) bool {
 // assistantID to end and reports whether it has. The Flick caller loops on
 // it, so an interrupted request fiber notices at the next slice boundary
 // while the detached turn itself keeps running.
-func ffiWaitTurnSlice(_ *flickrt.Fiber, daemonVal, sessionVal, messageVal, msVal flickrt.Value) flickrt.Value {
+func ffiWaitTurnSlice(ctx context.Context, daemonVal, sessionVal, messageVal, msVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
 	_ = flickrt.AsString(sessionVal)
-	return d.waitTurnSlice(flickrt.AsString(messageVal), int(flickrt.AsInt(msVal)))
+	return d.waitTurnSliceContext(ctx, flickrt.AsString(messageVal), int(flickrt.AsInt(msVal)))
 }
 
 // liveSnapshot returns the turn's latest published draft copy, if any.
@@ -819,7 +829,7 @@ func ffiBroadcastToolError(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) f
 	return flickrt.Unit
 }
 
-func ffiLLMStep(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+func ffiLLMStep(ctx context.Context, daemonVal, dataVal flickrt.Value) flickrt.Value {
 	rec := flickrt.AsRecord(dataVal)
 	sessionVal := rec.Get("session_id")
 	messageVal := rec.Get("message_id")
@@ -836,14 +846,18 @@ func ffiLLMStep(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Valu
 	for _, item := range valuesFromList(historyVal) {
 		history = append(history, messageFromValue(item))
 	}
-	ctx := context.Background()
+	// The fiber context and the live turn's context both cancel the step:
+	// either the detached turn is stopped or the calling fiber is cut.
+	stepCtx := ffiCallContext(ctx)
 	d.turnsMu.Lock()
 	if turn := d.activeTurns[sessionID]; turn != nil && turn.id == messageID && turn.ctx != nil {
-		ctx = turn.ctx
+		var cancel context.CancelFunc
+		stepCtx, cancel = mergeCallContexts(stepCtx, turn.ctx)
+		defer cancel()
 	}
 	d.turnsMu.Unlock()
 	step := d.llmStep(
-		ctx, sessionID, messageID,
+		stepCtx, sessionID, messageID,
 		flickrt.AsString(providerVal), flickrt.AsString(modelVal), flickrt.AsString(thinkingVal),
 		flickrt.AsString(systemVal), flickrt.AsBool(toolsVal), history, nil, false, "",
 	)

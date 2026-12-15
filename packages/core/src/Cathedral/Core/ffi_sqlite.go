@@ -1876,20 +1876,29 @@ func (s *sqliteStore) logTool(sessionID, tool, effect, detail, output, status st
 }
 
 // ffiOpenStore is the FFI entry point: it opens the SQLite store and hands the
-// opaque handle back to Flick. The schema is Flick's (Storage.Schema).
-func ffiOpenStore(_ *flickrt.Fiber, dbPath flickrt.Value) flickrt.Value {
+// opaque handle back to Flick. The schema is Flick's (Storage.Schema). A
+// failure is returned as `Err` for Flick to report (via `fatal` in Main.fl);
+// the Go boundary never terminates the process itself.
+func ffiOpenStore(_ *flickrt.Fiber, dbPath flickrt.Value) (flickrt.Value, error) {
 	store, err := newSQLiteStore(flickrt.AsString(dbPath))
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "cathedral sqlite init failed: %v\n", err)
-		os.Exit(1)
+		return nil, err
 	}
-	return putHandle(store)
+	return putHandle(store), nil
 }
 
 // ffiCloseStore is the graceful-shutdown counterpart of ffiOpenStore: it
-// closes the connection so the WAL is finished cleanly on exit.
+// closes the connection so the WAL is finished cleanly on exit. The handle
+// is deleted from the registry first, so a second close (or any later use)
+// finds nothing instead of touching a closed store; an unknown handle is
+// logged and ignored rather than crashing shutdown.
 func ffiCloseStore(_ *flickrt.Fiber, storeVal flickrt.Value) flickrt.Value {
-	store := takeStore(storeVal)
+	store, ok := lookupStore(storeVal)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "cathedral sqlite close failed: unknown store handle\n")
+		return flickrt.Unit
+	}
+	handleRegistry.Delete(flickrt.AsString(storeVal))
 	if err := store.close(); err != nil {
 		fmt.Fprintf(os.Stderr, "cathedral sqlite close failed: %v\n", err)
 	}

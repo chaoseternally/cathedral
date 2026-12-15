@@ -449,6 +449,14 @@ func freeGuestBytes(ctx context.Context, m api.Module, ptr, length uint32) {
 
 // call runs one JSON-RPC request into the guest.
 func (w *wasmPlugin) call(method, paramsJSON string) (string, error) {
+	return w.callContext(context.Background(), method, paramsJSON)
+}
+
+// callContext is call with a caller context: the timeout context passed to
+// the guest is derived from it, so cancelling the caller interrupts the
+// guest call instead of waiting out the per-plugin timeout.
+func (w *wasmPlugin) callContext(parentCtx context.Context, method, paramsJSON string) (string, error) {
+	parentCtx = ffiCallContext(parentCtx)
 	if strings.TrimSpace(method) == "" {
 		return "", errors.New("plugin wasm method is required")
 	}
@@ -468,7 +476,7 @@ func (w *wasmPlugin) call(method, paramsJSON string) (string, error) {
 	if w.isStopped() {
 		return "", errors.New("wasm plugin generation is retired")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMS)*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ffiCallContext(parentCtx), time.Duration(timeoutMS)*time.Millisecond)
 	defer cancel()
 	w.setCancel(cancel)
 	defer w.clearCancel(cancel)
@@ -505,6 +513,9 @@ func (w *wasmPlugin) call(method, paramsJSON string) (string, error) {
 		// instance so the next call re-instantiates cleanly.
 		if w.cfg.Stateful {
 			w.clearInstanceLocked()
+		}
+		if errors.Is(parentCtx.Err(), context.Canceled) {
+			return "", fmt.Errorf("plugin wasm %s cancelled: %w", method, parentCtx.Err())
 		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return "", fmt.Errorf("plugin wasm %s timed out after %dms", method, timeoutMS)
@@ -793,26 +804,29 @@ func ffiPluginWasmConfigure(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) 
 	return flickrt.Unit
 }
 
-func ffiPluginWasmCall(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+func ffiPluginWasmCall(ctx context.Context, daemonVal, dataVal flickrt.Value) (flickrt.Value, error) {
 	rec := flickrt.AsRecord(dataVal)
 	projectVal := rec.Get("project_id")
 	pluginVal := rec.Get("plugin_id")
 	methodVal := rec.Get("method")
 	paramsVal := rec.Get("params")
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return nil, errors.New("cathedral: unknown daemon handle")
+	}
 	pool := d.wasmPool()
 	if pool == nil {
-		return flickrt.Err("wasm plugin pool is not available")
+		return nil, errors.New("wasm plugin pool is not available")
 	}
 	entry, err := pool.admit(flickrt.AsString(projectVal), flickrt.AsString(pluginVal))
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	result, err := entry.call(flickrt.AsString(methodVal), flickrt.AsString(paramsVal))
+	result, err := entry.callContext(ctx, flickrt.AsString(methodVal), flickrt.AsString(paramsVal))
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	return flickrt.Ok(result)
+	return result, nil
 }
 
 func ffiPluginWasmStop(_ *flickrt.Fiber, daemonVal, pluginVal flickrt.Value) flickrt.Value {

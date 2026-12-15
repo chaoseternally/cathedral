@@ -220,6 +220,48 @@ func (d *cathedralDaemon) activeTurnContext(sessionID string) context.Context {
 	return context.Background()
 }
 
+// ffiCallContext normalizes the context a `cancel context` foreign binding
+// receives from flickrt: nil (direct Go test calls) becomes Background.
+func ffiCallContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+// mergeCallContexts returns a context cancelled when either parent is:
+// the calling fiber's context (cancel context binding) and a daemon-owned
+// context (live turn / btw run) may each be the one that fires first.
+func mergeCallContexts(primary, other context.Context) (context.Context, context.CancelFunc) {
+	primary = ffiCallContext(primary)
+	other = ffiCallContext(other)
+	if primary.Done() == nil {
+		return other, func() {}
+	}
+	if other.Done() == nil {
+		return primary, func() {}
+	}
+	merged, cancel := context.WithCancel(primary)
+	go func() {
+		select {
+		case <-other.Done():
+			cancel()
+		case <-merged.Done():
+		}
+	}()
+	return merged, cancel
+}
+
+// fiberTurnContext merges a call's fiber context with the live turn's
+// context for the session, so either fiber interruption or a turn
+// stop/steer cancellation unblocks the underlying operation.
+func (d *cathedralDaemon) fiberTurnContext(ctx context.Context, sessionID string) (context.Context, context.CancelFunc) {
+	if d == nil {
+		return ffiCallContext(ctx), func() {}
+	}
+	return mergeCallContexts(ctx, d.activeTurnContext(sessionID))
+}
+
 // cancelAllActiveTurns cancels every live turn for graceful shutdown and
 // waits up to timeout in total for their finish_turn flush to land, so the
 // final checkpoint of each turn is persisted before the store closes.
@@ -254,9 +296,17 @@ func (d *cathedralDaemon) cancelAllActiveTurns(timeout time.Duration) {
 }
 
 // ffiCancelAllTurns is the shutdown FFI: cancel all active turns and give
-// them a short window (~2s) to flush their final checkpoint.
+// them a short window (~2s) to flush their final checkpoint. An unknown
+// handle is logged and treated as a no-op: shutdown must never crash here.
+// The handle is deliberately NOT deleted — Flick still uses the daemon for
+// the remaining teardown steps (close_acp, stop_terminals, ...).
 func ffiCancelAllTurns(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
-	takeDaemon(daemonVal).cancelAllActiveTurns(2 * time.Second)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "cathedral: cancel_all_turns with unknown daemon handle\n")
+		return flickrt.Unit
+	}
+	d.cancelAllActiveTurns(2 * time.Second)
 	return flickrt.Unit
 }
 
@@ -2393,7 +2443,14 @@ func (d *cathedralDaemon) spawnBackgroundJob(kind, title, prompt, roleID string)
 // ffiCreateDaemon is the FFI entry point: it builds the in-memory daemon
 // around an open store. Flick owns the startup order; this only wires state.
 func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVal flickrt.Value) flickrt.Value {
-	store := takeStore(storeVal)
+	store, ok := lookupStore(storeVal)
+	if !ok {
+		// No Result channel on this binding (see `create_daemon` in Ffi.fl):
+		// log and hand back an empty handle, which every Result-returning
+		// entrypoint now rejects cleanly via lookupDaemon.
+		fmt.Fprintf(os.Stderr, "cathedral: create_daemon with unknown store handle\n")
+		return ""
+	}
 	_ = store.failRunningSubagents("daemon restarted")
 	_ = store.failRunningCronRuns("daemon restarted")
 	_ = store.recoverInterruptedTurns()
@@ -2440,7 +2497,11 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 // ffiIsFake is the FFI entry point for the health route: the fake provider
 // switch, without exposing the whole daemon to Flick.
 func ffiIsFake(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
-	return takeDaemon(daemonVal).fakeLLM
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return false
+	}
+	return d.fakeLLM
 }
 
 // FFI handles: Flick carries opaque strings, Go owns the objects.
@@ -2452,45 +2513,74 @@ func putHandle(value any) string {
 	return id
 }
 
-func takeStore(value flickrt.Value) *sqliteStore {
+// lookupStore/lookupDaemon are the safe handle lookups: they return
+// (_, false) for an unknown or wrong-kind handle instead of panicking.
+// Every FFI entrypoint that can report a failure (Result-returning
+// bindings, and the shutdown entrypoints above) must use these and turn a
+// miss into an Err / logged no-op. takeStore/takeDaemon remain only for
+// legacy infallible callers whose handle Flick itself produced via
+// open_store/create_daemon in this process; a miss there is a programmer
+// error (defect), not host input.
+func lookupStore(value flickrt.Value) (*sqliteStore, bool) {
 	raw, ok := handleRegistry.Load(flickrt.AsString(value))
+	if !ok {
+		return nil, false
+	}
+	store, ok := raw.(*sqliteStore)
+	return store, ok
+}
+
+func lookupDaemon(value flickrt.Value) (*cathedralDaemon, bool) {
+	raw, ok := handleRegistry.Load(flickrt.AsString(value))
+	if !ok {
+		return nil, false
+	}
+	daemon, ok := raw.(*cathedralDaemon)
+	return daemon, ok
+}
+
+func takeStore(value flickrt.Value) *sqliteStore {
+	store, ok := lookupStore(value)
 	if !ok {
 		panic("cathedral: unknown store handle")
 	}
-	return raw.(*sqliteStore)
+	return store
 }
 
 func takeDaemon(value flickrt.Value) *cathedralDaemon {
-	raw, ok := handleRegistry.Load(flickrt.AsString(value))
+	daemon, ok := lookupDaemon(value)
 	if !ok {
 		panic("cathedral: unknown daemon handle")
 	}
-	return raw.(*cathedralDaemon)
+	return daemon
 }
 
 // ffiSessionContextData returns the raw context inputs; the forecast and
 // budget arithmetic live in Cathedral.Core.Context.
-func ffiSessionContextData(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
+func ffiSessionContextData(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value) (flickrt.Value, error) {
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return nil, errors.New("cathedral: unknown daemon handle")
+	}
 	sessionID := flickrt.AsString(sessionVal)
 	sess, err := d.store.getSession(sessionID)
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	if sess == nil {
-		return flickrt.Err("session not found")
+		return nil, errors.New("session not found")
 	}
 	all, err := d.store.listMessages(sessionID)
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	compactions, err := d.store.listCompactions(sessionID)
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	usage, _, err := d.store.getSessionUsage(sessionID)
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	settings, _ := d.store.getSettings()
 	systemPrompt := firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"])
@@ -2541,26 +2631,35 @@ func ffiSessionContextData(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value
 		[]string{"session_id", "active_head_id", "provider", "model", "system_prompt", "messages", "compactions", "usage"},
 		[]flickrt.Value{sess.ID, sess.ActiveHeadID, sess.Provider, sess.Model, systemPrompt, messages, compactRecords, usageRecord},
 	)
-	return flickrt.Ok(data)
+	return data, nil
 }
 
 // ffiStartCompaction validates the session, starts the compaction goroutine and
 // returns immediately; the HTTP response is 202 and progress streams over WS.
-func ffiStartCompaction(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+func ffiStartCompaction(ctx context.Context, daemonVal, dataVal flickrt.Value) (flickrt.Value, error) {
 	rec := flickrt.AsRecord(dataVal)
 	sessionVal := rec.Get("session_id")
 	providerVal := rec.Get("provider")
 	modelVal := rec.Get("model")
 	customVal := rec.Get("custom_instructions")
 	custom := flickrt.AsString(customVal)
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return nil, errors.New("cathedral: unknown daemon handle")
+	}
 	sessionID := flickrt.AsString(sessionVal)
+	// The compaction goroutine below is detached and outlives this call
+	// (the fiber context is cancelled when the call returns), so it keeps
+	// its own timeout context; the fiber context only gates the launch.
+	if err := ffiCallContext(ctx).Err(); err != nil {
+		return nil, err
+	}
 	sess, err := d.store.getSession(sessionID)
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
 	if sess == nil {
-		return flickrt.Err("session not found")
+		return nil, errors.New("session not found")
 	}
 	provider := firstNonEmpty(strings.TrimSpace(flickrt.AsString(providerVal)), sess.Provider)
 	model := firstNonEmpty(strings.TrimSpace(flickrt.AsString(modelVal)), sess.Model)
@@ -2571,7 +2670,7 @@ func ffiStartCompaction(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flic
 	}
 	if d.compacting[sessionID] {
 		d.compactMu.Unlock()
-		return flickrt.Err("compaction already running")
+		return nil, errors.New("compaction already running")
 	}
 	d.compacting[sessionID] = true
 	d.compactMu.Unlock()
@@ -2593,5 +2692,5 @@ func ffiStartCompaction(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flic
 			})
 		}
 	}()
-	return flickrt.Ok(flickrt.Unit)
+	return flickrt.Unit, nil
 }

@@ -1616,7 +1616,7 @@ func ffiTakePendingTurnEndHooks(_ *flickrt.Fiber, daemonVal flickrt.Value) flick
 // ffiLLMStepWithTools is the resolved-tool variant: Flick already merged
 // built-ins, wrap additions and overrides; Go only converts to the provider
 // payload and keeps the existing availability restrictions.
-func ffiLLMStepWithTools(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+func ffiLLMStepWithTools(ctx context.Context, daemonVal, dataVal flickrt.Value) flickrt.Value {
 	rec := flickrt.AsRecord(dataVal)
 	sessionVal := rec.Get("session_id")
 	messageVal := rec.Get("message_id")
@@ -1634,14 +1634,16 @@ func ffiLLMStepWithTools(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) fli
 	for _, item := range valuesFromList(historyVal) {
 		history = append(history, messageFromValue(item))
 	}
-	ctx := context.Background()
+	stepCtx := ffiCallContext(ctx)
 	d.turnsMu.Lock()
 	if turn := d.activeTurns[sessionID]; turn != nil && turn.id == messageID && turn.ctx != nil {
-		ctx = turn.ctx
+		var cancel context.CancelFunc
+		stepCtx, cancel = mergeCallContexts(stepCtx, turn.ctx)
+		defer cancel()
 	}
 	d.turnsMu.Unlock()
 	step := d.llmStep(
-		ctx, sessionID, messageID,
+		stepCtx, sessionID, messageID,
 		flickrt.AsString(providerVal), flickrt.AsString(modelVal), flickrt.AsString(thinkingVal),
 		flickrt.AsString(systemVal), flickrt.AsBool(toolsVal), history,
 		toolSpecsFromValue(specsVal), true, "",

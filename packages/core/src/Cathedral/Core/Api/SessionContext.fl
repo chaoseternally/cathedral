@@ -121,7 +121,7 @@ let context_data daemon session_id =
   | SessionHost.SessionHostError msg -> Err msg
 
 /// Starts a compaction on its own goroutine; progress arrives as WS events.
-compact_start : Ffi.Daemon -> Ffi.StartCompactionRequest ->{} Result String Unit
+compact_start : Ffi.Daemon -> Ffi.StartCompactionRequest ->{Async} Result String Unit
 let compact_start daemon request =
   provide (SessionHost.live daemon) {
     let _ = SessionHost.SessionHost.start_compaction request

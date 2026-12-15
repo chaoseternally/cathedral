@@ -18,12 +18,6 @@ let error_message failure =
   match failure with
   | RuntimeHostError text -> text
 
-raise : Result String a ->{; RuntimeHostError} a
-let raise res =
-  match res with
-  | Ok value -> value
-  | Err reason -> Fail.fail (RuntimeHostError reason)
-
 terminal_status : String -> Contract.TerminalStatus
 let terminal_status status =
   if status == "exited" then Contract.TerminalExited else Contract.TerminalRunning
@@ -59,15 +53,15 @@ service RuntimeHost =
   unschedule_cron : String ->{} Unit
   cron_valid : String ->{; RuntimeHostError} Unit
   cron_next_run : String ->{} Option String
-  trigger_cron_run : Ffi.CronData -> String ->{; RuntimeHostError} String
+  trigger_cron_run : Ffi.CronData -> String ->{Async; RuntimeHostError} String
   cancel_cron_run : String ->{} Bool
   plugin_rpc_configure : Ffi.PluginRpcConfig ->{} Unit
-  plugin_rpc_call : Ffi.PluginCallData ->{; RuntimeHostError} String
-  plugin_rpc_call_cached : Ffi.PluginCallData ->{; RuntimeHostError} String
+  plugin_rpc_call : Ffi.PluginCallData ->{Async; RuntimeHostError} String
+  plugin_rpc_call_cached : Ffi.PluginCallData ->{Async; RuntimeHostError} String
   plugin_core_status : String -> String ->{} String
   stop_plugin_process : String ->{} Unit
   plugin_wasm_configure : Ffi.PluginWasmConfig ->{} Unit
-  plugin_wasm_call : Ffi.PluginCallData ->{; RuntimeHostError} String
+  plugin_wasm_call : Ffi.PluginCallData ->{Async; RuntimeHostError} String
   plugin_wasm_stop : String ->{} Unit
   plugin_wasm_stop_all : Unit ->{} Unit
   list_plugin_jobs : Unit ->{} String
@@ -133,18 +127,51 @@ let terminal_request_allowed host origin tls =
   else
     terminal_origin_ok host origin tls
 
+/// Map one declared FFI error onto `RuntimeHostError` at this edge: the
+/// thunk runs the primitive and `try` converts its typed failure.
+map_pty : (Unit ->{; Ffi.FfiPtyError} a) ->{; RuntimeHostError} a
+let map_pty call =
+  try call () with
+  | Ffi.FfiPtyError message -> Fail.fail (RuntimeHostError message)
+
+map_db : (Unit ->{; Ffi.FfiDbError} a) ->{; RuntimeHostError} a
+let map_db call =
+  try call () with
+  | Ffi.FfiDbError message -> Fail.fail (RuntimeHostError message)
+
+map_cron : (Unit ->{; Ffi.FfiCronError} a) ->{; RuntimeHostError} a
+let map_cron call =
+  try call () with
+  | Ffi.FfiCronError message -> Fail.fail (RuntimeHostError message)
+
+map_cron_async : (Unit ->{Async; Ffi.FfiCronError} a) ->{Async; RuntimeHostError} a
+let map_cron_async call =
+  try call () with
+  | Ffi.FfiCronError message -> Fail.fail (RuntimeHostError message)
+
+map_plugin : (Unit ->{; Ffi.FfiPluginError} a) ->{; RuntimeHostError} a
+let map_plugin call =
+  try call () with
+  | Ffi.FfiPluginError message -> Fail.fail (RuntimeHostError message)
+
+map_plugin_async : (Unit ->{Async; Ffi.FfiPluginError} a) ->{Async; RuntimeHostError} a
+let map_plugin_async call =
+  try call () with
+  | Ffi.FfiPluginError message -> Fail.fail (RuntimeHostError message)
+
 live : Ffi.Daemon -> Layer none none {RuntimeHost}
 let live daemon =
   Layer.succeed RuntimeHost {
     terminal_start = fun project_id root ->
-      Ffi.start_terminal daemon project_id root |> raise |> terminal_of
+      terminal_of (map_pty (fun () -> Ffi.start_terminal daemon project_id root))
     terminal_list = fun project_id -> Ffi.list_terminals daemon project_id |> List.map terminal_of
     terminal_exists = Ffi.terminal_exists daemon
-    terminal_close = raise << Ffi.close_terminal daemon
-    terminal_rename = fun id title -> Ffi.rename_terminal daemon id title |> raise |> terminal_of
+    terminal_close = fun id -> map_pty (fun () -> Ffi.close_terminal daemon id)
+    terminal_rename = fun id title ->
+      terminal_of (map_pty (fun () -> Ffi.rename_terminal daemon id title))
     terminal_close_all = fun () -> Ffi.close_all_terminals daemon
     terminal_plugin_enabled = fun () -> Ffi.terminal_plugin_enabled daemon
-    terminal_register_ws = fun id ws -> Ffi.register_terminal_ws daemon id ws |> raise
+    terminal_register_ws = fun id ws -> map_pty (fun () -> Ffi.register_terminal_ws daemon id ws)
     terminal_unregister_ws = Ffi.unregister_terminal_ws daemon
     terminal_write = Ffi.terminal_write daemon
     terminal_resize = Ffi.terminal_resize daemon
@@ -152,26 +179,29 @@ let live daemon =
     load_crons = fun () -> Ffi.load_crons daemon
     schedule_cron = Ffi.schedule_cron daemon
     unschedule_cron = Ffi.unschedule_cron daemon
-    cron_valid = raise << Ffi.cron_valid
+    cron_valid = fun schedule -> map_cron (fun () -> Ffi.cron_valid schedule)
     cron_next_run = Ffi.cron_next_run
-    trigger_cron_run = fun cron reason -> Ffi.trigger_cron_run daemon cron reason |> raise
+    trigger_cron_run = fun cron reason ->
+      map_cron_async (fun () -> Ffi.trigger_cron_run daemon cron reason)
     cancel_cron_run = Ffi.cancel_cron_run daemon
     plugin_rpc_configure = Ffi.plugin_rpc_configure daemon
-    plugin_rpc_call = raise << Ffi.plugin_rpc_call daemon
-    plugin_rpc_call_cached = raise << Ffi.plugin_rpc_call_cached daemon
+    plugin_rpc_call = fun data -> map_plugin_async (fun () -> Ffi.plugin_rpc_call daemon data)
+    plugin_rpc_call_cached = fun data ->
+      map_plugin_async (fun () -> Ffi.plugin_rpc_call_cached daemon data)
     plugin_core_status = Ffi.plugin_core_status daemon
     stop_plugin_process = Ffi.stop_plugin_process daemon
     plugin_wasm_configure = Ffi.plugin_wasm_configure daemon
-    plugin_wasm_call = raise << Ffi.plugin_wasm_call daemon
+    plugin_wasm_call = fun data -> map_plugin_async (fun () -> Ffi.plugin_wasm_call daemon data)
     plugin_wasm_stop = Ffi.plugin_wasm_stop daemon
     plugin_wasm_stop_all = fun () -> Ffi.plugin_wasm_stop_all daemon
     list_plugin_jobs = fun () -> Ffi.list_plugin_jobs daemon
-    cancel_plugin_job = raise << Ffi.cancel_plugin_job daemon
-    resolve_plugin_ask = fun ask_id body -> Ffi.resolve_plugin_ask daemon ask_id body |> raise
+    cancel_plugin_job = fun id -> map_plugin (fun () -> Ffi.cancel_plugin_job daemon id)
+    resolve_plugin_ask = fun ask_id body ->
+      map_plugin (fun () -> Ffi.resolve_plugin_ask daemon ask_id body)
     register_ws_socket = Ffi.register_ws_socket daemon
     unregister_ws_socket = Ffi.unregister_ws_socket daemon
     watch_workspace = Ffi.watch_workspace daemon
-    gzip_b64_encode = raise << Ffi.gzip_b64_encode
-    gzip_b64_decode = raise << Ffi.gzip_b64_decode
+    gzip_b64_encode = fun text -> map_db (fun () -> Ffi.gzip_b64_encode text)
+    gzip_b64_decode = fun text -> map_db (fun () -> Ffi.gzip_b64_decode text)
     run_hook_command = HooksExec.run
   }

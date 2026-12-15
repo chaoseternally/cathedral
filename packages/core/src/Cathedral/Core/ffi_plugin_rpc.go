@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -1043,34 +1044,42 @@ func ffiPluginRPCConfigure(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) f
 	return flickrt.Unit
 }
 
-func pluginRPCResult(d *cathedralDaemon, projectID, pluginID, method, params string, cached bool) flickrt.Value {
+func pluginRPCResult(ctx context.Context, d *cathedralDaemon, projectID, pluginID, method, params string, cached bool) (flickrt.Value, error) {
 	if d.plugins == nil {
-		return flickrt.Err("plugin process pool is not available")
+		return nil, errors.New("plugin process pool is not available")
 	}
 	proc, err := d.plugins.admit(projectID, pluginID)
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	result, err := proc.call(method, params, cached)
+	result, err := proc.callContext(ctx, method, params, cached)
 	if err != nil {
-		return flickrt.Err(err.Error())
+		return nil, err
 	}
-	return flickrt.Ok(result)
+	return result, nil
 }
 
-func ffiPluginRPCCall(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+func ffiPluginRPCCall(ctx context.Context, daemonVal, dataVal flickrt.Value) (flickrt.Value, error) {
 	rec := flickrt.AsRecord(dataVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return nil, errors.New("cathedral: unknown daemon handle")
+	}
 	return pluginRPCResult(
-		takeDaemon(daemonVal),
+		ctx, d,
 		flickrt.FieldString(rec.Get("project_id")), flickrt.FieldString(rec.Get("plugin_id")),
 		flickrt.FieldString(rec.Get("method")), flickrt.FieldString(rec.Get("params")), false,
 	)
 }
 
-func ffiPluginRPCCallCached(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
+func ffiPluginRPCCallCached(ctx context.Context, daemonVal, dataVal flickrt.Value) (flickrt.Value, error) {
 	rec := flickrt.AsRecord(dataVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return nil, errors.New("cathedral: unknown daemon handle")
+	}
 	return pluginRPCResult(
-		takeDaemon(daemonVal),
+		ctx, d,
 		flickrt.FieldString(rec.Get("project_id")), flickrt.FieldString(rec.Get("plugin_id")),
 		flickrt.FieldString(rec.Get("method")), flickrt.FieldString(rec.Get("params")), true,
 	)
@@ -1101,6 +1110,17 @@ func ffiStopPluginProcess(_ *flickrt.Fiber, daemonVal, pluginVal flickrt.Value) 
 }
 
 func (p *pluginProcess) call(method, paramsJSON string, cached bool) (string, error) {
+	return p.callContext(context.Background(), method, paramsJSON, cached)
+}
+
+// callContext is call with a caller context: cancelling it abandons the
+// wait for the reply (the pending entry is dropped) instead of blocking
+// until the per-process timeout fires.
+func (p *pluginProcess) callContext(ctx context.Context, method, paramsJSON string, cached bool) (string, error) {
+	ctx = ffiCallContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if strings.TrimSpace(method) == "" {
 		return "", errors.New("plugin rpc method is required")
 	}
@@ -1155,6 +1175,9 @@ func (p *pluginProcess) call(method, paramsJSON string, cached bool) (string, er
 	defer timer.Stop()
 
 	select {
+	case <-ctx.Done():
+		p.removePending(id)
+		return "", ctx.Err()
 	case reply := <-ch:
 		if reply.err != nil {
 			return "", reply.err

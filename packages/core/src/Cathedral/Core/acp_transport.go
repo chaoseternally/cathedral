@@ -1246,8 +1246,14 @@ func (s *agyACPSession) noteUsageSize(params map[string]any) int {
 	return size
 }
 
-func ffiCloseACPSession(_ *flickrt.Fiber, daemonVal, idVal, clearVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
+func ffiCloseACPSession(ctx context.Context, daemonVal, idVal, clearVal flickrt.Value) (flickrt.Value, error) {
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return nil, errors.New("cathedral: unknown daemon handle")
+	}
+	if err := ffiCallContext(ctx).Err(); err != nil {
+		return nil, err
+	}
 	d.closeACPSession(flickrt.AsString(idVal), flickrt.AsBool(clearVal))
-	return flickrt.Ok(flickrt.Unit)
+	return flickrt.Unit, nil
 }

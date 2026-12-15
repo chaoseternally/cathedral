@@ -40,6 +40,34 @@ statement_data : Statement -> Ffi.DbStatementData
 let statement_data statement =
   ({ sql = statement.sql; params = List.map param_data statement.params })
 
+/// The `Db`/`SecretBox` services keep their established `Result String`
+/// shape for their many callers; the typed `FfiDbError` from the FFI edge
+/// is caught here and handed back as the `Err` message.
+query_result : Ffi.Store -> String -> List SqlParam ->{} Result String Rows
+let query_result store sql params =
+  try Ok (Ffi.db_query store sql (List.map param_data params)) with
+  | Ffi.FfiDbError message -> Err message
+
+exec_result : Ffi.Store -> String -> List SqlParam ->{} Result String Int
+let exec_result store sql params =
+  try Ok (Ffi.db_exec store sql (List.map param_data params)) with
+  | Ffi.FfiDbError message -> Err message
+
+exec_batch_result : Ffi.Store -> List Statement ->{} Result String Int
+let exec_batch_result store statements =
+  try Ok (Ffi.db_exec_batch store (List.map statement_data statements)) with
+  | Ffi.FfiDbError message -> Err message
+
+seal_result : Ffi.Store -> String ->{} Result String String
+let seal_result store plain =
+  try Ok (Ffi.crypto_seal store plain) with
+  | Ffi.FfiDbError message -> Err message
+
+unseal_result : Ffi.Store -> String ->{} Result String String
+let unseal_result store stored =
+  try Ok (Ffi.crypto_unseal store stored) with
+  | Ffi.FfiDbError message -> Err message
+
 db_impl :
   Ffi.Store ->
   {
@@ -48,17 +76,17 @@ db_impl :
     exec_batch : List Statement ->{} Result String Int
   }
 let db_impl store = {
-  query = fun sql params -> Ffi.db_query store sql (List.map param_data params)
-  exec = fun sql params -> Ffi.db_exec store sql (List.map param_data params)
-  exec_batch = fun statements -> Ffi.db_exec_batch store (List.map statement_data statements)
+  query = query_result store
+  exec = exec_result store
+  exec_batch = exec_batch_result store
 }
 
 secret_impl :
   Ffi.Store ->
   { seal : String ->{} Result String String; unseal : String ->{} Result String String }
 let secret_impl store = {
-  seal = Ffi.crypto_seal store
-  unseal = Ffi.crypto_unseal store
+  seal = seal_result store
+  unseal = unseal_result store
 }
 
 live : Ffi.Store -> Layer none none {Db, SecretBox}
