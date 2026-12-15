@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useWorkspace } from '../../context';
-import { mcpPluginEnabled } from '../../plugins/builtins/mcpPlugin';
+import { mcpPluginEnabled } from '../../plugins/enabledFlags';
 import { CatEmptyState } from '../../ui';
 
 const workspace = useWorkspace();

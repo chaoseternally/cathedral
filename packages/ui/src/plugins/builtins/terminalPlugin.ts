@@ -10,13 +10,13 @@
 // has no static `.vue` dependency. Backend calls go through `api.ts`
 // (`/api/plugins/cathedral-terminal/api/...`).
 
-import { ref, type Component, type Ref } from 'vue';
+import type { Component } from 'vue';
+import { terminalPluginEnabled } from '../enabledFlags';
 import type { CathedralUiApi, Disposer, PluginModule } from '../types';
 
 export const TERMINAL_SETTINGS_SECTION_ID = 'terminal';
 
-/** Reactive enabled flag: layout terminal triggers render only while true. */
-export const terminalPluginEnabled: Ref<boolean> = ref(false);
+export { terminalPluginEnabled } from '../enabledFlags';
 
 let activeDispose: Disposer | undefined;
 

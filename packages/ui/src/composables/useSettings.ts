@@ -3,7 +3,7 @@ import { api } from '../api';
 import { errorMessage } from '../lib/errors';
 import { parseModelKey } from '../lib/modelKey';
 import { buildModelOptions, formatContextTokens } from '../modelCatalog';
-import { mcpPluginEnabled } from '../plugins/builtins/mcpPlugin';
+import { mcpPluginEnabled } from '../plugins/enabledFlags';
 import type { SelectOption } from '../SelectMenu.vue';
 import type {
   AcpAuthInfo,

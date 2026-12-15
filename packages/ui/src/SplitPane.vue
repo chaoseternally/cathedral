@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef } from 
 import { useWorkspace } from './context';
 import { activeTabOf, type LayoutNode, type TabItem } from './layout';
 import { CatIcon, type CatIconName } from './ui';
-import { terminalPluginEnabled } from './plugins/builtins/terminalPlugin';
+import { terminalPluginEnabled } from './plugins/enabledFlags';
 import PaneView from './panes/PaneView.vue';
 
 const props = defineProps<{ node: LayoutNode }>();

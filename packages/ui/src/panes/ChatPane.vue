@@ -13,7 +13,7 @@ import {
 } from '../chatWindow';
 import { useWorkspace } from '../context';
 import { findPendingComposerForm, formDraft } from '../composerUiForm';
-import { widgetsPluginEnabled } from '../plugins/builtins/widgetsPlugin';
+import { widgetsPluginEnabled } from '../plugins/enabledFlags';
 import { errorMessage } from '../lib/errors';
 import { usePluginHost } from '../plugins/context';
 import UiBlock from '../widgets/UiBlock.vue';

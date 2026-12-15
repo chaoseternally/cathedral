@@ -3,7 +3,7 @@ import { computed } from 'vue';
 import { isUiFormCode } from '../../composerUiForm';
 import { useWorkspace } from '../../context';
 import { parseFileLineAttr, renderMarkdownBlocks } from '../../markdown';
-import { widgetsPluginEnabled } from '../../plugins/builtins/widgetsPlugin';
+import { widgetsPluginEnabled } from '../../plugins/enabledFlags';
 import { groupWidgets, parseWidgetSegments } from '../../widgets/parseWidgets';
 import UiBlock from '../../widgets/UiBlock.vue';
 import WidgetBlock from '../../widgets/WidgetBlock.vue';

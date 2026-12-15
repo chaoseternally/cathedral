@@ -10,7 +10,7 @@ import { usePluginHost } from '../plugins/context';
 import type { ComposerActionContribution, SlashCommandContribution, SlotEntry } from '../plugins/types';
 import { buildModelOptions, formatContextTokens, formatTokenCount } from '../modelCatalog';
 import { isSubagentActive, subagentName } from '../subagents';
-import { subagentsPluginEnabled } from '../plugins/builtins/subagentsPlugin';
+import { subagentsPluginEnabled } from '../plugins/enabledFlags';
 import {
   createDraftImage,
   draftLimitError,

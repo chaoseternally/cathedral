@@ -10,11 +10,10 @@
 // `widget` fenced blocks fall back to ordinary Markdown code blocks and
 // no widget repair is triggered.
 
-import { ref, type Ref } from 'vue';
+import { widgetsPluginEnabled } from '../enabledFlags';
 import type { CathedralUiApi, PluginModule } from '../types';
 
-/** Reactive enabled flag: interactive renderers gate themselves on it. */
-export const widgetsPluginEnabled: Ref<boolean> = ref(false);
+export { widgetsPluginEnabled } from '../enabledFlags';
 
 export function activate(_ui: CathedralUiApi): void {
   widgetsPluginEnabled.value = true;

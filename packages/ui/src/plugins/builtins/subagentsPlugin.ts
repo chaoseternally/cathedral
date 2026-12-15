@@ -11,13 +11,13 @@
 // (`/api/plugins/cathedral-subagents/api/roles...` and
 // `/api/plugins/cathedral-subagents/api/subagents...`).
 
-import { ref, type Component, type Ref } from 'vue';
+import type { Component } from 'vue';
+import { subagentsPluginEnabled } from '../enabledFlags';
 import type { CathedralUiApi, Disposer, PluginModule } from '../types';
 
 export const SUBAGENTS_SETTINGS_SECTION_ID = 'roles';
 
-/** Reactive enabled flag: subagent UI panels render only while true. */
-export const subagentsPluginEnabled: Ref<boolean> = ref(false);
+export { subagentsPluginEnabled } from '../enabledFlags';
 
 let activeDispose: Disposer | undefined;
 

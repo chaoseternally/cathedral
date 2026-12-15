@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { useWorkspace } from '../context';
 import { loadWorkspaceFiles } from '../composerResources';
 import { CatIcon, CatKbd, type CatIconName } from '../ui';
-import { terminalPluginEnabled } from '../plugins/builtins/terminalPlugin';
+import { terminalPluginEnabled } from '../plugins/enabledFlags';
 
 interface PaletteItem {
   id: string;

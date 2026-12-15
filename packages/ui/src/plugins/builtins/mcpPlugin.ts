@@ -10,11 +10,10 @@
 // `/api/plugins/cathedral-mcp/api/servers`, see `api.ts`); a disabled
 // plugin simply leaves the block unrendered.
 
-import { ref, type Ref } from 'vue';
+import { mcpPluginEnabled } from '../enabledFlags';
 import type { CathedralUiApi, PluginModule } from '../types';
 
-/** Reactive enabled flag: the MCP settings block renders only while true. */
-export const mcpPluginEnabled: Ref<boolean> = ref(false);
+export { mcpPluginEnabled } from '../enabledFlags';
 
 export function activate(ui: CathedralUiApi): void {
   mcpPluginEnabled.value = true;

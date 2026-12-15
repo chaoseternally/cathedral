@@ -23,7 +23,7 @@ import AgentChangesBar from './execution/AgentChangesBar.vue';
 import TurnParts from './execution/TurnParts.vue';
 import { formatDuration } from './execution/toolMeta';
 import { replyFormSource } from '../composerUiForm';
-import { widgetsPluginEnabled } from '../plugins/builtins/widgetsPlugin';
+import { widgetsPluginEnabled } from '../plugins/enabledFlags';
 import UiBlock from '../widgets/UiBlock.vue';
 import {
   buildUiReplySnapshot,
