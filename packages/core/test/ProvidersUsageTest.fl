@@ -1,0 +1,359 @@
+/// The parsing and normalization cases of `ffi_usage_test.go`, plus the cache
+/// and payload helpers of `ProvidersUsage`.
+module ProvidersUsageTest
+
+import Json
+import Ref
+import Test exposing (expect, to)
+import Cathedral.Core.ProvidersUsage as Usage
+
+agy_usage_json_sample : String
+let agy_usage_json_sample =
+  r#"{"status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t19%\t2026-12-12T21:55:29Z\n","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.18820136785507202,"reset_time":"2026-12-12T21:55:29Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":1,"reset_time":"2026-12-12T20:20:44Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0.5},{"id":"3p-5h","window":"5h","remaining_fraction":0,"disabled":true}]}]}}}"#
+
+agy_usage_plain_sample : String
+let agy_usage_plain_sample =
+  "Gemini Models\tFive Hour Limit Remaining\t42%\t2026-12-01 14:44 +05\nClaude and GPT models\tWeekly Limit Remaining\t0%\n"
+
+empty_window : Usage.Window
+let empty_window = {
+  id = ""
+  label = ""
+  short_label = ""
+  used_percent = 0.0
+  remaining_percent = 0.0
+  period_seconds = 0
+  resets_at = 0.0
+  limited = false
+}
+
+windows_of : Result String (List Usage.Window) -> List Usage.Window
+let windows_of outcome =
+  match outcome with
+  | Ok windows -> windows
+  | Err _ -> []
+
+error_of : Result String a -> String
+let error_of outcome =
+  match outcome with
+  | Err message -> message
+  | Ok _ -> "unexpected success"
+
+window_by_id : String -> List Usage.Window -> Usage.Window
+let window_by_id id windows = Option.with_default empty_window (List.find (_.id == id) windows)
+
+report_of : List Usage.Window -> Usage.Window
+let report_of windows = Option.with_default empty_window (List.head windows)
+
+codex_windows : String -> List Usage.Window
+let codex_windows raw =
+  match Json.parse raw with
+  | Err _ -> []
+  | Ok value -> windows_of (Usage.codex_rate_limit_windows value)
+
+codex_error : String -> String
+let codex_error raw =
+  match Json.parse raw with
+  | Err _ -> "invalid json"
+  | Ok value -> error_of (Usage.codex_rate_limit_windows value)
+
+codex_reply_windows : List String -> List Usage.Window
+let codex_reply_windows lines =
+  match Usage.codex_rpc_reply lines with
+  | Some (Ok result) -> windows_of (Usage.codex_rate_limit_windows result)
+  | _ -> []
+
+codex_reply_error : List String -> String
+let codex_reply_error lines =
+  match Usage.codex_rpc_reply lines with
+  | Some (Err message) -> message
+  | Some (Ok _) -> "answer"
+  | None -> "no answer"
+
+/// A float within 1e-9 of the expected value, as the Go assertions allowed.
+close : Float -> Float -> Bool
+let close actual expected = Float.abs (actual - expected) < 0.000000001
+
+suite "Cathedral.Core.ProvidersUsage" {
+  test "reads the structured agy usage buckets" {
+    let windows = windows_of (Usage.parse_antigravity_usage agy_usage_json_sample)
+    expect (List.length windows) |> to.equal 3
+    let weekly = window_by_id "gemini-weekly" windows
+    expect weekly.label |> to.equal "Gemini · Неделя"
+    expect weekly.short_label |> to.equal "Gemini нед"
+    expect weekly.period_seconds |> to.equal 604800
+    expect (close weekly.remaining_percent 18.820136785507202) |> to.be_true
+    expect (close weekly.used_percent 81.1798632144928) |> to.be_true
+    expect weekly.resets_at |> to.equal (Usage.parse_timestamp_seconds "2026-12-12T21:55:29Z")
+    expect (weekly.resets_at > 0.0) |> to.be_true
+    expect weekly.limited |> to.equal false
+    let five_hour = window_by_id "gemini-5h" windows
+    expect five_hour.period_seconds |> to.equal 18000
+    expect five_hour.remaining_percent |> to.equal 100.0
+    expect five_hour.limited |> to.equal false
+    let claude = window_by_id "3p-weekly" windows
+    expect claude.label |> to.equal "Claude/GPT · Неделя"
+    expect claude.remaining_percent |> to.equal 50.0
+    let disabled = window_by_id "3p-5h" windows
+    expect disabled.id |> to.equal ""
+  }
+
+  test "falls back to the plain-text agy response" {
+    let windows = windows_of (Usage.parse_antigravity_usage agy_usage_plain_sample)
+    expect (List.length windows) |> to.equal 2
+    let first = report_of windows
+    expect first.id |> to.equal "gemini-5h"
+    expect first.label |> to.equal "Gemini · 5 часов"
+    expect first.remaining_percent |> to.equal 42.0
+    expect first.resets_at |> to.equal 1796118240.0
+    expect first.limited |> to.equal false
+    let second = Option.with_default empty_window (List.get 1 windows)
+    expect second.id |> to.equal "claude/gpt-weekly"
+    expect second.remaining_percent |> to.equal 0.0
+    expect second.limited |> to.equal true
+    expect second.resets_at |> to.equal 0.0
+  }
+
+  test "reads the plain text of a JSON response without buckets" {
+    let output =
+      "{\"status\":\"SUCCESS\",\"response\":\"Gemini Models\\tWeekly Limit Remaining\\t19%\\t2026-12-12T21:55:29Z\\n\"}"
+    let windows = windows_of (Usage.parse_antigravity_usage output)
+    expect (List.length windows) |> to.equal 1
+    let weekly = report_of windows
+    expect weekly.id |> to.equal "gemini-weekly"
+    expect weekly.remaining_percent |> to.equal 19.0
+    expect (weekly.resets_at > 0.0) |> to.be_true
+  }
+
+  test "reports an unavailable agy output" {
+    expect (error_of (Usage.parse_antigravity_usage ""))
+    |> to.equal "Окна лимитов Antigravity не найдены"
+    expect (error_of (Usage.parse_antigravity_usage "nothing to see here"))
+    |> to.equal "Окна лимитов Antigravity не найдены"
+  }
+
+  test "parses agy reset timestamps" {
+    expect (Usage.parse_timestamp_seconds "2026-12-01T14:44:02Z") |> to.equal 1796136242.0
+    expect (Usage.parse_timestamp_seconds "2026-12-01 19:44 +05") |> to.equal 1796136240.0
+    expect (Usage.parse_timestamp_seconds "2026-12-01 19:44:02 +0500") |> to.equal 1796136242.0
+    expect (Usage.parse_timestamp_seconds "1970-01-01T00:00:00Z") |> to.equal 0.0
+    expect (Usage.parse_timestamp_seconds "") |> to.equal 0.0
+    expect (Usage.parse_timestamp_seconds "not-a-time") |> to.equal 0.0
+  }
+
+  test "replaces the agy snapshot only for definitive states" {
+    let base = Usage.empty_usage "agy-acp" "Antigravity" "unavailable" 100.0
+    let good = { ...base; status = "ready" }
+    expect (Usage.agy_should_replace_usage good good) |> to.be_true
+    expect (Usage.agy_should_replace_usage ({ ...base; status = "unconfigured" }) good)
+    |> to.be_true
+    expect (Usage.agy_should_replace_usage ({ ...base; message = Usage.agy_sign_in_message }) good)
+    |> to.be_true
+    expect (Usage.agy_should_replace_usage ({ ...base; message = Usage.agy_update_message }) good)
+    |> to.be_true
+    expect (Usage.agy_should_replace_usage ({ ...base; message = "Таймаут ответа agy CLI" }) good)
+    |> to.equal false
+    expect (Usage.agy_should_replace_usage ({ ...base; message = "boom" }) good) |> to.equal false
+  }
+
+  test "keeps the last good agy snapshot and its attempt time" {
+    let base = Usage.empty_usage "agy-acp" "Antigravity" "unavailable" 100.0
+    let good = { ...base; status = "ready" }
+    let timeout = { ...base; message = "Таймаут ответа agy CLI" }
+    let state =
+      Usage.store_antigravity 200.0 timeout {
+        payload = None
+        antigravity = Some { at = 100.0; usage = good }
+      }
+    expect (Usage.fresh_antigravity 499.0 state |> Option.map .status) |> to.equal (Some "ready")
+    expect (Usage.fresh_antigravity 500.0 state |> Option.is_none) |> to.be_true
+    let signed_out = { ...base; message = Usage.agy_sign_in_message }
+    let replaced = Usage.store_antigravity 200.0 signed_out state
+    expect (Usage.fresh_antigravity 201.0 replaced |> Option.map .message)
+    |> to.equal (Some Usage.agy_sign_in_message)
+  }
+
+  test "scrubs the ambient api keys of the agy probe" {
+    let vars = [
+      ("PATH", "/bin"),
+      ("GEMINI_API_KEY", "x"),
+      ("google_api_key", "y"),
+      ("HOME", "/home/x"),
+    ]
+    expect (Usage.scrub_ambient_api_key_env vars)
+    |> to.equal [("PATH", "/bin"), ("HOME", "/home/x")]
+    expect (Usage.scrub_ambient_api_key_args vars)
+    |> to.equal ["-u", "GEMINI_API_KEY", "-u", "google_api_key"]
+    expect (Usage.scrub_ambient_api_key_args [("PATH", "/bin")]) |> to.equal []
+  }
+
+  test "normalizes the opencode usage windows" {
+    let body =
+      "{\"usage\":{\"rolling\":{\"percent\":42.5,\"resetsAt\":\"2026-12-01T14:44:02Z\",\"status\":\"ok\"},\"weekly\":{\"percent\":10,\"status\":\"rate-limited\"},\"monthly\":{\"percent\":-5}}}"
+    let windows = windows_of (Usage.opencode_usage_windows body)
+    expect (List.length windows) |> to.equal 3
+    let rolling = window_by_id "rolling" windows
+    expect rolling.label |> to.equal "5 часов"
+    expect rolling.short_label |> to.equal "5ч"
+    expect rolling.used_percent |> to.equal 42.5
+    expect rolling.remaining_percent |> to.equal 57.5
+    expect rolling.period_seconds |> to.equal 18000
+    expect rolling.resets_at |> to.equal 1796136242.0
+    expect rolling.limited |> to.equal false
+    let weekly = window_by_id "weekly" windows
+    expect weekly.label |> to.equal "Неделя"
+    expect weekly.short_label |> to.equal "нед"
+    expect weekly.used_percent |> to.equal 100.0
+    expect weekly.remaining_percent |> to.equal 0.0
+    expect weekly.period_seconds |> to.equal 604800
+    expect weekly.limited |> to.equal true
+    let monthly = window_by_id "monthly" windows
+    expect monthly.label |> to.equal "Месяц"
+    expect monthly.used_percent |> to.equal 0.0
+    expect monthly.remaining_percent |> to.equal 100.0
+    expect monthly.period_seconds |> to.equal 2592000
+    expect monthly.limited |> to.equal false
+  }
+
+  test "rejects a body that is not the opencode usage response" {
+    expect (error_of (Usage.opencode_usage_windows "not json"))
+    |> to.equal "Некорректный ответ OpenCode Go"
+    expect (error_of (Usage.opencode_usage_windows "{\"other\":1}"))
+    |> to.equal "Некорректный ответ OpenCode Go"
+    expect (error_of (Usage.opencode_usage_windows "{\"usage\":null}"))
+    |> to.equal "Некорректный ответ OpenCode Go"
+    expect (List.length (windows_of (Usage.opencode_usage_windows "{\"usage\":{}}")))
+    |> to.equal 0
+    expect (List.length (windows_of (Usage.opencode_usage_windows "{\"usage\":{\"other\":1}}")))
+    |> to.equal 0
+  }
+
+  test "resolves the opencode endpoint" {
+    expect (Usage.opencode_endpoint "") |> to.equal "https://opencode.ai/zen/go/v1/usage"
+    expect (Usage.opencode_endpoint "  ") |> to.equal "https://opencode.ai/zen/go/v1/usage"
+    expect (Usage.opencode_endpoint "https://example.test/v1/// ")
+    |> to.equal "https://example.test/v1/usage"
+  }
+
+  test "reads the codex rate limit buckets" {
+    let raw =
+      "{\"rateLimits\":{\"primary\":{\"usedPercent\":12.5,\"windowDurationMins\":300,\"resetsAt\":1796136242},\"secondary\":{\"usedPercent\":140,\"windowDurationMins\":10080,\"resetsAt\":0}}}"
+    let windows = codex_windows raw
+    expect (List.length windows) |> to.equal 2
+    let session = window_by_id "session" windows
+    expect session.label |> to.equal "5 часов"
+    expect session.short_label |> to.equal "5ч"
+    expect session.used_percent |> to.equal 12.5
+    expect session.remaining_percent |> to.equal 87.5
+    expect session.period_seconds |> to.equal 18000
+    expect session.resets_at |> to.equal 1796136242.0
+    expect session.limited |> to.equal false
+    let weekly = window_by_id "weekly" windows
+    expect weekly.label |> to.equal "Неделя"
+    expect weekly.used_percent |> to.equal 100.0
+    expect weekly.remaining_percent |> to.equal 0.0
+    expect weekly.period_seconds |> to.equal 604800
+    expect weekly.limited |> to.equal true
+  }
+
+  test "prefers the codex entry of rateLimitsByLimitId" {
+    let raw =
+      "{\"rateLimits\":{\"primary\":{\"usedPercent\":10,\"windowDurationMins\":300}},\"rateLimitsByLimitId\":{\"codex\":{\"primary\":{\"usedPercent\":33,\"windowDurationMins\":1440}}}}"
+    let windows = codex_windows raw
+    expect (List.length windows) |> to.equal 1
+    let daily = report_of windows
+    expect daily.id |> to.equal "daily"
+    expect daily.label |> to.equal "День"
+    expect daily.short_label |> to.equal "дн"
+    expect daily.used_percent |> to.equal 33.0
+    expect daily.period_seconds |> to.equal 86400
+  }
+
+  test "reports missing codex buckets and windows" {
+    expect (codex_error "{\"rateLimits\":null}") |> to.equal "Лимиты Codex недоступны"
+    expect (codex_error "{}") |> to.equal "Лимиты Codex недоступны"
+    expect
+      (codex_error
+        "{\"rateLimits\":{\"primary\":null,\"secondary\":{\"usedPercent\":5,\"windowDurationMins\":0}}}")
+    |> to.equal "Окна лимитов Codex не найдены"
+    expect (codex_error "{\"rateLimits\":{\"primary\":null,\"secondary\":null}}")
+    |> to.equal "Окна лимитов Codex не найдены"
+  }
+
+  test "reads the codex app server answer" {
+    let lines = [
+      "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"userAgent\":\"codex\"}}",
+      "not json at all",
+      "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":10,\"windowDurationMins\":300}}}}",
+    ]
+    let windows = codex_reply_windows lines
+    expect (List.length windows) |> to.equal 1
+    expect (report_of windows).used_percent |> to.equal 10.0
+  }
+
+  test "reports a codex rpc failure or a missing answer" {
+    expect
+      (codex_reply_error [
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"message\":\"boom\"}}",
+      ])
+    |> to.equal "boom"
+    expect (codex_reply_error ["{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"message\":\"nope\"}}"])
+    |> to.equal "nope"
+    expect (codex_reply_error ["{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"])
+    |> to.equal "no answer"
+    expect (codex_reply_error ["{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}"]) |> to.equal "answer"
+    expect (codex_reply_error []) |> to.equal "no answer"
+  }
+
+  test "reuses a payload younger than the cache ttl" {
+    let usage = Usage.empty_usage "opencode-go" "OpenCode Go" "ready" 1000.0
+    let payload = { providers = [usage] }
+    let state = Usage.store_payload 1000.0 payload { payload = None; antigravity = None }
+    expect (Usage.cached_payload 1059.0 state |> Option.map (List.length _.providers))
+    |> to.equal (Some 1)
+    expect (Usage.cached_payload 1060.0 state |> Option.is_none) |> to.be_true
+    expect (Usage.cached_payload 1000.0 { payload = None; antigravity = None } |> Option.is_none)
+    |> to.be_true
+  }
+
+  test "renders the payload as the usage route expects" {
+    let window = {
+      id = "rolling"
+      label = "5 часов"
+      short_label = "5ч"
+      used_percent = 100.0
+      remaining_percent = 0.0
+      period_seconds = 18000
+      resets_at = 1796136242.0
+      limited = true
+    }
+    let usage = {
+      ...Usage.empty_usage "opencode-go" "OpenCode Go" "ready" 1796136242.0
+      windows = [window]
+    }
+    let text = Usage.providers_usage_json { providers = [usage] }
+    expect (String.contains "\"providers\"" text) |> to.be_true
+    expect (String.contains "\"provider\":\"opencode-go\"" text) |> to.be_true
+    expect (String.contains "\"checked_at\":1796136242" text) |> to.be_true
+    expect (String.contains "\"used_percent\":100" text) |> to.be_true
+    expect (String.contains "\"remaining_percent\":0" text) |> to.be_true
+    expect (String.contains "\"period_seconds\":18000" text) |> to.be_true
+    expect (String.contains "\"resets_at\":1796136242" text) |> to.be_true
+    expect (String.contains "\"limited\":true" text) |> to.be_true
+    let empty = Usage.providers_usage_json { providers = [] }
+    expect (String.contains "\"providers\":[]" empty) |> to.be_true
+  }
+
+  test "the cache cell holds the payload it stored" {
+    let cache = Usage.make_cache ()
+    let usage = Usage.empty_usage "opencode-go" "OpenCode Go" "ready" 1000.0
+    let payload = { providers = [usage] }
+    Ref.set cache (Usage.store_payload 1000.0 payload (Ref.get cache))
+    expect
+      (Usage.cached_payload 1000.0 (Ref.get cache)
+        |> Option.map (List.length _.providers))
+    |> to.equal (Some 1)
+    expect (Usage.cached_payload 1060.0 (Ref.get cache) |> Option.is_none) |> to.be_true
+  }
+}

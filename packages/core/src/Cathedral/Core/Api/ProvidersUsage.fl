@@ -2,10 +2,11 @@
 module Cathedral.Core.Api.ProvidersUsage exposing (handle_live)
 
 import Host
+import Http.Client as HttpClient
 import Cathedral.Contract as Contract
-import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.Config as Config
 import Cathedral.Core.Http as Http
+import Cathedral.Core.ProvidersUsage as ProvidersUsage
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Settings as SettingsStore
 
@@ -25,13 +26,13 @@ let resolve_opencode_creds () =
   (key, base)
 
 handle_live :
-  Contract.HttpRequest ->{WorkspaceHost.WorkspaceHost, Db.Db, Db.SecretBox, Host.Environment}
+  Contract.HttpRequest ->{ProvidersUsage.UsageService, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Host.Process, HttpClient.HttpClient, Async}
   Option Contract.HttpResponse
 let handle_live request =
   match request.method with
   | "GET" ->
     let refresh = Http.query_param "refresh" request == "1"
     let (oc_key, oc_base) = resolve_opencode_creds ()
-    let raw = WorkspaceHost.WorkspaceHost.fetch_providers_usage refresh oc_key oc_base
+    let raw = ProvidersUsage.UsageService.fetch refresh oc_key oc_base
     Http.raw_json_response 200 raw
   | _ -> Http.method_not_allowed

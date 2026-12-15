@@ -1,0 +1,1088 @@
+/// Provider subscription quota windows: the Flick port of the Go FFI
+/// `ffi_usage.go` — OpenCode Go (`GET {base}/usage`), Codex
+/// (`codex app-server --stdio` JSON-RPC) and Antigravity (`agy usage --json`),
+/// with their quota-window normalization, the 60 s payload cache and the
+/// last-good Antigravity snapshot.
+module Cathedral.Core.ProvidersUsage exposing (..)
+
+import Bytes
+import ChildProcess
+import Codec
+import DateTime
+import Host
+import Http.Client as HttpClient
+import Http.ClientResponse as ClientResponse
+import Http.ClientError as ClientError
+import Http.ClientRequest as ClientRequest
+import Json
+import PlatformError
+import Ref
+import Schema
+import Stream
+import Cathedral.Core.Storage.Fs as Fs
+
+// ============================================================================
+// The `/api/providers/usage` payload
+// ============================================================================
+
+/// One quota window of a provider. `used_percent` and `remaining_percent` are
+/// percentages; `resets_at` and `checked_at` are epoch seconds (`0` when the
+/// provider did not say).
+type alias Window = {
+  id : String
+  label : String
+  short_label : String
+  used_percent : Float
+  remaining_percent : Float
+  period_seconds : Int
+  resets_at : Float
+  limited : Bool
+} deriving Schema
+
+type alias ProviderUsage = {
+  provider : String
+  name : String
+  status : String
+  message : String
+  checked_at : Float
+  windows : List Window
+} deriving Schema
+
+type alias ProvidersPayload = { providers : List ProviderUsage }
+  deriving Schema
+
+/// The payload as the JSON text `ffiFetchProvidersUsage` returned.
+providers_usage_json : ProvidersPayload -> String
+let providers_usage_json payload =
+  match Codec.encode_result (Codec.json ProvidersPayload.schema) payload with
+  | Ok json -> Json.stringify json
+  | Err _ -> "{\"providers\":[]}"
+
+empty_usage : String -> String -> String -> Float -> ProviderUsage
+let empty_usage provider name status checked_at = {
+  provider = provider
+  name = name
+  status = status
+  message = ""
+  checked_at = checked_at
+  windows = []
+}
+
+clamp_percent : Float -> Float
+let clamp_percent value = if value < 0.0 then 0.0 else if value > 100.0 then 100.0 else value
+
+/// The wall clock in epoch seconds, as the Go `time.Now().Unix()` read it.
+now_seconds : Unit ->{Host.Clock} Float
+let now_seconds () = Host.Clock.current_time_millis () / 1000.0
+
+/// One platform call as a `Result`, so a failure can be classified instead of
+/// ending the fetch.
+attempt : (Unit ->{r; PlatformError.PlatformError} a) ->{r} Result PlatformError.PlatformError a
+let attempt body =
+  try Ok (body ()) with
+  | PlatformError.PlatformError reason -> Err (PlatformError.PlatformError reason)
+
+// ============================================================================
+// JSON access
+// ============================================================================
+
+/// The entries of a JSON object, `[]` when the value is not one.
+unknown_fields : Unknown -> List (String, Unknown)
+let unknown_fields value =
+  match Codec.decode_result (Codec.entries Json.json) value with
+  | Ok entries -> List.map (fun (key, entry) -> (key, Json.to_unknown entry)) entries
+  | Err _ -> []
+
+field_of : String -> Unknown -> Option Unknown
+let field_of key value =
+  unknown_fields value
+  |> List.find (fun (name, _) -> name == key)
+  |> Option.map (fun (_, field) -> field)
+
+unknown_list : Unknown -> List Unknown
+let unknown_list value =
+  match Codec.decode_result (Codec.list Json.json) value with
+  | Ok items -> List.map Json.to_unknown items
+  | Err _ -> []
+
+json_is_null : Unknown -> Bool
+let json_is_null value =
+  match Codec.decode_result Json.json value with
+  | Ok json -> Json.stringify json == "null"
+  | Err _ -> false
+
+json_string : Unknown -> Option String
+let json_string value = Codec.decode_result (Codec.json Schema.string) value |> Result.to_option
+
+json_number : Unknown -> Option Float
+let json_number value = Codec.decode_result (Codec.json Schema.number) value |> Result.to_option
+
+json_int : Unknown -> Option Int
+let json_int value = Codec.decode_result (Codec.json Schema.int) value |> Result.to_option
+
+json_bool : Unknown -> Option Bool
+let json_bool value = Codec.decode_result (Codec.json Schema.bool) value |> Result.to_option
+
+string_field : String -> Unknown -> String
+let string_field key value = Option.with_default "" (Option.bind json_string (field_of key value))
+
+number_field : Float -> String -> Unknown -> Float
+let number_field fallback key value =
+  Option.with_default fallback (Option.bind json_number (field_of key value))
+
+int_field : String -> Unknown -> Int
+let int_field key value = Option.with_default 0 (Option.bind json_int (field_of key value))
+
+bool_field : String -> Unknown -> Bool
+let bool_field key value = Option.with_default false (Option.bind json_bool (field_of key value))
+
+// ============================================================================
+// Timestamps
+// ============================================================================
+
+is_digit : String -> Bool
+let is_digit char = String.contains char "0123456789"
+
+is_digits : String -> Bool
+let is_digits text = not (String.is_empty text) && List.all is_digit (String.chars text)
+
+digit_of : String -> Int
+let digit_of char = Option.with_default 48 (String.char_code_at 0 char) - 48
+
+digits_value : String -> Int
+let digits_value text =
+  List.fold_left (fun acc char -> acc * 10 + digit_of char) 0 (String.chars text)
+
+parse_digits : String -> Option Int
+let parse_digits text = if is_digits text then Some (digits_value text) else None
+
+type alias TimestampParts = {
+  year : Int
+  month : Int
+  day : Int
+  hour : Int
+  minute : Int
+  second : Int
+  offset_seconds : Int
+}
+
+valid_date : Int -> Int -> Int -> Option (Int, Int, Int)
+let valid_date year month day =
+  if month >= 1 && month <= 12 && day >= 1 && day <= 31 then Some (year, month, day) else None
+
+/// `YYYY-MM-DD` followed by a space or `T`.
+parse_date_prefix : String -> Option (Int, Int, Int)
+let parse_date_prefix text =
+  let separator = String.slice 10 11 text
+  let known_separator = separator == "T" || separator == "t" || separator == " "
+  let dashed = String.at 4 text == Some "-" && String.at 7 text == Some "-"
+  if known_separator && dashed then
+    let year = parse_digits (String.slice 0 4 text)
+    let month = parse_digits (String.slice 5 7 text)
+    let day = parse_digits (String.slice 8 10 text)
+    match (year, month, day) with
+    | (Some y, Some m, Some d) -> valid_date y m d
+    | _ -> None
+  else
+    None
+
+valid_time : Int -> Int -> Option (Int, Int)
+let valid_time hour minute = if hour > 23 || minute > 59 then None else Some (hour, minute)
+
+/// `HH:MM` at offset 11.
+parse_time_prefix : String -> Option (Int, Int)
+let parse_time_prefix text =
+  if String.at 13 text != Some ":" then
+    None
+  else
+    let hour = parse_digits (String.slice 11 13 text)
+    let minute = parse_digits (String.slice 14 16 text)
+    match (hour, minute) with
+    | (Some h, Some m) -> valid_time h m
+    | _ -> None
+
+/// `:SS` of the unparsed tail, if it has one, and what follows it.
+parse_seconds_prefix : String -> Option (Int, String)
+let parse_seconds_prefix rest =
+  if String.starts_with ":" rest then
+    let second = parse_digits (String.slice 1 3 rest)
+    match second with
+    | Some value ->
+      if value > 59 then None else Some (value, String.slice 3 (String.length rest) rest)
+    | None -> None
+  else
+    Some (0, rest)
+
+/// The text of an offset, without the fractional-second tail before it.
+without_fraction : String -> String
+let without_fraction text =
+  let trimmed = String.trim_start text
+  if String.starts_with "." trimmed then
+    let after_dot = String.slice 1 (String.length trimmed) trimmed
+    after_dot
+    |> String.chars
+    |> List.drop_while is_digit
+    |> String.join ""
+    |> String.trim_start
+  else
+    trimmed
+
+offset_minutes : String -> Option Int
+let offset_minutes body =
+  let compact = String.replace_all ":" "" body
+  let hours = parse_digits (String.slice 0 2 compact)
+  let minutes = parse_digits (String.slice 2 4 compact)
+  match (hours, minutes, String.length compact) with
+  | (Some value, _, 2) -> Some (value * 60)
+  | (Some value, Some rest, 4) -> if rest > 59 then None else Some (value * 60 + rest)
+  | _ -> None
+
+offset_direction : String -> Option Int
+let offset_direction text = if text == "+" then Some 1 else if text == "-" then Some (-1) else None
+
+/// `Z`, `UTC` or `±HH[:MM]` as the offset east of UTC in seconds.
+parse_offset : String -> Option Int
+let parse_offset raw =
+  let text = String.to_upper (String.trim (without_fraction raw))
+  if text == "Z" || text == "UTC" then
+    Some 0
+  else
+    match offset_direction (String.slice 0 1 text) with
+    | None -> None
+    | Some sign ->
+      let body = String.slice 1 (String.length text) text
+      Option.map (sign * _ * 60) (offset_minutes body)
+
+/// `2026-12-12T21:55:29Z`, `2026-12-01 19:44 +05` and their kin.
+parse_timestamp_parts : String -> Option TimestampParts
+let parse_timestamp_parts raw =
+  let text = String.trim raw
+  let Some (year, month, day) = parse_date_prefix text else None
+  let Some (hour, minute) = parse_time_prefix text else None
+  let tail = String.slice 16 (String.length text) text
+  let Some (second, rest) = parse_seconds_prefix tail else None
+  let Some offset_seconds = parse_offset rest else None
+  Some {
+    year = year
+    month = month
+    day = day
+    hour = hour
+    minute = minute
+    second = second
+    offset_seconds = offset_seconds
+  }
+
+/// `agy usage` timestamps as epoch seconds: an empty, unparsable or epoch-zero
+/// stamp reads as `0`, as the Go `parseAntigravityResetTime` did.
+parse_timestamp_seconds : String -> Float
+let parse_timestamp_seconds raw =
+  match parse_timestamp_parts raw with
+  | None -> 0.0
+  | Some parts ->
+    let date = {
+      year = Some parts.year
+      month = Some parts.month
+      day = Some parts.day
+      hour = Some parts.hour
+      minute = Some parts.minute
+      second = Some parts.second
+      millisecond = None
+      weekDay = None
+    }
+    match DateTime.from_parts date with
+    | Err _ -> 0.0
+    | Ok instant ->
+      let epoch = DateTime.to_epoch_seconds instant - Int.to_float parts.offset_seconds
+      if epoch <= 0.0 then 0.0 else epoch
+
+// ============================================================================
+// OpenCode Go
+// ============================================================================
+
+type alias WindowDef = { label : String; short_label : String; period_seconds : Int }
+
+opencode_window_defs : List (String, WindowDef)
+let opencode_window_defs = [
+  ("rolling", { label = "5 часов"; short_label = "5ч"; period_seconds = 18000 }),
+  ("weekly", { label = "Неделя"; short_label = "нед"; period_seconds = 604800 }),
+  ("monthly", { label = "Месяц"; short_label = "мес"; period_seconds = 2592000 }),
+]
+
+opencode_window : String -> WindowDef -> Unknown -> Window
+let opencode_window key definition raw =
+  let limited = string_field "status" raw == "rate-limited"
+  let reported = number_field 0.0 "percent" raw
+  let used = clamp_percent (if limited then 100.0 else reported)
+  let resets_at = parse_timestamp_seconds (string_field "resetsAt" raw)
+  {
+    id = key
+    label = definition.label
+    short_label = definition.short_label
+    used_percent = used
+    remaining_percent = 100.0 - used
+    period_seconds = definition.period_seconds
+    resets_at = resets_at
+    limited = limited
+  }
+
+opencode_windows_of : Unknown -> List Window
+let opencode_windows_of usage =
+  opencode_window_defs
+  |> List.filter_map (fun (key, definition) ->
+    Option.map (opencode_window key definition) (field_of key usage)
+  )
+
+/// The windows of one `GET /usage` response; `Err` when the body is not the
+/// response the endpoint documents, `Ok []` when it holds none of the windows.
+opencode_usage_windows : String -> Result String (List Window)
+let opencode_usage_windows body =
+  match Json.parse body with
+  | Err _ -> Err "Некорректный ответ OpenCode Go"
+  | Ok value ->
+    match field_of "usage" value with
+    | None -> Err "Некорректный ответ OpenCode Go"
+    | Some usage ->
+      if json_is_null usage then
+        Err "Некорректный ответ OpenCode Go"
+      else
+        Ok (opencode_windows_of usage)
+
+opencode_default_base : String
+let opencode_default_base = "https://opencode.ai/zen/go/v1"
+
+trim_trailing_slashes : String -> String
+let rec trim_trailing_slashes text =
+  if String.ends_with "/" text then
+    trim_trailing_slashes (String.slice 0 (String.length text - 1) text)
+  else
+    text
+
+opencode_endpoint : String -> String
+let opencode_endpoint base_url =
+  let base = trim_trailing_slashes (String.trim base_url)
+  (if base == "" then opencode_default_base else base) ++ "/usage"
+
+/// The response body read as the usage windows, or the failure message.
+opencode_result : ClientResponse.ClientResponse ->{Async} Result String (List Window)
+let opencode_result response =
+  try opencode_usage_windows (ClientResponse.text response) with
+  | ClientError.HttpClientError _ -> Err "Некорректный ответ OpenCode Go"
+
+opencode_windows_usage : ProviderUsage -> Result String (List Window) -> ProviderUsage
+let opencode_windows_usage base outcome =
+  match outcome with
+  | Err message -> { ...base; status = "unavailable"; message = message }
+  | Ok [] -> { ...base; status = "unavailable"; message = "Окна лимитов не найдены" }
+  | Ok windows -> { ...base; status = "ready"; windows = windows }
+
+/// The `opencode-go` chip: `unconfigured` without a key, `unavailable` when the
+/// endpoint cannot be reached or answers something else, `ready` with windows.
+fetch_opencode_go_usage :
+  String -> String ->{HttpClient.HttpClient, Host.Clock, Async} ProviderUsage
+let fetch_opencode_go_usage api_key base_url =
+  let base = empty_usage "opencode-go" "OpenCode Go" "unconfigured" (now_seconds ())
+  if String.trim api_key == "" then
+    ({ ...base; message = "API ключ не настроен" })
+  else
+    let request =
+      ClientRequest.get (opencode_endpoint base_url)
+      |> ClientRequest.set_header "Authorization" ("Bearer " ++ String.trim api_key)
+      |> ClientRequest.set_header "Accept" "application/json"
+    let attempted =
+      timeout_option
+        5000.0
+        (task {
+          try Ok (HttpClient.execute request) with
+          | ClientError.HttpClientError _ -> Err ()
+        })
+    match attempted with
+    | None -> { ...base; status = "unavailable"; message = "Не удалось подключиться к OpenCode Go" }
+    | Some (Err ()) -> {
+      ...base
+      status = "unavailable"
+      message = "Не удалось подключиться к OpenCode Go"
+    }
+    | Some (Ok response) ->
+      let status = ClientResponse.status response
+      if status < 200 || status >= 300 then
+        ({ ...base; status = "unavailable"; message = "HTTP \{status}" })
+      else
+        opencode_windows_usage base (opencode_result response)
+
+// ============================================================================
+// Codex
+// ============================================================================
+
+type alias CodexWindowDef = { id : String; label : String; short_label : String }
+
+codex_window_def : Int -> CodexWindowDef
+let codex_window_def duration_mins =
+  if duration_mins >= 10080 then
+    ({ id = "weekly"; label = "Неделя"; short_label = "нед" })
+  else if duration_mins >= 1440 then
+    ({ id = "daily"; label = "День"; short_label = "дн" })
+  else
+    ({ id = "session"; label = "5 часов"; short_label = "5ч" })
+
+/// One `primary`/`secondary` bucket; a bucket without a duration is skipped.
+codex_window : Unknown -> Option Window
+let codex_window raw =
+  let duration_mins = int_field "windowDurationMins" raw
+  if duration_mins <= 0 then
+    None
+  else
+    let definition = codex_window_def duration_mins
+    let used = clamp_percent (number_field 0.0 "usedPercent" raw)
+    Some {
+      id = definition.id
+      label = definition.label
+      short_label = definition.short_label
+      used_percent = used
+      remaining_percent = 100.0 - used
+      period_seconds = duration_mins * 60
+      resets_at = Int.to_float (int_field "resetsAt" raw)
+      limited = used >= 100.0
+    }
+
+codex_nullable_field : String -> Unknown -> Option Unknown
+let codex_nullable_field key value =
+  match field_of key value with
+  | None -> None
+  | Some field -> if json_is_null field then None else Some field
+
+/// The buckets to read: the `codex` entry of `rateLimitsByLimitId` when there
+/// is one, `rateLimits` otherwise.
+codex_buckets : Unknown -> Option Unknown
+let codex_buckets result =
+  match Option.bind (codex_nullable_field "codex") (field_of "rateLimitsByLimitId" result) with
+  | Some buckets -> Some buckets
+  | None -> codex_nullable_field "rateLimits" result
+
+codex_bucket_values : Unknown -> List Unknown
+let codex_bucket_values buckets =
+  [field_of "primary" buckets, field_of "secondary" buckets] |> List.filter_map identity
+
+/// The windows of one `account/rateLimits/read` result.
+codex_rate_limit_windows : Unknown -> Result String (List Window)
+let codex_rate_limit_windows result =
+  match codex_buckets result with
+  | None -> Err "Лимиты Codex недоступны"
+  | Some buckets ->
+    let windows = List.filter_map codex_window (codex_bucket_values buckets)
+    if List.is_empty windows then Err "Окна лимитов Codex не найдены" else Ok windows
+
+/// One JSON-RPC message of the app server, folded away.
+type alias CodexRpcState = { answered_init : Bool; reply : Option (Result String Unknown) }
+
+rpc_error_message : Unknown -> Option String
+let rpc_error_message message =
+  match field_of "error" message with
+  | None -> None
+  | Some problem -> if json_is_null problem then None else Some (string_field "message" problem)
+
+codex_reply_of_result : Unknown -> CodexRpcState -> CodexRpcState
+let codex_reply_of_result message state =
+  match rpc_error_message message with
+  | Some problem -> { ...state; reply = Some (Err problem) }
+  | None ->
+    match field_of "result" message with
+    | Some result -> { ...state; reply = Some (Ok result) }
+    | None -> { ...state; reply = Some (Err "Некорректный ответ Codex CLI") }
+
+codex_rpc_reply_of : Unknown -> CodexRpcState -> CodexRpcState
+let codex_rpc_reply_of message state =
+  match Option.bind json_int (field_of "id" message) with
+  | Some 1 ->
+    if state.answered_init then
+      state
+    else
+      let answered = { ...state; answered_init = true }
+      match rpc_error_message message with
+      | Some problem -> { ...answered; reply = Some (Err problem) }
+      | None -> answered
+  | Some 2 -> codex_reply_of_result message state
+  | _ -> state
+
+codex_rpc_step : CodexRpcState -> String -> CodexRpcState
+let codex_rpc_step state line =
+  match state.reply with
+  | Some _ -> state
+  | None ->
+    match Json.parse (String.trim line) with
+    | Err _ -> state
+    | Ok message -> codex_rpc_reply_of message state
+
+/// The answer to the `account/rateLimits/read` request among the lines the app
+/// server printed: `None` when it never answered, `Some (Err message)` for a
+/// JSON-RPC failure, `Some (Ok result)` for the raw result.
+codex_rpc_reply : List String -> Option (Result String Unknown)
+let codex_rpc_reply lines =
+  let state = { answered_init = false; reply = None }
+  (List.fold_left codex_rpc_step state lines).reply
+
+/// Both requests the Go probe wrote, `initialize` first: a `ChildProcess`
+/// command carries its stdin whole, so the rate-limit read follows at once
+/// instead of after the `initialize` answer.
+codex_request_lines : String
+let codex_request_lines =
+  "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"cathedral\",\"version\":\"0.1.0\"}}}\n"
+    ++ "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{\"excludeResetCreditDetails\":true}}\n"
+
+codex_command : Unit -> ChildProcess.Command
+let codex_command () =
+  ChildProcess.make "codex" ["app-server", "--stdio"] |> ChildProcess.set_stdin codex_request_lines
+
+type CodexProbe =
+  | CodexProbeMissing
+  | CodexProbeTimedOut
+  | CodexProbeFailed
+  | CodexProbeOutput (List String)
+
+run_codex_probe : Unit ->{Host.Process, Async} CodexProbe
+let run_codex_probe () =
+  let command = codex_command ()
+  let attempted = timeout_option 8000.0 (task { attempt (fun () -> ChildProcess.string command) })
+  match attempted with
+  | None -> CodexProbeTimedOut
+  | Some (Ok output) -> CodexProbeOutput (String.lines output)
+  | Some (Err failure) -> if Fs.is_not_found failure then CodexProbeMissing else CodexProbeFailed
+
+fetch_codex_usage : Unit ->{Host.Process, Host.Clock, Async} ProviderUsage
+let fetch_codex_usage () =
+  let base = empty_usage "codex-acp" "Codex" "unavailable" (now_seconds ())
+  match run_codex_probe () with
+  | CodexProbeMissing -> {
+    ...base
+    status = "unconfigured"
+    message = "codex CLI не найден в PATH"
+  }
+  | CodexProbeTimedOut -> { ...base; message = "Таймаут ответа Codex CLI" }
+  | CodexProbeFailed -> { ...base; message = "Не удалось запустить codex app-server" }
+  | CodexProbeOutput lines ->
+    match codex_rpc_reply lines with
+    | None -> { ...base; message = "Codex CLI завершился до ответа" }
+    | Some (Err message) -> { ...base; message = message }
+    | Some (Ok result) ->
+      match codex_rate_limit_windows result with
+      | Err message -> { ...base; message = message }
+      | Ok windows -> { ...base; status = "ready"; windows = windows }
+
+// ============================================================================
+// Antigravity
+// ============================================================================
+
+agy_sign_in_message : String
+let agy_sign_in_message = "Войдите в Antigravity через agy, чтобы видеть лимиты"
+
+agy_update_message : String
+let agy_update_message = "Обновите Antigravity до 1.5.22+, чтобы видеть лимиты"
+
+agy_timeout_message : String
+let agy_timeout_message = "Таймаут ответа agy CLI"
+
+agy_no_windows_message : String
+let agy_no_windows_message = "Окна лимитов Antigravity не найдены"
+
+type alias AgyWindowDef = {
+  period_label : String
+  short_label : String
+  period_seconds : Int
+  weekly : Bool
+}
+
+agy_window_def : String -> Option AgyWindowDef
+let agy_window_def window =
+  match String.to_lower (String.trim window) with
+  | "weekly" ->
+    Some {
+      period_label = "Неделя"
+      short_label = "нед"
+      period_seconds = 604800
+      weekly = true
+    }
+  | "5h" ->
+    Some {
+      period_label = "5 часов"
+      short_label = "5ч"
+      period_seconds = 18000
+      weekly = false
+    }
+  | _ -> None
+
+is_claude_group : String -> Bool
+let is_claude_group group =
+  String.contains "claude" group
+    || String.contains "gpt" group
+    || String.contains "3p" group
+    || String.contains "third" group
+
+/// The chip a group of buckets belongs to: `Gemini`, `Claude/GPT`, or the
+/// group's own name.
+agy_group_label : String -> String -> String
+let agy_group_label group_name bucket_id =
+  let group = String.to_lower group_name
+  let bucket = String.to_lower bucket_id
+  if String.contains "gemini" group || String.starts_with "gemini-" bucket then
+    "Gemini"
+  else if is_claude_group group || String.starts_with "3p-" bucket then
+    "Claude/GPT"
+  else
+    let trimmed = String.trim group_name
+    if trimmed != "" then trimmed else "Antigravity"
+
+type alias AgyWindowInput = {
+  id : String
+  group_label : String
+  period_label : String
+  short_label : String
+  weekly : Bool
+  period_seconds : Int
+  remaining_percent : Float
+  resets_at : Float
+}
+
+agy_window : AgyWindowInput -> Window
+let agy_window input =
+  let remaining = clamp_percent input.remaining_percent
+  let fallback_id =
+    String.to_lower input.group_label ++ "-" ++ (if input.weekly then "weekly" else "5h")
+  {
+    id = (if input.id != "" then input.id else fallback_id)
+    label = input.group_label ++ " · " ++ input.period_label
+    short_label = input.group_label ++ " " ++ input.short_label
+    used_percent = 100.0 - remaining
+    remaining_percent = remaining
+    period_seconds = input.period_seconds
+    resets_at = input.resets_at
+    limited = remaining <= 0.0
+  }
+
+replace_at : Int -> a -> List a -> List a
+let replace_at index value items =
+  List.map_indexed (fun at current -> if at == index then value else current) items
+
+/// Adds a window, keeping the higher `used_percent` of two windows of one id.
+add_agy_window : List Window -> Window -> List Window
+let add_agy_window windows window =
+  match List.find_index (_.id == window.id) windows with
+  | None -> List.append windows [window]
+  | Some index ->
+    match List.get index windows with
+    | Some existing ->
+      if window.used_percent > existing.used_percent then
+        replace_at index window windows
+      else
+        windows
+    | None -> windows
+
+agy_bucket_list : Unknown -> List Unknown
+let agy_bucket_list value =
+  Option.with_default [] (Option.map unknown_list (field_of "buckets" value))
+
+agy_group_items : Unknown -> List (String, List Unknown)
+let agy_group_items groups =
+  unknown_list groups |> List.map (string_field "name" _1, agy_bucket_list _1)
+
+/// The bucket groups of the `command.data` payload, the bare `buckets` list
+/// joined as one unnamed group.
+agy_groups : Unknown -> List (String, List Unknown)
+let agy_groups value =
+  match Option.bind (field_of "data") (field_of "command" value) with
+  | None -> []
+  | Some data ->
+    let named = Option.with_default [] (Option.map agy_group_items (field_of "groups" data))
+    let bare = agy_bucket_list data
+    if List.is_empty bare then named else List.append named [("", bare)]
+
+agy_bucket_window : String -> Unknown -> Option Window
+let agy_bucket_window group_name bucket =
+  match Option.bind json_number (field_of "remaining_fraction" bucket) with
+  | None -> None
+  | Some fraction ->
+    if bool_field "disabled" bucket then
+      None
+    else
+      match agy_window_def (string_field "window" bucket) with
+      | None -> None
+      | Some definition ->
+        let id = string_field "id" bucket
+        Some
+          (agy_window {
+            id = id
+            group_label = agy_group_label group_name id
+            period_label = definition.period_label
+            short_label = definition.short_label
+            weekly = definition.weekly
+            period_seconds = definition.period_seconds
+            remaining_percent = fraction * 100.0
+            resets_at = parse_timestamp_seconds (string_field "reset_time" bucket)
+          })
+
+agy_structured_windows : Unknown -> List Window
+let agy_structured_windows value =
+  agy_groups value
+  |> List.flat_map (fun (group_name, buckets) ->
+    List.filter_map (agy_bucket_window group_name) buckets
+  )
+  |> List.fold_left add_agy_window []
+
+/// The text of a quota line with its whitespace runs collapsed, so the phrase
+/// search below sees single spaces whatever `agy` printed.
+collapse_spaces : String -> String
+let collapse_spaces text =
+  let mut out = ""
+  let mut pending_space = false
+  for char <- String.chars (String.trim text) do {
+    if char == " " || char == "\t" || char == "\n" || char == "\r" then { pending_space = true } else {
+      if pending_space then {
+        out = out ++ " "
+        pending_space = false
+      }
+      out = out ++ char
+    }
+  }
+  out
+
+type alias WindowMarker = { text : String; weekly : Bool }
+
+/// `Weekly`, `Five Hour`, `5 Hour`, `5-Hour` and `5Hour` before
+/// `Limit Remaining`, as the Go `agyQuotaLineRe` matched them.
+window_markers : List WindowMarker
+let window_markers = [
+  { text = "weekly limit remaining"; weekly = true },
+  { text = "five hour limit remaining"; weekly = false },
+  { text = "5 hour limit remaining"; weekly = false },
+  { text = "5-hour limit remaining"; weekly = false },
+  { text = "5hour limit remaining"; weekly = false },
+]
+
+type alias PlainQuotaLine = {
+  group : String
+  weekly : Bool
+  remaining_percent : Float
+  rest : String
+}
+
+/// `digits` or `digits.digits` as a number.
+parse_decimal : String -> Option Float
+let parse_decimal text =
+  match String.split "." text with
+  | [whole] -> if is_digits whole then String.to_number whole else None
+  | [whole, fraction] ->
+    if is_digits whole && is_digits fraction then String.to_number text else None
+  | _ -> None
+
+parse_percent_token : String -> Option Float
+let parse_percent_token token =
+  if String.ends_with "%" token then
+    parse_decimal (String.slice 0 (String.length token - 1) token)
+  else
+    None
+
+/// The first word of the text and everything after it, trimmed.
+split_word : String -> (String, String)
+let split_word text =
+  match List.find_index (== " ") (String.chars text) with
+  | Some index -> (
+    String.slice 0 index text,
+    String.trim (String.slice (index + 1) (String.length text) text),
+  )
+  | None -> (text, "")
+
+plain_quota_line_of : String -> String -> WindowMarker -> Option PlainQuotaLine
+let plain_quota_line_of collapsed lower marker =
+  match String.index_of marker.text lower with
+  | None -> None
+  | Some start ->
+    let group = String.trim (String.slice 0 start collapsed)
+    let after = String.slice (start + String.length marker.text) (String.length collapsed) collapsed
+    if group == "" || not (String.starts_with " " after) then
+      None
+    else
+      let (token, rest) = split_word (String.trim after)
+      Option.map
+        (fun remaining_percent -> {
+          group = group
+          weekly = marker.weekly
+          remaining_percent = remaining_percent
+          rest = rest
+        })
+        (parse_percent_token token)
+
+/// One line of the plain-text `response` (`Gemini Models\tWeekly Limit
+/// Remaining\t19%\t2026-12-12T21:55:29Z`).
+parse_plain_quota_line : String -> Option PlainQuotaLine
+let parse_plain_quota_line raw =
+  let collapsed = collapse_spaces raw
+  let lower = String.to_lower collapsed
+  window_markers
+  |> List.filter_map (plain_quota_line_of collapsed lower)
+  |> List.head
+
+plain_line_window : PlainQuotaLine -> Option Window
+let plain_line_window line =
+  let window = if line.weekly then "weekly" else "5h"
+  match agy_window_def window with
+  | None -> None
+  | Some definition ->
+    let group_label = agy_group_label line.group ""
+    Some
+      (agy_window {
+        id = String.to_lower group_label ++ "-" ++ window
+        group_label = group_label
+        period_label = definition.period_label
+        short_label = definition.short_label
+        weekly = definition.weekly
+        period_seconds = definition.period_seconds
+        remaining_percent = line.remaining_percent
+        resets_at = parse_timestamp_seconds line.rest
+      })
+
+agy_plain_windows : String -> List Window
+let agy_plain_windows text =
+  String.lines text
+  |> List.filter_map parse_plain_quota_line
+  |> List.filter_map plain_line_window
+  |> List.fold_left add_agy_window []
+
+agy_json_windows : Unknown -> List Window
+let agy_json_windows value =
+  let structured = agy_structured_windows value
+  if List.is_empty structured then agy_plain_windows (string_field "response" value) else structured
+
+/// The windows of one `agy usage --json` output: the structured buckets, the
+/// plain-text `response` when they hold none, the plain text itself otherwise.
+parse_antigravity_usage : String -> Result String (List Window)
+let parse_antigravity_usage output =
+  let trimmed = String.trim output
+  let windows =
+    if String.starts_with "{" trimmed then
+      match Json.parse trimmed with
+      | Err _ -> []
+      | Ok value -> agy_json_windows value
+    else
+      agy_plain_windows trimmed
+  if List.is_empty windows then Err agy_no_windows_message else Ok windows
+
+// --- the `agy` child process -------------------------------------------------
+
+/// Ambient API keys are scrubbed from the environment of the probe so the
+/// account quota, not an API-key quota, is reported.
+is_ambient_api_key : String -> Bool
+let is_ambient_api_key key =
+  let upper = String.to_upper key
+  upper == "GEMINI_API_KEY" || upper == "GOOGLE_API_KEY"
+
+scrub_ambient_api_key_env : List (String, String) -> List (String, String)
+let scrub_ambient_api_key_env vars = List.filter (fun (key, _) -> not (is_ambient_api_key key)) vars
+
+/// The `env -u NAME` arguments that drop the ambient API keys of the probe.
+scrub_ambient_api_key_args : List (String, String) -> List String
+let scrub_ambient_api_key_args vars =
+  vars
+  |> List.filter (fun (key, _) -> is_ambient_api_key key)
+  |> List.flat_map (fun (key, _) -> ["-u", key])
+
+agy_command : List (String, String) -> ChildProcess.Command
+let agy_command vars =
+  let command = ChildProcess.make "agy" ["usage", "--json"]
+  let unsets = scrub_ambient_api_key_args vars
+  if List.is_empty unsets then command else ChildProcess.prefix "env" unsets command
+
+last_line : String -> String
+let last_line text =
+  match List.last (String.lines (String.trim text)) with
+  | Some line -> String.trim line
+  | None -> ""
+
+has_usage_command_hint : String -> Bool
+let has_usage_command_hint lower =
+  String.contains "usage" lower
+    && (String.contains "unexpected argument" lower || String.contains "unknown command" lower)
+
+/// The message of a failed `agy usage` run: the sign-in and version hints the
+/// CLI prints, the last line of its stderr, or the exit status.
+agy_error_message : String -> Int -> String
+let agy_error_message stderr code =
+  let lower = String.to_lower stderr
+  if String.contains "please sign in" lower then
+    agy_sign_in_message
+  else if has_usage_command_hint lower then
+    agy_update_message
+  else
+    let tail = last_line stderr
+    if tail != "" then tail else "exit status \{code}"
+
+bytes_text : List (List Int) -> String
+let bytes_text chunks = Bytes.to_string (List.concat chunks) |> Option.with_default ""
+
+type alias AgyRun = { stdout : String; stderr : String; code : Int }
+
+type AgyRunOutcome = AgyRunMissing | AgyRunFailed String | AgyRunOk AgyRun
+
+run_agy_command : ChildProcess.Command ->{Host.Process, Async} AgyRunOutcome
+let run_agy_command command = scope {
+  try
+    let child = ChildProcess.spawn command
+    let stdout = ChildProcess.output_string child
+    let stderr = bytes_text (Stream.run_collect (ChildProcess.stderr child))
+    let code = ChildProcess.wait child
+    AgyRunOk { stdout = stdout; stderr = stderr; code = code }
+  with
+  | PlatformError.PlatformError reason ->
+    let failure = PlatformError.PlatformError reason
+    if Fs.is_not_found failure then AgyRunMissing else AgyRunFailed (Fs.platform_error_text failure)
+}
+
+type AgyProbe = AgyProbeMissing | AgyProbeTimedOut | AgyProbeFailed String | AgyProbeExited AgyRun
+
+run_agy_probe : Unit ->{Host.Process, Host.Environment, Async} AgyProbe
+let run_agy_probe () =
+  let command = agy_command (Host.Environment.vars ())
+  match timeout_option 30000.0 (task { run_agy_command command }) with
+  | None -> AgyProbeTimedOut
+  | Some AgyRunMissing -> AgyProbeMissing
+  | Some (AgyRunFailed reason) -> AgyProbeFailed reason
+  | Some (AgyRunOk run) -> AgyProbeExited run
+
+fetch_antigravity_usage : Unit ->{Host.Process, Host.Environment, Host.Clock, Async} ProviderUsage
+let fetch_antigravity_usage () =
+  let base = empty_usage "agy-acp" "Antigravity" "unavailable" (now_seconds ())
+  match run_agy_probe () with
+  | AgyProbeMissing -> { ...base; status = "unconfigured"; message = "agy CLI не найден в PATH" }
+  | AgyProbeTimedOut -> { ...base; message = agy_timeout_message }
+  | AgyProbeFailed reason -> { ...base; message = reason }
+  | AgyProbeExited run ->
+    if run.code != 0 then
+      ({ ...base; message = agy_error_message run.stderr run.code })
+    else
+      match parse_antigravity_usage run.stdout with
+      | Err message -> { ...base; message = message }
+      | Ok windows -> { ...base; status = "ready"; windows = windows }
+
+/// A transient probe failure keeps the last good snapshot instead of blanking
+/// the chip; definitive states (agy missing, sign-in required, CLI too old)
+/// replace it.
+agy_should_replace_usage : ProviderUsage -> ProviderUsage -> Bool
+let agy_should_replace_usage fresh _cached =
+  if fresh.status == "ready" || fresh.status == "unconfigured" then
+    true
+  else if fresh.status == "unavailable" then
+    fresh.message == agy_sign_in_message || fresh.message == agy_update_message
+  else
+    false
+
+// ============================================================================
+// The cache
+// ============================================================================
+
+type alias CachedPayload = { at : Float; payload : ProvidersPayload }
+
+type alias CachedProvider = { at : Float; usage : ProviderUsage }
+
+type alias CacheState = {
+  payload : Option CachedPayload
+  antigravity : Option CachedProvider
+}
+
+/// The 60 s payload cache and the last-good Antigravity snapshot, as one cell
+/// a host layer owns (the Go package held both in its globals).
+type alias Cache = Ref CacheState
+
+payload_cache_ttl : Float
+let payload_cache_ttl = 60.0
+
+antigravity_cache_ttl : Float
+let antigravity_cache_ttl = 300.0
+
+make_cache : Unit ->{} Cache
+let make_cache () = Ref.make { payload = None; antigravity = None }
+
+/// The payload a request at `now` may reuse: the last one, while younger than
+/// the 60 s TTL.
+cached_payload : Float -> CacheState -> Option ProvidersPayload
+let cached_payload now state =
+  match state.payload with
+  | None -> None
+  | Some entry -> if now - entry.at < payload_cache_ttl then Some entry.payload else None
+
+/// The Antigravity snapshot served at `now` without re-probing: the last one,
+/// while the last attempt is younger than five minutes.
+fresh_antigravity : Float -> CacheState -> Option ProviderUsage
+let fresh_antigravity now state =
+  match state.antigravity with
+  | None -> None
+  | Some entry -> if now - entry.at < antigravity_cache_ttl then Some entry.usage else None
+
+store_payload : Float -> ProvidersPayload -> CacheState -> CacheState
+let store_payload at payload state = { ...state; payload = Some { at = at; payload = payload } }
+
+/// An Antigravity attempt at `at`: the snapshot replaces the stored one only
+/// when it may (see `agy_should_replace_usage`), and its time is the attempt's.
+store_antigravity : Float -> ProviderUsage -> CacheState -> CacheState
+let store_antigravity at fresh state =
+  let stored =
+    match state.antigravity with
+    | None -> fresh
+    | Some entry -> if agy_should_replace_usage fresh entry.usage then fresh else entry.usage
+  { ...state; antigravity = Some { at = at; usage = stored } }
+
+antigravity_refresh :
+  Cache -> ProviderUsage ->{Host.Process, Host.Environment, Host.Clock, Async} ProviderUsage
+let antigravity_refresh cache fresh =
+  let state = store_antigravity (now_seconds ()) fresh (Ref.get cache)
+  Ref.set cache state
+  match state.antigravity with
+  | Some entry -> entry.usage
+  | None -> fresh
+
+/// The Antigravity chip of one request: the stored snapshot while the last
+/// attempt is younger than five minutes and `refresh` is not asked for, a
+/// fresh probe otherwise.
+antigravity_for_request :
+  Bool -> Cache ->{Host.Process, Host.Environment, Host.Clock, Async} ProviderUsage
+let antigravity_for_request refresh cache =
+  let state = Ref.get cache
+  match fresh_antigravity (now_seconds ()) state with
+  | Some usage -> if refresh then antigravity_refresh cache (fetch_antigravity_usage ()) else usage
+  | None -> antigravity_refresh cache (fetch_antigravity_usage ())
+
+// ============================================================================
+// Entry point
+// ============================================================================
+
+/// The provider usage payload as JSON text: the three chips fetched in turn
+/// (concurrently in Go) and cached for 60 s, unless `refresh` is set.
+fetch_providers_usage :
+  Cache ->
+  Bool ->
+  String ->
+  String ->{Async, Host.Clock, Host.Process, Host.Environment, HttpClient.HttpClient}
+  String
+let fetch_providers_usage cache refresh opencode_key opencode_base =
+  let state = Ref.get cache
+  match (if refresh then None else cached_payload (now_seconds ()) state) with
+  | Some payload -> providers_usage_json payload
+  | None ->
+    let opencode = fetch_opencode_go_usage opencode_key opencode_base
+    let codex = fetch_codex_usage ()
+    let antigravity = antigravity_for_request refresh cache
+    let payload = { providers = [opencode, codex, antigravity] }
+    Ref.set cache (store_payload (now_seconds ()) payload (Ref.get cache))
+    providers_usage_json payload
+
+service UsageService =
+  fetch :
+    Bool ->
+    String ->
+    String ->{Async, Host.Clock, Host.Process, Host.Environment, HttpClient.HttpClient}
+    String
+
+live : Layer none none {UsageService}
+let live =
+  Layer.effect
+    UsageService
+    (task {
+      let cache = make_cache ()
+      ({ fetch = fetch_providers_usage cache })
+    })

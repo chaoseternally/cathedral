@@ -28,6 +28,7 @@ import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Policy as Policy
+import Cathedral.Core.ProvidersUsage as ProvidersUsage
 import Cathedral.Core.Roles as Roles
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Roles as StorageRoles
@@ -46,7 +47,7 @@ let daemon_layer daemon = Layer.succeed DaemonHost { daemon = fun () -> daemon }
 /// Everything the daemon provides once around the HTTP transport.
 type AppServices : ServiceRow
 type let AppServices =
-  {DaemonHost, Db.Db, Db.SecretBox, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost}
+  {DaemonHost, Db.Db, Db.SecretBox, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, ProvidersUsage.UsageService}
 
 /// Agent turns run hooks and approvals; a missing policy prompt is added.
 type ApprovalGate : ServiceRow -> ServiceRow
@@ -137,7 +138,7 @@ let layer store daemon =
     (Layer.merge
       (Layer.merge (daemon_layer daemon) (approval_layer daemon))
       (Layer.merge (Layer.merge hook_layer role_layer) (Db.live store)))
-    (host_layers daemon)
+    (Layer.merge (host_layers daemon) ProvidersUsage.live)
 
 live : Ffi.Store -> Ffi.Daemon -> Layer none none AppLive
 let live store daemon =

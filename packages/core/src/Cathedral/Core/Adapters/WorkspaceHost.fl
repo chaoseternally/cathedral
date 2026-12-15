@@ -39,7 +39,6 @@ service WorkspaceHost =
   acp_auth_check : String -> Bool ->{} Ffi.AcpAuthInfo
   acp_launch_override : String ->{} Ffi.AcpLaunchData
   acp_set_launch_override : Ffi.AcpLaunchOverride ->{; WorkspaceHostError} Unit
-  fetch_providers_usage : Bool -> String -> String ->{} String
   command_available : String ->{} Bool
   workspace_dir : Unit ->{} String
   workspace_name : Unit ->{} String
@@ -69,7 +68,6 @@ let live daemon =
     acp_auth_check = Ffi.acp_auth_check daemon
     acp_launch_override = Ffi.acp_launch_override daemon
     acp_set_launch_override = fun override -> Ffi.acp_set_launch_override daemon override |> raise
-    fetch_providers_usage = Ffi.fetch_providers_usage
     command_available = Ffi.command_available
     workspace_dir = fun () -> Ffi.workspace_dir daemon
     workspace_name = fun () -> Ffi.workspace_name daemon

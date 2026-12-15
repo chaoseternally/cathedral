@@ -39,6 +39,7 @@ import Cathedral.Core.Api.Workspace as WorkspaceApi
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Policy as Policy
+import Cathedral.Core.ProvidersUsage as ProvidersUsage
 import Cathedral.Core.Roles as Roles
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Db as Db
@@ -51,7 +52,7 @@ let rec decode_segments parts =
   | [head, ...tail] -> List.append [Http.percent_decode head] (decode_segments tail)
 
 handle_http_live :
-  Contract.HttpRequest ->{SessionHost.SessionHost, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
+  Contract.HttpRequest ->{SessionHost.SessionHost, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, ProvidersUsage.UsageService, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let handle_http_live request =
   // Decode per segment, after splitting: `%2F` inside an id stays data
@@ -86,7 +87,7 @@ let handle_http_live request =
 
 route_non_session :
   Contract.HttpRequest ->
-  List String ->{SessionHost.SessionHost, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
+  List String ->{SessionHost.SessionHost, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, ProvidersUsage.UsageService, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let route_non_session request segments =
   match segments with
@@ -256,7 +257,7 @@ let sessions_acp_action request session_id action =
 /// Every non-session route, matched on the segments after the leading slash.
 route_api :
   Contract.HttpRequest ->
-  List String ->{SessionHost.SessionHost, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
+  List String ->{SessionHost.SessionHost, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, ProvidersUsage.UsageService, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let route_api request segments =
   match segments with
@@ -302,7 +303,7 @@ let route_api request segments =
 
 provider_route :
   Contract.HttpRequest ->
-  List String ->{WorkspaceHost.WorkspaceHost, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
+  List String ->{WorkspaceHost.WorkspaceHost, ProvidersUsage.UsageService, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let provider_route request segments =
   match segments with
@@ -324,5 +325,8 @@ handle_http :
   Contract.HttpRequest ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let handle_http daemon request =
-  let layers = Layer.merge (AppLayer.daemon_layer daemon) (AppLayer.host_layers daemon)
+  let layers =
+    Layer.merge
+      (AppLayer.daemon_layer daemon)
+      (Layer.merge (AppLayer.host_layers daemon) ProvidersUsage.live)
   provide layers { handle_http_live request }

@@ -246,7 +246,7 @@ func TestACPShallowAuthCheckUsesUsageSnapshotForAgy(t *testing.T) {
 		agyUsageMu.Unlock()
 	})
 
-	setSnapshot := func(u quotaProviderUsage) {
+	setSnapshot := func(u agyUsageSnapshot) {
 		agyUsageMu.Lock()
 		agyUsageCache = &u
 		agyLastAttempt = time.Now()
@@ -254,12 +254,12 @@ func TestACPShallowAuthCheckUsesUsageSnapshotForAgy(t *testing.T) {
 	}
 
 	d := &cathedralDaemon{}
-	setSnapshot(quotaProviderUsage{Provider: "agy-acp", Status: "ready"})
+	setSnapshot(agyUsageSnapshot{Provider: "agy-acp", Status: "ready"})
 	if entry, ok := d.acpAuthFromCheapProbe("agy-acp"); !ok || entry.State != "ok" {
 		t.Fatalf("ready usage snapshot = (%+v, %v), want ok", entry, ok)
 	}
 
-	setSnapshot(quotaProviderUsage{Provider: "agy-acp", Status: "unavailable", Message: agySignInMessage})
+	setSnapshot(agyUsageSnapshot{Provider: "agy-acp", Status: "unavailable", Message: agySignInMessage})
 	entry, ok := d.acpAuthFromCheapProbe("agy-acp")
 	if !ok || entry.State != "auth_required" || entry.Hint == "" {
 		t.Fatalf("signed-out usage snapshot = (%+v, %v), want auth_required with hint", entry, ok)

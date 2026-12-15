@@ -1059,9 +1059,6 @@ type alias ModelCatalogJson = { models_json : String; errors_json : String; cach
 command_available : String ->{} Bool
 foreign effect command_available from "./ffi_misc.go" "ffiCommandAvailable"
 
-fetch_providers_usage : Bool -> String -> String ->{} String
-foreign effect fetch_providers_usage from "./ffi_usage.go" "ffiFetchProvidersUsage"
-
 model_catalog_json : Daemon -> Bool -> Bool ->{} ModelCatalogJson
 foreign effect model_catalog_json from "./ffi_misc.go" "ffiModelCatalogJSON"
 
