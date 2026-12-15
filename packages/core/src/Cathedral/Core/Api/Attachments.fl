@@ -3,11 +3,13 @@
 /// the URL is always re-checked against the stored row, so an attachment id from
 /// another session is a 404.
 module Cathedral.Core.Api.Attachments exposing (
+  BinaryUpload,
   HandleItemData,
   handle_collection,
   handle_item,
   handle_item_live,
   handle_collection_live,
+  upload_binary,
 )
 
 import FileSystem
@@ -258,6 +260,155 @@ let upload request session_id =
       else
         upload_with_home home session_id fields
 
+type alias BinaryUpload = {
+  attachment_kind : Contract.AttachmentKind
+  name : String
+  mime : String
+  data : List Int
+  thumbnail_mime : String
+  thumbnail_data : List Int
+  width : Int
+  height : Int
+}
+
+type alias BinaryTarget = {
+  home : String
+  attachment_id : String
+  path : String
+  session_id : String
+}
+
+upload_binary_text :
+  BinaryTarget ->
+  BinaryUpload ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async, Crypto.Crypto}
+  Option Contract.HttpResponse
+let upload_binary_text target input =
+  let name = String.trim input.name
+  match AttachmentStore.write_text_bytes target.path input.data with
+  | Err message -> Http.ffi_error message
+  | Ok written ->
+    persist
+      ({
+        session_id = target.session_id
+        fields = {
+          attachment_kind = Contract.Text
+          name = if name == "" then "pasted.txt" else name
+          mime = Attachments.text_mime
+          content = ""
+          data_url = ""
+          thumbnail = ""
+          width = 0
+          height = 0
+        }
+        attachment_id = target.attachment_id
+        storage_path = target.path
+        stored = {
+          size = written.size
+          line_count = written.line_count
+          width = 0
+          height = 0
+          thumbnail_path = ""
+        }
+      })
+
+upload_binary_image :
+  BinaryTarget ->
+  BinaryUpload ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async, Crypto.Crypto}
+  Option Contract.HttpResponse
+let upload_binary_image target input =
+  let mime = String.to_lower (String.trim input.mime)
+  let name = String.trim input.name
+  let thumb_base =
+    if List.is_empty input.thumbnail_data then
+      ""
+    else
+      Attachments.thumbnail_base target.home target.session_id target.attachment_id
+  match
+    AttachmentStore.write_image_bytes {
+      path = target.path
+      declared = mime
+      thumb_base = thumb_base
+      thumbnail_mime = input.thumbnail_mime
+      thumbnail_data = input.thumbnail_data
+      data = input.data
+    }
+  with
+  | Err message -> Http.ffi_error message
+  | Ok written ->
+    persist
+      ({
+        session_id = target.session_id
+        fields = {
+          attachment_kind = Contract.Image
+          name = if name == "" then "image.\{Attachments.extension mime}" else name
+          mime = mime
+          content = ""
+          data_url = ""
+          thumbnail = ""
+          width = Int.max 0 input.width
+          height = Int.max 0 input.height
+        }
+        attachment_id = target.attachment_id
+        storage_path = target.path
+        stored = {
+          size = written.size
+          line_count = 0
+          width = Int.max 0 input.width
+          height = Int.max 0 input.height
+          thumbnail_path = written.thumbnail_path
+        }
+      })
+
+upload_binary_with_home :
+  String ->
+  String ->
+  BinaryUpload ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async, Crypto.Crypto}
+  Option Contract.HttpResponse
+let upload_binary_with_home home session_id input =
+  let attachment_id = Ids.new_id "att"
+  let mime = String.to_lower (String.trim input.mime)
+  let target : BinaryTarget = {
+    home = home
+    attachment_id = attachment_id
+    path = Attachments.storage_path home session_id attachment_id mime
+    session_id = session_id
+  }
+  if input.attachment_kind == Contract.Text then
+    upload_binary_text target input
+  else
+    upload_binary_image target input
+
+upload_binary :
+  String ->
+  BinaryUpload ->{Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async, Crypto.Crypto, Host.Environment}
+  Option Contract.HttpResponse
+let upload_binary session_id input =
+  match SessionStore.get_session session_id with
+  | Err _ -> Http.error_response 404 "session not found"
+  | Ok _ ->
+    let mime = String.to_lower (String.trim input.mime)
+    if input.attachment_kind == Contract.Text then
+      if mime != "" && mime != Attachments.text_mime then
+        Http.error_response 400 "unsupported text attachment format: use text/plain"
+      else if List.is_empty input.data then
+        Http.error_response 400 "text attachment content is required"
+      else
+        let home = Paths.app_home ()
+        if home == "" then
+          Http.error_response 500 "cannot resolve the Cathedral home"
+        else
+          upload_binary_with_home home session_id { ...input; mime = Attachments.text_mime }
+    else if Attachments.allowed_mime mime |> not then
+      Http.error_response 400 "unsupported image format: use GIF, JPEG, PNG or WebP"
+    else if List.is_empty input.data then
+      Http.error_response 400 "image data is required"
+    else
+      let home = Paths.app_home ()
+      if home == "" then
+        Http.error_response 500 "cannot resolve the Cathedral home"
+      else
+        upload_binary_with_home home session_id { ...input; mime = mime }
+
 handle_collection_live :
   Contract.HttpRequest ->
   String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Host.Clock, FileSystem.FileSystem, Async, Crypto.Crypto, Host.Environment}
@@ -265,6 +416,7 @@ handle_collection_live :
 let handle_collection_live request session_id =
   match request.method with
   | "POST" -> upload request session_id
+  | "PUT" -> upload request session_id
   | _ -> Http.method_not_allowed
 
 owned_row : String -> String ->{Db.Db} Result String AttachmentStore.AttachmentRow
