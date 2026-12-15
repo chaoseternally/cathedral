@@ -1,0 +1,527 @@
+/// Git worktree primitives through the std `Host.Process` service: the Flick
+/// port of the Go `ffi_worktree.go`. The rules that decide paths, branch
+/// names and HTTP shapes live in Flick (`Worktree.fl`,
+/// `Api/SessionWorktree.fl`); this module only runs git and reports the
+/// structured outcomes the API maps to status/merge/discard responses.
+///
+/// Every `git` run goes through `git_run` with `LC_ALL=C` and
+/// `GIT_OPTIONAL_LOCKS=0`, and its stdout and stderr merged exactly as Go's
+/// `CombinedOutput` did. Failure texts keep the old `runWorktreeGit`
+/// wording: the trimmed merged output, or `exit status N` when git printed
+/// nothing.
+module Cathedral.Core.WorktreeGit exposing (
+  WorktreeGitError(..),
+  branches,
+  create,
+  current_branch,
+  error_message,
+  merge,
+  parse_ahead,
+  parse_branches,
+  parse_conflict_entries,
+  parse_conflicts,
+  parse_dirty_paths,
+  remove,
+  status,
+)
+
+import Bytes
+import ChildProcess
+import Fail
+import Host
+import PlatformError
+import Stream
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Storage.Fs as Fs
+import Cathedral.Core.Worktree as Worktree
+
+type error WorktreeGitError = WorktreeGitError String
+
+error_message : WorktreeGitError -> String
+let error_message failure =
+  match failure with
+  | WorktreeGitError text -> text
+
+raise : Result String a ->{; WorktreeGitError} a
+let raise res =
+  match res with
+  | Ok value -> value
+  | Err reason -> Fail.fail (WorktreeGitError reason)
+
+// ============================================================================
+// Pure parsing
+// ============================================================================
+
+nul : String
+let nul = "\u{0}"
+
+status_x : String -> String
+let status_x entry = Option.with_default " " (String.char_at 0 entry)
+
+status_y : String -> String
+let status_y entry = Option.with_default " " (String.char_at 1 entry)
+
+is_rename_code : String -> Bool
+let is_rename_code code = code == "R" || code == "C"
+
+/// A porcelain v1 entry whose rename/copy source path follows as the next
+/// NUL-terminated part.
+is_rename_entry : String -> Bool
+let is_rename_entry entry = is_rename_code (status_x entry) || is_rename_code (status_y entry)
+
+entry_long_enough : String -> Bool
+let entry_long_enough entry = String.length entry >= 3
+
+/// The path of one `XY PATH` porcelain entry: everything after the two status
+/// columns and their separating space.
+entry_path : String -> String
+let entry_path entry = String.slice 3 (String.length entry) entry
+
+dirty_parts_loop : List String -> List String -> List String
+let rec dirty_parts_loop parts acc =
+  match parts with
+  | [] -> acc
+  | [entry, ...rest] ->
+    if entry_long_enough entry then
+      let remaining =
+        if is_rename_entry entry then Option.with_default [] (List.tail rest) else rest
+      dirty_parts_loop remaining (List.append acc [entry_path entry])
+    else
+      dirty_parts_loop rest acc
+
+/// The paths of `git status --porcelain=v1 -z --untracked-files=all`: the
+/// parts are NUL-separated, a rename or copy entry consumes the following
+/// part (its old path), and the paths come back deduped and sorted. Fragments
+/// shorter than a status prefix are skipped, which also drops the empty tail
+/// after the final NUL.
+parse_dirty_paths : String -> List String
+let parse_dirty_paths raw = dirty_parts_loop (String.split nul raw) [] |> List.dedupe |> List.sort
+
+is_digit : String -> Bool
+let is_digit = String.contains _ "0123456789"
+
+digit_value : String -> Int
+let digit_value char = Option.with_default 48 (String.char_code_at 0 char) - 48
+
+digits_value : List String -> Int
+let digits_value = List.fold_left (fun acc char -> acc * 10 + digit_value char) 0 _
+
+/// The `git rev-list --count` answer as an `Int`; anything else — including
+/// the empty text of a failed run — is 0, as Go's ignored `strconv.Atoi`
+/// error left it.
+parse_ahead : String -> Int
+let parse_ahead raw =
+  let chars = String.chars (String.trim raw)
+  if List.is_empty chars || not (List.all is_digit chars) then 0 else digits_value chars
+
+/// The unmerged paths of `git diff --name-only --diff-filter=U`: one per
+/// line, trimmed, blanks dropped, sorted.
+parse_conflicts : String -> List String
+let parse_conflicts raw =
+  String.split "\n" raw
+  |> List.map String.trim
+  |> List.filter String.is_non_empty
+  |> List.sort
+
+is_unmerged_entry : String -> Bool
+let is_unmerged_entry entry =
+  let x = status_x entry
+  let y = status_y entry
+  x == "U" || y == "U" || (x == "A" && y == "A") || (x == "D" && y == "D")
+
+/// The fallback conflict source: the unmerged (`U`, `AA`, `DD`) entries of
+/// `git status --porcelain=v1 -z` without the untracked flag, sorted.
+parse_conflict_entries : String -> List String
+let parse_conflict_entries raw =
+  String.split nul raw
+  |> List.filter entry_long_enough
+  |> List.filter is_unmerged_entry
+  |> List.map entry_path
+  |> List.sort
+
+/// The local branches of `git for-each-ref --format=%(refname:short)
+/// refs/heads`, one per line in ref order, blanks dropped.
+parse_branches : String -> List String
+let parse_branches raw =
+  String.split "\n" raw |> List.map String.trim |> List.filter String.is_non_empty
+
+// ============================================================================
+// Running git
+// ============================================================================
+
+/// One finished `git` run: its exit code and its merged stdout/stderr text.
+type alias GitRun = { exit_code : Int; text : String }
+
+/// One chunk of the merged stdout/stderr stream: `Err` is stderr bytes, `Ok`
+/// stdout bytes.
+type alias OutputChunk = Result (List Int) (List Int)
+
+/// Runs one host call, capturing its `PlatformError` as text.
+attempt : (Unit ->{r; PlatformError.PlatformError} a) ->{r} Result String a
+let attempt body =
+  try Ok (body ()) with
+  | PlatformError.PlatformError reason ->
+    Err (Fs.platform_error_text (PlatformError.PlatformError reason))
+
+git_command : String -> List String -> ChildProcess.Command
+let git_command dir args =
+  ChildProcess.make "git" args
+  |> ChildProcess.set_cwd dir
+  |> ChildProcess.set_env [("LC_ALL", "C"), ("GIT_OPTIONAL_LOCKS", "0")]
+
+chunk_bytes : OutputChunk -> List Int
+let chunk_bytes chunk =
+  match chunk with
+  | Ok bytes -> bytes
+  | Err bytes -> bytes
+
+text_of_bytes : List Int -> String
+let text_of_bytes bytes = Bytes.to_string bytes |> Option.with_default ""
+
+/// Waits for the child after its output was drained: the exit code with the
+/// merged text, or the platform error text.
+wait_output : ChildProcess.Process s -> List OutputChunk ->{Async} Result String GitRun
+let wait_output child chunks =
+  match attempt (fun () -> ChildProcess.wait child) with
+  | Err message -> Err message
+  | Ok exit_code ->
+    Ok { exit_code = exit_code; text = text_of_bytes (List.flat_map chunk_bytes chunks) }
+
+child_output : ChildProcess.Process s ->{Async} Result String GitRun
+let child_output child =
+  let merged = Stream.merge_result (ChildProcess.stderr child) (ChildProcess.stdout child)
+  match attempt (fun () -> Stream.run_collect merged) with
+  | Err message -> Err message
+  | Ok chunks -> wait_output child chunks
+
+/// `git <args>` in `dir` with `LC_ALL=C` and `GIT_OPTIONAL_LOCKS=0`, stdout
+/// and stderr merged: the exit code with the raw text, or the platform error
+/// text when git could not be started at all.
+git_run : String -> List String ->{Host.Process, Async} Result String GitRun
+let git_run dir args =
+  let command = git_command dir args
+  scope {
+    match attempt (fun () -> ChildProcess.spawn command) with
+    | Err message -> Err message
+    | Ok child -> child_output child
+  }
+
+/// Go's `runWorktreeGit`: the trimmed merged output, or on a non-zero exit
+/// that same text when git printed something and `exit status N` when it did
+/// not.
+git_text : String -> List String ->{Host.Process, Async} Result String String
+let git_text dir args =
+  match git_run dir args with
+  | Err message -> Err message
+  | Ok run ->
+    let text = String.trim run.text
+    if run.exit_code == 0 then
+      Ok text
+    else if text == "" then
+      Err "exit status \{run.exit_code}"
+    else
+      Err text
+
+/// The raw, untrimmed output of a read-only git query, or `""` when git
+/// failed. Porcelain `-z` output must not be trimmed: its leading status
+/// column is significant for the first entry.
+git_raw : String -> List String ->{Host.Process, Async} String
+let git_raw dir args =
+  match git_run dir args with
+  | Err _ -> ""
+  | Ok run -> if run.exit_code == 0 then run.text else ""
+
+// ============================================================================
+// Worktree queries
+// ============================================================================
+
+dirty_paths : String ->{Host.Process, Async} List String
+let dirty_paths dir =
+  git_raw dir ["status", "--porcelain=v1", "-z", "--untracked-files=all"] |> parse_dirty_paths
+
+porcelain_conflicts : String ->{Host.Process, Async} List String
+let porcelain_conflicts dir =
+  git_raw dir ["status", "--porcelain=v1", "-z"] |> parse_conflict_entries
+
+/// The unmerged paths of `dir`: `git diff --diff-filter=U` first, the
+/// porcelain entries when that printed nothing.
+conflict_paths : String ->{Host.Process, Async} List String
+let conflict_paths dir =
+  match git_text dir ["diff", "--name-only", "--diff-filter=U"] with
+  | Ok out -> if out == "" then porcelain_conflicts dir else parse_conflicts out
+  | Err _ -> porcelain_conflicts dir
+
+/// How many commits `branch` has that `base` does not; 0 when either name is
+/// empty or `git rev-list` fails.
+ahead_count : String -> String -> String ->{Host.Process, Async} Int
+let ahead_count dir base branch =
+  if base == "" || branch == "" then
+    0
+  else
+    match git_text dir ["rev-list", "--count", "\{base}..\{branch}"] with
+    | Err _ -> 0
+    | Ok out -> parse_ahead out
+
+is_repo : String ->{Host.Process, Async} Bool
+let is_repo root =
+  match git_text root ["rev-parse", "--git-dir"] with
+  | Ok _ -> true
+  | Err _ -> false
+
+/// An explicitly requested base, else the current branch of the source, else
+/// `HEAD`, as `Worktree.normalize_base_branch` resolves it.
+resolved_base : String -> String ->{Host.Process, Async} String
+let resolved_base source base =
+  let requested = String.trim base
+  if requested != "" then requested else Worktree.normalize_base_branch "" (current_branch source)
+
+// ============================================================================
+// The six worktree operations
+// ============================================================================
+
+branches : String ->{Host.Process, Async; WorktreeGitError} List String
+let branches root =
+  if is_repo root then
+    raise
+      (Result.map
+        parse_branches
+        (git_text root ["for-each-ref", "--format=%(refname:short)", "refs/heads"]))
+  else
+    raise (Err "not a git repository")
+
+/// The checked-out branch, `HEAD` when the head is detached (the merge base
+/// is then `HEAD` itself) and `""` when git cannot tell.
+current_branch : String ->{Host.Process, Async} String
+let current_branch root =
+  match git_text root ["rev-parse", "--abbrev-ref", "HEAD"] with
+  | Err _ -> ""
+  | Ok branch -> branch
+
+create : String -> String -> String -> String ->{Host.Process, Async; WorktreeGitError} Unit
+let create source dest branch base =
+  if not (is_repo source) then
+    raise (Err "project is not a git repository")
+  else
+    let ref = resolved_base source base
+    match git_text source ["worktree", "add", "-b", branch, dest, ref] with
+    | Err reason -> raise (Err reason)
+    | Ok _ -> ()
+
+empty_status : String -> String -> String -> String -> Ffi.WorktreeStatusData
+let empty_status source wt_path branch base = {
+  enabled = wt_path != ""
+  worktree_path = wt_path
+  worktree_branch = branch
+  base_branch = base
+  source_workspace = source
+  dirty_files = 0
+  dirty_file_paths = []
+  ahead_commits = 0
+  conflicts_hint = None
+}
+
+status : String -> String -> String -> String ->{Host.Process, Async} Ffi.WorktreeStatusData
+let status source wt_path branch base =
+  let info = empty_status source wt_path branch base
+  if wt_path == "" then
+    info
+  else
+    let paths = dirty_paths wt_path
+    let dir = if source == "" then wt_path else source
+    {
+      ...info
+      dirty_files = List.length paths
+      dirty_file_paths = paths
+      ahead_commits = ahead_count dir base branch
+    }
+
+auto_commit : String -> String ->{Host.Process, Async} Result String Unit
+let auto_commit wt_path message =
+  match git_text wt_path ["add", "-A"] with
+  | Err reason -> Err reason
+  | Ok _ ->
+    let requested = String.trim message
+    let msg = if requested == "" then Worktree.default_auto_commit_message else requested
+    match git_text wt_path ["commit", "-m", msg] with
+    | Err reason -> Err reason
+    | Ok _ -> Ok ()
+
+/// Best-effort undo of a failed merge: abort it and restore the base branch.
+undo_merge : String ->{Host.Process, Async} Unit
+let undo_merge source =
+  let _ = git_text source ["merge", "--abort"]
+  let _ = git_text source ["reset", "--hard", "HEAD"]
+  ()
+
+merge_strategy : String -> String
+let merge_strategy raw = if String.to_lower (String.trim raw) == "squash" then "squash" else "merge"
+
+merge_gap_hint : Option String
+let merge_gap_hint =
+  Some
+    "Merge was aborted and the base branch restored. Resolve the conflict in the worktree, commit, and merge again."
+
+/// The dirty-worktree gate: `Err` is the finished refusal, `Ok` the info to
+/// keep merging with — after an auto-commit, with the ahead count refreshed.
+prepare_worktree :
+  Ffi.WorktreeMergeRequest ->
+  String ->
+  Ffi.WorktreeMergeData ->{Host.Process, Async}
+  Result Ffi.WorktreeMergeData Ffi.WorktreeMergeData
+let prepare_worktree request base info =
+  if info.dirty_files == 0 then
+    Ok info
+  else if not request.auto_commit then
+    Err {
+      ...info
+      dirty = true
+      message = "worktree has uncommitted changes"
+      conflicts_hint =
+        Some "Commit the changes in the worktree, or enable auto-commit and merge again."
+    }
+  else
+    match auto_commit request.worktree_path request.message with
+    | Err reason ->
+      Err {
+        ...info
+        dirty = true
+        message = reason
+        conflicts_hint =
+          Some
+            "Auto-commit failed; commit the changes manually (check git user.name/user.email) and merge again."
+      }
+    | Ok _ ->
+      Ok {
+        ...info
+        auto_committed = true
+        dirty_files = 0
+        ahead_commits = ahead_count request.source_workspace base request.worktree_branch
+      }
+
+squash_merge :
+  Ffi.WorktreeMergeRequest ->
+  String ->
+  Ffi.WorktreeMergeData ->{Host.Process, Async}
+  Ffi.WorktreeMergeData
+let squash_merge request base info =
+  let source = request.source_workspace
+  let branch = request.worktree_branch
+  match git_text source ["merge", "--squash", branch] with
+  | Err _ ->
+    let files = conflict_paths source
+    undo_merge source
+    {
+      ...info
+      conflict_files = files
+      message = "squash merge conflict"
+      conflicts_hint = merge_gap_hint
+    }
+  | Ok _ ->
+    let requested = String.trim request.message
+    let message = if requested == "" then Worktree.default_squash_message branch else requested
+    match git_text source ["commit", "-m", message] with
+    | Err reason ->
+      undo_merge source
+      {
+        ...info
+        message = reason
+        conflicts_hint = Some "Squash commit failed; the base branch was restored."
+      }
+    | Ok _ -> { ...info; ok = true; message = "squash merged \{branch} into \{base}" }
+
+plain_merge :
+  Ffi.WorktreeMergeRequest ->
+  String ->
+  Ffi.WorktreeMergeData ->{Host.Process, Async}
+  Ffi.WorktreeMergeData
+let plain_merge request base info =
+  let source = request.source_workspace
+  let branch = request.worktree_branch
+  let requested = String.trim request.message
+  let args =
+    if requested == "" then ["merge", "--no-edit", branch] else ["merge", "-m", requested, branch]
+  match git_text source args with
+  | Ok _ -> { ...info; ok = true; message = "merged \{branch} into \{base}" }
+  | Err out ->
+    let files = conflict_paths source
+    undo_merge source
+    let text = if out != "" && List.is_empty files then out else "merge conflict"
+    { ...info; conflict_files = files; message = text; conflicts_hint = merge_gap_hint }
+
+merge_commits :
+  Ffi.WorktreeMergeRequest ->
+  String ->
+  Ffi.WorktreeMergeData ->{Host.Process, Async}
+  Ffi.WorktreeMergeData
+let merge_commits request base info =
+  if merge_strategy request.strategy == "squash" then
+    squash_merge request base info
+  else
+    plain_merge request base info
+
+merge_into_source :
+  Ffi.WorktreeMergeRequest ->
+  String ->
+  Ffi.WorktreeMergeData ->{Host.Process, Async}
+  Ffi.WorktreeMergeData
+let merge_into_source request base info =
+  let source = request.source_workspace
+  let source_dirty = dirty_paths source
+  let checked = { ...info; source_dirty_files = List.length source_dirty }
+  if not (List.is_empty source_dirty) then
+    ({
+      ...checked
+      message = "source workspace has uncommitted changes: \{String.join ", " source_dirty}"
+      conflicts_hint = Some "Commit or stash the changes in the main workspace before merging."
+    })
+  else
+    match git_text source ["checkout", base] with
+    | Err reason -> {
+      ...checked
+      message = reason
+      conflicts_hint = Some "Could not switch the main workspace to the base branch."
+    }
+    | Ok _ ->
+      if checked.ahead_commits == 0 then
+        ({ ...checked; ok = true; message = "already up to date" })
+      else
+        merge_commits request base checked
+
+/// Merges the worktree branch into the base branch of the source workspace,
+/// optionally auto-committing the worktree first; every failure comes back as
+/// a message and a hint instead of an error, as in Go.
+merge : Ffi.WorktreeMergeRequest ->{Host.Process, Async} Ffi.WorktreeMergeData
+let merge request =
+  let base = resolved_base request.source_workspace request.base_branch
+  let st = status request.source_workspace request.worktree_path request.worktree_branch base
+  let info = {
+    ok = false
+    message = ""
+    dirty = false
+    dirty_files = st.dirty_files
+    ahead_commits = st.ahead_commits
+    source_dirty_files = 0
+    conflict_files = []
+    conflicts_hint = None
+    auto_committed = false
+  }
+  match prepare_worktree request base info with
+  | Err refused -> refused
+  | Ok ready -> merge_into_source request base ready
+
+/// Drops the worktree (with `--force`) and then deletes its branch. The
+/// worktree removal error is reported after the branch deletion, which is
+/// best-effort, as in Go.
+remove : String -> String -> String ->{Host.Process, Async; WorktreeGitError} Unit
+let remove source wt_path branch =
+  let failure =
+    if wt_path != "" && source != "" then
+      match git_text source ["worktree", "remove", "--force", wt_path] with
+      | Err reason -> Some reason
+      | Ok _ -> None
+    else
+      None
+  let _ = if branch != "" && source != "" then git_text source ["branch", "-D", branch] else Ok ""
+  match failure with
+  | Some reason -> raise (Err reason)
+  | None -> ()

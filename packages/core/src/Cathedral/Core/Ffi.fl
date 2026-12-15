@@ -280,18 +280,6 @@ type alias WorktreeMergeData = {
   auto_committed : Bool
 } deriving Schema
 
-worktree_branches : String ->{} Result String (List String)
-foreign effect worktree_branches from "./ffi_worktree.go" "ffiWorktreeBranches"
-
-worktree_current_branch : String ->{} String
-foreign effect worktree_current_branch from "./ffi_worktree.go" "ffiWorktreeCurrentBranch"
-
-worktree_create : String -> String -> String -> String ->{} Result String Unit
-foreign effect worktree_create from "./ffi_worktree.go" "ffiWorktreeCreate"
-
-worktree_status : String -> String -> String -> String ->{} WorktreeStatusData
-foreign effect worktree_status from "./ffi_worktree.go" "ffiWorktreeStatus"
-
 type alias WorktreeMergeRequest = {
   source_workspace : String
   worktree_path : String
@@ -301,12 +289,6 @@ type alias WorktreeMergeRequest = {
   message : String
   auto_commit : Bool
 }
-
-worktree_merge : WorktreeMergeRequest ->{} WorktreeMergeData
-foreign effect worktree_merge from "./ffi_worktree.go" "ffiWorktreeMerge"
-
-worktree_remove : String -> String -> String ->{} Result String Unit
-foreign effect worktree_remove from "./ffi_worktree.go" "ffiWorktreeRemove"
 
 /// One tool call inside an ACP child session, as persisted on the parent call.
 type alias AcpChildToolData = {

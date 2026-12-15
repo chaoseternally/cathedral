@@ -154,7 +154,7 @@ insert_worktree :
   String ->
   String ->
   String ->
-  Ffi.SessionData ->{Db.Db, WorkspaceHost.WorkspaceHost}
+  Ffi.SessionData ->{Host.Process, Async, Db.Db, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let insert_worktree source dest branch session =
   let isolated = {
@@ -175,7 +175,7 @@ let insert_worktree source dest branch session =
 create_worktree_from :
   String ->
   String ->
-  Ffi.SessionData ->{Db.Db, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Ffi.SessionData ->{Host.Process, Db.Db, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let create_worktree_from source base session =
   let home = Paths.app_home ()
@@ -193,7 +193,7 @@ let create_worktree_from source base session =
 
 create_worktree_session :
   CreateRequest ->
-  Ffi.SessionData ->{SessionHost.SessionHost, Db.Db, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Ffi.SessionData ->{Host.Process, SessionHost.SessionHost, Db.Db, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let create_worktree_session body session =
   let workspace = String.trim (Option.with_default "" body.workspace)
@@ -208,7 +208,7 @@ create_with_base :
   String ->
   List String ->
   CreateRequest ->
-  Ffi.SessionData ->{Db.Db, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Ffi.SessionData ->{Host.Process, Db.Db, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let create_with_base source branches body session =
   let requested = String.trim (Option.with_default "" body.base_branch)
@@ -218,7 +218,7 @@ let create_with_base source branches body session =
   | Ok base -> create_worktree_from source base session
 
 create_from_body :
-  CreateRequest ->{SessionHost.SessionHost, AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  CreateRequest ->{Host.Process, SessionHost.SessionHost, AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let create_from_body body =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -257,7 +257,7 @@ let create_from_body body =
   response
 
 create_session :
-  Contract.HttpRequest ->{SessionHost.SessionHost, AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{Host.Process, SessionHost.SessionHost, AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let create_session request =
   match Http.decode_codec create_request_json request.body with
@@ -299,7 +299,7 @@ let sessions_for request =
   )
 
 handle_collection_live :
-  Contract.HttpRequest ->{SessionHost.SessionHost, AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{Host.Process, SessionHost.SessionHost, AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_collection_live request =
   match request.method with
@@ -433,7 +433,7 @@ let patch_session request session_id =
     | Ok session -> apply_patches session_id patch session
 
 remove_session :
-  String ->{SessionHost.SessionHost, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
+  String ->{Host.Process, SessionHost.SessionHost, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
   Option Contract.HttpResponse
 let remove_session session_id =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -476,7 +476,7 @@ let remove_session session_id =
 
 handle_by_id_live :
   Contract.HttpRequest ->
-  String ->{SessionHost.SessionHost, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
+  String ->{Host.Process, SessionHost.SessionHost, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
   Option Contract.HttpResponse
 let handle_by_id_live request session_id =
   match request.method with

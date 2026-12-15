@@ -31,7 +31,7 @@ http_handler :
   Contract.HttpRequest ->
   String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
   Option Contract.HttpResponse
-let http_handler daemon _project_id request path =
+let http_handler daemon _project_id request path = provide Host.process {
   let segments = List.filter (!= "") (String.split "/" path)
   match segments with
   | ["sessions", session_id, "worktree"] ->
@@ -43,3 +43,4 @@ let http_handler daemon _project_id request path =
   | ["sessions", session_id, "worktree", "discard"] ->
     SessionWorktreeApi.handle_discard daemon request session_id
   | _ -> None
+}

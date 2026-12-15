@@ -3,7 +3,9 @@
 module Cathedral.Core.Adapters.WorkspaceHost exposing (..)
 
 import Fail
+import Host
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.WorktreeGit as WorktreeGit
 
 type error WorkspaceHostError = WorkspaceHostError String
 
@@ -19,12 +21,14 @@ let raise res =
   | Err reason -> Fail.fail (WorkspaceHostError reason)
 
 service WorkspaceHost =
-  worktree_branches : String ->{; WorkspaceHostError} List String
-  worktree_current_branch : String ->{} String
-  worktree_create : String -> String -> String -> String ->{; WorkspaceHostError} Unit
-  worktree_status : String -> String -> String -> String ->{} Ffi.WorktreeStatusData
-  worktree_merge : Ffi.WorktreeMergeRequest ->{} Ffi.WorktreeMergeData
-  worktree_remove : String -> String -> String ->{; WorkspaceHostError} Unit
+  worktree_branches : String ->{Host.Process, Async; WorkspaceHostError} List String
+  worktree_current_branch : String ->{Host.Process, Async} String
+  worktree_create :
+    String -> String -> String -> String ->{Host.Process, Async; WorkspaceHostError} Unit
+  worktree_status :
+    String -> String -> String -> String ->{Host.Process, Async} Ffi.WorktreeStatusData
+  worktree_merge : Ffi.WorktreeMergeRequest ->{Host.Process, Async} Ffi.WorktreeMergeData
+  worktree_remove : String -> String -> String ->{Host.Process, Async; WorkspaceHostError} Unit
   checkpoint_git_available : String ->{} Bool
   checkpoint_snapshot : String -> String -> String ->{; WorkspaceHostError} String
   checkpoint_preview : String -> String ->{; WorkspaceHostError} String
@@ -46,13 +50,18 @@ service WorkspaceHost =
 live : Ffi.Daemon -> Layer none none {WorkspaceHost}
 let live daemon =
   Layer.succeed WorkspaceHost {
-    worktree_branches = raise << Ffi.worktree_branches
-    worktree_current_branch = Ffi.worktree_current_branch
+    worktree_branches = fun root ->
+      try WorktreeGit.branches root with
+      | WorktreeGit.WorktreeGitError msg -> Fail.fail (WorkspaceHostError msg)
+    worktree_current_branch = WorktreeGit.current_branch
     worktree_create = fun root branch base path ->
-      Ffi.worktree_create root branch base path |> raise
-    worktree_status = Ffi.worktree_status
-    worktree_merge = Ffi.worktree_merge
-    worktree_remove = fun root path branch -> Ffi.worktree_remove root path branch |> raise
+      try WorktreeGit.create root branch base path with
+      | WorktreeGit.WorktreeGitError msg -> Fail.fail (WorkspaceHostError msg)
+    worktree_status = WorktreeGit.status
+    worktree_merge = WorktreeGit.merge
+    worktree_remove = fun root path branch ->
+      try WorktreeGit.remove root path branch with
+      | WorktreeGit.WorktreeGitError msg -> Fail.fail (WorkspaceHostError msg)
     checkpoint_git_available = Ffi.checkpoint_git_available
     checkpoint_snapshot = fun root session_id msg_id ->
       Ffi.checkpoint_snapshot root session_id msg_id |> raise

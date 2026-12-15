@@ -1398,14 +1398,14 @@ func gitServiceCall(root, method string, params json.RawMessage) (any, error) {
 	case "status":
 		return gitServiceStatus(root), nil
 	case "branches":
-		branches, err := worktreeBranches(root)
+		branches, err := gitServiceBranches(root)
 		if err != nil {
 			return nil, err
 		}
 		if branches == nil {
 			branches = []string{}
 		}
-		return map[string]any{"branches": branches, "current": worktreeCurrentBranch(root)}, nil
+		return map[string]any{"branches": branches, "current": gitServiceCurrentBranch(root)}, nil
 	case "diff":
 		return gitServiceDiff(root, strings.TrimSpace(in.Scope), strings.TrimSpace(in.Path))
 	default:
@@ -1469,13 +1469,14 @@ func (d *cathedralDaemon) subagentsServiceCall(method string, params json.RawMes
 }
 
 func gitServiceStatus(root string) map[string]any {
-	if !worktreeIsRepo(root) {
+	if _, err := runGitRaw(root, "rev-parse", "--git-dir"); err != nil {
 		return map[string]any{
 			"root": root, "is_git": false, "head": "",
 			"staged": []gitServiceChange{}, "unstaged": []gitServiceChange{},
 		}
 	}
-	head, _ := runWorktreeGit(root, "rev-parse", "--verify", "--short", "HEAD")
+	headRaw, _ := runGitRaw(root, "rev-parse", "--verify", "--short", "HEAD")
+	head := strings.TrimSpace(headRaw)
 	staged := []gitServiceChange{}
 	unstaged := []gitServiceChange{}
 	// Raw (untrimmed) output: a trimmed XY pair would lose its leading
@@ -1519,7 +1520,7 @@ func gitServiceDiff(root, scope, rel string) (any, error) {
 	if scope != "staged" && scope != "unstaged" && scope != "all" {
 		return nil, fmt.Errorf("scope must be staged, unstaged or all")
 	}
-	if !worktreeIsRepo(root) {
+	if !gitServiceIsRepo(root) {
 		return map[string]any{
 			"root": root, "is_git": false, "diff_scope": scope, "truncated": false,
 			"files": []gitServiceFile{}, "diff": "",
@@ -1554,6 +1555,40 @@ func gitServiceDiff(root, scope, rel string) (any, error) {
 		"root": root, "is_git": true, "diff_scope": scope, "truncated": false,
 		"files": files, "diff": strings.Join(raws, "\n"),
 	}, nil
+}
+
+func gitServiceIsRepo(root string) bool {
+	_, err := runGitRaw(root, "rev-parse", "--git-dir")
+	return err == nil
+}
+
+func gitServiceBranches(root string) ([]string, error) {
+	if !gitServiceIsRepo(root) {
+		return nil, fmt.Errorf("not a git repository")
+	}
+	out, err := runGitRaw(root, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+	if err != nil {
+		return nil, err
+	}
+	branches := []string{}
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			branches = append(branches, line)
+		}
+	}
+	return branches, nil
+}
+
+func gitServiceCurrentBranch(root string) string {
+	out, err := runGitRaw(root, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return ""
+	}
+	branch := strings.TrimSpace(out)
+	if branch == "HEAD" {
+		return "HEAD"
+	}
+	return branch
 }
 
 // runGitRaw runs git without trimming the unified diff (runWorktreeGit
