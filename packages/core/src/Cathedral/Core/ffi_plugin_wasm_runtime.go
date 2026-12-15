@@ -799,7 +799,10 @@ func ffiPluginWasmCall(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flick
 	pluginVal := rec.Get("plugin_id")
 	methodVal := rec.Get("method")
 	paramsVal := rec.Get("params")
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	pool := d.wasmPool()
 	if pool == nil {
 		return flickrt.Err("wasm plugin pool is not available")

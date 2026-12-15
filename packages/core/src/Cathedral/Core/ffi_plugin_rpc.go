@@ -1060,8 +1060,12 @@ func pluginRPCResult(d *cathedralDaemon, projectID, pluginID, method, params str
 
 func ffiPluginRPCCall(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
 	rec := flickrt.AsRecord(dataVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	return pluginRPCResult(
-		takeDaemon(daemonVal),
+		d,
 		flickrt.FieldString(rec.Get("project_id")), flickrt.FieldString(rec.Get("plugin_id")),
 		flickrt.FieldString(rec.Get("method")), flickrt.FieldString(rec.Get("params")), false,
 	)
@@ -1069,8 +1073,12 @@ func ffiPluginRPCCall(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickr
 
 func ffiPluginRPCCallCached(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flickrt.Value {
 	rec := flickrt.AsRecord(dataVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	return pluginRPCResult(
-		takeDaemon(daemonVal),
+		d,
 		flickrt.FieldString(rec.Get("project_id")), flickrt.FieldString(rec.Get("plugin_id")),
 		flickrt.FieldString(rec.Get("method")), flickrt.FieldString(rec.Get("params")), true,
 	)

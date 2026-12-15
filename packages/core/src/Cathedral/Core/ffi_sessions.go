@@ -311,7 +311,10 @@ func approvalValue(ap *pendingApproval) flickrt.Value {
 
 
 func ffiCancelSubagents(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	d.cancelSubagentsForSession(flickrt.AsString(idVal))
 	return flickrt.Ok(flickrt.Unit)
 }
@@ -368,7 +371,10 @@ func ffiListApprovals(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
 // row is removed under the lock, so a double click or a second client gets
 // "approval not found" instead of resolving the same request twice.
 func ffiResolveApproval(_ *flickrt.Fiber, daemonVal, idVal, allowVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	id := flickrt.AsString(idVal)
 	allow := flickrt.AsBool(allowVal)
 	d.approvalMu.Lock()
@@ -393,7 +399,10 @@ func ffiRequestApproval(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value) flic
 	toolVal := rec.Get("tool")
 	effectVal := rec.Get("effect")
 	detailVal := rec.Get("detail")
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	sessionID := flickrt.AsString(sessionVal)
 	ap := &pendingApproval{
 		ID:        newID("apr"),

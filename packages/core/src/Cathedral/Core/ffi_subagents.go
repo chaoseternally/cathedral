@@ -36,7 +36,10 @@ func subagentTaskValue(task subagentTaskRecord) flickrt.Value {
 }
 
 func ffiListSubagentTasks(_ *flickrt.Fiber, daemonVal, sessionVal, limitVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	sessionID := strings.TrimSpace(flickrt.AsString(sessionVal))
 	limit := int(flickrt.AsInt(limitVal))
 	var (
@@ -59,7 +62,10 @@ func ffiListSubagentTasks(_ *flickrt.Fiber, daemonVal, sessionVal, limitVal flic
 }
 
 func ffiGetSubagentTask(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	task, err := d.store.getSubagentTask(flickrt.AsString(idVal))
 	if err != nil {
 		return flickrt.Err(err.Error())
@@ -225,7 +231,10 @@ func (d *cathedralDaemon) requestSubagentCancel(taskID string) (string, error) {
 
 // ffiLaunchSubagent persists a Flick-prepared task and starts its run.
 func ffiLaunchSubagent(_ *flickrt.Fiber, daemonVal, taskVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	task, err := d.launchSubagent(subagentTaskFromValue(taskVal))
 	if err != nil {
 		return flickrt.Err(err.Error())
@@ -234,7 +243,10 @@ func ffiLaunchSubagent(_ *flickrt.Fiber, daemonVal, taskVal flickrt.Value) flick
 }
 
 func ffiCancelSubagent(_ *flickrt.Fiber, daemonVal, sessionVal, idVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	taskID := strings.TrimSpace(flickrt.AsString(idVal))
 	if taskID == "" {
 		return flickrt.Err("task_id is required")

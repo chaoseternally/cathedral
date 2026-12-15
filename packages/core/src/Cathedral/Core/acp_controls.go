@@ -377,7 +377,10 @@ func ffiACPSessionControls(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value
 }
 
 func ffiACPSetMode(_ *flickrt.Fiber, daemonVal, sessionVal, bodyVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	sessionID := flickrt.AsString(sessionVal)
 	var body struct {
 		ModeID string `json:"mode_id"`
@@ -395,7 +398,10 @@ func ffiACPSetMode(_ *flickrt.Fiber, daemonVal, sessionVal, bodyVal flickrt.Valu
 }
 
 func ffiACPSetConfig(_ *flickrt.Fiber, daemonVal, sessionVal, bodyVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	sessionID := flickrt.AsString(sessionVal)
 	var body struct {
 		ConfigID string `json:"config_id"`
@@ -414,7 +420,10 @@ func ffiACPSetConfig(_ *flickrt.Fiber, daemonVal, sessionVal, bodyVal flickrt.Va
 }
 
 func ffiACPResolveElicitation(_ *flickrt.Fiber, daemonVal, idVal, bodyVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	id := flickrt.AsString(idVal)
 	var reply acpElicitationReply
 	if err := json.Unmarshal([]byte(flickrt.AsString(bodyVal)), &reply); err != nil {

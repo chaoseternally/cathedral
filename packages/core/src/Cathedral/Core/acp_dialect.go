@@ -584,7 +584,10 @@ func ffiSetAcpLaunchOverride(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value)
 	commandVal := rec.Get("command")
 	argsVal := rec.Get("args_text")
 	envVal := rec.Get("env_text")
-	d := takeDaemon(daemonVal)
+	d, ok := lookupDaemon(daemonVal)
+	if !ok {
+		return flickrt.Err("cathedral: unknown daemon handle")
+	}
 	provider := strings.ToLower(strings.TrimSpace(flickrt.AsString(providerVal)))
 	switch provider {
 	case "agy-acp", "codex-acp", "opencode-acp", "agy", "codex", "opencode":

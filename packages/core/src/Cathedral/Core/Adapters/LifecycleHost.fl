@@ -9,7 +9,7 @@ module Cathedral.Core.Adapters.LifecycleHost exposing (..)
 import Cathedral.Core.Ffi as Ffi
 
 service LifecycleHost =
-  open_store : String ->{} Ffi.Store
+  open_store : String ->{} Result String Ffi.Store
   close_store : Ffi.Store ->{} Unit
   create_daemon : Ffi.Store -> String -> String -> Bool ->{} Ffi.Daemon
   cancel_all_turns : Ffi.Daemon ->{} Unit

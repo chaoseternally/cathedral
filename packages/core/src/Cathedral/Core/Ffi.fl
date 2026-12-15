@@ -22,7 +22,7 @@ opaque type alias Store = String
 /// The in-memory daemon: store, hub, sessions, terminals and transports.
 opaque type alias Daemon = String
 
-open_store : String ->{} Store
+open_store : String ->{} Result String Store
 foreign effect open_store from "./ffi_sqlite.go" "ffiOpenStore"
 
 /// One bound SQL parameter; the kind is `"null"`, `"int"`, `"text"` or
@@ -892,7 +892,7 @@ foreign effect unschedule_cron from "./ffi_misc.go" "ffiUnscheduleCron"
 /// descriptors such as `@daily` and does not accept a seconds field, while
 /// `Cron.parse` takes six fields and rejects descriptors. The scheduler moves
 /// to Flick in Phase 5, so this stays a primitive until then.
-cron_valid : String -> Result String Unit
+cron_valid : String ->{} Result String Unit
 foreign effect cron_valid from "./ffi_plugin_crons.go" "ffiCronValid"
 
 /// The next fire time of a standard cron schedule (robfig/cron), RFC 3339
