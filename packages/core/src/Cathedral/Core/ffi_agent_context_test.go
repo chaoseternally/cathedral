@@ -74,3 +74,39 @@ func TestUseSkillLoadsRequestedSkillOnly(t *testing.T) {
 		t.Fatalf("use_skill traversal must error, handled=%v err=%v", handled, err)
 	}
 }
+
+func TestSkillFrontmatterMultilineAndDisableModelInvocation(t *testing.T) {
+	ws := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	writeRaw := func(dir, content string) {
+		skillDir := filepath.Join(ws, ".cathedral", "skills", dir)
+		if err := os.MkdirAll(skillDir, 0o755); err != nil {
+			t.Fatalf("mkdir skill: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(content), 0o644); err != nil {
+			t.Fatalf("write skill: %v", err)
+		}
+	}
+
+	writeRaw("rust-x", "---\nname: rust-x\ndescription: >\n  Comprehensive Rust guidelines.\n  Covers ownership and async.\nlicense: MIT\n---\n# Rust\ndescription: body ignored\n")
+	writeRaw("manual-x", "---\nname: manual-x\ndescription: >\n  Manual only skill.\ndisable-model-invocation: true\n---\nSECRET-MANUAL-BODY\n")
+
+	skills := discoverSkills(ws)
+	catalog := skillCatalogSection(skills)
+	if !strings.Contains(catalog, "- rust-x: Comprehensive Rust guidelines. Covers ownership and async.") {
+		t.Fatalf("folded multiline description missing from catalog: %q", catalog)
+	}
+	if strings.Contains(catalog, "manual-x") {
+		t.Fatalf("disable-model-invocation skill leaked into catalog: %q", catalog)
+	}
+
+	d := &cathedralDaemon{workspaceDir: ws}
+	if out, err, handled := d.runBuiltinToolGo(context.Background(), ws, "use_skill", map[string]string{"name": "rust-x"}); !handled || err != nil || !strings.Contains(out, "# Rust") {
+		t.Fatalf("use_skill rust-x failed: out=%q err=%v handled=%v", out, err, handled)
+	}
+	if _, err, handled := d.runBuiltinToolGo(context.Background(), ws, "use_skill", map[string]string{"name": "manual-x"}); !handled || err == nil || !strings.Contains(err.Error(), "forbidden:") {
+		t.Fatalf("use_skill manual-x must be forbidden, handled=%v err=%v", handled, err)
+	}
+}

@@ -91,4 +91,40 @@ suite "Cathedral.Core.Skills" {
     | Ok _ -> expect "resolved" |> to.equal "bad_request: invalid skill name '../etc/passwd'"
     | Err message -> expect message |> to.equal "bad_request: invalid skill name '../etc/passwd'"
   }
+
+  test "folded multiline description and disable-model-invocation are parsed" {
+    let content =
+      "---\nname: go\ndescription: >\n  Expert Go skill.\n  Covers Go 1.25.\ndisable-model-invocation: true\n---\n# Body\ndescription: body line must be ignored\nname: ignored\n"
+    let meta = Skills.parse_frontmatter "fallback" content
+    expect (meta.name) |> to.equal "go"
+    expect (meta.description) |> to.equal "Expert Go skill. Covers Go 1.25."
+    expect (meta.disable_model_invocation) |> to.equal true
+  }
+
+  test "literal multiline description preserves line breaks and stops at next key" {
+    let content = "---\nname: rust\ndescription: |\n  Line one.\n  Line two.\nlicense: MIT\n---\n"
+    let meta = Skills.parse_frontmatter "fallback" content
+    expect (meta.name) |> to.equal "rust"
+    expect (meta.description) |> to.equal "Line one.\nLine two."
+    expect (meta.disable_model_invocation) |> to.equal false
+  }
+
+  test "resolve_names_for_model refuses disable-model-invocation skills" {
+    let entries = [
+      {
+        summary = skill "public" Contract.Global "/h/.cathedral/skills/public/SKILL.md"
+        disable_model_invocation = false
+      },
+      {
+        summary = skill "manual" Contract.Agents "/h/.agents/skills/manual/SKILL.md"
+        disable_model_invocation = true
+      },
+    ]
+    match Skills.resolve_names_for_model entries ["public"] with
+    | Err message -> expect message |> to.equal "unreachable"
+    | Ok found -> expect (List.map .name found) |> to.equal ["public"]
+    match Skills.resolve_names_for_model entries ["manual"] with
+    | Ok _ -> expect "resolved" |> to.equal "forbidden"
+    | Err message -> expect (String.starts_with "forbidden:" message) |> to.equal true
+  }
 }

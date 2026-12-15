@@ -4,10 +4,14 @@
 /// directly.
 module Cathedral.Core.Skills exposing (
   SkillData,
+  SkillEntry,
   discover,
+  discover_for_model,
   parse_frontmatter,
   resolve,
+  resolve_for_model,
   resolve_names,
+  resolve_names_for_model,
   roots_for,
   snapshot_of,
   strip_quotes,
@@ -27,7 +31,25 @@ import Cathedral.Core.Storage.Projects as ProjectStore
 
 type alias SkillData = Ffi.SkillData
 
-type alias Frontmatter = { name : String; description : String }
+/// Internal discovered skill carrying `disable_model_invocation` alongside
+/// the contract `SkillSummary` exposed to the UI.
+type alias SkillEntry = { summary : SkillData; disable_model_invocation : Bool }
+
+type alias Frontmatter = {
+  name : String
+  description : String
+  disable_model_invocation : Bool
+}
+
+type BlockMode = BlockNone | BlockFolded | BlockLiteral
+
+type alias ParseState = {
+  name : String
+  description : String
+  disable_model_invocation : Bool
+  block_mode : BlockMode
+  block_lines : List String
+}
 
 strip_quotes : String -> String
 let strip_quotes raw =
@@ -42,26 +64,151 @@ let strip_quotes raw =
   else
     text
 
+strip_cr : String -> String
+let strip_cr line =
+  if String.ends_with "\r" line then String.slice 0 (String.length line - 1) line else line
+
+is_indented : String -> Bool
+let is_indented line = String.starts_with " " line || String.starts_with "\t" line
+
+parse_bool : String -> Bool
+let parse_bool raw =
+  let value = String.to_lower (strip_quotes raw)
+  value == "true" || value == "yes" || value == "1"
+
+after_prefix : String -> String -> String
+let after_prefix prefix line = String.slice (String.length prefix) (String.length line) line
+
+take_until_fence : List String -> List String -> List String
+let rec take_until_fence lines acc =
+  match List.head lines with
+  | None -> acc
+  | Some line ->
+    let trimmed = String.trim line
+    if trimmed == "---" || trimmed == "..." then
+      acc
+    else
+      take_until_fence (List.drop 1 lines) (List.append acc [line])
+
+frontmatter_lines : String -> List String
+let frontmatter_lines content =
+  let lines = List.map strip_cr (String.split "\n" content)
+  match List.head lines with
+  | Some first ->
+    if String.trim first == "---" then take_until_fence (List.drop 1 lines) [] else lines
+  | None -> []
+
+render_block : BlockMode -> List String -> String
+let render_block mode lines =
+  match mode with
+  | BlockNone -> ""
+  | BlockFolded ->
+    lines
+    |> List.map String.trim
+    |> List.filter (!= "")
+    |> String.join " "
+  | BlockLiteral ->
+    lines
+    |> List.map String.trim
+    |> String.join "\n"
+    |> String.trim
+
+flush_block : ParseState -> ParseState
+let flush_block state =
+  match state.block_mode with
+  | BlockNone -> state
+  | mode ->
+    ({
+      name = state.name
+      description = render_block mode state.block_lines
+      disable_model_invocation = state.disable_model_invocation
+      block_mode = BlockNone
+      block_lines = []
+    })
+
+parse_description_line : ParseState -> String -> ParseState
+let parse_description_line state raw =
+  if raw == ">" || raw == ">-" || raw == ">+" || raw == "" then
+    ({
+      name = state.name
+      description = state.description
+      disable_model_invocation = state.disable_model_invocation
+      block_mode = BlockFolded
+      block_lines = []
+    })
+  else if raw == "|" || raw == "|-" || raw == "|+" then
+    ({
+      name = state.name
+      description = state.description
+      disable_model_invocation = state.disable_model_invocation
+      block_mode = BlockLiteral
+      block_lines = []
+    })
+  else
+    ({
+      name = state.name
+      description = strip_quotes raw
+      disable_model_invocation = state.disable_model_invocation
+      block_mode = BlockNone
+      block_lines = []
+    })
+
+parse_key_line : ParseState -> String -> ParseState
+let parse_key_line state line =
+  if String.starts_with "name:" line then
+    ({
+      name = strip_quotes (after_prefix "name:" line)
+      description = state.description
+      disable_model_invocation = state.disable_model_invocation
+      block_mode = BlockNone
+      block_lines = []
+    })
+  else if String.starts_with "description:" line then
+    parse_description_line state (String.trim (after_prefix "description:" line))
+  else if String.starts_with "disable-model-invocation:" line then
+    ({
+      name = state.name
+      description = state.description
+      disable_model_invocation = parse_bool (after_prefix "disable-model-invocation:" line)
+      block_mode = BlockNone
+      block_lines = []
+    })
+  else
+    state
+
 parse_frontmatter : String -> String -> Frontmatter
 let parse_frontmatter fallback_name content =
-  List.fold_left
-    (fun meta line ->
-      if String.starts_with "name:" line then
-        ({
-          name = strip_quotes (String.slice (String.length "name:") (String.length line) line)
-          description = meta.description
-        })
-      else if String.starts_with "description:" line then
-        ({
-          name = meta.name
-          description =
-            strip_quotes (String.slice (String.length "description:") (String.length line) line)
-        })
-      else
-        meta
-    )
-    ({ name = fallback_name; description = "" })
-    (String.split "\n" content)
+  let final_state =
+    List.fold_left
+      (fun state line ->
+        match state.block_mode with
+        | BlockNone -> parse_key_line state line
+        | _ ->
+          if String.trim line == "" || is_indented line then
+            ({
+              name = state.name
+              description = state.description
+              disable_model_invocation = state.disable_model_invocation
+              block_mode = state.block_mode
+              block_lines = List.append state.block_lines [line]
+            })
+          else
+            parse_key_line (flush_block state) line
+      )
+      ({
+        name = fallback_name
+        description = ""
+        disable_model_invocation = false
+        block_mode = BlockNone
+        block_lines = []
+      })
+      (frontmatter_lines content)
+    |> flush_block
+  ({
+    name = final_state.name
+    description = final_state.description
+    disable_model_invocation = final_state.disable_model_invocation
+  })
 
 /// A skill name is one path segment: it can never traverse out of a skills
 /// root or select a nested file, and the skills-by-name route can never read
@@ -102,9 +249,9 @@ let roots daemon =
     |> Option.with_default ""
   roots_for (Paths.user_home ()) workspace
 
-type alias Found = { skills : List SkillData; seen : List String }
+type alias Found = { entries : List SkillEntry; seen : List String }
 
-skill_at : SkillRoot -> String ->{FileSystem.FileSystem, Async} Option SkillData
+skill_at : SkillRoot -> String ->{FileSystem.FileSystem, Async} Option SkillEntry
 let skill_at root dir_name =
   let location = "\{root.path}/\{dir_name}/SKILL.md"
   match Fs.read_text_file location with
@@ -114,22 +261,26 @@ let skill_at root dir_name =
     if valid_name meta.name then
       Some
         ({
-          name = meta.name
-          description = meta.description
-          source = root.source
-          location = location
+          summary =
+            ({
+              name = meta.name
+              description = meta.description
+              source = root.source
+              location = location
+            })
+          disable_model_invocation = meta.disable_model_invocation
         })
     else
       None
 
-add_skill : Found -> SkillData -> Found
-let add_skill found skill =
-  if List.contains skill.name found.seen then
+add_skill : Found -> SkillEntry -> Found
+let add_skill found entry =
+  if List.contains entry.summary.name found.seen then
     found
   else
     ({
-      skills = List.append found.skills [skill]
-      seen = List.append found.seen [skill.name]
+      entries = List.append found.entries [entry]
+      seen = List.append found.seen [entry.summary.name]
     })
 
 scan_root : Found -> SkillRoot ->{FileSystem.FileSystem, Async, Path.Path} Found
@@ -150,10 +301,23 @@ let scan_root found root =
       found
       entries
 
+discover_entries :
+  Ffi.Daemon ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path} List SkillEntry
+let discover_entries daemon =
+  List.fold_effect scan_root ({ entries = []; seen = [] }) (roots daemon) |> .entries
+
 discover :
   Ffi.Daemon ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path} List SkillData
-let discover daemon =
-  List.fold_effect scan_root ({ skills = []; seen = [] }) (roots daemon) |> .skills
+let discover daemon = List.map .summary (discover_entries daemon)
+
+/// Discovered skills visible to model auto-discovery (`<available_skills>`):
+/// excludes skills marked `disable-model-invocation: true`.
+discover_for_model :
+  Ffi.Daemon ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path} List SkillData
+let discover_for_model daemon =
+  discover_entries daemon
+  |> List.filter (_.disable_model_invocation |> not)
+  |> List.map .summary
 
 /// The requested names in request order, deduplicated and trimmed. An empty
 /// request resolves to an empty list instead of every skill on disk.
@@ -184,6 +348,34 @@ let resolve_names available requested =
           | Some skill -> Ok (List.append found [skill])
           | None -> Err "not_found: Skill '\{name}' not found"
     )
+    (Ok [])
+    (unique_names requested)
+
+resolve_one_for_model : List SkillEntry -> String -> Result String SkillData
+let resolve_one_for_model available name =
+  if valid_name name |> not then
+    Err "bad_request: invalid skill name '\{name}'"
+  else
+    match List.find (_.summary.name == name) available with
+    | None -> Err "not_found: Skill '\{name}' not found"
+    | Some entry ->
+      if entry.disable_model_invocation then
+        Err
+          "forbidden: Skill '\{name}' cannot be invoked by the model (disable-model-invocation: true)"
+      else
+        Ok entry.summary
+
+/// Model-invoked resolution (`use_skill` tool): rejects skills marked
+/// `disable-model-invocation: true` even though they remain selectable by
+/// the user in the UI.
+resolve_names_for_model : List SkillEntry -> List String -> Result String (List SkillData)
+let resolve_names_for_model available requested =
+  List.fold_left
+    (fun acc name -> do {
+      found <- acc
+      summary <- resolve_one_for_model available name
+      Ok (List.append found [summary])
+    })
     (Ok [])
     (unique_names requested)
 
@@ -222,5 +414,16 @@ resolve :
   Result String (List Contract.SkillSnapshot)
 let resolve daemon names =
   match resolve_names (discover daemon) names with
+  | Err message -> Err message
+  | Ok skills -> snapshot_all skills []
+
+/// Resolves skill names for model tool calls (`use_skill`), refusing skills
+/// with `disable-model-invocation: true`.
+resolve_for_model :
+  Ffi.Daemon ->
+  List String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Result String (List Contract.SkillSnapshot)
+let resolve_for_model daemon names =
+  match resolve_names_for_model (discover_entries daemon) names with
   | Err message -> Err message
   | Ok skills -> snapshot_all skills []

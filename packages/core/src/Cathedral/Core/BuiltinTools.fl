@@ -794,7 +794,7 @@ let use_skill_tool daemon args =
   if Skills.valid_name name |> not then
     Err "bad_request: invalid skill name '\{name}'"
   else
-    Skills.resolve daemon [String.trim name]
+    Skills.resolve_for_model daemon [String.trim name]
     |> Http.bind_eff (use_skill_from _ name)
 
 /// Runs one of the six tools against an explicit workspace root.

@@ -1262,7 +1262,12 @@ let start_layers session configured_prompt roles =
     project_context =
       AgentContext.append_section
         (if String.trim workspace == "" then "" else "Workspace root: \{workspace}")
-        (InstructionsRuntime.section_for_session daemon session.id)
+        (
+          if Contract.is_acp_provider session.provider then
+            ""
+          else
+            InstructionsRuntime.section_for_session daemon session.id
+        )
     skill_catalog = ""
     dynamic_context = ""
   })
