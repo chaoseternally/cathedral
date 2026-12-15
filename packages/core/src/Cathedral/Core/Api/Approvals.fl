@@ -40,7 +40,9 @@ let handle_resolve_live request id =
     | None -> Http.error_response 400 "invalid json"
     | Some body ->
       let allow = Option.with_default false body.allow
-      match SessionHost.SessionHost.resolve_approval id allow with
-      | Err failure -> Http.ffi_error (SessionHost.error_message failure)
-      | Ok resolved -> Http.json_response 200 ResolvedBody.schema ({ id = id; allow = resolved })
+      try
+        let resolved = SessionHost.SessionHost.resolve_approval id allow
+        Http.json_response 200 ResolvedBody.schema ({ id = id; allow = resolved })
+      with
+      | SessionHost.SessionHostError message -> Http.ffi_error message
   | _ -> Http.method_not_allowed

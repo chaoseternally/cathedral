@@ -4,6 +4,8 @@ module Cathedral.Core.Adapters.RuntimeHost exposing (..)
 
 import Fail
 import Http.WebSocket
+import Net
+import Http.Url as Url
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 
@@ -14,8 +16,11 @@ let error_message failure =
   match failure with
   | RuntimeHostError text -> text
 
-typed : Result String a -> Result RuntimeHostError a
-let typed = Result.map_err RuntimeHostError
+raise : Result String a ->{; RuntimeHostError} a
+let raise res =
+  match res with
+  | Ok value -> value
+  | Err reason -> Fail.fail (RuntimeHostError reason)
 
 terminal_status : String -> Contract.TerminalStatus
 let terminal_status status =
@@ -35,14 +40,14 @@ let terminal_of data = {
 }
 
 service RuntimeHost =
-  terminal_start : String -> String ->{} Result RuntimeHostError Contract.TerminalInfo
+  terminal_start : String -> String ->{; RuntimeHostError} Contract.TerminalInfo
   terminal_list : String ->{} List Contract.TerminalInfo
   terminal_exists : String ->{} Bool
-  terminal_close : String ->{} Result RuntimeHostError Unit
-  terminal_rename : String -> String ->{} Result RuntimeHostError Contract.TerminalInfo
+  terminal_close : String ->{; RuntimeHostError} Unit
+  terminal_rename : String -> String ->{; RuntimeHostError} Contract.TerminalInfo
   terminal_close_all : Unit ->{} Unit
   terminal_plugin_enabled : Unit ->{} Bool
-  terminal_register_ws : String -> Http.WebSocket.WebSocket ->{} Result RuntimeHostError Unit
+  terminal_register_ws : String -> Http.WebSocket.WebSocket ->{; RuntimeHostError} Unit
   terminal_unregister_ws : Http.WebSocket.WebSocket ->{} Unit
   terminal_write : String -> List Int ->{} Unit
   terminal_resize : String -> Int -> Int ->{} Unit
@@ -55,33 +60,88 @@ service RuntimeHost =
   trigger_cron_run : Ffi.CronData -> String ->{; RuntimeHostError} String
   cancel_cron_run : String ->{} Bool
   plugin_rpc_configure : Ffi.PluginRpcConfig ->{} Unit
-  plugin_rpc_call : Ffi.PluginCallData ->{} Result RuntimeHostError String
-  plugin_rpc_call_cached : Ffi.PluginCallData ->{} Result RuntimeHostError String
+  plugin_rpc_call : Ffi.PluginCallData ->{; RuntimeHostError} String
+  plugin_rpc_call_cached : Ffi.PluginCallData ->{; RuntimeHostError} String
   plugin_core_status : String -> String ->{} String
   stop_plugin_process : String ->{} Unit
   plugin_wasm_configure : Ffi.PluginWasmConfig ->{} Unit
-  plugin_wasm_call : Ffi.PluginCallData ->{} Result RuntimeHostError String
+  plugin_wasm_call : Ffi.PluginCallData ->{; RuntimeHostError} String
   plugin_wasm_stop : String ->{} Unit
   plugin_wasm_stop_all : Unit ->{} Unit
   list_plugin_jobs : Unit ->{} String
-  cancel_plugin_job : String ->{} Result RuntimeHostError String
-  resolve_plugin_ask : String -> String ->{} Result RuntimeHostError String
+  cancel_plugin_job : String ->{; RuntimeHostError} String
+  resolve_plugin_ask : String -> String ->{; RuntimeHostError} String
   register_ws_socket : Http.WebSocket.WebSocket ->{} Unit
   unregister_ws_socket : Http.WebSocket.WebSocket ->{} Unit
+  watch_workspace : Http.WebSocket.WebSocket -> Ffi.WatchWorkspaceData ->{} Unit
+  gzip_b64_encode : String ->{; RuntimeHostError} String
+  gzip_b64_decode : String ->{; RuntimeHostError} String
+  run_hook_command : Ffi.HookCommandRequest ->{} Ffi.HookCommandResult
+
+/// The terminal origin guard, pure: loopback host only (`localhost` or a
+/// loopback IP, with or without a port / brackets), and a browser Origin
+/// must be same-scheme and same-host. The `tls` flag only picks the scheme;
+/// callers pass the transport's reality (currently always plain HTTP).
+terminal_host_only : String -> String
+let terminal_host_only host =
+  if String.starts_with "[" host then
+    match String.split "]" host with
+    | [inside, ..._] -> String.slice 1 (String.length inside) inside
+    | [] -> host
+  else
+    match String.split ":" host with
+    | [name, _port] -> name
+    | _ -> host
+
+terminal_loopback : String -> Bool
+let terminal_loopback host =
+  let host_only = terminal_host_only host
+  String.to_lower host_only == "localhost"
+    || (
+      match Net.parse_ip host_only with
+      | Err _ -> false
+      | Ok ip ->
+        let text = Net.format_ip ip
+        String.starts_with "127." text || text == "::1"
+    )
+
+terminal_origin_ok : String -> String -> Bool -> Bool
+let terminal_origin_ok host origin tls =
+  match Url.from_string origin with
+  | Err _ -> false
+  | Ok parsed ->
+    match String.split "://" (Url.href parsed) with
+    | [scheme, rest] ->
+      let origin_host =
+        rest
+        |> String.split "/"
+        |> List.head
+        |> Option.with_default rest
+      let expected = if tls then "https" else "http"
+      scheme == expected && String.to_lower origin_host == String.to_lower host
+    | _ -> false
+
+terminal_request_allowed : String -> String -> Bool -> Bool
+let terminal_request_allowed host origin tls =
+  if terminal_loopback host |> not then
+    false
+  else if origin == "" then
+    true
+  else
+    terminal_origin_ok host origin tls
 
 live : Ffi.Daemon -> Layer none none {RuntimeHost}
 let live daemon =
   Layer.succeed RuntimeHost {
     terminal_start = fun project_id root ->
-      Ffi.start_terminal daemon project_id root |> typed |> Result.map terminal_of
+      Ffi.start_terminal daemon project_id root |> raise |> terminal_of
     terminal_list = fun project_id -> Ffi.list_terminals daemon project_id |> List.map terminal_of
     terminal_exists = Ffi.terminal_exists daemon
-    terminal_close = typed << Ffi.close_terminal daemon
-    terminal_rename = fun id title ->
-      Ffi.rename_terminal daemon id title |> typed |> Result.map terminal_of
+    terminal_close = raise << Ffi.close_terminal daemon
+    terminal_rename = fun id title -> Ffi.rename_terminal daemon id title |> raise |> terminal_of
     terminal_close_all = fun () -> Ffi.close_all_terminals daemon
     terminal_plugin_enabled = fun () -> Ffi.terminal_plugin_enabled daemon
-    terminal_register_ws = fun id ws -> Ffi.register_terminal_ws daemon id ws |> typed
+    terminal_register_ws = fun id ws -> Ffi.register_terminal_ws daemon id ws |> raise
     terminal_unregister_ws = Ffi.unregister_terminal_ws daemon
     terminal_write = Ffi.terminal_write daemon
     terminal_resize = Ffi.terminal_resize daemon
@@ -89,28 +149,26 @@ let live daemon =
     load_crons = fun () -> Ffi.load_crons daemon
     schedule_cron = Ffi.schedule_cron daemon
     unschedule_cron = Ffi.unschedule_cron daemon
-    cron_valid = fun expr ->
-      match Ffi.cron_valid expr with
-      | Ok () -> ()
-      | Err reason -> Fail.fail (RuntimeHostError reason)
+    cron_valid = raise << Ffi.cron_valid
     cron_next_run = Ffi.cron_next_run
-    trigger_cron_run = fun cron reason ->
-      match Ffi.trigger_cron_run daemon cron reason with
-      | Ok run_id -> run_id
-      | Err reason_err -> Fail.fail (RuntimeHostError reason_err)
+    trigger_cron_run = fun cron reason -> Ffi.trigger_cron_run daemon cron reason |> raise
     cancel_cron_run = Ffi.cancel_cron_run daemon
     plugin_rpc_configure = Ffi.plugin_rpc_configure daemon
-    plugin_rpc_call = typed << Ffi.plugin_rpc_call daemon
-    plugin_rpc_call_cached = typed << Ffi.plugin_rpc_call_cached daemon
+    plugin_rpc_call = raise << Ffi.plugin_rpc_call daemon
+    plugin_rpc_call_cached = raise << Ffi.plugin_rpc_call_cached daemon
     plugin_core_status = Ffi.plugin_core_status daemon
     stop_plugin_process = Ffi.stop_plugin_process daemon
     plugin_wasm_configure = Ffi.plugin_wasm_configure daemon
-    plugin_wasm_call = typed << Ffi.plugin_wasm_call daemon
+    plugin_wasm_call = raise << Ffi.plugin_wasm_call daemon
     plugin_wasm_stop = Ffi.plugin_wasm_stop daemon
     plugin_wasm_stop_all = fun () -> Ffi.plugin_wasm_stop_all daemon
     list_plugin_jobs = fun () -> Ffi.list_plugin_jobs daemon
-    cancel_plugin_job = typed << Ffi.cancel_plugin_job daemon
-    resolve_plugin_ask = fun ask_id body -> Ffi.resolve_plugin_ask daemon ask_id body |> typed
+    cancel_plugin_job = raise << Ffi.cancel_plugin_job daemon
+    resolve_plugin_ask = fun ask_id body -> Ffi.resolve_plugin_ask daemon ask_id body |> raise
     register_ws_socket = Ffi.register_ws_socket daemon
     unregister_ws_socket = Ffi.unregister_ws_socket daemon
+    watch_workspace = Ffi.watch_workspace daemon
+    gzip_b64_encode = raise << Ffi.gzip_b64_encode
+    gzip_b64_decode = raise << Ffi.gzip_b64_decode
+    run_hook_command = Ffi.run_hook_command
   }

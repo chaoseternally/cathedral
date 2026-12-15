@@ -16,6 +16,7 @@ import FileSystem
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Adapters.SessionHost as SessionHost
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.Api.Context as ContextApi
 import Cathedral.Core.Attachments as Attachments
@@ -61,7 +62,7 @@ type alias ReferencesBody = { references : List Contract.ReferenceSnapshot }
 /// `truncated` and a session chip can preview the exact excerpt.
 handle_references_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  String ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, FileSystem.FileSystem, Async, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let handle_references_live request session_id =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -76,7 +77,7 @@ let handle_references_live request session_id =
         let inputs = Option.with_default [] body.references
         let root =
           if String.trim session.workspace == "" then
-            Ffi.workspace_dir daemon
+            WorkspaceHost.WorkspaceHost.workspace_dir ()
           else
             session.workspace
         match ContextResolver.resolve daemon root inputs with
@@ -115,14 +116,19 @@ let compact_status message = if Http.ffi_status message == 404 then 404 else 409
 /// classify, with the turn seam provided on the spot.
 context_data : Ffi.Daemon -> String ->{} Result String Context.SessionContextData
 let context_data daemon session_id =
-  provide (SessionHost.live daemon) { SessionHost.SessionHost.session_context_data session_id }
-  |> Result.map_err SessionHost.error_message
+  provide (SessionHost.live daemon) { Ok (SessionHost.SessionHost.session_context_data session_id) }
+  catch
+  | SessionHost.SessionHostError msg -> Err msg
 
 /// Starts a compaction on its own goroutine; progress arrives as WS events.
 compact_start : Ffi.Daemon -> Ffi.StartCompactionRequest ->{} Result String Unit
 let compact_start daemon request =
-  provide (SessionHost.live daemon) { SessionHost.SessionHost.start_compaction request }
-  |> Result.map_err SessionHost.error_message
+  provide (SessionHost.live daemon) {
+    let _ = SessionHost.SessionHost.start_compaction request
+    Ok ()
+  }
+  catch
+  | SessionHost.SessionHostError msg -> Err msg
 
 type alias CompactRequest = { provider : Option String; model : Option String }
   deriving Schema
@@ -172,7 +178,7 @@ let inspector_prompt data =
 /// the requested or session provider/model.
 forecast_response :
   String ->
-  PendingForecast ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, FileSystem.FileSystem, Async}
+  PendingForecast ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, FileSystem.FileSystem, Async, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let forecast_response session_id pending =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -181,7 +187,7 @@ let forecast_response session_id pending =
   | Ok data ->
     let (target_provider, target_model) = target data pending.provider pending.model
     let config = ContextApi.load_config daemon
-    let model_limit = Ffi.model_context_limit daemon target_provider target_model
+    let model_limit = WorkspaceHost.WorkspaceHost.model_context_limit target_provider target_model
     let chain = Context.active_chain data.active_head_id data.messages
     let view = Context.compaction_view chain data.compactions
     let messages =
@@ -236,7 +242,7 @@ let forecast_response session_id pending =
 
 handle_context_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, FileSystem.FileSystem, Async}
+  String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, FileSystem.FileSystem, Async, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let handle_context_live request session_id =
   match request.method with
@@ -391,12 +397,15 @@ let make_pending body skills references uploaded =
 resolve_refs_and_texts :
   Ffi.SessionData ->
   EstimateRequest ->
-  List Contract.SkillSnapshot ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  List Contract.SkillSnapshot ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, FileSystem.FileSystem, Async, WorkspaceHost.WorkspaceHost}
   Result String PendingForecast
 let resolve_refs_and_texts session body skills =
   let daemon = AppLayer.DaemonHost.daemon ()
   let root =
-    if String.trim session.workspace == "" then Ffi.workspace_dir daemon else session.workspace
+    if String.trim session.workspace == "" then
+      WorkspaceHost.WorkspaceHost.workspace_dir ()
+    else
+      session.workspace
   let inputs =
     List.append (Option.with_default [] body.references) (Option.with_default [] body.refs)
   let uploaded_result =
@@ -409,7 +418,7 @@ let resolve_refs_and_texts session body skills =
 
 resolve_pending :
   Ffi.SessionData ->
-  EstimateRequest ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, FileSystem.FileSystem, Async, Host.Environment}
+  EstimateRequest ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, FileSystem.FileSystem, Async, Host.Environment, WorkspaceHost.WorkspaceHost}
   Result String PendingForecast
 let resolve_pending session body =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -420,7 +429,7 @@ let resolve_pending session body =
 /// starting one.
 handle_context_estimate_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Host.Environment, FileSystem.FileSystem, Async}
+  String ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Host.Environment, FileSystem.FileSystem, Async, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let handle_context_estimate_live request session_id =
   match request.method with

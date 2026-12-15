@@ -312,8 +312,9 @@ let turn_seams daemon = Layer.merge (SessionHost.live daemon) (WorkspaceHost.liv
 /// classify, with the turn seam provided on the spot.
 context_data : Ffi.Daemon -> String ->{} Result String Context.SessionContextData
 let context_data daemon session_id =
-  provide (SessionHost.live daemon) { SessionHost.SessionHost.session_context_data session_id }
-  |> Result.map_err SessionHost.error_message
+  provide (SessionHost.live daemon) { Ok (SessionHost.SessionHost.session_context_data session_id) }
+  catch
+  | SessionHost.SessionHostError msg -> Err msg
 
 snapshot_of :
   PrepInput ->
@@ -1590,7 +1591,8 @@ let switch_head_for_regenerate session_id user =
   | Err message -> Err (Http.error_response 500 message)
   | Ok _ ->
     let _ = SessionStore.clear_session_usage session_id
-    let _ = SessionHost.SessionHost.close_acp_session session_id true
+    SessionHost.SessionHost.close_acp_session session_id true catch
+    | SessionHost.SessionHostError _ -> ()
     Ok ()
 
 /// The model checks `with_session` performs, run before the head moves: a

@@ -37,7 +37,7 @@ let rename_request_json =
 /// The terminal provides a host shell, so it answers only loopback hosts and
 /// same-origin browser requests.
 allowed : Contract.HttpRequest ->{} Bool
-let allowed request = Ffi.terminal_request_allowed request.host request.origin request.tls
+let allowed request = RuntimeHost.terminal_request_allowed request.host request.origin request.tls
 
 /// `GET` lists and `POST` starts the shells of one project.
 handle_project_live :
@@ -59,9 +59,11 @@ let handle_project_live request project_id =
       match ProjectStore.workspace_root daemon project_id with
       | Err message -> Http.ffi_error message
       | Ok root ->
-        match RuntimeHost.RuntimeHost.terminal_start project_id root with
-        | Err failure -> Http.ffi_error (RuntimeHost.error_message failure)
-        | Ok info -> Http.json_response 200 Contract.TerminalInfo.schema info
+        try
+          let info = RuntimeHost.RuntimeHost.terminal_start project_id root
+          Http.json_response 200 Contract.TerminalInfo.schema info
+        with
+        | RuntimeHost.RuntimeHostError message -> Http.ffi_error message
     | _ -> Http.method_not_allowed
 
 /// `PATCH` renames one shell (body `{"title": "..."}`, `name` accepted as an
@@ -80,9 +82,11 @@ let handle_item_live request terminal_id =
       else
         Http.error_response 404 "terminal not found"
     | "DELETE" ->
-      match RuntimeHost.RuntimeHost.terminal_close terminal_id with
-      | Err failure -> Http.ffi_error (RuntimeHost.error_message failure)
-      | Ok _ -> Http.json_response 200 Contract.DeletedBody.schema ({ deleted = terminal_id })
+      try
+        let _ = RuntimeHost.RuntimeHost.terminal_close terminal_id
+        Http.json_response 200 Contract.DeletedBody.schema ({ deleted = terminal_id })
+      with
+      | RuntimeHost.RuntimeHostError message -> Http.ffi_error message
     | _ -> Http.method_not_allowed
 
 rename : Contract.HttpRequest -> String ->{RuntimeHost.RuntimeHost} Option Contract.HttpResponse
@@ -95,9 +99,11 @@ let rename request terminal_id =
     if title == "" then
       Http.error_response 400 "title is required"
     else
-      match RuntimeHost.RuntimeHost.terminal_rename terminal_id title with
-      | Err failure -> Http.error_response 404 (RuntimeHost.error_message failure)
-      | Ok info -> Http.json_response 200 Contract.TerminalInfo.schema info
+      try
+        let info = RuntimeHost.RuntimeHost.terminal_rename terminal_id title
+        Http.json_response 200 Contract.TerminalInfo.schema info
+      with
+      | RuntimeHost.RuntimeHostError message -> Http.error_response 404 message
 
 /// The layers the daemon handle builds: the host seam plus the terminal one.
 terminal_layers : Ffi.Daemon -> Layer none none {AppLayer.DaemonHost, RuntimeHost.RuntimeHost}

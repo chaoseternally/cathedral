@@ -47,7 +47,7 @@ let keep_public_kv row = Config.is_secret_plugin_key row.key |> not
 export_plugin_kv : Bool -> List PluginStore.PluginKvData -> List PluginStore.PluginKvData
 let export_plugin_kv = (if _1 then _2 else List.filter keep_public_kv _2)
 
-encode_bundle : ExportInput ->{} Option Contract.HttpResponse
+encode_bundle : ExportInput ->{RuntimeHost.RuntimeHost} Option Contract.HttpResponse
 let encode_bundle input =
   let split = Config.split_settings input.settings
   let bundle : Bundle.Bundle = {
@@ -69,7 +69,8 @@ let encode_bundle input =
       ExportBody.schema
       ({ bundle = encoded; roles_count = List.length input.roles })
 
-handle_export_live : Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
+handle_export_live :
+  Contract.HttpRequest ->{RuntimeHost.RuntimeHost, Db.Db, Db.SecretBox} Option Contract.HttpResponse
 let handle_export_live request =
   match request.method with
   | "GET" ->

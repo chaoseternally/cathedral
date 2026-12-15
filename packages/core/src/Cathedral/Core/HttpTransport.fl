@@ -154,11 +154,11 @@ let watch_of text =
       else
         None
 
-handle_ws_text : Ffi.Daemon -> WebSocket.WebSocket -> String ->{} Unit
-let handle_ws_text daemon ws text =
+handle_ws_text : WebSocket.WebSocket -> String ->{RuntimeHost.RuntimeHost} Unit
+let handle_ws_text ws text =
   match watch_of text with
   | Some req ->
-    Ffi.watch_workspace daemon ws {
+    RuntimeHost.RuntimeHost.watch_workspace ws {
       project_id = req.project_id
       dirs = req.dirs
       files = req.files
@@ -191,7 +191,7 @@ let ws_on_socket daemon ws = provide (RuntimeHost.live daemon) {
     match WebSocket.receive ws with
     | None -> RuntimeHost.RuntimeHost.unregister_ws_socket ws
     | Some (WebSocket.Text text) ->
-      handle_ws_text daemon ws text
+      handle_ws_text ws text
       loop ()
     | Some _ -> loop ()
   loop ()
@@ -201,7 +201,10 @@ let ws_on_socket daemon ws = provide (RuntimeHost.live daemon) {
 /// binary input and resize frames.
 terminal_ws : Ffi.Daemon -> String -> WebSocket.WebSocket ->{Async; WebSocket.WebSocketError} Unit
 let terminal_ws daemon terminal_id ws = provide (RuntimeHost.live daemon) {
-  match RuntimeHost.RuntimeHost.terminal_register_ws terminal_id ws with
+  let registered =
+    (Ok (RuntimeHost.RuntimeHost.terminal_register_ws terminal_id ws)) catch
+    | RuntimeHost.RuntimeHostError _ -> Err ()
+  match registered with
   | Err _ -> ()
   | Ok _ ->
     loop : Unit ->{RuntimeHost.RuntimeHost, Async; WebSocket.WebSocketError} Unit

@@ -21,6 +21,7 @@ import Json
 import Schema
 import FileSystem
 import Cathedral.Core.Ids as Ids
+import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
@@ -129,9 +130,11 @@ let capture_checkpoint session message_id checkpoint_kind =
         Some row
       else
         None
-  match WorkspaceHost.WorkspaceHost.checkpoint_snapshot root session.id checkpoint_id with
-  | Err _ -> None
-  | Ok raw -> finish raw
+  try
+    let raw = WorkspaceHost.WorkspaceHost.checkpoint_snapshot root session.id checkpoint_id
+    finish raw
+  with
+  | WorkspaceHost.WorkspaceHostError _ -> None
 
 /// The `pre_turn` checkpoint of a just-persisted user message: the files as
 /// they were before this turn's agent run starts editing them.
@@ -259,9 +262,8 @@ let handle_preview_target _request session_id body =
     | Err response -> response
     | Ok checkpoint ->
       let root = session_root session_id
-      match WorkspaceHost.WorkspaceHost.checkpoint_preview root checkpoint.tree_sha with
-      | Err failure -> Http.ffi_error (WorkspaceHost.error_message failure)
-      | Ok raw ->
+      try
+        let raw = WorkspaceHost.WorkspaceHost.checkpoint_preview root checkpoint.tree_sha
         match Http.decode Ffi.CheckpointPreviewData.schema raw with
         | None -> Http.error_response 500 "response cannot be encoded"
         | Some preview ->
@@ -276,6 +278,8 @@ let handle_preview_target _request session_id body =
               additions = preview.additions
               deletions = preview.deletions
             })
+      with
+      | WorkspaceHost.WorkspaceHostError message -> Http.ffi_error message
 
 type alias RewindPlan = {
   checkpoint : Contract.SessionCheckpoint
@@ -293,31 +297,32 @@ let rewind_files session checkpoint =
   | None -> Err (Http.error_response 400 "git is not available in this workspace")
   | Some safety ->
     let root = session_root session.id
-    match WorkspaceHost.WorkspaceHost.checkpoint_restore root checkpoint.tree_sha with
-    | Err failure -> Err (Http.ffi_error (WorkspaceHost.error_message failure))
-    | Ok raw ->
+    try
+      let raw = WorkspaceHost.WorkspaceHost.checkpoint_restore root checkpoint.tree_sha
       match Http.decode Ffi.CheckpointRestoreData.schema raw with
       | None -> Err (Http.error_response 500 "response cannot be encoded")
       | Some restored -> Ok (Some safety, restored.files_changed)
+    with
+    | WorkspaceHost.WorkspaceHostError message -> Err (Http.ffi_error message)
 
 move_head :
   String ->
-  Option Ffi.MessageData ->{AppLayer.DaemonHost, Db.Db}
+  Option Ffi.MessageData ->{Db.Db, SessionHost.SessionHost}
   Result (Option Contract.HttpResponse) String
 let move_head session_id target =
-  let daemon = AppLayer.DaemonHost.daemon ()
   let head = rewind_head_for target
   match SessionStore.set_session_head session_id head with
   | Err message -> Err (Http.error_response 500 message)
   | Ok _ ->
     let _ = SessionStore.clear_session_usage session_id
-    let _ = Ffi.close_acp_session daemon session_id true
+    SessionHost.SessionHost.close_acp_session session_id true catch
+    | SessionHost.SessionHostError _ -> ()
     Ok head
 
 apply_rewind :
   Ffi.SessionData ->
   RewindPlan ->
-  List Ffi.MessageData ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, Host.Clock, FileSystem.FileSystem, Async}
+  List Ffi.MessageData ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Host.Clock, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let apply_rewind session plan messages =
   let restore_files = plan.mode != "chat"
@@ -379,7 +384,7 @@ let validate_plan session body messages =
 
 handle_rewind_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, Host.Clock, FileSystem.FileSystem, Async}
+  String ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Host.Clock, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_rewind_live request session_id =
   match request.method with
@@ -391,14 +396,13 @@ let handle_rewind_live request session_id =
 
 rewind_session :
   String ->
-  RewindRequest ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, Host.Clock, FileSystem.FileSystem, Async}
+  RewindRequest ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Host.Clock, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let rewind_session session_id body =
-  let daemon = AppLayer.DaemonHost.daemon ()
   match SessionStore.get_session session_id with
   | Err _ -> Http.error_response 404 "session not found"
   | Ok session ->
-    if Ffi.turn_active daemon session_id then
+    if SessionHost.SessionHost.turn_active session_id then
       Http.error_response 409 "cannot rewind while a turn is streaming"
     else
       match MessageStore.session_messages session_id with

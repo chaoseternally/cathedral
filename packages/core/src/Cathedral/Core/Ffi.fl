@@ -10,8 +10,6 @@ import Crypto
 import DateTime
 import Schema
 import Http.WebSocket
-import Http.Url as Url
-import Net
 import Cathedral.Contract as Contract
 import Cathedral.Core.Context as Context
 
@@ -1057,58 +1055,6 @@ resolve_plugin_ask : Daemon -> String -> String ->{} Result String String
 foreign effect resolve_plugin_ask from "./ffi_plugin_jobs.go" "ffiResolvePluginAsk"
 
 type alias ModelCatalogJson = { models_json : String; errors_json : String; cached : Bool }
-
-/// The terminal origin guard, pure: loopback host only (`localhost` or a
-/// loopback IP, with or without a port / brackets), and a browser Origin
-/// must be same-scheme and same-host. The `tls` flag only picks the scheme;
-/// callers pass the transport's reality (currently always plain HTTP).
-terminal_host_only : String -> String
-let terminal_host_only host =
-  if String.starts_with "[" host then
-    match String.split "]" host with
-    | [inside, ..._] -> String.slice 1 (String.length inside) inside
-    | [] -> host
-  else
-    match String.split ":" host with
-    | [name, _port] -> name
-    | _ -> host
-
-terminal_loopback : String -> Bool
-let terminal_loopback host =
-  let host_only = terminal_host_only host
-  String.to_lower host_only == "localhost"
-    || (
-      match Net.parse_ip host_only with
-      | Err _ -> false
-      | Ok ip ->
-        let text = Net.format_ip ip
-        String.starts_with "127." text || text == "::1"
-    )
-
-terminal_origin_ok : String -> String -> Bool -> Bool
-let terminal_origin_ok host origin tls =
-  match Url.from_string origin with
-  | Err _ -> false
-  | Ok parsed ->
-    match String.split "://" (Url.href parsed) with
-    | [scheme, rest] ->
-      let origin_host =
-        rest
-        |> String.split "/"
-        |> List.head
-        |> Option.with_default rest
-      let expected = if tls then "https" else "http"
-      scheme == expected && String.to_lower origin_host == String.to_lower host
-    | _ -> false
-
-terminal_request_allowed : String -> String -> Bool -> Bool
-let terminal_request_allowed host origin tls =
-  if terminal_loopback host |> not then
-    false
-  else if origin == "" then
-    true
-  else
-    terminal_origin_ok host origin tls
 
 command_available : String ->{} Bool
 foreign effect command_available from "./ffi_misc.go" "ffiCommandAvailable"

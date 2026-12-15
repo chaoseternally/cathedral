@@ -372,9 +372,8 @@ let handle_branches_live request id =
   match request.method with
   | "GET" ->
     root_of id (fun root ->
-      match WorkspaceHost.WorkspaceHost.worktree_branches root with
-      | Err failure -> Http.error_response 400 (WorkspaceHost.error_message failure)
-      | Ok branches ->
+      try
+        let branches = WorkspaceHost.WorkspaceHost.worktree_branches root
         Http.json_response
           200
           Contract.WorktreeBranches.schema
@@ -382,6 +381,8 @@ let handle_branches_live request id =
             branches = branches
             current = WorkspaceHost.WorkspaceHost.worktree_current_branch root
           })
+      with
+      | WorkspaceHost.WorkspaceHostError message -> Http.error_response 400 message
     )
   | _ -> Http.method_not_allowed
 

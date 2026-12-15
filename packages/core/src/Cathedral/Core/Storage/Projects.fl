@@ -9,6 +9,7 @@ import Path
 import Cathedral.Core.Ids as Ids
 import Cathedral.Core.Http as Http
 import Cathedral.Contract as Contract
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Fs as Fs
@@ -124,7 +125,7 @@ workspace_root : Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async} Re
 let workspace_root daemon project =
   let id = String.trim project
   if id == "" then
-    Ok (Ffi.workspace_dir daemon)
+    Ok (provide (WorkspaceHost.live daemon) { WorkspaceHost.WorkspaceHost.workspace_dir () })
   else
     Db.Db.query "SELECT root_path FROM projects WHERE id = ?" [Db.SqlText id]
     |> Http.bind_eff (fun rows ->

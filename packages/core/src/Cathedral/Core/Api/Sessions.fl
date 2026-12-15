@@ -167,7 +167,8 @@ let insert_worktree source dest branch session =
   }
   match SessionStore.create_session isolated with
   | Err message ->
-    let _ = WorkspaceHost.WorkspaceHost.worktree_remove source dest branch
+    WorkspaceHost.WorkspaceHost.worktree_remove source dest branch catch
+    | WorkspaceHost.WorkspaceHostError _ -> ()
     Http.error_response 500 message
   | Ok _ -> Http.json_response 201 Ffi.SessionData.schema isolated
 
@@ -184,9 +185,11 @@ let create_worktree_from source base session =
     let dest = Worktree.worktree_path_for home (project_key_for source) session.id
     let branch = Worktree.branch_name_for_session session.id
     let named = { ...session; base_branch = base }
-    match WorkspaceHost.WorkspaceHost.worktree_create source dest branch base with
-    | Err failure -> Http.error_response 400 (WorkspaceHost.error_message failure)
-    | Ok _ -> insert_worktree source dest branch named
+    try
+      let _ = WorkspaceHost.WorkspaceHost.worktree_create source dest branch base
+      insert_worktree source dest branch named
+    with
+    | WorkspaceHost.WorkspaceHostError message -> Http.error_response 400 message
 
 create_worktree_session :
   CreateRequest ->
@@ -195,9 +198,11 @@ create_worktree_session :
 let create_worktree_session body session =
   let workspace = String.trim (Option.with_default "" body.workspace)
   let source = source_root_for workspace
-  match WorkspaceHost.WorkspaceHost.worktree_branches source with
-  | Err failure -> Http.error_response 400 (WorkspaceHost.error_message failure)
-  | Ok branches -> create_with_base source branches body session
+  try
+    let branches = WorkspaceHost.WorkspaceHost.worktree_branches source
+    create_with_base source branches body session
+  with
+  | WorkspaceHost.WorkspaceHostError message -> Http.error_response 400 message
 
 create_with_base :
   String ->
@@ -323,10 +328,9 @@ let patch_title session_id fields session =
       | Ok _ -> Ok (with_title session title)
 
 validate_target :
-  String -> String ->{AppLayer.DaemonHost} Result (Option Contract.HttpResponse) Unit
+  String -> String ->{WorkspaceHost.WorkspaceHost} Result (Option Contract.HttpResponse) Unit
 let validate_target provider model =
-  let daemon = AppLayer.DaemonHost.daemon ()
-  let info = Ffi.catalog_model_info daemon provider model
+  let info = WorkspaceHost.WorkspaceHost.catalog_model_info provider model
   let check : Router.ModelCheck = {
     provider = provider
     model = model
@@ -340,7 +344,7 @@ let validate_target provider model =
 patch_model :
   String ->
   PatchRequest ->
-  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db}
+  Ffi.SessionData ->{Db.Db, WorkspaceHost.WorkspaceHost}
   Result (Option Contract.HttpResponse) Ffi.SessionData
 let patch_model session_id fields session =
   let provider_field = fields.provider
@@ -372,10 +376,9 @@ let set_thinking session_id session mode =
 patch_thinking :
   String ->
   PatchRequest ->
-  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db}
+  Ffi.SessionData ->{Db.Db, WorkspaceHost.WorkspaceHost}
   Result (Option Contract.HttpResponse) Ffi.SessionData
 let patch_thinking session_id fields session =
-  let daemon = AppLayer.DaemonHost.daemon ()
   match fields.thinking with
   | None -> Ok session
   | Some raw ->
@@ -386,7 +389,7 @@ let patch_thinking session_id fields session =
       if mode == "" then
         set_thinking session_id session mode
       else
-        let info = Ffi.catalog_model_info daemon session.provider session.model
+        let info = WorkspaceHost.WorkspaceHost.catalog_model_info session.provider session.model
         if info.found |> not then
           Err (Http.error_response 400 "model is not available")
         else if List.contains mode info.thinking_modes |> not then
@@ -403,7 +406,7 @@ let reload session_id _ =
 apply_patches :
   String ->
   PatchRequest ->
-  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db}
+  Ffi.SessionData ->{Db.Db, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let apply_patches session_id fields session =
   match patch_title session_id fields session with
@@ -420,7 +423,7 @@ let apply_patches session_id fields session =
         | Ok updated -> Http.json_response 200 Ffi.SessionData.schema updated
 
 patch_session :
-  Contract.HttpRequest -> String ->{AppLayer.DaemonHost, Db.Db} Option Contract.HttpResponse
+  Contract.HttpRequest -> String ->{Db.Db, WorkspaceHost.WorkspaceHost} Option Contract.HttpResponse
 let patch_session request session_id =
   match Http.decode_codec patch_request_json request.body with
   | None -> Http.error_response 400 "invalid json"
@@ -440,22 +443,24 @@ let remove_session session_id =
     WorkspaceHost.WorkspaceHost.checkpoint_delete_refs
       (HookRuntime.session_workspace daemon session_id)
       session_id
-  let _ = SessionHost.SessionHost.cancel_subagents session_id
-  let _ = Ffi.cancel_turn daemon session_id true false
+  SessionHost.SessionHost.cancel_subagents session_id catch
+  | SessionHost.SessionHostError _ -> ()
+  let _ = SessionHost.SessionHost.cancel_turn session_id true false
   let _ = SessionStore.delete_subagent_tasks session_id
-  let _ = SessionHost.SessionHost.close_acp_session session_id true
+  SessionHost.SessionHost.close_acp_session session_id true catch
+  | SessionHost.SessionHostError _ -> ()
   // Deleting an isolated chat removes its worktree and cathedral/* branch
   // (best-effort: a missing worktree must not block the row deletion).
   let _ =
     match SessionStore.get_session session_id with
     | Ok session ->
       if session.worktree_path != "" then
-        let _ =
-          WorkspaceHost.WorkspaceHost.worktree_remove
-            session.source_workspace
-            session.worktree_path
-            session.worktree_branch
-        ()
+        WorkspaceHost.WorkspaceHost.worktree_remove
+          session.source_workspace
+          session.worktree_path
+          session.worktree_branch
+        catch
+        | WorkspaceHost.WorkspaceHostError _ -> ()
     | Err _ -> ()
   match SessionStore.delete_session session_id with
   | Err message -> session_error message
@@ -485,14 +490,13 @@ let handle_by_id_live request session_id =
 
 messages_body :
   Contract.HttpRequest ->
-  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db}
+  Ffi.SessionData ->{Db.Db, SessionHost.SessionHost}
   Option Contract.HttpResponse
 let messages_body request session =
-  let daemon = AppLayer.DaemonHost.daemon ()
   // A streaming draft with no live turn behind it is an orphan: settle it
   // (interrupted, or deleted when empty) before listing, so it rejoins the
   // visible history instead of staying hidden forever.
-  let _ = Ffi.repair_orphan_streaming daemon session.id
+  let _ = SessionHost.SessionHost.repair_orphan_streaming session.id
   match MessageStore.session_messages session.id with
   | Err message -> Http.error_response 500 message
   | Ok all ->
@@ -502,12 +506,12 @@ let messages_body request session =
         SessionTree.visible_messages all
       else
         SessionTree.active_branch_with_errors all session.active_head_id
-    let active_turn = Ffi.active_turn_message daemon session.id
+    let active_turn = SessionHost.SessionHost.active_turn_message session.id
     Http.json_response 200 MessagesBody.schema ({ messages = messages; active_turn = active_turn })
 
 handle_messages_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  String ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto, SessionHost.SessionHost}
   Option Contract.HttpResponse
 let handle_messages_live request session_id =
   let daemon = AppLayer.DaemonHost.daemon ()

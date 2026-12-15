@@ -67,6 +67,19 @@ type alias Dispatch = {
   params : String
 }
 
+call_rpc : Bool -> Ffi.PluginCallData ->{RuntimeHost.RuntimeHost} Result String String
+let call_rpc use_cache data =
+  try
+    Ok
+      (
+        if use_cache then
+          RuntimeHost.RuntimeHost.plugin_rpc_call_cached data
+        else
+          RuntimeHost.RuntimeHost.plugin_rpc_call data
+      )
+  with
+  | RuntimeHost.RuntimeHostError message -> Err message
+
 /// Dispatches on the record's transport; built-ins never spawn a process.
 /// The in-process handler receives the daemon and the project id and runs
 /// with the ambient turn-path effects, exactly like core code.
@@ -106,11 +119,7 @@ let dispatch request =
           method = request.method
           params = request.params
         }
-        if request.use_cache then
-          RuntimeHost.RuntimeHost.plugin_rpc_call_cached data
-          |> Result.map_err RuntimeHost.error_message
-        else
-          RuntimeHost.RuntimeHost.plugin_rpc_call data |> Result.map_err RuntimeHost.error_message
+        call_rpc request.use_cache data
       | Plugins.WasmTransport config ->
         let _ =
           RuntimeHost.RuntimeHost.plugin_wasm_configure {
@@ -123,13 +132,15 @@ let dispatch request =
             capabilities = request.record.info.capabilities
             requires = request.record.info.requires
           }
-        RuntimeHost.RuntimeHost.plugin_wasm_call {
-          project_id = request.project_id
-          plugin_id = request.record.info.id
-          method = request.method
-          params = request.params
-        }
-        |> Result.map_err RuntimeHost.error_message
+        (Ok
+          (RuntimeHost.RuntimeHost.plugin_wasm_call {
+            project_id = request.project_id
+            plugin_id = request.record.info.id
+            method = request.method
+            params = request.params
+          }))
+        catch
+        | RuntimeHost.RuntimeHostError message -> Err message
 
 /// Stops one plugin's external runtime on its transport; built-ins run
 /// in-process and have nothing to stop.

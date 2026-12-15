@@ -282,21 +282,21 @@ let handle_acp_launch_live request =
     | Some body ->
       let provider = String.trim body.provider
       if acp_provider_ok provider then
-        match
-          WorkspaceHost.WorkspaceHost.acp_set_launch_override {
-            provider = provider
-            command = body.command
-            args_text = body.args_text
-            env_text = body.env_text
-          }
-        with
-        | Ok _ ->
+        try
+          let _ =
+            WorkspaceHost.WorkspaceHost.acp_set_launch_override {
+              provider = provider
+              command = body.command
+              args_text = body.args_text
+              env_text = body.env_text
+            }
           let _ = WorkspaceHost.WorkspaceHost.invalidate_model_cache ()
           Http.json_response
             200
             Ffi.AcpLaunchData.schema
             (WorkspaceHost.WorkspaceHost.acp_launch_override provider)
-        | Err failure -> Http.error_response 400 (WorkspaceHost.error_message failure)
+        with
+        | WorkspaceHost.WorkspaceHostError message -> Http.error_response 400 message
       else
         Http.error_response 400 "unknown ACP provider"
   | _ -> Http.method_not_allowed

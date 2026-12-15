@@ -21,6 +21,7 @@ import Crypto
 import Host
 import Path
 import FileSystem
+import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
@@ -69,19 +70,16 @@ let session_or_404 session_id =
   | Ok session -> Ok session
 
 /// The project root the worktree was (or will be) created from.
-source_of : Ffi.SessionData ->{AppLayer.DaemonHost, Path.Path} String
+source_of : Ffi.SessionData ->{Path.Path, WorkspaceHost.WorkspaceHost} String
 let source_of session =
-  let daemon = AppLayer.DaemonHost.daemon ()
   if session.worktree_path != "" && session.source_workspace != "" then
     session.source_workspace
   else if String.starts_with "/" session.workspace then
     Paths.clean session.workspace
   else
-    Ffi.workspace_dir daemon
+    WorkspaceHost.WorkspaceHost.workspace_dir ()
 
-status_of :
-  Ffi.SessionData ->{AppLayer.DaemonHost, Path.Path, WorkspaceHost.WorkspaceHost}
-  Ffi.WorktreeStatusData
+status_of : Ffi.SessionData ->{Path.Path, WorkspaceHost.WorkspaceHost} Ffi.WorktreeStatusData
 let status_of session =
   WorkspaceHost.WorkspaceHost.worktree_status
     (source_of session)
@@ -173,11 +171,12 @@ store_enabled :
 let store_enabled session_id session =
   match SessionStore.set_session_worktree session with
   | Err message ->
-    let _ =
-      WorkspaceHost.WorkspaceHost.worktree_remove
-        session.source_workspace
-        session.worktree_path
-        session.worktree_branch
+    WorkspaceHost.WorkspaceHost.worktree_remove
+      session.source_workspace
+      session.worktree_path
+      session.worktree_branch
+    catch
+    | WorkspaceHost.WorkspaceHostError _ -> ()
     Http.error_response 500 message
   | Ok _ ->
     match SessionStore.get_session session_id with
@@ -207,9 +206,8 @@ let create_enabled data =
     | _ -> ProjectStore.base_name source
   let dest = Worktree.worktree_path_for home key session_id
   let branch = Worktree.branch_name_for_session session_id
-  match WorkspaceHost.WorkspaceHost.worktree_create source dest branch base with
-  | Err failure -> Http.error_response 400 (WorkspaceHost.error_message failure)
-  | Ok _ ->
+  try
+    let _ = WorkspaceHost.WorkspaceHost.worktree_create source dest branch base
     let updated = {
       ...session
       workspace = dest
@@ -219,6 +217,8 @@ let create_enabled data =
       source_workspace = source
     }
     store_enabled session_id updated
+  with
+  | WorkspaceHost.WorkspaceHostError message -> Http.error_response 400 message
 
 enable_on :
   Contract.HttpRequest ->
@@ -227,9 +227,8 @@ enable_on :
   Option Contract.HttpResponse
 let enable_on request session_id session =
   let source = source_of session
-  match WorkspaceHost.WorkspaceHost.worktree_branches source with
-  | Err failure -> Http.error_response 400 (WorkspaceHost.error_message failure)
-  | Ok branches ->
+  try
+    let branches = WorkspaceHost.WorkspaceHost.worktree_branches source
     enable_with_branches {
       source = source
       branches = branches
@@ -237,6 +236,8 @@ let enable_on request session_id session =
       session_id = session_id
       session = session
     }
+  with
+  | WorkspaceHost.WorkspaceHostError message -> Http.error_response 400 message
 
 type alias EnableWithBranchesData = {
   source : String
@@ -281,7 +282,7 @@ let enable_at_home source base session_id session =
 
 handle_merge_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, Path.Path}
+  String ->{AppLayer.DaemonHost, Db.Db, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, Path.Path}
   Option Contract.HttpResponse
 let handle_merge_live request session_id =
   match request.method with
@@ -294,13 +295,12 @@ let handle_merge_live request session_id =
 merge_on :
   Contract.HttpRequest ->
   String ->
-  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, Path.Path}
+  Ffi.SessionData ->{Db.Db, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, Path.Path}
   Option Contract.HttpResponse
 let merge_on request session_id session =
-  let daemon = AppLayer.DaemonHost.daemon ()
   if session.worktree_path == "" then
     not_enabled
-  else if Ffi.turn_active daemon session_id then
+  else if SessionHost.SessionHost.turn_active session_id then
     action_response
       409
       (empty_action "session is streaming; wait for the turn to finish before merging" false)
@@ -339,7 +339,7 @@ let run_merge session strategy body =
 
 handle_discard_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, Path.Path}
+  String ->{AppLayer.DaemonHost, Db.Db, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, Path.Path}
   Option Contract.HttpResponse
 let handle_discard_live request session_id =
   match request.method with
@@ -352,7 +352,7 @@ let handle_discard_live request session_id =
 discard_on :
   Contract.HttpRequest ->
   String ->
-  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, Path.Path}
+  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, Path.Path}
   Option Contract.HttpResponse
 let discard_on request session_id session =
   if session.worktree_path == "" then not_enabled else discard_check request session_id session
@@ -360,7 +360,7 @@ let discard_on request session_id session =
 discard_check :
   Contract.HttpRequest ->
   String ->
-  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, Path.Path}
+  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, Path.Path}
   Option Contract.HttpResponse
 let discard_check request session_id session =
   let force =
@@ -384,16 +384,17 @@ let needs_force status = {
 
 discard_now :
   String ->
-  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, Path.Path}
+  Ffi.SessionData ->{Db.Db, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, Path.Path}
   Option Contract.HttpResponse
 let discard_now session_id session =
-  let daemon = AppLayer.DaemonHost.daemon ()
-  let _ = Ffi.close_acp_session daemon session_id true
-  let _ =
-    WorkspaceHost.WorkspaceHost.worktree_remove
-      session.source_workspace
-      session.worktree_path
-      session.worktree_branch
+  SessionHost.SessionHost.close_acp_session session_id true catch
+  | SessionHost.SessionHostError _ -> ()
+  WorkspaceHost.WorkspaceHost.worktree_remove
+    session.source_workspace
+    session.worktree_path
+    session.worktree_branch
+  catch
+  | WorkspaceHost.WorkspaceHostError _ -> ()
   match SessionStore.clear_session_worktree session_id session.source_workspace with
   | Err message -> Http.error_response 500 message
   | Ok _ ->
@@ -404,8 +405,13 @@ let discard_now session_id session =
 
 /// The services a `_live` worktree handler needs, built from the daemon the
 /// compatibility wrappers still pass explicitly.
-daemon_git_layer : Ffi.Daemon -> Layer none none {AppLayer.DaemonHost, WorkspaceHost.WorkspaceHost}
-let daemon_git_layer daemon = Layer.merge (AppLayer.daemon_layer daemon) (WorkspaceHost.live daemon)
+daemon_git_layer :
+  Ffi.Daemon ->
+  Layer none none {AppLayer.DaemonHost, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
+let daemon_git_layer daemon =
+  Layer.merge
+    (AppLayer.daemon_layer daemon)
+    (Layer.merge (SessionHost.live daemon) (WorkspaceHost.live daemon))
 
 /// Compatibility wrappers for sibling-owned callers that still pass the
 /// daemon explicitly: provide `DaemonHost` and `WorkspaceHost.WorkspaceHost` locally and delegate

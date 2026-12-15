@@ -185,20 +185,15 @@ let sessions_action request session_id action =
   | "fork" -> SessionForkApi.handle_live request session_id
   | _ -> sessions_acp_action request session_id action
 
-/// The 200 for the primitive's JSON payload, 400 with its own message.
-handle_acp_result : Result String String -> Option Contract.HttpResponse
-let handle_acp_result result =
-  match result with
-  | Ok body -> Http.raw_json_response 200 body
-  | Err msg -> Http.error_response 400 msg
-
 handle_acp_elicitation :
   Contract.HttpRequest -> String ->{SessionHost.SessionHost} Option Contract.HttpResponse
 let handle_acp_elicitation request elicitation_id =
   if request.method == "POST" then
-    handle_acp_result
-      (SessionHost.SessionHost.acp_resolve_elicitation elicitation_id request.body
-        |> Result.map_err SessionHost.error_message)
+    Http.raw_json_response
+      200
+      (SessionHost.SessionHost.acp_resolve_elicitation elicitation_id request.body)
+    catch
+    | SessionHost.SessionHostError msg -> Http.error_response 400 msg
   else
     Http.error_response 405 "method not allowed"
 
@@ -216,8 +211,8 @@ handle_plugin_job_cancel :
   Contract.HttpRequest -> String ->{RuntimeHost.RuntimeHost} Option Contract.HttpResponse
 let handle_plugin_job_cancel request job_id =
   if request.method == "POST" then
-    handle_acp_result
-      (RuntimeHost.RuntimeHost.cancel_plugin_job job_id |> Result.map_err RuntimeHost.error_message)
+    Http.raw_json_response 200 (RuntimeHost.RuntimeHost.cancel_plugin_job job_id) catch
+    | RuntimeHost.RuntimeHostError msg -> Http.error_response 400 msg
   else
     Http.error_response 405 "method not allowed"
 
@@ -227,9 +222,9 @@ handle_plugin_ask :
   Contract.HttpRequest -> String ->{RuntimeHost.RuntimeHost} Option Contract.HttpResponse
 let handle_plugin_ask request ask_id =
   if request.method == "POST" then
-    handle_acp_result
-      (RuntimeHost.RuntimeHost.resolve_plugin_ask ask_id request.body
-        |> Result.map_err RuntimeHost.error_message)
+    Http.raw_json_response 200 (RuntimeHost.RuntimeHost.resolve_plugin_ask ask_id request.body)
+    catch
+    | RuntimeHost.RuntimeHostError msg -> Http.error_response 400 msg
   else
     Http.error_response 405 "method not allowed"
 
@@ -244,16 +239,16 @@ let sessions_acp_action request session_id action =
       Http.error_response 405 "method not allowed"
   | "acp-mode" ->
     if request.method == "POST" then
-      handle_acp_result
-        (SessionHost.SessionHost.acp_set_mode session_id request.body
-          |> Result.map_err SessionHost.error_message)
+      Http.raw_json_response 200 (SessionHost.SessionHost.acp_set_mode session_id request.body)
+      catch
+      | SessionHost.SessionHostError msg -> Http.error_response 400 msg
     else
       Http.error_response 405 "method not allowed"
   | "acp-config" ->
     if request.method == "POST" then
-      handle_acp_result
-        (SessionHost.SessionHost.acp_set_config session_id request.body
-          |> Result.map_err SessionHost.error_message)
+      Http.raw_json_response 200 (SessionHost.SessionHost.acp_set_config session_id request.body)
+      catch
+      | SessionHost.SessionHostError msg -> Http.error_response 400 msg
     else
       Http.error_response 405 "method not allowed"
   | _ -> None

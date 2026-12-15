@@ -80,26 +80,9 @@ test('packages/ui/src/types.ts imports shared contract types instead of redeclar
   }
 });
 
-test('Core modules do not expand direct Ffi.<fn> calls outside Adapters', () => {
+test('Core modules have zero direct Ffi.<fn> calls outside Adapters', () => {
   const coreRoot = path.join(root, 'packages/core/src/Cathedral/Core');
   const exempt = new Set(['Ffi.fl', 'AppLayer.fl', 'Main.fl', 'Storage/Db.fl']);
-  const ratchet = {
-    'Api/SessionBranches.fl': 2,
-    'Api/SessionBtw.fl': 6,
-    'Api/SessionCheckpoints.fl': 2,
-    'Api/SessionContext.fl': 3,
-    'Api/SessionQueue.fl': 1,
-    'Api/SessionWidgetRepair.fl': 3,
-    'Api/SessionWorktree.fl': 3,
-    'Api/Sessions.fl': 5,
-    'Api/Subagents.fl': 1,
-    'Api/TerminalConfig.fl': 1,
-    'Api/Terminals.fl': 1,
-    'HooksPlugin.fl': 1,
-    'HttpTransport.fl': 1,
-    'Storage/Bundle.fl': 2,
-    'Storage/Projects.fl': 1,
-  };
   for (const file of walk(coreRoot, (f) => f.endsWith('.fl'))) {
     const rel = path.relative(coreRoot, file).replaceAll('\\', '/');
     if (rel.startsWith('Adapters/') || exempt.has(rel)) continue;
@@ -109,10 +92,10 @@ test('Core modules do not expand direct Ffi.<fn> calls outside Adapters', () => 
       .filter((l) => !l.trimStart().startsWith('//'))
       .join('\n');
     const calls = [...code.matchAll(/\bFfi\.([a-z][a-z0-9_]*)/g)].length;
-    const maxAllowed = ratchet[rel] ?? 0;
-    assert.ok(
-      calls <= maxAllowed,
-      `${rel} has ${calls} direct Ffi.<fn> calls (ratchet max ${maxAllowed}); route through Adapters/* service + Layer`,
+    assert.equal(
+      calls,
+      0,
+      `${rel} has ${calls} direct Ffi.<fn> calls; route through Adapters/* service + Layer`,
     );
   }
 });

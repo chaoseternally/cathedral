@@ -20,6 +20,7 @@ import Host
 import FileSystem
 import Path
 import Cathedral.Contract as Contract
+import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
 import Cathedral.Core.Api.Hooks as HooksApi
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.HookEvaluate as HookEvaluate
@@ -27,16 +28,16 @@ import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Db as Db
 
-/// The production shell-hook runner: the same `Ffi.run_hook_command`
+/// The production shell-hook runner: the same `RuntimeHost.run_hook_command`
 /// adapter `AppLayer` installs, provided locally so the built-in handler
 /// keeps the narrow `RpcHandler` effect row (the legacy chain runs with
 /// exactly the same Go adapter either way).
-hook_layer : Layer none none {Hooks.HookRunner}
-let hook_layer =
+hook_layer : Ffi.Daemon -> Layer none none {Hooks.HookRunner}
+let hook_layer daemon =
   let runner : { exec : Contract.HookRule -> Hooks.HookContext ->{} Hooks.CommandExecResult } = {
     exec = fun rule context ->
-      let result =
-        Ffi.run_hook_command {
+      let result = provide (RuntimeHost.live daemon) {
+        RuntimeHost.RuntimeHost.run_hook_command {
           workspace = context.workspace
           command = rule.command
           event = context.event
@@ -45,6 +46,7 @@ let hook_layer =
           payload = context.payload
           timeout_ms = rule.timeout_ms
         }
+      }
       ({
         stdout = result.stdout
         stderr = result.stderr
@@ -124,7 +126,7 @@ let handle_event daemon params =
   let session_id = Option.with_default "" decoded.session_id
   let payload = Option.with_default "" decoded.payload
   let workspace = HookEvaluate.session_workspace daemon session_id
-  let layers = Layer.merge (Layer.merge Crypto.system Host.clock) hook_layer
+  let layers = Layer.merge (Layer.merge Crypto.system Host.clock) (hook_layer daemon)
   let result = provide layers {
     HookEvaluate.evaluate
       daemon

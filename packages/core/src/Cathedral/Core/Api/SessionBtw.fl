@@ -26,6 +26,7 @@ import FileSystem
 import Http.Client as HttpClient
 import Cathedral.Core.Ids as Ids
 import Cathedral.Core.Adapters.SessionHost as SessionHost
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.AgentContext as AgentContext
@@ -123,15 +124,14 @@ let question_message session _btw_id question = {
 build_history :
   Ffi.SessionData ->
   String ->
-  String ->{AppLayer.DaemonHost, Db.Db, Crypto.Crypto, Host.Clock}
+  String ->{Db.Db, Crypto.Crypto, Host.Clock, SessionHost.SessionHost}
   Result String (List Ffi.MessageData)
 let build_history session btw_id question =
-  let daemon = AppLayer.DaemonHost.daemon ()
   MessageStore.session_messages session.id
   |> Http.bind_eff (fun all ->
     let branch = SessionTree.active_branch all session.active_head_id
     let live =
-      match Ffi.active_turn_message daemon session.id with
+      match SessionHost.SessionHost.active_turn_message session.id with
       | Some draft -> if List.any (_.id == draft.id) branch then [] else [draft]
       | None -> []
     Ok (List.append branch (List.append live [question_message session btw_id question]))
@@ -139,16 +139,18 @@ let build_history session btw_id question =
 
 /// Base prompt plus the brief side-question instruction: answer the sidenote
 /// briefly, do not continue the main task, read-only tools only.
-btw_system_prompt : Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox} String
+btw_system_prompt : Ffi.SessionData ->{Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost} String
 let btw_system_prompt session =
-  let daemon = AppLayer.DaemonHost.daemon ()
   let configured =
     Config.first_non_empty [
       SettingsStore.get_option "system_prompt",
       SettingsStore.get_option "default_system_prompt",
     ]
   let workspace =
-    if String.trim session.workspace == "" then Ffi.workspace_dir daemon else session.workspace
+    if String.trim session.workspace == "" then
+      WorkspaceHost.WorkspaceHost.workspace_dir ()
+    else
+      session.workspace
   let instruction =
     "A side question (/btw) from the user about this chat. Answer briefly and to the point; do not continue the main task in the user's place. You may only inspect the workspace with the read-only tools read, grep and glob — never modify anything. "
       ++ "Workspace root: \{workspace}"
@@ -351,13 +353,13 @@ let setting_or_empty key = Option.with_default "" (SettingsStore.get_option key)
 /// Resolves and validates the native pair the run answers with; the pure
 /// choice (which pair, in which order) lives in Router.btw_native_model.
 resolve_model :
-  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox} Result String (String, String, Bool)
+  Ffi.SessionData ->{Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost}
+  Result String (String, String, Bool)
 let resolve_model session =
-  let daemon = AppLayer.DaemonHost.daemon ()
   let choice =
     Router.btw_native_model
       ({
-        fake = Ffi.is_fake daemon
+        fake = WorkspaceHost.WorkspaceHost.is_fake ()
         session_provider = session.provider
         session_model = session.model
         btw_provider = setting_or_empty "btw_provider"
@@ -369,10 +371,10 @@ let resolve_model session =
       })
   if choice.ok |> not then
     Err choice.message
-  else if Ffi.is_fake daemon then
+  else if WorkspaceHost.WorkspaceHost.is_fake () then
     Ok (choice.provider, choice.model, true)
   else
-    let info = Ffi.catalog_model_info daemon choice.provider choice.model
+    let info = WorkspaceHost.WorkspaceHost.catalog_model_info choice.provider choice.model
     match
       Router.validate_model {
         provider = choice.provider
@@ -387,7 +389,7 @@ let resolve_model session =
 
 start_btw :
   Ffi.SessionData ->
-  String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, SessionHost.SessionHost}
+  String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let start_btw session question =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -412,7 +414,7 @@ let start_btw session question =
       // Detached like a turn, but with no draft row to settle: the loop
       // itself ends the registry entry on every exit path.
       let _detached =
-        Ffi.spawn_detached_turn daemon session.id btw_id (fun _session_id _btw_id ->
+        SessionHost.SessionHost.spawn_detached_turn session.id btw_id (fun _session_id _btw_id ->
           btw_loop env history "" 0
         )
       Http.json_response
@@ -428,7 +430,7 @@ let start_btw session question =
 
 handle_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto, SessionHost.SessionHost}
+  String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let handle_live request session_id =
   match request.method with
@@ -466,7 +468,7 @@ let handle_cancel_live request session_id =
 handle_builtin_live :
   String ->
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient, SessionHost.SessionHost}
+  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let handle_builtin_live _project_id request path =
   let segments = List.filter (!= "") (String.split "/" path)
@@ -476,8 +478,13 @@ let handle_builtin_live _project_id request path =
   | _ -> None
 
 /// The layers the daemon handle builds: the host seam plus the `/btw` one.
-btw_layers : Ffi.Daemon -> Layer none none {AppLayer.DaemonHost, SessionHost.SessionHost}
-let btw_layers daemon = Layer.merge (AppLayer.daemon_layer daemon) (SessionHost.live daemon)
+btw_layers :
+  Ffi.Daemon ->
+  Layer none none {AppLayer.DaemonHost, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
+let btw_layers daemon =
+  Layer.merge
+    (AppLayer.daemon_layer daemon)
+    (Layer.merge (SessionHost.live daemon) (WorkspaceHost.live daemon))
 
 /// Compatibility wrappers for sibling-owned callers that still pass the
 /// daemon explicitly: provide both layers locally and delegate to the

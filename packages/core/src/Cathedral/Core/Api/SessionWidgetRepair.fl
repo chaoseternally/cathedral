@@ -30,6 +30,7 @@ import Cathedral.Core.Ids as Ids
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Adapters.SessionHost as SessionHost
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
@@ -109,13 +110,12 @@ let enabled_pair provider model =
     && String.trim model != ""
     && Contract.is_acp_provider (String.trim provider) == false
 
-catalog_valid : String -> String ->{AppLayer.DaemonHost} Bool
+catalog_valid : String -> String ->{WorkspaceHost.WorkspaceHost} Bool
 let catalog_valid provider model =
-  let daemon = AppLayer.DaemonHost.daemon ()
-  if Ffi.is_fake daemon then
+  if WorkspaceHost.WorkspaceHost.is_fake () then
     true
   else
-    let info = Ffi.catalog_model_info daemon provider model
+    let info = WorkspaceHost.WorkspaceHost.catalog_model_info provider model
     match
       Router.validate_model {
         provider = provider
@@ -127,14 +127,14 @@ let catalog_valid provider model =
     | Ok _ -> true
     | Err _ -> false
 
-usable_pair : (String, String) ->{AppLayer.DaemonHost} Bool
+usable_pair : (String, String) ->{WorkspaceHost.WorkspaceHost} Bool
 let usable_pair pair =
   let (provider, model) = pair
   enabled_pair provider model && catalog_valid provider model
 
 /// The first usable native pair in list order (doctor candidates are
 /// checked by the caller before this fallback chain).
-usable_first : List (String, String) ->{AppLayer.DaemonHost} Option (String, String)
+usable_first : List (String, String) ->{WorkspaceHost.WorkspaceHost} Option (String, String)
 let rec usable_first pairs =
   match List.head pairs with
   | None -> None
@@ -151,9 +151,8 @@ let doctor_role = List.find (fun role -> String.to_lower (String.trim role.name)
 /// then the default chat pair (and the legacy default pair after it),
 /// exactly the settings the `/btw` resolution reads.
 fallback_model :
-  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox} Result String RepairModel
+  Ffi.SessionData ->{Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost} Result String RepairModel
 let fallback_model session =
-  let daemon = AppLayer.DaemonHost.daemon ()
   let candidates = [
     (session.provider, session.model),
     (setting_or_empty "default_chat_provider", setting_or_empty "default_chat_model"),
@@ -163,7 +162,7 @@ let fallback_model session =
   | Some (provider, model) ->
     Ok { provider = provider; model = model; thinking = ""; extra_prompt = "" }
   | None ->
-    if Ffi.is_fake daemon then
+    if WorkspaceHost.WorkspaceHost.is_fake () then
       let model = if String.trim session.model == "" then "fake" else String.trim session.model
       Ok ({ provider = "fake"; model = model; thinking = ""; extra_prompt = "" })
     else
@@ -173,7 +172,7 @@ let fallback_model session =
 /// Priority: a usable `doctor` role (by name, case-insensitive) wins; any
 /// other case falls through to `fallback_model`.
 resolve_model :
-  Ffi.SessionData ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox, Roles.RoleStore}
+  Ffi.SessionData ->{Db.Db, Db.SecretBox, Roles.RoleStore, WorkspaceHost.WorkspaceHost}
   Result String RepairModel
 let resolve_model session =
   let roles =
@@ -284,7 +283,7 @@ let patch_text_parts original_code repaired_code parts =
 
 run_repair :
   Ffi.SessionData ->
-  WidgetRepairRequest ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox, Roles.RoleStore, Crypto.Crypto, Host.Clock}
+  WidgetRepairRequest ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox, Roles.RoleStore, Crypto.Crypto, Host.Clock, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let run_repair session body =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -317,7 +316,7 @@ let run_repair session body =
 /// POST /sessions/:id/widget-repair (under the plugin mount).
 handle_repair_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox, Roles.RoleStore, Crypto.Crypto, Host.Clock}
+  String ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox, Roles.RoleStore, Crypto.Crypto, Host.Clock, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let handle_repair_live request session_id =
   match request.method with
@@ -394,7 +393,7 @@ let role_store = {
 handle_builtin_live :
   String ->
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let handle_builtin_live _project_id request path = provide (Layer.succeed
   Roles.RoleStore
@@ -416,9 +415,9 @@ handle_builtin :
   Contract.HttpRequest ->
   String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
   Option Contract.HttpResponse
-let handle_builtin daemon _project_id request path = provide (AppLayer.daemon_layer daemon) {
-  handle_builtin_live _project_id request path
-}
+let handle_builtin daemon _project_id request path = provide (Layer.merge
+  (AppLayer.daemon_layer daemon)
+  (WorkspaceHost.live daemon)) { handle_builtin_live _project_id request path }
 
 handle_patch :
   Ffi.Daemon -> Contract.HttpRequest -> String -> String ->{Db.Db} Option Contract.HttpResponse
@@ -431,6 +430,6 @@ handle_repair :
   Contract.HttpRequest ->
   String ->{Db.Db, Db.SecretBox, Roles.RoleStore, Crypto.Crypto, Host.Clock}
   Option Contract.HttpResponse
-let handle_repair daemon request session_id = provide (AppLayer.daemon_layer daemon) {
-  handle_repair_live request session_id
-}
+let handle_repair daemon request session_id = provide (Layer.merge
+  (AppLayer.daemon_layer daemon)
+  (WorkspaceHost.live daemon)) { handle_repair_live request session_id }

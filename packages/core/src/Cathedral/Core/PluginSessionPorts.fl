@@ -282,16 +282,18 @@ builtin_compactor : Ffi.Daemon -> { compact : CompactRequest ->{} Result String 
 let builtin_compactor daemon = {
   compact = fun request ->
     provide (SessionHost.live daemon) {
-      SessionHost.SessionHost.compact_once {
-        session_id = request.session_id
-        provider = request.provider
-        model = request.model
-        auto = request.auto
-        custom_instructions = request.custom_instructions
-      }
+      let _ =
+        SessionHost.SessionHost.compact_once {
+          session_id = request.session_id
+          provider = request.provider
+          model = request.model
+          auto = request.auto
+          custom_instructions = request.custom_instructions
+        }
+      Ok ({ summary = ""; covered_until_id = "" })
     }
-    |> Result.map_err SessionHost.error_message
-    |> Result.map (fun _ -> ({ summary = ""; covered_until_id = "" }))
+    catch
+    | SessionHost.SessionHostError msg -> Err msg
 }
 
 select_compactor : Option CompactorAdapter -> CompactorAdapter -> CompactorAdapter

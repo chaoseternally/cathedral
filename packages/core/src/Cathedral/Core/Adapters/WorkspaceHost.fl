@@ -2,6 +2,7 @@
 /// model catalog, ACP auth/launch overrides and usage probes.
 module Cathedral.Core.Adapters.WorkspaceHost exposing (..)
 
+import Fail
 import Cathedral.Core.Ffi as Ffi
 
 type error WorkspaceHostError = WorkspaceHostError String
@@ -11,20 +12,23 @@ let error_message failure =
   match failure with
   | WorkspaceHostError text -> text
 
-typed : Result String a -> Result WorkspaceHostError a
-let typed = Result.map_err WorkspaceHostError
+raise : Result String a ->{; WorkspaceHostError} a
+let raise res =
+  match res with
+  | Ok value -> value
+  | Err reason -> Fail.fail (WorkspaceHostError reason)
 
 service WorkspaceHost =
-  worktree_branches : String ->{} Result WorkspaceHostError (List String)
+  worktree_branches : String ->{; WorkspaceHostError} List String
   worktree_current_branch : String ->{} String
-  worktree_create : String -> String -> String -> String ->{} Result WorkspaceHostError Unit
+  worktree_create : String -> String -> String -> String ->{; WorkspaceHostError} Unit
   worktree_status : String -> String -> String -> String ->{} Ffi.WorktreeStatusData
   worktree_merge : Ffi.WorktreeMergeRequest ->{} Ffi.WorktreeMergeData
-  worktree_remove : String -> String -> String ->{} Result WorkspaceHostError Unit
+  worktree_remove : String -> String -> String ->{; WorkspaceHostError} Unit
   checkpoint_git_available : String ->{} Bool
-  checkpoint_snapshot : String -> String -> String ->{} Result WorkspaceHostError String
-  checkpoint_preview : String -> String ->{} Result WorkspaceHostError String
-  checkpoint_restore : String -> String ->{} Result WorkspaceHostError String
+  checkpoint_snapshot : String -> String -> String ->{; WorkspaceHostError} String
+  checkpoint_preview : String -> String ->{; WorkspaceHostError} String
+  checkpoint_restore : String -> String ->{; WorkspaceHostError} String
   checkpoint_delete_refs : String -> String ->{} Bool
   warm_models : Unit ->{} Unit
   invalidate_model_cache : Unit ->{} Unit
@@ -34,7 +38,7 @@ service WorkspaceHost =
   model_catalog_json : Bool -> Bool ->{} Ffi.ModelCatalogJson
   acp_auth_check : String -> Bool ->{} Ffi.AcpAuthInfo
   acp_launch_override : String ->{} Ffi.AcpLaunchData
-  acp_set_launch_override : Ffi.AcpLaunchOverride ->{} Result WorkspaceHostError Unit
+  acp_set_launch_override : Ffi.AcpLaunchOverride ->{; WorkspaceHostError} Unit
   fetch_providers_usage : Bool -> String -> String ->{} String
   command_available : String ->{} Bool
   workspace_dir : Unit ->{} String
@@ -43,18 +47,18 @@ service WorkspaceHost =
 live : Ffi.Daemon -> Layer none none {WorkspaceHost}
 let live daemon =
   Layer.succeed WorkspaceHost {
-    worktree_branches = typed << Ffi.worktree_branches
+    worktree_branches = raise << Ffi.worktree_branches
     worktree_current_branch = Ffi.worktree_current_branch
     worktree_create = fun root branch base path ->
-      Ffi.worktree_create root branch base path |> typed
+      Ffi.worktree_create root branch base path |> raise
     worktree_status = Ffi.worktree_status
     worktree_merge = Ffi.worktree_merge
-    worktree_remove = fun root path branch -> Ffi.worktree_remove root path branch |> typed
+    worktree_remove = fun root path branch -> Ffi.worktree_remove root path branch |> raise
     checkpoint_git_available = Ffi.checkpoint_git_available
     checkpoint_snapshot = fun root session_id msg_id ->
-      Ffi.checkpoint_snapshot root session_id msg_id |> typed
-    checkpoint_preview = fun root session_id -> Ffi.checkpoint_preview root session_id |> typed
-    checkpoint_restore = fun root session_id -> Ffi.checkpoint_restore root session_id |> typed
+      Ffi.checkpoint_snapshot root session_id msg_id |> raise
+    checkpoint_preview = fun root session_id -> Ffi.checkpoint_preview root session_id |> raise
+    checkpoint_restore = fun root session_id -> Ffi.checkpoint_restore root session_id |> raise
     checkpoint_delete_refs = Ffi.checkpoint_delete_refs
     warm_models = fun () -> Ffi.warm_models daemon
     invalidate_model_cache = fun () -> Ffi.invalidate_model_cache daemon
@@ -64,7 +68,7 @@ let live daemon =
     model_catalog_json = Ffi.model_catalog_json daemon
     acp_auth_check = Ffi.acp_auth_check daemon
     acp_launch_override = Ffi.acp_launch_override daemon
-    acp_set_launch_override = fun override -> Ffi.acp_set_launch_override daemon override |> typed
+    acp_set_launch_override = fun override -> Ffi.acp_set_launch_override daemon override |> raise
     fetch_providers_usage = Ffi.fetch_providers_usage
     command_available = Ffi.command_available
     workspace_dir = fun () -> Ffi.workspace_dir daemon
