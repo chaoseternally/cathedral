@@ -604,6 +604,7 @@ foreign effect broadcast_queue_updated from "./ffi_queue.go" "ffiBroadcastQueueU
 spawn_detached_turn :
   (forall r. Daemon -> String -> String -> (String -> String ->{r} Unit) ->{r} Bool)
 foreign effect spawn_detached_turn from "./ffi_agent.go" "ffiSpawnDetachedTurn"
+  retention owner
 
 /// Registers the Flick post-turn drain callback (session id, assistant id):
 /// the detached-turn supervisor runs it after a turn settles, so a pending
@@ -611,6 +612,7 @@ foreign effect spawn_detached_turn from "./ffi_agent.go" "ffiSpawnDetachedTurn"
 /// daemon even with no client attached.
 register_turn_drain : (forall r. Daemon -> (String -> String ->{r} Unit) ->{r} Unit)
 foreign effect register_turn_drain from "./ffi_agent.go" "ffiRegisterTurnDrain"
+  retention owner
 
 /// Waits up to the given milliseconds for the turn producing the assistant
 /// message to end; the caller loops on it.
@@ -1048,9 +1050,11 @@ foreign model_catalog_json from "./ffi_misc.go" "ffiModelCatalogJSON"
 /// One runtime WebSocket the `/ws` hub fans events out to.
 register_ws_socket : Daemon -> Http.WebSocket.WebSocket ->{} Unit
 foreign effect register_ws_socket from "./ffi_http_ws.go" "ffiRegisterWSocket"
+  retention owner
 
 unregister_ws_socket : Daemon -> Http.WebSocket.WebSocket ->{} Unit
 foreign effect unregister_ws_socket from "./ffi_http_ws.go" "ffiUnregisterWSocket"
+  retention call
 
 type alias WatchWorkspaceData = {
   project_id : String
@@ -1060,6 +1064,7 @@ type alias WatchWorkspaceData = {
 
 watch_workspace : Daemon -> Http.WebSocket.WebSocket -> WatchWorkspaceData ->{} Unit
 foreign effect watch_workspace from "./ffi_watcher.go" "ffiWatchWorkspace"
+  retention owner
 
 stop_watcher : Daemon ->{} Unit
 foreign effect stop_watcher from "./ffi_watcher.go" "ffiStopWatcher"
@@ -1125,9 +1130,11 @@ foreign effect terminal_plugin_enabled from "./ffi_pty.go" "ffiTerminalPluginEna
 
 register_terminal_ws : Daemon -> String -> Http.WebSocket.WebSocket ->{} Result String Unit
 foreign effect register_terminal_ws from "./ffi_pty.go" "ffiRegisterTerminalWS"
+  retention owner
 
 unregister_terminal_ws : Daemon -> Http.WebSocket.WebSocket ->{} Unit
 foreign effect unregister_terminal_ws from "./ffi_pty.go" "ffiUnregisterTerminalWS"
+  retention call
 
 terminal_write : Daemon -> String -> List Int ->{} Unit
 foreign effect terminal_write from "./ffi_pty.go" "ffiTerminalWrite"
