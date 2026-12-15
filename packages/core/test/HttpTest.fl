@@ -2,7 +2,7 @@ module HttpTest
 
 import Crypto
 import Schema
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Ids as Ids
 import Cathedral.Core.Http as Http
 import Test exposing (expect, to)
 
@@ -90,7 +90,7 @@ suite "Cathedral.Core.Http" {
   }
 
   test "new_id draws a prefixed version 7 uuid" {
-    let id = provide Crypto.system { Ffi.new_id "ses" }
+    let id = provide Crypto.system { Ids.new_id "ses" }
     expect (String.starts_with "ses_" id) |> to.be_true
     expect (String.length id) |> to.equal 40
     expect (String.slice 18 19 id) |> to.equal "7"

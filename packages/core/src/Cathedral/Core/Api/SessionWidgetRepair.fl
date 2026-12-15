@@ -26,6 +26,7 @@ import FileSystem
 import Path
 import Http.Client as HttpClient
 import Schema
+import Cathedral.Core.Ids as Ids
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Adapters.SessionHost as SessionHost
@@ -197,7 +198,7 @@ let doctor_system_prompt = AgentContext.append_section doctor_prompt
 
 repair_message : String -> String -> String ->{Crypto.Crypto, Host.Clock} Ffi.MessageData
 let repair_message session_id author content = {
-  id = Ffi.new_id "msg"
+  id = Ids.new_id "msg"
   session_id = session_id
   parent_id = ""
   author = author
@@ -208,7 +209,7 @@ let repair_message session_id author content = {
   attachments = []
   context = None
   parts = []
-  created_at = Ffi.now_rfc3339 ()
+  created_at = Ids.now_rfc3339 ()
   ttft_ms = 0
   duration_ms = 0
   output_tokens = 0

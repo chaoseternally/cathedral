@@ -84,50 +84,31 @@ test('Core modules do not expand direct Ffi.<fn> calls outside Adapters', () => 
   const coreRoot = path.join(root, 'packages/core/src/Cathedral/Core');
   const exempt = new Set(['Ffi.fl', 'AppLayer.fl', 'Main.fl', 'Storage/Db.fl']);
   const ratchet = {
-    'AgentRun.fl': 2,
-    'Api/Attachments.fl': 2,
-    'Api/Config.fl': 1,
-    'Api/Crons.fl': 2,
-    'Api/Health.fl': 1,
-    'Api/Hooks.fl': 1,
-    'Api/Mcp.fl': 1,
-    'Api/Plugins.fl': 1,
-    'Api/Roles.fl': 1,
     'Api/SessionBranches.fl': 2,
-    'Api/SessionBtw.fl': 10,
-    'Api/SessionCheckpoints.fl': 4,
+    'Api/SessionBtw.fl': 6,
+    'Api/SessionCheckpoints.fl': 2,
     'Api/SessionContext.fl': 3,
-    'Api/SessionFork.fl': 4,
     'Api/SessionQueue.fl': 1,
-    'Api/SessionTurn.fl': 18,
-    'Api/SessionWidgetRepair.fl': 5,
+    'Api/SessionWidgetRepair.fl': 3,
     'Api/SessionWorktree.fl': 3,
-    'Api/Sessions.fl': 7,
-    'Api/Settings.fl': 1,
-    'Api/Subagents.fl': 3,
+    'Api/Sessions.fl': 5,
+    'Api/Subagents.fl': 1,
     'Api/TerminalConfig.fl': 1,
     'Api/Terminals.fl': 1,
-    'ContextResolver.fl': 1,
-    'CoreToolsPlugin.fl': 2,
-    'HookEvaluate.fl': 2,
-    'HooksPlugin.fl': 2,
-    'HooksRuntime.fl': 1,
+    'HooksPlugin.fl': 1,
     'HttpTransport.fl': 1,
-    'PluginSessionPorts.fl': 2,
     'Storage/Bundle.fl': 2,
-    'Storage/Hooks.fl': 1,
-    'Storage/Messages.fl': 1,
-    'Storage/Projects.fl': 3,
-    'Storage/SessionQueue.fl': 2,
-    'Storage/Sessions.fl': 1,
-    'Storage/Settings.fl': 1,
-    'SubagentsPlugin.fl': 2,
+    'Storage/Projects.fl': 1,
   };
   for (const file of walk(coreRoot, (f) => f.endsWith('.fl'))) {
     const rel = path.relative(coreRoot, file).replaceAll('\\', '/');
     if (rel.startsWith('Adapters/') || exempt.has(rel)) continue;
-    const text = fs.readFileSync(file, 'utf8');
-    const calls = [...text.matchAll(/\bFfi\.([a-z][a-z0-9_]*)/g)].length;
+    const code = fs
+      .readFileSync(file, 'utf8')
+      .split('\n')
+      .filter((l) => !l.trimStart().startsWith('//'))
+      .join('\n');
+    const calls = [...code.matchAll(/\bFfi\.([a-z][a-z0-9_]*)/g)].length;
     const maxAllowed = ratchet[rel] ?? 0;
     assert.ok(
       calls <= maxAllowed,

@@ -5,7 +5,6 @@ module Cathedral.Core.Adapters.WorkspaceHost exposing (..)
 import Cathedral.Core.Ffi as Ffi
 
 type error WorkspaceHostError = WorkspaceHostError String
-  deriving Eq, Show
 
 error_message : WorkspaceHostError -> String
 let error_message failure =
@@ -38,6 +37,8 @@ service WorkspaceHost =
   acp_set_launch_override : Ffi.AcpLaunchOverride ->{} Result WorkspaceHostError Unit
   fetch_providers_usage : Bool -> String -> String ->{} String
   command_available : String ->{} Bool
+  workspace_dir : Unit ->{} String
+  workspace_name : Unit ->{} String
 
 live : Ffi.Daemon -> Layer none none {WorkspaceHost}
 let live daemon =
@@ -66,4 +67,6 @@ let live daemon =
     acp_set_launch_override = fun override -> Ffi.acp_set_launch_override daemon override |> typed
     fetch_providers_usage = Ffi.fetch_providers_usage
     command_available = Ffi.command_available
+    workspace_dir = fun () -> Ffi.workspace_dir daemon
+    workspace_name = fun () -> Ffi.workspace_name daemon
   }

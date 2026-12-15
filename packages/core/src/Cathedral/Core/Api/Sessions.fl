@@ -1,9 +1,6 @@
 /// /api/sessions: list, create, read, patch and delete. The router extracts
 /// `session_id`; model validation is Router, branch/fork rules are SessionTree.
 module Cathedral.Core.Api.Sessions exposing (
-  handle_collection,
-  handle_by_id,
-  handle_messages,
   handle_messages_live,
   handle_by_id_live,
   handle_collection_live,
@@ -16,6 +13,7 @@ import Schema
 import Path
 import FileSystem
 import Http.Client as HttpClient
+import Cathedral.Core.Ids as Ids
 import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 
@@ -98,15 +96,15 @@ let with_model session provider model = { ...session; provider = provider; model
 
 /// The real project root a new worktree is created from: the requested
 /// workspace when it is a path, otherwise the daemon workspace.
-source_root_for : String ->{SessionHost.SessionHost, Path.Path} String
+source_root_for : String ->{WorkspaceHost.WorkspaceHost, Path.Path} String
 let source_root_for workspace =
   let root = String.trim workspace
-  if root == "" || root == SessionHost.SessionHost.workspace_name () then
-    SessionHost.SessionHost.workspace_dir ()
+  if root == "" || root == WorkspaceHost.WorkspaceHost.workspace_name () then
+    WorkspaceHost.WorkspaceHost.workspace_dir ()
   else if String.starts_with "/" root then
     Paths.clean root
   else
-    SessionHost.SessionHost.workspace_dir ()
+    WorkspaceHost.WorkspaceHost.workspace_dir ()
 
 /// The `<data>/worktrees/<key>/<session>` segment key: the registered
 /// project id when the root is known, else its folder name.
@@ -124,7 +122,7 @@ type alias BlankSessionData = {
 }
 
 blank_session :
-  BlankSessionData ->{SessionHost.SessionHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox}
+  BlankSessionData ->{WorkspaceHost.WorkspaceHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox}
   Ffi.SessionData
 let blank_session data =
   let workspace = data.workspace
@@ -132,14 +130,14 @@ let blank_session data =
   let provider = data.provider
   let model = data.model
   ({
-    id = Ffi.new_id "ses"
-    workspace = if workspace == "" then SessionHost.SessionHost.workspace_name () else workspace
+    id = Ids.new_id "ses"
+    workspace = if workspace == "" then WorkspaceHost.WorkspaceHost.workspace_name () else workspace
     title = if title == "" then "Новая сессия" else title
     provider = provider
     model = model
     thinking_by_model = []
     active_head_id = ""
-    created_at = Ffi.now_rfc3339 ()
+    created_at = Ids.now_rfc3339 ()
     worktree_path = ""
     worktree_branch = ""
     base_branch = ""
@@ -275,17 +273,17 @@ let session_in_workspace root name session =
 /// `GET /api/sessions` lists the chats of the requested workspace only:
 /// `?project=<id>` selects a project, otherwise the daemon workspace is used.
 sessions_for :
-  Contract.HttpRequest ->{SessionHost.SessionHost, AppLayer.DaemonHost, Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, AppLayer.DaemonHost, Db.Db, Path.Path, FileSystem.FileSystem, Async}
   Result String (List Ffi.SessionData)
 let sessions_for request =
   let daemon = AppLayer.DaemonHost.daemon ()
   let project = String.trim (Http.query_param "project" request)
   let root =
     if project == "" then
-      Ok (SessionHost.SessionHost.workspace_dir ())
+      Ok (WorkspaceHost.WorkspaceHost.workspace_dir ())
     else
       ProjectStore.workspace_root daemon project
-  let key = if project == "" then SessionHost.SessionHost.workspace_name () else project
+  let key = if project == "" then WorkspaceHost.WorkspaceHost.workspace_name () else project
   root
   |> Http.bind_eff (fun dir ->
     SessionStore.list_sessions ()
@@ -520,46 +518,3 @@ let handle_messages_live request session_id =
     | Err message -> session_error message
     | Ok session -> messages_body request session
   | _ -> Http.method_not_allowed
-
-/// The services the compatibility wrappers below build from the daemon they
-/// still receive explicitly: `DaemonHost` plus the ACP, git and subagent
-/// seams the services-based handlers now take from the row.
-daemon_services_layer :
-  Ffi.Daemon ->
-  Layer
-    none
-    none
-    {AppLayer.DaemonHost, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost}
-let daemon_services_layer daemon =
-  Layer.merge
-    (AppLayer.daemon_layer daemon)
-    (Layer.merge (WorkspaceHost.live daemon) (SessionHost.live daemon))
-
-/// Compatibility wrappers for sibling-owned callers that still pass the
-/// daemon explicitly: provide the daemon services locally and delegate to the
-/// service-based `_live` handler.
-handle_messages :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->
-  String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
-  Option Contract.HttpResponse
-let handle_messages daemon request session_id = provide (daemon_services_layer daemon) {
-  handle_messages_live request session_id
-}
-
-handle_by_id :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->
-  String ->{Db.Db, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
-  Option Contract.HttpResponse
-let handle_by_id daemon request session_id = provide (daemon_services_layer daemon) {
-  handle_by_id_live request session_id
-}
-
-handle_collection :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
-  Option Contract.HttpResponse
-let handle_collection daemon request = provide (daemon_services_layer daemon) {
-  handle_collection_live request
-}

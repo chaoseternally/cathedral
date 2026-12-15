@@ -170,7 +170,7 @@ let attachments_item data =
 sessions_action :
   Contract.HttpRequest ->
   String ->
-  String ->{SessionHost.SessionHost, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Host.Process, Crypto.Crypto, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Async, HttpClient.HttpClient}
+  String ->{WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Host.Process, Crypto.Crypto, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let sessions_action request session_id action =
   match action with

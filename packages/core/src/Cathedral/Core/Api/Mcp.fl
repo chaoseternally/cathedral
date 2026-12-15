@@ -18,6 +18,7 @@ import Host
 import PlatformError
 import Crypto
 import Schema
+import Cathedral.Core.Ids as Ids
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -73,7 +74,7 @@ let create request =
       let id = Option.with_default "" body.id
       let record =
         ({
-          id = if id == "" then Ffi.new_id "mcp" else id
+          id = if id == "" then Ids.new_id "mcp" else id
           name = name
           command = Option.with_default "" body.command
           args = Option.with_default [] body.args

@@ -20,6 +20,7 @@ import Path
 import RegExp
 import Cathedral.Contract as Contract
 import Cathedral.Core.Adapters.SessionHost as SessionHost
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.JsonObject as JsonObject
@@ -57,7 +58,7 @@ let workspace_for_session daemon session_id =
   if hint != "" && Fs.path_is_dir hint then
     hint
   else
-    provide (SessionHost.live daemon) { SessionHost.SessionHost.workspace_dir () }
+    provide (WorkspaceHost.live daemon) { WorkspaceHost.WorkspaceHost.workspace_dir () }
 
 /// The default argument of `key` in a pair list, last occurrence winning,
 /// as the old Go map built from the flat argument list behaved.

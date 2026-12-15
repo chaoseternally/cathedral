@@ -4,9 +4,6 @@
 /// service; the rows live in `Storage.Checkpoints`. The wire spelling of
 /// the checkpoint kind is `kind` (the Flick field is `checkpoint_kind`).
 module Cathedral.Core.Api.SessionCheckpoints exposing (
-  handle_list,
-  handle_preview,
-  handle_rewind,
   capture_pre_turn,
   valid_mode,
   rewind_head_for,
@@ -23,6 +20,7 @@ import Host
 import Json
 import Schema
 import FileSystem
+import Cathedral.Core.Ids as Ids
 import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
@@ -111,7 +109,7 @@ capture_checkpoint :
   Option Contract.SessionCheckpoint
 let capture_checkpoint session message_id checkpoint_kind =
   let root = session_root session.id
-  let checkpoint_id = Ffi.new_id "chk"
+  let checkpoint_id = Ids.new_id "chk"
   let finish raw =
     match Http.decode Ffi.CheckpointSnapshotData.schema raw with
     | None -> None
@@ -124,7 +122,7 @@ let capture_checkpoint session message_id checkpoint_kind =
           tree_sha = snap.tree_sha
           ref_name = snap.ref_name
           checkpoint_kind = checkpoint_kind
-          created_at = Ffi.now_rfc3339 ()
+          created_at = Ids.now_rfc3339 ()
           git_available = true
         }
         let _ = CheckpointStore.insert_checkpoint row
@@ -415,36 +413,9 @@ let rewind_session session_id body =
 daemon_git_layer : Ffi.Daemon -> Layer none none {AppLayer.DaemonHost, WorkspaceHost.WorkspaceHost}
 let daemon_git_layer daemon = Layer.merge (AppLayer.daemon_layer daemon) (WorkspaceHost.live daemon)
 
-/// Compatibility wrappers for sibling-owned callers that still pass the
+/// Compatibility wrapper for sibling-owned callers that still pass the
 /// daemon explicitly: provide `DaemonHost` and `WorkspaceHost.WorkspaceHost` locally and delegate
 /// to the service-based `_live` handler.
-handle_rewind :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->
-  String ->{Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
-  Option Contract.HttpResponse
-let handle_rewind daemon request session_id = provide (daemon_git_layer daemon) {
-  handle_rewind_live request session_id
-}
-
-handle_preview :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->
-  String ->{Db.Db, FileSystem.FileSystem, Async}
-  Option Contract.HttpResponse
-let handle_preview daemon request session_id = provide (daemon_git_layer daemon) {
-  handle_preview_live request session_id
-}
-
-handle_list :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->
-  String ->{Db.Db, FileSystem.FileSystem, Async}
-  Option Contract.HttpResponse
-let handle_list daemon request session_id = provide (daemon_git_layer daemon) {
-  handle_list_live request session_id
-}
-
 capture_pre_turn :
   Ffi.Daemon ->
   Ffi.SessionData ->

@@ -1,15 +1,10 @@
 /// /api/config/export and /api/config/import: secret classification and the
 /// bundle defaults live in Cathedral.Core.Config; the `cath1_` document is
 /// `Storage.Bundle` over the thin gzip/base64 primitive.
-module Cathedral.Core.Api.Config exposing (
-  handle_export,
-  handle_import,
-  handle_import_live,
-  handle_export_live,
-)
+module Cathedral.Core.Api.Config exposing (handle_import_live, handle_export_live)
 
 import Schema
-import Cathedral.Core.AppLayer as AppLayer
+import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
 import Cathedral.Contract as Contract
 import Cathedral.Core.Config as Config
 import Cathedral.Core.Ffi as Ffi
@@ -109,22 +104,22 @@ let handle_export_live request =
 optional_setting : String -> String ->{Db.Db, Db.SecretBox} List (Result String Unit)
 let optional_setting = (if _2 == "" then [] else [SettingsStore.set _1 _2])
 
-apply_plugin_state : PluginStore.PluginStateData ->{AppLayer.DaemonHost, Db.Db} Result String Unit
+apply_plugin_state :
+  PluginStore.PluginStateData ->{Db.Db, RuntimeHost.RuntimeHost} Result String Unit
 let apply_plugin_state state =
-  let daemon = AppLayer.DaemonHost.daemon ()
   PluginStore.set_enabled state.plugin_id state.enabled
   |> Http.bind_eff (fun _ ->
     if state.enabled then
       Ok ()
     else
-      let _ = Ffi.stop_plugin_process daemon state.plugin_id
+      let _ = RuntimeHost.RuntimeHost.stop_plugin_process state.plugin_id
       Ok ()
   )
 
 set_plugin_kv : PluginStore.PluginKvData ->{Db.Db} Result String Unit
 let set_plugin_kv row = PluginStore.kv_set_at row.plugin_id row.key row.value row.updated_at
 
-apply_import : Bundle.Bundle ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox} Result String Unit
+apply_import : Bundle.Bundle ->{RuntimeHost.RuntimeHost, Db.Db, Db.SecretBox} Result String Unit
 let apply_import config =
   let roles = List.map_effect RoleStore.upsert config.roles
   let hooks = List.map_effect HookStore.upsert config.hooks
@@ -142,7 +137,7 @@ let apply_import config =
   let writes = List.concat [roles, hooks, model, theme, settings, plugin_states, plugin_kv]
   Result.all writes |> Result.map (fun _ -> ())
 
-import_bundle : String ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox} Option Contract.HttpResponse
+import_bundle : String ->{RuntimeHost.RuntimeHost, Db.Db, Db.SecretBox} Option Contract.HttpResponse
 let import_bundle bundle =
   match Bundle.decode bundle with
   | Err message -> Http.error_response 400 message
@@ -156,7 +151,7 @@ let import_bundle bundle =
         ({ imported_roles = List.length config.roles; theme = config.theme })
 
 handle_import_live :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Db.Db, Db.SecretBox} Option Contract.HttpResponse
+  Contract.HttpRequest ->{RuntimeHost.RuntimeHost, Db.Db, Db.SecretBox} Option Contract.HttpResponse
 let handle_import_live request =
   match request.method with
   | "POST" ->
@@ -169,18 +164,3 @@ let handle_import_live request =
       else
         import_bundle bundle
   | _ -> Http.method_not_allowed
-
-/// Compatibility wrappers for sibling-owned callers that still pass the
-/// daemon explicitly: provide `DaemonHost` locally and delegate to the
-/// service-based `_live` handler.
-handle_import :
-  Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
-let handle_import daemon request = provide (AppLayer.daemon_layer daemon) {
-  handle_import_live request
-}
-
-handle_export :
-  Ffi.Daemon -> Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
-let handle_export daemon request = provide (AppLayer.daemon_layer daemon) {
-  handle_export_live request
-}

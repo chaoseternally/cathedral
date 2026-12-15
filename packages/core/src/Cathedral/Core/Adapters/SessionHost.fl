@@ -6,7 +6,6 @@ import Cathedral.Core.Context as Context
 import Cathedral.Core.Ffi as Ffi
 
 type error SessionHostError = SessionHostError String
-  deriving Eq, Show
 
 error_message : SessionHostError -> String
 let error_message failure =
@@ -20,6 +19,7 @@ service SessionHost =
   begin_turn : String -> String ->{} Unit
   end_turn : String -> String ->{} Unit
   turn_cancelled : String ->{} Bool
+  cancel_turn : String -> Bool -> Bool ->{} Bool
   turn_steered : String ->{} Bool
   queue_steer : String -> String -> Int ->{} Bool
   take_steer : String ->{} Option String
@@ -69,8 +69,6 @@ service SessionHost =
   acp_set_mode : String -> String ->{} Result SessionHostError String
   acp_set_config : String -> String ->{} Result SessionHostError String
   acp_resolve_elicitation : String -> String ->{} Result SessionHostError String
-  workspace_dir : Unit ->{} String
-  workspace_name : Unit ->{} String
   take_pending_turn_end_hooks : Unit ->{} List Ffi.PendingHookData
   list_approvals : Unit ->{} List Ffi.ApprovalData
   resolve_approval : String -> Bool ->{} Result SessionHostError Bool
@@ -84,6 +82,7 @@ let live daemon =
     begin_turn = Ffi.begin_turn daemon
     end_turn = Ffi.end_turn daemon
     turn_cancelled = Ffi.turn_cancelled daemon
+    cancel_turn = Ffi.cancel_turn daemon
     turn_steered = Ffi.turn_steered daemon
     queue_steer = Ffi.queue_steer daemon
     take_steer = Ffi.take_steer daemon
@@ -133,8 +132,6 @@ let live daemon =
     acp_set_mode = fun session_id body -> Ffi.acp_set_mode daemon session_id body |> typed
     acp_set_config = fun session_id body -> Ffi.acp_set_config daemon session_id body |> typed
     acp_resolve_elicitation = fun id body -> Ffi.acp_resolve_elicitation daemon id body |> typed
-    workspace_dir = fun () -> Ffi.workspace_dir daemon
-    workspace_name = fun () -> Ffi.workspace_name daemon
     take_pending_turn_end_hooks = fun () -> Ffi.take_pending_turn_end_hooks daemon
     list_approvals = fun () -> Ffi.list_approvals daemon
     resolve_approval = fun id allow -> Ffi.resolve_approval daemon id allow |> typed

@@ -13,6 +13,7 @@ module Cathedral.Core.HookEvaluate exposing (
 import Crypto
 import FileSystem
 import Cathedral.Contract as Contract
+import Cathedral.Core.Ids as Ids
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Storage.Sessions as SessionStore
 import Host
@@ -46,7 +47,7 @@ let session_workspace daemon session_id =
 
 log_of_run : Hooks.HookRun ->{Crypto.Crypto, Host.Clock} Contract.HookExecutionLog
 let log_of_run run = {
-  id = Ffi.new_id "hlog"
+  id = Ids.new_id "hlog"
   hook_id = run.hook_id
   hook_name = run.hook_name
   event = run.event
@@ -55,7 +56,7 @@ let log_of_run run = {
   duration_ms = run.duration_ms
   exit_code = run.exit_code
   error_text = run.error_text
-  created_at = Ffi.now_rfc3339 ()
+  created_at = Ids.now_rfc3339 ()
 }
 
 /// Loads global and project rules, runs the chain and journals every attempt.

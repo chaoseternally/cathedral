@@ -10,6 +10,8 @@ import Crypto
 import Json
 import Schema
 import Cathedral.Contract as Contract
+import Cathedral.Core.Adapters.SessionHost as SessionHost
+import Cathedral.Core.Ids as Ids
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Db as Db
@@ -108,7 +110,7 @@ let enqueue data =
   let attachment_ids = data.attachment_ids
   let skills = data.skills
   let references = data.references
-  let id = Ffi.new_id "queue"
+  let id = Ids.new_id "queue"
   Db.Db.exec
     "INSERT INTO session_queue(id, session_id, position, content, attachment_ids_json, skills_json, references_json, created_at) VALUES(?, ?, COALESCE((SELECT MAX(position) FROM session_queue WHERE session_id = ?), 0) + 1, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
     [
@@ -189,4 +191,6 @@ broadcast_updated : Ffi.Daemon -> String ->{Db.Db} Unit
 let broadcast_updated daemon session_id =
   let items = list_items session_id |> Result.with_default []
   let raw = Http.encode_json (Schema.list QueueItem.schema) items
-  Ffi.broadcast_queue_updated daemon session_id raw
+  provide (SessionHost.live daemon) {
+    SessionHost.SessionHost.broadcast_queue_updated session_id raw
+  }

@@ -15,7 +15,7 @@
 /// the `HttpClient`-backed `web_fetch`) is byte-for-byte the old built-in
 /// path. The `tools/call` handler below implements the same tools over
 /// the plugin RPC contract (the five pure workspace tools via
-/// `BuiltinTools`, `shell` via the Go `Ffi.execute_tool` primitive) for
+/// `BuiltinTools`, `shell` via the `SessionHost` tool executor) for
 /// direct plugin-protocol callers; `web_fetch` needs the `HttpClient`
 /// service, which the RPC handler effect set does not carry, so it is
 /// only reachable through the turn-path dispatch above.
@@ -206,7 +206,7 @@ let call_shell daemon decoded args =
   else
     call_result_json false (first_non_empty [raw.message, raw.output])
 
-/// The flat `[name, value, ...]` argument list `Ffi.execute_tool` takes.
+/// The flat `[name, value, ...]` argument list the tool executor takes.
 shell_flat : List (String, String) -> List String
 let shell_flat = List.flat_map (fun (key, value) -> [key, value]) _
 

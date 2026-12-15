@@ -24,9 +24,11 @@ import Schema
 import Path
 import FileSystem
 import Http.Client as HttpClient
+import Cathedral.Core.Ids as Ids
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Adapters.SessionHost as SessionHost
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.AgentRun as AgentRun
 import Cathedral.Core.Attachments as Attachments
@@ -301,6 +303,11 @@ type alias StartInput = {
   async_turn : Bool
 }
 
+/// The session and workspace/model-catalog seams a daemon-carrying helper
+/// provides on the spot around the calls that need them.
+turn_seams : Ffi.Daemon -> Layer none none {SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
+let turn_seams daemon = Layer.merge (SessionHost.live daemon) (WorkspaceHost.live daemon)
+
 /// The session's context rows as the plain `Result String` the HTTP helpers
 /// classify, with the turn seam provided on the spot.
 context_data : Ffi.Daemon -> String ->{} Result String Context.SessionContextData
@@ -312,7 +319,7 @@ snapshot_of :
   PrepInput ->
   String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String Context.ContextSnapshot
-let snapshot_of input draft =
+let snapshot_of input draft = provide (WorkspaceHost.live input.daemon) {
   context_data input.daemon input.session_id
   |> Http.bind_eff (fun data ->
     Ok
@@ -320,7 +327,7 @@ let snapshot_of input draft =
         ({
           data = data
           config = input.config
-          model_limit = Ffi.model_context_limit input.daemon input.provider input.model
+          model_limit = WorkspaceHost.WorkspaceHost.model_context_limit input.provider input.model
           provider = input.provider
           model = input.model
           draft = draft
@@ -333,6 +340,7 @@ let snapshot_of input draft =
           text_attachments = input.text_attachments
         }))
   )
+}
 
 over_limit : Context.ContextSnapshot -> Bool
 let over_limit snapshot =
@@ -522,11 +530,27 @@ type alias FinishSlashData = {
   content : String
 }
 
+/// Streams the slash reply's text as one token broadcast and reports the
+/// completed outcome that carries it.
+slash_reply : TurnEnv -> String -> String ->{SessionHost.SessionHost} AgentRun.TurnOutcome
+let slash_reply env assistant_id text =
+  let _ =
+    if text == "" then
+      ()
+    else
+      SessionHost.SessionHost.broadcast_token {
+        session_id = env.session.id
+        message_id = assistant_id
+        delta = text
+        model = env.model
+      }
+  AgentRun.Completed (slash_acc text)
+
 finish_slash :
   TurnEnv ->
   FinishSlashData ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment}
   Option Contract.HttpResponse
-let finish_slash env data =
+let finish_slash env data = provide (SessionHost.live env.daemon) {
   let assistant_id = data.assistant_id
   let user = data.user
   let history = data.history
@@ -545,18 +569,7 @@ let finish_slash env data =
       history = history
       max_steps = 0
     })
-  let reply text =
-    let _ =
-      if text == "" then
-        ()
-      else
-        Ffi.broadcast_token env.daemon {
-          session_id = env.session.id
-          message_id = assistant_id
-          delta = text
-          model = env.model
-        }
-    AgentRun.Completed (slash_acc text)
+  let reply = slash_reply env assistant_id
   // A `/tool` name is known when it is a built-in tool or a currently
   // resolved plugin tool (for example `cathedral-skills`' `use_skill` and
   // the `cathedral-core-tools` seven, which have no built-in effect entry
@@ -579,13 +592,14 @@ let finish_slash env data =
           arguments = ""
           args = parsed.args
         }
-      if Ffi.turn_cancelled env.daemon env.session.id then
+      if SessionHost.SessionHost.turn_cancelled env.session.id then
         AgentRun.Cancelled (slash_acc "")
       else if log.status == Contract.ToolStatus.value Contract.ToolOk then
         reply log.output
       else
         reply "Ошибка инструмента: \{log.output}"
   finish_turn env assistant_id user ({ outcome = outcome })
+}
 
 emit_turn_end :
   TurnEnv ->
@@ -706,7 +720,7 @@ let finish_turn env assistant_id user run = provide (SessionHost.live env.daemon
       attachments = []
       context = None
       parts = acc.parts
-      created_at = Ffi.now_rfc3339 ()
+      created_at = Ids.now_rfc3339 ()
       ttft_ms = acc.ttft_ms
       duration_ms = acc.duration_ms
       output_tokens = acc.gen_output_tokens
@@ -934,7 +948,7 @@ let start_draft env assistant_id user = provide (SessionHost.live env.daemon) {
       attachments = []
       context = None
       parts = []
-      created_at = Ffi.now_rfc3339 ()
+      created_at = Ids.now_rfc3339 ()
       ttft_ms = 0
       duration_ms = 0
       output_tokens = 0
@@ -953,7 +967,7 @@ wait_turn_done : String -> String ->{AppLayer.DaemonHost} Unit
 let rec wait_turn_done session_id assistant_id =
   let daemon = AppLayer.DaemonHost.daemon ()
   provide (SessionHost.live daemon) {
-    if Ffi.wait_turn_slice daemon session_id assistant_id 250 then
+    if SessionHost.SessionHost.wait_turn_slice session_id assistant_id 250 then
       ()
     else
       wait_turn_done session_id assistant_id
@@ -1010,7 +1024,7 @@ let send_payload_async session_id payload =
 /// (deleted) before launching so a racing drain cannot double-send it; a
 /// launch the daemon refuses puts the item back at the tail.
 launch_queued_first_live :
-  String ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  String ->{SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Unit
 let launch_queued_first_live session_id =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -1047,7 +1061,7 @@ let launch_queued_first_live session_id =
 /// stopped, with its partial reply preserved.
 drain_after_turn_live :
   String ->
-  String ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  String ->{SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Unit
 let drain_after_turn_live session_id assistant_id =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -1095,8 +1109,7 @@ let launch_turn input stored history assistant_id = provide (SessionHost.live in
   // and broadcasts the settled reply; the supervisor in the Go spawn
   // settles the row if the child dies first.
   let _detached =
-    Ffi.spawn_detached_turn
-      input.env.daemon
+    SessionHost.SessionHost.spawn_detached_turn
       input.env.session.id
       assistant_id
       (fun _session_id _assistant_id ->
@@ -1119,11 +1132,11 @@ insert_and_run :
 let insert_and_run input = provide (SessionHost.live input.env.daemon) {
   let proceed stored all =
     let history = drop_compacted input.env.session.id (SessionTree.active_branch all stored.id)
-    let assistant_id = Ffi.new_id "msg"
+    let assistant_id = Ids.new_id "msg"
     let _ = HookRuntime.drain_pending_turn_end input.env.daemon
     let _ = SessionHost.SessionHost.begin_turn input.env.session.id assistant_id
     let _ = start_draft input.env assistant_id stored
-    let _ = Ffi.schedule_subagent_delivery input.env.daemon input.env.session.id
+    let _ = SessionHost.SessionHost.schedule_subagent_delivery input.env.session.id
     launch_turn input stored history assistant_id
   if input.existing_user_id != "" then
     // Regeneration: the user row was switched onto the head by the caller and
@@ -1137,7 +1150,7 @@ let insert_and_run input = provide (SessionHost.live input.env.daemon) {
   else
     let user =
       ({
-        id = Ffi.new_id "msg"
+        id = Ids.new_id "msg"
         session_id = input.env.session.id
         parent_id = input.parent_id
         author = "user"
@@ -1148,7 +1161,7 @@ let insert_and_run input = provide (SessionHost.live input.env.daemon) {
         attachments = input.attachments
         context = context_snapshot input.skills input.references
         parts = []
-        created_at = Ffi.now_rfc3339 ()
+        created_at = Ids.now_rfc3339 ()
         ttft_ms = 0
         duration_ms = 0
         output_tokens = 0
@@ -1296,10 +1309,10 @@ let start_layers session configured_prompt roles =
 /// The available-roles listing belongs to the `cathedral-subagents`
 /// built-in plugin: while it is disabled the prompt carries no roles
 /// section (and the `subagent_*` tools are not offered either).
-prompt_roles : Unit ->{AppLayer.DaemonHost, Db.Db, Roles.RoleStore} List Ffi.RoleData
+prompt_roles :
+  Unit ->{SessionHost.SessionHost, AppLayer.DaemonHost, Db.Db, Roles.RoleStore} List Ffi.RoleData
 let prompt_roles () =
-  let daemon = AppLayer.DaemonHost.daemon ()
-  if Ffi.subagents_plugin_enabled daemon |> not then
+  if SessionHost.SessionHost.subagents_plugin_enabled () |> not then
     []
   else
     match Roles.RoleStore.list () with
@@ -1309,7 +1322,7 @@ let prompt_roles () =
 start :
   Ffi.SessionData ->
   Ffi.ModelInfo ->
-  StartRef ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
+  StartRef ->{SessionHost.SessionHost, AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
   Option Contract.HttpResponse
 let start session info ref =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -1358,27 +1371,32 @@ start_loaded :
   Option Contract.HttpResponse
 let start_loaded session_id ref inputs =
   let daemon = AppLayer.DaemonHost.daemon ()
-  let _ = Ffi.cancel_turn daemon session_id true true
-  match SessionStore.get_session session_id with
-  | Err _ -> Http.error_response 404 "session not found"
-  | Ok session ->
-    // References resolve once against the session workspace, before anything
-    // is persisted: a target that is gone becomes an explicit `missing`
-    // snapshot instead of a silently empty turn.
-    let root =
-      if String.trim session.workspace == "" then Ffi.workspace_dir daemon else session.workspace
-    match ContextResolver.resolve daemon root inputs with
-    | Err message -> Http.ffi_error message
-    | Ok references ->
-      with_session session {
-        content = ref.content
-        parent_id = ref.parent_id
-        attachments = ref.attachments
-        skills = ref.skills
-        references = references
-        async_turn = ref.async_turn
-        existing_user_id = ref.existing_user_id
-      }
+  provide (turn_seams daemon) {
+    let _ = SessionHost.SessionHost.cancel_turn session_id true true
+    match SessionStore.get_session session_id with
+    | Err _ -> Http.error_response 404 "session not found"
+    | Ok session ->
+      // References resolve once against the session workspace, before anything
+      // is persisted: a target that is gone becomes an explicit `missing`
+      // snapshot instead of a silently empty turn.
+      let root =
+        if String.trim session.workspace == "" then
+          WorkspaceHost.WorkspaceHost.workspace_dir ()
+        else
+          session.workspace
+      match ContextResolver.resolve daemon root inputs with
+      | Err message -> Http.ffi_error message
+      | Ok references ->
+        with_session session {
+          content = ref.content
+          parent_id = ref.parent_id
+          attachments = ref.attachments
+          skills = ref.skills
+          references = references
+          async_turn = ref.async_turn
+          existing_user_id = ref.existing_user_id
+        }
+  }
 
 /// Resolves the turn's attachments, skills and `@` references, then starts it.
 /// All are read before anything is persisted, so a rejected send leaves the
@@ -1504,7 +1522,7 @@ let steer_active session_id session payload =
 /// POST /api/sessions/:id/queue (see Api.SessionQueue).
 handle_steer_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  String ->{SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
 let handle_steer_live request session_id =
   match request.method with
@@ -1522,7 +1540,7 @@ let handle_steer_live request session_id =
 
 handle_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  String ->{SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
 let handle_live request session_id =
   match request.method with
@@ -1565,27 +1583,25 @@ let lookup_regenerate_user all target_id =
 
 switch_head_for_regenerate :
   String ->
-  Ffi.MessageData ->{AppLayer.DaemonHost, Db.Db}
+  Ffi.MessageData ->{SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, AppLayer.DaemonHost, Db.Db}
   Result (Option Contract.HttpResponse) Unit
 let switch_head_for_regenerate session_id user =
-  let daemon = AppLayer.DaemonHost.daemon ()
   match SessionStore.set_session_head session_id user.id with
   | Err message -> Err (Http.error_response 500 message)
   | Ok _ ->
     let _ = SessionStore.clear_session_usage session_id
-    let _ = Ffi.close_acp_session daemon session_id true
+    let _ = SessionHost.SessionHost.close_acp_session session_id true
     Ok ()
 
 /// The model checks `with_session` performs, run before the head moves: a
 /// regeneration refused for an unavailable model must leave the branch as-is.
 regenerate_model_problem :
-  Ffi.SessionData -> Ffi.MessageData ->{AppLayer.DaemonHost} Option Contract.HttpResponse
+  Ffi.SessionData -> Ffi.MessageData ->{WorkspaceHost.WorkspaceHost} Option Contract.HttpResponse
 let regenerate_model_problem session user =
-  let daemon = AppLayer.DaemonHost.daemon ()
   if String.trim session.model == "" then
     Http.error_response 400 "Сначала выберите модель для этого чата."
   else
-    let info = Ffi.catalog_model_info daemon session.provider session.model
+    let info = WorkspaceHost.WorkspaceHost.catalog_model_info session.provider session.model
     let vision_blocked =
       match info.supports_images with
       | Some false -> List.any Attachments.is_image user.attachments
@@ -1606,7 +1622,7 @@ let regenerate_model_problem session user =
 regenerate_replay :
   Ffi.SessionData ->
   Ffi.MessageData ->
-  Bool ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  Bool ->{SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
 let regenerate_replay session user async_turn =
   match regenerate_model_problem session user with
@@ -1628,7 +1644,7 @@ let regenerate_replay session user async_turn =
 regenerate_messages :
   Ffi.SessionData ->
   String ->
-  Bool ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  Bool ->{SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
 let regenerate_messages session target_id async_turn =
   match MessageStore.session_messages session.id with
@@ -1641,11 +1657,10 @@ let regenerate_messages session target_id async_turn =
 regenerate_session :
   String ->
   String ->
-  Bool ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  Bool ->{SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
 let regenerate_session session_id target_id async_turn =
-  let daemon = AppLayer.DaemonHost.daemon ()
-  let _ = Ffi.cancel_turn daemon session_id true true
+  let _ = SessionHost.SessionHost.cancel_turn session_id true true
   match SessionStore.get_session session_id with
   | Err _ -> Http.error_response 404 "session not found"
   | Ok session -> regenerate_messages session target_id async_turn
@@ -1657,7 +1672,7 @@ let regenerate_session session_id target_id async_turn =
 /// itself is never duplicated.
 handle_regenerate_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  String ->{SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
 let handle_regenerate_live request session_id =
   match request.method with
@@ -1674,14 +1689,13 @@ let handle_regenerate_live request session_id =
 
 with_session :
   Ffi.SessionData ->
-  StartRef ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
+  StartRef ->{SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto}
   Option Contract.HttpResponse
 let with_session session ref =
-  let daemon = AppLayer.DaemonHost.daemon ()
   if String.trim session.model == "" then
     Http.error_response 400 "Сначала выберите модель для этого чата."
   else
-    let info = Ffi.catalog_model_info daemon session.provider session.model
+    let info = WorkspaceHost.WorkspaceHost.catalog_model_info session.provider session.model
     // Text attachments are plain prompt text: a text-only model accepts them,
     // only real vision parts are gated by the model's image support.
     let has_images = List.any Attachments.is_image ref.attachments
@@ -1705,12 +1719,20 @@ let with_session session ref =
 /// Compatibility wrappers for sibling-owned callers that still pass the
 /// daemon explicitly: provide `DaemonHost` locally and delegate to the
 /// service-based `_live` handler.
+turn_compat_layers :
+  Ffi.Daemon ->
+  Layer none none {AppLayer.DaemonHost, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost}
+let turn_compat_layers daemon =
+  Layer.merge
+    (AppLayer.daemon_layer daemon)
+    (Layer.merge (WorkspaceHost.live daemon) (SessionHost.live daemon))
+
 handle_regenerate :
   Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
-let handle_regenerate daemon request session_id = provide (AppLayer.daemon_layer daemon) {
+let handle_regenerate daemon request session_id = provide (turn_compat_layers daemon) {
   handle_regenerate_live request session_id
 }
 
@@ -1719,7 +1741,7 @@ handle :
   Contract.HttpRequest ->
   String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
-let handle daemon request session_id = provide (AppLayer.daemon_layer daemon) {
+let handle daemon request session_id = provide (turn_compat_layers daemon) {
   handle_live request session_id
 }
 
@@ -1728,7 +1750,7 @@ handle_steer :
   Contract.HttpRequest ->
   String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
-let handle_steer daemon request session_id = provide (AppLayer.daemon_layer daemon) {
+let handle_steer daemon request session_id = provide (turn_compat_layers daemon) {
   handle_steer_live request session_id
 }
 
@@ -1746,7 +1768,7 @@ drain_after_turn :
   String ->
   String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Unit
-let drain_after_turn daemon session_id assistant_id = provide (AppLayer.daemon_layer daemon) {
+let drain_after_turn daemon session_id assistant_id = provide (turn_compat_layers daemon) {
   drain_after_turn_live session_id assistant_id
 }
 
@@ -1754,6 +1776,6 @@ launch_queued_first :
   Ffi.Daemon ->
   String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Unit
-let launch_queued_first daemon session_id = provide (AppLayer.daemon_layer daemon) {
+let launch_queued_first daemon session_id = provide (turn_compat_layers daemon) {
   launch_queued_first_live session_id
 }

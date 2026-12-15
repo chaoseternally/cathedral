@@ -8,7 +8,6 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
 
 type error RuntimeHostError = RuntimeHostError String
-  deriving Eq, Show
 
 error_message : RuntimeHostError -> String
 let error_message failure =

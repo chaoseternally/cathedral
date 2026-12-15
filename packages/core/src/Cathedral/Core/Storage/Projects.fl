@@ -6,6 +6,7 @@ module Cathedral.Core.Storage.Projects exposing (..)
 import Crypto
 import FileSystem
 import Path
+import Cathedral.Core.Ids as Ids
 import Cathedral.Core.Http as Http
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -75,7 +76,7 @@ let store_root root =
     match existing with
     | Some id -> touch_project id (base_name root) root |> Result.map (fun _ -> id)
     | None ->
-      let id = Ffi.new_id "prj"
+      let id = Ids.new_id "prj"
       insert_project id (base_name root) root |> Result.map (fun _ -> id)
   )
 

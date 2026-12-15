@@ -8,7 +8,6 @@ module Cathedral.Core.Ffi exposing (..)
 
 import Crypto
 import DateTime
-import Host
 import Schema
 import Http.WebSocket
 import Http.Url as Url
@@ -109,16 +108,6 @@ type alias RoleData = {
 
 /// Attachment files are Flick functions over the std `FileSystem` service
 /// (`Cathedral.Core.Storage.Attachments`); there is no FFI primitive left.
-///
-/// UUID v7 with the caller's prefix, drawn from the std `Crypto` service.
-/// The time-ordered layout of v7 is preserved; on a crypto failure it
-/// falls back to v4 and finally to a random int (never an empty id).
-new_id : String ->{Crypto.Crypto} String
-let new_id prefix =
-  try prefix ++ "_" ++ Crypto.random_uuid_v7 () with
-  | Crypto.CryptoError _ ->
-    try prefix ++ "_" ++ Crypto.random_uuid_v4 () with
-    | Crypto.CryptoError _ -> prefix ++ "_" ++ show (Crypto.random_int ())
 
 invalidate_model_cache : Daemon ->{} Unit
 foreign effect invalidate_model_cache from "./ffi_misc.go" "ffiInvalidateModelCache"
@@ -455,12 +444,6 @@ foreign effect cancel_subagents from "./ffi_sessions.go" "ffiCancelSubagents"
 /// button, so the persisted reply carries no "[остановлено]" marker.
 cancel_turn : Daemon -> String -> Bool -> Bool ->{} Bool
 foreign effect cancel_turn from "./ffi_sessions.go" "ffiCancelTurn"
-
-/// UTC RFC 3339 with whole seconds, from the host clock.
-now_rfc3339 : Unit ->{Host.Clock} String
-let now_rfc3339 () =
-  let iso = DateTime.format_iso (DateTime.now ())
-  "\{String.slice 0 19 iso}Z"
 
 workspace_name : Daemon ->{} String
 foreign effect workspace_name from "./ffi_sessions.go" "ffiWorkspaceName"

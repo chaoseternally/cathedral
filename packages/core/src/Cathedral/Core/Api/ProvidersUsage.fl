@@ -1,11 +1,10 @@
 /// /api/providers/usage: provider subscription quota windows.
-module Cathedral.Core.Api.ProvidersUsage exposing (handle, handle_live)
+module Cathedral.Core.Api.ProvidersUsage exposing (handle_live)
 
 import Host
 import Cathedral.Contract as Contract
 import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.Config as Config
-import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Settings as SettingsStore
@@ -36,12 +35,3 @@ let handle_live request =
     let raw = WorkspaceHost.WorkspaceHost.fetch_providers_usage refresh oc_key oc_base
     Http.raw_json_response 200 raw
   | _ -> Http.method_not_allowed
-
-/// Compatibility wrappers for sibling-owned callers that still pass the
-/// daemon explicitly: provide the provider service locally and delegate to the
-/// service-based `_live` handler.
-handle :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, Db.SecretBox, Host.Environment}
-  Option Contract.HttpResponse
-let handle daemon request = provide (WorkspaceHost.live daemon) { handle_live request }

@@ -13,12 +13,6 @@
 ///   `duration_ms`, `started_at` / `finished_at`.
 /// - WS `cron_run_updated`: `{ type, run }` with the same `CronRun` shape.
 module Cathedral.Core.Api.Crons exposing (
-  handle,
-  handle_by_id,
-  handle_run,
-  handle_runs,
-  handle_run_by_id,
-  handle_cancel_run,
   handle_cancel_run_live,
   handle_run_by_id_live,
   handle_runs_live,
@@ -30,6 +24,7 @@ module Cathedral.Core.Api.Crons exposing (
 import Crypto
 import Host
 import Schema
+import Cathedral.Core.Ids as Ids
 import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -207,7 +202,7 @@ let create request =
         let id = Option.with_default "" body.id
         let record =
           ({
-            id = if id == "" then Ffi.new_id "cron" else id
+            id = if id == "" then Ids.new_id "cron" else id
             name = name
             schedule = schedule
             prompt = Option.with_default "" body.prompt
@@ -219,7 +214,7 @@ let create request =
             permission_mode = permission_mode
             enabled = Option.with_default true body.enabled
             last_run_at = Option.with_default "" body.last_run_at
-            created_at = Ffi.now_rfc3339 ()
+            created_at = Ids.now_rfc3339 ()
           })
         match CronStore.upsert_cron record with
         | Err message -> Http.error_response 500 message
@@ -370,57 +365,3 @@ let handle_cancel_run_live request id run_id =
       let _ = RuntimeHost.RuntimeHost.cancel_cron_run run_id
       Http.json_response 200 CancelledBody.schema ({ cancelled = run_id })
   | _ -> Http.method_not_allowed
-
-/// Compatibility wrappers for sibling-owned callers that still pass the
-/// daemon explicitly: provide `CronService` locally and delegate to the
-/// service-based `_live` handler.
-handle_cancel_run :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->
-  String ->
-  String ->{Db.Db, Crypto.Crypto, Host.Clock}
-  Option Contract.HttpResponse
-let handle_cancel_run daemon request id run_id = provide (RuntimeHost.live daemon) {
-  handle_cancel_run_live request id run_id
-}
-
-handle_run_by_id :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->
-  String ->
-  String ->{Db.Db, Crypto.Crypto, Host.Clock}
-  Option Contract.HttpResponse
-let handle_run_by_id daemon request id run_id = provide (RuntimeHost.live daemon) {
-  handle_run_by_id_live request id run_id
-}
-
-handle_runs :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->
-  String ->{Db.Db, Crypto.Crypto, Host.Clock}
-  Option Contract.HttpResponse
-let handle_runs daemon request id = provide (RuntimeHost.live daemon) {
-  handle_runs_live request id
-}
-
-handle_run :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->
-  String ->{Db.Db, Crypto.Crypto, Host.Clock}
-  Option Contract.HttpResponse
-let handle_run daemon request id = provide (RuntimeHost.live daemon) { handle_run_live request id }
-
-handle_by_id :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->
-  String ->{Db.Db, Crypto.Crypto, Host.Clock}
-  Option Contract.HttpResponse
-let handle_by_id daemon request id = provide (RuntimeHost.live daemon) {
-  handle_by_id_live request id
-}
-
-handle :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->{Crypto.Crypto, Host.Clock, Db.Db}
-  Option Contract.HttpResponse
-let handle daemon request = provide (RuntimeHost.live daemon) { handle_live request }

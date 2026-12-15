@@ -7,6 +7,7 @@ module Cathedral.Core.Storage.Sessions exposing (..)
 import Codec
 import Crypto
 import Json
+import Cathedral.Core.Ids as Ids
 import Cathedral.Core.Http as Http
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -247,7 +248,7 @@ type alias ToolLog = {
 
 log_tool : ToolLog ->{Db.Db, Crypto.Crypto} Result String Unit
 let log_tool log =
-  let id = Ffi.new_id "tlog"
+  let id = Ids.new_id "tlog"
   Db.Db.exec
     "INSERT INTO tool_logs(id, session_id, tool_name, effect_kind, detail, output, status, created_at) VALUES(?,?,?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
     [

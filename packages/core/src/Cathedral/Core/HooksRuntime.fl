@@ -19,6 +19,7 @@ import FileSystem
 import Host
 import Path
 import Cathedral.Contract as Contract
+import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.Ffi as Ffi
 import Cathedral.Core.HookEvaluate as HookEvaluate
 import Cathedral.Core.Hooks as Hooks
@@ -56,7 +57,9 @@ let run_event daemon data = PluginLifecycle.run_event daemon data
 drain_pending_turn_end :
   Ffi.Daemon ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async} Unit
 let drain_pending_turn_end daemon =
-  let pending = Ffi.take_pending_turn_end_hooks daemon
+  let pending = provide (SessionHost.live daemon) {
+    SessionHost.SessionHost.take_pending_turn_end_hooks ()
+  }
   let _ =
     List.map_effect
       (fun item ->

@@ -10,6 +10,7 @@ import Schema
 import FileSystem
 import Path
 import Cathedral.Contract as Contract
+import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.Context as Context
 import Cathedral.Core.Ffi as Ffi
@@ -280,13 +281,16 @@ type alias CompactorAdapter = { plugin_id : String }
 builtin_compactor : Ffi.Daemon -> { compact : CompactRequest ->{} Result String CompactResult }
 let builtin_compactor daemon = {
   compact = fun request ->
-    Ffi.compact_once daemon {
-      session_id = request.session_id
-      provider = request.provider
-      model = request.model
-      auto = request.auto
-      custom_instructions = request.custom_instructions
+    provide (SessionHost.live daemon) {
+      SessionHost.SessionHost.compact_once {
+        session_id = request.session_id
+        provider = request.provider
+        model = request.model
+        auto = request.auto
+        custom_instructions = request.custom_instructions
+      }
     }
+    |> Result.map_err SessionHost.error_message
     |> Result.map (fun _ -> ({ summary = ""; covered_until_id = "" }))
 }
 
@@ -344,14 +348,15 @@ let run_plugin_compaction daemon project record request =
           result.covered_until_id
           result.summary
         |> Http.bind_eff (fun count ->
-          let _ =
-            Ffi.broadcast_context_compacted daemon {
+          let _ = provide (SessionHost.live daemon) {
+            SessionHost.SessionHost.broadcast_context_compacted {
               session_id = request.session_id
               compacted_count = count
               auto = request.auto
               summary = result.summary
               covered_through_id = result.covered_until_id
             }
+          }
           Ok result
         )
       )

@@ -6,6 +6,7 @@
 module Cathedral.Core.Api.Roles exposing (handle, handle_by_id, handle_by_id_live, handle_live)
 
 import Crypto
+import Cathedral.Core.Ids as Ids
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
@@ -72,7 +73,7 @@ let create_role request =
   match decode_role request.body with
   | None -> Http.error_response 400 "invalid json"
   | Some decoded ->
-    match Roles.prepare (Ffi.new_id "role") decoded with
+    match Roles.prepare (Ids.new_id "role") decoded with
     | Err message -> Http.error_response 400 message
     | Ok role ->
       match Roles.RoleStore.upsert role with

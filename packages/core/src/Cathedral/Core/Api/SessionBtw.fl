@@ -24,6 +24,7 @@ import Schema
 import Path
 import FileSystem
 import Http.Client as HttpClient
+import Cathedral.Core.Ids as Ids
 import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
@@ -98,7 +99,7 @@ let truncate_output output =
 /// sees the chat exactly as the main turn would, question last.
 question_message : Ffi.SessionData -> String -> String ->{Crypto.Crypto, Host.Clock} Ffi.MessageData
 let question_message session _btw_id question = {
-  id = Ffi.new_id "msg"
+  id = Ids.new_id "msg"
   session_id = session.id
   parent_id = session.active_head_id
   author = "user"
@@ -109,7 +110,7 @@ let question_message session _btw_id question = {
   attachments = []
   context = None
   parts = []
-  created_at = Ffi.now_rfc3339 ()
+  created_at = Ids.now_rfc3339 ()
   ttft_ms = 0
   duration_ms = 0
   output_tokens = 0
@@ -269,7 +270,7 @@ let rec run_calls env calls acc =
 step_message :
   BtwEnv -> Ffi.LlmStepResult -> List Ffi.ToolCallData ->{Crypto.Crypto, Host.Clock} Ffi.MessageData
 let step_message env step logs = {
-  id = Ffi.new_id "step"
+  id = Ids.new_id "step"
   session_id = env.session_id
   parent_id = ""
   author = "assistant"
@@ -393,7 +394,7 @@ let start_btw session question =
   match resolve_model session with
   | Err message -> Http.error_response 400 message
   | Ok (provider, model, _fake) ->
-    let btw_id = Ffi.new_id "btw"
+    let btw_id = Ids.new_id "btw"
     match build_history session btw_id question with
     | Err message -> Http.error_response 500 message
     | Ok history ->

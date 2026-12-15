@@ -2,10 +2,6 @@
 /// /compact. The router supplies the session id; the Context Inspector
 /// arithmetic is Cathedral.Core.Context.
 module Cathedral.Core.Api.SessionContext exposing (
-  handle_compact,
-  handle_context,
-  handle_context_estimate,
-  handle_references,
   handle_compact_live,
   handle_context_estimate_live,
   handle_context_live,
@@ -559,42 +555,3 @@ let handle_compact_live request session_id =
             ({ status = "started"; session_id = session_id })
         | Err message -> Http.error_response (compact_status message) message
   | _ -> Http.method_not_allowed
-
-/// Compatibility wrappers for sibling-owned callers that still pass the
-/// daemon explicitly: provide `DaemonHost` locally and delegate to the
-/// service-based `_live` handler.
-handle_compact :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->
-  String ->{Host.Environment, Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
-  Option Contract.HttpResponse
-let handle_compact daemon request session_id = provide (AppLayer.daemon_layer daemon) {
-  handle_compact_live request session_id
-}
-
-handle_context_estimate :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->
-  String ->{Host.Process, Path.Path, Db.Db, Db.SecretBox, Host.Environment, FileSystem.FileSystem, Async}
-  Option Contract.HttpResponse
-let handle_context_estimate daemon request session_id = provide (AppLayer.daemon_layer daemon) {
-  handle_context_estimate_live request session_id
-}
-
-handle_context :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->
-  String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, FileSystem.FileSystem, Async}
-  Option Contract.HttpResponse
-let handle_context daemon request session_id = provide (AppLayer.daemon_layer daemon) {
-  handle_context_live request session_id
-}
-
-handle_references :
-  Ffi.Daemon ->
-  Contract.HttpRequest ->
-  String ->{Host.Process, Path.Path, Db.Db, FileSystem.FileSystem, Async}
-  Option Contract.HttpResponse
-let handle_references daemon request session_id = provide (AppLayer.daemon_layer daemon) {
-  handle_references_live request session_id
-}

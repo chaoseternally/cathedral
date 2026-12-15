@@ -171,16 +171,16 @@ let toggle_response enabled cascaded_disabled =
 
 disable_plugin :
   List PluginCore.PluginRecord ->
-  String ->{AppLayer.DaemonHost, Db.Db, RuntimeHost.RuntimeHost}
+  String ->{Db.Db, RuntimeHost.RuntimeHost}
   Option Contract.HttpResponse
 let disable_plugin records plugin_id =
-  let daemon = AppLayer.DaemonHost.daemon ()
   let cascaded = PluginCore.enabled_transitive_dependents records plugin_id
   let targets = List.append [plugin_id] cascaded
   // Disabling the terminal plugin also closes every running PTY: its HTTP
   // and WebSocket gates refuse new sessions either way, but a shell started
   // while enabled must not outlive the plugin that owns it.
-  let _ = if List.contains "cathedral-terminal" targets then Ffi.close_all_terminals daemon
+  let _ =
+    if List.contains "cathedral-terminal" targets then RuntimeHost.RuntimeHost.terminal_close_all ()
   let _ =
     List.map_effect
       (fun target ->

@@ -17,7 +17,7 @@
 /// dispatcher's `subagent_*` execution (admission queue, cancellation,
 /// delivery scheduling) keeps its single broadcast/log wrapper. The
 /// `tools/call` handler below implements the same tools over the plugin
-/// RPC contract (delegate to the Go `Ffi.execute_tool` primitive) for
+/// RPC contract (delegate to the `SessionHost` tool executor) for
 /// direct plugin-protocol callers.
 module Cathedral.Core.SubagentsPlugin exposing (
   http_handler,
@@ -186,7 +186,7 @@ first_non_empty : List String -> String
 let first_non_empty values =
   List.find (fun value -> String.trim value != "") values |> Option.with_default ""
 
-/// The flat `[name, value, ...]` argument list `Ffi.execute_tool` takes.
+/// The flat `[name, value, ...]` argument list the tool executor takes.
 args_flat : List (String, String) -> List String
 let args_flat = List.flat_map (fun (key, value) -> [key, value]) _
 

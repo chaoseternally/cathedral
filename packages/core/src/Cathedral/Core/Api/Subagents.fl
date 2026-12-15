@@ -15,6 +15,7 @@ module Cathedral.Core.Api.Subagents exposing (
 import Crypto
 import Host
 import Schema
+import Cathedral.Core.Ids as Ids
 import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
@@ -124,14 +125,14 @@ let start session_id prompt role =
         })
       let record =
         ({
-          id = Ffi.new_id "sub"
+          id = Ids.new_id "sub"
           session_id = session_id
           role_snapshot = snapshot
           prompt = prompt
           status = "running"
           result_text = ""
           error_text = ""
-          created_at = Ffi.now_rfc3339 ()
+          created_at = Ids.now_rfc3339 ()
           started_at = ""
           finished_at = ""
         })
