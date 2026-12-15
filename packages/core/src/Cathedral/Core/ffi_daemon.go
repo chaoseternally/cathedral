@@ -1198,7 +1198,10 @@ func discoverSkills(workspace string) []discoveredSkill {
 		roots = append(roots, filepath.Join(home, ".agents", "skills"))
 	}
 	if strings.TrimSpace(workspace) != "" {
-		roots = append(roots, filepath.Join(workspace, ".cathedral", "skills"))
+		roots = append(roots,
+			filepath.Join(workspace, ".cathedral", "skills"),
+			filepath.Join(workspace, ".agents", "skills"),
+		)
 	}
 	seen := map[string]bool{}
 	out := []discoveredSkill{}

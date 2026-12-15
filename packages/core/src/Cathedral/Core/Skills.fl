@@ -227,7 +227,8 @@ let valid_name raw =
 type alias SkillRoot = { source : Contract.SkillSource; path : String }
 
 /// Ordered roots, highest priority first: the global Cathedral harness, the
-/// `~/.agents/skills` compatibility root, then the project directory.
+/// `~/.agents/skills` compatibility root, then the project directories
+/// (`<workspace>/.cathedral/skills` and `<workspace>/.agents/skills`).
 roots_for : String -> String -> List SkillRoot
 let roots_for home workspace =
   let global =
@@ -238,7 +239,10 @@ let roots_for home workspace =
     if workspace == "" then
       []
     else
-      [{ source = Contract.Project; path = "\{workspace}/.cathedral/skills" }]
+      [
+        { source = Contract.Project; path = "\{workspace}/.cathedral/skills" },
+        { source = Contract.Project; path = "\{workspace}/.agents/skills" },
+      ]
   List.concat [global, agents, project]
 
 roots : Ffi.Daemon ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async} List SkillRoot

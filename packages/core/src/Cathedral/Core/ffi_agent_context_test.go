@@ -93,10 +93,22 @@ func TestSkillFrontmatterMultilineAndDisableModelInvocation(t *testing.T) {
 	writeRaw("rust-x", "---\nname: rust-x\ndescription: >\n  Comprehensive Rust guidelines.\n  Covers ownership and async.\nlicense: MIT\n---\n# Rust\ndescription: body ignored\n")
 	writeRaw("manual-x", "---\nname: manual-x\ndescription: >\n  Manual only skill.\ndisable-model-invocation: true\n---\nSECRET-MANUAL-BODY\n")
 
+	// Project-local .agents/skills/<name>/SKILL.md is also discovered.
+	repoAgentsDir := filepath.Join(ws, ".agents", "skills", "repo-local")
+	if err := os.MkdirAll(repoAgentsDir, 0o755); err != nil {
+		t.Fatalf("mkdir repo .agents skill: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoAgentsDir, "SKILL.md"), []byte("---\nname: repo-local\ndescription: Repo agents skill\n---\nREPO-LOCAL-BODY\n"), 0o644); err != nil {
+		t.Fatalf("write repo .agents skill: %v", err)
+	}
+
 	skills := discoverSkills(ws)
 	catalog := skillCatalogSection(skills)
 	if !strings.Contains(catalog, "- rust-x: Comprehensive Rust guidelines. Covers ownership and async.") {
 		t.Fatalf("folded multiline description missing from catalog: %q", catalog)
+	}
+	if !strings.Contains(catalog, "- repo-local: Repo agents skill") {
+		t.Fatalf("repo .agents/skills entry missing from catalog: %q", catalog)
 	}
 	if strings.Contains(catalog, "manual-x") {
 		t.Fatalf("disable-model-invocation skill leaked into catalog: %q", catalog)

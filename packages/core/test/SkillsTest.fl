@@ -28,12 +28,16 @@ suite "Cathedral.Core.Skills" {
         { source = Contract.Global; path = "/home/u/.cathedral/skills" },
         { source = Contract.Agents; path = "/home/u/.agents/skills" },
         { source = Contract.Project; path = "/work/app/.cathedral/skills" },
+        { source = Contract.Project; path = "/work/app/.agents/skills" },
       ]
   }
 
   test "a missing home or workspace drops only that root" {
     expect (Skills.roots_for "" "/work/app")
-    |> to.equal [{ source = Contract.Project; path = "/work/app/.cathedral/skills" }]
+    |> to.equal [
+      { source = Contract.Project; path = "/work/app/.cathedral/skills" },
+      { source = Contract.Project; path = "/work/app/.agents/skills" },
+    ]
     expect (Skills.roots_for "/home/u" "")
     |> to.equal [
       { source = Contract.Global; path = "/home/u/.cathedral/skills" },
