@@ -27,23 +27,25 @@ let builtin_core ports = {
   ports = ports
 }
 
-record_with :
-  String ->
-  String ->
-  Bool ->
-  Option String ->
-  List Contract.PluginPortBinding ->
-  Plugins.PluginRecord
-let record_with id source enabled error_text bindings = {
+type alias RecordSpec = {
+  id : String
+  source : String
+  enabled : Bool
+  error_text : Option String
+  bindings : List Contract.PluginPortBinding
+}
+
+record_with : RecordSpec -> Plugins.PluginRecord
+let record_with spec = {
   info = {
-    id = id
-    name = id
+    id = spec.id
+    name = spec.id
     version = "1"
     description = ""
     api_version = 1
-    source = source
-    enabled = enabled
-    default_enabled = Plugins.default_enabled_for source
+    source = spec.source
+    enabled = spec.enabled
+    default_enabled = Plugins.default_enabled_for spec.source
     requires = []
     dependents = []
     capabilities = ["core_override"]
@@ -52,18 +54,25 @@ let record_with id source enabled error_text bindings = {
     theme_urls = []
     shell_override = false
     prompts_dir = None
-    error_text = error_text
+    error_text = spec.error_text
     has_core = true
     core_status = "stopped"
-    core_ports = bindings
+    core_ports = spec.bindings
     settings = []
   }
-  root = "\{id}"
-  core = Some (core bindings)
+  root = "\{spec.id}"
+  core = Some (core spec.bindings)
 }
 
 record : String -> String -> Bool -> List Contract.PluginPortBinding -> Plugins.PluginRecord
-let record id source enabled bindings = record_with id source enabled None bindings
+let record id source enabled bindings =
+  record_with {
+    id = id
+    source = source
+    enabled = enabled
+    error_text = None
+    bindings = bindings
+  }
 
 builtin_record : String -> List Contract.PluginPortBinding -> Plugins.PluginRecord
 let builtin_record id bindings =
@@ -97,9 +106,13 @@ suite "Cathedral.Core.PluginPorts" {
     let candidates = [
       record "zero" "project" true [binding "compactor" "override" 0 None],
       record "disabled" "project" false [binding "compactor" "override" 99 None],
-      record_with "invalid" "project" true (Some "bad core") [
-        binding "compactor" "override" 99 None,
-      ],
+      record_with {
+        id = "invalid"
+        source = "project"
+        enabled = true
+        error_text = Some "bad core"
+        bindings = [binding "compactor" "override" 99 None]
+      },
       record "wrapped" "project" true [binding "compactor" "wrap" 99 None],
     ]
     expect (PluginPorts.resolve_override "compactor" candidates) |> to.equal None

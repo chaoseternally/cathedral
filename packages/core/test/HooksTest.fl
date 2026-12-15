@@ -18,19 +18,21 @@ let rule name event = {
   source = "global"
 }
 
-rule_of : String -> String -> Int -> Bool -> List String -> Contract.HookRule
-let rule_of name source priority enabled tools = {
-  id = name
-  name = name
-  event = "tool_call"
-  match_tool = tools
-  command = ["true"]
-  timeout_ms = 5000
-  fail_policy = ""
-  enabled = enabled
-  priority = priority
-  source = source
-}
+rule_of : String -> String -> (Int, Bool) -> List String -> Contract.HookRule
+let rule_of name source flags tools =
+  let (priority, enabled) = flags
+  {
+    id = name
+    name = name
+    event = "tool_call"
+    match_tool = tools
+    command = ["true"]
+    timeout_ms = 5000
+    fail_policy = ""
+    enabled = enabled
+    priority = priority
+    source = source
+  }
 
 rule_named : String -> Contract.HookRule
 let rule_named name = {
@@ -136,12 +138,12 @@ let run_with exec input = provide (Layer.succeed Hooks.HookRunner { exec = exec 
 suite "Cathedral.Core.Hooks" {
   test "selects enabled rules by event and match_tool in chain order" {
     let rules = [
-      rule_of "global-low" "global" 1 true [],
-      rule_of "global-high" "global" 9 true ["write"],
-      rule_of "project" "project" 0 true ["write"],
-      rule_of "disabled" "global" 99 false [],
+      rule_of "global-low" "global" (1, true) [],
+      rule_of "global-high" "global" (9, true) ["write"],
+      rule_of "project" "project" (0, true) ["write"],
+      rule_of "disabled" "global" (99, false) [],
       rule "other-event" "turn_end",
-      rule_of "other-tool" "global" 99 true ["read"],
+      rule_of "other-tool" "global" (99, true) ["read"],
     ]
     let selected = Hooks.select_hooks rules "tool_call" "write" |> List.map .name
     expect selected |> to.equal ["project", "global-high", "global-low"]

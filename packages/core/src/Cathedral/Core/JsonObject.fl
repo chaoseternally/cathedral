@@ -3,6 +3,7 @@
 module Cathedral.Core.JsonObject exposing (..)
 
 import Codec
+import Codec
 import Json
 import Schema
 
@@ -71,9 +72,7 @@ let object_of_pairs pairs =
 
 /// The empty JSON object as inert data, for defaults.
 unknown_object : Unknown
-let unknown_object =
-  let assert Ok value = Json.parse "{}"
-  value
+let unknown_object = Json.parse "{}" |> Result.with_default (Codec.value_to_unknown ())
 
 /// A raw JSON fragment as inert data; invalid text becomes `{}`.
 json_value : String -> Unknown
@@ -88,6 +87,4 @@ let json_value_or fallback raw =
 
 /// The empty JSON array as inert data, for defaults.
 unknown_array : Unknown
-let unknown_array =
-  let assert Ok value = Json.parse "[]"
-  value
+let unknown_array = Json.parse "[]" |> Result.with_default (Codec.value_to_unknown [])

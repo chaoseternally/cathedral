@@ -9,18 +9,26 @@ manifest_json : String
 let manifest_json =
   "{\"id\":\"demo-ui\",\"name\":\"Demo UI\",\"version\":\"0.1.0\",\"api_version\":1,\"capabilities\":[\"ui_slot\"],\"contributes\":{\"prompts_dir\":\"./prompts\",\"themes\":[\"./themes/paper.css\"],\"ui\":{\"entry\":\"./ui/entry.js\",\"styles\":[\"./ui/style.css\"],\"shell_override\":true}}}"
 
-record_with : String -> String -> Bool -> Option String -> List String -> Plugins.PluginRecord
-let record_with id source enabled error_text requires = {
+type alias RecordSpec = {
+  id : String
+  source : String
+  enabled : Bool
+  error_text : Option String
+  requires : List String
+}
+
+record_with : RecordSpec -> Plugins.PluginRecord
+let record_with spec = {
   info = {
-    id = id
-    name = id
+    id = spec.id
+    name = spec.id
     version = "1"
     description = ""
     api_version = 1
-    source = source
-    enabled = enabled
-    default_enabled = Plugins.default_enabled_for source
-    requires = requires
+    source = spec.source
+    enabled = spec.enabled
+    default_enabled = Plugins.default_enabled_for spec.source
+    requires = spec.requires
     dependents = []
     capabilities = []
     entry_url = None
@@ -28,18 +36,25 @@ let record_with id source enabled error_text requires = {
     theme_urls = []
     shell_override = false
     prompts_dir = None
-    error_text = error_text
+    error_text = spec.error_text
     has_core = false
     core_status = "none"
     core_ports = []
     settings = []
   }
-  root = id
+  root = spec.id
   core = None
 }
 
 record : String -> String -> Bool -> List String -> Plugins.PluginRecord
-let record id source enabled requires = record_with id source enabled None requires
+let record id source enabled requires =
+  record_with {
+    id = id
+    source = source
+    enabled = enabled
+    error_text = None
+    requires = requires
+  }
 
 setting_field : String -> Contract.PluginSettingKind -> Bool -> Contract.PluginSettingField
 let setting_field key setting_type required = {
@@ -507,7 +522,14 @@ suite "Cathedral.Core.Plugins" {
     expect (Plugins.is_effectively_enabled [worktree] "cathedral-worktree")
     |> to.equal false
     expect (Plugins.is_effectively_enabled [worktree] "missing") |> to.equal false
-    let broken = record_with "cathedral-git" "builtin" true (Some "bad") []
+    let broken =
+      record_with {
+        id = "cathedral-git"
+        source = "builtin"
+        enabled = true
+        error_text = Some "bad"
+        requires = []
+      }
     expect (Plugins.is_effectively_enabled [broken, worktree] "cathedral-worktree")
     |> to.equal false
     let a = record "a" "builtin" true ["b"]
@@ -549,7 +571,14 @@ suite "Cathedral.Core.Plugins" {
 
   test "unmet dependencies lists missing, disabled and invalid blockers sorted" {
     let git = record "cathedral-git" "builtin" false []
-    let broken = record_with "broken" "builtin" true (Some "bad") []
+    let broken =
+      record_with {
+        id = "broken"
+        source = "builtin"
+        enabled = true
+        error_text = Some "bad"
+        requires = []
+      }
     let worktree =
       record "cathedral-worktree" "builtin" true ["cathedral-git", "broken", "missing-dep"]
     let records = [git, broken, worktree]

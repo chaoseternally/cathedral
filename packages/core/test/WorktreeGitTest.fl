@@ -165,10 +165,12 @@ let base_request source wt_path branch = {
   auto_commit = false
 }
 
-merge_request : String -> String -> String -> String -> Bool -> Ffi.WorktreeMergeRequest
-let merge_request source wt_path branch message auto_commit =
-  let base = base_request source wt_path branch
-  { ...base; message = message; auto_commit = auto_commit }
+merge_request : Ffi.WorktreeMergeRequest -> String -> Bool -> Ffi.WorktreeMergeRequest
+let merge_request base message auto_commit = {
+  ...base
+  message = message
+  auto_commit = auto_commit
+}
 
 test_layers : Layer none none {FileSystem.FileSystem, Path.Path}
 let test_layers = Layer.merge Path.layer FileSystem.node
@@ -207,12 +209,15 @@ suite "Cathedral.Core.WorktreeGit git" {
       expect dirty.dirty_files |> to.equal 1
       expect dirty.dirty_file_paths |> to.equal ["feature.txt"]
       let head_before = git_line repo ["rev-parse", "HEAD"]
-      let refused = WorktreeGit.merge (merge_request repo wt "cathedral/ses-test" "" false)
+      let refused =
+        WorktreeGit.merge (merge_request (base_request repo wt "cathedral/ses-test") "" false)
       expect refused.ok |> to.equal false
       expect refused.dirty |> to.equal true
       expect refused.message |> to.equal "worktree has uncommitted changes"
       expect (git_line repo ["rev-parse", "HEAD"]) |> to.equal head_before
-      let merged = WorktreeGit.merge (merge_request repo wt "cathedral/ses-test" "feat: hello" true)
+      let merged =
+        WorktreeGit.merge
+          (merge_request (base_request repo wt "cathedral/ses-test") "feat: hello" true)
       expect merged.ok |> to.equal true
       expect merged.auto_committed |> to.equal true
       expect merged.message |> to.equal "merged cathedral/ses-test into main"
@@ -260,7 +265,8 @@ suite "Cathedral.Core.WorktreeGit git" {
       commit_file wt "app.txt" "worktree\n" "wt change"
       commit_file repo "app.txt" "main\n" "main change"
       let head_before = git_line repo ["rev-parse", "HEAD"]
-      let merged = WorktreeGit.merge (merge_request repo wt "cathedral/conf" "" false)
+      let merged =
+        WorktreeGit.merge (merge_request (base_request repo wt "cathedral/conf") "" false)
       expect merged.ok |> to.equal false
       expect merged.conflict_files |> to.equal ["app.txt"]
       expect merged.message |> to.equal "merge conflict"
@@ -286,7 +292,8 @@ suite "Cathedral.Core.WorktreeGit git" {
       commit_file wt "feature.txt" "x\n" "feat"
       put_file (Path.join [repo, "local.txt"]) "local\n"
       let head_before = git_line repo ["rev-parse", "HEAD"]
-      let merged = WorktreeGit.merge (merge_request repo wt "cathedral/dirty-src" "" false)
+      let merged =
+        WorktreeGit.merge (merge_request (base_request repo wt "cathedral/dirty-src") "" false)
       expect merged.ok |> to.equal false
       expect merged.source_dirty_files |> to.equal 1
       expect merged.message
@@ -303,7 +310,8 @@ suite "Cathedral.Core.WorktreeGit git" {
       let hold = temp_dir "cathedral-wt-hold-"
       let wt = Path.join [hold, "wt"]
       expect (create_wt repo wt "cathedral/idle" "main") |> to.equal (Ok ())
-      let merged = WorktreeGit.merge (merge_request repo wt "cathedral/idle" "" false)
+      let merged =
+        WorktreeGit.merge (merge_request (base_request repo wt "cathedral/idle") "" false)
       expect merged.ok |> to.equal true
       expect merged.message |> to.equal "already up to date"
       expect merged.auto_committed |> to.equal false
