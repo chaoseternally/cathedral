@@ -129,7 +129,9 @@ export function useTerminals(deps: TerminalsDeps) {
       await api.closeTerminal(terminalId);
       return true;
     } catch (err) {
-      deps.showNotice(t('couldNotStopTerminal') + ' ' + errorMessage(err));
+      const msg = errorMessage(err);
+      if (msg === 'terminal not found') return true;
+      deps.showNotice(t('couldNotStopTerminal') + ' ' + msg);
       return false;
     }
   }
