@@ -1418,9 +1418,11 @@ export function useSessions(deps: SessionsDeps) {
   }
 
   async function createNewChat() {
+    const root = deps.activeProjectRoot();
+    if (!root) return;
     const session = await api.createSession(
       t('sessionNumber') + (sessions.value.length + 1),
-      deps.activeProjectRoot(),
+      root,
     );
     addSession(session);
     await openChatTab(session);
@@ -1440,11 +1442,11 @@ export function useSessions(deps: SessionsDeps) {
     subagentTasks.value = subagentTasks.value.filter((task) => task.session_id !== session.id);
     dropSessionData(session.id);
     deps.closeTabsForSession(session.id);
-    if (sessions.value.length === 0) {
+    if (sessions.value.length === 0 && deps.activeProjectRoot()) {
       const created = await api.createSession(t('newSession'), deps.activeProjectRoot());
       addSession(created);
     }
-    if (!deps.hasChatTab()) await openChatTab(sessions.value[0]);
+    if (sessions.value.length > 0 && !deps.hasChatTab()) await openChatTab(sessions.value[0]);
   }
 
   async function forkMessage(sessionId: string, messageId: string) {

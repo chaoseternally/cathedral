@@ -178,10 +178,17 @@ export function useProjects(deps: ProjectsDeps) {
       .restoreRunningTerminals(project.id, () => activation === projectActivation)
       .catch(() => {});
     await refreshWorkspaceData();
-    await deps.sessions.loadSessions(project.id);
+    const loaded = await deps.sessions.loadSessions(project.id);
     if (activation !== projectActivation) return false;
     await loadSessionsForLayout();
     void loadWorkspaceTabsForLayout();
+    if (!parsed && Array.isArray(loaded)) {
+      if (loaded.length === 0) {
+        await deps.sessions.createNewChat();
+      } else {
+        await deps.sessions.openChatTab(loaded[0]);
+      }
+    }
     return Boolean(parsed);
   }
 
@@ -197,7 +204,8 @@ export function useProjects(deps: ProjectsDeps) {
       return false;
     }
     if (!candidate.exists) {
-      activeProject.value = candidate;
+      activeProject.value = null;
+      setProjectInUrl('');
       pickerError.value = t('projectFolderUnavailable') + ' ' + candidate.root_path;
       openProjectPicker();
       return false;
@@ -260,6 +268,7 @@ export function useProjects(deps: ProjectsDeps) {
   }
 
   function closeProjectPicker() {
+    if (!activeProject.value) return;
     pickerOpen.value = false;
     pickerError.value = '';
   }
@@ -302,7 +311,7 @@ export function useProjects(deps: ProjectsDeps) {
         deps.sessions.setSessions([]);
         deps.files.resetCaches();
         deps.git.reset();
-        void deps.sessions.loadSessions().catch(() => {});
+        openProjectPicker();
       }
     } catch (err) {
       pickerError.value = errorMessage(err);

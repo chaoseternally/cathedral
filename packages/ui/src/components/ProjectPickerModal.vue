@@ -5,6 +5,7 @@ import { CatBadge, CatButton, CatModal } from '../ui';
 
 const workspace = useWorkspace();
 const {
+  activeProject,
   pickerFilter,
   pickerIndex,
   pickerPath,
@@ -32,6 +33,7 @@ const {
     size="lg"
     class="project-picker-dialog"
     body-class="project-picker-modal-body"
+    :closable="Boolean(activeProject)"
     @close="closeProjectPicker"
   >
     <div class="project-picker">

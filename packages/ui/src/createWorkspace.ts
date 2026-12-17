@@ -316,17 +316,15 @@ export function createWorkspace() {
     // Chats belong to a workspace, so the project has to be restored before
     // its chat list is requested; activation loads the project's chats itself.
     const restored = await projects.restoreProject();
-    if (!projects.activeProject.value) {
-      await sessions.loadSessions();
-      await projects.refreshWorkspaceData();
-    }
-    if (sessions.sessions.value.length === 0) {
-      sessions.addSession(
-        await api.createSession(t('newSession'), projects.activeProject.value?.root_path || ''),
-      );
-    }
-    if (!restored) {
-      await sessions.openChatTab(sessions.sessions.value[0]);
+    if (projects.activeProject.value) {
+      if (sessions.sessions.value.length === 0) {
+        sessions.addSession(
+          await api.createSession(t('newSession'), projects.activeProject.value.root_path),
+        );
+      }
+      if (!restored) {
+        await sessions.openChatTab(sessions.sessions.value[0]);
+      }
     }
     try {
       const dm = await api.defaultModel();
@@ -349,6 +347,7 @@ export function createWorkspace() {
   }
 
   const onKeydown = (e: KeyboardEvent) => {
+    if (projects.pickerOpen.value && !projects.activeProject.value) return;
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       commandPaletteOpen.value = !commandPaletteOpen.value;

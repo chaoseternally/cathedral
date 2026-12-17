@@ -12,12 +12,14 @@ const props = withDefaults(
     size?: 'sm' | 'md' | 'lg';
     theme?: string;
     bodyClass?: string;
+    closable?: boolean;
   }>(),
   {
     subtitle: '',
     size: 'md',
     theme: '',
     bodyClass: '',
+    closable: true,
   },
 );
 
@@ -40,7 +42,7 @@ onMounted(syncDialog);
 watch(() => props.open, syncDialog, { flush: 'post' });
 
 function onBackdropClick(event: MouseEvent) {
-  if (event.target === dialogEl.value) emit('close');
+  if (props.closable && event.target === dialogEl.value) emit('close');
 }
 </script>
 
@@ -52,7 +54,7 @@ function onBackdropClick(event: MouseEvent) {
     :data-ds-theme="theme || undefined"
     :aria-labelledby="titleId"
     :aria-describedby="subtitle ? subtitleId : undefined"
-    @cancel.prevent="emit('close')"
+    @cancel.prevent="closable && emit('close')"
     @click="onBackdropClick"
   >
     <div class="cat-modal__head">
@@ -60,7 +62,7 @@ function onBackdropClick(event: MouseEvent) {
         <h3 :id="titleId" class="cat-modal__title">{{ title }}</h3>
         <p v-if="subtitle" :id="subtitleId" class="cat-modal__sub">{{ subtitle }}</p>
       </div>
-      <CatButton variant="ghost" size="xs" icon-only :aria-label="t('close')" @click="emit('close')">
+      <CatButton v-if="closable" variant="ghost" size="xs" icon-only :aria-label="t('close')" @click="emit('close')">
         <CatIcon name="close" :size="14" />
       </CatButton>
     </div>
