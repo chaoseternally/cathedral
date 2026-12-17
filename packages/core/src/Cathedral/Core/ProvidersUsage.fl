@@ -520,32 +520,77 @@ let codex_rpc_reply lines =
   let state = { answered_init = false; reply = None }
   (List.fold_left codex_rpc_step state lines).reply
 
-/// Both requests the Go probe wrote, `initialize` first: a `ChildProcess`
-/// command carries its stdin whole, so the rate-limit read follows at once
-/// instead of after the `initialize` answer.
+/// Both requests the Go probe wrote, `initialize` first. Keeping stdin open
+/// while reading stdout is required because `codex app-server --stdio` exits on
+/// stdin EOF before the async `account/rateLimits/read` response is emitted.
 codex_request_lines : String
 let codex_request_lines =
   "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"cathedral\",\"version\":\"0.1.0\"}}}\n"
     ++ "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{\"excludeResetCreditDetails\":true}}\n"
 
+codex_feeder_command : Unit -> ChildProcess.Command
+let codex_feeder_command () =
+  ChildProcess.make "sh" ["-c", "printf '%s' \"$CODEX_REQ\"; sleep 8"]
+  |> ChildProcess.set_env [("CODEX_REQ", codex_request_lines)]
+
 codex_command : Unit -> ChildProcess.Command
 let codex_command () =
-  ChildProcess.make "codex" ["app-server", "--stdio"] |> ChildProcess.set_stdin codex_request_lines
+  codex_feeder_command ()
+  |> ChildProcess.pipe_to (ChildProcess.make "codex" ["app-server", "--stdio"])
+
+type alias CodexStreamState = { buffer : String; rpc : CodexRpcState }
+
+codex_split_complete_lines : String -> (List String, String)
+let codex_split_complete_lines text =
+  match List.reverse (String.split "\n" text) with
+  | [] -> ([], "")
+  | [tail] -> ([], tail)
+  | [tail, ...rev_lines] -> (List.reverse rev_lines, tail)
+
+codex_stream_step : CodexStreamState -> String -> CodexStreamState
+let codex_stream_step state chunk =
+  let (lines, rest) = codex_split_complete_lines (state.buffer ++ chunk)
+  { buffer = rest; rpc = List.fold_left codex_rpc_step state.rpc lines }
+
+codex_stream_finish : CodexStreamState -> Option (Result String Unknown)
+let codex_stream_finish state =
+  match state.rpc.reply with
+  | Some _ -> state.rpc.reply
+  | None ->
+    if String.trim state.buffer == "" then None else (codex_rpc_step state.rpc state.buffer).reply
 
 type CodexProbe =
   | CodexProbeMissing
   | CodexProbeTimedOut
   | CodexProbeFailed
-  | CodexProbeOutput (List String)
+  | CodexProbeReply (Option (Result String Unknown))
+
+run_codex_command : ChildProcess.Command ->{Host.Process, Async} CodexProbe
+let run_codex_command command = scope {
+  try
+    let child = ChildProcess.spawn command
+    let state_ref = Ref.make { buffer = ""; rpc = { answered_init = false; reply = None } }
+    Stream.run_for_each_while
+      (fun chunk ->
+        let text = Bytes.to_string chunk |> Option.with_default ""
+        let next = codex_stream_step (Ref.get state_ref) text
+        Ref.set state_ref next
+        Option.is_none next.rpc.reply
+      )
+      (ChildProcess.stdout child)
+    CodexProbeReply (codex_stream_finish (Ref.get state_ref))
+  with
+  | PlatformError.PlatformError reason ->
+    let failure = PlatformError.PlatformError reason
+    if Fs.is_not_found failure then CodexProbeMissing else CodexProbeFailed
+}
 
 run_codex_probe : Unit ->{Host.Process, Async} CodexProbe
 let run_codex_probe () =
   let command = codex_command ()
-  let attempted = timeout_option 8000.0 (task { attempt (fun () -> ChildProcess.string command) })
-  match attempted with
-  | None -> CodexProbeTimedOut
-  | Some (Ok output) -> CodexProbeOutput (String.lines output)
-  | Some (Err failure) -> if Fs.is_not_found failure then CodexProbeMissing else CodexProbeFailed
+  Option.with_default
+    CodexProbeTimedOut
+    (timeout_option 8000.0 (task { run_codex_command command }))
 
 fetch_codex_usage : Unit ->{Host.Process, Host.Clock, Async} ProviderUsage
 let fetch_codex_usage () =
@@ -558,8 +603,8 @@ let fetch_codex_usage () =
   }
   | CodexProbeTimedOut -> { ...base; message = "Таймаут ответа Codex CLI" }
   | CodexProbeFailed -> { ...base; message = "Не удалось запустить codex app-server" }
-  | CodexProbeOutput lines ->
-    match codex_rpc_reply lines with
+  | CodexProbeReply reply ->
+    match reply with
     | None -> { ...base; message = "Codex CLI завершился до ответа" }
     | Some (Err message) -> { ...base; message = message }
     | Some (Ok result) ->
