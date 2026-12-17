@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { localizeServerMessage, t } from '../i18n/index.ts';
 import { computed, inject, nextTick, onMounted, ref, useTemplateRef } from 'vue';
 import { attachmentTextUrl, attachmentUrl } from '../api';
 import { formatBytes } from '../attachments';
@@ -48,7 +49,7 @@ const errorParts = computed(() =>
     : [],
 );
 const authorLabel = computed(() =>
-  props.message.author === 'user' ? 'Ты' : props.message.author === 'error' ? 'Ошибка' : 'Cathedral',
+  props.message.author === 'user' ? t('you') : props.message.author === 'error' ? t('errorTitle') : 'Cathedral',
 );
 const attachments = computed(() =>
   (props.message.attachments ?? []).filter((item) => item.attachment_kind !== TEXT_ATTACHMENT_KIND),
@@ -117,8 +118,6 @@ const streaming = computed(
  */
 const replyError = ref('');
 
-const STREAMING_REPLY_ERROR = 'Дождитесь завершения генерации и отправьте ответ ещё раз.';
-const FAILED_REPLY_ERROR = 'Не удалось отправить ответ виджета — попробуйте ещё раз.';
 
 /**
  * A widget's `cathedral.reply(...)` becomes a plain user turn in this
@@ -130,21 +129,21 @@ const FAILED_REPLY_ERROR = 'Не удалось отправить ответ в
 function onWidgetReply(text: string) {
   if (!text) return;
   if (!workspace) {
-    replyError.value = FAILED_REPLY_ERROR;
+    replyError.value = t('couldNotSendWidgetReplyTry');
     return;
   }
   if (streaming.value || props.message.status === 'streaming') {
-    replyError.value = STREAMING_REPLY_ERROR;
+    replyError.value = t('waitUntilGenerationFinishesAndSend');
     return;
   }
   replyError.value = '';
   void workspace
     .sendMessage(props.message.session_id, text)
     .then((sent) => {
-      if (!sent) replyError.value = FAILED_REPLY_ERROR;
+      if (!sent) replyError.value = t('couldNotSendWidgetReplyTry');
     })
     .catch(() => {
-      replyError.value = FAILED_REPLY_ERROR;
+      replyError.value = t('couldNotSendWidgetReplyTry');
     });
 }
 
@@ -284,7 +283,7 @@ async function openRewind() {
     if (preview) {
       rewindPreview.value = preview;
     } else {
-      rewindError.value = 'Не удалось посчитать изменения файлов.';
+      rewindError.value = t('couldNotCalculateFileChanges');
     }
   } finally {
     rewindBusy.value = false;
@@ -302,7 +301,7 @@ async function confirmRewind(payload: { mode: RewindMode; restorePrompt: boolean
       restore_prompt: payload.restorePrompt,
     });
     if (done) rewindOpen.value = false;
-    else rewindError.value = 'Откат не выполнился — см. уведомление.';
+    else rewindError.value = t('rewindFailedSeeNotification');
   } finally {
     rewindBusy.value = false;
   }
@@ -395,23 +394,23 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
         </strong>
       </span>
       <span class="msg-meta-right">
-        <span v-if="message.status === 'interrupted'" class="msg-status-badge" title="Ответ прерван перезапуском или сбоем демона">
-          Прервано
+        <span v-if="message.status === 'interrupted'" class="msg-status-badge" :title="t('daemonRestartOrFailureInterruptedThe')">
+          {{ t('interruptedStatus') }}
         </span>
         <span class="mono">
           <template v-if="messageMetrics">{{ messageMetrics }} · </template>
-          {{ message.author === 'error' ? 'не в контексте · ' : '' }}{{ message.created_at.slice(11, 16) }}
+          {{ message.author === 'error' ? t('outsideContext') + ' ' : '' }}{{ message.created_at.slice(11, 16) }}
         </span>
         <span
           v-if="variant && variant.total > 1 && message.author !== 'error'"
           class="msg-variant"
-          :aria-label="`Вариант ${variant.index} из ${variant.total}`"
+          :aria-label="`${t('variant')} ${variant.index} ${t('of')} ${variant.total}`"
         >
           <button
             type="button"
             class="msg-variant-btn"
-            title="Предыдущий вариант"
-            aria-label="Предыдущий вариант"
+            :title="t('previousVariant')"
+            :aria-label="t('previousVariant')"
             :disabled="controlsDisabled || variant.index <= 1"
             @click.stop="switchVariantBy(-1)"
           >
@@ -421,8 +420,8 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
           <button
             type="button"
             class="msg-variant-btn"
-            title="Следующий вариант"
-            aria-label="Следующий вариант"
+            :title="t('nextVariant')"
+            :aria-label="t('nextVariant')"
             :disabled="controlsDisabled || variant.index >= variant.total"
             @click.stop="switchVariantBy(1)"
           >
@@ -433,44 +432,44 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
           v-if="showRewind && !editing"
           type="button"
           class="msg-fork"
-          title="Откатить чат и/или файлы к состоянию перед этим сообщением"
-          aria-label="Откатить к этому сообщению"
+          :title="t('restoreChatOrFilesToTheir')"
+          :aria-label="t('rewindToThisMessage')"
           :disabled="controlsDisabled"
           @click.stop="openRewind"
         >
           <CatIcon name="history" :size="11" />
-          Откатить
+          {{ t('rewind') }}
         </button>
         <button
           v-if="message.author === 'user' && !editing"
           type="button"
           class="msg-fork"
-          title="Редактировать и отправить заново"
-          aria-label="Редактировать и отправить заново"
+          :title="t('editAndResend')"
+          :aria-label="t('editAndResend')"
           :disabled="controlsDisabled"
           @click.stop="startEdit"
         >
           <CatIcon name="pencil" :size="11" />
-          Редактировать
+          {{ t('edit') }}
         </button>
         <button
           v-if="message.author === 'assistant'"
           type="button"
           class="msg-fork"
-          title="Перегенерировать ответ"
-          aria-label="Перегенерировать ответ"
+          :title="t('regenerateResponse')"
+          :aria-label="t('regenerateResponse')"
           :disabled="controlsDisabled"
           @click.stop="regenerate"
         >
           <CatIcon name="refresh" :size="11" />
-          Регенерировать
+          {{ t('regenerate') }}
         </button>
         <button
           v-if="message.content"
           type="button"
           class="msg-fork"
-          :title="copied ? 'Скопировано' : 'Копировать сообщение'"
-          :aria-label="copied ? 'Скопировано' : 'Копировать сообщение'"
+          :title="copied ? t('copySuccess') : t('copyMessage')"
+          :aria-label="copied ? t('copySuccess') : t('copyMessage')"
           @click.stop="copyMessage"
         >
           <CatIcon :name="copied ? 'check' : 'copy'" :size="11" />
@@ -479,26 +478,26 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
           v-if="message.author !== 'error'"
           type="button"
           class="msg-fork"
-          title="Ответвить диалог от этого сообщения"
-          aria-label="Ответвить диалог от этого сообщения"
+          :title="t('branchConversationFromThisMessage')"
+          :aria-label="t('branchConversationFromThisMessage')"
           @click.stop="emit('fork', message.id)"
         >
           <CatIcon name="branch" :size="11" />
-          Ответвить
+          {{ t('branchOff') }}
         </button>
       </span>
     </div>
     <div v-if="regenConfirmOpen && message.author === 'assistant'" class="msg-regen-confirm">
       <label v-if="regenCheckpoint?.git_available" class="msg-rewind-check">
         <input v-model="regenRewindFiles" type="checkbox" :disabled="actionBusy" />
-        Также откатить файлы к этому ходу
+        {{ t('alsoRestoreFilesToThisTurn') }}
       </label>
       <span class="msg-edit-actions">
         <button type="button" class="msg-fork" :disabled="actionBusy" @click.stop="regenConfirmOpen = false">
-          Отмена
+          {{ t('cancel') }}
         </button>
         <button type="button" class="msg-fork" :disabled="actionBusy" @click.stop="regenerate">
-          Регенерировать
+          {{ t('regenerate') }}
         </button>
       </span>
     </div>
@@ -522,14 +521,14 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
     />
     <div v-if="replyError" class="msg-reply-error" role="alert">{{ replyError }}</div>
     <AgentChangesBar v-if="message.author === 'assistant' && parts.length" :parts="parts" />
-    <div v-if="attachments.length" class="msg-attachments" aria-label="Изображения">
+    <div v-if="attachments.length" class="msg-attachments" :aria-label="t('images')">
       <button
         v-for="attachment in attachments"
         :key="attachment.id"
         type="button"
         class="msg-attachment"
         :title="attachment.name"
-        :aria-label="'Открыть ' + attachment.name"
+        :aria-label="t('open') + ' ' + attachment.name"
         @click="openAttachment(attachment.id, attachment.name)"
       >
         <img
@@ -540,7 +539,7 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
         />
       </button>
     </div>
-    <div v-if="textAttachments.length" class="msg-text-attachments" aria-label="Текстовые вложения">
+    <div v-if="textAttachments.length" class="msg-text-attachments" :aria-label="t('textAttachments')">
       <button
         v-for="attachment in textAttachments"
         :key="attachment.id"
@@ -552,10 +551,10 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
         <CatIcon name="file-text" :size="12" />
         <span class="mono">{{ attachment.name }}</span>
         <span>{{ formatBytes(attachment.size) }}</span>
-        <span v-if="attachment.line_count">{{ attachment.line_count }} строк</span>
+        <span v-if="attachment.line_count">{{ attachment.line_count }} {{ t('lines') }}</span>
       </button>
     </div>
-    <div v-if="turnSkills.length" class="msg-skills" aria-label="Скиллы хода">
+    <div v-if="turnSkills.length" class="msg-skills" :aria-label="t('turnSkills')">
       <button
         v-for="skill in turnSkills"
         :key="skill.name"
@@ -565,11 +564,11 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
         @click="openSkill(skill)"
       >
         <CatIcon name="sparkles" :size="12" />
-        <span class="mono">Скилл: {{ skill.name }}</span>
+        <span class="mono">{{ t('skillPrefix') }} {{ skill.name }}</span>
         <span class="msg-skill-source">{{ skill.source }}</span>
       </button>
     </div>
-    <div v-if="turnReferences.length" class="msg-references" aria-label="Ссылки @">
+    <div v-if="turnReferences.length" class="msg-references" :aria-label="t('references')">
       <button
         v-for="(reference, refIndex) in turnReferences"
         :key="reference.reference_kind + ':' + reference.target + ':' + refIndex"
@@ -580,7 +579,7 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
           'msg-reference--truncated': reference.status === 'truncated',
         }"
         :title="reference.target"
-        :aria-label="'Открыть ' + referenceName(reference)"
+        :aria-label="t('open') + ' ' + referenceName(reference)"
         @click="openReference(reference)"
       >
         <CatIcon :name="referenceIcon(reference)" :size="12" />
@@ -607,24 +606,24 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
         v-model="editDraft"
         class="msg-edit-input"
         rows="4"
-        aria-label="Редактировать сообщение"
+        :aria-label="t('editMessage')"
         :disabled="actionBusy"
         @keydown="onEditKeydown"
         @click.stop
       />
       <label v-if="ownCheckpoint?.git_available" class="msg-rewind-check">
         <input v-model="editRewindFiles" type="checkbox" :disabled="actionBusy" />
-        Также откатить файлы к этому ходу
+        {{ t('alsoRestoreFilesToThisTurn') }}
       </label>
       <div class="msg-edit-actions">
-        <span v-if="!uiReplyFormCode" class="msg-edit-hint mono">Ctrl/Cmd+Enter — отправить · Esc — отмена</span>
+        <span v-if="!uiReplyFormCode" class="msg-edit-hint mono">{{ t('ctrlCmdEnterToSendEsc') }}</span>
         <button
           type="button"
           class="msg-fork"
           :disabled="actionBusy"
           @click.stop="cancelEdit"
         >
-          Отмена
+          {{ t('cancel') }}
         </button>
         <button
           v-if="!uiReplyFormCode"
@@ -633,7 +632,7 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
           :disabled="actionBusy || !canSubmitEdit"
           @click.stop="submitEdit"
         >
-          Отправить
+          {{ t('send') }}
         </button>
       </div>
     </div>
@@ -649,10 +648,10 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
           <dd class="msg-ui-reply-value">{{ entry.text }}</dd>
         </div>
       </dl>
-      <div v-else class="msg-ui-reply-empty">(без значений)</div>
+      <div v-else class="msg-ui-reply-empty">{{ t('noValues') }}</div>
     </div>
     <div v-else-if="uiReply" class="msg-body" style="white-space: pre-wrap">{{ uiReplyFallbackText }}</div>
-    <div v-else-if="message.author !== 'assistant' && message.content" class="msg-body" style="white-space: pre-wrap">{{ message.content }}</div>
+    <div v-else-if="message.author !== 'assistant' && message.content" class="msg-body" style="white-space: pre-wrap">{{ message.author === 'error' ? localizeServerMessage(message.content) : message.content }}</div>
   </article>
   <ImageViewer v-if="viewer" :src="viewer.src" :alt="viewer.alt" :name="viewer.name" @close="viewer = null" />
   <SkillViewerModal

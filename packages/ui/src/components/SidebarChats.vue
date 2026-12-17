@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { localizeSessionTitle, t } from '../i18n/index.ts';
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue';
 import { useWorkspace } from '../context';
 import type { Session } from '../types';
@@ -27,23 +28,23 @@ const visibleSessions = computed(() => {
   if (!q) return sessions.value;
   return sessions.value.filter(
     (session) =>
-      session.title.toLowerCase().includes(q) ||
+      localizeSessionTitle(session.title).toLowerCase().includes(q) ||
       (session.model || '').toLowerCase().includes(q),
   );
 });
 
 function dateGroupLabel(iso?: string): string {
-  if (!iso) return 'Чаты';
+  if (!iso) return t('chats');
   const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return 'Чаты';
+  if (Number.isNaN(date.getTime())) return t('chats');
   const now = new Date();
   const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const startDay = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
   const diffDays = Math.floor((startToday - startDay) / 86_400_000);
-  if (diffDays <= 0) return 'Сегодня';
-  if (diffDays === 1) return 'Вчера';
-  if (diffDays <= 7) return 'На этой неделе';
-  return 'Ранее';
+  if (diffDays <= 0) return t('today');
+  if (diffDays === 1) return t('yesterday');
+  if (diffDays <= 7) return t('thisWeek');
+  return t('earlier');
 }
 
 const groupedSessions = computed(() => {
@@ -88,8 +89,8 @@ watch(
 <template>
   <div v-if="!sessions.length" class="sidebar-empty">
     <span class="pane-empty__icon"><CatIcon name="chat" :size="18" /></span>
-    <strong>Чатов пока нет</strong>
-    <span>Нажми «Новый», чтобы начать диалог с агентом.</span>
+    <strong>{{ t('noChatsYet') }}</strong>
+    <span>{{ t('clickNewToStartChattingWith') }}</span>
   </div>
   <template v-else>
     <div v-if="sessions.length > 3" class="sidebar-search">
@@ -98,15 +99,15 @@ watch(
         type="search"
         size="sm"
         clearable
-        placeholder="Поиск чатов…"
-        aria-label="Поиск чатов"
+        :placeholder="t('searchChatsPlaceholder')"
+        :aria-label="t('searchChats')"
       />
     </div>
     <div v-if="!visibleSessions.length" class="sidebar-empty">
-      <span>Ничего не найдено</span>
+      <span>{{ t('noResults') }}</span>
     </div>
     <template v-for="group in groupedSessions" :key="group.label">
-      <div v-if="groupedSessions.length > 1 || group.label !== 'Чаты'" class="sec-row">
+      <div v-if="groupedSessions.length > 1 || group.label !== t('chats')" class="sec-row">
         <span>{{ group.label }}</span>
         <span class="mono">{{ group.items.length }}</span>
       </div>
@@ -128,15 +129,15 @@ watch(
           />
         </template>
         <template v-else>
-          <button type="button" class="item-left" :title="session.title" @click="openChatTab(session)">
+          <button type="button" class="item-left" :title="localizeSessionTitle(session.title)" @click="openChatTab(session)">
             <span
               class="dot"
               :class="isStreaming(session.id) ? 'run chat-dot-live' : session.id === activeBranchSessionId ? 'accent' : 'idle'"
             />
             <span class="item-main">
-              <span class="item-title">{{ session.title }}</span>
+              <span class="item-title">{{ localizeSessionTitle(session.title) }}</span>
               <span class="item-sub mono">
-                {{ session.model || session.provider || 'модель не выбрана' }}
+                {{ session.model || session.provider || t('noModelSelected') }}
                 <template v-if="session.created_at"> · {{ session.created_at.slice(11, 16) }}</template>
               </span>
             </span>
@@ -144,16 +145,16 @@ watch(
               v-if="pendingSessionIds.has(session.id)"
               class="dot warn"
               role="img"
-              title="Ожидает подтверждения"
-              aria-label="Ожидает подтверждения"
+              :title="t('awaitingApproval')"
+              :aria-label="t('awaitingApproval')"
             />
           </button>
           <span class="item-actions">
             <button
               type="button"
               class="item-action"
-              :aria-label="`Переименовать чат ${session.title}`"
-              :title="`Переименовать чат ${session.title}`"
+              :aria-label="`${t('renameChat')} ${localizeSessionTitle(session.title)}`"
+              :title="`${t('renameChat')} ${localizeSessionTitle(session.title)}`"
               @click.stop="startRename(session)"
             >
               <CatIcon name="pencil" :size="12" />
@@ -161,8 +162,8 @@ watch(
             <button
               type="button"
               class="item-action danger"
-              :aria-label="`Удалить сессию ${session.title}`"
-              :title="`Удалить сессию ${session.title}`"
+              :aria-label="`${t('deleteSession')} ${localizeSessionTitle(session.title)}`"
+              :title="`${t('deleteSession')} ${localizeSessionTitle(session.title)}`"
               @click.stop="removeSession(session)"
             >
               <CatIcon name="trash" :size="12" />

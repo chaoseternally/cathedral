@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from './i18n/index.ts';
 import { computed, ref, watch } from 'vue';
 import { api } from './api';
 import {
@@ -24,18 +25,18 @@ const emit = defineEmits<{
 
 const MAX_VISIBLE_ISSUES = 30;
 
-const EXAMPLE = `# размер и шрифт
+const example = computed(() => `# ${t('fontComment')}
 font-size = 13
 font-family = "JetBrains Mono"
 
-# цвета
+# ${t('colorsComment')}
 background = #0a0b0b
 foreground = #e8e6e3
 cursor-color = #95bcb6
 
-# палитра ANSI
+# ${t('ansiComment')}
 palette = 1=#d68c8c
-palette = 2=#9fc08b`;
+palette = 2=#9fc08b`);
 
 const draft = ref(props.saved);
 const saving = ref(false);
@@ -91,7 +92,7 @@ const canApply = computed(
 );
 
 function issueLine(issue: TerminalConfigIssue): string {
-  return issue.line > 0 ? `Строка ${issue.line}:` : 'Конфиг:';
+  return issue.line > 0 ? `${t('lineNumber')} ${issue.line}:` : t('config');
 }
 
 async function apply() {
@@ -103,9 +104,9 @@ async function apply() {
   try {
     const res = await api.saveTerminalConfig(raw);
     emit('applied', res.config);
-    status.value = 'Применено — новые терминальные вкладки используют этот конфиг';
+    status.value = t('appliedNewTerminalTabsWillUse');
   } catch (err) {
-    saveError.value = 'Не удалось применить: ' + (err instanceof Error ? err.message : String(err));
+    saveError.value = t('couldNotApply') + ' ' + (err instanceof Error ? err.message : String(err));
   } finally {
     saving.value = false;
   }
@@ -155,36 +156,35 @@ function segmentStyle(segment: PreviewSegment) {
   <section class="tcs">
     <div class="settings-section-head">
       <div>
-        <h3>Терминал</h3>
+        <h3>{{ t('terminal') }}</h3>
         <p class="settings-sub">
-          Конфиг Ghostty в формате <code>key = value</code>. Применяется к новым терминальным вкладкам;
-          уже запущенные оболочки не перезапускаются.
+          {{ t('ghosttyConfigIn') }} <code>key = value</code>{{ t('appliesToNewTerminalTabsRunning') }}
         </p>
       </div>
     </div>
 
-    <div v-if="loading" class="tcs-state">Загрузка конфига…</div>
+    <div v-if="loading" class="tcs-state">{{ t('loadingConfig') }}</div>
     <div v-else-if="loadError" class="tcs-state tcs-state-error">
       <span>{{ loadError }}</span>
-      <CatButton variant="secondary" size="sm" @click="emit('retry')">Повторить</CatButton>
+      <CatButton variant="secondary" size="sm" @click="emit('retry')">{{ t('retry') }}</CatButton>
     </div>
 
     <template v-else>
       <CatTextarea
         v-model="draft"
         input-id="tcs-config-input"
-        label="Конфиг Ghostty"
+        :label="t('ghosttyConfig')"
         class="tcs-input-wrap"
         :rows="10"
         mono
         aria-describedby="tcs-issues tcs-meta"
-        :placeholder="EXAMPLE"
+        :placeholder="example"
         :disabled="saving"
       />
 
       <div id="tcs-meta" class="tcs-meta mono">
-        <span :class="{ 'tcs-limit-error': overLimit }">{{ byteCount }} / {{ terminalConfigLimit }} байт</span>
-        <span v-if="dirty" class="tcs-dirty">не сохранено</span>
+        <span :class="{ 'tcs-limit-error': overLimit }">{{ byteCount }} / {{ terminalConfigLimit }} {{ t('bytes') }}</span>
+        <span v-if="dirty" class="tcs-dirty">{{ t('unsaved') }}</span>
       </div>
 
       <ul id="tcs-issues" class="tcs-issues" aria-live="polite">
@@ -197,12 +197,12 @@ function segmentStyle(segment: PreviewSegment) {
           <span class="tcs-issue-line mono">{{ issueLine(issue) }}</span>
           <span class="tcs-issue-msg">{{ issue.message }}</span>
         </li>
-        <li v-if="hiddenIssues" class="tcs-issue tcs-issue-more">и ещё {{ hiddenIssues }}</li>
+        <li v-if="hiddenIssues" class="tcs-issue tcs-issue-more">{{ t('andAnother') }} {{ hiddenIssues }}</li>
       </ul>
 
       <div class="card-actions">
         <CatButton variant="primary" size="sm" :disabled="!canApply" :loading="saving" @click="apply">
-          {{ saving ? 'Применение…' : 'Применить' }}
+          {{ saving ? t('applying') : t('apply') }}
         </CatButton>
         <span v-if="status" class="tcs-status" role="status">{{ status }}</span>
         <span v-if="saveError" class="tcs-status tcs-status-error" role="alert">{{ saveError }}</span>

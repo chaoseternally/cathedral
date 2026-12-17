@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed, onBeforeUnmount, onMounted, ref, useId, useTemplateRef, watch } from 'vue';
 import { CatIcon } from '../ui';
 import { formatWidgetReply, useWidgetDoctor, type WidgetProbeOutcome } from './useWidgetDoctor';
@@ -107,16 +108,16 @@ const effectiveCode = computed(() => probingCode.value ?? doctor.repairedCode.va
 const srcdoc = computed(() =>
   props.closed ? buildWidgetSrcdoc(effectiveCode.value, widgetId, currentTokens) : '',
 );
-const displayTitle = computed(() => props.title?.trim() || 'Виджет');
+const displayTitle = computed(() => props.title?.trim() || t('widget'));
 
 const badgeLabel = computed(() => {
   switch (doctor.status.value) {
     case 'repairing':
-      return `Исправляю… ${doctor.attempt.value}/${doctor.limit}`;
+      return `${t('repairing')} ${doctor.attempt.value}/${doctor.limit}`;
     case 'repaired':
-      return 'Исправлено';
+      return t('fixed');
     case 'failed':
-      return 'Не удалось';
+      return t('copyFailure');
     default:
       return '';
   }
@@ -125,11 +126,11 @@ const badgeLabel = computed(() => {
 const badgeTitle = computed(() => {
   if (doctor.status.value === 'failed') {
     return doctor.lastError.value
-      ? `Автоисправление не помогло: ${doctor.lastError.value}`
-      : 'Автоисправление не помогло';
+      ? `${t('automaticRepairFailed')}: ${doctor.lastError.value}`
+      : t('automaticRepairFailed');
   }
   if (doctor.status.value === 'repaired') {
-    return doctor.detail.value || 'Виджет исправлен авто-доктором';
+    return doctor.detail.value || t('widgetRepairedAutomatically');
   }
   return doctor.detail.value || badgeLabel.value;
 });
@@ -247,7 +248,7 @@ onBeforeUnmount(() => {
   <div v-if="!closed" class="widget-card widget-card--streaming">
     <span class="widget-pulse" aria-hidden="true" />
     <span class="widget-streaming-text">
-      Собираю виджет…<template v-if="title?.trim()"> {{ title.trim() }}</template>
+      {{ t('buildingWidget') }}<template v-if="title?.trim()"> {{ title.trim() }}</template>
     </span>
   </div>
 
@@ -270,31 +271,31 @@ onBeforeUnmount(() => {
         v-if="doctor.status.value === 'failed'"
         type="button"
         class="widget-btn"
-        title="Запустить автоисправление заново"
+        :title="t('retryAutomaticRepair')"
         @click="doctor.retry()"
       >
         <CatIcon name="refresh" :size="11" />
-        Повторить
+        {{ t('retry') }}
       </button>
       <button
         type="button"
         class="widget-btn"
         :aria-pressed="mode === 'code'"
-        :title="mode === 'preview' ? 'Показать код виджета' : 'Показать превью виджета'"
+        :title="mode === 'preview' ? t('showWidgetCode') : t('showWidgetPreview')"
         @click="mode = mode === 'preview' ? 'code' : 'preview'"
       >
         <CatIcon :name="mode === 'preview' ? 'file-code' : 'eye'" :size="11" />
-        {{ mode === 'preview' ? 'Код' : 'Превью' }}
+        {{ mode === 'preview' ? t('code') : t('preview') }}
       </button>
     </div>
 
     <div v-if="doctor.status.value === 'failed'" class="widget-error" role="alert">
       <span class="widget-error-text">
-        Не удалось исправить виджет<template v-if="doctor.lastError.value">: {{ doctor.lastError.value }}</template>
+        {{ t('couldNotRepairWidget') }}<template v-if="doctor.lastError.value">: {{ doctor.lastError.value }}</template>
       </span>
       <button type="button" class="widget-btn" @click="doctor.retry()">
         <CatIcon name="refresh" :size="11" />
-        Повторить
+        {{ t('retry') }}
       </button>
     </div>
 

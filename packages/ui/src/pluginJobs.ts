@@ -1,3 +1,4 @@
+import { t } from './i18n/index.ts';
 import { formatDuration } from './panes/execution/toolMeta.ts';
 import type { PluginAskKind, PluginAskRequest, PluginJob, WsEvent } from './types.ts';
 
@@ -83,7 +84,7 @@ export function pluginAskFromEvent(ev: WsEvent): PluginAskRequest | null {
     ask_id: askId,
     plugin_id: ev.plugin_id || '',
     project_id: ev.project_id,
-    title: ev.title || 'Запрос плагина',
+    title: ev.title || t('pluginRequest'),
     // On this frame `message` is the ask body text, not a MessageNode.
     message: typeof ev.message === 'string' ? ev.message : '',
     kind,

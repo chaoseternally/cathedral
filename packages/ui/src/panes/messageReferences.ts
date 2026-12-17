@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.ts';
 import type { ReferenceSnapshot } from '../types';
 import type { CatIconName } from '../ui';
 
@@ -13,9 +14,9 @@ export function referenceIcon(ref: Pick<ReferenceSnapshot, 'reference_kind' | 's
 
 /** Russian kind badge (`файл` / `папка` / `сессия`) for a reference chip. */
 export function referenceKindLabel(ref: Pick<ReferenceSnapshot, 'reference_kind'>): string {
-  if (ref.reference_kind === 'dir') return 'папка';
-  if (ref.reference_kind === 'session') return 'сессия';
-  return 'файл';
+  if (ref.reference_kind === 'dir') return t('folder');
+  if (ref.reference_kind === 'session') return t('session');
+  return t('file');
 }
 
 /** Status badge text; empty for a plain `ok` resolution. */

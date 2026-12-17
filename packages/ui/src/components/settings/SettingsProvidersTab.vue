@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { localizeServerMessage, localizeUsageWindowLabel, t } from '../../i18n/index.ts';
 import { computed, reactive, watch } from 'vue';
 import { useWorkspace } from '../../context';
 import { formatResetCountdown, usagePaceTone, useProviderUsage } from '../../composables/useProviderUsage';
@@ -26,9 +27,9 @@ const {
 const modelErrorEntries = computed(() => Object.entries(modelErrors.value));
 
 const acpInstallHints: Record<string, string> = {
-  'agy-acp': 'Установи agy CLI в PATH',
-  'codex-acp': 'Установи codex-acp (или codex + npx) в PATH',
-  'opencode-acp': 'Установи opencode CLI в PATH',
+  'agy-acp': t('installAgyCLIOnPATH'),
+  'codex-acp': t('installCodexAcpOrCodexNpx'),
+  'opencode-acp': t('installOpencodeCLIOnPATH'),
 };
 
 function isAcpProvider(id: string): boolean {
@@ -71,13 +72,13 @@ watch(
 function acpAuthText(provider: ProviderStatus): string {
   switch (provider.auth_state) {
     case 'ok':
-      return 'Вход: выполнен';
+      return t('signedIn');
     case 'auth_required':
-      return provider.auth_hint ? 'Вход: требуется — ' + provider.auth_hint : 'Вход: требуется';
+      return provider.auth_hint ? t('signInRequiredPrefix') + ' ' + localizeServerMessage(provider.auth_hint) : t('signInRequired');
     case 'unavailable':
-      return 'Бинарь недоступен';
+      return t('binaryUnavailable');
     default:
-      return 'Вход: не проверен';
+      return t('signInStatusUnknown');
   }
 }
 
@@ -100,17 +101,17 @@ function usageFor(providerId: string) {
 <template>
   <div class="settings-section-head">
     <div>
-      <h3>Провайдеры моделей</h3>
-      <p class="settings-sub">Ключи шифруются локально (AES-256-GCM, 0600) и никогда не отдаются обратно в браузер.</p>
+      <h3>{{ t('modelProviders') }}</h3>
+      <p class="settings-sub">{{ t('keysAreEncryptedLocallyAES256') }}</p>
     </div>
     <div class="card-actions">
       <CatButton variant="secondary" size="sm" :loading="usageLoading" @click="refreshProviderUsage(true)">
         <CatIcon v-if="!usageLoading" name="refresh" :size="13" />
-        {{ usageLoading ? 'Лимиты…' : 'Обновить лимиты' }}
+        {{ usageLoading ? t('loadingLimits') : t('refreshLimits') }}
       </CatButton>
       <CatButton variant="secondary" size="sm" :loading="modelsLoading" @click="refreshModels(true)">
         <CatIcon v-if="!modelsLoading" name="refresh" :size="13" />
-        {{ modelsLoading ? 'Обновление…' : 'Обновить модели' }}
+        {{ modelsLoading ? t('refreshing') : t('refreshModels') }}
       </CatButton>
     </div>
   </div>
@@ -122,7 +123,7 @@ function usageFor(providerId: string) {
       :key="provider"
       class="mono provider-err-line"
     >
-      {{ provider }}: {{ error }}
+      {{ provider }}: {{ localizeServerMessage(error) }}
     </div>
   </div>
 
@@ -130,13 +131,13 @@ function usageFor(providerId: string) {
     <div class="provider-card-head">
       <div>
         <div class="provider-title">{{ provider.name }}</div>
-        <div class="provider-sub">{{ provider.subtitle }}</div>
+        <div class="provider-sub">{{ localizeServerMessage(provider.subtitle) }}</div>
       </div>
       <CatBadge :tone="provider.configured ? 'ok' : 'neutral'" mono :dot="provider.configured">
         {{
           provider.configured
             ? provider.source + (provider.masked_hint ? ' · ' + provider.masked_hint : '')
-            : 'не настроен'
+            : t('unconfigured')
         }}
       </CatBadge>
     </div>
@@ -156,14 +157,14 @@ function usageFor(providerId: string) {
         size="sm"
         :placeholder="
           provider.configured
-            ? 'Ключ сохранён (' + provider.masked_hint + ') — введи новый для замены'
-            : 'Вставь OpenCode Go API key'
+            ? t('keySaved') + provider.masked_hint + t('enterAReplacement')
+            : t('pasteOpenCodeGoAPIKey')
         "
       />
       <div class="card-actions">
-        <CatButton variant="primary" size="sm" @click="saveOpenCode">Сохранить</CatButton>
+        <CatButton variant="primary" size="sm" @click="saveOpenCode">{{ t('save') }}</CatButton>
         <CatButton v-if="provider.source === 'vault'" variant="danger" size="sm" @click="disconnectProvider('opencode-go')">
-          Отключить
+          {{ t('disconnect') }}
         </CatButton>
       </div>
     </div>
@@ -176,15 +177,15 @@ function usageFor(providerId: string) {
         size="sm"
         :placeholder="
           provider.configured
-            ? 'Токен сохранён (' + provider.masked_hint + ') — введи новый для замены'
-            : 'Вставь OAuth access token'
+            ? t('tokenSaved') + provider.masked_hint + t('enterAReplacement')
+            : t('pasteOAuthAccessToken')
         "
       />
       <div class="card-actions">
-        <CatButton variant="secondary" size="sm" @click="startCodexOAuth">Войти через OAuth (PKCE)</CatButton>
-        <CatButton variant="primary" size="sm" @click="saveCodex">Сохранить токен</CatButton>
+        <CatButton variant="secondary" size="sm" @click="startCodexOAuth">{{ t('signInViaOAuthPKCE') }}</CatButton>
+        <CatButton variant="primary" size="sm" @click="saveCodex">{{ t('saveToken') }}</CatButton>
         <CatButton v-if="provider.source === 'vault'" variant="danger" size="sm" @click="disconnectProvider('openai-codex')">
-          Отключить
+          {{ t('disconnect') }}
         </CatButton>
       </div>
     </div>
@@ -193,7 +194,7 @@ function usageFor(providerId: string) {
       <div class="provider-sub mono">
         {{
           provider.configured
-            ? `Подключён локально · найдено моделей: ${modelCountFor(provider.id)}`
+            ? `${t('connectedModels')}: ${modelCountFor(provider.id)}`
             : acpInstallHints[provider.id]
         }}
       </div>
@@ -202,27 +203,27 @@ function usageFor(providerId: string) {
       </div>
       <div class="card-actions">
         <CatButton variant="secondary" size="sm" @click="workspace.checkAcpAuth(provider.id, true)">
-          Проверить вход
+          {{ t('checkSignIn') }}
         </CatButton>
       </div>
       <CatInput
         v-model="acpLaunchFor(provider.id).command"
-        label="Команда запуска"
+        :label="t('launchCommand')"
         size="sm"
         mono
-        placeholder="Команда (пусто = из PATH провайдера)"
+        :placeholder="t('commandBlankForProviderPATH')"
       />
       <CatTextarea
         v-model="acpLaunchFor(provider.id).args_text"
         :rows="3"
         mono
-        placeholder="Аргументы: по одному на строку (пусто = стандарт провайдера)"
+        :placeholder="t('argumentsOnePerLineBlankFor')"
       />
       <CatTextarea
         v-model="acpLaunchFor(provider.id).env_text"
         :rows="3"
         mono
-        placeholder="Окружение: KEY=VALUE по строкам"
+        :placeholder="t('environmentOneKEYVALUEPerLine')"
       />
       <div class="card-actions">
         <CatButton
@@ -230,7 +231,7 @@ function usageFor(providerId: string) {
           size="sm"
           @click="workspace.saveAcpLaunch(provider.id, { ...acpLaunchFor(provider.id) })"
         >
-          Сохранить запуск
+          {{ t('saveLaunchSettings') }}
         </CatButton>
       </div>
     </div>
@@ -245,7 +246,7 @@ function usageFor(providerId: string) {
           :key="win.id"
           class="provider-usage-row"
         >
-          <span class="provider-sub">{{ win.label }}</span>
+          <span class="provider-sub">{{ localizeUsageWindowLabel(win.label) }}</span>
           <UsageMeter
             :remaining="win.remaining_percent"
             :countdown="formatResetCountdown(win.resets_at, nowSec)"
@@ -254,7 +255,7 @@ function usageFor(providerId: string) {
         </div>
       </template>
       <div v-else-if="usageFor(provider.id)?.message" class="provider-sub mono">
-        Лимиты: {{ usageFor(provider.id)?.message }}
+        {{ t('limits') }} {{ localizeServerMessage(usageFor(provider.id)?.message) }}
       </div>
     </div>
   </div>

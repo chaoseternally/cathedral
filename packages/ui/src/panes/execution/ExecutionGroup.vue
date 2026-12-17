@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n/index.ts';
 import { computed, ref, watch } from 'vue';
 import { CatIcon, type CatIconName } from '../../ui';
 import type { MessageNode, ToolCallLog } from '../../types';
@@ -79,7 +80,7 @@ function toggleExpanded() {
           <CatIcon v-else-if="status.icon" :name="status.icon" :size="11" />
           {{ status.label }}
         </span>
-        <CatIcon v-else name="check" :size="12" class="exec-done-ico" aria-label="Выполнено" />
+        <CatIcon v-else name="check" :size="12" class="exec-done-ico" :aria-label="t('completed')" />
         <CatIcon name="chevron-down" :size="12" class="exec-chevron" :class="{ 'exec-chevron--open': expanded }" />
       </span>
     </button>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed, ref } from 'vue';
 import type { ChatTurnSummary } from '../chatWindow';
 
@@ -19,7 +20,7 @@ function isMounted(turn: ChatTurnSummary): boolean {
 }
 
 function tooltip(turn: ChatTurnSummary): string {
-  const parts = [turn.preview || 'Пустое сообщение', turn.timeLabel];
+  const parts = [turn.preview || t('emptyMessage'), turn.timeLabel];
   if (turn.statusLabel) parts.push(turn.statusLabel);
   return parts.filter(Boolean).join(' · ');
 }
@@ -29,7 +30,7 @@ function tooltip(turn: ChatTurnSummary): string {
   <nav
     v-if="visible"
     class="chat-timeline-dots"
-    aria-label="Ходы диалога"
+    :aria-label="t('conversationTurns')"
     @mouseleave="hoveredIndex = null"
   >
     <button
@@ -55,7 +56,7 @@ function tooltip(turn: ChatTurnSummary): string {
         class="chat-timeline-tooltip"
         role="tooltip"
       >
-        <span class="chat-timeline-tooltip__preview">{{ turn.preview || 'Пустое сообщение' }}</span>
+        <span class="chat-timeline-tooltip__preview">{{ turn.preview || t('emptyMessage') }}</span>
         <span class="chat-timeline-tooltip__meta">
           {{ turn.timeLabel }}
           <template v-if="turn.statusLabel"> · {{ turn.statusLabel }}</template>

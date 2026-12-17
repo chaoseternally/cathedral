@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 /**
  * Read-only viewer for one text attachment (a converted large paste). The body
  * is monospace and never truncated; the header carries the exact size and line
@@ -31,7 +32,7 @@ const body = computed(() => props.content || loaded.value);
 const metadata = computed(() => {
   const parts: string[] = [];
   if (props.bytes > 0) parts.push(formatBytes(props.bytes));
-  if (props.lines > 0) parts.push(`${props.lines} строк`);
+  if (props.lines > 0) parts.push(`${props.lines} ${t('lines')}`);
   return parts.join(' · ');
 });
 
@@ -51,7 +52,7 @@ async function load() {
     if (!res.ok) throw new Error(String(res.status));
     loaded.value = await res.text();
   } catch {
-    failed.value = 'Не удалось прочитать текст вложения.';
+    failed.value = t('couldNotReadAttachmentText');
   } finally {
     loading.value = false;
   }
@@ -62,11 +63,11 @@ watch(() => [props.open, props.src, props.content], load, { immediate: true });
 
 <template>
   <CatModal :open="open" :title="name" :subtitle="metadata" size="lg" @close="emit('close')">
-    <pre class="text-attachment-body mono">{{ loading ? 'Загрузка…' : failed || body }}</pre>
+    <pre class="text-attachment-body mono">{{ loading ? t('loading') : failed || body }}</pre>
     <template #footer>
       <CatButton variant="ghost" size="xs" @click="emit('close')">
         <CatIcon name="close" :size="12" />
-        Закрыть
+        {{ t('close') }}
       </CatButton>
     </template>
   </CatModal>

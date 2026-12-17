@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed, ref } from 'vue';
 import { useWorkspace } from '../context';
 import type { AcpPlanEntry } from '../types';
@@ -42,7 +43,7 @@ function statusIcon(status: string): 'check' | 'play' | 'clock' {
             aria-hidden="true"
           />
           <CatIcon name="layers" :size="13" />
-          <span class="plan-strip__title">План</span>
+          <span class="plan-strip__title">{{ t('plan') }}</span>
           <span class="plan-strip__count mono">{{ completedCount }}/{{ entries.length }}</span>
         </span>
         <span v-if="!expanded && activeEntry" class="plan-strip__current" :title="activeEntry.content">

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { locale, localizeSessionTitle, t } from '../i18n/index.ts';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { useWorkspace } from '../context';
 import { CatIcon } from '../ui';
@@ -57,13 +58,13 @@ const visibleFinished = computed(() =>
   showAllFinished.value ? finished.value : finished.value.slice(0, FINISHED_PAGE),
 );
 const selected = computed(() => subagentTasks.value.find((task) => task.id === selectedId.value) || null);
-const sessionTitles = computed(() => new Map(sessions.value.map((session) => [session.id, session.title])));
+const sessionTitles = computed(() => new Map(sessions.value.map((session) => [session.id, localizeSessionTitle(session.title)])));
 
 const stateLabel = computed(() => {
-  if (counts.value.active === 0) return counts.value.finished ? 'простой' : '';
+  if (counts.value.active === 0) return counts.value.finished ? t('idle') : '';
   const parts: string[] = [];
-  if (counts.value.running) parts.push(`${counts.value.running} в работе`);
-  if (counts.value.queued) parts.push(`${counts.value.queued} в очереди`);
+  if (counts.value.running) parts.push(`${counts.value.running} ${t('runningCount')}`);
+  if (counts.value.queued) parts.push(`${counts.value.queued} ${t('queuedState')}`);
   return parts.join(' · ');
 });
 
@@ -71,12 +72,12 @@ const timeline = computed(() => {
   const task = selected.value;
   if (!task) return [];
   const items: { label: string; at: string; state: 'done' | 'current' | 'error' | 'muted' }[] = [
-    { label: 'Создан', at: task.created_at, state: 'done' },
+    { get label() { return t('created'); }, at: task.created_at, state: 'done' },
   ];
-  if (task.started_at) items.push({ label: 'Запущен', at: task.started_at, state: 'done' });
+  if (task.started_at) items.push({ get label() { return t('started'); }, at: task.started_at, state: 'done' });
   if (isSubagentActive(task.status)) {
     items.push({
-      label: task.status === 'queued' ? 'Ожидает слот' : 'Выполняется',
+      label: task.status === 'queued' ? t('waitingForASlot') : t('runningStatus'),
       at: '',
       state: 'current',
     });
@@ -96,27 +97,27 @@ function sentence(value: string): string {
 }
 
 function parentTitle(task: SubagentTask): string {
-  return sessionTitles.value.get(task.session_id) || 'Другой чат';
+  return sessionTitles.value.get(task.session_id) || t('anotherChat');
 }
 
 function formatClock(value: string): string {
   if (!value) return '';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return date.toLocaleTimeString(locale.value, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
 async function openParent(task: SubagentTask) {
   const parent = sessions.value.find((session) => session.id === task.session_id);
   if (!parent) {
-    showNotice('Родительский чат не найден');
+    showNotice(t('parentChatMissing'));
     return;
   }
   close();
   try {
     await openChatTab(parent);
   } catch {
-    showNotice('Не удалось открыть родительский чат');
+    showNotice(t('couldNotOpenParentChat'));
   }
 }
 
@@ -305,11 +306,11 @@ onBeforeUnmount(() => {
       :class="{ 'sa-trigger--busy': counts.active > 0 }"
       :aria-expanded="open"
       aria-haspopup="dialog"
-      :title="`Сабагенты: ${counts.active} активных, ${counts.finished} завершённых`"
+      :title="`${t('subagentsGroup')}: ${counts.active} ${t('activeCount')}, ${counts.finished} ${t('finishedCount')}`"
       @click="toggle"
     >
       <CatIcon name="bot" :size="14" class="sa-trigger-icon" />
-      <span class="sa-trigger-label">Агенты</span>
+      <span class="sa-trigger-label">{{ t('agents') }}</span>
       <span v-if="counts.active" class="sa-trigger-count mono">{{ counts.active }}</span>
       <span v-if="stateLabel" class="sa-trigger-state">{{ stateLabel }}</span>
     </button>
@@ -321,20 +322,20 @@ onBeforeUnmount(() => {
         class="sa-panel"
         :style="panelStyle"
         role="dialog"
-        aria-label="Сабагенты"
+        :aria-label="t('subagentsGroup')"
         tabindex="-1"
       >
         <header class="sa-head">
           <div class="sa-head-title">
             <CatIcon name="bot" :size="14" />
-            <strong>Сабагенты</strong>
+            <strong>{{ t('subagentsGroup') }}</strong>
             <span class="sa-head-count mono">{{ counts.active }} / {{ subagentTasks.length }}</span>
           </div>
           <button
             type="button"
             class="sa-icon-btn"
-            title="Обновить"
-            aria-label="Обновить список сабагентов"
+            :title="t('refresh')"
+            :aria-label="t('refreshSubagents')"
             @click="refreshAllJobs()"
           >
             <CatIcon name="refresh" :size="13" />
@@ -345,7 +346,7 @@ onBeforeUnmount(() => {
           <div v-if="subagentTasks.length || orderedPluginJobs.length" class="sa-scroll">
             <section v-if="orderedPluginJobs.length" class="sa-section">
               <div class="sa-section-head">
-                <span>Задачи плагинов</span>
+                <span>{{ t('pluginJobs') }}</span>
                 <span class="mono">{{ activePluginJobs.length }} / {{ orderedPluginJobs.length }}</span>
               </div>
               <div v-for="job in orderedPluginJobs" :key="job.id" class="sa-row sa-plugin-job">
@@ -373,8 +374,8 @@ onBeforeUnmount(() => {
                   v-if="isPluginJobActive(job.status)"
                   type="button"
                   class="sa-icon-btn sa-plugin-stop"
-                  :title="`Остановить задачу «${job.title}»`"
-                  :aria-label="`Остановить задачу ${job.title}`"
+                  :title="`${t('stopTask')} «${job.title}»`"
+                  :aria-label="`${t('stopTask')} ${job.title}`"
                   :disabled="cancellingPluginJob === job.id"
                   @click.stop="stopPluginJob(job)"
                 >
@@ -385,7 +386,7 @@ onBeforeUnmount(() => {
 
             <section v-if="active.length" class="sa-section">
               <div class="sa-section-head">
-                <span>Активные</span>
+                <span>{{ t('active') }}</span>
                 <span class="mono">{{ active.length }}</span>
               </div>
               <button
@@ -413,7 +414,7 @@ onBeforeUnmount(() => {
                     </span>
                   </span>
                   <span class="sa-row-task">{{ subagentPreview(task) }}</span>
-                  <span class="sa-row-parent">из «{{ parentTitle(task) }}»</span>
+                  <span class="sa-row-parent">{{ t('from') }}{{ parentTitle(task) }}»</span>
                 </span>
                 <CatIcon name="arrow-right" :size="12" class="sa-row-arrow" />
               </button>
@@ -421,7 +422,7 @@ onBeforeUnmount(() => {
 
             <section v-if="finished.length" class="sa-section">
               <div class="sa-section-head">
-                <span>Завершённые</span>
+                <span>{{ t('finishedGroup') }}</span>
                 <span class="mono">{{ finished.length }}</span>
               </div>
               <button
@@ -443,7 +444,7 @@ onBeforeUnmount(() => {
                     <span class="sa-row-time mono">{{ subagentDurationLabel(task, now) }}</span>
                   </span>
                   <span class="sa-row-task">{{ subagentPreview(task) }}</span>
-                  <span class="sa-row-parent">из «{{ parentTitle(task) }}»</span>
+                  <span class="sa-row-parent">{{ t('from') }}{{ parentTitle(task) }}»</span>
                 </span>
                 <CatIcon name="arrow-right" :size="12" class="sa-row-arrow" />
               </button>
@@ -453,15 +454,15 @@ onBeforeUnmount(() => {
                 class="sa-more"
                 @click="showAllFinished = !showAllFinished"
               >
-                {{ showAllFinished ? 'Свернуть' : `Показать все (${finished.length})` }}
+                {{ showAllFinished ? t('collapse') : `${t('showEvery')} (${finished.length})` }}
               </button>
             </section>
           </div>
 
           <div v-else class="sa-empty">
             <span class="sa-empty-icon"><CatIcon name="bot" :size="20" /></span>
-            <strong>Нет сабагентов</strong>
-            <p>Основной агент запускает их через <code>subagent_spawn</code>.</p>
+            <strong>{{ t('noSubagents') }}</strong>
+            <p>{{ t('theMainAgentStartsThemVia') }} <code>subagent_spawn</code>.</p>
           </div>
         </template>
 
@@ -469,14 +470,14 @@ onBeforeUnmount(() => {
           <div class="sa-detail">
             <button type="button" class="sa-back" @click="selectedId = ''">
               <CatIcon name="arrow-left" :size="12" />
-              Все агенты
+              {{ t('allAgents') }}
             </button>
 
             <div class="sa-detail-head">
               <span class="sa-avatar"><CatIcon name="bot" :size="16" /></span>
               <div class="sa-detail-title">
                 <strong>{{ subagentName(selected) }}</strong>
-                <span>{{ parentTitle(selected) }} › дочерний агент</span>
+                <span>{{ parentTitle(selected) }} {{ t('childAgent') }}</span>
               </div>
               <span class="sa-status" :class="`sa-status--${executionStatus(selected.status).tone}`">
                 <CatIcon
@@ -491,26 +492,26 @@ onBeforeUnmount(() => {
 
             <div class="sa-detail-scroll">
               <dl class="sa-meta">
-                <dt>Модель</dt>
+                <dt>{{ t('model') }}</dt>
                 <dd class="mono">{{ subagentModel(selected) || '—' }}</dd>
-                <dt>{{ selected.status === 'queued' ? 'Ожидание' : 'Длительность' }}</dt>
+                <dt>{{ selected.status === 'queued' ? t('waiting') : t('duration') }}</dt>
                 <dd>{{ subagentDurationLabel(selected, now) || '—' }}</dd>
-                <dt>Создан</dt>
+                <dt>{{ t('created') }}</dt>
                 <dd class="mono">{{ formatClock(selected.created_at) }}</dd>
                 <template v-if="selected.started_at">
-                  <dt>Запущен</dt>
+                  <dt>{{ t('started') }}</dt>
                   <dd class="mono">{{ formatClock(selected.started_at) }}</dd>
                 </template>
                 <template v-if="selected.finished_at">
-                  <dt>Завершён</dt>
+                  <dt>{{ t('finished') }}</dt>
                   <dd class="mono">{{ formatClock(selected.finished_at) }}</dd>
                 </template>
               </dl>
 
               <section class="sa-block">
-                <h4>Диалог</h4>
+                <h4>{{ t('conversation') }}</h4>
                 <div class="sa-turn">
-                  <span class="sa-turn-role">Задание</span>
+                  <span class="sa-turn-role">{{ t('assignment') }}</span>
                   <p class="sa-text">{{ selected.prompt }}</p>
                 </div>
                 <div v-if="selected.result_text" class="sa-turn sa-turn--answer">
@@ -518,16 +519,16 @@ onBeforeUnmount(() => {
                   <p class="sa-text">{{ selected.result_text }}</p>
                 </div>
                 <div v-else-if="selected.error_text" class="sa-turn sa-turn--error">
-                  <span class="sa-turn-role">Ошибка</span>
+                  <span class="sa-turn-role">{{ t('errorTitle') }}</span>
                   <p class="sa-text">{{ selected.error_text }}</p>
                 </div>
                 <p v-else class="sa-pending">
-                  {{ selected.status === 'queued' ? 'Ожидает свободный слот…' : 'Ожидает ответа…' }}
+                  {{ selected.status === 'queued' ? t('waitingForAnAvailableSlot') : t('waitingForReply') }}
                 </p>
               </section>
 
               <section class="sa-block">
-                <h4>Таймлайн</h4>
+                <h4>{{ t('timeline') }}</h4>
                 <ol class="sa-timeline">
                   <li v-for="item in timeline" :key="item.label + item.at" :class="`sa-tl--${item.state}`">
                     <span class="sa-tl-dot" />
@@ -549,15 +550,15 @@ onBeforeUnmount(() => {
                 <CatIcon name="stop" :size="12" />
                 {{
                   cancelling === selected.id
-                    ? 'Останавливаем…'
+                    ? t('stopping')
                     : selected.status === 'queued'
-                      ? 'Убрать из очереди'
-                      : 'Остановить'
+                      ? t('removeFromQueue')
+                      : t('stopAction')
                 }}
               </button>
               <button type="button" class="sa-action" @click="openParent(selected)">
                 <CatIcon name="chat" :size="12" />
-                Открыть чат
+                {{ t('openChat') }}
               </button>
             </div>
           </div>

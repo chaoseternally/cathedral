@@ -1,14 +1,17 @@
 <script setup lang="ts">
+import { computed } from 'vue';
+import { locale, setLocale, t } from '../../i18n/index.ts';
 import { useWorkspace } from '../../context';
 import { CatButton, CatIcon, CatTabs } from '../../ui';
 import type { CatTabItem } from '../../ui/CatTabs.vue';
 
 const workspace = useWorkspace();
 const { theme, themes, applyTheme, density, applyDensity, openDesignSystem } = workspace;
-const densityOptions: CatTabItem[] = [
-  { id: 'default', label: 'По умолчанию' },
-  { id: 'compact', label: 'Компактная' },
-];
+const languages = [{ id: 'en', label: 'English' }, { id: 'ru', label: 'Русский' }];
+const densityOptions = computed<CatTabItem[]>(() => [
+  { id: 'default', label: t('default') },
+  { id: 'compact', label: t('compact') },
+]);
 
 function updateDensity(value: string) {
   if (value === 'default' || value === 'compact') applyDensity(value);
@@ -17,13 +20,16 @@ function updateDensity(value: string) {
 
 <template>
   <div class="settings-section-head">
+    <h3>{{ t('language') }}</h3>
+    <CatTabs :aria-label="t('language')" :model-value="locale" :items="languages" variant="segmented" @update:model-value="setLocale" />
+  </div>
+  <div class="settings-section-head">
     <div>
-      <h3>Палитра интерфейса</h3>
-      <p class="settings-sub">Две фирменные темы Cathedral, оптимизированные под матовый экран ThinkPad T440.</p>
+      <h3>{{ t('interfacePalette') }}</h3>
     </div>
     <CatButton variant="secondary" size="sm" @click="openDesignSystem">
       <CatIcon name="layers" :size="13" />
-      Открыть Design System
+      {{ t('openDesignSystem') }}
     </CatButton>
   </div>
   <div class="theme-grid">
@@ -44,8 +50,8 @@ function updateDensity(value: string) {
   </div>
   <div class="settings-section-head">
     <div>
-      <h3>Плотность интерфейса</h3>
-      <p class="settings-sub">Компактный режим уменьшает высоту общих элементов управления.</p>
+      <h3>{{ t('interfaceDensity') }}</h3>
+      <p class="settings-sub">{{ t('compactModeReducesTheHeightOf') }}</p>
     </div>
   </div>
   <CatTabs :model-value="density" :items="densityOptions" variant="segmented" @update:model-value="updateDensity" />

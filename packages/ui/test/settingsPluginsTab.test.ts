@@ -351,7 +351,7 @@ test('SettingsPluginsTab uses the CatModal consent dialog instead of window.conf
   assert.match(source, /CatModal/);
   assert.match(source, /plugin-consent-confirm/);
   assert.match(source, /plugin-consent-cancel/);
-  assert.match(source, /Отмена/);
+  assert.match(source, /t\('cancel'\)/);
   assert.match(source, /runPluginToggle/);
 });
 

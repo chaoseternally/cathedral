@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { locale, t } from '../i18n/index.ts';
 import { computed, onBeforeUnmount, onMounted, ref, toRaw, useId, useTemplateRef, watch } from 'vue';
 import type { UiSource } from './parseWidgets';
 import { createUiGroup, diffUi, type UiView } from './uiStream';
@@ -29,7 +30,8 @@ const inactive = computed(() => props.disabled || props.live || props.blocks?.so
 
 // Only application code enters srcdoc. The parent sends validated data and patch indices.
 const srcdoc = buildWidgetSrcdoc(`<main style="display:grid;gap:12px;grid-template-columns:minmax(0,1fr)"></main><script>
-  const numbers = (${uiNumbers.toString()})();
+  const makeNumbers = (${uiNumbers.toString()});
+  let numbers;
   const mount = (${mountUi.toString()});
   const root = document.querySelector('main');
   const appenders = [];
@@ -41,7 +43,11 @@ const srcdoc = buildWidgetSrcdoc(`<main style="display:grid;gap:12px;grid-templa
   }
   window.addEventListener('message', event => {
     if (event.source !== parent || event.data?.type !== 'ui:patch') return;
-    const {patches, count, initial, readOnly, inline} = event.data;
+    const {patches, count, initial, readOnly, inline, language, labels} = event.data;
+    if (document.documentElement.lang !== language || !numbers) {
+      document.documentElement.lang = language;
+      numbers = makeNumbers(language);
+    }
     while (root.childElementCount > count) root.lastElementChild.remove();
     appenders.length = count;
     for (const {index, append, view} of patches) {
@@ -54,17 +60,17 @@ const srcdoc = buildWidgetSrcdoc(`<main style="display:grid;gap:12px;grid-templa
       else root.append(section);
       appenders[index] = undefined;
       if (view.title) text(section, 'strong', view.title);
-      if (view.error) text(section, 'div', 'Ошибка виджета — ' + view.error).setAttribute('role', 'alert');
+      if (view.error) text(section, 'div', labels.error + ' ' + view.error).setAttribute('role', 'alert');
       if (view.note) text(section, 'small', view.note);
       if (!view.node) continue;
       if (inline && view.node.t === 'form') {
-        if (!view.title) text(section, 'strong', view.node.title || 'Форма ответа');
+        if (!view.title) text(section, 'strong', view.node.title || labels.form);
         continue;
       }
       const body = document.createElement('div');
       section.append(body);
       appenders[index] = mount(body, view.node, numbers, values => window.cathedral.reply(values), initial, readOnly || !!view.error,
-        values => parent.postMessage({type:'ui:draft', widgetId:${JSON.stringify(widgetId)}, values}, '*'));
+        values => parent.postMessage({type:'ui:draft', widgetId:${JSON.stringify(widgetId)}, values}, '*'), labels);
     }
   });
 <\/script>`, widgetId, readThemeTokens());
@@ -80,6 +86,21 @@ function render() {
   const patches = diffUi(previous, next);
   if (patches.length || next.length !== previous.length) {
     target.postMessage({
+      language: locale.value, labels: {
+        choose: t('widgetChoose'),
+        on: t('widgetOn'),
+        off: t('widgetOff'),
+        search: t('widgetSearch'),
+        data: t('widgetData'),
+        empty: t('noMatches'),
+        info: t('widgetInfo'),
+        done: t('doneStatus'),
+        warn: t('widgetWarn'),
+        failure: t('errorTitle'),
+        submit: t('send'),
+        error: t('widgetError'),
+        form: t('replyForm'),
+      },
       type: 'ui:patch', patches, count: next.length, inline: !!props.blocks,
       initial: toRaw(props.initial), readOnly: props.readOnly,
     }, '*');
@@ -91,7 +112,7 @@ function schedule() {
   if (ready && !scheduled) scheduled = requestAnimationFrame(render);
 }
 watch(() => [props.blocks, props.code, props.live], schedule);
-watch([() => props.initial, () => props.readOnly], () => {
+watch([locale, () => props.initial, () => props.readOnly], () => {
   previous = [];
   schedule();
 });
@@ -136,11 +157,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="failure" role="alert">Ошибка виджета — {{ failure }}</div>
+  <div v-if="failure" role="alert">{{ t('widgetError') }} {{ failure }}</div>
   <div v-else>
     <iframe ref="frame" sandbox="allow-scripts" :srcdoc="srcdoc" :inert="inactive"
-      :style="{ height: height + 'px' }" :title="blocks?.[0]?.title || 'Виджет'" />
-    <small v-if="disabled && !live">Отправка временно недоступна</small>
+      :style="{ height: height + 'px' }" :title="blocks?.[0]?.title || t('widget')" />
+    <small v-if="disabled && !live">{{ t('sendingTemporarilyUnavailable') }}</small>
   </div>
 </template>
 

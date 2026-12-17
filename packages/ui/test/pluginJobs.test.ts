@@ -280,15 +280,15 @@ test('PluginAskModal and the jobs surface wire the ask and job stores', () => {
   assert.match(modal, /kind === 'text'/);
   assert.match(modal, /kind === 'select'/);
   assert.match(modal, /pluginAskConfirmValue/);
-  assert.match(modal, /Отмена/);
+  assert.match(modal, /t\('cancel'\)/);
 
   const app = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8');
   assert.match(app, /PluginAskModal/);
 
   const monitor = readFileSync(new URL('../src/components/SubagentMonitor.vue', import.meta.url), 'utf8');
-  assert.match(monitor, /Задачи плагинов/);
+  assert.match(monitor, /t\('pluginJobs'\)/);
   assert.match(monitor, /pluginJobProgressLabel/);
   assert.match(monitor, /pluginJobDurationLabel/);
   assert.match(monitor, /cancelPluginJob/);
-  assert.match(monitor, /Остановить задачу/);
+  assert.match(monitor, /t\('stopTask'\)/);
 });

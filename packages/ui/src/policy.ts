@@ -1,3 +1,4 @@
+import { t } from './i18n/index.ts';
 import type { EffectKind, PermissionLevel, PolicyProfile, RoleOverride } from './types';
 
 export type EffectKey = EffectKind;
@@ -14,46 +15,46 @@ export interface PolicyEffectInfo {
 export const POLICY_EFFECTS: PolicyEffectInfo[] = [
   {
     key: 'fs_read',
-    label: 'Чтение файлов',
+    get label() { return t('readFiles'); },
     description: 'read, glob, grep, use_skill',
     tools: ['read', 'glob', 'grep', 'use_skill'],
   },
   {
     key: 'fs_write',
-    label: 'Запись и правка',
+    get label() { return t('writeAndEdit'); },
     description: 'write, edit',
     tools: ['write', 'edit'],
   },
   {
     key: 'shell',
-    label: 'Команды shell',
-    description: 'shell (bash-команды в рабочей директории)',
+    get label() { return t('shellCommands'); },
+    get description() { return t('shellBashCommandsInWorkingDirectory'); },
     tools: ['shell'],
   },
   {
     key: 'net',
-    label: 'Сеть',
-    description: 'web_fetch и сетевые запросы',
+    get label() { return t('network'); },
+    get description() { return t('webFetchAndNetworkRequests'); },
     tools: ['web_fetch'],
   },
   {
     key: 'mcp',
-    label: 'MCP-инструменты',
-    description: 'вызовы внешних MCP-серверов',
+    get label() { return t('mcpTools'); },
+    get description() { return t('externalMCPServerCalls'); },
     tools: [],
   },
   {
     key: 'subagent',
-    label: 'Сабагенты',
+    get label() { return t('subagentsGroup'); },
     description: 'subagent_spawn, subagent_wait, subagent_status, subagent_cancel',
     tools: ['subagent_spawn', 'subagent_wait', 'subagent_status', 'subagent_cancel'],
   },
 ];
 
 export const PERMISSION_LEVELS: Array<{ value: PermissionLevel; label: string }> = [
-  { value: 'allow', label: 'Разрешить' },
-  { value: 'ask', label: 'Спрашивать' },
-  { value: 'deny', label: 'Запретить' },
+  { value: 'allow', get label() { return t('allow'); } },
+  { value: 'ask', get label() { return t('ask'); } },
+  { value: 'deny', get label() { return t('denyPolicy'); } },
 ];
 
 /** Safe default matching `Contract.default_policy`, used before the profile loads. */
@@ -124,7 +125,7 @@ export function allowedToolsForRole(
   const names: string[] = [];
   for (const effect of POLICY_EFFECTS) {
     if (effectiveSubagentLevel(effect.key, overrides, base) !== 'allow') continue;
-    if (effect.key === 'mcp') names.push('внешние MCP-инструменты');
+    if (effect.key === 'mcp') names.push(t('externalMCPTools'));
     else names.push(...effect.tools);
   }
   return names;

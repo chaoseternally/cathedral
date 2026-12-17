@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n/index.ts';
 import { computed, ref, watch } from 'vue';
 import { useWorkspace } from '../../context';
 import { usePluginHost } from '../../plugins/context';
@@ -86,7 +87,7 @@ function openFile(event: MouseEvent) {
         v-if="filePath"
         type="button"
         class="exec-file-link mono"
-        :title="`Открыть ${filePath}`"
+        :title="`${t('open')} ${filePath}`"
         @click="openFile"
       >
         {{ call.detail || filePath }}
@@ -113,7 +114,7 @@ function openFile(event: MouseEvent) {
           class="exec-pre exec-pre--term mono"
           :class="{ 'exec-pre--error': status.state === 'failed' }"
         >{{ output }}</pre>
-        <div v-else-if="!shellCommand" class="exec-empty">Нет данных</div>
+        <div v-else-if="!shellCommand" class="exec-empty">{{ t('noData') }}</div>
       </template>
 
       <template v-else-if="diffLines">
@@ -129,14 +130,14 @@ function openFile(event: MouseEvent) {
 
       <template v-else>
         <template v-if="args">
-          <div class="exec-section-label">Аргументы</div>
+          <div class="exec-section-label">{{ t('arguments') }}</div>
           <pre class="exec-pre mono">{{ args }}</pre>
         </template>
         <template v-if="output">
-          <div class="exec-section-label">{{ status.state === 'failed' ? 'Ошибка' : 'Вывод' }}</div>
+          <div class="exec-section-label">{{ status.state === 'failed' ? t('errorTitle') : t('output') }}</div>
           <pre class="exec-pre mono" :class="{ 'exec-pre--error': status.state === 'failed' }">{{ output }}</pre>
         </template>
-        <div v-if="!args && !output" class="exec-empty">Нет данных</div>
+        <div v-if="!args && !output" class="exec-empty">{{ t('noData') }}</div>
       </template>
     </div>
   </details>

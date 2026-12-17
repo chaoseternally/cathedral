@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed, ref, watch } from 'vue';
 import { useWorkspace } from '../context';
 import { pluginAskConfirmValue } from '../pluginJobs';
@@ -12,8 +13,8 @@ const selected = ref('');
 const submitting = ref(false);
 
 const ask = computed(() => pendingPluginAsk.value);
-const title = computed(() => ask.value?.title || 'Запрос плагина');
-const subtitle = computed(() => (ask.value?.plugin_id ? `Плагин ${ask.value.plugin_id}` : ''));
+const title = computed(() => ask.value?.title || t('pluginRequest'));
+const subtitle = computed(() => (ask.value?.plugin_id ? `${t('plugin')} ${ask.value.plugin_id}` : ''));
 
 watch(
   () => ask.value?.ask_id,
@@ -67,23 +68,23 @@ function onCancel() {
       <CatInput
         v-if="ask.kind === 'text'"
         v-model="entered"
-        aria-label="Ответ плагину"
-        placeholder="Введите ответ"
+        :aria-label="t('replyToPlugin')"
+        :placeholder="t('enterReply')"
         @keydown.enter.prevent="onSubmitText"
       />
 
-      <div v-else-if="ask.kind === 'select'" class="plugin-ask-options" role="radiogroup" aria-label="Варианты ответа">
+      <div v-else-if="ask.kind === 'select'" class="plugin-ask-options" role="radiogroup" :aria-label="t('answerOptions')">
         <label v-for="option in ask.options" :key="option" class="plugin-ask-option">
           <input v-model="selected" type="radio" name="plugin-ask-option" :value="option" />
           <span>{{ option }}</span>
         </label>
       </div>
 
-      <p v-else class="plugin-ask-message">Плагин спрашивает подтверждение.</p>
+      <p v-else class="plugin-ask-message">{{ t('pluginRequestsConfirmation') }}</p>
     </div>
 
     <template #footer>
-      <CatButton variant="ghost" size="sm" :disabled="submitting" @click="onCancel">Отмена</CatButton>
+      <CatButton variant="ghost" size="sm" :disabled="submitting" @click="onCancel">{{ t('cancel') }}</CatButton>
       <CatButton
         v-if="ask?.kind === 'text'"
         variant="primary"
@@ -91,7 +92,7 @@ function onCancel() {
         :disabled="submitting"
         @click="onSubmitText"
       >
-        Ответить
+        {{ t('reply') }}
       </CatButton>
       <CatButton
         v-else-if="ask?.kind === 'select'"
@@ -100,10 +101,10 @@ function onCancel() {
         :disabled="submitting || !selected"
         @click="onSubmitSelect"
       >
-        Выбрать
+        {{ t('choose') }}
       </CatButton>
       <CatButton v-else variant="primary" size="sm" :disabled="submitting" @click="onConfirm">
-        Подтвердить
+        {{ t('confirm') }}
       </CatButton>
     </template>
   </CatModal>

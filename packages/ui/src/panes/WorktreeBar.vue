@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed, ref, watch } from 'vue';
 import { api } from '../api';
 import { useWorkspace } from '../context';
@@ -62,8 +63,8 @@ const mergeError = ref<WorktreeActionResult | null>(null);
 const mergeErrorText = ref('');
 
 const strategyOptions: CatSelectOption[] = [
-  { value: 'merge', label: 'Merge', hint: 'Обычное слияние с сохранением коммитов' },
-  { value: 'squash', label: 'Squash', hint: 'Один коммит из всех изменений ветки' },
+  { value: 'merge', label: 'Merge', get hint() { return t('mergePreservingCommits'); } },
+  { value: 'squash', label: 'Squash', get hint() { return t('squashBranchChangesIntoASingle'); } },
 ];
 const dirty = computed(() => (status.value?.dirty_files ?? 0) > 0);
 
@@ -86,7 +87,7 @@ async function submitMerge() {
   try {
     const result = await api.mergeWorktree(props.sessionId, buildMergePayload(mergeForm.value));
     mergeOpen.value = false;
-    workspace.showNotice(result.message || 'Worktree смержен');
+    workspace.showNotice(result.message || t('worktreeMerged'));
     await loadStatus();
   } catch (err) {
     const parsed = parseWorktreeActionError(err);
@@ -120,7 +121,7 @@ async function submitDiscard(force: boolean) {
     const result = await api.discardWorktree(props.sessionId, force);
     discardOpen.value = false;
     if (session.value) workspace.patchSession(props.sessionId, withoutWorktree(session.value));
-    workspace.showNotice(result.message || 'Worktree удалён');
+    workspace.showNotice(result.message || t('worktreeRemoved'));
     status.value = null;
   } catch (err) {
     const parsed = parseWorktreeActionError(err);
@@ -141,7 +142,7 @@ async function submitDiscard(force: boolean) {
     <span class="worktree-bar__spacer" />
     <CatButton size="xs" variant="ghost" :loading="loading" @click="loadStatus">
       <CatIcon name="refresh" :size="12" />
-      Обновить
+      {{ t('refresh') }}
     </CatButton>
     <CatButton size="xs" @click="openMerge">
       <CatIcon name="git" :size="12" />
@@ -152,29 +153,29 @@ async function submitDiscard(force: boolean) {
       Discard
     </CatButton>
 
-    <CatModal :open="mergeOpen" @close="mergeOpen = false" title="Слить worktree" :subtitle="branch">
+    <CatModal :open="mergeOpen" @close="mergeOpen = false" :title="t('mergeWorktree')" :subtitle="branch">
       <div class="worktree-form">
-        <CatSelect v-model="mergeForm.strategy" :options="strategyOptions" label="Стратегия" />
+        <CatSelect v-model="mergeForm.strategy" :options="strategyOptions" :label="t('strategy')" />
         <template v-if="dirty">
           <CatSwitch
             v-model="mergeForm.autoCommit"
-            label="Авто-коммит незакоммиченных правок"
-            :description="status ? `${status.dirty_files} файл(ов) в worktree не закоммичены` : ''"
+            :label="t('autoCommitUncommittedChanges')"
+            :description="status ? `${status.dirty_files} ${t('uncommittedFiles')}` : ''"
           />
           <CatInput
             v-if="mergeForm.autoCommit"
             v-model="mergeForm.commitMessage"
-            label="Сообщение коммита"
+            :label="t('commitMessage')"
             placeholder="Cathedral: worktree changes"
           />
         </template>
         <CatInput
           v-else
           v-model="mergeForm.commitMessage"
-          label="Сообщение merge-коммита (необязательно)"
-          placeholder="По умолчанию"
+          :label="t('mergeCommitMessageOptional')"
+          :placeholder="t('default')"
         />
-        <CatCallout v-if="mergeError" tone="err" title="Слияние не выполнено">
+        <CatCallout v-if="mergeError" tone="err" :title="t('mergeFailed')">
           <span>{{ mergeError.message }}</span>
           <ul v-if="mergeError.conflict_files.length" class="worktree-files">
             <li v-for="f in mergeError.conflict_files" :key="f">{{ f }}</li>
@@ -184,33 +185,31 @@ async function submitDiscard(force: boolean) {
         <CatCallout v-else-if="mergeErrorText" tone="err">{{ mergeErrorText }}</CatCallout>
       </div>
       <template #footer>
-        <CatButton variant="ghost" @click="mergeOpen = false">Отмена</CatButton>
-        <CatButton :loading="mergeBusy" @click="submitMerge">Слить в {{ session?.base_branch || 'базовую ветку' }}</CatButton>
+        <CatButton variant="ghost" @click="mergeOpen = false">{{ t('cancel') }}</CatButton>
+        <CatButton :loading="mergeBusy" @click="submitMerge">{{ t('mergeInto') }} {{ session?.base_branch || t('baseBranch') }}</CatButton>
       </template>
     </CatModal>
 
-    <CatModal :open="discardOpen" @close="discardOpen = false" title="Отбросить worktree" :subtitle="branch">
+    <CatModal :open="discardOpen" @close="discardOpen = false" :title="t('discardWorktree')" :subtitle="branch">
       <div class="worktree-form">
-        <CatCallout v-if="needsForce || discardError" tone="warn" title="Есть несохранённые изменения">
+        <CatCallout v-if="needsForce || discardError" tone="warn" :title="t('unsavedChanges')">
           <span v-if="status">
-            Изменённых файлов: {{ status.dirty_files }}, неслитых коммитов: {{ status.ahead_commits }}.
-            Discard без force удалит worktree и ветку вместе с этими изменениями.
+            {{ t('changedFiles') }} {{ status.dirty_files }}{{ t('unmergedCommits') }} {{ status.ahead_commits }}{{ t('discardWithoutForceWillRemoveThe') }}
           </span>
-          <span v-else>Worktree будет удалён вместе с несохранёнными изменениями.</span>
+          <span v-else>{{ t('theWorktreeAndUnsavedChangesWill') }}</span>
         </CatCallout>
         <p v-else class="worktree-text">
-          Worktree и ветка <span class="ds-mono">{{ branch }}</span> будут удалены.
-          Сессия продолжит работу в основном workspace.
+          {{ t('worktreeAndBranch') }} <span class="ds-mono">{{ branch }}</span> {{ t('willBeDeletedTheSessionWill') }}
         </p>
         <CatCallout v-if="discardErrorText" tone="err">{{ discardErrorText }}</CatCallout>
       </div>
       <template #footer>
-        <CatButton variant="ghost" @click="discardOpen = false">Отмена</CatButton>
+        <CatButton variant="ghost" @click="discardOpen = false">{{ t('cancel') }}</CatButton>
         <CatButton v-if="needsForce" variant="danger" :loading="discardBusy" @click="submitDiscard(true)">
-          Отбросить с force
+          {{ t('forceDiscard') }}
         </CatButton>
         <CatButton v-else variant="danger" :loading="discardBusy" @click="submitDiscard(false)">
-          Отбросить worktree
+          {{ t('discardWorktree') }}
         </CatButton>
       </template>
     </CatModal>

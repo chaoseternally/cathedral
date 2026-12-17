@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed, ref, watch } from 'vue';
 import { api } from '../api';
 import { useWorkspace } from '../context';
@@ -33,7 +34,7 @@ const error = ref('');
 const baseOptions = computed<CatSelectOption[]>(() =>
   branchOptions(branches.value, current.value).map((b) => ({
     value: b,
-    label: b === current.value ? `${b} (текущая)` : b,
+    label: b === current.value ? `${b} (${t('current')})` : b,
   })),
 );
 
@@ -62,7 +63,7 @@ async function apply() {
   try {
     const updated = await api.enableWorktree(props.sessionId, baseBranch.value);
     workspace.patchSession(props.sessionId, updated);
-    workspace.showNotice(`Worktree ${updated.worktree_branch} создан`);
+    workspace.showNotice(`Worktree ${updated.worktree_branch} ${t('createdStatus')}`);
   } catch (err) {
     error.value = errorMessage(err);
     enabledToggle.value = false;
@@ -76,8 +77,8 @@ async function apply() {
   <div v-if="visible" class="worktree-enable">
     <CatSwitch
       v-model="enabledToggle"
-      label="Изолировать в worktree"
-      description="Изменения агента не затронут основной workspace до merge"
+      :label="t('isolateInWorktree')"
+      :description="t('agentChangesStayOutsideTheMain')"
       :disabled="busy"
       @update:model-value="apply"
     />
@@ -85,7 +86,7 @@ async function apply() {
       <CatSelect
         v-model="baseBranch"
         :options="baseOptions"
-        label="Базовая ветка"
+        :label="t('baseBranchLabel')"
         size="sm"
         :disabled="busy"
       />

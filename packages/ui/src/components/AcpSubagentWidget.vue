@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed, ref } from 'vue';
 import {
   acpChildDisplayEvents,
@@ -111,7 +112,7 @@ function latestEvents(child: AcpChildSnapshot) {
 </script>
 
 <template>
-  <section v-if="mergedChildren.length" class="acp-widget" aria-label="Субагенты">
+  <section v-if="mergedChildren.length" class="acp-widget" :aria-label="t('subagentsTitle')">
     <button
       v-if="mergedChildren.length > 1"
       type="button"
@@ -120,7 +121,7 @@ function latestEvents(child: AcpChildSnapshot) {
       @click="groupExpandedOverride = !groupExpanded"
     >
       <CatIcon name="bot" :size="13" />
-      <span class="acp-widget-group-title">Субагенты · {{ mergedChildren.length }}</span>
+      <span class="acp-widget-group-title">{{ t('subagents') }} {{ mergedChildren.length }}</span>
       <CatIcon
         name="chevron-down"
         :size="12"
@@ -203,7 +204,7 @@ function latestEvents(child: AcpChildSnapshot) {
             class="acp-widget-show-all"
             @click="showAll(child)"
           >
-            Показать всё
+            {{ t('showAll') }}
           </button>
         </div>
       </article>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { localizeSessionTitle, t } from './i18n/index.ts';
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import { api } from './api';
 import PluginSlot from './plugins/PluginSlot.vue';
@@ -52,7 +53,7 @@ const highlighter = shallowRef<{ languageForPath(path: string): string; highligh
 const compose = ref<{ file: DiffFile; hunk: DiffHunk; text: string } | null>(null);
 const targetSessionId = ref(props.defaultSessionId || props.sessions[0]?.id || '');
 const sessionOptions = computed<CatSelectOption[]>(() =>
-  props.sessions.map((session) => ({ value: session.id, label: session.title || session.id })),
+  props.sessions.map((session) => ({ value: session.id, label: localizeSessionTitle(session.title) || session.id })),
 );
 const sending = ref(false);
 const sendError = ref('');
@@ -211,7 +212,7 @@ async function sendComments(forceWithStale: boolean) {
     }
   } catch (err) {
     sending.value = false;
-    sendError.value = 'Не удалось проверить актуальность diff: ' + (err instanceof Error ? err.message : String(err));
+    sendError.value = t('couldNotCheckWhetherTheDiff') + ' ' + (err instanceof Error ? err.message : String(err));
     return;
   }
   const stale: Record<string, boolean> = {};
@@ -266,7 +267,7 @@ onBeforeUnmount(() => {
     <div class="file-banner">
       <span class="mono">
         {{ variant === 'full' ? 'Full Diff' : files[0]?.path || 'Diff' }}
-        <template v-if="files.length > 1"> · файлов: {{ files.length }}</template>
+        <template v-if="files.length > 1"> {{ t('files') }} {{ files.length }}</template>
       </span>
       <span class="tb-left">
         <CatButton
@@ -275,16 +276,16 @@ onBeforeUnmount(() => {
           size="xs"
           @click="collapsedFiles = {}"
         >
-          Развернуть все
+          {{ t('expandAll') }}
         </CatButton>
-        <span v-if="truncated" class="file-meta warn">diff усечён</span>
+        <span v-if="truncated" class="file-meta warn">{{ t('diffTruncated') }}</span>
         <PluginSlot name="cathedral-git:diff-toolbar" :context="diffToolbarContext" />
       </span>
     </div>
 
-    <div v-if="loading" class="code-empty">Загрузка diff…</div>
+    <div v-if="loading" class="code-empty">{{ t('loadingDiff') }}</div>
     <div v-else-if="error" class="code-empty err">{{ error }}</div>
-    <div v-else-if="files.length === 0" class="code-empty">Нет изменений в этой группе.</div>
+    <div v-else-if="files.length === 0" class="code-empty">{{ t('noChangesInThisGroup') }}</div>
     <div v-else ref="scrollEl" class="vd-scroll" @scroll.passive="onScroll">
       <div class="vd-content" :style="{ height: layout.totalHeight + 'px' }">
         <div
@@ -297,7 +298,7 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="vd-caret"
-              :title="collapsedFiles[fileDiffKey(section.file.path, section.file.diff_scope)] ? 'Развернуть файл' : 'Свернуть файл'"
+              :title="collapsedFiles[fileDiffKey(section.file.path, section.file.diff_scope)] ? t('expandFile') : t('collapseFile')"
               @click="toggleFile(section.file)"
             >
               <CatIcon
@@ -307,7 +308,7 @@ onBeforeUnmount(() => {
             </button>
             <span class="vd-path mono" :title="section.file.path">{{ section.file.path }}</span>
             <span v-if="section.file.old_path" class="vd-rename mono" :title="section.file.old_path">← {{ section.file.old_path }}</span>
-            <span class="vd-scope mono">{{ section.file.diff_scope === 'staged' ? 'В индексе' : 'Изменения' }}</span>
+            <span class="vd-scope mono">{{ section.file.diff_scope === 'staged' ? t('staged') : t('changes') }}</span>
             <span v-if="!section.file.is_binary" class="vd-stats mono">
               <span v-if="fileDiffStats(section.file).add" class="vd-stat-add">+{{ fileDiffStats(section.file).add }}</span>
               <span v-if="fileDiffStats(section.file).del" class="vd-stat-del">−{{ fileDiffStats(section.file).del }}</span>
@@ -316,7 +317,7 @@ onBeforeUnmount(() => {
             <span v-if="section.file.size" class="vd-meta mono">{{ formatBytes(section.file.size) }}</span>
             <span class="vd-spacer" />
             <span v-if="commentCount(comments, section.file.path, section.file.diff_scope)" class="vd-count">
-              комментариев: {{ commentCount(comments, section.file.path, section.file.diff_scope) }}
+              {{ t('commentsCount') }} {{ commentCount(comments, section.file.path, section.file.diff_scope) }}
             </span>
             <CatButton
               v-if="variant === 'full'"
@@ -326,7 +327,7 @@ onBeforeUnmount(() => {
             >
               Diff
             </CatButton>
-            <CatButton variant="secondary" size="xs" @click="emit('open-code', section.file.path)">Оригинал</CatButton>
+            <CatButton variant="secondary" size="xs" @click="emit('open-code', section.file.path)">{{ t('original') }}</CatButton>
           </div>
 
           <div
@@ -351,10 +352,10 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="vd-comment-btn"
-                  :title="hunkComments(section.file, section.file.hunks[row.hunkIndex || 0]).length ? 'Комментарии к блоку' : 'Комментировать блок'"
+                  :title="hunkComments(section.file, section.file.hunks[row.hunkIndex || 0]).length ? t('blockComments') : t('commentOnBlock')"
                   @click="startCompose(section.file, section.file.hunks[row.hunkIndex || 0])"
                 >
-                  {{ hunkComments(section.file, section.file.hunks[row.hunkIndex || 0]).length ? 'комм. ' + hunkComments(section.file, section.file.hunks[row.hunkIndex || 0]).length : '+ комментарий' }}
+                  {{ hunkComments(section.file, section.file.hunks[row.hunkIndex || 0]).length ? t('comments') + ' ' + hunkComments(section.file, section.file.hunks[row.hunkIndex || 0]).length : t('comment') }}
                 </button>
               </template>
               <template v-else>
@@ -369,28 +370,28 @@ onBeforeUnmount(() => {
     <div v-if="compose" class="diff-compose">
       <div class="diff-compose-head mono">
         <span>{{ compose.file.path }} · hunk {{ compose.hunk.index + 1 }}</span>
-        <CatButton variant="ghost" size="xs" icon-only aria-label="Закрыть" @click="compose = null">
+        <CatButton variant="ghost" size="xs" icon-only :aria-label="t('close')" @click="compose = null">
           <CatIcon name="close" :size="12" />
         </CatButton>
       </div>
       <pre class="compose-snippet mono">{{ hunkSnippet(compose.hunk, 6) }}</pre>
-      <CatTextarea v-model="compose.text" :rows="3" mono placeholder="Комментарий к блоку diff…" />
+      <CatTextarea v-model="compose.text" :rows="3" mono :placeholder="t('commentOnDiffBlock')" />
       <div class="diff-compose-actions">
-        <CatButton variant="primary" size="sm" :disabled="!compose.text.trim()" @click="addComment">Добавить комментарий</CatButton>
+        <CatButton variant="primary" size="sm" :disabled="!compose.text.trim()" @click="addComment">{{ t('addComment') }}</CatButton>
       </div>
     </div>
 
     <div v-if="comments.length" class="comment-tray">
       <div class="tray-head">
-        <strong>Комментарии к diff ({{ comments.length }})</strong>
+        <strong>{{ t('diffComments') }}{{ comments.length }})</strong>
         <label class="tray-target">
-          <span>Чат назначения</span>
+          <span>{{ t('destinationChat') }}</span>
           <CatSelect
             v-model="targetSessionId"
             :options="sessionOptions"
             size="sm"
             compact
-            placeholder="Нет чатов"
+            :placeholder="t('noChats')"
             :disabled="!sessions.length"
             class="tray-target-select"
           />
@@ -400,11 +401,11 @@ onBeforeUnmount(() => {
         <div v-for="comment in comments" :key="comment.id" class="tray-item">
           <div class="tray-meta mono">
             <span>{{ comment.path }} · {{ comment.scope }} · hunk {{ comment.hunk_index + 1 }}</span>
-            <span v-if="staleIds[comment.id]" class="stale-badge">блок изменился</span>
+            <span v-if="staleIds[comment.id]" class="stale-badge">{{ t('blockChanged') }}</span>
           </div>
           <textarea :value="comment.text" class="diff-textarea mono" rows="2" @change="editComment(comment, $event)" />
           <div class="tray-item-actions">
-            <CatButton variant="ghost" size="xs" icon-only title="Удалить комментарий" aria-label="Удалить комментарий" @click="emit('delete-comment', comment.id)">
+            <CatButton variant="ghost" size="xs" icon-only :title="t('deleteComment')" :aria-label="t('deleteComment')" @click="emit('delete-comment', comment.id)">
               <CatIcon name="trash" :size="12" />
             </CatButton>
           </div>
@@ -413,7 +414,7 @@ onBeforeUnmount(() => {
       <div class="tray-actions">
         <span v-if="sendError" class="err">{{ sendError }}</span>
         <span v-else-if="staleCount" class="stale-hint">
-          Изменились блоки: {{ staleCount }}. Отправка возможна только с исходным фрагментом после подтверждения.
+          {{ t('changedBlocks') }} {{ staleCount }}{{ t('confirmToSendTheOriginalSnippet') }}
         </span>
         <CatButton
           variant="primary"
@@ -421,7 +422,7 @@ onBeforeUnmount(() => {
           :disabled="sending || !targetSessionId"
           @click="sendComments(false)"
         >
-          {{ sending ? 'Проверка…' : 'Отправить агенту' }}
+          {{ sending ? t('checking') : t('sendToAgent') }}
         </CatButton>
         <CatButton
           v-if="staleCount"
@@ -430,7 +431,7 @@ onBeforeUnmount(() => {
           :disabled="sending || !targetSessionId"
           @click="sendComments(true)"
         >
-          Отправить с исходным фрагментом
+          {{ t('sendWithOriginalSnippet') }}
         </CatButton>
       </div>
     </div>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed } from 'vue';
 import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
@@ -40,8 +41,8 @@ function toggleTheme() {
         size="xs"
         icon-only
         :active="leftOpen"
-        title="Левая панель"
-        aria-label="Левая панель"
+        :title="t('leftSidebar')"
+        :aria-label="t('leftSidebar')"
         @click="leftOpen = !leftOpen"
       >
         <CatIcon name="split" :size="15" />
@@ -50,12 +51,12 @@ function toggleTheme() {
       <button
         type="button"
         class="project-trigger"
-        :title="activeProject ? activeProject.root_path : 'Выбрать проект'"
-        aria-label="Выбрать проект"
+        :title="activeProject ? activeProject.root_path : t('selectProject')"
+        :aria-label="t('selectProject')"
         @click="openProjectPicker"
       >
         <CatIcon name="folder" :size="13" />
-        <span class="project-trigger__name">{{ activeProject ? activeProject.name : 'Выбрать проект' }}</span>
+        <span class="project-trigger__name">{{ activeProject ? activeProject.name : t('selectProject') }}</span>
         <CatIcon name="chevron-down" :size="11" />
       </button>
       <span v-if="activeProject && isGitRepo && gitHead" class="topbar-branch mono" :title="'HEAD: ' + gitHead">
@@ -68,12 +69,12 @@ function toggleTheme() {
       <button
         type="button"
         class="cmd-trigger"
-        title="Быстрый поиск и команды (Ctrl+K)"
-        aria-label="Быстрый поиск и команды"
+        :title="t('quickSearchAndCommandsCtrlK')"
+        :aria-label="t('quickSearchAndCommands')"
         @click="openCommandPalette"
       >
         <CatIcon name="search" :size="13" />
-        <span class="cmd-trigger__text">Команды, чаты, файлы…</span>
+        <span class="cmd-trigger__text">{{ t('commandsChatsFiles') }}</span>
         <CatKbd>Ctrl+K</CatKbd>
       </button>
     </div>
@@ -83,20 +84,20 @@ function toggleTheme() {
       <ApprovalCenter />
       <SubagentMonitor v-if="subagentsPluginEnabled" />
       <span class="topbar-sep" aria-hidden="true" />
-      <CatButton variant="secondary" size="xs" title="Ветки диалога (Alt+B)" @click="openBranchesModal">
+      <CatButton variant="secondary" size="xs" :title="t('conversationBranchesAltB')" @click="openBranchesModal">
         <CatIcon name="branch" :size="13" />
-        Ветки
+        {{ t('branches') }}
       </CatButton>
-      <CatButton v-if="terminalPluginEnabled" variant="secondary" size="xs" title="Открыть терминал" @click="openTermTab">
+      <CatButton v-if="terminalPluginEnabled" variant="secondary" size="xs" :title="t('openTerminal')" @click="openTermTab">
         <CatIcon name="terminal" :size="13" />
-        Терминал
+        {{ t('terminal') }}
       </CatButton>
       <CatButton
         variant="ghost"
         size="xs"
         icon-only
-        :title="theme === 'blooming-dark' ? 'Светлая тема' : 'Тёмная тема'"
-        :aria-label="theme === 'blooming-dark' ? 'Включить светлую тему' : 'Включить тёмную тему'"
+        :title="theme === 'blooming-dark' ? t('lightTheme') : t('darkTheme')"
+        :aria-label="theme === 'blooming-dark' ? t('useLightTheme') : t('useDarkTheme')"
         @click="toggleTheme"
       >
         <CatIcon :name="theme === 'blooming-dark' ? 'sun' : 'moon'" :size="14" />

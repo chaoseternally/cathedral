@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { counted, t } from '../i18n/index.ts';
 import { computed, ref, watch } from 'vue';
 import { useWorkspace } from '../context';
 import { buildBranchTree, type BranchTreeRow, type RailSegment } from '../branchTree';
@@ -36,30 +37,21 @@ function visibleAncestors(rails: readonly RailSegment[]): RailSegment[] {
   return rails.slice(0, MAX_RAIL_DEPTH - 1);
 }
 
-function pluralRu(n: number, one: string, few: string, many: string): string {
-  const mod100 = Math.abs(n) % 100;
-  const mod10 = mod100 % 10;
-  if (mod100 >= 11 && mod100 <= 19) return `${n} ${many}`;
-  if (mod10 === 1) return `${n} ${one}`;
-  if (mod10 >= 2 && mod10 <= 4) return `${n} ${few}`;
-  return `${n} ${many}`;
-}
-
 function branchSummaryLabel(): string {
-  const branches = pluralRu(summary.value.branchCount, 'ветка', 'ветки', 'веток');
-  const messages = pluralRu(summary.value.totalMessages, 'сообщение', 'сообщения', 'сообщений');
+  const branches = counted(summary.value.branchCount, 'branch');
+  const messages = counted(summary.value.totalMessages, 'message');
   return `${branches} · ${messages}`;
 }
 
 function authorLabel(author: string): string {
-  if (author === 'user') return 'Ты';
-  if (author === 'error') return 'Ошибка';
+  if (author === 'user') return t('you');
+  if (author === 'error') return t('errorTitle');
   return 'Cathedral';
 }
 
 function previewText(content: string): string {
   const clean = content.replace(/\s+/g, ' ').trim();
-  if (!clean) return '(без текста)';
+  if (!clean) return t('noText');
   return clean.length > 96 ? clean.slice(0, 93) + '…' : clean;
 }
 </script>
@@ -68,27 +60,27 @@ function previewText(content: string): string {
   <CatModal
     :open="branchesOpen"
     size="lg"
-    title="Ветки диалога"
-    subtitle="Alt+B — переключение активной ветки"
+    :title="t('conversationBranches')"
+    :subtitle="t('altBSwitchesTheActiveBranch')"
     @close="branchesOpen = false"
   >
     <CatEmptyState
       v-if="!treeRows.length"
       icon="branch"
-      title="Узлов пока нет"
-      description="Отправьте первое сообщение в чате, чтобы появилось дерево веток."
+      :title="t('noNodesYet')"
+      :description="t('sendYourFirstMessageToSee')"
     />
     <template v-else>
       <div class="branch-toolbar">
         <span class="branch-summary mono">{{ branchSummaryLabel() }}</span>
-        <div class="branch-mode-toggle" role="group" aria-label="Режим отображения дерева">
+        <div class="branch-mode-toggle" role="group" :aria-label="t('treeView')">
           <button
             type="button"
             class="branch-mode-btn"
             :class="{ active: collapseLinear }"
             @click="collapseLinear = true"
           >
-            Свёрнуто
+            {{ t('collapsed') }}
           </button>
           <button
             type="button"
@@ -96,7 +88,7 @@ function previewText(content: string): string {
             :class="{ active: !collapseLinear }"
             @click="collapseLinear = false"
           >
-            Все сообщения
+            {{ t('allMessages') }}
           </button>
         </div>
       </div>
@@ -145,15 +137,15 @@ function previewText(content: string): string {
             type="button"
             class="branch-header"
             :class="{ active: row.onActivePath }"
-            :title="`Перейти к ветке ${row.branchIndex} из ${row.branchTotal}`"
+            :title="`${t('goBranch')} ${row.branchIndex} ${t('of')} ${row.branchTotal}`"
             @click="pickBranch(row.targetHeadId)"
           >
             <span class="branch-header-icon" aria-hidden="true">
               <CatIcon name="branch" :size="11" />
             </span>
-            <span class="branch-header-title">Ветка {{ row.branchIndex }} / {{ row.branchTotal }}</span>
-            <span class="branch-header-meta mono">{{ pluralRu(row.messageCount, 'сообщ.', 'сообщ.', 'сообщ.') }}</span>
-            <CatBadge v-if="row.onActivePath" tone="accent" size="sm">активная ветка</CatBadge>
+            <span class="branch-header-title">{{ t('branch') }} {{ row.branchIndex }} / {{ row.branchTotal }}</span>
+            <span class="branch-header-meta mono">{{ row.messageCount }} {{ t('msgs') }}</span>
+            <CatBadge v-if="row.onActivePath" tone="accent" size="sm">{{ t('activeBranch') }}</CatBadge>
           </button>
 
           <!-- Collapsed linear segment -->
@@ -165,7 +157,7 @@ function previewText(content: string): string {
             @click="expandRun(row.runId)"
           >
             <span class="branch-collapsed-dots" aria-hidden="true">⋮</span>
-            <span>Показать ещё {{ pluralRu(row.hiddenCount, 'сообщение', 'сообщения', 'сообщений') }}</span>
+            <span>{{ t('showMore') }} {{ counted(row.hiddenCount, 'message') }}</span>
           </button>
 
           <!-- Individual message node -->
@@ -182,14 +174,14 @@ function previewText(content: string): string {
           >
             <span class="branch-node-main">
               <span class="branch-node-top">
-                <span v-if="row.isBranchStart" class="branch-fork-mark" title="Начало ветки" aria-hidden="true">
+                <span v-if="row.isBranchStart" class="branch-fork-mark" :title="t('branchStart')" aria-hidden="true">
                   <CatIcon name="branch" :size="10" />
                 </span>
                 <strong class="branch-author">{{ authorLabel(row.node.author) }}</strong>
                 <span v-if="row.node.model" class="branch-model mono">{{ row.node.model }}</span>
-                <CatBadge v-if="row.isActiveHead" tone="accent" size="sm">текущая</CatBadge>
+                <CatBadge v-if="row.isActiveHead" tone="accent" size="sm">{{ t('current') }}</CatBadge>
                 <span v-else-if="row.isForkParent" class="branch-fork-pill mono">
-                  развилка · {{ row.forkChildCount }}
+                  {{ t('fork') }} {{ row.forkChildCount }}
                 </span>
               </span>
               <span class="branch-preview">{{ previewText(row.node.content) }}</span>

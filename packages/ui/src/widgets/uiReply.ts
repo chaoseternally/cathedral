@@ -1,3 +1,4 @@
+import { locale, t } from '../i18n/index.ts';
 /**
  * Structured replies to declarative `ui` forms, persisted as versioned JSON
  * in the normal user-message `content` (no extra storage): the content string
@@ -84,10 +85,10 @@ export function decodeUiReply(content: string): UiReply | null {
   };
 }
 
-const { format } = uiNumbers();
+const formats = { en: uiNumbers('en'), ru: uiNumbers('ru') };
 
 function formatReplyValue(value: unknown): string {
-  if (typeof value === 'number') return format(value);
+  if (typeof value === 'number') return formats[locale.value].format(value);
   if (value === null) return 'null';
   if (Array.isArray(value)) return value.map((item) => formatReplyValue(item)).join(', ');
   if (typeof value === 'object') {
@@ -107,7 +108,7 @@ function formatReplyValue(value: unknown): string {
  */
 export function formatUiReplyValues(values: Record<string, unknown>): string {
   const entries = Object.entries(values ?? {});
-  if (entries.length === 0) return '(без значений)';
+  if (entries.length === 0) return t('noValues');
   return entries.map(([name, value]) => `${name}: ${formatReplyValue(value)}`).join('\n');
 }
 
@@ -129,7 +130,7 @@ function collectFormFields(node: UiNode, out: FieldNode[] = []): FieldNode[] {
 }
 
 function formatSnapshotValue(field: FieldNode | undefined, value: unknown): string {
-  if (field?.type === 'switch' && typeof value === 'boolean') return value ? 'Да' : 'Нет';
+  if (field?.type === 'switch' && typeof value === 'boolean') return value ? t('yes') : t('no');
   const text = formatReplyValue(value);
   return text === '' ? '—' : text;
 }

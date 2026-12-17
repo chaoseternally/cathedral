@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.ts';
 /**
  * Declarative `ui` fence protocol: one JSON `UiNode` per block.
  *
@@ -419,7 +420,7 @@ export function partialLayout(source: string): { node: UiNode; warning: string }
     if (!isRecord(raw) || !['card', 'row', 'columns', 'tabs'].some(t => raw.t === t)) return;
     const skipped: string[] = [];
     const node = validateNode(raw, '$', 1, { ...newContext(), skipped });
-    if (skipped.length) return { node, warning: `Пропущены некорректные элементы — ${skipped.slice(0, 3).join(', ')}${skipped.length > 3 ? '…' : ''}` };
+    if (skipped.length) return { node, warning: `${t('skippedInvalid')} — ${skipped.slice(0, 3).join(', ')}${skipped.length > 3 ? '…' : ''}` };
   } catch {
     // The caller retains the original strict diagnostic.
   }

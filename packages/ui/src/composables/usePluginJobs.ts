@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.ts';
 import { computed, shallowRef } from 'vue';
 import { api } from '../api';
 import {
@@ -42,7 +43,7 @@ export function usePluginJobs(deps: PluginJobsDeps) {
       const res = await api.cancelPluginJob(id);
       if (res.job) applyPluginJob(res.job);
     } catch (err) {
-      deps.showNotice(`Не удалось остановить задачу плагина: ${String(err)}`);
+      deps.showNotice(`${t('stopPluginError')}: ${String(err)}`);
     }
   }
 
@@ -65,7 +66,7 @@ export function usePluginJobs(deps: PluginJobsDeps) {
       await api.resolvePluginAsk(ask.ask_id, body);
       return true;
     } catch (err) {
-      deps.showNotice(`Не удалось ответить плагину: ${String(err)}`);
+      deps.showNotice(`${t('replyPluginError')}: ${String(err)}`);
       return false;
     }
   }

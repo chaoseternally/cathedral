@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed, reactive, ref, watch } from 'vue';
 import { useWorkspace } from '../context';
 import type { AcpElicitation } from '../types';
@@ -218,12 +219,12 @@ async function respond(action: 'accept' | 'decline' | 'cancel') {
 
 <template>
   <div v-if="active" class="questions-wrap">
-    <section class="questions-card" aria-label="Вопрос агента">
+    <section class="questions-card" :aria-label="t('agentQuestion')">
       <header class="questions-head">
         <span class="questions-icon"><CatIcon name="message-square" :size="14" /></span>
-        <span class="questions-title">Агент спрашивает</span>
+        <span class="questions-title">{{ t('agentAsks') }}</span>
         <span v-if="elicitations.length > 1" class="questions-queue mono">
-          1 из {{ elicitations.length }}
+          {{ t('count1Of') }} {{ elicitations.length }}
         </span>
       </header>
 
@@ -276,7 +277,7 @@ async function respond(action: 'accept' | 'decline' | 'cancel') {
               :class="{ 'is-selected': values[field.key] === true }"
               @click="values[field.key] = true"
             >
-              Да
+              {{ t('yes') }}
             </button>
             <button
               type="button"
@@ -284,7 +285,7 @@ async function respond(action: 'accept' | 'decline' | 'cancel') {
               :class="{ 'is-selected': values[field.key] === false }"
               @click="values[field.key] = false"
             >
-              Нет
+              {{ t('no') }}
             </button>
           </div>
 
@@ -301,7 +302,7 @@ async function respond(action: 'accept' | 'decline' | 'cancel') {
             v-model="values[field.key]"
             type="text"
             class="questions-input"
-            :placeholder="field.description || 'Введи ответ...'"
+            :placeholder="field.description || t('enterYourAnswer')"
             :required="field.required"
           />
         </div>
@@ -312,7 +313,7 @@ async function respond(action: 'accept' | 'decline' | 'cancel') {
             class="questions-btn questions-btn--primary"
             :disabled="!canSubmit"
           >
-            Ответить
+            {{ t('reply') }}
           </button>
           <button
             type="button"
@@ -320,7 +321,7 @@ async function respond(action: 'accept' | 'decline' | 'cancel') {
             :disabled="submitting"
             @click="respond('decline')"
           >
-            Отклонить
+            {{ t('deny') }}
           </button>
           <button
             type="button"
@@ -328,7 +329,7 @@ async function respond(action: 'accept' | 'decline' | 'cancel') {
             :disabled="submitting"
             @click="respond('cancel')"
           >
-            Отмена
+            {{ t('cancel') }}
           </button>
         </footer>
       </form>
@@ -340,7 +341,7 @@ async function respond(action: 'accept' | 'decline' | 'cancel') {
           :disabled="submitting"
           @click="respond('accept')"
         >
-          Подтвердить
+          {{ t('confirm') }}
         </button>
         <button
           type="button"
@@ -348,7 +349,7 @@ async function respond(action: 'accept' | 'decline' | 'cancel') {
           :disabled="submitting"
           @click="respond('decline')"
         >
-          Отклонить
+          {{ t('deny') }}
         </button>
         <button
           type="button"
@@ -356,7 +357,7 @@ async function respond(action: 'accept' | 'decline' | 'cancel') {
           :disabled="submitting"
           @click="respond('cancel')"
         >
-          Отмена
+          {{ t('cancel') }}
         </button>
       </footer>
     </section>

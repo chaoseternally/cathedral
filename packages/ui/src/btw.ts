@@ -1,3 +1,4 @@
+import { t } from './i18n/index.ts';
 /**
  * Side chat (`/btw`): parsing the composer's `/btw <question>` command and
  * the pure state machine behind the one-shot overlay. The daemon answers
@@ -47,7 +48,7 @@ export interface BtwEventLike {
 /** Built-in `/` palette entry so `/btw` is discoverable alongside skills and prompts. */
 export const BTW_SLASH_COMMAND = {
   name: 'btw',
-  description: 'Побочный вопрос по контексту чата (без записи в историю)',
+  get description() { return t('askASideQuestionUsingChat'); },
   source: 'builtin',
 } as const;
 
@@ -144,7 +145,7 @@ export function applyBtwEvent(state: BtwState | null, ev: BtwEventLike): BtwStat
     }
     case 'btw_error': {
       if (!state || !matches(state, ev)) return state;
-      return { ...state, status: 'error', error: ev.error || 'Ошибка /btw' };
+      return { ...state, status: 'error', error: ev.error || t('btwError') };
     }
     default:
       return state;

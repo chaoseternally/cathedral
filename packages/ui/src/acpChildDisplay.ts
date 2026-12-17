@@ -1,3 +1,4 @@
+import { counted, locale, t } from './i18n/index.ts';
 import { formatContextTokens, formatTokenCount } from './modelCatalog';
 import { formatDuration } from './panes/execution/toolMeta';
 import type { AcpChildEvent, AcpChildSnapshot } from './types';
@@ -9,29 +10,29 @@ export function acpChildDisplayTitle(child: AcpChildSnapshot): string {
   if (title) return title;
   const agent = (child.agent || '').trim();
   if (agent) return agent;
-  return child.id ? child.id.slice(0, 8) : 'Субагент';
+  return child.id ? child.id.slice(0, 8) : t('subagent');
 }
 
 /** Status label/tone shared by child statuses and child tool/event statuses. */
 export function acpChildStatusMeta(status: string): { label: string; tone: AcpChildTone; pulse: boolean } {
   switch (status) {
     case 'running':
-      return { label: 'выполняется…', tone: 'run', pulse: true };
+      return { label: t('running'), tone: 'run', pulse: true };
     case 'completed':
     case 'ok':
     case 'success':
     case 'done':
-      return { label: 'готово', tone: 'ok', pulse: false };
+      return { label: t('done'), tone: 'ok', pulse: false };
     case 'failed':
     case 'error':
-      return { label: 'ошибка', tone: 'err', pulse: false };
+      return { label: t('error'), tone: 'err', pulse: false };
     case 'cancelled':
     case 'canceled':
-      return { label: 'отменено', tone: 'idle', pulse: false };
+      return { label: t('cancelled'), tone: 'idle', pulse: false };
     case 'interrupted':
-      return { label: 'прервано', tone: 'idle', pulse: false };
+      return { label: t('interrupted'), tone: 'idle', pulse: false };
     default:
-      return { label: status || 'неизвестно', tone: 'idle', pulse: false };
+      return { label: status || t('unknown'), tone: 'idle', pulse: false };
   }
 }
 
@@ -59,11 +60,7 @@ export function acpChildDurationLabel(child: AcpChildSnapshot): string {
 }
 
 function toolsLabel(count: number): string {
-  const mod10 = count % 10;
-  const mod100 = count % 100;
-  if (mod10 === 1 && mod100 !== 11) return `${count} инструмент`;
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${count} инструмента`;
-  return `${count} инструментов`;
+  return counted(count, 'tool');
 }
 
 /** Short stats line for a collapsed widget: agent/duration/tools/tokens when available. */
@@ -76,7 +73,7 @@ export function acpChildStatsLine(child: AcpChildSnapshot): string {
   const tools = child.tools?.length ?? 0;
   if (tools > 0) parts.push(toolsLabel(tools));
   const tokens = acpChildTokensLabel(child);
-  if (tokens) parts.push(`${tokens} ток.`);
+  if (tokens) parts.push(`${tokens} ${t('tokens')}`);
   return parts.join(' · ');
 }
 
@@ -119,5 +116,5 @@ export function acpChildEventTime(event: AcpChildEvent): string {
   if (!event.at) return '';
   const parsed = Date.parse(event.at);
   if (!Number.isFinite(parsed)) return '';
-  return new Date(parsed).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return new Date(parsed).toLocaleTimeString(locale.value, { hour: '2-digit', minute: '2-digit' });
 }

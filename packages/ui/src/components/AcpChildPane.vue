@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed } from 'vue';
 import {
   acpChildDisplayEvents,
@@ -102,12 +103,12 @@ const hasActivity = computed(
       </header>
 
       <section v-if="child.prompt" class="acp-child-section">
-        <h3>Задача</h3>
+        <h3>{{ t('task') }}</h3>
         <p class="acp-child-prompt">{{ child.prompt }}</p>
       </section>
 
       <section v-if="events.length" class="acp-child-section">
-        <h3>События</h3>
+        <h3>{{ t('events') }}</h3>
         <ul class="acp-child-events">
           <li v-for="(event, index) in events" :key="index" class="acp-child-event">
             <span
@@ -131,7 +132,7 @@ const hasActivity = computed(
       </section>
 
       <section v-if="child.tools && child.tools.length" class="acp-child-section">
-        <h3>Инструменты</h3>
+        <h3>{{ t('tools') }}</h3>
         <ul class="acp-child-tools">
           <li v-for="tool in child.tools" :key="tool.call_id" class="acp-child-tool">
             <span
@@ -151,18 +152,18 @@ const hasActivity = computed(
       </section>
 
       <section v-if="displayText" class="acp-child-section">
-        <h3>Ответ</h3>
+        <h3>{{ t('response') }}</h3>
         <MarkdownStream :text="displayText" :live="child.status === 'running'" />
       </section>
 
       <p v-if="!hasActivity" class="acp-child-hint">
-        Провайдер ACP не передал промежуточные шаги этой подсессии.
+        {{ t('theACPProviderOmittedIntermediateSteps') }}
       </p>
     </template>
 
     <div v-else class="acp-child-empty">
       <CatIcon name="bot" :size="22" />
-      <p>Сессия субагента не найдена в родителе</p>
+      <p>{{ t('subagentSessionMissingFromParent') }}</p>
     </div>
   </div>
 </template>

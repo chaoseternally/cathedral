@@ -1,3 +1,4 @@
+import { counted, t } from '../../i18n/index.ts';
 import type { CatIconName } from '../../ui';
 import type { ToolCallLog } from '../../types';
 
@@ -108,15 +109,15 @@ export function toolDisplay(name: string): ToolDisplay {
 }
 
 const VISUAL_GROUP_NAMES: Record<ToolVisual, string> = {
-  read: 'Чтение',
-  write: 'Запись',
-  edit: 'Правка',
-  bash: 'Команда',
-  search: 'Поиск',
-  web: 'Сеть',
-  task: 'Субагент',
+  get read() { return t('read'); },
+  get write() { return t('write'); },
+  get edit() { return t('editOperation'); },
+  get bash() { return t('command'); },
+  get search() { return t('searchLabel'); },
+  get web() { return t('network'); },
+  get task() { return t('subagent'); },
   mcp: 'MCP',
-  other: 'Действие',
+  get other() { return t('action'); },
 };
 
 /** Human-readable Projector-style summary for a collapsed tool group (e.g. "Чтение ×3 · Поиск ×2"). */
@@ -256,45 +257,41 @@ function statusOf(
 export function executionStatus(raw: string): ExecutionStatus {
   switch (raw) {
     case 'queued':
-      return statusOf('queued', 'в очереди', 'idle', 'clock');
+      return statusOf('queued', t('queuedState'), 'idle', 'clock');
     case 'running':
-      return statusOf('running', 'выполняется…', 'run');
+      return statusOf('running', t('running'), 'run');
     case 'ok':
     case 'success':
     case 'completed':
     case 'done':
-      return statusOf('completed', 'готово', 'ok', 'check');
+      return statusOf('completed', t('done'), 'ok', 'check');
     case 'error':
     case 'failed':
-      return statusOf('failed', 'ошибка', 'err', 'error');
+      return statusOf('failed', t('error'), 'err', 'error');
     case 'denied':
-      return statusOf('failed', 'запрещено', 'warn', 'shield');
+      return statusOf('failed', t('forbidden'), 'warn', 'shield');
     case 'cancelled':
     case 'canceled':
-      return statusOf('cancelled', 'отменено', 'warn', 'stop');
+      return statusOf('cancelled', t('cancelled'), 'warn', 'stop');
     default:
-      return statusOf('unknown', raw || 'неизвестно', 'idle', 'info');
+      return statusOf('unknown', raw || t('unknown'), 'idle', 'info');
   }
 }
 
 /** The aggregate state shown in a collapsed execution group. */
 export function groupStatus(calls: ToolCallLog[]): ExecutionStatus {
   const states = calls.map((call) => executionStatus(call.status).state);
-  if (states.includes('running')) return statusOf('running', 'выполняется…', 'run');
-  if (states.includes('failed')) return statusOf('failed', 'ошибка', 'err', 'error');
-  if (states.includes('queued')) return statusOf('queued', 'в очереди', 'idle', 'clock');
+  if (states.includes('running')) return statusOf('running', t('running'), 'run');
+  if (states.includes('failed')) return statusOf('failed', t('error'), 'err', 'error');
+  if (states.includes('queued')) return statusOf('queued', t('queuedState'), 'idle', 'clock');
   if (states.length > 0 && states.every((state) => state === 'cancelled')) {
-    return statusOf('cancelled', 'отменено', 'warn', 'stop');
+    return statusOf('cancelled', t('cancelled'), 'warn', 'stop');
   }
-  return statusOf('completed', 'готово', 'ok', 'check');
+  return statusOf('completed', t('done'), 'ok', 'check');
 }
 
 export function operationsLabel(count: number): string {
-  const mod10 = count % 10;
-  const mod100 = count % 100;
-  if (mod10 === 1 && mod100 !== 11) return `${count} операция`;
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${count} операции`;
-  return `${count} операций`;
+  return counted(count, 'operation');
 }
 
 /** Human duration for a single call; empty when the runtime reported none. */
@@ -325,10 +322,10 @@ export interface FileChangeSummary {
 }
 
 const OPERATION_LABELS: Record<FileChangeOperation, string> = {
-  edited: 'Изменён',
-  written: 'Записан',
-  deleted: 'Удалён',
-  moved: 'Перемещён',
+  get edited() { return t('edited'); },
+  get written() { return t('written'); },
+  get deleted() { return t('deleted'); },
+  get moved() { return t('moved'); },
 };
 
 /** Classifies a write/edit tool name into the badge shown in the changes bar. */

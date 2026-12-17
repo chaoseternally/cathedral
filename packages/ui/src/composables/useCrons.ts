@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.ts';
 import { ref, shallowRef } from 'vue';
 import { api, type CronPayload } from '../api';
 import { applyCronRunUpdated, upsertCronRun } from '../crons';
@@ -60,7 +61,7 @@ export function useCrons(deps: CronsDeps) {
       crons.value = (await api.listCrons()).crons;
       cronsLoaded = true;
     } catch (err) {
-      deps.showNotice('Не удалось загрузить кроны: ' + errorMessage(err));
+      deps.showNotice(t('couldNotLoadScheduledTasks') + ' ' + errorMessage(err));
     }
   }
 
@@ -102,7 +103,7 @@ export function useCrons(deps: CronsDeps) {
       upsertCron(saved);
       return saved;
     } catch (err) {
-      deps.showNotice('Не удалось переключить крон: ' + errorMessage(err));
+      deps.showNotice(t('couldNotToggleSchedule') + ' ' + errorMessage(err));
       return undefined;
     }
   }
@@ -120,7 +121,7 @@ export function useCrons(deps: CronsDeps) {
       cronModalOpen.value = true;
       return run;
     } catch (err) {
-      deps.showNotice('Не удалось запустить крон: ' + errorMessage(err));
+      deps.showNotice(t('couldNotStartScheduledTask') + ' ' + errorMessage(err));
       return undefined;
     }
   }
@@ -138,7 +139,7 @@ export function useCrons(deps: CronsDeps) {
           : cron,
       );
     } catch (err) {
-      deps.showNotice('Не удалось остановить прогон: ' + errorMessage(err));
+      deps.showNotice(t('couldNotStopRun') + ' ' + errorMessage(err));
     }
   }
 
@@ -151,7 +152,7 @@ export function useCrons(deps: CronsDeps) {
       cronRunsByCronId.value = nextRuns;
       if (cronModalCronId.value === cronId) closeCronModal();
     } catch (err) {
-      deps.showNotice('Не удалось удалить крон: ' + errorMessage(err));
+      deps.showNotice(t('couldNotDeleteScheduledTask') + ' ' + errorMessage(err));
     }
   }
 

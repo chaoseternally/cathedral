@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed, ref, useId } from 'vue';
 import CatIcon from './CatIcon.vue';
 
@@ -75,7 +76,7 @@ const resolvedType = computed(() => {
         v-if="clearable && model !== '' && !disabled"
         type="button"
         class="cat-input-shell__btn"
-        aria-label="Очистить"
+        :aria-label="t('clear')"
         @click="model = ''"
       >
         <CatIcon name="close" :size="13" />
@@ -84,7 +85,7 @@ const resolvedType = computed(() => {
         v-if="type === 'password' && !disabled"
         type="button"
         class="cat-input-shell__btn"
-        :aria-label="revealed ? 'Скрыть значение' : 'Показать значение'"
+        :aria-label="revealed ? t('hideValue') : t('showValue')"
         @click="revealed = !revealed"
       >
         <CatIcon :name="revealed ? 'eye-off' : 'eye'" :size="14" />

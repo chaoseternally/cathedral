@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.ts';
 import { shallowRef, type ShallowRef } from 'vue';
 import { api, connectWS, type WsConnection } from '../api';
 import {
@@ -595,9 +596,9 @@ export function useLiveFeed(deps: LiveFeedDeps) {
       // Child-session compactions surface on their own card; only a compaction
       // of this session itself is worth a notice.
       if (!ev.child_session_id && ev.status === 'completed') {
-        deps.showNotice('Агент сжал контекст сессии');
+        deps.showNotice(t('agentCompactedSessionContext'));
       } else if (!ev.child_session_id && ev.status === 'failed') {
-        deps.showNotice('Сжатие контекста агентом не удалось: ' + (ev.summary || 'неизвестная ошибка'));
+        deps.showNotice(t('agentContextCompactionFailed') + ' ' + (ev.summary || t('unknownError')));
       }
     } else if (ev.type === 'acp_retry' && ev.session_id) {
       // On this event the wire `message` field is a string, not a MessageNode.
@@ -620,7 +621,7 @@ export function useLiveFeed(deps: LiveFeedDeps) {
         model: ev.model,
       });
     } else if (ev.type === 'context_compact_failed' && ev.session_id) {
-      deps.showNotice('Сжатие не удалось: ' + (ev.error || 'неизвестная ошибка'));
+      deps.showNotice(t('compactionFailed') + ' ' + (ev.error || t('unknownError')));
     } else if (ev.type === 'context_compacted' && ev.session_id) {
       const sessionId = ev.session_id;
       if (deps.syncSessionMessages) {

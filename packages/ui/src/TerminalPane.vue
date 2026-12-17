@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from './i18n/index.ts';
 import { inject, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { FitAddon, Ghostty, Terminal } from 'ghostty-web';
 import { api } from './api';
@@ -65,7 +66,7 @@ function scheduleRetry() {
   const remaining = retryDeadline - now;
   if (remaining <= 0) {
     status.value = 'lost';
-    notice.value = 'Соединение потеряно. Если демон не перезапускался, оболочка продолжает работать.';
+    notice.value = t('connectionLostYourShellIsStill');
     return;
   }
   status.value = 'reconnecting';
@@ -134,7 +135,7 @@ function connect() {
     if (disposed) return;
     if (!exists) {
       status.value = 'missing';
-      notice.value = 'Терминал больше недоступен. Открой новую вкладку терминала.';
+      notice.value = t('terminalUnavailableOpenANewTerminal');
       return;
     }
     scheduleRetry();
@@ -163,7 +164,7 @@ if (terminalFocus) {
 onMounted(async () => {
   if (!props.terminalId) {
     status.value = 'missing';
-    notice.value = 'Терминал не привязан к проекту.';
+    notice.value = t('noProjectLinkedToThisTerminal');
     return;
   }
   try {
@@ -202,7 +203,7 @@ onMounted(async () => {
     connect();
   } catch (err) {
     status.value = 'failed';
-    notice.value = 'Не удалось загрузить ghostty-web: ' + (err instanceof Error ? err.message : String(err));
+    notice.value = t('couldNotLoadGhosttyWeb') + ' ' + (err instanceof Error ? err.message : String(err));
   }
 });
 
@@ -222,12 +223,12 @@ onBeforeUnmount(() => {
     <PluginSlot name="cathedral-terminal:header-actions" :context="{ terminalId: props.terminalId }" />
     <div ref="hostEl" class="terminal-host" />
     <div v-if="status !== 'open'" class="terminal-state" :class="'terminal-' + status">
-      <span v-if="status === 'connecting'">Подключение к терминалу…</span>
-      <span v-else-if="status === 'reconnecting'">Переподключение…</span>
-      <span v-else-if="status === 'exited'">Процесс завершён с кодом {{ exitCode }}</span>
+      <span v-if="status === 'connecting'">{{ t('connectingToTerminal') }}</span>
+      <span v-else-if="status === 'reconnecting'">{{ t('reconnecting') }}</span>
+      <span v-else-if="status === 'exited'">{{ t('processExitedWithCode') }} {{ exitCode }}</span>
       <template v-else>
         <span>{{ notice }}</span>
-        <button v-if="status === 'lost'" type="button" class="btn" @click="manualReconnect">Переподключиться</button>
+        <button v-if="status === 'lost'" type="button" class="btn" @click="manualReconnect">{{ t('reconnect') }}</button>
       </template>
     </div>
   </div>

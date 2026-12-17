@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { useWorkspace } from '../context';
 import { useBuiltinEnabled } from '../plugins/context';
 import { CatButton, CatIcon, CatTextarea } from '../ui';
@@ -39,36 +40,36 @@ async function unstageAll() {
 
 <template>
   <div v-if="gitEnabled && !activeProject" class="git-empty">
-    <strong>Git — в проекте</strong>
-    <span class="mono">Открой папку проекта, чтобы видеть индекс и рабочую копию.</span>
+    <strong>{{ t('gitInProject') }}</strong>
+    <span class="mono">{{ t('openAProjectFolderToSee') }}</span>
   </div>
   <div v-else-if="gitEnabled && activeProject && !isGitRepo" class="git-empty">
-    <strong>Репозиторий не найден</strong>
+    <strong>{{ t('repositoryMissing') }}</strong>
     <span class="mono">{{ activeProject.root_path }}</span>
   </div>
   <template v-else-if="gitEnabled">
     <div class="git-top-action">
       <CatButton variant="secondary" size="sm" block :disabled="gitChangeCount === 0" @click="openFullDiffTab">
         <CatIcon name="git" :size="13" />
-        Полный diff ({{ gitChangeCount }})
+        {{ t('fullDiff') }}{{ gitChangeCount }})
       </CatButton>
     </div>
 
     <div class="git-group">
       <div class="git-group-head">
-        <span>В индексе (Staged) · <span class="mono">{{ stagedFiles.length }}</span></span>
+        <span>{{ t('stagedHeading') }} <span class="mono">{{ stagedFiles.length }}</span></span>
         <button
           v-if="stagedFiles.length"
           type="button"
           class="git-group-btn"
           :disabled="gitBusy"
-          title="Убрать всё из индекса"
+          :title="t('unstageAllFiles')"
           @click="unstageAll"
         >
-          Убрать всё
+          {{ t('unstageAll') }}
         </button>
       </div>
-      <div v-if="!stagedFiles.length" class="git-empty-note">Пусто — добавьте файлы из списка ниже.</div>
+      <div v-if="!stagedFiles.length" class="git-empty-note">{{ t('emptyAddFilesFromTheList') }}</div>
       <div v-for="change in stagedFiles" :key="'staged:' + change.path + ':' + (change.old_path || '')" class="git-file-row">
         <button
           type="button"
@@ -84,8 +85,8 @@ async function unstageAll() {
           type="button"
           class="git-action"
           :disabled="gitBusy"
-          title="Убрать из индекса"
-          aria-label="Убрать из индекса"
+          :title="t('unstage')"
+          :aria-label="t('unstage')"
           @click="unstageFile(change.path)"
         >
           −
@@ -95,19 +96,19 @@ async function unstageAll() {
 
     <div class="git-group">
       <div class="git-group-head">
-        <span>Изменения · <span class="mono">{{ unstagedFiles.length }}</span></span>
+        <span>{{ t('changesHeading') }} <span class="mono">{{ unstagedFiles.length }}</span></span>
         <button
           v-if="unstagedFiles.length"
           type="button"
           class="git-group-btn"
           :disabled="gitBusy"
-          title="Добавить всё в индекс"
+          :title="t('stageAllFiles')"
           @click="stageAll"
         >
-          В индекс всё
+          {{ t('stageAll') }}
         </button>
       </div>
-      <div v-if="!unstagedFiles.length" class="git-empty-note">Нет изменений в рабочей копии.</div>
+      <div v-if="!unstagedFiles.length" class="git-empty-note">{{ t('noWorkingTreeChanges') }}</div>
       <div
         v-for="change in unstagedFiles"
         :key="'unstaged:' + change.path + ':' + (change.old_path || '')"
@@ -127,8 +128,8 @@ async function unstageAll() {
           type="button"
           class="git-action"
           :disabled="gitBusy"
-          title="Добавить в индекс"
-          aria-label="Добавить в индекс"
+          :title="t('stage')"
+          :aria-label="t('stage')"
           @click="stageFile(change.path)"
         >
           <CatIcon name="plus" :size="11" />
@@ -140,11 +141,11 @@ async function unstageAll() {
       <CatTextarea
         v-model="gitCommitMessage"
         :rows="3"
-        placeholder="Сообщение коммита (Ctrl+Enter)"
+        :placeholder="t('commitMessageCtrlEnter')"
         @keydown.ctrl.enter.prevent="commitStaged"
       />
       <CatButton variant="primary" size="sm" block :disabled="!canCommit" :loading="gitBusy" @click="commitStaged">
-        Коммит ({{ stagedFiles.length }})
+        {{ t('commit') }}{{ stagedFiles.length }})
       </CatButton>
       <div v-if="gitError" class="git-error mono">{{ gitError }}</div>
       <div v-if="gitHead" class="git-empty-note mono">HEAD · {{ gitHead }}</div>

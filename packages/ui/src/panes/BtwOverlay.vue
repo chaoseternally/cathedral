@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { localizeServerMessage, t } from '../i18n/index.ts';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import type { BtwState } from '../btw';
 import { CatButton, CatIcon } from '../ui';
@@ -40,7 +41,7 @@ async function copyAnswer() {
 
 <template>
   <div class="btw-wrap">
-    <section class="btw-overlay" aria-label="Побочный вопрос /btw">
+    <section class="btw-overlay" :aria-label="t('sideQuestionBtw')">
       <header class="btw-head">
         <span class="btw-badge mono">/btw</span>
         <span class="btw-question">{{ state.question }}</span>
@@ -49,13 +50,13 @@ async function copyAnswer() {
             v-if="running"
             variant="danger"
             size="xs"
-            :title="'Остановить побочный вопрос'"
+            :title="t('stopSideQuestion')"
             @click="emit('cancel')"
           >
             <CatIcon name="stop" :size="11" />
-            Стоп
+            {{ t('stop') }}
           </CatButton>
-          <button type="button" class="btw-icon-btn" aria-label="Закрыть" title="Закрыть (Esc)" @click="emit('close')">
+          <button type="button" class="btw-icon-btn" :aria-label="t('close')" :title="t('closeEsc')" @click="emit('close')">
             <CatIcon name="close" :size="13" />
           </button>
         </span>
@@ -72,24 +73,24 @@ async function copyAnswer() {
       <div class="btw-body">
         <div v-if="running && !state.text" class="btw-waiting">
           <span class="btw-spinner" aria-hidden="true" />
-          <span>Думает…</span>
+          <span>{{ t('thinking') }}</span>
         </div>
         <MarkdownStream v-else-if="state.text" :text="state.text" :live="running" />
-        <p v-else-if="state.status === 'cancelled'" class="btw-note">Побочный вопрос остановлен.</p>
-        <p v-else-if="state.status === 'done'" class="btw-note">Пустой ответ.</p>
-        <p v-if="state.status === 'error'" class="btw-error">{{ state.error }}</p>
+        <p v-else-if="state.status === 'cancelled'" class="btw-note">{{ t('sideQuestionStopped') }}</p>
+        <p v-else-if="state.status === 'done'" class="btw-note">{{ t('emptyResponse') }}</p>
+        <p v-if="state.status === 'error'" class="btw-error">{{ localizeServerMessage(state.error) }}</p>
       </div>
 
       <footer class="btw-foot">
-        <span v-if="running" class="btw-status mono">идёт параллельно основному ходу</span>
-        <span v-else-if="state.status === 'cancelled'" class="btw-status mono">остановлено</span>
-        <span v-else-if="state.status === 'done'" class="btw-status mono">готово · не записано в чат</span>
+        <span v-if="running" class="btw-status mono">{{ t('runningAlongsideTheMainTurn') }}</span>
+        <span v-else-if="state.status === 'cancelled'" class="btw-status mono">{{ t('stoppedStatus') }}</span>
+        <span v-else-if="state.status === 'done'" class="btw-status mono">{{ t('doneOmittedFromHistory') }}</span>
         <span class="btw-foot-actions">
           <CatButton variant="secondary" size="xs" :disabled="!state.text" @click="copyAnswer">
             <CatIcon name="copy" :size="11" />
-            {{ copied ? 'Скопировано' : 'Копировать' }}
+            {{ copied ? t('copySuccess') : t('copy') }}
           </CatButton>
-          <CatButton variant="secondary" size="xs" @click="emit('close')">Закрыть</CatButton>
+          <CatButton variant="secondary" size="xs" @click="emit('close')">{{ t('close') }}</CatButton>
         </span>
       </footer>
     </section>

@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.ts';
 import { computed, nextTick, onMounted, ref, watch, type ComputedRef, type Ref } from 'vue';
 import { nextActiveIndex } from '../selectMenu';
 import { loadWorkspaceFiles } from '../composerResources';
@@ -74,7 +75,7 @@ export function useComposerContext(options: ComposerContextOptions) {
       if (request === resourcesRequest) workspaceFiles.value = files;
     } catch (err) {
       if (request === resourcesRequest) {
-        options.showNotice('Не удалось загрузить файлы проекта: ' + errorMessage(err));
+        options.showNotice(t('couldNotLoadProjectFiles') + ' ' + errorMessage(err));
       }
     } finally {
       if (request === resourcesRequest) resourcesLoading.value = false;
@@ -428,7 +429,7 @@ export function useComposerContext(options: ComposerContextOptions) {
       matched = await resolveExplicitDrop(textCandidates, custom ? customKind : '');
     }
     if (!matched.length) {
-      options.showNotice('Не удалось прикрепить: путь не найден в рабочей области');
+      options.showNotice(t('couldNotAttachPathMissingFrom'));
       return;
     }
     insertResourcesAtCaret(matched);

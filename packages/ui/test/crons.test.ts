@@ -308,7 +308,7 @@ test('SidebarCrons is a pure crons tab: no subagents, quick run and toggle', () 
   const source = readFileSync(new URL('../src/components/SidebarCrons.vue', import.meta.url), 'utf8');
   assert.equal(source.includes('subagent'), false, 'ordinary subagents must not render here');
   assert.equal(source.includes('Сабагенты'), false);
-  assert.match(source, /Запустить сейчас/);
+  assert.match(source, /t\('runNowAction'\)/);
   assert.match(source, /finish|running_run_id/);
   assert.match(source, /CatSwitch/);
   assert.match(source, /openCronModal/);
@@ -317,38 +317,38 @@ test('SidebarCrons is a pure crons tab: no subagents, quick run and toggle', () 
 
   const sidebar = readFileSync(new URL('../src/components/AppSidebar.vue', import.meta.url), 'utf8');
   assert.match(sidebar, /leftTab === 'crons'/);
-  assert.match(sidebar, /Новый/);
+  assert.match(sidebar, /t\('new'\)/);
   assert.match(sidebar, /openCronModal\(null, 'settings'\)/);
   assert.equal(sidebar.includes('SidebarJobs'), false);
 
   const bar = readFileSync(new URL('../src/components/ActivityBar.vue', import.meta.url), 'utf8');
-  assert.match(bar, /Кроны/);
+  assert.match(bar, /t\('scheduledTasks'\)/);
   assert.equal(bar.includes("'jobs'"), false);
 });
 
 test('CronModal wires runs, settings, presets and TurnParts live rendering', () => {
   const source = readFileSync(new URL('../src/components/CronModal.vue', import.meta.url), 'utf8');
-  assert.match(source, /История прогонов/);
-  assert.match(source, /Настройки/);
+  assert.match(source, /t\('runHistory'\)/);
+  assert.match(source, /t\('settings'\)/);
   assert.match(source, /CRON_SCHEDULE_PRESETS/);
   const helpers = readFileSync(new URL('../src/crons.ts', import.meta.url), 'utf8');
-  assert.match(helpers, /Каждый час/);
-  assert.match(helpers, /Каждый день 09:00/);
-  assert.match(helpers, /По будням 09:00/);
-  assert.match(helpers, /Пн 10:00/);
+  assert.match(helpers, /t\('hourly'\)/);
+  assert.match(helpers, /t\('daily0900'\)/);
+  assert.match(helpers, /t\('weekdays0900'\)/);
+  assert.match(helpers, /t\('mon1000'\)/);
   assert.match(source, /workspace_auto/);
-  assert.match(source, /Только чтение/);
-  assert.match(source, /Авто-аппрув в проекте/);
-  assert.match(source, /Роль/);
-  assert.match(source, /Модель/);
+  assert.match(source, /t\('readOnly'\)/);
+  assert.match(source, /t\('autoApproveInProject'\)/);
+  assert.match(source, /t\('role'\)/);
+  assert.match(source, /t\('model'\)/);
   assert.match(source, /TurnParts/);
   assert.match(source, /:live="selectedRun\.status === 'running'"/);
   assert.match(source, /split|next_run_at/);
-  assert.match(source, /Следующий запуск/);
+  assert.match(source, /t\('nextRun'\)/);
   // Async roles auto-select, strict role canSave, and toolbar label sync.
   assert.match(source, /watch\(roles,/);
   assert.match(source, /executorKind\.value === 'role'\) return Boolean\(roleId\.value\)/);
   assert.equal(source.includes("if (cron && cronModalTab.value === 'runs')"), false, 'no duplicate loadCronRuns on modal open');
-  assert.match(source, /editingCron\.enabled \? 'Крон включён'/);
-  assert.match(source, /editingCron\.enabled \? 'Включён'/);
+  assert.match(source, /editingCron\.enabled \? t\('scheduleEnabled'\)/);
+  assert.match(source, /editingCron\.enabled \? t\('enabled'\)/);
 });

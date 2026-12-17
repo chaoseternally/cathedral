@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n/index.ts';
 import { ref, watch } from 'vue';
 import { useWorkspace } from '../../context';
 import { CatBadge, CatButton, CatEmptyState, CatIcon, CatInput, CatSelect, CatSwitch } from '../../ui';
@@ -40,9 +41,9 @@ const eventOptions = [
 ].map((value) => ({ value, label: value }));
 
 const policyOptions = [
-  { value: '', label: 'По умолчанию' },
-  { value: 'closed', label: 'closed — блокировать' },
-  { value: 'open', label: 'open — пропускать' },
+  { value: '', get label() { return t('default'); } },
+  { value: 'closed', get label() { return t('closedBlock'); } },
+  { value: 'open', get label() { return t('openAllow'); } },
 ];
 
 function commandLine(command: readonly string[]): string {
@@ -60,7 +61,7 @@ function toggleForm() {
 
 async function submitHook() {
   await addHook();
-  if (!editingHookId.value && !hookStatus.value.startsWith('Ошибка')) {
+  if (!editingHookId.value && !hookStatus.value.startsWith(t('errorTitle'))) {
     formOpen.value = false;
   }
 }
@@ -74,10 +75,10 @@ function onCancel() {
 <template>
   <div class="settings-section-head">
     <div>
-      <h3>Хуки</h3>
+      <h3>{{ t('hooks') }}</h3>
       <p class="settings-sub">
-        Команда получает JSON-событие в <code>stdin</code> и отвечает кодом возврата или JSON в
-        <code>stdout</code>. Проектные хуки из <code>.cathedral/hooks.json</code> — только для чтения.
+        {{ t('theCommandReceivesAJSONEvent') }} <code>stdin</code> {{ t('andReturnsAnExitCodeOr') }}
+        <code>stdout</code>{{ t('projectHooksFrom') }} <code>.cathedral/hooks.json</code> {{ t('areReadOnly') }}
       </p>
     </div>
     <CatButton
@@ -86,24 +87,24 @@ function onCancel() {
       @click="toggleForm"
     >
       <CatIcon :name="formOpen ? 'close' : 'plus'" :size="13" />
-      {{ formOpen ? 'Скрыть форму' : 'Новый хук' }}
+      {{ formOpen ? t('hideForm') : t('newHook') }}
     </CatButton>
   </div>
 
   <div v-if="formOpen || editingHookId" class="hook-form-card">
     <div class="hook-form-head">
-      <strong>{{ editingHookId ? 'Редактирование хука' : 'Новый глобальный хук' }}</strong>
+      <strong>{{ editingHookId ? t('editHook') : t('newGlobalHook') }}</strong>
       <span v-if="hookStatus" class="hook-form-status">{{ hookStatus }}</span>
     </div>
 
     <div class="field-grid--3">
-      <CatInput v-model="newHookName" size="sm" label="Имя" placeholder="block-env" />
-      <CatSelect v-model="newHookEvent" size="sm" label="Событие" :options="eventOptions" />
+      <CatInput v-model="newHookName" size="sm" :label="t('hookName')" placeholder="block-env" />
+      <CatSelect v-model="newHookEvent" size="sm" :label="t('event')" :options="eventOptions" />
       <CatInput
         v-model="newHookMatch"
         size="sm"
-        label="Тул-фильтр"
-        placeholder="write, edit (или пусто)"
+        :label="t('toolFilter')"
+        :placeholder="t('writeEditOrBlank')"
       />
     </div>
 
@@ -111,8 +112,8 @@ function onCancel() {
       v-model="newHookCommand"
       size="sm"
       mono
-      label="Команда"
-      placeholder='sh -c "exit 0" или ["sh","-c","…"]'
+      :label="t('command')"
+      :placeholder="t('shCExit0OrSh')"
     />
 
     <div class="field-grid--3">
@@ -121,8 +122,8 @@ function onCancel() {
         type="number"
         size="sm"
         mono
-        suffix="мс"
-        label="Таймаут"
+        :suffix="t('ms')"
+        :label="t('timeout')"
         :min="100"
         :max="60000"
         :step="100"
@@ -134,7 +135,7 @@ function onCancel() {
         type="number"
         size="sm"
         mono
-        label="Приоритет"
+        :label="t('priority')"
         :min="-1000"
         :max="1000"
         :step="1"
@@ -150,10 +151,10 @@ function onCancel() {
         @click="submitHook"
       >
         <CatIcon :name="editingHookId ? 'check' : 'plus'" :size="14" />
-        {{ editingHookId ? 'Сохранить изменения' : 'Создать хук' }}
+        {{ editingHookId ? t('saveChanges') : t('createHook') }}
       </CatButton>
       <CatButton variant="ghost" size="sm" @click="onCancel">
-        Отмена
+        {{ t('cancel') }}
       </CatButton>
     </div>
   </div>
@@ -163,8 +164,8 @@ function onCancel() {
   <CatEmptyState
     v-if="!hooks.length"
     icon="shield"
-    title="Хуков пока нет"
-    description="Нажмите «Новый хук» выше или добавьте .cathedral/hooks.json в корень проекта."
+    :title="t('noHooksYet')"
+    :description="t('clickNewHookOrAddCathedral')"
   />
   <div v-else class="hook-list">
     <div v-for="hook in hooks" :key="hook.id" class="hook-row" :class="{ disabled: !hook.enabled }">
@@ -172,11 +173,11 @@ function onCancel() {
         <div class="hook-row-top">
           <strong class="hook-row-name">{{ hook.name }}</strong>
           <CatBadge :tone="hook.source === 'project' ? 'branch' : 'neutral'" size="sm">
-            {{ hook.source === 'project' ? 'проект' : 'глобальный' }}
+            {{ hook.source === 'project' ? t('projectScope') : t('global') }}
           </CatBadge>
           <span class="hook-row-meta mono">
             {{ hook.event }}<template v-if="hook.match_tool.length"> · {{ hook.match_tool.join(', ') }}</template>
-            · {{ hook.timeout_ms }}мс · #{{ hook.priority }}
+            · {{ hook.timeout_ms }}{{ t('hookDuration') }}{{ hook.priority }}
           </span>
         </div>
         <div class="hook-row-cmd mono">{{ commandLine(hook.command) }}</div>
@@ -184,7 +185,7 @@ function onCancel() {
       <div class="hook-row-actions">
         <CatSwitch
           :model-value="hook.enabled"
-          :aria-label="`Включить хук ${hook.name}`"
+          :aria-label="`${t('enableHook')} ${hook.name}`"
           :disabled="hook.source !== 'global'"
           @update:model-value="() => toggleHook(hook)"
         />
@@ -193,8 +194,8 @@ function onCancel() {
           variant="ghost"
           size="xs"
           icon-only
-          title="Редактировать"
-          aria-label="Редактировать"
+          :title="t('edit')"
+          :aria-label="t('edit')"
           @click="editHook(hook)"
         >
           <CatIcon name="pencil" :size="13" />
@@ -205,8 +206,8 @@ function onCancel() {
           size="xs"
           icon-only
           class="hook-del-btn"
-          title="Удалить"
-          aria-label="Удалить"
+          :title="t('delete')"
+          :aria-label="t('delete')"
           @click="removeHook(hook.id)"
         >
           <CatIcon name="trash" :size="13" />
@@ -217,20 +218,20 @@ function onCancel() {
 
   <div class="settings-section-head hooks-log-head">
     <div>
-      <h3>Журнал срабатываний</h3>
-      <p class="settings-sub">Последние 200 запусков.</p>
+      <h3>{{ t('hookLog') }}</h3>
+      <p class="settings-sub">{{ t('last200Runs') }}</p>
     </div>
     <CatButton variant="ghost" size="sm" @click="refreshHookLogs">
       <CatIcon name="refresh" :size="13" />
-      Обновить
+      {{ t('refresh') }}
     </CatButton>
   </div>
 
   <CatEmptyState
     v-if="!hookLogs.length"
     icon="clock"
-    title="Срабатываний пока не было"
-    description="Записи появятся после первого события, подходящего под глобальный или проектный хук."
+    :title="t('noEventsYet')"
+    :description="t('entriesAppearAfterAnEventMatches')"
   />
   <div v-else class="hook-list">
     <div v-for="log in hookLogs" :key="log.id" class="hook-log-row mono">
@@ -248,7 +249,7 @@ function onCancel() {
       >
         {{ log.action }}
       </CatBadge>
-      <span class="hook-log-dur">{{ log.duration_ms }}мс</span>
+      <span class="hook-log-dur">{{ log.duration_ms }}{{ t('ms') }}</span>
     </div>
   </div>
 </template>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed } from 'vue';
 import type { PermissionLevel } from '../types';
 import {
@@ -21,12 +22,12 @@ const emit = defineEmits<{
 
 const options = computed(() =>
   props.allowInherit
-    ? [{ value: '' as const, label: 'По умолчанию' }, ...PERMISSION_LEVELS]
+    ? [{ value: '' as const, get label() { return t('default'); } }, ...PERMISSION_LEVELS]
     : PERMISSION_LEVELS,
 );
 
 function ariaPrefix(): string {
-  return props.ariaLabelPrefix || 'Политика';
+  return props.ariaLabelPrefix || t('policy');
 }
 </script>
 

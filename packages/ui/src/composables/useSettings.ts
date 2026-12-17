@@ -1,3 +1,4 @@
+import { locale, t } from '../i18n/index.ts';
 import { computed, ref, shallowRef, watch } from 'vue';
 import { api } from '../api';
 import { errorMessage } from '../lib/errors';
@@ -207,7 +208,7 @@ export function useSettings(deps: SettingsDeps) {
         roles.value = [];
         rolesLoaded = true;
       } else {
-        deps.showNotice('Не удалось загрузить роли: ' + errorMessage(err));
+        deps.showNotice(t('couldNotLoadRoles') + ' ' + errorMessage(err));
       }
     }
   }
@@ -219,7 +220,7 @@ export function useSettings(deps: SettingsDeps) {
       skills.value = skillsRes.skills;
       skillsLoaded = true;
     } catch (err) {
-      deps.showNotice('Не удалось загрузить Skills & MCP: ' + errorMessage(err));
+      deps.showNotice(t('couldNotLoadSkillsMCP') + ' ' + errorMessage(err));
       return;
     }
     // MCP servers belong to the `cathedral-mcp` built-in: while it is
@@ -242,7 +243,7 @@ export function useSettings(deps: SettingsDeps) {
       applyCompactionConfig(await api.compactionConfig());
       compactionLoaded = true;
     } catch (err) {
-      deps.showNotice('Не удалось загрузить настройки контекста: ' + errorMessage(err));
+      deps.showNotice(t('couldNotLoadContextSettings') + ' ' + errorMessage(err));
     }
   }
 
@@ -264,7 +265,7 @@ export function useSettings(deps: SettingsDeps) {
         resetHookForm();
       }
     } catch (err) {
-      deps.showNotice('Не удалось загрузить хуки: ' + errorMessage(err));
+      deps.showNotice(t('couldNotLoadHooks') + ' ' + errorMessage(err));
     }
   }
 
@@ -272,7 +273,7 @@ export function useSettings(deps: SettingsDeps) {
     try {
       hookLogs.value = (await api.listHookLogs()).logs;
     } catch (err) {
-      hookStatus.value = 'Ошибка журнала: ' + errorMessage(err);
+      hookStatus.value = t('logError') + ' ' + errorMessage(err);
     }
   }
 
@@ -333,9 +334,9 @@ export function useSettings(deps: SettingsDeps) {
         ? hooks.value.map((hook) => (hook.id === saved.id ? saved : hook))
         : [saved, ...hooks.value.filter((hook) => hook.id !== saved.id)];
       resetHookForm();
-      hookStatus.value = editing ? 'Хук сохранён' : 'Хук создан';
+      hookStatus.value = editing ? t('hookSaved') : t('hookCreated');
     } catch (err) {
-      hookStatus.value = 'Ошибка сохранения: ' + errorMessage(err);
+      hookStatus.value = t('saveFailed') + ' ' + errorMessage(err);
     }
   }
 
@@ -345,7 +346,7 @@ export function useSettings(deps: SettingsDeps) {
       const saved = await api.saveHook({ ...hook, enabled: !hook.enabled });
       hooks.value = hooks.value.map((item) => (item.id === saved.id ? saved : item));
     } catch (err) {
-      hookStatus.value = 'Ошибка переключения: ' + errorMessage(err);
+      hookStatus.value = t('toggleFailed') + ' ' + errorMessage(err);
     }
   }
 
@@ -358,7 +359,7 @@ export function useSettings(deps: SettingsDeps) {
         hookStatus.value = '';
       }
     } catch (err) {
-      hookStatus.value = 'Ошибка удаления: ' + errorMessage(err);
+      hookStatus.value = t('deleteFailed') + ' ' + errorMessage(err);
     }
   }
 
@@ -401,9 +402,9 @@ export function useSettings(deps: SettingsDeps) {
     try {
       policyProfile.value = await api.savePolicyProfile(payload);
       policyLoaded = true;
-      policyStatus.value = 'Сохранено — действует сразу для новых действий';
+      policyStatus.value = t('savedEffectiveImmediatelyForNewActions');
     } catch (err) {
-      policyStatus.value = 'Ошибка: ' + errorMessage(err);
+      policyStatus.value = t('errorPrefix') + ' ' + errorMessage(err);
     } finally {
       policySaving.value = false;
     }
@@ -439,15 +440,15 @@ export function useSettings(deps: SettingsDeps) {
         project_instructions: projectInstructions.value,
       });
       applyCompactionConfig(cfg);
-      compactStatus.value = 'Сохранено — применяется к новым ходам';
+      compactStatus.value = t('savedAppliesToNewTurns');
       await deps.refreshContextsForLoaded();
     } catch (err) {
-      compactStatus.value = 'Ошибка сохранения: ' + errorMessage(err);
+      compactStatus.value = t('saveFailed') + ' ' + errorMessage(err);
     }
   }
 
   const defaultModelOptions = computed<SelectOption[]>(() => [
-    { value: '', label: 'Не задана — новый чат ждёт выбора модели' },
+    { value: '', label: t('unsetChooseAModelInEach') },
     ...buildModelOptions(availableModels.value, providers.value),
   ]);
 
@@ -455,7 +456,7 @@ export function useSettings(deps: SettingsDeps) {
     providers.value.map((provider) => ({
       value: provider.id,
       label: provider.name,
-      hint: provider.configured ? undefined : 'не настроен',
+      hint: provider.configured ? undefined : t('unconfigured'),
     })),
   );
 
@@ -474,7 +475,7 @@ export function useSettings(deps: SettingsDeps) {
       (item) => item.provider === provider && item.id === modelId,
     );
     return [
-      { value: '', label: 'Без thinking' },
+      { value: '', label: t('noThinking') },
       ...(model?.thinking_modes ?? []).map((mode) => ({ value: mode, label: mode })),
     ];
   }
@@ -499,7 +500,7 @@ export function useSettings(deps: SettingsDeps) {
   }
 
   function fmtTokenCount(n: number | undefined): string {
-    return Math.round(n || 0).toLocaleString('ru-RU');
+    return Math.round(n || 0).toLocaleString(locale.value);
   }
 
   watch(newRoleProvider, () => {
@@ -532,7 +533,7 @@ export function useSettings(deps: SettingsDeps) {
     }
     applyProviders((await api.providers()).providers);
     await refreshModels(true);
-    providerStatusMsg.value = `OpenCode Go сохранён (AES-256) · моделей: ${availableModels.value.length}`;
+    providerStatusMsg.value = `OpenCode Go ${t('savedModels')}: ${availableModels.value.length}`;
   }
 
   async function saveCodex() {
@@ -542,20 +543,20 @@ export function useSettings(deps: SettingsDeps) {
     }
     applyProviders((await api.providers()).providers);
     await refreshModels(true);
-    providerStatusMsg.value = `OpenAI Codex сохранён (AES-256) · моделей: ${availableModels.value.length}`;
+    providerStatusMsg.value = `OpenAI Codex ${t('savedModels')}: ${availableModels.value.length}`;
   }
 
   async function disconnectProvider(id: string) {
     await api.clearProviderSecret(id);
     applyProviders((await api.providers()).providers);
     await refreshModels(true);
-    providerStatusMsg.value = `Секрет ${id} удалён из хранилища`;
+    providerStatusMsg.value = `${t('secret')} ${id} ${t('removedSecret')}`;
   }
 
   async function startCodexOAuth() {
     const res = await api.codexOAuthStart();
     window.open(res.auth_url, '_blank', 'noopener,noreferrer');
-    providerStatusMsg.value = 'Открыто окно OAuth (PKCE) — после входа вставь access token ниже';
+    providerStatusMsg.value = t('oauthPKCEWindowOpenedPasteThe');
   }
 
   async function checkAcpAuth(providerId: string, force = false): Promise<AcpAuthInfo> {
@@ -568,7 +569,7 @@ export function useSettings(deps: SettingsDeps) {
       );
       return info;
     } catch (err) {
-      providerStatusMsg.value = 'Ошибка проверки входа: ' + errorMessage(err);
+      providerStatusMsg.value = t('signInCheckFailed') + ' ' + errorMessage(err);
       return { provider: providerId, auth_state: 'unknown', auth_hint: '', checked_at: 0 };
     }
   }
@@ -590,10 +591,10 @@ export function useSettings(deps: SettingsDeps) {
           : provider,
       );
       await refreshModels(true);
-      providerStatusMsg.value = `Запуск ACP сохранён: ${saved.provider}`;
+      providerStatusMsg.value = `${t('acpSaved')}: ${saved.provider}`;
       return saved;
     } catch (err) {
-      providerStatusMsg.value = 'Ошибка сохранения запуска ACP: ' + errorMessage(err);
+      providerStatusMsg.value = t('couldNotSaveACPLaunchSettings') + ' ' + errorMessage(err);
       return undefined;
     }
   }
@@ -651,10 +652,10 @@ export function useSettings(deps: SettingsDeps) {
       await api.saveDefaultModel(provider, model);
       selectedModelKey.value = model ? defaultModelKey.value : '';
       defaultStatus.value = model
-        ? 'Сохранено — применяется к новым чатам; открытые чаты не меняются'
-        : 'Модель по умолчанию сброшена — новый чат ждёт выбора модели';
+        ? t('savedAppliesOnlyToNewChats')
+        : t('defaultModelClearedChooseAModel');
     } catch (err) {
-      defaultStatus.value = 'Ошибка сохранения: ' + errorMessage(err);
+      defaultStatus.value = t('saveFailed') + ' ' + errorMessage(err);
     } finally {
       defaultSaving.value = false;
     }
@@ -706,7 +707,7 @@ export function useSettings(deps: SettingsDeps) {
   async function applyImport() {
     try {
       const res = await api.importConfig(syncBundle.value);
-      syncStatus.value = `Импортировано ролей: ${res.imported_roles}`;
+      syncStatus.value = `${t('rolesImported')}: ${res.imported_roles}`;
       await loadRoles(true);
     } catch (err) {
       syncStatus.value = errorMessage(err);
@@ -716,9 +717,9 @@ export function useSettings(deps: SettingsDeps) {
   async function copySyncBundle() {
     try {
       await navigator.clipboard.writeText(syncBundle.value);
-      syncStatus.value = 'Скопировано в буфер';
+      syncStatus.value = t('copiedToClipboard');
     } catch {
-      syncStatus.value = 'Выдели и скопируй вручную';
+      syncStatus.value = t('selectAndCopyManually');
     }
   }
 

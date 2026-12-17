@@ -1,3 +1,4 @@
+import { t } from '../../i18n/index.ts';
 // The `cathedral-hooks` built-in UI plugin: the Hooks settings section.
 // It is a regular PluginModule (activate/deactivate) registered in
 // `builtinUiModules`, so the loader activates it only while the backend
@@ -34,12 +35,12 @@ export function activate(ui: CathedralUiApi): void {
       return () =>
         loaded.value
           ? ui.vue.h(loaded.value)
-          : ui.vue.h('div', { class: 'hooks-loading' }, 'Загрузка хуков…');
+          : ui.vue.h('div', { class: 'hooks-loading' }, t('loadingHooks'));
     },
   });
   activeDispose = ui.registerSettingsSection({
     id: HOOKS_SETTINGS_SECTION_ID,
-    title: 'Хуки',
+    get title() { return t('hooks'); },
     component,
   });
 }

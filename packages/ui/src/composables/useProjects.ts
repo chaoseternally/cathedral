@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.ts';
 import { computed, nextTick, ref, shallowRef, type Ref } from 'vue';
 import { api } from '../api';
 import { errorMessage } from '../lib/errors';
@@ -197,7 +198,7 @@ export function useProjects(deps: ProjectsDeps) {
     }
     if (!candidate.exists) {
       activeProject.value = candidate;
-      pickerError.value = 'Папка проекта недоступна: ' + candidate.root_path;
+      pickerError.value = t('projectFolderUnavailable') + ' ' + candidate.root_path;
       openProjectPicker();
       return false;
     }
@@ -265,7 +266,7 @@ export function useProjects(deps: ProjectsDeps) {
 
   async function chooseProject(project: Project) {
     if (!project.exists) {
-      pickerError.value = 'Папка недоступна: ' + project.root_path;
+      pickerError.value = t('folderUnavailable') + ' ' + project.root_path;
       return;
     }
     try {

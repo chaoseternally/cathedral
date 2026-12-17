@@ -1,3 +1,4 @@
+import { t } from '../../i18n/index.ts';
 // The `cathedral-btw` built-in UI plugin: the ephemeral `/btw` side chat.
 // It is a regular PluginModule (activate/deactivate) registered in
 // `builtinUiModules`, so PluginLoader activates it only while the backend
@@ -24,7 +25,7 @@ export function activate(ui: CathedralUiApi): void {
     execute: async (args, ctx) => {
       const question = (args || '').trim();
       if (!question) {
-        ui.workspace.showNotice('Укажите вопрос после /btw.');
+        ui.workspace.showNotice(t('enterAQuestionAfterBtw'));
         return false;
       }
       await ui.workspace.startBtw(ctx.sessionId, question);

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 /**
  * Read-only viewer of one resolved `@` reference. It shows exactly the block
  * the provider receives: a file body, a bounded directory tree with its
@@ -34,9 +35,9 @@ const failed = ref('');
 
 const current = computed(() => props.snapshot || resolved.value);
 const status = computed(() => current.value?.status || '');
-const title = computed(() => props.label || props.target || 'Ссылка');
+const title = computed(() => props.label || props.target || t('reference'));
 const kindLabel = computed(() =>
-  props.kind === 'dir' ? 'папка' : props.kind === 'session' ? 'сессия' : 'файл',
+  props.kind === 'dir' ? t('folder') : props.kind === 'session' ? t('session') : t('file'),
 );
 const body = computed(() => current.value?.content || '');
 const missing = computed(() => status.value === 'missing');
@@ -53,7 +54,7 @@ async function load() {
     ]);
     resolved.value = res.references?.[0] || null;
   } catch (err) {
-    failed.value = 'Не удалось прочитать ссылку: ' + errorMessage(err);
+    failed.value = t('couldNotReadReference') + ' ' + errorMessage(err);
   } finally {
     loading.value = false;
   }
@@ -64,25 +65,23 @@ watch(() => [props.open, props.target, props.kind, props.snapshot], load, { imme
 
 <template>
   <CatModal :open="open" :title="title" :subtitle="kindLabel" size="lg" @close="emit('close')">
-    <div class="ref-viewer" aria-label="Контекст ссылки">
+    <div class="ref-viewer" :aria-label="t('referenceContext')">
       <div class="ref-viewer-meta">
         <span class="ref-viewer-kind mono">{{ kindLabel }}</span>
         <span class="ref-viewer-target mono" :title="target">{{ target }}</span>
         <span v-if="status" class="ref-viewer-status" :class="{ missing }">{{ status }}</span>
       </div>
-      <p v-if="loading" class="ref-viewer-note">Загрузка…</p>
+      <p v-if="loading" class="ref-viewer-note">{{ t('loading') }}</p>
       <p v-else-if="failed" class="ref-viewer-note danger">{{ failed }}</p>
       <p v-else-if="missing" class="ref-viewer-note danger">
-        Цель недоступна: файл, папка или сессия удалены, перемещены или лежат вне
-        рабочей области. Отправка сообщения всё равно пройдёт — модель получит
-        явную пометку об этом.
+        {{ t('targetUnavailableTheFileFolderOr') }}
       </p>
       <pre v-else class="ref-viewer-body mono">{{ body }}</pre>
     </div>
     <template #footer>
       <CatButton variant="ghost" size="xs" @click="emit('close')">
         <CatIcon name="close" :size="12" />
-        Закрыть
+        {{ t('close') }}
       </CatButton>
     </template>
   </CatModal>

@@ -1,3 +1,4 @@
+import { localizeSessionTitle, t } from './i18n/index.ts';
 /**
  * Pure helpers behind the composer's @ mentions and attachments. They only
  * describe text edits and resource lookup; the daemon's workspace listing is
@@ -282,7 +283,7 @@ export function sessionResources(
   return sessions
     .filter((session) => session.id && session.id !== excludeId)
     .map((session) => {
-      const title = (session.title || '').trim() || session.id;
+      const title = localizeSessionTitle((session.title || '').trim()) || session.id;
       return {
         path: SESSION_TOKEN_PREFIX + session.id,
         name: title,
@@ -378,23 +379,23 @@ export function relativeAge(iso: string, now = Date.now()): string {
   const at = Date.parse(iso);
   if (!Number.isFinite(at)) return '';
   const seconds = Math.max(0, Math.round((now - at) / 1000));
-  if (seconds < 60) return 'только что';
+  if (seconds < 60) return t('justNow');
   const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return minutes + ' мин назад';
+  if (minutes < 60) return minutes + ' ' + t('minAgo');
   const hours = Math.round(minutes / 60);
-  if (hours < 24) return hours + ' ч назад';
+  if (hours < 24) return hours + ' ' + t('hAgo');
   const days = Math.round(hours / 24);
-  if (days < 30) return days + ' дн назад';
+  if (days < 30) return days + ' ' + t('dAgo');
   const months = Math.round(days / 30);
-  if (months < 12) return months + ' мес назад';
-  return Math.round(months / 12) + ' г назад';
+  if (months < 12) return months + ' ' + t('moAgo');
+  return Math.round(months / 12) + ' ' + t('yrAgo');
 }
 
 /** Right-aligned metadata of one picker row. */
 export function resourceMeta(resource: ComposerResource, now = Date.now()): string {
-  if (resource.kind === 'file') return 'файл';
-  if (resource.kind === 'dir') return 'папка';
-  const parts = ['сессия'];
+  if (resource.kind === 'file') return t('file');
+  if (resource.kind === 'dir') return t('folder');
+  const parts = [t('session')];
   const age = relativeAge(resource.updatedAt || '', now);
   if (age) parts.push(age);
   const workspace = (resource.workspace || '').replace(/\/+$/, '');

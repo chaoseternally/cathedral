@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed, ref, watch } from 'vue';
 import { useWorkspace } from '../context';
 import {
@@ -69,27 +70,27 @@ const selectedRun = computed(
 );
 const runParts = computed(() => (selectedRun.value ? resolveCronRunParts(selectedRun.value) : []));
 
-const title = computed(() => editingCron.value?.name || 'Новый крон');
+const title = computed(() => editingCron.value?.name || t('newScheduledTask'));
 const subtitle = computed(() => {
   const cron = editingCron.value;
-  if (!cron) return 'Запуск агента по расписанию';
+  if (!cron) return t('runAnAgentOnASchedule');
   return cron.schedule;
 });
 
 const statusPill = computed<{ label: string; tone: CatBadgeTone } | null>(() => {
   const cron = editingCron.value;
   if (!cron) return null;
-  if (cron.running_run_id || cron.last_run_status === 'running') return { label: 'Выполняется', tone: 'accent' };
-  if (!cron.enabled) return { label: 'На паузе', tone: 'neutral' };
-  if (cron.last_run_status === 'done') return { label: 'Готово', tone: 'ok' };
-  if (cron.last_run_status === 'failed') return { label: 'Ошибка', tone: 'err' };
-  if (cron.last_run_status === 'cancelled') return { label: 'Остановлен', tone: 'warn' };
-  return { label: 'Нет прогонов', tone: 'neutral' };
+  if (cron.running_run_id || cron.last_run_status === 'running') return { label: t('runningStatus'), tone: 'accent' };
+  if (!cron.enabled) return { label: t('paused'), tone: 'neutral' };
+  if (cron.last_run_status === 'done') return { label: t('doneStatus'), tone: 'ok' };
+  if (cron.last_run_status === 'failed') return { label: t('errorTitle'), tone: 'err' };
+  if (cron.last_run_status === 'cancelled') return { label: t('stopped'), tone: 'warn' };
+  return { label: t('noRuns'), tone: 'neutral' };
 });
 
 const tabItems = computed(() => [
-  { id: 'runs', label: 'История прогонов', badge: runs.value.length || undefined },
-  { id: 'settings', label: 'Настройки' },
+  { id: 'runs', label: t('runHistory'), badge: runs.value.length || undefined },
+  { id: 'settings', label: t('settings') },
 ]);
 
 const workspaceOptions = computed(() => {
@@ -106,7 +107,7 @@ const workspaceOptions = computed(() => {
       hint: current,
     });
   }
-  return [{ value: '', label: 'Текущий workspace по умолчанию' }, ...options];
+  return [{ value: '', label: t('currentWorkspaceByDefault') }, ...options];
 });
 
 const roleOptions = computed(() =>
@@ -119,7 +120,7 @@ const thinkingOptions = computed(() => {
   const { provider, model } = parseModelKey(selectedModelKey.value);
   const found = availableModels.value.find((entry) => entry.provider === provider && entry.id === model);
   return [
-    { value: '', label: 'Без thinking' },
+    { value: '', label: t('noThinking') },
     ...(found?.thinking_modes ?? []).map((mode) => ({ value: mode, label: mode })),
   ];
 });
@@ -205,7 +206,7 @@ watch(selectedModelKey, (key) => {
 async function submit() {
   formError.value = '';
   if (!canSave.value) {
-    formError.value = 'Заполните название, расписание и промпт, выберите исполнителя.';
+    formError.value = t('enterANameScheduleAndPrompt');
     return;
   }
   const { provider, model } = parseModelKey(selectedModelKey.value);
@@ -256,8 +257,8 @@ function runMeta(run: NonNullable<typeof selectedRun.value>): string {
     run.provider || run.model ? [run.provider, run.model].filter(Boolean).join(' / ') : '',
     workspaceBasename(run.workspace || ''),
     formatCronDateTime(run.started_at),
-    run.status === 'running' ? 'идёт…' : formatDurationMs(run.duration_ms),
-    `${run.input_tokens || 0} / ${run.output_tokens || 0} ток.`,
+    run.status === 'running' ? t('inProgress') : formatDurationMs(run.duration_ms),
+    `${run.input_tokens || 0} / ${run.output_tokens || 0} ${t('tokens')}`,
   ];
   return parts.filter(Boolean).join(' · ');
 }
@@ -276,12 +277,12 @@ function runMeta(run: NonNullable<typeof selectedRun.value>): string {
       <div v-if="editingCron" class="cron-toolbar">
         <CatBadge v-if="statusPill" :tone="statusPill.tone" dot>{{ statusPill.label }}</CatBadge>
         <span class="cron-toolbar__spacer" />
-        <span class="cron-enabled" :title="editingCron.enabled ? 'Крон включён' : 'Крон выключён'">
+        <span class="cron-enabled" :title="editingCron.enabled ? t('scheduleEnabled') : t('scheduleDisabled')">
           <CatSwitch
             :model-value="editingCron.enabled"
             @update:model-value="onHeaderEnabledToggle"
           />
-          <span class="cron-enabled__label">{{ editingCron.enabled ? 'Включён' : 'Выключен' }}</span>
+          <span class="cron-enabled__label">{{ editingCron.enabled ? t('enabled') : t('disabled') }}</span>
         </span>
         <CatButton
           v-if="editingCron.running_run_id"
@@ -289,20 +290,20 @@ function runMeta(run: NonNullable<typeof selectedRun.value>): string {
           size="sm"
           @click="onRunButton"
         >
-          ■ Остановить
+          {{ t('stopRun') }}
         </CatButton>
         <CatButton v-else variant="secondary" size="sm" @click="onRunButton">
-          ▶ Запустить сейчас
+          {{ t('runNow') }}
         </CatButton>
         <CatButton v-if="!deleteConfirm" variant="danger" size="sm" @click="deleteConfirm = true">
-          Удалить
+          {{ t('delete') }}
         </CatButton>
       </div>
 
       <div v-if="deleteConfirm" class="cron-delete-confirm" role="alert">
-        <span>Удалить крон «{{ editingCron?.name }}»? История прогонов будет удалена.</span>
-        <CatButton variant="danger" size="xs" @click="confirmDelete">Да, удалить</CatButton>
-        <CatButton variant="secondary" size="xs" @click="deleteConfirm = false">Отмена</CatButton>
+        <span>{{ t('deleteScheduledTask') }}{{ editingCron?.name }}{{ t('thisWillDeleteItsRunHistory') }}</span>
+        <CatButton variant="danger" size="xs" @click="confirmDelete">{{ t('yesDelete') }}</CatButton>
+        <CatButton variant="secondary" size="xs" @click="deleteConfirm = false">{{ t('cancel') }}</CatButton>
       </div>
 
       <CatTabs v-if="editingCron" v-model="cronModalTab" :items="tabItems" variant="underline" />
@@ -313,10 +314,10 @@ function runMeta(run: NonNullable<typeof selectedRun.value>): string {
           <CatEmptyState
             v-if="!runs.length"
             icon="clock"
-            title="Прогонов пока нет"
-            description="Запустите крон сейчас или дождитесь первого срабатывания по расписанию."
+            :title="t('noRunsYet')"
+            :description="t('runTheTaskNowOrWait')"
           >
-            <CatButton variant="primary" size="sm" @click="onRunButton">▶ Запустить сейчас</CatButton>
+            <CatButton variant="primary" size="sm" @click="onRunButton">{{ t('runNow') }}</CatButton>
           </CatEmptyState>
           <button
             v-for="run in runs"
@@ -352,8 +353,8 @@ function runMeta(run: NonNullable<typeof selectedRun.value>): string {
           <CatEmptyState
             v-if="!selectedRun"
             icon="info"
-            title="Прогон не выбран"
-            description="Выберите прогон слева, чтобы увидеть его детали."
+            :title="t('noRunSelected')"
+            :description="t('selectARunOnTheLeft')"
           />
           <template v-else>
             <div class="run-meta">
@@ -366,11 +367,11 @@ function runMeta(run: NonNullable<typeof selectedRun.value>): string {
                 size="xs"
                 @click="cancelCronRun(editingCron.id, selectedRun.id)"
               >
-                ■ Остановить
+                {{ t('stopRun') }}
               </CatButton>
             </div>
 
-            <CatCallout v-if="selectedRun.error_text" tone="err" title="Ошибка прогона">
+            <CatCallout v-if="selectedRun.error_text" tone="err" :title="t('runFailed')">
               {{ selectedRun.error_text }}
             </CatCallout>
 
@@ -382,7 +383,7 @@ function runMeta(run: NonNullable<typeof selectedRun.value>): string {
                 @click="runPromptOpen = !runPromptOpen"
               >
                 <CatIcon :name="runPromptOpen ? 'chevron-down' : 'chevron-right'" :size="12" />
-                Промпт
+                {{ t('prompt') }}
               </button>
               <pre v-if="runPromptOpen" class="run-prompt__text">{{ selectedRun.prompt }}</pre>
             </div>
@@ -393,7 +394,7 @@ function runMeta(run: NonNullable<typeof selectedRun.value>): string {
               :live="selectedRun.status === 'running'"
             />
             <p v-else class="run-empty">
-              {{ selectedRun.status === 'running' ? 'Прогон выполняется…' : 'Вывод пока пуст.' }}
+              {{ selectedRun.status === 'running' ? t('runInProgress') : t('noOutputYet') }}
             </p>
           </template>
         </div>
@@ -401,9 +402,9 @@ function runMeta(run: NonNullable<typeof selectedRun.value>): string {
 
       <!-- Settings -->
       <form v-else class="cron-form" @submit.prevent="submit">
-        <CatInput v-model="name" label="Название" placeholder="Название крона" />
+        <CatInput v-model="name" :label="t('name')" :placeholder="t('taskName')" />
         <div class="cron-field">
-          <CatInput v-model="schedule" label="Расписание (cron)" mono placeholder="0 9 * * 1-5" />
+          <CatInput v-model="schedule" :label="t('scheduleCron')" mono placeholder="0 9 * * 1-5" />
           <div class="cron-presets">
             <button
               v-for="preset in CRON_SCHEDULE_PRESETS"
@@ -417,20 +418,20 @@ function runMeta(run: NonNullable<typeof selectedRun.value>): string {
             </button>
           </div>
           <p v-if="editingCron?.enabled && editingCron.next_run_at" class="cron-hint">
-            Следующий запуск: {{ formatCronDateTime(editingCron.next_run_at) }}
+            {{ t('nextRun') }} {{ formatCronDateTime(editingCron.next_run_at) }}
           </p>
         </div>
 
         <CatSelect
           v-model="workspacePath"
-          label="Проект / workspace"
+          :label="t('projectWorkspace')"
           :options="workspaceOptions"
           searchable
         />
 
         <div class="cron-field">
-          <span class="cron-field__label">Исполнитель</span>
-          <div class="cron-segmented" role="group" aria-label="Исполнитель">
+          <span class="cron-field__label">{{ t('runAs') }}</span>
+          <div class="cron-segmented" role="group" :aria-label="t('runAs')">
             <button
               type="button"
               class="cron-segmented__btn"
@@ -438,7 +439,7 @@ function runMeta(run: NonNullable<typeof selectedRun.value>): string {
               :aria-pressed="executorKind === 'role'"
               @click="executorKind = 'role'"
             >
-              Роль
+              {{ t('role') }}
             </button>
             <button
               type="button"
@@ -447,21 +448,21 @@ function runMeta(run: NonNullable<typeof selectedRun.value>): string {
               :aria-pressed="executorKind === 'model'"
               @click="executorKind = 'model'"
             >
-              Модель
+              {{ t('model') }}
             </button>
           </div>
           <CatSelect
             v-if="executorKind === 'role'"
             v-model="roleId"
             :options="roleOptions"
-            placeholder="Выберите роль"
+            :placeholder="t('chooseRole')"
             searchable
           />
           <template v-else>
             <CatSelect
               v-model="selectedModelKey"
               :options="modelOptions"
-              placeholder="Выберите модель"
+              :placeholder="t('chooseModel')"
               searchable
             />
             <CatSelect
@@ -473,7 +474,7 @@ function runMeta(run: NonNullable<typeof selectedRun.value>): string {
         </div>
 
         <div class="cron-field">
-          <span class="cron-field__label">Режим доступа</span>
+          <span class="cron-field__label">{{ t('accessMode') }}</span>
           <div class="cron-permissions">
             <button
               type="button"
@@ -483,8 +484,8 @@ function runMeta(run: NonNullable<typeof selectedRun.value>): string {
               :aria-checked="permissionMode === 'read_only'"
               @click="permissionMode = 'read_only'"
             >
-              <span class="cron-permission__title">Только чтение</span>
-              <span class="cron-permission__desc">fs_read разрешён, запись и shell запрещены</span>
+              <span class="cron-permission__title">{{ t('readOnly') }}</span>
+              <span class="cron-permission__desc">{{ t('allowsFsReadBlocksWritesAnd') }}</span>
             </button>
             <button
               type="button"
@@ -494,15 +495,15 @@ function runMeta(run: NonNullable<typeof selectedRun.value>): string {
               :aria-checked="permissionMode === 'workspace_auto'"
               @click="permissionMode = 'workspace_auto'"
             >
-              <span class="cron-permission__title">Авто-аппрув в проекте</span>
-              <span class="cron-permission__desc">Инструменты в workspace без ручного подтверждения</span>
+              <span class="cron-permission__title">{{ t('autoApproveInProject') }}</span>
+              <span class="cron-permission__desc">{{ t('runWorkspaceToolsWithoutManualApproval') }}</span>
             </button>
           </div>
         </div>
 
-        <CatTextarea v-model="prompt" label="Промпт" placeholder="Промпт задачи…" :rows="7" />
+        <CatTextarea v-model="prompt" :label="t('prompt')" :placeholder="t('taskPrompt')" :rows="7" />
 
-        <CatCallout v-if="formError" tone="err" title="Не удалось сохранить">
+        <CatCallout v-if="formError" tone="err" :title="t('couldNotSave')">
           {{ formError }}
         </CatCallout>
 
@@ -510,15 +511,15 @@ function runMeta(run: NonNullable<typeof selectedRun.value>): string {
           <span
             v-if="!editingCron"
             class="cron-enabled cron-form__enabled"
-            :title="formEnabled ? 'Крон будет включён сразу после создания' : 'Крон будет выключен после создания'"
+            :title="formEnabled ? t('taskWillBeEnabledOnCreation') : t('taskWillBeDisabledOnCreation')"
           >
             <CatSwitch v-model="formEnabled" />
             <span class="cron-enabled__label">
-              {{ formEnabled ? 'Включён сразу после создания' : 'Выключен' }}
+              {{ formEnabled ? t('enableOnCreation') : t('disabled') }}
             </span>
           </span>
           <CatButton type="submit" variant="primary" size="md" :loading="saving" :disabled="!canSave">
-            {{ editingCron ? 'Сохранить' : 'Создать крон' }}
+            {{ editingCron ? t('save') : t('createScheduledTask') }}
           </CatButton>
         </div>
       </form>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { localizeSessionTitle, t } from '../i18n/index.ts';
 import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { useWorkspace } from '../context';
 import { loadWorkspaceFiles } from '../composerResources';
@@ -7,7 +8,7 @@ import { terminalPluginEnabled } from '../plugins/enabledFlags';
 
 interface PaletteItem {
   id: string;
-  group: 'Действия' | 'Чаты' | 'Файлы';
+  group: 'actions' | 'chats' | 'filesTab';
   label: string;
   hint?: string;
   icon: CatIconName;
@@ -59,8 +60,8 @@ onMounted(() => {
 const actions = computed<PaletteItem[]>(() => [
   {
     id: 'act:new-chat',
-    group: 'Действия',
-    label: 'Новый чат',
+    group: 'actions',
+    label: t('newChat'),
     icon: 'plus',
     run: () => createNewChat(),
   },
@@ -68,8 +69,8 @@ const actions = computed<PaletteItem[]>(() => [
     ? [
         {
           id: 'act:terminal',
-          group: 'Действия' as const,
-          label: 'Открыть терминал',
+          group: 'actions' as const,
+          label: t('openTerminal'),
           icon: 'terminal' as const,
           run: () => openTermTab(),
         },
@@ -77,37 +78,37 @@ const actions = computed<PaletteItem[]>(() => [
     : []),
   {
     id: 'act:full-diff',
-    group: 'Действия',
-    label: 'Полный diff проекта',
+    group: 'actions',
+    label: t('fullProjectDiff'),
     icon: 'git',
     run: () => openFullDiffTab(),
   },
   {
     id: 'act:branches',
-    group: 'Действия',
-    label: 'Ветки диалога',
+    group: 'actions',
+    label: t('conversationBranches'),
     hint: 'Alt+B',
     icon: 'branch',
     run: () => openBranchesModal(),
   },
   {
     id: 'act:project',
-    group: 'Действия',
-    label: 'Выбрать проект',
+    group: 'actions',
+    label: t('selectProject'),
     icon: 'folder',
     run: () => openProjectPicker(),
   },
   {
     id: 'act:theme',
-    group: 'Действия',
-    label: theme.value === 'blooming-dark' ? 'Включить светлую тему' : 'Включить тёмную тему',
+    group: 'actions',
+    label: theme.value === 'blooming-dark' ? t('useLightTheme') : t('useDarkTheme'),
     icon: theme.value === 'blooming-dark' ? 'sun' : 'moon',
     run: () => applyTheme(theme.value === 'blooming-dark' ? 'blooming-light' : 'blooming-dark'),
   },
   {
     id: 'act:sidebar',
-    group: 'Действия',
-    label: leftOpen.value ? 'Скрыть левую панель' : 'Показать левую панель',
+    group: 'actions',
+    label: leftOpen.value ? t('hideLeftSidebar') : t('showLeftSidebar'),
     icon: 'split',
     run: () => {
       leftOpen.value = !leftOpen.value;
@@ -115,8 +116,8 @@ const actions = computed<PaletteItem[]>(() => [
   },
   {
     id: 'act:tab-files',
-    group: 'Действия',
-    label: 'Боковая панель: Файлы',
+    group: 'actions',
+    label: t('sidebarFiles'),
     icon: 'files',
     run: () => {
       if (!leftOpen.value) leftOpen.value = true;
@@ -125,8 +126,8 @@ const actions = computed<PaletteItem[]>(() => [
   },
   {
     id: 'act:tab-git',
-    group: 'Действия',
-    label: 'Боковая панель: Git',
+    group: 'actions',
+    label: t('sidebarGit'),
     icon: 'git',
     run: () => {
       if (!leftOpen.value) leftOpen.value = true;
@@ -135,8 +136,8 @@ const actions = computed<PaletteItem[]>(() => [
   },
   {
     id: 'act:settings',
-    group: 'Действия',
-    label: 'Настройки',
+    group: 'actions',
+    label: t('settings'),
     icon: 'settings',
     run: () => openSettings(),
   },
@@ -153,11 +154,12 @@ const items = computed<PaletteItem[]>(() => {
   const chatLimit = q ? 12 : 5;
   let chatCount = 0;
   for (const session of sessions.value) {
-    if (q && !session.title.toLowerCase().includes(q)) continue;
+    const title = localizeSessionTitle(session.title);
+    if (q && !title.toLowerCase().includes(q)) continue;
     out.push({
       id: 'chat:' + session.id,
-      group: 'Чаты',
-      label: session.title,
+      group: 'chats',
+      label: title,
       hint: session.model || undefined,
       icon: 'chat',
       run: () => openChatTab(session),
@@ -171,7 +173,7 @@ const items = computed<PaletteItem[]>(() => {
       if (!file.toLowerCase().includes(q)) continue;
       out.push({
         id: 'file:' + file,
-        group: 'Файлы',
+        group: 'filesTab',
         label: file,
         icon: 'file-code',
         run: () => openCodeTab(file),
@@ -221,7 +223,7 @@ function onKeydown(e: KeyboardEvent) {
 
 <template>
   <div class="cp-backdrop" @mousedown.self="emit('close')">
-    <div class="cp-dialog ds-scope" role="dialog" aria-label="Быстрый запуск">
+    <div class="cp-dialog ds-scope" role="dialog" :aria-label="t('quickLaunch')">
       <div class="cp-head">
         <CatIcon name="search" :size="15" class="cp-search-icon" />
         <input
@@ -229,8 +231,8 @@ function onKeydown(e: KeyboardEvent) {
           v-model="query"
           type="text"
           class="cp-input"
-          placeholder="Действие, чат или путь к файлу…"
-          aria-label="Поиск команд, чатов и файлов"
+          :placeholder="t('actionChatOrFilePath')"
+          :aria-label="t('searchCommandsChatsAndFiles')"
           autocomplete="off"
           spellcheck="false"
           @keydown="onKeydown"
@@ -244,7 +246,7 @@ function onKeydown(e: KeyboardEvent) {
             v-if="idx === 0 || items[idx - 1].group !== item.group"
             class="cp-group"
           >
-            {{ item.group }}
+            {{ t(item.group) }}
           </div>
           <button
             type="button"
@@ -257,19 +259,19 @@ function onKeydown(e: KeyboardEvent) {
             @click="execute(item)"
           >
             <CatIcon :name="item.icon" :size="14" class="cp-item-icon" />
-            <span class="cp-item-label" :class="{ mono: item.group === 'Файлы' }">{{ item.label }}</span>
+            <span class="cp-item-label" :class="{ mono: item.group === 'filesTab' }">{{ item.label }}</span>
             <span v-if="item.hint" class="cp-item-hint mono">{{ item.hint }}</span>
           </button>
         </template>
         <div v-if="!items.length" class="cp-empty">
-          {{ loadingFiles ? 'Загрузка файлов проекта…' : 'Ничего не найдено' }}
+          {{ loadingFiles ? t('loadingProjectFiles') : t('noResults') }}
         </div>
       </div>
 
       <div class="cp-foot">
-        <span><CatKbd>↑</CatKbd> <CatKbd>↓</CatKbd> выбор</span>
-        <span><CatKbd>Enter</CatKbd> открыть</span>
-        <span v-if="!query" class="cp-foot-tip">Начните ввод, чтобы искать по файлам проекта</span>
+        <span><CatKbd>↑</CatKbd> <CatKbd>↓</CatKbd> {{ t('selectionHint') }}</span>
+        <span><CatKbd>Enter</CatKbd> {{ t('openHint') }}</span>
+        <span v-if="!query" class="cp-foot-tip">{{ t('startTypingToSearchProjectFiles') }}</span>
       </div>
     </div>
   </div>

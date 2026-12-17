@@ -1,3 +1,4 @@
+import { createPluginI18n } from '../i18n/index.ts';
 // Single UI extension registry. Built-in components are default registrations
 // (`priority = 0`); a plugin override wins by priority, then registration
 // order. Components are markRaw'ed so Vue never deep-proxies them.
@@ -398,6 +399,7 @@ export function createPluginHost(
   }
 
   const apiFor = (pluginId: string, projectId = ''): CathedralUiApi => ({
+    i18n: createPluginI18n(),
     pluginId,
     projectId,
     workspace,
@@ -552,7 +554,7 @@ export function createPluginHost(
     registerTopbarWidget: (widget) =>
       addSlot(topbarWidgets, pluginId, { ...widget, component: markRaw(widget.component) }, widget.order),
     registerSettingsSection: (section) =>
-      addSlot(settingsSections, pluginId, { ...section, component: markRaw(section.component) }, section.order),
+      addSlot(settingsSections, pluginId, { ...section, get title() { return section.title; }, component: markRaw(section.component) }, section.order),
     registerSlotItem: (slotId, item) => registerSlotItem(slotId, pluginId, item),
     registerKeybinding: (binding) => {
       const entry: KeybindingEntry = { ...binding, pluginId, seq: ++seq };

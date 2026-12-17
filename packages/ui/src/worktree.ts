@@ -1,3 +1,4 @@
+import { counted, t } from './i18n/index.ts';
 import type { Session, WorktreeActionResult, WorktreeStatus } from './types';
 
 /** True when the session runs in an isolated git worktree. */
@@ -23,30 +24,22 @@ export function canEnableWorktree(session: Session | null | undefined): boolean 
   return !session.active_head_id;
 }
 
-function pluralRu(n: number, forms: [string, string, string]): string {
-  const mod10 = n % 10;
-  const mod100 = n % 100;
-  if (mod10 === 1 && mod100 !== 11) return forms[0];
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return forms[1];
-  return forms[2];
-}
-
 /** Compact header label: dirty files and ahead commits against the base. */
 export function worktreeStatusLabel(status: WorktreeStatus | null | undefined): string {
   if (!status?.enabled) return '';
   const parts: string[] = [];
   if (status.dirty_files > 0) {
     parts.push(
-      `${status.dirty_files} ${pluralRu(status.dirty_files, ['файл', 'файла', 'файлов'])} измен.` ,
+      `${counted(status.dirty_files, 'file')} ${t('changedShort')}` ,
     );
   }
   if (status.ahead_commits > 0) {
     parts.push(
-      `${status.ahead_commits} ${pluralRu(status.ahead_commits, ['коммит', 'коммита', 'коммитов'])}`,
+      `${counted(status.ahead_commits, 'commit')}`,
     );
   }
   const base = status.base_branch ? ` → ${status.base_branch}` : '';
-  return (parts.length ? parts.join(' · ') : 'чисто') + base;
+  return (parts.length ? parts.join(' · ') : t('clean')) + base;
 }
 
 /** Discard without force would lose uncommitted or unmerged work. */

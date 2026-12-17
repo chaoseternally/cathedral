@@ -1,3 +1,4 @@
+import { t } from './i18n/index.ts';
 import type { ImageDraft } from './types';
 
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -23,9 +24,9 @@ export function isSupportedImageType(mime: string): boolean {
 
 /** Early usability check; the daemon re-validates real bytes and size. */
 export function validateImageFile(file: { type: string; size: number }): string {
-  if (!isSupportedImageType(file.type)) return 'Только GIF, JPEG, PNG и WebP.';
-  if (file.size > MAX_IMAGE_BYTES) return 'Изображение больше 10 MiB.';
-  if (file.size === 0) return 'Файл изображения пуст.';
+  if (!isSupportedImageType(file.type)) return t('onlyGIFJPEGPNGAndWebP');
+  if (file.size > MAX_IMAGE_BYTES) return t('imageExceeds10MiB');
+  if (file.size === 0) return t('imageFileIsEmpty');
   return '';
 }
 
@@ -58,8 +59,8 @@ export function draftLimitError(
   incomingCount: number,
   incomingBytes: number,
 ): string {
-  if (drafts.length + incomingCount > MAX_IMAGE_COUNT) return 'Не больше 100 изображений в сообщении.';
-  if (totalBytes(drafts) + incomingBytes > MAX_TOTAL_BYTES) return 'Суммарный размер изображений больше 80 MiB.';
+  if (drafts.length + incomingCount > MAX_IMAGE_COUNT) return t('upTo100ImagesPerMessage');
+  if (totalBytes(drafts) + incomingBytes > MAX_TOTAL_BYTES) return t('totalImageSizeExceeds80MiB');
   return '';
 }
 
@@ -77,7 +78,7 @@ function loadImage(file: File): Promise<LoadedImage> {
     image.onload = () => resolve({ image, url, width: image.naturalWidth, height: image.naturalHeight });
     image.onerror = () => {
       URL.revokeObjectURL(url);
-      reject(new Error('Не удалось прочитать изображение.'));
+      reject(new Error(t('couldNotReadImage')));
     };
     image.src = url;
   });
@@ -92,7 +93,7 @@ function fitted(width: number, height: number, maxSide: number): { width: number
 
 function canvasBlob(canvas: HTMLCanvasElement, mime: string, quality: number): Promise<Blob> {
   return new Promise((resolve, reject) => {
-    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('Не удалось подготовить изображение.'))), mime, quality);
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error(t('couldNotPrepareImage')))), mime, quality);
   });
 }
 

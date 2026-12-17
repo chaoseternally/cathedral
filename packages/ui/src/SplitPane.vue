@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { localizeSessionTitle, t } from './i18n/index.ts';
 import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef } from 'vue';
 import { useWorkspace } from './context';
 import { activeTabOf, type LayoutNode, type TabItem } from './layout';
@@ -58,11 +59,11 @@ const activeTabIndex = computed(() => {
 });
 
 const zoneLabel: Record<Zone, string> = {
-  left: 'Сплит слева',
-  right: 'Сплит справа',
-  top: 'Сплит сверху',
-  bottom: 'Сплит снизу',
-  center: 'Переместить сюда',
+  get left() { return t('splitLeft'); },
+  get right() { return t('splitRight'); },
+  get top() { return t('splitUp'); },
+  get bottom() { return t('splitDown'); },
+  get center() { return t('moveHere'); },
 };
 
 function calcZone(e: DragEvent): Zone {
@@ -192,7 +193,7 @@ onBeforeUnmount(() => {
     <div
       :class="node.dir === 'row' ? 'pane-divider-x' : 'pane-divider-y'"
       role="separator"
-      :aria-label="node.dir === 'row' ? 'Изменить ширину панелей' : 'Изменить высоту панелей'"
+      :aria-label="node.dir === 'row' ? t('resizePaneWidth') : t('resizePaneHeight')"
       :aria-orientation="node.dir === 'row' ? 'vertical' : 'horizontal'"
       :aria-valuemin="15"
       :aria-valuemax="85"
@@ -214,13 +215,13 @@ onBeforeUnmount(() => {
     @drop="(e) => onDrop(e, node.id)"
   >
     <div class="tab-strip">
-      <div ref="tabListEl" class="tab-strip-list" role="tablist" aria-label="Вкладки панели" @wheel.passive="onTabWheel">
+      <div ref="tabListEl" class="tab-strip-list" role="tablist" :aria-label="t('paneTabs')" @wheel.passive="onTabWheel">
         <div
           v-for="(tab, tabIndex) in node.tabs"
           :key="tab.id"
           class="ed-tab"
           :class="{ active: node.activeTabId === tab.id }"
-          :title="tab.title"
+          :title="tab.kind === 'chat' ? localizeSessionTitle(tab.title) : tab.title"
           draggable="true"
           @dragstart="(e) => onDragStart(e, node.id, tab.id)"
           @dragend="(dragTab = null)"
@@ -237,15 +238,15 @@ onBeforeUnmount(() => {
             @click="selectTab(node.id, tab.id)"
             @keydown="onTabKeydown($event, node.id, node.tabs, tabIndex)"
           >
-            <span v-if="isTabWaitingApproval(tab)" class="ed-tab-warn" title="Ожидает подтверждения" aria-hidden="true" />
+            <span v-if="isTabWaitingApproval(tab)" class="ed-tab-warn" :title="t('awaitingApproval')" aria-hidden="true" />
             <span v-else-if="isTabStreaming(tab)" class="ed-tab-live" aria-hidden="true" />
             <CatIcon v-else :name="tabIcon(tab.kind)" :size="12" class="ed-tab-ico" />
-            <span class="ed-tab-title">{{ tab.title }}</span>
+            <span class="ed-tab-title">{{ tab.kind === 'chat' ? localizeSessionTitle(tab.title) : tab.title }}</span>
           </button>
           <button
             type="button"
             class="tab-close"
-            :aria-label="`Закрыть вкладку ${tab.title}`"
+            :aria-label="`${t('closeTab')} ${tab.kind === 'chat' ? localizeSessionTitle(tab.title) : tab.title}`"
             @click.stop="closeTab(node.id, tab.id)"
           >
             <CatIcon name="close" :size="11" />
@@ -257,16 +258,16 @@ onBeforeUnmount(() => {
           v-if="node.tabs.length > 1 && node.activeTabId"
           type="button"
           class="tab-strip-btn"
-          title="Открыть текущую вкладку справа (Split)"
-          aria-label="Открыть текущую вкладку справа"
+          :title="t('openCurrentTabInARight')"
+          :aria-label="t('openCurrentTabOnTheRight')"
           @click="splitActiveRight(node.id, node.activeTabId)"
         >
           <CatIcon name="split" :size="13" />
         </button>
-        <button type="button" class="tab-strip-btn" title="Новый чат" aria-label="Новый чат" @click="createNewChat">
+        <button type="button" class="tab-strip-btn" :title="t('newChat')" :aria-label="t('newChat')" @click="createNewChat">
           <CatIcon name="plus" :size="13" />
         </button>
-        <button v-if="terminalPluginEnabled" type="button" class="tab-strip-btn" title="Новый терминал" aria-label="Новый терминал" @click="openTermTab">
+        <button v-if="terminalPluginEnabled" type="button" class="tab-strip-btn" :title="t('newTerminal')" :aria-label="t('newTerminal')" @click="openTermTab">
           <CatIcon name="terminal" :size="13" />
         </button>
       </div>
@@ -283,8 +284,8 @@ onBeforeUnmount(() => {
     </div>
     <div v-else class="pane-empty">
       <span class="pane-empty__icon"><CatIcon name="layers" :size="18" /></span>
-      <strong>Пустая панель</strong>
-      <span>Открой чат, файл или diff из левой панели — или перетащи сюда вкладку.</span>
+      <strong>{{ t('emptyPane') }}</strong>
+      <span>{{ t('openAChatFileOrDiff') }}</span>
     </div>
 
     <div class="drop-overlay" :class="{ show: Boolean(dropZone) }">

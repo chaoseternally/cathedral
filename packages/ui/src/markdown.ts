@@ -1,3 +1,4 @@
+import { t } from './i18n/index.ts';
 /**
  * Lightweight, dependency-free Markdown -> HTML renderer for chat replies.
  *
@@ -111,7 +112,7 @@ function renderInline(raw: string): string {
       const cite = parseFileCitation(inner);
       if (cite) {
         const lineAttr = cite.line ? ` data-file-line="${cite.line}"` : '';
-        return `<code class="md-file-ref" data-file-path="${escapeHtml(cite.path)}"${lineAttr} role="button" tabindex="0" title="Открыть ${escapeHtml(cite.path)}">${inner}</code>`;
+        return `<code class="md-file-ref" data-file-path="${escapeHtml(cite.path)}"${lineAttr} role="button" tabindex="0" title="${t('open')} ${escapeHtml(cite.path)}">${inner}</code>`;
       }
       return `<code>${inner}</code>`;
     }
@@ -160,7 +161,7 @@ function renderCodeBlock(lang: string, code: string): string {
   return (
     '<div class="md-code">' +
     `<div class="md-code-head"><span class="mono">${label}</span>` +
-    '<button type="button" class="md-copy" title="Копировать код">Копировать</button></div>' +
+    `<button type="button" class="md-copy" title="${t('copyCode')}">${t('copy')}</button></div>` +
     `<pre><code${langAttr}>${highlightCode(code, canonical)}</code></pre>` +
     '</div>'
   );

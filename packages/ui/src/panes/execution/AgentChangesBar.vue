@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { counted, t } from '../../i18n/index.ts';
 import { computed, ref } from 'vue';
 import { useWorkspace } from '../../context';
 import type { MessagePart, ToolCallLog } from '../../types';
@@ -26,11 +27,7 @@ const totalAdded = computed(() => changes.value.reduce((acc, item) => acc + item
 const totalRemoved = computed(() => changes.value.reduce((acc, item) => acc + item.removed, 0));
 
 function fileLabel(count: number): string {
-  const mod10 = count % 10;
-  const mod100 = count % 100;
-  if (mod10 === 1 && mod100 !== 11) return `${count} файл`;
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${count} файла`;
-  return `${count} файлов`;
+  return counted(count, 'file');
 }
 
 function openFile(path: string) {
@@ -47,7 +44,7 @@ function openFile(path: string) {
       @click="expanded = !expanded"
     >
       <CatIcon name="file-code" :size="13" />
-      <span class="turn-changes__title">Изменено {{ fileLabel(changes.length) }}</span>
+      <span class="turn-changes__title">{{ t('modified') }} {{ fileLabel(changes.length) }}</span>
       <span v-if="totalAdded > 0 || totalRemoved > 0" class="turn-changes__stats mono">
         <span v-if="totalAdded > 0" class="is-add">+{{ totalAdded }}</span>
         <span v-if="totalRemoved > 0" class="is-del">-{{ totalRemoved }}</span>

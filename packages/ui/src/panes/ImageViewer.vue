@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 
 const props = defineProps<{ src: string; alt: string; name: string }>();
@@ -30,7 +31,7 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <div class="image-viewer" role="dialog" aria-modal="true" :aria-label="props.name" @click.self="emit('close')">
-      <button ref="closeButton" type="button" class="image-viewer-close" aria-label="Закрыть изображение" @click="emit('close')">
+      <button ref="closeButton" type="button" class="image-viewer-close" :aria-label="t('closeImage')" @click="emit('close')">
         ×
       </button>
       <img class="image-viewer-img" :src="props.src" :alt="props.alt" @click.stop />
