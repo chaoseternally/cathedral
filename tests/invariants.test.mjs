@@ -19,7 +19,7 @@ function walk(dir, extFilter) {
   return out;
 }
 
-test('UI avoids backdrop-filter blur (ThinkPad T440 budget)', () => {
+test('UI avoids backdrop-filter blur', () => {
   const files = walk(path.join(root, 'packages/ui/src'), (f) => /\.(css|vue)$/.test(f));
   for (const file of files) {
     const text = fs.readFileSync(file, 'utf8');
@@ -35,14 +35,15 @@ test('UI package.json excludes heavy runtime dependencies (electron, monaco-edit
   }
 });
 
-test('tokens.css defines identical --ds-* token sets for blooming-dark and blooming-light', () => {
+test('tokens.css defines identical --ds-* token sets across all themes', () => {
   const css = fs.readFileSync(path.join(root, 'packages/ui/src/ui/tokens.css'), 'utf8');
-  const darkMatch = css.match(/\[data-theme="blooming-dark"\]\s*\{([\s\S]*?)\n\}/);
-  const lightMatch = css.match(/\[data-theme="blooming-light"\]\s*\{([\s\S]*?)\n\}/);
-  assert.ok(darkMatch, 'blooming-dark block missing in tokens.css');
-  assert.ok(lightMatch, 'blooming-light block missing in tokens.css');
+  const blocks = [...css.matchAll(/\[data-theme="([a-z0-9-]+)"\]\s*\{([\s\S]*?)\n\}/g)];
+  assert.ok(blocks.length >= 2, 'expected theme blocks in tokens.css');
   const extract = (block) => [...new Set([...block.matchAll(/(--ds-[a-z0-9-]+)\s*:/g)].map((m) => m[1]))].sort();
-  assert.deepEqual(extract(darkMatch[1]), extract(lightMatch[1]));
+  const baseline = extract(blocks[0][2]);
+  for (const [, id, body] of blocks) {
+    assert.deepEqual(extract(body), baseline, `token mismatch in theme ${id}`);
+  }
 });
 
 test('DesignSystemPage allIcons matches CatIconName union in CatIcon.vue', () => {

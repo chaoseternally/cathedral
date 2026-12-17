@@ -1,6 +1,6 @@
 /* ==========================================================================
    Cathedral — Refined 3-Pane ADE Prototype
-   Lightweight for ThinkPad T440: zero blur, crisp 1px borders, instant states.
+   Lightweight UI: zero blur, crisp 1px borders, instant states.
    ========================================================================== */
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -32,11 +32,11 @@ button { cursor: pointer; }
 
 /* ---------- Unified Cathedral Design System Token Bridge ----------
    All color, surface, border, and radius values come from ./ui/tokens.css
-   for the two signature themes: blooming-dark & blooming-light.
+   for every built-in theme.
    ------------------------------------------------------------------ */
 :root,
-[data-theme="blooming-dark"],
-[data-theme="blooming-light"] {
+[data-theme],
+[data-ds-theme] {
   --bg: var(--ds-bg);
   --bg-elev: var(--ds-bg-elev);
   --bg-panel: var(--ds-bg-panel);
@@ -1975,13 +1975,7 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 .branch-child { margin-left: 16px; width: calc(100% - 16px); }
 
 /* ---------- Site-Native Form Controls (zero raw browser chrome) ---------- */
-.app[data-theme="blooming-dark"] {
-  color-scheme: dark;
-}
-
-.app[data-theme="blooming-light"] {
-  color-scheme: light;
-}
+/* color-scheme is set per-theme in ./ui/tokens.css on [data-theme="..."]. */
 
 .cat-input {
   height: 32px;
@@ -2507,16 +2501,18 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 10px 12px;
   border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--bg-panel);
   color: var(--text);
+  text-align: left;
 }
 
 .theme-opt:hover { background: var(--bg-hover); }
 .theme-opt.active { border-color: var(--accent); background: var(--bg-active); }
-.sw-dots { display: inline-flex; gap: 4px; }
+.sw-dots { display: inline-flex; gap: 4px; flex: none; }
 .sw-dot { width: 12px; height: 12px; border-radius: 3px; border: 1px solid rgba(128,128,128,0.35); }
 
 /* ---------- Workspace File Tree (lazy) ---------- */

@@ -2,7 +2,7 @@
 //
 // This module is deliberately separate from the app bundle: CodeViewer and
 // DiffReview load it with a dynamic import only when a code or diff tab opens
-// (FILES-GIT-DIFF-SPEC), keeping the start page cheap for a ThinkPad T440.
+// (FILES-GIT-DIFF-SPEC), keeping the start page lightweight.
 
 export type TokenKind = 'plain' | 'kw' | 'type' | 'str' | 'num' | 'com' | 'punct';
 

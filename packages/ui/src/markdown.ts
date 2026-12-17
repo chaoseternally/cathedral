@@ -4,7 +4,7 @@ import { t } from './i18n/index.ts';
  *
  * Everything is escaped before any formatting is applied; raw HTML is never
  * passed through and links are restricted to http(s) URLs, so the resulting
- * string is safe for `v-html`. Kept tiny on purpose (T440-friendly).
+ * string is safe for `v-html`. Kept tiny on purpose.
  */
 
 import { highlightLine, normalizeHighlightLanguage } from './highlight';

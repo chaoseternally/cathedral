@@ -44,7 +44,7 @@ function updateDensity(value: string) {
     >
       <span>{{ option.name }}</span>
       <span class="sw-dots">
-        <span v-for="color in option.swatches" :key="color" class="sw-dot" :style="{ background: color }" />
+        <span v-for="(color, idx) in option.swatches" :key="`${idx}-${color}`" class="sw-dot" :style="{ background: color }" />
       </span>
     </button>
   </div>

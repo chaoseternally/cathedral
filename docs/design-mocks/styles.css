@@ -1,6 +1,6 @@
 /* ==========================================================================
    Cathedral — Refined 3-Pane ADE Prototype
-   Lightweight for ThinkPad T440: zero blur, crisp 1px borders, instant states.
+   Lightweight UI: zero blur, crisp 1px borders, instant states.
    ========================================================================== */
 
 *, *::before, *::after { box-sizing: border-box; }

@@ -16,8 +16,8 @@ const {
   activeProject,
   gitHead,
   isGitRepo,
-  theme,
-  applyTheme,
+  isDark,
+  toggleTheme,
   openProjectPicker,
   openBranchesModal,
   openTermTab,
@@ -27,10 +27,6 @@ const {
 const widgets = computed(() =>
   [...pluginHost.topbarWidgets.value].sort((a, b) => a.order - b.order || a.seq - b.seq),
 );
-
-function toggleTheme() {
-  applyTheme(theme.value === 'blooming-dark' ? 'blooming-light' : 'blooming-dark');
-}
 </script>
 
 <template>
@@ -96,11 +92,11 @@ function toggleTheme() {
         variant="ghost"
         size="xs"
         icon-only
-        :title="theme === 'blooming-dark' ? t('lightTheme') : t('darkTheme')"
-        :aria-label="theme === 'blooming-dark' ? t('useLightTheme') : t('useDarkTheme')"
+        :title="isDark ? t('lightTheme') : t('darkTheme')"
+        :aria-label="isDark ? t('useLightTheme') : t('useDarkTheme')"
         @click="toggleTheme"
       >
-        <CatIcon :name="theme === 'blooming-dark' ? 'sun' : 'moon'" :size="14" />
+        <CatIcon :name="isDark ? 'sun' : 'moon'" :size="14" />
       </CatButton>
       <component v-for="widget in widgets" :key="widget.seq" :is="widget.value.component" />
     </div>

@@ -20,9 +20,9 @@ const workspace = useWorkspace();
 const {
   activeProject,
   sessions,
-  theme,
+  isDark,
   leftOpen,
-  applyTheme,
+  toggleTheme,
   createNewChat,
   openChatTab,
   openCodeTab,
@@ -101,9 +101,9 @@ const actions = computed<PaletteItem[]>(() => [
   {
     id: 'act:theme',
     group: 'actions',
-    label: theme.value === 'blooming-dark' ? t('useLightTheme') : t('useDarkTheme'),
-    icon: theme.value === 'blooming-dark' ? 'sun' : 'moon',
-    run: () => applyTheme(theme.value === 'blooming-dark' ? 'blooming-light' : 'blooming-dark'),
+    label: isDark.value ? t('useLightTheme') : t('useDarkTheme'),
+    icon: isDark.value ? 'sun' : 'moon',
+    run: () => toggleTheme(),
   },
   {
     id: 'act:sidebar',
