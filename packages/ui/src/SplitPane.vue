@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { t } from './i18n/index.ts';
+import { localizeSessionTitle, t } from './i18n/index.ts';
 import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef } from 'vue';
 import { useWorkspace } from './context';
 import { activeTabOf, type LayoutNode, type TabItem } from './layout';
@@ -221,7 +221,7 @@ onBeforeUnmount(() => {
           :key="tab.id"
           class="ed-tab"
           :class="{ active: node.activeTabId === tab.id }"
-          :title="tab.title"
+          :title="tab.kind === 'chat' ? localizeSessionTitle(tab.title) : tab.title"
           draggable="true"
           @dragstart="(e) => onDragStart(e, node.id, tab.id)"
           @dragend="(dragTab = null)"
@@ -241,12 +241,12 @@ onBeforeUnmount(() => {
             <span v-if="isTabWaitingApproval(tab)" class="ed-tab-warn" :title="t('awaitingApproval')" aria-hidden="true" />
             <span v-else-if="isTabStreaming(tab)" class="ed-tab-live" aria-hidden="true" />
             <CatIcon v-else :name="tabIcon(tab.kind)" :size="12" class="ed-tab-ico" />
-            <span class="ed-tab-title">{{ tab.title }}</span>
+            <span class="ed-tab-title">{{ tab.kind === 'chat' ? localizeSessionTitle(tab.title) : tab.title }}</span>
           </button>
           <button
             type="button"
             class="tab-close"
-            :aria-label="`${t('closeTab')} ${tab.title}`"
+            :aria-label="`${t('closeTab')} ${tab.kind === 'chat' ? localizeSessionTitle(tab.title) : tab.title}`"
             @click.stop="closeTab(node.id, tab.id)"
           >
             <CatIcon name="close" :size="11" />

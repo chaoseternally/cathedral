@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { t } from '../i18n/index.ts';
+import { localizeServerMessage, t } from '../i18n/index.ts';
 import { computed } from 'vue';
 import {
   approvalPreviewLabel,
@@ -89,10 +89,10 @@ const hint = computed(() => {
 
     <div v-if="approval.detail" class="approval-preview-block">
       <span class="approval-label">{{ previewLabel }}</span>
-      <pre class="approval-preview"><code>{{ approval.detail }}</code></pre>
+      <pre class="approval-preview"><code>{{ localizeServerMessage(approval.detail) }}</code></pre>
     </div>
 
-    <p v-if="approval.error" class="approval-error" role="alert">{{ approval.error }}</p>
+    <p v-if="approval.error" class="approval-error" role="alert">{{ localizeServerMessage(approval.error) }}</p>
 
     <footer class="approval-foot">
       <div v-if="actionable || busy" class="approval-actions">

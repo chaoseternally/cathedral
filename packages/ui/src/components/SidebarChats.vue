@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { t } from '../i18n/index.ts';
+import { localizeSessionTitle, t } from '../i18n/index.ts';
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue';
 import { useWorkspace } from '../context';
 import type { Session } from '../types';
@@ -28,7 +28,7 @@ const visibleSessions = computed(() => {
   if (!q) return sessions.value;
   return sessions.value.filter(
     (session) =>
-      session.title.toLowerCase().includes(q) ||
+      localizeSessionTitle(session.title).toLowerCase().includes(q) ||
       (session.model || '').toLowerCase().includes(q),
   );
 });
@@ -129,13 +129,13 @@ watch(
           />
         </template>
         <template v-else>
-          <button type="button" class="item-left" :title="session.title" @click="openChatTab(session)">
+          <button type="button" class="item-left" :title="localizeSessionTitle(session.title)" @click="openChatTab(session)">
             <span
               class="dot"
               :class="isStreaming(session.id) ? 'run chat-dot-live' : session.id === activeBranchSessionId ? 'accent' : 'idle'"
             />
             <span class="item-main">
-              <span class="item-title">{{ session.title }}</span>
+              <span class="item-title">{{ localizeSessionTitle(session.title) }}</span>
               <span class="item-sub mono">
                 {{ session.model || session.provider || t('noModelSelected') }}
                 <template v-if="session.created_at"> · {{ session.created_at.slice(11, 16) }}</template>
@@ -153,8 +153,8 @@ watch(
             <button
               type="button"
               class="item-action"
-              :aria-label="`${t('renameChat')} ${session.title}`"
-              :title="`${t('renameChat')} ${session.title}`"
+              :aria-label="`${t('renameChat')} ${localizeSessionTitle(session.title)}`"
+              :title="`${t('renameChat')} ${localizeSessionTitle(session.title)}`"
               @click.stop="startRename(session)"
             >
               <CatIcon name="pencil" :size="12" />
@@ -162,8 +162,8 @@ watch(
             <button
               type="button"
               class="item-action danger"
-              :aria-label="`${t('deleteSession')} ${session.title}`"
-              :title="`${t('deleteSession')} ${session.title}`"
+              :aria-label="`${t('deleteSession')} ${localizeSessionTitle(session.title)}`"
+              :title="`${t('deleteSession')} ${localizeSessionTitle(session.title)}`"
               @click.stop="removeSession(session)"
             >
               <CatIcon name="trash" :size="12" />

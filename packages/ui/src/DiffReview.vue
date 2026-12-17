@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { t } from './i18n/index.ts';
+import { localizeSessionTitle, t } from './i18n/index.ts';
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import { api } from './api';
 import PluginSlot from './plugins/PluginSlot.vue';
@@ -53,7 +53,7 @@ const highlighter = shallowRef<{ languageForPath(path: string): string; highligh
 const compose = ref<{ file: DiffFile; hunk: DiffHunk; text: string } | null>(null);
 const targetSessionId = ref(props.defaultSessionId || props.sessions[0]?.id || '');
 const sessionOptions = computed<CatSelectOption[]>(() =>
-  props.sessions.map((session) => ({ value: session.id, label: session.title || session.id })),
+  props.sessions.map((session) => ({ value: session.id, label: localizeSessionTitle(session.title) || session.id })),
 );
 const sending = ref(false);
 const sendError = ref('');

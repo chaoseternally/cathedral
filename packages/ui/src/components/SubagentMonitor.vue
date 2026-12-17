@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { locale, t } from '../i18n/index.ts';
+import { locale, localizeSessionTitle, t } from '../i18n/index.ts';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { useWorkspace } from '../context';
 import { CatIcon } from '../ui';
@@ -58,7 +58,7 @@ const visibleFinished = computed(() =>
   showAllFinished.value ? finished.value : finished.value.slice(0, FINISHED_PAGE),
 );
 const selected = computed(() => subagentTasks.value.find((task) => task.id === selectedId.value) || null);
-const sessionTitles = computed(() => new Map(sessions.value.map((session) => [session.id, session.title])));
+const sessionTitles = computed(() => new Map(sessions.value.map((session) => [session.id, localizeSessionTitle(session.title)])));
 
 const stateLabel = computed(() => {
   if (counts.value.active === 0) return counts.value.finished ? t('idle') : '';

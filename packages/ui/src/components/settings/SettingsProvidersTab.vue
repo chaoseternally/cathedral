@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { t } from '../../i18n/index.ts';
+import { localizeServerMessage, localizeUsageWindowLabel, t } from '../../i18n/index.ts';
 import { computed, reactive, watch } from 'vue';
 import { useWorkspace } from '../../context';
 import { formatResetCountdown, usagePaceTone, useProviderUsage } from '../../composables/useProviderUsage';
@@ -74,7 +74,7 @@ function acpAuthText(provider: ProviderStatus): string {
     case 'ok':
       return t('signedIn');
     case 'auth_required':
-      return provider.auth_hint ? t('signInRequiredPrefix') + ' ' + provider.auth_hint : t('signInRequired');
+      return provider.auth_hint ? t('signInRequiredPrefix') + ' ' + localizeServerMessage(provider.auth_hint) : t('signInRequired');
     case 'unavailable':
       return t('binaryUnavailable');
     default:
@@ -123,7 +123,7 @@ function usageFor(providerId: string) {
       :key="provider"
       class="mono provider-err-line"
     >
-      {{ provider }}: {{ error }}
+      {{ provider }}: {{ localizeServerMessage(error) }}
     </div>
   </div>
 
@@ -131,7 +131,7 @@ function usageFor(providerId: string) {
     <div class="provider-card-head">
       <div>
         <div class="provider-title">{{ provider.name }}</div>
-        <div class="provider-sub">{{ provider.subtitle }}</div>
+        <div class="provider-sub">{{ localizeServerMessage(provider.subtitle) }}</div>
       </div>
       <CatBadge :tone="provider.configured ? 'ok' : 'neutral'" mono :dot="provider.configured">
         {{
@@ -246,7 +246,7 @@ function usageFor(providerId: string) {
           :key="win.id"
           class="provider-usage-row"
         >
-          <span class="provider-sub">{{ win.label }}</span>
+          <span class="provider-sub">{{ localizeUsageWindowLabel(win.label) }}</span>
           <UsageMeter
             :remaining="win.remaining_percent"
             :countdown="formatResetCountdown(win.resets_at, nowSec)"
@@ -255,7 +255,7 @@ function usageFor(providerId: string) {
         </div>
       </template>
       <div v-else-if="usageFor(provider.id)?.message" class="provider-sub mono">
-        {{ t('limits') }} {{ usageFor(provider.id)?.message }}
+        {{ t('limits') }} {{ localizeServerMessage(usageFor(provider.id)?.message) }}
       </div>
     </div>
   </div>

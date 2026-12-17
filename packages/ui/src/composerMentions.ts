@@ -1,4 +1,4 @@
-import { t } from './i18n/index.ts';
+import { localizeSessionTitle, t } from './i18n/index.ts';
 /**
  * Pure helpers behind the composer's @ mentions and attachments. They only
  * describe text edits and resource lookup; the daemon's workspace listing is
@@ -283,7 +283,7 @@ export function sessionResources(
   return sessions
     .filter((session) => session.id && session.id !== excludeId)
     .map((session) => {
-      const title = (session.title || '').trim() || session.id;
+      const title = localizeSessionTitle((session.title || '').trim()) || session.id;
       return {
         path: SESSION_TOKEN_PREFIX + session.id,
         name: title,

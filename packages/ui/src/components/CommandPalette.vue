@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { t } from '../i18n/index.ts';
+import { localizeSessionTitle, t } from '../i18n/index.ts';
 import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { useWorkspace } from '../context';
 import { loadWorkspaceFiles } from '../composerResources';
@@ -154,11 +154,12 @@ const items = computed<PaletteItem[]>(() => {
   const chatLimit = q ? 12 : 5;
   let chatCount = 0;
   for (const session of sessions.value) {
-    if (q && !session.title.toLowerCase().includes(q)) continue;
+    const title = localizeSessionTitle(session.title);
+    if (q && !title.toLowerCase().includes(q)) continue;
     out.push({
       id: 'chat:' + session.id,
       group: 'chats',
-      label: session.title,
+      label: title,
       hint: session.model || undefined,
       icon: 'chat',
       run: () => openChatTab(session),

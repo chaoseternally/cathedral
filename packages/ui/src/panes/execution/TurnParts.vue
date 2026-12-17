@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { t } from '../../i18n/index.ts';
+import { localizeAssistantMarkers, t } from '../../i18n/index.ts';
 import { computed, ref } from 'vue';
 import { groupToolCalls } from '../../turnParts';
 import type { AcpChildSnapshot, MessageNode, MessagePart, ToolCallLog } from '../../types';
@@ -143,7 +143,7 @@ function childSnapshots(calls: readonly { child?: AcpChildSnapshot | null }[]): 
           </template>
           <MarkdownStream
             v-else-if="entry.part.part_type === 'text' && entry.part.text.trim()"
-            :text="entry.part.text"
+            :text="localizeAssistantMarkers(entry.part.text)"
             :live="false"
             :session-id="resolvedSessionId || undefined"
             :message-id="resolvedMessageId || undefined"
@@ -157,7 +157,7 @@ function childSnapshots(calls: readonly { child?: AcpChildSnapshot | null }[]): 
     <template v-for="entry in splitWork.tail" :key="entry.index">
       <MarkdownStream
         v-if="entry.part.part_type === 'text' && entry.part.text.trim()"
-        :text="entry.part.text"
+        :text="localizeAssistantMarkers(entry.part.text)"
         :live="false"
         :session-id="resolvedSessionId || undefined"
         :message-id="resolvedMessageId || undefined"
@@ -190,7 +190,7 @@ function childSnapshots(calls: readonly { child?: AcpChildSnapshot | null }[]): 
       </template>
       <MarkdownStream
         v-else-if="entry.part.part_type === 'text' && entry.part.text.trim()"
-        :text="entry.part.text"
+        :text="localizeAssistantMarkers(entry.part.text)"
         :live="live && entry.index === lastIndex"
         :session-id="resolvedSessionId || undefined"
         :message-id="resolvedMessageId || undefined"

@@ -4,8 +4,21 @@ import test from 'node:test';
 import { computed, createSSRApp } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 import { loadSfc } from './sfc.ts';
-import { counted, detectLocale, locale, setLocale, t } from '../src/i18n/index.ts';
+import {
+  counted,
+  detectLocale,
+  locale,
+  localizeAssistantMarkers,
+  localizeServerMessage,
+  localizeSessionTitle,
+  localizeUsageShortLabel,
+  localizeUsageWindowLabel,
+  setLocale,
+  t,
+} from '../src/i18n/index.ts';
 import { messages } from '../src/i18n/messages.ts';
+import { designSystemMessages, ds } from '../src/design-system/messages.ts';
+import { errorMessage } from '../src/lib/errors.ts';
 import { createPluginHost } from '../src/plugins/pluginHost.ts';
 import type { WorkspaceContext } from '../src/context.ts';
 import { approvalTitle } from '../src/approvals.ts';
@@ -91,4 +104,88 @@ test('appearance settings render the active language and both language choices',
   assert.match(html, /data-selected="en"[^>]*>English \/ Русский/);
   assert.match(html, /Interface density/);
   assert.match(html, /Default \/ Compact/);
+});
+
+test('design system catalog is complete and reactive', (ctx) => {
+  ctx.after(() => setLocale('ru'));
+  for (const [key, pair] of Object.entries(designSystemMessages)) {
+    assert.ok(pair.en.trim() && pair.ru.trim(), key);
+    assert.doesNotMatch(pair.en, /[А-Яа-яЁё]/, key);
+  }
+  const heading = computed(() => ds('overviewAndThemes'));
+  assert.equal(heading.value, 'Обзор и темы');
+  setLocale('en');
+  assert.equal(heading.value, 'Overview and themes');
+});
+
+test('server messages, usage labels, session defaults and assistant markers localize reactively', (ctx) => {
+  ctx.after(() => setLocale('ru'));
+  setLocale('en');
+
+  assert.equal(
+    localizeServerMessage('Gemini / Claude через локальный agy acp'),
+    'Gemini / Claude via local agy acp',
+  );
+  assert.equal(
+    localizeServerMessage('Окна лимитов Antigravity не найдены'),
+    'No Antigravity usage limit windows found',
+  );
+  assert.equal(
+    localizeServerMessage('Сначала выберите модель для этого чата.'),
+    'Select a model for this chat first.',
+  );
+  assert.equal(
+    localizeServerMessage(
+      'Ошибка провайдера (agy-acp): auth failed. Подсказка: Войдите в Antigravity/agy в терминале (браузерный логин: agy acp) — через ACP вход не пройти',
+    ),
+    'Provider error (agy-acp): auth failed. Hint: Sign in to Antigravity/agy in the terminal (browser login: agy acp) — sign-in is not supported over ACP',
+  );
+  assert.equal(
+    localizeServerMessage(
+      'Нативная модель для /btw недоступна: no key. Для /btw нужна доступная нативная модель: настройте btw_provider/btw_model или выберите нативную модель чата по умолчанию в Settings.',
+    ),
+    'Native model for /btw is unavailable: no key. A native model is required for /btw: configure btw_provider/btw_model or choose a default native chat model in Settings.',
+  );
+  assert.equal(
+    localizeServerMessage('Провайдер opencode-go не поддерживает изображения: уберите вложения или выберите другую модель'),
+    'Provider opencode-go does not support images: remove attachments or choose another model',
+  );
+  assert.equal(
+    localizeServerMessage('Агент завершился с ошибкой (timeout)'),
+    'Agent exited with an error (timeout)',
+  );
+  assert.equal(
+    localizeServerMessage('Запрос от агента'),
+    'Agent request',
+  );
+  assert.equal(
+    errorMessage(new Error('400 {"error":"Модель не поддерживает изображения."}')),
+    'Model does not support images.',
+  );
+
+  assert.equal(localizeUsageWindowLabel('5 часов'), '5 hours');
+  assert.equal(localizeUsageWindowLabel('Gemini · Неделя'), 'Gemini · Week');
+  assert.equal(localizeUsageShortLabel('5ч'), '5h');
+  assert.equal(localizeUsageShortLabel('Gemini нед'), 'Gemini wk');
+
+  assert.equal(localizeSessionTitle('Новая сессия'), 'New session');
+  assert.equal(localizeSessionTitle('Custom chat'), 'Custom chat');
+
+  assert.equal(localizeAssistantMarkers('[остановлено пользователем]'), '[stopped by user]');
+  assert.equal(localizeAssistantMarkers('Partial reply\n\n[остановлено]'), 'Partial reply\n\n[stopped]');
+  assert.equal(localizeAssistantMarkers('Ошибка инструмента: bad arg'), 'Tool error: bad arg');
+  assert.equal(localizeAssistantMarkers('Обычный ответ модели'), 'Обычный ответ модели');
+
+  setLocale('ru');
+  assert.equal(localizeServerMessage('plugin not found'), 'Плагин не найден');
+  assert.equal(
+    localizeServerMessage('missing/disabled dependencies: core, git'),
+    'Отсутствуют или отключены зависимости: core, git',
+  );
+  assert.equal(
+    localizeServerMessage('role "scout" has an invalid model: unknown provider'),
+    'У роли «scout» указана недоступная модель: Неизвестный провайдер',
+  );
+  assert.equal(localizeSessionTitle('Новая сессия'), 'Новая сессия');
+  assert.equal(localizeUsageWindowLabel('Gemini · Неделя'), 'Gemini · Неделя');
 });

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { locale, setLocale, t } from '../i18n/index.ts';
+import { ds } from './messages.ts';
 import { computed, ref } from 'vue';
 import '../ui/tokens.css';
 import {
@@ -32,17 +34,17 @@ const copiedToken = ref('');
 let copyTimer: number | undefined;
 
 const sections = [
-  { id: 'overview', label: 'Обзор и темы', icon: 'layers' as CatIconName },
-  { id: 'colors', label: 'Цвета и поверхности', icon: 'sparkles' as CatIconName },
-  { id: 'typography', label: 'Типографика', icon: 'file-code' as CatIconName },
-  { id: 'layout', label: 'Отступы и радиусы', icon: 'split' as CatIconName },
-  { id: 'icons', label: 'Иконки', icon: 'sliders' as CatIconName },
-  { id: 'buttons', label: 'Кнопки', icon: 'play' as CatIconName },
-  { id: 'badges', label: 'Бейджи и хоткеи', icon: 'branch' as CatIconName },
-  { id: 'forms', label: 'Формы и селекты', icon: 'settings' as CatIconName },
-  { id: 'tabs', label: 'Табы и навигация', icon: 'folder' as CatIconName },
-  { id: 'feedback', label: 'Уведомления и модалки', icon: 'shield' as CatIconName },
-  { id: 'patterns', label: 'Паттерны Cathedral', icon: 'terminal' as CatIconName },
+  { id: 'overview', get label() { return ds('overviewAndThemes'); }, icon: 'layers' as CatIconName },
+  { id: 'colors', get label() { return ds('colorsAndSurfaces'); }, icon: 'sparkles' as CatIconName },
+  { id: 'typography', get label() { return ds('typography'); }, icon: 'file-code' as CatIconName },
+  { id: 'layout', get label() { return ds('spacingAndRadii'); }, icon: 'split' as CatIconName },
+  { id: 'icons', get label() { return ds('icons'); }, icon: 'sliders' as CatIconName },
+  { id: 'buttons', get label() { return ds('buttons'); }, icon: 'play' as CatIconName },
+  { id: 'badges', get label() { return ds('badgesAndShortcuts'); }, icon: 'branch' as CatIconName },
+  { id: 'forms', get label() { return ds('formsAndSelects'); }, icon: 'settings' as CatIconName },
+  { id: 'tabs', get label() { return ds('tabsAndNavigation'); }, icon: 'folder' as CatIconName },
+  { id: 'feedback', get label() { return ds('notificationsAndDialogs'); }, icon: 'shield' as CatIconName },
+  { id: 'patterns', get label() { return ds('cathedralPatterns'); }, icon: 'terminal' as CatIconName },
 ];
 
 const visibleSections = computed(() => {
@@ -52,34 +54,34 @@ const visibleSections = computed(() => {
 });
 
 const surfaceTokens = [
-  { name: '--ds-bg', role: 'Холст рабочей области', dark: '#0a0b0b', light: '#f6f5f1' },
-  { name: '--ds-bg-panel', role: 'Сайдбар, таб-бар, хром', dark: '#111315', light: '#eeece6' },
-  { name: '--ds-bg-elev', role: 'Карточки, инпуты, поповеры', dark: '#181b1e', light: '#ffffff' },
-  { name: '--ds-bg-hover', role: 'Состояние наведения', dark: '#202429', light: '#e6e3db' },
-  { name: '--ds-bg-active', role: 'Выбранный / нажатый элемент', dark: '#272c32', light: '#dcd8ce' },
-  { name: '--ds-bg-inset', role: 'Блоки кода и терминальные вставки', dark: '#070809', light: '#e9e7e0' },
+  { name: '--ds-bg', get role() { return ds('workspaceCanvas'); }, dark: '#0a0b0b', light: '#f6f5f1' },
+  { name: '--ds-bg-panel', get role() { return ds('sidebarTabBarAndWindow'); }, dark: '#111315', light: '#eeece6' },
+  { name: '--ds-bg-elev', get role() { return ds('cardsInputsAndPopovers'); }, dark: '#181b1e', light: '#ffffff' },
+  { name: '--ds-bg-hover', get role() { return ds('hoverState'); }, dark: '#202429', light: '#e6e3db' },
+  { name: '--ds-bg-active', get role() { return ds('selectedOrPressedItem'); }, dark: '#272c32', light: '#dcd8ce' },
+  { name: '--ds-bg-inset', get role() { return ds('codeBlocksAndTerminalSnippets'); }, dark: '#070809', light: '#e9e7e0' },
 ];
 
 const borderTokens = [
-  { name: '--ds-border-subtle', role: 'Внутренние разделители и строки таблиц', dark: '#1a1e22', light: '#e5e2d9' },
-  { name: '--ds-border', role: 'Структурная 1px-граница панелей', dark: '#252a30', light: '#d5d1c7' },
-  { name: '--ds-border-strong', role: 'Контур интерактивных контролов', dark: '#3c434c', light: '#b2ada1' },
-  { name: '--ds-border-focus', role: 'Кольцо клавиатурного фокуса', dark: '#95bcb6', light: '#2d6a63' },
+  { name: '--ds-border-subtle', get role() { return ds('innerDividersAndTableRows'); }, dark: '#1a1e22', light: '#e5e2d9' },
+  { name: '--ds-border', get role() { return ds('count1pxPanelBorder'); }, dark: '#252a30', light: '#d5d1c7' },
+  { name: '--ds-border-strong', get role() { return ds('interactiveControlOutline'); }, dark: '#3c434c', light: '#b2ada1' },
+  { name: '--ds-border-focus', get role() { return ds('keyboardFocusRing'); }, dark: '#95bcb6', light: '#2d6a63' },
 ];
 
 const semanticTokens = [
-  { name: '--ds-accent', role: 'Главное действие и активный выбор', dark: '#95bcb6', light: '#2d6a63' },
-  { name: '--ds-ok', role: 'Успех, добавленные строки, allow', dark: '#8fc185', light: '#2c6b46' },
-  { name: '--ds-warn', role: 'Запрос подтверждения (ask), изменено', dark: '#d4b475', light: '#8f5f16' },
-  { name: '--ds-err', role: 'Ошибка, удаление, deny', dark: '#e08686', light: '#b33b42' },
-  { name: '--ds-info', role: 'Справка и фоновые процессы', dark: '#89aac4', light: '#2d5d85' },
-  { name: '--ds-branch', role: 'Ветки диалога и git-ветки', dark: '#b597b3', light: '#734b71' },
+  { name: '--ds-accent', get role() { return ds('primaryActionAndActiveSelection'); }, dark: '#95bcb6', light: '#2d6a63' },
+  { name: '--ds-ok', get role() { return ds('successAddedLinesAllow'); }, dark: '#8fc185', light: '#2c6b46' },
+  { name: '--ds-warn', get role() { return ds('approvalRequestAskModified'); }, dark: '#d4b475', light: '#8f5f16' },
+  { name: '--ds-err', get role() { return ds('errorDeletionDeny'); }, dark: '#e08686', light: '#b33b42' },
+  { name: '--ds-info', get role() { return ds('helpAndBackgroundProcesses'); }, dark: '#89aac4', light: '#2d5d85' },
+  { name: '--ds-branch', get role() { return ds('conversationAndGitBranches'); }, dark: '#b597b3', light: '#734b71' },
 ];
 
 const inkTokens = [
-  { name: '--ds-text', role: 'Основной текст и заголовки', dark: '#ebeae6', light: '#16191b', ratio: '15.8:1' },
-  { name: '--ds-text-muted', role: 'Вторичные подписи и метаданные', dark: '#a4abb3', light: '#495158', ratio: '7.4:1' },
-  { name: '--ds-text-dim', role: 'Плейсхолдеры и счётчики (AA)', dark: '#79828c', light: '#616971', ratio: '4.9:1' },
+  { name: '--ds-text', get role() { return ds('bodyTextAndHeadings'); }, dark: '#ebeae6', light: '#16191b', ratio: '15.8:1' },
+  { name: '--ds-text-muted', get role() { return ds('secondaryLabelsAndMetadata'); }, dark: '#a4abb3', light: '#495158', ratio: '7.4:1' },
+  { name: '--ds-text-dim', get role() { return ds('placeholdersAndCountersAA'); }, dark: '#79828c', light: '#616971', ratio: '4.9:1' },
 ];
 
 const spacingScale = [
@@ -93,12 +95,12 @@ const spacingScale = [
 ];
 
 const radiusScale = [
-  { token: '--ds-radius-xs', val: '3px', use: 'Инлайн-код' },
-  { token: '--ds-radius-sm', val: '4px', use: 'Мелкие кнопки, kbd' },
-  { token: '--ds-radius-md', val: '6px', use: 'Контролы, инпуты, табы' },
-  { token: '--ds-radius-lg', val: '8px', use: 'Карточки, поповеры' },
-  { token: '--ds-radius-xl', val: '12px', use: 'Модальные окна' },
-  { token: '--ds-radius-pill', val: '999px', use: 'Бейджи, свитч' },
+  { token: '--ds-radius-xs', val: '3px', get use() { return ds('inlineCode'); } },
+  { token: '--ds-radius-sm', val: '4px', get use() { return ds('smallButtonsKeyboardShortcuts'); } },
+  { token: '--ds-radius-md', val: '6px', get use() { return ds('controlsInputsAndTabs'); } },
+  { token: '--ds-radius-lg', val: '8px', get use() { return ds('cardsAndPopovers'); } },
+  { token: '--ds-radius-xl', val: '12px', get use() { return ds('modalDialogs'); } },
+  { token: '--ds-radius-pill', val: '999px', get use() { return ds('badgesAndSwitches'); } },
 ];
 
 const allIcons: CatIconName[] = [
@@ -116,7 +118,7 @@ const demoSearch = ref('');
 const demoName = ref('plan-architect');
 const demoSecret = ref('sk-cathedral-demo-9f3a2c');
 const demoInvalid = ref('http://');
-const demoPrompt = ref('Ты локальный архитектор Cathedral. Перед изменением кода сверься с packages/contract и проверь PolicyLayer.');
+const demoPrompt = ref(ds('youAreTheLocalCathedral'));
 const demoSwitchBwrap = ref(true);
 const demoSwitchCompact = ref(false);
 const demoModel = ref('agy::gemini-2.5-pro');
@@ -138,9 +140,9 @@ const modelOptions: CatSelectOption[] = [
 ];
 
 const underlineTabs: CatTabItem[] = [
-  { id: 'general', label: 'Общие' },
-  { id: 'providers', label: 'Провайдеры', badge: 3 },
-  { id: 'roles', label: 'Роли', badge: 2 },
+  { id: 'general', get label() { return t('general'); } },
+  { id: 'providers', get label() { return t('providers'); }, badge: 3 },
+  { id: 'roles', get label() { return ds('roles'); }, badge: 2 },
   { id: 'export', label: 'Export / Import' },
 ];
 
@@ -151,7 +153,7 @@ const segmentedTabs: CatTabItem[] = [
 ];
 
 const paneTabs: CatTabItem[] = [
-  { id: 'chat', label: 'Чат · core/policy', icon: 'chat' },
+  { id: 'chat', get label() { return ds('chatCorePolicy'); }, icon: 'chat' },
   { id: 'diff', label: 'Diff · PolicyLayer.fl', icon: 'git', badge: '+24' },
   { id: 'term', label: 'Terminal', icon: 'terminal' },
 ];
@@ -206,10 +208,10 @@ function backToApp() {
       <div class="ds-topbar__right">
         <span v-if="copiedToken" class="ds-copied ds-mono">
           <CatIcon name="check" :size="12" />
-          Скопировано: {{ copiedToken }}
+          {{ t('copied') }} {{ copiedToken }}
         </span>
 
-        <div class="ds-control-group" role="group" aria-label="Плотность интерфейса">
+        <div class="ds-control-group" role="group" :aria-label="t('interfaceDensity')">
           <CatButton
             variant="ghost"
             size="xs"
@@ -228,7 +230,7 @@ function backToApp() {
           </CatButton>
         </div>
 
-        <div class="ds-control-group" role="group" aria-label="Выбор темы">
+        <div class="ds-control-group" role="group" :aria-label="ds('chooseTheme')">
           <CatButton
             variant="ghost"
             size="xs"
@@ -253,13 +255,13 @@ function backToApp() {
 
     <div class="ds-shell">
       <!-- Left Rail Navigation -->
-      <aside class="ds-nav" aria-label="Разделы дизайн-системы">
+      <aside class="ds-nav" :aria-label="ds('designSystemSections')">
         <div class="ds-nav__search">
           <CatInput
             v-model="navFilter"
             type="search"
             size="sm"
-            placeholder="Поиск раздела…"
+            :placeholder="ds('searchSections')"
             clearable
           />
         </div>
@@ -290,7 +292,7 @@ function backToApp() {
             <div class="ds-hero">
               <h1 class="ds-h1">Cathedral UI</h1>
               <p class="ds-lead">
-                Единая система токенов и Vue-примитивов для локального ADE. Спроектирована для плотной ежедневной работы с кодом, diff и агентными сессиями: две контрастные темы без визуального шума, чёткие 1px-границы и ноль тяжёлых GPU-эффектов под ThinkPad T440.
+                {{ ds('designTokensAndVueComponents') }}
               </p>
             </div>
 
@@ -306,7 +308,7 @@ function backToApp() {
                     :variant="theme === 'blooming-dark' ? 'primary' : 'secondary'"
                     @click="theme = 'blooming-dark'"
                   >
-                    {{ theme === 'blooming-dark' ? 'Активна' : 'Включить' }}
+                    {{ theme === 'blooming-dark' ? ds('active') : t('enable') }}
                   </CatButton>
                 </div>
                 <div class="ds-theme-card__body">
@@ -317,9 +319,9 @@ function backToApp() {
                     <CatBadge tone="branch" mono>main</CatBadge>
                   </div>
                   <div class="ds-mini-actions">
-                    <CatButton variant="primary" size="xs">Отправить</CatButton>
-                    <CatButton variant="secondary" size="xs">Ветвить</CatButton>
-                    <CatButton variant="ghost" size="xs">Контекст</CatButton>
+                    <CatButton variant="primary" size="xs">{{ t('send') }}</CatButton>
+                    <CatButton variant="secondary" size="xs">{{ ds('branch') }}</CatButton>
+                    <CatButton variant="ghost" size="xs">{{ t('context') }}</CatButton>
                   </div>
                 </div>
               </div>
@@ -335,7 +337,7 @@ function backToApp() {
                     :variant="theme === 'blooming-light' ? 'primary' : 'secondary'"
                     @click="theme = 'blooming-light'"
                   >
-                    {{ theme === 'blooming-light' ? 'Активна' : 'Включить' }}
+                    {{ theme === 'blooming-light' ? ds('active') : t('enable') }}
                   </CatButton>
                 </div>
                 <div class="ds-theme-card__body">
@@ -346,9 +348,9 @@ function backToApp() {
                     <CatBadge tone="branch" mono>main</CatBadge>
                   </div>
                   <div class="ds-mini-actions">
-                    <CatButton variant="primary" size="xs">Отправить</CatButton>
-                    <CatButton variant="secondary" size="xs">Ветвить</CatButton>
-                    <CatButton variant="ghost" size="xs">Контекст</CatButton>
+                    <CatButton variant="primary" size="xs">{{ t('send') }}</CatButton>
+                    <CatButton variant="secondary" size="xs">{{ ds('branch') }}</CatButton>
+                    <CatButton variant="ghost" size="xs">{{ t('context') }}</CatButton>
                   </div>
                 </div>
               </div>
@@ -357,12 +359,12 @@ function backToApp() {
 
           <!-- Colors & Surfaces -->
           <section id="ds-sec-colors" class="ds-section">
-            <h2 class="ds-h2">Цвета и поверхности</h2>
+            <h2 class="ds-h2">{{ ds('colorsAndSurfaces') }}</h2>
             <p class="ds-desc">
-              Четырёхступенчатая лестница нейтралей разделяет холст, сайдбар, карточки и интерактивные состояния без теней. Клик по любой ячейке копирует CSS-переменную.
+              {{ ds('fourNeutralShadesDistinguishThe') }}
             </p>
 
-            <h3 class="ds-h3">Поверхности</h3>
+            <h3 class="ds-h3">{{ ds('surfaces') }}</h3>
             <div class="ds-swatch-grid">
               <button
                 v-for="t in surfaceTokens"
@@ -380,7 +382,7 @@ function backToApp() {
               </button>
             </div>
 
-            <h3 class="ds-h3">Границы</h3>
+            <h3 class="ds-h3">{{ ds('borders') }}</h3>
             <div class="ds-swatch-grid">
               <button
                 v-for="t in borderTokens"
@@ -401,7 +403,7 @@ function backToApp() {
               </button>
             </div>
 
-            <h3 class="ds-h3">Акцент и семантика</h3>
+            <h3 class="ds-h3">{{ ds('accentAndSemanticColors') }}</h3>
             <div class="ds-swatch-grid">
               <button
                 v-for="t in semanticTokens"
@@ -419,7 +421,7 @@ function backToApp() {
               </button>
             </div>
 
-            <h3 class="ds-h3">Типографическая шкала контраста</h3>
+            <h3 class="ds-h3">{{ ds('textContrastScale') }}</h3>
             <div class="ds-ink-table">
               <button
                 v-for="t in inkTokens"
@@ -438,33 +440,33 @@ function backToApp() {
 
           <!-- Typography -->
           <section id="ds-sec-typography" class="ds-section">
-            <h2 class="ds-h2">Типографика</h2>
+            <h2 class="ds-h2">{{ ds('typography') }}</h2>
             <p class="ds-desc">
-              Одна рабочая гарнитура Geist Variable для всего интерфейса и Geist Mono Variable исключительно для кода, путей, diff и табличных счётчиков токенов.
+              {{ ds('geistVariableIsThePrimary') }}
             </p>
 
             <div class="ds-type-list">
               <div class="ds-type-row">
                 <div class="ds-type-meta ds-mono">26px / 600 · -0.025em</div>
-                <div class="ds-type-2xl">Заголовок рабочей поверхности</div>
+                <div class="ds-type-2xl">{{ ds('workspaceHeading') }}</div>
               </div>
               <div class="ds-type-row">
                 <div class="ds-type-meta ds-mono">20px / 600 · -0.02em</div>
-                <div class="ds-type-xl">Секция настроек и документации</div>
+                <div class="ds-type-xl">{{ ds('settingsAndDocumentationSection') }}</div>
               </div>
               <div class="ds-type-row">
                 <div class="ds-type-meta ds-mono">16px / 600 · -0.01em</div>
-                <div class="ds-type-lg">Заголовок панели или карточки</div>
+                <div class="ds-type-lg">{{ ds('panelOrCardHeading') }}</div>
               </div>
               <div class="ds-type-row">
                 <div class="ds-type-meta ds-mono">13px / 400 · 1.45</div>
                 <div class="ds-type-base">
-                  Базовый текст сообщений и форм. Оптимальная длина строки для чтения ответов агента — 65–72 символа, чтобы взгляд не терял строчку на широком мониторе.
+                  {{ ds('bodyTextForMessagesAnd') }}
                 </div>
               </div>
               <div class="ds-type-row">
                 <div class="ds-type-meta ds-mono">12px / 500 · UI</div>
-                <div class="ds-type-sm">Подписи табов, списков файлов, кнопок и компактных контролов</div>
+                <div class="ds-type-sm">{{ ds('tabsFileListsButtonsAnd') }}</div>
               </div>
               <div class="ds-type-row">
                 <div class="ds-type-meta ds-mono">12px · Geist Mono · tnum</div>
@@ -477,15 +479,15 @@ function backToApp() {
 
           <!-- Spacing & Radii -->
           <section id="ds-sec-layout" class="ds-section">
-            <h2 class="ds-h2">Отступы и радиусы</h2>
+            <h2 class="ds-h2">{{ ds('spacingAndRadii') }}</h2>
             <p class="ds-desc">
-              Базовый шаг сетки — 4px. Скругления сдержанные (4–8px для рабочих элементов, 12px для модалок), без мягких «мыльных» карточек.
+              {{ ds('theGridUses4pxIncrements') }}
             </p>
 
             <div class="ds-two-col">
               <CatCard surface="panel" padding="md">
                 <template #header>
-                  <span class="ds-card-title">Шкала отступов</span>
+                  <span class="ds-card-title">{{ ds('spacingScale') }}</span>
                   <span class="ds-card-meta ds-mono">base 4px</span>
                 </template>
                 <div class="ds-space-list">
@@ -501,8 +503,8 @@ function backToApp() {
 
               <CatCard surface="panel" padding="md">
                 <template #header>
-                  <span class="ds-card-title">Радиусы</span>
-                  <span class="ds-card-meta ds-mono">6 токенов</span>
+                  <span class="ds-card-title">{{ ds('cornerRadii') }}</span>
+                  <span class="ds-card-meta ds-mono">{{ ds('count6Tokens') }}</span>
                 </template>
                 <div class="ds-radius-grid">
                   <div v-for="r in radiusScale" :key="r.token" class="ds-radius-item">
@@ -517,9 +519,9 @@ function backToApp() {
 
           <!-- Icons -->
           <section id="ds-sec-icons" class="ds-section">
-            <h2 class="ds-h2">Иконки</h2>
+            <h2 class="ds-h2">{{ ds('icons') }}</h2>
             <p class="ds-desc">
-              Единый векторный набор `CatIcon` с обводкой 1.45px на сетке 16×16 без эмодзи и системных глифов. Клик копирует имя иконки.
+              {{ ds('caticonUsesA145px') }}
             </p>
             <div class="ds-icon-grid">
               <button
@@ -537,43 +539,43 @@ function backToApp() {
 
           <!-- Buttons -->
           <section id="ds-sec-buttons" class="ds-section">
-            <h2 class="ds-h2">Кнопки</h2>
+            <h2 class="ds-h2">{{ ds('buttons') }}</h2>
             <p class="ds-desc">
-              Пять вариантов (`primary`, `secondary`, `ghost`, `ok`, `danger`), три размера (`xs`, `sm`, `md`) и полный набор состояний: активное, загрузка, отключено, только иконка.
+              {{ ds('fiveVariantsPrimarySecondaryGhost') }}
             </p>
 
             <div class="ds-demo-block">
-              <div class="ds-demo-label">Варианты</div>
+              <div class="ds-demo-label">{{ ds('variants') }}</div>
               <div class="ds-row">
-                <CatButton variant="primary">Отправить</CatButton>
-                <CatButton variant="secondary">Открыть оригинал</CatButton>
-                <CatButton variant="ghost">Отмена</CatButton>
+                <CatButton variant="primary">{{ t('send') }}</CatButton>
+                <CatButton variant="secondary">{{ ds('openOriginal') }}</CatButton>
+                <CatButton variant="ghost">{{ t('cancel') }}</CatButton>
                 <CatButton variant="ok">
                   <CatIcon name="check" :size="13" />
-                  <span>Разрешить</span>
+                  <span>{{ t('allow') }}</span>
                 </CatButton>
                 <CatButton variant="danger">
                   <CatIcon name="stop" :size="13" />
-                  <span>Отклонить</span>
+                  <span>{{ t('deny') }}</span>
                 </CatButton>
               </div>
             </div>
 
             <div class="ds-demo-block">
-              <div class="ds-demo-label">Размеры и состояния</div>
+              <div class="ds-demo-label">{{ ds('sizesAndStates') }}</div>
               <div class="ds-row">
                 <CatButton variant="primary" size="xs">XS · 24px</CatButton>
                 <CatButton variant="primary" size="sm">SM · 28px</CatButton>
                 <CatButton variant="primary" size="md">MD · 34px</CatButton>
                 <CatButton variant="secondary" :loading="demoLoadingBtn" @click="triggerDemoLoading">
-                  {{ demoLoadingBtn ? 'Сборка…' : 'Проверить loading' }}
+                  {{ demoLoadingBtn ? ds('building') : ds('testLoading') }}
                 </CatButton>
                 <CatButton variant="secondary" active>Active</CatButton>
                 <CatButton variant="secondary" disabled>Disabled</CatButton>
-                <CatButton variant="ghost" size="sm" icon-only aria-label="Новая сессия">
+                <CatButton variant="ghost" size="sm" icon-only :aria-label="t('newSession')">
                   <CatIcon name="plus" :size="14" />
                 </CatButton>
-                <CatButton variant="secondary" size="sm" icon-only aria-label="Настройки">
+                <CatButton variant="secondary" size="sm" icon-only :aria-label="t('settings')">
                   <CatIcon name="settings" :size="14" />
                 </CatButton>
               </div>
@@ -582,19 +584,19 @@ function backToApp() {
 
           <!-- Badges & Shortcuts -->
           <section id="ds-sec-badges" class="ds-section">
-            <h2 class="ds-h2">Бейджи и хоткеи</h2>
+            <h2 class="ds-h2">{{ ds('badgesAndShortcuts') }}</h2>
             <p class="ds-desc">
-              Статусы провайдеров, git-счётчики, ветки диалога и клавиатурные сокращения.
+              {{ ds('providerStatusGitCountersConversation') }}
             </p>
 
             <div class="ds-demo-block">
               <div class="ds-demo-label">CatBadge</div>
               <div class="ds-row">
-                <CatBadge tone="neutral">По умолчанию</CatBadge>
-                <CatBadge tone="accent" dot>Активная роль</CatBadge>
-                <CatBadge tone="ok" dot>Подключён</CatBadge>
-                <CatBadge tone="warn" dot>Ожидает ask</CatBadge>
-                <CatBadge tone="err" dot>Ошибка OAuth</CatBadge>
+                <CatBadge tone="neutral">{{ t('default') }}</CatBadge>
+                <CatBadge tone="accent" dot>{{ ds('activeRole') }}</CatBadge>
+                <CatBadge tone="ok" dot>{{ ds('connected') }}</CatBadge>
+                <CatBadge tone="warn" dot>{{ ds('awaitingApproval') }}</CatBadge>
+                <CatBadge tone="err" dot>{{ ds('oauthError') }}</CatBadge>
                 <CatBadge tone="info" mono>bwrap</CatBadge>
                 <CatBadge tone="branch" mono>feat/ui-system</CatBadge>
               </div>
@@ -604,15 +606,15 @@ function backToApp() {
               <div class="ds-demo-label">CatKbd</div>
               <div class="ds-row ds-row--wide">
                 <span class="ds-shortcut-pair">
-                  <span>Дерево веток</span>
+                  <span>{{ ds('branchTree') }}</span>
                   <CatKbd :keys="['Alt', 'B']" />
                 </span>
                 <span class="ds-shortcut-pair">
-                  <span>Палитра проектов</span>
+                  <span>{{ ds('projectPalette') }}</span>
                   <CatKbd :keys="['Ctrl', 'K']" />
                 </span>
                 <span class="ds-shortcut-pair">
-                  <span>Новый терминал</span>
+                  <span>{{ t('newTerminal') }}</span>
                   <CatKbd :keys="['Ctrl', 'Shift', '`']" />
                 </span>
               </div>
@@ -621,48 +623,48 @@ function backToApp() {
 
           <!-- Forms & Selects -->
           <section id="ds-sec-forms" class="ds-section">
-            <h2 class="ds-h2">Формы и селекты</h2>
+            <h2 class="ds-h2">{{ ds('formsAndSelects') }}</h2>
             <p class="ds-desc">
-              Контролы без системного хрома браузера. Выпадающий список `CatSelect` телепортируется в `body`, поэтому не обрезается внутри `overflow: hidden` панелей сплит-дерева.
+              {{ ds('customControlsCatSelectRendersIts') }}
             </p>
 
             <div class="ds-form-grid">
               <CatInput
                 v-model="demoName"
-                label="Имя роли"
-                placeholder="например, plan или review"
-                hint="Роль сохраняется снимком при старте сессии."
+                :label="t('roleName')"
+                :placeholder="ds('eGPlanOrReview')"
+                :hint="ds('aSnapshotOfTheRole')"
               />
               <CatInput
                 v-model="demoSecret"
                 type="password"
-                label="API-ключ провайдера"
+                :label="ds('providerAPIKey')"
                 mono
-                hint="Скрыт по умолчанию; не попадает в экспорт без флага includeSecrets."
+                :hint="ds('hiddenByDefaultExportRequires')"
               />
               <CatInput
                 v-model="demoSearch"
                 type="search"
-                label="Поиск по сессиям"
-                placeholder="FTS5-поиск по истории…"
+                :label="ds('searchSessions')"
+                :placeholder="ds('searchHistoryWithFTS5')"
                 clearable
               />
               <CatInput
                 v-model="demoInvalid"
-                label="Base URL (ошибка валидации)"
+                :label="ds('baseURLValidationError')"
                 mono
-                error="Укажите корректный хост, например https://api.opencode.ai/v1"
+                :error="ds('enterAValidHostSuch')"
               />
               <CatSelect
                 v-model="demoModel"
-                label="Модель по умолчанию"
+                :label="ds('defaultModel')"
                 :options="modelOptions"
                 searchable
-                hint="Поддерживает фильтрацию и навигацию стрелками."
+                :hint="ds('supportsFilteringAndArrowKey')"
               />
               <CatInput
                 model-value="read-only-workspace"
-                label="Отключённое поле"
+                :label="ds('disabledField')"
                 disabled
               />
             </div>
@@ -670,20 +672,20 @@ function backToApp() {
             <div class="ds-form-stack">
               <CatTextarea
                 v-model="demoPrompt"
-                label="Системный промпт роли"
+                :label="ds('roleSystemPrompt')"
                 :rows="3"
-                hint="Передаётся в начале контекста сессии."
+                :hint="ds('includedAtTheStartOf')"
               />
               <div class="ds-two-col">
                 <CatSwitch
                   v-model="demoSwitchBwrap"
-                  label="Изоляция shell через bubblewrap"
-                  description="Запускает команды агента в read-only rootfs с доступом только к воркспейсу."
+                  :label="ds('shellIsolationWithBubblewrap')"
+                  :description="ds('runsAgentCommandsInA')"
                 />
                 <CatSwitch
                   v-model="demoSwitchCompact"
-                  label="Авто-компактинг контекста"
-                  description="Сжимает старые ходы при заполнении окна модели выше 80%."
+                  :label="ds('automaticContextCompaction')"
+                  :description="ds('compactsOlderTurnsWhenUsage')"
                 />
               </div>
             </div>
@@ -691,9 +693,9 @@ function backToApp() {
 
           <!-- Tabs -->
           <section id="ds-sec-tabs" class="ds-section">
-            <h2 class="ds-h2">Табы и навигация</h2>
+            <h2 class="ds-h2">{{ ds('tabsAndNavigation') }}</h2>
             <p class="ds-desc">
-              Три режима `CatTabs`: линейный для секций настроек, сегментированный для политик (`Allow / Ask / Deny`) и полоса вкладок рабочей панели.
+              {{ ds('cattabsOffersThreeLayoutsUse') }}
             </p>
 
             <div class="ds-tabs-stack">
@@ -714,25 +716,25 @@ function backToApp() {
 
           <!-- Feedback & Overlays -->
           <section id="ds-sec-feedback" class="ds-section">
-            <h2 class="ds-h2">Уведомления, скелетоны и модалки</h2>
+            <h2 class="ds-h2">{{ ds('notificationsSkeletonsAndDialogs') }}</h2>
             <p class="ds-desc">
-              Семантические баннеры без толстых цветных полос слева, лёгкие скелетоны без GPU-шиммера, обучающее пустое состояние и нативный `&lt;dialog&gt;`.
+              {{ ds('statusBannersLightweightLoadingPlaceholders') }}
             </p>
 
             <div class="ds-callout-stack">
-              <CatCallout tone="info" title="Контекст обновлён">
-                После смены модели пересчитан бюджет токенов и лимит окна.
+              <CatCallout tone="info" :title="ds('contextUpdated')">
+                {{ ds('theTokenBudgetAndContext') }}
               </CatCallout>
-              <CatCallout tone="ok" title="Снимок конфигурации экспортирован">
-                Строка Base64URL готова к переносу на ThinkPad T440 (секреты исключены).
+              <CatCallout tone="ok" :title="ds('configurationExported')">
+                {{ ds('theBase64URLStringIsReady') }}
               </CatCallout>
-              <CatCallout tone="warn" title="Политика PolicyLayer требует подтверждения">
-                Эффект Shell переведён в режим ask для текущей сессии.
+              <CatCallout tone="warn" :title="ds('policylayerRequiresApproval')">
+                {{ ds('shellIsSetToAsk') }}
               </CatCallout>
-              <CatCallout tone="err" title="Antigravity ACP не отвечает">
-                Проверьте, что бинарник `agy` доступен в PATH и авторизован.
+              <CatCallout tone="err" :title="ds('antigravityACPIsUnresponsive')">
+                {{ ds('checkThatAgyIsOn') }}
                 <template #actions>
-                  <CatButton variant="secondary" size="xs">Повторить</CatButton>
+                  <CatButton variant="secondary" size="xs">{{ t('retry') }}</CatButton>
                 </template>
               </CatCallout>
             </div>
@@ -740,7 +742,7 @@ function backToApp() {
             <div class="ds-two-col">
               <CatCard surface="panel" padding="md">
                 <template #header>
-                  <span class="ds-card-title">Состояние загрузки (CatSkeleton)</span>
+                  <span class="ds-card-title">{{ ds('loadingStateCatSkeleton') }}</span>
                   <CatBadge tone="neutral" mono>zero-gpu</CatBadge>
                 </template>
                 <div class="ds-skel-demo">
@@ -754,13 +756,13 @@ function backToApp() {
 
               <CatEmptyState
                 icon="sparkles"
-                title="Ролей пока нет"
-                description="Cathedral не навязывает захардкоженные роли. Создайте первую роль, привяжите провайдера и профиль прав."
+                :title="t('noRolesYet')"
+                :description="ds('createARoleAndAssign')"
               >
                 <template #actions>
                   <CatButton variant="primary" size="sm" @click="demoModalOpen = true">
                     <CatIcon name="plus" :size="13" />
-                    <span>Открыть пример модалки</span>
+                    <span>{{ ds('openSampleDialog') }}</span>
                   </CatButton>
                 </template>
               </CatEmptyState>
@@ -769,9 +771,9 @@ function backToApp() {
 
           <!-- Composed Cathedral ADE Patterns -->
           <section id="ds-sec-patterns" class="ds-section">
-            <h2 class="ds-h2">Паттерны Cathedral</h2>
+            <h2 class="ds-h2">{{ ds('cathedralPatterns') }}</h2>
             <p class="ds-desc">
-              Реальные составные блоки ADE, собранные исключительно из примитивов дизайн-системы. Попробуй понажимать кнопки и переключить тему сверху.
+              {{ ds('examplesBuiltFromDesignSystem') }}
             </p>
 
             <div class="ds-patterns-grid">
@@ -780,7 +782,7 @@ function backToApp() {
                 <template #header>
                   <div class="ds-pat-head">
                     <CatIcon name="shield" :size="14" />
-                    <span class="ds-card-title">Запрос PolicyLayer · Shell</span>
+                    <span class="ds-card-title">{{ ds('policylayerRequestShell') }}</span>
                   </div>
                   <CatBadge
                     :tone="approvalDecision === 'allowed' ? 'ok' : approvalDecision === 'denied' ? 'err' : 'warn'"
@@ -788,17 +790,17 @@ function backToApp() {
                   >
                     {{
                       approvalDecision === 'allowed'
-                        ? 'Разрешено'
+                        ? t('allowed')
                         : approvalDecision === 'denied'
-                          ? 'Отклонено'
-                          : 'Ожидает решения'
+                          ? t('denied')
+                          : t('awaitingDecision')
                     }}
                   </CatBadge>
                 </template>
 
                 <div class="ds-pat-body">
                   <p class="ds-pat-copy">
-                    Агент запрашивает запуск проверки Flick в изолированном окружении `bwrap`:
+                    {{ ds('theAgentWantsToRun') }}
                   </p>
                   <pre class="ds-code-box ds-mono">flick check --warnings-as-errors --diagnostics json</pre>
                 </div>
@@ -810,7 +812,7 @@ function backToApp() {
                     size="xs"
                     @click="approvalDecision = 'pending'"
                   >
-                    Сбросить
+                    {{ t('reset') }}
                   </CatButton>
                   <CatButton
                     variant="danger"
@@ -818,7 +820,7 @@ function backToApp() {
                     :disabled="approvalDecision !== 'pending'"
                     @click="approvalDecision = 'denied'"
                   >
-                    Отклонить
+                    {{ t('deny') }}
                   </CatButton>
                   <CatButton
                     variant="ok"
@@ -827,7 +829,7 @@ function backToApp() {
                     @click="approvalDecision = 'allowed'"
                   >
                     <CatIcon name="check" :size="13" />
-                    <span>Разрешить один раз</span>
+                    <span>{{ t('allowOnce') }}</span>
                   </CatButton>
                 </template>
               </CatCard>
@@ -837,7 +839,7 @@ function backToApp() {
                 <template #header>
                   <div class="ds-pat-head">
                     <CatIcon name="chat" :size="14" />
-                    <span class="ds-card-title">Композер чата</span>
+                    <span class="ds-card-title">{{ ds('chatComposer') }}</span>
                   </div>
                   <span class="ds-ctx-meter ds-mono">18.4k / 128k tok</span>
                 </template>
@@ -847,7 +849,7 @@ function backToApp() {
                     v-model="composerText"
                     class="ds-composer-input"
                     rows="3"
-                    placeholder="Напишите задачу для агента… (Ctrl+Enter для отправки)"
+                    :placeholder="ds('describeATaskForThe')"
                   />
                   <div class="ds-composer-bar">
                     <div class="ds-composer-bar__left">
@@ -857,7 +859,7 @@ function backToApp() {
                       <CatBadge tone="branch" mono>main</CatBadge>
                     </div>
                     <CatButton variant="primary" size="sm" :disabled="!composerText.trim()">
-                      <span>Отправить</span>
+                      <span>{{ t('send') }}</span>
                       <CatIcon name="arrow-right" :size="13" />
                     </CatButton>
                   </div>
@@ -872,22 +874,22 @@ function backToApp() {
     <!-- Interactive Modal Example -->
     <CatModal
       :open="demoModalOpen"
-      title="Новая роль агента"
-      subtitle="Роль хранит модель, системный промпт и профиль прав Flick Effects."
+      :title="ds('newAgentRole')"
+      :subtitle="ds('aRoleStoresTheModel')"
       size="sm"
       :theme="theme"
       @close="demoModalOpen = false"
     >
-      <CatInput v-model="demoName" label="Название роли" placeholder="review" />
-      <CatSelect v-model="demoModel" label="Модель" :options="modelOptions" searchable />
+      <CatInput v-model="demoName" :label="ds('roleName')" placeholder="review" />
+      <CatSelect v-model="demoModel" :label="t('model')" :options="modelOptions" searchable />
       <CatSwitch
         v-model="demoSwitchBwrap"
-        label="Изолировать Shell в bwrap"
-        description="Рекомендуется для ролей с правом allow на Shell."
+        :label="ds('isolateShellInBwrap')"
+        :description="ds('recommendedForRolesThatAllow')"
       />
       <template #footer>
-        <CatButton variant="ghost" @click="demoModalOpen = false">Отмена</CatButton>
-        <CatButton variant="primary" @click="demoModalOpen = false">Создать роль</CatButton>
+        <CatButton variant="ghost" @click="demoModalOpen = false">{{ t('cancel') }}</CatButton>
+        <CatButton variant="primary" @click="demoModalOpen = false">{{ t('createRole') }}</CatButton>
       </template>
     </CatModal>
   </div>

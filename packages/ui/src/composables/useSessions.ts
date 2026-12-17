@@ -1,4 +1,4 @@
-import { t } from '../i18n/index.ts';
+import { localizeSessionTitle, t } from '../i18n/index.ts';
 import { computed, ref, shallowRef } from 'vue';
 import { emptyStream, hydratedStream } from '../activeTurn';
 import { prepareUpload } from '../attachments';
@@ -1434,7 +1434,7 @@ export function useSessions(deps: SessionsDeps) {
   }
 
   async function removeSession(session: Session) {
-    if (!window.confirm(`${t('deleteSession')} «${session.title}»? ${t('irreversible')}`)) return;
+    if (!window.confirm(`${t('deleteSession')} «${localizeSessionTitle(session.title)}»? ${t('irreversible')}`)) return;
     await api.deleteSession(session.id);
     sessions.value = sessions.value.filter((item) => item.id !== session.id);
     subagentTasks.value = subagentTasks.value.filter((task) => task.session_id !== session.id);

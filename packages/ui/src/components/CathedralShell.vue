@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { t } from '../i18n/index.ts';
+import { localizeServerMessage, t } from '../i18n/index.ts';
 import { computed } from 'vue';
 import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
@@ -66,7 +66,7 @@ const splitPaneComponent = computed(() => pluginHost.resolveComponent('builtin:s
 
     <div v-if="uiNotice" class="cat-toast" role="status" aria-live="polite" aria-atomic="true">
       <CatIcon name="info" :size="14" class="cat-toast__icon" />
-      <span class="cat-toast__text">{{ uiNotice }}</span>
+      <span class="cat-toast__text">{{ localizeServerMessage(uiNotice) }}</span>
       <button type="button" class="cat-toast__close" :aria-label="t('dismissNotification')" @click="dismissNotice">
         <CatIcon name="close" :size="12" />
       </button>

@@ -1,4 +1,4 @@
-import { t } from './i18n/index.ts';
+import { localizeSessionTitle, t } from './i18n/index.ts';
 import type { AcpChildSnapshot, PendingApproval, Session, SubagentTask } from './types';
 
 /**
@@ -285,7 +285,7 @@ export function approvalAgentFor(
   }
   const session = sessions.find((item) => item.id === entry.session_id);
   if (session) {
-    return { name: 'Cathedral', kind: 'main', sessionId: session.id, sessionTitle: session.title };
+    return { name: 'Cathedral', kind: 'main', sessionId: session.id, sessionTitle: localizeSessionTitle(session.title) };
   }
   return {
     name: 'Cathedral',

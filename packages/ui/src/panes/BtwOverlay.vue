@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { t } from '../i18n/index.ts';
+import { localizeServerMessage, t } from '../i18n/index.ts';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import type { BtwState } from '../btw';
 import { CatButton, CatIcon } from '../ui';
@@ -78,7 +78,7 @@ async function copyAnswer() {
         <MarkdownStream v-else-if="state.text" :text="state.text" :live="running" />
         <p v-else-if="state.status === 'cancelled'" class="btw-note">{{ t('sideQuestionStopped') }}</p>
         <p v-else-if="state.status === 'done'" class="btw-note">{{ t('emptyResponse') }}</p>
-        <p v-if="state.status === 'error'" class="btw-error">{{ state.error }}</p>
+        <p v-if="state.status === 'error'" class="btw-error">{{ localizeServerMessage(state.error) }}</p>
       </div>
 
       <footer class="btw-foot">

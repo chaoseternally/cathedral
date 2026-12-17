@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { t } from '../i18n/index.ts';
+import { localizeServerMessage, t } from '../i18n/index.ts';
 import { computed, inject, nextTick, onMounted, ref, useTemplateRef } from 'vue';
 import { attachmentTextUrl, attachmentUrl } from '../api';
 import { formatBytes } from '../attachments';
@@ -651,7 +651,7 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
       <div v-else class="msg-ui-reply-empty">{{ t('noValues') }}</div>
     </div>
     <div v-else-if="uiReply" class="msg-body" style="white-space: pre-wrap">{{ uiReplyFallbackText }}</div>
-    <div v-else-if="message.author !== 'assistant' && message.content" class="msg-body" style="white-space: pre-wrap">{{ message.content }}</div>
+    <div v-else-if="message.author !== 'assistant' && message.content" class="msg-body" style="white-space: pre-wrap">{{ message.author === 'error' ? localizeServerMessage(message.content) : message.content }}</div>
   </article>
   <ImageViewer v-if="viewer" :src="viewer.src" :alt="viewer.alt" :name="viewer.name" @close="viewer = null" />
   <SkillViewerModal
