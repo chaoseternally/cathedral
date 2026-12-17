@@ -194,6 +194,7 @@ export interface TabsActions {
 
 /** The object handed to `activate(api)` of every UI plugin. */
 export interface CathedralUiApi {
+  i18n: ReturnType<typeof import('../i18n').createPluginI18n>;
   pluginId: string;
   projectId: string;
   workspace: WorkspaceContext;

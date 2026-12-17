@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n/index.ts';
 import { computed, onMounted, ref } from 'vue';
 import { api } from '../../api';
 import { useWorkspace } from '../../context';
@@ -60,7 +61,7 @@ function askMessage(message: string, confirmLabel: string): Promise<boolean> {
   return new Promise((resolve) => {
     pendingConfirm.value = {
       kind: 'message',
-      title: confirmLabel === 'Выключить' ? 'Выключить плагин?' : 'Подтверждение',
+      title: confirmLabel === t('disable') ? t('disablePlugin') : t('confirmation'),
       message,
       confirmLabel,
       resolve,
@@ -81,11 +82,11 @@ const pendingMessage = computed(() =>
   pendingConfirm.value?.kind === 'message' ? pendingConfirm.value : null,
 );
 const confirmTitle = computed(() => {
-  if (consentRequest.value) return `Включить плагин «${consentRequest.value.info.name}»?`;
+  if (consentRequest.value) return `${t('enablePlugin')} «${consentRequest.value.info.name}»?`;
   return pendingMessage.value?.title ?? '';
 });
 const confirmLabel = computed(() =>
-  pendingMessage.value ? pendingMessage.value.confirmLabel : 'Включить',
+  pendingMessage.value ? pendingMessage.value.confirmLabel : t('enable'),
 );
 
 function riskTone(risk: string): 'ok' | 'warn' | 'err' | 'neutral' {
@@ -139,9 +140,9 @@ async function applyToggle(info: ExtendedPluginInfo, enabled: boolean, enableDep
     await loader.sync();
     const cascaded =
       !enabled && Array.isArray(result.cascaded_disabled) && result.cascaded_disabled.length
-        ? ` (также выключены: ${result.cascaded_disabled.join(', ')})`
+        ? ` (${t('alsoDisabled')}: ${result.cascaded_disabled.join(', ')})`
         : '';
-    status.value = `${info.name}: ${enabled ? 'включён' : 'выключен'}${cascaded}`;
+    status.value = `${info.name}: ${enabled ? t('enabledState') : t('disabledState')}${cascaded}`;
   } catch (error) {
     // A daemon that rejects a missing dependency (without
     // `enable_dependencies`) answers with the reason; show it verbatim.
@@ -267,7 +268,7 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
   try {
     const response = await api.savePluginSettings(info.id, values, projectId.value);
     applySettingsResponse(info, response.values ?? []);
-    status.value = `${info.name}: настройки сохранены`;
+    status.value = `${info.name}: ${t('savedSettings')}`;
   } catch (error) {
     status.value = error instanceof Error ? error.message : String(error);
   } finally {
@@ -279,35 +280,34 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
 <template>
   <div class="settings-section-head">
     <div>
-      <h3>Плагины</h3>
+      <h3>{{ t('plugins') }}</h3>
       <p class="settings-sub">
-        UI-плагины — доверенный код: они делят DOM и JS-контекст приложения. Новые плагины по
-        умолчанию выключены.
+        {{ t('uiPluginsRunTrustedCodeIn') }}
       </p>
     </div>
   </div>
 
-  <CatCallout v-if="uiConflicts.length" tone="warn" title="Конфликт UI-переопределений">
+  <CatCallout v-if="uiConflicts.length" tone="warn" :title="t('conflictingUIOverrides')">
     <div v-for="conflict in uiConflicts" :key="conflict.id" class="mono">
       {{ conflict.id }}: {{ conflict.plugin_ids.join(', ') }}
     </div>
   </CatCallout>
 
-  <CatCallout v-if="coreConflicts.length" tone="warn" title="Конфликт ядровых портов">
+  <CatCallout v-if="coreConflicts.length" tone="warn" :title="t('corePortConflict')">
     <div v-for="conflict in coreConflicts" :key="conflict.port" class="mono">
       {{ conflict.port }} → {{ conflict.winner_id }}: {{ conflict.plugin_ids.join(', ') }}
     </div>
   </CatCallout>
 
-  <CatCallout v-if="loader.lastError.value" tone="err" title="Не удалось загрузить список">
+  <CatCallout v-if="loader.lastError.value" tone="err" :title="t('couldNotLoadList')">
     {{ loader.lastError.value }}
   </CatCallout>
 
   <CatEmptyState
     v-if="!plugins.length"
     icon="layers"
-    title="Плагины не найдены"
-    description="Добавьте plugin.json в .cathedral/plugins/<id>/ или ~/.cathedral/plugins/<id>/."
+    :title="t('noPluginsFound')"
+    :description="t('addPluginJsonToCathedralPlugins')"
   />
 
   <div v-else class="plugins-list">
@@ -347,8 +347,8 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
           class="plugin-switch"
           :model-value="info.enabled"
           :disabled="Boolean(info.error_text) || busy === info.id"
-          :aria-label="`${info.name}: ${info.enabled ? 'включён' : 'выключен'}`"
-          :title="info.enabled ? 'Выключить' : 'Включить'"
+          :aria-label="`${info.name}: ${info.enabled ? t('enabledState') : t('disabledState')}`"
+          :title="info.enabled ? t('disable') : t('enable')"
           @update:model-value="(value: boolean) => toggle(info, value)"
         />
       </div>
@@ -359,7 +359,7 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
           <span class="mono plugin-detail-value">{{ info.id }}</span>
         </div>
         <div class="plugin-detail-row">
-          <span class="plugin-detail-label">Версия</span>
+          <span class="plugin-detail-label">{{ t('version') }}</span>
           <span class="mono plugin-detail-value">v{{ info.version }}</span>
         </div>
         <div v-if="info.has_core" class="plugin-detail-row">
@@ -367,27 +367,27 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
           <CatBadge :tone="coreTone(info)">{{ coreStatus(info) }}</CatBadge>
         </div>
         <div v-if="info.capabilities.length" class="plugin-detail-row">
-          <span class="plugin-detail-label">Права</span>
+          <span class="plugin-detail-label">{{ t('permissions') }}</span>
           <span class="mono plugin-detail-value">{{ info.capabilities.join(' · ') }}</span>
         </div>
         <div v-if="requiresOf(info).length" class="plugin-detail-row">
-          <span class="plugin-detail-label">Требует</span>
+          <span class="plugin-detail-label">{{ t('requiresLabel') }}</span>
           <span class="plugin-detail-chips">
             <CatBadge v-for="req in requiresOf(info)" :key="req" tone="info">{{ req }}</CatBadge>
           </span>
         </div>
         <div v-if="dependentsOf(info).length" class="plugin-detail-row">
-          <span class="plugin-detail-label">Нужен для</span>
+          <span class="plugin-detail-label">{{ t('requiredBy') }}</span>
           <span class="plugin-detail-chips">
             <CatBadge v-for="dep in dependentsOf(info)" :key="dep" tone="neutral">{{ dep }}</CatBadge>
           </span>
         </div>
         <div v-if="info.has_core && corePorts(info).length" class="plugin-detail-row">
-          <span class="plugin-detail-label">Порты</span>
+          <span class="plugin-detail-label">{{ t('ports') }}</span>
           <span class="mono plugin-detail-value">{{ corePorts(info).join(' · ') }}</span>
         </div>
         <div v-if="pluginSettingsOf(info).length" class="plugin-settings">
-          <div class="plugin-settings-title">Настройки</div>
+          <div class="plugin-settings-title">{{ t('settings') }}</div>
           <div
             v-for="field in pluginSettingsOf(info)"
             :key="field.key"
@@ -415,7 +415,7 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
               type="password"
               autocomplete="off"
               :placeholder="
-                hasStoredSecret(info, field.key) ? 'Сохранено — пусто значит не менять' : ''
+                hasStoredSecret(info, field.key) ? t('savedLeaveBlankToKeepCurrent') : ''
               "
               :value="settingModelValue(info, field)"
               @input="(event: Event) => onSettingInput(info, field, event)"
@@ -454,7 +454,7 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
               :loading="settingSavingFor === info.id"
               @click="savePluginSettings(info)"
             >
-              Сохранить
+              {{ t('save') }}
             </CatButton>
           </div>
         </div>
@@ -470,7 +470,7 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
     @close="settleConfirm(false)"
   >
     <template v-if="consentRequest">
-      <p class="plugin-consent-intro">Плагин запрашивает следующие права:</p>
+      <p class="plugin-consent-intro">{{ t('pluginRequestsThesePermissions') }}</p>
       <ul class="plugin-consent-list">
         <li
           v-for="detail in consentRequest.capabilities"
@@ -486,18 +486,18 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
         </li>
       </ul>
       <div v-if="consentRequest.requires.length" class="plugin-consent-deps">
-        <span>Требует:</span>
+        <span>{{ t('requires') }}</span>
         <CatBadge v-for="req in consentRequest.requires" :key="req" tone="info">{{ req }}</CatBadge>
       </div>
       <p v-if="consentRequest.missingDependencies.length" class="plugin-consent-missing">
-        Недостающие зависимости будут включены тоже:
+        {{ t('missingDependenciesWillAlsoBeEnabled') }}
         {{ consentRequest.missingDependencies.join(', ') }}
       </p>
     </template>
     <p v-else-if="pendingMessage" class="plugin-consent-message">{{ pendingMessage.message }}</p>
     <template #footer>
       <CatButton class="plugin-consent-cancel" variant="secondary" @click="settleConfirm(false)">
-        Отмена
+        {{ t('cancel') }}
       </CatButton>
       <CatButton class="plugin-consent-confirm" variant="primary" @click="settleConfirm(true)">
         {{ confirmLabel }}
@@ -507,7 +507,7 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
 
   <div v-if="status" class="sec-row">
     <span>{{ status }}</span>
-    <span class="mono">{{ loader.loading.value ? 'синхронизация…' : '' }}</span>
+    <span class="mono">{{ loader.loading.value ? t('syncing') : '' }}</span>
   </div>
 </template>
 

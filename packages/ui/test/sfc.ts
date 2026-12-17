@@ -56,6 +56,9 @@ export async function loadSfc(
     let code = `${script.content}\n${template.code}`;
     code = code.replace(/from\s+['"]([^'"]+)['"]/g, (whole, specifier: string) => {
       let replacement = specifiers[specifier];
+      if (!replacement && specifier.startsWith('.') && specifier.endsWith('.ts')) {
+        replacement = pathToFileURL(join(dirname(sourcePath), specifier)).href;
+      }
       if (replacement?.startsWith('stub:')) replacement = stubUrls[replacement.slice('stub:'.length)];
       return replacement ? `from '${replacement}'` : whole;
     });

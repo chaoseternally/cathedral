@@ -1,3 +1,4 @@
+import { t } from './i18n/index.ts';
 // Pure helpers for the diff review UI: virtual layout, hunk line numbers,
 // comment staleness and the single message sent to the agent.
 
@@ -140,7 +141,7 @@ export function buildDiffLayout(files: DiffFile[], collapsed: Record<string, boo
       if (file.is_binary) {
         rows.push({
           kind: 'binary',
-          text: 'Бинарный файл · ' + formatBytes(file.size),
+          text: t('binaryFilePrefix') + ' ' + formatBytes(file.size),
           top: rowTop,
           height: BINARY_HEIGHT,
         });
@@ -149,7 +150,7 @@ export function buildDiffLayout(files: DiffFile[], collapsed: Record<string, boo
         if (file.truncated) {
           rows.push({
             kind: 'meta',
-            text: 'Diff усечён по лимиту даемона — показана только часть изменений.',
+            text: t('theDaemonTruncatedThisDiffOnly'),
             top: rowTop,
             height: META_HEIGHT,
             lineKind: 'meta',
@@ -171,7 +172,7 @@ export function buildDiffLayout(files: DiffFile[], collapsed: Record<string, boo
           rowTop += block.reduce((sum, row) => sum + row.height, 0);
         }
         if (rows.length === 0) {
-          rows.push({ kind: 'meta', text: 'Нет изменений для показа.', top: 0, height: META_HEIGHT, lineKind: 'meta' });
+          rows.push({ kind: 'meta', text: t('noChangesToDisplay'), top: 0, height: META_HEIGHT, lineKind: 'meta' });
           rowTop = META_HEIGHT;
         }
       }
@@ -259,7 +260,7 @@ export function hunkSnippet(hunk: DiffHunk, maxLines = 14): string {
   const lines = hunk.lines || [];
   const shown = lines.slice(0, maxLines);
   const out = [hunk.header, ...shown];
-  if (lines.length > maxLines) out.push(`... ещё ${lines.length - maxLines} строк`);
+  if (lines.length > maxLines) out.push(`... ${t('more')} ${lines.length - maxLines} ${t('lines')}`);
   return out.join('\n');
 }
 
@@ -297,12 +298,12 @@ export function commentCount(comments: DiffComment[], path: string, scope: strin
 
 /** One message carrying every comment, its file path and the original hunk. */
 export function buildDiffCommentMessage(items: CommentMessageItem[]): string {
-  const parts = ['Комментарии к diff:'];
+  const parts = [t('diffCommentsHeading')];
   for (const { comment, stale } of items) {
     parts.push('');
     parts.push(`## ${comment.path} (${comment.scope}, hunk ${comment.hunk_index + 1})`);
     if (stale) {
-      parts.push('_Блок изменился после написания комментария; ниже исходный фрагмент._');
+      parts.push(t('thisBlockChangedAfterTheComment'));
     }
     parts.push('```diff');
     parts.push(comment.snippet);

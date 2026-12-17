@@ -1,11 +1,12 @@
+import { counted, locale, t } from './i18n/index.ts';
 import type { CronJob, CronRun, MessagePart } from './types';
 import { resolveMessageParts } from './turnParts';
 
 export const CRON_SCHEDULE_PRESETS: Array<{ label: string; schedule: string }> = [
-  { label: 'Каждый час', schedule: '0 * * * *' },
-  { label: 'Каждый день 09:00', schedule: '0 9 * * *' },
-  { label: 'По будням 09:00', schedule: '0 9 * * 1-5' },
-  { label: 'Пн 10:00', schedule: '0 10 * * 1' },
+  { get label() { return t('hourly'); }, schedule: '0 * * * *' },
+  { get label() { return t('daily0900'); }, schedule: '0 9 * * *' },
+  { get label() { return t('weekdays0900'); }, schedule: '0 9 * * 1-5' },
+  { get label() { return t('mon1000'); }, schedule: '0 10 * * 1' },
 ];
 
 export type CronStatusTone = 'running' | 'ok' | 'err' | 'muted';
@@ -26,14 +27,14 @@ export function cronRunStatusTone(status: CronRun['status']): CronStatusTone {
 }
 
 export function cronRunStatusLabel(status: CronRun['status']): string {
-  if (status === 'running') return 'Выполняется';
-  if (status === 'done') return 'Готово';
-  if (status === 'failed') return 'Ошибка';
-  return 'Остановлен';
+  if (status === 'running') return t('runningStatus');
+  if (status === 'done') return t('doneStatus');
+  if (status === 'failed') return t('errorTitle');
+  return t('stopped');
 }
 
 export function cronTriggerLabel(trigger: CronRun['trigger']): string {
-  return trigger === 'manual' ? 'вручную' : 'по расписанию';
+  return trigger === 'manual' ? t('manual') : t('scheduled');
 }
 
 /** Basename of a workspace path, tolerant of trailing slashes and either separator. */
@@ -49,15 +50,6 @@ export function cronWorkspaceName(cron: Pick<CronJob, 'workspace'>): string {
   return workspaceBasename(cron.workspace || '');
 }
 
-function pluralRuTimeAgo(n: number, one: string, few: string, many: string): string {
-  const mod100 = Math.abs(n) % 100;
-  const mod10 = mod100 % 10;
-  if (mod100 >= 11 && mod100 <= 19) return `${n} ${many}`;
-  if (mod10 === 1) return `${n} ${one}`;
-  if (mod10 >= 2 && mod10 <= 4) return `${n} ${few}`;
-  return `${n} ${many}`;
-}
-
 /** Compact Russian relative time ("5 мин назад"); '' for invalid dates. */
 export function relativeTime(iso: string, nowMs = Date.now()): string {
   if (!iso) return '';
@@ -65,21 +57,21 @@ export function relativeTime(iso: string, nowMs = Date.now()): string {
   if (!Number.isFinite(at)) return '';
   let diffSec = Math.floor((nowMs - at) / 1000);
   if (diffSec < 0) diffSec = 0;
-  if (diffSec < 60) return 'только что';
+  if (diffSec < 60) return t('justNow');
   const minutes = Math.floor(diffSec / 60);
-  if (minutes < 60) return pluralRuTimeAgo(minutes, 'минуту', 'минуты', 'минут') + ' назад';
+  if (minutes < 60) return counted(minutes, 'minute') + ' ' + t('ago');
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return pluralRuTimeAgo(hours, 'час', 'часа', 'часов') + ' назад';
+  if (hours < 24) return counted(hours, 'hour') + ' ' + t('ago');
   const days = Math.floor(hours / 24);
-  if (days < 30) return pluralRuTimeAgo(days, 'день', 'дня', 'дней') + ' назад';
-  return new Date(at).toLocaleDateString('ru-RU');
+  if (days < 30) return counted(days, 'day') + ' ' + t('ago');
+  return new Date(at).toLocaleDateString(locale.value);
 }
 
 export function formatCronDateTime(iso: string): string {
   if (!iso) return '';
   const at = Date.parse(iso);
   if (!Number.isFinite(at)) return iso;
-  return new Date(at).toLocaleString('ru-RU', {
+  return new Date(at).toLocaleString(locale.value, {
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
@@ -89,15 +81,15 @@ export function formatCronDateTime(iso: string): string {
 }
 
 export function formatDurationMs(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return '0 с';
+  if (!Number.isFinite(ms) || ms <= 0) return t('count0S');
   const totalSec = Math.round(ms / 1000);
-  if (totalSec < 60) return `${totalSec} с`;
+  if (totalSec < 60) return `${totalSec} ${t('secUnit')}`;
   const minutes = Math.floor(totalSec / 60);
   const seconds = totalSec % 60;
-  if (minutes < 60) return seconds ? `${minutes} мин ${seconds} с` : `${minutes} мин`;
+  if (minutes < 60) return seconds ? `${minutes} ${t('minUnit')} ${seconds} ${t('secUnit')}` : `${minutes} ${t('minUnit')}`;
   const hours = Math.floor(minutes / 60);
   const restMin = minutes % 60;
-  return restMin ? `${hours} ч ${restMin} мин` : `${hours} ч`;
+  return restMin ? `${hours} ${t('hourUnit')} ${restMin} ${t('minUnit')}` : `${hours} ${t('hourUnit')}`;
 }
 
 /** Short one-line preview of a run's output (or its error). */

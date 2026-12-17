@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.ts';
 import { computed, ref, shallowRef } from 'vue';
 import { api } from '../api';
 import { errorMessage } from '../lib/errors';
@@ -44,7 +45,7 @@ export function useGit(deps: GitDeps) {
       if (opts.silent) return;
       gitStatus.value = null;
       isGitRepo.value = false;
-      deps.showNotice('Ошибка Git: ' + errorMessage(err));
+      deps.showNotice(t('gitError') + ' ' + errorMessage(err));
     }
   }
 
@@ -99,7 +100,7 @@ export function useGit(deps: GitDeps) {
       await api.projectCommit(project.id, message);
       gitCommitMessage.value = '';
       await deps.refreshWorkspaceData();
-      deps.showNotice('Коммит создан');
+      deps.showNotice(t('commitCreated'));
     } catch (err) {
       // Keep the message so a failed hook never costs the typed text.
       gitCommitMessage.value = message;

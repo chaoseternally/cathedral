@@ -1,3 +1,4 @@
+import { t } from '../../i18n/index.ts';
 // The `cathedral-terminal` built-in UI plugin: the Terminal settings
 // section plus the enabled flag the layout's terminal triggers read.
 // It is a regular PluginModule (activate/deactivate) registered in
@@ -40,12 +41,12 @@ export function activate(ui: CathedralUiApi): void {
       return () =>
         loaded.value
           ? ui.vue.h(loaded.value)
-          : ui.vue.h('div', { class: 'terminal-loading' }, 'Загрузка терминала…');
+          : ui.vue.h('div', { class: 'terminal-loading' }, t('loadingTerminal'));
     },
   });
   activeDispose = ui.registerSettingsSection({
     id: TERMINAL_SETTINGS_SECTION_ID,
-    title: 'Терминал',
+    get title() { return t('terminal'); },
     component,
   });
 }

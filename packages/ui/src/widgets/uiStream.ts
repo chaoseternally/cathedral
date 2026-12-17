@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.ts';
 import { layoutDecoder, partialLayout, parseUi, UI_LIMITS, validateUi, type UiNode } from './protocol';
 import type { UiSource } from './parseWidgets';
 
@@ -150,14 +151,14 @@ export function createUiGroup() {
       const view: UiView = { title };
       if (stream) {
         view.node = stream.preview(code);
-        if (!view.node) view.note = 'Собираю виджет…';
+        if (!view.node) view.note = t('buildingWidget');
       } else if (!closed) {
-        view.error = 'Незакрытый блок ui';
+        view.error = t('unclosedUiBlock');
       } else {
         try {
           const result = resolveUi(code);
           view.node = result.node;
-          if (result.repaired) view.note = 'Разметка исправлена автоматически';
+          if (result.repaired) view.note = t('markupRepairedAutomatically');
         } catch (error) {
           const partial = partialLayout(code);
           if (partial) view.node = partial.node;

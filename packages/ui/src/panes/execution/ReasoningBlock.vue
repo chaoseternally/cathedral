@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n/index.ts';
 import { computed } from 'vue';
 import { CatIcon } from '../../ui';
 
@@ -19,7 +20,7 @@ const preview = computed(() => {
     <summary class="reasoning-summary">
       <span v-if="live" class="reasoning-live-dot" aria-hidden="true" />
       <CatIcon v-else name="sparkles" :size="11" class="reasoning-icon" />
-      <span class="reasoning-title">{{ live ? 'Думает' : 'Мысли' }}</span>
+      <span class="reasoning-title">{{ live ? t('thinkingStatus') : t('thoughts') }}</span>
       <span v-if="preview" class="reasoning-preview">{{ preview }}</span>
       <CatIcon name="chevron-down" :size="12" class="reasoning-chevron" aria-hidden="true" />
     </summary>

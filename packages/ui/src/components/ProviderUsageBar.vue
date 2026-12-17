@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed } from 'vue';
 import { formatResetCountdown, usagePaceTone, useProviderUsage } from '../composables/useProviderUsage';
 import type { ProviderUsageStatus, ProviderUsageWindow } from '../types';
@@ -22,7 +23,7 @@ function buildTooltip(item: ProviderUsageStatus): string {
   for (const w of item.windows) {
     const cd = formatResetCountdown(w.resets_at, nowSec.value);
     const rem = Math.round(w.remaining_percent);
-    lines.push(`${w.label}: осталось ${rem}%${cd ? ` (сброс через ${cd})` : ''}`);
+    lines.push(`${w.label}: ${t('remaining')} ${rem}%${cd ? ` (${t('resetIn')} ${cd})` : ''}`);
   }
   return lines.join('\n');
 }

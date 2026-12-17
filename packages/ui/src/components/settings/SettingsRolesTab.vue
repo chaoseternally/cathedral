@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n/index.ts';
 import { computed, onMounted, ref } from 'vue';
 import { useWorkspace } from '../../context';
 import SelectMenu from '../../SelectMenu.vue';
@@ -218,18 +219,18 @@ async function saveRole(role: Role) {
 <template>
   <div class="settings-section-head">
     <div>
-      <h3>Роли сабагентов</h3>
-      <p class="settings-sub">Провайдер и модель для делегирования задач. Пусто по умолчанию.</p>
+      <h3>{{ t('subagentRoles') }}</h3>
+      <p class="settings-sub">{{ t('providerAndModelForDelegatedTasks') }}</p>
     </div>
   </div>
   <div class="role-add-row">
-    <CatInput v-model="newRoleName" size="sm" placeholder="Имя роли (напр. smol)" class="role-name" />
+    <CatInput v-model="newRoleName" size="sm" :placeholder="t('roleNameEGSmol')" class="role-name" />
     <SelectMenu
       class="role-provider"
       :model-value="newRoleProvider"
       :options="roleProviderOptions"
-      placeholder="Провайдер"
-      :title="newRoleProvider ? providerName(newRoleProvider) : 'Провайдер роли'"
+      :placeholder="t('provider')"
+      :title="newRoleProvider ? providerName(newRoleProvider) : t('roleProvider')"
       @update:model-value="(value) => (newRoleProvider = value)"
     />
     <SelectMenu
@@ -237,9 +238,9 @@ async function saveRole(role: Role) {
       :model-value="newRoleModel"
       :options="roleModelOptions"
       :disabled="!roleModelOptions.length"
-      placeholder="Модель"
-      :title="newRoleModel ? modelName(newRoleProvider, newRoleModel) : 'Модель роли'"
-      search-placeholder="Поиск по модели…"
+      :placeholder="t('model')"
+      :title="newRoleModel ? modelName(newRoleProvider, newRoleModel) : t('roleModel')"
+      :search-placeholder="t('searchModels')"
       @update:model-value="(value) => (newRoleModel = value)"
     />
     <SelectMenu
@@ -247,7 +248,7 @@ async function saveRole(role: Role) {
       :model-value="newRoleThinking"
       :options="roleThinkingOptions"
       placeholder="thinking"
-      title="Режим thinking роли"
+      :title="t('roleThinkingMode')"
       @update:model-value="(value) => (newRoleThinking = value)"
     />
     <CatButton
@@ -255,8 +256,8 @@ async function saveRole(role: Role) {
       size="sm"
       icon-only
       :disabled="!newRoleName.trim() || !newRoleProvider || !newRoleModel"
-      title="Создать роль"
-      aria-label="Создать роль"
+      :title="t('createRole')"
+      :aria-label="t('createRole')"
       @click="addRole"
     >
       <CatIcon name="plus" :size="14" />
@@ -266,15 +267,15 @@ async function saveRole(role: Role) {
     v-model="newRolePrompt"
     class="role-prompt"
     :rows="2"
-    placeholder="Промпт роли (необязательно): специализация сабагента после базового промпта Cathedral"
-    title="Промпт роли"
-    aria-label="Промпт роли"
+    :placeholder="t('optionalRolePromptSpecifyingTheSubagent')"
+    :title="t('rolePrompt')"
+    :aria-label="t('rolePrompt')"
   />
   <CatEmptyState
     v-if="!roles.length"
     icon="sparkles"
-    title="Ролей пока нет"
-    description="Добавьте роль выше, чтобы делегировать задачи сабагентам с нужным провайдером и моделью."
+    :title="t('noRolesYet')"
+    :description="t('addARoleAboveToDelegate')"
   />
   <div v-if="roles.length" class="role-list">
     <div
@@ -301,11 +302,11 @@ async function saveRole(role: Role) {
             <span class="role-row-meta mono">
               {{ providerName(role.provider) }} / {{ modelName(role.provider, role.model) }}
               <template v-if="role.thinking"> · thinking: {{ role.thinking }}</template>
-              <template v-if="role.prompt"> · промпт роли задан</template>
+              <template v-if="role.prompt"> {{ t('rolePromptSet') }}</template>
               <template v-if="roleOverrideCount(role)">
-                · политика: {{ roleOverrideCount(role) }}
+                {{ t('policyPrefix') }} {{ roleOverrideCount(role) }}
               </template>
-              <template v-else> · политика: как в общей</template>
+              <template v-else> {{ t('policyInherited') }}</template>
             </span>
           </span>
         </button>
@@ -314,8 +315,8 @@ async function saveRole(role: Role) {
           size="xs"
           icon-only
           class="role-del-btn"
-          title="Удалить роль"
-          aria-label="Удалить роль"
+          :title="t('deleteRole')"
+          :aria-label="t('deleteRole')"
           @click="removeRole(role.id)"
         >
           <CatIcon name="trash" :size="13" />
@@ -326,16 +327,16 @@ async function saveRole(role: Role) {
           <CatInput
             v-model="drafts[role.id]!.name"
             size="sm"
-            placeholder="Имя роли"
+            :placeholder="t('roleName')"
             class="role-name"
-            aria-label="Имя роли"
+            :aria-label="t('roleName')"
           />
           <SelectMenu
             class="role-provider"
             :model-value="drafts[role.id]!.provider"
             :options="roleProviderOptions"
-            placeholder="Провайдер"
-            :title="drafts[role.id]!.provider ? providerName(drafts[role.id]!.provider) : 'Провайдер роли'"
+            :placeholder="t('provider')"
+            :title="drafts[role.id]!.provider ? providerName(drafts[role.id]!.provider) : t('roleProvider')"
             @update:model-value="(value) => setDraftProvider(role.id, value)"
           />
           <SelectMenu
@@ -343,13 +344,13 @@ async function saveRole(role: Role) {
             :model-value="drafts[role.id]!.model"
             :options="roleModelsFor(drafts[role.id]!.provider)"
             :disabled="!roleModelsFor(drafts[role.id]!.provider).length"
-            placeholder="Модель"
+            :placeholder="t('model')"
             :title="
               drafts[role.id]!.model
                 ? modelName(drafts[role.id]!.provider, drafts[role.id]!.model)
-                : 'Модель роли'
+                : t('roleModel')
             "
-            search-placeholder="Поиск по модели…"
+            :search-placeholder="t('searchModels')"
             @update:model-value="(value) => setDraftModel(role.id, value)"
           />
           <SelectMenu
@@ -357,7 +358,7 @@ async function saveRole(role: Role) {
             :model-value="drafts[role.id]!.thinking"
             :options="roleThinkingFor(drafts[role.id]!.provider, drafts[role.id]!.model)"
             placeholder="thinking"
-            title="Режим thinking роли"
+            :title="t('roleThinkingMode')"
             @update:model-value="(value) => (drafts[role.id]!.thinking = value)"
           />
         </div>
@@ -365,35 +366,34 @@ async function saveRole(role: Role) {
           v-model="drafts[role.id]!.prompt"
           class="role-edit-prompt"
           :rows="3"
-          placeholder="Промпт роли (необязательно): специализация сабагента после базового промпта Cathedral"
-          aria-label="Промпт роли"
+          :placeholder="t('optionalRolePromptSpecifyingTheSubagent')"
+          :aria-label="t('rolePrompt')"
         />
         <div class="role-policy">
           <div class="role-policy-head">
-            <span class="role-policy-title">Политика роли</span>
+            <span class="role-policy-title">{{ t('rolePolicy') }}</span>
             <span class="role-policy-hint">
-              Отдельные правила для эффектов и инструментов сабагента. Внутри сабагента
-              «Спрашивать» становится запретом, а вложенные сабагенты запрещены всегда.
+              {{ t('separateRulesForSubagentEffectsAnd') }}
             </span>
           </div>
           <PolicyRuleList
             :levels="drafts[role.id]!.policy_overrides"
             allow-inherit
-            :aria-label-prefix="`Политика роли ${role.name}`"
+            :aria-label-prefix="`${t('rolePolicy')} ${role.name}`"
             @update:level="(effect, level) => setRoleEffectLevel(role.id, effect, level)"
           />
           <div class="role-policy-tools">
-            <span class="role-policy-tools-label">Инструменты роли:</span>
+            <span class="role-policy-tools-label">{{ t('roleTools') }}</span>
             <span v-if="roleAllowedTools(role.id).length" class="mono role-policy-tools-list">
               {{ roleAllowedTools(role.id).join(', ') }}
             </span>
-            <span v-else class="role-policy-tools-empty">ни одного инструмента</span>
+            <span v-else class="role-policy-tools-empty">{{ t('noTools') }}</span>
           </div>
         </div>
         <div class="role-edit-actions">
           <span v-if="errorById[role.id]" class="role-edit-error">{{ errorById[role.id] }}</span>
           <span v-else-if="savedId === role.id && !isDirty(role)" class="role-edit-saved">
-            Сохранено
+            {{ t('saved') }}
           </span>
           <div class="role-edit-buttons">
             <CatButton
@@ -403,7 +403,7 @@ async function saveRole(role: Role) {
               :disabled="savingId === role.id"
               @click="resetDraft(role)"
             >
-              Сбросить
+              {{ t('reset') }}
             </CatButton>
             <CatButton
               variant="primary"
@@ -411,7 +411,7 @@ async function saveRole(role: Role) {
               :disabled="!canSave(role)"
               @click="saveRole(role)"
             >
-              {{ savingId === role.id ? 'Сохранение…' : 'Сохранить' }}
+              {{ savingId === role.id ? t('saving') : t('save') }}
             </CatButton>
           </div>
         </div>

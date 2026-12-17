@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n/index.ts';
 import { useWorkspace } from '../../context';
 import SelectMenu from '../../SelectMenu.vue';
 import { CatButton } from '../../ui';
@@ -11,30 +12,29 @@ const { defaultModelKey, defaultModelOptions, defaultSaving, defaultStatus, avai
 <template>
   <div class="settings-section-head">
     <div>
-      <h3>Чат</h3>
-      <p class="settings-sub">Модель по умолчанию для новых чатов. Существующие чаты не затрагиваются.</p>
+      <h3>{{ t('chat') }}</h3>
+      <p class="settings-sub">{{ t('defaultModelForNewChatsExisting') }}</p>
     </div>
   </div>
 
   <label class="field-label">
-    <span>Модель по умолчанию для новых чатов</span>
+    <span>{{ t('defaultModelForNewChats') }}</span>
     <SelectMenu
       v-model="defaultModelKey"
       :options="defaultModelOptions"
-      placeholder="Не задана — новый чат ждёт выбора модели"
-      search-placeholder="Поиск по модели или провайдеру…"
-      title="Модель по умолчанию для новых чатов"
+      :placeholder="t('unsetChooseAModelInEach')"
+      :search-placeholder="t('searchByModelOrProvider')"
+      :title="t('defaultModelForNewChats')"
     />
   </label>
 
   <div class="card-actions">
-    <CatButton variant="primary" size="sm" :loading="defaultSaving" @click="saveDefaultModel">Сохранить</CatButton>
+    <CatButton variant="primary" size="sm" :loading="defaultSaving" @click="saveDefaultModel">{{ t('save') }}</CatButton>
     <span v-if="defaultStatus" class="settings-status-ok">{{ defaultStatus }}</span>
   </div>
 
   <p class="settings-sub">
-    Список моделей берётся из подключённых провайдеров ({{ availableModels.length }}). Если модель не задана,
-    композер нового чата остаётся пустым до первого выбора.
+    {{ t('modelsComeFromConnectedProviders') }}{{ availableModels.length }}{{ t('withoutADefaultTheModelSelector') }}
   </p>
 </template>
 

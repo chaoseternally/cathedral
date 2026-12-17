@@ -112,6 +112,7 @@ Your `entry` ESM module exports `activate(api)` and optional `deactivate()`. Eve
 External ESM plugins cannot `import` from `'vue'` directly (there is no runtime import map); use `api.vue` (`h`, `defineComponent`, `ref`, `shallowRef`, `computed`, `watch`, `onMounted`, `onUnmounted`, `markRaw`, `nextTick`).
 
 ### `CathedralUiApi` Surface
+- **Localization** — During activation, call `api.i18n.register({ en: { save: "Save" }, ru: { save: "Сохранить" } })`. Each activation has its own catalog. Calling `register` again replaces it. Read `api.i18n.t("save")` inside a render function or computed value to follow language changes. Unknown keys return the key. The read-only ref `api.i18n.locale` exposes the active language.
 - **Identity & communication**: `pluginId`, `projectId`, `pluginsVersion`, `callBackend(path, init?)` (routes to `/api/plugins/<id>/*` or project-scoped), `onEvent(event, handler)` (subscribes to `plugin:<id>:<event>` WS frames).
 - **Registrations**:
   - `registerActivityItem`, `registerSidebarPanel`, `registerTabType`, `registerTopbarWidget`, `registerSettingsSection`

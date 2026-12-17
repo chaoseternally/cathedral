@@ -1,3 +1,4 @@
+import { t } from './i18n/index.ts';
 import type { InjectionKey, Ref } from 'vue';
 import type { ITerminalOptions, ITheme } from 'ghostty-web';
 
@@ -117,7 +118,7 @@ export function parseTerminalConfig(source: string): TerminalConfigParseResult {
     source.length > terminalConfigLimit ||
     new TextEncoder().encode(source).byteLength > terminalConfigLimit
   ) {
-    addError(1, `конфиг больше ${terminalConfigLimit} байт`);
+    addError(1, `${t('configOver')} ${terminalConfigLimit} ${t('bytes')}`);
     return { options, issues };
   }
 
@@ -131,26 +132,26 @@ export function parseTerminalConfig(source: string): TerminalConfigParseResult {
 
     const equals = trimmed.indexOf('=');
     if (equals === -1) {
-      addError(line, 'ожидается запись вида «ключ = значение»');
+      addError(line, t('expectedKeyValue'));
       continue;
     }
 
     const key = trimmed.slice(0, equals).trim();
     const rawValue = trimmed.slice(equals + 1).trim();
     if (key === '') {
-      addError(line, 'пустое имя ключа');
+      addError(line, t('emptyKeyName'));
       continue;
     }
 
     if (!SUPPORTED_KEYS[key]) {
-      addWarning(line, `неизвестный ключ «${key}», не применяется`);
+      addWarning(line, `${t('unknownKey')} «${key}», ${t('ignored')}`);
       continue;
     }
 
     let value = rawValue;
     if (rawValue.startsWith('"') || rawValue.endsWith('"')) {
       if (rawValue.length < 2 || !rawValue.startsWith('"') || !rawValue.endsWith('"')) {
-        addError(line, `ключ «${key}»: незакрытая кавычка`);
+        addError(line, `${t('key')} «${key}»: ${t('unclosedQuote')}`);
         continue;
       }
       let unescaped = '';
@@ -174,7 +175,7 @@ export function parseTerminalConfig(source: string): TerminalConfigParseResult {
         }
       }
       if (malformed) {
-        addError(line, `ключ «${key}»: некорректные кавычки`);
+        addError(line, `${t('key')} «${key}»: ${t('badQuotes')}`);
         continue;
       }
       value = unescaped;
@@ -195,11 +196,11 @@ export function parseTerminalConfig(source: string): TerminalConfigParseResult {
         if (reset) {
           delete options.fontSize;
         } else if (!SIZE_RE.test(value)) {
-          addError(line, 'размер шрифта должен быть числом от 6 до 72');
+          addError(line, t('fontSizeMustBeANumber'));
         } else {
           const size = Number(value);
           if (!Number.isFinite(size) || size < 6 || size > 72) {
-            addError(line, 'размер шрифта должен быть числом от 6 до 72');
+            addError(line, t('fontSizeMustBeANumber'));
           } else {
             options.fontSize = size;
           }
@@ -212,9 +213,9 @@ export function parseTerminalConfig(source: string): TerminalConfigParseResult {
         } else if (value === 'block' || value === 'bar' || value === 'underline') {
           options.cursorStyle = value;
         } else if (value === 'block_hollow') {
-          addWarning(line, 'стиль курсора «block_hollow» не поддерживается веб-терминалом и не применяется');
+          addWarning(line, t('webTerminalDoesNotSupportBlock'));
         } else {
-          addError(line, 'стиль курсора должен быть block, bar или underline');
+          addError(line, t('cursorStyleMustBeBlockBar'));
         }
         break;
       }
@@ -226,7 +227,7 @@ export function parseTerminalConfig(source: string): TerminalConfigParseResult {
         } else if (value === 'false') {
           options.cursorBlink = false;
         } else {
-          addError(line, 'мигание курсора должно быть true или false');
+          addError(line, t('cursorBlinkMustBeTrueOr'));
         }
         break;
       }
@@ -240,11 +241,11 @@ export function parseTerminalConfig(source: string): TerminalConfigParseResult {
         if (reset) {
           delete theme[target];
         } else if (CELL_VALUE_KEYS[key] && (value === 'cell-foreground' || value === 'cell-background')) {
-          addWarning(line, `значение «${value}» для «${key}» не поддерживается веб-терминалом и не применяется`);
+          addWarning(line, `${t('value')} «${value}» ${t('forKey')} «${key}» ${t('unsupportedWeb')}`);
         } else {
           const color = normalizeColor(value);
           if (!color) {
-            addError(line, `цвет должен быть в формате #RRGGBB (${key})`);
+            addError(line, `${t('colorFormat')} #RRGGBB (${key})`);
           } else {
             theme[target] = color;
           }
@@ -258,21 +259,21 @@ export function parseTerminalConfig(source: string): TerminalConfigParseResult {
         }
         const match = PALETTE_RE.exec(value);
         if (!match) {
-          addError(line, 'палитра ожидает «номер = RRGGBB»');
+          addError(line, t('expectedPaletteEntryNumberRRGGBB'));
           break;
         }
         const paletteIndex = Number(match[1]);
         if (!Number.isInteger(paletteIndex) || paletteIndex > 255) {
-          addError(line, 'номер палитры должен быть от 0 до 255');
+          addError(line, t('paletteIndexMustBeBetween0'));
           break;
         }
         const color = normalizeColor(match[2].trim());
         if (!color) {
-          addError(line, 'цвет палитры должен быть в формате #RRGGBB');
+          addError(line, t('paletteColorMustUseRRGGBB'));
           break;
         }
         if (paletteIndex >= 16) {
-          addWarning(line, `цвет палитры ${paletteIndex} не поддерживается (доступны 0–15)`);
+          addWarning(line, `${t('paletteColor')} ${paletteIndex} ${t('unsupportedPalette')}`);
           break;
         }
         theme[terminalPaletteKeys[paletteIndex]] = color;

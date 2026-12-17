@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from './i18n/index.ts';
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import type { FileView } from './types';
 import { ROW_HEIGHT, formatBytes, scrollTopForLine } from './diffReview';
@@ -37,7 +38,7 @@ const lines = computed(() => {
   if (!props.view || props.view.is_binary) return [] as string[];
   return props.view.content.split('\n').map((line) => {
     const clean = line.endsWith('\r') ? line.slice(0, -1) : line;
-    return clean.length > MAX_LINE_CHARS ? clean.slice(0, MAX_LINE_CHARS) + ` … [усечено, ${clean.length} симв.]` : clean;
+    return clean.length > MAX_LINE_CHARS ? clean.slice(0, MAX_LINE_CHARS) + ` … [${t('truncated')}, ${clean.length} ${t('chars')}]` : clean;
   });
 });
 
@@ -133,16 +134,16 @@ onBeforeUnmount(() => {
     <div class="file-banner mono">
       <span class="file-banner-path">{{ path }}</span>
       <span class="tb-left">
-        <span v-if="view" class="file-meta">{{ formatBytes(view.size) }}<template v-if="view.truncated"> · прочитано частично</template></span>
-        <CatButton variant="secondary" size="xs" @click="emit('open-diff', path)">Открыть Diff</CatButton>
+        <span v-if="view" class="file-meta">{{ formatBytes(view.size) }}<template v-if="view.truncated"> {{ t('partiallyRead') }}</template></span>
+        <CatButton variant="secondary" size="xs" @click="emit('open-diff', path)">{{ t('openDiff') }}</CatButton>
       </span>
     </div>
 
-    <div v-if="loading" class="code-empty">Загрузка файла…</div>
+    <div v-if="loading" class="code-empty">{{ t('loadingFile') }}</div>
     <div v-else-if="error" class="code-empty err">{{ error }}</div>
     <div v-else-if="view?.is_binary" class="code-empty binary">
-      <strong>Бинарный файл</strong>
-      <span class="mono">{{ formatBytes(view.size) }} · текст не рендерится</span>
+      <strong>{{ t('binaryFile') }}</strong>
+      <span class="mono">{{ formatBytes(view.size) }} {{ t('textUnavailable') }}</span>
     </div>
     <div v-else ref="scrollEl" class="code-scroll" @scroll.passive="onScroll">
       <div class="code-inner" :style="{ height: totalHeight + 'px', minWidth: contentWidth + 'px' }">

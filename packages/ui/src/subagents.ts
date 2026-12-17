@@ -1,3 +1,4 @@
+import { t } from './i18n/index.ts';
 import { executionStatus, formatDuration } from './panes/execution/toolMeta.ts';
 import type { SubagentTask } from './types';
 
@@ -78,7 +79,7 @@ export function subagentDurationLabel(task: SubagentTask, now = Date.now()): str
 }
 
 export function subagentName(task: SubagentTask): string {
-  return (task.role_snapshot?.name || '').trim() || 'Сабагент';
+  return (task.role_snapshot?.name || '').trim() || t('subagentName');
 }
 
 export function subagentModel(task: SubagentTask): string {
@@ -90,6 +91,6 @@ export function subagentModel(task: SubagentTask): string {
 /** One-line task description for compact rows. */
 export function subagentPreview(task: SubagentTask, max = 94): string {
   const text = (task.prompt || task.result_text || task.error_text || '').replace(/\s+/g, ' ').trim();
-  if (!text) return 'Без описания';
+  if (!text) return t('noDescription');
   return text.length > max ? text.slice(0, max - 1) + '…' : text;
 }

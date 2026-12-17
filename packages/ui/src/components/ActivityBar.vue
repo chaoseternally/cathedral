@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed } from 'vue';
 import { useWorkspace } from '../context';
 import { useBuiltinEnabled, usePluginHost } from '../plugins/context';
@@ -16,15 +17,15 @@ const extraItems = computed(() =>
 </script>
 
 <template>
-  <nav class="activity-bar" aria-label="Навигация">
+  <nav class="activity-bar" :aria-label="t('navigation')">
     <div class="act-group">
       <button
         type="button"
         class="act-btn"
         :class="{ active: leftOpen && leftTab === 'chats' }"
         :aria-pressed="leftOpen && leftTab === 'chats'"
-        aria-label="Чаты"
-        title="Чаты"
+        :aria-label="t('chats')"
+        :title="t('chats')"
         @click="toggleLeft('chats')"
       >
         <CatIcon name="chat" class="ico" :size="15" />
@@ -34,8 +35,8 @@ const extraItems = computed(() =>
         class="act-btn"
         :class="{ active: leftOpen && leftTab === 'files' }"
         :aria-pressed="leftOpen && leftTab === 'files'"
-        aria-label="Файлы"
-        title="Файлы"
+        :aria-label="t('filesTab')"
+        :title="t('filesTab')"
         @click="toggleLeft('files')"
       >
         <CatIcon name="files" class="ico" :size="15" />
@@ -58,8 +59,8 @@ const extraItems = computed(() =>
         class="act-btn"
         :class="{ active: leftOpen && leftTab === 'crons' }"
         :aria-pressed="leftOpen && leftTab === 'crons'"
-        aria-label="Кроны"
-        title="Кроны"
+        :aria-label="t('scheduledTasks')"
+        :title="t('scheduledTasks')"
         @click="toggleLeft('crons')"
       >
         <CatIcon name="clock" class="ico" :size="15" />
@@ -80,7 +81,7 @@ const extraItems = computed(() =>
       </button>
     </div>
     <div class="act-group">
-      <button type="button" class="act-btn" aria-label="Настройки" title="Настройки" @click="openSettings()">
+      <button type="button" class="act-btn" :aria-label="t('settings')" :title="t('settings')" @click="openSettings()">
         <CatIcon name="settings" class="ico" :size="16" />
       </button>
     </div>

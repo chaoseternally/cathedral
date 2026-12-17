@@ -1,3 +1,4 @@
+import { t } from './i18n/index.ts';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { api } from './api';
 import { collectLeaves, findLeaf } from './layout';
@@ -321,7 +322,7 @@ export function createWorkspace() {
     }
     if (sessions.sessions.value.length === 0) {
       sessions.addSession(
-        await api.createSession('Новая сессия', projects.activeProject.value?.root_path || ''),
+        await api.createSession(t('newSession'), projects.activeProject.value?.root_path || ''),
       );
     }
     if (!restored) {
@@ -390,7 +391,7 @@ export function createWorkspace() {
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     feed.start();
-    bootstrap().catch((err) => notices.showNotice('Ошибка загрузки: ' + String(err)));
+    bootstrap().catch((err) => notices.showNotice(t('loadError') + ' ' + String(err)));
   }
 
   function dispose() {

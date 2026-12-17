@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { isApprovalActive, approvalAgentFor, approvalBelongsToSession } from '../approvals';
 import { buildChatTimeline } from '../chatTimeline';
@@ -134,7 +135,7 @@ const turnSummaries = computed(() => {
     const settled = last.status === 'error' || last.status === 'interrupted' || last.status === 'cancelled';
     return [
       ...list.slice(0, -1),
-      settled ? last : { ...last, status: 'streaming' as const, statusLabel: 'идёт…' },
+      settled ? last : { ...last, status: 'streaming' as const, statusLabel: t('inProgress') },
     ];
   }
   return list;
@@ -161,17 +162,17 @@ const orphanLiveAcpChildren = computed(() => {
 });
 
 const streamStatus = computed(() => {
-  if (waitingForApproval.value) return 'ждёт подтверждения…';
-  if (streamTools.value.some((call) => call.status === 'running')) return 'выполняет…';
+  if (waitingForApproval.value) return t('waitingForApproval');
+  if (streamTools.value.some((call) => call.status === 'running')) return t('executing');
   const parts = streamParts.value;
   for (let i = parts.length - 1; i >= 0; i -= 1) {
     const part = parts[i];
-    if (part.part_type === 'thinking' && part.text.trim()) return 'думает…';
-    if (part.part_type === 'text' && part.text.trim()) return 'печатает…';
+    if (part.part_type === 'thinking' && part.text.trim()) return t('thinkingProgress');
+    if (part.part_type === 'text' && part.text.trim()) return t('typing');
   }
-  if (stream.value?.content) return 'печатает…';
-  if (stream.value?.thinking) return 'думает…';
-  return 'ожидание…';
+  if (stream.value?.content) return t('typing');
+  if (stream.value?.thinking) return t('thinkingProgress');
+  return t('waitingProgress');
 });
 
 /** 2 Hz clock that exists only while a turn streams, so the live TPS/TTFT label stays fresh without rendering when idle. */
@@ -325,11 +326,11 @@ function scrollToBottom() {
   lastScrollHeight = el.scrollHeight;
 }
 
-const starters = [
-  { icon: 'search' as const, label: 'Разобраться в проекте', draft: 'Изучи этот проект: структура, ключевые модули и как его запустить. ' },
-  { icon: 'file-text' as const, label: 'Написать план задачи', draft: 'Составь план решения моей задачи, прежде чем писать код: ' },
-  { icon: 'git' as const, label: 'Посмотреть изменения', draft: 'Посмотри текущие изменения в git и кратко суммируй их. ' },
-];
+const starters = computed(() => [
+  { icon: 'search' as const, label: t('exploreProject'), draft: t('exploreThisProjectExplainItsStructure') + ' ' },
+  { icon: 'file-text' as const, label: t('planATask'), draft: t('planHowToSolveMyTask') + ' ' },
+  { icon: 'git' as const, label: t('reviewChanges'), draft: t('reviewTheCurrentGitChangesAnd') + ' ' },
+]);
 
 function insertStarter(text: string) {
   workspace.updateDraft(props.sessionId, text);
@@ -437,12 +438,12 @@ async function onChatClick(event: MouseEvent) {
   const code = host?.querySelector('pre code')?.textContent ?? '';
   try {
     await navigator.clipboard.writeText(code);
-    button.textContent = 'Скопировано';
+    button.textContent = t('copySuccess');
   } catch {
-    button.textContent = 'Не удалось';
+    button.textContent = t('copyFailure');
   }
   window.setTimeout(() => {
-    button.textContent = 'Копировать';
+    button.textContent = t('copy');
   }, 1200);
 }
 
@@ -471,14 +472,14 @@ function onFork(messageId: string) {
     <div v-if="hiddenTurnCount" ref="earlier-sentinel" class="chat-earlier">
       <button type="button" class="chat-earlier__button" @click="expandOlderTurns()">
         <CatIcon name="chevron-down" :size="13" style="transform: rotate(180deg)" />
-        Показать более ранние сообщения (ещё {{ hiddenTurnCount }})
+        {{ t('showEarlierMessagesRemaining') }} {{ hiddenTurnCount }})
       </button>
     </div>
 
     <div v-if="!messages.length && !stream?.active" class="chat-empty">
       <span class="chat-empty__icon"><CatIcon name="sparkles" :size="22" /></span>
-      <h2>Новая сессия</h2>
-      <p>Опиши задачу внизу — агент прочитает проект, внесёт правки и покажет diff на ревью.</p>
+      <h2>{{ t('newSession') }}</h2>
+      <p>{{ t('describeATaskBelowTheAgent') }}</p>
       <div class="chat-empty__starters">
         <button
           v-for="starter in starters"
@@ -492,10 +493,10 @@ function onFork(messageId: string) {
         </button>
       </div>
       <div class="chat-empty__keys">
-        <span><CatKbd>@</CatKbd> контекст из проекта</span>
-        <span><CatKbd>/</CatKbd> скиллы и команды</span>
-        <span v-if="btwEnabled"><CatKbd>/btw</CatKbd> побочный вопрос без записи в чат</span>
-        <span><CatKbd>Alt+B</CatKbd> ветки диалога</span>
+        <span><CatKbd>@</CatKbd> {{ t('projectContext') }}</span>
+        <span><CatKbd>/</CatKbd> {{ t('skillsHint') }}</span>
+        <span v-if="btwEnabled"><CatKbd>/btw</CatKbd> {{ t('sideQuestionWithoutSavingToHistory') }}</span>
+        <span><CatKbd>Alt+B</CatKbd> {{ t('branchesHint') }}</span>
       </div>
       <WorktreeEnable :session-id="sessionId" />
     </div>
@@ -564,18 +565,18 @@ function onFork(messageId: string) {
 
   <button v-if="showJump" type="button" class="chat-jump" @click="scrollToBottom">
     <CatIcon name="chevron-down" :size="13" />
-    К последнему сообщению
+    {{ t('jumpToLatestMessage') }}
   </button>
   </div>
 
   <div v-if="rewindUndo" class="rewind-banner" role="status">
     <CatIcon name="history" :size="13" />
-    <span>Файлы откачены. Перед откатом снят страховочный чекпоинт.</span>
-    <button type="button" class="msg-fork" :disabled="rewindBusy" @click="undoRewind">Отменить откат</button>
+    <span>{{ t('filesRestoredASafetyCheckpointWas') }}</span>
+    <button type="button" class="msg-fork" :disabled="rewindBusy" @click="undoRewind">{{ t('undoRewind') }}</button>
     <button
       type="button"
       class="msg-fork"
-      aria-label="Скрыть"
+      :aria-label="t('hide')"
       :disabled="rewindBusy"
       @click="workspace.dismissRewindUndo(sessionId)"
     >
@@ -593,10 +594,10 @@ function onFork(messageId: string) {
   />
   <div v-if="pendingUiForm" v-show="showUiForm" class="composer-ui-form">
     <div class="composer-ui-form__bar" role="status">
-      <span>Заполните форму или ответьте текстом. Черновик сохранится.</span>
+      <span>{{ t('fillOutTheFormOrReply') }}</span>
       <button type="button" class="msg-fork" @click="showTextComposer">
         <CatIcon name="message-square" :size="11" />
-        Написать текст
+        {{ t('writeText') }}
       </button>
     </div>
     <UiBlock
@@ -610,8 +611,8 @@ function onFork(messageId: string) {
   </div>
   <template v-if="!showUiForm">
     <div v-if="pendingUiForm" class="composer-ui-form__bar composer-ui-form__bar--text" role="status">
-      <span>В последнем ответе есть форма.</span>
-      <button type="button" class="msg-fork" @click="showFormComposer">Показать форму</button>
+      <span>{{ t('theLatestResponseContainsAForm') }}</span>
+      <button type="button" class="msg-fork" @click="showFormComposer">{{ t('showForm') }}</button>
     </div>
     <component :is="composerComponent" :session-id="sessionId" />
   </template>

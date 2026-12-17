@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef, watch } from 'vue';
 import CatIcon from './CatIcon.vue';
 import { filterSelectOptions, nextActiveIndex } from '../selectMenu';
@@ -26,14 +27,12 @@ const props = withDefaults(
   }>(),
   {
     label: '',
-    placeholder: 'Выберите значение',
     hint: '',
     error: '',
     title: '',
     size: 'md',
     compact: false,
     searchable: false,
-    searchPlaceholder: 'Фильтр…',
     disabled: false,
   },
 );
@@ -195,7 +194,7 @@ onBeforeUnmount(cleanupListeners);
       :class="[`cat-select__trigger--${size}`, { 'cat-select__trigger--compact': compact, 'is-open': open }]"
       role="combobox"
       aria-haspopup="listbox"
-      :aria-label="label || title || placeholder"
+      :aria-label="label || title || placeholder || t('selectValue')"
       :title="title || selected?.hint || undefined"
       :aria-expanded="open"
       :aria-controls="listId"
@@ -207,7 +206,7 @@ onBeforeUnmount(cleanupListeners);
       @keydown="onKey"
     >
       <span class="cat-select__value" :class="{ 'is-placeholder': !selected }">
-        {{ selected ? selected.label : placeholder }}
+        {{ selected ? selected.label : (placeholder ?? t('selectValue')) }}
       </span>
       <span v-if="selected?.hint" class="cat-select__hint ds-mono">{{ selected.hint }}</span>
       <CatIcon name="chevron-down" :size="13" class="cat-select__caret" />
@@ -230,8 +229,8 @@ onBeforeUnmount(cleanupListeners);
             v-model="query"
             type="text"
             class="cat-select__search"
-            :placeholder="searchPlaceholder"
-            :aria-label="`Поиск: ${label || title || placeholder}`"
+            :placeholder="searchPlaceholder ?? t('filter')"
+            :aria-label="`${t('searchLabel')}: ${label || title || placeholder || t('selectValue')}`"
             :aria-controls="listId"
             :aria-activedescendant="activeOptionId"
             autocomplete="off"
@@ -243,7 +242,7 @@ onBeforeUnmount(cleanupListeners);
           ref="listEl"
           class="cat-select__list"
           role="listbox"
-          :aria-label="label || title || placeholder"
+          :aria-label="label || title || placeholder || t('selectValue')"
         >
           <template v-for="(group, gIdx) in grouped" :key="group.name ?? gIdx">
             <div v-if="group.name" class="cat-select__group">{{ group.name }}</div>
@@ -266,7 +265,7 @@ onBeforeUnmount(cleanupListeners);
               <CatIcon v-if="option.value === model" name="check" :size="13" class="cat-select__opt-check" />
             </button>
           </template>
-          <div v-if="filtered.length === 0" class="cat-select__empty">Ничего не найдено</div>
+          <div v-if="filtered.length === 0" class="cat-select__empty">{{ t('noResults') }}</div>
         </div>
       </div>
     </Teleport>

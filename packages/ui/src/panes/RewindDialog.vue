@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed, ref, watch } from 'vue';
 import { CatButton, CatModal } from '../ui';
 import {
@@ -52,8 +53,8 @@ function confirm() {
 <template>
   <CatModal
     :open="open"
-    title="Откатить к этому ходу?"
-    :subtitle="target ? 'Файлы будут сверены с состоянием перед этим сообщением.' : undefined"
+    :title="t('rewindToThisTurn')"
+    :subtitle="target ? t('filesWillBeComparedWithTheir') : undefined"
     size="md"
     @close="emit('close')"
   >
@@ -61,7 +62,7 @@ function confirm() {
     <template v-else-if="preview && totals">
       <div v-if="preview.files.length" class="rewind-files">
         <div class="rewind-files-head mono">
-          <span>{{ totals.files }} файл(ов)</span>
+          <span>{{ totals.files }} {{ t('fileS') }}</span>
           <span class="rewind-add">+{{ totals.additions }}</span>
           <span class="rewind-del">−{{ totals.deletions }}</span>
         </div>
@@ -73,9 +74,9 @@ function confirm() {
           </li>
         </ul>
       </div>
-      <p v-else class="rewind-clean">Файлы совпадают с состоянием чекпоинта — откат ничего не изменит на диске.</p>
+      <p v-else class="rewind-clean">{{ t('filesMatchTheCheckpointRewindingWill') }}</p>
 
-      <div class="rewind-modes" role="radiogroup" aria-label="Режим отката">
+      <div class="rewind-modes" role="radiogroup" :aria-label="t('rewindMode')">
         <label v-for="entry in REWIND_MODES" :key="entry.mode" class="rewind-mode">
           <input v-model="mode" type="radio" name="rewind-mode" :value="entry.mode" :disabled="busy" />
           <span>
@@ -87,15 +88,15 @@ function confirm() {
 
       <label v-if="showRestorePrompt" class="rewind-check">
         <input v-model="restorePrompt" type="checkbox" :disabled="busy" />
-        Вернуть промпт в поле ввода
+        {{ t('restorePromptToInput') }}
       </label>
     </template>
-    <p v-else class="rewind-clean mono">Считаю изменения…</p>
+    <p v-else class="rewind-clean mono">{{ t('calculatingChanges') }}</p>
 
     <template #footer>
-      <CatButton variant="ghost" size="sm" :disabled="busy" @click="emit('close')">Отмена</CatButton>
+      <CatButton variant="ghost" size="sm" :disabled="busy" @click="emit('close')">{{ t('cancel') }}</CatButton>
       <CatButton variant="primary" size="sm" :disabled="busy || !preview" :loading="busy" @click="confirm">
-        Откатить
+        {{ t('rewind') }}
       </CatButton>
     </template>
   </CatModal>

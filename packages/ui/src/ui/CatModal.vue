@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { onMounted, ref, useId, watch } from 'vue';
 import CatButton from './CatButton.vue';
 import CatIcon from './CatIcon.vue';
@@ -59,7 +60,7 @@ function onBackdropClick(event: MouseEvent) {
         <h3 :id="titleId" class="cat-modal__title">{{ title }}</h3>
         <p v-if="subtitle" :id="subtitleId" class="cat-modal__sub">{{ subtitle }}</p>
       </div>
-      <CatButton variant="ghost" size="xs" icon-only aria-label="Закрыть" @click="emit('close')">
+      <CatButton variant="ghost" size="xs" icon-only :aria-label="t('close')" @click="emit('close')">
         <CatIcon name="close" :size="14" />
       </CatButton>
     </div>

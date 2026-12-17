@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed } from 'vue';
 import {
   approvalPreviewLabel,
@@ -37,8 +38,8 @@ function shortId(value: string): string {
 
 const metadata = computed(() => {
   const parts = [props.agent.name, actionType.value];
-  if (props.agent.kind === 'subagent') parts.push(`задача ${shortId(props.approval.session_id)}`);
-  if (props.agent.sessionId) parts.push(`сессия ${shortId(props.agent.sessionId)}`);
+  if (props.agent.kind === 'subagent') parts.push(`${t('taskLower')} ${shortId(props.approval.session_id)}`);
+  if (props.agent.sessionId) parts.push(`${t('session')} ${shortId(props.agent.sessionId)}`);
   if (props.agent.sessionTitle) parts.push(`«${props.agent.sessionTitle}»`);
   return parts.join(' · ');
 });
@@ -46,27 +47,27 @@ const metadata = computed(() => {
 const lifecycle = computed(() => {
   switch (props.approval.phase) {
     case 'approved':
-      return 'Разрешено · агент продолжает работу';
+      return t('allowedAgentContinues');
     case 'denied':
-      return 'Отклонено';
+      return t('denied');
     case 'expired':
-      return 'Запрос истёк';
+      return t('requestExpired');
     case 'cancelled':
-      return 'Запрос отменён';
+      return t('requestCancelled');
     case 'executing':
-      return 'Выполняется…';
+      return t('runningProgress');
     case 'completed':
-      return 'Выполнено';
+      return t('completed');
     case 'failed':
-      return 'Ошибка выполнения';
+      return t('executionFailed');
     default:
       return status.value.label;
   }
 });
 
 const hint = computed(() => {
-  if (busy.value) return 'Отправляем решение…';
-  if (actionable.value) return 'Согласование действует только для этого запроса.';
+  if (busy.value) return t('sendingDecision');
+  if (actionable.value) return t('thisDecisionAppliesOnlyToThis');
   return lifecycle.value;
 });
 </script>
@@ -102,7 +103,7 @@ const hint = computed(() => {
           :disabled="busy"
           @click="$emit('resolve', approval.id, true)"
         >
-          Разрешить один раз
+          {{ t('allowOnce') }}
         </CatButton>
         <CatButton
           variant="danger"
@@ -111,7 +112,7 @@ const hint = computed(() => {
           :disabled="busy"
           @click="$emit('resolve', approval.id, false)"
         >
-          Отклонить
+          {{ t('deny') }}
         </CatButton>
       </div>
       <p class="approval-hint" aria-live="polite">{{ hint }}</p>

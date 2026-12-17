@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { onMounted } from 'vue';
 import { useWorkspace } from '../context';
 import { cronStatusTone, cronWorkspaceName, relativeTime } from '../crons';
@@ -20,7 +21,7 @@ function metaLine(cron: CronJob): string {
   const parts: string[] = [cron.schedule];
   const workspaceName = cronWorkspaceName(cron);
   if (workspaceName) parts.push(workspaceName);
-  if (!cron.enabled) parts.push('На паузе');
+  if (!cron.enabled) parts.push(t('paused'));
   else if (cron.last_run_at) parts.push(relativeTime(cron.last_run_at));
   return parts.filter(Boolean).join(' · ');
 }
@@ -43,12 +44,12 @@ function onRunToggle(cron: CronJob) {
   <CatEmptyState
     v-if="!crons.length"
     icon="clock"
-    title="Кронов пока нет"
-    description="Создайте крон, чтобы агент запускался по расписанию."
+    :title="t('noScheduledTasksYet')"
+    :description="t('createATaskToRunAn')"
   >
     <CatButton variant="primary" size="sm" @click="openCronModal(null, 'settings')">
       <CatIcon name="plus" :size="12" />
-      Новый крон
+      {{ t('newScheduledTask') }}
     </CatButton>
   </CatEmptyState>
 
@@ -72,16 +73,16 @@ function onRunToggle(cron: CronJob) {
       <button
         type="button"
         class="cron-action"
-        :title="cron.running_run_id ? 'Стоп' : 'Запустить сейчас'"
-        :aria-label="cron.running_run_id ? 'Остановить крон' : 'Запустить крон сейчас'"
+        :title="cron.running_run_id ? t('stop') : t('runNowAction')"
+        :aria-label="cron.running_run_id ? t('stopScheduledTask') : t('runScheduledTaskNow')"
         @click.stop="onRunToggle(cron)"
       >
         <CatIcon :name="cron.running_run_id ? 'stop' : 'play'" :size="11" />
       </button>
-      <span class="cron-enable" :title="cron.enabled ? 'Выключить крон' : 'Включить крон'">
+      <span class="cron-enable" :title="cron.enabled ? t('disableSchedule') : t('enableSchedule')">
         <CatSwitch
           :model-value="cron.enabled"
-          aria-label="Включить крон"
+          :aria-label="t('enableSchedule')"
           @update:model-value="onToggle(cron)"
         />
       </span>

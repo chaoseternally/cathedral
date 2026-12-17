@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.ts';
 import { computed, ref, shallowRef } from 'vue';
 import { api } from '../api';
 import { loadWorkspaceFiles } from '../composerResources';
@@ -182,7 +183,7 @@ export function useFiles(deps: FilesDeps) {
     if (!Array.isArray(treeChildren.value[rootPath])) {
       await loadTreeDir(rootPath);
       if (treeError.value[rootPath]) {
-        treeStatus.value = 'Ошибка доступа: ' + treeError.value[rootPath];
+        treeStatus.value = t('accessError') + ' ' + treeError.value[rootPath];
         return;
       }
     }
@@ -194,7 +195,7 @@ export function useFiles(deps: FilesDeps) {
         if (node.kind !== 'dir' || expandedDirs.value.has(node.path)) continue;
         if (node.ignored) continue; // .git / gitignored are only expanded manually
         if (loaded >= EXPAND_ALL_LIMIT) {
-          treeStatus.value = `Раскрытие остановлено предохранителем: загружено ${loaded} узлов (лимит ${EXPAND_ALL_LIMIT})`;
+          treeStatus.value = `${t('treeLimit')} ${loaded} ${t('nodeLimit')} ${EXPAND_ALL_LIMIT})`;
           return;
         }
         setExpanded(node.path, true);
@@ -224,7 +225,7 @@ export function useFiles(deps: FilesDeps) {
   async function copyTreePath(path: string) {
     try {
       await navigator.clipboard.writeText(path);
-      treeStatus.value = 'Скопировано: ' + path;
+      treeStatus.value = t('copied') + ' ' + path;
     } catch {
       treeStatus.value = path;
     }
@@ -233,7 +234,7 @@ export function useFiles(deps: FilesDeps) {
   function requireProject(action: string): string | null {
     const projectId = deps.activeProjectId();
     if (!projectId) {
-      deps.showNotice(`Открой проект, чтобы ${action}.`);
+      deps.showNotice(`${t('openProjectTo')} ${action}.`);
       deps.openProjectPicker();
       return null;
     }
@@ -284,7 +285,7 @@ export function useFiles(deps: FilesDeps) {
   }
 
   async function openCodeTab(path: string, line?: number) {
-    const projectId = requireProject('смотреть файлы');
+    const projectId = requireProject(t('viewFiles'));
     if (!projectId) return;
     const resolved = await resolveTabPath(projectId, path);
     deps.openTab(codeTabItem(resolved, line));
@@ -317,7 +318,7 @@ export function useFiles(deps: FilesDeps) {
   }
 
   async function openDiffTab(path: string, scope = 'unstaged') {
-    const projectId = requireProject('смотреть diff');
+    const projectId = requireProject(t('viewDiff'));
     if (!projectId) return;
     const label = scope === 'staged' ? 'Staged' : 'Diff';
     deps.openTab({
@@ -355,7 +356,7 @@ export function useFiles(deps: FilesDeps) {
   }
 
   async function openFullDiffTab() {
-    if (!requireProject('смотреть diff')) return;
+    if (!requireProject(t('viewDiff'))) return;
     deps.openTab({ id: 'full-diff', kind: 'full-diff', title: 'Full Diff' });
     await loadFullDiff();
   }
@@ -376,7 +377,7 @@ export function useFiles(deps: FilesDeps) {
     const sent = await deps.sendMessage(payload.sessionId, payload.text);
     if (!sent) return;
     diffComments.value = diffComments.value.filter((comment) => !payload.commentIds.includes(comment.id));
-    deps.showNotice('Комментарии к diff отправлены в чат');
+    deps.showNotice(t('diffCommentsSentToChat'));
   }
 
   function resetCaches() {

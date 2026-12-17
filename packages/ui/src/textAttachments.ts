@@ -1,3 +1,4 @@
+import { counted, t } from './i18n/index.ts';
 /**
  * Large clipboard paste handling: thresholds, binary guards, stable names and
  * labels for text attachments. Pure functions only, so the composer stays thin
@@ -59,14 +60,14 @@ export function pasteMetrics(text: string): PasteMetrics {
 
 /** Binary data arrives as clipboard text only by accident: refuse it clearly. */
 export function binaryPasteProblem(text: string): string {
-  if (text.includes('\u0000')) return 'Вставка содержит двоичные данные (NUL) и не может стать вложением.';
+  if (text.includes('\u0000')) return t('pasteContainsBinaryDataNULAnd');
   let controls = 0;
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i);
     if (code < 0x20 && code !== 9 && code !== 10 && code !== 13) controls += 1;
   }
   if (controls >= 8 && controls * 20 > text.length) {
-    return 'Вставка содержит управляющие байты и похожа на двоичные данные.';
+    return t('pasteContainsControlBytesAndAppears');
   }
   return '';
 }
@@ -76,12 +77,12 @@ export function inspectPaste(text: string): PasteInspection {
   const metrics = pasteMetrics(text);
   const reasons: string[] = [];
   if (metrics.bytes >= PASTE_BYTES_THRESHOLD) reasons.push(`${Math.round(metrics.bytes / 1024)} KiB`);
-  if (metrics.chars >= PASTE_CHARS_THRESHOLD) reasons.push(`${metrics.chars} символов`);
-  if (metrics.lines >= PASTE_LINES_THRESHOLD) reasons.push(`${metrics.lines} строк`);
+  if (metrics.chars >= PASTE_CHARS_THRESHOLD) reasons.push(`${metrics.chars} ${t('charsLong')}`);
+  if (metrics.lines >= PASTE_LINES_THRESHOLD) reasons.push(`${metrics.lines} ${t('lines')}`);
   const problem =
     binaryPasteProblem(text) ||
     (metrics.bytes > MAX_TEXT_ATTACHMENT_BYTES
-      ? `Вставка больше ${Math.round(MAX_TEXT_ATTACHMENT_BYTES / (1024 * 1024))} MiB — приложите её файлом.`
+      ? `${t('pasteOver')} ${Math.round(MAX_TEXT_ATTACHMENT_BYTES / (1024 * 1024))} MiB — ${t('attachFile')}`
       : '');
   return { ...metrics, reasons, large: reasons.length > 0 && !problem, problem };
 }
@@ -131,21 +132,12 @@ export function textAttachmentName(text: string, taken: readonly string[] = []):
 /** Human label of a chip: `pasted-1.txt · 45 KiB · 1 240 строк`. */
 export function textAttachmentLabel(name: string, bytes: number, lines: number): string {
   const parts = [name, formatBytesShort(bytes)];
-  if (lines > 0) parts.push(`${formatCount(lines)} ${plural(lines, 'строка', 'строки', 'строк')}`);
+  if (lines > 0) parts.push(counted(lines, 'line', formatCount(lines)));
   return parts.join(' · ');
 }
 
 function formatCount(value: number): string {
   return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
-}
-
-function plural(value: number, one: string, few: string, many: string): string {
-  const mod100 = value % 100;
-  const mod10 = value % 10;
-  if (mod100 >= 11 && mod100 <= 14) return many;
-  if (mod10 === 1) return one;
-  if (mod10 >= 2 && mod10 <= 4) return few;
-  return many;
 }
 
 function formatBytesShort(bytes: number): string {

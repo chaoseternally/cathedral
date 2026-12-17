@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.ts';
 import { computed, reactive, ref, shallowRef } from 'vue';
 import { api } from '../api';
 import { errorMessage } from '../lib/errors';
@@ -67,7 +68,7 @@ export function useTerminals(deps: TerminalsDeps) {
         terminalConfigRaw.value = res.config;
         terminalConfigLoaded = true;
       } catch (err) {
-        terminalConfigError.value = 'Не удалось загрузить конфиг терминала: ' + errorMessage(err);
+        terminalConfigError.value = t('couldNotLoadTerminalConfig') + ' ' + errorMessage(err);
       } finally {
         terminalConfigLoading.value = false;
       }
@@ -92,7 +93,7 @@ export function useTerminals(deps: TerminalsDeps) {
   async function openTermTab() {
     const project = deps.activeProject();
     if (!project) {
-      deps.showNotice('Терминал запускается в корне проекта — выбери проект.');
+      deps.showNotice(t('selectAProjectToOpenThe'));
       deps.openProjectPicker();
       return;
     }
@@ -103,7 +104,7 @@ export function useTerminals(deps: TerminalsDeps) {
         deps.openTab(terminalTab(term.terminal_id), { focusOrigin: origin });
       }
     } catch (err) {
-      deps.showNotice('Не удалось запустить терминал: ' + errorMessage(err));
+      deps.showNotice(t('couldNotStartTerminal') + ' ' + errorMessage(err));
     }
   }
 
@@ -128,7 +129,7 @@ export function useTerminals(deps: TerminalsDeps) {
       await api.closeTerminal(terminalId);
       return true;
     } catch (err) {
-      deps.showNotice('Не удалось завершить терминал: ' + errorMessage(err));
+      deps.showNotice(t('couldNotStopTerminal') + ' ' + errorMessage(err));
       return false;
     }
   }

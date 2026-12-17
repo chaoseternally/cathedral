@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { useWorkspace } from '../context';
 import { CatBadge, CatButton, CatModal } from '../ui';
 
@@ -27,7 +28,7 @@ const {
 <template>
   <CatModal
     :open="true"
-    title="Проект"
+    :title="t('project')"
     size="lg"
     class="project-picker-dialog"
     body-class="project-picker-modal-body"
@@ -37,14 +38,14 @@ const {
       <input
         v-model="pickerFilter"
         class="model-select picker-filter"
-        placeholder="Фильтр по имени или пути"
-        aria-label="Фильтр недавних проектов"
+        :placeholder="t('filterByNameOrPath')"
+        :aria-label="t('filterRecentProjects')"
         autofocus
         @input="pickerIndex = 0"
         @keydown.stop="onPickerKey"
       />
       <div class="picker-list">
-        <p v-if="!filteredProjects.length" class="picker-empty">Нет недавних проектов</p>
+        <p v-if="!filteredProjects.length" class="picker-empty">{{ t('noRecentProjects') }}</p>
         <div
           v-for="(project, index) in filteredProjects"
           :key="project.id"
@@ -60,9 +61,9 @@ const {
           </span>
           <span class="picker-side">
             <CatBadge v-if="project.is_git" tone="neutral" mono>git</CatBadge>
-            <CatBadge v-if="!project.exists" tone="err">недоступен</CatBadge>
+            <CatBadge v-if="!project.exists" tone="err">{{ t('unavailable') }}</CatBadge>
             <CatButton v-if="!project.exists" variant="danger" size="xs" @click.stop="forgetProject(project)">
-              Удалить из недавних
+              {{ t('removeFromRecentProjects') }}
             </CatButton>
           </span>
         </div>
@@ -71,22 +72,22 @@ const {
         <input
           v-model="pickerPath"
           class="model-select mono picker-filter"
-          placeholder="Путь к папке (например /home/me/work)"
+          :placeholder="t('folderPathEGHomeMe')"
           @keydown.enter.stop.prevent="openProjectPath(pickerPath)"
         />
         <CatButton variant="primary" size="sm" :disabled="pickerBusy || !pickerPath.trim()" @click="openProjectPath(pickerPath)">
-          Открыть
+          {{ t('open') }}
         </CatButton>
       </div>
       <div class="picker-browse">
         <div class="picker-browse-head">
-          <CatButton variant="secondary" size="sm" :disabled="!fsParent" title="Наверх" @click="browseDirs(fsParent)">..</CatButton>
+          <CatButton variant="secondary" size="sm" :disabled="!fsParent" :title="t('up')" @click="browseDirs(fsParent)">..</CatButton>
           <span class="picker-path mono grow">{{ fsPath }}</span>
           <CatButton variant="primary" size="sm" :disabled="!fsPath" @click="openProjectPath(fsPath)">
-            Выбрать эту папку
+            {{ t('selectThisFolder') }}
           </CatButton>
         </div>
-        <div v-if="fsLoading" class="picker-empty">Загрузка…</div>
+        <div v-if="fsLoading" class="picker-empty">{{ t('loading') }}</div>
         <div v-else-if="fsError" class="picker-empty picker-error-text">{{ fsError }}</div>
         <div v-else class="picker-dirs">
           <button
@@ -100,7 +101,7 @@ const {
             <span>{{ dir.name }}</span>
             <CatBadge v-if="dir.is_git" tone="neutral" mono>git</CatBadge>
           </button>
-          <p v-if="!fsDirs.length" class="picker-empty">Нет подпапок</p>
+          <p v-if="!fsDirs.length" class="picker-empty">{{ t('noSubfolders') }}</p>
         </div>
       </div>
       <p v-if="pickerError" class="picker-error">{{ pickerError }}</p>

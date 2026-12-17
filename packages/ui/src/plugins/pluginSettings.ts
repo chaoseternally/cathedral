@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.ts';
 // Pure helpers behind SettingsPluginsTab.vue: source badges, ordering,
 // and the dependency-graph toggle decisions. Kept free of Vue/DOM so the
 // cascade rules are unit-testable under plain `node --test`.
@@ -115,11 +116,11 @@ export function planPluginToggle(
 
 export function cascadeDisableMessage(info: ExtendedPluginInfo, dependents: ExtendedPluginInfo[]): string {
   const names = dependents.map((plugin) => plugin.name || plugin.id).join(', ');
-  return `Плагин «${info.name}» нужен следующим плагинам: ${names}. Они тоже будут выключены. Выключить?`;
+  return `${t('plugin')} «${info.name}» ${t('requiredByPlugins')}: ${names}. ${t('disableAll')}`;
 }
 
 export function enableDependenciesMessage(info: ExtendedPluginInfo, missing: string[]): string {
-  return `Плагин «${info.name}» требует: ${missing.join(', ')}. Включить также недостающие зависимости?`;
+  return `${t('plugin')} «${info.name}» ${t('depends')}: ${missing.join(', ')}. ${t('enableMissing')}`;
 }
 
 // --- Capability consent ----------------------------------------------------
@@ -140,75 +141,75 @@ export interface CapabilityDetail {
 }
 
 const RISK_LABELS: Record<CapabilityRisk, string> = {
-  low: 'Низкий риск',
-  medium: 'Средний риск',
-  high: 'Высокий риск',
+  get low() { return t('lowRisk'); },
+  get medium() { return t('mediumRisk'); },
+  get high() { return t('highRisk'); },
 };
 
 const CAPABILITY_DETAILS: Record<string, { label: string; description: string; risk: CapabilityRisk }> = {
   fs_read: {
-    label: 'Чтение файлов',
-    description: 'Плагин сможет читать файлы рабочей области.',
+    get label() { return t('readFiles'); },
+    get description() { return t('thePluginCanReadWorkspaceFiles'); },
     risk: 'low',
   },
   fs_write: {
-    label: 'Запись файлов',
-    description: 'Плагин сможет создавать и изменять файлы рабочей области.',
+    get label() { return t('writeFiles'); },
+    get description() { return t('pluginWriteFiles'); },
     risk: 'medium',
   },
   shell: {
-    label: 'Выполнение команд',
-    description: 'Плагин сможет запускать команды оболочки (shell) с правами пользователя.',
+    get label() { return t('executeCommands'); },
+    get description() { return t('thePluginCanRunShellCommands'); },
     risk: 'high',
   },
   net: {
-    label: 'Сетевой доступ',
-    description: 'Плагин сможет обращаться к сети и внешним сервисам.',
+    get label() { return t('networkAccess'); },
+    get description() { return t('thePluginCanAccessTheNetwork'); },
     risk: 'high',
   },
   mcp: {
-    label: 'MCP-серверы',
-    description: 'Плагин сможет подключаться к внешним MCP-серверам и их инструментам.',
+    get label() { return t('mcpServers'); },
+    get description() { return t('thePluginCanConnectToExternal'); },
     risk: 'high',
   },
   subagent: {
-    label: 'Запуск субагентов',
-    description: 'Плагин сможет запускать дочерние агентные задачи.',
+    get label() { return t('runSubagents'); },
+    get description() { return t('thePluginCanStartChildAgent'); },
     risk: 'medium',
   },
   core_override: {
-    label: 'Переопределение ядра',
-    description: 'Плагин сможет перехватывать и заменять поведение ядра (порты override).',
+    get label() { return t('overrideCore'); },
+    get description() { return t('thePluginCanInterceptAndReplace'); },
     risk: 'high',
   },
   ui_slot: {
-    label: 'Слоты интерфейса',
-    description: 'Плагин сможет встраивать элементы интерфейса в оболочку приложения.',
+    get label() { return t('uiSlots'); },
+    get description() { return t('thePluginCanAddUIElements'); },
     risk: 'low',
   },
   llm: {
-    label: 'Вызовы LLM',
-    description: 'Плагин сможет выполнять вызовы языковой модели (возможны расходы на API).',
+    get label() { return t('llmCalls'); },
+    get description() { return t('thePluginCanCallLanguageModels'); },
     risk: 'medium',
   },
   sessions_read: {
-    label: 'Чтение сессий',
-    description: 'Плагин сможет читать сессии и их историю.',
+    get label() { return t('readSessions'); },
+    get description() { return t('thePluginCanReadSessionsAnd'); },
     risk: 'medium',
   },
   sessions_write: {
-    label: 'Изменение сессий',
-    description: 'Плагин сможет создавать и изменять сессии и историю диалогов.',
+    get label() { return t('modifySessions'); },
+    get description() { return t('thePluginCanCreateAndEdit'); },
     risk: 'high',
   },
   cron: {
-    label: 'Фоновые задачи по расписанию',
-    description: 'Плагин сможет регистрировать задачи, запускаемые автоматически по расписанию.',
+    get label() { return t('scheduledBackgroundTasks'); },
+    get description() { return t('thePluginCanRegisterTasksThat'); },
     risk: 'high',
   },
   ui_ask: {
-    label: 'Запросы пользователю',
-    description: 'Плагин сможет показывать пользователю запросы и ждать ответа.',
+    get label() { return t('userRequests'); },
+    get description() { return t('thePluginCanDisplayRequestsAnd'); },
     risk: 'low',
   },
 };
@@ -235,9 +236,9 @@ export function capabilityDetail(capability: string): CapabilityDetail {
     return {
       capability,
       label: capability,
-      description: 'Право не из известного реестра возможностей Cathedral.',
+      get description() { return t('thisPermissionIsAbsentFromThe'); },
       risk: 'high',
-      riskLabel: 'Неизвестное право',
+      riskLabel: t('unknownPermission'),
     };
   }
   return { capability, ...known, riskLabel: RISK_LABELS[known.risk] };
@@ -332,11 +333,11 @@ export async function runPluginToggle(
   }
 
   if (plan.action === 'confirm-cascade') {
-    if (!(await host.confirmMessage(cascadeDisableMessage(info, plan.dependents), 'Выключить'))) {
+    if (!(await host.confirmMessage(cascadeDisableMessage(info, plan.dependents), t('disable')))) {
       return 'cancelled';
     }
   } else if (plan.action === 'confirm-enable-dependencies' && !enableDependencies) {
-    if (!(await host.confirmMessage(enableDependenciesMessage(info, plan.missing), 'Включить'))) {
+    if (!(await host.confirmMessage(enableDependenciesMessage(info, plan.missing), t('enable')))) {
       return 'cancelled';
     }
     enableDependencies = true;

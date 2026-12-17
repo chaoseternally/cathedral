@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed, ref } from 'vue';
 import { acpChildDisplayTitle, acpChildStatsLine, acpChildStatusMeta } from '../acpChildDisplay';
 import { acpChildIsEnded, collectAcpChildren } from '../acpChildren';
@@ -46,10 +47,10 @@ const failedCount = computed(() => {
 
 const summaryLabel = computed(() => {
   const parts: string[] = [];
-  if (runningCount.value > 0) parts.push(`в работе: ${runningCount.value}`);
-  if (failedCount.value > 0) parts.push(`ошибок: ${failedCount.value}`);
+  if (runningCount.value > 0) parts.push(`${t('runningCount')}: ${runningCount.value}`);
+  if (failedCount.value > 0) parts.push(`${t('errorCount')}: ${failedCount.value}`);
   const done = totalCount.value - runningCount.value - failedCount.value;
-  if (done > 0) parts.push(`готово: ${done}`);
+  if (done > 0) parts.push(`${t('done')}: ${done}`);
   return parts.join(' · ');
 });
 
@@ -94,7 +95,7 @@ async function cancelNative(task: SubagentTask) {
             aria-hidden="true"
           />
           <CatIcon name="bot" :size="13" />
-          <span class="activity-dock__title">Субагенты · {{ totalCount }}</span>
+          <span class="activity-dock__title">{{ t('subagents') }} {{ totalCount }}</span>
         </span>
         <span class="activity-dock__summary mono">{{ summaryLabel }}</span>
         <CatIcon :name="expanded ? 'chevron-down' : 'chevron-right'" :size="12" />
@@ -129,7 +130,7 @@ async function cancelNative(task: SubagentTask) {
             class="activity-dock__action"
             @click="openAcpChild(child)"
           >
-            Открыть
+            {{ t('open') }}
           </button>
         </div>
 
@@ -161,7 +162,7 @@ async function cancelNative(task: SubagentTask) {
             :disabled="cancelling === task.id"
             @click="cancelNative(task)"
           >
-            Стоп
+            {{ t('stop') }}
           </button>
         </div>
       </div>

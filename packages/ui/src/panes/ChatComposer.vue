@@ -4,6 +4,7 @@
  * Every reference is validated against the daemon's workspace file listing.
  */
 <script setup lang="ts">
+import { locale, t } from '../i18n/index.ts';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
@@ -118,9 +119,9 @@ const providerLabel = computed(() => {
 });
 const modelTitle = computed(() => {
   const model = currentModel.value;
-  if (!model) return 'Модель чата';
+  if (!model) return t('chatModel');
   const limit = formatContextTokens(model.context_limit);
-  const window = limit ? ` · окно ${limit}` : '';
+  const window = limit ? ` · ${t('window')} ${limit}` : '';
   return `${model.name || model.id} · ${providerLabel.value}${window}`;
 });
 
@@ -165,10 +166,10 @@ watch(
 
 const modelBlockReason = computed(() => {
   const selected = session.value;
-  if (!selected) return 'Чат не найден';
-  if (!selected.model) return 'Выберите модель перед отправкой';
+  if (!selected) return t('chatMissing');
+  if (!selected.model) return t('chooseAModelBeforeSending');
   if (!currentModel.value || currentModel.value.context_limit <= 0) {
-    return 'Сохранённая модель недоступна — выберите другую';
+    return t('savedModelUnavailableChooseAnother');
   }
   return '';
 });
@@ -182,12 +183,12 @@ const visionState = computed(() => visionStateFor(currentModel.value?.supports_i
 const visionBlocked = computed(() => visionState.value === 'no');
 const imageBlockReason = computed(() =>
   hasImages.value && visionBlocked.value
-    ? 'Модель не поддерживает изображения: уберите вложения или выберите другую модель'
+    ? t('unsupportedImagesHint')
     : '',
 );
 const authBlockReason = computed(() =>
   authRequired.value
-    ? 'Провайдер не авторизован: ' + (providerEntry.value?.auth_hint || 'выполните вход в терминале')
+    ? t('providerRequiresSignIn') + ' ' + (providerEntry.value?.auth_hint || t('signInViaTerminal'))
     : '',
 );
 const sendBlockReason = computed(
@@ -264,17 +265,17 @@ function referenceLabel(resource: ComposerResource): string {
 }
 
 function referenceKindLabel(resource: ComposerResource): string {
-  if (resource.kind === 'dir') return 'папка';
-  if (resource.kind === 'session') return 'сессия';
-  return 'файл';
+  if (resource.kind === 'dir') return t('folder');
+  if (resource.kind === 'session') return t('session');
+  return t('file');
 }
 
 function referenceWarningText(resource: ComposerResource): string {
   const status = statusOf(resource);
   if (status === 'missing') {
-    return 'Цель недоступна: файл, папка или сессия удалены, перемещены или вне рабочей области';
+    return t('referenceUnavailable');
   }
-  if (status === 'truncated') return 'Прочитано частично: действуют лимиты размера и глубины';
+  if (status === 'truncated') return t('partiallyReadDueToSizeAnd');
   return '';
 }
 
@@ -289,7 +290,7 @@ function openReference(entry: ExtractedMention) {
 
 function openImagePicker() {
   if (visionBlocked.value) {
-    workspace.showNotice('Эта модель не поддерживает изображения.');
+    workspace.showNotice(t('thisModelDoesNotSupportImages'));
     return;
   }
   imageInput.value?.click();
@@ -297,12 +298,12 @@ function openImagePicker() {
 
 async function addImageFiles(files: File[]) {
   if (visionBlocked.value) {
-    workspace.showNotice('Эта модель не поддерживает изображения.');
+    workspace.showNotice(t('thisModelDoesNotSupportImages'));
     return;
   }
   const accepted = files.filter((file) => isSupportedImageType(file.type));
   if (accepted.length !== files.length) {
-    workspace.showNotice('Только GIF, JPEG, PNG и WebP.');
+    workspace.showNotice(t('onlyGIFJPEGPNGAndWebP'));
   }
   const sizeProblem = draftLimitError(
     images.value,
@@ -395,7 +396,7 @@ function openTextDraft(draft: TextDraft) {
 
 function inlineTextDraft(draft: TextDraft) {
   if (draft.bytes > MAX_INLINE_BYTES) {
-    workspace.showNotice('Вставка больше 64 KiB — оставьте её вложением.');
+    workspace.showNotice(t('pasteExceeds64KiBKeepIt'));
     return;
   }
   removeTextDraft(props.sessionId, draft.key);
@@ -483,7 +484,7 @@ async function setAutoCompact(enabled: boolean) {
   compactionSaving.value = true;
   try {
     await saveCompaction();
-    if (compactStatus.value.startsWith('Ошибка')) {
+    if (compactStatus.value.startsWith(t('errorTitle'))) {
       compactEnabled.value = previous;
       workspace.showNotice(compactStatus.value);
     }
@@ -537,22 +538,22 @@ const contextNear = computed(() => !overLimit.value && contextPercent.value >= 9
 const contextTitle = computed(() => {
   const agent = agentCtx.value;
   if (agent && agent.used_tokens > 0) {
-    let title = `Контекст от агента: ${agent.used_tokens.toLocaleString('ru-RU')} / ${agent.context_size.toLocaleString('ru-RU')} токенов`;
-    if (agent.cost_amount > 0) title += ` · стоимость ${agent.cost_amount} ${agent.cost_currency}`;
-    if (agentOver.value) title += ' · лимит достигнут';
+    let title = `${t('agentContext')}: ${agent.used_tokens.toLocaleString(locale.value)} / ${agent.context_size.toLocaleString(locale.value)} ${t('tokensLong')}`;
+    if (agent.cost_amount > 0) title += ` · ${t('cost')} ${agent.cost_amount} ${agent.cost_currency}`;
+    if (agentOver.value) title += ' ' + t('limitReached');
     return title;
   }
   const ctx = context.value;
-  if (!ctx) return 'Контекст диалога';
+  if (!ctx) return t('chatContextLabel');
   const source =
-    ctx.limit_source === 'model' ? 'окно модели' : ctx.limit_source === 'env' ? 'env-лимит' : 'лимит настроек';
-  const base = `Оценка (fallback): Прогноз следующей отправки: ${contextForecast.value.toLocaleString('ru-RU')}${
-    contextLimit.value ? ' / ' + contextLimit.value.toLocaleString('ru-RU') + ' (' + source + ')' : ''
-  } токенов`;
+    ctx.limit_source === 'model' ? t('modelWindowLabel') : ctx.limit_source === 'env' ? t('envLimit') : t('configuredLimit');
+  const base = `${t('forecast')}: ${contextForecast.value.toLocaleString(locale.value)}${
+    contextLimit.value ? ' / ' + contextLimit.value.toLocaleString(locale.value) + ' (' + source + ')' : ''
+  } ${t('tokensLong')}`;
   if (overLimit.value) {
-    return base + (ctx.is_acp ? ' · превышение: ACP управляет контекстом' : ' · превышение: отправка запустит сжатие');
+    return base + (ctx.is_acp ? ' ' + t('overLimitACPManagesContext') : ' ' + t('overLimitSendingWillTriggerCompaction'));
   }
-  return contextNear.value ? base + ' · близко к лимиту' : base;
+  return contextNear.value ? base + ' ' + t('nearLimit') : base;
 });
 
 const activeSubagents = computed(() =>
@@ -768,7 +769,7 @@ async function runCommand(entry: SlotEntry<SlashCommandContribution>, args: stri
     if (result === false) return;
     if (draft.value === before) workspace.updateDraft(props.sessionId, '');
   } catch (error) {
-    workspace.showNotice(`Команда /${entry.value.name}: ${errorMessage(error)}`);
+    workspace.showNotice(`${t('command')} /${entry.value.name}: ${errorMessage(error)}`);
   }
 }
 
@@ -792,25 +793,25 @@ function queuedItemLabel(item: QueuedSend): string {
     ...item.texts.map((draft) => draft.name),
     ...item.skills.map((name) => '/' + name),
   ];
-  return parts.join(' · ') || 'Вложение без текста';
+  return parts.join(' · ') || t('emptyAttachment');
 }
 
 function queuedItemMeta(item: QueuedSend): string {
   const parts: string[] = [];
   const attachmentCount = item.attachmentIds?.length || 0;
-  if (item.images.length) parts.push(`изображений: ${item.images.length}`);
-  if (item.texts.length) parts.push(`вложений: ${item.texts.length}`);
-  else if (attachmentCount) parts.push(`вложений: ${attachmentCount}`);
-  if (item.skills.length) parts.push(`скиллов: ${item.skills.length}`);
+  if (item.images.length) parts.push(`${t('imagesCount')}: ${item.images.length}`);
+  if (item.texts.length) parts.push(`${t('attachmentsCount')}: ${item.texts.length}`);
+  else if (attachmentCount) parts.push(`${t('attachmentsCount')}: ${attachmentCount}`);
+  if (item.skills.length) parts.push(`${t('skillsCount')}: ${item.skills.length}`);
   return parts.join(' · ');
 }
 
 const acpRetryLabel = computed(() => {
   const retry = workspace.retryBySession.value[props.sessionId];
   if (!retry) return '';
-  let text = 'Провайдер повторяет запрос';
-  if (retry.attempt) text += ` (попытка ${retry.attempt})`;
-  if (retry.delay_ms > 0) text += ` · пауза ~${Math.ceil(retry.delay_ms / 1000)} с`;
+  let text = t('providerRetryingRequest');
+  if (retry.attempt) text += ` (${t('attempt')} ${retry.attempt})`;
+  if (retry.delay_ms > 0) text += ` · ${t('pause')} ~${Math.ceil(retry.delay_ms / 1000)} ${t('secUnit')}`;
   if (retry.message) text += `: ${retry.message}`;
   return text;
 });
@@ -878,7 +879,7 @@ function submit(steer = false) {
   const btw = btwCommandRegistered.value ? parseBtwCommand(draft.value) : null;
   if (btw !== null) {
     if (btw === '') {
-      workspace.showNotice('Укажите вопрос после /btw.');
+      workspace.showNotice(t('enterAQuestionAfterBtw'));
       return;
     }
     workspace.updateDraft(props.sessionId, '');
@@ -1012,12 +1013,12 @@ const modelPanelStyle = ref<Record<string, string>>({});
 
 const modelTriggerLabel = computed(() => {
   const model = currentModel.value;
-  const base = model ? model.name || model.id : session.value?.model || 'Модель';
+  const base = model ? model.name || model.id : session.value?.model || t('model');
   return thinkingModes.value.length && thinkingValue.value ? `${base} · ${thinkingValue.value}` : base;
 });
 const modelTriggerTitle = computed(() =>
   thinkingModes.value.length && thinkingValue.value
-    ? `${modelTitle.value} · усилие: ${thinkingValue.value}`
+    ? `${modelTitle.value} · ${t('effort')}: ${thinkingValue.value}`
     : modelTitle.value,
 );
 const filteredModels = computed(() => filterSelectOptions(modelOptions.value, modelQuery.value));
@@ -1119,19 +1120,19 @@ function compact() {
   <div class="composer-wrap">
     <div v-if="queuedSends.length" class="composer-queued">
       <div v-for="item in queuedSends" :key="item.id" class="composer-queued__row">
-        <span class="composer-queued__badge mono">В очереди</span>
+        <span class="composer-queued__badge mono">{{ t('queued') }}</span>
         <span class="composer-queued__text" :title="queuedItemLabel(item)">{{ queuedItemLabel(item) }}</span>
         <span v-if="queuedItemMeta(item)" class="composer-queued__meta mono">{{ queuedItemMeta(item) }}</span>
         <button
           type="button"
           class="composer-queued__btn composer-queued__btn--primary"
-          title="Направить сейчас: текущий ход остановится, это сообщение пойдёт следующим"
+          :title="t('steerNowStopTheCurrentTurn')"
           @click="sendQueuedNow(item.id)"
         >
-          Направить сейчас
+          {{ t('steerNow') }}
         </button>
-        <button type="button" class="composer-queued__btn" @click="editQueuedSend(item.id)">Редактировать</button>
-        <button type="button" class="composer-queued__btn" @click="cancelQueuedSend(item.id)">Отменить</button>
+        <button type="button" class="composer-queued__btn" @click="editQueuedSend(item.id)">{{ t('edit') }}</button>
+        <button type="button" class="composer-queued__btn" @click="cancelQueuedSend(item.id)">{{ t('cancelAction') }}</button>
       </div>
     </div>
 
@@ -1160,13 +1161,13 @@ function compact() {
           <div class="composer-image" :title="draft.name">
             <img :src="draft.previewUrl" :alt="draft.name" />
             <span class="composer-image-meta mono">{{ draft.name }} · {{ formatBytes(draft.size) }}</span>
-            <span v-if="draft.attachmentId" class="composer-image-state ok">готово</span>
-            <span v-else-if="draft.error" class="composer-image-state error" :title="draft.error">ошибка</span>
-            <span v-else class="composer-image-state">ждёт</span>
+            <span v-if="draft.attachmentId" class="composer-image-state ok">{{ t('done') }}</span>
+            <span v-else-if="draft.error" class="composer-image-state error" :title="draft.error">{{ t('error') }}</span>
+            <span v-else class="composer-image-state">{{ t('waitingState') }}</span>
             <button
               type="button"
               class="composer-image-remove"
-              :aria-label="'Убрать ' + draft.name"
+              :aria-label="t('remove') + ' ' + draft.name"
               @click="removeImageDraft(sessionId, draft.key)"
             >
               <CatIcon name="close" :size="11" />
@@ -1174,14 +1175,14 @@ function compact() {
           </div>
         </template>
         <span v-if="uploadState && uploadState.total" class="composer-upload-progress mono">
-          {{ uploadState.done }}/{{ uploadState.total }}<template v-if="uploadState.failed"> · {{ uploadState.failed }} с ошибкой</template>
+          {{ uploadState.done }}/{{ uploadState.total }}<template v-if="uploadState.failed"> · {{ uploadState.failed }} {{ t('failed') }}</template>
         </span>
 
         <span v-for="draft in texts" :key="'txt:' + draft.key" class="composer-text-attachment">
           <button
             type="button"
             class="composer-text-open"
-            :title="'Открыть ' + draft.name"
+            :title="t('open') + ' ' + draft.name"
             @click="openTextDraft(draft)"
           >
             <CatIcon name="file-text" :size="12" />
@@ -1190,17 +1191,17 @@ function compact() {
           <button
             type="button"
             class="composer-text-action"
-            title="Встроить обратно в текст"
+            :title="t('insertBackIntoText')"
             @click="inlineTextDraft(draft)"
           >
-            Встроить
+            {{ t('insert') }}
           </button>
-          <span v-if="draft.attachmentId" class="composer-image-state ok">готово</span>
-          <span v-else-if="draft.error" class="composer-image-state error" :title="draft.error">ошибка</span>
+          <span v-if="draft.attachmentId" class="composer-image-state ok">{{ t('done') }}</span>
+          <span v-else-if="draft.error" class="composer-image-state error" :title="draft.error">{{ t('error') }}</span>
           <button
             type="button"
             class="composer-ref-remove"
-            :aria-label="'Убрать ' + draft.name"
+            :aria-label="t('remove') + ' ' + draft.name"
             @click="removeTextDraft(sessionId, draft.key)"
           >
             <CatIcon name="close" :size="11" />
@@ -1214,14 +1215,14 @@ function compact() {
           :class="{ missing: attachedSkillGaps.includes(name) }"
           :title="
             attachedSkillGaps.includes(name)
-              ? 'Скилл не найден на диске: отправка будет отклонена'
-              : 'Открыть ' + name
+              ? t('skillMissingFromDiskSendingWill')
+              : t('open') + ' ' + name
           "
         >
           <button
             type="button"
             class="composer-skill-open"
-            :aria-label="'Открыть ' + skillChipLabel(name)"
+            :aria-label="t('open') + ' ' + skillChipLabel(name)"
             @click="openSkill(name)"
           >
             <CatIcon name="sparkles" :size="12" />
@@ -1230,7 +1231,7 @@ function compact() {
           <button
             type="button"
             class="composer-ref-remove"
-            :aria-label="'Убрать ' + skillChipLabel(name)"
+            :aria-label="t('remove') + ' ' + skillChipLabel(name)"
             @click="removeSkillDraft(sessionId, name)"
           >
             <CatIcon name="close" :size="11" />
@@ -1250,7 +1251,7 @@ function compact() {
           <button
             type="button"
             class="composer-ref-open"
-            :aria-label="'Открыть ' + referenceLabel(entry.resource)"
+            :aria-label="t('open') + ' ' + referenceLabel(entry.resource)"
             @click="openReference(entry)"
           >
             <CatIcon
@@ -1267,14 +1268,14 @@ function compact() {
           <button
             type="button"
             class="composer-ref-remove"
-            :aria-label="'Убрать ' + referenceLabel(entry.resource)"
+            :aria-label="t('remove') + ' ' + referenceLabel(entry.resource)"
             @click="removeReference(entry.resource.path)"
           >
             <CatIcon name="close" :size="11" />
           </button>
         </span>
         <span v-if="referenceWarning && !referenceStatusLoading" class="composer-ref-warning">
-          Часть ссылок недоступна
+          {{ t('someReferencesAreUnavailable') }}
         </span>
       </div>
 
@@ -1299,10 +1300,10 @@ function compact() {
       />
 
       <div v-if="visionBlocked && hasImages" class="composer-vision-warn danger">
-        Эта модель не поддерживает изображения.
+        {{ t('thisModelDoesNotSupportImages') }}
       </div>
       <div v-else-if="visionState === 'unknown' && hasImages" class="composer-vision-warn">
-        Поддержка изображений для этой модели не подтверждена.
+        {{ t('imageSupportIsUnconfirmedForThis') }}
       </div>
 
       <ContextReferenceModal
@@ -1321,13 +1322,13 @@ function compact() {
           :value="draft"
           class="composer-input"
           rows="1"
-          aria-label="Сообщение агенту"
+          :aria-label="t('messageAgent')"
           aria-autocomplete="list"
           :aria-activedescendant="mentionActiveId || slashActiveId"
           :placeholder="
             isStreaming
-              ? 'Добавить в очередь… (Enter — в очередь, Ctrl/Cmd+Enter — направить сейчас)'
-              : 'Опишите задачу для агента… (@ — контекст, / — скиллы и команды)'
+              ? t('addToQueueEnterToQueue')
+              : t('describeATaskForContextFor')
           "
           @input="onDraftInput"
           @paste="onPaste"
@@ -1340,10 +1341,10 @@ function compact() {
       <ComposerResourceList
         v-if="mentionVisible"
         list-id="composer-mention"
-        label="Контекст рабочей области"
+        :label="t('workspaceContext')"
         :resources="mentionMatches"
         :active-index="mentionIndex"
-        :empty-text="resourcesLoading && !mentionMatches.length ? 'Загрузка контекста…' : 'Ничего не найдено'"
+        :empty-text="resourcesLoading && !mentionMatches.length ? t('loadingContext') : t('noResults')"
         @hover="mentionIndex = $event"
         @pick="chooseMention"
       />
@@ -1353,7 +1354,7 @@ function compact() {
         id="composer-slash"
         class="composer-slash"
         role="listbox"
-        aria-label="Скиллы и команды"
+        :aria-label="t('skillsAndCommands')"
       >
         <button
           v-for="(entry, index) in slashMatches"
@@ -1381,45 +1382,45 @@ function compact() {
           class="composer-settings-popover ds-scope"
           :style="settingsPanelStyle"
           role="dialog"
-          aria-label="Настройки выполнения"
+          :aria-label="t('executionSettings')"
         >
           <div class="composer-settings-head">
-            <strong>Настройки выполнения</strong>
-            <button type="button" class="composer-ref-remove" aria-label="Закрыть настройки" @click="closeSettingsPanel(true)">
+            <strong>{{ t('executionSettings') }}</strong>
+            <button type="button" class="composer-ref-remove" :aria-label="t('closeSettings')" @click="closeSettingsPanel(true)">
               <CatIcon name="close" :size="12" />
             </button>
           </div>
           <div v-if="currentModel" class="composer-settings-row">
-            <span>Модель</span>
+            <span>{{ t('model') }}</span>
             <span class="mono">{{ modelTitle }}</span>
           </div>
           <div class="composer-settings-row">
-            <span>Режим прав</span>
-            <span class="mono">политика демона</span>
+            <span>{{ t('permissionMode') }}</span>
+            <span class="mono">{{ t('daemonPolicy') }}</span>
           </div>
           <CatSwitch
             v-if="!compactionLoading"
             :model-value="compactEnabled"
-            label="Авто-сжатие контекста"
-            description="Сжимать ветку при достижении порога"
+            :label="t('automaticContextCompaction')"
+            :description="t('compactTheBranchAtTheThreshold')"
             :disabled="autoCompactLocked || compactionSaving"
             @update:model-value="setAutoCompact"
           />
-          <div v-else class="composer-settings-note">Загрузка настроек…</div>
+          <div v-else class="composer-settings-note">{{ t('loadingSettings') }}</div>
           <div v-if="autoCompactLocked" class="composer-settings-note">
-            Переопределено env — переключатель заблокирован.
+            {{ t('environmentOverrideToggleLocked') }}
           </div>
           <div v-if="acpModes.length || acpExtraConfigs.length" class="composer-settings-section">
-            <div class="composer-settings-section-title">Параметры агента</div>
+            <div class="composer-settings-section-title">{{ t('agentSettings') }}</div>
             <div v-if="acpModes.length" class="composer-settings-field">
-              <span class="composer-settings-label">Режим</span>
+              <span class="composer-settings-label">{{ t('mode') }}</span>
               <CatSelect
                 :options="acpModeOptions"
                 :model-value="acpCurrentMode"
                 size="sm"
                 compact
-                title="Режим ACP-агента"
-                :placeholder="acpCurrentMode || 'Режим'"
+                :title="t('acpAgentMode')"
+                :placeholder="acpCurrentMode || t('mode')"
                 @update:model-value="onAcpModeChange"
               />
             </div>
@@ -1445,9 +1446,9 @@ function compact() {
             </template>
           </div>
           <div class="composer-settings-row">
-            <span>{{ isAcp ? 'ACP управляет контекстом сам' : 'Сжать контекст сейчас' }}</span>
+            <span>{{ isAcp ? t('acpManagesItsOwnContext') : t('compactContextNow') }}</span>
             <CatButton v-if="!isAcp" variant="secondary" size="xs" :disabled="!context" @click="compact">
-              Компакт
+              {{ t('compactAction') }}
             </CatButton>
           </div>
         </div>
@@ -1460,8 +1461,8 @@ function compact() {
           <button
             type="button"
             class="composer-tool"
-            title="Прикрепить изображение"
-            aria-label="Прикрепить изображение"
+            :title="t('attachImage')"
+            :aria-label="t('attachImage')"
             :disabled="visionBlocked"
             @click="openImagePicker"
           >
@@ -1472,8 +1473,8 @@ function compact() {
             type="button"
             class="composer-tool composer-tool--settings"
             :class="{ active: settingsOpen }"
-            :title="acpSettingsCount ? `Настройки выполнения и параметры агента (${acpSettingsCount})` : 'Настройки выполнения'"
-            aria-label="Настройки выполнения"
+            :title="acpSettingsCount ? `${t('agentExecutionSettings')} (${acpSettingsCount})` : t('executionSettings')"
+            :aria-label="t('executionSettings')"
             :aria-expanded="settingsOpen"
             @click="toggleSettings"
           >
@@ -1495,10 +1496,10 @@ function compact() {
             variant="secondary"
             size="xs"
             class="btn-compact"
-            title="Сжать контекст перед следующей отправкой"
+            :title="t('compactContextBeforeSending')"
             @click="compact"
           >
-            Компакт
+            {{ t('compactAction') }}
           </CatButton>
           <button
             v-if="context || agentCtx"
@@ -1506,7 +1507,7 @@ function compact() {
             class="composer-ctx-btn mono"
             :class="{ warn: contextNear, danger: overLimit }"
             :title="contextTitle"
-            :aria-label="'Контекст диалога: ' + contextCompactLabel + '. Открыть панель контекста'"
+            :aria-label="t('chatContext') + ' ' + contextCompactLabel + t('openContextPanel')"
             @click="workspace.openContextTab(sessionId)"
           >
             <span class="chat-status-meter" aria-hidden="true"><span :style="{ width: contextBarWidth }" /></span>
@@ -1516,7 +1517,7 @@ function compact() {
             v-if="subagentsPluginEnabled && activeSubagents.length"
             type="button"
             class="composer-sub-btn"
-            :title="'Активные субагенты: ' + subagentsLabel"
+            :title="t('activeSubagents') + ' ' + subagentsLabel"
             @click="openSubagentMonitor"
           >
             <span class="msg-live-dot" aria-hidden="true" />
@@ -1534,7 +1535,7 @@ function compact() {
               :title="modelTriggerTitle"
               :aria-expanded="modelPickerOpen"
               aria-haspopup="dialog"
-              aria-label="Модель и усилие рассуждения"
+              :aria-label="t('modelAndReasoningEffort')"
               @click="toggleModelPicker"
             >
               <span class="model-picker-trigger-label">{{ modelTriggerLabel }}</span>
@@ -1547,7 +1548,7 @@ function compact() {
                 class="model-picker-panel ds-scope"
                 :style="modelPanelStyle"
                 role="dialog"
-                aria-label="Модель и усилие рассуждения"
+                :aria-label="t('modelAndReasoningEffort')"
               >
                 <div class="model-picker-models">
                   <div class="model-picker-search">
@@ -1556,8 +1557,8 @@ function compact() {
                       ref="modelSearchEl"
                       v-model="modelQuery"
                       type="text"
-                      placeholder="Поиск по модели или провайдеру…"
-                      aria-label="Поиск по модели или провайдеру"
+                      :placeholder="t('searchByModelOrProvider')"
+                      :aria-label="t('modelSearchLabel')"
                       autocomplete="off"
                       spellcheck="false"
                     />
@@ -1580,11 +1581,11 @@ function compact() {
                         <CatIcon v-if="option.value === selectedModelValue" name="check" :size="13" class="model-picker-opt-check" />
                       </button>
                     </template>
-                    <div v-if="!filteredModels.length" class="model-picker-empty">Ничего не найдено</div>
+                    <div v-if="!filteredModels.length" class="model-picker-empty">{{ t('noResults') }}</div>
                   </div>
                 </div>
                 <div v-if="thinkingModes.length" class="model-picker-thinking">
-                  <div class="model-picker-group">Усилие рассуждения</div>
+                  <div class="model-picker-group">{{ t('reasoningEffort') }}</div>
                   <button
                     v-for="mode in thinkingModes"
                     :key="mode"
@@ -1611,12 +1612,12 @@ function compact() {
                 :disabled="!canSteer"
                 :title="
                   btwReady
-                    ? 'Побочный вопрос /btw (Enter)'
+                    ? t('sideQuestionBtwEnter')
                     : canSteer
-                      ? 'Добавить в очередь (Enter)'
-                      : sendBlockReason || 'Нечего отправлять'
+                      ? t('addToQueueEnter')
+                      : sendBlockReason || t('nothingToSend')
                 "
-                aria-label="Добавить в очередь"
+                :aria-label="t('addToQueue')"
                 @click="submit"
               >
                 <CatIcon name="send" :size="15" />
@@ -1625,8 +1626,8 @@ function compact() {
                 variant="danger"
                 size="sm"
                 icon-only
-                title="Остановить активный ход"
-                aria-label="Остановить"
+                :title="t('stopActiveTurn')"
+                :aria-label="t('stopAction')"
                 @click="cancelTurn"
               >
                 <CatIcon name="stop" :size="13" />
@@ -1639,8 +1640,8 @@ function compact() {
               icon-only
               :disabled="idleDisabled"
               :loading="idleSending"
-              :title="btwReady ? 'Побочный вопрос /btw (Enter)' : sendBlockReason || 'Отправить (Enter)'"
-              aria-label="Отправить"
+              :title="btwReady ? t('sideQuestionBtwEnter') : sendBlockReason || t('sendEnter')"
+              :aria-label="t('send')"
               @click="submit"
             >
               <CatIcon v-if="!idleSending" name="send" :size="15" />

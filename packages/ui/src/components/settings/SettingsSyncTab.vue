@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n/index.ts';
 import { watch } from 'vue';
 import { useWorkspace } from '../../context';
 import { CatButton, CatIcon, CatSwitch, CatTextarea } from '../../ui';
@@ -16,15 +17,15 @@ watch(includeSecrets, () => {
 <template>
   <div class="settings-section-head">
     <div>
-      <h3>Export / Import конфигурации</h3>
-      <p class="settings-sub">Компактная строка для мгновенного переноса настроек и ролей на другую машину.</p>
+      <h3>{{ t('exportImportConfiguration') }}</h3>
+      <p class="settings-sub">{{ t('transferSettingsAndRolesToAnother') }}</p>
     </div>
   </div>
 
   <CatSwitch
     v-model="includeSecrets"
-    label="Включить API-ключи и OAuth-токены"
-    description="Осторожно: строка будет содержать расшифрованные секреты"
+    :label="t('includeAPIKeysAndOAuthTokens')"
+    :description="t('warningThisStringWillContainDecrypted')"
   />
 
   <CatTextarea v-model="syncBundle" :rows="5" mono />
@@ -32,9 +33,9 @@ watch(includeSecrets, () => {
   <div class="card-actions">
     <CatButton variant="secondary" size="sm" @click="copySyncBundle">
       <CatIcon name="copy" :size="13" />
-      Скопировать строку
+      {{ t('copyString') }}
     </CatButton>
-    <CatButton variant="primary" size="sm" @click="applyImport">Импортировать</CatButton>
+    <CatButton variant="primary" size="sm" @click="applyImport">{{ t('import') }}</CatButton>
     <span v-if="syncStatus" class="settings-status-ok">{{ syncStatus }}</span>
   </div>
 </template>

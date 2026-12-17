@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 /**
  * Read-only viewer for one activated skill: name, source badge, the SKILL.md
  * location, its description and the complete rendered body the model receives.
@@ -52,7 +53,7 @@ async function load() {
   try {
     detail.value = await api.skill(props.name);
   } catch {
-    failed.value = 'Не удалось прочитать скилл: возможно, он удалён с диска.';
+    failed.value = t('couldNotReadSkillItMay');
   } finally {
     loading.value = false;
   }
@@ -63,19 +64,19 @@ watch(() => [props.open, props.name, props.content], load, { immediate: true });
 
 <template>
   <CatModal :open="open" :title="title" :subtitle="description" size="lg" @close="emit('close')">
-    <div class="skill-viewer" aria-label="Скилл">
+    <div class="skill-viewer" :aria-label="t('skill')">
       <div class="skill-viewer-meta">
         <span v-if="source" class="skill-viewer-source mono">{{ source }}</span>
         <span v-if="location" class="skill-viewer-path mono" :title="location">{{ location }}</span>
       </div>
-      <p v-if="loading" class="skill-viewer-note">Загрузка…</p>
+      <p v-if="loading" class="skill-viewer-note">{{ t('loading') }}</p>
       <p v-else-if="failed" class="skill-viewer-note danger">{{ failed }}</p>
       <div v-else class="skill-viewer-body" v-html="rendered" />
     </div>
     <template #footer>
       <CatButton variant="ghost" size="xs" @click="emit('close')">
         <CatIcon name="close" :size="12" />
-        Закрыть
+        {{ t('close') }}
       </CatButton>
     </template>
   </CatModal>

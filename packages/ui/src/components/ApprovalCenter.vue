@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef } from 'vue';
 import {
   approvalAgentFor,
@@ -67,14 +68,14 @@ async function openRequest(entry: ApprovalEntry) {
   const agent = agentFor(entry);
   const session = sessions.value.find((item) => item.id === agent.sessionId);
   if (!session) {
-    showNotice('Чат запроса не найден');
+    showNotice(t('requestChatMissing'));
     return;
   }
   close();
   try {
     await openChatTab(session);
   } catch {
-    showNotice('Не удалось открыть чат запроса');
+    showNotice(t('couldNotOpenRequestChat'));
   }
 }
 
@@ -90,11 +91,11 @@ onBeforeUnmount(removeOutside);
       class="ac-trigger"
       :aria-expanded="open"
       aria-haspopup="dialog"
-      :title="`Ожидают решения: ${waiting.length}`"
+      :title="`${t('awaitingDecisions')}: ${waiting.length}`"
       @click="toggle"
     >
       <CatIcon name="shield" :size="14" />
-      <span class="ac-trigger-label">Права</span>
+      <span class="ac-trigger-label">{{ t('permissions') }}</span>
       <span class="ac-trigger-count mono">{{ waiting.length }}</span>
     </button>
 
@@ -104,16 +105,16 @@ onBeforeUnmount(removeOutside);
         ref="panelEl"
         class="ac-panel"
         role="dialog"
-        aria-label="Ожидающие запросы прав"
+        :aria-label="t('pendingPermissionRequests')"
         tabindex="-1"
       >
         <header class="ac-head">
           <span class="ac-head-title">
             <CatIcon name="shield" :size="14" />
-            <strong>Ожидают решения</strong>
+            <strong>{{ t('awaitingDecisions') }}</strong>
             <span class="ac-head-count mono">{{ waiting.length }}</span>
           </span>
-          <button type="button" class="ac-close" aria-label="Закрыть" @click="close(true)">
+          <button type="button" class="ac-close" :aria-label="t('close')" @click="close(true)">
             <CatIcon name="close" :size="13" />
           </button>
         </header>
@@ -133,7 +134,7 @@ onBeforeUnmount(removeOutside);
                   {{ approvalStatus(entry).label }}
                 </CatBadge>
               </span>
-              <span class="ac-row-agent">{{ agentFor(entry).name }} · {{ agentFor(entry).sessionTitle || 'без сессии' }}</span>
+              <span class="ac-row-agent">{{ agentFor(entry).name }} · {{ agentFor(entry).sessionTitle || t('noSession') }}</span>
               <span
                 class="ac-row-detail"
                 :class="{ 'ac-row-detail--cmd mono': isCommandApproval(entry) }"
@@ -145,7 +146,7 @@ onBeforeUnmount(removeOutside);
           </button>
         </div>
 
-        <footer class="ac-foot">Открой чат, чтобы разрешить или отклонить запрос.</footer>
+        <footer class="ac-foot">{{ t('openTheChatToAllowOr') }}</footer>
       </div>
     </Teleport>
   </span>

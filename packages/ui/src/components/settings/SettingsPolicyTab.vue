@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n/index.ts';
 import { computed } from 'vue';
 import { useWorkspace } from '../../context';
 import type { PermissionLevel, PolicyProfile } from '../../types';
@@ -20,8 +21,8 @@ interface PolicyPreset {
 const PRESETS: PolicyPreset[] = [
   {
     id: 'safe',
-    label: 'Безопасный',
-    hint: 'Чтение разрешено, запись и shell с подтверждением, сеть запрещена',
+    get label() { return t('safe'); },
+    get hint() { return t('allowReadsAskBeforeWritesAnd'); },
     profile: {
       fs_read: 'allow',
       fs_write: 'ask',
@@ -35,7 +36,7 @@ const PRESETS: PolicyPreset[] = [
   {
     id: 'readonly',
     label: 'Read-only',
-    hint: 'Только чтение файлов и сабагенты; запись, shell, сеть и MCP запрещены',
+    get hint() { return t('allowOnlyFileReadsAndSubagents'); },
     profile: {
       fs_read: 'allow',
       fs_write: 'deny',
@@ -49,7 +50,7 @@ const PRESETS: PolicyPreset[] = [
   {
     id: 'yolo',
     label: 'YOLO',
-    hint: 'Все действия выполняются автоматически без запросов подтверждения',
+    get hint() { return t('runAllActionsAutomaticallyWithoutConfirmation'); },
     danger: true,
     profile: {
       fs_read: 'allow',
@@ -99,14 +100,14 @@ function setEffectLevel(key: EffectKey, level: PermissionLevel | '') {
 <template>
   <div class="settings-section-head">
     <div>
-      <h3>Политика прав</h3>
+      <h3>{{ t('permissionPolicy') }}</h3>
       <p class="settings-sub">
-        Базовые правила для инструментов агента и ACP-провайдеров. Выберите пресет или настройте каждый эффект вручную.
+        {{ t('baseRulesForAgentToolsAnd') }}
       </p>
     </div>
   </div>
 
-  <div class="policy-presets" role="group" aria-label="Пресеты политики прав">
+  <div class="policy-presets" role="group" :aria-label="t('permissionPresets')">
     <button
       v-for="preset in PRESETS"
       :key="preset.id"
@@ -121,7 +122,7 @@ function setEffectLevel(key: EffectKey, level: PermissionLevel | '') {
     >
       <div class="policy-preset-head">
         <span class="policy-preset-title">{{ preset.label }}</span>
-        <CatBadge v-if="activePresetId === preset.id" :tone="preset.danger ? 'warn' : 'ok'" size="sm">Активен</CatBadge>
+        <CatBadge v-if="activePresetId === preset.id" :tone="preset.danger ? 'warn' : 'ok'" size="sm">{{ t('activePreset') }}</CatBadge>
       </div>
       <span class="policy-preset-hint">{{ preset.hint }}</span>
     </button>
@@ -131,12 +132,12 @@ function setEffectLevel(key: EffectKey, level: PermissionLevel | '') {
 
   <CatSwitch
     v-model="policyProfile.use_bwrap"
-    label="Песочница bubblewrap (bwrap) для shell"
-    description="Изолирует файловую систему при запуске bash-команд; при запрете записи монтирует проект только для чтения"
+    :label="t('bubblewrapBwrapShellSandbox')"
+    :description="t('isolatesTheFilesystemForBashCommands')"
   />
 
   <div class="card-actions">
-    <CatButton variant="primary" size="sm" :loading="policySaving" @click="savePolicyProfile()">Сохранить</CatButton>
+    <CatButton variant="primary" size="sm" :loading="policySaving" @click="savePolicyProfile()">{{ t('save') }}</CatButton>
     <span v-if="policyStatus" class="settings-save-status">{{ policyStatus }}</span>
   </div>
 </template>

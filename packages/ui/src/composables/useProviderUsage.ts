@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.ts';
 import { onMounted, onUnmounted, ref, shallowRef } from 'vue';
 import { api } from '../api';
 import type { ProviderUsageStatus, ProviderUsageWindow } from '../types';
@@ -39,9 +40,9 @@ export function formatResetCountdown(resetsAt: number, currentSec = nowSec.value
   const days = Math.floor(diff / 86400);
   const hours = Math.floor((diff % 86400) / 3600);
   const mins = Math.floor((diff % 3600) / 60);
-  if (days > 0) return `${days}д ${hours}ч`;
-  if (hours > 0) return `${hours}ч ${mins}м`;
-  return `${Math.max(1, mins)}м`;
+  if (days > 0) return `${days}${t('dayUnit')} ${hours}${t('hourUnit')}`;
+  if (hours > 0) return `${hours}${t('hourUnit')} ${mins}${t('shortMinute')}`;
+  return `${Math.max(1, mins)}${t('shortMinute')}`;
 }
 
 export function usagePaceTone(win: ProviderUsageWindow, currentSec = nowSec.value): 'ok' | 'warn' | 'err' {

@@ -1,3 +1,4 @@
+import { t } from '../../i18n/index.ts';
 // The `cathedral-subagents` built-in UI plugin: the Roles settings
 // section plus the enabled flag the subagent UI surfaces read. It is a
 // regular PluginModule (activate/deactivate) registered in
@@ -41,12 +42,12 @@ export function activate(ui: CathedralUiApi): void {
       return () =>
         loaded.value
           ? ui.vue.h(loaded.value)
-          : ui.vue.h('div', { class: 'roles-loading' }, 'Загрузка ролей…');
+          : ui.vue.h('div', { class: 'roles-loading' }, t('loadingRoles'));
     },
   });
   activeDispose = ui.registerSettingsSection({
     id: SUBAGENTS_SETTINGS_SECTION_ID,
-    title: 'Роли сабагентов',
+    get title() { return t('subagentRoles'); },
     component,
   });
 }

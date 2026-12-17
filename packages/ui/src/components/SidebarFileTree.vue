@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed, onMounted, ref } from 'vue';
 import { useWorkspace } from '../context';
 import type { TreeNode } from '../types';
@@ -29,7 +30,7 @@ const {
 function mentionInChat(path: string) {
   const sid = defaultChatSessionId.value;
   if (!sid) {
-    showNotice('Откройте чат, чтобы добавить файл в контекст.');
+    showNotice(t('openAChatToAddA'));
     return;
   }
   const current = drafts.value[sid] || '';
@@ -72,16 +73,16 @@ function onDragStart(event: DragEvent, node: TreeNode) {
         type="search"
         size="sm"
         clearable
-        placeholder="Фильтр файлов…"
-        aria-label="Фильтр файлов в дереве"
+        :placeholder="t('filterFiles')"
+        :aria-label="t('filterFileTree')"
       />
     </div>
     <div v-if="treeStatus" class="tree-status mono">{{ treeStatus }}</div>
     <template v-if="visibleRows.length === 0 && !treeLoading['']">
       <div v-if="treeError['']" class="tree-row tree-state tree-err" @click="loadTreeDir('', true)">
-        Ошибка: {{ treeError[''] }} — повторить
+        {{ t('errorPrefix') }} {{ treeError[''] }} {{ t('retryLink') }}
       </div>
-      <div v-else class="tree-row tree-state">{{ filter.trim() ? 'Совпадений нет' : 'Пусто' }}</div>
+      <div v-else class="tree-row tree-state">{{ filter.trim() ? t('noMatches') : t('empty') }}</div>
     </template>
     <template v-for="row in visibleRows" :key="row.key">
       <div
@@ -121,8 +122,8 @@ function onDragStart(event: DragEvent, node: TreeNode) {
         <button
           type="button"
           class="tree-mention-btn"
-          :title="'Упомянуть @' + row.node.path + ' в чате'"
-          :aria-label="'Упомянуть @' + row.node.path + ' в чате'"
+          :title="t('mention') + row.node.path + ' ' + t('inChat')"
+          :aria-label="t('mention') + row.node.path + ' ' + t('inChat')"
           @click.stop="mentionInChat(row.node.path)"
         >
           <CatIcon name="at" :size="11" />
@@ -133,7 +134,7 @@ function onDragStart(event: DragEvent, node: TreeNode) {
         class="tree-row tree-state"
         :style="{ paddingLeft: 8 + row.depth * 14 + 'px' }"
       >
-        Загрузка…
+        {{ t('loading') }}
       </div>
       <div
         v-else-if="row.type === 'error'"
@@ -141,24 +142,24 @@ function onDragStart(event: DragEvent, node: TreeNode) {
         :style="{ paddingLeft: 8 + row.depth * 14 + 'px' }"
         @click="loadTreeDir(row.dirPath, true)"
       >
-        Ошибка: {{ row.message }} — повторить
+        {{ t('errorPrefix') }} {{ row.message }} {{ t('retryLink') }}
       </div>
-      <div v-else class="tree-row tree-state" :style="{ paddingLeft: 8 + row.depth * 14 + 'px' }">Пусто</div>
+      <div v-else class="tree-row tree-state" :style="{ paddingLeft: 8 + row.depth * 14 + 'px' }">{{ t('empty') }}</div>
     </template>
   </div>
   <div v-if="ctxMenu" class="ctx-menu" :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }">
     <template v-if="!ctxMenu.target || ctxMenu.target.kind === 'panel'">
-      <button type="button" class="ctx-item" @click="collapseAll(); closeTreeMenu()">Свернуть всё</button>
-      <button type="button" class="ctx-item" @click="expandAll(); closeTreeMenu()">Развернуть всё</button>
+      <button type="button" class="ctx-item" @click="collapseAll(); closeTreeMenu()">{{ t('collapseAll') }}</button>
+      <button type="button" class="ctx-item" @click="expandAll(); closeTreeMenu()">{{ t('expandFileTree') }}</button>
     </template>
     <template v-else-if="ctxMenu.target.kind === 'dir'">
-      <button type="button" class="ctx-item" @click="collapseAll(ctxMenu.target.path); closeTreeMenu()">Свернуть всё</button>
-      <button type="button" class="ctx-item" @click="expandAll(ctxMenu.target.path); closeTreeMenu()">Развернуть всё</button>
+      <button type="button" class="ctx-item" @click="collapseAll(ctxMenu.target.path); closeTreeMenu()">{{ t('collapseAll') }}</button>
+      <button type="button" class="ctx-item" @click="expandAll(ctxMenu.target.path); closeTreeMenu()">{{ t('expandFileTree') }}</button>
     </template>
     <template v-else>
-      <button type="button" class="ctx-item" @click="openCodeTab(ctxMenu.target.path); closeTreeMenu()">Открыть</button>
+      <button type="button" class="ctx-item" @click="openCodeTab(ctxMenu.target.path); closeTreeMenu()">{{ t('open') }}</button>
       <button type="button" class="ctx-item" @click="copyTreePath(ctxMenu.target.path); closeTreeMenu()">
-        Скопировать путь
+        {{ t('copyPath') }}
       </button>
     </template>
   </div>

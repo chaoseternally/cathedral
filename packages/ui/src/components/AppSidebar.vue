@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed } from 'vue';
 import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
@@ -20,7 +21,7 @@ const pluginPanelComponent = computed(() => pluginPanel.value?.value.component);
 
 const title = computed(
   () =>
-    ({ chats: 'Чаты', files: 'Файлы', git: 'Git', crons: 'Кроны', jobs: 'Кроны' })[leftTab.value] ||
+    ({ chats: t('chats'), files: t('filesTab'), git: 'Git', crons: t('scheduledTasks'), jobs: t('scheduledTasks') })[leftTab.value] ||
     pluginPanel.value?.value.title ||
     leftTab.value,
 );
@@ -30,19 +31,19 @@ const title = computed(
   <aside class="pane b-r">
     <div class="pane-head">
       <strong class="pane-title">{{ title }}</strong>
-      <CatButton v-if="leftTab === 'chats'" variant="secondary" size="xs" title="Новый чат" @click="createNewChat">
+      <CatButton v-if="leftTab === 'chats'" variant="secondary" size="xs" :title="t('newChat')" @click="createNewChat">
         <CatIcon name="plus" :size="12" />
-        Новый
+        {{ t('new') }}
       </CatButton>
       <CatButton
         v-else-if="leftTab === 'crons'"
         variant="secondary"
         size="xs"
-        title="Новый крон"
+        :title="t('newScheduledTask')"
         @click="openCronModal(null, 'settings')"
       >
         <CatIcon name="plus" :size="12" />
-        Новый
+        {{ t('new') }}
       </CatButton>
     </div>
     <div class="pane-scroll">

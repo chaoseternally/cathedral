@@ -15,9 +15,10 @@ export function mountUi(
   node: UiNode,
   numbers: ReturnType<typeof import('./uiNumbers').uiNumbers>,
   reply: (values: Record<string, unknown>) => void,
-  initial?: Record<string, unknown>,
-  readOnly?: boolean,
-  draft?: (values: Record<string, unknown>) => void,
+  initial: Record<string, unknown> | undefined,
+  readOnly: boolean | undefined,
+  draft: ((values: Record<string, unknown>) => void) | undefined,
+  labels: Record<string, string>,
 ): ((children: UiNode[]) => void) | undefined {
   const css = `
 .cu{font-family:var(--font-sans,system-ui,sans-serif);color:var(--text,#ebeae6);font-size:13px;line-height:1.5;display:flex;flex-direction:column;gap:12px;max-width:100%;}
@@ -214,7 +215,7 @@ export function mountUi(
     } else if (f.type === 'select') {
       const select = element('select', 'control');
       setup(select);
-      select.add(new Option('Выберите вариант', ''));
+      select.add(new Option(labels.choose, ''));
       for (const item of f.options!) select.add(new Option(item, item));
       if (typeof value === 'string') select.value = value;
       fields.set(f.name, () => select.value);
@@ -229,11 +230,11 @@ export function mountUi(
         input.setAttribute('role', 'switch');
         input.checked = value === true;
         const row = element('div', 'switch-row');
-        const state = element('span', 'switch-state', input.checked ? 'Вкл' : 'Выкл');
+        const state = element('span', 'switch-state', input.checked ? labels.on : labels.off);
         state.setAttribute('aria-hidden', 'true');
         const syncSwitch = () => {
           input.setAttribute('aria-checked', String(input.checked));
-          state.textContent = input.checked ? 'Вкл' : 'Выкл';
+          state.textContent = input.checked ? labels.on : labels.off;
         };
         input.onchange = syncSwitch;
         syncSwitch();
@@ -277,7 +278,7 @@ export function mountUi(
   function chart(type: 'line' | 'donut' | 'bars', items: ChartItem[], unit?: string) {
     const NS = 'http://www.w3.org/2000/svg';
 
-    const fmtAxis = new Intl.NumberFormat('ru-RU', {notation: 'compact', maximumFractionDigits: 1});
+    const fmtAxis = new Intl.NumberFormat(document.documentElement.lang, {notation: 'compact', maximumFractionDigits: 1});
     // Keep the theme palette for small charts. Spread larger sets around
     // the hue wheel in golden-angle order so neighbours stay distinct.
     const colorAt = (i: number) => items.length <= 8
@@ -460,14 +461,14 @@ export function mountUi(
     const wrap = element('div', 'block');
     const filter = element('input', 'control');
     filter.type = 'search';
-    filter.placeholder = 'Поиск по таблице';
+    filter.placeholder = labels.search;
     filter.setAttribute('aria-label', filter.placeholder);
     const scroll = element('div', 'scroll');
     const grid = element('table');
-    grid.setAttribute('aria-label', n.title || 'Данные');
+    grid.setAttribute('aria-label', n.title || labels.data);
     const header = grid.createTHead().insertRow();
     const body = grid.createTBody();
-    const empty = element('span', 'label', 'Совпадений нет');
+    const empty = element('span', 'label', labels.empty);
     empty.setAttribute('role', 'status');
     const collator = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' });
     let sort = -1;
@@ -554,10 +555,10 @@ export function mountUi(
       case 'alert': {
         const tone = n.tone ?? 'info';
         const colors = { info: 'accent', success: 'ok', warn: 'warn', danger: 'danger' };
-        const labels = { info: 'Информация', success: 'Готово', warn: 'Внимание', danger: 'Ошибка' };
+        const alertLabels = { info: labels.info, success: labels.done, warn: labels.warn, danger: labels.failure };
         box.classList.add('cu-alert');
         box.style.setProperty('--tone', 'var(--' + colors[tone] + ')');
-        box.append(element('strong', '', labels[tone]), element('span', '', n.text));
+        box.append(element('strong', '', alertLabels[tone]), element('span', '', n.text));
         break;
       }
       case 'steps':
@@ -600,7 +601,7 @@ export function mountUi(
         if (!readOnly) {
           const values = () => Object.fromEntries(Array.from(fields, ([key, get]) => [key, get()]));
           if (draft) form.oninput = () => draft(values());
-          const submit = element('button', 'btn cu-submit', 'Отправить');
+          const submit = element('button', 'btn cu-submit', labels.submit);
           submit.type = 'button';
           submit.onclick = () => {
             for (const control of form.querySelectorAll('input, select')) {

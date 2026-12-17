@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n/index.ts';
 import { computed, ref } from 'vue';
 import { groupToolCalls } from '../../turnParts';
 import type { AcpChildSnapshot, MessageNode, MessagePart, ToolCallLog } from '../../types';
@@ -88,7 +89,7 @@ const splitWork = computed(() => {
   if (allToolCalls.length > 0) {
     summaryParts.push(summarizeToolGroup(allToolCalls));
   } else {
-    summaryParts.push(`Рассуждение (${workItems.length})`);
+    summaryParts.push(`${t('reasoning')} (${workItems.length})`);
   }
   if (totalDurationMs >= 1000) {
     summaryParts.push(formatDuration(totalDurationMs));

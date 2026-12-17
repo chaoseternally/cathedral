@@ -1,3 +1,4 @@
+import { t } from './i18n/index.ts';
 import type {
   CheckpointPreview,
   CheckpointPreviewFile,
@@ -42,9 +43,9 @@ export function checkpointForRegenerate(
 }
 
 export const REWIND_MODES: readonly { mode: RewindMode; label: string; hint: string }[] = [
-  { mode: 'both', label: 'Чат + файлы', hint: 'откатить диалог и файлы к этому ходу' },
-  { mode: 'chat', label: 'Только чат', hint: 'сдвинуть голову диалога, файлы не трогать' },
-  { mode: 'files', label: 'Только файлы', hint: 'восстановить файлы, диалог не трогать' },
+  { mode: 'both', get label() { return t('chatAndFiles'); }, get hint() { return t('restoreChatAndFilesToThis'); } },
+  { mode: 'chat', get label() { return t('chatOnly'); }, get hint() { return t('rewindTheConversationAndKeepFiles'); } },
+  { mode: 'files', get label() { return t('filesOnly'); }, get hint() { return t('restoreFilesAndKeepTheConversation'); } },
 ];
 
 export function rewindModeLabel(mode: RewindMode): string {
@@ -53,9 +54,9 @@ export function rewindModeLabel(mode: RewindMode): string {
 
 /** Rewind-side meaning of a preview status: what the restore will do. */
 export function previewStatusLabel(status: string): string {
-  if (status === 'added') return 'вернётся';
-  if (status === 'deleted') return 'будет удалён';
-  return 'изменится';
+  if (status === 'added') return t('willBeRestored');
+  if (status === 'deleted') return t('willBeDeleted');
+  return t('willChange');
 }
 
 /** `+additions −deletions` for one preview file (binary files stay `0`). */

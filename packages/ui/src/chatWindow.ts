@@ -1,3 +1,4 @@
+import { locale, t } from './i18n/index.ts';
 import type { ChatFeedItem } from './chatTimeline';
 import type { MessageNode } from './types';
 
@@ -129,7 +130,7 @@ export function formatTurnTimestamp(iso: string): string {
   const parsed = Date.parse(iso);
   if (!Number.isFinite(parsed)) return iso;
   try {
-    return new Intl.DateTimeFormat(undefined, {
+    return new Intl.DateTimeFormat(locale.value, {
       day: '2-digit',
       month: '2-digit',
       hour: '2-digit',
@@ -151,10 +152,10 @@ function turnStatus(messages: readonly MessageNode[]): ChatTurnSummary['status']
 }
 
 const STATUS_LABELS: Record<NonNullable<ChatTurnSummary['status']>, string> = {
-  error: 'ошибка',
-  interrupted: 'прервано',
-  cancelled: 'прервано',
-  streaming: 'идёт…',
+  get error() { return t('error'); },
+  get interrupted() { return t('interrupted'); },
+  get cancelled() { return t('interrupted'); },
+  get streaming() { return t('inProgress'); },
 };
 
 /**

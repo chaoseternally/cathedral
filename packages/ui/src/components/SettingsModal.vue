@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n/index.ts';
 import { computed } from 'vue';
 import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
@@ -24,34 +25,34 @@ interface SettingsNavGroup {
   items: SettingsNavItem[];
 }
 
-const navGroups: SettingsNavGroup[] = [
+const navGroups = computed<SettingsNavGroup[]>(() => [
   {
-    heading: 'Общие',
+    heading: t('general'),
     items: [
-      { id: 'providers', label: 'Провайдеры', icon: 'bot' },
-      { id: 'chat', label: 'Чат', icon: 'chat' },
-      { id: 'context', label: 'Контекст', icon: 'layers' },
+      { id: 'providers', label: t('providers'), icon: 'bot' },
+      { id: 'chat', label: t('chat'), icon: 'chat' },
+      { id: 'context', label: t('context'), icon: 'layers' },
     ],
   },
   {
-    heading: 'Агенты',
+    heading: t('agents'),
     items: [
-      { id: 'policy', label: 'Права', icon: 'shield' },
+      { id: 'policy', label: t('permissions'), icon: 'shield' },
       { id: 'skills', label: 'Skills & MCP', icon: 'globe' },
     ],
   },
   {
-    heading: 'Интерфейс',
-    items: [{ id: 'theme', label: 'Палитра', icon: 'palette' }],
+    heading: t('interface'),
+    items: [{ id: 'theme', label: t('appearance'), icon: 'palette' }],
   },
   {
-    heading: 'Система',
+    heading: t('system'),
     items: [
-      { id: 'plugins', label: 'Плагины', icon: 'plug' },
+      { id: 'plugins', label: t('plugins'), icon: 'plug' },
       { id: 'sync', label: 'Export / Import', icon: 'database' },
     ],
   },
-];
+]);
 
 const workspace = useWorkspace();
 const pluginHost = usePluginHost();
@@ -68,14 +69,14 @@ const pluginSectionComponent = computed(
 <template>
   <CatModal
     :open="settingsOpen"
-    title="Настройки"
+    :title="t('settings')"
     size="lg"
     class="settings-modal"
     body-class="settings-modal-body"
     @close="closeSettings"
   >
     <div class="settings-shell">
-      <nav class="settings-nav" aria-label="Разделы настроек">
+      <nav class="settings-nav" :aria-label="t('settingsSections')">
         <div v-for="group in navGroups" :key="group.heading" class="snav-group">
           <h3 class="snav-heading">{{ group.heading }}</h3>
           <button
@@ -93,7 +94,7 @@ const pluginSectionComponent = computed(
         </div>
 
         <div v-if="pluginSections.length" class="snav-group">
-          <h3 class="snav-heading">Расширения</h3>
+          <h3 class="snav-heading">{{ t('extensions') }}</h3>
           <button
             v-for="section in pluginSections"
             :key="section.value.id"

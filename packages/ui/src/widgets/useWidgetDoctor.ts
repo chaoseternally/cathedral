@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.ts';
 import { computed, ref, watch, type Ref } from 'vue';
 import { api } from '../api';
 
@@ -165,7 +166,7 @@ export function useWidgetDoctor(options: UseWidgetDoctorOptions) {
     if (repairProvider.value || repairModel.value) {
       parts.push([repairProvider.value, repairModel.value].filter(Boolean).join(' / '));
     }
-    if (attempt.value > 0) parts.push(`попытка ${attempt.value}/${WIDGET_DOCTOR_LIMIT}`);
+    if (attempt.value > 0) parts.push(`${t('attempt')} ${attempt.value}/${WIDGET_DOCTOR_LIMIT}`);
     if (lastError.value) parts.push(lastError.value);
     return parts.join(' · ');
   });
@@ -201,7 +202,7 @@ export function useWidgetDoctor(options: UseWidgetDoctorOptions) {
     const entry = failedEntryFor(fnv1aHash(options.code()));
     if (!entry) return false;
     status.value = 'failed';
-    lastError.value = entry.error || 'Виджет ранее не удалось исправить.';
+    lastError.value = entry.error || t('previousWidgetRepairFailed');
     originalError.value = lastError.value;
     return true;
   }

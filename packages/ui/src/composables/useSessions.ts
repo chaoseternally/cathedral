@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.ts';
 import { computed, ref, shallowRef } from 'vue';
 import { emptyStream, hydratedStream } from '../activeTurn';
 import { prepareUpload } from '../attachments';
@@ -797,7 +798,7 @@ export function useSessions(deps: SessionsDeps) {
       patchSession(sessionId, updated);
       await refreshSessionContext(sessionId);
     } catch (err) {
-      deps.showNotice('Модель недоступна: ' + errorMessage(err));
+      deps.showNotice(t('modelUnavailable') + ' ' + errorMessage(err));
       await refreshSessionContext(sessionId);
     }
   }
@@ -807,7 +808,7 @@ export function useSessions(deps: SessionsDeps) {
       const updated = normalizeSession(await api.updateSession(sessionId, { thinking }));
       patchSession(sessionId, updated);
     } catch (err) {
-      deps.showNotice('Режим thinking недоступен: ' + errorMessage(err));
+      deps.showNotice(t('thinkingModeUnavailable') + ' ' + errorMessage(err));
     }
   }
 
@@ -823,7 +824,7 @@ export function useSessions(deps: SessionsDeps) {
     const provider = session?.provider || '';
     const model = session?.model || '';
     if (!model) {
-      deps.showNotice('Сначала выберите модель для этого чата.');
+      deps.showNotice(t('selectAModelForThisChat'));
       return false;
     }
     const seq = (turnSeqBySession[sessionId] || 0) + 1;
@@ -929,7 +930,7 @@ export function useSessions(deps: SessionsDeps) {
         sessionId,
         (messagesBySession.value[sessionId] || []).filter((message) => message.id !== tmpId),
       );
-      deps.showNotice('Не отправлено: ' + errorMessage(err));
+      deps.showNotice(t('notSent') + ' ' + errorMessage(err));
       refreshSessionContext(sessionId).catch(() => {});
       return false;
     }
@@ -951,7 +952,7 @@ export function useSessions(deps: SessionsDeps) {
       const imagesUpload = images.length > 0 ? await uploadPendingImages(sessionId) : { ok: true, ids: [] };
       const textsUpload = texts.length > 0 ? await uploadPendingTexts(sessionId) : { ok: true, ids: [] };
       if (!imagesUpload.ok || !textsUpload.ok) {
-        deps.showNotice('Часть вложений не загрузилась. Черновик сохранён — можно повторить отправку.');
+        deps.showNotice(t('someAttachmentsFailedToUploadDraft'));
         return false;
       }
       ids = [...imagesUpload.ids, ...textsUpload.ids];
@@ -1078,7 +1079,7 @@ export function useSessions(deps: SessionsDeps) {
         draft.attachmentId = uploaded.id;
       } catch (error) {
         draft.error = errorMessage(error);
-        deps.showNotice('Часть вложений не загрузилась. Черновик сохранён — можно повторить отправку.');
+        deps.showNotice(t('someAttachmentsFailedToUploadDraft'));
         return null;
       }
     }
@@ -1091,7 +1092,7 @@ export function useSessions(deps: SessionsDeps) {
         draft.attachmentId = uploaded.id;
       } catch (error) {
         draft.error = errorMessage(error);
-        deps.showNotice('Часть вложений не загрузилась. Черновик сохранён — можно повторить отправку.');
+        deps.showNotice(t('someAttachmentsFailedToUploadDraft'));
         return null;
       }
     }
@@ -1140,7 +1141,7 @@ export function useSessions(deps: SessionsDeps) {
       void refreshQueue(sessionId);
       return queued;
     } catch (error) {
-      deps.showNotice('Не удалось добавить в очередь: ' + errorMessage(error));
+      deps.showNotice(t('couldNotEnqueue') + ' ' + errorMessage(error));
       return null;
     }
   }
@@ -1180,7 +1181,7 @@ export function useSessions(deps: SessionsDeps) {
       void refreshQueue(sessionId);
       return true;
     } catch (error) {
-      deps.showNotice('Не удалось убрать из очереди: ' + errorMessage(error));
+      deps.showNotice(t('couldNotDequeue') + ' ' + errorMessage(error));
       void refreshQueue(sessionId);
       return false;
     }
@@ -1220,7 +1221,7 @@ export function useSessions(deps: SessionsDeps) {
       void refreshQueue(sessionId);
       return true;
     } catch (error) {
-      deps.showNotice('Не удалось изменить сообщение в очереди: ' + errorMessage(error));
+      deps.showNotice(t('couldNotUpdateQueuedMessage') + ' ' + errorMessage(error));
       void refreshQueue(sessionId);
       return false;
     }
@@ -1279,7 +1280,7 @@ export function useSessions(deps: SessionsDeps) {
   ): Promise<boolean> {
     const { model } = sessionModelOf(sessionId);
     if (!model) {
-      deps.showNotice('Сначала выберите модель для этого чата.');
+      deps.showNotice(t('selectAModelForThisChat'));
       return false;
     }
     const item = copyQueuedInput({
@@ -1335,7 +1336,7 @@ export function useSessions(deps: SessionsDeps) {
         sessionId,
         (messagesBySession.value[sessionId] || []).filter((message) => message.id !== tmpId),
       );
-      deps.showNotice('Не удалось направить сейчас: ' + errorMessage(error));
+      deps.showNotice(t('couldNotSteerNow') + ' ' + errorMessage(error));
       return false;
     }
   }
@@ -1354,7 +1355,7 @@ export function useSessions(deps: SessionsDeps) {
       refreshSessionContext(sessionId).catch(() => {});
       return true;
     } catch (error) {
-      deps.showNotice('Не удалось направить сейчас: ' + errorMessage(error));
+      deps.showNotice(t('couldNotSteerNow') + ' ' + errorMessage(error));
       void refreshQueue(sessionId);
       return false;
     }
@@ -1386,7 +1387,7 @@ export function useSessions(deps: SessionsDeps) {
         void refreshQueue(sessionId);
       })
       .catch(() => {
-        deps.showNotice('Не удалось убрать сообщение из очереди при редактировании.');
+        deps.showNotice(t('couldNotRemoveMessageFromQueue'));
         void refreshQueue(sessionId);
       });
     return item;
@@ -1418,7 +1419,7 @@ export function useSessions(deps: SessionsDeps) {
 
   async function createNewChat() {
     const session = await api.createSession(
-      'Сессия #' + (sessions.value.length + 1),
+      t('sessionNumber') + (sessions.value.length + 1),
       deps.activeProjectRoot(),
     );
     addSession(session);
@@ -1433,14 +1434,14 @@ export function useSessions(deps: SessionsDeps) {
   }
 
   async function removeSession(session: Session) {
-    if (!window.confirm(`Удалить сессию «${session.title}»? Это действие необратимо.`)) return;
+    if (!window.confirm(`${t('deleteSession')} «${session.title}»? ${t('irreversible')}`)) return;
     await api.deleteSession(session.id);
     sessions.value = sessions.value.filter((item) => item.id !== session.id);
     subagentTasks.value = subagentTasks.value.filter((task) => task.session_id !== session.id);
     dropSessionData(session.id);
     deps.closeTabsForSession(session.id);
     if (sessions.value.length === 0) {
-      const created = await api.createSession('Новая сессия', deps.activeProjectRoot());
+      const created = await api.createSession(t('newSession'), deps.activeProjectRoot());
       addSession(created);
     }
     if (!deps.hasChatTab()) await openChatTab(sessions.value[0]);
@@ -1479,7 +1480,7 @@ export function useSessions(deps: SessionsDeps) {
   }
 
   async function openContextTab(sessionId: string) {
-    deps.openTab({ id: 'ctx:' + sessionId, kind: 'context', title: 'Контекст', sessionId });
+    deps.openTab({ id: 'ctx:' + sessionId, kind: 'context', title: t('context'), sessionId });
     await refreshSessionContext(sessionId);
   }
 
@@ -1487,9 +1488,9 @@ export function useSessions(deps: SessionsDeps) {
     const { provider, model } = sessionModelOf(sessionId);
     try {
       await api.compactSession(sessionId, provider, model);
-      deps.showNotice('Сжатие запущено — контекст обновится по завершении');
+      deps.showNotice(t('compactionStartedContextWillUpdateWhen'));
     } catch (err) {
-      deps.showNotice('Сжатие не запустилось: ' + errorMessage(err));
+      deps.showNotice(t('couldNotStartCompaction') + ' ' + errorMessage(err));
     }
   }
 
@@ -1527,7 +1528,7 @@ export function useSessions(deps: SessionsDeps) {
       const stale = /approval not found|\b404\b/i.test(message);
       approvals.value = failApprovalSubmission(approvals.value, id, message, stale);
       deps.showNotice(
-        stale ? 'Запрос уже закрыт или истёк' : 'Не удалось отправить решение: ' + message,
+        stale ? t('requestAlreadyClosedOrExpired') : t('couldNotSendDecision') + ' ' + message,
       );
       if (stale) void refreshApprovals();
     }
@@ -1598,7 +1599,7 @@ export function useSessions(deps: SessionsDeps) {
       await refreshBranchNodes(sessionId);
       return true;
     } catch (err) {
-      deps.showNotice('Не удалось переключить вариант: ' + errorMessage(err));
+      deps.showNotice(t('couldNotSwitchVariant') + ' ' + errorMessage(err));
       return false;
     }
   }
@@ -1620,7 +1621,7 @@ export function useSessions(deps: SessionsDeps) {
     const session = sessions.value.find((item) => item.id === sessionId);
     const model = session?.model || '';
     if (!model) {
-      deps.showNotice('Сначала выберите модель для этого чата.');
+      deps.showNotice(t('selectAModelForThisChat'));
       return false;
     }
     const seq = (turnSeqBySession[sessionId] || 0) + 1;
@@ -1653,7 +1654,7 @@ export function useSessions(deps: SessionsDeps) {
       return true;
     } catch (err) {
       flushLiveDeltas();
-      deps.showNotice('Не удалось перегенерировать: ' + errorMessage(err));
+      deps.showNotice(t('couldNotRegenerate') + ' ' + errorMessage(err));
       await syncSessionMessages(sessionId).catch(() => {});
       return false;
     }
@@ -1677,7 +1678,7 @@ export function useSessions(deps: SessionsDeps) {
     try {
       return await api.rewindPreview(sessionId, target);
     } catch (err) {
-      deps.showNotice('Не удалось посчитать откат: ' + errorMessage(err));
+      deps.showNotice(t('couldNotPreviewRewind') + ' ' + errorMessage(err));
       return null;
     }
   }
@@ -1708,7 +1709,7 @@ export function useSessions(deps: SessionsDeps) {
       await refreshCheckpoints(sessionId);
       return true;
     } catch (err) {
-      deps.showNotice('Не удалось откатить: ' + errorMessage(err));
+      deps.showNotice(t('couldNotRewind') + ' ' + errorMessage(err));
       return false;
     }
   }
@@ -1730,7 +1731,7 @@ export function useSessions(deps: SessionsDeps) {
     const checkpoints = await refreshCheckpoints(sessionId);
     const checkpoint = checkpointForMessage(checkpoints, messageId);
     if (!checkpoint?.git_available) {
-      deps.showNotice('Файловый чекпоинт этого хода недоступен.');
+      deps.showNotice(t('fileCheckpointUnavailableForThisTurn'));
       return false;
     }
     return rewindMessage(sessionId, { checkpoint_id: checkpoint.id, mode: 'files' });
@@ -1744,7 +1745,7 @@ export function useSessions(deps: SessionsDeps) {
         ? target.id
         : (messages.find((item) => item.id === target?.parent_id)?.author === 'user' ? target?.parent_id : '');
     if (!userId) {
-      deps.showNotice('Файловый чекпоинт этого хода недоступен.');
+      deps.showNotice(t('fileCheckpointUnavailableForThisTurn'));
       return false;
     }
     return rewindFilesToCheckpoint(sessionId, userId);
@@ -1943,7 +1944,7 @@ export function useSessions(deps: SessionsDeps) {
       const snap = await api.acpSetMode(sessionId, modeId);
       applyAcpControls(sessionId, snap);
     } catch (err) {
-      deps.showNotice('Не удалось переключить режим ACP: ' + errorMessage(err));
+      deps.showNotice(t('couldNotChangeACPMode') + ' ' + errorMessage(err));
     }
   }
 
@@ -1952,7 +1953,7 @@ export function useSessions(deps: SessionsDeps) {
       const snap = await api.acpSetConfig(sessionId, configId, value);
       applyAcpControls(sessionId, snap);
     } catch (err) {
-      deps.showNotice('Не удалось обновить опцию ACP: ' + errorMessage(err));
+      deps.showNotice(t('couldNotUpdateACPOption') + ' ' + errorMessage(err));
     }
   }
 
@@ -1966,16 +1967,16 @@ export function useSessions(deps: SessionsDeps) {
       await api.acpResolveElicitation(id, action, content);
       applyAcpElicitationResolved(sessionId, id);
     } catch (err) {
-      deps.showNotice('Не удалось отправить ответ агенту: ' + errorMessage(err));
+      deps.showNotice(t('couldNotSendReplyToAgent') + ' ' + errorMessage(err));
     }
   }
 
   async function cancelSubagentTask(id: string) {
     try {
       await api.cancelSubagent(id);
-      deps.showNotice('Остановка сабагента запрошена');
+      deps.showNotice(t('requestedSubagentStop'));
     } catch (err) {
-      deps.showNotice('Не удалось остановить сабагента: ' + errorMessage(err));
+      deps.showNotice(t('couldNotStopSubagent') + ' ' + errorMessage(err));
     }
   }
 

@@ -1,3 +1,4 @@
+import { t } from './i18n/index.ts';
 import type { AcpChildSnapshot, PendingApproval, Session, SubagentTask } from './types';
 
 /**
@@ -197,7 +198,7 @@ export function markToolFinished(
           ...entry,
           phase,
           resolved_at: entry.resolved_at || new Date().toISOString(),
-          error: phase === 'failed' ? entry.error || 'Инструмент завершился с ошибкой' : undefined,
+          error: phase === 'failed' ? entry.error || t('toolFailed') : undefined,
         }
       : entry,
   );
@@ -225,7 +226,7 @@ export function reconcileApprovals(
       phase: 'expired' as const,
       reason: 'stale',
       resolved_at: now,
-      error: 'Запрос больше не активен',
+      error: t('requestIsNoLongerActive'),
     };
   });
   return server.reduce(upsertApproval, reconciled);
@@ -267,16 +268,16 @@ export function approvalAgentFor(
   if (task) {
     const parent = sessions.find((session) => session.id === task.session_id);
     return {
-      name: (task.role_snapshot?.name || '').trim() || 'Сабагент',
+      name: (task.role_snapshot?.name || '').trim() || t('subagentName'),
       kind: 'subagent',
       sessionId: task.session_id,
-      sessionTitle: parent?.title || 'Другой чат',
+      sessionTitle: parent?.title || t('anotherChat'),
     };
   }
   const acpChild = acpChildren?.find((child) => child.id === entry.session_id);
   if (acpChild) {
     return {
-      name: (acpChild.title || acpChild.agent || 'ACP-сабагент').trim(),
+      name: (acpChild.title || acpChild.agent || t('acpSubagent')).trim(),
       kind: 'subagent',
       sessionId: acpChild.id,
       sessionTitle: '',
@@ -295,17 +296,17 @@ export function approvalAgentFor(
 }
 
 const EFFECT_TITLES: Record<string, string> = {
-  shell: 'Подтверждение команды',
-  fs_read: 'Подтверждение чтения',
-  fs_write: 'Подтверждение записи',
-  net: 'Подтверждение сети',
-  mcp: 'Подтверждение MCP',
-  subagent: 'Подтверждение сабагента',
-  acp: 'Подтверждение ACP',
+  get shell() { return t('commandApproval'); },
+  get fs_read() { return t('readApproval'); },
+  get fs_write() { return t('writeApproval'); },
+  get net() { return t('networkApproval'); },
+  get mcp() { return t('mcpApproval'); },
+  get subagent() { return t('subagentApproval'); },
+  get acp() { return t('acpApproval'); },
 };
 
 export function approvalTitle(entry: ApprovalEntry): string {
-  return EFFECT_TITLES[entry.effect] || (entry.tool ? `Подтверждение ${entry.tool}` : 'Подтверждение запроса');
+  return EFFECT_TITLES[entry.effect] || (entry.tool ? `${t('confirmation')} ${entry.tool}` : t('requestApproval'));
 }
 
 /** Contextual uppercase label above the request detail. */
@@ -336,23 +337,23 @@ export function isCommandApproval(entry: ApprovalEntry): boolean {
 export function approvalStatus(entry: ApprovalEntry): ApprovalStatusView {
   switch (entry.phase) {
     case 'pending':
-      return { label: 'Ожидает решения', tone: 'warn' };
+      return { label: t('awaitingDecision'), tone: 'warn' };
     case 'submitting':
-      return { label: 'Отправка…', tone: 'warn' };
+      return { label: t('sending'), tone: 'warn' };
     case 'approved':
-      return { label: 'Разрешено', tone: 'ok' };
+      return { label: t('allowed'), tone: 'ok' };
     case 'denied':
-      return { label: 'Отклонено', tone: 'err' };
+      return { label: t('denied'), tone: 'err' };
     case 'expired':
-      return { label: 'Истекло', tone: 'neutral' };
+      return { label: t('expired'), tone: 'neutral' };
     case 'cancelled':
-      return { label: 'Отменено', tone: 'neutral' };
+      return { label: t('cancelledStatus'), tone: 'neutral' };
     case 'executing':
-      return { label: 'Выполняется…', tone: 'accent' };
+      return { label: t('runningProgress'), tone: 'accent' };
     case 'completed':
-      return { label: 'Выполнено', tone: 'ok' };
+      return { label: t('completed'), tone: 'ok' };
     case 'failed':
-      return { label: 'Ошибка выполнения', tone: 'err' };
+      return { label: t('executionFailed'), tone: 'err' };
     default:
       return { label: entry.phase, tone: 'neutral' };
   }

@@ -1,12 +1,12 @@
 // Also serialized into the sandbox. No references to module scope.
-export function uiNumbers() {
-  const decimal = new Intl.NumberFormat('ru-RU', { maximumSignificantDigits: 14, useGrouping: true });
+export function uiNumbers(language = 'ru') {
+  const decimal = new Intl.NumberFormat(language, { maximumSignificantDigits: 14, useGrouping: true });
   const currency = new Map<string, Intl.NumberFormat>();
   function format(value: number, unit?: string): string {
     if (unit && /^(USD|EUR|RUB|GBP|CNY|JPY)$/.test(unit)) {
       let fmt = currency.get(unit);
       if (!fmt) {
-        fmt = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: unit, currencyDisplay: 'narrowSymbol' });
+        fmt = new Intl.NumberFormat(language, { style: 'currency', currency: unit, currencyDisplay: 'narrowSymbol' });
         currency.set(unit, fmt);
       }
       return fmt.format(value);
@@ -44,7 +44,7 @@ export function uiNumbers() {
     if (max && Number.isFinite(max) && value >= 0 && value <= max) return { value, max };
   }
 
-  const percent = new Intl.NumberFormat('ru-RU', { style: 'percent', maximumFractionDigits: 1 });
+  const percent = new Intl.NumberFormat(language, { style: 'percent', maximumFractionDigits: 1 });
   function donutShare(value: number, total: number, unit?: string) {
     // When percentages already describe the full circle, the value is the share.
     if (unit?.trim() === '%' && Math.abs(total - 100) < 1e-9) return null;
