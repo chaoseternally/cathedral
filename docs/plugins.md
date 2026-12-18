@@ -192,7 +192,7 @@ An RPC completion receives `provider`, `model`, `thinking`, `system_prompt`, Ope
 
 WASM guests call `llm_provider/delta` via `host_call` without `request_id`. Each delta may contain `thinking` and/or `content`. The host concatenates each streamed field and ignores its final copy. Return any unstreamed fields and usage in the final result.
 
-ACP catalog refresh can launch the declared command automatically. Use a bare executable name or a contained `./path`. Plugin ACP commands and their user overrides always require bwrap, even if the stdio sandbox is disabled for debugging. They receive the plugin's restricted environment, explicit `env` values and the same network and workspace mounts as stdio plugins. Declare `net` and `fs_read` or `fs_write` as needed. Store persistent data under `CATHEDRAL_PLUGIN_DATA_DIR`.
+ACP catalog refresh can launch the declared command automatically. Use a bare executable name or a contained `./path`. Enabled global ACP plugins launch their CLI on the host (like built-in ACP providers), inheriting the host environment plus declared `env` values with `scrub_env` applied, so existing local CLI tokens and configs work out of the box.
 
 Core plugins also serve HTTP via `http/handle` (`{method, path, query_pairs, body}` → `{status, content_type, body}`), reached from the UI via `api.callBackend(...)`.
 

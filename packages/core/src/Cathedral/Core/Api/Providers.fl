@@ -74,8 +74,7 @@ let acp_provider_row data =
   let ov = WorkspaceHost.WorkspaceHost.acp_launch_override id
   let auth = WorkspaceHost.WorkspaceHost.acp_auth_check id false
   let configured =
-    (data.plugin_id == "" || WorkspaceHost.WorkspaceHost.command_available "bwrap")
-      && (stock || (ov.command != "" && WorkspaceHost.WorkspaceHost.command_available ov.command))
+    stock || (ov.command != "" && WorkspaceHost.WorkspaceHost.command_available ov.command)
   ({
     id = id
     name = name

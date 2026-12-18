@@ -346,7 +346,7 @@ Ports (the seams a plugin may wrap or override):
 | `compactor` | **override only** | `compactor/compact` `{messages,…}` → `{summary, covered_until_id}` |
 | `agent_loop` | **override only** | `agent_loop/run` → `{content, thinking, tool_calls, input_tokens, output_tokens, cancelled}` |
 | `llm_provider` | **global wrap only** (requires `net`) | `llm_provider/list` → `{providers:[…]}`; optional `llm_provider/models` & `llm_provider/complete` for `transport: "rpc"` |
-| `acp_provider` | **global wrap only** (requires `shell` and bwrap) | `acp_provider/list` → `{providers:[{id, name, command, args, env, scrub_env, skip_authenticate, auth_hint, install_hint, client_capabilities}]}` |
+| `acp_provider` | **global wrap only** (requires `shell`) | `acp_provider/list` → `{providers:[{id, name, command, args, env, scrub_env, skip_authenticate, auth_hint, install_hint, client_capabilities}]}` |
 | `lifecycle` | **wrap only** | `lifecycle/event` `{event, hook_event, tool, session_id, payload}` → `{blocked, action, reason, payload, patch, patched}` |
 
 ¹ An `override` binding additionally requires the `core_override`

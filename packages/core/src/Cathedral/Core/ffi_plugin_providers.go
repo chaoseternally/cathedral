@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -425,7 +426,7 @@ func (p acpPluginDialect) launch(provider, workspaceDir string) (acpLaunchSpec, 
 	if err != nil {
 		return acpLaunchSpec{}, err
 	}
-	var env []string
+	env := append([]string{}, os.Environ()...)
 	for _, kv := range p.spec.Env {
 		if k := strings.TrimSpace(kv.Key); k != "" {
 			env = append(env, k+"="+kv.Value)

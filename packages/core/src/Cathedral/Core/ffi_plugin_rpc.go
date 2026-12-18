@@ -209,29 +209,7 @@ func buildPluginCommand(cfg pluginLaunchConfig, cwd string) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	return pluginCommand(cfg, cwd, append([]string{exe}, cfg.Command[1:]...), nil, false)
-}
-
-// ACP inherits the plugin sandbox even when the user overrides its command.
-// Apply guest environment changes inside bwrap, never to the launcher.
-func (p acpPluginDialect) command(spec acpLaunchSpec) (*exec.Cmd, error) {
-	cfg := pluginLaunchConfig{Root: p.spec.PluginRoot, PluginID: p.spec.PluginID, Capabilities: p.spec.Capabilities}
-	if !hasCapability(cfg.Capabilities, "shell") {
-		return nil, errors.New("ACP plugin requires shell")
-	}
-	cmd, err := pluginCommand(cfg, spec.cmdDir, append([]string{spec.bin}, spec.args...), spec.env, true)
-	if err != nil {
-		return nil, err
-	}
-	cmd.Env = p.scrubEnv(cmd.Env)
-	return cmd, nil
-}
-
-func pluginCommand(cfg pluginLaunchConfig, cwd string, args, guestEnv []string, requireSandbox bool) (*exec.Cmd, error) {
-	bwrapBin, lookupErr := exec.LookPath("bwrap")
-	if requireSandbox && lookupErr != nil {
-		return nil, errors.New("plugin ACP requires bwrap")
-	}
+	args := append([]string{exe}, cfg.Command[1:]...)
 	// Writable per-plugin data dir, created for both the bwrap and the
 	// plain-exec paths; buildPluginCommand fails closed when it cannot
 	// be created rather than launching without a writable home for data.
@@ -239,7 +217,7 @@ func pluginCommand(cfg pluginLaunchConfig, cwd string, args, guestEnv []string, 
 	if err != nil {
 		return nil, err
 	}
-	if lookupErr == nil && (requireSandbox || pluginBwrapEnabled()) {
+	if bwrapBin, lookupErr := exec.LookPath("bwrap"); lookupErr == nil && pluginBwrapEnabled() {
 		bwrapArgs := []string{"--die-with-parent", "--unshare-pid", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"}
 		// Runtime-only mounts: never the host root, home, daemon config or
 		// Unix sockets. A missing runtime path is simply absent.
@@ -278,13 +256,6 @@ func pluginCommand(cfg pluginLaunchConfig, cwd string, args, guestEnv []string, 
 		// can never shadow or make it read-only.
 		bwrapArgs = append(bwrapArgs, "--bind", dataDir, dataDir)
 		bwrapArgs = append(bwrapArgs, "--ro-bind", cfg.Root, cfg.Root)
-		for _, kv := range guestEnv {
-			key, value, ok := strings.Cut(kv, "=")
-			if !ok || key == "" {
-				return nil, errors.New("invalid ACP environment")
-			}
-			bwrapArgs = append(bwrapArgs, "--setenv", key, value)
-		}
 		bwrapArgs = append(bwrapArgs, "--chdir", selectedCwd, "--")
 		bwrapArgs = append(bwrapArgs, args...)
 		cmd := exec.Command(bwrapBin, bwrapArgs...)
@@ -292,7 +263,7 @@ func pluginCommand(cfg pluginLaunchConfig, cwd string, args, guestEnv []string, 
 		cmd.Env = pluginProcessEnv(cfg, cwd)
 		return cmd, nil
 	}
-	cmd := exec.Command(args[0], args[1:]...)
+	cmd := exec.Command(exe, cfg.Command[1:]...)
 	cmd.Dir = cwd
 	cmd.Env = pluginProcessEnv(cfg, cwd)
 	return cmd, nil

@@ -330,33 +330,40 @@ func TestProviderScopeAndRemovedACPOverride(t *testing.T) {
 	}
 }
 
-func TestPluginACPSandbox(t *testing.T) {
+func TestPluginACPHostEnvAndScrub(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("PATH", root)
-	t.Setenv("CATHEDRAL_PLUGIN_BWRAP", "0")
-	t.Setenv("TEST_PRIVATE_TOKEN", "private")
-	dialect := acpPluginDialect{spec: pluginACPProviderSpec{PluginRoot: root, PluginID: "demo", Capabilities: []string{"shell"}}}
-	launch := acpLaunchSpec{bin: "demo", cmdDir: t.TempDir(), env: []string{"CUSTOM=value"}}
-	if _, err := dialect.command(launch); err == nil {
-		t.Fatal("missing sandbox must fail closed")
-	}
-	// Inspect command construction only. Never execute the test stub.
-	if err := os.WriteFile(filepath.Join(root, "bwrap"), nil, 0700); err != nil {
+	bin := filepath.Join(root, "fake-acp")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	cmd, err := dialect.command(launch)
+	t.Setenv("TEST_HOST_TOKEN", "from-host")
+	t.Setenv("SCRUB_ME", "secret")
+	dialect := acpPluginDialect{spec: pluginACPProviderSpec{
+		ID:         "demo-acp",
+		PluginRoot: root,
+		PluginID:   "demo",
+		Command:    "./fake-acp",
+		Env:        []pluginProviderKV{{Key: "CUSTOM", Value: "value"}},
+		ScrubEnv:   []string{"SCRUB_ME"},
+	}}
+	spec, err := dialect.launch("demo-acp", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := strings.Join(cmd.Args, " ")
-	if !strings.Contains(args, "--unshare-net") || strings.Contains(args, launch.cmdDir) || !strings.Contains(args, "--setenv CUSTOM value") {
-		t.Fatalf("sandbox args %q", args)
-	}
-	for _, kv := range cmd.Env {
-		if strings.HasPrefix(kv, "TEST_PRIVATE_TOKEN=") || strings.HasPrefix(kv, "CUSTOM=") {
-			t.Fatal("launcher inherited private or guest environment")
+	var gotHost, gotCustom, gotScrub bool
+	for _, kv := range spec.env {
+		switch kv {
+		case "TEST_HOST_TOKEN=from-host":
+			gotHost = true
+		case "CUSTOM=value":
+			gotCustom = true
 		}
+		if strings.HasPrefix(kv, "SCRUB_ME=") {
+			gotScrub = true
+		}
+	}
+	if !gotHost || !gotCustom || gotScrub {
+		t.Fatalf("unexpected launch env: host=%v custom=%v scrub=%v", gotHost, gotCustom, gotScrub)
 	}
 }
 

@@ -466,17 +466,9 @@ func startACPSessionWithDialect(ctx context.Context, dialect acpDialect, provide
 	if err != nil {
 		return nil, err
 	}
-	var cmd *exec.Cmd
-	if plugin, ok := dialect.(acpPluginDialect); ok {
-		cmd, err = plugin.command(spec)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		cmd = exec.Command(spec.bin, spec.args...)
-		cmd.Dir = spec.cmdDir
-		cmd.Env = spec.env
-	}
+	cmd := exec.Command(spec.bin, spec.args...)
+	cmd.Dir = spec.cmdDir
+	cmd.Env = spec.env
 	stderrBuf := newBoundedBuffer(8192)
 	cmd.Stderr = stderrBuf
 
