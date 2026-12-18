@@ -20,6 +20,7 @@ import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.HooksRuntime as HooksRuntime
 import Cathedral.Core.HttpTransport as HttpTransport
 import Cathedral.Core.Policy as Policy
+import Cathedral.Core.PluginProviders as PluginProviders
 import Cathedral.Core.Roles as Roles
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Schema as Schema
@@ -139,8 +140,9 @@ let main () =
     LifecycleHost.LifecycleHost.create_daemon store static_dir workspace fake_llm
   }
   let _ = provide (RuntimeHost.live daemon) { RuntimeHost.RuntimeHost.load_crons () }
-  let _ = provide (WorkspaceHost.live daemon) { WorkspaceHost.WorkspaceHost.warm_models () }
   let _ = provide (Layer.merge (AppLayer.live store daemon) HttpServer.layer_services) {
+    PluginProviders.sync daemon
+    let _ = WorkspaceHost.WorkspaceHost.warm_models ()
     let _ = HooksRuntime.drain_pending_turn_end daemon
     try serve daemon static_dir port with
     | Http.ServerError.ServeError e -> fatal ("cannot serve: " ++ show e)

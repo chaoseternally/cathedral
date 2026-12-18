@@ -32,8 +32,12 @@ const acpInstallHints: Record<string, string> = {
   'opencode-acp': t('installOpencodeCLIOnPATH'),
 };
 
-function isAcpProvider(id: string): boolean {
-  return id in acpInstallHints;
+function isAcpProvider(provider: ProviderStatus): boolean {
+  return Boolean(provider.is_acp) || provider.id in acpInstallHints;
+}
+
+function acpInstallHintFor(provider: ProviderStatus): string {
+  return provider.install_hint || acpInstallHints[provider.id] || '';
 }
 
 const acpLaunchByProvider = reactive<
@@ -58,7 +62,7 @@ watch(
   providers,
   (list) => {
     for (const provider of list) {
-      if (!isAcpProvider(provider.id) || acpLaunchByProvider[provider.id]) continue;
+      if (!isAcpProvider(provider) || acpLaunchByProvider[provider.id]) continue;
       acpLaunchByProvider[provider.id] = {
         command: provider.launch_command || '',
         args_text: provider.launch_args_text || '',
@@ -190,12 +194,12 @@ function usageFor(providerId: string) {
       </div>
     </div>
 
-    <div v-else-if="isAcpProvider(provider.id)" class="field-grid">
+    <div v-else-if="isAcpProvider(provider)" class="field-grid">
       <div class="provider-sub mono">
         {{
           provider.configured
             ? `${t('connectedModels')}: ${modelCountFor(provider.id)}`
-            : acpInstallHints[provider.id]
+            : acpInstallHintFor(provider)
         }}
       </div>
       <div class="provider-sub mono" :class="{ 'provider-auth-warn': acpAuthWarn(provider) }">
@@ -234,6 +238,13 @@ function usageFor(providerId: string) {
           {{ t('saveLaunchSettings') }}
         </CatButton>
       </div>
+    </div>
+
+    <div v-else-if="provider.plugin_id" class="field-grid">
+      <div class="provider-sub mono">
+        {{ t('connectedModels') }}: {{ modelCountFor(provider.id) }} · plugin:{{ provider.plugin_id }}
+      </div>
+      <div v-if="provider.base_url" class="provider-sub mono">{{ provider.base_url }}</div>
     </div>
 
     <div

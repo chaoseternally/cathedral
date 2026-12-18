@@ -2,10 +2,17 @@
 /// this module owns the route and the response envelope.
 module Cathedral.Core.Api.Models exposing (handle_live)
 
+import FileSystem
+import Host
+import Path
 import Cathedral.Contract as Contract
+import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
 import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
+import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Core.Http as Http
 import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.PluginProviders as PluginProviders
+import Cathedral.Core.Storage.Db as Db
 
 /// The catalog fields stay inert data: Go already produced their exact JSON.
 type alias CatalogBody = {
@@ -15,11 +22,13 @@ type alias CatalogBody = {
 } deriving Schema
 
 handle_live :
-  Contract.HttpRequest ->{Async, WorkspaceHost.WorkspaceHost} Option Contract.HttpResponse
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Async, WorkspaceHost.WorkspaceHost, RuntimeHost.RuntimeHost, Db.Db, Host.Environment, FileSystem.FileSystem, Path.Path}
+  Option Contract.HttpResponse
 let handle_live request =
   let params = Http.pairs request.query_pairs
   let refresh = Option.with_default "" (Http.param "refresh" params) == "1"
   let include_live = Option.with_default "" (Http.param "include_live" params) == "1"
+  let _ = if refresh then PluginProviders.sync (AppLayer.DaemonHost.daemon ())
   let catalog = WorkspaceHost.WorkspaceHost.model_catalog_json refresh include_live
   Http.json_response
     200

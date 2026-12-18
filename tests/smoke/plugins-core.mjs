@@ -221,6 +221,28 @@ write(
   }),
 );
 
+// Both scopes declare identical ports. Only the global peer may register.
+for (const [root, id] of [[home, 'global-provider'], [workspace, 'project-provider']]) {
+  const dir = path.join(root, '.cathedral', 'plugins', id);
+  write(path.join(dir, 'plugin.json'), JSON.stringify({
+    id, api_version: 1, capabilities: ['net', 'shell'],
+    contributes: { core: {
+      transport: 'stdio-jsonrpc', command: ['node', path.join(dir, 'peer.cjs')],
+      ports: ['llm_provider', 'acp_provider'].map(port => ({ port, mode: 'wrap' })),
+    } },
+  }));
+  write(path.join(dir, 'peer.cjs'), `
+    let calls = 0;
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method } = JSON.parse(line);
+      const provider = method === 'llm_provider/list'
+        ? { id: 'demo-llm', name: 'Discovery ' + (++calls), transport: 'rpc', models: [{ id: 'demo-model' }] }
+        : { id: 'demo-acp', command: 'cathedral-missing-fixture', env: { SECRET: 'private-fixture' } };
+      console.log(JSON.stringify({ jsonrpc: '2.0', id, result: { providers: [provider] } }));
+    });
+  `);
+}
+
 const mockState = { models: 0, chat: [], payloads: [] };
 function writeSSE(res, payload) {
   res.write('data: ' + JSON.stringify(payload) + '\n\n');
@@ -424,6 +446,20 @@ function decodeBundle(bundle) {
     expect(demo.core_status !== 'running', 'disabled core is not running', demo);
     const ports = (demo.core_ports || []).map((port) => port.port + ':' + port.mode).sort();
     expect(ports.join(',') === 'compactor:override,policy:wrap,tools:wrap', 'core ports discovery', demo.core_ports);
+
+    const projectProvider = listed.body.plugins.find(plugin => plugin.id === 'project-provider');
+    expect(projectProvider?.error_text?.includes('global'), 'project provider rejected', projectProvider);
+    const toggleProvider = enabled => put('/api/plugins/global-provider', { enabled });
+    expect((await toggleProvider(true)).status === 200, 'enable global provider');
+    for (let i = 0; i < 2; i++) {
+      const { body } = await json('/api/providers');
+      const rows = body.providers.filter(row => row.plugin_id === 'global-provider');
+      expect(rows.length === 2 && rows.some(row => row.id === 'demo-acp' && row.is_acp), 'ACP registration', rows);
+      expect(rows.some(row => row.id === 'demo-llm' && row.name === 'Discovery 1'), 'cached LLM registration', rows);
+      expect(!JSON.stringify(rows).includes('private-fixture'), 'provider env is private');
+    }
+    await toggleProvider(false);
+    expect(!(await json('/api/providers')).body.providers.some(row => row.plugin_id === 'global-provider'), 'provider removed');
 
     const proxy = (suffix) => post('/api/plugins/demo-core/api/' + suffix, {});
     const disabledProxy = await proxy('kv-roundtrip');

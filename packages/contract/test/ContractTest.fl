@@ -131,6 +131,8 @@ suite "Cathedral.Contract" {
     expect (Contract.is_acp_provider "agy-acp") |> to.equal true
     expect (Contract.is_acp_provider "codex-acp") |> to.equal true
     expect (Contract.is_acp_provider "opencode-acp") |> to.equal true
+    expect (Contract.is_acp_provider "goose-acp") |> to.equal true
+    expect (Contract.is_acp_provider "-acp") |> to.equal false
     expect (Contract.is_acp_provider "opencode-go") |> to.equal false
   }
 

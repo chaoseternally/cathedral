@@ -15,7 +15,7 @@ import (
 // A plugin process that declared the `llm` capability may ask the daemon to
 // run one stateless completion. The daemon never hands credentials to the
 // plugin: provider endpoints and keys stay server-side
-// (`openAICompatCredentials`), custom `api_key`/`base_url` params are refused,
+// (`resolveNativeProvider`), custom `api_key`/`base_url` params are refused,
 // and the step runs through the same native, broadcast-free machinery as
 // `llm_step_silent` — no chat session, draft checkpoint or usage row is
 // touched, and ACP providers are refused because they own a child process.
@@ -326,15 +326,7 @@ func (p *pluginProcess) handleLLMComplete(params json.RawMessage) (any, *pluginR
 			usage = providerUsage{InputTokens: estimateHistoryTokens(history), OutputTokens: estimateTextTokens(outContent)}
 		}
 	} else {
-		baseURL, bearer, credErr := d.openAICompatCredentials(provider)
-		if credErr != nil {
-			return nil, &pluginRPCError{Code: -32603, Message: "llm/complete: " + credErr.Error()}
-		}
-		msgs := d.buildOpenAIMessages(systemPrompt, history)
-		outThinking, outContent, _, err = d.streamOpenAICompatStepWith(
-			ctx, "", provider, baseURL, bearer, model, thinking, msgs, nil, false,
-			onUsage, noopText, noopText, noopText,
-		)
+		outThinking, outContent, _, err = d.nativeStep(ctx, "", provider, model, thinking, systemPrompt, history, nil, false, onUsage, noopText, noopText, noopText)
 	}
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
@@ -392,23 +384,8 @@ func ffiLLMStepSilent(ctx context.Context, daemonVal, dataVal flickrt.Value) fli
 	if d.fakeLLM || provider == "fake" || provider == "" {
 		out.Thinking, out.Content, err = d.streamFake(ctx, model, thinking, history, noopText, noopText)
 	} else {
-		baseURL, bearer, credErr := d.openAICompatCredentials(provider)
-		if credErr != nil {
-			out.ErrorMessage = credErr.Error()
-			out.DurationMs = time.Since(startedAt).Milliseconds()
-			return stepResultValue(out)
-		}
-		msgs := d.buildOpenAIMessages(withCathedralBasePrompt(systemPrompt), history)
 		specs := toolSpecsFromValue(toolsVal)
-		withTools := len(specs) > 0
-		var toolPayload []map[string]any
-		if withTools {
-			toolPayload = openAIToolsFromSpecs(ctx, specs)
-		}
-		out.Thinking, out.Content, _, err = d.streamOpenAICompatStepWith(
-			ctx, sessionID, provider, baseURL, bearer, model, thinking, msgs, toolPayload, withTools,
-			noopUsage, noopText, noopText, noopText,
-		)
+		out.Thinking, out.Content, out.Calls, err = d.nativeStep(ctx, sessionID, provider, model, thinking, withCathedralBasePrompt(systemPrompt), history, openAIToolsFromSpecs(ctx, specs), len(specs) > 0, noopUsage, noopText, noopText, noopText)
 	}
 	if err != nil {
 		out.ErrorMessage = err.Error()

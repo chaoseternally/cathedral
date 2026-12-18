@@ -75,38 +75,20 @@ func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, assista
 		}
 		return t, r, nil, err
 	}
-	settings, _ := d.store.getSettings()
-	switch provider {
-	case "opencode-go":
-		baseURL := firstNonEmpty(os.Getenv("OPENCODE_GO_BASE_URL"), settings["opencode_go_base_url"], "https://opencode.ai/zen/go/v1")
-		if baseURL == "https://api.opencode.ai/v1" {
-			baseURL = "https://opencode.ai/zen/go/v1"
-		}
-		apiKey := firstNonEmpty(os.Getenv("OPENCODE_GO_API_KEY"), settings["opencode_go_api_key"])
-		if apiKey == "" {
-			return "", "", nil, errors.New("opencode-go API key not configured (set OPENCODE_GO_API_KEY or configure in Settings)")
-		}
-		return d.streamOpenAICompat(ctx, sessionID, provider, baseURL, apiKey, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
-
-	case "openai-codex":
-		baseURL := firstNonEmpty(os.Getenv("OPENAI_CODEX_BASE_URL"), settings["codex_base_url"], "https://api.openai.com/v1")
-		token := firstNonEmpty(os.Getenv("OPENAI_CODEX_ACCESS_TOKEN"), settings["codex_access_token"])
-		if token == "" {
-			return "", "", nil, errors.New("openai-codex OAuth token not configured (connect via Settings -> Providers)")
-		}
-		return d.streamOpenAICompat(ctx, sessionID, provider, baseURL, token, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
-
-	case "agy-acp", "codex-acp", "opencode-acp":
+	if isACPProvider(provider) {
 		res, err := d.streamACP(ctx, provider, sessionID, assistantID, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
 		return res.Thinking, res.Content, nil, err
-
-	default:
-		t, r, err := d.streamFake(ctx, model, thinking, history, onThinking, onDelta)
-		if err == nil {
-			onUsage(providerUsage{InputTokens: estimateHistoryTokens(history), OutputTokens: estimateTextTokens(r)})
-		}
+	}
+	spec, err := d.resolveNativeProvider(provider)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if spec.Transport == "rpc" {
+		msgs := d.buildOpenAIMessages(systemPrompt, history)
+		t, r, _, err := d.runPluginLLMCompleteStep(ctx, spec, model, thinking, systemPrompt, msgs, nil, false, onUsage, onThinking, onDelta)
 		return t, r, nil, err
 	}
+	return d.streamOpenAICompat(ctx, sessionID, &spec, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
 }
 
 func (d *cathedralDaemon) streamFake(ctx context.Context, model, thinking string, history []messageRecord, onThinking func(string), onDelta func(string)) (string, string, error) {
@@ -516,7 +498,7 @@ func parseToolArgs(raw string) (map[string]string, error) {
 
 func (d *cathedralDaemon) streamOpenAICompatStep(
 	ctx context.Context,
-	sessionID, provider, baseURL, bearer, model, thinking string,
+	sessionID string, spec *pluginLLMProviderSpec, model, thinking string,
 	msgs []openAIChatMsg,
 	includeTools bool,
 	onUsage func(providerUsage),
@@ -538,7 +520,7 @@ func (d *cathedralDaemon) streamOpenAICompatStep(
 		}
 	}
 	return d.streamOpenAICompatStepWith(
-		ctx, sessionID, provider, baseURL, bearer, model, thinking, msgs, toolPayload, includeTools,
+		ctx, sessionID, spec, model, thinking, msgs, toolPayload, includeTools,
 		onUsage, onThinking, onDelta, onToolArgs,
 	)
 }
@@ -628,7 +610,7 @@ func (d *cathedralDaemon) thinkingLevelFor(ctx context.Context, provider, model,
 // streamOpenAICompatStepWith sends an already-resolved provider tool payload.
 func (d *cathedralDaemon) streamOpenAICompatStepWith(
 	ctx context.Context,
-	sessionID, provider, baseURL, bearer, model, thinking string,
+	sessionID string, spec *pluginLLMProviderSpec, model, thinking string,
 	msgs []openAIChatMsg,
 	toolPayload []map[string]any,
 	includeTools bool,
@@ -637,12 +619,13 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 	onDelta func(string),
 	onToolArgs func(string),
 ) (string, string, []openAIToolCall, error) {
+	provider := spec.ID
 	if onToolArgs == nil {
 		onToolArgs = func(string) {}
 	}
 	if d.modelUsesResponsesAPI(ctx, provider, model) {
 		return d.streamOpenAIResponsesStepWith(
-			ctx, sessionID, provider, baseURL, bearer, model, thinking, msgs, toolPayload, includeTools,
+			ctx, sessionID, spec, model, thinking, msgs, toolPayload, includeTools,
 			onUsage, onThinking, onDelta, onToolArgs,
 		)
 	}
@@ -675,13 +658,13 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 		payload[key] = value
 	}
 	bodyBytes, _ := json.Marshal(payload)
-	endpoint := strings.TrimRight(baseURL, "/") + "/chat/completions"
+	endpoint := strings.TrimRight(spec.BaseURL, "/") + "/chat/completions"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return "", "", nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+bearer)
+	spec.applyHeaders(req)
 	req.Header.Set("User-Agent", "cathedral/0.2.0")
 	if provider == "opencode-go" {
 		sid := firstNonEmpty(sessionID, newID("ses"))
@@ -926,7 +909,7 @@ func openAIResponsesTools(toolPayload []map[string]any) []map[string]any {
 // instead of failing through a chat-completions proxy translation.
 func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 	ctx context.Context,
-	sessionID, provider, baseURL, bearer, model, thinking string,
+	sessionID string, spec *pluginLLMProviderSpec, model, thinking string,
 	msgs []openAIChatMsg,
 	toolPayload []map[string]any,
 	includeTools bool,
@@ -935,6 +918,7 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 	onDelta func(string),
 	onToolArgs func(string),
 ) (string, string, []openAIToolCall, error) {
+	provider := spec.ID
 	if onUsage == nil {
 		onUsage = func(providerUsage) {}
 	}
@@ -967,13 +951,13 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 		payload["prompt_cache_key"] = sessionID
 	}
 	bodyBytes, _ := json.Marshal(payload)
-	endpoint := strings.TrimRight(baseURL, "/") + "/responses"
+	endpoint := strings.TrimRight(spec.BaseURL, "/") + "/responses"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return "", "", nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+bearer)
+	spec.applyHeaders(req)
 	req.Header.Set("User-Agent", "cathedral/0.2.0")
 	if provider == "opencode-go" {
 		sid := firstNonEmpty(sessionID, newID("ses"))
@@ -1414,7 +1398,7 @@ func (d *cathedralDaemon) buildOpenAIMessages(systemPrompt string, history []mes
 	return msgs
 }
 
-func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, provider, baseURL, bearer, model, thinking, systemPrompt string, history []messageRecord, onUsage func(providerUsage), onThinking func(string), onDelta func(string)) (string, string, []toolCallLog, error) {
+func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID string, spec *pluginLLMProviderSpec, model, thinking, systemPrompt string, history []messageRecord, onUsage func(providerUsage), onThinking func(string), onDelta func(string)) (string, string, []toolCallLog, error) {
 	msgs := d.buildOpenAIMessages(systemPrompt, history)
 
 	var fullThought strings.Builder
@@ -1440,7 +1424,7 @@ func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID, pro
 		needContentSep := fullContent.Len() > 0
 		needThoughtSep := fullThought.Len() > 0
 		stepThought, stepContent, toolCalls, err := d.streamOpenAICompatStep(
-			ctx, sessionID, provider, baseURL, bearer, model, thinking, msgs, true,
+			ctx, sessionID, spec, model, thinking, msgs, true,
 			onUsage,
 			func(t string) {
 				if needThoughtSep {
@@ -1714,15 +1698,16 @@ func containsString(list []string, want string) bool {
 	return false
 }
 
-func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, provider, baseURL, bearer string) ([]modelInfo, error) {
+func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, spec *pluginLLMProviderSpec) ([]modelInfo, error) {
+	provider := spec.ID
 	reqCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	endpoint := strings.TrimRight(baseURL, "/") + "/models"
+	endpoint := strings.TrimRight(spec.BaseURL, "/") + "/models"
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+bearer)
+	spec.applyHeaders(req)
 	req.Header.Set("User-Agent", "cathedral/0.2.0")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -1858,7 +1843,10 @@ func (d *cathedralDaemon) refreshModelCatalog(ctx context.Context) ([]modelInfo,
 	generation := d.modelsGeneration
 	d.modelsMu.Unlock()
 
-	settings, _ := d.store.getSettings()
+	settings := map[string]string{}
+	if d.store != nil {
+		settings, _ = d.store.getSettings()
+	}
 	var (
 		wg     sync.WaitGroup
 		mu     sync.Mutex
@@ -1874,7 +1862,7 @@ func (d *cathedralDaemon) refreshModelCatalog(ctx context.Context) ([]modelInfo,
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			list, err := d.fetchOpenAICompatModels(ctx, "opencode-go", baseURL, key)
+			list, err := d.fetchOpenAICompatModels(ctx, &pluginLLMProviderSpec{ID: "opencode-go", BaseURL: baseURL, APIKey: key})
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -1890,7 +1878,7 @@ func (d *cathedralDaemon) refreshModelCatalog(ctx context.Context) ([]modelInfo,
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			list, err := d.fetchOpenAICompatModels(ctx, "openai-codex", baseURL, tok)
+			list, err := d.fetchOpenAICompatModels(ctx, &pluginLLMProviderSpec{ID: "openai-codex", BaseURL: baseURL, APIKey: tok})
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -1901,7 +1889,26 @@ func (d *cathedralDaemon) refreshModelCatalog(ctx context.Context) ([]modelInfo,
 		}()
 	}
 
-	for _, acpProvider := range acpProviderIDs {
+	for _, pluginSpec := range d.pluginLLMProviderList() {
+		if !pluginSpec.Configured {
+			continue
+		}
+		spec := pluginSpec
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			list, err := d.fetchPluginLLMModels(ctx, spec)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs[spec.ID] = err.Error()
+			} else {
+				models = append(models, list...)
+			}
+		}()
+	}
+
+	for _, acpProvider := range d.allACPProviderIDs() {
 		if !d.acpProviderAvailableFor(acpProvider) {
 			continue
 		}
@@ -1959,7 +1966,9 @@ func (d *cathedralDaemon) refreshModelCatalog(ctx context.Context) ([]modelInfo,
 		snapshot := modelCatalogSnapshot{Models: models, Errors: errs, FetchedAt: d.modelsFetched}
 		d.modelsMu.Unlock()
 		// Persist outside the lock: a read path must never wait on SQLite.
-		d.store.saveModelCatalog(snapshot)
+		if d.store != nil {
+			d.store.saveModelCatalog(snapshot)
+		}
 		return models, errs
 	}
 	d.modelsMu.Unlock()
@@ -2148,7 +2157,10 @@ func (d *cathedralDaemon) sessionThinking(ctx context.Context, sess *sessionReco
 }
 
 func (d *cathedralDaemon) providerConfigured(provider string) bool {
-	settings, _ := d.store.getSettings()
+	settings := map[string]string{}
+	if d != nil && d.store != nil {
+		settings, _ = d.store.getSettings()
+	}
 	switch provider {
 	case "opencode-go":
 		return firstNonEmpty(os.Getenv("OPENCODE_GO_API_KEY"), settings["opencode_go_api_key"]) != ""
@@ -2156,6 +2168,12 @@ func (d *cathedralDaemon) providerConfigured(provider string) bool {
 		return firstNonEmpty(os.Getenv("OPENAI_CODEX_ACCESS_TOKEN"), settings["codex_access_token"]) != ""
 	case "agy-acp", "codex-acp", "opencode-acp":
 		return d.acpProviderAvailableFor(provider)
+	}
+	if isACPProvider(provider) {
+		return d.acpProviderAvailableFor(provider)
+	}
+	if spec, ok := d.pluginLLMProvider(provider); ok {
+		return spec.Configured
 	}
 	return false
 }

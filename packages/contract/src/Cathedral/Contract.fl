@@ -18,9 +18,14 @@ untagged type ProviderKind =
   deriving Eq, Ord, Show, Schema
 
 /// True when the provider id speaks the Agent Client Protocol over stdio.
+/// Built-in and plugin-registered ACP provider ids all carry the `-acp` suffix.
 is_acp_provider : String -> Bool
 let is_acp_provider provider =
-  provider == "agy-acp" || provider == "codex-acp" || provider == "opencode-acp"
+  let trimmed = String.trim provider
+  trimmed == "agy-acp"
+    || trimmed == "codex-acp"
+    || trimmed == "opencode-acp"
+    || (String.length trimmed > 4 && String.ends_with "-acp" trimmed)
 
 /// Granular permission level for a Flick effect or tool.
 untagged type PermissionLevel = Allow = "allow" | Ask = "ask" | Deny = "deny"
@@ -751,6 +756,8 @@ untagged type PluginPort =
   | ToolsPort = "tools"
   | AgentLoopPort = "agent_loop"
   | LifecyclePort = "lifecycle"
+  | LlmProviderPort = "llm_provider"
+  | AcpProviderPort = "acp_provider"
   deriving Eq, Ord, Show, Schema
 
 /// Parses a wire port name; an unknown port is `None` so manifest

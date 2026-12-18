@@ -146,16 +146,20 @@ const selectedProviderId = computed(() => session.value?.provider || '');
 const providerEntry = computed(() =>
   providers.value.find((provider) => provider.id === selectedProviderId.value),
 );
+const isSelectedAcpProvider = computed(
+  () => Boolean(providerEntry.value?.is_acp) || ACP_PROVIDER_IDS.has(selectedProviderId.value),
+);
 const authRequired = computed(
-  () => ACP_PROVIDER_IDS.has(selectedProviderId.value) && providerEntry.value?.auth_state === 'auth_required',
+  () => isSelectedAcpProvider.value && providerEntry.value?.auth_state === 'auth_required',
 );
 
 const acpAuthCheckedProviders = new Set<string>();
 watch(
   () => session.value?.provider,
   (providerId) => {
-    if (!providerId || !ACP_PROVIDER_IDS.has(providerId)) return;
     const entry = providers.value.find((provider) => provider.id === providerId);
+    const isAcp = Boolean(entry?.is_acp) || (providerId ? ACP_PROVIDER_IDS.has(providerId) : false);
+    if (!providerId || !isAcp) return;
     if (entry?.auth_state && entry.auth_state !== 'unknown') return;
     if (acpAuthCheckedProviders.has(providerId)) return;
     acpAuthCheckedProviders.add(providerId);

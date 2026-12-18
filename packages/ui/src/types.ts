@@ -38,7 +38,7 @@ export interface ContextRefPayload {
   target: string;
 }
 
-export type ProviderKind = 'opencode-go' | 'openai-codex' | 'agy-acp' | 'codex-acp' | 'opencode-acp' | 'fake';
+export type ProviderKind = 'opencode-go' | 'openai-codex' | 'agy-acp' | 'codex-acp' | 'opencode-acp' | 'fake' | (string & {});
 
 export interface RoleOverride {
   effect: string;
@@ -410,7 +410,7 @@ export interface ProviderStatus {
   name: string;
   subtitle?: string;
   configured: boolean;
-  source?: 'env' | 'vault' | 'cli' | 'sandbox' | 'none';
+  source?: 'env' | 'vault' | 'cli' | 'sandbox' | 'plugin' | 'none';
   masked_hint?: string;
   base_url?: string;
   /** ACP auth probe state (ACP rows only; other providers report 'unknown'). */
@@ -420,6 +420,12 @@ export interface ProviderStatus {
   launch_command?: string;
   launch_args_text?: string;
   launch_env_text?: string;
+  /** True for built-in and plugin-registered ACP providers. */
+  is_acp?: boolean;
+  /** Owning plugin id for plugin-registered providers (empty for built-ins). */
+  plugin_id?: string;
+  /** Optional install hint supplied by an `acp_provider` plugin. */
+  install_hint?: string;
 }
 
 export interface ProviderUsageWindow {

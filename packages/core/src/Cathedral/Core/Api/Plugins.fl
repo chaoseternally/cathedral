@@ -30,6 +30,7 @@ import Path
 import FileSystem
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.Prompts as PromptsApi
 import Cathedral.Core.Api.SessionBtw as SessionBtwApi
@@ -42,6 +43,7 @@ import Cathedral.Core.Http as Http
 import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.Plugins as PluginCore
 import Cathedral.Core.PluginPorts as PluginPorts
+import Cathedral.Core.PluginProviders as PluginProviders
 import Cathedral.Core.PluginRuntime as PluginRuntime
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Plugins as PluginStore
@@ -218,8 +220,30 @@ type alias SetStateData = {
   enable_dependencies : Bool
 }
 
+has_provider_port : PluginCore.PluginRecord -> Bool
+let has_provider_port record =
+  match record.core with
+  | None -> false
+  | Some core ->
+    List.any
+      (fun binding ->
+        let port = Contract.plugin_port_of binding.port
+        port == Some Contract.LlmProviderPort || port == Some Contract.AcpProviderPort
+      )
+      core.ports
+
+sync_provider_if_needed :
+  Ffi.Daemon ->
+  Option Contract.HttpResponse ->
+  List PluginCore.PluginRecord ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost}
+  Unit
+let sync_provider_if_needed daemon response changed =
+  if (Option.map .status response == Some 200) && List.any has_provider_port changed then
+    PluginProviders.sync daemon
+    WorkspaceHost.WorkspaceHost.invalidate_model_cache ()
+
 set_state :
-  SetStateData ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost}
+  SetStateData ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let set_state data =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -233,14 +257,26 @@ let set_state data =
   | Some record ->
     if enabled && Option.is_some record.info.error_text then
       Http.error_response 400 (Option.with_default "plugin is invalid" record.info.error_text)
-    else if enabled then
-      enable_plugin records plugin_id enable_dependencies
     else
-      disable_plugin records plugin_id
+      let response =
+        if enabled then
+          enable_plugin records plugin_id enable_dependencies
+        else
+          disable_plugin records plugin_id
+      let related =
+        if enabled then
+          if enable_dependencies then PluginCore.dependency_closure records plugin_id else []
+        else
+          PluginCore.enabled_transitive_dependents records plugin_id
+      sync_provider_if_needed
+        daemon
+        response
+        (List.append [record] (List.filter_map (PluginCore.record_of_id records) related))
+      response
 
 handle_by_id_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost}
+  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let handle_by_id_live request plugin_id =
   match request.method with
@@ -498,7 +534,7 @@ let handle_settings_values plugin_id fields request =
 handle_settings_live :
   Contract.HttpRequest ->
   String ->
-  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path}
+  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let handle_settings_live request plugin_id scoped_project_id =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -511,7 +547,10 @@ let handle_settings_live request plugin_id scoped_project_id =
   | "PUT" ->
     match PluginCore.find_record daemon project_id plugin_id with
     | None -> Http.error_response 404 "plugin not found"
-    | Some record -> handle_settings_values plugin_id record.info.settings request
+    | Some record ->
+      let response = handle_settings_values plugin_id record.info.settings request
+      sync_provider_if_needed daemon response [record]
+      response
   | _ -> Http.method_not_allowed
 
 type alias AssetTarget = {
@@ -879,8 +918,9 @@ handle_settings :
   String ->
   String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
-let handle_settings daemon request plugin_id scoped_project_id = provide (AppLayer.daemon_layer
-  daemon) { handle_settings_live request plugin_id scoped_project_id }
+let handle_settings daemon request plugin_id scoped_project_id = provide (Layer.merge
+  (Layer.merge (AppLayer.daemon_layer daemon) (RuntimeHost.live daemon))
+  (WorkspaceHost.live daemon)) { handle_settings_live request plugin_id scoped_project_id }
 
 handle_by_id :
   Ffi.Daemon ->
@@ -888,8 +928,8 @@ handle_by_id :
   String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let handle_by_id daemon request plugin_id = provide (Layer.merge
-  (AppLayer.daemon_layer daemon)
-  (RuntimeHost.live daemon)) { handle_by_id_live request plugin_id }
+  (Layer.merge (AppLayer.daemon_layer daemon) (RuntimeHost.live daemon))
+  (WorkspaceHost.live daemon)) { handle_by_id_live request plugin_id }
 
 handle_collection :
   Ffi.Daemon ->

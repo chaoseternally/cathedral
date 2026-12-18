@@ -170,6 +170,10 @@ suite "Cathedral.Core.Plugins" {
       "{\"id\":\"a\",\"api_version\":1,\"capabilities\":[],\"contributes\":{\"core\":{\"transport\":\"stdio-jsonrpc\",\"command\":[\"x\"],\"ports\":[{\"port\":\"policy\",\"mode\":\"override\"}]}}}",
       "{\"id\":\"a\",\"api_version\":1,\"capabilities\":[\"core_override\"],\"contributes\":{\"core\":{\"transport\":\"stdio-jsonrpc\",\"command\":[\"x\"],\"ports\":[{\"port\":\"policy\",\"mode\":\"override\",\"tool_name\":\"edit\"}]}}}",
       "{\"id\":\"a\",\"api_version\":1,\"capabilities\":[\"core_override\"],\"contributes\":{\"core\":{\"transport\":\"stdio-jsonrpc\",\"command\":[\"x\"],\"ports\":{}}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"capabilities\":[\"net\",\"core_override\"],\"contributes\":{\"core\":{\"transport\":\"stdio-jsonrpc\",\"command\":[\"x\"],\"ports\":[{\"port\":\"llm_provider\",\"mode\":\"override\"}]}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"capabilities\":[],\"contributes\":{\"core\":{\"transport\":\"stdio-jsonrpc\",\"command\":[\"x\"],\"ports\":[{\"port\":\"llm_provider\",\"mode\":\"wrap\"}]}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"capabilities\":[\"shell\",\"core_override\"],\"contributes\":{\"core\":{\"transport\":\"stdio-jsonrpc\",\"command\":[\"x\"],\"ports\":[{\"port\":\"acp_provider\",\"mode\":\"override\"}]}}}",
+      "{\"id\":\"a\",\"api_version\":1,\"capabilities\":[],\"contributes\":{\"core\":{\"transport\":\"stdio-jsonrpc\",\"command\":[\"x\"],\"ports\":[{\"port\":\"acp_provider\",\"mode\":\"wrap\"}]}}}",
     ]
     let parsed = List.map (Plugins.parse_manifest "fallback") invalid
     expect (List.all (Option.is_some _.error_text) parsed) |> to.equal true

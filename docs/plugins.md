@@ -177,6 +177,22 @@ External ESM plugins cannot `import` from `'vue'` directly (there is no runtime 
 | `compactor` | `override` only | `compactor/compact` | `{messages, ...}` → `{summary, covered_until_id}` |
 | `agent_loop` | `override` only | `agent_loop/run` | Replaces the turn loop |
 | `lifecycle` | `wrap` only | `lifecycle/event` | Fail-open observational chain; events include `turn/before`, `turn/after`, `tool/before`, `tool/after`, `session/before_compact`, `session/created`, `session/deleted`, `project/switched`, `file/changed` |
+| `llm_provider` | `wrap` only (requires `net`) | `llm_provider/list`, optional `llm_provider/models`, `llm_provider/complete` | Registers native LLM providers (`openai_compat` endpoints with optional custom headers/static models, or custom `rpc` providers supporting streaming, tool calls, compaction, and `llm/complete`). IDs must not collide with built-ins or end with `-acp`. |
+| `acp_provider` | `wrap` only (requires `shell`) | `acp_provider/list` | Registers ACP CLI providers (`command`, `args`, `env`, `scrub_env`, `skip_authenticate`, `auth_hint`, `install_hint`, `client_capabilities`). IDs must end with `-acp` and not collide with built-ins. |
+
+Provider ports are global. Install them in `~/.cathedral/plugins`. Project manifests declaring either port are rejected. The daemon discovers providers at startup, after relevant settings or enablement changes, and on explicit model refresh. Reading `/api/providers` uses the last published catalog. A failed list call is logged and contributes no entries for that refresh.
+
+Both list methods return `{"providers":[...]}`. Each entry needs a unique `id`. Built-in names and `antigravity-acp` are reserved. For an OpenAI-compatible endpoint provide `base_url`, optional `api_key`, `headers` and `models`. Set `configured: true` explicitly for keyless servers. For `transport: "rpc"`, supply inline models or answer `llm_provider/models` with `{"models":[{"id":"demo"}]}`.
+
+An RPC completion receives `provider`, `model`, `thinking`, `system_prompt`, OpenAI-style `messages`, `with_tools` and optional `tools`. Return `content`, optional `thinking`, `tool_calls` (each with `id`, `name`, JSON string `arguments`) and optional `input_tokens`, `output_tokens`, `cache_read_tokens`. For streaming, send ordered notifications before the final response, using the completion's JSON-RPC id.
+
+```json
+{"jsonrpc":"2.0","method":"llm_provider/delta","params":{"request_id":42,"content":"Hello"}}
+```
+
+WASM guests call `llm_provider/delta` via `host_call` without `request_id`. Each delta may contain `thinking` and/or `content`. The host concatenates each streamed field and ignores its final copy. Return any unstreamed fields and usage in the final result.
+
+ACP catalog refresh can launch the declared command automatically. Use a bare executable name or a contained `./path`. Plugin ACP commands and their user overrides always require bwrap, even if the stdio sandbox is disabled for debugging. They receive the plugin's restricted environment, explicit `env` values and the same network and workspace mounts as stdio plugins. Declare `net` and `fs_read` or `fs_write` as needed. Store persistent data under `CATHEDRAL_PLUGIN_DATA_DIR`.
 
 Core plugins also serve HTTP via `http/handle` (`{method, path, query_pairs, body}` → `{status, content_type, body}`), reached from the UI via `api.callBackend(...)`.
 
