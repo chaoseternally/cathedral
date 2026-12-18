@@ -126,6 +126,12 @@ test('server messages, usage labels, session defaults and assistant markers loca
     localizeServerMessage('Gemini / Claude через локальный agy acp'),
     'Gemini / Claude via local agy acp',
   );
+  setLocale('ru');
+  assert.equal(
+    localizeServerMessage('Gemini / Claude via local agy acp'),
+    'Gemini / Claude через локальный agy acp',
+  );
+  setLocale('en');
   assert.equal(
     localizeServerMessage('Окна лимитов Antigravity не найдены'),
     'No Antigravity usage limit windows found',

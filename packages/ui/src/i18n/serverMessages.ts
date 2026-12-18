@@ -55,6 +55,13 @@ const ruToEnExact: Readonly<Record<string, string>> = {
 };
 
 const enToRuExact: Readonly<Record<string, string>> = {
+  // Provider subtitles (ProviderPlugins.fl)
+  'Gemini / Claude via local agy acp': 'Gemini / Claude через локальный agy acp',
+  'OpenAI Codex via codex-acp / npx': 'OpenAI Codex через codex-acp / npx',
+  'Models via local opencode acp': 'Модели через локальный opencode acp',
+  'OpenAI-compatible API (key)': 'OpenAI-compatible API (ключ)',
+  'OAuth 2.0 / PKCE subscription': 'OAuth 2.0 / PKCE подписка',
+
   'unknown provider': 'Неизвестный провайдер',
   'unknown ACP provider': 'Неизвестный ACP-провайдер',
   'invalid json': 'Некорректный JSON',

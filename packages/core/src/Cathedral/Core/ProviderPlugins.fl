@@ -38,7 +38,7 @@ let provider id name subtitle usage = {
 all : List Provider
 let all = [
   {
-    ...provider "opencode-go" "OpenCode Go" "OpenAI-compatible API (ключ)" "opencode"
+    ...provider "opencode-go" "OpenCode Go" "OpenAI-compatible API (key)" "opencode"
     key_env = "OPENCODE_GO_API_KEY"
     key_setting = "opencode_go_api_key"
     base_env = "OPENCODE_GO_BASE_URL"
@@ -46,7 +46,7 @@ let all = [
     base_url = "https://opencode.ai/zen/go/v1"
   },
   {
-    ...provider "openai-codex" "OpenAI Codex" "OAuth 2.0 / PKCE подписка" "codex"
+    ...provider "openai-codex" "OpenAI Codex" "OAuth 2.0 / PKCE subscription" "codex"
     key_env = "OPENAI_CODEX_ACCESS_TOKEN"
     key_setting = "codex_access_token"
     base_env = "OPENAI_CODEX_BASE_URL"
@@ -54,17 +54,17 @@ let all = [
     base_url = "https://api.openai.com/v1"
   },
   {
-    ...provider "agy-acp" "Antigravity CLI" "Gemini / Claude через локальный agy acp" "agy"
+    ...provider "agy-acp" "Antigravity CLI" "Gemini / Claude via local agy acp" "agy"
     port = "acp_provider"
     commands = [["agy"]]
   },
   {
-    ...provider "codex-acp" "Codex ACP" "OpenAI Codex через codex-acp / npx" "codex"
+    ...provider "codex-acp" "Codex ACP" "OpenAI Codex via codex-acp / npx" "codex"
     port = "acp_provider"
     commands = [["codex-acp"], ["codex", "npx"]]
   },
   {
-    ...provider "opencode-acp" "OpenCode ACP" "Модели через локальный opencode acp" ""
+    ...provider "opencode-acp" "OpenCode ACP" "Models via local opencode acp" ""
     port = "acp_provider"
     commands = [["opencode2"], ["opencode"]]
   },
