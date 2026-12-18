@@ -439,21 +439,33 @@ func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessio
 }
 
 // startACPSessionForMCP starts an ACP session with the daemon's persisted
-// launch override for the provider applied.
+// launch override and dialect (including plugin-registered ACP dialects)
+// applied.
 func (d *cathedralDaemon) startACPSessionForMCP(ctx context.Context, provider, workspaceDir, savedACPSessionID, mcpEndpoint, mcpToken string, mcpRevoke func()) (*agyACPSession, error) {
+	dialect := d.acpDialectFor(provider)
+	if dialect == nil {
+		return nil, errors.New("unknown ACP provider")
+	}
 	ov := d.acpLaunchOverride(provider)
-	return startACPSessionWithMCP(ctx, provider, workspaceDir, savedACPSessionID, mcpEndpoint, mcpToken, mcpRevoke, &ov)
+	return startACPSessionWithDialect(ctx, dialect, provider, workspaceDir, savedACPSessionID, mcpEndpoint, mcpToken, mcpRevoke, &ov)
 }
 
 func startACPSessionWithMCP(ctx context.Context, provider, workspaceDir, savedACPSessionID, mcpEndpoint, mcpToken string, mcpRevoke func(), launchOv *acpLaunchOverride) (*agyACPSession, error) {
+	return startACPSessionWithDialect(ctx, acpDialectFor(provider), provider, workspaceDir, savedACPSessionID, mcpEndpoint, mcpToken, mcpRevoke, launchOv)
+}
+
+func startACPSessionWithDialect(ctx context.Context, dialect acpDialect, provider, workspaceDir, savedACPSessionID, mcpEndpoint, mcpToken string, mcpRevoke func(), launchOv *acpLaunchOverride) (*agyACPSession, error) {
+	if dialect == nil {
+		dialect = acpDialectFor(provider)
+	}
 	var (
 		spec acpLaunchSpec
 		err  error
 	)
 	if launchOv != nil {
-		spec, err = resolveACPLaunchWithOverride(provider, workspaceDir, *launchOv)
+		spec, err = resolveACPLaunchWithDialectAndOverride(dialect, provider, workspaceDir, *launchOv)
 	} else {
-		spec, err = resolveACPLaunch(provider, workspaceDir)
+		spec, err = dialect.launch(provider, workspaceDir)
 	}
 	if err != nil {
 		return nil, err
@@ -478,7 +490,7 @@ func startACPSessionWithMCP(ctx context.Context, provider, workspaceDir, savedAC
 
 	s := &agyACPSession{
 		provider:     provider,
-		dialect:      acpDialectFor(provider),
+		dialect:      dialect,
 		workspaceDir: workspaceDir,
 		cmd:          cmd,
 		stdin:        stdin,
@@ -521,16 +533,7 @@ func startACPSessionWithMCP(ctx context.Context, provider, workspaceDir, savedAC
 	defer cancel()
 
 	initID := s.allocID()
-	if err := s.writeRPC(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      initID,
-		"method":  "initialize",
-		"params": map[string]any{
-			"protocolVersion":    1,
-			"clientInfo":         map[string]any{"name": "cathedral", "version": "0.2.0"},
-			"clientCapabilities": acpClientCapabilities(provider),
-		},
-	}); err != nil {
+	if err := s.writeInitialize(initID); err != nil {
 		s.close()
 		return nil, s.formatError(provider+" initialize write failed", err)
 	}
@@ -732,6 +735,9 @@ func (d *cathedralDaemon) broadcastModelLimit(sessionID, provider, model string,
 }
 
 func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, sessionID string, forceNew bool) (*agyACPSession, bool, error) {
+	if _, ok := d.pluginACPProvider(provider); !ok {
+		return nil, false, errors.New("unknown ACP provider")
+	}
 	workspaceDir := d.workspaceForSession(sessionID)
 	d.acpMu.Lock()
 	if existing, ok := d.acpSessions[sessionID]; ok {
@@ -1337,4 +1343,17 @@ func (d *cathedralDaemon) hasRunningSubagents(sessionID string) bool {
 		}
 	}
 	return false
+}
+
+func (s *agyACPSession) writeInitialize(initID int) error {
+	return s.writeRPC(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      initID,
+		"method":  "initialize",
+		"params": map[string]any{
+			"protocolVersion":    1,
+			"clientInfo":         map[string]any{"name": "cathedral", "version": "0.2.0"},
+			"clientCapabilities": acpCapabilitiesFor(s.sessionDialect()),
+		},
+	})
 }

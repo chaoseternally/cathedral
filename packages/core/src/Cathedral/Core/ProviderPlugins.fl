@@ -1,0 +1,71 @@
+/// Trusted, in-process contributions. Credential selectors are never parsed
+/// from external manifests or RPC replies.
+module Cathedral.Core.ProviderPlugins exposing (..)
+
+import Schema
+
+type alias Provider = {
+  id : String
+  name : String
+  subtitle : String
+  plugin_id : String
+  port : String
+  usage : String
+  key_env : String
+  key_setting : String
+  base_env : String
+  base_setting : String
+  base_url : String
+  commands : List (List String)
+} deriving Schema
+
+provider : String -> String -> String -> String -> Provider
+let provider id name subtitle usage = {
+  id = id
+  name = name
+  subtitle = subtitle
+  plugin_id = "cathedral-provider-" ++ id
+  port = "llm_provider"
+  usage = usage
+  key_env = ""
+  key_setting = ""
+  base_env = ""
+  base_setting = ""
+  base_url = ""
+  commands = []
+}
+
+all : List Provider
+let all = [
+  {
+    ...provider "opencode-go" "OpenCode Go" "OpenAI-compatible API (key)" "opencode"
+    key_env = "OPENCODE_GO_API_KEY"
+    key_setting = "opencode_go_api_key"
+    base_env = "OPENCODE_GO_BASE_URL"
+    base_setting = "opencode_go_base_url"
+    base_url = "https://opencode.ai/zen/go/v1"
+  },
+  {
+    ...provider "openai-codex" "OpenAI Codex" "OAuth 2.0 / PKCE subscription" "codex"
+    key_env = "OPENAI_CODEX_ACCESS_TOKEN"
+    key_setting = "codex_access_token"
+    base_env = "OPENAI_CODEX_BASE_URL"
+    base_setting = "codex_base_url"
+    base_url = "https://api.openai.com/v1"
+  },
+  {
+    ...provider "agy-acp" "Antigravity CLI" "Gemini / Claude via local agy acp" "agy"
+    port = "acp_provider"
+    commands = [["agy"]]
+  },
+  {
+    ...provider "codex-acp" "Codex ACP" "OpenAI Codex via codex-acp / npx" "codex"
+    port = "acp_provider"
+    commands = [["codex-acp"], ["codex", "npx"]]
+  },
+  {
+    ...provider "opencode-acp" "OpenCode ACP" "Models via local opencode acp" ""
+    port = "acp_provider"
+    commands = [["opencode2"], ["opencode"]]
+  },
+]

@@ -1096,38 +1096,57 @@ let antigravity_for_request refresh cache =
 // Entry point
 // ============================================================================
 
-/// The provider usage payload as JSON text: the three chips fetched in turn
-/// (concurrently in Go) and cached for 60 s, unless `refresh` is set.
-fetch_providers_usage :
-  Cache ->
-  Bool ->
-  String ->
-  String ->{Async, Host.Clock, Host.Process, Host.Environment, HttpClient.HttpClient}
-  String
-let fetch_providers_usage cache refresh opencode_key opencode_base =
-  let state = Ref.get cache
-  match (if refresh then None else cached_payload (now_seconds ()) state) with
-  | Some payload -> providers_usage_json payload
-  | None ->
-    let opencode = fetch_opencode_go_usage opencode_key opencode_base
-    let codex = fetch_codex_usage ()
-    let antigravity = antigravity_for_request refresh cache
-    let payload = { providers = [opencode, codex, antigravity] }
-    Ref.set cache (store_payload (now_seconds ()) payload (Ref.get cache))
-    providers_usage_json payload
+/// Plugin replies only supply quota data. Identity and time come from the host.
+plugin_window : Unknown -> Option Window
+let plugin_window raw =
+  let id = String.trim (string_field "id" raw)
+  let remaining = number_field (-1.0) "remaining_percent" raw
+  let period = int_field "period_seconds" raw
+  let reset = number_field 0.0 "resets_at" raw
+  if id == "" || remaining < 0.0 || remaining > 100.0 || period < 0 || reset < 0.0 then
+    None
+  else
+    let label = string_field "label" raw
+    Some {
+      id = id
+      label = if label == "" then id else label
+      short_label = string_field "short_label" raw
+      used_percent = 100.0 - remaining
+      remaining_percent = remaining
+      period_seconds = period
+      resets_at = reset
+      limited = remaining == 0.0 || bool_field "limited" raw
+    }
 
+plugin_usage : ProviderUsage -> String -> ProviderUsage
+let plugin_usage base raw =
+  let Ok value = Json.parse raw else base
+  let items = Option.with_default [] (Option.map unknown_list (field_of "windows" value))
+  let windows = List.filter_map plugin_window (List.take 32 items)
+  let ids = List.map .id windows
+  if List.is_empty windows || List.length ids != List.length (List.dedupe ids) then
+    ({ ...base; message = string_field "message" value })
+  else
+    ({ ...base; windows = windows; status = "ready" })
+
+/// A changed set of owners invalidates both the payload and the CLI snapshot.
 service UsageService =
-  fetch :
-    Bool ->
-    String ->
-    String ->{Async, Host.Clock, Host.Process, Host.Environment, HttpClient.HttpClient}
-    String
+  cache_for : List String ->{} Cache
 
 live : Layer none none {UsageService}
 let live =
   Layer.effect
     UsageService
     (task {
-      let cache = make_cache ()
-      ({ fetch = fetch_providers_usage cache })
+      let current = Ref.make ([], make_cache ())
+      ({
+        cache_for = fun owners ->
+          let (previous, cache) = Ref.get current
+          if previous == owners then
+            cache
+          else
+            let fresh = make_cache ()
+            Ref.set current (owners, fresh)
+            fresh
+      })
     })

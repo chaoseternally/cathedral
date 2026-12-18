@@ -43,6 +43,8 @@ service WorkspaceHost =
   checkpoint_delete_refs : String -> String ->{Host.Process, Async} Bool
   warm_models : Unit ->{Async} Unit
   invalidate_model_cache : Unit ->{} Unit
+  plugin_providers : Unit ->{} String
+  set_plugin_providers : String ->{} Unit
   is_fake : Unit ->{} Bool
   model_context_limit : String -> String ->{} Int
   catalog_model_info : String -> String ->{Async} Ffi.ModelInfo
@@ -82,6 +84,8 @@ let live daemon =
     checkpoint_delete_refs = CheckpointsGit.delete_refs
     warm_models = fun () -> Ffi.warm_models daemon
     invalidate_model_cache = fun () -> Ffi.invalidate_model_cache daemon
+    plugin_providers = fun () -> Ffi.plugin_providers daemon
+    set_plugin_providers = Ffi.set_plugin_providers daemon
     is_fake = fun () -> Ffi.is_fake daemon
     model_context_limit = Ffi.model_context_limit daemon
     catalog_model_info = Ffi.catalog_model_info daemon

@@ -374,6 +374,7 @@ test('SettingsPluginsTab renders source badges, graph chips and sorted rows', as
     specifiers: {
       '../../api': 'stub:stub-api.ts',
       '../../context': 'stub:stub-context.ts',
+      '../../composables/useProviderUsage': 'stub:stub-usage.ts',
       '../../ui': 'stub:stub-ui.ts',
       '../../plugins/context': srcUrl('plugins/context.ts'),
       '../../plugins/pluginSettings': srcUrl('plugins/pluginSettings.ts'),
@@ -381,6 +382,7 @@ test('SettingsPluginsTab renders source badges, graph chips and sorted rows', as
     stubs: {
       'stub-api.ts': `export const api = globalThis.__wave0ApiStub;`,
       'stub-context.ts': `export function useWorkspace() { return globalThis.__wave0WorkspaceStub; }`,
+      'stub-usage.ts': `export async function refreshProviderUsage() {}`,
       'stub-ui.ts': stubUi,
     },
   });
@@ -479,6 +481,7 @@ test('SettingsPluginsTab renders an auto-generated form for declarative settings
     specifiers: {
       '../../api': 'stub:stub-api.ts',
       '../../context': 'stub:stub-context.ts',
+      '../../composables/useProviderUsage': 'stub:stub-usage.ts',
       '../../ui': 'stub:stub-ui.ts',
       '../../plugins/context': srcUrl('plugins/context.ts'),
       '../../plugins/pluginSettings': srcUrl('plugins/pluginSettings.ts'),
@@ -486,6 +489,7 @@ test('SettingsPluginsTab renders an auto-generated form for declarative settings
     stubs: {
       'stub-api.ts': `export const api = globalThis.__wave0ApiStub;`,
       'stub-context.ts': `export function useWorkspace() { return globalThis.__wave0WorkspaceStub; }`,
+      'stub-usage.ts': `export async function refreshProviderUsage() {}`,
       'stub-ui.ts': stubUi,
     },
   });

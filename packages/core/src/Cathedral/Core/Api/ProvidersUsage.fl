@@ -1,12 +1,22 @@
 /// /api/providers/usage: provider subscription quota windows.
 module Cathedral.Core.Api.ProvidersUsage exposing (handle_live)
 
+import FileSystem
+import Path
+import Ref
+import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
+import Cathedral.Core.AppLayer as AppLayer
+import Cathedral.Core.PluginProviders as Registry
+import Cathedral.Core.PluginPorts as PluginPorts
+import Cathedral.Core.PluginRuntime as PluginRuntime
+import Cathedral.Core.Plugins as Plugins
 import Host
 import Http.Client as HttpClient
 import Cathedral.Contract as Contract
 import Cathedral.Core.Config as Config
 import Cathedral.Core.Http as Http
-import Cathedral.Core.ProvidersUsage as ProvidersUsage
+import Cathedral.Core.ProvidersUsage as Usage
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Settings as SettingsStore
 
@@ -25,14 +35,140 @@ let resolve_opencode_creds () =
     ]
   (key, base)
 
+type alias Source = { id : String; name : String; owner : String; root : String; port : String }
+
+type alias Params = { provider : String; refresh : Bool }
+  deriving Schema
+
+sources : Registry.ProviderRegistrySnapshot -> List Source
+let sources snapshot =
+  let native = [
+    for p <- snapshot.llm if p.usage && p.configured yield {
+      id = p.id
+      name = p.name
+      owner = p.plugin_id
+      root = p.plugin_root
+      port = "llm_provider"
+    },
+  ]
+  let agents = [
+    for p <- snapshot.acp if p.usage yield {
+      id = p.id
+      name = p.name
+      owner = p.plugin_id
+      root = p.plugin_root
+      port = "acp_provider"
+    },
+  ]
+  List.append native agents
+
+plugin_probe :
+  List Plugins.PluginRecord ->
+  Bool ->
+  Source ->{AppLayer.DaemonHost, RuntimeHost.RuntimeHost, Host.Environment, Host.Clock, FileSystem.FileSystem, Path.Path, Db.Db, Async}
+  Usage.ProviderUsage
+let plugin_probe records refresh source =
+  let base = Usage.empty_usage source.id source.name "unavailable" (Usage.now_seconds ())
+  let owners = PluginPorts.resolve_wrap_chain source.port records
+  let Some record =
+    List.find
+      (_1.info.id == source.owner && _1.root == source.root && _1.info.source == "global")
+      owners
+  else
+    base
+  let result_json =
+    PluginRuntime.call (AppLayer.DaemonHost.daemon ()) {
+      project_id = ""
+      record = record
+      method = source.port ++ "/usage"
+      params = Http.encode_json Params.schema { provider = source.id; refresh = refresh }
+    }
+  match result_json with
+  | Ok raw -> Usage.plugin_usage base raw
+  | Err _ -> base
+
+type alias ProbeEffects =
+  {AppLayer.DaemonHost, RuntimeHost.RuntimeHost, FileSystem.FileSystem, Path.Path, Db.Db, Host.Environment, Host.Clock, Host.Process, HttpClient.HttpClient, Async}
+
+type alias ProbeTask = Eff ProbeEffects none Usage.ProviderUsage
+
+max_probe_concurrency : Int
+let max_probe_concurrency = 8
+
+plugin_probe_task : List Plugins.PluginRecord -> Bool -> Source -> ProbeTask
+let plugin_probe_task records refresh source = task { plugin_probe records refresh source }
+
+builtin_tasks :
+  Registry.ProviderRegistrySnapshot ->
+  Usage.Cache ->
+  Bool ->{Db.Db, Db.SecretBox, Host.Environment}
+  List ProbeTask
+let builtin_tasks snapshot cache refresh =
+  let probes = List.map .usage snapshot.builtins
+  let opencode =
+    if List.contains "opencode" probes then {
+      let (key, base) = resolve_opencode_creds ()
+      Some (task { Usage.fetch_opencode_go_usage key base })
+    } else
+      None
+  let codex =
+    if List.contains "codex" probes then
+      Some
+        (task {
+          let report = Usage.fetch_codex_usage ()
+          let id =
+            if List.any (_.id == report.provider) snapshot.builtins then
+              report.provider
+            else
+              "openai-codex"
+          { ...report; provider = id }
+        })
+    else
+      None
+  let agy =
+    if List.contains "agy" probes then
+      Some (task { Usage.antigravity_for_request refresh cache })
+    else
+      None
+  List.filter_map identity [opencode, codex, agy]
+
+run_probes :
+  Registry.ProviderRegistrySnapshot ->
+  Usage.Cache ->
+  List Source ->
+  Bool ->{AppLayer.DaemonHost, RuntimeHost.RuntimeHost, FileSystem.FileSystem, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Host.Process, HttpClient.HttpClient, Async}
+  List Usage.ProviderUsage
+let run_probes snapshot cache external refresh =
+  let builtin = builtin_tasks snapshot cache refresh
+  let records =
+    if List.is_empty external then
+      []
+    else
+      Plugins.discover_records (AppLayer.DaemonHost.daemon ()) ""
+  let extra = List.map (plugin_probe_task records refresh) external
+  let tasks = List.append builtin extra
+  if List.is_empty tasks then
+    []
+  else
+    parallel_all (Int.min max_probe_concurrency (List.length tasks)) tasks
+
 handle_live :
-  Contract.HttpRequest ->{ProvidersUsage.UsageService, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Host.Process, HttpClient.HttpClient, Async}
+  Contract.HttpRequest ->{AppLayer.DaemonHost, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, FileSystem.FileSystem, Path.Path, Usage.UsageService, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Host.Process, HttpClient.HttpClient, Async}
   Option Contract.HttpResponse
 let handle_live request =
-  match request.method with
-  | "GET" ->
-    let refresh = Http.query_param "refresh" request == "1"
-    let (oc_key, oc_base) = resolve_opencode_creds ()
-    let raw = ProvidersUsage.UsageService.fetch refresh oc_key oc_base
-    Http.raw_json_response 200 raw
-  | _ -> Http.method_not_allowed
+  let "GET" = request.method else Http.method_not_allowed
+  let refresh = Http.query_param "refresh" request == "1"
+  let snapshot = Registry.current ()
+  let external = sources snapshot
+  let keys = List.map ("\{_1.owner}/\{_1.id}/\{_1.root}") external
+  let cache =
+    Usage.UsageService.cache_for (List.append (List.map .plugin_id snapshot.builtins) keys)
+  let cached = if refresh then None else Usage.cached_payload (Usage.now_seconds ()) (Ref.get cache)
+  let payload =
+    match cached with
+    | Some previous -> previous
+    | None ->
+      let fresh = { providers = run_probes snapshot cache external refresh }
+      Ref.set cache (Usage.store_payload (Usage.now_seconds ()) fresh (Ref.get cache))
+      fresh
+  Http.raw_json_response 200 (Usage.providers_usage_json payload)

@@ -283,6 +283,11 @@ type pluginRPCEnvelope struct {
 	Error   *pluginRPCError `json:"error,omitempty"`
 }
 
+type pendingProviderStream struct {
+	deltas chan providerDelta
+	done   chan struct{}
+}
+
 type pluginRPCReply struct {
 	result json.RawMessage
 	err    error
@@ -307,6 +312,7 @@ type pluginProcess struct {
 
 	pendingMu sync.Mutex
 	pending   map[int64]chan pluginRPCReply
+	streams   map[int64]pendingProviderStream
 	nextID    int64
 
 	cacheMu sync.Mutex
@@ -536,6 +542,22 @@ func (p *pluginProcess) readLoop(stdout *os.File, done <-chan struct{}) {
 }
 
 func (p *pluginProcess) handlePluginFrame(env pluginRPCEnvelope) {
+	if env.Method == "llm_provider/delta" && len(env.ID) == 0 {
+		var delta providerDelta
+		if json.Unmarshal(env.Params, &delta) != nil {
+			return
+		}
+		p.pendingMu.Lock()
+		stream, ok := p.streams[delta.RequestID]
+		p.pendingMu.Unlock()
+		if ok {
+			select {
+			case stream.deltas <- delta:
+			case <-stream.done:
+			}
+		}
+		return
+	}
 	if env.Method != "ws/emit" && len(env.ID) == 0 {
 		return // notifications other than ws/emit have no callback contract
 	}
@@ -1149,6 +1171,22 @@ func (p *pluginProcess) callContext(ctx context.Context, method, paramsJSON stri
 	id := p.nextID
 	ch := make(chan pluginRPCReply, 1)
 	p.pending[id] = ch
+	stream, _ := ctx.Value(providerStreamKey{}).(*providerStream)
+	var deltas chan providerDelta
+	if stream != nil && method == "llm_provider/complete" {
+		deltas = make(chan providerDelta)
+		closed := make(chan struct{})
+		if p.streams == nil {
+			p.streams = make(map[int64]pendingProviderStream)
+		}
+		p.streams[id] = pendingProviderStream{deltas, closed}
+		defer func() {
+			close(closed)
+			p.pendingMu.Lock()
+			delete(p.streams, id)
+			p.pendingMu.Unlock()
+		}()
+	}
 	p.pendingMu.Unlock()
 
 	line, err := json.Marshal(map[string]any{
@@ -1174,35 +1212,39 @@ func (p *pluginProcess) callContext(ctx context.Context, method, paramsJSON stri
 	timer := time.NewTimer(time.Duration(timeoutMS) * time.Millisecond)
 	defer timer.Stop()
 
-	select {
-	case <-ctx.Done():
-		p.removePending(id)
-		return "", ctx.Err()
-	case reply := <-ch:
-		if reply.err != nil {
-			return "", reply.err
+	for {
+		select {
+		case delta := <-deltas:
+			stream.emit(delta)
+		case <-ctx.Done():
+			p.removePending(id)
+			return "", ctx.Err()
+		case reply := <-ch:
+			if reply.err != nil {
+				return "", reply.err
+			}
+			result := string(reply.result)
+			if cached {
+				p.cacheMu.Lock()
+				p.cache[cacheKey] = result
+				p.cacheMu.Unlock()
+			}
+			return result, nil
+		case <-timer.C:
+			p.removePending(id)
+			err := fmt.Errorf("plugin rpc %s timed out after %dms", method, timeoutMS)
+			p.fail(err)
+			return "", err
+		case <-done:
+			p.removePending(id)
+			p.mu.Lock()
+			errText := p.errText
+			p.mu.Unlock()
+			if errText == "" {
+				errText = "plugin process stopped"
+			}
+			return "", errors.New(errText)
 		}
-		result := string(reply.result)
-		if cached {
-			p.cacheMu.Lock()
-			p.cache[cacheKey] = result
-			p.cacheMu.Unlock()
-		}
-		return result, nil
-	case <-timer.C:
-		p.removePending(id)
-		err := fmt.Errorf("plugin rpc %s timed out after %dms", method, timeoutMS)
-		p.fail(err)
-		return "", err
-	case <-done:
-		p.removePending(id)
-		p.mu.Lock()
-		errText := p.errText
-		p.mu.Unlock()
-		if errText == "" {
-			errText = "plugin process stopped"
-		}
-		return "", errors.New(errText)
 	}
 }
 

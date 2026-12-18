@@ -359,6 +359,18 @@ func (w *wasmPlugin) hostCall(ctx context.Context, m api.Module, methodPtr, meth
 	if !json.Valid(params) {
 		return packedErr(-32602, "host_call params are not valid JSON")
 	}
+	if method == "llm_provider/delta" {
+		stream, _ := ctx.Value(providerStreamKey{}).(*providerStream)
+		if stream == nil {
+			return packedErr(-32001, "no active completion")
+		}
+		var delta providerDelta
+		if json.Unmarshal(params, &delta) != nil {
+			return packedErr(-32602, "invalid provider delta")
+		}
+		stream.emit(delta)
+		return w.writeGuestResponse(ctx, m, []byte(`{"result":null}`))
+	}
 	result, rpcErr := w.proc.handleCallback(method, params)
 	var resp []byte
 	if rpcErr != nil {

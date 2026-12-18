@@ -119,6 +119,17 @@ func acpDialectFor(provider string) acpDialect {
 	}
 }
 
+func (d *cathedralDaemon) acpDialectFor(provider string) acpDialect {
+	spec, ok := d.pluginACPProvider(provider)
+	if !ok && d != nil {
+		return nil
+	}
+	if ok && !spec.builtin {
+		return acpPluginDialect{spec: spec}
+	}
+	return acpDialectFor(provider)
+}
+
 // sessionDialect returns the session's dialect, falling back to the
 // provider's dialect for sessions built without one (tests).
 func (s *agyACPSession) sessionDialect() acpDialect {
@@ -141,15 +152,9 @@ func (t *acpToolTracker) trackerDialect() acpDialect {
 	return acpOpencodeDialect{}
 }
 
-var acpProviderIDs = []string{"agy-acp", "codex-acp", "opencode-acp"}
-
 func isACPProvider(provider string) bool {
-	switch provider {
-	case "agy-acp", "codex-acp", "opencode-acp":
-		return true
-	default:
-		return false
-	}
+	trimmed := strings.TrimSpace(provider)
+	return len(trimmed) > 4 && strings.HasSuffix(trimmed, "-acp")
 }
 
 type acpLaunchSpec struct {
@@ -269,7 +274,17 @@ func (d *cathedralDaemon) acpLaunchOverride(provider string) acpLaunchOverride {
 // then the provider's scrubEnv runs last so, e.g., agy never inherits a
 // GEMINI_API_KEY from the override either.
 func resolveACPLaunchWithOverride(provider, workspaceDir string, ov acpLaunchOverride) (acpLaunchSpec, error) {
-	stock, err := acpDialectFor(provider).launch(provider, workspaceDir)
+	return resolveACPLaunchWithDialectAndOverride(acpDialectFor(provider), provider, workspaceDir, ov)
+}
+
+func resolveACPLaunchWithDialectAndOverride(dialect acpDialect, provider, workspaceDir string, ov acpLaunchOverride) (acpLaunchSpec, error) {
+	if dialect == nil {
+		dialect = acpDialectFor(provider)
+	}
+	if _, unknown := dialect.(acpPlainDialect); unknown {
+		return acpLaunchSpec{}, fmt.Errorf("unknown ACP provider %q", provider)
+	}
+	stock, err := dialect.launch(provider, workspaceDir)
 	if err != nil && ov.command == "" {
 		return acpLaunchSpec{}, err
 	}
@@ -316,7 +331,7 @@ func resolveACPLaunchWithOverride(provider, workspaceDir string, ov acpLaunchOve
 	for _, key := range order {
 		env = append(env, key+"="+merged[key])
 	}
-	stock.env = acpDialectFor(provider).scrubEnv(env)
+	stock.env = dialect.scrubEnv(env)
 	stock.isNPX = filepath.Base(stock.bin) == "npx"
 	stock.provider = provider
 	return stock, nil
@@ -325,7 +340,11 @@ func resolveACPLaunchWithOverride(provider, workspaceDir string, ov acpLaunchOve
 // resolveACPLaunchFor resolves a launch spec with the daemon's persisted
 // override applied; a nil daemon resolves the stock spec.
 func (d *cathedralDaemon) resolveACPLaunchFor(provider, workspaceDir string) (acpLaunchSpec, error) {
-	return resolveACPLaunchWithOverride(provider, workspaceDir, d.acpLaunchOverride(provider))
+	dialect := d.acpDialectFor(provider)
+	if dialect == nil {
+		return acpLaunchSpec{}, errors.New("unknown ACP provider")
+	}
+	return resolveACPLaunchWithDialectAndOverride(dialect, provider, workspaceDir, d.acpLaunchOverride(provider))
 }
 
 // acpProviderAvailableFor reports whether a launch spec resolves for the
@@ -362,6 +381,20 @@ func acpAuthHintFor(provider string) string {
 	}
 }
 
+// acpAuthHintFor returns the built-in auth hint or the plugin-supplied hint
+// for a plugin-registered ACP provider.
+func (d *cathedralDaemon) acpAuthHintFor(provider string) string {
+	if hint := acpAuthHintFor(provider); hint != "" {
+		return hint
+	}
+	if d != nil {
+		if spec, ok := d.pluginACPProvider(provider); ok {
+			return strings.TrimSpace(spec.AuthHint)
+		}
+	}
+	return ""
+}
+
 // recordACPAuth stores an auth conclusion: nil error is "ok", an auth error
 // is "auth_required" with its hint, and any other error stores nothing (it
 // is not an auth conclusion).
@@ -374,7 +407,7 @@ func (d *cathedralDaemon) recordACPAuth(provider string, err error) {
 		entry.State = "ok"
 	} else if isACPAuthError(err) {
 		entry.State = "auth_required"
-		entry.Hint = acpAuthHintFor(provider)
+		entry.Hint = d.acpAuthHintFor(provider)
 	} else {
 		return
 	}
@@ -589,9 +622,7 @@ func ffiSetAcpLaunchOverride(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value)
 		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	provider := strings.ToLower(strings.TrimSpace(flickrt.AsString(providerVal)))
-	switch provider {
-	case "agy-acp", "codex-acp", "opencode-acp", "agy", "codex", "opencode":
-	default:
+	if _, ok := d.pluginACPProvider(provider); !ok {
 		return nil, errors.New("unknown ACP provider")
 	}
 	command := strings.TrimSpace(flickrt.AsString(commandVal))
@@ -635,6 +666,10 @@ func ffiSetAcpLaunchOverride(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value)
 // needs the session compaction capability to emit compaction_update
 // frames).
 func acpClientCapabilities(provider string) map[string]any {
+	return acpCapabilitiesFor(acpDialectFor(provider))
+}
+
+func acpCapabilitiesFor(dialect acpDialect) map[string]any {
 	caps := map[string]any{
 		"fs":       map[string]any{"readTextFile": false, "writeTextFile": false},
 		"terminal": false,
@@ -642,7 +677,7 @@ func acpClientCapabilities(provider string) map[string]any {
 			"form": map[string]any{},
 		},
 	}
-	return acpDialectFor(provider).clientCapabilities(caps)
+	return dialect.clientCapabilities(caps)
 }
 
 // acpSkipAuthenticate covers providers whose login is a browser flow that

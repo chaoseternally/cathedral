@@ -218,6 +218,19 @@ suite "Cathedral.Core.PluginPorts" {
     expect (PluginPorts.resolve_override "lifecycle" candidates) |> to.equal None
   }
 
+  test "llm_provider and acp_provider wrap chains resolve in priority order" {
+    let candidates = [
+      record "llm-low" "project" true [binding "llm_provider" "wrap" 1 None],
+      record "llm-high" "global" true [binding "llm_provider" "wrap" 5 None],
+      record "acp-low" "global" true [binding "acp_provider" "wrap" 2 None],
+      record "acp-high" "project" true [binding "acp_provider" "wrap" 2 None],
+    ]
+    expect (PluginPorts.resolve_wrap_chain "llm_provider" candidates |> List.map .info.id)
+    |> to.equal ["llm-high", "llm-low"]
+    expect (PluginPorts.resolve_wrap_chain "acp_provider" candidates |> List.map .info.id)
+    |> to.equal ["acp-high", "acp-low"]
+  }
+
   test "effect boundary requires the matching declared capability" {
     expect (PluginPorts.validate_tool_capability ["shell"] "shell" |> Result.is_ok)
     |> to.equal true

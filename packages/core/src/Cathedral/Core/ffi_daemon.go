@@ -157,28 +157,34 @@ type cathedralDaemon struct {
 	// modelsLoaded is true once a catalog (persisted or freshly probed) is in
 	// memory. Read paths must not probe an ACP agent just because the snapshot
 	// is old; only a cache miss or an explicit refresh does.
-	modelsLoaded     bool
-	staticDir         string
-	workspaceDir      string
-	fakeLLM           bool
-	terminalsMu       sync.Mutex
-	terminals         map[string]*ptyTerminal
-	terminalsClosed   bool
-	terminalWSMu      sync.Mutex
-	terminalWS        map[flickrt.Value]*terminalSub
-	subagentMu        sync.Mutex
-	subagentCancels   map[string]context.CancelFunc
-	subagentQueue     []queuedSubagent
-	subagentActive    int
-	subagentLimit     int
-	notifyMu          sync.Mutex
-	subagentWaits     map[string]int
-	compactMu         sync.Mutex
-	compacting        map[string]bool
-	plugins           *pluginPool
-	wasmMu            sync.Mutex
-	wasmPlugins       *wasmPool
-	watcher           *workspaceWatcher
+	modelsLoaded        bool
+	pluginProvidersMu   sync.RWMutex
+	pluginProvidersJSON string
+	pluginLLMProviders  map[string]pluginLLMProviderSpec
+	pluginLLMOrder      []string
+	pluginACPProviders  map[string]pluginACPProviderSpec
+	pluginACPOrder      []string
+	staticDir           string
+	workspaceDir        string
+	fakeLLM             bool
+	terminalsMu         sync.Mutex
+	terminals           map[string]*ptyTerminal
+	terminalsClosed     bool
+	terminalWSMu        sync.Mutex
+	terminalWS          map[flickrt.Value]*terminalSub
+	subagentMu          sync.Mutex
+	subagentCancels     map[string]context.CancelFunc
+	subagentQueue       []queuedSubagent
+	subagentActive      int
+	subagentLimit       int
+	notifyMu            sync.Mutex
+	subagentWaits       map[string]int
+	compactMu           sync.Mutex
+	compacting          map[string]bool
+	plugins             *pluginPool
+	wasmMu              sync.Mutex
+	wasmPlugins         *wasmPool
+	watcher             *workspaceWatcher
 	// Plugin background jobs and pending ui/ask requests, keyed by job/ask
 	// id (see ffi_plugin_jobs.go). Maps are lazily created so test daemons
 	// built by hand behave the same as ffiCreateDaemon ones.
@@ -1683,31 +1689,6 @@ func buildLocalCompactionSummary(previous string, chunk []messageRecord) string 
 	return "## Прежняя сводка\n" + strings.TrimSpace(previous) + "\n\n## Дополнение\n" + next
 }
 
-func (d *cathedralDaemon) providerCredentials(provider string) (string, string, error) {
-	settings, _ := d.store.getSettings()
-	switch provider {
-	case "opencode-go":
-		baseURL := firstNonEmpty(os.Getenv("OPENCODE_GO_BASE_URL"), settings["opencode_go_base_url"], "https://opencode.ai/zen/go/v1")
-		if baseURL == "https://api.opencode.ai/v1" {
-			baseURL = "https://opencode.ai/zen/go/v1"
-		}
-		token := firstNonEmpty(os.Getenv("OPENCODE_GO_API_KEY"), settings["opencode_go_api_key"])
-		if token == "" {
-			return "", "", errors.New("opencode-go API key not configured")
-		}
-		return baseURL, token, nil
-	case "openai-codex":
-		baseURL := firstNonEmpty(os.Getenv("OPENAI_CODEX_BASE_URL"), settings["codex_base_url"], "https://api.openai.com/v1")
-		token := firstNonEmpty(os.Getenv("OPENAI_CODEX_ACCESS_TOKEN"), settings["codex_access_token"])
-		if token == "" {
-			return "", "", errors.New("openai-codex OAuth token not configured")
-		}
-		return baseURL, token, nil
-	default:
-		return "", "", fmt.Errorf("provider %q does not support summarization", provider)
-	}
-}
-
 // summarizeWithProvider asks a real LLM for a compact summary (no tools).
 func (d *cathedralDaemon) summarizeWithProvider(ctx context.Context, provider, model, prompt, custom string) (string, error) {
 	if strings.TrimSpace(custom) != "" {
@@ -1725,17 +1706,28 @@ func (d *cathedralDaemon) summarizeWithProvider(ctx context.Context, provider, m
 		}
 		return strings.TrimSpace(res.Content), nil
 	}
-
-	baseURL, bearer, err := d.providerCredentials(provider)
+	spec, err := d.resolveNativeProvider(provider)
 	if err != nil {
 		return "", err
 	}
+	if spec.Transport == "rpc" {
+		msgs := []openAIChatMsg{
+			{Role: "system", Content: compactionInstructions},
+			{Role: "user", Content: prompt},
+		}
+		_, content, _, err := d.runPluginLLMCompleteStep(sumCtx, spec, model, "", compactionInstructions, msgs, nil, false, nil, nil, nil)
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(content), nil
+	}
+
 	if d.modelUsesResponsesAPI(sumCtx, provider, model) {
 		msgs := []openAIChatMsg{
 			{Role: "system", Content: compactionInstructions},
 			{Role: "user", Content: prompt},
 		}
-		_, reply, _, rErr := d.streamOpenAIResponsesStepWith(sumCtx, "", provider, baseURL, bearer, model, "", msgs, nil, false, nil, nil, nil, nil)
+		_, reply, _, rErr := d.streamOpenAIResponsesStepWith(sumCtx, "", &spec, model, "", msgs, nil, false, nil, nil, nil, nil)
 		if rErr != nil {
 			return "", rErr
 		}
@@ -1750,12 +1742,12 @@ func (d *cathedralDaemon) summarizeWithProvider(ctx context.Context, provider, m
 		},
 	}
 	bodyBytes, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(sumCtx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/chat/completions", bytes.NewReader(bodyBytes))
+	req, err := http.NewRequestWithContext(sumCtx, http.MethodPost, strings.TrimRight(spec.BaseURL, "/")+"/chat/completions", bytes.NewReader(bodyBytes))
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+bearer)
+	spec.applyHeaders(req)
 	req.Header.Set("User-Agent", "cathedral/0.2.0")
 	client := &http.Client{Timeout: 90 * time.Second}
 	resp, err := client.Do(req)

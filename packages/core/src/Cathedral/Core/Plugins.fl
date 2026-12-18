@@ -334,13 +334,17 @@ let core_port capabilities item =
         }
 
 /// The mode problem of one binding, if any: `compactor`/`agent_loop` are
-/// override only, `lifecycle` is wrap only, every port takes wrap/override.
+/// override only, `lifecycle`/`llm_provider`/`acp_provider` are wrap only,
+/// every other port takes wrap/override.
 port_mode_problem : Contract.PluginPortBinding -> Option String
 let port_mode_problem binding =
   let port = Contract.plugin_port_of binding.port
   let mode = Contract.plugin_mode_of binding.mode
   let override_only = port == Some Contract.CompactorPort || port == Some Contract.AgentLoopPort
-  let wrap_only = port == Some Contract.LifecyclePort
+  let wrap_only =
+    port == Some Contract.LifecyclePort
+      || port == Some Contract.LlmProviderPort
+      || port == Some Contract.AcpProviderPort
   if mode != Some Contract.WrapMode && mode != Some Contract.OverrideMode then
     Some "unsupported mode for core port \{binding.port}: \{binding.mode}"
   else if override_only && mode != Some Contract.OverrideMode then
@@ -370,9 +374,14 @@ let validate_core_port capabilities binding =
   match validate_core_port_shape binding with
   | Err message -> Err message
   | Ok valid ->
+    let port = Contract.plugin_port_of valid.port
     if Contract.plugin_mode_of valid.mode == Some Contract.OverrideMode
       && (List.contains "core_override" capabilities |> not) then
       Err "core override requires the core_override capability"
+    else if port == Some Contract.LlmProviderPort && (List.contains "net" capabilities |> not) then
+      Err "llm_provider port requires the net capability"
+    else if port == Some Contract.AcpProviderPort && (List.contains "shell" capabilities |> not) then
+      Err "acp_provider port requires the shell capability"
     else
       Ok valid
 
@@ -769,6 +778,14 @@ let plugin_at states project_id route dir_name =
     let manifest = parse_manifest dir_name raw
     let enabled = state_enabled_with_default states (default_enabled_for route.source) manifest.id
     let info = manifest_info project_id route.source manifest enabled
+    let project_provider =
+      route.source == "project"
+        && List.any (_1.port == "llm_provider" || _1.port == "acp_provider") info.core_ports
+    let info =
+      if project_provider then
+        ({ ...info; enabled = false; error_text = Some "Provider ports require a global plugin" })
+      else
+        info
     Some ({ info = info; root = root; core = manifest.core })
 
 /// Finds a record by id in an already discovered list.

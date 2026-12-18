@@ -177,6 +177,32 @@ External ESM plugins cannot `import` from `'vue'` directly (there is no runtime 
 | `compactor` | `override` only | `compactor/compact` | `{messages, ...}` → `{summary, covered_until_id}` |
 | `agent_loop` | `override` only | `agent_loop/run` | Replaces the turn loop |
 | `lifecycle` | `wrap` only | `lifecycle/event` | Fail-open observational chain; events include `turn/before`, `turn/after`, `tool/before`, `tool/after`, `session/before_compact`, `session/created`, `session/deleted`, `project/switched`, `file/changed` |
+| `llm_provider` | `wrap` only (requires `net`) | `llm_provider/list`, optional `llm_provider/usage`, `llm_provider/models`, `llm_provider/complete` | Registers native LLM providers (`openai_compat` endpoints with optional custom headers/static models, or custom `rpc` providers supporting streaming, tool calls, compaction, and `llm/complete`). IDs must not collide with built-ins or end with `-acp`. |
+| `acp_provider` | `wrap` only (requires `shell`) | `acp_provider/list`, optional `acp_provider/usage` | Registers ACP CLI providers (`command`, `args`, `env`, `scrub_env`, `skip_authenticate`, `auth_hint`, `install_hint`, `client_capabilities`). IDs must end with `-acp` and not collide with built-ins. |
+
+Provider ports are global. Install them in `~/.cathedral/plugins`. Project manifests declaring either port are rejected. The daemon discovers providers at startup, after relevant settings or enablement changes, and on explicit model refresh. Reading `/api/providers` uses the last published catalog. A failed list call is logged and contributes no entries for that refresh.
+
+The five default providers are enabled built-in plugins named `cathedral-provider-<id>`. Disable them individually in Settings → Plugins. Their IDs remain reserved while disabled to protect saved sessions, credentials and launch overrides. The sandbox provider `fake` is independent. Only trusted built-ins can reference host credential settings or select native ACP dialects.
+
+Both list methods return `{"providers":[...]}`. Each entry needs a unique `id`. Built-in names and `antigravity-acp` are reserved. For an OpenAI-compatible endpoint provide `base_url`, optional `api_key`, `headers` and `models`. Set `configured: true` explicitly for keyless servers. For `transport: "rpc"`, supply inline models or answer `llm_provider/models` with `{"models":[{"id":"demo"}]}`.
+
+To publish quota windows, add `"usage": true` to a provider in the list. The host calls the winning global plugin via `llm_provider/usage` (configured LLMs) or `acp_provider/usage` with `{"provider":"demo","refresh":false}`. A daily quota response might look like this.
+
+```json
+{"windows":[{"id":"daily","label":"Daily","remaining_percent":72.5,"period_seconds":86400,"resets_at":1800000000}]}
+```
+
+Each window needs a unique nonempty ID and a remaining percentage from 0 to 100. Optional fields include `label`, `short_label`, `limited`, `period_seconds` and `resets_at` (Unix seconds). The host reads up to 32 windows, derives used percentages and supplies provider identity and check time. Return an empty list and a safe `message` when unavailable. Errors affect only that provider. The endpoint caches reports for 60 seconds. Manual refresh passes `refresh: true`. Settings → Providers controls visibility and the primary window in the top bar locally. Hiding a chip does not stop polling.
+
+An RPC completion receives `provider`, `model`, `thinking`, `system_prompt`, OpenAI-style `messages`, `with_tools` and optional `tools`. Return `content`, optional `thinking`, `tool_calls` (each with `id`, `name`, JSON string `arguments`) and optional `input_tokens`, `output_tokens`, `cache_read_tokens`. For streaming, send ordered notifications before the final response, using the completion's JSON-RPC id.
+
+```json
+{"jsonrpc":"2.0","method":"llm_provider/delta","params":{"request_id":42,"content":"Hello"}}
+```
+
+WASM guests call `llm_provider/delta` via `host_call` without `request_id`. Each delta may contain `thinking` and/or `content`. The host concatenates each streamed field and ignores its final copy. Return any unstreamed fields and usage in the final result.
+
+ACP catalog refresh can launch the declared command automatically. Use a bare executable name or a contained `./path`. Enabled global ACP plugins launch their CLI on the host (like built-in ACP providers), inheriting the host environment plus declared `env` values with `scrub_env` applied, so existing local CLI tokens and configs work out of the box.
 
 Core plugins also serve HTTP via `http/handle` (`{method, path, query_pairs, body}` → `{status, content_type, body}`), reached from the UI via `api.callBackend(...)`.
 

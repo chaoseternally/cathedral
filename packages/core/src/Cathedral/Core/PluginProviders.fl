@@ -1,0 +1,425 @@
+/// The `llm_provider` and `acp_provider` core ports: enabled wrap plugins
+/// contribute native LLM providers (`openai_compat` or custom `rpc`) and
+/// ACP CLI providers into Cathedral's unified provider registry.
+///
+/// Discovery, manifest/ID validation, secret masking and priority deduplication
+/// are pure Flick; `sync` dispatches `llm_provider/list` and `acp_provider/list`
+/// through `PluginRuntime.call` (supporting both `stdio-jsonrpc` and `wasm`
+/// plugins) and pushes the validated snapshot to the Go daemon registry.
+module Cathedral.Core.PluginProviders exposing (
+  HeaderEntry,
+  PluginAcpProviderSpec,
+  PluginLlmProviderSpec,
+  PluginModelEntry,
+  ProviderRegistrySnapshot,
+  dedupe_acp_providers,
+  dedupe_llm_providers,
+  encode_snapshot,
+  is_reserved_provider_id,
+  parse_acp_providers,
+  parse_llm_providers,
+  reserved_provider_ids,
+  current,
+  sync,
+  validate_acp_provider_id,
+  validate_llm_provider_id,
+)
+
+import Cathedral.Core.ProviderPlugins as ProviderPlugins
+import Codec
+import FileSystem
+import Host
+import Json
+import Path
+import Schema
+import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
+import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
+import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.Http as Http
+import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.PluginPorts as PluginPorts
+import Cathedral.Core.PluginRuntime as PluginRuntime
+import Cathedral.Core.Plugins as Plugins
+import Cathedral.Core.Providers as Providers
+import Cathedral.Core.Storage.Db as Db
+
+/// A key-value entry (HTTP header or environment variable).
+type alias HeaderEntry = { key : String; value : String }
+  deriving Schema
+
+/// One model descriptor contributed by an `llm_provider` plugin.
+type alias PluginModelEntry = {
+  id : String
+  name : String
+  context_limit : Int
+  output_limit : Int
+  thinking_modes : List String
+  default_thinking : String
+  supports_images : Option Bool
+  recommended_api : String
+  reasoning_field : String
+} deriving Schema
+
+/// One validated native LLM provider contributed by a plugin.
+/// `api_key` stays internal to the daemon registry and is never serialized to
+/// `/api/providers` responses.
+type alias PluginLlmProviderSpec = {
+  id : String
+  name : String
+  subtitle : String
+  plugin_id : String
+  plugin_root : String
+  usage : Bool
+  project_id : String
+  transport : String
+  configured : Bool
+  source : String
+  masked_hint : String
+  base_url : String
+  api_key : String
+  headers : List HeaderEntry
+  models : List PluginModelEntry
+} deriving Schema
+
+/// One validated ACP CLI provider contributed by a plugin.
+type alias PluginAcpProviderSpec = {
+  id : String
+  name : String
+  subtitle : String
+  plugin_id : String
+  plugin_root : String
+  usage : Bool
+  project_id : String
+  capabilities : List String
+  command : String
+  args : List String
+  env : List HeaderEntry
+  scrub_env : List String
+  skip_authenticate : Bool
+  auth_hint : String
+  install_hint : String
+  client_capabilities_json : String
+} deriving Schema
+
+/// Combined snapshot pushed to the Go daemon registry.
+type alias ProviderRegistrySnapshot = {
+  builtins : List ProviderPlugins.Provider
+  llm : List PluginLlmProviderSpec
+  failures : List String
+  acp : List PluginAcpProviderSpec
+} deriving Schema
+
+/// Built-in provider IDs that plugins may never shadow.
+reserved_provider_ids : List String
+let reserved_provider_ids =
+  List.append ["fake", "antigravity-acp"] (List.map .id ProviderPlugins.all)
+
+is_reserved_provider_id : String -> Bool
+let is_reserved_provider_id id = List.contains (String.trim id) reserved_provider_ids
+
+/// Validates an LLM provider id: valid slug, not a built-in, and must not use
+/// the `-acp` suffix reserved for ACP providers.
+validate_llm_provider_id : String -> Result String String
+let validate_llm_provider_id raw =
+  let id = String.trim raw
+  if Plugins.valid_id id |> not then
+    Err "invalid llm provider id: \{id}"
+  else if is_reserved_provider_id id then
+    Err "reserved provider id: \{id}"
+  else if String.ends_with "-acp" id then
+    Err "llm provider id must not end with -acp: \{id}"
+  else
+    Ok id
+
+/// Validates an ACP provider id: valid slug, not a built-in, and must carry
+/// the `-acp` suffix so pure Flick, Go and UI classification stays exact.
+validate_acp_provider_id : String -> Result String String
+let validate_acp_provider_id raw =
+  let id = String.trim raw
+  if Plugins.valid_id id |> not then
+    Err "invalid acp provider id: \{id}"
+  else if is_reserved_provider_id id then
+    Err "reserved provider id: \{id}"
+  else if String.length id <= 4 || (String.ends_with "-acp" id |> not) then
+    Err "acp provider id must end with -acp: \{id}"
+  else
+    Ok id
+
+is_http_url : String -> Bool
+let is_http_url raw =
+  let value = String.trim raw
+  String.starts_with "https://" value || String.starts_with "http://" value
+
+parse_string_map : String -> List (String, String) -> List HeaderEntry
+let parse_string_map key fields =
+  match JsonObject.raw_field key fields with
+  | None -> []
+  | Some raw ->
+    JsonObject.fields raw
+    |> List.filter_map (fun (entry_key, entry_raw) ->
+      let clean_key = String.trim entry_key
+      match JsonObject.decode_field Schema.string entry_raw with
+      | Some value when clean_key != ""
+        && (Plugins.has_null clean_key |> not)
+        && (Plugins.has_null value |> not) ->
+        Some { key = clean_key; value = value }
+      | _ -> None
+    )
+
+object_fields : Unknown -> Option (List (String, String))
+let object_fields item =
+  match Codec.decode_result (Codec.entries Json.json) item with
+  | Err _ -> None
+  | Ok entries -> Some (List.map (fun (k, v) -> (k, Json.stringify v)) entries)
+
+trimmed_field : String -> List (String, String) -> String
+let trimmed_field key fields =
+  String.trim (Option.with_default "" (JsonObject.string_field key fields))
+
+parse_model_entry : Unknown -> Option PluginModelEntry
+let parse_model_entry item =
+  let Some fields = object_fields item else None
+  let id = trimmed_field "id" fields
+  if id == "" then
+    None
+  else
+    let name = trimmed_field "name" fields
+    let context_limit = Option.with_default 0 (JsonObject.int_field "context_limit" fields)
+    let output_limit = Option.with_default 0 (JsonObject.int_field "output_limit" fields)
+    let thinking_modes =
+      JsonObject.string_list_field "thinking_modes" fields
+      |> List.map String.trim
+      |> List.filter (!= "")
+    Some {
+      id = id
+      name = if name == "" then id else name
+      context_limit = if context_limit < 0 then 0 else context_limit
+      output_limit = if output_limit < 0 then 0 else output_limit
+      thinking_modes = thinking_modes
+      default_thinking = trimmed_field "default_thinking" fields
+      supports_images = JsonObject.bool_field "supports_images" fields
+      recommended_api = trimmed_field "recommended_api" fields
+      reasoning_field = trimmed_field "reasoning_field" fields
+    }
+
+parse_models_field : List (String, String) -> List PluginModelEntry
+let parse_models_field fields =
+  let Some raw = JsonObject.raw_field "models" fields else []
+  let Ok parsed = Json.parse raw else []
+  let Ok items = Codec.decode_result (Codec.json (Schema.list Schema.unknown)) parsed else []
+  List.filter_map parse_model_entry items
+
+normalize_llm_transport : List (String, String) -> Option String
+let normalize_llm_transport fields =
+  let raw = trimmed_field "transport" fields
+  let transport = if raw == "" then "openai_compat" else raw
+  if transport == "openai_compat" || transport == "rpc" then Some transport else None
+
+type alias PluginOwner = { plugin_id : String; plugin_root : String; project_id : String }
+
+type alias LlmBase = { id : String; transport : String; base_url : String }
+
+build_llm_provider : PluginOwner -> LlmBase -> List (String, String) -> PluginLlmProviderSpec
+let build_llm_provider owner base fields =
+  let name = trimmed_field "name" fields
+  let api_key = trimmed_field "api_key" fields
+  let raw_source = trimmed_field "source" fields
+  let raw_hint = trimmed_field "masked_hint" fields
+  let masked_hint = if raw_hint != "" then raw_hint else Providers.mask_secret api_key
+  let default_configured = if base.transport == "openai_compat" then api_key != "" else true
+  let configured =
+    Option.with_default default_configured (JsonObject.bool_field "configured" fields)
+  {
+    id = base.id
+    name = if name == "" then base.id else name
+    usage = Option.with_default false (JsonObject.bool_field "usage" fields)
+    subtitle = trimmed_field "subtitle" fields
+    plugin_id = owner.plugin_id
+    plugin_root = owner.plugin_root
+    project_id = owner.project_id
+    transport = base.transport
+    configured = configured
+    source = if raw_source == "" then "plugin" else raw_source
+    masked_hint = masked_hint
+    base_url = base.base_url
+    api_key = api_key
+    headers = parse_string_map "headers" fields
+    models = parse_models_field fields
+  }
+
+parse_one_llm_provider : PluginOwner -> Unknown -> Option PluginLlmProviderSpec
+let parse_one_llm_provider owner item =
+  let Some fields = object_fields item else None
+  let Ok id = validate_llm_provider_id (trimmed_field "id" fields) else None
+  let Some transport = normalize_llm_transport fields else None
+  let base_url = trimmed_field "base_url" fields
+  if transport == "openai_compat" && (is_http_url base_url |> not) then
+    None
+  else
+    Some (build_llm_provider owner { id = id; transport = transport; base_url = base_url } fields)
+
+extract_providers_list : String -> List Unknown
+let extract_providers_list raw_json =
+  let fields = JsonObject.fields raw_json
+  let Some raw = JsonObject.raw_field "providers" fields else []
+  let Ok parsed = Json.parse raw else []
+  let Ok items = Codec.decode_result (Codec.json (Schema.list Schema.unknown)) parsed else []
+  items
+
+/// Parses the JSON result of `llm_provider/list` for one plugin.
+parse_llm_providers : String -> String -> String -> String -> List PluginLlmProviderSpec
+let parse_llm_providers plugin_id plugin_root project_id raw_json =
+  let owner = { plugin_id = plugin_id; plugin_root = plugin_root; project_id = project_id }
+  extract_providers_list raw_json
+  |> List.filter_map (parse_one_llm_provider owner)
+
+validate_acp_command : String -> Option String
+let validate_acp_command raw =
+  let cmd = String.trim raw
+  if cmd == "" || Plugins.has_null cmd then
+    None
+  else if String.starts_with "./" cmd then
+    match Plugins.validate_relative_path cmd with
+    | Ok _ -> Some cmd
+    | Err _ -> None
+  else if String.contains "/" cmd || String.starts_with "." cmd then
+    None
+  else
+    Some cmd
+
+raw_object_field : String -> List (String, String) -> String
+let raw_object_field key fields =
+  match JsonObject.raw_field key fields with
+  | None -> ""
+  | Some raw ->
+    let trimmed = String.trim raw
+    if String.starts_with "{" trimmed then trimmed else ""
+
+parse_one_acp_provider : String -> String -> String -> Unknown -> Option PluginAcpProviderSpec
+let parse_one_acp_provider plugin_id plugin_root project_id item =
+  let Some fields = object_fields item else None
+  let Ok id = validate_acp_provider_id (trimmed_field "id" fields) else None
+  let Some command = validate_acp_command (trimmed_field "command" fields) else None
+  let name = trimmed_field "name" fields
+  let scrub_env =
+    JsonObject.string_list_field "scrub_env" fields
+    |> List.map String.trim
+    |> List.filter (!= "")
+  Some {
+    id = id
+    name = if name == "" then id else name
+    usage = Option.with_default false (JsonObject.bool_field "usage" fields)
+    subtitle = trimmed_field "subtitle" fields
+    plugin_id = plugin_id
+    plugin_root = plugin_root
+    project_id = project_id
+    capabilities = []
+    command = command
+    args = JsonObject.string_list_field "args" fields
+    env = parse_string_map "env" fields
+    scrub_env = scrub_env
+    skip_authenticate = Option.with_default false (JsonObject.bool_field "skip_authenticate" fields)
+    auth_hint = trimmed_field "auth_hint" fields
+    install_hint = trimmed_field "install_hint" fields
+    client_capabilities_json = raw_object_field "client_capabilities" fields
+  }
+
+/// Parses the JSON result of `acp_provider/list` for one plugin.
+parse_acp_providers : String -> String -> String -> String -> List PluginAcpProviderSpec
+let parse_acp_providers plugin_id plugin_root project_id raw_json =
+  extract_providers_list raw_json
+  |> List.filter_map (parse_one_acp_provider plugin_id plugin_root project_id)
+
+/// First-winner deduplication by provider id, preserving plugin priority order.
+dedupe_llm_providers : List PluginLlmProviderSpec -> List PluginLlmProviderSpec
+let dedupe_llm_providers specs =
+  let (kept, _) =
+    List.fold_left
+      (fun (acc, seen) spec ->
+        if List.contains spec.id seen then
+          (acc, seen)
+        else
+          (List.append acc [spec], List.append seen [spec.id])
+      )
+      ([], [])
+      specs
+  kept
+
+/// First-winner deduplication by provider id, preserving plugin priority order.
+dedupe_acp_providers : List PluginAcpProviderSpec -> List PluginAcpProviderSpec
+let dedupe_acp_providers specs =
+  let (kept, _) =
+    List.fold_left
+      (fun (acc, seen) spec ->
+        if List.contains spec.id seen then
+          (acc, seen)
+        else
+          (List.append acc [spec], List.append seen [spec.id])
+      )
+      ([], [])
+      specs
+  kept
+
+encode_snapshot : ProviderRegistrySnapshot -> String
+let encode_snapshot snapshot = Http.encode_json ProviderRegistrySnapshot.schema snapshot
+
+current : Unit ->{WorkspaceHost.WorkspaceHost} ProviderRegistrySnapshot
+let current () =
+  WorkspaceHost.WorkspaceHost.plugin_providers ()
+  |> Http.decode ProviderRegistrySnapshot.schema
+  |> Option.with_default { builtins = []; llm = []; acp = []; failures = [] }
+
+list_providers :
+  Ffi.Daemon ->
+  String ->
+  Plugins.PluginRecord ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost}
+  Result String String
+let list_providers daemon port record =
+  let method = "\{port}/list"
+  let failure = Err "\{record.info.id}: invalid or unavailable \{method}"
+  match
+    PluginRuntime.call daemon { project_id = ""; record = record; method = method; params = "{}" }
+  with
+  | Err _ -> failure
+  | Ok raw ->
+    let Some items = JsonObject.raw_field "providers" (JsonObject.fields raw) else failure
+    match Http.decode (Schema.list Schema.unknown) items with
+    | None -> failure
+    | Some _ -> Ok raw
+
+/// The daemon has one catalog. Resolve dependencies only in the global scope.
+sync :
+  Ffi.Daemon ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost}
+  Unit
+let sync daemon =
+  let records =
+    Plugins.discover_records daemon ""
+    |> List.filter (_.info.source != "project")
+  let native = PluginPorts.resolve_wrap_chain "llm_provider" records
+  let agents = PluginPorts.resolve_wrap_chain "acp_provider" records
+  let enabled =
+    List.append native agents |> List.filter (_.info.source == "builtin") |> List.map .info.id
+  let mut llm = []
+  let mut acp = []
+  let mut failures = []
+  for record <- List.filter (_.info.source != "builtin") native do {
+    match list_providers daemon "llm_provider" record with
+    | Err reason -> failures = List.append [reason] failures
+    | Ok raw ->
+      let providers = parse_llm_providers record.info.id record.root "" raw
+      llm = List.append llm providers
+  }
+  for record <- List.filter (_.info.source != "builtin") agents do {
+    match list_providers daemon "acp_provider" record with
+    | Err reason -> failures = List.append [reason] failures
+    | Ok raw ->
+      let providers = parse_acp_providers record.info.id record.root "" raw
+      acp = List.append acp (List.map ({ ..._; capabilities = record.info.capabilities }) providers)
+  }
+  WorkspaceHost.WorkspaceHost.set_plugin_providers
+    (encode_snapshot {
+      builtins = List.filter (List.contains _.plugin_id enabled) ProviderPlugins.all
+      llm = dedupe_llm_providers llm
+      acp = dedupe_acp_providers acp
+      failures = failures
+    })

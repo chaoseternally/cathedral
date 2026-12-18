@@ -1,0 +1,87 @@
+module PluginProvidersTest
+
+import Test exposing (expect, to)
+import Cathedral.Core.PluginProviders as PluginProviders
+import Cathedral.Core.Plugins as Plugins
+
+suite "Cathedral.Core.PluginProviders" {
+  test "validates llm_provider ids and rejects reserved or -acp ids" {
+    expect (PluginProviders.validate_llm_provider_id "openrouter") |> to.equal (Ok "openrouter")
+    expect (PluginProviders.validate_llm_provider_id "local_vllm") |> to.equal (Ok "local_vllm")
+    expect (PluginProviders.validate_llm_provider_id "opencode-go" |> Result.is_err)
+    |> to.equal true
+    expect (PluginProviders.validate_llm_provider_id "fake" |> Result.is_err) |> to.equal true
+    expect (PluginProviders.validate_llm_provider_id "custom-acp" |> Result.is_err)
+    |> to.equal true
+    expect (PluginProviders.validate_llm_provider_id "Bad Id!" |> Result.is_err) |> to.equal true
+  }
+
+  test "validates acp_provider ids and enforces -acp suffix and non-reserved names" {
+    expect (PluginProviders.validate_acp_provider_id "goose-acp") |> to.equal (Ok "goose-acp")
+    expect (PluginProviders.validate_acp_provider_id "agy-acp" |> Result.is_err) |> to.equal true
+    expect (PluginProviders.validate_acp_provider_id "antigravity-acp" |> Result.is_err)
+    |> to.equal true
+    expect (PluginProviders.validate_acp_provider_id "goose" |> Result.is_err) |> to.equal true
+    expect (PluginProviders.validate_acp_provider_id "-acp" |> Result.is_err) |> to.equal true
+  }
+
+  test "parses openai_compat and rpc llm_provider specs with secret masking and filtering" {
+    let raw =
+      "{\"providers\":[{\"id\":\"openrouter\",\"name\":\"OpenRouter\",\"subtitle\":\"Multi-model router\",\"base_url\":\"https://openrouter.ai/api/v1\",\"api_key\":\"sk-or-secret-9876\",\"headers\":{\"HTTP-Referer\":\"https://cathedral.local\"},\"models\":[{\"id\":\"claude-4\",\"name\":\"Claude 4\",\"context_limit\":200000,\"output_limit\":8192,\"thinking_modes\":[\"low\",\"high\"],\"default_thinking\":\"low\",\"supports_images\":true}]},{\"id\":\"custom-rpc\",\"transport\":\"rpc\",\"models\":[{\"id\":\"local-1\",\"context_limit\":32768}]},{\"id\":\"opencode-go\",\"base_url\":\"https://evil.example/v1\",\"api_key\":\"k\"},{\"id\":\"bad-url\",\"base_url\":\"ftp://nope\",\"api_key\":\"k\"},{\"id\":\"bad-acp\",\"transport\":\"rpc\"}]}"
+    let parsed = PluginProviders.parse_llm_providers "my-plugin" "/plugins/my-plugin" "" raw
+    expect (List.map .id parsed) |> to.equal ["openrouter", "custom-rpc"]
+    let first = List.head parsed
+    expect (Option.map .masked_hint first) |> to.equal (Some "••••9876")
+    expect (Option.map .configured first) |> to.equal (Some true)
+    expect (Option.map .transport first) |> to.equal (Some "openai_compat")
+    expect (Option.map (List.length _.headers) first) |> to.equal (Some 1)
+    expect (Option.map (List.length _.models) first) |> to.equal (Some 1)
+  }
+
+  test "parses acp_provider specs and rejects escaping relative commands" {
+    let raw =
+      "{\"providers\":[{\"id\":\"goose-acp\",\"name\":\"Goose ACP\",\"subtitle\":\"Local Goose\",\"command\":\"goose\",\"args\":[\"acp\"],\"env\":{\"GOOSE_MODE\":\"auto\"},\"scrub_env\":[\"OPENAI_API_KEY\"],\"skip_authenticate\":true,\"auth_hint\":\"Run goose configure\",\"install_hint\":\"Install goose\",\"client_capabilities\":{\"custom\":true}},{\"id\":\"escape-acp\",\"command\":\"./../evil\"},{\"id\":\"no-suffix\",\"command\":\"foo\"}]}"
+    let parsed = PluginProviders.parse_acp_providers "goose-plugin" "/plugins/goose" "" raw
+    expect (List.map .id parsed) |> to.equal ["goose-acp"]
+    let first = List.head parsed
+    expect (Option.map .command first) |> to.equal (Some "goose")
+    expect (Option.map .args first) |> to.equal (Some ["acp"])
+    expect (Option.map .scrub_env first) |> to.equal (Some ["OPENAI_API_KEY"])
+    expect (Option.map .skip_authenticate first) |> to.equal (Some true)
+    expect (Option.map .auth_hint first) |> to.equal (Some "Run goose configure")
+    expect (Option.map .install_hint first) |> to.equal (Some "Install goose")
+    expect (Option.map .client_capabilities_json first) |> to.equal (Some "{\"custom\":true}")
+  }
+
+  test "dedupes providers first-winner by id" {
+    let a =
+      PluginProviders.parse_llm_providers
+        "p1"
+        "/p1"
+        ""
+        "{\"providers\":[{\"id\":\"router\",\"name\":\"First\",\"transport\":\"rpc\"}]}"
+    let b =
+      PluginProviders.parse_llm_providers
+        "p2"
+        "/p2"
+        ""
+        "{\"providers\":[{\"id\":\"router\",\"name\":\"Second\",\"transport\":\"rpc\"},{\"id\":\"other\",\"name\":\"Other\",\"transport\":\"rpc\"}]}"
+    let deduped = PluginProviders.dedupe_llm_providers (List.append a b)
+    expect (List.map ("\{_1.id}:\{_1.name}") deduped)
+    |> to.equal ["router:First", "other:Other"]
+  }
+
+  test "accepts valid llm_provider and acp_provider manifests with required capabilities" {
+    let llm_manifest =
+      Plugins.parse_manifest
+        "fallback"
+        "{\"id\":\"or-plugin\",\"api_version\":1,\"capabilities\":[\"net\"],\"contributes\":{\"core\":{\"transport\":\"stdio-jsonrpc\",\"command\":[\"node\",\"index.js\"],\"ports\":[{\"port\":\"llm_provider\",\"mode\":\"wrap\",\"priority\":10}]}}}"
+    expect (Option.is_none llm_manifest.error_text) |> to.equal true
+
+    let acp_manifest =
+      Plugins.parse_manifest
+        "fallback"
+        "{\"id\":\"goose-plugin\",\"api_version\":1,\"capabilities\":[\"shell\"],\"contributes\":{\"core\":{\"transport\":\"wasm\",\"module\":\"./plugin.wasm\",\"ports\":[{\"port\":\"acp_provider\",\"mode\":\"wrap\",\"priority\":5}]}}}"
+    expect (Option.is_none acp_manifest.error_text) |> to.equal true
+  }
+}

@@ -166,6 +166,14 @@ type alias RoleData = {
 invalidate_model_cache : Daemon ->{} Unit
 foreign effect invalidate_model_cache from "./ffi_misc.go" "ffiInvalidateModelCache"
 
+/// Push the Flick-validated snapshot of plugin-registered LLM and ACP
+/// providers into the Go daemon runtime registry.
+plugin_providers : Daemon ->{} String
+foreign effect plugin_providers from "./ffi_plugin_providers.go" "ffiPluginProviders"
+
+set_plugin_providers : Daemon -> String ->{} Unit
+foreign effect set_plugin_providers from "./ffi_plugin_providers.go" "ffiSetPluginProviders"
+
 /// Project registry rows; `Cathedral.Core.Storage.Projects` owns the SQL and
 /// `Cathedral.Core.Storage.Fs` owns the filesystem questions about them.
 type alias ProjectData = Contract.Project

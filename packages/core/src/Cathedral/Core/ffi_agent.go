@@ -9,29 +9,48 @@ import (
 	"time"
 )
 
-// openAICompatCredentials resolves the provider endpoint and bearer token.
-func (d *cathedralDaemon) openAICompatCredentials(provider string) (string, string, error) {
-	settings, _ := d.store.getSettings()
-	switch provider {
-	case "opencode-go":
-		baseURL := firstNonEmpty(os.Getenv("OPENCODE_GO_BASE_URL"), settings["opencode_go_base_url"], "https://opencode.ai/zen/go/v1")
-		if baseURL == "https://api.opencode.ai/v1" {
-			baseURL = "https://opencode.ai/zen/go/v1"
-		}
-		apiKey := firstNonEmpty(os.Getenv("OPENCODE_GO_API_KEY"), settings["opencode_go_api_key"])
-		if apiKey == "" {
-			return "", "", errors.New("opencode-go API key not configured (set OPENCODE_GO_API_KEY or configure in Settings)")
-		}
-		return baseURL, apiKey, nil
-	case "openai-codex":
-		baseURL := firstNonEmpty(os.Getenv("OPENAI_CODEX_BASE_URL"), settings["codex_base_url"], "https://api.openai.com/v1")
-		token := firstNonEmpty(os.Getenv("OPENAI_CODEX_ACCESS_TOKEN"), settings["codex_access_token"])
-		if token == "" {
-			return "", "", errors.New("openai-codex OAuth token not configured (connect via Settings -> Providers)")
-		}
-		return baseURL, token, nil
+// Resolve once so headers, credentials and endpoint belong to one generation.
+func (d *cathedralDaemon) resolveNativeProvider(provider string) (pluginLLMProviderSpec, error) {
+	spec, ok := d.pluginLLMProvider(provider)
+	if !ok {
+		return pluginLLMProviderSpec{}, errors.New("unsupported provider: " + provider)
 	}
-	return "", "", errors.New("unsupported provider: " + provider)
+	spec = d.withCredentials(spec)
+	if !spec.Configured {
+		return pluginLLMProviderSpec{}, errors.New(provider + " provider is not configured")
+	}
+	return spec, nil
+}
+
+// Resolve vault and environment references only for trusted built-in contributions.
+func (d *cathedralDaemon) withCredentials(spec pluginLLMProviderSpec) pluginLLMProviderSpec {
+	b := spec.builtin
+	if b == nil {
+		return spec
+	}
+	var settings map[string]string
+	if d.store != nil {
+		settings, _ = d.store.getSettings()
+	}
+	spec.BaseURL = firstNonEmpty(os.Getenv(b.BaseEnv), settings[b.BaseSetting], b.BaseURL)
+	if spec.BaseURL == "https://api.opencode.ai/v1" && b.KeyEnv == "OPENCODE_GO_API_KEY" {
+		spec.BaseURL = b.BaseURL
+	}
+	spec.APIKey = firstNonEmpty(os.Getenv(b.KeyEnv), settings[b.KeySetting])
+	spec.Configured = spec.APIKey != ""
+	return spec
+}
+
+func (d *cathedralDaemon) nativeStep(ctx context.Context, sessionID, provider, model, thinking, prompt string, history []messageRecord, tools []map[string]any, withTools bool, onUsage func(providerUsage), onThinking, onDelta, onArgs func(string)) (string, string, []openAIToolCall, error) {
+	spec, err := d.resolveNativeProvider(provider)
+	if err != nil {
+		return "", "", nil, err
+	}
+	msgs := d.buildOpenAIMessages(prompt, history)
+	if spec.Transport == "rpc" {
+		return d.runPluginLLMCompleteStep(ctx, spec, model, thinking, prompt, msgs, tools, withTools, onUsage, onThinking, onDelta)
+	}
+	return d.streamOpenAICompatStepWith(ctx, sessionID, &spec, model, thinking, msgs, tools, withTools, onUsage, onThinking, onDelta, onArgs)
 }
 
 type llmStepData struct {
@@ -367,13 +386,6 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 		out.ToolLogs = res.ToolLogs
 		out.Parts = res.Parts
 	} else {
-		baseURL, bearer, credErr := d.openAICompatCredentials(provider)
-		if credErr != nil {
-			out.ErrorMessage = credErr.Error()
-			out.DurationMs = time.Since(startedAt).Milliseconds()
-			return out
-		}
-		msgs := d.buildOpenAIMessages(systemPrompt, history)
 		var toolPayload []map[string]any
 		if withTools {
 			if resolved {
@@ -391,10 +403,7 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 				}
 			}
 		}
-		out.Thinking, out.Content, out.Calls, err = d.streamOpenAICompatStepWith(
-			ctx, sessionID, provider, baseURL, bearer, model, thinking, msgs, toolPayload, withTools,
-			onUsage, onThinking, onDelta, onToolArgs,
-		)
+		out.Thinking, out.Content, out.Calls, err = d.nativeStep(ctx, sessionID, provider, model, thinking, systemPrompt, history, toolPayload, withTools, onUsage, onThinking, onDelta, onToolArgs)
 	}
 	if err != nil {
 		out.ErrorMessage = err.Error()

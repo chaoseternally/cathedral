@@ -61,6 +61,12 @@ suite "Cathedral.Core.BuiltinPlugins" {
       "cathedral-subagents",
       "cathedral-mcp",
       "cathedral-widgets",
+      "cathedral-provider-opencode-go",
+      "cathedral-provider-openai-codex",
+      "cathedral-provider-agy-acp",
+      "cathedral-provider-codex-acp",
+      "cathedral-provider-opencode-acp",
+
     ]
     let prompts = BuiltinPlugins.lookup_def "cathedral-prompts"
     expect (prompts |> Option.map .name |> Option.with_default "") |> to.equal "Prompts"
