@@ -15,6 +15,7 @@
 /// this module) are bound in `Cathedral.Core.Api.Plugins` at dispatch time.
 module Cathedral.Core.BuiltinPlugins exposing (..)
 
+import Cathedral.Core.ProviderPlugins as ProviderPlugins
 import Crypto
 import Host
 import FileSystem
@@ -287,21 +288,35 @@ let widgets_def = {
   ports = []
 }
 
+provider_def : ProviderPlugins.Provider -> BuiltinPluginDef
+let provider_def spec = {
+  ...builtin_def spec.plugin_id
+  name = spec.name
+  version = "1.0.0"
+  description = spec.subtitle
+  capabilities = if spec.port == "llm_provider" then ["net"] else ["shell"]
+  has_core = true
+  ports = [{ port = spec.port; mode = "wrap"; priority = 0; tool_name = None }]
+}
+
 /// Built-in plugin manifests, in registration order.
 builtin_plugins : List BuiltinPluginDef
-let builtin_plugins = [
-  prompts_def,
-  skills_def,
-  core_tools_def,
-  btw_def,
-  hooks_def,
-  git_def,
-  worktree_def,
-  terminal_def,
-  subagents_def,
-  mcp_def,
-  widgets_def,
-]
+let builtin_plugins =
+  List.append
+    [
+      prompts_def,
+      skills_def,
+      core_tools_def,
+      btw_def,
+      hooks_def,
+      git_def,
+      worktree_def,
+      terminal_def,
+      subagents_def,
+      mcp_def,
+      widgets_def,
+    ]
+    (List.map provider_def ProviderPlugins.all)
 
 /// In-process RPC handlers keyed by transport key (`BuiltinTransport key`).
 rpc_handlers : List RpcHandlerRegistration

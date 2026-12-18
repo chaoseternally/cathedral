@@ -2,8 +2,10 @@
 import { t } from '../../i18n/index.ts';
 import { computed, onMounted, ref } from 'vue';
 import { api } from '../../api';
+import { refreshProviderUsage } from '../../composables/useProviderUsage';
 import { useWorkspace } from '../../context';
 import { usePluginHost, usePluginLoader } from '../../plugins/context';
+import { isProviderPlugin } from '../../providerUsagePrefs.ts';
 import {
   coercePluginSettingValue,
   dependentsOf,
@@ -127,6 +129,15 @@ onMounted(() => {
   void loader.sync();
 });
 
+// The plugin mutation already synchronizes the registry and invalidates the catalog.
+async function refreshProviderData() {
+  await Promise.all([
+    api.providers().then((res) => workspace.applyProviders(res.providers)),
+    workspace.refreshModels(false),
+    refreshProviderUsage(true),
+  ]);
+}
+
 async function applyToggle(info: ExtendedPluginInfo, enabled: boolean, enableDependencies: boolean) {
   busy.value = info.id;
   status.value = '';
@@ -138,10 +149,17 @@ async function applyToggle(info: ExtendedPluginInfo, enabled: boolean, enableDep
       enableDependencies ? { enable_dependencies: true } : undefined,
     );
     await loader.sync();
-    const cascaded =
-      !enabled && Array.isArray(result.cascaded_disabled) && result.cascaded_disabled.length
-        ? ` (${t('alsoDisabled')}: ${result.cascaded_disabled.join(', ')})`
-        : '';
+    const cascadedIds = !enabled && Array.isArray(result.cascaded_disabled) ? result.cascaded_disabled : [];
+    const cascadedProvider = cascadedIds.some((id) => {
+      const target = loader.plugins.value.find((plugin) => plugin.id === id);
+      return isProviderPlugin(target ?? { id, core_ports: [] }, workspace.providers.value);
+    });
+    if (isProviderPlugin(info, workspace.providers.value) || cascadedProvider) {
+      await refreshProviderData();
+    }
+    const cascaded = cascadedIds.length
+      ? ` (${t('alsoDisabled')}: ${cascadedIds.join(', ')})`
+      : '';
     status.value = `${info.name}: ${enabled ? t('enabledState') : t('disabledState')}${cascaded}`;
   } catch (error) {
     // A daemon that rejects a missing dependency (without
@@ -268,6 +286,7 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
   try {
     const response = await api.savePluginSettings(info.id, values, projectId.value);
     applySettingsResponse(info, response.values ?? []);
+    if (isProviderPlugin(info, workspace.providers.value)) await refreshProviderData();
     status.value = `${info.name}: ${t('savedSettings')}`;
   } catch (error) {
     status.value = error instanceof Error ? error.message : String(error);

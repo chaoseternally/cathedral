@@ -422,7 +422,7 @@ export interface ProviderStatus {
   launch_env_text?: string;
   /** True for built-in and plugin-registered ACP providers. */
   is_acp?: boolean;
-  /** Owning plugin id for plugin-registered providers (empty for built-ins). */
+  /** Owning global or built-in plugin ID. */
   plugin_id?: string;
   /** Optional install hint supplied by an `acp_provider` plugin. */
   install_hint?: string;

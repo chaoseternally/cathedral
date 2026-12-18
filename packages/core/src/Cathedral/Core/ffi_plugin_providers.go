@@ -41,7 +41,19 @@ type pluginProviderModelSpec struct {
 	ReasoningField  string   `json:"reasoning_field"`
 }
 
+type builtinProvider struct {
+	ID          string `json:"id"`
+	PluginID    string `json:"plugin_id"`
+	Port        string `json:"port"`
+	KeyEnv      string `json:"key_env"`
+	KeySetting  string `json:"key_setting"`
+	BaseEnv     string `json:"base_env"`
+	BaseSetting string `json:"base_setting"`
+	BaseURL     string `json:"base_url"`
+}
+
 type pluginLLMProviderSpec struct {
+	builtin    *builtinProvider
 	ID         string                    `json:"id"`
 	Name       string                    `json:"name"`
 	Subtitle   string                    `json:"subtitle"`
@@ -59,6 +71,7 @@ type pluginLLMProviderSpec struct {
 }
 
 type pluginACPProviderSpec struct {
+	builtin                bool
 	ID                     string             `json:"id"`
 	Name                   string             `json:"name"`
 	Subtitle               string             `json:"subtitle"`
@@ -77,6 +90,7 @@ type pluginACPProviderSpec struct {
 }
 
 type pluginProviderSnapshot struct {
+	Builtins []builtinProvider       `json:"builtins"`
 	Failures []string                `json:"failures"`
 	LLM      []pluginLLMProviderSpec `json:"llm"`
 	ACP      []pluginACPProviderSpec `json:"acp"`
@@ -112,6 +126,19 @@ func (d *cathedralDaemon) publishPluginProviders(snap pluginProviderSnapshot, ra
 	}
 	llmMap := make(map[string]pluginLLMProviderSpec, len(snap.LLM))
 	llmOrder := make([]string, 0, len(snap.LLM))
+	acpMap := make(map[string]pluginACPProviderSpec, len(snap.ACP))
+	acpOrder := make([]string, 0, len(snap.ACP))
+	for i := range snap.Builtins {
+		b := &snap.Builtins[i]
+		switch b.Port {
+		case "llm_provider":
+			llmMap[b.ID] = pluginLLMProviderSpec{ID: b.ID, PluginID: b.PluginID, Transport: "openai_compat", builtin: b}
+			llmOrder = append(llmOrder, b.ID)
+		case "acp_provider":
+			acpMap[b.ID] = pluginACPProviderSpec{ID: b.ID, PluginID: b.PluginID, builtin: true}
+			acpOrder = append(acpOrder, b.ID)
+		}
+	}
 	for _, item := range snap.LLM {
 		id := strings.TrimSpace(item.ID)
 		if id == "" || item.ProjectID != "" {
@@ -123,8 +150,6 @@ func (d *cathedralDaemon) publishPluginProviders(snap pluginProviderSnapshot, ra
 		llmMap[id] = item
 		llmOrder = append(llmOrder, id)
 	}
-	acpMap := make(map[string]pluginACPProviderSpec, len(snap.ACP))
-	acpOrder := make([]string, 0, len(snap.ACP))
 	for _, item := range snap.ACP {
 		id := strings.TrimSpace(item.ID)
 		if id == "" || item.ProjectID != "" {
@@ -181,15 +206,12 @@ func (d *cathedralDaemon) pluginACPProvider(id string) (pluginACPProviderSpec, b
 }
 
 func (d *cathedralDaemon) allACPProviderIDs() []string {
-	out := make([]string, 0, len(acpProviderIDs))
-	out = append(out, acpProviderIDs...)
 	if d == nil {
-		return out
+		return nil
 	}
 	d.pluginProvidersMu.RLock()
 	defer d.pluginProvidersMu.RUnlock()
-	out = append(out, d.pluginACPOrder...)
-	return out
+	return d.pluginACPOrder // immutable after publication
 }
 
 func (spec *pluginLLMProviderSpec) applyHeaders(req *http.Request) {

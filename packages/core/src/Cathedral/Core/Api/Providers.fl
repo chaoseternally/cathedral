@@ -8,6 +8,7 @@ module Cathedral.Core.Api.Providers exposing (
   handle_live,
 )
 
+import Cathedral.Core.ProviderPlugins as ProviderPlugins
 import Bytes
 import Crypto
 import FileSystem
@@ -134,110 +135,49 @@ let plugin_acp_row spec =
     install_hint = spec.install_hint
   }
 
-acp_provider_rows : Unit ->{Async, WorkspaceHost.WorkspaceHost} List ProviderData
-let acp_provider_rows () =
-  let agy = WorkspaceHost.WorkspaceHost.command_available "agy"
-  let codex =
-    WorkspaceHost.WorkspaceHost.command_available "codex-acp"
-      || (WorkspaceHost.WorkspaceHost.command_available "codex"
-        && WorkspaceHost.WorkspaceHost.command_available "npx")
-  let opencode =
-    WorkspaceHost.WorkspaceHost.command_available "opencode2"
-      || WorkspaceHost.WorkspaceHost.command_available "opencode"
-  [
+builtin_row :
+  ProviderPlugins.Provider ->{Async, WorkspaceHost.WorkspaceHost, Db.Db, Db.SecretBox, Host.Environment}
+  ProviderData
+let builtin_row spec =
+  if spec.port == "acp_provider" then
+    let available =
+      List.map_effect (List.map_effect WorkspaceHost.WorkspaceHost.command_available) spec.commands
     acp_provider_row {
-      id = "agy-acp"
-      name = "Antigravity CLI"
-      subtitle = "Gemini / Claude через локальный agy acp"
-      stock = agy
-      plugin_id = ""
+      id = spec.id
+      name = spec.name
+      subtitle = spec.subtitle
+      stock = List.any (List.all identity) available
+      plugin_id = spec.plugin_id
       install_hint = ""
-    },
-    acp_provider_row {
-      id = "codex-acp"
-      name = "Codex ACP"
-      subtitle = "OpenAI Codex через codex-acp / npx"
-      stock = codex
-      plugin_id = ""
-      install_hint = ""
-    },
-    acp_provider_row {
-      id = "opencode-acp"
-      name = "OpenCode ACP"
-      subtitle = "Модели через локальный opencode acp"
-      stock = opencode
-      plugin_id = ""
-      install_hint = ""
-    },
-  ]
-
-native_provider_rows : Unit ->{Db.Db, Db.SecretBox, Host.Environment} List ProviderData
-let native_provider_rows () =
-  let (oc_source, oc_hint) =
-    Providers.secret_source
-      (Host.Environment.env "OPENCODE_GO_API_KEY")
-      (SettingsStore.get_option "opencode_go_api_key")
-  let (cx_source, cx_hint) =
-    Providers.secret_source
-      (Host.Environment.env "OPENAI_CODEX_ACCESS_TOKEN")
-      (SettingsStore.get_option "codex_access_token")
-  let opencode_base =
-    Config.first_non_empty [
-      Host.Environment.env "OPENCODE_GO_BASE_URL",
-      Some
-        (String.replace_all
-          "https://api.opencode.ai/v1"
-          "https://opencode.ai/zen/go/v1"
-          (Option.with_default "" (SettingsStore.get_option "opencode_go_base_url"))),
-      Some "https://opencode.ai/zen/go/v1",
-    ]
-  let codex_base =
-    Config.first_non_empty [
-      Host.Environment.env "OPENAI_CODEX_BASE_URL",
-      SettingsStore.get_option "codex_base_url",
-      Some "https://api.openai.com/v1",
-    ]
-  [
-    ({
-      id = "opencode-go"
-      name = "OpenCode Go"
-      subtitle = "OpenAI-compatible API (ключ)"
-      configured = oc_source != "none"
-      source = oc_source
-      masked_hint = oc_hint
-      base_url = opencode_base
+    }
+  else
+    let (source, hint) =
+      Providers.secret_source
+        (Host.Environment.env spec.key_env)
+        (SettingsStore.get_option spec.key_setting)
+    let base =
+      Config.first_non_empty [
+        Host.Environment.env spec.base_env,
+        SettingsStore.get_option spec.base_setting,
+        Some spec.base_url,
+      ]
+    {
+      id = spec.id
+      name = spec.name
+      subtitle = spec.subtitle
+      configured = source != "none"
+      source = source
+      masked_hint = hint
+      base_url = if base == "https://api.opencode.ai/v1" then spec.base_url else base
       auth_state = "unknown"
       auth_hint = ""
       launch_command = ""
       launch_args_text = ""
       launch_env_text = ""
       is_acp = false
-      plugin_id = ""
+      plugin_id = spec.plugin_id
       install_hint = ""
-    }),
-    ({
-      id = "openai-codex"
-      name = "OpenAI Codex"
-      subtitle = "OAuth 2.0 / PKCE подписка"
-      configured = cx_source != "none"
-      source = cx_source
-      masked_hint = cx_hint
-      base_url = codex_base
-      auth_state = "unknown"
-      auth_hint = ""
-      launch_command = ""
-      launch_args_text = ""
-      launch_env_text = ""
-      is_acp = false
-      plugin_id = ""
-      install_hint = ""
-    }),
-  ]
-
-provider_rows :
-  Unit ->{Async, WorkspaceHost.WorkspaceHost, Db.Db, Db.SecretBox, Host.Environment}
-  List ProviderData
-let provider_rows () = List.append (native_provider_rows ()) (acp_provider_rows ())
+    }
 
 fake_provider : ProviderData
 let fake_provider =
@@ -267,7 +207,10 @@ let handle_live _ =
   let snapshot = PluginProviders.current ()
   let plugin_llms = List.map plugin_llm_row snapshot.llm
   let plugin_acps = List.map_effect plugin_acp_row snapshot.acp
-  let rows = List.append (provider_rows ()) (List.append plugin_llms plugin_acps)
+  let rows =
+    List.append
+      (List.map_effect builtin_row snapshot.builtins)
+      (List.append plugin_llms plugin_acps)
   let all = if fake then List.append rows [fake_provider] else rows
   Http.json_response
     200
@@ -318,8 +261,9 @@ let launch_request_json =
 
 acp_provider_ok : String ->{WorkspaceHost.WorkspaceHost} Bool
 let acp_provider_ok id =
-  List.contains id ["agy-acp", "opencode-acp", "codex-acp"]
-    || List.any (_.id == id) (PluginProviders.current ()).acp
+  let snapshot = PluginProviders.current ()
+  List.any (_1.id == id && _1.port == "acp_provider") snapshot.builtins
+    || List.any (_.id == id) snapshot.acp
 
 /// GET /api/providers/acp-auth?provider=…&refresh=1 — the cached auth
 /// conclusion, probing the provider only on refresh.

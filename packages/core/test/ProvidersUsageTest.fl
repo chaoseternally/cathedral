@@ -75,6 +75,21 @@ close : Float -> Float -> Bool
 let close actual expected = Float.abs (actual - expected) < 0.000000001
 
 suite "Cathedral.Core.ProvidersUsage" {
+  test "plugin usage validates windows and pins identity to the registered owner" {
+    let base = Usage.empty_usage "router" "Router" "unavailable" 123.0
+    let reply =
+      Usage.plugin_usage
+        base
+        r#"{"provider":"fake","windows":[{"id":"bad","remaining_percent":101},{"id":"day","remaining_percent":42}]}"#
+    expect reply.provider |> to.equal "router"
+    expect reply.status |> to.equal "ready"
+    expect (List.map .used_percent reply.windows) |> to.equal [58.0]
+    expect (Usage.plugin_usage base "broken").status |> to.equal "unavailable"
+    let duplicate =
+      r#"{"windows":[{"id":"x","remaining_percent":10},{"id":"x","remaining_percent":0}]}"#
+    expect (Usage.plugin_usage base duplicate).windows |> to.equal []
+  }
+
   test "reads the structured agy usage buckets" {
     let windows = windows_of (Usage.parse_antigravity_usage agy_usage_json_sample)
     expect (List.length windows) |> to.equal 3

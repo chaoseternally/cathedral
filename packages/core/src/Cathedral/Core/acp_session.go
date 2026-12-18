@@ -442,8 +442,12 @@ func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessio
 // launch override and dialect (including plugin-registered ACP dialects)
 // applied.
 func (d *cathedralDaemon) startACPSessionForMCP(ctx context.Context, provider, workspaceDir, savedACPSessionID, mcpEndpoint, mcpToken string, mcpRevoke func()) (*agyACPSession, error) {
+	dialect := d.acpDialectFor(provider)
+	if dialect == nil {
+		return nil, errors.New("unknown ACP provider")
+	}
 	ov := d.acpLaunchOverride(provider)
-	return startACPSessionWithDialect(ctx, d.acpDialectFor(provider), provider, workspaceDir, savedACPSessionID, mcpEndpoint, mcpToken, mcpRevoke, &ov)
+	return startACPSessionWithDialect(ctx, dialect, provider, workspaceDir, savedACPSessionID, mcpEndpoint, mcpToken, mcpRevoke, &ov)
 }
 
 func startACPSessionWithMCP(ctx context.Context, provider, workspaceDir, savedACPSessionID, mcpEndpoint, mcpToken string, mcpRevoke func(), launchOv *acpLaunchOverride) (*agyACPSession, error) {
@@ -731,6 +735,9 @@ func (d *cathedralDaemon) broadcastModelLimit(sessionID, provider, model string,
 }
 
 func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, sessionID string, forceNew bool) (*agyACPSession, bool, error) {
+	if _, ok := d.pluginACPProvider(provider); !ok {
+		return nil, false, errors.New("unknown ACP provider")
+	}
 	workspaceDir := d.workspaceForSession(sessionID)
 	d.acpMu.Lock()
 	if existing, ok := d.acpSessions[sessionID]; ok {

@@ -119,23 +119,15 @@ func acpDialectFor(provider string) acpDialect {
 	}
 }
 
-// acpDialectFor resolves the built-in dialect first, then any plugin-registered
-// ACP provider dialect, falling back to `acpPlainDialect`.
 func (d *cathedralDaemon) acpDialectFor(provider string) acpDialect {
-	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "opencode", "opencode-acp":
-		return acpOpencodeDialect{}
-	case "agy", "agy-acp", "antigravity", "antigravity-acp":
-		return acpAgyDialect{}
-	case "codex", "codex-acp":
-		return acpCodexDialect{}
+	spec, ok := d.pluginACPProvider(provider)
+	if !ok && d != nil {
+		return nil
 	}
-	if d != nil {
-		if spec, ok := d.pluginACPProvider(provider); ok {
-			return acpPluginDialect{spec: spec}
-		}
+	if ok && !spec.builtin {
+		return acpPluginDialect{spec: spec}
 	}
-	return acpPlainDialect{}
+	return acpDialectFor(provider)
 }
 
 // sessionDialect returns the session's dialect, falling back to the
@@ -160,16 +152,9 @@ func (t *acpToolTracker) trackerDialect() acpDialect {
 	return acpOpencodeDialect{}
 }
 
-var acpProviderIDs = []string{"agy-acp", "codex-acp", "opencode-acp"}
-
 func isACPProvider(provider string) bool {
 	trimmed := strings.TrimSpace(provider)
-	switch trimmed {
-	case "agy-acp", "codex-acp", "opencode-acp":
-		return true
-	default:
-		return len(trimmed) > 4 && strings.HasSuffix(trimmed, "-acp")
-	}
+	return len(trimmed) > 4 && strings.HasSuffix(trimmed, "-acp")
 }
 
 type acpLaunchSpec struct {
@@ -355,7 +340,11 @@ func resolveACPLaunchWithDialectAndOverride(dialect acpDialect, provider, worksp
 // resolveACPLaunchFor resolves a launch spec with the daemon's persisted
 // override applied; a nil daemon resolves the stock spec.
 func (d *cathedralDaemon) resolveACPLaunchFor(provider, workspaceDir string) (acpLaunchSpec, error) {
-	return resolveACPLaunchWithDialectAndOverride(d.acpDialectFor(provider), provider, workspaceDir, d.acpLaunchOverride(provider))
+	dialect := d.acpDialectFor(provider)
+	if dialect == nil {
+		return acpLaunchSpec{}, errors.New("unknown ACP provider")
+	}
+	return resolveACPLaunchWithDialectAndOverride(dialect, provider, workspaceDir, d.acpLaunchOverride(provider))
 }
 
 // acpProviderAvailableFor reports whether a launch spec resolves for the
@@ -633,12 +622,8 @@ func ffiSetAcpLaunchOverride(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value)
 		return nil, errors.New("cathedral: unknown daemon handle")
 	}
 	provider := strings.ToLower(strings.TrimSpace(flickrt.AsString(providerVal)))
-	switch provider {
-	case "agy-acp", "codex-acp", "opencode-acp", "agy", "codex", "opencode":
-	default:
-		if _, ok := d.pluginACPProvider(provider); !ok {
-			return nil, errors.New("unknown ACP provider")
-		}
+	if _, ok := d.pluginACPProvider(provider); !ok {
+		return nil, errors.New("unknown ACP provider")
 	}
 	command := strings.TrimSpace(flickrt.AsString(commandVal))
 	if strings.ContainsAny(command, " \t\r\n") {

@@ -1843,10 +1843,6 @@ func (d *cathedralDaemon) refreshModelCatalog(ctx context.Context) ([]modelInfo,
 	generation := d.modelsGeneration
 	d.modelsMu.Unlock()
 
-	settings := map[string]string{}
-	if d.store != nil {
-		settings, _ = d.store.getSettings()
-	}
 	var (
 		wg     sync.WaitGroup
 		mu     sync.Mutex
@@ -1854,46 +1850,11 @@ func (d *cathedralDaemon) refreshModelCatalog(ctx context.Context) ([]modelInfo,
 		errs   = map[string]string{}
 	)
 
-	if key := firstNonEmpty(os.Getenv("OPENCODE_GO_API_KEY"), settings["opencode_go_api_key"]); key != "" {
-		baseURL := firstNonEmpty(os.Getenv("OPENCODE_GO_BASE_URL"), settings["opencode_go_base_url"], "https://opencode.ai/zen/go/v1")
-		if baseURL == "https://api.opencode.ai/v1" {
-			baseURL = "https://opencode.ai/zen/go/v1"
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			list, err := d.fetchOpenAICompatModels(ctx, &pluginLLMProviderSpec{ID: "opencode-go", BaseURL: baseURL, APIKey: key})
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				errs["opencode-go"] = err.Error()
-			} else {
-				models = append(models, list...)
-			}
-		}()
-	}
-
-	if tok := firstNonEmpty(os.Getenv("OPENAI_CODEX_ACCESS_TOKEN"), settings["codex_access_token"]); tok != "" {
-		baseURL := firstNonEmpty(os.Getenv("OPENAI_CODEX_BASE_URL"), settings["codex_base_url"], "https://api.openai.com/v1")
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			list, err := d.fetchOpenAICompatModels(ctx, &pluginLLMProviderSpec{ID: "openai-codex", BaseURL: baseURL, APIKey: tok})
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				errs["openai-codex"] = err.Error()
-			} else {
-				models = append(models, list...)
-			}
-		}()
-	}
-
 	for _, pluginSpec := range d.pluginLLMProviderList() {
-		if !pluginSpec.Configured {
+		spec := d.withCredentials(pluginSpec)
+		if !spec.Configured {
 			continue
 		}
-		spec := pluginSpec
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -2157,25 +2118,11 @@ func (d *cathedralDaemon) sessionThinking(ctx context.Context, sess *sessionReco
 }
 
 func (d *cathedralDaemon) providerConfigured(provider string) bool {
-	settings := map[string]string{}
-	if d != nil && d.store != nil {
-		settings, _ = d.store.getSettings()
-	}
-	switch provider {
-	case "opencode-go":
-		return firstNonEmpty(os.Getenv("OPENCODE_GO_API_KEY"), settings["opencode_go_api_key"]) != ""
-	case "openai-codex":
-		return firstNonEmpty(os.Getenv("OPENAI_CODEX_ACCESS_TOKEN"), settings["codex_access_token"]) != ""
-	case "agy-acp", "codex-acp", "opencode-acp":
-		return d.acpProviderAvailableFor(provider)
-	}
 	if isACPProvider(provider) {
 		return d.acpProviderAvailableFor(provider)
 	}
-	if spec, ok := d.pluginLLMProvider(provider); ok {
-		return spec.Configured
-	}
-	return false
+	_, err := d.resolveNativeProvider(provider)
+	return err == nil
 }
 
 func (d *cathedralDaemon) modelUsesResponsesAPI(ctx context.Context, provider, model string) bool {

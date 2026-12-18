@@ -233,11 +233,24 @@ for (const [root, id] of [[home, 'global-provider'], [workspace, 'project-provid
   }));
   write(path.join(dir, 'peer.cjs'), `
     let calls = 0;
+    const pendingUsage = [];
     require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
-      const { id, method } = JSON.parse(line);
+      const { id, method, params } = JSON.parse(line);
+      if (method.endsWith('/usage')) {
+        const remaining_percent = params.provider === 'demo-llm' ? 42 : 17;
+        const result = { provider: 'spoofed', windows: [{ id: 'day', remaining_percent }] };
+        pendingUsage.push({ id, result });
+        // Release both replies together to prove /api/providers/usage probes concurrently.
+        if (pendingUsage.length === 2) {
+          for (const entry of pendingUsage.splice(0)) {
+            console.log(JSON.stringify({ jsonrpc: '2.0', id: entry.id, result: entry.result }));
+          }
+        }
+        return;
+      }
       const provider = method === 'llm_provider/list'
-        ? { id: 'demo-llm', name: 'Discovery ' + (++calls), transport: 'rpc', models: [{ id: 'demo-model' }] }
-        : { id: 'demo-acp', command: 'cathedral-missing-fixture', env: { SECRET: 'private-fixture' } };
+        ? { id: 'demo-llm', usage: true, name: 'Discovery ' + (++calls), transport: 'rpc', models: [{ id: 'demo-model' }] }
+        : { id: 'demo-acp', usage: true, command: 'cathedral-missing-fixture', env: { SECRET: 'private-fixture' } };
       console.log(JSON.stringify({ jsonrpc: '2.0', id, result: { providers: [provider] } }));
     });
   `);
@@ -458,7 +471,23 @@ function decodeBundle(bundle) {
       expect(rows.some(row => row.id === 'demo-llm' && row.name === 'Discovery 1'), 'cached LLM registration', rows);
       expect(!JSON.stringify(rows).includes('private-fixture'), 'provider env is private');
     }
+    // Keep this test isolated from real CLI quota probes and credentials.
+    const defaults = (await json('/api/providers')).body.providers.filter(row =>
+      row.plugin_id?.startsWith('cathedral-provider-'));
+    expect(defaults.length === 5, 'default providers owned by builtins', defaults);
+    for (const row of defaults) {
+      expect((await put('/api/plugins/' + row.plugin_id, { enabled: false })).status === 200, 'disable ' + row.id);
+    }
+    const remainingProviders = (await json('/api/providers')).body.providers;
+    expect(!remainingProviders.some(row => defaults.some(def => def.id === row.id)), 'disabled providers absent', remainingProviders);
+    const usage = (await json('/api/providers/usage')).body.providers;
+    expect(usage.length === 2 && usage.some(row => row.provider === 'demo-llm' && row.windows[0]?.remaining_percent === 42)
+      && usage.some(row => row.provider === 'demo-acp' && row.windows[0]?.remaining_percent === 17), 'plugin quotas', usage);
     await toggleProvider(false);
+    expect((await json('/api/providers/usage')).body.providers.length === 0, 'removed quotas evicted');
+    for (const row of defaults) {
+      expect((await put('/api/plugins/' + row.plugin_id, { enabled: true })).status === 200, 'restore ' + row.id);
+    }
     expect(!(await json('/api/providers')).body.providers.some(row => row.plugin_id === 'global-provider'), 'provider removed');
 
     const proxy = (suffix) => post('/api/plugins/demo-core/api/' + suffix, {});

@@ -377,3 +377,25 @@ func TestWasmProviderRespectsCallerCancellation(t *testing.T) {
 		t.Fatalf("caller cancellation not propagated: %v", err)
 	}
 }
+
+func TestBuiltinProviderRemovalBlocksNewRequests(t *testing.T) {
+	t.Setenv("TEST_PROVIDER_TOKEN", "token")
+	d := &cathedralDaemon{}
+	d.setPluginProviders(pluginProviderSnapshot{Builtins: []builtinProvider{
+		{ID: "custom", Port: "llm_provider", KeyEnv: "TEST_PROVIDER_TOKEN", BaseURL: "https://example.invalid"},
+		{ID: "agy-acp", Port: "acp_provider"},
+	}})
+	if spec, err := d.resolveNativeProvider("custom"); err != nil || spec.APIKey != "token" {
+		t.Fatal("registered credentials missing", err)
+	}
+	if _, ok := d.acpDialectFor("agy-acp").(acpAgyDialect); !ok {
+		t.Fatal("registered dialect missing")
+	}
+	d.setPluginProviders(pluginProviderSnapshot{})
+	if _, err := d.resolveNativeProvider("custom"); err == nil {
+		t.Fatal("disabled LLM still available")
+	}
+	if d.acpDialectFor("agy-acp") != nil || len(d.allACPProviderIDs()) != 0 {
+		t.Fatal("disabled ACP still available")
+	}
+}

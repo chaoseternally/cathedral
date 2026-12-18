@@ -3,8 +3,10 @@ import { localizeServerMessage, localizeUsageWindowLabel, t } from '../../i18n/i
 import { computed, reactive, watch } from 'vue';
 import { useWorkspace } from '../../context';
 import { formatResetCountdown, usagePaceTone, useProviderUsage } from '../../composables/useProviderUsage';
-import type { ProviderStatus } from '../../types';
-import { CatBadge, CatButton, CatIcon, CatInput, CatTextarea } from '../../ui';
+import { getProviderUsagePref, resolveProviderUsage } from '../../providerUsagePrefs.ts';
+import type { ProviderStatus, ProviderUsageStatus } from '../../types';
+import { CatBadge, CatButton, CatIcon, CatInput, CatSelect, CatSwitch, CatTextarea } from '../../ui';
+import type { CatSelectOption } from '../../ui/CatSelect.vue';
 import UsageMeter from '../UsageMeter.vue';
 
 const workspace = useWorkspace();
@@ -94,11 +96,32 @@ function modelCountFor(providerId: string): number {
   return availableModels.value.filter((model) => model.provider === providerId).length;
 }
 
-const { usageList, usageLoading, nowSec, refreshProviderUsage } = useProviderUsage();
+const {
+  usageList,
+  usageLoading,
+  usagePrefs,
+  nowSec,
+  refreshProviderUsage,
+  setProviderUsageVisible,
+  setProviderUsagePrimaryWindow,
+} = useProviderUsage();
 
-function usageFor(providerId: string) {
-  const mapped = providerId === 'openai-codex' ? 'codex-acp' : providerId;
-  return usageList.value.find((u) => u.provider === mapped) ?? null;
+const providerCards = computed(() =>
+  providers.value.map((provider) => {
+    const usage = resolveProviderUsage(usageList.value, provider.id);
+    const pref = usage && getProviderUsagePref(usagePrefs.value, usage.provider);
+    return { provider, usage, pref };
+  }),
+);
+
+function usageWindowOptions(usage: ProviderUsageStatus): CatSelectOption[] {
+  return [
+    { value: '', label: t('autoQuotaWindow') },
+    ...usage.windows.map((win) => ({
+      value: win.id,
+      label: localizeUsageWindowLabel(win.label),
+    })),
+  ];
 }
 </script>
 
@@ -131,7 +154,7 @@ function usageFor(providerId: string) {
     </div>
   </div>
 
-  <div v-for="provider in providers" :key="provider.id" class="provider-card">
+  <div v-for="{ provider, usage, pref } in providerCards" :key="provider.id" class="provider-card">
     <div class="provider-card-head">
       <div>
         <div class="provider-title">{{ provider.name }}</div>
@@ -248,12 +271,12 @@ function usageFor(providerId: string) {
     </div>
 
     <div
-      v-if="provider.configured && usageFor(provider.id)"
+      v-if="usage && pref"
       class="provider-usage-block"
     >
-      <template v-if="usageFor(provider.id)?.status === 'ready'">
+      <template v-if="usage.status === 'ready'">
         <div
-          v-for="win in usageFor(provider.id)?.windows"
+          v-for="win in usage.windows"
           :key="win.id"
           class="provider-usage-row"
         >
@@ -264,9 +287,32 @@ function usageFor(providerId: string) {
             :tone="usagePaceTone(win, nowSec)"
           />
         </div>
+        <div v-if="usage.windows.length" class="provider-usage-prefs">
+          <div class="provider-usage-pref-row">
+            <span class="provider-sub">{{ t('showInUsageBar') }}</span>
+            <CatSwitch
+              :model-value="pref.visible"
+              :aria-label="`${provider.name}: ${t('showInUsageBar')}`"
+              @update:model-value="(val: boolean) => setProviderUsageVisible(usage.provider, val)"
+            />
+          </div>
+          <div class="provider-usage-pref-row">
+            <span class="provider-sub">{{ t('primaryQuotaWindow') }}</span>
+            <div class="provider-usage-window-select">
+              <CatSelect
+                :model-value="pref.windowId"
+                :options="usageWindowOptions(usage)"
+                :title="t('primaryQuotaWindow')"
+                size="sm"
+                compact
+                @update:model-value="(val: string) => setProviderUsagePrimaryWindow(usage.provider, val)"
+              />
+            </div>
+          </div>
+        </div>
       </template>
-      <div v-else-if="usageFor(provider.id)?.message" class="provider-sub mono">
-        {{ t('limits') }} {{ localizeServerMessage(usageFor(provider.id)?.message) }}
+      <div v-else-if="usage.message" class="provider-sub mono">
+        {{ t('limits') }} {{ localizeServerMessage(usage.message) }}
       </div>
     </div>
   </div>
@@ -306,5 +352,26 @@ function usageFor(providerId: string) {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+.provider-usage-prefs {
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--ds-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.provider-usage-pref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.provider-usage-window-select {
+  min-width: 150px;
+  max-width: 220px;
 }
 </style>

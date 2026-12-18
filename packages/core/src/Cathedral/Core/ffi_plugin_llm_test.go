@@ -196,6 +196,7 @@ func pluginLLMNativeProc(t *testing.T, srvURL string) *pluginProcess {
 	t.Setenv("OPENCODE_GO_BASE_URL", srvURL)
 	t.Setenv("OPENCODE_GO_API_KEY", "test-key-secret")
 	proc := pluginLLMTestProc(t, []string{"llm"}, false, nil)
+	proc.daemon.publishPluginProviders(pluginProviderSnapshot{Builtins: []builtinProvider{{ID: "opencode-go", Port: "llm_provider", KeyEnv: "OPENCODE_GO_API_KEY", BaseEnv: "OPENCODE_GO_BASE_URL"}}}, "")
 	proc.daemon.cachedModels = []modelInfo{{
 		ID: "test-model", Name: "Test", Provider: "opencode-go",
 		ContextLimit: 128000, OutputLimit: 4096,

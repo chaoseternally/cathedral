@@ -1,12 +1,29 @@
 import { t } from '../i18n/index.ts';
 import { onMounted, onUnmounted, ref, shallowRef } from 'vue';
 import { api } from '../api';
+import {
+  loadProviderUsagePrefs,
+  saveProviderUsagePrefs,
+  updateProviderUsagePref,
+  type ProviderUsageBarPrefs,
+} from '../providerUsagePrefs.ts';
 import type { ProviderUsageStatus, ProviderUsageWindow } from '../types';
 
 const usageList = shallowRef<ProviderUsageStatus[]>([]);
 const usageLoading = ref(false);
 const usageError = ref('');
 const nowSec = ref(Math.floor(Date.now() / 1000));
+const usagePrefs = ref<ProviderUsageBarPrefs>(loadProviderUsagePrefs());
+
+export function setProviderUsageVisible(usageId: string, visible: boolean): void {
+  usagePrefs.value = updateProviderUsagePref(usagePrefs.value, usageId, { visible });
+  saveProviderUsagePrefs(usagePrefs.value);
+}
+
+export function setProviderUsagePrimaryWindow(usageId: string, windowId: string): void {
+  usagePrefs.value = updateProviderUsagePref(usagePrefs.value, usageId, { windowId });
+  saveProviderUsagePrefs(usagePrefs.value);
+}
 
 let subscribers = 0;
 let pollTimer: number | null = null;
@@ -20,15 +37,18 @@ export async function refreshProviderUsage(force = false): Promise<void> {
   const run = api
     .providerUsage(force)
     .then((res) => {
+      if (inflight !== run) return;
       usageList.value = res.providers ?? [];
       nowSec.value = Math.floor(Date.now() / 1000);
     })
     .catch((err) => {
+      if (inflight !== run) return;
       usageError.value = err instanceof Error ? err.message : String(err);
     })
     .finally(() => {
+      if (inflight !== run) return;
       usageLoading.value = false;
-      if (inflight === run) inflight = null;
+      inflight = null;
     });
   inflight = run;
   return run;
@@ -91,6 +111,9 @@ export function useProviderUsage() {
     usageLoading,
     usageError,
     nowSec,
+    usagePrefs,
     refreshProviderUsage,
+    setProviderUsageVisible,
+    setProviderUsagePrimaryWindow,
   };
 }

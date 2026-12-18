@@ -25,6 +25,7 @@ module Cathedral.Core.PluginProviders exposing (
   validate_llm_provider_id,
 )
 
+import Cathedral.Core.ProviderPlugins as ProviderPlugins
 import Codec
 import FileSystem
 import Host
@@ -68,6 +69,7 @@ type alias PluginLlmProviderSpec = {
   subtitle : String
   plugin_id : String
   plugin_root : String
+  usage : Bool
   project_id : String
   transport : String
   configured : Bool
@@ -86,6 +88,7 @@ type alias PluginAcpProviderSpec = {
   subtitle : String
   plugin_id : String
   plugin_root : String
+  usage : Bool
   project_id : String
   capabilities : List String
   command : String
@@ -100,6 +103,7 @@ type alias PluginAcpProviderSpec = {
 
 /// Combined snapshot pushed to the Go daemon registry.
 type alias ProviderRegistrySnapshot = {
+  builtins : List ProviderPlugins.Provider
   llm : List PluginLlmProviderSpec
   failures : List String
   acp : List PluginAcpProviderSpec
@@ -107,15 +111,8 @@ type alias ProviderRegistrySnapshot = {
 
 /// Built-in provider IDs that plugins may never shadow.
 reserved_provider_ids : List String
-let reserved_provider_ids = [
-  "fake",
-  "opencode-go",
-  "openai-codex",
-  "agy-acp",
-  "antigravity-acp",
-  "codex-acp",
-  "opencode-acp",
-]
+let reserved_provider_ids =
+  List.append ["fake", "antigravity-acp"] (List.map .id ProviderPlugins.all)
 
 is_reserved_provider_id : String -> Bool
 let is_reserved_provider_id id = List.contains (String.trim id) reserved_provider_ids
@@ -235,6 +232,7 @@ let build_llm_provider owner base fields =
   {
     id = base.id
     name = if name == "" then base.id else name
+    usage = Option.with_default false (JsonObject.bool_field "usage" fields)
     subtitle = trimmed_field "subtitle" fields
     plugin_id = owner.plugin_id
     plugin_root = owner.plugin_root
@@ -310,6 +308,7 @@ let parse_one_acp_provider plugin_id plugin_root project_id item =
   Some {
     id = id
     name = if name == "" then id else name
+    usage = Option.with_default false (JsonObject.bool_field "usage" fields)
     subtitle = trimmed_field "subtitle" fields
     plugin_id = plugin_id
     plugin_root = plugin_root
@@ -368,7 +367,7 @@ current : Unit ->{WorkspaceHost.WorkspaceHost} ProviderRegistrySnapshot
 let current () =
   WorkspaceHost.WorkspaceHost.plugin_providers ()
   |> Http.decode ProviderRegistrySnapshot.schema
-  |> Option.with_default { llm = []; acp = []; failures = [] }
+  |> Option.with_default { builtins = []; llm = []; acp = []; failures = [] }
 
 list_providers :
   Ffi.Daemon ->
@@ -396,17 +395,21 @@ let sync daemon =
   let records =
     Plugins.discover_records daemon ""
     |> List.filter (_.info.source != "project")
+  let native = PluginPorts.resolve_wrap_chain "llm_provider" records
+  let agents = PluginPorts.resolve_wrap_chain "acp_provider" records
+  let enabled =
+    List.append native agents |> List.filter (_.info.source == "builtin") |> List.map .info.id
   let mut llm = []
   let mut acp = []
   let mut failures = []
-  for record <- PluginPorts.resolve_wrap_chain "llm_provider" records do {
+  for record <- List.filter (_.info.source != "builtin") native do {
     match list_providers daemon "llm_provider" record with
     | Err reason -> failures = List.append [reason] failures
     | Ok raw ->
       let providers = parse_llm_providers record.info.id record.root "" raw
       llm = List.append llm providers
   }
-  for record <- PluginPorts.resolve_wrap_chain "acp_provider" records do {
+  for record <- List.filter (_.info.source != "builtin") agents do {
     match list_providers daemon "acp_provider" record with
     | Err reason -> failures = List.append [reason] failures
     | Ok raw ->
@@ -415,6 +418,7 @@ let sync daemon =
   }
   WorkspaceHost.WorkspaceHost.set_plugin_providers
     (encode_snapshot {
+      builtins = List.filter (List.contains _.plugin_id enabled) ProviderPlugins.all
       llm = dedupe_llm_providers llm
       acp = dedupe_acp_providers acp
       failures = failures
