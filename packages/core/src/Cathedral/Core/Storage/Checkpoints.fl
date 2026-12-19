@@ -27,42 +27,59 @@ let checkpoint_columns =
 
 insert_checkpoint : Contract.SessionCheckpoint ->{Db.Db} Result String Unit
 let insert_checkpoint checkpoint =
-  Db.Db.exec
-    "INSERT INTO session_checkpoints(id, session_id, message_id, tree_sha, ref_name, kind, created_at) VALUES(?,?,?,?,?,?,?)"
-    [
-      Db.SqlText checkpoint.id,
-      Db.SqlText checkpoint.session_id,
-      Db.SqlText checkpoint.message_id,
-      Db.SqlText checkpoint.tree_sha,
-      Db.SqlText checkpoint.ref_name,
-      Db.SqlText checkpoint.checkpoint_kind,
-      Db.SqlText checkpoint.created_at,
-    ]
-  |> Result.map (fun _ -> ())
+  result {
+    ignore (Db.Db.exec
+      "INSERT INTO session_checkpoints(id, session_id, message_id, tree_sha, ref_name, kind, created_at) VALUES(?,?,?,?,?,?,?)"
+      [
+        Db.SqlText checkpoint.id,
+        Db.SqlText checkpoint.session_id,
+        Db.SqlText checkpoint.message_id,
+        Db.SqlText checkpoint.tree_sha,
+        Db.SqlText checkpoint.ref_name,
+        Db.SqlText checkpoint.checkpoint_kind,
+        Db.SqlText checkpoint.created_at,
+      ])
+  }
+  |> Db.map_error
 
 list_for_session : String ->{Db.Db} Result String (List Contract.SessionCheckpoint)
 let list_for_session session_id =
-  Db.Db.query "\{checkpoint_columns} WHERE session_id = ? ORDER BY created_at ASC, id ASC" [
-    Db.SqlText session_id,
-  ]
-  |> Result.map (List.map checkpoint_of _.rows)
+  result {
+    List.map
+      checkpoint_of
+      (Db.Db.query "\{checkpoint_columns} WHERE session_id = ? ORDER BY created_at ASC, id ASC" [
+        Db.SqlText session_id,
+      ]).rows
+  }
+  |> Db.map_error
 
 get_checkpoint : String ->{Db.Db} Result String (Option Contract.SessionCheckpoint)
 let get_checkpoint id =
-  Db.Db.query "\{checkpoint_columns} WHERE id = ?" [Db.SqlText id]
-  |> Result.map (List.head _.rows |> Option.map checkpoint_of)
+  result {
+    List.head (Db.Db.query "\{checkpoint_columns} WHERE id = ?" [Db.SqlText id]).rows
+    |> Option.map checkpoint_of
+  }
+  |> Db.map_error
 
 /// The checkpoint a rewind to `message_id` restores: the `pre_turn` snapshot
 /// that turn captured (newest first when a message was captured twice),
 /// falling back to any other checkpoint tied to the message.
 for_message : String -> String ->{Db.Db} Result String (Option Contract.SessionCheckpoint)
 let for_message session_id message_id =
-  Db.Db.query
-    "\{checkpoint_columns} WHERE session_id = ? AND message_id = ? ORDER BY (kind = 'pre_turn') DESC, created_at DESC, id DESC LIMIT 1"
-    [Db.SqlText session_id, Db.SqlText message_id]
-  |> Result.map (List.head _.rows |> Option.map checkpoint_of)
+  result {
+    List.head
+      (Db.Db.query
+        "\{checkpoint_columns} WHERE session_id = ? AND message_id = ? ORDER BY (kind = 'pre_turn') DESC, created_at DESC, id DESC LIMIT 1"
+        [Db.SqlText session_id, Db.SqlText message_id]).rows
+    |> Option.map checkpoint_of
+  }
+  |> Db.map_error
 
 delete_for_session : String ->{Db.Db} Result String Unit
 let delete_for_session session_id =
-  Db.Db.exec "DELETE FROM session_checkpoints WHERE session_id = ?" [Db.SqlText session_id]
-  |> Result.map (fun _ -> ())
+  result {
+    ignore (Db.Db.exec "DELETE FROM session_checkpoints WHERE session_id = ?" [
+      Db.SqlText session_id,
+    ])
+  }
+  |> Db.map_error

@@ -11,10 +11,9 @@ import Crypto
 import Json
 import Schema
 import Cathedral.Core.Ids as Ids
-import Cathedral.Core.Http as Http
 import Cathedral.Contract as Contract
 import Cathedral.Core.Chain as Chain
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Sessions as SessionStore
 
@@ -359,10 +358,14 @@ let message_columns =
 
 session_messages : String ->{Db.Db} Result String (List Ffi.MessageData)
 let session_messages session_id =
-  Db.Db.query "\{message_columns} WHERE session_id = ? ORDER BY created_at ASC, rowid ASC" [
-    Db.SqlText session_id,
-  ]
-  |> Result.map (List.map message_of _.rows)
+  result {
+    List.map
+      message_of
+      (Db.Db.query "\{message_columns} WHERE session_id = ? ORDER BY created_at ASC, rowid ASC" [
+        Db.SqlText session_id,
+      ]).rows
+  }
+  |> Db.map_error
 
 compaction_of : List (Option String) -> Ffi.CompactionData
 let compaction_of row = {
@@ -375,16 +378,23 @@ let compaction_of row = {
 
 session_compactions : String ->{Db.Db} Result String (List Ffi.CompactionData)
 let session_compactions session_id =
-  Db.Db.query
-    "SELECT id, session_id, covered_through_id, summary, created_at FROM session_compactions WHERE session_id = ? ORDER BY created_at ASC, rowid ASC"
-    [Db.SqlText session_id]
-  |> Result.map (List.map compaction_of _.rows)
+  result {
+    List.map
+      compaction_of
+      (Db.Db.query
+        "SELECT id, session_id, covered_through_id, summary, created_at FROM session_compactions WHERE session_id = ? ORDER BY created_at ASC, rowid ASC"
+        [Db.SqlText session_id]).rows
+  }
+  |> Db.map_error
 
 /// One message by id, or `None` when no such row exists.
 get_message : String ->{Db.Db} Result String (Option Ffi.MessageData)
 let get_message message_id =
-  Db.Db.query "\{message_columns} WHERE id = ?" [Db.SqlText message_id]
-  |> Result.map (List.head _.rows |> Option.map message_of)
+  result {
+    List.head (Db.Db.query "\{message_columns} WHERE id = ?" [Db.SqlText message_id]).rows
+    |> Option.map message_of
+  }
+  |> Db.map_error
 
 /// Replaces the first exact occurrence of `needle` in `subject` with
 /// `replacement`, reporting whether anything changed. An empty needle never
@@ -409,12 +419,14 @@ let replace_first_once needle replacement subject =
 /// in place without rewriting the whole row.
 save_message_content : String -> String -> List Ffi.MessagePart ->{Db.Db} Result String Unit
 let save_message_content message_id content parts =
-  Db.Db.exec "UPDATE messages SET content = ?, parts_json = ? WHERE id = ?" [
-    Db.SqlText content,
-    Db.SqlText (encode_parts parts),
-    Db.SqlText message_id,
-  ]
-  |> Result.map (fun _ -> ())
+  result {
+    ignore (Db.Db.exec "UPDATE messages SET content = ?, parts_json = ? WHERE id = ?" [
+      Db.SqlText content,
+      Db.SqlText (encode_parts parts),
+      Db.SqlText message_id,
+    ])
+  }
+  |> Db.map_error
 
 insert_sql : String
 let insert_sql =
@@ -452,7 +464,7 @@ upsert_message : Ffi.MessageData ->{Db.Db} Result String Unit
 let upsert_message message =
   let sql =
     "\{insert_sql} ON CONFLICT(id) DO UPDATE SET author=excluded.author, model=excluded.model, thinking=excluded.thinking, content=excluded.content, tool_calls_json=excluded.tool_calls_json, parts_json=excluded.parts_json, ttft_ms=excluded.ttft_ms, duration_ms=excluded.duration_ms, output_tokens=excluded.output_tokens, status=excluded.status"
-  Db.Db.exec sql (message_params message) |> Result.map (fun _ -> ())
+  Db.map_error (result { ignore (Db.Db.exec sql (message_params message)) })
 
 /// Inserts a message under the session's current active head (when its
 /// parent is empty) and moves the head onto it in one batch, so a turn
@@ -460,28 +472,17 @@ let upsert_message message =
 /// instead of forking it. The stored message is assembled here, in Flick.
 append_message : Ffi.MessageData ->{Db.Db} Result String Ffi.MessageData
 let append_message message =
-  Db.Db.query "SELECT active_head_id FROM sessions WHERE id = ?" [Db.SqlText message.session_id]
-  |> Http.bind_eff (fun rows ->
-    match List.head rows.rows with
-    | None -> Err "session not found"
-    | Some row ->
+  Db.map_error
+    (result {
+      let rows =
+        Db.Db.query "SELECT active_head_id FROM sessions WHERE id = ?" [
+          Db.SqlText message.session_id,
+        ]
+      let row = List.head rows.rows orelse Db.fail "session not found"
       let parent = if message.parent_id == "" then Db.cell 0 row else message.parent_id
       let stored = {
-        id = message.id
-        session_id = message.session_id
+        ...message
         parent_id = parent
-        author = message.author
-        model = message.model
-        thinking = message.thinking
-        content = message.content
-        tool_calls = message.tool_calls
-        attachments = message.attachments
-        context = message.context
-        parts = message.parts
-        created_at = message.created_at
-        ttft_ms = message.ttft_ms
-        duration_ms = message.duration_ms
-        output_tokens = message.output_tokens
         status = normalize_status message.status
       }
       let head_statement =
@@ -489,9 +490,9 @@ let append_message message =
           sql = "UPDATE sessions SET active_head_id = ? WHERE id = ?"
           params = [Db.SqlText stored.id, Db.SqlText stored.session_id]
         })
-      Db.Db.exec_batch [insert_statement stored, head_statement]
-      |> Result.map (fun _ -> stored)
-  )
+      ignore (Db.Db.exec_batch [insert_statement stored, head_statement])
+      stored
+    })
 
 session_statement : Ffi.SessionData -> String -> Db.Statement
 let session_statement session thinking_json =
@@ -568,7 +569,7 @@ let insert_fork session messages compaction attachments =
         | None -> []
         | Some record -> [compaction_statement record]
       )
-  Db.Db.exec_batch statements |> Result.map (fun _ -> ())
+  Db.map_error (result { ignore (Db.Db.exec_batch statements) })
 
 /// Persists a plugin-produced compaction. Branch membership is re-checked
 /// here (the active chain of the stored head), so a plugin cannot cover an
@@ -583,49 +584,53 @@ let persist_plugin_compaction session_id covered summary =
   else if String.trim summary == "" then
     Err "summary is required"
   else
-    Db.Db.query "SELECT active_head_id FROM sessions WHERE id = ?" [Db.SqlText session_id]
-    |> Http.bind_eff (fun rows ->
-      match List.head rows.rows with
-      | None -> Err "session not found"
-      | Some row -> persist_with_head session_id covered_id summary (Db.cell 0 row)
-    )
+    result {
+      let rows =
+        Db.Db.query "SELECT active_head_id FROM sessions WHERE id = ?" [Db.SqlText session_id]
+      let row = List.head rows.rows orelse Db.fail "session not found"
+      persist_with_head session_id covered_id summary (Db.cell 0 row)
+    }
+    |> Db.map_error
 
-persist_with_head : String -> String -> String -> String ->{Db.Db, Crypto.Crypto} Result String Int
+persist_with_head : String -> String -> String -> String ->{Db.Db, Crypto.Crypto; Db.DbError} Int
 let persist_with_head session_id covered summary head =
-  session_messages session_id
-  |> Http.bind_eff (fun messages ->
-    let chain = Chain.chain .id .parent_id messages head
-    let ids = List.map .id chain
-    let index = index_of ids covered
-    match index with
-    | None -> Err "covered_until_id is not on the active branch"
-    | Some position ->
-      let id = Ids.new_id "cmp"
-      let compaction = {
-        id = id
-        session_id = session_id
-        covered_through_id = covered
-        summary = summary
-        created_at = ""
-      }
-      let insert =
-        ({
-          sql =
-            "INSERT INTO session_compactions(id, session_id, covered_through_id, summary, created_at) VALUES(?,?,?,?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
-          params = [
-            Db.SqlText compaction.id,
-            Db.SqlText compaction.session_id,
-            Db.SqlText compaction.covered_through_id,
-            Db.SqlText compaction.summary,
-          ]
-        })
-      let clear_usage =
-        ({
-          sql = "DELETE FROM session_usage WHERE session_id = ?"
-          params = [Db.SqlText session_id]
-        })
-      Db.Db.exec_batch [insert, clear_usage] |> Result.map (fun _ -> position + 1)
-  )
+  let messages =
+    List.map
+      message_of
+      (Db.Db.query "\{message_columns} WHERE session_id = ? ORDER BY created_at ASC, rowid ASC" [
+        Db.SqlText session_id,
+      ]).rows
+  let chain = Chain.chain .id .parent_id messages head
+  let ids = List.map .id chain
+  let position =
+    index_of ids covered
+      orelse Fail.fail (Db.DbError "covered_until_id is not on the active branch")
+  let id = Ids.new_id "cmp"
+  let compaction = {
+    id = id
+    session_id = session_id
+    covered_through_id = covered
+    summary = summary
+    created_at = ""
+  }
+  let insert =
+    ({
+      sql =
+        "INSERT INTO session_compactions(id, session_id, covered_through_id, summary, created_at) VALUES(?,?,?,?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
+      params = [
+        Db.SqlText compaction.id,
+        Db.SqlText compaction.session_id,
+        Db.SqlText compaction.covered_through_id,
+        Db.SqlText compaction.summary,
+      ]
+    })
+  let clear_usage =
+    ({
+      sql = "DELETE FROM session_usage WHERE session_id = ?"
+      params = [Db.SqlText session_id]
+    })
+  ignore (Db.Db.exec_batch [insert, clear_usage])
+  position + 1
 
 /// 0-based position of `target` in `ids`, or `None` when absent.
 index_of : List String -> String -> Option Int

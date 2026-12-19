@@ -12,7 +12,7 @@ module Cathedral.Core.SessionTree exposing (
 
 import Cathedral.Contract as Contract
 import Cathedral.Core.Chain as Chain
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 
 status_is : Contract.MessageStatus -> Ffi.MessageData -> Bool
 let status_is = (Contract.message_status_of _2.status == Some _1)
@@ -123,21 +123,11 @@ let clone_one next_id forked_id state old =
     messages =
       List.append state.messages [
         ({
+          ...old
           id = new_id
           session_id = forked_id
           parent_id = parent
-          author = old.author
-          model = old.model
-          thinking = old.thinking
-          content = old.content
-          tool_calls = old.tool_calls
           attachments = cloned_attachments.attachments
-          context = old.context
-          parts = old.parts
-          created_at = old.created_at
-          ttft_ms = old.ttft_ms
-          duration_ms = old.duration_ms
-          output_tokens = old.output_tokens
           // A forked snapshot of a live draft is already interrupted: the
           // copy must never resurrect as someone else's streaming row.
           status =

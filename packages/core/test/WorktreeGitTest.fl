@@ -6,7 +6,7 @@ import Host
 import Path
 import PlatformError
 import Test exposing (expect, to)
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.WorktreeGit as WorktreeGit
 
 suite "Cathedral.Core.WorktreeGit parsing" {
@@ -178,156 +178,170 @@ let test_layers = Layer.merge Path.layer FileSystem.node
 suite "Cathedral.Core.WorktreeGit git" {
   test "branches and current branch, and a non-repository error" {
     provide test_layers {
-      let repo = setup_repo ()
-      expect (branches_of repo) |> to.equal (Ok ["main"])
-      expect (WorktreeGit.current_branch repo) |> to.equal "main"
-      let plain = temp_dir "cathedral-wt-plain-"
-      expect (branches_of plain) |> to.equal (Err "not a git repository")
-      expect (WorktreeGit.current_branch plain) |> to.equal ""
-      expect (create_wt plain (Path.join [plain, "wt"]) "cathedral/x" "main")
-      |> to.equal (Err "project is not a git repository")
-      drop_dir plain
-      drop_dir repo
+      scope {
+        let repo = setup_repo ()
+        defer { drop_dir repo }
+        expect (branches_of repo) |> to.equal (Ok ["main"])
+        expect (WorktreeGit.current_branch repo) |> to.equal "main"
+        let plain = temp_dir "cathedral-wt-plain-"
+        defer { drop_dir plain }
+        expect (branches_of plain) |> to.equal (Err "not a git repository")
+        expect (WorktreeGit.current_branch plain) |> to.equal ""
+        expect (create_wt plain (Path.join [plain, "wt"]) "cathedral/x" "main")
+        |> to.equal (Err "project is not a git repository")
+      }
     }
   }
 
   test "create, status, refused merge, auto-commit merge and remove" {
     provide test_layers {
-      let repo = setup_repo ()
-      let hold = temp_dir "cathedral-wt-hold-"
-      let wt = Path.join [hold, "wt"]
-      expect (create_wt repo wt "cathedral/ses-test" "main") |> to.equal (Ok ())
-      let clean = WorktreeGit.status repo wt "cathedral/ses-test" "main"
-      expect clean.enabled |> to.equal true
-      expect clean.worktree_path |> to.equal wt
-      expect clean.source_workspace |> to.equal repo
-      expect clean.dirty_files |> to.equal 0
-      expect clean.ahead_commits |> to.equal 0
-      expect clean.conflicts_hint |> to.equal None
-      put_file (Path.join [wt, "feature.txt"]) "hello\n"
-      let dirty = WorktreeGit.status repo wt "cathedral/ses-test" "main"
-      expect dirty.dirty_files |> to.equal 1
-      expect dirty.dirty_file_paths |> to.equal ["feature.txt"]
-      let head_before = git_line repo ["rev-parse", "HEAD"]
-      let refused =
-        WorktreeGit.merge (merge_request (base_request repo wt "cathedral/ses-test") "" false)
-      expect refused.ok |> to.equal false
-      expect refused.dirty |> to.equal true
-      expect refused.message |> to.equal "worktree has uncommitted changes"
-      expect (git_line repo ["rev-parse", "HEAD"]) |> to.equal head_before
-      let merged =
-        WorktreeGit.merge
-          (merge_request (base_request repo wt "cathedral/ses-test") "feat: hello" true)
-      expect merged.ok |> to.equal true
-      expect merged.auto_committed |> to.equal true
-      expect merged.message |> to.equal "merged cathedral/ses-test into main"
-      expect (git_line repo ["rev-parse", "HEAD"] == head_before) |> to.equal false
-      expect (read_text (Path.join [repo, "feature.txt"])) |> to.equal "hello\n"
-      let settled = WorktreeGit.status repo wt "cathedral/ses-test" "main"
-      expect settled.ahead_commits |> to.equal 0
-      expect settled.dirty_files |> to.equal 0
-      expect (remove_wt repo wt "cathedral/ses-test") |> to.equal (Ok ())
-      expect (path_exists wt) |> to.equal false
-      expect (branches_of repo) |> to.equal (Ok ["main"])
-      drop_dir hold
-      drop_dir repo
+      scope {
+        let repo = setup_repo ()
+        defer { drop_dir repo }
+        let hold = temp_dir "cathedral-wt-hold-"
+        defer { drop_dir hold }
+        let wt = Path.join [hold, "wt"]
+        expect (create_wt repo wt "cathedral/ses-test" "main") |> to.equal (Ok ())
+        let clean = WorktreeGit.status repo wt "cathedral/ses-test" "main"
+        expect clean.enabled |> to.equal true
+        expect clean.worktree_path |> to.equal wt
+        expect clean.source_workspace |> to.equal repo
+        expect clean.dirty_files |> to.equal 0
+        expect clean.ahead_commits |> to.equal 0
+        expect clean.conflicts_hint |> to.equal None
+        put_file (Path.join [wt, "feature.txt"]) "hello\n"
+        let dirty = WorktreeGit.status repo wt "cathedral/ses-test" "main"
+        expect dirty.dirty_files |> to.equal 1
+        expect dirty.dirty_file_paths |> to.equal ["feature.txt"]
+        let head_before = git_line repo ["rev-parse", "HEAD"]
+        let refused =
+          WorktreeGit.merge (merge_request (base_request repo wt "cathedral/ses-test") "" false)
+        expect refused.ok |> to.equal false
+        expect refused.dirty |> to.equal true
+        expect refused.message |> to.equal "worktree has uncommitted changes"
+        expect (git_line repo ["rev-parse", "HEAD"]) |> to.equal head_before
+        let merged =
+          WorktreeGit.merge
+            (merge_request (base_request repo wt "cathedral/ses-test") "feat: hello" true)
+        expect merged.ok |> to.equal true
+        expect merged.auto_committed |> to.equal true
+        expect merged.message |> to.equal "merged cathedral/ses-test into main"
+        expect (git_line repo ["rev-parse", "HEAD"] == head_before) |> to.equal false
+        expect (read_text (Path.join [repo, "feature.txt"])) |> to.equal "hello\n"
+        let settled = WorktreeGit.status repo wt "cathedral/ses-test" "main"
+        expect settled.ahead_commits |> to.equal 0
+        expect settled.dirty_files |> to.equal 0
+        expect (remove_wt repo wt "cathedral/ses-test") |> to.equal (Ok ())
+        expect (path_exists wt) |> to.equal false
+        expect (branches_of repo) |> to.equal (Ok ["main"])
+      }
     }
   }
 
   test "squash merge lands exactly one commit" {
     provide test_layers {
-      let repo = setup_repo ()
-      let hold = temp_dir "cathedral-wt-hold-"
-      let wt = Path.join [hold, "wt"]
-      expect (create_wt repo wt "cathedral/sq" "main") |> to.equal (Ok ())
-      commit_file wt "a.txt" "a\n" "one"
-      commit_file wt "b.txt" "b\n" "two"
-      expect (WorktreeGit.status repo wt "cathedral/sq" "main").ahead_commits |> to.equal 2
-      expect (git_line repo ["rev-list", "--count", "HEAD"]) |> to.equal "1"
-      let squashing = base_request repo wt "cathedral/sq"
-      let merged =
-        WorktreeGit.merge { ...squashing; strategy = "squash"; message = "feat: squashed" }
-      expect merged.ok |> to.equal true
-      expect merged.message |> to.equal "squash merged cathedral/sq into main"
-      expect (git_line repo ["rev-list", "--count", "HEAD"]) |> to.equal "2"
-      expect (read_text (Path.join [repo, "a.txt"])) |> to.equal "a\n"
-      drop_dir hold
-      drop_dir repo
+      scope {
+        let repo = setup_repo ()
+        defer { drop_dir repo }
+        let hold = temp_dir "cathedral-wt-hold-"
+        defer { drop_dir hold }
+        let wt = Path.join [hold, "wt"]
+        expect (create_wt repo wt "cathedral/sq" "main") |> to.equal (Ok ())
+        commit_file wt "a.txt" "a\n" "one"
+        commit_file wt "b.txt" "b\n" "two"
+        expect (WorktreeGit.status repo wt "cathedral/sq" "main").ahead_commits |> to.equal 2
+        expect (git_line repo ["rev-list", "--count", "HEAD"]) |> to.equal "1"
+        let squashing = base_request repo wt "cathedral/sq"
+        let merged =
+          WorktreeGit.merge { ...squashing; strategy = "squash"; message = "feat: squashed" }
+        expect merged.ok |> to.equal true
+        expect merged.message |> to.equal "squash merged cathedral/sq into main"
+        expect (git_line repo ["rev-list", "--count", "HEAD"]) |> to.equal "2"
+        expect (read_text (Path.join [repo, "a.txt"])) |> to.equal "a\n"
+      }
     }
   }
 
   test "a conflicting merge is refused and the source restored" {
     provide test_layers {
-      let repo = setup_repo ()
-      let hold = temp_dir "cathedral-wt-hold-"
-      let wt = Path.join [hold, "wt"]
-      expect (create_wt repo wt "cathedral/conf" "main") |> to.equal (Ok ())
-      commit_file wt "app.txt" "worktree\n" "wt change"
-      commit_file repo "app.txt" "main\n" "main change"
-      let head_before = git_line repo ["rev-parse", "HEAD"]
-      let merged =
-        WorktreeGit.merge (merge_request (base_request repo wt "cathedral/conf") "" false)
-      expect merged.ok |> to.equal false
-      expect merged.conflict_files |> to.equal ["app.txt"]
-      expect merged.message |> to.equal "merge conflict"
-      expect merged.conflicts_hint
-      |> to.equal
-        (Some
-          "Merge was aborted and the base branch restored. Resolve the conflict in the worktree, commit, and merge again.")
-      expect (git_line repo ["rev-parse", "HEAD"]) |> to.equal head_before
-      expect (git_line repo ["status", "--porcelain"]) |> to.equal ""
-      expect (path_exists (Path.join [repo, ".git", "MERGE_HEAD"])) |> to.equal false
-      expect (read_text (Path.join [repo, "app.txt"])) |> to.equal "main\n"
-      drop_dir hold
-      drop_dir repo
+      scope {
+        let repo = setup_repo ()
+        defer { drop_dir repo }
+        let hold = temp_dir "cathedral-wt-hold-"
+        defer { drop_dir hold }
+        let wt = Path.join [hold, "wt"]
+        expect (create_wt repo wt "cathedral/conf" "main") |> to.equal (Ok ())
+        commit_file wt "app.txt" "worktree\n" "wt change"
+        commit_file repo "app.txt" "main\n" "main change"
+        let head_before = git_line repo ["rev-parse", "HEAD"]
+        let merged =
+          WorktreeGit.merge (merge_request (base_request repo wt "cathedral/conf") "" false)
+        expect merged.ok |> to.equal false
+        expect merged.conflict_files |> to.equal ["app.txt"]
+        expect merged.message |> to.equal "merge conflict"
+        expect merged.conflicts_hint
+        |> to.equal
+          (Some
+            "Merge was aborted and the base branch restored. Resolve the conflict in the worktree, commit, and merge again.")
+        expect (git_line repo ["rev-parse", "HEAD"]) |> to.equal head_before
+        expect (git_line repo ["status", "--porcelain"]) |> to.equal ""
+        expect (path_exists (Path.join [repo, ".git", "MERGE_HEAD"])) |> to.equal false
+        expect (read_text (Path.join [repo, "app.txt"])) |> to.equal "main\n"
+      }
     }
   }
 
   test "a dirty source workspace refuses the merge" {
     provide test_layers {
-      let repo = setup_repo ()
-      let hold = temp_dir "cathedral-wt-hold-"
-      let wt = Path.join [hold, "wt"]
-      expect (create_wt repo wt "cathedral/dirty-src" "main") |> to.equal (Ok ())
-      commit_file wt "feature.txt" "x\n" "feat"
-      put_file (Path.join [repo, "local.txt"]) "local\n"
-      let head_before = git_line repo ["rev-parse", "HEAD"]
-      let merged =
-        WorktreeGit.merge (merge_request (base_request repo wt "cathedral/dirty-src") "" false)
-      expect merged.ok |> to.equal false
-      expect merged.source_dirty_files |> to.equal 1
-      expect merged.message
-      |> to.equal "source workspace has uncommitted changes: local.txt"
-      expect (git_line repo ["rev-parse", "HEAD"]) |> to.equal head_before
-      drop_dir hold
-      drop_dir repo
+      scope {
+        let repo = setup_repo ()
+        defer { drop_dir repo }
+        let hold = temp_dir "cathedral-wt-hold-"
+        defer { drop_dir hold }
+        let wt = Path.join [hold, "wt"]
+        expect (create_wt repo wt "cathedral/dirty-src" "main") |> to.equal (Ok ())
+        commit_file wt "feature.txt" "x\n" "feat"
+        put_file (Path.join [repo, "local.txt"]) "local\n"
+        let head_before = git_line repo ["rev-parse", "HEAD"]
+        let merged =
+          WorktreeGit.merge (merge_request (base_request repo wt "cathedral/dirty-src") "" false)
+        expect merged.ok |> to.equal false
+        expect merged.source_dirty_files |> to.equal 1
+        expect merged.message
+        |> to.equal "source workspace has uncommitted changes: local.txt"
+        expect (git_line repo ["rev-parse", "HEAD"]) |> to.equal head_before
+      }
     }
   }
 
   test "an untouched worktree merges as already up to date" {
     provide test_layers {
-      let repo = setup_repo ()
-      let hold = temp_dir "cathedral-wt-hold-"
-      let wt = Path.join [hold, "wt"]
-      expect (create_wt repo wt "cathedral/idle" "main") |> to.equal (Ok ())
-      let merged =
-        WorktreeGit.merge (merge_request (base_request repo wt "cathedral/idle") "" false)
-      expect merged.ok |> to.equal true
-      expect merged.message |> to.equal "already up to date"
-      expect merged.auto_committed |> to.equal false
-      drop_dir hold
-      drop_dir repo
+      scope {
+        let repo = setup_repo ()
+        defer { drop_dir repo }
+        let hold = temp_dir "cathedral-wt-hold-"
+        defer { drop_dir hold }
+        let wt = Path.join [hold, "wt"]
+        expect (create_wt repo wt "cathedral/idle" "main") |> to.equal (Ok ())
+        let merged =
+          WorktreeGit.merge (merge_request (base_request repo wt "cathedral/idle") "" false)
+        expect merged.ok |> to.equal true
+        expect merged.message |> to.equal "already up to date"
+        expect merged.auto_committed |> to.equal false
+      }
     }
   }
 
   test "removing a missing worktree reports the git error" {
     provide test_layers {
-      let repo = setup_repo ()
-      let hold = temp_dir "cathedral-wt-hold-"
-      let failure = remove_wt repo (Path.join [hold, "nope"]) "cathedral/none"
-      expect (Result.is_err failure) |> to.equal true
-      drop_dir hold
-      drop_dir repo
+      scope {
+        let repo = setup_repo ()
+        defer { drop_dir repo }
+        let hold = temp_dir "cathedral-wt-hold-"
+        defer { drop_dir hold }
+        let failure = remove_wt repo (Path.join [hold, "nope"]) "cathedral/none"
+        expect (Result.is_err failure) |> to.equal true
+      }
     }
   }
 

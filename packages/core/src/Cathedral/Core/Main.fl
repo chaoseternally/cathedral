@@ -2,9 +2,7 @@
 /// Flick owns the startup and teardown order; Go provides the primitives.
 module Cathedral.Core.Main exposing (main)
 
-import Crypto
 import Config
-import Crypto
 import ConfigProvider
 import Crypto
 import FileSystem
@@ -15,7 +13,7 @@ import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
 import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.AppLayer as AppLayer
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.HooksRuntime as HooksRuntime
 import Cathedral.Core.HttpTransport as HttpTransport

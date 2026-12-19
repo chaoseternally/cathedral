@@ -7,7 +7,7 @@ module Cathedral.Core.Api.TerminalConfig exposing (handle, handle_live)
 
 import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
 import Cathedral.Contract as Contract
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Settings as SettingsStore

@@ -2,7 +2,7 @@ module RolesTest
 
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.Roles as RolesApi
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Roles as Roles
 import Cathedral.Core.Storage.Db as Db
 import Test exposing (expect, to)
@@ -59,13 +59,13 @@ suite "Cathedral.Core.Roles" {
       delete = fun _ -> Ok ()
     }
     let db : {
-      query : String -> List Db.SqlParam ->{} Result String Db.Rows
-      exec : String -> List Db.SqlParam ->{} Result String Int
-      exec_batch : List Db.Statement ->{} Result String Int
+      query : String -> List Db.SqlParam ->{; Db.DbError} Db.Rows
+      exec : String -> List Db.SqlParam ->{; Db.DbError} Int
+      exec_batch : List Db.Statement ->{; Db.DbError} Int
     } = {
-      query = fun _ _ -> Ok ({ columns = []; rows = [] })
-      exec = fun _ _ -> Ok 0
-      exec_batch = fun _ -> Ok 0
+      query = fun _ _ -> ({ columns = []; rows = [] })
+      exec = fun _ _ -> 0
+      exec_batch = fun _ -> 0
     }
     let outcome = provide (Layer.merge
       (Layer.succeed Db.Db db)
@@ -132,13 +132,13 @@ suite "Cathedral.Core.Roles" {
       delete = fun _ -> Ok ()
     }
     let db : {
-      query : String -> List Db.SqlParam ->{} Result String Db.Rows
-      exec : String -> List Db.SqlParam ->{} Result String Int
-      exec_batch : List Db.Statement ->{} Result String Int
+      query : String -> List Db.SqlParam ->{; Db.DbError} Db.Rows
+      exec : String -> List Db.SqlParam ->{; Db.DbError} Int
+      exec_batch : List Db.Statement ->{; Db.DbError} Int
     } = {
-      query = fun _ _ -> Ok ({ columns = []; rows = [] })
-      exec = fun _ _ -> Ok 0
-      exec_batch = fun _ -> Ok 0
+      query = fun _ _ -> ({ columns = []; rows = [] })
+      exec = fun _ _ -> 0
+      exec_batch = fun _ -> 0
     }
     let request =
       put_request
@@ -164,13 +164,13 @@ suite "Cathedral.Core.Roles" {
       delete = fun _ -> Ok ()
     }
     let db : {
-      query : String -> List Db.SqlParam ->{} Result String Db.Rows
-      exec : String -> List Db.SqlParam ->{} Result String Int
-      exec_batch : List Db.Statement ->{} Result String Int
+      query : String -> List Db.SqlParam ->{; Db.DbError} Db.Rows
+      exec : String -> List Db.SqlParam ->{; Db.DbError} Int
+      exec_batch : List Db.Statement ->{; Db.DbError} Int
     } = {
-      query = fun _ _ -> Ok ({ columns = []; rows = [] })
-      exec = fun _ _ -> Ok 0
-      exec_batch = fun _ -> Ok 0
+      query = fun _ _ -> ({ columns = []; rows = [] })
+      exec = fun _ _ -> 0
+      exec_batch = fun _ -> 0
     }
     let request =
       put_request

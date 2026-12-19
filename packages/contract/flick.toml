@@ -13,3 +13,7 @@ target = "go"
 
 [tools]
 "flick/go" = ["go"]
+
+[lint]
+short-functions = "require"
+max-function-lines = 60

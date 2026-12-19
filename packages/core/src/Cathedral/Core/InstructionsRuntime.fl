@@ -6,7 +6,7 @@ module Cathedral.Core.InstructionsRuntime exposing (section_for_session, files_i
 
 import FileSystem
 import Host
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.HooksRuntime as HookRuntime
 import Cathedral.Core.Instructions as Instructions
 import Cathedral.Core.Storage.Db as Db

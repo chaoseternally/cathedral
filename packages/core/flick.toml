@@ -20,6 +20,10 @@ target = "go"
 [tools]
 "flick/go" = ["go"]
 
+[lint]
+short-functions = "require"
+max-function-lines = 60
+
 [target.go.dependencies]
 "modernc.org/sqlite" = "v1.34.5"
 "github.com/google/uuid" = "v1.6.0"

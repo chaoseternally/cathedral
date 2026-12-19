@@ -1,7 +1,7 @@
 /// Pure subagent rules: role lookup and the provider/model validation order.
 module Cathedral.Core.Subagents exposing (RoleData, find_role, roles_section)
 
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 
 /// Re-exported so callers and tests depend on this module, not the transport.
 type alias RoleData = Ffi.RoleData

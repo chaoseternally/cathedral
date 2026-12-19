@@ -7,7 +7,7 @@ import Path
 import PlatformError
 import Test exposing (expect, to)
 import Cathedral.Core.CheckpointsGit as CheckpointsGit
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Http as Http
 
 suite "Cathedral.Core.CheckpointsGit parsing" {
@@ -242,124 +242,134 @@ let test_layers = Layer.merge Path.layer FileSystem.node
 suite "Cathedral.Core.CheckpointsGit git" {
   test "snapshot, preview and restore round-trip the worktree" {
     provide test_layers {
-      let repo = setup_repo ()
-      put_file (Path.join [repo, "new.txt"]) "fresh\n"
-      put_file (Path.join [repo, "ignored.log"]) "v1\n"
-      let index_before = read_bytes (Path.join [repo, ".git", "index"])
-      let head_before = git_line repo ["rev-parse", "HEAD"]
-      expect (CheckpointsGit.git_available repo) |> to.equal true
-      let snap = snapshot_of repo "ses_1" "chk_1"
-      expect snap.git_available |> to.equal true
-      expect snap.ref_name |> to.equal "refs/cathedral/checkpoints/ses_1/chk_1"
-      expect (CheckpointsGit.valid_tree_sha snap.tree_sha) |> to.equal true
-      expect (git_line repo ["rev-parse", snap.ref_name]) |> to.equal snap.tree_sha
-      // Work after the checkpoint: modify, delete, add, touch an ignored file.
-      put_file (Path.join [repo, "a.txt"]) "one\ntwo\n"
-      remove_path (Path.join [repo, "sub", "b.txt"])
-      put_file (Path.join [repo, "added.txt"]) "later\n"
-      put_file (Path.join [repo, "ignored.log"]) "v2\n"
-      let preview_raw =
-        Option.with_default "" (Result.to_option (preview_result repo snap.tree_sha))
-      let preview = decode_preview preview_raw
-      expect preview.git_available |> to.equal true
-      expect preview.files
-      |> to.equal [
-        { path = "a.txt"; status = "modified"; additions = 0; deletions = 1 },
-        { path = "added.txt"; status = "deleted"; additions = 0; deletions = 1 },
-        { path = "sub/b.txt"; status = "added"; additions = 1; deletions = 0 },
-      ]
-      expect preview.additions |> to.equal 1
-      expect preview.deletions |> to.equal 2
-      let restore_raw =
-        Option.with_default "" (Result.to_option (restore_result repo snap.tree_sha))
-      let restored = decode_restore restore_raw
-      expect restored.git_available |> to.equal true
-      expect restored.files_changed |> to.equal 3
-      expect (read_text (Path.join [repo, "a.txt"])) |> to.equal "one\n"
-      expect (read_text (Path.join [repo, "sub", "b.txt"])) |> to.equal "bee\n"
-      expect (path_exists (Path.join [repo, "added.txt"])) |> to.equal false
-      expect (path_exists (Path.join [repo, "new.txt"])) |> to.equal true
-      expect (read_text (Path.join [repo, "ignored.log"])) |> to.equal "v2\n"
-      // The user's real index and HEAD are untouched.
-      expect (read_bytes (Path.join [repo, ".git", "index"])) |> to.equal index_before
-      expect (git_line repo ["rev-parse", "HEAD"]) |> to.equal head_before
-      drop_dir repo
+      scope {
+        let repo = setup_repo ()
+        defer { drop_dir repo }
+        put_file (Path.join [repo, "new.txt"]) "fresh\n"
+        put_file (Path.join [repo, "ignored.log"]) "v1\n"
+        let index_before = read_bytes (Path.join [repo, ".git", "index"])
+        let head_before = git_line repo ["rev-parse", "HEAD"]
+        expect (CheckpointsGit.git_available repo) |> to.equal true
+        let snap = snapshot_of repo "ses_1" "chk_1"
+        expect snap.git_available |> to.equal true
+        expect snap.ref_name |> to.equal "refs/cathedral/checkpoints/ses_1/chk_1"
+        expect (CheckpointsGit.valid_tree_sha snap.tree_sha) |> to.equal true
+        expect (git_line repo ["rev-parse", snap.ref_name]) |> to.equal snap.tree_sha
+        // Work after the checkpoint: modify, delete, add, touch an ignored file.
+        put_file (Path.join [repo, "a.txt"]) "one\ntwo\n"
+        remove_path (Path.join [repo, "sub", "b.txt"])
+        put_file (Path.join [repo, "added.txt"]) "later\n"
+        put_file (Path.join [repo, "ignored.log"]) "v2\n"
+        let preview_raw =
+          Option.with_default "" (Result.to_option (preview_result repo snap.tree_sha))
+        let preview = decode_preview preview_raw
+        expect preview.git_available |> to.equal true
+        expect preview.files
+        |> to.equal [
+          { path = "a.txt"; status = "modified"; additions = 0; deletions = 1 },
+          { path = "added.txt"; status = "deleted"; additions = 0; deletions = 1 },
+          { path = "sub/b.txt"; status = "added"; additions = 1; deletions = 0 },
+        ]
+        expect preview.additions |> to.equal 1
+        expect preview.deletions |> to.equal 2
+        let restore_raw =
+          Option.with_default "" (Result.to_option (restore_result repo snap.tree_sha))
+        let restored = decode_restore restore_raw
+        expect restored.git_available |> to.equal true
+        expect restored.files_changed |> to.equal 3
+        expect (read_text (Path.join [repo, "a.txt"])) |> to.equal "one\n"
+        expect (read_text (Path.join [repo, "sub", "b.txt"])) |> to.equal "bee\n"
+        expect (path_exists (Path.join [repo, "added.txt"])) |> to.equal false
+        expect (path_exists (Path.join [repo, "new.txt"])) |> to.equal true
+        expect (read_text (Path.join [repo, "ignored.log"])) |> to.equal "v2\n"
+        // The user's real index and HEAD are untouched.
+        expect (read_bytes (Path.join [repo, ".git", "index"])) |> to.equal index_before
+        expect (git_line repo ["rev-parse", "HEAD"]) |> to.equal head_before
+      }
     }
   }
 
   test "a safety snapshot round-trips back to the pre-rewind state" {
     provide test_layers {
-      let repo = setup_repo ()
-      let original = snapshot_of repo "ses_1" "chk_original"
-      expect original.git_available |> to.equal true
-      put_file (Path.join [repo, "a.txt"]) "changed\n"
-      put_file (Path.join [repo, "extra.txt"]) "extra\n"
-      let safety = snapshot_of repo "ses_1" "chk_safety"
-      expect safety.git_available |> to.equal true
-      let _ =
-        Option.with_default "" (Result.to_option (restore_result repo original.tree_sha))
-      expect (read_text (Path.join [repo, "a.txt"])) |> to.equal "one\n"
-      let _ =
-        Option.with_default "" (Result.to_option (restore_result repo safety.tree_sha))
-      expect (read_text (Path.join [repo, "a.txt"])) |> to.equal "changed\n"
-      expect (read_text (Path.join [repo, "extra.txt"])) |> to.equal "extra\n"
-      drop_dir repo
+      scope {
+        let repo = setup_repo ()
+        defer { drop_dir repo }
+        let original = snapshot_of repo "ses_1" "chk_original"
+        expect original.git_available |> to.equal true
+        put_file (Path.join [repo, "a.txt"]) "changed\n"
+        put_file (Path.join [repo, "extra.txt"]) "extra\n"
+        let safety = snapshot_of repo "ses_1" "chk_safety"
+        expect safety.git_available |> to.equal true
+        let _ =
+          Option.with_default "" (Result.to_option (restore_result repo original.tree_sha))
+        expect (read_text (Path.join [repo, "a.txt"])) |> to.equal "one\n"
+        let _ =
+          Option.with_default "" (Result.to_option (restore_result repo safety.tree_sha))
+        expect (read_text (Path.join [repo, "a.txt"])) |> to.equal "changed\n"
+        expect (read_text (Path.join [repo, "extra.txt"])) |> to.equal "extra\n"
+      }
     }
   }
 
   test "checkpoints stay disabled outside a git work tree" {
     provide test_layers {
-      let plain = temp_dir "cathedral-chk-plain-"
-      put_file (Path.join [plain, "a.txt"]) "one\n"
-      expect (CheckpointsGit.git_available plain) |> to.equal false
-      let snap = snapshot_of plain "ses_1" "chk_1"
-      expect snap.git_available |> to.equal false
-      expect snap.tree_sha |> to.equal ""
-      expect snap.ref_name |> to.equal ""
-      let zeros = String.repeat 40 "0"
-      let preview =
-        decode_preview (Option.with_default "" (Result.to_option (preview_result plain zeros)))
-      expect preview.git_available |> to.equal false
-      expect preview.files |> to.equal []
-      let restored =
-        decode_restore (Option.with_default "" (Result.to_option (restore_result plain zeros)))
-      expect restored.git_available |> to.equal false
-      expect restored.files_changed |> to.equal 0
-      drop_dir plain
+      scope {
+        let plain = temp_dir "cathedral-chk-plain-"
+        defer { drop_dir plain }
+        put_file (Path.join [plain, "a.txt"]) "one\n"
+        expect (CheckpointsGit.git_available plain) |> to.equal false
+        let snap = snapshot_of plain "ses_1" "chk_1"
+        expect snap.git_available |> to.equal false
+        expect snap.tree_sha |> to.equal ""
+        expect snap.ref_name |> to.equal ""
+        let zeros = String.repeat 40 "0"
+        let preview =
+          decode_preview (Option.with_default "" (Result.to_option (preview_result plain zeros)))
+        expect preview.git_available |> to.equal false
+        expect preview.files |> to.equal []
+        let restored =
+          decode_restore (Option.with_default "" (Result.to_option (restore_result plain zeros)))
+        expect restored.git_available |> to.equal false
+        expect restored.files_changed |> to.equal 0
+      }
     }
   }
 
   test "deleting one session's refs leaves the other session alone" {
     provide test_layers {
-      let repo = setup_repo ()
-      let _first = snapshot_of repo "ses_1" "chk_1"
-      let _second = snapshot_of repo "ses_1" "chk_2"
-      let other = snapshot_of repo "ses_2" "chk_other"
-      expect other.git_available |> to.equal true
-      let before =
-        git_line repo ["for-each-ref", "--format=%(refname)", "refs/cathedral/checkpoints/ses_1/"]
-      expect (List.length (CheckpointsGit.parse_refs before)) |> to.equal 2
-      expect (CheckpointsGit.delete_refs repo "ses_1") |> to.equal true
-      let after =
-        git_line repo ["for-each-ref", "--format=%(refname)", "refs/cathedral/checkpoints/ses_1/"]
-      expect after |> to.equal ""
-      let surviving =
-        git_line repo ["for-each-ref", "--format=%(refname)", "refs/cathedral/checkpoints/ses_2/"]
-      expect (CheckpointsGit.parse_refs surviving)
-      |> to.equal ["refs/cathedral/checkpoints/ses_2/chk_other"]
-      expect (CheckpointsGit.delete_refs repo "../escape") |> to.equal false
-      drop_dir repo
+      scope {
+        let repo = setup_repo ()
+        defer { drop_dir repo }
+        let _first = snapshot_of repo "ses_1" "chk_1"
+        let _second = snapshot_of repo "ses_1" "chk_2"
+        let other = snapshot_of repo "ses_2" "chk_other"
+        expect other.git_available |> to.equal true
+        let before =
+          git_line repo ["for-each-ref", "--format=%(refname)", "refs/cathedral/checkpoints/ses_1/"]
+        expect (List.length (CheckpointsGit.parse_refs before)) |> to.equal 2
+        expect (CheckpointsGit.delete_refs repo "ses_1") |> to.equal true
+        let after =
+          git_line repo ["for-each-ref", "--format=%(refname)", "refs/cathedral/checkpoints/ses_1/"]
+        expect after |> to.equal ""
+        let surviving =
+          git_line repo ["for-each-ref", "--format=%(refname)", "refs/cathedral/checkpoints/ses_2/"]
+        expect (CheckpointsGit.parse_refs surviving)
+        |> to.equal ["refs/cathedral/checkpoints/ses_2/chk_other"]
+        expect (CheckpointsGit.delete_refs repo "../escape") |> to.equal false
+      }
     }
   }
 
   test "bad checkpoint ids and non-sha trees are rejected" {
     provide test_layers {
-      let repo = setup_repo ()
-      expect (snapshot_result repo "../escape" "chk_1") |> to.equal (Err "invalid checkpoint id")
-      expect (snapshot_result repo "ses_1" "chk/1") |> to.equal (Err "invalid checkpoint id")
-      expect (preview_result repo "--help") |> to.equal (Err "invalid checkpoint tree")
-      expect (restore_result repo "--help") |> to.equal (Err "invalid checkpoint tree")
-      drop_dir repo
+      scope {
+        let repo = setup_repo ()
+        defer { drop_dir repo }
+        expect (snapshot_result repo "../escape" "chk_1") |> to.equal (Err "invalid checkpoint id")
+        expect (snapshot_result repo "ses_1" "chk/1") |> to.equal (Err "invalid checkpoint id")
+        expect (preview_result repo "--help") |> to.equal (Err "invalid checkpoint tree")
+        expect (restore_result repo "--help") |> to.equal (Err "invalid checkpoint tree")
+      }
     }
   }
 }

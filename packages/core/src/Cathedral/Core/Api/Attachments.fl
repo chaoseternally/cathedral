@@ -12,9 +12,8 @@ module Cathedral.Core.Api.Attachments exposing (
   upload_binary,
 )
 
-import FileSystem
-import Crypto
 import Codec
+import Crypto
 import FileSystem
 import Host
 import Schema
@@ -23,7 +22,7 @@ import Cathedral.Core.Ids as Ids
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Attachments as Attachments
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Paths as Paths

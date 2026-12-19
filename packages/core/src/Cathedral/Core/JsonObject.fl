@@ -3,7 +3,6 @@
 module Cathedral.Core.JsonObject exposing (..)
 
 import Codec
-import Codec
 import Json
 import Schema
 

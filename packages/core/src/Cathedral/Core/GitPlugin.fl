@@ -17,7 +17,7 @@ import Http.Client as HttpClient
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.ProjectGit as ProjectGitApi
 import Cathedral.Core.Api.Workspace as WorkspaceApi
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Db as Db
 

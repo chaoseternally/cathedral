@@ -38,7 +38,7 @@ import Cathedral.Core.Api.SessionWidgetRepair as SessionWidgetRepairApi
 import Cathedral.Core.Api.TerminalConfig as TerminalConfigApi
 import Cathedral.Core.Api.Terminals as TerminalsApi
 import Cathedral.Core.BuiltinPlugins as BuiltinPlugins
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.Plugins as PluginCore
@@ -353,7 +353,9 @@ let validate_setting_value field raw =
 /// The plain text of a stored KV value: sealed secrets are unsealed,
 /// everything else is stored as-is.
 decode_setting_value : Contract.PluginSettingField -> String ->{Db.SecretBox} Result String String
-let decode_setting_value = (if Contract.is_secret_setting _1 then Db.SecretBox.unseal _2 else Ok _2)
+let decode_setting_value field raw =
+  Db.map_error
+    (result { if Contract.is_secret_setting field then Db.SecretBox.unseal raw else raw })
 
 masked_value : Contract.PluginSettingField -> Bool -> String -> Contract.PluginSettingValue
 let masked_value field has_value value =
@@ -484,8 +486,11 @@ let rec validated_settings plugin_id fields pairs =
       combine_validated one_result tail_result
 
 seal_setting_value : Contract.PluginSettingField -> String ->{Db.SecretBox} Result String String
-let seal_setting_value =
-  (if Contract.is_secret_setting _1 && _2 != "" then Db.SecretBox.seal _2 else Ok _2)
+let seal_setting_value field raw =
+  Db.map_error
+    (result {
+      if Contract.is_secret_setting field && raw != "" then Db.SecretBox.seal raw else raw
+    })
 
 /// Persists validated values, sealing secrets before they reach KV.
 store_settings :
@@ -518,15 +523,18 @@ handle_settings_values :
   Contract.HttpRequest ->{Db.Db, Db.SecretBox}
   Option Contract.HttpResponse
 let handle_settings_values plugin_id fields request =
-  match request_setting_values request.body with
-  | Err message -> Http.error_response 400 message
-  | Ok pairs ->
-    match validated_settings plugin_id fields pairs with
-    | Err message -> Http.error_response 400 message
-    | Ok validated ->
-      match store_settings plugin_id validated with
-      | Err message -> Http.error_response 500 message
-      | Ok _ -> settings_response plugin_id fields
+  let res =
+    request_setting_values request.body
+    |> Result.map_err (Http.error_response 400)
+    |> Http.bind_result (fun pairs ->
+      validated_settings plugin_id fields pairs |> Result.map_err (Http.error_response 400)
+    )
+    |> Http.bind_result (fun validated ->
+      store_settings plugin_id validated |> Result.map_err (Http.error_response 500)
+    )
+  match res with
+  | Err response -> response
+  | Ok _ -> settings_response plugin_id fields
 
 /// `GET|PUT /api/plugins/:id/settings` (and the project-scoped equivalent
 /// when `project_id` is non-empty): the declarative settings of one plugin.

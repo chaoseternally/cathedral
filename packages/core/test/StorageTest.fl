@@ -2,7 +2,7 @@ module StorageTest
 
 import Cathedral.Contract as Contract
 import Cathedral.Core.Config as Config
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Roles as Roles
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Hooks as HookStore
@@ -15,37 +15,37 @@ import Test exposing (expect, to)
 
 empty_db :
   {
-    query : String -> List Db.SqlParam ->{} Result String Db.Rows
-    exec : String -> List Db.SqlParam ->{} Result String Int
-    exec_batch : List Db.Statement ->{} Result String Int
+    query : String -> List Db.SqlParam ->{; Db.DbError} Db.Rows
+    exec : String -> List Db.SqlParam ->{; Db.DbError} Int
+    exec_batch : List Db.Statement ->{; Db.DbError} Int
   }
 let empty_db = {
-  query = fun _ _ -> Ok ({ columns = []; rows = [] })
-  exec = fun _ _ -> Ok 0
-  exec_batch = fun _ -> Ok 0
+  query = fun _ _ -> ({ columns = []; rows = [] })
+  exec = fun _ _ -> 0
+  exec_batch = fun _ -> 0
 }
 
 rows_db :
   List (List (Option String)) ->
   {
-    query : String -> List Db.SqlParam ->{} Result String Db.Rows
-    exec : String -> List Db.SqlParam ->{} Result String Int
-    exec_batch : List Db.Statement ->{} Result String Int
+    query : String -> List Db.SqlParam ->{; Db.DbError} Db.Rows
+    exec : String -> List Db.SqlParam ->{; Db.DbError} Int
+    exec_batch : List Db.Statement ->{; Db.DbError} Int
   }
 let rows_db rows = {
-  query = fun _ _ -> Ok ({ columns = []; rows = rows })
-  exec = fun _ _ -> Ok 1
-  exec_batch = fun _ -> Ok 1
+  query = fun _ _ -> ({ columns = []; rows = rows })
+  exec = fun _ _ -> 1
+  exec_batch = fun _ -> 1
 }
 
 test_secret_box :
   {
-    seal : String ->{} Result String String
-    unseal : String ->{} Result String String
+    seal : String ->{; Db.DbError} String
+    unseal : String ->{; Db.DbError} String
   }
 let test_secret_box = {
-  seal = (Ok "sealed:\{_}")
-  unseal = (Ok "opened:\{_}")
+  seal = ("sealed:\{_}")
+  unseal = ("opened:\{_}")
 }
 
 param_text : Db.SqlParam -> String
@@ -65,15 +65,16 @@ let statement_text statement =
 capture_db :
   List (List (Option String)) ->
   {
-    query : String -> List Db.SqlParam ->{} Result String Db.Rows
-    exec : String -> List Db.SqlParam ->{} Result String Int
-    exec_batch : List Db.Statement ->{} Result String Int
+    query : String -> List Db.SqlParam ->{; Db.DbError} Db.Rows
+    exec : String -> List Db.SqlParam ->{; Db.DbError} Int
+    exec_batch : List Db.Statement ->{; Db.DbError} Int
   }
 let capture_db rows = {
-  query = fun _ _ -> Ok ({ columns = []; rows = rows })
-  exec = fun sql params -> Err ("EXEC:\{statement_text ({ sql = sql; params = params })}")
+  query = fun _ _ -> ({ columns = []; rows = rows })
+  exec = fun sql params ->
+    Fail.fail (Db.DbError ("EXEC:\{statement_text ({ sql = sql; params = params })}"))
   exec_batch = fun statements ->
-    Err ("BATCH:\{String.join ";;" (List.map statement_text statements)}")
+    Fail.fail (Db.DbError ("BATCH:\{String.join ";;" (List.map statement_text statements)}"))
 }
 
 draft_message : String -> String -> String -> List Ffi.ToolCallData -> Ffi.MessageData

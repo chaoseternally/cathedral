@@ -12,7 +12,7 @@ import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Context as Context
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Storage.Messages as MessageStore
 import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Storage.Attachments as AttachmentStore

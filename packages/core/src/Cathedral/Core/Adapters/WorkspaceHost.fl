@@ -8,6 +8,7 @@ import Host
 import Path
 import Cathedral.Core.CheckpointsGit as CheckpointsGit
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as FfiTypes
 import Cathedral.Core.WorktreeGit as WorktreeGit
 
 type error WorkspaceHostError = WorkspaceHostError String
@@ -23,8 +24,8 @@ service WorkspaceHost =
   worktree_create :
     String -> String -> String -> String ->{Host.Process, Async; WorkspaceHostError} Unit
   worktree_status :
-    String -> String -> String -> String ->{Host.Process, Async} Ffi.WorktreeStatusData
-  worktree_merge : Ffi.WorktreeMergeRequest ->{Host.Process, Async} Ffi.WorktreeMergeData
+    String -> String -> String -> String ->{Host.Process, Async} FfiTypes.WorktreeStatusData
+  worktree_merge : FfiTypes.WorktreeMergeRequest ->{Host.Process, Async} FfiTypes.WorktreeMergeData
   worktree_remove : String -> String -> String ->{Host.Process, Async; WorkspaceHostError} Unit
   checkpoint_git_available : String ->{Host.Process, Async} Bool
   checkpoint_snapshot :
@@ -47,16 +48,16 @@ service WorkspaceHost =
   set_plugin_providers : String ->{} Unit
   is_fake : Unit ->{} Bool
   model_context_limit : String -> String ->{} Int
-  catalog_model_info : String -> String ->{Async} Ffi.ModelInfo
-  model_catalog_json : Bool -> Bool ->{Async} Ffi.ModelCatalogJson
-  acp_auth_check : String -> Bool ->{Async} Ffi.AcpAuthInfo
-  acp_launch_override : String ->{} Ffi.AcpLaunchData
-  acp_set_launch_override : Ffi.AcpLaunchOverride ->{; WorkspaceHostError} Unit
+  catalog_model_info : String -> String ->{Async} FfiTypes.ModelInfo
+  model_catalog_json : Bool -> Bool ->{Async} FfiTypes.ModelCatalogJson
+  acp_auth_check : String -> Bool ->{Async} FfiTypes.AcpAuthInfo
+  acp_launch_override : String ->{} FfiTypes.AcpLaunchData
+  acp_set_launch_override : FfiTypes.AcpLaunchOverride ->{; WorkspaceHostError} Unit
   command_available : String ->{} Bool
   workspace_dir : Unit ->{} String
   workspace_name : Unit ->{} String
 
-live : Ffi.Daemon -> Layer none none {WorkspaceHost}
+live : FfiTypes.Daemon -> Layer none none {WorkspaceHost}
 let live daemon =
   Layer.succeed WorkspaceHost {
     worktree_branches = fun root ->
@@ -94,7 +95,7 @@ let live daemon =
     acp_launch_override = Ffi.acp_launch_override daemon
     acp_set_launch_override = fun override ->
       try Ffi.acp_set_launch_override daemon override with
-      | Ffi.FfiAcpError message -> Fail.fail (WorkspaceHostError message)
+      | FfiTypes.FfiAcpError message -> Fail.fail (WorkspaceHostError message)
     command_available = Ffi.command_available
     workspace_dir = fun () -> Ffi.workspace_dir daemon
     workspace_name = fun () -> Ffi.workspace_name daemon

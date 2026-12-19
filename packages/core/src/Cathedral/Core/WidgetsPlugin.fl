@@ -20,7 +20,7 @@ import Host
 import FileSystem
 import Path
 import Cathedral.Core.AgentContext as AgentContext
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.PluginRuntime as PluginRuntime
 import Cathedral.Core.Plugins as Plugins
 import Cathedral.Core.Storage.Db as Db

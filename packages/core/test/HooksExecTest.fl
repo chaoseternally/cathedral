@@ -1,6 +1,6 @@
 module HooksExecTest
 
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.HooksExec as HooksExec
 import Test exposing (expect, to)
 

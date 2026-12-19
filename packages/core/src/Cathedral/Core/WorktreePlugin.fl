@@ -18,7 +18,7 @@ import Path
 import Http.Client as HttpClient
 import Cathedral.Contract as Contract
 import Cathedral.Core.Api.SessionWorktree as SessionWorktreeApi
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Storage.Db as Db
 
 /// The HTTP handler mounted at `/api/plugins/cathedral-worktree/api/...`:

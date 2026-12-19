@@ -1,7 +1,7 @@
 module SessionCheckpointsTest
 
 import Cathedral.Core.Api.SessionCheckpoints as Checkpoints
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Test exposing (expect, to)
 
 message : String -> String -> String -> String -> Ffi.MessageData

@@ -25,7 +25,7 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
 import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.HooksExec as HooksExec
 import Cathedral.Core.Policy as Policy

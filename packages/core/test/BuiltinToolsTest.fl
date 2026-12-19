@@ -10,41 +10,46 @@ import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Storage.Fs as Fs
 import Test exposing (expect, to)
 
-test_ws : String
-let test_ws = "builtin-tools-test-ws"
-
 layers : Layer none none {Path.Path, FileSystem.FileSystem, HttpClient.HttpClient}
 let layers = Layer.merge (Layer.merge Path.layer FileSystem.node) FetchClient.layer
 
-put : String -> String ->{FileSystem.FileSystem, Async, Path.Path} Unit
-let put rel content =
-  let full = Path.join [test_ws, rel]
+put : String -> String -> String ->{FileSystem.FileSystem, Async, Path.Path} Unit
+let put ws rel content =
+  let full = Path.join [ws, rel]
   let parent = Path.dirname full
   let _ = Fs.attempt (fun () -> FileSystem.make_directory { mode = None; recursive = true } parent)
   let _ =
     Fs.attempt (fun () -> FileSystem.write_file_string { flag = None; mode = None } full content)
   ()
 
-setup_ws : Unit ->{FileSystem.FileSystem, Async, Path.Path} Unit
+setup_ws : Unit ->{FileSystem.FileSystem, Async, Path.Path} String
 let setup_ws () =
-  let _ = Fs.attempt (fun () -> FileSystem.remove { force = true; recursive = true } test_ws)
-  let _ = put "a.txt" "hello\nworld\n"
-  let _ = put "b.md" "needle in md\n"
-  let _ = put "sub/c.txt" "needle\n"
-  let _ = put "dist/d.txt" "needle\n"
-  let _ = put "dup.txt" "x\nx\n"
+  let ws =
+    Fs.attempt (fun () ->
+      FileSystem.make_temp_directory { directory = None; prefix = Some "cathedral-tools-ws-" }
+    )
+    |> Result.to_option
+    |> Option.with_default ""
+  put ws "a.txt" "hello\nworld\n"
+  put ws "b.md" "needle in md\n"
+  put ws "sub/c.txt" "needle\n"
+  put ws "dist/d.txt" "needle\n"
+  put ws "dup.txt" "x\nx\n"
+  ws
+
+cleanup_ws : String ->{FileSystem.FileSystem, Async} Unit
+let cleanup_ws ws =
+  let _ = Fs.attempt (fun () -> FileSystem.remove { force = true; recursive = true } ws)
   ()
 
-cleanup_ws : Unit ->{FileSystem.FileSystem, Async} Unit
-let cleanup_ws () =
-  let _ = Fs.attempt (fun () -> FileSystem.remove { force = true; recursive = true } test_ws)
-  ()
-
-run_ws_tool :
-  String ->
-  List (String, String) ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async}
-  Result String String
-let run_ws_tool = Tools.run_tool test_ws
+with_ws : (String ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async} a) ->{Async} a
+let with_ws body = provide layers {
+  scope {
+    let ws = setup_ws ()
+    defer { cleanup_ws ws }
+    body ws
+  }
+}
 
 suite "Cathedral.Core.BuiltinTools normalize" {
   test "edit aliases fold into canonical names" {
@@ -128,15 +133,14 @@ suite "Cathedral.Core.BuiltinTools normalize" {
 
 suite "Cathedral.Core.BuiltinTools execution" {
   test "read windows and errors" {
-    let outcome = provide layers {
-      setup_ws ()
-      let first = run_ws_tool "read" [("path", "a.txt")]
-      let second = run_ws_tool "read" [("path", "a.txt"), ("offset", "2"), ("limit", "1")]
-      let missing = run_ws_tool "read" [("path", "missing.txt")]
-      let escaped = run_ws_tool "read" [("path", "../outside.txt")]
-      let _ = cleanup_ws ()
-      ({ first = first; second = second; missing = missing; escaped = escaped })
-    }
+    let outcome =
+      with_ws (fun ws ->
+        let first = Tools.run_tool ws "read" [("path", "a.txt")]
+        let second = Tools.run_tool ws "read" [("path", "a.txt"), ("offset", "2"), ("limit", "1")]
+        let missing = Tools.run_tool ws "read" [("path", "missing.txt")]
+        let escaped = Tools.run_tool ws "read" [("path", "../outside.txt")]
+        ({ first = first; second = second; missing = missing; escaped = escaped })
+      )
     expect outcome.first |> to.equal (Ok "1: hello\n2: world")
     expect outcome.second |> to.equal (Ok "2: world\n[showing lines 2-2 of 2]")
     match outcome.missing with
@@ -146,35 +150,34 @@ suite "Cathedral.Core.BuiltinTools execution" {
   }
 
   test "write creates parents and reports verb lines bytes" {
-    let outcome = provide layers {
-      setup_ws ()
-      let created = run_ws_tool "write" [("path", "sub2/new.txt"), ("content", "ab\ncd\n")]
-      let overwritten = run_ws_tool "write" [("path", "sub2/new.txt"), ("content", "ab\ncd\n")]
-      let back = run_ws_tool "read" [("path", "sub2/new.txt")]
-      let _ = cleanup_ws ()
-      ({ created = created; overwritten = overwritten; back = back })
-    }
+    let outcome =
+      with_ws (fun ws ->
+        let created = Tools.run_tool ws "write" [("path", "sub2/new.txt"), ("content", "ab\ncd\n")]
+        let overwritten =
+          Tools.run_tool ws "write" [("path", "sub2/new.txt"), ("content", "ab\ncd\n")]
+        let back = Tools.run_tool ws "read" [("path", "sub2/new.txt")]
+        ({ created = created; overwritten = overwritten; back = back })
+      )
     expect outcome.created |> to.equal (Ok "created sub2/new.txt (2 lines, 6 bytes)")
     expect outcome.overwritten |> to.equal (Ok "overwrote sub2/new.txt (2 lines, 6 bytes)")
     expect outcome.back |> to.equal (Ok "1: ab\n2: cd")
   }
 
   test "edit first replace_all and ambiguity" {
-    let outcome = provide layers {
-      setup_ws ()
-      let edited = run_ws_tool "edit" [("path", "a.txt"), ("old", "hello"), ("new", "bye")]
-      let ambiguous = run_ws_tool "edit" [("path", "dup.txt"), ("old", "x"), ("new", "y")]
-      let all =
-        run_ws_tool "edit" [
-          ("path", "dup.txt"),
-          ("old", "x"),
-          ("new", "y"),
-          ("replace_all", "true"),
-        ]
-      let miss = run_ws_tool "edit" [("path", "a.txt"), ("old", "absent"), ("new", "z")]
-      let _ = cleanup_ws ()
-      ({ edited = edited; ambiguous = ambiguous; all = all; miss = miss })
-    }
+    let outcome =
+      with_ws (fun ws ->
+        let edited = Tools.run_tool ws "edit" [("path", "a.txt"), ("old", "hello"), ("new", "bye")]
+        let ambiguous = Tools.run_tool ws "edit" [("path", "dup.txt"), ("old", "x"), ("new", "y")]
+        let all =
+          Tools.run_tool ws "edit" [
+            ("path", "dup.txt"),
+            ("old", "x"),
+            ("new", "y"),
+            ("replace_all", "true"),
+          ]
+        let miss = Tools.run_tool ws "edit" [("path", "a.txt"), ("old", "absent"), ("new", "z")]
+        ({ edited = edited; ambiguous = ambiguous; all = all; miss = miss })
+      )
     expect outcome.edited |> to.equal (Ok "edited a.txt (1 replacement at line 1)\n- hello\n+ bye")
     expect outcome.ambiguous
     |> to.equal
@@ -185,12 +188,7 @@ suite "Cathedral.Core.BuiltinTools execution" {
   }
 
   test "glob skips ignored dirs" {
-    let outcome = provide layers {
-      setup_ws ()
-      let found = run_ws_tool "glob" [("pattern", "**/*.txt")]
-      let _ = cleanup_ws ()
-      found
-    }
+    let outcome = with_ws (Tools.run_tool _ "glob" [("pattern", "**/*.txt")])
     match outcome with
     | Ok text ->
       expect (String.contains "a.txt" text) |> to.be_true
@@ -200,13 +198,12 @@ suite "Cathedral.Core.BuiltinTools execution" {
   }
 
   test "grep glob filter and ignored dirs" {
-    let outcome = provide layers {
-      setup_ws ()
-      let md_only = run_ws_tool "grep" [("pattern", "needle"), ("glob", "*.md")]
-      let all = run_ws_tool "grep" [("query", "needle")]
-      let _ = cleanup_ws ()
-      ({ md_only = md_only; all = all })
-    }
+    let outcome =
+      with_ws (fun ws ->
+        let md_only = Tools.run_tool ws "grep" [("pattern", "needle"), ("glob", "*.md")]
+        let all = Tools.run_tool ws "grep" [("query", "needle")]
+        ({ md_only = md_only; all = all })
+      )
     expect outcome.md_only |> to.equal (Ok "b.md:1:needle in md")
     match outcome.all with
     | Ok text ->

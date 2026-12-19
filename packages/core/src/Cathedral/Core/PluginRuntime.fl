@@ -9,8 +9,6 @@ module Cathedral.Core.PluginRuntime exposing (
   call,
   call_cached,
   session_project,
-  stop_all,
-  stop_plugin,
   stop_plugin_live,
 )
 
@@ -19,7 +17,7 @@ import FileSystem
 import Path
 import Cathedral.Core.BuiltinPlugins as BuiltinPlugins
 import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Plugins as Plugins
@@ -103,16 +101,15 @@ let dispatch request =
           params = request.params
         }
       | Plugins.StdioJsonRpc config ->
-        let _ =
-          RuntimeHost.RuntimeHost.plugin_rpc_configure {
-            project_id = request.project_id
-            plugin_id = request.record.info.id
-            root = request.record.root
-            command = config.command
-            timeout_ms = core.timeout_ms
-            capabilities = request.record.info.capabilities
-            requires = request.record.info.requires
-          }
+        RuntimeHost.RuntimeHost.plugin_rpc_configure {
+          project_id = request.project_id
+          plugin_id = request.record.info.id
+          root = request.record.root
+          command = config.command
+          timeout_ms = core.timeout_ms
+          capabilities = request.record.info.capabilities
+          requires = request.record.info.requires
+        }
         let data = {
           project_id = request.project_id
           plugin_id = request.record.info.id
@@ -121,17 +118,16 @@ let dispatch request =
         }
         call_rpc request.use_cache data
       | Plugins.WasmTransport config ->
-        let _ =
-          RuntimeHost.RuntimeHost.plugin_wasm_configure {
-            project_id = request.project_id
-            plugin_id = request.record.info.id
-            root = request.record.root
-            module_path = config.module_path
-            stateful = config.stateful
-            timeout_ms = core.timeout_ms
-            capabilities = request.record.info.capabilities
-            requires = request.record.info.requires
-          }
+        RuntimeHost.RuntimeHost.plugin_wasm_configure {
+          project_id = request.project_id
+          plugin_id = request.record.info.id
+          root = request.record.root
+          module_path = config.module_path
+          stateful = config.stateful
+          timeout_ms = core.timeout_ms
+          capabilities = request.record.info.capabilities
+          requires = request.record.info.requires
+        }
         (Ok
           (RuntimeHost.RuntimeHost.plugin_wasm_call {
             project_id = request.project_id
@@ -151,17 +147,6 @@ let stop_plugin_live record =
   | Some (Plugins.WasmTransport _) -> RuntimeHost.RuntimeHost.plugin_wasm_stop record.info.id
   | Some (Plugins.StdioJsonRpc _) -> RuntimeHost.RuntimeHost.stop_plugin_process record.info.id
   | None -> RuntimeHost.RuntimeHost.stop_plugin_process record.info.id
-
-/// Compatibility wrapper for callers that still pass the daemon explicitly:
-/// provide `RuntimeHost.RuntimeHost` locally from it.
-stop_plugin : Ffi.Daemon -> Plugins.PluginRecord ->{} Unit
-let stop_plugin daemon record = provide (RuntimeHost.live daemon) { stop_plugin_live record }
-
-/// Stops every WASM plugin generation owned by the daemon (shutdown).
-stop_all : Ffi.Daemon ->{} Unit
-let stop_all daemon = provide (RuntimeHost.live daemon) {
-  RuntimeHost.RuntimeHost.plugin_wasm_stop_all ()
-}
 
 type alias CallParams = {
   project_id : String

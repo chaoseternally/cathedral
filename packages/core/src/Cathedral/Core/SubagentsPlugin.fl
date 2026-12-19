@@ -37,7 +37,7 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.Api.Roles as RolesApi
 import Cathedral.Core.Api.Subagents as SubagentsApi
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Roles as Roles

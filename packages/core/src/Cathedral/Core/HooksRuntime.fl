@@ -20,7 +20,7 @@ import Host
 import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.Adapters.SessionHost as SessionHost
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.HookEvaluate as HookEvaluate
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.PluginLifecycle as PluginLifecycle

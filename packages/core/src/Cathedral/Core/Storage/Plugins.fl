@@ -61,9 +61,12 @@ let validate_value value =
 
 list_states : Unit ->{Db.Db} Result String (List PluginStateData)
 let list_states () =
-  Db.Db.query "SELECT plugin_id, enabled FROM plugin_states ORDER BY plugin_id ASC" []
-  |> Result.map
-    (List.map (fun row -> ({ plugin_id = Db.cell 0 row; enabled = Db.cell_bool 1 row })) _.rows)
+  result {
+    List.map
+      (fun row -> ({ plugin_id = Db.cell 0 row; enabled = Db.cell_bool 1 row }))
+      (Db.Db.query "SELECT plugin_id, enabled FROM plugin_states ORDER BY plugin_id ASC" []).rows
+  }
+  |> Db.map_error
 
 set_enabled : String -> Bool ->{Db.Db} Result String Unit
 let set_enabled plugin_id enabled =
@@ -71,34 +74,42 @@ let set_enabled plugin_id enabled =
   if id == "" then
     Err "plugin id is required"
   else
-    Db.Db.exec
-      "INSERT INTO plugin_states(plugin_id, enabled, updated_at) VALUES(?,?, strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(plugin_id) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at"
-      [Db.SqlText id, Db.SqlBool enabled]
-    |> Result.map (fun _ -> ())
+    result {
+      ignore (Db.Db.exec
+        "INSERT INTO plugin_states(plugin_id, enabled, updated_at) VALUES(?,?, strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(plugin_id) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at"
+        [Db.SqlText id, Db.SqlBool enabled])
+    }
+    |> Db.map_error
 
 kv_get : String -> String ->{Db.Db} Result String (Option String)
 let kv_get plugin_id key =
-  validate_scope plugin_id key
-  |> Http.bind_eff (fun _ ->
-    Db.Db.query "SELECT value FROM plugin_kv WHERE plugin_id = ? AND key = ?" [
-      Db.SqlText plugin_id,
-      Db.SqlText key,
-    ]
-    |> Result.map (List.head _.rows |> Option.map (Db.cell 0))
-  )
+  match validate_scope plugin_id key with
+  | Err message -> Err message
+  | Ok _ ->
+    result {
+      List.head
+        (Db.Db.query "SELECT value FROM plugin_kv WHERE plugin_id = ? AND key = ?" [
+          Db.SqlText plugin_id,
+          Db.SqlText key,
+        ]).rows
+      |> Option.map (Db.cell 0)
+    }
+    |> Db.map_error
 
 insert_kv : String -> String -> String -> String ->{Db.Db} Result String Unit
 let insert_kv plugin_id key value updated_at =
-  Db.Db.exec
-    "INSERT INTO plugin_kv(plugin_id, key, value, updated_at) VALUES(?,?,?, CASE WHEN ? = '' THEN strftime('%Y-%m-%dT%H:%M:%SZ','now') ELSE ? END) ON CONFLICT(plugin_id, key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at"
-    [
-      Db.SqlText plugin_id,
-      Db.SqlText key,
-      Db.SqlText value,
-      Db.SqlText updated_at,
-      Db.SqlText updated_at,
-    ]
-  |> Result.map (fun _ -> ())
+  result {
+    ignore (Db.Db.exec
+      "INSERT INTO plugin_kv(plugin_id, key, value, updated_at) VALUES(?,?,?, CASE WHEN ? = '' THEN strftime('%Y-%m-%dT%H:%M:%SZ','now') ELSE ? END) ON CONFLICT(plugin_id, key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at"
+      [
+        Db.SqlText plugin_id,
+        Db.SqlText key,
+        Db.SqlText value,
+        Db.SqlText updated_at,
+        Db.SqlText updated_at,
+      ])
+  }
+  |> Db.map_error
 
 kv_set : String -> String -> String ->{Db.Db} Result String Unit
 let kv_set plugin_id key value =
@@ -117,14 +128,16 @@ let kv_set_at plugin_id key value updated_at =
 
 kv_delete : String -> String ->{Db.Db} Result String Unit
 let kv_delete plugin_id key =
-  validate_scope plugin_id key
-  |> Http.bind_eff (fun _ ->
-    Db.Db.exec "DELETE FROM plugin_kv WHERE plugin_id = ? AND key = ?" [
-      Db.SqlText plugin_id,
-      Db.SqlText key,
-    ]
-    |> Result.map (fun _ -> ())
-  )
+  match validate_scope plugin_id key with
+  | Err message -> Err message
+  | Ok _ ->
+    result {
+      ignore (Db.Db.exec "DELETE FROM plugin_kv WHERE plugin_id = ? AND key = ?" [
+        Db.SqlText plugin_id,
+        Db.SqlText key,
+      ])
+    }
+    |> Db.map_error
 
 kv_row : List (Option String) -> PluginKvData
 let kv_row row = {
@@ -142,10 +155,16 @@ let kv_list plugin_id =
   if valid_id plugin_id |> not then
     Err "invalid plugin id"
   else
-    Db.Db.query "\{kv_columns} WHERE plugin_id = ? ORDER BY key ASC" [Db.SqlText plugin_id]
-    |> Result.map (List.map kv_row _.rows)
+    result {
+      List.map
+        kv_row
+        (Db.Db.query "\{kv_columns} WHERE plugin_id = ? ORDER BY key ASC" [Db.SqlText plugin_id]).rows
+    }
+    |> Db.map_error
 
 kv_list_all : Unit ->{Db.Db} Result String (List PluginKvData)
 let kv_list_all () =
-  Db.Db.query "\{kv_columns} ORDER BY plugin_id ASC, key ASC" []
-  |> Result.map (List.map kv_row _.rows)
+  Db.map_error
+    (result {
+      List.map kv_row (Db.Db.query "\{kv_columns} ORDER BY plugin_id ASC, key ASC" []).rows
+    })

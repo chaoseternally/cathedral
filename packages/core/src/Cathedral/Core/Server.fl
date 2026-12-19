@@ -36,7 +36,7 @@ import Cathedral.Core.Api.Sessions as SessionsApi
 import Cathedral.Core.Api.Settings as SettingsApi
 import Cathedral.Core.Api.Tools as ToolsApi
 import Cathedral.Core.Api.Workspace as WorkspaceApi
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Policy as Policy
 import Cathedral.Core.ProvidersUsage as ProvidersUsage

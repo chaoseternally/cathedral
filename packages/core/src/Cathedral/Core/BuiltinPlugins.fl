@@ -22,7 +22,7 @@ import FileSystem
 import Http.Client as HttpClient
 import Path
 import Cathedral.Contract as Contract
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.CoreToolsPlugin as CoreToolsPlugin
 import Cathedral.Core.GitPlugin as GitPlugin
 import Cathedral.Core.HooksPlugin as HooksPlugin

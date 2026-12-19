@@ -118,32 +118,38 @@ let rule_of row = {
 
 list : Unit ->{Db.Db} Result String (List Contract.HookRule)
 let list () =
-  Db.Db.query
-    "SELECT id, name, event, match_tool_json, command_json, timeout_ms, fail_policy, enabled, priority FROM hooks ORDER BY priority DESC, name ASC"
-    []
-  |> Result.map (List.map rule_of _.rows)
+  result {
+    List.map
+      rule_of
+      (Db.Db.query
+        "SELECT id, name, event, match_tool_json, command_json, timeout_ms, fail_policy, enabled, priority FROM hooks ORDER BY priority DESC, name ASC"
+        []).rows
+  }
+  |> Db.map_error
 
 upsert : Contract.HookRule ->{Db.Db} Result String Unit
 let upsert rule =
   let strings = Schema.list Schema.string
-  Db.Db.exec
-    "INSERT INTO hooks(id, name, event, match_tool_json, command_json, timeout_ms, fail_policy, enabled, priority, created_at) VALUES(?,?,?,?,?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(id) DO UPDATE SET name=excluded.name, event=excluded.event, match_tool_json=excluded.match_tool_json, command_json=excluded.command_json, timeout_ms=excluded.timeout_ms, fail_policy=excluded.fail_policy, enabled=excluded.enabled, priority=excluded.priority"
-    [
-      Db.SqlText rule.id,
-      Db.SqlText rule.name,
-      Db.SqlText rule.event,
-      Db.SqlText (Http.encode_json strings rule.match_tool),
-      Db.SqlText (Http.encode_json strings rule.command),
-      Db.SqlInt rule.timeout_ms,
-      Db.SqlText rule.fail_policy,
-      Db.SqlBool rule.enabled,
-      Db.SqlInt rule.priority,
-    ]
-  |> Result.map (fun _ -> ())
+  result {
+    ignore (Db.Db.exec
+      "INSERT INTO hooks(id, name, event, match_tool_json, command_json, timeout_ms, fail_policy, enabled, priority, created_at) VALUES(?,?,?,?,?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(id) DO UPDATE SET name=excluded.name, event=excluded.event, match_tool_json=excluded.match_tool_json, command_json=excluded.command_json, timeout_ms=excluded.timeout_ms, fail_policy=excluded.fail_policy, enabled=excluded.enabled, priority=excluded.priority"
+      [
+        Db.SqlText rule.id,
+        Db.SqlText rule.name,
+        Db.SqlText rule.event,
+        Db.SqlText (Http.encode_json strings rule.match_tool),
+        Db.SqlText (Http.encode_json strings rule.command),
+        Db.SqlInt rule.timeout_ms,
+        Db.SqlText rule.fail_policy,
+        Db.SqlBool rule.enabled,
+        Db.SqlInt rule.priority,
+      ])
+  }
+  |> Db.map_error
 
 delete : String ->{Db.Db} Result String Unit
 let delete id =
-  Db.Db.exec "DELETE FROM hooks WHERE id = ?" [Db.SqlText id] |> Result.map (fun _ -> ())
+  Db.map_error (result { ignore (Db.Db.exec "DELETE FROM hooks WHERE id = ?" [Db.SqlText id]) })
 
 insert_statement : String -> Contract.HookExecutionLog -> Db.Statement
 let insert_statement id log =
@@ -174,8 +180,7 @@ let retention_statement =
 insert_log : Contract.HookExecutionLog ->{Crypto.Crypto, Db.Db} Result String Unit
 let insert_log log =
   let id = if String.trim log.id == "" then Ids.new_id "hlog" else log.id
-  Db.Db.exec_batch [insert_statement id log, retention_statement]
-  |> Result.map (fun _ -> ())
+  Db.map_error (result { ignore (Db.Db.exec_batch [insert_statement id log, retention_statement]) })
 
 log_of : List (Option String) -> Contract.HookExecutionLog
 let log_of row = {
@@ -196,7 +201,11 @@ let clamp_limit limit = if limit <= 0 then 50 else if limit > 200 then 200 else 
 
 list_logs : Int ->{Db.Db} Result String (List Contract.HookExecutionLog)
 let list_logs limit =
-  Db.Db.query
-    "SELECT id, hook_id, hook_name, event, tool, action, duration_ms, exit_code, error_text, created_at FROM hook_logs ORDER BY created_at DESC, rowid DESC LIMIT ?"
-    [Db.SqlInt (clamp_limit limit)]
-  |> Result.map (List.map log_of _.rows)
+  result {
+    List.map
+      log_of
+      (Db.Db.query
+        "SELECT id, hook_id, hook_name, event, tool, action, duration_ms, exit_code, error_text, created_at FROM hook_logs ORDER BY created_at DESC, rowid DESC LIMIT ?"
+        [Db.SqlInt (clamp_limit limit)]).rows
+  }
+  |> Db.map_error

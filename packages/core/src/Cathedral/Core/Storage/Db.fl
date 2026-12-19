@@ -6,6 +6,7 @@
 module Cathedral.Core.Storage.Db exposing (..)
 
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as FfiTypes
 
 /// One bound SQL parameter.
 type SqlParam = SqlNull | SqlInt Int | SqlText String | SqlBool Bool
@@ -14,20 +15,36 @@ type SqlParam = SqlNull | SqlInt Int | SqlText String | SqlBool Bool
 type alias Statement = { sql : String; params : List SqlParam }
 
 /// A SELECT result: column names and rows; `None` is SQL NULL.
-type alias Rows = Ffi.DbRows
+type alias Rows = FfiTypes.DbRows
+
+/// Typed failure for database and secret-box operations.
+type error DbError = DbError String
+  deriving Eq, Show
 
 service Db =
-  query : String -> List SqlParam ->{} Result String Rows
-  exec : String -> List SqlParam ->{} Result String Int
-  exec_batch : List Statement ->{} Result String Int
+  query : String -> List SqlParam ->{; DbError} Rows
+  exec : String -> List SqlParam ->{; DbError} Int
+  exec_batch : List Statement ->{; DbError} Int
 
 /// AES-256-GCM with the store's master key. `seal` keeps the `enc1:` marker
 /// so databases written by older releases stay readable.
 service SecretBox =
-  seal : String ->{} Result String String
-  unseal : String ->{} Result String String
+  seal : String ->{; DbError} String
+  unseal : String ->{; DbError} String
 
-param_data : SqlParam -> Ffi.SqlParamData
+/// Raises a typed `DbError` with a closed error row `{; DbError}`.
+fail : String ->{; DbError} a
+let fail message = Fail.fail (DbError message)
+
+/// Converts `result { ... }` over `DbError` into `Result String` at storage
+/// boundaries whose callers still expect `Result String`.
+map_error : Result DbError a -> Result String a
+let map_error outcome =
+  match outcome with
+  | Ok value -> Ok value
+  | Err (DbError message) -> Err message
+
+param_data : SqlParam -> FfiTypes.SqlParamData
 let param_data param =
   match param with
   | SqlNull -> ({ param_kind = "null"; int_value = 0; text_value = ""; bool_value = false })
@@ -36,44 +53,42 @@ let param_data param =
     ({ param_kind = "text"; int_value = 0; text_value = value; bool_value = false })
   | SqlBool value -> ({ param_kind = "bool"; int_value = 0; text_value = ""; bool_value = value })
 
-statement_data : Statement -> Ffi.DbStatementData
+statement_data : Statement -> FfiTypes.DbStatementData
 let statement_data statement =
   ({ sql = statement.sql; params = List.map param_data statement.params })
 
-/// The `Db`/`SecretBox` services keep their established `Result String`
-/// shape for their many callers; the typed `FfiDbError` from the FFI edge
-/// is caught here and handed back as the `Err` message.
-query_result : Ffi.Store -> String -> List SqlParam ->{} Result String Rows
+/// Maps the FFI `FfiDbError` into the domain `DbError` at the single Db edge.
+query_result : FfiTypes.Store -> String -> List SqlParam ->{; DbError} Rows
 let query_result store sql params =
-  try Ok (Ffi.db_query store sql (List.map param_data params)) with
-  | Ffi.FfiDbError message -> Err message
+  try Ffi.db_query store sql (List.map param_data params) with
+  | FfiTypes.FfiDbError message -> Fail.fail (DbError message)
 
-exec_result : Ffi.Store -> String -> List SqlParam ->{} Result String Int
+exec_result : FfiTypes.Store -> String -> List SqlParam ->{; DbError} Int
 let exec_result store sql params =
-  try Ok (Ffi.db_exec store sql (List.map param_data params)) with
-  | Ffi.FfiDbError message -> Err message
+  try Ffi.db_exec store sql (List.map param_data params) with
+  | FfiTypes.FfiDbError message -> Fail.fail (DbError message)
 
-exec_batch_result : Ffi.Store -> List Statement ->{} Result String Int
+exec_batch_result : FfiTypes.Store -> List Statement ->{; DbError} Int
 let exec_batch_result store statements =
-  try Ok (Ffi.db_exec_batch store (List.map statement_data statements)) with
-  | Ffi.FfiDbError message -> Err message
+  try Ffi.db_exec_batch store (List.map statement_data statements) with
+  | FfiTypes.FfiDbError message -> Fail.fail (DbError message)
 
-seal_result : Ffi.Store -> String ->{} Result String String
+seal_result : FfiTypes.Store -> String ->{; DbError} String
 let seal_result store plain =
-  try Ok (Ffi.crypto_seal store plain) with
-  | Ffi.FfiDbError message -> Err message
+  try Ffi.crypto_seal store plain with
+  | FfiTypes.FfiDbError message -> Fail.fail (DbError message)
 
-unseal_result : Ffi.Store -> String ->{} Result String String
+unseal_result : FfiTypes.Store -> String ->{; DbError} String
 let unseal_result store stored =
-  try Ok (Ffi.crypto_unseal store stored) with
-  | Ffi.FfiDbError message -> Err message
+  try Ffi.crypto_unseal store stored with
+  | FfiTypes.FfiDbError message -> Fail.fail (DbError message)
 
 db_impl :
-  Ffi.Store ->
+  FfiTypes.Store ->
   {
-    query : String -> List SqlParam ->{} Result String Rows
-    exec : String -> List SqlParam ->{} Result String Int
-    exec_batch : List Statement ->{} Result String Int
+    query : String -> List SqlParam ->{; DbError} Rows
+    exec : String -> List SqlParam ->{; DbError} Int
+    exec_batch : List Statement ->{; DbError} Int
   }
 let db_impl store = {
   query = query_result store
@@ -82,14 +97,13 @@ let db_impl store = {
 }
 
 secret_impl :
-  Ffi.Store ->
-  { seal : String ->{} Result String String; unseal : String ->{} Result String String }
+  FfiTypes.Store -> { seal : String ->{; DbError} String; unseal : String ->{; DbError} String }
 let secret_impl store = {
   seal = seal_result store
   unseal = unseal_result store
 }
 
-live : Ffi.Store -> Layer none none {Db, SecretBox}
+live : FfiTypes.Store -> Layer none none {Db, SecretBox}
 let live store =
   Layer.merge (Layer.succeed Db (db_impl store)) (Layer.succeed SecretBox (secret_impl store))
 

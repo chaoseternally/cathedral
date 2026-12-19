@@ -14,7 +14,7 @@ import Path
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.BuiltinPlugins as BuiltinPlugins
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Storage.Db as Db
@@ -667,15 +667,12 @@ let parse_manifest fallback_id raw =
   let core_parse = parse_core id capabilities contributes
   let settings_parse = plugin_settings contributes
   let path_problem =
-    match path_error "entry" (Option.with_default [] (Option.map ([_]) entry)) with
-    | Some message -> Some message
-    | None ->
-      match path_error "styles" styles with
-      | Some message -> Some message
-      | None ->
-        match path_error "themes" themes with
-        | Some message -> Some message
-        | None -> Option.bind (path_error "prompts_dir" [_]) prompts_dir
+    first_problem [
+      path_error "entry" (Option.map ([_]) entry orelse []),
+      path_error "styles" styles,
+      path_error "themes" themes,
+      Option.bind (path_error "prompts_dir" [_]) prompts_dir,
+    ]
   let settings_problem_text =
     match settings_parse with
     | Err message -> Some message

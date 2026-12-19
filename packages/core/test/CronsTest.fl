@@ -1,6 +1,6 @@
 module CronsTest
 
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Storage.Crons as CronStore
 import Cathedral.Core.Storage.Db as Db
 import Test exposing (expect, to)
@@ -8,14 +8,14 @@ import Test exposing (expect, to)
 rows_db :
   List (List (Option String)) ->
   {
-    query : String -> List Db.SqlParam ->{} Result String Db.Rows
-    exec : String -> List Db.SqlParam ->{} Result String Int
-    exec_batch : List Db.Statement ->{} Result String Int
+    query : String -> List Db.SqlParam ->{; Db.DbError} Db.Rows
+    exec : String -> List Db.SqlParam ->{; Db.DbError} Int
+    exec_batch : List Db.Statement ->{; Db.DbError} Int
   }
 let rows_db rows = {
-  query = fun _ _ -> Ok ({ columns = []; rows = rows })
-  exec = fun _ _ -> Ok 1
-  exec_batch = fun _ -> Ok 1
+  query = fun _ _ -> ({ columns = []; rows = rows })
+  exec = fun _ _ -> 1
+  exec_batch = fun _ -> 1
 }
 
 param_text : Db.SqlParam -> String
@@ -32,27 +32,29 @@ let statement_text statement =
 
 capture_query_db :
   {
-    query : String -> List Db.SqlParam ->{} Result String Db.Rows
-    exec : String -> List Db.SqlParam ->{} Result String Int
-    exec_batch : List Db.Statement ->{} Result String Int
+    query : String -> List Db.SqlParam ->{; Db.DbError} Db.Rows
+    exec : String -> List Db.SqlParam ->{; Db.DbError} Int
+    exec_batch : List Db.Statement ->{; Db.DbError} Int
   }
 let capture_query_db = {
-  query = fun sql params -> Err ("QUERY:\{statement_text ({ sql = sql; params = params })}")
-  exec = fun _ _ -> Ok 1
-  exec_batch = fun _ -> Ok 1
+  query = fun sql params ->
+    Fail.fail (Db.DbError ("QUERY:\{statement_text ({ sql = sql; params = params })}"))
+  exec = fun _ _ -> 1
+  exec_batch = fun _ -> 1
 }
 
 capture_db :
   {
-    query : String -> List Db.SqlParam ->{} Result String Db.Rows
-    exec : String -> List Db.SqlParam ->{} Result String Int
-    exec_batch : List Db.Statement ->{} Result String Int
+    query : String -> List Db.SqlParam ->{; Db.DbError} Db.Rows
+    exec : String -> List Db.SqlParam ->{; Db.DbError} Int
+    exec_batch : List Db.Statement ->{; Db.DbError} Int
   }
 let capture_db = {
-  query = fun _ _ -> Ok ({ columns = []; rows = [] })
-  exec = fun sql params -> Err ("EXEC:\{statement_text ({ sql = sql; params = params })}")
+  query = fun _ _ -> ({ columns = []; rows = [] })
+  exec = fun sql params ->
+    Fail.fail (Db.DbError ("EXEC:\{statement_text ({ sql = sql; params = params })}"))
   exec_batch = fun statements ->
-    Err ("BATCH:\{String.join ";;" (List.map statement_text statements)}")
+    Fail.fail (Db.DbError ("BATCH:\{String.join ";;" (List.map statement_text statements)}"))
 }
 
 sample_cron : Ffi.CronData

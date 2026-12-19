@@ -21,7 +21,7 @@ import RegExp
 import Cathedral.Contract as Contract
 import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.Skills as Skills
@@ -864,13 +864,13 @@ type alias Call = {
 /// with the log/broadcast wrapper the Go dispatcher used to own; every
 /// other tool delegates to `SessionHost.SessionHost.execute_tool` untouched.
 execute :
-  Call ->{Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async, Host.Environment}
+  Call ->{Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async, Host.Environment, SessionHost.SessionHost}
   ExecResult
 let execute call =
   if is_flick_tool call.tool then
     execute_flick call
   else
-    let raw = provide (SessionHost.live call.daemon) {
+    let raw =
       SessionHost.SessionHost.execute_tool {
         session_id = call.session_id
         call_id = call.call_id
@@ -879,7 +879,6 @@ let execute call =
         effect = call.effect
         detail = call.detail
       }
-    }
     ({ ok = raw.ok; output = raw.output; message = raw.message; duration_ms = raw.duration_ms })
 
 /// Routes one call: `use_skill` loads through the daemon's skill
@@ -894,9 +893,9 @@ let run_call_tool daemon ws tool args =
   if tool == "use_skill" then use_skill_tool daemon args else run_tool ws tool args
 
 execute_flick :
-  Call ->{Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async, Host.Environment}
+  Call ->{Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async, Host.Environment, SessionHost.SessionHost}
   ExecResult
-let execute_flick call = provide (SessionHost.live call.daemon) {
+let execute_flick call =
   let started = Host.Clock.current_time_millis ()
   let arguments = args_json call.args
   let _ =
@@ -913,12 +912,16 @@ let execute_flick call = provide (SessionHost.live call.daemon) {
   match result with
   | Ok output -> finish_flick call arguments (Ok output) duration_ms
   | Err message -> finish_flick call arguments (Err message) duration_ms
-}
 
 /// The settled end of one built-in call: the journal row, then the
 /// `tool_finished` broadcast carrying the same status and text.
-finish_flick : Call -> String -> Result String String -> Int ->{Crypto.Crypto, Db.Db} ExecResult
-let finish_flick call arguments result duration_ms = provide (SessionHost.live call.daemon) {
+finish_flick :
+  Call ->
+  String ->
+  Result String String ->
+  Int ->{Crypto.Crypto, Db.Db, SessionHost.SessionHost}
+  ExecResult
+let finish_flick call arguments result duration_ms =
   let (ok, output, message) =
     match result with
     | Ok text -> (true, text, "")
@@ -946,4 +949,3 @@ let finish_flick call arguments result duration_ms = provide (SessionHost.live c
       duration_ms = duration_ms
     }
   ({ ok = ok; output = output; message = message; duration_ms = duration_ms })
-}

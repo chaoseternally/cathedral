@@ -9,6 +9,7 @@ import Net
 import Http.Url as Url
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as FfiTypes
 import Cathedral.Core.HooksExec as HooksExec
 
 type error RuntimeHostError = RuntimeHostError String
@@ -22,7 +23,7 @@ terminal_status : String -> Contract.TerminalStatus
 let terminal_status status =
   if status == "exited" then Contract.TerminalExited else Contract.TerminalRunning
 
-terminal_of : Ffi.TerminalInfoData -> Contract.TerminalInfo
+terminal_of : FfiTypes.TerminalInfoData -> Contract.TerminalInfo
 let terminal_of data = {
   terminal_id = data.terminal_id
   project_id = data.project_id
@@ -49,19 +50,19 @@ service RuntimeHost =
   terminal_resize : String -> Int -> Int ->{} Unit
   terminal_stop : Unit ->{} Unit
   load_crons : Unit ->{} Unit
-  schedule_cron : Ffi.CronData ->{} Unit
+  schedule_cron : FfiTypes.CronData ->{} Unit
   unschedule_cron : String ->{} Unit
   cron_valid : String ->{; RuntimeHostError} Unit
   cron_next_run : String ->{} Option String
-  trigger_cron_run : Ffi.CronData -> String ->{Async; RuntimeHostError} String
+  trigger_cron_run : FfiTypes.CronData -> String ->{Async; RuntimeHostError} String
   cancel_cron_run : String ->{} Bool
-  plugin_rpc_configure : Ffi.PluginRpcConfig ->{} Unit
-  plugin_rpc_call : Ffi.PluginCallData ->{Async; RuntimeHostError} String
-  plugin_rpc_call_cached : Ffi.PluginCallData ->{Async; RuntimeHostError} String
+  plugin_rpc_configure : FfiTypes.PluginRpcConfig ->{} Unit
+  plugin_rpc_call : FfiTypes.PluginCallData ->{Async; RuntimeHostError} String
+  plugin_rpc_call_cached : FfiTypes.PluginCallData ->{Async; RuntimeHostError} String
   plugin_core_status : String -> String ->{} String
   stop_plugin_process : String ->{} Unit
-  plugin_wasm_configure : Ffi.PluginWasmConfig ->{} Unit
-  plugin_wasm_call : Ffi.PluginCallData ->{Async; RuntimeHostError} String
+  plugin_wasm_configure : FfiTypes.PluginWasmConfig ->{} Unit
+  plugin_wasm_call : FfiTypes.PluginCallData ->{Async; RuntimeHostError} String
   plugin_wasm_stop : String ->{} Unit
   plugin_wasm_stop_all : Unit ->{} Unit
   list_plugin_jobs : Unit ->{} String
@@ -69,11 +70,11 @@ service RuntimeHost =
   resolve_plugin_ask : String -> String ->{; RuntimeHostError} String
   register_ws_socket : Http.WebSocket.WebSocket ->{} Unit
   unregister_ws_socket : Http.WebSocket.WebSocket ->{} Unit
-  watch_workspace : Http.WebSocket.WebSocket -> Ffi.WatchWorkspaceData ->{} Unit
+  watch_workspace : Http.WebSocket.WebSocket -> FfiTypes.WatchWorkspaceData ->{} Unit
   gzip_b64_encode : String ->{; RuntimeHostError} String
   gzip_b64_decode : String ->{; RuntimeHostError} String
   run_hook_command :
-    Ffi.HookCommandRequest ->{Host.Process, Host.Clock, Async} Ffi.HookCommandResult
+    FfiTypes.HookCommandRequest ->{Host.Process, Host.Clock, Async} FfiTypes.HookCommandResult
 
 /// The terminal origin guard, pure: loopback host only (`localhost` or a
 /// loopback IP, with or without a port / brackets), and a browser Origin
@@ -129,37 +130,37 @@ let terminal_request_allowed host origin tls =
 
 /// Map one declared FFI error onto `RuntimeHostError` at this edge: the
 /// thunk runs the primitive and `try` converts its typed failure.
-map_pty : (Unit ->{; Ffi.FfiPtyError} a) ->{; RuntimeHostError} a
+map_pty : (Unit ->{; FfiTypes.FfiPtyError} a) ->{; RuntimeHostError} a
 let map_pty call =
   try call () with
-  | Ffi.FfiPtyError message -> Fail.fail (RuntimeHostError message)
+  | FfiTypes.FfiPtyError message -> Fail.fail (RuntimeHostError message)
 
-map_db : (Unit ->{; Ffi.FfiDbError} a) ->{; RuntimeHostError} a
+map_db : (Unit ->{; FfiTypes.FfiDbError} a) ->{; RuntimeHostError} a
 let map_db call =
   try call () with
-  | Ffi.FfiDbError message -> Fail.fail (RuntimeHostError message)
+  | FfiTypes.FfiDbError message -> Fail.fail (RuntimeHostError message)
 
-map_cron : (Unit ->{; Ffi.FfiCronError} a) ->{; RuntimeHostError} a
+map_cron : (Unit ->{; FfiTypes.FfiCronError} a) ->{; RuntimeHostError} a
 let map_cron call =
   try call () with
-  | Ffi.FfiCronError message -> Fail.fail (RuntimeHostError message)
+  | FfiTypes.FfiCronError message -> Fail.fail (RuntimeHostError message)
 
-map_cron_async : (Unit ->{Async; Ffi.FfiCronError} a) ->{Async; RuntimeHostError} a
+map_cron_async : (Unit ->{Async; FfiTypes.FfiCronError} a) ->{Async; RuntimeHostError} a
 let map_cron_async call =
   try call () with
-  | Ffi.FfiCronError message -> Fail.fail (RuntimeHostError message)
+  | FfiTypes.FfiCronError message -> Fail.fail (RuntimeHostError message)
 
-map_plugin : (Unit ->{; Ffi.FfiPluginError} a) ->{; RuntimeHostError} a
+map_plugin : (Unit ->{; FfiTypes.FfiPluginError} a) ->{; RuntimeHostError} a
 let map_plugin call =
   try call () with
-  | Ffi.FfiPluginError message -> Fail.fail (RuntimeHostError message)
+  | FfiTypes.FfiPluginError message -> Fail.fail (RuntimeHostError message)
 
-map_plugin_async : (Unit ->{Async; Ffi.FfiPluginError} a) ->{Async; RuntimeHostError} a
+map_plugin_async : (Unit ->{Async; FfiTypes.FfiPluginError} a) ->{Async; RuntimeHostError} a
 let map_plugin_async call =
   try call () with
-  | Ffi.FfiPluginError message -> Fail.fail (RuntimeHostError message)
+  | FfiTypes.FfiPluginError message -> Fail.fail (RuntimeHostError message)
 
-live : Ffi.Daemon -> Layer none none {RuntimeHost}
+live : FfiTypes.Daemon -> Layer none none {RuntimeHost}
 let live daemon =
   Layer.succeed RuntimeHost {
     terminal_start = fun project_id root ->

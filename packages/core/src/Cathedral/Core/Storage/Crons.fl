@@ -9,7 +9,7 @@
 /// `MessagePart[]` verbatim.
 module Cathedral.Core.Storage.Crons exposing (..)
 
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Messages as MessageStore
 
@@ -42,45 +42,52 @@ let cron_columns =
 
 list_crons : Unit ->{Db.Db} Result String (List Ffi.CronData)
 let list_crons () =
-  Db.Db.query "\{cron_columns} ORDER BY created_at DESC" []
-  |> Result.map (List.map cron_of _.rows)
+  Db.map_error
+    (result { List.map cron_of (Db.Db.query "\{cron_columns} ORDER BY created_at DESC" []).rows })
 
 get_cron : String ->{Db.Db} Result String (Option Ffi.CronData)
 let get_cron id =
-  Db.Db.query "\{cron_columns} WHERE id = ?" [Db.SqlText id]
-  |> Result.map (List.head _.rows |> Option.map cron_of)
+  result {
+    List.head (Db.Db.query "\{cron_columns} WHERE id = ?" [Db.SqlText id]).rows
+    |> Option.map cron_of
+  }
+  |> Db.map_error
 
 upsert_cron : Ffi.CronData ->{Db.Db} Result String Unit
 let upsert_cron cron =
-  Db.Db.exec
-    "INSERT INTO crons(id, name, schedule, prompt, role_id, workspace, provider, model, thinking, permission_mode, enabled, last_run_at, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, schedule=excluded.schedule, prompt=excluded.prompt, role_id=excluded.role_id, workspace=excluded.workspace, provider=excluded.provider, model=excluded.model, thinking=excluded.thinking, permission_mode=excluded.permission_mode, enabled=excluded.enabled, last_run_at=excluded.last_run_at"
-    [
-      Db.SqlText cron.id,
-      Db.SqlText cron.name,
-      Db.SqlText cron.schedule,
-      Db.SqlText cron.prompt,
-      Db.SqlText cron.role_id,
-      Db.SqlText cron.workspace,
-      Db.SqlText cron.provider,
-      Db.SqlText cron.model,
-      Db.SqlText cron.thinking,
-      Db.SqlText (normalize_permission_mode cron.permission_mode),
-      Db.SqlBool cron.enabled,
-      Db.SqlText cron.last_run_at,
-      Db.SqlText cron.created_at,
-    ]
-  |> Result.map (fun _ -> ())
+  result {
+    ignore (Db.Db.exec
+      "INSERT INTO crons(id, name, schedule, prompt, role_id, workspace, provider, model, thinking, permission_mode, enabled, last_run_at, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, schedule=excluded.schedule, prompt=excluded.prompt, role_id=excluded.role_id, workspace=excluded.workspace, provider=excluded.provider, model=excluded.model, thinking=excluded.thinking, permission_mode=excluded.permission_mode, enabled=excluded.enabled, last_run_at=excluded.last_run_at"
+      [
+        Db.SqlText cron.id,
+        Db.SqlText cron.name,
+        Db.SqlText cron.schedule,
+        Db.SqlText cron.prompt,
+        Db.SqlText cron.role_id,
+        Db.SqlText cron.workspace,
+        Db.SqlText cron.provider,
+        Db.SqlText cron.model,
+        Db.SqlText cron.thinking,
+        Db.SqlText (normalize_permission_mode cron.permission_mode),
+        Db.SqlBool cron.enabled,
+        Db.SqlText cron.last_run_at,
+        Db.SqlText cron.created_at,
+      ])
+  }
+  |> Db.map_error
 
 /// Deletes the cron's runs first, then the cron row, in one batch (the
 /// table's `ON DELETE CASCADE` covers readers that skip this, but the
 /// explicit pair keeps the order obvious under `foreign_keys = OFF` too).
 delete_cron : String ->{Db.Db} Result String Unit
 let delete_cron id =
-  Db.Db.exec_batch [
-    ({ sql = "DELETE FROM cron_runs WHERE cron_id = ?"; params = [Db.SqlText id] }),
-    ({ sql = "DELETE FROM crons WHERE id = ?"; params = [Db.SqlText id] }),
-  ]
-  |> Result.map (fun _ -> ())
+  result {
+    ignore (Db.Db.exec_batch [
+      ({ sql = "DELETE FROM cron_runs WHERE cron_id = ?"; params = [Db.SqlText id] }),
+      ({ sql = "DELETE FROM crons WHERE id = ?"; params = [Db.SqlText id] }),
+    ])
+  }
+  |> Db.map_error
 
 run_of : List (Option String) -> Ffi.CronRunData
 let run_of row = {
@@ -114,11 +121,15 @@ let run_columns =
 /// towards the later insert.
 list_cron_runs : String -> Int ->{Db.Db} Result String (List Ffi.CronRunData)
 let list_cron_runs cron_id limit =
-  Db.Db.query "\{run_columns} WHERE cron_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?" [
-    Db.SqlText cron_id,
-    Db.SqlInt limit,
-  ]
-  |> Result.map (List.map run_of _.rows)
+  result {
+    List.map
+      run_of
+      (Db.Db.query "\{run_columns} WHERE cron_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?" [
+        Db.SqlText cron_id,
+        Db.SqlInt limit,
+      ]).rows
+  }
+  |> Db.map_error
 
 /// Lightweight run pointer for listing crons: only `id`/`status`, so the
 /// list endpoint never reads or decodes `content`/`thinking_text`/
@@ -133,18 +144,26 @@ let run_status_of row = {
 
 list_cron_run_statuses : String -> Int ->{Db.Db} Result String (List CronRunStatus)
 let list_cron_run_statuses cron_id limit =
-  Db.Db.query
-    "SELECT id, status FROM cron_runs WHERE cron_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?"
-    [
-      Db.SqlText cron_id,
-      Db.SqlInt limit,
-    ]
-  |> Result.map (List.map run_status_of _.rows)
+  result {
+    List.map
+      run_status_of
+      (Db.Db.query
+        "SELECT id, status FROM cron_runs WHERE cron_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?"
+        [
+          Db.SqlText cron_id,
+          Db.SqlInt limit,
+        ]).rows
+  }
+  |> Db.map_error
 
 get_cron_run : String -> String ->{Db.Db} Result String (Option Ffi.CronRunData)
 let get_cron_run cron_id run_id =
-  Db.Db.query "\{run_columns} WHERE cron_id = ? AND id = ?" [
-    Db.SqlText cron_id,
-    Db.SqlText run_id,
-  ]
-  |> Result.map (List.head _.rows |> Option.map run_of)
+  result {
+    List.head
+      (Db.Db.query "\{run_columns} WHERE cron_id = ? AND id = ?" [
+        Db.SqlText cron_id,
+        Db.SqlText run_id,
+      ]).rows
+    |> Option.map run_of
+  }
+  |> Db.map_error

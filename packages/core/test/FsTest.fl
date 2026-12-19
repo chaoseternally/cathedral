@@ -73,15 +73,6 @@ suite "Cathedral.Core.Storage.Fs pick_workspace_match" {
   }
 }
 
-viewer_root : String
-let viewer_root = "fs-viewer-test-ws"
-
-viewer_outside : String
-let viewer_outside = "fs-viewer-test-outside.txt"
-
-viewer_home : String
-let viewer_home = "fs-viewer-test-home"
-
 put_viewer : String -> String ->{FileSystem.FileSystem, Async, Path.Path} Unit
 let put_viewer path content =
   let parent = Path.dirname path
@@ -90,82 +81,88 @@ let put_viewer path content =
     Fs.attempt (fun () -> FileSystem.write_file_string { flag = None; mode = None } path content)
   ()
 
-setup_viewer : Unit ->{FileSystem.FileSystem, Async, Path.Path} Unit
-let setup_viewer () =
-  let _ = Fs.attempt (fun () -> FileSystem.remove { force = true; recursive = true } viewer_root)
-  let _ = Fs.attempt (fun () -> FileSystem.remove { force = true; recursive = true } viewer_home)
-  let _ =
-    Fs.attempt (fun () -> FileSystem.remove { force = true; recursive = false } viewer_outside)
-  let src_dir = Path.join [viewer_root, "src"]
+setup_viewer :
+  String ->{FileSystem.FileSystem, Async, Path.Path}
+  { root : String; outside : String; home : String }
+let setup_viewer base =
+  let root = Path.join [base, "ws"]
+  let outside = Path.join [base, "outside.txt"]
+  let home = Path.join [base, "home"]
+  let src_dir = Path.join [root, "src"]
   let _ = Fs.attempt (fun () -> FileSystem.make_directory { mode = None; recursive = true } src_dir)
-  put_viewer (Path.join [viewer_root, "src/a.ts"]) "export const a = 1;\n"
-  let _ = put_viewer viewer_outside "outside\n"
-  let _ = put_viewer (Path.join [viewer_home, "note.md"]) "# home\n"
-  ()
-
-cleanup_viewer : Unit ->{FileSystem.FileSystem, Async} Unit
-let cleanup_viewer () =
-  let _ = Fs.attempt (fun () -> FileSystem.remove { force = true; recursive = true } viewer_root)
-  let _ = Fs.attempt (fun () -> FileSystem.remove { force = true; recursive = true } viewer_home)
-  let _ =
-    Fs.attempt (fun () -> FileSystem.remove { force = true; recursive = false } viewer_outside)
-  ()
+  put_viewer (Path.join [root, "src/a.ts"]) "export const a = 1;\n"
+  put_viewer outside "outside\n"
+  put_viewer (Path.join [home, "note.md"]) "# home\n"
+  { root = root; outside = outside; home = home }
 
 suite "Cathedral.Core.Storage.Fs read_viewable_file" {
   test "reads inside, absolute, parent-relative and home paths" {
-    let _ = provide (Layer.merge Path.layer FileSystem.node) { setup_viewer () }
-    let abs_outside = provide Path.layer { Path.resolve [viewer_outside] }
-    let abs_home = provide Path.layer { Path.resolve [viewer_home] }
-    let abs_note = provide Path.layer { Path.join [abs_home, "note.md"] }
-    let env =
-      Layer.succeed Host.Environment {
-        env = fun _ -> Some abs_home
-        vars = fun () -> [("HOME", abs_home)]
+    provide (Layer.merge Path.layer FileSystem.node) {
+      scope {
+        let base =
+          Fs.attempt (fun () ->
+            FileSystem.make_temp_directory {
+              directory = None
+              prefix = Some "cathedral-fs-viewer-"
+            }
+          )
+          |> Result.to_option
+          |> Option.with_default ""
+        defer {
+          let _ = Fs.attempt (fun () -> FileSystem.remove { force = true; recursive = true } base)
+          ()
+        }
+        let dirs = setup_viewer base
+        let abs_outside = Path.resolve [dirs.outside]
+        let abs_home = Path.resolve [dirs.home]
+        let abs_note = Path.join [abs_home, "note.md"]
+        let env =
+          Layer.succeed Host.Environment {
+            env = fun _ -> Some abs_home
+            vars = fun () -> [("HOME", abs_home)]
+          }
+        let read = fun rel -> provide env { Fs.read_viewable_file dirs.root rel }
+        let outcome_inside = read "src/a.ts"
+        let outcome_absolute = read abs_outside
+        let outcome_parent = read "../outside.txt"
+        let outcome_home = read "~/note.md"
+
+        match outcome_inside with
+        | Ok view ->
+          expect view.content |> to.equal "export const a = 1;\n"
+          expect view.path |> to.equal "src/a.ts"
+        | Err _ -> expect false |> to.be_true
+
+        match outcome_absolute with
+        | Ok view ->
+          expect view.content |> to.equal "outside\n"
+          expect view.path |> to.equal abs_outside
+        | Err _ -> expect false |> to.be_true
+
+        match outcome_parent with
+        | Ok view ->
+          expect view.content |> to.equal "outside\n"
+          expect view.path |> to.equal "../outside.txt"
+        | Err _ -> expect false |> to.be_true
+
+        match outcome_home with
+        | Ok view ->
+          expect view.content |> to.equal "# home\n"
+          expect view.path |> to.equal abs_note
+        | Err _ -> expect false |> to.be_true
+
+        match read "  " with
+        | Err message -> expect message |> to.equal "path is required"
+        | Ok _ -> expect false |> to.be_true
+
+        match read "src" with
+        | Err message -> expect message |> to.equal "not a regular file"
+        | Ok _ -> expect false |> to.be_true
+
+        match read "../fs-viewer-test-missing.txt" with
+        | Err message -> expect (String.starts_with "not_found:" message) |> to.be_true
+        | Ok _ -> expect false |> to.be_true
       }
-    let layers = Layer.merge env (Layer.merge Path.layer FileSystem.node)
-    let read = fun rel -> provide layers { Fs.read_viewable_file viewer_root rel }
-    let outcome_inside = read "src/a.ts"
-    let outcome_absolute = read abs_outside
-    let outcome_parent = read "../\{viewer_outside}"
-    let outcome_home = read "~/note.md"
-
-    match outcome_inside with
-    | Ok view ->
-      expect view.content |> to.equal "export const a = 1;\n"
-      expect view.path |> to.equal "src/a.ts"
-    | Err _ -> expect false |> to.be_true
-
-    match outcome_absolute with
-    | Ok view ->
-      expect view.content |> to.equal "outside\n"
-      expect view.path |> to.equal abs_outside
-    | Err _ -> expect false |> to.be_true
-
-    match outcome_parent with
-    | Ok view ->
-      expect view.content |> to.equal "outside\n"
-      expect view.path |> to.equal "../\{viewer_outside}"
-    | Err _ -> expect false |> to.be_true
-
-    match outcome_home with
-    | Ok view ->
-      expect view.content |> to.equal "# home\n"
-      expect view.path |> to.equal abs_note
-    | Err _ -> expect false |> to.be_true
-
-    match read "  " with
-    | Err message -> expect message |> to.equal "path is required"
-    | Ok _ -> expect false |> to.be_true
-
-    match read "src" with
-    | Err message -> expect message |> to.equal "not a regular file"
-    | Ok _ -> expect false |> to.be_true
-
-    match read "../fs-viewer-test-missing.txt" with
-    | Err message -> expect (String.starts_with "not_found:" message) |> to.be_true
-    | Ok _ -> expect false |> to.be_true
-
-    let _ = provide FileSystem.node { cleanup_viewer () }
-    ()
+    }
   }
 }
