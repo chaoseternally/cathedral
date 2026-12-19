@@ -1,0 +1,63 @@
+module ToolSearchTest
+
+import Cathedral.Contract as Contract
+import Cathedral.Core.ToolSearch as ToolSearch
+import Test exposing (expect, to)
+
+tool : String -> String -> String -> Contract.PluginToolDef
+let tool plugin_id name description =
+  ({
+    plugin_id = plugin_id
+    name = name
+    description = description
+    effect = Contract.Mcp
+    parameters_json = "{\"type\":\"object\"}"
+  })
+
+suite "Cathedral.Core.ToolSearch" {
+  test "returns built-ins unchanged when there are no external plugin tools" {
+    let all = [
+      tool "cathedral-core-tools" "read" "Read file",
+      tool "cathedral-skills" "use_skill" "Load skill",
+    ]
+    let visible = ToolSearch.visible_tools all []
+    expect (List.map .name visible) |> to.equal ["read", "use_skill"]
+  }
+
+  test "defers external plugin tools behind tool_search until unlocked" {
+    let all = [
+      tool "cathedral-core-tools" "read" "Read file",
+      tool "ext-jira" "jira_issue_get" "Fetch a Jira issue",
+      tool "ext-jira" "jira_issue_create" "Create a Jira issue",
+    ]
+    let initial = ToolSearch.visible_tools all []
+    expect (List.map .name initial) |> to.equal ["read", "tool_search"]
+
+    let after = ToolSearch.visible_tools all ["jira_issue_get"]
+    expect (List.map .name after) |> to.equal ["read", "tool_search", "jira_issue_get"]
+  }
+
+  test "ranks exact name matches ahead of substring and description matches" {
+    let all = [
+      tool "ext-a" "list_items" "Search calendar events",
+      tool "ext-b" "calendar_search" "Find events",
+      tool "ext-c" "calendar" "Primary calendar tool",
+    ]
+    let found = ToolSearch.search all "calendar"
+    expect (List.map .name found) |> to.equal ["calendar", "calendar_search", "list_items"]
+  }
+
+  test "empty query lists deferred tools up to max_results" {
+    let all = [
+      tool "cathedral-core-tools" "read" "Read file",
+      tool "ext-a" "alpha" "First external",
+      tool "ext-b" "beta" "Second external",
+    ]
+    let found = ToolSearch.search all "  "
+    expect (List.map .name found) |> to.equal ["alpha", "beta"]
+  }
+
+  test "merge_unlocked deduplicates while preserving order" {
+    expect (ToolSearch.merge_unlocked ["a", "b"] ["b", "c", "a"]) |> to.equal ["a", "b", "c"]
+  }
+}

@@ -160,6 +160,7 @@ let tool_detail_keys = [
   ("shell", "command"),
   ("web_fetch", "url"),
   ("use_skill", "name"),
+  ("tool_search", "query"),
   ("subagent_spawn", "role"),
   ("subagent_wait", "task_ids"),
   ("subagent_status", "task_ids"),

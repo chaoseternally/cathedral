@@ -42,6 +42,7 @@ import Cathedral.Core.PluginRuntime as PluginRuntime
 import Cathedral.Core.PluginTools as PluginTools
 import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Router as Router
+import Cathedral.Core.ToolSearch as ToolSearch
 
 type alias RunInput = {
   daemon : Ffi.Daemon
@@ -386,11 +387,62 @@ type alias RunOneData = {
   args : List (String, String)
 }
 
+run_tool_search :
+  RunInput ->
+  RunOneData ->{Path.Path, Db.Db, FileSystem.FileSystem, Async, Host.Environment, SessionHost.SessionHost}
+  Ffi.ToolCallData
+let run_tool_search input data =
+  let arguments_json = if String.trim data.arguments == "" then "{}" else data.arguments
+  let query = BuiltinTools.arg_of "query" data.args
+  let all_tools = available_tools input.daemon input.session_id
+  let total_deferred = List.length (List.filter ToolSearch.is_deferred all_tools)
+  let matched = ToolSearch.search all_tools query
+  let output = ToolSearch.format_results matched total_deferred
+  let _ =
+    SessionHost.SessionHost.broadcast_tool_started {
+      session_id = input.session_id
+      call_id = data.call_id
+      tool = data.tool
+      detail = query
+      arguments = arguments_json
+    }
+  let _ =
+    SessionHost.SessionHost.broadcast_tool_finished {
+      session_id = input.session_id
+      call_id = data.call_id
+      tool = data.tool
+      detail = query
+      status = Contract.ToolStatus.value Contract.ToolOk
+      output = output
+      arguments = arguments_json
+      duration_ms = 0
+    }
+  ({
+    call_id = data.call_id
+    tool = data.tool
+    detail = query
+    arguments = arguments_json
+    status = Contract.ToolStatus.value Contract.ToolOk
+    output = truncate_output output
+    duration_ms = 0
+    child = None
+  })
+
 run_one :
   RunInput ->
   RunOneData ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
   Ffi.ToolCallData
 let run_one input data =
+  if data.tool == ToolSearch.tool_search_name then
+    run_tool_search input data
+  else
+    run_one_regular input data
+
+run_one_regular :
+  RunInput ->
+  RunOneData ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
+  Ffi.ToolCallData
+let run_one_regular input data =
   let call_id = data.call_id
   let tool = data.tool
   let arguments = data.arguments
@@ -601,7 +653,12 @@ let step_message input step logs =
     status = "done"
   })
 
-type alias LoopState = { transcript : List Ffi.MessageData; acc : Acc }
+type alias LoopState = {
+  transcript : List Ffi.MessageData
+  acc : Acc
+  all_tools : List Contract.PluginToolDef
+  unlocked_tools : List String
+}
 
 type alias ContextPass = {
   system_prompt : String
@@ -665,6 +722,21 @@ let finish_step input next step =
 /// ends the turn (cancelled, or a steer arrived during the batch — the
 /// finished calls keep their logs) or continues the loop with the step
 /// appended to the transcript.
+newly_unlocked : List Contract.PluginToolDef -> List Ffi.LlmToolCall -> List String
+let newly_unlocked all_tools calls =
+  List.flat_map
+    (fun call ->
+      if call.name != ToolSearch.tool_search_name then
+        []
+      else
+        match Http.parse_tool_args call.arguments with
+        | Err _ -> []
+        | Ok flat ->
+          let query = BuiltinTools.arg_of "query" (Http.pairs flat)
+          List.map .name (ToolSearch.search all_tools query)
+    )
+    calls
+
 after_tools :
   RunInput ->
   LoopState ->
@@ -673,6 +745,8 @@ after_tools :
   AgentLoop.LoopStep LoopState TurnOutcome
 let after_tools input state step next =
   let calls = run_calls input next step.tool_calls
+  let unlocked =
+    ToolSearch.merge_unlocked state.unlocked_tools (newly_unlocked state.all_tools step.tool_calls)
   let tool_parts =
     if List.is_empty calls.logs then
       []
@@ -697,16 +771,18 @@ let after_tools input state step next =
       ({
         transcript = List.append state.transcript [step_message input step calls.logs]
         acc = next_acc
+        all_tools = state.all_tools
+        unlocked_tools = unlocked
       })
 
 loop_step :
   RunInput ->
-  List Contract.PluginToolDef ->
   Int ->
   LoopState ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
   AgentLoop.LoopStep LoopState TurnOutcome
-let loop_step input tools step_index state =
+let loop_step input step_index state =
   let with_tools = input.max_steps <= 0 || step_index < input.max_steps
+  let visible = ToolSearch.visible_tools state.all_tools state.unlocked_tools
   let pass = context_pass input state
   match pass.blocked with
   | Some reason -> AgentLoop.Done (Failed state.acc reason)
@@ -720,7 +796,7 @@ let loop_step input tools step_index state =
         thinking = input.thinking
         system_prompt = pass.system_prompt
         use_tools = with_tools
-        tools = tools
+        tools = visible
         history = pass.transcript
       }
     let next = accumulate state.acc step
@@ -748,7 +824,10 @@ let run input =
   let tools = available_tools input.daemon input.session_id
   ({
     outcome =
-      AgentLoop.drive 0 (loop_step input tools) ({ transcript = input.history; acc = initial })
+      AgentLoop.drive
+        0
+        (loop_step input)
+        ({ transcript = input.history; acc = initial; all_tools = tools; unlocked_tools = [] })
   })
 
 /// Resolved built-in + plugin tools for a session's project, sorted by name.
