@@ -6,7 +6,7 @@ default:
 # Форматирование Flick и Nix
 fmt:
     @if [ -f flick.toml ]; then flick fmt; fi
-    @if command -v nixfmt >/dev/null 2>&1; then nixfmt flake.nix; fi
+    @if command -v nixfmt >/dev/null 2>&1; then nixfmt flake.nix nix/flick.nix; fi
 
 # Слой 1: вся детерминированная валидация (Flick + контракт + Go + Vue UI + инварианты)
 check: check-flick check-go check-ui check-invariants

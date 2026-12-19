@@ -10,23 +10,17 @@ The dev shell in `flake.nix` provides everything needed: Flick, Go, Node.js 24, 
 nix develop        # or `direnv allow` (.envrc uses `use flake`)
 ```
 
-Flick is tracked via the [`bondiano/flick-lang`](https://github.com/bondiano/flick-lang) flake input pinned in `flake.lock`. To bump it:
-
-```bash
-nix flake update flick
-```
+Flick is pinned to a prebuilt GitHub release in `nix/flick.nix` (`0.4.0`). To bump it, update the version and release hashes in `nix/flick.nix` and the dependency versions in `packages/*/flick.toml`.
 
 ### Manual setup without Nix
 
 Install the same tools manually:
 
-- [Flick](https://flick-lang.dev)
+- [Flick](https://flick-lang.dev) (`0.4.0`)
 - Go >= 1.23
 - Node.js 24 + pnpm
 - `just`, SQLite, `jq`, `curl`, `hurl`
 - `bubblewrap` (Linux)
-
-You also need a local checkout of [`bondiano/flick-lang`](https://github.com/bondiano/flick-lang) (`main` branch) with `FLICK_STD_PATH` and `FLICK_BACKENDS_PATH` exported, because Cathedral tracks Flick `main` std (the Nix shell sets these automatically).
 
 <details>
 <summary>Copy-paste prompt to let a coding agent set up the toolchain without Nix</summary>
@@ -36,17 +30,9 @@ Set up the toolchain to build and run Cathedral in this repo without Nix:
 1. Detect my OS and package manager. Install anything missing with it: git,
    curl, Go >= 1.23, Node.js >= 24.18, pnpm, just, SQLite, jq, and hurl —
    plus bubblewrap on Linux.
-2. Install the Flick binary with the official installer
-   `curl -fsSL https://flick-lang.dev/install.sh | sh`
-   (Homebrew on macOS: `brew install bondiano/tap/flick`), then clone
-   https://github.com/bondiano/flick-lang (branch `main`) next to this repo
-   and export `FLICK_STD_PATH=<flick checkout>/packages/std` and
-   `FLICK_BACKENDS_PATH=<flick checkout>/backends` for every shell that runs
-   the commands below. Don't rely on `flick install` alone: it fetches the
-   released std (`std-v0.3.0`), which lacks e.g.
-   `Http.ServerResponse.websocket` that Cathedral uses — Cathedral tracks
-   Flick `main` std, exactly like the Nix shell does via these variables.
-   `git` on PATH and github.com reachable are required for the clone.
+2. Install Flick 0.4.0 with the official installer:
+   `curl -fsSL https://flick-lang.dev/install.sh | FLICK_VERSION=0.4.0 sh`
+   (Homebrew on macOS: `brew install bondiano/tap/flick`).
 3. If a step needs sudo/admin rights, stop and give me the exact command
    instead of improvising.
 4. Verify: `flick --version && go version && node --version && pnpm --version
