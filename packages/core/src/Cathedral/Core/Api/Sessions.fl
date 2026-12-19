@@ -24,7 +24,7 @@ import Cathedral.Core.HooksRuntime as HookRuntime
 import Cathedral.Core.PluginLifecycle as PluginLifecycle
 import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Config as Config
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Storage.Messages as MessageStore
 import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Hooks as Hooks

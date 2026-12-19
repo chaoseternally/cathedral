@@ -1,6 +1,6 @@
 module WorkspaceTest
 
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Workspace as Workspace
 import Test exposing (expect, to)
 

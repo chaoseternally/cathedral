@@ -81,9 +81,9 @@ test('packages/ui/src/types.ts imports shared contract types instead of redeclar
   }
 });
 
-test('Core modules have zero direct Ffi.<fn> calls outside Adapters', () => {
+test('Core modules never import Cathedral.Core.Ffi outside Adapters and Storage/Db', () => {
   const coreRoot = path.join(root, 'packages/core/src/Cathedral/Core');
-  const exempt = new Set(['Ffi.fl', 'Storage/Db.fl']);
+  const exempt = new Set(['Ffi.fl', 'FfiTypes.fl', 'Storage/Db.fl']);
   for (const file of walk(coreRoot, (f) => f.endsWith('.fl'))) {
     const rel = path.relative(coreRoot, file).replaceAll('\\', '/');
     if (rel.startsWith('Adapters/') || exempt.has(rel)) continue;
@@ -92,11 +92,10 @@ test('Core modules have zero direct Ffi.<fn> calls outside Adapters', () => {
       .split('\n')
       .filter((l) => !l.trimStart().startsWith('//'))
       .join('\n');
-    const calls = [...code.matchAll(/\bFfi\.([a-z][a-z0-9_]*)/g)].length;
     assert.equal(
-      calls,
-      0,
-      `${rel} has ${calls} direct Ffi.<fn> calls; route through Adapters/* service + Layer`,
+      /\bimport\s+Cathedral\.Core\.Ffi\b/.test(code),
+      false,
+      `${rel} imports raw Cathedral.Core.Ffi; import Cathedral.Core.FfiTypes and route calls through Adapters/*`,
     );
   }
 });

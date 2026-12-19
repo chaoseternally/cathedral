@@ -23,7 +23,7 @@ import Path
 import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Git as Git
 import Cathedral.Core.Http as Http
 import Host

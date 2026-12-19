@@ -13,7 +13,7 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.Context as Context
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Storage.Messages as MessageStore
 import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Http as Http

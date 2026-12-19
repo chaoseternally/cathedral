@@ -50,7 +50,7 @@ import Json
 import Path
 import PlatformError
 import Stream
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Storage.Fs as Fs
 

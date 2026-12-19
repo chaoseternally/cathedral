@@ -17,7 +17,7 @@ import Http.Client as HttpClient
 import Cathedral.Contract as Contract
 import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
 import Cathedral.Core.Api.Attachments as AttachmentsApi
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Policy as Policy

@@ -9,10 +9,11 @@ import Schema
 import Path
 import FileSystem
 import Http.Client as HttpClient
+import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.BuiltinTools as BuiltinTools
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.HooksRuntime as HookRuntime
@@ -73,7 +74,7 @@ let args_json args =
   JsonObject.object_of_pairs (List.map (fun (key, value) -> (key, JsonObject.quote value)) args)
 
 execute :
-  ToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
+  ToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
   Option Contract.HttpResponse
 let execute call =
   // `cathedral-core-tools` and `cathedral-subagents` definitions execute
@@ -159,7 +160,7 @@ let use_hook_args raw args =
 
 dispatch_call :
   ToolCall ->
-  Contract.EffectKind ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment}
+  Contract.EffectKind ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment, SessionHost.SessionHost}
   Option Contract.HttpResponse
 let dispatch_call call effect =
   let request : PluginPolicy.Request = {
@@ -189,7 +190,7 @@ type alias ToolRequest = {
 }
 
 handle_call :
-  ToolRequest ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
+  ToolRequest ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
   Option Contract.HttpResponse
 let handle_call request =
   let effect_name = Policy.effect_name request.effect
@@ -230,7 +231,7 @@ let handle_call request =
 dispatch_rule :
   ToolCall ->
   Policy.Decision ->
-  Option String ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
+  Option String ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
   Option Contract.HttpResponse
 let dispatch_rule call decision reason =
   match decision with
@@ -253,7 +254,7 @@ let dispatch_rule call decision reason =
     deny call "denied by policy (\{call.effect})\{suffix}"
 
 handle_live :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
+  Contract.HttpRequest ->{AppLayer.DaemonHost, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
   Option Contract.HttpResponse
 let handle_live request =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -313,4 +314,6 @@ handle :
   Ffi.Daemon ->
   Contract.HttpRequest ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
   Option Contract.HttpResponse
-let handle daemon request = provide (AppLayer.daemon_layer daemon) { handle_live request }
+let handle daemon request = provide (Layer.merge
+  (AppLayer.daemon_layer daemon)
+  (SessionHost.live daemon)) { handle_live request }

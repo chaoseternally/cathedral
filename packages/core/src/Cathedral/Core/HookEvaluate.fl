@@ -14,7 +14,7 @@ import Crypto
 import FileSystem
 import Cathedral.Contract as Contract
 import Cathedral.Core.Ids as Ids
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Storage.Sessions as SessionStore
 import Host
 import Path

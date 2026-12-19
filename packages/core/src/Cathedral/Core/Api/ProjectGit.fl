@@ -27,16 +27,14 @@ import Path
 import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Git as Git
-import Cathedral.Core.Storage.Db as Db
-import Cathedral.Core.Storage.Projects as ProjectStore
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Fs as Fs
-import Cathedral.Core.Workspace as Workspace
 import Cathedral.Core.Storage.Projects as ProjectStore
+import Cathedral.Core.Workspace as Workspace
 
 type alias StatusBody = {
   root : String

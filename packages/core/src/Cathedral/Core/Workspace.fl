@@ -3,7 +3,7 @@
 module Cathedral.Core.Workspace exposing (TreeEntry, ignore_dirs, tree_entries, parse_porcelain)
 
 import Cathedral.Contract as Contract
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 
 /// Whether a raw FS entry kind names a directory, through the shared
 /// `ContextRefKind` ADT (`"dir"` / `"file"` on the wire).

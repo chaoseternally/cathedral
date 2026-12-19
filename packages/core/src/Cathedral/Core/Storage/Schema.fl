@@ -3,7 +3,6 @@
 /// defaults and indexes match the Go schema exactly.
 module Cathedral.Core.Storage.Schema exposing (..)
 
-import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Db as Db
 
 ddl : List String
@@ -77,8 +76,13 @@ let migrations = [
 ]
 migrate : Unit ->{Db.Db} Result String Unit
 let migrate () =
-  Db.Db.exec_batch (List.map Db.statement ddl)
-  |> Http.bind_eff (fun _ ->
-    let _ = List.map_effect (fun sql -> Db.Db.exec sql [] |> Result.with_default 0) migrations
-    Ok ()
-  )
+  result {
+    ignore (Db.Db.exec_batch (List.map Db.statement ddl))
+    ignore (List.map_effect
+      (fun sql ->
+        try ignore (Db.Db.exec sql []) with
+        | Db.DbError _ -> ()
+      )
+      migrations)
+  }
+  |> Db.map_error

@@ -13,7 +13,7 @@ import Schema
 import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Messages as MessageStore
 import Cathedral.Core.Storage.Sessions as SessionStore

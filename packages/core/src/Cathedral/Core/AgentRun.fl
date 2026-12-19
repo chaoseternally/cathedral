@@ -28,7 +28,7 @@ import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.AgentLoop as AgentLoop
 import Cathedral.Core.BuiltinTools as BuiltinTools
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Storage.Messages as MessageStore
 import Cathedral.Core.Hooks as Hooks
@@ -146,8 +146,12 @@ let accumulate acc step =
 /// streaming draft so a crash keeps everything finished so far. The draft
 /// never moves `active_head_id`; only finish_turn does.
 checkpoint_turn :
-  RunInput -> Acc -> List Ffi.ToolCallData -> List Ffi.MessagePart ->{Db.Db, Host.Clock} Unit
-let checkpoint_turn input acc logs parts = provide (SessionHost.live input.daemon) {
+  RunInput ->
+  Acc ->
+  List Ffi.ToolCallData ->
+  List Ffi.MessagePart ->{Db.Db, Host.Clock, SessionHost.SessionHost}
+  Unit
+let checkpoint_turn input acc logs parts =
   let draft = {
     id = input.assistant_id
     session_id = input.session_id
@@ -169,9 +173,8 @@ let checkpoint_turn input acc logs parts = provide (SessionHost.live input.daemo
   let _ = MessageStore.upsert_message draft
   let _ = SessionHost.SessionHost.publish_live_draft draft
   ()
-}
 
-checkpoint_acc : RunInput -> Acc ->{Host.Clock, Db.Db} Unit
+checkpoint_acc : RunInput -> Acc ->{Host.Clock, Db.Db, SessionHost.SessionHost} Unit
 let checkpoint_acc = (checkpoint_turn _1 _2 _2.logs _2.parts)
 
 truncate_output : String -> String
@@ -209,25 +212,32 @@ let tool_record run status output duration_ms = {
   child = None
 }
 
+execute_builtin :
+  ToolRun ->
+  String ->{Path.Path, Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, SessionHost.SessionHost}
+  ToolExec
+let execute_builtin run effect_name =
+  let raw =
+    BuiltinTools.execute
+      ({
+        daemon = run.input.daemon
+        session_id = run.input.session_id
+        call_id = run.call_id
+        tool = run.tool
+        args = run.args
+        effect = effect_name
+        detail = run.detail
+      })
+  ({ ok = raw.ok; output = raw.output; message = raw.message; duration_ms = raw.duration_ms })
+
 execute_tool :
   ToolRun ->
-  String ->{Path.Path, Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment}
+  String ->{Path.Path, Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, SessionHost.SessionHost}
   ToolExec
 let execute_tool run effect_name =
   match run.plugin with
   | Some def when def.plugin_id == "cathedral-core-tools" || def.plugin_id == "cathedral-subagents" ->
-    let raw =
-      BuiltinTools.execute
-        ({
-          daemon = run.input.daemon
-          session_id = run.input.session_id
-          call_id = run.call_id
-          tool = run.tool
-          args = run.args
-          effect = effect_name
-          detail = run.detail
-        })
-    ({ ok = raw.ok; output = raw.output; message = raw.message; duration_ms = raw.duration_ms })
+    execute_builtin run effect_name
   | Some def ->
     let exec =
       PluginTools.execute
@@ -245,24 +255,12 @@ let execute_tool run effect_name =
       message = exec.message
       duration_ms = exec.duration_ms
     })
-  | None ->
-    let raw =
-      BuiltinTools.execute
-        ({
-          daemon = run.input.daemon
-          session_id = run.input.session_id
-          call_id = run.call_id
-          tool = run.tool
-          args = run.args
-          effect = effect_name
-          detail = run.detail
-        })
-    ({ ok = raw.ok; output = raw.output; message = raw.message; duration_ms = raw.duration_ms })
+  | None -> execute_builtin run effect_name
 
 execute_hooked :
-  ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
+  ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
   Ffi.ToolCallData
-let execute_hooked run = provide (SessionHost.live run.input.daemon) {
+let execute_hooked run =
   let effect_name = Policy.effect_name run.effect
   let result = execute_tool run effect_name
   let payload : Hooks.ToolResultPayload = {
@@ -304,10 +302,9 @@ let execute_hooked run = provide (SessionHost.live run.input.daemon) {
       (if result.ok then Contract.ToolOk else Contract.ToolError)
       output
       result.duration_ms
-}
 
-deny_hooked : ToolRun -> String ->{Db.Db, Crypto.Crypto} Ffi.ToolCallData
-let deny_hooked run output = provide (SessionHost.live run.input.daemon) {
+deny_hooked : ToolRun -> String ->{Db.Db, Crypto.Crypto, SessionHost.SessionHost} Ffi.ToolCallData
+let deny_hooked run output =
   let _ =
     SessionStore.log_tool {
       session_id = run.input.session_id
@@ -326,10 +323,9 @@ let deny_hooked run output = provide (SessionHost.live run.input.daemon) {
       output = output
     }
   tool_record run Contract.ToolError output 0
-}
 
 approve_hooked :
-  ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
+  ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
   Ffi.ToolCallData
 let approve_hooked run =
   let approval : Policy.ApprovalRequest = {
@@ -343,7 +339,7 @@ let approve_hooked run =
   | Err (Policy.PermissionDenied message) -> deny_hooked run message
 
 dispatch_tool :
-  ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment}
+  ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment, SessionHost.SessionHost}
   Ffi.ToolCallData
 let dispatch_tool run =
   let request : PluginPolicy.Request = {
@@ -392,9 +388,9 @@ type alias RunOneData = {
 
 run_one :
   RunInput ->
-  RunOneData ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
+  RunOneData ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
   Ffi.ToolCallData
-let run_one input data = provide (SessionHost.live input.daemon) {
+let run_one input data =
   let call_id = data.call_id
   let tool = data.tool
   let arguments = data.arguments
@@ -446,12 +442,11 @@ let run_one input data = provide (SessionHost.live input.daemon) {
       arguments_json = arguments_json
       args = args
     }
-}
 
 run_known :
-  ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
+  ToolRun ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
   Ffi.ToolCallData
-let run_known run = provide (SessionHost.live run.input.daemon) {
+let run_known run =
   let effect_name = Policy.effect_name run.effect
   let call_payload : Hooks.ToolCallPayload = {
     session_id = run.input.session_id
@@ -509,15 +504,14 @@ let run_known run = provide (SessionHost.live run.input.daemon) {
       }
     tool_record hooked Contract.ToolError reason 0
   | _ -> dispatch_tool hooked
-}
 
 type alias CallsState = { logs : List Ffi.ToolCallData; cancelled : Bool }
 
 run_call :
   RunInput ->
-  Ffi.LlmToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment}
+  Ffi.LlmToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment, SessionHost.SessionHost}
   Option Ffi.ToolCallData
-let run_call input call = provide (SessionHost.live input.daemon) {
+let run_call input call =
   // A pending steer also stops the batch here: the tool that just finished
   // keeps its log, the rest never start, and the loop ends softly below.
   if SessionHost.SessionHost.turn_cancelled input.session_id
@@ -554,7 +548,6 @@ let run_call input call = provide (SessionHost.live input.daemon) {
           arguments = call.arguments
           args = Http.pairs flat
         })
-}
 
 /// Calls run one by one against `acc` (the totals before this batch): after
 /// each finished call the draft is checkpointed with that call included, so
@@ -563,9 +556,9 @@ run_calls_from :
   RunInput ->
   Acc ->
   List Ffi.ToolCallData ->
-  List Ffi.LlmToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment}
+  List Ffi.LlmToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment, SessionHost.SessionHost}
   CallsState
-let rec run_calls_from input acc logs calls = provide (SessionHost.live input.daemon) {
+let rec run_calls_from input acc logs calls =
   match List.head calls with
   | None -> ({ logs = logs; cancelled = SessionHost.SessionHost.turn_cancelled input.session_id })
   | Some call ->
@@ -577,13 +570,12 @@ let rec run_calls_from input acc logs calls = provide (SessionHost.live input.da
         List.append acc.parts [({ part_type = "tools"; text = ""; tool_calls = next_logs })]
       let _ = checkpoint_turn input acc (List.append acc.logs next_logs) parts
       run_calls_from input acc next_logs (List.drop 1 calls)
-}
 
 /// Every call runs until the turn is cancelled, checkpointing after each one.
 run_calls :
   RunInput ->
   Acc ->
-  List Ffi.LlmToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment}
+  List Ffi.LlmToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment, SessionHost.SessionHost}
   CallsState
 let run_calls input acc calls = run_calls_from input acc [] calls
 
@@ -655,8 +647,11 @@ let context_pass input state =
 /// ends the cycle softly (the reply persists steered, with no stop
 /// marker; SessionTurn launches the steer as its own next turn).
 finish_step :
-  RunInput -> Acc -> Ffi.LlmStepResult ->{Crypto.Crypto} AgentLoop.LoopStep LoopState TurnOutcome
-let finish_step input next step = provide (SessionHost.live input.daemon) {
+  RunInput ->
+  Acc ->
+  Ffi.LlmStepResult ->{Crypto.Crypto, SessionHost.SessionHost}
+  AgentLoop.LoopStep LoopState TurnOutcome
+let finish_step input next step =
   if step.cancelled then
     AgentLoop.Done (Cancelled next)
   else if step.message != "" then
@@ -665,7 +660,6 @@ let finish_step input next step = provide (SessionHost.live input.daemon) {
     AgentLoop.Done (Cancelled next)
   else
     AgentLoop.Done (Completed next)
-}
 
 /// Runs one step's tool batch, checkpoints it into the totals and either
 /// ends the turn (cancelled, or a steer arrived during the batch — the
@@ -675,9 +669,9 @@ after_tools :
   RunInput ->
   LoopState ->
   Ffi.LlmStepResult ->
-  Acc ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
+  Acc ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
   AgentLoop.LoopStep LoopState TurnOutcome
-let after_tools input state step next = provide (SessionHost.live input.daemon) {
+let after_tools input state step next =
   let calls = run_calls input next step.tool_calls
   let tool_parts =
     if List.is_empty calls.logs then
@@ -704,13 +698,12 @@ let after_tools input state step next = provide (SessionHost.live input.daemon) 
         transcript = List.append state.transcript [step_message input step calls.logs]
         acc = next_acc
       })
-}
 
 loop_step :
   RunInput ->
   List Contract.PluginToolDef ->
   Int ->
-  LoopState ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
+  LoopState ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
   AgentLoop.LoopStep LoopState TurnOutcome
 let loop_step input tools step_index state =
   let with_tools = input.max_steps <= 0 || step_index < input.max_steps
@@ -718,7 +711,7 @@ let loop_step input tools step_index state =
   match pass.blocked with
   | Some reason -> AgentLoop.Done (Failed state.acc reason)
   | None ->
-    let step = provide (SessionHost.live input.daemon) {
+    let step =
       SessionHost.SessionHost.llm_step_with_tools {
         session_id = input.session_id
         message_id = input.assistant_id
@@ -730,7 +723,6 @@ let loop_step input tools step_index state =
         tools = tools
         history = pass.transcript
       }
-    }
     let next = accumulate state.acc step
     let _ = checkpoint_acc input next
     if step.cancelled || step.message != "" || List.is_empty step.tool_calls || not with_tools then
@@ -739,7 +731,7 @@ let loop_step input tools step_index state =
       after_tools input state step next
 
 run :
-  RunInput ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
+  RunInput ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
   TurnRun
 let run input =
   let initial = {

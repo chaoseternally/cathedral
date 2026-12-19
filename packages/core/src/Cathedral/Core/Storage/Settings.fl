@@ -17,17 +17,18 @@ import Cathedral.Core.Config as Config
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Db as Db
 
-secret_value : String -> String ->{Db.SecretBox} Result String String
-let secret_value = (if Config.is_secret_key _1 then Db.SecretBox.unseal _2 else Ok _2)
+secret_value : String -> String ->{Db.SecretBox; Db.DbError} String
+let secret_value = (if Config.is_secret_key _1 then Db.SecretBox.unseal _2 else _2)
 
 get : String ->{Db.Db, Db.SecretBox} Result String (Option String)
 let get key =
-  Db.Db.query "SELECT value FROM settings WHERE key = ?" [Db.SqlText key]
-  |> Http.bind_eff (fun rows ->
+  result {
+    let rows = Db.Db.query "SELECT value FROM settings WHERE key = ?" [Db.SqlText key]
     match List.head rows.rows with
-    | None -> Ok None
-    | Some row -> secret_value key (Db.cell 0 row) |> Result.map Some
-  )
+    | None -> None
+    | Some row -> Some (secret_value key (Db.cell 0 row))
+  }
+  |> Db.map_error
 
 /// The optional read `Ffi.get_setting` used to provide: a database failure
 /// and an absent row both mean "not configured".
@@ -37,9 +38,10 @@ let get_option key = get key |> Result.to_option |> Option.flatten
 /// Reads a plain (non-secret) setting without requiring `SecretBox`.
 get_plain : String ->{Db.Db} Option String
 let get_plain key =
-  match Db.Db.query "SELECT value FROM settings WHERE key = ?" [Db.SqlText key] with
-  | Err _ -> None
-  | Ok rows -> List.head rows.rows |> Option.map (Db.cell 0)
+  (List.head (Db.Db.query "SELECT value FROM settings WHERE key = ?" [Db.SqlText key]).rows
+    |> Option.map (Db.cell 0))
+  catch
+  | Db.DbError _ -> None
 
 /// Reads the user's configured policy profile, falling back to `default_policy`.
 policy_profile : Unit ->{Db.Db} Contract.PolicyProfile
@@ -52,33 +54,41 @@ let policy_profile () =
 /// Persists the user's policy profile as plain JSON in settings.
 save_policy_profile : Contract.PolicyProfile ->{Db.Db} Result String Unit
 let save_policy_profile profile =
-  upsert "policy_profile" (Http.encode_json Contract.PolicyProfile.schema profile)
+  Db.map_error
+    (result { upsert "policy_profile" (Http.encode_json Contract.PolicyProfile.schema profile) })
 
-upsert : String -> String ->{Db.Db} Result String Unit
+upsert : String -> String ->{Db.Db; Db.DbError} Unit
 let upsert key value =
-  Db.Db.exec
+  ignore (Db.Db.exec
     "INSERT INTO settings(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
-    [Db.SqlText key, Db.SqlText value]
-  |> Result.map (fun _ -> ())
+    [Db.SqlText key, Db.SqlText value])
 
 set : String -> String ->{Db.Db, Db.SecretBox} Result String Unit
 let set key value =
-  if Config.is_secret_key key && value != "" then
-    Db.SecretBox.seal value |> Http.bind_eff (upsert key)
-  else
-    upsert key value
+  result {
+    let stored = if Config.is_secret_key key && value != "" then Db.SecretBox.seal value else value
+    upsert key stored
+  }
+  |> Db.map_error
 
 delete : String ->{Db.Db} Result String Unit
 let delete key =
-  Db.Db.exec "DELETE FROM settings WHERE key = ?" [Db.SqlText key] |> Result.map (fun _ -> ())
+  Db.map_error
+    (result { ignore (Db.Db.exec "DELETE FROM settings WHERE key = ?" [Db.SqlText key]) })
 
-decode_row : List (Option String) ->{Db.SecretBox} Result String (String, String)
+decode_row : List (Option String) ->{Db.SecretBox; Db.DbError} (String, String)
 let decode_row row =
   let key = Db.cell 0 row
-  secret_value key (Db.cell 1 row) |> Result.map (key, _)
+  (key, secret_value key (Db.cell 1 row))
 
 /// Every setting except the opaque terminal profile, sorted by key.
 list_all : Unit ->{Db.Db, Db.SecretBox} Result String (List (String, String))
 let list_all () =
-  Db.Db.query "SELECT key, value FROM settings WHERE key <> 'terminal_config' ORDER BY key ASC" []
-  |> Http.bind_eff (fun rows -> Result.all (List.map_effect decode_row rows.rows))
+  result {
+    let rows =
+      Db.Db.query
+        "SELECT key, value FROM settings WHERE key <> 'terminal_config' ORDER BY key ASC"
+        []
+    List.map_effect decode_row rows.rows
+  }
+  |> Db.map_error

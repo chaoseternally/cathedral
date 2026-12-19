@@ -12,7 +12,7 @@ import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.Ids as Ids
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Db as Db
 
@@ -81,18 +81,26 @@ let item_columns =
 
 list_items : String ->{Db.Db} Result String (List QueueItem)
 let list_items session_id =
-  Db.Db.query
-    "\{item_columns} WHERE session_id = ? ORDER BY position ASC, created_at ASC, rowid ASC"
-    [Db.SqlText session_id]
-  |> Result.map (List.map item_of _.rows)
+  result {
+    List.map
+      item_of
+      (Db.Db.query
+        "\{item_columns} WHERE session_id = ? ORDER BY position ASC, created_at ASC, rowid ASC"
+        [Db.SqlText session_id]).rows
+  }
+  |> Db.map_error
+
+get_item_or_fail : String -> String ->{Db.Db; Db.DbError} Option QueueItem
+let get_item_or_fail session_id id =
+  List.head
+    (Db.Db.query "\{item_columns} WHERE session_id = ? AND id = ?" [
+      Db.SqlText session_id,
+      Db.SqlText id,
+    ]).rows
+  |> Option.map item_of
 
 get_item : String -> String ->{Db.Db} Result String (Option QueueItem)
-let get_item session_id id =
-  Db.Db.query "\{item_columns} WHERE session_id = ? AND id = ?" [
-    Db.SqlText session_id,
-    Db.SqlText id,
-  ]
-  |> Result.map (List.head _.rows |> Option.map item_of)
+let get_item session_id id = Db.map_error (result { get_item_or_fail session_id id })
 
 /// Appends one item at the tail position and returns the stored row.
 type alias EnqueueData = {
@@ -105,64 +113,54 @@ type alias EnqueueData = {
 
 enqueue : EnqueueData ->{Db.Db, Crypto.Crypto} Result String QueueItem
 let enqueue data =
-  let session_id = data.session_id
-  let content = data.content
-  let attachment_ids = data.attachment_ids
-  let skills = data.skills
-  let references = data.references
-  let id = Ids.new_id "queue"
-  Db.Db.exec
-    "INSERT INTO session_queue(id, session_id, position, content, attachment_ids_json, skills_json, references_json, created_at) VALUES(?, ?, COALESCE((SELECT MAX(position) FROM session_queue WHERE session_id = ?), 0) + 1, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
-    [
-      Db.SqlText id,
-      Db.SqlText session_id,
-      Db.SqlText session_id,
-      Db.SqlText content,
-      Db.SqlText (encode_ids attachment_ids),
-      Db.SqlText (encode_ids skills),
-      Db.SqlText (encode_refs references),
-    ]
-  |> Http.bind_eff (fun _ ->
-    get_item session_id id
-    |> Result.bind (fun existing ->
-      match existing with
-      | Some item -> Ok item
-      | None -> Err "queue item missing after insert"
-    )
-  )
+  result {
+    let id = Ids.new_id "queue"
+    ignore (Db.Db.exec
+      "INSERT INTO session_queue(id, session_id, position, content, attachment_ids_json, skills_json, references_json, created_at) VALUES(?, ?, COALESCE((SELECT MAX(position) FROM session_queue WHERE session_id = ?), 0) + 1, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
+      [
+        Db.SqlText id,
+        Db.SqlText data.session_id,
+        Db.SqlText data.session_id,
+        Db.SqlText data.content,
+        Db.SqlText (encode_ids data.attachment_ids),
+        Db.SqlText (encode_ids data.skills),
+        Db.SqlText (encode_refs data.references),
+      ])
+    get_item_or_fail data.session_id id orelse Db.fail "queue item missing after insert"
+  }
+  |> Db.map_error
 
 update_item : String -> QueueItem ->{Db.Db} Result String QueueItem
 let update_item session_id item =
-  let id = item.id
-  Db.Db.exec
-    "UPDATE session_queue SET content = ?, attachment_ids_json = ?, skills_json = ?, references_json = ? WHERE session_id = ? AND id = ?"
-    [
-      Db.SqlText item.content,
-      Db.SqlText (encode_ids item.attachment_ids),
-      Db.SqlText (encode_ids item.skills),
-      Db.SqlText (encode_refs item.references),
-      Db.SqlText session_id,
-      Db.SqlText id,
-    ]
-  |> Http.bind_eff (fun affected ->
+  result {
+    let affected =
+      Db.Db.exec
+        "UPDATE session_queue SET content = ?, attachment_ids_json = ?, skills_json = ?, references_json = ? WHERE session_id = ? AND id = ?"
+        [
+          Db.SqlText item.content,
+          Db.SqlText (encode_ids item.attachment_ids),
+          Db.SqlText (encode_ids item.skills),
+          Db.SqlText (encode_refs item.references),
+          Db.SqlText session_id,
+          Db.SqlText item.id,
+        ]
     if affected == 0 then
-      Err "not_found: queue item not found"
+      Db.fail "not_found: queue item not found"
     else
-      get_item session_id id
-      |> Result.bind (fun existing ->
-        match existing with
-        | Some found -> Ok found
-        | None -> Err "not_found: queue item not found"
-      )
-  )
+      get_item_or_fail session_id item.id orelse Db.fail "not_found: queue item not found"
+  }
+  |> Db.map_error
 
 delete_item : String -> String ->{Db.Db} Result String Bool
 let delete_item session_id id =
-  Db.Db.exec "DELETE FROM session_queue WHERE session_id = ? AND id = ?" [
-    Db.SqlText session_id,
-    Db.SqlText id,
-  ]
-  |> Result.map (> 0)
+  result {
+    Db.Db.exec "DELETE FROM session_queue WHERE session_id = ? AND id = ?" [
+      Db.SqlText session_id,
+      Db.SqlText id,
+    ]
+      > 0
+  }
+  |> Db.map_error
 
 peek_first : String ->{Db.Db} Result String (Option QueueItem)
 let peek_first session_id = list_items session_id |> Result.map List.head
@@ -171,19 +169,29 @@ let peek_first session_id = list_items session_id |> Result.map List.head
 /// it yields None instead of a double launch.
 take_first : String ->{Db.Db} Result String (Option QueueItem)
 let take_first session_id =
-  peek_first session_id
-  |> Http.bind_eff (fun existing ->
-    match existing with
-    | None -> Ok None
+  result {
+    let rows =
+      Db.Db.query
+        "\{item_columns} WHERE session_id = ? ORDER BY position ASC, created_at ASC, rowid ASC"
+        [Db.SqlText session_id]
+    match List.head rows.rows |> Option.map item_of with
+    | None -> None
     | Some item ->
-      delete_item session_id item.id
-      |> Result.map (if _ then Some item else None)
-  )
+      let deleted =
+        Db.Db.exec "DELETE FROM session_queue WHERE session_id = ? AND id = ?" [
+          Db.SqlText session_id,
+          Db.SqlText item.id,
+        ]
+      if deleted > 0 then Some item else None
+  }
+  |> Db.map_error
 
 clear_session : String ->{Db.Db} Result String Unit
 let clear_session session_id =
-  Db.Db.exec "DELETE FROM session_queue WHERE session_id = ?" [Db.SqlText session_id]
-  |> Result.map (fun _ -> ())
+  Db.map_error
+    (result {
+      ignore (Db.Db.exec "DELETE FROM session_queue WHERE session_id = ?" [Db.SqlText session_id])
+    })
 
 /// Broadcasts `queue_updated` with the session's items in the HTTP shape,
 /// so every client re-renders its queue banner from the same payload.

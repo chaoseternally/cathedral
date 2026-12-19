@@ -35,22 +35,31 @@ let record_of row = {
 
 list : Unit ->{Db.Db} Result String (List McpData)
 let list () =
-  Db.Db.query "SELECT id, name, command, args_json, url FROM mcp_servers ORDER BY created_at ASC" []
-  |> Result.map (List.map record_of _.rows)
+  result {
+    List.map
+      record_of
+      (Db.Db.query
+        "SELECT id, name, command, args_json, url FROM mcp_servers ORDER BY created_at ASC"
+        []).rows
+  }
+  |> Db.map_error
 
 upsert : McpData ->{Db.Db} Result String Unit
 let upsert server =
-  Db.Db.exec
-    "INSERT INTO mcp_servers(id, name, command, args_json, url, created_at) VALUES(?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(id) DO UPDATE SET name=excluded.name, command=excluded.command, args_json=excluded.args_json, url=excluded.url"
-    [
-      Db.SqlText server.id,
-      Db.SqlText server.name,
-      Db.SqlText server.command,
-      Db.SqlText (encode_args server.args),
-      Db.SqlText server.url,
-    ]
-  |> Result.map (fun _ -> ())
+  result {
+    ignore (Db.Db.exec
+      "INSERT INTO mcp_servers(id, name, command, args_json, url, created_at) VALUES(?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(id) DO UPDATE SET name=excluded.name, command=excluded.command, args_json=excluded.args_json, url=excluded.url"
+      [
+        Db.SqlText server.id,
+        Db.SqlText server.name,
+        Db.SqlText server.command,
+        Db.SqlText (encode_args server.args),
+        Db.SqlText server.url,
+      ])
+  }
+  |> Db.map_error
 
 delete : String ->{Db.Db} Result String Unit
 let delete id =
-  Db.Db.exec "DELETE FROM mcp_servers WHERE id = ?" [Db.SqlText id] |> Result.map (fun _ -> ())
+  Db.map_error
+    (result { ignore (Db.Db.exec "DELETE FROM mcp_servers WHERE id = ?" [Db.SqlText id]) })

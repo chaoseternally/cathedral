@@ -26,7 +26,7 @@ import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.HooksRuntime as HookRuntime
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Checkpoints as CheckpointStore

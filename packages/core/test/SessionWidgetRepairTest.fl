@@ -1,7 +1,7 @@
 module SessionWidgetRepairTest
 
 import Cathedral.Core.Api.SessionWidgetRepair as WidgetRepair
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Storage.Messages as MessageStore
 import Test exposing (expect, to)
 

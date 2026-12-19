@@ -126,13 +126,8 @@ let enforce decision request =
     if PolicyPrompt.confirm request then
       ()
     else
-      let err : Result PermissionDenied Unit =
-        Err (PermissionDenied "user rejected: \{request.detail}")
-      err?
-  | Denied ->
-    let err : Result PermissionDenied Unit =
-      Err (PermissionDenied "denied by policy: \{request.detail}")
-    err?
+      Fail.fail (PermissionDenied "user rejected: \{request.detail}")
+  | Denied -> Fail.fail (PermissionDenied "denied by policy: \{request.detail}")
 
 /// Enforces a policy for a subagent: only explicit `allow` rules apply.
 /// `ask` is treated as `deny` (no interactive approvals) and nested subagents
@@ -141,17 +136,11 @@ enforce_subagent :
   Contract.PolicyProfile -> Contract.EffectKind -> String ->{; PermissionDenied} Unit
 let enforce_subagent profile eff detail =
   match eff with
-  | Contract.Subagent ->
-    let err : Result PermissionDenied Unit =
-      Err (PermissionDenied "subagents cannot spawn subagents: \{detail}")
-    err?
+  | Contract.Subagent -> Fail.fail (PermissionDenied "subagents cannot spawn subagents: \{detail}")
   | _ ->
     match rule_for profile eff with
     | Contract.Allow -> ()
-    | _ ->
-      let err : Result PermissionDenied Unit =
-        Err (PermissionDenied "denied for subagent: \{detail}")
-      err?
+    | _ -> Fail.fail (PermissionDenied "denied for subagent: \{detail}")
 
 /// Extra argument shown in approval and tool logs for a built-in tool.
 arg_value : String -> List (String, String) -> String

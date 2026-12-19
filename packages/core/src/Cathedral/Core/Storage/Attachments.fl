@@ -41,19 +41,7 @@ let row_of row =
   let thumbnail = Db.cell 8 row
   let attachment = attachment_of row
   ({
-    attachment = {
-      id = attachment.id
-      session_id = attachment.session_id
-      name = attachment.name
-      mime = attachment.mime
-      size = attachment.size
-      width = attachment.width
-      height = attachment.height
-      has_thumbnail = thumbnail != ""
-      created_at = attachment.created_at
-      attachment_kind = attachment.attachment_kind
-      line_count = attachment.line_count
-    }
+    attachment = { ...attachment; has_thumbnail = thumbnail != "" }
     storage_path = storage
     thumbnail_path = thumbnail
   })
@@ -64,33 +52,37 @@ let columns =
 
 get : String ->{Db.Db} Result String (Option AttachmentRow)
 let get id =
-  Db.Db.query "\{columns} WHERE id = ?" [Db.SqlText id]
-  |> Result.map (List.head _.rows |> Option.map row_of)
+  Db.map_error
+    (result {
+      List.head (Db.Db.query "\{columns} WHERE id = ?" [Db.SqlText id]).rows |> Option.map row_of
+    })
 
 insert : AttachmentRow ->{Db.Db} Result String Unit
 let insert row =
-  Db.Db.exec
-    "INSERT INTO attachments(id, session_id, name, mime, size, width, height, storage_path, thumbnail_path, created_at, kind, line_count) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
-    [
-      Db.SqlText row.attachment.id,
-      Db.SqlText row.attachment.session_id,
-      Db.SqlText row.attachment.name,
-      Db.SqlText row.attachment.mime,
-      Db.SqlInt row.attachment.size,
-      Db.SqlInt row.attachment.width,
-      Db.SqlInt row.attachment.height,
-      Db.SqlText row.storage_path,
-      Db.SqlText row.thumbnail_path,
-      Db.SqlText row.attachment.created_at,
-      Db.SqlText (Contract.AttachmentKind.value row.attachment.attachment_kind),
-      Db.SqlInt row.attachment.line_count,
-    ]
-  |> Result.map (fun _ -> ())
+  result {
+    ignore (Db.Db.exec
+      "INSERT INTO attachments(id, session_id, name, mime, size, width, height, storage_path, thumbnail_path, created_at, kind, line_count) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
+      [
+        Db.SqlText row.attachment.id,
+        Db.SqlText row.attachment.session_id,
+        Db.SqlText row.attachment.name,
+        Db.SqlText row.attachment.mime,
+        Db.SqlInt row.attachment.size,
+        Db.SqlInt row.attachment.width,
+        Db.SqlInt row.attachment.height,
+        Db.SqlText row.storage_path,
+        Db.SqlText row.thumbnail_path,
+        Db.SqlText row.attachment.created_at,
+        Db.SqlText (Contract.AttachmentKind.value row.attachment.attachment_kind),
+        Db.SqlInt row.attachment.line_count,
+      ])
+  }
+  |> Db.map_error
 
 delete_row : String ->{Db.Db} Result String Unit
 let delete_row id =
-  Db.Db.exec "DELETE FROM attachments WHERE id = ?" [Db.SqlText id]
-  |> Result.map (fun _ -> ())
+  Db.map_error
+    (result { ignore (Db.Db.exec "DELETE FROM attachments WHERE id = ?" [Db.SqlText id]) })
 
 /// What a written image file weighed and, when a thumbnail came with it,
 /// where the thumbnail landed.

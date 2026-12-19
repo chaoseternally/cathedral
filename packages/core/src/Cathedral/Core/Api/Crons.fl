@@ -27,7 +27,7 @@ import Schema
 import Cathedral.Core.Ids as Ids
 import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
 import Cathedral.Contract as Contract
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Storage.Crons as CronStore
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Http as Http

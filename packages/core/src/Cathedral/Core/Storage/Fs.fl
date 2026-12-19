@@ -21,7 +21,7 @@ import PlatformError
 import Stream
 import Cathedral.Core.Http as Http
 import Cathedral.Contract as Contract
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Paths as Paths
 
 type alias DirEntry = Ffi.DirEntry

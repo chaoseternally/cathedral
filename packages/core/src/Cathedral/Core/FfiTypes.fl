@@ -1,0 +1,690 @@
+/// Shared DTO records, opaque handles (`Store`, `Daemon`), and FFI error types
+/// used across `Cathedral.Core`. Contains zero `foreign` bindings so domain and
+/// API modules cannot call raw Go primitives directly.
+module Cathedral.Core.FfiTypes exposing (..)
+
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Context as Context
+
+/// Open SQLite store: connection, WAL pragmas, one connection and the secret
+/// master key. The schema is Flick's (`Storage.Schema`).
+/// A handle is an opaque string; Go owns the object behind it.
+opaque type alias Store = String
+
+/// The in-memory daemon: store, hub, sessions, terminals and transports.
+opaque type alias Daemon = String
+
+/// Host errors validate at this edge: every Go primitive below returns a
+/// plain `error` and `catch` converts its message into one of these declared
+/// `type error`s, so Flick callers handle typed failures instead of
+/// `Result String` values or untyped defects.
+type error FfiDbError = FfiDbError String
+  deriving Eq, Show
+
+type error FfiDaemonError = FfiDaemonError String
+  deriving Eq, Show
+
+type error FfiAcpError = FfiAcpError String
+  deriving Eq, Show
+
+type error FfiSessionError = FfiSessionError String
+  deriving Eq, Show
+
+type error FfiCronError = FfiCronError String
+  deriving Eq, Show
+
+type error FfiPluginError = FfiPluginError String
+  deriving Eq, Show
+
+type error FfiPtyError = FfiPtyError String
+  deriving Eq, Show
+
+/// One bound SQL parameter; the kind is `"null"`, `"int"`, `"text"` or
+/// `"bool"` and only the matching value is read. `Storage.Db` builds these.
+type alias SqlParamData = {
+  param_kind : String
+  int_value : Int
+  text_value : String
+  bool_value : Bool
+}
+
+/// One statement of a transaction, with its positional parameters.
+type alias DbStatementData = { sql : String; params : List SqlParamData }
+
+/// A SELECT result: column names and rows. `None` is SQL NULL, so NULL never
+/// collapses into the empty string.
+type alias DbRows = { columns : List String; rows : List (List (Option String)) }
+
+/// Wraps a raw daemon handle string. Production values come from
+/// `create_daemon`; pure tests use this to exercise dispatch paths that
+/// never dereference the handle (for example a missing-handler lookup or a
+/// `tools/list` answer that ignores the daemon).
+daemon_handle : String -> Daemon
+let daemon_handle raw = raw
+
+/// User-defined roles (empty by default). The API prepares ids, defaults and
+/// validation in Flick; `Cathedral.Core.Storage.Roles` persists them.
+type alias RolePolicyOverride = { effect : String; level : String }
+  deriving Schema
+
+type alias RoleData = {
+  id : String
+  name : String
+  provider : String
+  model : String
+  thinking : String
+  policy_overrides : List RolePolicyOverride
+  prompt : String
+} deriving Schema
+
+/// Project registry rows; `Cathedral.Core.Storage.Projects` owns the SQL and
+/// `Cathedral.Core.Storage.Fs` owns the filesystem questions about them.
+type alias ProjectData = Contract.Project
+
+type alias FsDir = Contract.FsDir
+
+type alias FsDirs = {
+  path : String
+  parent : String
+  home : String
+  dirs : List FsDir
+} deriving Schema
+
+/// One directory entry as the OS reports it; tree paths and ignored flags are
+/// assembled in Flick.
+type alias DirEntry = { name : String; entry_kind : String; has_children : Bool }
+
+type alias GitChange = { status : String; path : String }
+  deriving Schema
+
+/// Project-scoped file and git views. Parsing stays in the primitive; the
+/// route, path, scope and commit-message rules live in Flick.
+type alias ProjectFileView = Contract.FileView
+
+type alias GitFileChange = {
+  status : String
+  path : String
+  old_path : String
+  untracked : Bool
+} deriving Schema
+
+type alias GitStatus = {
+  head : String
+  staged : List GitFileChange
+  unstaged : List GitFileChange
+}
+
+type alias DiffHunk = Contract.DiffHunk
+
+type alias DiffFile = {
+  path : String
+  old_path : String
+  diff_scope : String
+  is_binary : Bool
+  size : Int
+  truncated : Bool
+  preamble : List String
+  hunks : List DiffHunk
+} deriving Schema
+
+type alias ProjectDiffResult = { truncated : Bool; files : List DiffFile }
+
+type alias CommitResult = Contract.CommitResult
+
+/// ACP launch overrides and the cached auth conclusion. The override texts
+/// are plain settings (one arg / env entry per line); the auth check probes
+/// only when forced.
+type alias AcpAuthInfo = {
+  provider : String
+  auth_state : String
+  auth_hint : String
+  checked_at : String
+} deriving Schema
+
+type alias AcpLaunchData = {
+  provider : String
+  command : String
+  args_text : String
+  env_text : String
+} deriving Schema
+
+type alias AcpLaunchOverride = {
+  provider : String
+  command : String
+  args_text : String
+  env_text : String
+}
+
+/// One queued turn_end hook payload from a synthetic ACP turn finalized in
+/// Go (which cannot run HookRuntime.execute): session_id for workspace
+/// resolution plus the JSON TurnEndPayload the hook chain consumes.
+type alias PendingHookData = {
+  session_id : String
+  payload : String
+} deriving Schema
+
+/// Starts a compaction on its own goroutine and returns immediately; progress
+/// arrives as `context_compact_started` / `context_compacted` /
+/// `context_compact_failed` WS events.
+type alias StartCompactionRequest = {
+  session_id : String
+  provider : String
+  model : String
+  custom_instructions : String
+}
+
+/// Sessions: rows carry provider/model per chat; the fork and branch rules
+/// are Flick functions over these lists.
+type alias ThinkingChoice = Contract.ThinkingChoice
+
+type alias SessionData = {
+  id : String
+  workspace : String
+  title : String
+  provider : String
+  model : String
+  thinking_by_model : List ThinkingChoice
+  active_head_id : String
+  created_at : String
+  worktree_path : String
+  worktree_branch : String
+  base_branch : String
+  source_workspace : String
+} deriving Schema
+
+/// Structured worktree outcomes from the Go git primitives (`ffi_worktree.go`).
+type alias WorktreeStatusData = {
+  enabled : Bool
+  worktree_path : String
+  worktree_branch : String
+  base_branch : String
+  source_workspace : String
+  dirty_files : Int
+  dirty_file_paths : List String
+  ahead_commits : Int
+  conflicts_hint : Option String
+} deriving Schema
+
+type alias WorktreeMergeData = {
+  ok : Bool
+  message : String
+  dirty : Bool
+  dirty_files : Int
+  ahead_commits : Int
+  source_dirty_files : Int
+  conflict_files : List String
+  conflicts_hint : Option String
+  auto_committed : Bool
+} deriving Schema
+
+type alias WorktreeMergeRequest = {
+  source_workspace : String
+  worktree_path : String
+  worktree_branch : String
+  base_branch : String
+  strategy : String
+  message : String
+  auto_commit : Bool
+}
+
+/// One tool call inside an ACP child session, as persisted on the parent call.
+type alias AcpChildToolData = {
+  call_id : String
+  title : String
+  status : String
+} deriving Schema
+
+/// One capped event-log entry of an ACP child session (tool/status/error).
+/// The field is `event_kind` because `kind` is a Flick keyword; the Go wire
+/// and DB-JSON spelling remains `kind` (see acpChildEvent's json tag).
+type alias AcpChildEventData = {
+  event_kind : String
+  title : String
+  status : String
+  at : String
+} deriving Schema
+
+/// Persisted snapshot of the ACP child session a subagent call launched.
+/// `None` on every non-subagent call; rides the tool log JSON so child cards
+/// survive reloads.
+type alias AcpChildData = {
+  id : String
+  parent_session_id : String
+  call_id : String
+  title : String
+  agent : String
+  prompt : String
+  status : String
+  text : String
+  thinking : String
+  tools : List AcpChildToolData
+  events : List AcpChildEventData
+  used_tokens : Int
+  context_size : Int
+  started_at : String
+  ended_at : String
+} deriving Schema
+
+type alias ToolCallData = {
+  call_id : String
+  tool : String
+  detail : String
+  arguments : String
+  status : String
+  output : String
+  duration_ms : Int
+  child : Option AcpChildData
+} deriving Schema
+
+type alias MessagePart = {
+  part_type : String
+  text : String
+  tool_calls : List ToolCallData
+} deriving Schema
+
+type alias AttachmentData = Contract.Attachment
+
+type alias MessageData = {
+  id : String
+  session_id : String
+  parent_id : String
+  author : String
+  model : String
+  thinking : String
+  content : String
+  tool_calls : List ToolCallData
+  attachments : List AttachmentData
+  /// Snapshotted skills of a user turn; `None` on assistant and error rows.
+  context : Option Contract.MessageContextSnapshot
+  parts : List MessagePart
+  created_at : String
+  ttft_ms : Int
+  duration_ms : Int
+  output_tokens : Int
+  /// Turn lifecycle: `"streaming"` for a live checkpointed draft, then
+  /// `"done"` / `"cancelled"` / `"error"`, or `"interrupted"` when crash
+  /// recovery settled a draft the previous process left behind.
+  status : String
+} deriving Schema
+
+/// A forked attachment needs its filesystem destination, which is never part
+/// of the public message contract.
+type alias ForkAttachmentData = {
+  id : String
+  session_id : String
+  name : String
+  mime : String
+  size : Int
+  width : Int
+  height : Int
+  has_thumbnail : Bool
+  created_at : String
+  attachment_kind : Contract.AttachmentKind
+  line_count : Int
+  storage_path : String
+  thumbnail_path : String
+} deriving Schema
+
+type alias CompactionData = {
+  id : String
+  session_id : String
+  covered_through_id : String
+  summary : String
+  created_at : String
+} deriving Schema
+
+type alias ApprovalData = Contract.Approval
+
+type alias ModelInfo = {
+  found : Bool
+  context_limit : Int
+  thinking_modes : List String
+  default_thinking : String
+  supports_images : Option Bool
+}
+
+type alias ToolRunResult = {
+  ok : Bool
+  output : String
+  message : String
+  duration_ms : Int
+}
+
+/// File checkpoints: hidden git trees (see `ffi_checkpoints.go`). The
+/// snapshot/preview/restore primitives report JSON text the API layer
+/// decodes; a non-git workspace reports `git_available: false` instead of
+/// failing, so checkpoints simply stay disabled there.
+type alias CheckpointSnapshotData = {
+  git_available : Bool
+  tree_sha : String
+  ref_name : String
+} deriving Schema
+
+type alias CheckpointFileData = {
+  path : String
+  status : String
+  additions : Int
+  deletions : Int
+} deriving Schema
+
+type alias CheckpointPreviewData = {
+  git_available : Bool
+  files : List CheckpointFileData
+  additions : Int
+  deletions : Int
+} deriving Schema
+
+type alias CheckpointRestoreData = {
+  git_available : Bool
+  files_changed : Int
+} deriving Schema
+
+type alias ApprovalRequest = {
+  session_id : String
+  tool : String
+  effect : String
+  detail : String
+}
+
+type alias ExecuteToolRequest = {
+  session_id : String
+  call_id : String
+  tool : String
+  args : List String
+  effect : String
+  detail : String
+}
+
+/// Subagent rows: validation and task shape are Flick; the primitive only
+/// persists and launches the background run.
+type alias SubagentTaskData = {
+  id : String
+  session_id : String
+  role_snapshot : RoleData
+  prompt : String
+  status : String
+  result_text : String
+  error_text : String
+  created_at : String
+  started_at : String
+  finished_at : String
+} deriving Schema
+
+/// One provider step and the turn primitives. The step streams deltas over
+/// WS and returns only the finished step; looping and tools are Flick.
+type alias LlmToolCall = { id : String; name : String; arguments : String }
+  deriving Schema
+
+type alias LlmStepResult = {
+  thinking : String
+  content : String
+  tool_calls : List LlmToolCall
+  tool_logs : List ToolCallData
+  parts : List MessagePart
+  input_tokens : Int
+  output_tokens : Int
+  cancelled : Bool
+  message : String
+  ttft_ms : Int
+  duration_ms : Int
+}
+
+type alias LlmStepRequest = {
+  session_id : String
+  message_id : String
+  provider : String
+  model : String
+  thinking : String
+  system_prompt : String
+  use_tools : Bool
+  history : List MessageData
+}
+
+type alias LlmStepWithToolsRequest = {
+  session_id : String
+  message_id : String
+  provider : String
+  model : String
+  thinking : String
+  system_prompt : String
+  use_tools : Bool
+  tools : List Contract.PluginToolDef
+  history : List MessageData
+}
+
+/// One stateless native step with no WS broadcast, no checkpointing and no
+/// session-usage recording: the widget-repair doctor (and any other
+/// one-shot completion) runs through here so its deltas never reach the
+/// chat feed. Tools are offered only when the caller passes specs (the
+/// doctor passes `[]`); ACP providers are refused in Go. The implementation
+/// lives in `ffi_plugin_llm.go` next to the plugin `llm/complete` host
+/// service built on the same machinery; this used declaration is what makes
+/// `flick build` bundle that file.
+type alias LlmStepSilentRequest = {
+  session_id : String
+  provider : String
+  model : String
+  thinking : String
+  system_prompt : String
+  tools : List Contract.PluginToolDef
+  history : List MessageData
+}
+
+/// Broadcasts `usage_updated` after `Storage.Sessions.save_usage` stored
+/// one model request's usage.
+type alias UsageBroadcast = {
+  session_id : String
+  model : String
+  input_tokens : Int
+  output_tokens : Int
+}
+
+type alias TokenBroadcast = {
+  session_id : String
+  message_id : String
+  delta : String
+  model : String
+}
+
+type alias LlmStepBtwRequest = {
+  session_id : String
+  btw_id : String
+  provider : String
+  model : String
+  thinking : String
+  system_prompt : String
+  use_tools : Bool
+  tools : List Contract.PluginToolDef
+  history : List MessageData
+}
+
+type alias BtwDoneBroadcast = {
+  session_id : String
+  btw_id : String
+  status : String
+  text : String
+}
+
+type alias BtwToolBroadcast = {
+  session_id : String
+  btw_id : String
+  call_id : String
+  tool : String
+  detail : String
+  status : String
+  output : String
+  duration_ms : Int
+}
+
+type alias ToolErrorBroadcast = {
+  session_id : String
+  call_id : String
+  tool : String
+  detail : String
+  output : String
+}
+
+type alias ToolStartedBroadcast = {
+  session_id : String
+  call_id : String
+  tool : String
+  detail : String
+  arguments : String
+}
+
+type alias ToolFinishedBroadcast = {
+  session_id : String
+  call_id : String
+  tool : String
+  detail : String
+  status : String
+  output : String
+  arguments : String
+  duration_ms : Int
+}
+
+type alias CompactionRequest = {
+  session_id : String
+  provider : String
+  model : String
+  auto : Bool
+  custom_instructions : String
+}
+
+/// Broadcasts `context_compacted` after a plugin compaction was persisted
+/// by `Cathedral.Core.Storage.Messages.persist_plugin_compaction`.
+type alias ContextCompactedBroadcast = {
+  session_id : String
+  compacted_count : Int
+  auto : Bool
+  summary : String
+  covered_through_id : String
+}
+
+/// Skills: discovery, resolution and snapshotting live in Cathedral.Core.Skills;
+/// the FFI only reads the files the rules point at.
+type alias SkillData = Contract.SkillSummary
+
+type alias CronData = {
+  id : String
+  name : String
+  schedule : String
+  prompt : String
+  role_id : String
+  workspace : String
+  provider : String
+  model : String
+  thinking : String
+  permission_mode : String
+  enabled : Bool
+  last_run_at : String
+  created_at : String
+} deriving Schema
+
+/// One recorded cron execution: the executor snapshot it ran with plus the
+/// full agent output. `tool_calls` and `parts` decode from the JSON columns
+/// in exactly the message shapes (`ToolCallData` / `MessagePart`), so the
+/// UI can hand them straight to its turn-parts renderer.
+type alias CronRunData = {
+  id : String
+  cron_id : String
+  status : String
+  trigger : String
+  workspace : String
+  provider : String
+  model : String
+  thinking : String
+  permission_mode : String
+  prompt : String
+  thinking_text : String
+  content : String
+  tool_calls : List ToolCallData
+  parts : List MessagePart
+  error_text : String
+  duration_ms : Int
+  input_tokens : Int
+  output_tokens : Int
+  started_at : String
+  finished_at : String
+} deriving Schema
+
+/// Hook rows and command execution. The rule shape is the shared contract;
+/// matching, ordering and interpretation live in Cathedral.Core.Hooks.
+type alias HookCommandResult = {
+  stdout : String
+  stderr : String
+  exit_code : Int
+  timed_out : Bool
+  duration_ms : Int
+} deriving Schema
+
+type alias HookCommandRequest = {
+  workspace : String
+  command : List String
+  event : String
+  tool : String
+  session_id : String
+  payload : String
+  timeout_ms : Int
+}
+
+/// Configure one core plugin process. The launch is identified by project id,
+/// plugin id, root, command, timeout, capabilities and declared `requires`
+/// (the last gates inter-plugin `service/call` in Go); an identical repeat
+/// leaves a running process untouched, a different launch stops it.
+type alias PluginRpcConfig = {
+  project_id : String
+  plugin_id : String
+  root : String
+  command : List String
+  timeout_ms : Int
+  capabilities : List String
+  requires : List String
+}
+
+/// One JSON-RPC request over the plugin's stdio. Timeout is the configured
+/// per-process value (default 15000 ms).
+type alias PluginCallData = {
+  project_id : String
+  plugin_id : String
+  method : String
+  params : String
+}
+
+/// Configure one `wasm` core plugin: module path (relative to the plugin
+/// root), timeout, capabilities and declared `requires`; an identical
+/// repeat leaves the cached compiled module untouched, a different launch
+/// retires the previous generation (same rule as `plugin_rpc_configure`).
+type alias PluginWasmConfig = {
+  project_id : String
+  plugin_id : String
+  root : String
+  module_path : String
+  stateful : Bool
+  timeout_ms : Int
+  capabilities : List String
+  requires : List String
+}
+
+type alias ModelCatalogJson = { models_json : String; errors_json : String; cached : Bool }
+
+type alias WatchWorkspaceData = {
+  project_id : String
+  dirs : List String
+  files : List String
+}
+
+/// One terminal's public metadata; `status` stays a plain string at the FFI
+/// boundary and is typed by the API layer.
+type alias TerminalInfoData = {
+  terminal_id : String
+  project_id : String
+  root : String
+  status : String
+  exit_code : Int
+  cols : Int
+  rows : Int
+  buffered_bytes : Int
+  created_at : String
+} deriving Schema

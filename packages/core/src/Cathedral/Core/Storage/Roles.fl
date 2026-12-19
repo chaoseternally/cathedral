@@ -3,7 +3,7 @@
 module Cathedral.Core.Storage.Roles exposing (list, upsert, delete)
 
 import Schema
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Db as Db
 
@@ -33,24 +33,26 @@ let role_columns =
 
 list : Unit ->{Db.Db} Result String (List Ffi.RoleData)
 let list () =
-  Db.Db.query "\{role_columns} ORDER BY created_at ASC" []
-  |> Result.map (List.map role_of _.rows)
+  Db.map_error
+    (result { List.map role_of (Db.Db.query "\{role_columns} ORDER BY created_at ASC" []).rows })
 
 upsert : Ffi.RoleData ->{Db.Db} Result String Unit
 let upsert role =
-  Db.Db.exec
-    "INSERT INTO roles(id, name, provider, model, thinking, policy_overrides_json, system_prompt, created_at) VALUES(?,?,?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(id) DO UPDATE SET name=excluded.name, provider=excluded.provider, model=excluded.model, thinking=excluded.thinking, policy_overrides_json=excluded.policy_overrides_json, system_prompt=excluded.system_prompt"
-    [
-      Db.SqlText role.id,
-      Db.SqlText role.name,
-      Db.SqlText role.provider,
-      Db.SqlText role.model,
-      Db.SqlText role.thinking,
-      Db.SqlText (encode_overrides role.policy_overrides),
-      Db.SqlText role.prompt,
-    ]
-  |> Result.map (fun _ -> ())
+  result {
+    ignore (Db.Db.exec
+      "INSERT INTO roles(id, name, provider, model, thinking, policy_overrides_json, system_prompt, created_at) VALUES(?,?,?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(id) DO UPDATE SET name=excluded.name, provider=excluded.provider, model=excluded.model, thinking=excluded.thinking, policy_overrides_json=excluded.policy_overrides_json, system_prompt=excluded.system_prompt"
+      [
+        Db.SqlText role.id,
+        Db.SqlText role.name,
+        Db.SqlText role.provider,
+        Db.SqlText role.model,
+        Db.SqlText role.thinking,
+        Db.SqlText (encode_overrides role.policy_overrides),
+        Db.SqlText role.prompt,
+      ])
+  }
+  |> Db.map_error
 
 delete : String ->{Db.Db} Result String Unit
 let delete id =
-  Db.Db.exec "DELETE FROM roles WHERE id = ?" [Db.SqlText id] |> Result.map (fun _ -> ())
+  Db.map_error (result { ignore (Db.Db.exec "DELETE FROM roles WHERE id = ?" [Db.SqlText id]) })

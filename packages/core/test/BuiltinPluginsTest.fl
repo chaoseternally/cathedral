@@ -7,7 +7,7 @@ import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.BuiltinPlugins as BuiltinPlugins
 import Cathedral.Core.WidgetsPlugin as WidgetsPlugin
 import Cathedral.Core.CoreToolsPlugin as CoreToolsPlugin
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.McpPlugin as McpPlugin
 import Cathedral.Core.Plugins as Plugins
 import Cathedral.Core.PluginPorts as PluginPorts
@@ -21,14 +21,14 @@ import Test exposing (expect, to)
 /// satisfy them in tests (the dispatch cases here never touch the daemon).
 empty_db :
   {
-    query : String -> List Db.SqlParam ->{} Result String Db.Rows
-    exec : String -> List Db.SqlParam ->{} Result String Int
-    exec_batch : List Db.Statement ->{} Result String Int
+    query : String -> List Db.SqlParam ->{; Db.DbError} Db.Rows
+    exec : String -> List Db.SqlParam ->{; Db.DbError} Int
+    exec_batch : List Db.Statement ->{; Db.DbError} Int
   }
 let empty_db = {
-  query = fun _ _ -> Ok ({ columns = []; rows = [] })
-  exec = fun _ _ -> Ok 0
-  exec_batch = fun _ -> Ok 0
+  query = fun _ _ -> ({ columns = []; rows = [] })
+  exec = fun _ _ -> 0
+  exec_batch = fun _ -> 0
 }
 
 fx_layers : Layer none none {Db.Db, Path.Path, FileSystem.FileSystem}

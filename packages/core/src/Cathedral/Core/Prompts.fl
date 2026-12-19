@@ -7,7 +7,7 @@ import Host
 import FileSystem
 import Path
 import Cathedral.Contract as Contract
-import Cathedral.Core.Ffi as Ffi
+import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Plugins as Plugins
 import Cathedral.Core.Storage.Db as Db

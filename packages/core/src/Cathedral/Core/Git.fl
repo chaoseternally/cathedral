@@ -117,28 +117,16 @@ let run_git root max_out stdin_text args =
     |> ChildProcess.set_env [("LC_ALL", "C"), ("GIT_OPTIONAL_LOCKS", "0")]
   let command = if stdin_text == "" then base else ChildProcess.set_stdin stdin_text base
   scope {
-    (
-      try Ok (ChildProcess.spawn command) with
-      | PlatformError.PlatformError reason ->
-        Err (Fs.platform_error_text (PlatformError.PlatformError reason))
-    )
-    |> Http.bind_eff (fun child ->
+    try
+      let child = ChildProcess.spawn command
       let merged = Stream.merge_result (ChildProcess.stderr child) (ChildProcess.stdout child)
       let initial = { out_chunks = []; err_chunks = []; seen = 0; truncated = false }
-      (
-        try Ok (Stream.run_fold initial (run_step max_out) merged) with
-        | PlatformError.PlatformError reason ->
-          Err (Fs.platform_error_text (PlatformError.PlatformError reason))
-      )
-      |> Http.bind_eff (fun acc ->
-        (
-          try Ok (ChildProcess.wait child) with
-          | PlatformError.PlatformError reason ->
-            Err (Fs.platform_error_text (PlatformError.PlatformError reason))
-        )
-        |> Http.bind_eff (git_exit_result _ acc)
-      )
-    )
+      let acc = Stream.run_fold initial (run_step max_out) merged
+      let code = ChildProcess.wait child
+      git_exit_result code acc
+    with
+    | PlatformError.PlatformError reason ->
+      Err (Fs.platform_error_text (PlatformError.PlatformError reason))
   }
 
 /// The stdout of a git run whose failure the caller ignores (empty on error),
