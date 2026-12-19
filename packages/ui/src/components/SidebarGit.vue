@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { t } from '../i18n/index.ts';
-import { nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue';
 import { useWorkspace } from '../context';
 import { useBuiltinEnabled } from '../plugins/context';
+import { buildGitFileTree, flattenGitFileTree } from '../lib/gitFileTree';
 import { CatButton, CatIcon, CatTextarea } from '../ui';
 
 const workspace = useWorkspace();
@@ -15,6 +16,7 @@ const {
   stagedFiles,
   unstagedFiles,
   gitCommitMessage,
+  generatingCommitMessage,
   gitError,
   gitBusy,
   gitHead,
@@ -43,13 +45,69 @@ const {
   stageAllFiles,
   unstageAllFiles,
   discardFile,
+  generateCommitMessage,
   commitStaged,
 } = workspace;
 
 const BRANCHES_HEIGHT_KEY = 'cathedral.git.branchesHeight';
 const COMMITS_HEIGHT_KEY = 'cathedral.git.commitsHeight';
+const VIEW_MODE_KEY = 'cathedral.git.viewMode';
 const MIN_PANE_HEIGHT = 80;
 const MAX_PANE_HEIGHT = 520;
+
+function readSavedViewMode(): 'flat' | 'tree' {
+  try {
+    return window.localStorage.getItem(VIEW_MODE_KEY) === 'flat' ? 'flat' : 'tree';
+  } catch {
+    return 'tree';
+  }
+}
+
+const fileViewMode = ref<'flat' | 'tree'>(readSavedViewMode());
+const collapsedStagedDirs = ref<Record<string, boolean>>({});
+const collapsedUnstagedDirs = ref<Record<string, boolean>>({});
+
+function statusGlyph(status: string): string {
+  if (status === '??') return 'U';
+  return status;
+}
+
+function statusTone(status: string): string {
+  if (status === 'A' || status === '??') return 'is-add';
+  if (status === 'D') return 'is-del';
+  return 'is-mod';
+}
+
+function toggleFileViewMode() {
+  const next = fileViewMode.value === 'flat' ? 'tree' : 'flat';
+  fileViewMode.value = next;
+  try {
+    window.localStorage.setItem(VIEW_MODE_KEY, next);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function toggleTreeDir(scope: 'staged' | 'unstaged', dirPath: string) {
+  if (scope === 'staged') {
+    collapsedStagedDirs.value = {
+      ...collapsedStagedDirs.value,
+      [dirPath]: !collapsedStagedDirs.value[dirPath],
+    };
+  } else {
+    collapsedUnstagedDirs.value = {
+      ...collapsedUnstagedDirs.value,
+      [dirPath]: !collapsedUnstagedDirs.value[dirPath],
+    };
+  }
+}
+
+const stagedTreeRows = computed(() =>
+  flattenGitFileTree(buildGitFileTree(stagedFiles.value), collapsedStagedDirs.value, 'staged'),
+);
+const unstagedTreeRows = computed(() =>
+  flattenGitFileTree(buildGitFileTree(unstagedFiles.value), collapsedUnstagedDirs.value, 'unstaged'),
+);
 
 function readSavedHeight(key: string, fallback: number): number {
   try {
@@ -249,16 +307,28 @@ watch(
           <span v-if="gitAhead > 0" class="git-sync-badge" :title="t('commitsAhead')">↑{{ gitAhead }}</span>
           <span v-if="gitBehind > 0" class="git-sync-badge" :title="t('commitsBehind')">↓{{ gitBehind }}</span>
         </span>
-        <button
-          type="button"
-          class="git-icon-btn"
-          :disabled="gitBusy"
-          :title="t('refresh')"
-          :aria-label="t('refresh')"
-          @click="refreshAll"
-        >
-          <CatIcon name="refresh" :size="12" />
-        </button>
+        <div class="git-head-actions">
+          <button
+            type="button"
+            class="git-icon-btn"
+            :class="{ active: fileViewMode === 'tree' }"
+            :title="fileViewMode === 'tree' ? t('gitViewFlat') : t('gitViewTree')"
+            :aria-label="fileViewMode === 'tree' ? t('gitViewFlat') : t('gitViewTree')"
+            @click="toggleFileViewMode"
+          >
+            <CatIcon :name="fileViewMode === 'tree' ? 'layers' : 'folder'" :size="12" />
+          </button>
+          <button
+            type="button"
+            class="git-icon-btn"
+            :disabled="gitBusy"
+            :title="t('refresh')"
+            :aria-label="t('refresh')"
+            @click="refreshAll"
+          >
+            <CatIcon name="refresh" :size="12" />
+          </button>
+        </div>
       </div>
 
       <div class="git-top-action">
@@ -283,28 +353,90 @@ watch(
           </button>
         </div>
         <div v-if="!stagedFiles.length" class="git-empty-note">{{ t('emptyAddFilesFromTheList') }}</div>
-        <div v-for="change in stagedFiles" :key="'staged:' + change.path + ':' + (change.old_path || '')" class="git-file-row">
-          <button
-            type="button"
-            class="git-file-main"
-            :title="change.old_path ? change.old_path + ' → ' + change.path : change.path"
-            @click="openDiffTab(change.path, 'staged')"
-          >
-            <span class="mono git-a">{{ change.status }}</span>
-            <span class="git-file-path mono">{{ change.path }}</span>
-            <span v-if="change.old_path" class="git-file-old mono">← {{ change.old_path }}</span>
-          </button>
-          <button
-            type="button"
-            class="git-action"
-            :disabled="gitBusy"
-            :title="t('unstage')"
-            :aria-label="t('unstage')"
-            @click="unstageFile(change.path)"
-          >
-            −
-          </button>
-        </div>
+        <template v-else-if="fileViewMode === 'tree'">
+          <template v-for="row in stagedTreeRows" :key="row.key">
+            <div v-if="row.kind === 'dir'" class="git-tree-dir-row">
+              <span v-if="row.depth > 0" class="git-tree-guides" aria-hidden="true">
+                <span v-for="n in row.depth" :key="n" class="git-tree-guide" />
+              </span>
+              <button
+                type="button"
+                class="git-tree-dir"
+                :class="{ collapsed: row.collapsed }"
+                :title="row.path"
+                @click="toggleTreeDir('staged', row.path)"
+              >
+                <CatIcon name="folder" :size="12" class="git-tree-folder-icon" />
+                <span class="git-tree-dir-label mono">{{ row.label }}</span>
+                <span v-if="row.collapsed" class="git-tree-dir-count mono">{{ row.fileCount }}</span>
+              </button>
+              <div class="git-row-actions">
+                <button
+                  type="button"
+                  class="git-action git-action-compact"
+                  :disabled="gitBusy"
+                  :title="t('unstage')"
+                  :aria-label="t('unstage')"
+                  @click="unstageFile(row.path)"
+                >
+                  −
+                </button>
+              </div>
+            </div>
+            <div v-else class="git-file-row git-tree-file-row">
+              <span v-if="row.depth > 0" class="git-tree-guides" aria-hidden="true">
+                <span v-for="n in row.depth" :key="n" class="git-tree-guide" />
+              </span>
+              <button
+                type="button"
+                class="git-file-main"
+                :title="row.change.old_path ? row.change.old_path + ' → ' + row.change.path : row.change.path"
+                @click="openDiffTab(row.change.path, 'staged')"
+              >
+                <span class="mono git-status-tag" :class="statusTone(row.change.status)">{{ statusGlyph(row.change.status) }}</span>
+                <span class="git-file-path mono">{{ row.name }}</span>
+              </button>
+              <div class="git-row-actions">
+                <button
+                  type="button"
+                  class="git-action git-action-compact"
+                  :disabled="gitBusy"
+                  :title="t('unstage')"
+                  :aria-label="t('unstage')"
+                  @click="unstageFile(row.change.path)"
+                >
+                  −
+                </button>
+              </div>
+            </div>
+          </template>
+        </template>
+        <template v-else>
+          <div v-for="change in stagedFiles" :key="'staged:' + change.path + ':' + (change.old_path || '')" class="git-file-row">
+            <button
+              type="button"
+              class="git-file-main"
+              :title="change.old_path ? change.old_path + ' → ' + change.path : change.path"
+              @click="openDiffTab(change.path, 'staged')"
+            >
+              <span class="mono git-status-tag" :class="statusTone(change.status)">{{ statusGlyph(change.status) }}</span>
+              <span class="git-file-path mono">{{ change.path }}</span>
+              <span v-if="change.old_path" class="git-file-old mono">← {{ change.old_path }}</span>
+            </button>
+            <div class="git-row-actions">
+              <button
+                type="button"
+                class="git-action git-action-compact"
+                :disabled="gitBusy"
+                :title="t('unstage')"
+                :aria-label="t('unstage')"
+                @click="unstageFile(change.path)"
+              >
+                −
+              </button>
+            </div>
+          </div>
+        </template>
       </div>
 
       <div class="git-group">
@@ -322,63 +454,161 @@ watch(
           </button>
         </div>
         <div v-if="!unstagedFiles.length" class="git-empty-note">{{ t('noWorkingTreeChanges') }}</div>
-        <div
-          v-for="change in unstagedFiles"
-          :key="'unstaged:' + change.path + ':' + (change.old_path || '')"
-          class="git-file-row"
-        >
-          <button
-            type="button"
-            class="git-file-main"
-            :title="change.old_path ? change.old_path + ' → ' + change.path : change.path"
-            @click="openDiffTab(change.path, 'unstaged')"
+        <template v-else-if="fileViewMode === 'tree'">
+          <template v-for="row in unstagedTreeRows" :key="row.key">
+            <div v-if="row.kind === 'dir'" class="git-tree-dir-row">
+              <span v-if="row.depth > 0" class="git-tree-guides" aria-hidden="true">
+                <span v-for="n in row.depth" :key="n" class="git-tree-guide" />
+              </span>
+              <button
+                type="button"
+                class="git-tree-dir"
+                :class="{ collapsed: row.collapsed }"
+                :title="row.path"
+                @click="toggleTreeDir('unstaged', row.path)"
+              >
+                <CatIcon name="folder" :size="12" class="git-tree-folder-icon" />
+                <span class="git-tree-dir-label mono">{{ row.label }}</span>
+                <span v-if="row.collapsed" class="git-tree-dir-count mono">{{ row.fileCount }}</span>
+              </button>
+              <div class="git-row-actions">
+                <button
+                  type="button"
+                  class="git-action git-action-compact"
+                  :disabled="gitBusy"
+                  :title="t('stage')"
+                  :aria-label="t('stage')"
+                  @click="stageFile(row.path)"
+                >
+                  <CatIcon name="plus" :size="11" />
+                </button>
+              </div>
+            </div>
+            <div
+              v-else
+              class="git-file-row git-tree-file-row"
+              :class="{ 'has-confirm': pendingDiscardPath === row.change.path }"
+            >
+              <span v-if="row.depth > 0" class="git-tree-guides" aria-hidden="true">
+                <span v-for="n in row.depth" :key="n" class="git-tree-guide" />
+              </span>
+              <button
+                type="button"
+                class="git-file-main"
+                :title="row.change.old_path ? row.change.old_path + ' → ' + row.change.path : row.change.path"
+                @click="openDiffTab(row.change.path, 'unstaged')"
+              >
+                <span class="mono git-status-tag" :class="statusTone(row.change.status)">{{ statusGlyph(row.change.status) }}</span>
+                <span class="git-file-path mono">{{ row.name }}</span>
+              </button>
+              <div class="git-row-actions">
+                <template v-if="pendingDiscardPath === row.change.path">
+                  <button
+                    type="button"
+                    class="git-action git-action-compact git-action-danger"
+                    :disabled="gitBusy"
+                    :title="t('confirmDiscard')"
+                    @click="confirmDiscard(row.change.path)"
+                  >
+                    <CatIcon name="check" :size="11" />
+                  </button>
+                  <button
+                    type="button"
+                    class="git-action git-action-compact"
+                    :title="t('cancel')"
+                    @click="pendingDiscardPath = null"
+                  >
+                    <CatIcon name="close" :size="11" />
+                  </button>
+                </template>
+                <template v-else>
+                  <button
+                    type="button"
+                    class="git-action git-action-compact git-hover-only"
+                    :disabled="gitBusy"
+                    :title="t('discardChanges')"
+                    :aria-label="t('discardChanges')"
+                    @click="pendingDiscardPath = row.change.path"
+                  >
+                    <CatIcon name="trash" :size="11" />
+                  </button>
+                  <button
+                    type="button"
+                    class="git-action git-action-compact"
+                    :disabled="gitBusy"
+                    :title="t('stage')"
+                    :aria-label="t('stage')"
+                    @click="stageFile(row.change.path)"
+                  >
+                    <CatIcon name="plus" :size="11" />
+                  </button>
+                </template>
+              </div>
+            </div>
+          </template>
+        </template>
+        <template v-else>
+          <div
+            v-for="change in unstagedFiles"
+            :key="'unstaged:' + change.path + ':' + (change.old_path || '')"
+            class="git-file-row"
+            :class="{ 'has-confirm': pendingDiscardPath === change.path }"
           >
-            <span class="mono git-m">{{ change.status }}</span>
-            <span class="git-file-path mono">{{ change.path }}</span>
-            <span v-if="change.old_path" class="git-file-old mono">← {{ change.old_path }}</span>
-          </button>
-          <template v-if="pendingDiscardPath === change.path">
             <button
               type="button"
-              class="git-action git-action-danger"
-              :disabled="gitBusy"
-              :title="t('confirmDiscard')"
-              @click="confirmDiscard(change.path)"
+              class="git-file-main"
+              :title="change.old_path ? change.old_path + ' → ' + change.path : change.path"
+              @click="openDiffTab(change.path, 'unstaged')"
             >
-              <CatIcon name="check" :size="11" />
+              <span class="mono git-status-tag" :class="statusTone(change.status)">{{ statusGlyph(change.status) }}</span>
+              <span class="git-file-path mono">{{ change.path }}</span>
+              <span v-if="change.old_path" class="git-file-old mono">← {{ change.old_path }}</span>
             </button>
-            <button
-              type="button"
-              class="git-action"
-              :title="t('cancel')"
-              @click="pendingDiscardPath = null"
-            >
-              <CatIcon name="close" :size="11" />
-            </button>
-          </template>
-          <template v-else>
-            <button
-              type="button"
-              class="git-action git-action-subtle"
-              :disabled="gitBusy"
-              :title="t('discardChanges')"
-              :aria-label="t('discardChanges')"
-              @click="pendingDiscardPath = change.path"
-            >
-              <CatIcon name="trash" :size="11" />
-            </button>
-            <button
-              type="button"
-              class="git-action"
-              :disabled="gitBusy"
-              :title="t('stage')"
-              :aria-label="t('stage')"
-              @click="stageFile(change.path)"
-            >
-              <CatIcon name="plus" :size="11" />
-            </button>
-          </template>
-        </div>
+            <div class="git-row-actions">
+              <template v-if="pendingDiscardPath === change.path">
+                <button
+                  type="button"
+                  class="git-action git-action-compact git-action-danger"
+                  :disabled="gitBusy"
+                  :title="t('confirmDiscard')"
+                  @click="confirmDiscard(change.path)"
+                >
+                  <CatIcon name="check" :size="11" />
+                </button>
+                <button
+                  type="button"
+                  class="git-action git-action-compact"
+                  :title="t('cancel')"
+                  @click="pendingDiscardPath = null"
+                >
+                  <CatIcon name="close" :size="11" />
+                </button>
+              </template>
+              <template v-else>
+                <button
+                  type="button"
+                  class="git-action git-action-compact git-hover-only"
+                  :disabled="gitBusy"
+                  :title="t('discardChanges')"
+                  :aria-label="t('discardChanges')"
+                  @click="pendingDiscardPath = change.path"
+                >
+                  <CatIcon name="trash" :size="11" />
+                </button>
+                <button
+                  type="button"
+                  class="git-action git-action-compact"
+                  :disabled="gitBusy"
+                  :title="t('stage')"
+                  :aria-label="t('stage')"
+                  @click="stageFile(change.path)"
+                >
+                  <CatIcon name="plus" :size="11" />
+                </button>
+              </template>
+            </div>
+          </div>
+        </template>
       </div>
 
       <div class="commit-box">
@@ -388,9 +618,29 @@ watch(
           :placeholder="t('commitMessageCtrlEnter')"
           @keydown.ctrl.enter.prevent="commitStaged"
         />
-        <CatButton variant="primary" size="sm" block :disabled="!canCommit" :loading="gitBusy" @click="commitStaged">
-          {{ t('commit') }}{{ stagedFiles.length }})
-        </CatButton>
+        <div class="commit-actions-row">
+          <CatButton
+            variant="secondary"
+            size="sm"
+            :disabled="stagedFiles.length === 0 || gitBusy || generatingCommitMessage"
+            :loading="generatingCommitMessage"
+            :title="t('generateCommitMessage')"
+            :aria-label="t('generateCommitMessage')"
+            @click="generateCommitMessage"
+          >
+            <CatIcon name="sparkles" :size="12" />
+          </CatButton>
+          <CatButton
+            variant="primary"
+            size="sm"
+            class="commit-submit-btn"
+            :disabled="!canCommit || generatingCommitMessage"
+            :loading="gitBusy"
+            @click="commitStaged"
+          >
+            {{ t('commit') }}{{ stagedFiles.length }})
+          </CatButton>
+        </div>
         <div v-if="gitError" class="git-error mono">{{ gitError }}</div>
         <div v-if="gitHead" class="git-empty-note mono">HEAD · {{ gitHead }}</div>
       </div>
@@ -599,7 +849,7 @@ watch(
   flex: 1 1 0;
   min-height: 80px;
   overflow-y: auto;
-  padding: 10px;
+  padding: 8px 6px;
   overscroll-behavior: contain;
 }
 
@@ -654,6 +904,179 @@ watch(
 .git-icon-btn:hover:not(:disabled) {
   color: var(--text);
   background: var(--bg-hover);
+}
+
+.git-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.git-icon-btn.active {
+  color: var(--accent);
+  background: var(--bg-hover);
+}
+
+.git-tree-guides {
+  display: inline-flex;
+  align-items: stretch;
+  align-self: stretch;
+  flex: none;
+}
+
+.git-tree-guide {
+  width: 11px;
+  flex: none;
+  position: relative;
+}
+
+.git-tree-guide::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 5px;
+  width: 1px;
+  background: color-mix(in srgb, var(--border) 85%, transparent);
+}
+
+.git-tree-dir-row {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 2px 0 4px;
+  gap: 2px;
+  border-radius: var(--radius);
+}
+
+.git-tree-dir-row:hover {
+  background: var(--bg-hover);
+}
+
+.git-tree-dir {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  padding: 0 3px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.git-tree-dir.collapsed {
+  color: var(--text-muted);
+}
+
+.git-tree-folder-icon {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.git-tree-dir-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-tree-dir-count {
+  flex: none;
+  font-size: 10px;
+  color: var(--text-dim);
+  padding: 0 2px;
+}
+
+.git-tree-file-row {
+  height: 24px;
+  padding: 0 2px 0 4px;
+  gap: 2px;
+  border-radius: var(--radius);
+}
+
+.git-tree-file-row:hover {
+  background: var(--bg-hover);
+}
+
+.git-tree-file-row .git-file-main {
+  padding: 2px 3px;
+  gap: 5px;
+}
+
+.git-tree-file-row .git-file-main:hover {
+  background: transparent;
+}
+
+.git-status-tag {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9.5px;
+  font-weight: 700;
+  border-radius: 3px;
+  border: 1px solid currentColor;
+  line-height: 1;
+}
+
+.git-status-tag.is-add {
+  color: var(--ds-ok, #4ade80);
+}
+
+.git-status-tag.is-mod {
+  color: var(--ds-warn, var(--accent));
+}
+
+.git-status-tag.is-del {
+  color: var(--ds-err, var(--err));
+}
+
+.git-row-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.git-action-compact {
+  width: 18px;
+  height: 18px;
+  border-color: transparent;
+  color: var(--text-dim);
+}
+
+.git-action-compact:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--border);
+  background: var(--bg-panel);
+}
+
+.git-hover-only {
+  display: none;
+}
+
+.git-file-row:hover .git-hover-only,
+.git-file-row.has-confirm .git-hover-only,
+.git-hover-only:focus-visible {
+  display: inline-flex;
+}
+
+.commit-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.commit-submit-btn {
+  flex: 1;
 }
 
 .git-top-action {

@@ -10,6 +10,7 @@ export interface GitDeps {
   refreshWorkspaceData(): Promise<void>;
   refreshOpenDiffs?(): void;
   onScopeChanged?(fromScope: 'staged' | 'unstaged', toScope: 'staged' | 'unstaged', path?: string): void;
+  activeSessionId?(): string;
 }
 
 const COMMITS_PAGE_SIZE = 30;
@@ -19,6 +20,7 @@ export function useGit(deps: GitDeps) {
   const gitStatus = shallowRef<GitStatus | null>(null);
   const isGitRepo = ref(true);
   const gitCommitMessage = ref('');
+  const generatingCommitMessage = ref(false);
   const gitError = ref('');
   const gitBusy = ref(false);
   const gitHead = ref('');
@@ -289,6 +291,25 @@ export function useGit(deps: GitDeps) {
     }
   }
 
+  async function generateCommitMessage() {
+    const project = deps.activeProject();
+    if (!project || stagedFiles.value.length === 0 || generatingCommitMessage.value || gitBusy.value) return;
+    generatingCommitMessage.value = true;
+    gitError.value = '';
+    try {
+      const sessionId = deps.activeSessionId?.() || '';
+      const res = await api.projectGenerateCommitMessage(project.id, sessionId ? { session_id: sessionId } : {});
+      if (deps.activeProject()?.id !== project.id) return;
+      if (res.message) {
+        gitCommitMessage.value = res.message;
+      }
+    } catch (err) {
+      gitError.value = errorMessage(err);
+    } finally {
+      generatingCommitMessage.value = false;
+    }
+  }
+
   async function commitStaged() {
     const project = deps.activeProject();
     if (!project || !canCommit.value) return;
@@ -315,6 +336,7 @@ export function useGit(deps: GitDeps) {
     isGitRepo.value = true;
     gitError.value = '';
     gitCommitMessage.value = '';
+    generatingCommitMessage.value = false;
     gitHead.value = '';
     gitBranch.value = '';
     gitAhead.value = 0;
@@ -332,6 +354,7 @@ export function useGit(deps: GitDeps) {
     gitStatus,
     isGitRepo,
     gitCommitMessage,
+    generatingCommitMessage,
     gitError,
     gitBusy,
     gitHead,
@@ -360,6 +383,7 @@ export function useGit(deps: GitDeps) {
     stageAllFiles,
     unstageAllFiles,
     discardFile,
+    generateCommitMessage,
     commitStaged,
     reset,
   };

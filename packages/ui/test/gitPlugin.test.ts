@@ -111,6 +111,7 @@ test('api git methods mount under the cathedral-git plugin routes', async () => 
     await api.projectUnstageAll('prj_1');
     await api.projectDiscard('prj_1', 'a.txt');
     await api.projectCommit('prj_1', 'msg');
+    await api.projectGenerateCommitMessage('prj_1', { session_id: 'ses_1' });
     await api.projectGitBranches('prj_1');
     await api.projectGitCheckout('prj_1', 'feat/test', true);
     await api.projectGitDeleteBranch('prj_1', 'old-branch', false);
@@ -128,6 +129,7 @@ test('api git methods mount under the cathedral-git plugin routes', async () => 
       '/api/projects/prj_1/plugins/cathedral-git/api/git/unstage-all',
       '/api/projects/prj_1/plugins/cathedral-git/api/git/discard',
       '/api/projects/prj_1/plugins/cathedral-git/api/git/commit',
+      '/api/projects/prj_1/plugins/cathedral-git/api/git/commit-message',
       '/api/projects/prj_1/plugins/cathedral-git/api/git/branches',
       '/api/projects/prj_1/plugins/cathedral-git/api/git/checkout',
       '/api/projects/prj_1/plugins/cathedral-git/api/git/branch-delete',

@@ -66,6 +66,7 @@ export function createWorkspace() {
     refreshWorkspaceData: () => projects.refreshWorkspaceData(),
     refreshOpenDiffs: () => refreshOpenTabsSilent({ refreshCode: false, refreshDiffs: true }),
     onScopeChanged: (from, to, path) => files.migrateDiffCollapsedScope(from, to, path),
+    activeSessionId: () => defaultChatSessionId.value,
   });
 
   const terminals = useTerminals({

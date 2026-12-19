@@ -786,6 +786,14 @@ export const api = {
       `/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-git/api/git/commit`,
       { method: 'POST', body: JSON.stringify({ message }) },
     ),
+  projectGenerateCommitMessage: (
+    projectId: string,
+    opts: { session_id?: string; provider?: string; model?: string } = {},
+  ) =>
+    jsonFetch<{ message: string; provider: string; model: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-git/api/git/commit-message`,
+      { method: 'POST', body: JSON.stringify(opts) },
+    ),
   projectGitBranches: (projectId: string) =>
     jsonFetch<{ branches: string[]; current: string }>(
       `/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-git/api/git/branches`,

@@ -845,10 +845,31 @@ let git_index root action rel =
         | Err _ -> ""
       let fallback_args =
         if head == "" then
-          ["rm", "--cached", "--ignore-unmatch", "--", rel]
+          ["rm", "-r", "--cached", "--ignore-unmatch", "--", rel]
         else
           ["reset", "-q", "HEAD", "--", rel]
       run_git root 1048576 "" fallback_args |> Result.map (fun _ -> ())
+
+/// Capped staged diff (`--stat` + `--cached` patch) for LLM commit message generation.
+git_staged_diff_for_commit : String ->{Host.Process, Async} Result String String
+let git_staged_diff_for_commit root =
+  let stat = run_git_text root ["diff", "--cached", "--stat"] |> String.trim
+  match run_git root 24576 "" ["diff", "--cached", "--no-color", "--no-ext-diff"] with
+  | Err msg -> Err msg
+  | Ok output ->
+    let patch = String.trim output.stdout
+    if stat == "" && patch == "" then
+      Err "nothing staged"
+    else
+      let suffix = if output.truncated then "\n\n[diff truncated]" else ""
+      let combined =
+        if stat != "" && patch != "" then
+          "Summary:\n\{stat}\n\nDiff:\n\{patch}\{suffix}"
+        else if patch != "" then
+          "\{patch}\{suffix}"
+        else
+          stat
+      Ok combined
 
 /// Commits the index with `message` and reports the short HEAD plus the
 /// trimmed commit output (with the old truncation marker past 1 MiB).

@@ -88,13 +88,22 @@ export function useFiles(deps: FilesDeps) {
       let tabChanged = false;
       const nextMap: Record<string, boolean> = { ...prevMap };
       if (path !== undefined) {
+        const dirPrefix = prefix + path + '/';
+        for (const [key, val] of Object.entries(prevMap)) {
+          if (key !== prefix + path && !key.startsWith(dirPrefix)) continue;
+          const rel = key.slice(prefix.length);
+          const toKey = targetPrefix + rel;
+          if (val && !nextMap[toKey]) {
+            nextMap[toKey] = true;
+            tabChanged = true;
+          } else if (!val && nextMap[toKey]) {
+            delete nextMap[toKey];
+            tabChanged = true;
+          }
+        }
         const fromKey = prefix + path;
         const toKey = targetPrefix + path;
-        const isCollapsed = Boolean(prevMap[fromKey]);
-        if (isCollapsed && !nextMap[toKey]) {
-          nextMap[toKey] = true;
-          tabChanged = true;
-        } else if (!isCollapsed && nextMap[toKey]) {
+        if (!prevMap[fromKey] && nextMap[toKey]) {
           delete nextMap[toKey];
           tabChanged = true;
         }

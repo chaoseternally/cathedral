@@ -1032,4 +1032,8 @@ export const messages = {
   gitCommits: { en: "Commits", ru: "Коммиты" },
   noCommits: { en: "No commits yet", ru: "Коммитов пока нет" },
   loadMoreCommits: { en: "Load more", ru: "Показать ещё" },
+  generateCommitMessage: { en: "Generate commit message", ru: "Сгенерировать сообщение коммита" },
+  generatingCommitMessage: { en: "Generating…", ru: "Генерация…" },
+  gitViewTree: { en: "Tree view", ru: "Дерево файлов" },
+  gitViewFlat: { en: "List view", ru: "Плоский список" },
 } satisfies Record<string, Record<"en" | "ru", string>>;
