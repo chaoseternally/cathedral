@@ -271,6 +271,13 @@ button { cursor: pointer; }
   overscroll-behavior: contain;
 }
 
+.pane-scroll--flush {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
 /* ---------- VS Code-Style Vertical Activity Bar ---------- */
 .activity-bar {
   width: 48px;

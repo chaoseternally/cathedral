@@ -30,9 +30,28 @@ type alias GitFileChange = {
 
 type alias GitStatus = {
   head : String
+  branch : String
+  ahead : Int
+  behind : Int
   staged : List GitFileChange
   unstaged : List GitFileChange
 }
+
+type alias GitCommit = {
+  sha : String
+  short_sha : String
+  subject : String
+  body : String
+  author : String
+  date : String
+  refs : List String
+} deriving Schema
+
+type alias GitCommitDiff = {
+  commit : GitCommit
+  truncated : Bool
+  files : List DiffFile
+} deriving Schema
 
 type alias DiffHunk = Contract.DiffHunk
 
@@ -603,19 +622,211 @@ let synthetic_hunk base content =
 // Status, index, commit, project diff
 // ============================================================================
 
-/// The head line and the parsed `-z` status; command failures read as empty,
-/// as `readGitStatusAt` ignored them.
+/// Parses `git rev-list --left-right --count HEAD...@{u}` output (`"<ahead>\t<behind>"`).
+parse_ahead_behind : String -> (Int, Int)
+let parse_ahead_behind raw =
+  let parts =
+    String.trim raw
+    |> String.split "\t"
+    |> List.filter (!= "")
+  match parts with
+  | [a, b] -> (
+    Int.parse (String.trim a) |> Option.with_default 0 |> Int.max 0,
+    Int.parse (String.trim b) |> Option.with_default 0 |> Int.max 0,
+  )
+  | _ -> (0, 0)
+
+/// The head line, current branch, ahead/behind counts and parsed `-z` status;
+/// command failures read as empty, as `readGitStatusAt` ignored them.
 git_status : String ->{Host.Process, Async} GitStatus
 let git_status root =
   let head =
     match run_git root 4096 "" ["rev-parse", "--verify", "--short", "HEAD"] with
     | Ok output -> String.trim output.stdout
     | Err _ -> ""
+  let branch =
+    match run_git root 4096 "" ["symbolic-ref", "--short", "HEAD"] with
+    | Ok output -> String.trim output.stdout
+    | Err _ -> ""
+  let (ahead, behind) =
+    match run_git root 1024 "" ["rev-list", "--left-right", "--count", "HEAD...@{u}"] with
+    | Ok output -> parse_ahead_behind output.stdout
+    | Err _ -> (0, 0)
   let (staged, unstaged) =
     match run_git root 8388608 "" ["status", "--porcelain=v1", "-z", "--untracked-files=all"] with
     | Ok output -> parse_status_z output.stdout
     | Err _ -> ([], [])
-  ({ head = head; staged = staged; unstaged = unstaged })
+  ({
+    head = head
+    branch = branch
+    ahead = ahead
+    behind = behind
+    staged = staged
+    unstaged = unstaged
+  })
+
+/// Stage or unstage all working-tree/index changes in one git call.
+git_index_all : String -> String ->{Host.Process, Async} Result String Unit
+let git_index_all root action =
+  if action == "stage" then
+    run_git root 1048576 "" ["add", "-A"] |> Result.map (fun _ -> ())
+  else
+    match run_git root 1048576 "" ["restore", "--staged", "."] with
+    | Ok _ -> Ok ()
+    | Err _ ->
+      let head =
+        match run_git root 1024 "" ["rev-parse", "--verify", "HEAD"] with
+        | Ok output -> String.trim output.stdout
+        | Err _ -> ""
+      let fallback_args =
+        if head == "" then
+          ["rm", "-r", "--cached", "--ignore-unmatch", "."]
+        else
+          ["reset", "-q", "HEAD"]
+      run_git root 1048576 "" fallback_args |> Result.map (fun _ -> ())
+
+/// Discard unstaged changes for one workspace-relative path: tracked paths are
+/// restored from the index; untracked paths are removed via `git clean -fd`.
+git_discard : String -> String ->{Host.Process, Async} Result String Unit
+let git_discard root rel =
+  match run_git root 4096 "" ["ls-files", "--error-unmatch", "--", rel] with
+  | Ok _ -> run_git root 1048576 "" ["checkout", "--", rel] |> Result.map (fun _ -> ())
+  | Err _ -> run_git root 1048576 "" ["clean", "-fd", "--", rel] |> Result.map (fun _ -> ())
+
+valid_git_ref_arg : String -> Result String String
+let valid_git_ref_arg raw =
+  let name = String.trim raw
+  if name == "" then
+    Err "branch name is required"
+  else if String.starts_with "-" name then
+    Err "invalid branch name"
+  else
+    Ok name
+
+/// Switch to an existing local branch, or create and switch to a new branch
+/// when `create` is true.
+git_checkout : String -> String -> Bool ->{Host.Process, Async} Result String Unit
+let git_checkout root raw create =
+  match valid_git_ref_arg raw with
+  | Err msg -> Err msg
+  | Ok branch ->
+    let args = if create then ["checkout", "-b", branch] else ["checkout", branch]
+    run_git root 1048576 "" args |> Result.map (fun _ -> ())
+
+/// Delete a local branch (`-d` by default, `-D` when `force` is true).
+git_delete_branch : String -> String -> Bool ->{Host.Process, Async} Result String Unit
+let git_delete_branch root raw force =
+  match valid_git_ref_arg raw with
+  | Err msg -> Err msg
+  | Ok branch ->
+    let flag = if force then "-D" else "-d"
+    run_git root 1048576 "" ["branch", flag, "--", branch] |> Result.map (fun _ -> ())
+
+parse_commit_refs : String -> List String
+let parse_commit_refs raw =
+  String.split "," raw
+  |> List.map String.trim
+  |> List.filter (!= "")
+
+parse_commit_record : String -> Option GitCommit
+let parse_commit_record raw =
+  let trimmed = String.trim raw
+  if trimmed == "" then
+    None
+  else
+    match String.split "\u{1f}" trimmed with
+    | [sha, short_sha, subject, author, date, refs_raw, body] ->
+      Some
+        ({
+          sha = String.trim sha
+          short_sha = String.trim short_sha
+          subject = subject
+          body = String.trim body
+          author = author
+          date = date
+          refs = parse_commit_refs refs_raw
+        })
+    | [sha, short_sha, subject, author, date, refs_raw] ->
+      Some
+        ({
+          sha = String.trim sha
+          short_sha = String.trim short_sha
+          subject = subject
+          body = ""
+          author = author
+          date = date
+          refs = parse_commit_refs refs_raw
+        })
+    | _ -> None
+
+parse_commits : String -> List GitCommit
+let parse_commits raw =
+  String.split "\u{1e}" raw
+  |> List.filter_map parse_commit_record
+
+/// Recent commits on HEAD with pagination (`limit` capped to [1, 200]).
+git_commits : String -> Int -> Int ->{Host.Process, Async} (List GitCommit, Bool)
+let git_commits root limit offset =
+  let safe_limit = Int.min 200 (Int.max 1 limit)
+  let safe_offset = Int.max 0 offset
+  let fetch_count = safe_limit + 1
+  let args = [
+    "log",
+    "--max-count=\{fetch_count}",
+    "--skip=\{safe_offset}",
+    "--format=%H%x1f%h%x1f%s%x1f%an%x1f%aI%x1f%D%x1f%b%x1e",
+  ]
+  match run_git root 4194304 "" args with
+  | Err _ -> ([], false)
+  | Ok output ->
+    let parsed = parse_commits output.stdout
+    let has_more = List.length parsed > safe_limit
+    (List.take safe_limit parsed, has_more)
+
+commit_diff_files :
+  String ->
+  String ->
+  GitCommit ->{Host.Process, Crypto.Crypto, FileSystem.FileSystem, Path.Path, Async}
+  Result String GitCommitDiff
+let commit_diff_files root sha commit =
+  let diff_args = [
+    "show",
+    "--format=",
+    "--patch",
+    "--no-color",
+    "--no-ext-diff",
+    "--first-parent",
+    sha,
+  ]
+  match run_git root project_diff_limit "" diff_args with
+  | Err msg -> Err msg
+  | Ok diff_out ->
+    let parsed = parse_unified_diff diff_out.stdout "commit"
+    let files = if diff_out.truncated then mark_last_truncated parsed else parsed
+    Ok
+      ({
+        commit = commit
+        truncated = diff_out.truncated
+        files = with_file_sizes root files
+      })
+
+/// Metadata + parsed unified diff for a single commit SHA.
+git_commit_diff :
+  String ->
+  String ->{Host.Process, Crypto.Crypto, FileSystem.FileSystem, Path.Path, Async}
+  Result String GitCommitDiff
+let git_commit_diff root raw_sha =
+  let sha = String.trim raw_sha
+  if sha == "" || String.starts_with "-" sha then
+    Err "commit sha is required"
+  else
+    let meta_args = ["show", "-s", "--format=%H%x1f%h%x1f%s%x1f%an%x1f%aI%x1f%D%x1f%b", sha]
+    match run_git root 1048576 "" meta_args with
+    | Err msg -> Err msg
+    | Ok meta_out ->
+      match parse_commit_record meta_out.stdout with
+      | None -> Err "commit not found"
+      | Some commit -> commit_diff_files root sha commit
 
 /// Stage or unstage one path, with the pre-first-commit fallback of the old
 /// `ffiGitIndex`: when `restore --staged` fails and HEAD is empty, the path

@@ -46,7 +46,7 @@ const title = computed(
         {{ t('new') }}
       </CatButton>
     </div>
-    <div class="pane-scroll">
+    <div class="pane-scroll" :class="{ 'pane-scroll--flush': leftTab === 'git' }">
       <SidebarChats v-if="leftTab === 'chats'" />
       <SidebarFileTree v-else-if="leftTab === 'files'" />
       <SidebarGit v-else-if="leftTab === 'git'" />

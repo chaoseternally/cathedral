@@ -6,6 +6,7 @@ export type BuiltinTabKind =
   | 'context'
   | 'diff'
   | 'full-diff'
+  | 'commit-diff'
   | 'code'
   | 'terminal'
   | 'acp-child';
@@ -19,6 +20,7 @@ export interface TabItem {
   /** 1-based target line for code tabs opened from a file citation. */
   line?: number;
   scope?: string;
+  commitSha?: string;
   terminalId?: string;
   /** Plugin-tab payload, handed to the tab component as part of the tab. */
   props?: Record<string, unknown>;

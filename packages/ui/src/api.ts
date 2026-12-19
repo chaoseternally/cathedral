@@ -712,19 +712,101 @@ export const api = {
     return jsonFetch<GitDiffResponse>(`/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-git/api/git/diff?${query}`);
   },
   projectStage: (projectId: string, path: string) =>
-    jsonFetch<{ head: string; staged: GitStatus['staged']; unstaged: GitStatus['unstaged']; path: string; action: string }>(
+    jsonFetch<{
+      head: string;
+      branch?: string;
+      ahead?: number;
+      behind?: number;
+      staged: GitStatus['staged'];
+      unstaged: GitStatus['unstaged'];
+      path: string;
+      action: string;
+    }>(
       `/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-git/api/git/stage`,
       { method: 'POST', body: JSON.stringify({ path }) },
     ),
   projectUnstage: (projectId: string, path: string) =>
-    jsonFetch<{ head: string; staged: GitStatus['staged']; unstaged: GitStatus['unstaged']; path: string; action: string }>(
+    jsonFetch<{
+      head: string;
+      branch?: string;
+      ahead?: number;
+      behind?: number;
+      staged: GitStatus['staged'];
+      unstaged: GitStatus['unstaged'];
+      path: string;
+      action: string;
+    }>(
       `/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-git/api/git/unstage`,
+      { method: 'POST', body: JSON.stringify({ path }) },
+    ),
+  projectStageAll: (projectId: string) =>
+    jsonFetch<{
+      head: string;
+      branch?: string;
+      ahead?: number;
+      behind?: number;
+      staged: GitStatus['staged'];
+      unstaged: GitStatus['unstaged'];
+      path: string;
+      action: string;
+    }>(
+      `/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-git/api/git/stage-all`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
+  projectUnstageAll: (projectId: string) =>
+    jsonFetch<{
+      head: string;
+      branch?: string;
+      ahead?: number;
+      behind?: number;
+      staged: GitStatus['staged'];
+      unstaged: GitStatus['unstaged'];
+      path: string;
+      action: string;
+    }>(
+      `/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-git/api/git/unstage-all`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
+  projectDiscard: (projectId: string, path: string) =>
+    jsonFetch<{
+      head: string;
+      branch?: string;
+      ahead?: number;
+      behind?: number;
+      staged: GitStatus['staged'];
+      unstaged: GitStatus['unstaged'];
+      path: string;
+      action: string;
+    }>(
+      `/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-git/api/git/discard`,
       { method: 'POST', body: JSON.stringify({ path }) },
     ),
   projectCommit: (projectId: string, message: string) =>
     jsonFetch<{ commit: string; output: string }>(
       `/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-git/api/git/commit`,
       { method: 'POST', body: JSON.stringify({ message }) },
+    ),
+  projectGitBranches: (projectId: string) =>
+    jsonFetch<{ branches: string[]; current: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-git/api/git/branches`,
+    ),
+  projectGitCheckout: (projectId: string, branch: string, create = false) =>
+    jsonFetch<{ branch: string; current: string; branches: string[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-git/api/git/checkout`,
+      { method: 'POST', body: JSON.stringify({ branch, create }) },
+    ),
+  projectGitDeleteBranch: (projectId: string, branch: string, force = false) =>
+    jsonFetch<{ branch: string; current: string; branches: string[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-git/api/git/branch-delete`,
+      { method: 'POST', body: JSON.stringify({ branch, force }) },
+    ),
+  projectGitCommits: (projectId: string, limit = 30, offset = 0) =>
+    jsonFetch<import('./types').GitCommitsResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-git/api/git/commits?limit=${limit}&offset=${offset}`,
+    ),
+  projectGitCommitDiff: (projectId: string, sha: string) =>
+    jsonFetch<import('./types').GitCommitDiffResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/plugins/cathedral-git/api/git/commit-diff?sha=${encodeURIComponent(sha)}`,
     ),
 
   listProjects: () => jsonFetch<{ projects: Project[] }>('/api/projects'),

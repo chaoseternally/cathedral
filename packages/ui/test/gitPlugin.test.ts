@@ -107,7 +107,15 @@ test('api git methods mount under the cathedral-git plugin routes', async () => 
     await api.projectGitDiff('prj_1', 'staged', 'a.txt');
     await api.projectStage('prj_1', 'a.txt');
     await api.projectUnstage('prj_1', 'a.txt');
+    await api.projectStageAll('prj_1');
+    await api.projectUnstageAll('prj_1');
+    await api.projectDiscard('prj_1', 'a.txt');
     await api.projectCommit('prj_1', 'msg');
+    await api.projectGitBranches('prj_1');
+    await api.projectGitCheckout('prj_1', 'feat/test', true);
+    await api.projectGitDeleteBranch('prj_1', 'old-branch', false);
+    await api.projectGitCommits('prj_1', 20, 10);
+    await api.projectGitCommitDiff('prj_1', 'abc1234');
     await api.workspaceGit('prj_1');
     await api.workspaceDiff('a.txt', 'prj_1');
     await api.projectBranches('prj_1');
@@ -116,7 +124,15 @@ test('api git methods mount under the cathedral-git plugin routes', async () => 
       '/api/projects/prj_1/plugins/cathedral-git/api/git/diff?scope=staged&path=a.txt',
       '/api/projects/prj_1/plugins/cathedral-git/api/git/stage',
       '/api/projects/prj_1/plugins/cathedral-git/api/git/unstage',
+      '/api/projects/prj_1/plugins/cathedral-git/api/git/stage-all',
+      '/api/projects/prj_1/plugins/cathedral-git/api/git/unstage-all',
+      '/api/projects/prj_1/plugins/cathedral-git/api/git/discard',
       '/api/projects/prj_1/plugins/cathedral-git/api/git/commit',
+      '/api/projects/prj_1/plugins/cathedral-git/api/git/branches',
+      '/api/projects/prj_1/plugins/cathedral-git/api/git/checkout',
+      '/api/projects/prj_1/plugins/cathedral-git/api/git/branch-delete',
+      '/api/projects/prj_1/plugins/cathedral-git/api/git/commits?limit=20&offset=10',
+      '/api/projects/prj_1/plugins/cathedral-git/api/git/commit-diff?sha=abc1234',
       '/api/plugins/cathedral-git/api/workspace/git?project=prj_1',
       '/api/plugins/cathedral-git/api/workspace/diff?project=prj_1&path=a.txt',
       '/api/projects/prj_1/plugins/cathedral-git/api/git/branches',

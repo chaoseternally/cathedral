@@ -28,8 +28,9 @@ export interface ProjectsDeps {
     ensureTreeIcons(): void;
     loadTreeDir(path?: string, force?: boolean): Promise<void>;
     fetchCode(projectId: string, path: string): Promise<void>;
-    loadDiff(projectId: string, scope: string, path: string): Promise<void>;
-    loadFullDiff(): Promise<void>;
+    loadDiff(projectId: string, scope: string, path: string, opts?: { silent?: boolean }): Promise<void>;
+    loadFullDiff(opts?: { silent?: boolean }): Promise<void>;
+    loadCommitDiff(projectId: string, sha: string, opts?: { silent?: boolean }): Promise<void>;
   };
   git: { refreshGitStatus(): Promise<void>; reset(): void };
   terminals: {
@@ -126,10 +127,15 @@ export function useProjects(deps: ProjectsDeps) {
           const key = 'diff:' + (tab.scope || 'unstaged') + ':' + tab.filePath;
           if (seen.has(key)) continue;
           seen.add(key);
-          void deps.files.loadDiff(project.id, tab.scope || 'unstaged', tab.filePath);
+          void deps.files.loadDiff(project.id, tab.scope || 'unstaged', tab.filePath, { silent: true });
         } else if (tab.kind === 'full-diff' && !seen.has('full-diff')) {
           seen.add('full-diff');
-          void deps.files.loadFullDiff();
+          void deps.files.loadFullDiff({ silent: true });
+        } else if (tab.kind === 'commit-diff' && tab.commitSha) {
+          const key = 'commit-diff:' + tab.commitSha;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          void deps.files.loadCommitDiff(project.id, tab.commitSha, { silent: true });
         }
       }
     }

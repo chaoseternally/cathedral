@@ -188,3 +188,39 @@ suite "Cathedral.Core.Git ignore parsing" {
     expect (Git.parse_ignored "") |> to.equal []
   }
 }
+
+suite "Cathedral.Core.Git ahead/behind and commits parsing" {
+  test "parse_ahead_behind reads tab-separated counts and defaults malformed input to 0" {
+    expect (Git.parse_ahead_behind "3\t2\n") |> to.equal (3, 2)
+    expect (Git.parse_ahead_behind "0\t0") |> to.equal (0, 0)
+    expect (Git.parse_ahead_behind "") |> to.equal (0, 0)
+  }
+
+  test "parse_commits decodes RS/US delimited git log records" {
+    let raw =
+      "abcdef1234567890\u{1f}abcdef1\u{1f}feat: upgrade git\u{1f}Alice\u{1f}2026-12-19T10:00:00Z\u{1f}HEAD -> main, origin/main\u{1f}Body line 1\nBody line 2\u{1e}"
+        ++ "1234567890abcdef\u{1f}1234567\u{1f}init\u{1f}Bob\u{1f}2026-12-18T09:00:00Z\u{1f}\u{1f}\u{1e}"
+    let commits = Git.parse_commits raw
+    expect commits
+    |> to.equal [
+      ({
+        sha = "abcdef1234567890"
+        short_sha = "abcdef1"
+        subject = "feat: upgrade git"
+        body = "Body line 1\nBody line 2"
+        author = "Alice"
+        date = "2026-12-19T10:00:00Z"
+        refs = ["HEAD -> main", "origin/main"]
+      }),
+      ({
+        sha = "1234567890abcdef"
+        short_sha = "1234567"
+        subject = "init"
+        body = ""
+        author = "Bob"
+        date = "2026-12-18T09:00:00Z"
+        refs = []
+      }),
+    ]
+  }
+}
