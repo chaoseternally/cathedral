@@ -152,6 +152,7 @@ let arg_value key args =
 tool_detail_keys : List (String, String)
 let tool_detail_keys = [
   ("read", "path"),
+  ("read_session", "session_id"),
   ("glob", "pattern"),
   ("grep", "query"),
   ("write", "path"),

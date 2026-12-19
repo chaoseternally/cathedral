@@ -10,8 +10,11 @@ module Cathedral.Core.ContextResolver exposing (
   DirWalk,
   DirWalkParams,
   FileSlice,
+  LazySessionMeta,
   SessionExchange,
+  SessionPageRequest,
   SessionSlice,
+  accessible_workspace,
   conversation_entries,
   counts_of,
   dedupe_inputs,
@@ -23,7 +26,9 @@ module Cathedral.Core.ContextResolver exposing (
   file_fits,
   file_limit,
   first_request,
+  format_session_page,
   latest_exchange,
+  lazy_session_block,
   no_counts,
   resolve,
   resolve_dir,
@@ -590,6 +595,85 @@ let session_block slice =
   let body = List.filter (!= "") [original, exchange] |> String.join "\n"
   if body == "" then "\{header}\n</session>" else "\{header}\n\{body}\n</session>"
 
+type alias LazySessionMeta = {
+  session_id : String
+  title : String
+  workspace : String
+  updated_at : String
+  message_count : Int
+  has_summary : Bool
+}
+
+/// Compact lazy reference block for `@ses:<id>`: carries metadata only and
+/// tells the agent to call `read_session` on demand instead of inlining up to
+/// 24 KiB of transcript into every turn.
+lazy_session_block : LazySessionMeta -> String
+let lazy_session_block meta =
+  let id = flat_attr meta.session_id
+  let title = flat_attr meta.title
+  let workspace = flat_attr meta.workspace
+  let updated = flat_attr meta.updated_at
+  let has_summary = if meta.has_summary then "true" else "false"
+  "<session id=\"\{id}\" title=\"\{title}\" workspace=\"\{workspace}\" updated_at=\"\{updated}\" messages=\"\{meta.message_count}\" has_summary=\"\{has_summary}\">\n"
+    ++ "Referenced chat (lazy). Call `read_session` with `session_id=\"\{id}\"` to read messages or summary on demand.\n</session>"
+
+type alias SessionPageRequest = {
+  session_id : String
+  title : String
+  workspace : String
+  entries : List ConversationEntry
+  summary : String
+  offset : Option Int
+  limit : Int
+  include_summary : Bool
+}
+
+page_max_chars : Int
+let page_max_chars = 32000
+
+clamp_page_limit : Int -> Int
+let clamp_page_limit raw =
+  if raw <= 0 then 10 else if raw > 50 then 50 else raw
+
+page_start_index : Int -> Option Int -> Int -> Int
+let page_start_index total offset limit =
+  match offset with
+  | None -> Int.max 0 (total - limit)
+  | Some value ->
+    if value < 0 then
+      Int.max 0 (total + value)
+    else
+      Int.min total value
+
+format_page_entry : Int -> ConversationEntry -> String
+let format_page_entry idx entry =
+  let body = truncate_part session_part_limit entry.content
+  "[\{idx}] \{entry.author}:\n\{body}"
+
+/// Formats a paginated slice of another session's conversation for `read_session`.
+format_session_page : SessionPageRequest -> String
+let format_session_page req =
+  let total = List.length req.entries
+  let limit = clamp_page_limit req.limit
+  let start = page_start_index total req.offset limit
+  let slice = req.entries |> List.drop start |> List.take limit
+  let end_idx = start + List.length slice
+  let title = flat_attr req.title
+  let header =
+    "Session \"\{title}\" (id: \{req.session_id}, workspace: \{req.workspace}, messages: \{total}, showing: \{start}..\{end_idx})"
+  let summary_block =
+    if req.include_summary && String.trim req.summary != "" then
+      let body = truncate_part session_part_limit (String.trim req.summary)
+      "<compaction_summary>\n\{body}\n</compaction_summary>"
+    else
+      ""
+  let items =
+    List.map_indexed (fun i entry -> format_page_entry (start + i) entry) slice
+    |> String.join "\n\n"
+  let body = List.filter (!= "") [summary_block, items] |> String.join "\n\n"
+  let full = if body == "" then "\{header}\n(no messages)" else "\{header}\n\n\{body}"
+  truncate_part page_max_chars full
+
 same_root : String -> String ->{Path.Path} Bool
 let same_root left right = Paths.clean (String.trim left) == Paths.clean (String.trim right)
 
@@ -644,16 +728,15 @@ let resolve_session daemon raw =
         let summary = compactions |> List.last |> Option.map .summary |> Option.with_default ""
         let updated_at =
           branch |> List.last |> Option.map .created_at |> Option.with_default session.created_at
-        let slice = {
+        let meta = {
           session_id = target
           title = session.title
           workspace = session.workspace
           updated_at = updated_at
-          original = first_request entries
-          exchange = latest_exchange entries
-          summary = summary
+          message_count = List.length entries
+          has_summary = String.trim summary != ""
         }
-        snapshot Contract.Session target Contract.RefOk (session_block slice)
+        snapshot Contract.Session target Contract.RefOk (lazy_session_block meta)
 
 // ============================================================================
 // Resolution entry point
