@@ -6,7 +6,7 @@ import { errorMessage } from '../lib/errors';
 import { codeTabItem, type TabItem } from '../layout';
 import { resolveFileCitationPath } from '../markdown';
 import { loadTreeIcons, treeIconUrl, type PreparedManifest } from '../treeIcons';
-import type { DiffComment, DiffFile, DiffViewState, FileView, GitCommitDiffResponse, TreeNode } from '../types';
+import type { DiffComment, DiffFile, DiffJumpRequest, DiffViewState, FileView, GitCommitDiffResponse, TreeNode } from '../types';
 
 export type TreeViewRow =
   | { type: 'node'; node: TreeNode; depth: number; key: string; icon: string; caret: string; expanded: boolean }
@@ -16,6 +16,7 @@ export interface FilesDeps {
   showNotice(text: string): void;
   openProjectPicker(): void;
   openTab(tab: TabItem): void;
+  hasTab?(tabId: string): boolean;
   activeProjectId(): string;
   activeProjectRoot(): string;
   sendMessage(sessionId: string, text: string): Promise<boolean>;
@@ -54,12 +55,15 @@ export function useFiles(deps: FilesDeps) {
   const commitDiffLoading = ref<Record<string, boolean>>({});
   const commitDiffErrors = ref<Record<string, string>>({});
   const diffViewStates = ref<Record<string, DiffViewState>>({});
+  const diffJumpRequest = shallowRef<DiffJumpRequest | null>(null);
+  let jumpSeq = 0;
   const diffComments = ref<DiffComment[]>([]);
 
   function getDiffViewState(tabId: string): DiffViewState {
     return (
       diffViewStates.value[tabId] || {
         collapsedFiles: {},
+        viewedFiles: {},
         scrollTop: 0,
         scopeFilter: 'all',
       }
@@ -72,10 +76,56 @@ export function useFiles(deps: FilesDeps) {
       ...diffViewStates.value,
       [tabId]: {
         collapsedFiles: patch.collapsedFiles !== undefined ? patch.collapsedFiles : prev.collapsedFiles,
+        viewedFiles: patch.viewedFiles !== undefined ? patch.viewedFiles : prev.viewedFiles,
         scrollTop: patch.scrollTop !== undefined ? patch.scrollTop : prev.scrollTop,
         scopeFilter: patch.scopeFilter !== undefined ? patch.scopeFilter : prev.scopeFilter,
       },
     };
+  }
+
+  function migrateScopeRecord(
+    prevMap: Record<string, boolean>,
+    prefix: string,
+    targetPrefix: string,
+    path?: string,
+  ): { nextMap: Record<string, boolean>; changed: boolean } {
+    let changed = false;
+    const nextMap: Record<string, boolean> = { ...prevMap };
+    if (path !== undefined) {
+      const dirPrefix = prefix + path + '/';
+      for (const [key, val] of Object.entries(prevMap)) {
+        if (key !== prefix + path && !key.startsWith(dirPrefix)) continue;
+        const rel = key.slice(prefix.length);
+        const toKey = targetPrefix + rel;
+        if (val && !nextMap[toKey]) {
+          nextMap[toKey] = true;
+          changed = true;
+        } else if (!val && nextMap[toKey]) {
+          delete nextMap[toKey];
+          changed = true;
+        }
+      }
+      const fromKey = prefix + path;
+      const toKey = targetPrefix + path;
+      if (!prevMap[fromKey] && nextMap[toKey]) {
+        delete nextMap[toKey];
+        changed = true;
+      }
+    } else {
+      for (const [key, val] of Object.entries(prevMap)) {
+        if (!key.startsWith(prefix)) continue;
+        const rel = key.slice(prefix.length);
+        const toKey = targetPrefix + rel;
+        if (val && !nextMap[toKey]) {
+          nextMap[toKey] = true;
+          changed = true;
+        } else if (!val && nextMap[toKey]) {
+          delete nextMap[toKey];
+          changed = true;
+        }
+      }
+    }
+    return { nextMap, changed };
   }
 
   function migrateDiffCollapsedScope(fromScope: string, toScope: string, path?: string) {
@@ -84,46 +134,15 @@ export function useFiles(deps: FilesDeps) {
     let changed = false;
     const nextStates: Record<string, DiffViewState> = {};
     for (const [tabId, state] of Object.entries(diffViewStates.value)) {
-      const prevMap = state.collapsedFiles;
-      let tabChanged = false;
-      const nextMap: Record<string, boolean> = { ...prevMap };
-      if (path !== undefined) {
-        const dirPrefix = prefix + path + '/';
-        for (const [key, val] of Object.entries(prevMap)) {
-          if (key !== prefix + path && !key.startsWith(dirPrefix)) continue;
-          const rel = key.slice(prefix.length);
-          const toKey = targetPrefix + rel;
-          if (val && !nextMap[toKey]) {
-            nextMap[toKey] = true;
-            tabChanged = true;
-          } else if (!val && nextMap[toKey]) {
-            delete nextMap[toKey];
-            tabChanged = true;
-          }
-        }
-        const fromKey = prefix + path;
-        const toKey = targetPrefix + path;
-        if (!prevMap[fromKey] && nextMap[toKey]) {
-          delete nextMap[toKey];
-          tabChanged = true;
-        }
-      } else {
-        for (const [key, val] of Object.entries(prevMap)) {
-          if (!key.startsWith(prefix)) continue;
-          const rel = key.slice(prefix.length);
-          const toKey = targetPrefix + rel;
-          if (val && !nextMap[toKey]) {
-            nextMap[toKey] = true;
-            tabChanged = true;
-          } else if (!val && nextMap[toKey]) {
-            delete nextMap[toKey];
-            tabChanged = true;
-          }
-        }
-      }
-      if (tabChanged) {
+      const collapsed = migrateScopeRecord(state.collapsedFiles, prefix, targetPrefix, path);
+      const viewed = migrateScopeRecord(state.viewedFiles, prefix, targetPrefix, path);
+      if (collapsed.changed || viewed.changed) {
         changed = true;
-        nextStates[tabId] = { ...state, collapsedFiles: nextMap };
+        nextStates[tabId] = {
+          ...state,
+          collapsedFiles: collapsed.nextMap,
+          viewedFiles: viewed.nextMap,
+        };
       } else {
         nextStates[tabId] = state;
       }
@@ -442,6 +461,22 @@ export function useFiles(deps: FilesDeps) {
     await loadFullDiff({ silent: fullDiffFiles.value.length > 0 });
   }
 
+  async function openOrJumpToDiff(path: string, scope = 'unstaged') {
+    if (deps.hasTab?.('full-diff')) {
+      const state = getDiffViewState('full-diff');
+      if (state.scopeFilter !== 'all' && state.scopeFilter !== scope) {
+        updateDiffViewState('full-diff', { scopeFilter: 'all' });
+      }
+      deps.openTab({ id: 'full-diff', kind: 'full-diff', title: 'Full Diff' });
+      diffJumpRequest.value = { path, scope, seq: ++jumpSeq };
+      if (fullDiffFiles.value.length === 0) {
+        await loadFullDiff();
+      }
+      return;
+    }
+    await openDiffTab(path, scope);
+  }
+
   async function loadCommitDiff(projectId: string, sha: string, opts: { silent?: boolean } = {}) {
     const showLoading = !(opts.silent && Boolean(commitDiffs.value[sha]));
     if (showLoading) {
@@ -518,6 +553,7 @@ export function useFiles(deps: FilesDeps) {
     commitDiffLoading.value = {};
     commitDiffErrors.value = {};
     diffViewStates.value = {};
+    diffJumpRequest.value = null;
     diffComments.value = [];
   }
 
@@ -544,6 +580,7 @@ export function useFiles(deps: FilesDeps) {
     commitDiffLoading,
     commitDiffErrors,
     diffViewStates,
+    diffJumpRequest,
     getDiffViewState,
     updateDiffViewState,
     migrateDiffCollapsedScope,
@@ -561,6 +598,7 @@ export function useFiles(deps: FilesDeps) {
     fetchCode,
     loadDiff,
     openDiffTab,
+    openOrJumpToDiff,
     loadFullDiff,
     openFullDiffTab,
     loadCommitDiff,

@@ -55,6 +55,7 @@ export function createWorkspace() {
     showNotice: notices.showNotice,
     openProjectPicker: () => projects.openProjectPicker(),
     openTab: layout.openTab,
+    hasTab: layout.hasTab,
     activeProjectId: () => currentProjectId(),
     activeProjectRoot: () => currentProjectRoot(),
     sendMessage: sessions.sendMessage,

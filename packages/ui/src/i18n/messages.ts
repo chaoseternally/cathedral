@@ -1036,4 +1036,7 @@ export const messages = {
   generatingCommitMessage: { en: "Generating…", ru: "Генерация…" },
   gitViewTree: { en: "Tree view", ru: "Дерево файлов" },
   gitViewFlat: { en: "List view", ru: "Плоский список" },
+  diffViewed: { en: "Viewed", ru: "Просмотрено" },
+  diffViewedProgress: { en: "viewed", ru: "просмотрено" },
+  diffOutlineToggle: { en: "Toggle file list", ru: "Показать / скрыть список файлов" },
 } satisfies Record<string, Record<"en" | "ru", string>>;

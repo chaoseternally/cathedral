@@ -94,6 +94,7 @@ function onDiffViewState(patch: Partial<DiffViewState>) {
     v-else-if="tab.kind === 'full-diff'"
     :tab-id="tab.id"
     :view-state="diffViewState"
+    :jump-request="workspace.diffJumpRequest.value"
     :busy="gitBusy"
     :files="fullDiffFiles"
     :loading="fullDiffLoading"

@@ -32,7 +32,7 @@ const {
   gitCommitsError,
   canCommit,
   openFullDiffTab,
-  openDiffTab,
+  openOrJumpToDiff,
   openCommitDiffTab,
   refreshGitStatus,
   refreshBranches,
@@ -391,7 +391,7 @@ watch(
                 type="button"
                 class="git-file-main"
                 :title="row.change.old_path ? row.change.old_path + ' → ' + row.change.path : row.change.path"
-                @click="openDiffTab(row.change.path, 'staged')"
+                @click="openOrJumpToDiff(row.change.path, 'staged')"
               >
                 <span class="mono git-status-tag" :class="statusTone(row.change.status)">{{ statusGlyph(row.change.status) }}</span>
                 <span class="git-file-path mono">{{ row.name }}</span>
@@ -417,7 +417,7 @@ watch(
               type="button"
               class="git-file-main"
               :title="change.old_path ? change.old_path + ' → ' + change.path : change.path"
-              @click="openDiffTab(change.path, 'staged')"
+              @click="openOrJumpToDiff(change.path, 'staged')"
             >
               <span class="mono git-status-tag" :class="statusTone(change.status)">{{ statusGlyph(change.status) }}</span>
               <span class="git-file-path mono">{{ change.path }}</span>
@@ -496,7 +496,7 @@ watch(
                 type="button"
                 class="git-file-main"
                 :title="row.change.old_path ? row.change.old_path + ' → ' + row.change.path : row.change.path"
-                @click="openDiffTab(row.change.path, 'unstaged')"
+                @click="openOrJumpToDiff(row.change.path, 'unstaged')"
               >
                 <span class="mono git-status-tag" :class="statusTone(row.change.status)">{{ statusGlyph(row.change.status) }}</span>
                 <span class="git-file-path mono">{{ row.name }}</span>
@@ -558,7 +558,7 @@ watch(
               type="button"
               class="git-file-main"
               :title="change.old_path ? change.old_path + ' → ' + change.path : change.path"
-              @click="openDiffTab(change.path, 'unstaged')"
+              @click="openOrJumpToDiff(change.path, 'unstaged')"
             >
               <span class="mono git-status-tag" :class="statusTone(change.status)">{{ statusGlyph(change.status) }}</span>
               <span class="git-file-path mono">{{ change.path }}</span>

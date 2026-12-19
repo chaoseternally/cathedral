@@ -520,8 +520,15 @@ export interface GitCommitDiffResponse {
 
 export interface DiffViewState {
   collapsedFiles: Record<string, boolean>;
+  viewedFiles: Record<string, boolean>;
   scrollTop: number;
   scopeFilter: 'all' | 'staged' | 'unstaged';
+}
+
+export interface DiffJumpRequest {
+  path: string;
+  scope: string;
+  seq: number;
 }
 
 export type GitFileChange = GitChange;
