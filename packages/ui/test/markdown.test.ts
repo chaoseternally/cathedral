@@ -4,7 +4,7 @@ import test from 'node:test';
 
 // markdown.ts imports the bundler-style extensionless './highlight'.
 register('./ts-extension-hooks.mjs', import.meta.url);
-const { parseFileCitation, parseFileLineAttr, renderMarkdown, resolveFileCitationPath } =
+const { parseFileCitation, parseFileLineAttr, parseFileUrl, renderMarkdown, resolveFileCitationPath } =
   await import('../src/markdown.ts');
 const { normalizeHighlightLanguage } = await import('../src/highlight.ts');
 
@@ -169,6 +169,49 @@ test('resolveFileCitationPath leaves outside and unmatched paths untouched', () 
   assert.equal(resolveFileCitationPath('missing.ts', files, '/proj'), 'missing.ts');
   // Ambiguous basename: shortest path wins.
   assert.equal(resolveFileCitationPath('main.go', files, '/proj'), 'src/main.go');
+});
+
+test('parseFileUrl parses file:// URLs with optional line suffixes', () => {
+  assert.deepEqual(
+    parseFileUrl('file:///home/chaos/coding/cathedral/packages/core/src/Cathedral/Core/Main.fl'),
+    { path: '/home/chaos/coding/cathedral/packages/core/src/Cathedral/Core/Main.fl', line: undefined },
+  );
+  assert.deepEqual(parseFileUrl('file:///proj/src/app.ts#L42'), { path: '/proj/src/app.ts', line: 42 });
+  assert.deepEqual(parseFileUrl('file:///proj/src/app.ts#L10-L20'), { path: '/proj/src/app.ts', line: 10 });
+  assert.deepEqual(parseFileUrl('file:///proj/src/app.ts:15'), { path: '/proj/src/app.ts', line: 15 });
+  assert.deepEqual(parseFileUrl('file:///proj/src/app.ts:15:3'), { path: '/proj/src/app.ts', line: 15 });
+  assert.deepEqual(parseFileUrl('file://localhost/proj/src/app.ts#L7'), { path: '/proj/src/app.ts', line: 7 });
+  assert.deepEqual(parseFileUrl('file:///C:/Users/dev/Main.fl#L5'), { path: 'C:/Users/dev/Main.fl', line: 5 });
+  assert.deepEqual(parseFileUrl('file:///proj/my%20file.md'), { path: '/proj/my file.md', line: undefined });
+
+  assert.equal(parseFileUrl('file:///'), null);
+  assert.equal(parseFileUrl('file:///proj/dir/'), null);
+  assert.equal(parseFileUrl('file://remote-host/share/file.ts'), null);
+  assert.equal(parseFileUrl('https://example.com/file.ts'), null);
+});
+
+test('file:// markdown links render as clickable md-file-ref elements', () => {
+  const html = renderMarkdown(
+    '([Main.fl](file:///home/user/cathedral/Main.fl), [Api/ProjectGit.fl](file:///home/user/cathedral/Api/ProjectGit.fl#L10-L20))',
+  );
+  assert.match(
+    html,
+    /<code class="md-file-ref" data-file-path="\/home\/user\/cathedral\/Main\.fl" role="button" tabindex="0"[^>]*>Main\.fl<\/code>/,
+  );
+  assert.match(
+    html,
+    /<code class="md-file-ref" data-file-path="\/home\/user\/cathedral\/Api\/ProjectGit\.fl" data-file-line="10" role="button" tabindex="0"[^>]*>Api\/ProjectGit\.fl<\/code>/,
+  );
+  assert.equal(html.includes('href="file://'), false);
+});
+
+test('file:// markdown links escape decoded quotes and leave invalid file:// URLs unrendered', () => {
+  const quoted = renderMarkdown('[bad](file:///tmp/a%22b.ts)');
+  assert.match(quoted, /data-file-path="\/tmp\/a&quot;b\.ts"/);
+  const dir = renderMarkdown('[dir](file:///tmp/folder/)');
+  assert.equal(dir.includes('md-file-ref'), false);
+  const http = renderMarkdown('[site](https://example.com/docs)');
+  assert.equal(http, '<p><a href="https://example.com/docs" target="_blank" rel="noopener noreferrer">site</a></p>');
 });
 
 test('parseFileLineAttr parses positive lines only', () => {

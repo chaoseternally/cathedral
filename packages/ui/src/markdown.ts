@@ -3,8 +3,9 @@ import { t } from './i18n/index.ts';
  * Lightweight, dependency-free Markdown -> HTML renderer for chat replies.
  *
  * Everything is escaped before any formatting is applied; raw HTML is never
- * passed through and links are restricted to http(s) URLs, so the resulting
- * string is safe for `v-html`. Kept tiny on purpose.
+ * passed through and links are restricted to http(s) URLs (plus `file://`
+ * links rendered as in-app file references), so the resulting string is safe
+ * for `v-html`. Kept tiny on purpose.
  */
 
 import { highlightLine, normalizeHighlightLanguage } from './highlight';
@@ -17,8 +18,20 @@ const ESCAPES: Record<string, string> = {
   "'": '&#39;',
 };
 
+const UNESCAPES: Record<string, string> = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&#39;': "'",
+};
+
 export function escapeHtml(raw: string): string {
   return raw.replace(/[&<>"']/g, (ch) => ESCAPES[ch] || ch);
+}
+
+function unescapeHtml(escaped: string): string {
+  return escaped.replace(/&(?:amp|lt|gt|quot|#39);/g, (ent) => UNESCAPES[ent] || ent);
 }
 
 function sanitizeLang(lang: string): string {
@@ -47,6 +60,62 @@ export function parseFileCitation(inner: string): { path: string; line?: number 
   const lineRaw = match[2] || match[3];
   const line = lineRaw ? Number.parseInt(lineRaw, 10) : undefined;
   return { path, line: line && Number.isFinite(line) && line > 0 ? line : undefined };
+}
+
+/**
+ * Parses a `file://` URL (with optional `#Lline[-Lline]` or `:line` suffix)
+ * into a local file path and optional 1-based line number.
+ */
+export function parseFileUrl(url: string): { path: string; line?: number } | null {
+  if (!url || url.length > 1024) return null;
+  let rest: string;
+  if (url.startsWith('file:///')) {
+    rest = url.slice('file://'.length);
+  } else if (url.startsWith('file://localhost/')) {
+    rest = url.slice('file://localhost'.length);
+  } else {
+    return null;
+  }
+
+  let line: number | undefined;
+  const hashIdx = rest.indexOf('#');
+  if (hashIdx >= 0) {
+    const frag = rest.slice(hashIdx + 1);
+    rest = rest.slice(0, hashIdx);
+    const fragLine = /^L?(\d+)(?:-L?\d+)?$/.exec(frag);
+    if (fragLine) {
+      const parsed = Number.parseInt(fragLine[1], 10);
+      if (Number.isFinite(parsed) && parsed > 0) line = parsed;
+    }
+  }
+
+  const queryIdx = rest.indexOf('?');
+  if (queryIdx >= 0) rest = rest.slice(0, queryIdx);
+
+  if (line === undefined) {
+    const colonLine = /:(\d+)(?:-\d+|:\d+)?$/.exec(rest);
+    if (colonLine) {
+      const parsed = Number.parseInt(colonLine[1], 10);
+      if (Number.isFinite(parsed) && parsed > 0) line = parsed;
+      rest = rest.slice(0, colonLine.index);
+    }
+  }
+
+  try {
+    rest = decodeURIComponent(rest);
+  } catch {
+    // Malformed percent-escape: keep the raw path.
+  }
+
+  if (/^\/[A-Za-z]:\//.test(rest)) rest = rest.slice(1);
+  if (!rest || rest === '/' || rest.endsWith('/')) return null;
+  return { path: rest, line };
+}
+
+function renderFileRef(path: string, labelHtml: string, line?: number): string {
+  const safePath = escapeHtml(path);
+  const lineAttr = line ? ` data-file-line="${line}"` : '';
+  return `<code class="md-file-ref" data-file-path="${safePath}"${lineAttr} role="button" tabindex="0" title="${t('open')} ${safePath}">${labelHtml}</code>`;
 }
 
 /**
@@ -103,7 +172,7 @@ function underscoreEmphasisOk(safe: string, offset: number, match: string, marke
 function renderInline(raw: string): string {
   const safe = escapeHtml(raw);
   const re =
-    /(\\`)|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(__[^\s_](?:[^\n]*?[^\s_])?__)|(~~[^~\n]+~~)|(\*[^*\n]+\*)|(_[^_\n]+_)|(\[([^\]\n]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\))/g;
+    /(\\`)|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(__[^\s_](?:[^\n]*?[^\s_])?__)|(~~[^~\n]+~~)|(\*[^*\n]+\*)|(_[^_\n]+_)|(\[([^\]\n]+)\]\(((?:https?|file):\/\/(?:[^\s()]|\([^\s()]*\))+)\))/g;
   return safe.replace(re, (match, escapedTick, ...rest) => {
     const offset = Number(rest[rest.length - 2]);
     if (escapedTick) return '`';
@@ -111,8 +180,7 @@ function renderInline(raw: string): string {
       const inner = match.slice(1, -1);
       const cite = parseFileCitation(inner);
       if (cite) {
-        const lineAttr = cite.line ? ` data-file-line="${cite.line}"` : '';
-        return `<code class="md-file-ref" data-file-path="${escapeHtml(cite.path)}"${lineAttr} role="button" tabindex="0" title="${t('open')} ${escapeHtml(cite.path)}">${inner}</code>`;
+        return renderFileRef(cite.path, inner, cite.line);
       }
       return `<code>${inner}</code>`;
     }
@@ -127,9 +195,15 @@ function renderInline(raw: string): string {
       if (!underscoreEmphasisOk(safe, offset, match, 1)) return match;
       return `<em>${match.slice(1, -1)}</em>`;
     }
-    const link = /^\[([^\]]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)$/.exec(match);
+    const link = /^\[([^\]]+)\]\(((?:https?|file):\/\/(?:[^\s()]|\([^\s()]*\))+)\)$/.exec(match);
     if (link) {
-      return `<a href="${link[2]}" target="_blank" rel="noopener noreferrer">${link[1]}</a>`;
+      const url = link[2];
+      if (url.startsWith('file://')) {
+        const cite = parseFileUrl(unescapeHtml(url));
+        if (cite) return renderFileRef(cite.path, link[1], cite.line);
+        return match;
+      }
+      return `<a href="${url}" target="_blank" rel="noopener noreferrer">${link[1]}</a>`;
     }
     return match;
   });
