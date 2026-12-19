@@ -16,6 +16,7 @@ const TAB_KINDS: Record<string, true> = {
   context: true,
   diff: true,
   'full-diff': true,
+  'commit-diff': true,
   code: true,
   terminal: true,
   'acp-child': true,

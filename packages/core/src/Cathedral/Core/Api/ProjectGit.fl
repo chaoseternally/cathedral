@@ -6,40 +6,63 @@
 module Cathedral.Core.Api.ProjectGit exposing (
   IndexAction(..),
   diff_scope,
+  handle_branch_delete,
+  handle_branch_delete_live,
   handle_branches,
   handle_branches_live,
+  handle_checkout,
+  handle_checkout_live,
   handle_commit,
+  handle_commit_diff,
+  handle_commit_diff_live,
   handle_commit_live,
+  handle_commit_message,
+  handle_commit_message_live,
+  handle_commits,
+  handle_commits_live,
   handle_diff,
   handle_diff_live,
+  handle_discard,
+  handle_discard_live,
   handle_file,
   handle_file_live,
   handle_index,
+  handle_index_all,
+  handle_index_all_live,
   handle_index_live,
   handle_status,
   handle_status_live,
 )
 
+import Codec
 import Crypto
 import FileSystem
 import Host
 import Path
+import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
 import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Git as Git
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Ids as Ids
 import Cathedral.Core.Paths as Paths
+import Cathedral.Core.Router as Router
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Fs as Fs
 import Cathedral.Core.Storage.Projects as ProjectStore
+import Cathedral.Core.Storage.Sessions as SessionStore
+import Cathedral.Core.Storage.Settings as SettingsStore
 import Cathedral.Core.Workspace as Workspace
 
 type alias StatusBody = {
   root : String
   is_git : Bool
   head : String
+  branch : String
+  ahead : Int
+  behind : Int
   staged : List Git.GitFileChange
   unstaged : List Git.GitFileChange
 } deriving Schema
@@ -56,8 +79,53 @@ type alias IndexBody = {
   path : String
   action : String
   head : String
+  branch : String
+  ahead : Int
+  behind : Int
   staged : List Git.GitFileChange
   unstaged : List Git.GitFileChange
+} deriving Schema
+
+type alias CommitsBody = {
+  root : String
+  is_git : Bool
+  commits : List Git.GitCommit
+  has_more : Bool
+} deriving Schema
+
+type alias CommitDiffBody = {
+  root : String
+  is_git : Bool
+  commit : Git.GitCommit
+  truncated : Bool
+  files : List Git.DiffFile
+} deriving Schema
+
+type alias BranchActionBody = {
+  branch : String
+  current : String
+  branches : List String
+} deriving Schema
+
+type alias CommitMessageRequest = {
+  session_id : Option String
+  provider : Option String
+  model : Option String
+} deriving Schema
+
+commit_message_request_json : PureCodec Json CommitMessageRequest
+let commit_message_request_json =
+  ignore_extra_fields
+    (codec CommitMessageRequest.schema {
+      session_id = optional_field "session_id" String.json
+      provider = optional_field "provider" String.json
+      model = optional_field "model" String.json
+    })
+
+type alias CommitMessageBody = {
+  message : String
+  provider : String
+  model : String
 } deriving Schema
 
 type alias PathRequest = { path : Option String }
@@ -74,6 +142,28 @@ message_request_json : PureCodec Json MessageRequest
 let message_request_json =
   ignore_extra_fields
     (codec MessageRequest.schema { message = optional_field "message" String.json })
+
+type alias CheckoutRequest = { branch : Option String; create : Option Bool }
+  deriving Schema
+
+checkout_request_json : PureCodec Json CheckoutRequest
+let checkout_request_json =
+  ignore_extra_fields
+    (codec CheckoutRequest.schema {
+      branch = optional_field "branch" String.json
+      create = optional_field "create" Codec.bool
+    })
+
+type alias DeleteBranchRequest = { branch : Option String; force : Option Bool }
+  deriving Schema
+
+delete_branch_request_json : PureCodec Json DeleteBranchRequest
+let delete_branch_request_json =
+  ignore_extra_fields
+    (codec DeleteBranchRequest.schema {
+      branch = optional_field "branch" String.json
+      force = optional_field "force" Codec.bool
+    })
 
 /// The two index operations exposed by POST /git/{stage,unstage}.
 type IndexAction = Stage | Unstage
@@ -166,7 +256,16 @@ let empty_status root =
   Http.json_response
     200
     StatusBody.schema
-    ({ root = root; is_git = false; head = ""; staged = []; unstaged = [] })
+    ({
+      root = root
+      is_git = false
+      head = ""
+      branch = ""
+      ahead = 0
+      behind = 0
+      staged = []
+      unstaged = []
+    })
 
 handle_status_live :
   Contract.HttpRequest ->
@@ -187,6 +286,9 @@ let handle_status_live request id =
             root = root
             is_git = true
             head = status.head
+            branch = status.branch
+            ahead = status.ahead
+            behind = status.behind
             staged = status.staged
             unstaged = status.unstaged
           })
@@ -275,6 +377,18 @@ let index_path root request =
     | Ok _ -> Ok rel
     | Err _ -> Err "path escapes workspace"
 
+index_body_of : String -> String -> Git.GitStatus -> IndexBody
+let index_body_of rel action_name status = {
+  path = rel
+  action = action_name
+  head = status.head
+  branch = status.branch
+  ahead = status.ahead
+  behind = status.behind
+  staged = status.staged
+  unstaged = status.unstaged
+}
+
 index_response :
   String -> IndexAction -> String ->{Host.Process, Async} Option Contract.HttpResponse
 let index_response root action rel =
@@ -282,16 +396,7 @@ let index_response root action rel =
   | Err message -> Http.error_response 400 message
   | Ok _ ->
     let status = Git.git_status root
-    Http.json_response
-      200
-      IndexBody.schema
-      ({
-        path = rel
-        action = index_action_name action
-        head = status.head
-        staged = status.staged
-        unstaged = status.unstaged
-      })
+    Http.json_response 200 IndexBody.schema (index_body_of rel (index_action_name action) status)
 
 index_at_root :
   String ->
@@ -317,6 +422,60 @@ handle_index_live :
 let handle_index_live request id action =
   match request.method with
   | "POST" -> root_of id (index_at_root _ request action)
+  | _ -> Http.method_not_allowed
+
+index_all_at_root :
+  String ->
+  IndexAction ->{Host.Process, FileSystem.FileSystem, Path.Path, Async}
+  Option Contract.HttpResponse
+let index_all_at_root root action =
+  if Fs.is_git_repo root |> not then
+    Http.error_response 400 "project is not a git repository"
+  else
+    let name = index_action_name action
+    match Git.git_index_all root name with
+    | Err message -> Http.error_response 400 message
+    | Ok _ ->
+      let status = Git.git_status root
+      Http.json_response 200 IndexBody.schema (index_body_of "" name status)
+
+handle_index_all_live :
+  Contract.HttpRequest ->
+  String ->
+  IndexAction ->{WorkspaceHost.WorkspaceHost, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_index_all_live request id action =
+  match request.method with
+  | "POST" -> root_of id (index_all_at_root _ action)
+  | _ -> Http.method_not_allowed
+
+discard_at_root :
+  String ->
+  Contract.HttpRequest ->{Host.Process, FileSystem.FileSystem, Path.Path, Async}
+  Option Contract.HttpResponse
+let discard_at_root root request =
+  if Fs.is_git_repo root |> not then
+    Http.error_response 400 "project is not a git repository"
+  else
+    match Http.decode_codec path_request_json request.body with
+    | None -> Http.error_response 400 "invalid json body"
+    | Some body ->
+      match index_path root body with
+      | Err message -> Http.error_response 400 message
+      | Ok rel ->
+        match Git.git_discard root rel with
+        | Err message -> Http.error_response 400 message
+        | Ok _ ->
+          let status = Git.git_status root
+          Http.json_response 200 IndexBody.schema (index_body_of rel "discard" status)
+
+handle_discard_live :
+  Contract.HttpRequest ->
+  String ->{WorkspaceHost.WorkspaceHost, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_discard_live request id =
+  match request.method with
+  | "POST" -> root_of id (discard_at_root _ request)
   | _ -> Http.method_not_allowed
 
 commit_message : Contract.HttpRequest -> Result String String
@@ -360,6 +519,168 @@ let handle_commit_live request id =
   | "POST" -> root_of id (commit_at_root _ request)
   | _ -> Http.method_not_allowed
 
+commit_msg_system_prompt : String
+let commit_msg_system_prompt =
+  "You write concise, accurate git commit messages from staged diffs. Use Conventional Commits format (`type(scope): summary`, e.g. `feat(git): ...`, `fix(ui): ...`, `refactor: ...`). Keep the subject line imperative and <= 72 characters. Only add a short body if multiple distinct changes need clarification. Return ONLY the raw commit message text with no markdown fences, quotes, or commentary."
+
+setting_or_empty : String ->{Db.Db, Db.SecretBox} String
+let setting_or_empty key = Option.with_default "" (SettingsStore.get_option key)
+
+usable_native_pair : (String, String) ->{Async, WorkspaceHost.WorkspaceHost} Bool
+let usable_native_pair pair =
+  let (provider, model) = pair
+  let p = String.trim provider
+  let m = String.trim model
+  if p == "" || m == "" || Contract.is_acp_provider p then
+    false
+  else if WorkspaceHost.WorkspaceHost.is_fake () then
+    true
+  else
+    let info = WorkspaceHost.WorkspaceHost.catalog_model_info p m
+    match
+      Router.validate_model {
+        provider = p
+        model = m
+        found = info.found
+        context_limit = info.context_limit
+      }
+    with
+    | Ok _ -> true
+    | Err _ -> false
+
+first_usable_pair :
+  List (String, String) ->{Async, WorkspaceHost.WorkspaceHost} Option (String, String)
+let rec first_usable_pair pairs =
+  match List.head pairs with
+  | None -> None
+  | Some (p, m) ->
+    if usable_native_pair (p, m) then
+      Some (String.trim p, String.trim m)
+    else
+      first_usable_pair (List.drop 1 pairs)
+
+session_pair : Option String ->{Db.Db} (String, String)
+let session_pair maybe_id =
+  match maybe_id with
+  | None -> ("", "")
+  | Some sid ->
+    let trimmed = String.trim sid
+    if trimmed == "" then
+      ("", "")
+    else
+      match SessionStore.get_session trimmed with
+      | Ok session -> (session.provider, session.model)
+      | Err _ -> ("", "")
+
+resolve_commit_model :
+  CommitMessageRequest ->{Async, Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost}
+  Result String (String, String)
+let resolve_commit_model body =
+  let req_pair = (Option.with_default "" body.provider, Option.with_default "" body.model)
+  let ses_pair = session_pair body.session_id
+  let candidates = [
+    req_pair,
+    ses_pair,
+    (setting_or_empty "default_chat_provider", setting_or_empty "default_chat_model"),
+    (setting_or_empty "default_provider", setting_or_empty "default_model"),
+  ]
+  match first_usable_pair candidates with
+  | Some pair -> Ok pair
+  | None ->
+    if WorkspaceHost.WorkspaceHost.is_fake () then
+      Ok ("fake", "fake")
+    else
+      Err
+        "no native model is available to generate a commit message: configure a default native model in Settings"
+
+strip_commit_fences : String -> String
+let strip_commit_fences raw =
+  let lines = String.split "\n" (String.trim raw)
+  let without_open =
+    match lines with
+    | [first, ...rest] -> if String.starts_with "```" (String.trim first) then rest else lines
+    | [] -> []
+  let without_close =
+    match List.reverse without_open with
+    | [last, ...rest] -> if String.trim last == "```" then List.reverse rest else without_open
+    | [] -> []
+  String.trim (String.join "\n" without_close)
+
+commit_prompt_message : String ->{Crypto.Crypto, Host.Clock} Ffi.MessageData
+let commit_prompt_message diff_text = {
+  id = Ids.new_id "msg"
+  session_id = ""
+  parent_id = ""
+  author = "user"
+  model = ""
+  thinking = ""
+  content = "Generate a git commit message for the following staged changes:\n\n\{diff_text}"
+  tool_calls = []
+  attachments = []
+  context = None
+  parts = []
+  created_at = Ids.now_rfc3339 ()
+  ttft_ms = 0
+  duration_ms = 0
+  output_tokens = 0
+  status = "done"
+}
+
+generate_commit_message_at_root :
+  String ->
+  Contract.HttpRequest ->{AppLayer.DaemonHost, WorkspaceHost.WorkspaceHost, Db.Db, Db.SecretBox, Host.Process, Host.Clock, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let generate_commit_message_at_root root request =
+  if Fs.is_git_repo root |> not then
+    Http.error_response 400 "project is not a git repository"
+  else
+    let body =
+      Option.with_default
+        ({ session_id = None; provider = None; model = None })
+        (Http.decode_codec commit_message_request_json request.body)
+    match Git.git_staged_diff_for_commit root with
+    | Err message -> Http.error_response 400 message
+    | Ok diff_text ->
+      match resolve_commit_model body with
+      | Err message -> Http.error_response 400 message
+      | Ok (provider, model) ->
+        let daemon = AppLayer.DaemonHost.daemon ()
+        let step = provide (SessionHost.live daemon) {
+          SessionHost.SessionHost.llm_step_silent {
+            session_id = ""
+            provider = provider
+            model = model
+            thinking = ""
+            system_prompt = commit_msg_system_prompt
+            tools = []
+            history = [commit_prompt_message diff_text]
+          }
+        }
+        if step.message != "" then
+          Http.error_response 400 step.message
+        else
+          Http.json_response
+            200
+            CommitMessageBody.schema
+            ({ message = strip_commit_fences step.content; provider = provider; model = model })
+
+handle_commit_message_live :
+  Contract.HttpRequest ->
+  String ->{AppLayer.DaemonHost, WorkspaceHost.WorkspaceHost, Db.Db, Db.SecretBox, Host.Process, Host.Clock, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_commit_message_live request id =
+  match request.method with
+  | "POST" ->
+    match ProjectStore.get id with
+    | Err _ -> Http.error_response 404 "project not found"
+    | Ok None -> Http.error_response 404 "project not found"
+    | Ok (Some project) ->
+      if project.exists then
+        generate_commit_message_at_root project.root_path request
+      else
+        Http.error_response 404 "project folder is unavailable: \{project.root_path}"
+  | _ -> Http.method_not_allowed
+
 /// GET /api/projects/:id/git/branches: local branch names for the worktree
 /// base picker, plus the current branch.
 handle_branches_live :
@@ -384,6 +705,131 @@ let handle_branches_live request id =
     )
   | _ -> Http.method_not_allowed
 
+branch_action_response :
+  String -> String ->{Host.Process, WorkspaceHost.WorkspaceHost, Async} Option Contract.HttpResponse
+let branch_action_response root branch =
+  try
+    let branches = WorkspaceHost.WorkspaceHost.worktree_branches root
+    let current = WorkspaceHost.WorkspaceHost.worktree_current_branch root
+    Http.json_response
+      200
+      BranchActionBody.schema
+      ({ branch = branch; current = current; branches = branches })
+  with
+  | WorkspaceHost.WorkspaceHostError message -> Http.error_response 400 message
+
+checkout_at_root :
+  String ->
+  Contract.HttpRequest ->{WorkspaceHost.WorkspaceHost, Host.Process, FileSystem.FileSystem, Path.Path, Async}
+  Option Contract.HttpResponse
+let checkout_at_root root request =
+  if Fs.is_git_repo root |> not then
+    Http.error_response 400 "project is not a git repository"
+  else
+    match Http.decode_codec checkout_request_json request.body with
+    | None -> Http.error_response 400 "invalid json body"
+    | Some body ->
+      let branch = String.trim (Option.with_default "" body.branch)
+      let create = Option.with_default false body.create
+      match Git.git_checkout root branch create with
+      | Err message -> Http.error_response 400 message
+      | Ok _ -> branch_action_response root branch
+
+handle_checkout_live :
+  Contract.HttpRequest ->
+  String ->{WorkspaceHost.WorkspaceHost, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_checkout_live request id =
+  match request.method with
+  | "POST" -> root_of id (checkout_at_root _ request)
+  | _ -> Http.method_not_allowed
+
+delete_branch_at_root :
+  String ->
+  Contract.HttpRequest ->{WorkspaceHost.WorkspaceHost, Host.Process, FileSystem.FileSystem, Path.Path, Async}
+  Option Contract.HttpResponse
+let delete_branch_at_root root request =
+  if Fs.is_git_repo root |> not then
+    Http.error_response 400 "project is not a git repository"
+  else
+    match Http.decode_codec delete_branch_request_json request.body with
+    | None -> Http.error_response 400 "invalid json body"
+    | Some body ->
+      let branch = String.trim (Option.with_default "" body.branch)
+      let force = Option.with_default false body.force
+      match Git.git_delete_branch root branch force with
+      | Err message -> Http.error_response 400 message
+      | Ok _ -> branch_action_response root branch
+
+handle_branch_delete_live :
+  Contract.HttpRequest ->
+  String ->{WorkspaceHost.WorkspaceHost, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_branch_delete_live request id =
+  match request.method with
+  | "POST" -> root_of id (delete_branch_at_root _ request)
+  | _ -> Http.method_not_allowed
+
+commits_at_root :
+  String ->
+  Contract.HttpRequest ->{Host.Process, FileSystem.FileSystem, Path.Path, Async}
+  Option Contract.HttpResponse
+let commits_at_root root request =
+  if Fs.is_git_repo root |> not then
+    Http.json_response
+      200
+      CommitsBody.schema
+      ({ root = root; is_git = false; commits = []; has_more = false })
+  else
+    let limit = Http.query_param "limit" request |> Int.parse |> Option.with_default 30
+    let offset = Http.query_param "offset" request |> Int.parse |> Option.with_default 0
+    let (commits, has_more) = Git.git_commits root limit offset
+    Http.json_response
+      200
+      CommitsBody.schema
+      ({ root = root; is_git = true; commits = commits; has_more = has_more })
+
+handle_commits_live :
+  Contract.HttpRequest ->
+  String ->{WorkspaceHost.WorkspaceHost, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_commits_live request id =
+  match request.method with
+  | "GET" -> root_of id (commits_at_root _ request)
+  | _ -> Http.method_not_allowed
+
+commit_diff_at_root :
+  String ->
+  Contract.HttpRequest ->{Host.Process, Crypto.Crypto, FileSystem.FileSystem, Path.Path, Async}
+  Option Contract.HttpResponse
+let commit_diff_at_root root request =
+  if Fs.is_git_repo root |> not then
+    Http.error_response 400 "project is not a git repository"
+  else
+    let sha = String.trim (Http.query_param "sha" request)
+    match Git.git_commit_diff root sha with
+    | Err message -> Http.error_response 400 message
+    | Ok result ->
+      Http.json_response
+        200
+        CommitDiffBody.schema
+        ({
+          root = root
+          is_git = true
+          commit = result.commit
+          truncated = result.truncated
+          files = result.files
+        })
+
+handle_commit_diff_live :
+  Contract.HttpRequest ->
+  String ->{WorkspaceHost.WorkspaceHost, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_commit_diff_live request id =
+  match request.method with
+  | "GET" -> root_of id (commit_diff_at_root _ request)
+  | _ -> Http.method_not_allowed
+
 /// The `DaemonHost` and git services the compatibility wrappers below build
 /// from the daemon they still receive explicitly.
 daemon_layer : Ffi.Daemon -> Layer none none {AppLayer.DaemonHost, WorkspaceHost.WorkspaceHost}
@@ -401,6 +847,61 @@ let handle_branches daemon request id = provide (daemon_layer daemon) {
   handle_branches_live request id
 }
 
+handle_checkout :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_checkout daemon request id = provide (daemon_layer daemon) {
+  handle_checkout_live request id
+}
+
+handle_branch_delete :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_branch_delete daemon request id = provide (daemon_layer daemon) {
+  handle_branch_delete_live request id
+}
+
+handle_commits :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_commits daemon request id = provide (daemon_layer daemon) {
+  handle_commits_live request id
+}
+
+handle_commit_diff :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_commit_diff daemon request id = provide (daemon_layer daemon) {
+  handle_commit_diff_live request id
+}
+
+handle_discard :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_discard daemon request id = provide (daemon_layer daemon) {
+  handle_discard_live request id
+}
+
+handle_index_all :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->
+  IndexAction ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_index_all daemon request id action = provide (daemon_layer daemon) {
+  handle_index_all_live request id action
+}
+
 handle_commit :
   Ffi.Daemon ->
   Contract.HttpRequest ->
@@ -408,6 +909,15 @@ handle_commit :
   Option Contract.HttpResponse
 let handle_commit daemon request id = provide (daemon_layer daemon) {
   handle_commit_live request id
+}
+
+handle_commit_message :
+  Ffi.Daemon ->
+  Contract.HttpRequest ->
+  String ->{Db.Db, Db.SecretBox, Host.Process, Host.Clock, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  Option Contract.HttpResponse
+let handle_commit_message daemon request id = provide (daemon_layer daemon) {
+  handle_commit_message_live request id
 }
 
 handle_index :

@@ -55,6 +55,7 @@ export function createWorkspace() {
     showNotice: notices.showNotice,
     openProjectPicker: () => projects.openProjectPicker(),
     openTab: layout.openTab,
+    hasTab: layout.hasTab,
     activeProjectId: () => currentProjectId(),
     activeProjectRoot: () => currentProjectRoot(),
     sendMessage: sessions.sendMessage,
@@ -64,6 +65,9 @@ export function createWorkspace() {
     showNotice: notices.showNotice,
     activeProject: () => projects.activeProject.value,
     refreshWorkspaceData: () => projects.refreshWorkspaceData(),
+    refreshOpenDiffs: () => refreshOpenTabsSilent({ refreshCode: false, refreshDiffs: true }),
+    onScopeChanged: (from, to, path) => files.migrateDiffCollapsedScope(from, to, path),
+    activeSessionId: () => defaultChatSessionId.value,
   });
 
   const terminals = useTerminals({
@@ -187,6 +191,8 @@ export function createWorkspace() {
     if (!ev.project_id || ev.project_id !== currentProjectId()) return;
     if (ev.git_changed) {
       void git.refreshGitStatus({ silent: true });
+      if (git.gitBranches.value.length > 0) void git.refreshBranches({ silent: true });
+      if (git.gitCommits.value.length > 0) void git.refreshCommits({ silent: true });
     }
     if (Array.isArray(ev.dirs) && ev.dirs.length > 0) {
       refreshExpandedTreeDirs(ev.dirs);

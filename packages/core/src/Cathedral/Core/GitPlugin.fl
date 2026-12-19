@@ -40,16 +40,24 @@ project_action :
   Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->
-  String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{Db.Db, Db.SecretBox, Host.Process, Host.Clock, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let project_action daemon request project_id action =
   match action with
   | "status" -> ProjectGitApi.handle_status daemon request project_id
   | "diff" -> ProjectGitApi.handle_diff daemon request project_id
   | "commit" -> ProjectGitApi.handle_commit daemon request project_id
+  | "commit-message" -> ProjectGitApi.handle_commit_message daemon request project_id
   | "stage" -> ProjectGitApi.handle_index daemon request project_id ProjectGitApi.Stage
   | "unstage" -> ProjectGitApi.handle_index daemon request project_id ProjectGitApi.Unstage
+  | "stage-all" -> ProjectGitApi.handle_index_all daemon request project_id ProjectGitApi.Stage
+  | "unstage-all" -> ProjectGitApi.handle_index_all daemon request project_id ProjectGitApi.Unstage
+  | "discard" -> ProjectGitApi.handle_discard daemon request project_id
   | "branches" -> ProjectGitApi.handle_branches daemon request project_id
+  | "checkout" -> ProjectGitApi.handle_checkout daemon request project_id
+  | "branch-delete" -> ProjectGitApi.handle_branch_delete daemon request project_id
+  | "commits" -> ProjectGitApi.handle_commits daemon request project_id
+  | "commit-diff" -> ProjectGitApi.handle_commit_diff daemon request project_id
   | _ -> None
 
 /// The HTTP handler mounted at `/api/plugins/cathedral-git/api/...` (and

@@ -195,12 +195,17 @@ export function useLayout(deps: LayoutDeps) {
     return collectLeaves(layoutRoot.value).some((leaf) => leaf.tabs.some((tab) => tab.kind === 'chat'));
   }
 
+  function hasTab(tabId: string): boolean {
+    return collectLeaves(layoutRoot.value).some((leaf) => leaf.tabs.some((tab) => tab.id === tabId));
+  }
+
   return {
     layoutRoot,
     activePaneId,
     dragTab,
     selectTab,
     openTab,
+    hasTab,
     closeTab,
     closeTabsForSession,
     updateTabTitle,

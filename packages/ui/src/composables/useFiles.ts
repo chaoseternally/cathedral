@@ -6,7 +6,7 @@ import { errorMessage } from '../lib/errors';
 import { codeTabItem, type TabItem } from '../layout';
 import { resolveFileCitationPath } from '../markdown';
 import { loadTreeIcons, treeIconUrl, type PreparedManifest } from '../treeIcons';
-import type { DiffComment, DiffFile, FileView, TreeNode } from '../types';
+import type { DiffComment, DiffFile, DiffJumpRequest, DiffViewState, FileView, GitCommitDiffResponse, TreeNode } from '../types';
 
 export type TreeViewRow =
   | { type: 'node'; node: TreeNode; depth: number; key: string; icon: string; caret: string; expanded: boolean }
@@ -16,6 +16,7 @@ export interface FilesDeps {
   showNotice(text: string): void;
   openProjectPicker(): void;
   openTab(tab: TabItem): void;
+  hasTab?(tabId: string): boolean;
   activeProjectId(): string;
   activeProjectRoot(): string;
   sendMessage(sessionId: string, text: string): Promise<boolean>;
@@ -50,7 +51,106 @@ export function useFiles(deps: FilesDeps) {
   const fullDiffLoading = ref(false);
   const fullDiffError = ref('');
   const fullDiffTruncated = ref(false);
+  const commitDiffs = shallowRef<Record<string, GitCommitDiffResponse>>({});
+  const commitDiffLoading = ref<Record<string, boolean>>({});
+  const commitDiffErrors = ref<Record<string, string>>({});
+  const diffViewStates = ref<Record<string, DiffViewState>>({});
+  const diffJumpRequest = shallowRef<DiffJumpRequest | null>(null);
+  let jumpSeq = 0;
   const diffComments = ref<DiffComment[]>([]);
+
+  function getDiffViewState(tabId: string): DiffViewState {
+    return (
+      diffViewStates.value[tabId] || {
+        collapsedFiles: {},
+        viewedFiles: {},
+        scrollTop: 0,
+        scopeFilter: 'all',
+      }
+    );
+  }
+
+  function updateDiffViewState(tabId: string, patch: Partial<DiffViewState>) {
+    const prev = getDiffViewState(tabId);
+    diffViewStates.value = {
+      ...diffViewStates.value,
+      [tabId]: {
+        collapsedFiles: patch.collapsedFiles !== undefined ? patch.collapsedFiles : prev.collapsedFiles,
+        viewedFiles: patch.viewedFiles !== undefined ? patch.viewedFiles : prev.viewedFiles,
+        scrollTop: patch.scrollTop !== undefined ? patch.scrollTop : prev.scrollTop,
+        scopeFilter: patch.scopeFilter !== undefined ? patch.scopeFilter : prev.scopeFilter,
+      },
+    };
+  }
+
+  function migrateScopeRecord(
+    prevMap: Record<string, boolean>,
+    prefix: string,
+    targetPrefix: string,
+    path?: string,
+  ): { nextMap: Record<string, boolean>; changed: boolean } {
+    let changed = false;
+    const nextMap: Record<string, boolean> = { ...prevMap };
+    if (path !== undefined) {
+      const dirPrefix = prefix + path + '/';
+      for (const [key, val] of Object.entries(prevMap)) {
+        if (key !== prefix + path && !key.startsWith(dirPrefix)) continue;
+        const rel = key.slice(prefix.length);
+        const toKey = targetPrefix + rel;
+        if (val && !nextMap[toKey]) {
+          nextMap[toKey] = true;
+          changed = true;
+        } else if (!val && nextMap[toKey]) {
+          delete nextMap[toKey];
+          changed = true;
+        }
+      }
+      const fromKey = prefix + path;
+      const toKey = targetPrefix + path;
+      if (!prevMap[fromKey] && nextMap[toKey]) {
+        delete nextMap[toKey];
+        changed = true;
+      }
+    } else {
+      for (const [key, val] of Object.entries(prevMap)) {
+        if (!key.startsWith(prefix)) continue;
+        const rel = key.slice(prefix.length);
+        const toKey = targetPrefix + rel;
+        if (val && !nextMap[toKey]) {
+          nextMap[toKey] = true;
+          changed = true;
+        } else if (!val && nextMap[toKey]) {
+          delete nextMap[toKey];
+          changed = true;
+        }
+      }
+    }
+    return { nextMap, changed };
+  }
+
+  function migrateDiffCollapsedScope(fromScope: string, toScope: string, path?: string) {
+    const prefix = fromScope + ':';
+    const targetPrefix = toScope + ':';
+    let changed = false;
+    const nextStates: Record<string, DiffViewState> = {};
+    for (const [tabId, state] of Object.entries(diffViewStates.value)) {
+      const collapsed = migrateScopeRecord(state.collapsedFiles, prefix, targetPrefix, path);
+      const viewed = migrateScopeRecord(state.viewedFiles, prefix, targetPrefix, path);
+      if (collapsed.changed || viewed.changed) {
+        changed = true;
+        nextStates[tabId] = {
+          ...state,
+          collapsedFiles: collapsed.nextMap,
+          viewedFiles: viewed.nextMap,
+        };
+      } else {
+        nextStates[tabId] = state;
+      }
+    }
+    if (changed) {
+      diffViewStates.value = nextStates;
+    }
+  }
 
   function ensureTreeIcons() {
     if (iconsRequested) return;
@@ -358,7 +458,60 @@ export function useFiles(deps: FilesDeps) {
   async function openFullDiffTab() {
     if (!requireProject(t('viewDiff'))) return;
     deps.openTab({ id: 'full-diff', kind: 'full-diff', title: 'Full Diff' });
-    await loadFullDiff();
+    await loadFullDiff({ silent: fullDiffFiles.value.length > 0 });
+  }
+
+  async function openOrJumpToDiff(path: string, scope = 'unstaged') {
+    if (deps.hasTab?.('full-diff')) {
+      const state = getDiffViewState('full-diff');
+      if (state.scopeFilter !== 'all' && state.scopeFilter !== scope) {
+        updateDiffViewState('full-diff', { scopeFilter: 'all' });
+      }
+      deps.openTab({ id: 'full-diff', kind: 'full-diff', title: 'Full Diff' });
+      diffJumpRequest.value = { path, scope, seq: ++jumpSeq };
+      if (fullDiffFiles.value.length === 0) {
+        await loadFullDiff();
+      }
+      return;
+    }
+    await openDiffTab(path, scope);
+  }
+
+  async function loadCommitDiff(projectId: string, sha: string, opts: { silent?: boolean } = {}) {
+    const showLoading = !(opts.silent && Boolean(commitDiffs.value[sha]));
+    if (showLoading) {
+      commitDiffLoading.value = { ...commitDiffLoading.value, [sha]: true };
+    }
+    commitDiffErrors.value = { ...commitDiffErrors.value, [sha]: '' };
+    try {
+      const res = await api.projectGitCommitDiff(projectId, sha);
+      if (deps.activeProjectId() !== projectId) return;
+      commitDiffs.value = { ...commitDiffs.value, [sha]: res };
+    } catch (err) {
+      if (!opts.silent) {
+        commitDiffErrors.value = { ...commitDiffErrors.value, [sha]: errorMessage(err) };
+      }
+    } finally {
+      if (showLoading) {
+        const next = { ...commitDiffLoading.value };
+        delete next[sha];
+        commitDiffLoading.value = next;
+      }
+    }
+  }
+
+  async function openCommitDiffTab(commit: { sha: string; short_sha?: string; subject?: string }) {
+    const projectId = requireProject(t('viewDiff'));
+    if (!projectId) return;
+    const short = commit.short_sha || commit.sha.slice(0, 7);
+    const title = commit.subject ? `${short} · ${commit.subject}` : short;
+    deps.openTab({
+      id: 'commit-diff:' + commit.sha,
+      kind: 'commit-diff',
+      title,
+      commitSha: commit.sha,
+    });
+    await loadCommitDiff(projectId, commit.sha, { silent: Boolean(commitDiffs.value[commit.sha]) });
   }
 
   function saveDiffComment(comment: DiffComment) {
@@ -396,6 +549,11 @@ export function useFiles(deps: FilesDeps) {
     fullDiffFiles.value = [];
     fullDiffError.value = '';
     fullDiffTruncated.value = false;
+    commitDiffs.value = {};
+    commitDiffLoading.value = {};
+    commitDiffErrors.value = {};
+    diffViewStates.value = {};
+    diffJumpRequest.value = null;
     diffComments.value = [];
   }
 
@@ -418,6 +576,14 @@ export function useFiles(deps: FilesDeps) {
     fullDiffLoading,
     fullDiffError,
     fullDiffTruncated,
+    commitDiffs,
+    commitDiffLoading,
+    commitDiffErrors,
+    diffViewStates,
+    diffJumpRequest,
+    getDiffViewState,
+    updateDiffViewState,
+    migrateDiffCollapsedScope,
     diffComments,
     ensureTreeIcons,
     treeIcon,
@@ -432,8 +598,11 @@ export function useFiles(deps: FilesDeps) {
     fetchCode,
     loadDiff,
     openDiffTab,
+    openOrJumpToDiff,
     loadFullDiff,
     openFullDiffTab,
+    loadCommitDiff,
+    openCommitDiffTab,
     saveDiffComment,
     updateDiffComment,
     deleteDiffComment,

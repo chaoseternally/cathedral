@@ -475,8 +475,60 @@ export interface GitStatus {
   root: string;
   is_git: boolean;
   head: string;
+  branch?: string;
+  ahead?: number;
+  behind?: number;
   staged: GitFileChange[];
   unstaged: GitFileChange[];
+}
+
+export interface GitBranchesResponse {
+  branches: string[];
+  current: string;
+}
+
+export interface GitBranchActionResponse {
+  branch: string;
+  current: string;
+  branches: string[];
+}
+
+export interface GitCommit {
+  sha: string;
+  short_sha: string;
+  subject: string;
+  body: string;
+  author: string;
+  date: string;
+  refs: string[];
+}
+
+export interface GitCommitsResponse {
+  root: string;
+  is_git: boolean;
+  commits: GitCommit[];
+  has_more: boolean;
+}
+
+export interface GitCommitDiffResponse {
+  root: string;
+  is_git: boolean;
+  commit: GitCommit;
+  truncated: boolean;
+  files: DiffFile[];
+}
+
+export interface DiffViewState {
+  collapsedFiles: Record<string, boolean>;
+  viewedFiles: Record<string, boolean>;
+  scrollTop: number;
+  scopeFilter: 'all' | 'staged' | 'unstaged';
+}
+
+export interface DiffJumpRequest {
+  path: string;
+  scope: string;
+  seq: number;
 }
 
 export type GitFileChange = GitChange;
