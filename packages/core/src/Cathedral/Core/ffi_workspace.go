@@ -26,6 +26,7 @@ func ffiWorkspaceDir(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
 var projectInstructionFiles = []string{"AGENTS.md", "CLAUDE.md"}
 
 const (
+	globalInstructionFile      = "AGENTS.md"
 	projectInstructionsSetting = "project_instructions"
 	projectInstructionsEnvVar  = "CATHEDRAL_PROJECT_INSTRUCTIONS"
 	projectInstructionsMaxLen  = 32000
@@ -64,32 +65,98 @@ func truncateInstructions(body string) string {
 		strconv.Itoa(projectInstructionsMaxLen) + " символов]"
 }
 
-// projectInstructionsSection renders the block for a workspace root, or "" when
-// the feature is off or no instruction file is readable.
+func globalInstructionsSection() (string, string) {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return "", ""
+	}
+	path := filepath.Join(strings.TrimSpace(home), ".cathedral", globalInstructionFile)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", ""
+	}
+	content := strings.TrimSpace(string(raw))
+	if content == "" {
+		return "", ""
+	}
+	label := "~/.cathedral/" + globalInstructionFile
+	block := "\n\nГлобальные инструкции (автозагружены из " + label +
+		"). Считай их общими правилами пользователя; при конфликте приоритет у прямых указаний пользователя." +
+		truncateInstructions("\n\n===== "+label+" =====\n"+content)
+	return block, filepath.Clean(path)
+}
+
+// projectInstructionsSection renders the global ~/.cathedral/AGENTS.md block
+// followed by workspace root AGENTS.md / CLAUDE.md, or "" when the feature is
+// off or no instruction file is readable.
 func (d *cathedralDaemon) projectInstructionsSection(workspace string) string {
+	if !d.projectInstructionsEnabled() {
+		return ""
+	}
+	globalBlock, globalPath := globalInstructionsSection()
 	root := strings.TrimSpace(workspace)
-	if root == "" || !d.projectInstructionsEnabled() {
+	projectBlock := ""
+	if root != "" {
+		var body, names []string
+		for _, name := range projectInstructionFiles {
+			candidate := filepath.Join(root, name)
+			if globalPath != "" && filepath.Clean(candidate) == globalPath {
+				continue
+			}
+			raw, err := os.ReadFile(candidate)
+			if err != nil {
+				continue
+			}
+			content := strings.TrimSpace(string(raw))
+			if content == "" {
+				continue
+			}
+			body = append(body, "\n\n===== "+name+" =====\n"+content)
+			names = append(names, name)
+		}
+		if len(body) > 0 {
+			projectBlock = "\n\nИнструкции проекта (автозагружены из репозитория: " + strings.Join(names, ", ") +
+				"). Считай их правилами проекта; при конфликте приоритет у прямых указаний пользователя." +
+				truncateInstructions(strings.Join(body, ""))
+		}
+	}
+	return globalBlock + projectBlock
+}
+
+// projectSystemPromptForWorkspace returns the per-project system prompt saved
+// in the projects table for a workspace root, or "" when unset/unregistered.
+func (d *cathedralDaemon) projectSystemPromptForWorkspace(workspace string) string {
+	root := strings.TrimSpace(workspace)
+	if root == "" || d.store == nil || d.store.db == nil {
 		return ""
 	}
-	var body, names []string
-	for _, name := range projectInstructionFiles {
-		raw, err := os.ReadFile(filepath.Join(root, name))
-		if err != nil {
-			continue
-		}
-		content := strings.TrimSpace(string(raw))
-		if content == "" {
-			continue
-		}
-		body = append(body, "\n\n===== "+name+" =====\n"+content)
-		names = append(names, name)
-	}
-	if len(body) == 0 {
+	var prompt string
+	if err := d.store.db.QueryRow("SELECT system_prompt FROM projects WHERE root_path = ?", root).Scan(&prompt); err != nil {
 		return ""
 	}
-	return "\n\nИнструкции проекта (автозагружены из репозитория: " + strings.Join(names, ", ") +
-		"). Считай их правилами проекта; при конфликте приоритет у прямых указаний пользователя." +
-		truncateInstructions(strings.Join(body, ""))
+	return strings.TrimSpace(prompt)
+}
+
+// configuredSystemPrompt combines the global system_prompt setting with any
+// per-project system prompt for the given workspace root.
+func (d *cathedralDaemon) configuredSystemPrompt(settings map[string]string, workspace string) string {
+	globalPrompt := firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"])
+	projectPrompt := d.projectSystemPromptForWorkspace(workspace)
+	return joinPromptLayers(globalPrompt, projectPrompt)
+}
+
+// projectRootForSession returns the project's canonical root (source_workspace
+// for worktree sessions, otherwise workspaceForSession).
+func (d *cathedralDaemon) projectRootForSession(sessionID string) string {
+	if d.store != nil && d.store.db != nil && strings.TrimSpace(sessionID) != "" {
+		var src string
+		if err := d.store.db.QueryRow("SELECT source_workspace FROM sessions WHERE id = ?", sessionID).Scan(&src); err == nil {
+			if trimmed := strings.TrimSpace(src); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return d.workspaceForSession(sessionID)
 }
 
 // ---------------------------------------------------------------------------

@@ -141,6 +141,7 @@ type alias ContextConfigInput = {
   setting_keep : Option String
   setting_reserve : Option String
   setting_instructions : Option String
+  setting_system_prompt : Option String
   env_limit : Option String
   env_ratio : Option String
   env_enabled : Option String
@@ -156,6 +157,7 @@ type alias ContextConfig = {
   keep : Int
   reserve : Int
   instructions : Bool
+  system_prompt : String
   env_override : Bool
   env_limit : Option Int
 } deriving Schema
@@ -242,6 +244,7 @@ let context_config input =
     keep = keep_of input.setting_keep input.env_keep
     reserve = reserve_of input.setting_reserve input.env_reserve
     instructions = Instructions.enabled input.setting_instructions input.env_instructions
+    system_prompt = Option.map String.trim input.setting_system_prompt |> Option.with_default ""
     env_override =
       env_present input.env_limit
         || env_present input.env_ratio
@@ -260,7 +263,25 @@ type alias ContextConfigRequest = {
   keep_recent_messages : Option Int
   reserve_tokens : Option Int
   project_instructions : Option Bool
+  system_prompt : Option String
 } deriving Schema
+
+validate_system_prompt : Option String -> Result String Unit
+let validate_system_prompt maybe_prompt =
+  match maybe_prompt with
+  | Some prompt ->
+    if String.length (String.trim prompt) > 32000 then
+      Err "system_prompt must be at most 32000 characters"
+    else
+      Ok ()
+  | None -> Ok ()
+
+validate_keep_messages : Option Int -> Result String Unit
+let validate_keep_messages maybe_keep =
+  match maybe_keep with
+  | Some keep ->
+    if keep < 2 || keep > 40 then Err "keep_recent_messages must be between 2 and 40" else Ok ()
+  | None -> Ok ()
 
 validate_context_request : ContextConfigRequest -> Result String Unit
 let validate_context_request request =
@@ -269,10 +290,8 @@ let validate_context_request request =
   else if request.autocompact_ratio <= 0.0 || request.autocompact_ratio > 1.0 then
     Err "autocompact_ratio must be in (0, 1]"
   else
-    match request.keep_recent_messages with
-    | Some keep ->
-      if keep < 2 || keep > 40 then Err "keep_recent_messages must be between 2 and 40" else Ok ()
-    | None -> Ok ()
+    validate_system_prompt request.system_prompt
+    |> Result.bind (fun () -> validate_keep_messages request.keep_recent_messages)
 
 /// The settings rows a valid request writes. Optional fields are absent.
 context_config_settings : ContextConfigRequest -> List (String, String)
@@ -290,9 +309,14 @@ let context_config_settings request =
     match request.reserve_tokens with
     | Some reserve -> List.append with_keep [("compaction_reserve_tokens", "\{reserve}")]
     | None -> with_keep
-  match request.project_instructions with
-  | Some value -> List.append with_reserve [(Instructions.setting_key, if value then "1" else "0")]
-  | None -> with_reserve
+  let with_instructions =
+    match request.project_instructions with
+    | Some value ->
+      List.append with_reserve [(Instructions.setting_key, if value then "1" else "0")]
+    | None -> with_reserve
+  match request.system_prompt with
+  | Some value -> List.append with_instructions [("system_prompt", String.trim value)]
+  | None -> with_instructions
 
 // ============================================================================
 // Context inspector: branch shape, compaction view and token forecast.

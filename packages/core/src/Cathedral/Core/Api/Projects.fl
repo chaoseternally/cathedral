@@ -5,8 +5,10 @@ module Cathedral.Core.Api.Projects exposing (
   handle_open,
   handle_by_id,
   handle_layout,
+  handle_system_prompt,
   handle_by_id_live,
   handle_layout_live,
+  handle_system_prompt_live,
   handle_open_live,
   handle_live,
 )
@@ -30,26 +32,33 @@ type alias ProjectsBody = { projects : List Contract.Project }
 type alias LayoutBody = { saved : String; size : Int }
   deriving Schema
 
+type alias SystemPromptBody = { saved : String; system_prompt : String }
+  deriving Schema
+
 type alias OpenRequest = { path : Option String }
   deriving Schema
 
 open_request_json : PureCodec Json OpenRequest
-let open_request_json =
-  ignore_extra_fields
-    (codec OpenRequest.schema {
-      path = optional_field "path" String.json
-    })
+let open_request_json = ignore_extra_fields (codec OpenRequest.schema {
+    path = optional_field "path" String.json
+  })
 
 type alias LayoutRequest = { layout_json : Option String; layout : Option Unknown }
   deriving Schema
 
 layout_request_json : PureCodec Json LayoutRequest
-let layout_request_json =
-  ignore_extra_fields
-    (codec LayoutRequest.schema {
-      layout_json = optional_field "layout_json" String.json
-      layout = optional_field "layout" (Codec.json Schema.unknown)
-    })
+let layout_request_json = ignore_extra_fields (codec LayoutRequest.schema {
+    layout_json = optional_field "layout_json" String.json
+    layout = optional_field "layout" (Codec.json Schema.unknown)
+  })
+
+type alias SystemPromptRequest = { system_prompt : Option String }
+  deriving Schema
+
+system_prompt_request_json : PureCodec Json SystemPromptRequest
+let system_prompt_request_json = ignore_extra_fields (codec SystemPromptRequest.schema {
+    system_prompt = optional_field "system_prompt" String.json
+  })
 
 handle_live :
   Contract.HttpRequest ->{Db.Db, FileSystem.FileSystem, Async, Path.Path}
@@ -111,6 +120,23 @@ let handle_layout_live request id =
       save_layout id raw
   | _ -> Http.method_not_allowed
 
+handle_system_prompt_live : Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_system_prompt_live request id =
+  match request.method with
+  | "PUT" | "PATCH" | "POST" ->
+    match Http.decode_codec system_prompt_request_json request.body with
+    | None -> Http.error_response 400 "invalid json body"
+    | Some body ->
+      let prompt = String.trim (Option.with_default "" body.system_prompt)
+      if String.length prompt > 32000 then
+        Http.error_response 400 "system_prompt must be at most 32000 characters"
+      else
+        match ProjectStore.save_system_prompt id prompt with
+        | Err message -> Http.ffi_error message
+        | Ok _ ->
+          Http.json_response 200 SystemPromptBody.schema ({ saved = id; system_prompt = prompt })
+  | _ -> Http.method_not_allowed
+
 handle_by_id_live : Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
 let handle_by_id_live request id =
   match request.method with
@@ -131,6 +157,12 @@ let handle_by_id daemon request id = provide (AppLayer.daemon_layer daemon) {
 handle_layout : Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
 let handle_layout daemon request id = provide (AppLayer.daemon_layer daemon) {
   handle_layout_live request id
+}
+
+handle_system_prompt :
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
+let handle_system_prompt daemon request id = provide (AppLayer.daemon_layer daemon) {
+  handle_system_prompt_live request id
 }
 
 handle_open :

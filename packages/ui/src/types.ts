@@ -654,6 +654,7 @@ export interface CompactionConfig {
   keep_recent_messages: number;
   reserve_tokens: number;
   project_instructions: boolean;
+  system_prompt?: string;
   env_override: boolean;
 }
 
@@ -943,6 +944,7 @@ export interface Project {
   root_path: string;
   layout_json: string;
   last_opened_at: string;
+  system_prompt?: string;
   exists: boolean;
   is_git: boolean;
 }

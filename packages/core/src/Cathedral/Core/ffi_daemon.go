@@ -2021,7 +2021,7 @@ func (d *cathedralDaemon) runSubagentTask(ctx context.Context, cancel context.Ca
 	}
 	sysPrompt := joinPromptLayers(
 		role.Prompt,
-		firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"]),
+		d.configuredSystemPrompt(settings, d.projectRootForSession(task.SessionID)),
 		instructions,
 		skillCatalog,
 	)
@@ -2258,7 +2258,7 @@ func (d *cathedralDaemon) runSubagentNotificationTurn(ctx context.Context, turn 
 		content.WriteString("\n— " + subagentTaskSummary(task) + "\n")
 	}
 	settings, _ := d.store.getSettings()
-	sysPrompt := firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"])
+	sysPrompt := d.configuredSystemPrompt(settings, d.projectRootForSession(sessionID))
 	if !isACPProvider(sess.Provider) {
 		sysPrompt += d.projectInstructionsSection(d.workspaceForSession(sessionID))
 	}
@@ -2409,7 +2409,7 @@ func (d *cathedralDaemon) spawnBackgroundJob(kind, title, prompt, roleID string)
 				rolePrompt = r.Prompt
 			}
 		}
-		sys := firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"])
+		sys := d.configuredSystemPrompt(settings, d.workspaceDir)
 		if !isACPProvider(provider) {
 			sys += d.projectInstructionsSection(d.workspaceDir)
 		}
@@ -2575,7 +2575,7 @@ func ffiSessionContextData(_ *flickrt.Fiber, daemonVal, sessionVal flickrt.Value
 		return nil, err
 	}
 	settings, _ := d.store.getSettings()
-	systemPrompt := firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"])
+	systemPrompt := d.configuredSystemPrompt(settings, d.projectRootForSession(sessionID))
 	if !isACPProvider(sess.Provider) {
 		systemPrompt += d.projectInstructionsSection(d.workspaceForSession(sessionID))
 	}
