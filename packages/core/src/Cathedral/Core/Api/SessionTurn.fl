@@ -39,6 +39,7 @@ import Cathedral.Core.Context as Context
 import Cathedral.Core.ContextResolver as ContextResolver
 import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Storage.Messages as MessageStore
+import Cathedral.Core.Storage.Projects as ProjectStore
 import Cathedral.Core.Storage.SessionQueue as QueueStore
 import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Hooks as Hooks
@@ -104,14 +105,12 @@ let steer_ref_json = codec Contract.ContextRefInput.schema {
 }
 
 steer_payload_json : PureCodec Json SteerPayload
-let steer_payload_json =
-  ignore_extra_fields
-    (codec SteerPayload.schema {
-      content = on_missing (fun () -> "") (field "content" String.json)
-      attachment_ids = on_missing (fun () -> []) (field "attachment_ids" (Codec.list String.json))
-      skills = on_missing (fun () -> []) (field "skills" (Codec.list String.json))
-      references = on_missing (fun () -> []) (field "references" (Codec.list steer_ref_json))
-    })
+let steer_payload_json = ignore_extra_fields (codec SteerPayload.schema {
+    content = on_missing (fun () -> "") (field "content" String.json)
+    attachment_ids = on_missing (fun () -> []) (field "attachment_ids" (Codec.list String.json))
+    skills = on_missing (fun () -> []) (field "skills" (Codec.list String.json))
+    references = on_missing (fun () -> []) (field "references" (Codec.list steer_ref_json))
+  })
 
 encode_steer : SteerPayload -> String
 let encode_steer payload =
@@ -151,16 +150,14 @@ let ref_input_json = codec Contract.ContextRefInput.schema {
 }
 
 turn_request_json : PureCodec Json TurnRequest
-let turn_request_json =
-  ignore_extra_fields
-    (codec TurnRequest.schema {
-      content = optional_field "content" String.json
-      parent_id = optional_field "parent_id" String.json
-      attachment_ids = optional_field "attachment_ids" (Codec.list String.json)
-      skills = optional_field "skills" (Codec.list String.json)
-      references = optional_field "references" (Codec.list ref_input_json)
-      async_turn = optional_field "async" Codec.bool
-    })
+let turn_request_json = ignore_extra_fields (codec TurnRequest.schema {
+    content = optional_field "content" String.json
+    parent_id = optional_field "parent_id" String.json
+    attachment_ids = optional_field "attachment_ids" (Codec.list String.json)
+    skills = optional_field "skills" (Codec.list String.json)
+    references = optional_field "references" (Codec.list ref_input_json)
+    async_turn = optional_field "async" Codec.bool
+  })
 
 /// `POST /api/sessions/:id/regenerate`: replay the user message behind
 /// `message_id` (an assistant reply to be replaced) without persisting a
@@ -172,13 +169,11 @@ type alias RegenerateRequest = {
 } deriving Schema
 
 regenerate_request_json : PureCodec Json RegenerateRequest
-let regenerate_request_json =
-  ignore_extra_fields
-    (codec RegenerateRequest.schema {
-      message_id = optional_field "message_id" String.json
-      user_message_id = optional_field "user_message_id" String.json
-      async_turn = optional_field "async" Codec.bool
-    })
+let regenerate_request_json = ignore_extra_fields (codec RegenerateRequest.schema {
+    message_id = optional_field "message_id" String.json
+    user_message_id = optional_field "user_message_id" String.json
+    async_turn = optional_field "async" Codec.bool
+  })
 
 unique_ids : List String -> List String
 let unique_ids ids =
@@ -1314,11 +1309,18 @@ start :
   Option Contract.HttpResponse
 let start session info ref =
   let daemon = AppLayer.DaemonHost.daemon ()
-  let configured_prompt =
+  let global_prompt =
     Config.first_non_empty [
       SettingsStore.get_option "system_prompt",
       SettingsStore.get_option "default_system_prompt",
     ]
+  let project_root =
+    if String.trim session.source_workspace != "" then
+      session.source_workspace
+    else
+      HookRuntime.session_workspace daemon session.id
+  let project_prompt = ProjectStore.system_prompt_for_workspace project_root
+  let configured_prompt = AgentContext.join_layers [global_prompt, project_prompt]
   let roles = prompt_roles ()
   let layers = start_layers session configured_prompt roles
   let system_prompt = AgentContext.layers_text layers

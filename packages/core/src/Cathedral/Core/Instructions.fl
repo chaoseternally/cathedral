@@ -5,15 +5,19 @@
 module Cathedral.Core.Instructions exposing (
   FileData,
   file_names,
+  global_file_name,
   setting_key,
   env_var,
   candidates,
+  global_candidate,
   file_name,
   block_max_chars,
   parse_flag,
   enabled,
   truncate,
   section,
+  global_section,
+  combined_section,
 )
 
 type alias FileData = { name : String; path : String; content : String }
@@ -22,6 +26,10 @@ type alias FileData = { name : String; path : String; content : String }
 /// Claude Code compatibility alias.
 file_names : List String
 let file_names = ["AGENTS.md", "CLAUDE.md"]
+
+/// Global instruction file under `~/.cathedral/`.
+global_file_name : String
+let global_file_name = "AGENTS.md"
 
 setting_key : String
 let setting_key = "project_instructions"
@@ -34,6 +42,12 @@ candidates : String -> List String
 let candidates workspace =
   let root = String.trim workspace
   if root == "" then [] else List.map ("\{root}/\{_}") file_names
+
+/// Global instruction path under `<home>/.cathedral/AGENTS.md`.
+global_candidate : String -> Option String
+let global_candidate home =
+  let root = String.trim home
+  if root == "" then None else Some "\{root}/.cathedral/\{global_file_name}"
 
 /// The basename of a path, used as the block header.
 file_name : String -> String
@@ -83,3 +97,31 @@ let section files =
     let body =
       List.fold_left ("\{_1}\n\n===== \{_2.name} =====\n\{String.trim _2.content}") "" usable
     "\{block_header usable}\{truncate body}"
+
+global_section : Option FileData -> String
+let global_section maybe_file =
+  match maybe_file with
+  | None -> ""
+  | Some file ->
+    let trimmed = String.trim file.content
+    if trimmed == "" then
+      ""
+    else
+      let label = "~/.cathedral/\{global_file_name}"
+      let header =
+        "\n\nГлобальные инструкции (автозагружены из \{label}). Считай их общими правилами пользователя; при конфликте приоритет у прямых указаний пользователя."
+      let body = "\n\n===== \{label} =====\n\{trimmed}"
+      "\{header}\{truncate body}"
+
+/// Renders global `~/.cathedral/AGENTS.md` (when present) followed by project
+/// instruction files, skipping any project file whose path duplicates the
+/// global file (for example when `~/.cathedral` itself is opened as workspace).
+combined_section : Option FileData -> List FileData -> String
+let combined_section maybe_global project_files =
+  let global_path = Option.map (.path >> String.trim) maybe_global |> Option.with_default ""
+  let filtered_projects =
+    if global_path == "" then
+      project_files
+    else
+      List.filter (String.trim _.path != global_path) project_files
+  "\{global_section maybe_global}\{section filtered_projects}"

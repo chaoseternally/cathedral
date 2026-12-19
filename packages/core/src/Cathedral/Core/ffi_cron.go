@@ -367,7 +367,7 @@ func (d *cathedralDaemon) runCronRun(ctx context.Context, cancel context.CancelF
 	}
 	layers := []string{
 		exec.rolePrompt,
-		firstNonEmpty(settings["system_prompt"], settings["default_system_prompt"]),
+		d.configuredSystemPrompt(settings, run.Workspace),
 	}
 	if !isACPProvider(exec.provider) {
 		layers = append(layers, d.projectInstructionsSection(run.Workspace))

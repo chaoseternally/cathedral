@@ -9,6 +9,7 @@ import Host
 import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.HooksRuntime as HookRuntime
 import Cathedral.Core.Instructions as Instructions
+import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Fs as Fs
 import Cathedral.Core.Storage.Settings as SettingsStore
@@ -31,8 +32,15 @@ let files_in workspace =
     []
     (Instructions.candidates workspace)
 
+/// The global `~/.cathedral/AGENTS.md` file, when readable.
+global_file : Unit ->{Host.Environment, FileSystem.FileSystem, Async} Option Instructions.FileData
+let global_file () =
+  match Instructions.global_candidate (Paths.user_home ()) with
+  | None -> None
+  | Some path -> read_file path
+
 /// The block appended to the system prompt of a session, or `""` when the
-/// feature is disabled or the workspace has no instruction files.
+/// feature is disabled or neither global nor workspace instruction files exist.
 section_for_session :
   Ffi.Daemon -> String ->{Db.Db, Host.Environment, FileSystem.FileSystem, Async} String
 let section_for_session daemon session_id =
@@ -41,4 +49,6 @@ let section_for_session daemon session_id =
   if Instructions.enabled setting env |> not then
     ""
   else
-    Instructions.section (files_in (HookRuntime.session_workspace daemon session_id))
+    Instructions.combined_section
+      (global_file ())
+      (files_in (HookRuntime.session_workspace daemon session_id))

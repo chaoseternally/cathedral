@@ -17,16 +17,20 @@ Two precedence rules recur below, and both are deliberate:
 - Built-in plugins are enabled by default and can be turned off cleanly
   (Settings → Plugins); external plugins are disabled until you enable them.
 
-## Project instructions: `AGENTS.md`, `CLAUDE.md`
+## Project & global instructions: `~/.cathedral/AGENTS.md`, `AGENTS.md`, `CLAUDE.md`
 
-At the workspace root, Cathedral autoloads `AGENTS.md` first and its
-`CLAUDE.md` alias second — both, when both exist and are non-empty — into
-every native turn's system prompt (Settings → Context toggles this; it is on
-by default). The block is capped at **32,000 characters** with an explicit
-truncation notice, so a huge instructions file cannot silently eat the
-context window. `CATHEDRAL_PROJECT_INSTRUCTIONS` (`1/true/on/yes` or their
-negatives) overrides the setting per launch — sandbox and smoke runs use it
-to switch autoload off.
+Cathedral autoloads global instructions from `~/.cathedral/AGENTS.md` first,
+then at the workspace root `AGENTS.md` and its `CLAUDE.md` alias — all when
+present and non-empty — into every native turn's system prompt (Settings →
+Context toggles this; it is on by default). Each block is capped at **32,000
+characters** with an explicit truncation notice, so a huge instructions file
+cannot silently eat the context window. `CATHEDRAL_PROJECT_INSTRUCTIONS`
+(`1/true/on/yes` or their negatives) overrides the setting per launch — sandbox
+and smoke runs use it to switch autoload off.
+
+In addition, Settings → Context lets you edit a **Global system prompt** (saved
+in SQLite and applied to all projects) and a **Project system prompt** (saved
+per project and appended after the global prompt).
 
 These files are **project rules within Cathedral's base prompt**, not above
 it: the injected header says so, direct user instructions win on conflict,

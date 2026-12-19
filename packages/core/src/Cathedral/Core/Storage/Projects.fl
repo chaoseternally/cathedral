@@ -24,12 +24,14 @@ let project_of row =
     root_path = root
     layout_json = Db.cell 3 row
     last_opened_at = Db.cell 4 row
+    system_prompt = Db.cell 5 row
     exists = exists
     is_git = exists && Fs.is_git_repo root
   })
 
 project_columns : String
-let project_columns = "SELECT id, name, root_path, layout_json, last_opened_at FROM projects"
+let project_columns =
+  "SELECT id, name, root_path, layout_json, last_opened_at, system_prompt FROM projects"
 
 list : Unit ->{Db.Db, FileSystem.FileSystem, Async, Path.Path} Result String (List Contract.Project)
 let list () =
@@ -122,6 +124,38 @@ let save_layout id layout =
       Db.fail "project not found"
   }
   |> Db.map_error
+
+save_system_prompt : String -> String ->{Db.Db} Result String Unit
+let save_system_prompt id prompt =
+  result {
+    if Db.Db.exec "UPDATE projects SET system_prompt = ? WHERE id = ?" [
+      Db.SqlText prompt,
+      Db.SqlText id,
+    ]
+      == 0 then
+      Db.fail "project not found"
+  }
+  |> Db.map_error
+
+/// Per-project system prompt for a workspace root, or `""` when unset or
+/// unregistered.
+system_prompt_for_workspace : String ->{Db.Db} String
+let system_prompt_for_workspace workspace =
+  let root = String.trim workspace
+  if root == "" then
+    ""
+  else
+    let found = result {
+      List.head
+        (Db.Db.query "SELECT system_prompt FROM projects WHERE root_path = ?" [
+          Db.SqlText root,
+        ]).rows
+      |> Option.map (Db.cell 0 >> String.trim)
+      |> Option.with_default ""
+    }
+    match found with
+    | Ok text -> text
+    | Err _ -> ""
 
 /// The root of one registered project, with the errors the removed
 /// `Ffi.project_root` produced: an unknown id is "project not found" and a

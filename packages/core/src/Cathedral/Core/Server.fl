@@ -277,6 +277,8 @@ let route_api request segments =
   | ["", "api", "projects", project_id] -> ProjectsApi.handle_by_id_live request project_id
   | ["", "api", "projects", project_id, "layout"] ->
     ProjectsApi.handle_layout_live request project_id
+  | ["", "api", "projects", project_id, "system-prompt"] ->
+    ProjectsApi.handle_system_prompt_live request project_id
   | ["", "api", "projects", project_id, "file"] -> ProjectGitApi.handle_file_live request project_id
   | ["", "api", "approvals"] -> ApprovalsApi.handle_list_live request
   | ["", "api", "approvals", approval_id] -> ApprovalsApi.handle_resolve_live request approval_id

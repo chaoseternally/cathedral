@@ -30,6 +30,7 @@ let config =
     keep = 2
     reserve = 100
     instructions = true
+    system_prompt = ""
     env_override = false
     env_limit = None
   })
@@ -109,6 +110,7 @@ suite "Cathedral.Core.Context branch and snapshot" {
         keep = 2
         reserve = 100
         instructions = true
+        system_prompt = ""
         env_override = true
         env_limit = Some 500
       })

@@ -40,6 +40,7 @@ import Cathedral.Core.Router as Router
 import Cathedral.Core.SessionTree as SessionTree
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Messages as MessageStore
+import Cathedral.Core.Storage.Projects as ProjectStore
 import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Storage.Settings as SettingsStore
 
@@ -141,7 +142,7 @@ let build_history session btw_id question =
 /// briefly, do not continue the main task, read-only tools only.
 btw_system_prompt : Ffi.SessionData ->{Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost} String
 let btw_system_prompt session =
-  let configured =
+  let global_prompt =
     Config.first_non_empty [
       SettingsStore.get_option "system_prompt",
       SettingsStore.get_option "default_system_prompt",
@@ -151,6 +152,10 @@ let btw_system_prompt session =
       WorkspaceHost.WorkspaceHost.workspace_dir ()
     else
       session.workspace
+  let project_root =
+    if String.trim session.source_workspace != "" then session.source_workspace else workspace
+  let project_prompt = ProjectStore.system_prompt_for_workspace project_root
+  let configured = AgentContext.join_layers [global_prompt, project_prompt]
   let instruction =
     "A side question (/btw) from the user about this chat. Answer briefly and to the point; do not continue the main task in the user's place. You may only inspect the workspace with the read-only tools read, grep and glob — never modify anything. "
       ++ "Workspace root: \{workspace}"
