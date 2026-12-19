@@ -21,12 +21,15 @@ import RegExp
 import Cathedral.Contract as Contract
 import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
+import Cathedral.Core.ContextResolver as ContextResolver
 import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.SessionTree as SessionTree
 import Cathedral.Core.Skills as Skills
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Fs as Fs
+import Cathedral.Core.Storage.Messages as MessageStore
 import Cathedral.Core.Storage.Sessions as SessionStore
 
 /// The result of one tool execution, the same shape the Go execution
@@ -39,7 +42,7 @@ type alias ExecResult = { ok : Bool; output : String; message : String; duration
 /// to load a skill's full `SKILL.md` on demand; the catalog in the prompt
 /// carries only names and descriptions).
 flick_tools : List String
-let flick_tools = ["read", "write", "edit", "glob", "grep", "web_fetch"]
+let flick_tools = ["read", "write", "edit", "glob", "grep", "web_fetch", "read_session"]
 
 /// Whether `tool` is one of the Flick-executed tools.
 is_flick_tool : String -> Bool
@@ -94,6 +97,13 @@ let spec_of tool =
         required = ["path"]
         optional = ["offset", "limit"]
         aliases = [("file_path", "path"), ("filePath", "path")]
+      })
+  | "read_session" ->
+    Some
+      ({
+        required = ["session_id"]
+        optional = ["offset", "limit", "include_summary"]
+        aliases = [("id", "session_id"), ("sessionId", "session_id")]
       })
   | "write" ->
     Some
@@ -881,8 +891,70 @@ let execute call =
       }
     ({ ok = raw.ok; output = raw.output; message = raw.message; duration_ms = raw.duration_ms })
 
+parse_opt_int : Option String -> Option Int
+let parse_opt_int raw = raw |> Option.map String.trim |> Option.bind Int.parse
+
+parse_include_summary : Option String -> Bool
+let parse_include_summary raw =
+  match Option.map (String.trim >> String.to_lower) raw with
+  | Some "false" | Some "0" | Some "no" | Some "off" -> false
+  | _ -> true
+
+render_session_page :
+  Ffi.SessionData -> String -> List (String, String) ->{Db.Db} Result String String
+let render_session_page session target norm =
+  let messages =
+    match MessageStore.session_messages target with
+    | Ok list -> list
+    | Err _ -> []
+  let branch = SessionTree.active_branch messages session.active_head_id
+  let entries = ContextResolver.conversation_entries branch
+  let compactions =
+    match MessageStore.session_compactions target with
+    | Ok list -> list
+    | Err _ -> []
+  let summary = compactions |> List.last |> Option.map .summary |> Option.with_default ""
+  let offset = parse_opt_int (arg_opt "offset" norm)
+  let limit = parse_opt_int (arg_opt "limit" norm) |> Option.with_default 10
+  let include_summary = parse_include_summary (arg_opt "include_summary" norm)
+  Ok
+    (ContextResolver.format_session_page
+      ({
+        session_id = target
+        title = session.title
+        workspace = session.workspace
+        entries = entries
+        summary = summary
+        offset = offset
+        limit = limit
+        include_summary = include_summary
+      }))
+
+/// Reads a paginated slice of user/assistant messages and optional compaction
+/// summary from another accessible Cathedral session.
+read_session_tool :
+  Ffi.Daemon ->
+  List (String, String) ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  Result String String
+let read_session_tool daemon args =
+  match normalize_tool_args "read_session" args with
+  | Err message -> Err message
+  | Ok norm ->
+    let target = String.trim (arg_of "session_id" norm)
+    if target == "" then
+      Err "session_id is required"
+    else
+      match SessionStore.get_session target with
+      | Err _ -> Err "session not found: \{target}"
+      | Ok session ->
+        if ContextResolver.accessible_workspace daemon session.workspace |> not then
+          Err "session not found: \{target}"
+        else
+          render_session_page session target norm
+
 /// Routes one call: `use_skill` loads through the daemon's skill
-/// discovery, the workspace tools run against the explicit root.
+/// discovery, `read_session` reads another accessible chat, and the workspace
+/// tools run against the explicit root.
 run_call_tool :
   Ffi.Daemon ->
   String ->
@@ -890,7 +962,12 @@ run_call_tool :
   List (String, String) ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Db.Db}
   Result String String
 let run_call_tool daemon ws tool args =
-  if tool == "use_skill" then use_skill_tool daemon args else run_tool ws tool args
+  if tool == "use_skill" then
+    use_skill_tool daemon args
+  else if tool == "read_session" then
+    read_session_tool daemon args
+  else
+    run_tool ws tool args
 
 execute_flick :
   Call ->{Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async, Host.Environment, SessionHost.SessionHost}

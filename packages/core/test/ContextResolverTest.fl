@@ -205,4 +205,62 @@ suite "Cathedral.Core.ContextResolver" {
     expect (Resolver.truncate_part 8000 "short") |> to.equal "short"
     expect Resolver.session_part_limit |> to.equal 8000
   }
+
+  test "lazy session block carries metadata and read_session hint without inlining transcript" {
+    let block =
+      Resolver.lazy_session_block {
+        session_id = "ses_9"
+        title = "Auth refactor"
+        workspace = "/work/app"
+        updated_at = "2025-03-01T10:00:00Z"
+        message_count = 14
+        has_summary = true
+      }
+    expect (String.contains "id=\"ses_9\"" block) |> to.equal true
+    expect (String.contains "messages=\"14\"" block) |> to.equal true
+    expect (String.contains "has_summary=\"true\"" block) |> to.equal true
+    expect (String.contains "read_session" block) |> to.equal true
+    expect (String.contains "<original_request>" block) |> to.equal false
+  }
+
+  test "format_session_page defaults to tail, supports offset/negative offset and optional summary" {
+    let entries = [
+      entry "user" "m0",
+      entry "assistant" "m1",
+      entry "user" "m2",
+      entry "assistant" "m3",
+    ]
+    let tail_page =
+      Resolver.format_session_page {
+        session_id = "ses_9"
+        title = "Auth refactor"
+        workspace = "/work/app"
+        entries = entries
+        summary = "earlier summary"
+        offset = None
+        limit = 2
+        include_summary = true
+      }
+    expect (String.contains "showing: 2..4" tail_page) |> to.equal true
+    expect (String.contains "<compaction_summary>" tail_page) |> to.equal true
+    expect (String.contains "[2] user:\nm2" tail_page) |> to.equal true
+    expect (String.contains "[3] assistant:\nm3" tail_page) |> to.equal true
+    expect (String.contains "[0] user:" tail_page) |> to.equal false
+
+    let head_page =
+      Resolver.format_session_page {
+        session_id = "ses_9"
+        title = "Auth refactor"
+        workspace = "/work/app"
+        entries = entries
+        summary = "earlier summary"
+        offset = Some 0
+        limit = 2
+        include_summary = false
+      }
+    expect (String.contains "showing: 0..2" head_page) |> to.equal true
+    expect (String.contains "<compaction_summary>" head_page) |> to.equal false
+    expect (String.contains "[0] user:\nm0" head_page) |> to.equal true
+    expect (String.contains "[1] assistant:\nm1" head_page) |> to.equal true
+  }
 }

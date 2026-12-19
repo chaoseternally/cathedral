@@ -311,6 +311,23 @@ func builtInOpenAITools() []map[string]any {
 		{
 			"type": "function",
 			"function": map[string]any{
+				"name":        "read_session",
+				"description": "Read paginated user/assistant messages and optional compaction summary from another accessible Cathedral chat session on demand.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"session_id":      map[string]any{"type": "string", "description": "ID of the referenced Cathedral session."},
+						"offset":          map[string]any{"type": "integer", "description": "0-based message index from start, or negative from end. Omit to read the latest messages."},
+						"limit":           map[string]any{"type": "integer", "description": "Maximum number of messages to return (default 10, max 50)."},
+						"include_summary": map[string]any{"type": "boolean", "description": "Include compaction summary if present (default true)."},
+					},
+					"required": []string{"session_id"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
 				"name":        "use_skill",
 				"description": "Load the full SKILL.md instructions of one available skill by name. The prompt carries only the skill catalog (names and descriptions); call this to read a skill's complete instructions on demand.",
 				"parameters": map[string]any{

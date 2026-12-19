@@ -165,6 +165,15 @@ let tools_list_json =
       parameters_json =
         "{\"properties\":{\"url\":{\"description\":\"URL to fetch.\",\"type\":\"string\"}},\"required\":[\"url\"],\"type\":\"object\"}"
     },
+    {
+      plugin_id = "cathedral-core-tools"
+      name = "read_session"
+      description =
+        "Read paginated user/assistant messages and optional compaction summary from another accessible Cathedral chat session on demand."
+      effect = Contract.FsRead
+      parameters_json =
+        "{\"properties\":{\"include_summary\":{\"description\":\"Include compaction summary if present (default true).\",\"type\":\"boolean\"},\"limit\":{\"description\":\"Maximum number of messages to return (default 10, max 50).\",\"type\":\"integer\"},\"offset\":{\"description\":\"0-based message index from start, or negative from end. Omit to read the latest messages.\",\"type\":\"integer\"},\"session_id\":{\"description\":\"ID of the referenced Cathedral session.\",\"type\":\"string\"}},\"required\":[\"session_id\"],\"type\":\"object\"}"
+    },
   ]
 
 /// One `tools/call` result in the envelope `PluginTools.parse_call_result`
@@ -262,6 +271,10 @@ let call_tool daemon params =
   | "edit" -> call_workspace_tool daemon session_id wanted args
   | "glob" -> call_workspace_tool daemon session_id wanted args
   | "grep" -> call_workspace_tool daemon session_id wanted args
+  | "read_session" ->
+    match BuiltinTools.read_session_tool daemon args with
+    | Ok output -> Ok (call_result_json true output)
+    | Err message -> Ok (call_result_json false message)
   | _ -> Ok (call_result_json false "unknown tool: \{wanted}")
 
 /// The in-process RPC handler for `BuiltinTransport "cathedral-core-tools"`.
