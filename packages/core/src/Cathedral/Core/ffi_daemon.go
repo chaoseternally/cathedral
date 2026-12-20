@@ -557,6 +557,8 @@ func toolEffectAndDetail(name string, args map[string]string) (string, string) {
 	switch name {
 	case "read":
 		return "fs_read", args["path"]
+	case "read_session":
+		return "fs_read", args["session_id"]
 	case "glob":
 		return "fs_read", args["pattern"]
 	case "grep":
@@ -1406,13 +1408,14 @@ func (d *cathedralDaemon) mcpPluginEnabled() bool {
 // coreToolNames is the tool set owned by the `cathedral-core-tools`
 // built-in plugin.
 var coreToolNames = map[string]bool{
-	"read":      true,
-	"write":     true,
-	"edit":      true,
-	"glob":      true,
-	"grep":      true,
-	"shell":     true,
-	"web_fetch": true,
+	"read":         true,
+	"read_session": true,
+	"write":        true,
+	"edit":         true,
+	"glob":         true,
+	"grep":         true,
+	"shell":        true,
+	"web_fetch":    true,
 }
 
 func isCoreTool(name string) bool { return coreToolNames[name] }

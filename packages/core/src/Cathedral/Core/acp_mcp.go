@@ -389,6 +389,16 @@ func acpMcpBuiltinSchemas() []mcpToolSchema {
 			}, "url"),
 		},
 		{
+			Name:        "read_session",
+			Description: "Read paginated user/assistant messages and optional compaction summary from another accessible Cathedral chat session on demand.",
+			InputSchema: obj(map[string]any{
+				"session_id":      strProp("ID of the referenced Cathedral session."),
+				"offset":          intProp("0-based message index from start, or negative from end. Omit to read the latest messages."),
+				"limit":           intProp("Maximum number of messages to return (default 10, max 50)."),
+				"include_summary": boolProp("Include compaction summary if present (default true)."),
+			}, "session_id"),
+		},
+		{
 			Name:        "shell",
 			Description: "Run a shell command in the workspace (guarded by Cathedral policy/approval and bwrap sandbox).",
 			InputSchema: obj(map[string]any{
@@ -1175,6 +1185,14 @@ var builtInToolSpecs = map[string]toolArgSpec{
 			"skill": "name",
 		},
 	},
+	"read_session": {
+		required: []string{"session_id"},
+		optional: []string{"offset", "limit", "include_summary"},
+		aliases: map[string]string{
+			"id":        "session_id",
+			"sessionId": "session_id",
+		},
+	},
 }
 
 func formatExpectedParams(spec toolArgSpec) string {
@@ -1336,7 +1354,132 @@ func (d *cathedralDaemon) runBuiltinToolGo(ctx context.Context, wsRoot, name str
 		defer resp.Body.Close()
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 32768))
 		return string(b), nil, true
+
+	case "read_session":
+		out, err = d.readSessionToolGo(args)
+		return out, err, true
 	}
 
 	return "", nil, false
+}
+
+func (d *cathedralDaemon) accessibleWorkspaceGo(workspace string) bool {
+	target := strings.TrimSpace(workspace)
+	if target == "" {
+		return true
+	}
+	cleanTarget := filepath.Clean(target)
+	if d.workspaceDir != "" && filepath.Clean(strings.TrimSpace(d.workspaceDir)) == cleanTarget {
+		return true
+	}
+	if d.store == nil || d.store.db == nil {
+		return false
+	}
+	rows, err := d.store.db.Query("SELECT root_path FROM projects")
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var root string
+		if err := rows.Scan(&root); err == nil && filepath.Clean(strings.TrimSpace(root)) == cleanTarget {
+			if info, statErr := os.Stat(root); statErr == nil && info.IsDir() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func truncateRunesWithMarker(s string, maxRunes int) string {
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes]) + fmt.Sprintf("\n…[сокращено: %d символов, показано %d]", len(r), maxRunes)
+}
+
+func (d *cathedralDaemon) readSessionToolGo(args map[string]string) (string, error) {
+	target := strings.TrimSpace(args["session_id"])
+	if target == "" {
+		return "", fmt.Errorf("session_id is required")
+	}
+	if d.store == nil {
+		return "", fmt.Errorf("session not found: %s", target)
+	}
+	sess, err := d.store.getSession(target)
+	if err != nil || sess == nil || !d.accessibleWorkspaceGo(sess.Workspace) {
+		return "", fmt.Errorf("session not found: %s", target)
+	}
+	branch := d.activeBranchMessages(target, sess.ActiveHeadID)
+	type convEntry struct {
+		author  string
+		content string
+	}
+	entries := make([]convEntry, 0, len(branch))
+	for _, m := range branch {
+		if m.Author == "user" || m.Author == "assistant" {
+			entries = append(entries, convEntry{author: m.Author, content: m.Content})
+		}
+	}
+	compactions, _ := d.store.listCompactions(target)
+	summary := ""
+	if len(compactions) > 0 {
+		summary = strings.TrimSpace(compactions[len(compactions)-1].Summary)
+	}
+
+	limit := 10
+	if raw := strings.TrimSpace(args["limit"]); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			if v > 50 {
+				v = 50
+			}
+			limit = v
+		}
+	}
+	total := len(entries)
+	start := total - limit
+	if start < 0 {
+		start = 0
+	}
+	if raw := strings.TrimSpace(args["offset"]); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil {
+			if v < 0 {
+				start = total + v
+				if start < 0 {
+					start = 0
+				}
+			} else if v > total {
+				start = total
+			} else {
+				start = v
+			}
+		}
+	}
+	end := start + limit
+	if end > total {
+		end = total
+	}
+	includeSummary := true
+	switch strings.ToLower(strings.TrimSpace(args["include_summary"])) {
+	case "false", "0", "no", "off":
+		includeSummary = false
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "Session %q (id: %s, workspace: %s, messages: %d, showing: %d..%d)",
+		sess.Title, target, sess.Workspace, total, start, end)
+	if includeSummary && summary != "" {
+		b.WriteString("\n\n<compaction_summary>\n")
+		b.WriteString(truncateRunesWithMarker(summary, 8000))
+		b.WriteString("\n</compaction_summary>")
+	}
+	if start < end {
+		for i := start; i < end; i++ {
+			fmt.Fprintf(&b, "\n\n[%d] %s:\n%s", i, entries[i].author, truncateRunesWithMarker(entries[i].content, 8000))
+		}
+	} else if !includeSummary || summary == "" {
+		b.WriteString("\n(no messages)")
+	}
+	return truncateRunesWithMarker(b.String(), 32000), nil
 }

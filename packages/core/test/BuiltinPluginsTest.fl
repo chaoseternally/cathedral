@@ -427,7 +427,7 @@ suite "Cathedral.Core.BuiltinPlugins" {
     |> to.equal true
   }
 
-  test "the core-tools tools/list parses as the seven plugin tools" {
+  test "the core-tools tools/list parses as the eight plugin tools" {
     let records =
       Plugins.builtin_records_with [] "" [BuiltinPlugins.core_tools_def]
       |> Plugins.resolve_records
@@ -443,7 +443,7 @@ suite "Cathedral.Core.BuiltinPlugins" {
       |> Option.map (fun item -> (PluginTools.parse_defs item CoreToolsPlugin.tools_list_json).defs)
       |> Option.with_default []
     expect (List.map .name defs)
-    |> to.equal ["read", "write", "edit", "glob", "grep", "shell", "web_fetch"]
+    |> to.equal ["read", "write", "edit", "glob", "grep", "shell", "web_fetch", "read_session"]
     expect (List.map .effect defs)
     |> to.equal [
       Contract.FsRead,
@@ -453,9 +453,10 @@ suite "Cathedral.Core.BuiltinPlugins" {
       Contract.FsRead,
       Contract.Shell,
       Contract.Net,
+      Contract.FsRead,
     ]
     expect (List.map .plugin_id defs)
-    |> to.equal (List.repeat 7 "cathedral-core-tools")
+    |> to.equal (List.repeat 8 "cathedral-core-tools")
   }
 
   test "core-tools wraps the tools port only while enabled" {

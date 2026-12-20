@@ -123,7 +123,7 @@ derived from the file list.
 | --- | --- |
 | `@path/to/file` | The file's content, up to a 1 MiB cap, with an explicit truncation marker if cut. A binary file is named only, never inlined. |
 | `@path/to/dir` | A bounded walk: depth 4 below the folder, at most 25 files, 64 KiB per file, 200 KiB total, 64 directories. Omitted, binary, symlink, and ignored entries are **counted in the block**, never silently dropped. |
-| `@ses:<id>` | An excerpt of another chat: its metadata, the original request, and the **latest exchange** on its active branch (last user message plus the following reply), each part capped at 8,000 characters with a visible truncation marker. If there is no exchange yet, the compaction summary is used instead. |
+| `@ses:<id>` | A lazy reference carrying the chat's metadata (id, title, workspace, message count, and whether a compaction summary exists). The agent reads messages or summary on demand via the `read_session` tool instead of inlining the transcript into every turn. |
 
 Details that matter:
 
