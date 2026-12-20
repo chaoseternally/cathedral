@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { t } from '../../i18n/index.ts';
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
+import { api } from '../../api';
 import { useWorkspace } from '../../context';
-import { CatButton, CatInput, CatSwitch } from '../../ui';
+import { CatButton, CatInput, CatSwitch, CatTextarea } from '../../ui';
 
 const workspace = useWorkspace();
 const {
+  activeProject,
   compactionConfig,
   selectedModelLimit,
   selectedModelKey,
@@ -15,10 +17,42 @@ const {
   compactKeep,
   compactReserve,
   projectInstructions,
+  globalSystemPrompt,
   compactStatus,
   saveCompaction,
+  refreshContextsForLoaded,
   fmtTokenCount,
 } = workspace;
+
+const projectSystemPrompt = ref(activeProject.value?.system_prompt ?? '');
+const projectPromptSaving = ref(false);
+const projectPromptStatus = ref('');
+
+watch(
+  () => [activeProject.value?.id, activeProject.value?.system_prompt] as const,
+  ([, prompt]) => {
+    projectSystemPrompt.value = prompt ?? '';
+    projectPromptStatus.value = '';
+  },
+);
+
+async function saveProjectPrompt() {
+  const project = activeProject.value;
+  if (!project) return;
+  projectPromptSaving.value = true;
+  projectPromptStatus.value = '';
+  try {
+    const res = await api.saveProjectSystemPrompt(project.id, projectSystemPrompt.value);
+    project.system_prompt = res.system_prompt;
+    projectSystemPrompt.value = res.system_prompt;
+    projectPromptStatus.value = t('savedAppliesToNewTurns');
+    await refreshContextsForLoaded();
+  } catch (err) {
+    projectPromptStatus.value = t('saveFailed') + ' ' + (err instanceof Error ? err.message : String(err));
+  } finally {
+    projectPromptSaving.value = false;
+  }
+}
 
 const budgetLabel = computed(() =>
   selectedModelLimit.value > 0
@@ -63,6 +97,16 @@ const budgetLabel = computed(() =>
       v-model="projectInstructions"
       :label="t('loadProjectInstructionsAutomaticallyAGENTSMd')"
       :description="t('includeInstructionsFromTheWorkspaceRoot')"
+    />
+  </div>
+
+  <div class="ctx-prompts">
+    <CatTextarea
+      v-model="globalSystemPrompt"
+      size="sm"
+      :rows="4"
+      :label="t('globalSystemPrompt')"
+      :placeholder="t('globalSystemPromptPlaceholder')"
     />
   </div>
 
@@ -125,13 +169,36 @@ const budgetLabel = computed(() =>
       {{ compactionConfig.keep_recent_messages }} {{ t('reserve') }} {{ compactionConfig.reserve_tokens }}
     </span>
   </div>
+
+  <div v-if="activeProject" class="ctx-project-prompt">
+    <CatTextarea
+      v-model="projectSystemPrompt"
+      size="sm"
+      :rows="4"
+      :label="`${t('projectSystemPrompt')} (${activeProject.name})`"
+      :placeholder="t('projectSystemPromptPlaceholder')"
+    />
+    <div class="ctx-footer">
+      <CatButton variant="secondary" size="sm" :disabled="projectPromptSaving" @click="saveProjectPrompt">
+        {{ t('saveProjectPrompt') }}
+      </CatButton>
+      <span v-if="projectPromptStatus" class="ctx-status">{{ projectPromptStatus }}</span>
+    </div>
+  </div>
 </template>
 
 <style scoped>
-.ctx-switches {
+.ctx-switches,
+.ctx-prompts,
+.ctx-project-prompt {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.ctx-project-prompt {
+  padding-top: 12px;
+  border-top: 1px solid var(--ds-border-subtle);
 }
 
 .ctx-footer {

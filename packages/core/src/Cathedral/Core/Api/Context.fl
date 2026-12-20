@@ -5,6 +5,7 @@ import Host
 import Schema
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Contract as Contract
+import Cathedral.Core.Config as Config
 import Cathedral.Core.Context as Context
 import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Http as Http
@@ -21,6 +22,7 @@ type alias ConfigBody = {
   keep_recent_messages : Int
   reserve_tokens : Int
   project_instructions : Bool
+  system_prompt : String
   env_override : Bool
 } deriving Schema
 
@@ -33,11 +35,17 @@ let to_body config =
     keep_recent_messages = config.keep
     reserve_tokens = config.reserve
     project_instructions = config.instructions
+    system_prompt = config.system_prompt
     env_override = config.env_override
   })
 
 load_config_live : Unit ->{Db.Db, Db.SecretBox, Host.Environment} Context.ContextConfig
 let load_config_live () =
+  let prompt =
+    Config.first_non_empty [
+      SettingsStore.get_option "system_prompt",
+      SettingsStore.get_option "default_system_prompt",
+    ]
   Context.context_config
     ({
       setting_limit = SettingsStore.get_option "context_limit_tokens"
@@ -46,6 +54,7 @@ let load_config_live () =
       setting_keep = SettingsStore.get_option "compaction_keep_messages"
       setting_reserve = SettingsStore.get_option "compaction_reserve_tokens"
       setting_instructions = SettingsStore.get_option Instructions.setting_key
+      setting_system_prompt = Some prompt
       env_limit = Host.Environment.env "CATHEDRAL_CONTEXT_LIMIT"
       env_ratio = Host.Environment.env "CATHEDRAL_AUTOCOMPACT_RATIO"
       env_enabled = Host.Environment.env "CATHEDRAL_AUTOCOMPACT_ENABLED"
@@ -61,19 +70,19 @@ type alias ConfigRequest = {
   keep_recent_messages : Option Int
   reserve_tokens : Option Int
   project_instructions : Option Bool
+  system_prompt : Option String
 } deriving Schema
 
 config_request_json : PureCodec Json ConfigRequest
-let config_request_json =
-  ignore_extra_fields
-    (codec ConfigRequest.schema {
-      limit_tokens = optional_field "limit_tokens" Int.json
-      autocompact_ratio = optional_field "autocompact_ratio" Float.json
-      autocompact_enabled = optional_field "autocompact_enabled" Codec.bool
-      keep_recent_messages = optional_field "keep_recent_messages" Int.json
-      reserve_tokens = optional_field "reserve_tokens" Int.json
-      project_instructions = optional_field "project_instructions" Codec.bool
-    })
+let config_request_json = ignore_extra_fields (codec ConfigRequest.schema {
+    limit_tokens = optional_field "limit_tokens" Int.json
+    autocompact_ratio = optional_field "autocompact_ratio" Float.json
+    autocompact_enabled = optional_field "autocompact_enabled" Codec.bool
+    keep_recent_messages = optional_field "keep_recent_messages" Int.json
+    reserve_tokens = optional_field "reserve_tokens" Int.json
+    project_instructions = optional_field "project_instructions" Codec.bool
+    system_prompt = optional_field "system_prompt" String.json
+  })
 
 decode_request : String -> Option Context.ContextConfigRequest
 let decode_request body =
@@ -85,6 +94,7 @@ let decode_request body =
     keep_recent_messages = request.keep_recent_messages
     reserve_tokens = request.reserve_tokens
     project_instructions = request.project_instructions
+    system_prompt = request.system_prompt
   })
 
 save_settings : List (String, String) ->{Db.Db, Db.SecretBox} Result String Unit

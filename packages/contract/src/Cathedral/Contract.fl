@@ -425,6 +425,7 @@ type alias Project = {
   root_path : String
   layout_json : String
   last_opened_at : String
+  system_prompt : String
   exists : Bool
   is_git : Bool
 } deriving Schema

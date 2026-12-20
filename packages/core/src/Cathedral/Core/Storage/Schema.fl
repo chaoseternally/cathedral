@@ -31,7 +31,7 @@ let ddl = [
   "CREATE TABLE IF NOT EXISTS plugin_states ( plugin_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL )",
   "CREATE TABLE IF NOT EXISTS plugin_kv ( plugin_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (plugin_id, key) )",
   "CREATE INDEX IF NOT EXISTS idx_plugin_kv_plugin ON plugin_kv(plugin_id, key)",
-  "CREATE TABLE IF NOT EXISTS projects ( id TEXT PRIMARY KEY, name TEXT NOT NULL, root_path TEXT NOT NULL UNIQUE, layout_json TEXT NOT NULL DEFAULT '', last_opened_at TEXT NOT NULL )",
+  "CREATE TABLE IF NOT EXISTS projects ( id TEXT PRIMARY KEY, name TEXT NOT NULL, root_path TEXT NOT NULL UNIQUE, layout_json TEXT NOT NULL DEFAULT '', last_opened_at TEXT NOT NULL, system_prompt TEXT NOT NULL DEFAULT '' )",
   "CREATE INDEX IF NOT EXISTS idx_projects_last_opened ON projects(last_opened_at DESC)",
   "CREATE TABLE IF NOT EXISTS model_context_limits ( provider TEXT NOT NULL, model TEXT NOT NULL, context_limit INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (provider, model) )",
   "CREATE TABLE IF NOT EXISTS session_queue ( id TEXT PRIMARY KEY, session_id TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0, content TEXT NOT NULL DEFAULT '', attachment_ids_json TEXT NOT NULL DEFAULT '[]', skills_json TEXT NOT NULL DEFAULT '[]', references_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE )",
@@ -73,6 +73,7 @@ let migrations = [
   "ALTER TABLE crons ADD COLUMN model TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE crons ADD COLUMN thinking TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE crons ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'read_only'",
+  "ALTER TABLE projects ADD COLUMN system_prompt TEXT NOT NULL DEFAULT ''",
 ]
 migrate : Unit ->{Db.Db} Result String Unit
 let migrate () =

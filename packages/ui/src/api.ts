@@ -528,6 +528,7 @@ export const api = {
     keep_recent_messages: number;
     reserve_tokens: number;
     project_instructions: boolean;
+    system_prompt?: string;
   }) =>
     jsonFetch<CompactionConfig>('/api/context/config', { method: 'POST', body: JSON.stringify(cfg) }),
   compactSession: (sessionId: string, provider = '', model = '') =>
@@ -827,6 +828,14 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ layout_json: layoutJson }),
     }),
+  saveProjectSystemPrompt: (id: string, systemPrompt: string) =>
+    jsonFetch<{ saved: string; system_prompt: string }>(
+      `/api/projects/${encodeURIComponent(id)}/system-prompt`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ system_prompt: systemPrompt }),
+      },
+    ),
   fsDirs: (path = '') =>
     jsonFetch<FsDirListing>(`/api/fs/dirs${path ? '?path=' + encodeURIComponent(path) : ''}`),
 

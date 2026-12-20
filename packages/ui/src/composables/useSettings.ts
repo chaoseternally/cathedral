@@ -137,6 +137,7 @@ export function useSettings(deps: SettingsDeps) {
     keep_recent_messages: 6,
     reserve_tokens: 1024,
     project_instructions: true,
+    system_prompt: '',
     env_override: false,
   });
   const compactLimit = ref<number | string>(128000);
@@ -145,6 +146,7 @@ export function useSettings(deps: SettingsDeps) {
   const compactKeep = ref<number | string>(6);
   const compactReserve = ref<number | string>(1024);
   const projectInstructions = ref(true);
+  const globalSystemPrompt = ref('');
   const compactStatus = ref('');
 
   const policyProfile = ref<PolicyProfile>({
@@ -418,6 +420,7 @@ export function useSettings(deps: SettingsDeps) {
     compactKeep.value = cfg.keep_recent_messages;
     compactReserve.value = cfg.reserve_tokens;
     projectInstructions.value = cfg.project_instructions ?? true;
+    globalSystemPrompt.value = cfg.system_prompt ?? '';
   }
 
   async function saveCompaction() {
@@ -438,6 +441,7 @@ export function useSettings(deps: SettingsDeps) {
         keep_recent_messages: keep,
         reserve_tokens: reserve,
         project_instructions: projectInstructions.value,
+        system_prompt: globalSystemPrompt.value,
       });
       applyCompactionConfig(cfg);
       compactStatus.value = t('savedAppliesToNewTurns');
@@ -769,6 +773,7 @@ export function useSettings(deps: SettingsDeps) {
     compactKeep,
     compactReserve,
     projectInstructions,
+    globalSystemPrompt,
     compactStatus,
     policyProfile,
     policySaving,
