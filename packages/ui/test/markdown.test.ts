@@ -354,6 +354,10 @@ test('math renders \\boxed, \\mathcal, standard functions, and matrices', () => 
     renderMarkdown('\\[2^{3\\cdot 2}=2^6=\\boxed{64}\\]'),
     '<div class="md-math-block">2<sup>3· 2</sup>=2<sup>6</sup>=<span class="md-boxed">64</span></div>',
   );
+  assert.equal(
+    renderMarkdown('\\[\\overline{A}=U\\setminus A\\]'),
+    '<div class="md-math-block"><span class="md-overline">A</span>=U∖ A</div>',
+  );
   const matrix = renderMarkdown(
     '\\[\n\\begin{pmatrix}\n0&1&1&1\\\\\n1&0&1&0\\\\\n1&1&0&0\\\\\n1&0&0&0\n\\end{pmatrix}\n\\]',
   );
@@ -366,5 +370,23 @@ test('math renders \\boxed, \\mathcal, standard functions, and matrices', () => 
       '<tr><td>1</td><td>1</td><td>0</td><td>0</td></tr>' +
       '<tr><td>1</td><td>0</td><td>0</td><td>0</td></tr>' +
       '</tbody></table></span><span class="md-matrix-delim">)</span></span></div>',
+  );
+});
+
+test('table rows preserve escaped pipes inside cells and code spans', () => {
+  const md = [
+    '| Обозначение | Название | В коде | Когда истина |',
+    '| --- | --- | --- | --- |',
+    '| A ∨ B | Дизъюнкция, ИЛИ | `A \\|\\| B` | Хотя бы один 1 |',
+    '| A → B | Импликация | `!A \\|\\| B` | Не (1 и 0) |',
+  ].join('\n');
+  assert.equal(
+    renderMarkdown(md),
+    '<div class="md-table-wrap"><table>' +
+      '<thead><tr><th>Обозначение</th><th>Название</th><th>В коде</th><th>Когда истина</th></tr></thead>' +
+      '<tbody>' +
+      '<tr><td>A ∨ B</td><td>Дизъюнкция, ИЛИ</td><td><code>A || B</code></td><td>Хотя бы один 1</td></tr>' +
+      '<tr><td>A → B</td><td>Импликация</td><td><code>!A || B</code></td><td>Не (1 и 0)</td></tr>' +
+      '</tbody></table></div>',
   );
 });

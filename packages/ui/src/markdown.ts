@@ -324,6 +324,18 @@ function renderLatexSafe(safe: string, depth = 0): string {
           out += `<span class="md-boxed">${renderLatexSafe(body.content, depth + 1)}</span>`;
           continue;
         }
+        if (name === 'overline' || name === 'bar') {
+          const body = readMathGroup(safe, i);
+          i = body.next;
+          out += `<span class="md-overline">${renderLatexSafe(body.content, depth + 1)}</span>`;
+          continue;
+        }
+        if (name === 'underline') {
+          const body = readMathGroup(safe, i);
+          i = body.next;
+          out += `<span class="md-underline">${renderLatexSafe(body.content, depth + 1)}</span>`;
+          continue;
+        }
         if (name === 'mathbb') {
           const body = readMathGroup(safe, i);
           i = body.next;
@@ -489,8 +501,27 @@ function renderCodeBlock(lang: string, code: string): string {
 function splitRow(line: string): string[] {
   let trimmed = line.trim();
   if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
-  if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1);
-  return trimmed.split('|').map((cell) => cell.trim());
+  if (trimmed.endsWith('|')) {
+    let slashes = 0;
+    for (let k = trimmed.length - 2; k >= 0 && trimmed[k] === '\\'; k -= 1) slashes += 1;
+    if (slashes % 2 === 0) trimmed = trimmed.slice(0, -1);
+  }
+  const cells: string[] = [];
+  let current = '';
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (ch === '\\' && trimmed[i + 1] === '|') {
+      current += '|';
+      i += 1;
+    } else if (ch === '|') {
+      cells.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  cells.push(current.trim());
+  return cells;
 }
 
 function isTableSeparator(line: string): boolean {
