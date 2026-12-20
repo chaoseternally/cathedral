@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -59,6 +60,8 @@ type acpMcpSession struct {
 	tokenHash     [32]byte
 	mu            sync.RWMutex
 	pluginToolMap map[string]string // toolName -> pluginID
+	deferredTools []mcpToolSchema
+	unlockedTools map[string]bool
 }
 
 type acpMcpServer struct {
@@ -507,12 +510,56 @@ func (s *acpMcpServer) listTools(sess *acpMcpSession) []mcpToolSchema {
 	}
 
 	// Discover enabled project plugin tools from the daemon's plugin pool.
+	// By default external plugin tools are deferred behind `tool_search` and
+	// `tool_call` so large plugin catalogs do not bloat every turn's schema
+	// budget; set CATHEDRAL_DEFERRED_MCP_TOOLS=0 to list all eagerly.
 	if s.daemon != nil && s.daemon.plugins != nil && sess != nil && sess.projectID != "" {
 		pluginTools, pluginMap := s.listPluginTools(sess.projectID)
 		sess.mu.Lock()
 		sess.pluginToolMap = pluginMap
+		sess.deferredTools = pluginTools
+		if sess.unlockedTools == nil {
+			sess.unlockedTools = map[string]bool{}
+		}
+		unlockedCopy := make(map[string]bool, len(sess.unlockedTools))
+		for k, v := range sess.unlockedTools {
+			unlockedCopy[k] = v
+		}
 		sess.mu.Unlock()
-		tools = append(tools, pluginTools...)
+		if len(pluginTools) > 0 && strings.TrimSpace(os.Getenv("CATHEDRAL_DEFERRED_MCP_TOOLS")) != "0" {
+			tools = append(tools,
+				mcpToolSchema{
+					Name:        "tool_search",
+					Description: "Search deferred external plugin and MCP tools by name or purpose. Returns matching tool schemas and unlocks them for this session; call matched tools via `tool_call` (or directly by name).",
+					InputSchema: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"query": map[string]any{"type": "string", "description": "Keywords or tool name to search for (empty lists available deferred tools)."},
+						},
+						"required": []string{"query"},
+					},
+				},
+				mcpToolSchema{
+					Name:        "tool_call",
+					Description: "Invoke a deferred external plugin/MCP tool discovered via `tool_search` by name and JSON arguments object.",
+					InputSchema: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"name":      map[string]any{"type": "string", "description": "Exact tool name returned by `tool_search`."},
+							"arguments": map[string]any{"type": "object", "description": "Arguments object matching the tool's inputSchema."},
+						},
+						"required": []string{"name"},
+					},
+				},
+			)
+			for _, pt := range pluginTools {
+				if unlockedCopy[pt.Name] {
+					tools = append(tools, pt)
+				}
+			}
+		} else {
+			tools = append(tools, pluginTools...)
+		}
 	}
 
 	return tools
@@ -591,12 +638,126 @@ func flattenMCPArgs(raw map[string]any) map[string]string {
 	return out
 }
 
+func (s *acpMcpServer) handleToolSearch(sess *acpMcpSession, rawArgs map[string]any) map[string]any {
+	query, _ := rawArgs["query"].(string)
+	terms := strings.Fields(strings.ToLower(strings.TrimSpace(query)))
+
+	sess.mu.RLock()
+	candidates := append([]mcpToolSchema(nil), sess.deferredTools...)
+	sess.mu.RUnlock()
+
+	type scoredTool struct {
+		score int
+		tool  mcpToolSchema
+	}
+	var matched []scoredTool
+	if len(terms) == 0 {
+		for _, t := range candidates {
+			matched = append(matched, scoredTool{score: 1, tool: t})
+		}
+	} else {
+		for _, t := range candidates {
+			nameLow := strings.ToLower(t.Name)
+			descLow := strings.ToLower(t.Description)
+			sc := 0
+			for _, term := range terms {
+				switch {
+				case term == nameLow:
+					sc += 100
+				case strings.Contains(nameLow, term):
+					sc += 3
+				case strings.Contains(descLow, term):
+					sc += 1
+				}
+			}
+			if sc > 0 {
+				matched = append(matched, scoredTool{score: sc, tool: t})
+			}
+		}
+		sort.Slice(matched, func(i, j int) bool {
+			if matched[i].score != matched[j].score {
+				return matched[i].score > matched[j].score
+			}
+			return matched[i].tool.Name < matched[j].tool.Name
+		})
+	}
+	if len(matched) > 10 {
+		matched = matched[:10]
+	}
+
+	const maxBytes = 8000
+	used := 0
+	outTools := make([]map[string]any, 0, len(matched))
+	sess.mu.Lock()
+	if sess.unlockedTools == nil {
+		sess.unlockedTools = map[string]bool{}
+	}
+	for _, m := range matched {
+		sess.unlockedTools[m.tool.Name] = true
+		entry := map[string]any{
+			"name":        m.tool.Name,
+			"description": m.tool.Description,
+			"inputSchema": m.tool.InputSchema,
+		}
+		b, _ := json.Marshal(entry)
+		if used+len(b) > maxBytes {
+			compact := map[string]any{
+				"name":        m.tool.Name,
+				"description": m.tool.Description,
+			}
+			cb, _ := json.Marshal(compact)
+			if used+len(cb) > maxBytes {
+				break
+			}
+			outTools = append(outTools, compact)
+			used += len(cb)
+			continue
+		}
+		outTools = append(outTools, entry)
+		used += len(b)
+	}
+	sess.mu.Unlock()
+
+	payload, _ := json.Marshal(map[string]any{
+		"tools":          outTools,
+		"total_deferred": len(candidates),
+	})
+	return map[string]any{
+		"content": []map[string]any{{"type": "text", "text": string(payload)}},
+		"isError": false,
+	}
+}
+
 func (s *acpMcpServer) callTool(ctx context.Context, sess *acpMcpSession, name string, rawArgs map[string]any) map[string]any {
 	if s.daemon != nil && !s.daemon.mcpPluginEnabled() {
 		return map[string]any{
 			"content": []map[string]any{{"type": "text", "text": "cathedral-mcp is disabled"}},
 			"isError": true,
 		}
+	}
+	if name == "tool_search" && sess != nil {
+		return s.handleToolSearch(sess, rawArgs)
+	}
+	if name == "tool_call" && sess != nil {
+		targetName, _ := rawArgs["name"].(string)
+		targetName = strings.TrimSpace(targetName)
+		if targetName == "" {
+			return map[string]any{
+				"content": []map[string]any{{"type": "text", "text": "tool_call requires a non-empty `name`"}},
+				"isError": true,
+			}
+		}
+		var targetArgs map[string]any
+		if m, ok := rawArgs["arguments"].(map[string]any); ok {
+			targetArgs = m
+		} else if rawStr, ok := rawArgs["arguments"].(string); ok && strings.TrimSpace(rawStr) != "" {
+			_ = json.Unmarshal([]byte(rawStr), &targetArgs)
+		}
+		if targetArgs == nil {
+			targetArgs = map[string]any{}
+		}
+		name = targetName
+		rawArgs = targetArgs
 	}
 	if sess != nil && s.daemon != nil && s.daemon.plugins != nil {
 		sess.mu.RLock()

@@ -1,0 +1,157 @@
+/// Deferred external plugin / MCP tool discovery (`tool_search`).
+/// Built-in core tools stay directly listed; external plugin tools stay
+/// deferred behind `tool_search` until matched in the current turn, keeping
+/// per-turn tool schema budgets small.
+module Cathedral.Core.ToolSearch exposing (
+  tool_search_name,
+  max_results,
+  max_schema_bytes,
+  is_deferred,
+  tool_search_def,
+  visible_tools,
+  score_tool,
+  search,
+  format_results,
+  merge_unlocked,
+)
+
+import Cathedral.Contract as Contract
+import Cathedral.Core.Http as Http
+import Schema
+
+tool_search_name : String
+let tool_search_name = "tool_search"
+
+max_results : Int
+let max_results = 10
+
+max_schema_bytes : Int
+let max_schema_bytes = 8000
+
+builtin_plugins : List String
+let builtin_plugins = [
+  "cathedral-core-tools",
+  "cathedral-skills",
+  "cathedral-subagents",
+  "cathedral-mcp",
+]
+
+/// External plugin tools are deferred; core built-ins stay directly listed.
+is_deferred : Contract.PluginToolDef -> Bool
+let is_deferred def = not (List.contains def.plugin_id builtin_plugins)
+
+tool_search_def : Contract.PluginToolDef
+let tool_search_def = {
+  plugin_id = "cathedral-mcp"
+  name = tool_search_name
+  description =
+    "Search deferred external plugin and MCP tools by name or purpose. Matched tools are returned with their schemas and unlocked for direct calls on the next step."
+  effect = Contract.FsRead
+  parameters_json =
+    "{\"properties\":{\"query\":{\"description\":\"Keywords or tool name to search for (empty lists available deferred tools).\",\"type\":\"string\"}},\"required\":[\"query\"],\"type\":\"object\"}"
+}
+
+/// Tools advertised to the LLM for one step: all built-in tools, plus
+/// `tool_search` and any unlocked deferred tools when deferred tools exist.
+visible_tools : List Contract.PluginToolDef -> List String -> List Contract.PluginToolDef
+let visible_tools all_tools unlocked =
+  let direct = List.filter (is_deferred >> not) all_tools
+  let deferred = List.filter is_deferred all_tools
+  if List.is_empty deferred then
+    direct
+  else
+    let active = List.filter (List.contains _.name unlocked) deferred
+    List.append (List.append direct [tool_search_def]) active
+
+query_terms : String -> List String
+let query_terms query =
+  String.to_lower (String.trim query)
+  |> String.split " "
+  |> List.filter (!= "")
+
+term_score : String -> String -> String -> Int
+let term_score name desc term =
+  if term == name then
+    100
+  else if String.contains term name then
+    3
+  else if String.contains term desc then
+    1
+  else
+    0
+
+score_tool : Contract.PluginToolDef -> List String -> Int
+let score_tool def terms =
+  let name = String.to_lower def.name
+  let desc = String.to_lower def.description
+  List.fold_left (fun acc term -> acc + term_score name desc term) 0 terms
+
+compare_scored : (Int, Contract.PluginToolDef) -> (Int, Contract.PluginToolDef) -> Ordering
+let compare_scored (s1, d1) (s2, d2) =
+  if s1 != s2 then compare s2 s1 else compare d1.name d2.name
+
+/// Searches deferred tools matching `query`, ranked by relevance (max 10).
+search : List Contract.PluginToolDef -> String -> List Contract.PluginToolDef
+let search all_tools query =
+  let deferred = List.filter is_deferred all_tools
+  let terms = query_terms query
+  if List.is_empty terms then
+    List.take max_results deferred
+  else
+    deferred
+    |> List.filter_map (fun def ->
+      let s = score_tool def terms
+      if s > 0 then Some (s, def) else None
+    )
+    |> List.sort_by compare_scored
+    |> List.take max_results
+    |> List.map (fun (_, def) -> def)
+
+type alias ResultItem = {
+  name : String
+  plugin_id : String
+  description : String
+  parameters_json : String
+} deriving Schema
+
+type alias SearchEnvelope = {
+  tools : List ResultItem
+  total_deferred : Int
+} deriving Schema
+
+item_of : Bool -> Contract.PluginToolDef -> ResultItem
+let item_of include_params def =
+  ({
+    name = def.name
+    plugin_id = def.plugin_id
+    description = def.description
+    parameters_json = if include_params then def.parameters_json else ""
+  })
+
+fit_items : List Contract.PluginToolDef -> Int -> List ResultItem -> List ResultItem
+let rec fit_items remaining used acc =
+  match remaining with
+  | [] -> acc
+  | [head, ...tail] ->
+    let full = item_of true head
+    let full_size = String.length full.name + String.length full.description + String.length full.parameters_json + 64
+    if used + full_size <= max_schema_bytes then
+      fit_items tail (used + full_size) (List.append acc [full])
+    else
+      let compact = item_of false head
+      let compact_size = String.length compact.name + String.length compact.description + 64
+      if used + compact_size <= max_schema_bytes then
+        fit_items tail (used + compact_size) (List.append acc [compact])
+      else
+        acc
+
+/// Formats matched tools as compact JSON within `max_schema_bytes`.
+format_results : List Contract.PluginToolDef -> Int -> String
+let format_results matched total_deferred =
+  let items = fit_items matched 0 []
+  Http.encode_json SearchEnvelope.schema ({ tools = items; total_deferred = total_deferred })
+
+/// Appends newly unlocked tool names without duplicates.
+merge_unlocked : List String -> List String -> List String
+let merge_unlocked current added =
+  List.fold_left (if List.contains _2 _1 then _1 else List.append _1 [_2]) current added
