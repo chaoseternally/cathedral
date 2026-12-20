@@ -449,6 +449,7 @@ func (d *cathedralDaemon) endTurnByID(sessionID, messageID string) {
 	if turn != nil {
 		turn.cancel()
 		close(turn.done)
+		d.maybePrepareBackgroundCompaction(sessionID)
 	}
 }
 

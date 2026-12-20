@@ -24,17 +24,27 @@ suite "Cathedral.Core.ToolSearch" {
     expect (List.map .name visible) |> to.equal ["read", "use_skill"]
   }
 
-  test "defers external plugin tools behind tool_search until unlocked" {
-    let all = [
+  test "keeps small external catalogs direct by default and defers above threshold or when forced" {
+    let small = [
       tool "cathedral-core-tools" "read" "Read file",
       tool "ext-jira" "jira_issue_get" "Fetch a Jira issue",
       tool "ext-jira" "jira_issue_create" "Create a Jira issue",
     ]
-    let initial = ToolSearch.visible_tools all []
-    expect (List.map .name initial) |> to.equal ["read", "tool_search"]
+    expect (List.map .name (ToolSearch.visible_tools small []))
+    |> to.equal ["read", "jira_issue_get", "jira_issue_create"]
 
-    let after = ToolSearch.visible_tools all ["jira_issue_get"]
+    let forced = ToolSearch.visible_tools_with_mode (Some "1") small []
+    expect (List.map .name forced) |> to.equal ["read", "tool_search"]
+
+    let after = ToolSearch.visible_tools_with_mode (Some "1") small ["jira_issue_get"]
     expect (List.map .name after) |> to.equal ["read", "tool_search", "jira_issue_get"]
+
+    let many =
+      List.append
+        [tool "cathedral-core-tools" "read" "Read file"]
+        (List.map (tool "ext-mcp" "mcp_tool_\{_}" "External tool") (List.range 0 10))
+    expect (List.map .name (ToolSearch.visible_tools many []))
+    |> to.equal ["read", "tool_search"]
   }
 
   test "ranks exact name matches ahead of substring and description matches" {

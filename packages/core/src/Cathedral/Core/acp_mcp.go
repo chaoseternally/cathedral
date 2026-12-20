@@ -526,7 +526,19 @@ func (s *acpMcpServer) listTools(sess *acpMcpSession) []mcpToolSchema {
 			unlockedCopy[k] = v
 		}
 		sess.mu.Unlock()
-		if len(pluginTools) > 0 && strings.TrimSpace(os.Getenv("CATHEDRAL_DEFERRED_MCP_TOOLS")) != "0" {
+		deferMode := strings.ToLower(strings.TrimSpace(os.Getenv("CATHEDRAL_DEFERRED_MCP_TOOLS")))
+		deferActive := false
+		if len(pluginTools) > 0 {
+			switch deferMode {
+			case "0", "false", "off", "no":
+				deferActive = false
+			case "1", "true", "on", "yes":
+				deferActive = true
+			default:
+				deferActive = len(pluginTools) > 8
+			}
+		}
+		if deferActive {
 			tools = append(tools,
 				mcpToolSchema{
 					Name:        "tool_search",

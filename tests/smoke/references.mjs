@@ -341,10 +341,18 @@ try {
     fail('no <session> block', sessionTurn.text.slice(0, 300));
   }
   if (!sessionTurn.text.includes('title="Origin chat"')) fail('the session title is missing', sessionTurn.text.slice(0, 300));
-  if (!sessionTurn.text.includes('ORIGIN-FIRST-REQUEST')) fail('the original request is missing', sessionTurn.text.slice(0, 600));
-  if (!sessionTurn.text.includes('ORIGIN-LATEST-USER')) fail('the latest user message is missing', sessionTurn.text.slice(0, 600));
-  if (!sessionTurn.text.includes('MOCK-ASSISTANT-REPLY')) fail('the assistant reply is missing', sessionTurn.text.slice(0, 600));
-  if (sessionTurn.text.includes('<assistant>\n\u0000')) fail('tool output leaked into the session block', sessionTurn.text.length);
+  if (!sessionTurn.text.includes('messages="4"')) fail('the lazy session message count is missing', sessionTurn.text.slice(0, 400));
+  if (!sessionTurn.text.includes('read_session')) fail('the lazy session block must point to read_session', sessionTurn.text.slice(0, 400));
+  if (sessionTurn.text.includes('ORIGIN-FIRST-REQUEST')) fail('lazy session reference should not inline full transcript', sessionTurn.text.slice(0, 600));
+
+  const readSess = await post('/api/tools/run', {
+    session_id: sessionId,
+    tool: 'read_session',
+    args: { session_id: originId, offset: '0', limit: '10' },
+  });
+  if (readSess.status !== 200 || !String(readSess.body?.output || '').includes('ORIGIN-FIRST-REQUEST') || !String(readSess.body?.output || '').includes('ORIGIN-LATEST-USER')) {
+    fail('read_session tool did not return origin chat messages', readSess);
+  }
 
   history = await j('/api/sessions/' + sessionId + '/messages');
   const sessionNode = (history.body.messages || []).filter((message) => message.author === 'user').at(-1);

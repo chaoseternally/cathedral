@@ -1,0 +1,80 @@
+/// Pure scheduling rules for smart compaction:
+/// 1. Background (precomputed) compaction prepares a summary at 65% of the
+///    auto-compact threshold so the next overflow compacts instantaneously.
+/// 2. Idle compaction compacts a warm, idle session shortly before its prompt
+///    cache TTL expires so compaction pays cached input rates instead of cold.
+module Cathedral.Core.SmartCompaction exposing (
+  BackgroundInput,
+  IdleInput,
+  background_start_ratio,
+  default_idle_min_tokens,
+  default_idle_ttl_ms,
+  default_idle_lead_ms,
+  should_prepare_background,
+  should_idle_compact,
+)
+
+/// Start preparing a background compaction at 65% of the auto-compact threshold.
+background_start_ratio : Float
+let background_start_ratio = 0.65
+
+/// Minimum token count before idle compaction is worthwhile (below this a cold
+/// re-read is cheap and compacting mostly loses detail).
+default_idle_min_tokens : Int
+let default_idle_min_tokens = 40000
+
+/// Default prompt cache TTL (5 minutes for API keys).
+default_idle_ttl_ms : Int
+let default_idle_ttl_ms = 300000
+
+/// Start idle compaction 90s before cache expiry while the cache is still warm.
+default_idle_lead_ms : Int
+let default_idle_lead_ms = 90000
+
+type alias BackgroundInput = {
+  autocompact_enabled : Bool
+  used_tokens : Int
+  limit_tokens : Int
+  autocompact_ratio : Float
+  uncompacted_messages : Int
+  keep_recent : Int
+}
+
+/// True when the branch is close enough to the auto-compact threshold to
+/// precompute a compaction summary in the background.
+should_prepare_background : BackgroundInput -> Bool
+let should_prepare_background input =
+  if not input.autocompact_enabled || input.limit_tokens <= 0 then
+    false
+  else if input.uncompacted_messages < input.keep_recent + 2 then
+    false
+  else
+    let compact_at = (into input.limit_tokens : Float) * input.autocompact_ratio
+    let start_at = compact_at * background_start_ratio
+    (into input.used_tokens : Float) >= start_at
+
+type alias IdleInput = {
+  autocompact_enabled : Bool
+  is_streaming : Bool
+  used_tokens : Int
+  min_tokens : Int
+  elapsed_idle_ms : Int
+  cache_ttl_ms : Int
+  lead_ms : Int
+  uncompacted_messages : Int
+  keep_recent : Int
+}
+
+/// True when an idle session is inside its warm pre-expiry compaction window:
+/// `[cache_ttl_ms - lead_ms, cache_ttl_ms)`.
+should_idle_compact : IdleInput -> Bool
+let should_idle_compact input =
+  if not input.autocompact_enabled || input.is_streaming then
+    false
+  else if input.used_tokens < input.min_tokens then
+    false
+  else if input.uncompacted_messages < input.keep_recent + 2 then
+    false
+  else
+    let window_start = Int.max 0 (input.cache_ttl_ms - input.lead_ms)
+    input.elapsed_idle_ms >= window_start && input.elapsed_idle_ms < input.cache_ttl_ms

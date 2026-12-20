@@ -189,7 +189,24 @@ it launches, not discovered after.
 Token counts are estimates (roughly four characters per token plus framing
 overhead), not provider-exact metering.
 
-### Auto-compaction
+### Auto-compaction, background compaction, and portable handoffs
+
+- **Background (precomputed) compaction**: Once a native session crosses 65% of
+  its auto-compact threshold (with at least `keep_recent + 2` uncompacted
+  messages), Cathedral prepares a compaction summary in the background after
+  the turn finishes so the next overflow compacts instantaneously. Disable with
+  `CATHEDRAL_BACKGROUND_COMPACTION=0`.
+- **Warm idle compaction**: Native sessions with at least 40,000 measured input
+  tokens (`CATHEDRAL_IDLE_COMPACT_MIN_TOKENS`) that sit idle until shortly
+  before their prompt cache expires (`CATHEDRAL_IDLE_COMPACT_TTL_SEC`, default
+  `300`) are compacted automatically while the cache is still warm. Disable
+  with `CATHEDRAL_IDLE_COMPACTION=0`.
+- **Portable handoffs**: When transferring a session into a fresh ACP session
+  (e.g. after switching providers or respawning an idle agent), Cathedral sends
+  a budgeted handoff (`CATHEDRAL_CONTEXT_HANDOFF_TOKEN_CAP`, default `16000`,
+  clamped `1024..64000`) prioritizing the compaction summary, the original user
+  request, and the newest turns, with an explicit `read_session` pointer for
+  any omitted middle turns.
 
 Long branches are summarized instead of growing without bound:
 
