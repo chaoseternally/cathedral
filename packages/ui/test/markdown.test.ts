@@ -273,3 +273,98 @@ test('unknown fenced languages stay plain and escaped', () => {
   assert.match(html, /<pre><code>\+\+\+&lt;script&gt;<\/code><\/pre>/);
   assert.equal(html.includes('tok-'), false);
 });
+
+test('display math \\[ ... \\] renders logic and set formulas', () => {
+  const input = [
+    '\\[',
+    'A\\oplus A=0',
+    '\\]',
+    '',
+    '\\[',
+    'A\\oplus0=A',
+    '\\]',
+    '',
+    '\\[',
+    'A\\oplus1=\\neg A',
+    '\\]',
+    '',
+    '\\[',
+    'G=(V,E)',
+    '\\]',
+    '',
+    '\\[',
+    '\\neg\\forall x\\,P(x)=\\exists x\\,\\neg P(x)',
+    '\\]',
+    '',
+    '\\[',
+    '\\neg\\exists x\\,P(x)=\\forall x\\,\\neg P(x)',
+    '\\]',
+  ].join('\n');
+  const html = renderMarkdown(input);
+  assert.equal(
+    html,
+    [
+      '<div class="md-math-block">A⊕ A=0</div>',
+      '<div class="md-math-block">A⊕0=A</div>',
+      '<div class="md-math-block">A⊕1=¬ A</div>',
+      '<div class="md-math-block">G=(V,E)</div>',
+      '<div class="md-math-block">¬∀ x&#8201;P(x)=∃ x&#8201;¬ P(x)</div>',
+      '<div class="md-math-block">¬∃ x&#8201;P(x)=∀ x&#8201;¬ P(x)</div>',
+    ].join('\n'),
+  );
+});
+
+test('single-line \\[...\\], $$...$$, and inline \\(...\\) math render safely', () => {
+  assert.equal(
+    renderMarkdown('\\[x^2 + y_{1} = \\frac{a}{b}\\]'),
+    '<div class="md-math-block">x<sup>2</sup> + y<sub>1</sub> = <span class="md-frac"><span class="md-num">a</span><span class="md-den">b</span></span></div>',
+  );
+  assert.equal(
+    renderMarkdown('$$\\forall x \\in \\mathbb{R}: \\sqrt{x^2} \\ge 0$$'),
+    '<div class="md-math-block">∀ x ∈ ℝ: <span class="md-sqrt">√<span class="md-sqrt-body">x<sup>2</sup></span></span> ≥ 0</div>',
+  );
+  assert.equal(
+    renderMarkdown('Formula \\(x_1 + x_2\\) and `\\(raw\\)`'),
+    '<p>Formula <span class="md-math">x<sub>1</sub> + x<sub>2</sub></span> and <code>\\(raw\\)</code></p>',
+  );
+  assert.equal(
+    renderMarkdown('\\[<script>x<y\\]'),
+    '<div class="md-math-block">&lt;script&gt;x&lt;y</div>',
+  );
+  assert.equal(
+    renderMarkdown('\\[\nA\\oplus B'),
+    '<div class="md-math-block">A⊕ B</div>',
+  );
+});
+
+test('math renders \\boxed, \\mathcal, standard functions, and matrices', () => {
+  assert.equal(
+    renderMarkdown('\\[\\boxed{A\\lor B=A\\oplus B\\oplus AB}\\]'),
+    '<div class="md-math-block"><span class="md-boxed">A∨ B=A⊕ B⊕ AB</span></div>',
+  );
+  assert.equal(
+    renderMarkdown('\\[\\sum_{v\\in V}\\deg(v)=2|E|\\]'),
+    '<div class="md-math-block">∑<sub>v∈ V</sub><span class="md-math-rm">deg</span>(v)=2|E|</div>',
+  );
+  assert.equal(
+    renderMarkdown('\\[\\boxed{\\mathcal{P}(X\\times Y)}\\]'),
+    '<div class="md-math-block"><span class="md-boxed">𝒫(X× Y)</span></div>',
+  );
+  assert.equal(
+    renderMarkdown('\\[2^{3\\cdot 2}=2^6=\\boxed{64}\\]'),
+    '<div class="md-math-block">2<sup>3· 2</sup>=2<sup>6</sup>=<span class="md-boxed">64</span></div>',
+  );
+  const matrix = renderMarkdown(
+    '\\[\n\\begin{pmatrix}\n0&1&1&1\\\\\n1&0&1&0\\\\\n1&1&0&0\\\\\n1&0&0&0\n\\end{pmatrix}\n\\]',
+  );
+  assert.equal(
+    matrix,
+    '<div class="md-math-block"><span class="md-matrix"><span class="md-matrix-delim">(</span>' +
+      '<span class="md-matrix-body"><table><tbody>' +
+      '<tr><td>0</td><td>1</td><td>1</td><td>1</td></tr>' +
+      '<tr><td>1</td><td>0</td><td>1</td><td>0</td></tr>' +
+      '<tr><td>1</td><td>1</td><td>0</td><td>0</td></tr>' +
+      '<tr><td>1</td><td>0</td><td>0</td><td>0</td></tr>' +
+      '</tbody></table></span><span class="md-matrix-delim">)</span></span></div>',
+  );
+});

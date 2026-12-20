@@ -164,6 +164,248 @@ function underscoreEmphasisOk(safe: string, offset: number, match: string, marke
   return inner.length > 0 && !/^\s|\s$/.test(inner);
 }
 
+const MATH_OPEN_BRACKET = /^\s{0,3}\\\[\s*(.*)$/;
+const MATH_CLOSE_BRACKET = /^(.*)\\\]\s*$/;
+const MATH_OPEN_DOLLAR = /^\s{0,3}\$\$\s*(.*)$/;
+const MATH_CLOSE_DOLLAR = /^(.*)\$\$\s*$/;
+
+const LATEX_SYMBOLS: Record<string, string> = {
+  // Logic & quantifiers
+  oplus: '⊕', ominus: '⊖', otimes: '⊗', odot: '⊙',
+  neg: '¬', lnot: '¬', forall: '∀', exists: '∃', nexists: '∄',
+  land: '∧', wedge: '∧', lor: '∨', vee: '∨',
+  implies: '⇒', Rightarrow: '⇒', Leftarrow: '⇐', iff: '⇔', Leftrightarrow: '⇔',
+  to: '→', rightarrow: '→', leftarrow: '←', leftrightarrow: '↔', mapsto: '↦',
+  top: '⊤', bot: '⊥', vdash: '⊢', models: '⊨', equiv: '≡',
+  // Sets & relations
+  in: '∈', notin: '∉', ni: '∋', subset: '⊂', subseteq: '⊆', supset: '⊃', supseteq: '⊇',
+  cup: '∪', cap: '∩', setminus: '∖', emptyset: '∅', varnothing: '∅',
+  neq: '≠', ne: '≠', leq: '≤', le: '≤', geq: '≥', ge: '≥', approx: '≈', sim: '∼',
+  propto: '∝', ll: '≪', gg: '≫', mid: '∣',
+  // Operators & misc
+  pm: '±', mp: '∓', times: '×', div: '÷', cdot: '·', circ: '∘', star: '⋆', bullet: '•',
+  dots: '…', ldots: '…', cdots: '⋯', infty: '∞', partial: '∂', nabla: '∇',
+  sum: '∑', prod: '∏', int: '∫', angle: '∠', perp: '⊥', parallel: '∥',
+  therefore: '∴', because: '∵',
+  langle: '⟨', rangle: '⟩', lceil: '⌈', rceil: '⌉', lfloor: '⌊', rfloor: '⌋',
+  // Greek
+  alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', varepsilon: 'ε',
+  zeta: 'ζ', eta: 'η', theta: 'θ', vartheta: 'ϑ', iota: 'ι', kappa: 'κ',
+  lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ', pi: 'π', rho: 'ρ',
+  sigma: 'σ', tau: 'τ', upsilon: 'υ', phi: 'φ', varphi: 'ϕ', chi: 'χ', psi: 'ψ', omega: 'ω',
+  Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Xi: 'Ξ', Pi: 'Π',
+  Sigma: 'Σ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω',
+};
+
+const LATEX_BLACKBOARD: Record<string, string> = {
+  N: 'ℕ', Z: 'ℤ', Q: 'ℚ', R: 'ℝ', C: 'ℂ', P: 'ℙ', E: '𝔼', F: '𝔽',
+};
+
+const LATEX_CALLIGRAPHIC: Record<string, string> = {
+  A: '𝒜', B: 'ℬ', C: '𝒞', D: '𝒟', E: 'ℰ', F: 'ℱ', G: '𝒢', H: 'ℋ', I: 'ℐ',
+  J: '𝒥', K: '𝒦', L: 'ℒ', M: 'ℳ', N: '𝒩', O: '𝒪', P: '𝒫', Q: '𝒬', R: 'ℛ',
+  S: '𝒮', T: '𝒯', U: '𝒰', V: '𝒱', W: '𝒲', X: '𝒳', Y: '𝒴', Z: '𝒵',
+};
+
+const LATEX_FUNCTIONS = new Set([
+  'deg', 'sin', 'cos', 'tan', 'cot', 'sec', 'csc',
+  'arcsin', 'arccos', 'arctan', 'sinh', 'cosh', 'tanh',
+  'log', 'ln', 'lg', 'exp', 'lim', 'limsup', 'liminf',
+  'min', 'max', 'sup', 'inf', 'arg', 'det', 'dim',
+  'gcd', 'lcm', 'hom', 'ker', 'Pr', 'rank', 'mod', 'bmod', 'pmod', 'sgn', 'Tr', 'tr',
+]);
+
+const LATEX_MATRICES: Record<string, [string, string]> = {
+  matrix: ['', ''],
+  pmatrix: ['(', ')'],
+  bmatrix: ['[', ']'],
+  Bmatrix: ['{', '}'],
+  vmatrix: ['|', '|'],
+  Vmatrix: ['‖', '‖'],
+  smallmatrix: ['', ''],
+};
+
+function renderLatexMatrix(env: string, body: string, depth: number): string {
+  const [open, close] = LATEX_MATRICES[env];
+  const rows = body
+    .trim()
+    .split(/\\\\/)
+    .map((row) => row.trim())
+    .filter((row, idx, arr) => row.length > 0 || idx < arr.length - 1);
+  const trs = rows
+    .map((row) => {
+      const cells = row
+        .split('&amp;')
+        .map((cell) => `<td>${renderLatexSafe(cell.trim(), depth + 1)}</td>`)
+        .join('');
+      return `<tr>${cells}</tr>`;
+    })
+    .join('');
+  const openEl = open ? `<span class="md-matrix-delim">${open}</span>` : '';
+  const closeEl = close ? `<span class="md-matrix-delim">${close}</span>` : '';
+  return `<span class="md-matrix">${openEl}<span class="md-matrix-body"><table><tbody>${trs}</tbody></table></span>${closeEl}</span>`;
+}
+
+const LATEX_SPACING: Record<string, string> = {
+  ',': '&#8201;', ';': '&#8197;', ':': '&#8197;', '!': '', ' ': ' ',
+  '{': '{', '}': '}', '\\': '<br>',
+};
+
+function readMathGroup(src: string, start: number): { content: string; next: number } {
+  let i = start;
+  while (i < src.length && src[i] === ' ') i += 1;
+  if (i >= src.length) return { content: '', next: i };
+  if (src[i] === '{') {
+    let depth = 1;
+    i += 1;
+    const bodyStart = i;
+    while (i < src.length && depth > 0) {
+      if (src[i] === '\\' && i + 1 < src.length) {
+        i += 2;
+        continue;
+      }
+      if (src[i] === '{') depth += 1;
+      else if (src[i] === '}') depth -= 1;
+      if (depth > 0) i += 1;
+    }
+    return { content: src.slice(bodyStart, i), next: depth === 0 ? i + 1 : i };
+  }
+  if (src[i] === '\\') {
+    const cmd = /^\\([A-Za-z]+|.)/.exec(src.slice(i));
+    if (cmd) return { content: cmd[0], next: i + cmd[0].length };
+  }
+  return { content: src[i], next: i + 1 };
+}
+
+/**
+ * Dependency-free LaTeX subset renderer for already-HTML-escaped math source.
+ * Emits only fixed safe tags (`sup`, `sub`, `strong`, `br`, `span.md-*`).
+ */
+function renderLatexSafe(safe: string, depth = 0): string {
+  if (depth > 8) return safe;
+  let out = '';
+  let i = 0;
+  while (i < safe.length) {
+    const ch = safe[i];
+    if (ch === '\\') {
+      const rest = safe.slice(i + 1);
+      const word = /^[A-Za-z]+/.exec(rest);
+      if (word) {
+        const name = word[0];
+        i += 1 + name.length;
+        if (name === 'frac' || name === 'dfrac' || name === 'tfrac') {
+          const num = readMathGroup(safe, i);
+          const den = readMathGroup(safe, num.next);
+          i = den.next;
+          out += `<span class="md-frac"><span class="md-num">${renderLatexSafe(num.content, depth + 1)}</span><span class="md-den">${renderLatexSafe(den.content, depth + 1)}</span></span>`;
+          continue;
+        }
+        if (name === 'sqrt') {
+          const body = readMathGroup(safe, i);
+          i = body.next;
+          out += `<span class="md-sqrt">√<span class="md-sqrt-body">${renderLatexSafe(body.content, depth + 1)}</span></span>`;
+          continue;
+        }
+        if (name === 'text' || name === 'mathrm' || name === 'operatorname') {
+          const body = readMathGroup(safe, i);
+          i = body.next;
+          out += `<span class="md-math-rm">${body.content}</span>`;
+          continue;
+        }
+        if (name === 'mathbf' || name === 'textbf') {
+          const body = readMathGroup(safe, i);
+          i = body.next;
+          out += `<strong>${renderLatexSafe(body.content, depth + 1)}</strong>`;
+          continue;
+        }
+        if (name === 'boxed') {
+          const body = readMathGroup(safe, i);
+          i = body.next;
+          out += `<span class="md-boxed">${renderLatexSafe(body.content, depth + 1)}</span>`;
+          continue;
+        }
+        if (name === 'mathbb') {
+          const body = readMathGroup(safe, i);
+          i = body.next;
+          out += body.content.replace(/[NZQRCPEF]/g, (c) => LATEX_BLACKBOARD[c] || c);
+          continue;
+        }
+        if (name === 'mathcal') {
+          const body = readMathGroup(safe, i);
+          i = body.next;
+          out += body.content.replace(/[A-Z]/g, (c) => LATEX_CALLIGRAPHIC[c] || c);
+          continue;
+        }
+        if (name === 'begin') {
+          const envGroup = readMathGroup(safe, i);
+          const env = envGroup.content.trim();
+          const endToken = `\\end{${env}}`;
+          const endIdx = safe.indexOf(endToken, envGroup.next);
+          if (endIdx >= 0 && env in LATEX_MATRICES) {
+            out += renderLatexMatrix(env, safe.slice(envGroup.next, endIdx), depth);
+            i = endIdx + endToken.length;
+            continue;
+          }
+          i = envGroup.next;
+          continue;
+        }
+        if (name === 'end') {
+          const envGroup = readMathGroup(safe, i);
+          i = envGroup.next;
+          continue;
+        }
+        if (LATEX_FUNCTIONS.has(name)) {
+          out += `<span class="md-math-rm">${name}</span>`;
+          continue;
+        }
+        if (name === 'quad') { out += '&emsp;'; continue; }
+        if (name === 'qquad') { out += '&emsp;&emsp;'; continue; }
+        if (name === 'left' || name === 'right') continue;
+        if (name in LATEX_SYMBOLS) {
+          out += LATEX_SYMBOLS[name];
+          continue;
+        }
+        out += `\\${name}`;
+        continue;
+      }
+      if (i + 1 < safe.length) {
+        const next = safe[i + 1];
+        i += 2;
+        if (next in LATEX_SPACING) out += LATEX_SPACING[next];
+        else out += next;
+        continue;
+      }
+      out += '\\';
+      i += 1;
+      continue;
+    }
+    if (ch === '^' || ch === '_') {
+      const tag = ch === '^' ? 'sup' : 'sub';
+      const group = readMathGroup(safe, i + 1);
+      i = group.next;
+      out += `<${tag}>${renderLatexSafe(group.content, depth + 1)}</${tag}>`;
+      continue;
+    }
+    if (ch === '{') {
+      const group = readMathGroup(safe, i);
+      i = group.next;
+      out += renderLatexSafe(group.content, depth + 1);
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function renderMathInline(safe: string): string {
+  return `<span class="md-math">${renderLatexSafe(safe.trim())}</span>`;
+}
+
+function renderMathBlock(raw: string): string {
+  return `<div class="md-math-block">${renderLatexSafe(escapeHtml(raw.trim()))}</div>`;
+}
+
 /**
  * Inline formatting over already-escaped text. Code spans are matched first
  * so their contents are never touched by emphasis/link rules. Escaped
@@ -172,7 +414,7 @@ function underscoreEmphasisOk(safe: string, offset: number, match: string, marke
 function renderInline(raw: string): string {
   const safe = escapeHtml(raw);
   const re =
-    /(\\`)|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(__[^\s_](?:[^\n]*?[^\s_])?__)|(~~[^~\n]+~~)|(\*[^*\n]+\*)|(_[^_\n]+_)|(\[([^\]\n]+)\]\(((?:https?|file):\/\/(?:[^\s()]|\([^\s()]*\))+)\))/g;
+    /(\\`)|(`[^`\n]+`)|(\\\([^\n]+?\\\))|(\*\*[^*\n]+\*\*)|(__[^\s_](?:[^\n]*?[^\s_])?__)|(~~[^~\n]+~~)|(\*[^*\n]+\*)|(_[^_\n]+_)|(\[([^\]\n]+)\]\(((?:https?|file):\/\/(?:[^\s()]|\([^\s()]*\))+)\))/g;
   return safe.replace(re, (match, escapedTick, ...rest) => {
     const offset = Number(rest[rest.length - 2]);
     if (escapedTick) return '`';
@@ -183,6 +425,9 @@ function renderInline(raw: string): string {
         return renderFileRef(cite.path, inner, cite.line);
       }
       return `<code>${inner}</code>`;
+    }
+    if (match.startsWith('\\(') && match.endsWith('\\)')) {
+      return renderMathInline(match.slice(2, -2));
     }
     if (match.startsWith('**')) return `<strong>${match.slice(2, -2)}</strong>`;
     if (match.startsWith('__')) {
@@ -339,6 +584,7 @@ function startsBlock(lines: string[], i: number): boolean {
   const line = lines[i];
   if (!line || !line.trim()) return true;
   if (FENCE_OPEN.test(line)) return true;
+  if (MATH_OPEN_BRACKET.test(line) || MATH_OPEN_DOLLAR.test(line)) return true;
   if (HEADING.test(line) || HR.test(line) || QUOTE.test(line)) return true;
   if (parseListItem(line)) return true;
   if (line.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) return true;
@@ -375,6 +621,33 @@ function renderBlocks(source: string): string[] {
         i += 1;
       }
       out.push(renderCodeBlock(lang, body.join('\n')));
+      continue;
+    }
+
+    const mathOpen = MATH_OPEN_BRACKET.exec(line) || MATH_OPEN_DOLLAR.exec(line);
+    if (mathOpen) {
+      const closeRe = MATH_OPEN_BRACKET.test(line) ? MATH_CLOSE_BRACKET : MATH_CLOSE_DOLLAR;
+      const firstRest = mathOpen[1];
+      const sameLineClose = closeRe.exec(firstRest);
+      if (sameLineClose) {
+        out.push(renderMathBlock(sameLineClose[1]));
+        i += 1;
+        continue;
+      }
+      const body: string[] = [];
+      if (firstRest.trim()) body.push(firstRest);
+      i += 1;
+      while (i < lines.length) {
+        const close = closeRe.exec(lines[i]);
+        if (close) {
+          if (close[1].trim()) body.push(close[1]);
+          i += 1;
+          break;
+        }
+        body.push(lines[i]);
+        i += 1;
+      }
+      out.push(renderMathBlock(body.join('\n')));
       continue;
     }
 

@@ -985,6 +985,73 @@ button { cursor: pointer; }
 .md-body .md-code .tok-num { color: var(--warn); }
 .md-body .md-code .tok-com { color: var(--text-dim); font-style: italic; }
 
+.md-math,
+.md-math-block {
+  font-family: ui-serif, Georgia, 'Cambria Math', 'STIX Two Math', 'DejaVu Serif', serif;
+  letter-spacing: 0.01em;
+}
+.md-math-block {
+  margin: 8px 0;
+  padding: 8px 12px;
+  overflow-x: auto;
+  text-align: center;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.md-math-rm { font-family: inherit; font-style: normal; }
+.md-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 2px;
+  font-size: 0.9em;
+  line-height: 1.1;
+}
+.md-frac > .md-num { padding: 0 3px; border-bottom: 1px solid currentColor; }
+.md-frac > .md-den { padding: 0 3px; }
+.md-sqrt { display: inline-flex; align-items: baseline; }
+.md-sqrt-body { border-top: 1px solid currentColor; padding: 0 2px; margin-left: 1px; }
+.md-boxed {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  line-height: 1.3;
+}
+.md-matrix {
+  display: inline-flex;
+  align-items: stretch;
+  vertical-align: middle;
+  margin: 0 2px;
+}
+.md-matrix-delim {
+  display: inline-flex;
+  align-items: center;
+  font-size: 1.4em;
+  line-height: 1;
+  transform: scaleY(1.35);
+  padding: 0 2px;
+  user-select: none;
+}
+.md-matrix-body { display: inline-flex; align-items: center; }
+.md-body .md-matrix table {
+  border-collapse: collapse;
+  min-width: 0;
+  width: auto;
+  margin: 0;
+  font-size: inherit;
+}
+.md-body .md-matrix td {
+  border: 0;
+  padding: 1px 6px;
+  text-align: center;
+  vertical-align: middle;
+}
+
 /* ---------- Sidebar session actions & fork note ---------- */
 .chat-item .item-left { cursor: pointer; }
 .item-actions { display: flex; gap: 2px; flex: none; opacity: 0; padding-top: 1px; }
