@@ -26,7 +26,6 @@ func ffiWorkspaceDir(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
 var projectInstructionFiles = []string{"AGENTS.md", "CLAUDE.md"}
 
 const (
-	globalInstructionFile      = "AGENTS.md"
 	projectInstructionsSetting = "project_instructions"
 	projectInstructionsEnvVar  = "CATHEDRAL_PROJECT_INSTRUCTIONS"
 	projectInstructionsMaxLen  = 32000
@@ -65,62 +64,35 @@ func truncateInstructions(body string) string {
 		strconv.Itoa(projectInstructionsMaxLen) + " символов]"
 }
 
-func globalInstructionsSection() (string, string) {
-	home, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(home) == "" {
-		return "", ""
-	}
-	path := filepath.Join(strings.TrimSpace(home), ".cathedral", globalInstructionFile)
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return "", ""
-	}
-	content := strings.TrimSpace(string(raw))
-	if content == "" {
-		return "", ""
-	}
-	label := "~/.cathedral/" + globalInstructionFile
-	block := "\n\nГлобальные инструкции (автозагружены из " + label +
-		"). Считай их общими правилами пользователя; при конфликте приоритет у прямых указаний пользователя." +
-		truncateInstructions("\n\n===== "+label+" =====\n"+content)
-	return block, filepath.Clean(path)
-}
-
-// projectInstructionsSection renders the global ~/.cathedral/AGENTS.md block
-// followed by workspace root AGENTS.md / CLAUDE.md, or "" when the feature is
-// off or no instruction file is readable.
+// projectInstructionsSection renders workspace root AGENTS.md / CLAUDE.md, or
+// "" when the feature is off or no instruction file is readable.
 func (d *cathedralDaemon) projectInstructionsSection(workspace string) string {
 	if !d.projectInstructionsEnabled() {
 		return ""
 	}
-	globalBlock, globalPath := globalInstructionsSection()
 	root := strings.TrimSpace(workspace)
-	projectBlock := ""
-	if root != "" {
-		var body, names []string
-		for _, name := range projectInstructionFiles {
-			candidate := filepath.Join(root, name)
-			if globalPath != "" && filepath.Clean(candidate) == globalPath {
-				continue
-			}
-			raw, err := os.ReadFile(candidate)
-			if err != nil {
-				continue
-			}
-			content := strings.TrimSpace(string(raw))
-			if content == "" {
-				continue
-			}
-			body = append(body, "\n\n===== "+name+" =====\n"+content)
-			names = append(names, name)
-		}
-		if len(body) > 0 {
-			projectBlock = "\n\nИнструкции проекта (автозагружены из репозитория: " + strings.Join(names, ", ") +
-				"). Считай их правилами проекта; при конфликте приоритет у прямых указаний пользователя." +
-				truncateInstructions(strings.Join(body, ""))
-		}
+	if root == "" {
+		return ""
 	}
-	return globalBlock + projectBlock
+	var body, names []string
+	for _, name := range projectInstructionFiles {
+		raw, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			continue
+		}
+		content := strings.TrimSpace(string(raw))
+		if content == "" {
+			continue
+		}
+		body = append(body, "\n\n===== "+name+" =====\n"+content)
+		names = append(names, name)
+	}
+	if len(body) == 0 {
+		return ""
+	}
+	return "\n\nИнструкции проекта (автозагружены из репозитория: " + strings.Join(names, ", ") +
+		"). Считай их правилами проекта; при конфликте приоритет у прямых указаний пользователя." +
+		truncateInstructions(strings.Join(body, ""))
 }
 
 // projectSystemPromptForWorkspace returns the per-project system prompt saved

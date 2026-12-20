@@ -70,37 +70,4 @@ suite "Cathedral.Core.Instructions" {
   test "a block within the limit is returned untouched" {
     expect (Instructions.truncate "short") |> to.equal "short"
   }
-
-  test "global candidate resolves ~/.cathedral/AGENTS.md" {
-    expect (Instructions.global_candidate "/home/user")
-      |> to.equal (Some "/home/user/.cathedral/AGENTS.md")
-    expect (Instructions.global_candidate "  ") |> to.equal None
-  }
-
-  test "combined section renders global instructions before project instructions and deduplicates" {
-    let global_file = {
-      name = "AGENTS.md"
-      path = "/home/user/.cathedral/AGENTS.md"
-      content = "Global rule"
-    }
-    let dup_project = {
-      name = "AGENTS.md"
-      path = "/home/user/.cathedral/AGENTS.md"
-      content = "Global rule"
-    }
-    let repo_file = {
-      name = "AGENTS.md"
-      path = "/work/app/AGENTS.md"
-      content = "Repo rule"
-    }
-    let combined = Instructions.combined_section (Some global_file) [dup_project, repo_file]
-    expect (String.contains "~/.cathedral/AGENTS.md" combined) |> to.equal true
-    expect (String.contains "Global rule" combined) |> to.equal true
-    expect (String.contains "Repo rule" combined) |> to.equal true
-    expect (String.contains "из репозитория: AGENTS.md)" combined) |> to.equal true
-
-    let only_global = Instructions.combined_section (Some global_file) [dup_project]
-    expect (String.contains "Global rule" only_global) |> to.equal true
-    expect (String.contains "из репозитория:" only_global) |> to.equal false
-  }
 }
