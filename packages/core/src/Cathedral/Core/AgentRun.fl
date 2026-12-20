@@ -782,7 +782,8 @@ loop_step :
   AgentLoop.LoopStep LoopState TurnOutcome
 let loop_step input step_index state =
   let with_tools = input.max_steps <= 0 || step_index < input.max_steps
-  let visible = ToolSearch.visible_tools state.all_tools state.unlocked_tools
+  let defer_env = Host.Environment.env "CATHEDRAL_DEFERRED_MCP_TOOLS"
+  let visible = ToolSearch.visible_tools_with_mode defer_env state.all_tools state.unlocked_tools
   let pass = context_pass input state
   match pass.blocked with
   | Some reason -> AgentLoop.Done (Failed state.acc reason)

@@ -1,0 +1,151 @@
+/// Portable context handoffs: budgeted selection of conversation history when
+/// transferring a session across providers (native <-> ACP, model switches, or
+/// fresh provider restarts). Prioritizes compaction summary, the original user
+/// request, and the newest user/assistant turns within a token budget, emitting
+/// an explicit `read_session` pointer for any omitted middle turns.
+module Cathedral.Core.ContextHandoff exposing (
+  HandoffMessage,
+  HandoffRequest,
+  HandoffResult,
+  default_token_cap,
+  min_token_cap,
+  max_token_cap,
+  clamp_token_cap,
+  parse_token_cap,
+  select_handoff,
+  render_handoff,
+)
+
+import Cathedral.Core.Context as Context
+
+default_token_cap : Int
+let default_token_cap = 16000
+
+min_token_cap : Int
+let min_token_cap = 1024
+
+max_token_cap : Int
+let max_token_cap = 64000
+
+clamp_token_cap : Int -> Int
+let clamp_token_cap raw =
+  if raw < min_token_cap then
+    min_token_cap
+  else if raw > max_token_cap then
+    max_token_cap
+  else
+    raw
+
+parse_token_cap : Option String -> Int
+let parse_token_cap raw =
+  raw
+  |> Option.map String.trim
+  |> Option.bind Int.parse
+  |> Option.map clamp_token_cap
+  |> Option.with_default default_token_cap
+
+type alias HandoffMessage = {
+  index : Int
+  author : String
+  content : String
+}
+
+type alias HandoffRequest = {
+  session_id : String
+  summary : String
+  messages : List HandoffMessage
+  token_cap : Int
+}
+
+type alias HandoffResult = {
+  summary : String
+  original : Option HandoffMessage
+  recent : List HandoffMessage
+  omitted_count : Int
+  omitted_start : Int
+  omitted_end : Int
+  used_tokens : Int
+}
+
+entry_tokens : HandoffMessage -> Int
+let entry_tokens msg = Context.estimate_text_tokens msg.content + 12
+
+take_recent_within :
+  Int -> List HandoffMessage -> Int -> List HandoffMessage -> (List HandoffMessage, Int)
+let rec take_recent_within budget rev_msgs used acc =
+  match rev_msgs with
+  | [] -> (acc, used)
+  | [head, ...tail] ->
+    let cost = entry_tokens head
+    if used + cost > budget && not (List.is_empty acc) then
+      (acc, used)
+    else
+      take_recent_within budget tail (used + cost) (List.append [head] acc)
+
+/// Selects summary, original request, and as many newest turns as fit within
+/// `token_cap`. Messages are expected to be user/assistant entries in branch
+/// order.
+select_handoff : HandoffRequest -> HandoffResult
+let select_handoff req =
+  let cap = clamp_token_cap req.token_cap
+  let clean_summary = String.trim req.summary
+  let summary_cost = if clean_summary == "" then 0 else Context.estimate_text_tokens clean_summary + 16
+  let usable = List.filter (_1.author == "user" || _1.author == "assistant") req.messages
+  let first_user = List.find (_.author == "user") usable
+  let first_cost = Option.map entry_tokens first_user |> Option.with_default 0
+  let remaining_budget = Int.max 256 (cap - summary_cost - first_cost)
+  let after_first =
+    match first_user with
+    | None -> usable
+    | Some orig -> List.filter (_.index != orig.index) usable
+  let (recent, recent_cost) =
+    take_recent_within remaining_budget (List.reverse after_first) 0 []
+  let omitted_count = List.length after_first - List.length recent
+  let omitted_start =
+    match first_user with
+    | Some orig -> orig.index + 1
+    | None -> 0
+  let omitted_end =
+    match List.head recent with
+    | Some first_recent -> first_recent.index
+    | None -> omitted_start + omitted_count
+  ({
+    summary = clean_summary
+    original = first_user
+    recent = recent
+    omitted_count = Int.max 0 omitted_count
+    omitted_start = omitted_start
+    omitted_end = omitted_end
+    used_tokens = summary_cost + first_cost + recent_cost
+  })
+
+format_msg : HandoffMessage -> String
+let format_msg msg =
+  let role = if msg.author == "user" then "Пользователь" else "Ассистент"
+  "[\{msg.index}] \{role}: \{String.trim msg.content}"
+
+/// Renders a selected handoff into a compact, attributed context block with a
+/// `read_session` pointer whenever earlier turns were omitted.
+render_handoff : String -> HandoffResult -> String
+let render_handoff session_id res =
+  let summary_part =
+    if res.summary == "" then
+      ""
+    else
+      "=== Сводка предыдущей части диалога ===\n\{res.summary}"
+  let orig_part =
+    match res.original with
+    | None -> ""
+    | Some msg -> "=== Исходный запрос ===\n\{format_msg msg}"
+  let omitted_part =
+    if res.omitted_count <= 0 then
+      ""
+    else
+      "[… пропущено \{res.omitted_count} сообщений (индексы \{res.omitted_start}..\{res.omitted_end}) из сессии \{session_id}; вызови read_session(session_id=\"\{session_id}\", offset=\{res.omitted_start}, limit=\{Int.min 50 res.omitted_count}) при необходимости]"
+  let recent_part =
+    if List.is_empty res.recent then
+      ""
+    else
+      "=== Последние сообщения ===\n\{String.join "\n\n" (List.map format_msg res.recent)}"
+  List.filter (!= "") [summary_part, orig_part, omitted_part, recent_part]
+  |> String.join "\n\n"

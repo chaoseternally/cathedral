@@ -1,0 +1,44 @@
+module SmartCompactionTest
+
+import Cathedral.Core.SmartCompaction as Smart
+import Test exposing (expect, to)
+
+suite "Cathedral.Core.SmartCompaction" {
+  test "background compaction triggers at 65% of the auto-compact threshold" {
+    let base = {
+      autocompact_enabled = true
+      used_tokens = 52000
+      limit_tokens = 100000
+      autocompact_ratio = 0.8
+      uncompacted_messages = 10
+      keep_recent = 6
+    }
+    // 100k * 0.8 * 0.65 = 52k
+    expect (Smart.should_prepare_background base) |> to.equal true
+    expect (Smart.should_prepare_background { ...base; used_tokens = 51999 }) |> to.equal false
+    expect (Smart.should_prepare_background { ...base; autocompact_enabled = false })
+    |> to.equal false
+    expect (Smart.should_prepare_background { ...base; uncompacted_messages = 7 })
+    |> to.equal false
+  }
+
+  test "idle compaction fires only inside the warm pre-expiry window" {
+    let base = {
+      autocompact_enabled = true
+      is_streaming = false
+      used_tokens = 50000
+      min_tokens = 40000
+      elapsed_idle_ms = 220000
+      cache_ttl_ms = 300000
+      lead_ms = 90000
+      uncompacted_messages = 10
+      keep_recent = 6
+    }
+    // window is [210000, 300000)
+    expect (Smart.should_idle_compact base) |> to.equal true
+    expect (Smart.should_idle_compact { ...base; elapsed_idle_ms = 200000 }) |> to.equal false
+    expect (Smart.should_idle_compact { ...base; elapsed_idle_ms = 300000 }) |> to.equal false
+    expect (Smart.should_idle_compact { ...base; is_streaming = true }) |> to.equal false
+    expect (Smart.should_idle_compact { ...base; used_tokens = 20000 }) |> to.equal false
+  }
+}

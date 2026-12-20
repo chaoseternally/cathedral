@@ -179,6 +179,25 @@ func acpResourceLinks(ctx *messageContext, workspaceDir string) []map[string]any
 // turns travel with their message: they are part of the prompt the provider saw
 // and must survive a session re-sync (compaction, branch switch, fork). Images
 // are not replayed, because ACP only carries images for the active turn.
+func (d *cathedralDaemon) formatACPMessageBody(m messageRecord) string {
+	parts := []string{}
+	if content := strings.TrimSpace(m.Content); content != "" {
+		parts = append(parts, truncateRunes(content, acpHistoryMessageRunes))
+	}
+	for _, item := range m.Attachments {
+		if item.isTextAttachment() {
+			parts = append(parts, d.attachmentBlockForHistory(item))
+		}
+	}
+	if refs := attachedContextBlock(acpReferenceLines(m.Context)); refs != "" {
+		parts = append(parts, refs)
+	}
+	if skills := skillSection(m.Context); skills != "" {
+		parts = append(parts, skills)
+	}
+	return strings.Join(parts, "\n\n")
+}
+
 func (d *cathedralDaemon) formatACPHistory(history []messageRecord) string {
 	var b strings.Builder
 	for _, m := range history {
@@ -191,33 +210,12 @@ func (d *cathedralDaemon) formatACPHistory(history []messageRecord) string {
 		} else if role == "assistant" {
 			role = "Ассистент"
 		}
-		parts := []string{}
-		if content := strings.TrimSpace(m.Content); content != "" {
-			parts = append(parts, truncateRunes(content, acpHistoryMessageRunes))
-		}
-		for _, item := range m.Attachments {
-			if item.isTextAttachment() {
-				parts = append(parts, d.attachmentBlockForHistory(item))
-			}
-		}
-		// `@` references travel with their message: files and directories as
-		// paths (see acpReferenceLines), sessions as their snapshotted
-		// excerpt, so a re-sync after compaction or a fork keeps the context
-		// the turn was sent with.
-		if refs := attachedContextBlock(acpReferenceLines(m.Context)); refs != "" {
-			parts = append(parts, refs)
-		}
-		// Skills of earlier turns travel with their message too: a retry after a
-		// compaction or a fork must keep the instructions the turn was given.
-		// The snapshot is replayed verbatim, whatever the file on disk says now.
-		if skills := skillSection(m.Context); skills != "" {
-			parts = append(parts, skills)
-		}
-		if len(parts) == 0 {
+		body := d.formatACPMessageBody(m)
+		if body == "" {
 			continue
 		}
 		b.WriteString("[" + role + "]\n")
-		b.WriteString(strings.Join(parts, "\n\n"))
+		b.WriteString(body)
 		b.WriteString("\n\n")
 	}
 	return strings.TrimSpace(b.String())
@@ -253,13 +251,137 @@ func acpForceNew(history []messageRecord, watermark, savedACPID string) bool {
 	return priorLen > 0 && strings.TrimSpace(savedACPID) == ""
 }
 
+func handoffTokenCap() int {
+	return envIntRange("CATHEDRAL_CONTEXT_HANDOFF_TOKEN_CAP", 16000, 1024, 64000)
+}
+
+// buildPortableACPHandoff selects the latest compaction summary, the original
+// user request, and as many newest user/assistant turns as fit inside the
+// portable handoff token budget, emitting a `read_session` pointer for any
+// omitted middle turns.
+func (d *cathedralDaemon) buildPortableACPHandoff(sessionID string, prior []messageRecord) string {
+	capTokens := handoffTokenCap()
+	summary := ""
+	if d.store != nil && strings.TrimSpace(sessionID) != "" {
+		if compactions, err := d.store.listCompactions(sessionID); err == nil && len(compactions) > 0 {
+			summary = strings.TrimSpace(compactions[len(compactions)-1].Summary)
+		}
+	}
+	type handoffEntry struct {
+		index   int
+		author  string
+		content string
+	}
+	usable := make([]handoffEntry, 0, len(prior))
+	for _, m := range prior {
+		if m.Author == "user" || m.Author == "assistant" {
+			body := d.formatACPMessageBody(m)
+			if body == "" {
+				continue
+			}
+			usable = append(usable, handoffEntry{
+				index:   len(usable),
+				author:  m.Author,
+				content: body,
+			})
+		}
+	}
+	summaryCost := 0
+	if summary != "" {
+		summaryCost = estimateTextTokens(summary) + 16
+	}
+	firstIdx := -1
+	for i, e := range usable {
+		if e.author == "user" {
+			firstIdx = i
+			break
+		}
+	}
+	firstCost := 0
+	var original *handoffEntry
+	if firstIdx >= 0 {
+		orig := usable[firstIdx]
+		original = &orig
+		firstCost = estimateTextTokens(orig.content) + 12
+	}
+	remainingBudget := capTokens - summaryCost - firstCost
+	if remainingBudget < 256 {
+		remainingBudget = 256
+	}
+	afterFirst := make([]handoffEntry, 0, len(usable))
+	for i, e := range usable {
+		if i == firstIdx {
+			continue
+		}
+		afterFirst = append(afterFirst, e)
+	}
+	var recentRev []handoffEntry
+	used := 0
+	for i := len(afterFirst) - 1; i >= 0; i-- {
+		cost := estimateTextTokens(afterFirst[i].content) + 12
+		if used+cost > remainingBudget && len(recentRev) > 0 {
+			break
+		}
+		recentRev = append(recentRev, afterFirst[i])
+		used += cost
+	}
+	recent := make([]handoffEntry, len(recentRev))
+	for i := range recentRev {
+		recent[i] = recentRev[len(recentRev)-1-i]
+	}
+	omittedCount := len(afterFirst) - len(recent)
+	omittedStart := 0
+	if original != nil {
+		omittedStart = original.index + 1
+	}
+	omittedEnd := omittedStart + omittedCount
+	if len(recent) > 0 {
+		omittedEnd = recent[0].index
+	}
+
+	formatEntry := func(e handoffEntry) string {
+		role := "Ассистент"
+		if e.author == "user" {
+			role = "Пользователь"
+		}
+		return fmt.Sprintf("[%d] %s: %s", e.index, role, e.content)
+	}
+
+	var parts []string
+	if summary != "" {
+		parts = append(parts, "=== Сводка предыдущей части диалога ===\n"+summary)
+	}
+	if original != nil {
+		parts = append(parts, "=== Исходный запрос ===\n"+formatEntry(*original))
+	}
+	if omittedCount > 0 {
+		limit := omittedCount
+		if limit > 50 {
+			limit = 50
+		}
+		parts = append(parts, fmt.Sprintf(
+			"[… пропущено %d сообщений (индексы %d..%d) из сессии %s; вызови read_session(session_id=%q, offset=%d, limit=%d) при необходимости]",
+			omittedCount, omittedStart, omittedEnd, sessionID, sessionID, omittedStart, limit,
+		))
+	}
+	if len(recent) > 0 {
+		lines := make([]string, 0, len(recent))
+		for _, e := range recent {
+			lines = append(lines, formatEntry(e))
+		}
+		parts = append(parts, "=== Последние сообщения ===\n"+strings.Join(lines, "\n\n"))
+	}
+	return strings.Join(parts, "\n\n")
+}
+
 // buildACPContextPrompt decides how much history to transfer to ACP once we
 // know whether the ACP session was actually resumed (`reused`) or freshly
 // created (`!reused`). A fresh session (including a fallback from a failed
-// session/load or a respawned idle session) always receives the system
-// prompt plus the last acpHistoryReplayMessages prior messages; a resumed
-// session only receives the delta after watermark.
-func (d *cathedralDaemon) buildACPContextPrompt(systemPrompt string, history []messageRecord, watermark string, reused bool) acpContextPrefix {
+// session/load, provider switch, or respawned idle session) receives a
+// budgeted portable handoff (summary + original request + newest turns +
+// read_session pointer for omitted turns); a resumed session only receives the
+// delta after watermark.
+func (d *cathedralDaemon) buildACPContextPrompt(sessionID, systemPrompt string, history []messageRecord, watermark string, reused bool) acpContextPrefix {
 	prior := history
 	if len(prior) > 0 {
 		prior = prior[:len(prior)-1]
@@ -268,12 +390,8 @@ func (d *cathedralDaemon) buildACPContextPrompt(systemPrompt string, history []m
 		if len(prior) == 0 {
 			return acpContextPrefix{Text: strings.TrimSpace(systemPrompt), HasSystem: true}
 		}
-		priorTail := prior
-		if len(priorTail) > acpHistoryReplayMessages {
-			priorTail = priorTail[len(priorTail)-acpHistoryReplayMessages:]
-		}
 		return acpContextPrefix{
-			Text:      truncateRunesTail(d.newACPContextPrefix(systemPrompt, priorTail), acpHistoryPrefixRunes),
+			Text:      d.newACPContextPrefix(sessionID, systemPrompt, prior),
 			HasSystem: true,
 		}
 	}
@@ -297,7 +415,7 @@ func (d *cathedralDaemon) buildACPContextPrompt(systemPrompt string, history []m
 			return acpContextPrefix{Text: truncateRunesTail(prefix, acpHistoryPrefixRunes)}
 		}
 		return acpContextPrefix{
-			Text:      truncateRunesTail(d.newACPContextPrefix(systemPrompt, prior), acpHistoryPrefixRunes),
+			Text:      d.newACPContextPrefix(sessionID, systemPrompt, prior),
 			HasSystem: true,
 		}
 	}
@@ -306,7 +424,7 @@ func (d *cathedralDaemon) buildACPContextPrompt(systemPrompt string, history []m
 	return acpContextPrefix{}
 }
 
-func (d *cathedralDaemon) newACPContextPrefix(systemPrompt string, prior []messageRecord) string {
+func (d *cathedralDaemon) newACPContextPrefix(sessionID, systemPrompt string, prior []messageRecord) string {
 	var b strings.Builder
 	if strings.TrimSpace(systemPrompt) != "" {
 		b.WriteString("=== Системные инструкции Cathedral ===\n")
@@ -314,7 +432,11 @@ func (d *cathedralDaemon) newACPContextPrefix(systemPrompt string, prior []messa
 		b.WriteString("\n\n")
 	}
 	b.WriteString("=== Активный контекст Cathedral (передача в новую ACP-сессию) ===\n")
-	b.WriteString(d.formatACPHistory(prior))
+	if strings.TrimSpace(sessionID) != "" {
+		b.WriteString(d.buildPortableACPHandoff(sessionID, prior))
+	} else {
+		b.WriteString(d.formatACPHistory(prior))
+	}
 	return strings.TrimSpace(b.String())
 }
 
@@ -592,7 +714,7 @@ func (d *cathedralDaemon) streamACP(
 	// The idle reaper counts from the end of the turn, not its start.
 	defer func() { s.touch() }()
 
-	prefix := d.buildACPContextPrompt(systemPrompt, history, watermark, reused)
+	prefix := d.buildACPContextPrompt(sessionID, systemPrompt, history, watermark, reused)
 	contextPrefix := prefix.Text
 	// The turn's own skills travel with the request. When the prefix already
 	// carries the system prompt they are inside it; a watermark-based delta

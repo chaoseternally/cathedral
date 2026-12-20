@@ -875,6 +875,7 @@ func (d *cathedralDaemon) closeACPSession(sessionID string, clearPersisted bool)
 }
 
 func (d *cathedralDaemon) closeAllACPSessions() {
+	d.stopIdleCompactionLoop()
 	d.stopACPLifecycle()
 	d.acpMu.Lock()
 	all := make([]*agyACPSession, 0, len(d.acpSessions))

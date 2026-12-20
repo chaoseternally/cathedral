@@ -163,6 +163,12 @@ type cathedralDaemon struct {
 	pluginLLMProviders  map[string]pluginLLMProviderSpec
 	pluginLLMOrder      []string
 	pluginACPProviders  map[string]pluginACPProviderSpec
+	// Background (precomputed) compaction cache and warm idle compaction loop.
+	compactionMu         sync.Mutex
+	preparedCompactions  map[string]*preparedCompaction
+	preparingCompactions map[string]bool
+	idleCompactStop      chan struct{}
+	idleCompactOnce      sync.Once
 	pluginACPOrder      []string
 	staticDir           string
 	workspaceDir        string
@@ -1812,17 +1818,26 @@ func (d *cathedralDaemon) compactSessionBranch(ctx context.Context, sess *sessio
 	}
 
 	baseSummary := strings.TrimSpace(previous.Summary)
-	prompt := buildCompactionPrompt(baseSummary, chunk)
 	summaryText := ""
-	if d.fakeLLM || provider == "" || provider == "fake" {
-		summaryText = buildLocalCompactionSummary(baseSummary, chunk)
-	} else {
-		out, err := d.summarizeWithProvider(ctx, provider, model, prompt, custom)
-		if err == nil {
-			summaryText = strings.TrimSpace(out)
+	// Fast path: if background compaction already precomputed a valid summary
+	// for this exact cutoff, consume it instantaneously without an extra LLM call.
+	if strings.TrimSpace(custom) == "" {
+		if pre, ok := d.takePreparedCompaction(sess.ID, sess.ActiveHeadID, cutoff, chain[cutoff-1].ID); ok {
+			summaryText = pre.summary
 		}
-		if summaryText == "" {
+	}
+	if summaryText == "" {
+		prompt := buildCompactionPrompt(baseSummary, chunk)
+		if d.fakeLLM || provider == "" || provider == "fake" {
 			summaryText = buildLocalCompactionSummary(baseSummary, chunk)
+		} else {
+			out, err := d.summarizeWithProvider(ctx, provider, model, prompt, custom)
+			if err == nil {
+				summaryText = strings.TrimSpace(out)
+			}
+			if summaryText == "" {
+				summaryText = buildLocalCompactionSummary(baseSummary, chunk)
+			}
 		}
 	}
 	// A first summary has no working predecessor to preserve, so any non-empty
@@ -2477,8 +2492,11 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 		staticDir:       flickrt.AsString(staticVal),
 		workspaceDir:    absWorkspace,
 		fakeLLM:         flickrt.AsBool(fakeVal),
-		pluginJobs:      map[string]*pluginJobRecord{},
-		pluginAsks:      map[string]*pendingPluginAsk{},
+		pluginJobs:           map[string]*pluginJobRecord{},
+		pluginAsks:           map[string]*pendingPluginAsk{},
+		preparedCompactions:  map[string]*preparedCompaction{},
+		preparingCompactions: map[string]bool{},
+		idleCompactStop:      make(chan struct{}),
 	}
 	d.plugins = newPluginPool(d)
 	d.watcher = newWorkspaceWatcher(d)
@@ -2486,6 +2504,7 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 	// never cached one pays for the first probe.
 	d.installPersistedModelCatalog()
 	d.startACPLifecycle()
+	d.startIdleCompactionLoop()
 	return putHandle(d)
 }
 
@@ -2688,4 +2707,261 @@ func ffiStartCompaction(ctx context.Context, daemonVal, dataVal flickrt.Value) (
 		}
 	}()
 	return flickrt.Unit, nil
+}
+
+// ---------------------------------------------------------------------------
+// Background (precomputed) compaction & warm idle compaction
+//
+// Mirrors the pure scheduling rules in Cathedral.Core.SmartCompaction:
+// - Background compaction prepares a summary once the branch crosses 65% of
+//   the auto-compact threshold, so the next compaction applies in 0 ms.
+// - Idle compaction compacts warm idle sessions shortly before their prompt
+//   cache TTL expires so compaction pays cached input rates.
+// ---------------------------------------------------------------------------
+
+type preparedCompaction struct {
+	headID           string
+	cutoff           int
+	coveredThroughID string
+	summary          string
+	createdAt        time.Time
+}
+
+func (d *cathedralDaemon) takePreparedCompaction(sessionID, headID string, cutoff int, coveredThroughID string) (*preparedCompaction, bool) {
+	if d == nil {
+		return nil, false
+	}
+	d.compactionMu.Lock()
+	defer d.compactionMu.Unlock()
+	pre := d.preparedCompactions[sessionID]
+	if pre == nil {
+		return nil, false
+	}
+	if pre.coveredThroughID == coveredThroughID && pre.cutoff == cutoff && strings.TrimSpace(pre.summary) != "" {
+		delete(d.preparedCompactions, sessionID)
+		return pre, true
+	}
+	if pre.headID != headID {
+		delete(d.preparedCompactions, sessionID)
+	}
+	return nil, false
+}
+
+func (d *cathedralDaemon) maybePrepareBackgroundCompaction(sessionID string) {
+	if d == nil || d.fakeLLM || d.store == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	if strings.TrimSpace(os.Getenv("CATHEDRAL_BACKGROUND_COMPACTION")) == "0" {
+		return
+	}
+	if !d.autoCompactEnabled() {
+		return
+	}
+	sess, err := d.store.getSession(sessionID)
+	if err != nil || sess == nil || sess.Provider == "" || sess.Provider == "fake" || isACPProvider(sess.Provider) {
+		return
+	}
+	chain := d.activeBranchMessages(sess.ID, sess.ActiveHeadID)
+	keep := d.compactKeepMessages()
+	previous, previousCount := d.latestCompactionForChain(sess.ID, chain)
+	uncompacted := len(chain) - previousCount
+	if uncompacted < keep+2 {
+		return
+	}
+	cutoff := len(chain) - keep
+	if cutoff <= previousCount || cutoff > len(chain) {
+		return
+	}
+	coveredID := chain[cutoff-1].ID
+	usedTokens := d.estimateRequestTokens(sess, chain, "")
+	limit := d.contextLimit()
+	if limit <= 0 {
+		return
+	}
+	startAt := float64(limit) * d.autoCompactRatio() * 0.65
+	if float64(usedTokens) < startAt {
+		return
+	}
+
+	d.compactionMu.Lock()
+	if pre := d.preparedCompactions[sessionID]; pre != nil && pre.coveredThroughID == coveredID && pre.cutoff == cutoff {
+		d.compactionMu.Unlock()
+		return
+	}
+	if d.preparingCompactions[sessionID] {
+		d.compactionMu.Unlock()
+		return
+	}
+	if d.preparingCompactions == nil {
+		d.preparingCompactions = map[string]bool{}
+	}
+	d.preparingCompactions[sessionID] = true
+	d.compactionMu.Unlock()
+
+	chunk := append([]messageRecord(nil), chain[previousCount:cutoff]...)
+	baseSummary := strings.TrimSpace(previous.Summary)
+	headID := sess.ActiveHeadID
+	provider := sess.Provider
+	model := sess.Model
+
+	go func() {
+		defer func() {
+			d.compactionMu.Lock()
+			delete(d.preparingCompactions, sessionID)
+			d.compactionMu.Unlock()
+		}()
+		// Wait briefly so rapid back-to-back turns do not waste a background
+		// compaction call or race with an active turn on the same session.
+		settle := time.NewTimer(3 * time.Second)
+		select {
+		case <-d.idleCompactStop:
+			settle.Stop()
+			return
+		case <-settle.C:
+		}
+		d.turnsMu.Lock()
+		busy := d.activeTurns[sessionID] != nil
+		d.turnsMu.Unlock()
+		if busy {
+			return
+		}
+		if cur, err := d.store.getSession(sessionID); err != nil || cur == nil || cur.ActiveHeadID != headID {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		prompt := buildCompactionPrompt(baseSummary, chunk)
+		out, err := d.summarizeWithProvider(ctx, provider, model, prompt, "")
+		summary := strings.TrimSpace(out)
+		if err != nil || summary == "" {
+			return
+		}
+		if previousCount > 0 && !compactionReduces(baseSummary, chunk, summary) {
+			return
+		}
+		d.compactionMu.Lock()
+		if d.preparedCompactions == nil {
+			d.preparedCompactions = map[string]*preparedCompaction{}
+		}
+		d.preparedCompactions[sessionID] = &preparedCompaction{
+			headID:           headID,
+			cutoff:           cutoff,
+			coveredThroughID: coveredID,
+			summary:          summary,
+			createdAt:        time.Now(),
+		}
+		d.compactionMu.Unlock()
+	}()
+}
+
+func (d *cathedralDaemon) startIdleCompactionLoop() {
+	if d == nil || d.fakeLLM || strings.TrimSpace(os.Getenv("CATHEDRAL_IDLE_COMPACTION")) == "0" {
+		return
+	}
+	stop := d.idleCompactStop
+	if stop == nil {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				d.runIdleCompactionSweep()
+			}
+		}
+	}()
+}
+
+func (d *cathedralDaemon) stopIdleCompactionLoop() {
+	if d == nil || d.idleCompactStop == nil {
+		return
+	}
+	d.idleCompactOnce.Do(func() {
+		close(d.idleCompactStop)
+	})
+}
+
+func (d *cathedralDaemon) runIdleCompactionSweep() {
+	if d == nil || d.store == nil || d.store.db == nil || !d.autoCompactEnabled() {
+		return
+	}
+	ttlSec := envIntRange("CATHEDRAL_IDLE_COMPACT_TTL_SEC", 300, 60, 7200)
+	minTokens := envIntRange("CATHEDRAL_IDLE_COMPACT_MIN_TOKENS", 40000, 4000, 1000000)
+	ttl := time.Duration(ttlSec) * time.Second
+	lead := 90 * time.Second
+	if lead >= ttl {
+		lead = ttl / 3
+	}
+	windowStart := ttl - lead
+
+	rows, err := d.store.db.Query(
+		"SELECT session_id, input_tokens, measured_at FROM session_usage WHERE input_tokens >= ? AND measured_at != ''",
+		minTokens,
+	)
+	if err != nil {
+		return
+	}
+	type candidate struct {
+		sessionID   string
+		inputTokens int
+		measuredAt  string
+	}
+	var candidates []candidate
+	for rows.Next() {
+		var c candidate
+		if err := rows.Scan(&c.sessionID, &c.inputTokens, &c.measuredAt); err == nil {
+			candidates = append(candidates, c)
+		}
+	}
+	rows.Close()
+
+	now := time.Now().UTC()
+	keep := d.compactKeepMessages()
+	for _, c := range candidates {
+		ts, err := time.Parse(time.RFC3339, c.measuredAt)
+		if err != nil {
+			ts, err = time.Parse(time.RFC3339Nano, c.measuredAt)
+			if err != nil {
+				continue
+			}
+		}
+		elapsed := now.Sub(ts)
+		if elapsed < windowStart || elapsed >= ttl {
+			continue
+		}
+		d.turnsMu.Lock()
+		streaming := d.activeTurns[c.sessionID] != nil
+		d.turnsMu.Unlock()
+		if streaming {
+			continue
+		}
+		sess, err := d.store.getSession(c.sessionID)
+		if err != nil || sess == nil || sess.Provider == "" || sess.Provider == "fake" || isACPProvider(sess.Provider) {
+			continue
+		}
+		chain := d.activeBranchMessages(sess.ID, sess.ActiveHeadID)
+		_, previousCount := d.latestCompactionForChain(sess.ID, chain)
+		if len(chain)-previousCount < keep+2 {
+			continue
+		}
+		d.compactMu.Lock()
+		if d.compacting[sess.ID] {
+			d.compactMu.Unlock()
+			continue
+		}
+		d.compacting[sess.ID] = true
+		d.compactMu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		_, _, _ = d.compactSessionBranch(ctx, sess, sess.Provider, sess.Model, true, "")
+		cancel()
+
+		d.compactMu.Lock()
+		delete(d.compacting, sess.ID)
+		d.compactMu.Unlock()
+	}
 }

@@ -4,11 +4,14 @@
 /// per-turn tool schema budgets small.
 module Cathedral.Core.ToolSearch exposing (
   tool_search_name,
+  defer_threshold,
   max_results,
   max_schema_bytes,
   is_deferred,
+  should_defer,
   tool_search_def,
   visible_tools,
+  visible_tools_with_mode,
   score_tool,
   search,
   format_results,
@@ -21,6 +24,12 @@ import Schema
 
 tool_search_name : String
 let tool_search_name = "tool_search"
+
+/// External plugin tools stay directly listed while the catalog is small; once
+/// there are more than `defer_threshold` external tools (or forced via
+/// `CATHEDRAL_DEFERRED_MCP_TOOLS=1`), they are deferred behind `tool_search`.
+defer_threshold : Int
+let defer_threshold = 8
 
 max_results : Int
 let max_results = 10
@@ -51,17 +60,34 @@ let tool_search_def = {
     "{\"properties\":{\"query\":{\"description\":\"Keywords or tool name to search for (empty lists available deferred tools).\",\"type\":\"string\"}},\"required\":[\"query\"],\"type\":\"object\"}"
 }
 
-/// Tools advertised to the LLM for one step: all built-in tools, plus
-/// `tool_search` and any unlocked deferred tools when deferred tools exist.
-visible_tools : List Contract.PluginToolDef -> List String -> List Contract.PluginToolDef
-let visible_tools all_tools unlocked =
+/// Whether deferred mode applies for `deferred_count` external tools given an
+/// optional `CATHEDRAL_DEFERRED_MCP_TOOLS` override (`"1"` forces on when any
+/// deferred tool exists, `"0"` forces off, anything else uses `defer_threshold`).
+should_defer : Option String -> Int -> Bool
+let should_defer env_override deferred_count =
+  if deferred_count <= 0 then
+    false
+  else
+    match Option.map (String.trim >> String.to_lower) env_override with
+    | Some "0" | Some "false" | Some "off" | Some "no" -> false
+    | Some "1" | Some "true" | Some "on" | Some "yes" -> true
+    | _ -> deferred_count > defer_threshold
+
+/// Tools advertised to the LLM for one step with an explicit env override.
+visible_tools_with_mode :
+  Option String -> List Contract.PluginToolDef -> List String -> List Contract.PluginToolDef
+let visible_tools_with_mode env_override all_tools unlocked =
   let direct = List.filter (is_deferred >> not) all_tools
   let deferred = List.filter is_deferred all_tools
-  if List.is_empty deferred then
-    direct
+  if not (should_defer env_override (List.length deferred)) then
+    all_tools
   else
     let active = List.filter (List.contains _.name unlocked) deferred
     List.append (List.append direct [tool_search_def]) active
+
+/// Tools advertised to the LLM for one step using the default threshold.
+visible_tools : List Contract.PluginToolDef -> List String -> List Contract.PluginToolDef
+let visible_tools = visible_tools_with_mode None
 
 query_terms : String -> List String
 let query_terms query =
