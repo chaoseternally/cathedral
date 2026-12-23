@@ -653,6 +653,8 @@ func (p *pluginProcess) handleCallback(method string, params json.RawMessage) (a
 			return nil, badParams(err.Error())
 		}
 		return map[string]any{"ok": true}, nil
+	case "agents/capabilities", "agents/run", "agents/cancel", "agents/poll", "agents/tool_result", "agents/session/close", "agents/session/rotate", "agents/session/status":
+		return p.handlePluginAgent(method, params)
 	case "llm/complete":
 		return p.handleLLMComplete(params)
 	case "jobs/start", "jobs/update", "jobs/finish", "jobs/list", "jobs/cancel":
@@ -1007,6 +1009,9 @@ func stopConcurrent(targets []*pluginProcess, reason string, eager bool) {
 }
 
 func (d *cathedralDaemon) stopPlugins() {
+	if d != nil {
+		d.pluginAgents.stop("")
+	}
 	if d != nil && d.plugins != nil {
 		d.plugins.stopAll()
 	}
@@ -1118,17 +1123,6 @@ func ffiPluginCoreStatus(_ *flickrt.Fiber, daemonVal, projectVal, pluginVal flic
 		return "stopped"
 	}
 	return d.plugins.status(projectID, pluginID)
-}
-
-func ffiStopPluginProcess(_ *flickrt.Fiber, daemonVal, pluginVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	if d.plugins != nil {
-		d.plugins.stopPlugin(flickrt.AsString(pluginVal))
-	}
-	if pool := d.wasmPool(); pool != nil {
-		pool.stopPlugin(flickrt.AsString(pluginVal))
-	}
-	return flickrt.Unit
 }
 
 func (p *pluginProcess) call(method, paramsJSON string, cached bool) (string, error) {

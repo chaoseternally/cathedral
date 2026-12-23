@@ -841,16 +841,9 @@ func ffiPluginWasmCall(ctx context.Context, daemonVal, dataVal flickrt.Value) (f
 	return result, nil
 }
 
-func ffiPluginWasmStop(_ *flickrt.Fiber, daemonVal, pluginVal flickrt.Value) flickrt.Value {
-	d := takeDaemon(daemonVal)
-	if pool := d.wasmPool(); pool != nil {
-		pool.stopPlugin(flickrt.AsString(pluginVal))
-	}
-	return flickrt.Unit
-}
-
 func ffiPluginWasmStopAll(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemonVal)
+	d.pluginAgents.stop("")
 	if pool := d.wasmPool(); pool != nil {
 		pool.stopAll()
 	}

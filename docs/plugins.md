@@ -87,12 +87,31 @@ Unknown capabilities fail manifest validation and keep the plugin disabled.
 | `subagent` | `subagent` tool effect; `subagents/spawn`, `subagents/cancel`, `subagents/wait` callbacks |
 | `core_override` | Required for `mode: "override"` on core ports (`priority > 0` to beat built-ins at `0`) |
 | `llm` | `llm/complete` host callback |
+| `agent_run` | Asynchronous model runs, plugin tools and scoped agent sessions. May incur charges and retain provider history. |
 | `sessions_read` | `sessions/list`, `sessions/get`, `sessions/messages` host callbacks |
 | `sessions_write` | `sessions/create`, `sessions/send` host callbacks |
 | `cron` | `crons/list`, `crons/create`, `crons/delete`, `crons/trigger` host callbacks |
 | `ui_ask` | `ui/ask` interactive user prompt callback |
 
 ---
+
+### Agent callbacks (experimental)
+
+The stdio and WASM transports support the same pull protocol. The host scopes run IDs and session keys to the project and plugin. Declare `agent_run` explicitly. Existing `llm/complete` calls still require `llm`.
+
+1. Call `agents/capabilities` with `provider` and `model` for the adapter's session and streaming modes. Model availability is checked at execution time.
+2. Start a turn with `agents/run`. For example, on a fake daemon use
+
+```json
+{"provider":"fake","model":"fake-default","input":{"mode":"snapshot","messages":[{"role":"user","content":"Hello"}]},"stream":{"mode":"pull"}}
+```
+
+3. Save the returned `run_id` and return control to the host. Call `agents/poll` with `run_id` and `after_seq` (initially 0). Polling is nonblocking. Advance to `last_seq`, drain `has_more`, then wait briefly before polling again. Events include `text_delta.text`, `usage`, ACP `context`, and exactly one terminal event (`run_completed.content`, `run_failed.code` or `run_cancelled`). Completed runs expire after five minutes. Call `agents/cancel` with `run_id` to stop.
+4. Optional `tools` entries contain `name`, `description` and `input_schema`. Handle `tool_call_started` in the plugin, validate arguments and authorize each operation. Send `agents/tool_result` with `run_id`, `call_id`, `ok` and string `content`. Tool names grant no built-in access. Set `limits.timeout_ms`, `limits.tool_timeout_ms` and `limits.max_steps` to bound the turn. The step limit counts native generations or forwarded ACP tool calls.
+
+Native runs use snapshots. OpenCode ACP is experimental and disabled unless the daemon starts with `CATHEDRAL_PLUGIN_OPENCODE=1`. Only enable it for trusted plugins and a trusted OpenCode installation. It launches an external process with local account access, a temporary working directory and a restricted environment. The process may store history. It is not a security sandbox. The host rejects strict ACP requests. Explicitly supply `"isolation":{"strict":false,"provider_persistence":"allow","agent_tools":"deny"}` for this adapter. Plugin tools require MCP enabled. ACP receives input instructions as prompt text.
+
+For persistent OpenCode runs pass `"session":{"mode":"persistent","scope_key":"example"}` on a snapshot. After completion, send only new messages with `input.mode="delta"`, the same tools and scope, and `session.expected_session_id` and `session.expected_revision` from the last successful event's `agent_session_id` and `revision`. Never replay an unacknowledged turn blindly. On expiration, changes to instructions or tools, or approaching the context limit, send a fresh snapshot with `session.rotate=true`. The plugin owns the history and rotation policy. Idle TTL defaults to 30 minutes. Use `agents/session/status`, `agents/session/close` or `agents/session/rotate` with `scope_key`. Rotation closes the idle session and requires a new snapshot.
 
 ## 3. Declarative Settings (`contributes.settings`)
 

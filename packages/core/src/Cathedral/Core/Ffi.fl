@@ -418,7 +418,7 @@ foreign effect plugin_core_status from "./ffi_plugin_rpc.go" "ffiPluginCoreStatu
 /// Stops every process owned by this plugin id (project-scoped launches
 /// included) and makes late starts fail until configured again.
 stop_plugin_process : Daemon -> String ->{} Unit
-foreign effect stop_plugin_process from "./ffi_plugin_rpc.go" "ffiStopPluginProcess"
+foreign effect stop_plugin_process from "./ffi_plugin_agents.go" "ffiStopPluginProcess"
 
 plugin_wasm_configure : Daemon -> PluginWasmConfig ->{} Unit
 foreign effect plugin_wasm_configure from "./ffi_plugin_wasm_runtime.go" "ffiPluginWasmConfigure"
@@ -433,7 +433,7 @@ foreign plugin_wasm_call from "./ffi_plugin_wasm_runtime.go" "ffiPluginWasmCall"
 /// Stops the WASM generation owned by this plugin id and makes late starts
 /// fail until configured again.
 plugin_wasm_stop : Daemon -> String ->{} Unit
-foreign effect plugin_wasm_stop from "./ffi_plugin_wasm_runtime.go" "ffiPluginWasmStop"
+foreign effect plugin_wasm_stop from "./ffi_plugin_agents.go" "ffiPluginWasmStop"
 
 /// Stops every WASM plugin generation (daemon shutdown).
 plugin_wasm_stop_all : Daemon ->{} Unit

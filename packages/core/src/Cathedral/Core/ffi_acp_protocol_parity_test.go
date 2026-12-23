@@ -244,7 +244,7 @@ func TestBuildACPContextPromptReplaysLastTen(t *testing.T) {
 	}
 	history = append(history, messageRecord{ID: "msg_current", Author: "user", Content: "current request"})
 
-	prefix := d.buildACPContextPrompt("SYS", history, "", false)
+	prefix := d.buildACPContextPrompt("", "SYS", history, "", false)
 	if !prefix.HasSystem {
 		t.Fatal("fresh session prefix must carry the system prompt")
 	}

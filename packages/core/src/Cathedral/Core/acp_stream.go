@@ -997,7 +997,7 @@ func (d *cathedralDaemon) streamACP(
 		if contextSize > 0 && activeModel != "" {
 			d.recordModelContextLimit(provider, activeModel, contextSize)
 		}
-		if hasUsage && (maxUsageTotal == 0 || u.InputTokens+u.OutputTokens >= maxUsageTotal) {
+		if hasUsage && preferACPPromptUsage(u, maxUsageTotal) {
 			onUsage(u)
 		}
 	}

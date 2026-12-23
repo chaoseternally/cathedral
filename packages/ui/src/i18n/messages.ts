@@ -898,6 +898,8 @@ export const messages = {
   theMeterUsesTheSelectedModel: { en: "The meter uses the selected model context window from the provider catalog. Auto-compaction uses that window or the fallback setting.", ru: "Счётчик и шкала показывают окно контекста выбранной модели из каталога провайдера. Бюджет компактинга — порог авто-сжатия: окно модели, иначе запасная настройка." },
   thePluginCanAccessTheNetwork: { en: "The plugin can access the network and external services.", ru: "Плагин сможет обращаться к сети и внешним сервисам." },
   thePluginCanAddUIElements: { en: "The plugin can add UI elements to the application shell.", ru: "Плагин сможет встраивать элементы интерфейса в оболочку приложения." },
+  pluginAgentRuns: { en: "Agent runs", ru: "Запуск агентов" },
+  pluginAgentRunsConsent: { en: "The plugin can send data to models and run external agents that may retain history. API charges may apply.", ru: "Плагин может отправлять данные моделям и запускать внешних агентов с сохранением истории. Возможны расходы на API." },
   thePluginCanCallLanguageModels: { en: "The plugin can call language models, potentially incurring API costs.", ru: "Плагин сможет выполнять вызовы языковой модели (возможны расходы на API)." },
   thePluginCanConnectToExternal: { en: "The plugin can connect to external MCP servers and tools.", ru: "Плагин сможет подключаться к внешним MCP-серверам и их инструментам." },
   thePluginCanCreateAndEdit: { en: "The plugin can create and edit sessions and conversation history.", ru: "Плагин сможет создавать и изменять сессии и историю диалогов." },

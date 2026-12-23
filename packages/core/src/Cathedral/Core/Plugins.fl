@@ -81,6 +81,7 @@ let known_capabilities = [
   "sessions_write",
   "cron",
   "ui_ask",
+  "agent_run",
 ]
 
 /// The first unknown declared capability, if any.

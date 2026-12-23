@@ -54,6 +54,7 @@ func init() {
 }
 
 type acpMcpSession struct {
+	pluginAgent   *pluginAgentBridge
 	sessionID     string
 	projectID     string
 	workspaceDir  string
@@ -128,6 +129,10 @@ func (d *cathedralDaemon) closeACPMcpServer() {
 }
 
 func (s *acpMcpServer) issueSession(sessionID, workspaceDir string) (endpoint, token string, revoke func(), err error) {
+	return s.issueScopedSession(sessionID, workspaceDir, nil)
+}
+
+func (s *acpMcpServer) issueScopedSession(sessionID, workspaceDir string, bridge *pluginAgentBridge) (endpoint, token string, revoke func(), err error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return "", "", nil, err
@@ -144,6 +149,7 @@ func (s *acpMcpServer) issueSession(sessionID, workspaceDir string) (endpoint, t
 
 	s.mu.Lock()
 	s.sessions[hash] = &acpMcpSession{
+		pluginAgent:   bridge,
 		sessionID:     sessionID,
 		projectID:     projectID,
 		workspaceDir:  workspaceDir,
@@ -268,6 +274,9 @@ func (s *acpMcpServer) dispatch(ctx context.Context, sess *acpMcpSession, method
 	case "ping":
 		return map[string]any{}, nil
 	case "tools/list":
+		if sess.pluginAgent != nil {
+			return map[string]any{"tools": sess.pluginAgent.tools}, nil
+		}
 		return map[string]any{
 			"tools": s.listTools(sess),
 		}, nil
@@ -278,6 +287,12 @@ func (s *acpMcpServer) dispatch(ctx context.Context, sess *acpMcpSession, method
 			return nil, map[string]any{"code": -32602, "message": "tool name is required"}
 		}
 		rawArgs, _ := params["arguments"].(map[string]any)
+		if sess.pluginAgent != nil {
+			if s.daemon != nil && !s.daemon.mcpPluginEnabled() {
+				return nil, map[string]any{"code": -32001, "message": "MCP disabled"}
+			}
+			return sess.pluginAgent.call(name, rawArgs)
+		}
 		return s.callTool(ctx, sess, name, rawArgs), nil
 	default:
 		return nil, map[string]any{"code": -32601, "message": "method not found: " + method}

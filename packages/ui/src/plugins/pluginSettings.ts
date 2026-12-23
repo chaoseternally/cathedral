@@ -187,6 +187,11 @@ const CAPABILITY_DETAILS: Record<string, { label: string; description: string; r
     get description() { return t('thePluginCanAddUIElements'); },
     risk: 'low',
   },
+  agent_run: {
+    get label() { return t('pluginAgentRuns'); },
+    get description() { return t('pluginAgentRunsConsent'); },
+    risk: 'high',
+  },
   llm: {
     get label() { return t('llmCalls'); },
     get description() { return t('thePluginCanCallLanguageModels'); },

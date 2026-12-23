@@ -107,6 +107,8 @@ func subagentRuntimeOf(ctx context.Context) *subagentRuntime {
 }
 
 type cathedralDaemon struct {
+	pluginAgents pluginAgentRegistry
+
 	store       *sqliteStore
 	hub         *wsHub
 	cronSched   *cron.Cron

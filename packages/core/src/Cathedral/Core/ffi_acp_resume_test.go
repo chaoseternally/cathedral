@@ -52,7 +52,7 @@ func TestBuildACPContextPromptHandlesFallbackAndResume(t *testing.T) {
 	// Fallback from failed session/load to session/new (reused=false) despite
 	// having a valid watermark: the brand-new ACP session must receive the full
 	// active context, not just a delta.
-	fallback := d.buildACPContextPrompt("sys instructions", history, "msg_a2", false)
+	fallback := d.buildACPContextPrompt("", "sys instructions", history, "msg_a2", false)
 	if !fallback.HasSystem {
 		t.Fatal("expected HasSystem=true when falling back to a new ACP session")
 	}
@@ -64,7 +64,7 @@ func TestBuildACPContextPromptHandlesFallbackAndResume(t *testing.T) {
 	}
 
 	// Resumed session with valid watermark and a middle turn after it: delta only.
-	delta := d.buildACPContextPrompt("sys instructions", history, "msg_a1", true)
+	delta := d.buildACPContextPrompt("", "sys instructions", history, "msg_a1", true)
 	if delta.HasSystem {
 		t.Fatal("expected HasSystem=false for a watermark delta")
 	}
@@ -78,13 +78,13 @@ func TestBuildACPContextPromptHandlesFallbackAndResume(t *testing.T) {
 	// Resumed session via session/load after an interrupted first turn
 	// (reused=true, watermark=""): ACP already holds the prior turn, so no
 	// duplicated prefix is sent.
-	resumedFirst := d.buildACPContextPrompt("sys instructions", history[:3], "", true)
+	resumedFirst := d.buildACPContextPrompt("", "sys instructions", history[:3], "", true)
 	if resumedFirst.Text != "" || resumedFirst.HasSystem {
 		t.Fatalf("expected empty prefix when resuming interrupted first turn via session/load, got: %+v", resumedFirst)
 	}
 
 	// Brand-new session on its very first message: only system prompt.
-	first := d.buildACPContextPrompt("sys instructions", history[:1], "", false)
+	first := d.buildACPContextPrompt("", "sys instructions", history[:1], "", false)
 	if !first.HasSystem || first.Text != "sys instructions" {
 		t.Fatalf("unexpected first-turn prefix: %+v", first)
 	}
