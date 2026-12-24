@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useWorkspace } from '../context';
-import { usePluginHost } from '../plugins/context';
+import { t } from '../i18n/index.ts';
+import { usePluginHost, usePluginLoader } from '../plugins/context';
 import type { TabItem } from '../layout';
 import type { DiffViewState } from '../types';
 import { CodeViewer, ContextPane } from '../lazy';
@@ -10,6 +11,7 @@ import AcpChildPane from '../components/AcpChildPane.vue';
 
 const props = defineProps<{ tab: TabItem }>();
 const workspace = useWorkspace();
+const { loading: pluginsLoading } = usePluginLoader();
 const pluginHost = usePluginHost();
 const chatPaneComponent = computed(() => pluginHost.resolveComponent('builtin:chat-pane'));
 const diffViewComponent = computed(() => pluginHost.resolveComponent('builtin:diff-view'));
@@ -155,4 +157,7 @@ function onDiffViewState(patch: Partial<DiffViewState>) {
   />
 
   <component v-else-if="customTabComponent" :is="customTabComponent" :tab="tab" />
+  <div v-else role="status">
+    {{ pluginsLoading ? t('loading') : t('pluginTabUnavailable') + ' ' + tab.kind }}
+  </div>
 </template>

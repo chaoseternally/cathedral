@@ -32,7 +32,7 @@ export interface PluginLoader {
   loading: Ref<boolean>;
   lastError: Ref<string>;
   sync(): Promise<void>;
-  start(): void;
+  start(): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -132,33 +132,31 @@ export function createPluginLoader(
     return links;
   }
 
-  async function activate(info: PluginInfo, projectId: string) {
-    const key = activeKey(projectId, info.id);
-    const links = injectStyles(info);
-    const entry: ActivePlugin = { key, pluginId: info.id, projectId, module: null, links };
+  const imports = new Map<string, number>();
+
+  async function loadModule(info: PluginInfo): Promise<PluginModule | null> {
+    if (!info.entry_url) return builtinModules[info.id]?.() ?? null;
+    // Re-enabling a plugin needs a fresh ESM instance, including after a
+    // failed import. Keep the initial URL cacheable across page reloads.
+    const url = info.entry_url;
+    const generation = imports.get(url) ?? 0;
+    imports.set(url, generation + 1);
+    const src = generation ? url + (url.includes('?') ? '&' : '?') + 'reload=' + generation : url;
+    return import(/* @vite-ignore */ src);
+  }
+
+  async function activate(entry: ActivePlugin, result: PromiseSettledResult<PluginModule | null>) {
+    const { key, pluginId, projectId, links } = entry;
     try {
-      if (info.entry_url) {
-        const url = `${info.entry_url}${info.entry_url.includes('?') ? '&' : '?'}t=${Date.now()}`;
-        // The specifier is chosen at runtime from plugin.json, so a static
-        // import cannot name it; the plugin registry is the bundler boundary.
-        const module = (await import(/* @vite-ignore */ url)) as PluginModule;
-        entry.module = module;
-        await module.activate?.(host.createApi(info.id, projectId));
-      } else if (builtinModules[info.id]) {
-        // Built-in UI plugin: no entry URL, same createApi lifecycle as an
-        // external ESM plugin. `deactivate()` below calls the module's
-        // `deactivate` and `host.deactivatePlugin`, so toggling the plugin
-        // off in Settings removes its contributions cleanly.
-        const module = await builtinModules[info.id]();
-        entry.module = module;
-        await module.activate?.(host.createApi(info.id, projectId));
-      }
+      if (result.status === 'rejected') throw result.reason;
+      entry.module = result.value;
+      await entry.module?.activate?.(host.createApi(pluginId, projectId));
       active.set(key, entry);
-      clearError(info.id);
+      clearError(pluginId);
     } catch (error) {
       for (const link of links) link.remove();
-      host.deactivatePlugin(info.id);
-      setError(info.id, errorText(error));
+      host.deactivatePlugin(pluginId);
+      setError(pluginId, errorText(error));
     }
   }
 
@@ -182,6 +180,7 @@ export function createPluginLoader(
     const projectId = workspace.activeProject.value?.id || '';
     try {
       const result = await api.listPlugins(projectId);
+      if (projectId !== (workspace.activeProject.value?.id || '')) return;
       plugins.value = result.plugins.map(normalizePluginInfo);
       conflicts.value = Array.isArray(result.conflicts) ? result.conflicts : [];
       const enabled = new Map(
@@ -192,9 +191,18 @@ export function createPluginLoader(
       for (const key of [...active.keys()]) {
         if (!enabled.has(key)) await deactivate(key);
       }
-      for (const [key, info] of enabled) {
-        if (!active.has(key)) await activate(info, projectId);
+      const pending = [...enabled].filter(([key]) => !active.has(key));
+      const entries = pending.map(([key, info]) => ({
+        key, pluginId: info.id, projectId, module: null, links: injectStyles(info),
+      }));
+      // Fetch concurrently, then start hooks in registry order so synchronous
+      // registrations with equal priority never depend on network timing.
+      const modules = await Promise.allSettled(pending.map(([, info]) => loadModule(info)));
+      if (projectId !== (workspace.activeProject.value?.id || '')) {
+        for (const entry of entries) for (const link of entry.links) link.remove();
+        return;
       }
+      await Promise.all(entries.map((entry, index) => activate(entry, modules[index])));
       const known = new Set(result.plugins.map((plugin) => plugin.id));
       for (const pluginId of Object.keys(runtimeErrors.value)) {
         if (!known.has(pluginId)) clearError(pluginId);
@@ -213,17 +221,18 @@ export function createPluginLoader(
   }
 
   function start() {
-    if (unwatch) return;
+    if (unwatch) return queue;
     unwatch = watch(
       () => workspace.activeProject.value?.id || '',
       () => void sync(),
-      { immediate: true },
     );
+    return sync();
   }
 
   async function stop() {
     unwatch?.();
     unwatch = undefined;
+    await queue;
     for (const pluginId of [...active.keys()]) await deactivate(pluginId);
   }
 

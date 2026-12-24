@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { codeTabItem } from '../src/layout.ts';
-import { nextLayoutSeq, parseWorkspaceLayout } from '../src/projectLayout.ts';
+import { nextLayoutSeq, parseWorkspaceLayout, serializeWorkspaceLayout } from '../src/projectLayout.ts';
 
 test('codeTabItem carries an optional target line', () => {
   assert.deepEqual(codeTabItem('src/App.vue', 42), {
@@ -78,4 +78,17 @@ test('parseWorkspaceLayout deduplicates colliding pane and split ids', () => {
   };
   collect(parsed.layout);
   assert.equal(ids.size, 5);
+});
+
+test('plugin tabs survive reload alongside chat before registration', () => {
+  const tabs = [
+    { id: 'chat:1', kind: 'chat', title: 'Chat', sessionId: '1' },
+    { id: 'report', kind: 'demo.report', title: 'Report', props: { filters: ['open'] } },
+  ];
+  const raw = serializeWorkspaceLayout({
+    activePaneId: 'p2', leftOpen: true, leftWidth: 245, leftTab: 'chats',
+    layout: { type: 'leaf', id: 'p2', activeTabId: 'report', tabs },
+  });
+  assert.deepEqual(parseWorkspaceLayout(raw), JSON.parse(raw));
+  assert.equal(parseWorkspaceLayout(raw.replace('demo.report', ' ')), null);
 });

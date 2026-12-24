@@ -466,6 +466,7 @@ export const messages = {
   projectSystemPrompt: { en: "Project system prompt", ru: "Системный промпт проекта" },
   projectSystemPromptPlaceholder: { en: "Instructions appended only for sessions in this project", ru: "Инструкции, добавляемые только в сессиях этого проекта" },
   saveProjectPrompt: { en: "Save project prompt", ru: "Сохранить промпт проекта" },
+  pluginTabUnavailable: { en: "No active plugin provides this tab:", ru: "Нет активного плагина для вкладки:" },
   loading: { en: "Loading…", ru: "Загрузка…" },
   loadingConfig: { en: "Loading config…", ru: "Загрузка конфига…" },
   loadingContext: { en: "Loading context…", ru: "Загрузка контекста…" },

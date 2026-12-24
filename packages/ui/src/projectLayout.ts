@@ -11,16 +11,6 @@ export interface WorkspaceLayout {
   leftTab: string;
 }
 
-const TAB_KINDS: Record<string, true> = {
-  chat: true,
-  context: true,
-  diff: true,
-  'full-diff': true,
-  'commit-diff': true,
-  code: true,
-  terminal: true,
-  'acp-child': true,
-};
 const MAX_DEPTH = 12;
 
 function isValidTab(value: unknown): value is TabItem {
@@ -31,7 +21,8 @@ function isValidTab(value: unknown): value is TabItem {
     tab.id.length > 0 &&
     typeof tab.title === 'string' &&
     typeof tab.kind === 'string' &&
-    TAB_KINDS[tab.kind] === true &&
+    tab.kind.trim().length > 0 &&
+    (tab.props === undefined || (tab.props !== null && typeof tab.props === 'object' && !Array.isArray(tab.props))) &&
     (tab.line === undefined || (typeof tab.line === 'number' && Number.isFinite(tab.line) && tab.line > 0))
   );
 }

@@ -311,19 +311,22 @@ export function createWorkspace() {
     return sessions.sessions.value[0]?.id || '';
   });
 
-  async function bootstrap() {
-    const [providersRes, approvalsRes, projectsRes] = await Promise.all([
-      api.providers(),
-      api.listApprovals(),
-      api.listProjects(),
-    ]);
-    settings.applyProviders(providersRes.providers);
-    sessions.setApprovals(approvalsRes.approvals);
-    projects.projects.value = projectsRes.projects;
+  const projectResolved = ref(false);
 
-    // Chats belong to a workspace, so the project has to be restored before
-    // its chat list is requested; activation loads the project's chats itself.
-    const restored = await projects.restoreProject();
+  function reportLoadError(err: unknown) {
+    notices.showNotice(t('loadError') + ' ' + String(err));
+  }
+
+  async function bootstrap() {
+    const projectList = api.listProjects();
+    void api.listApprovals().then(({ approvals }) => sessions.setApprovals(approvals)).catch(reportLoadError);
+    void loadModels().catch(reportLoadError);
+
+    // restoreProject selects the project synchronously before fetching its chats.
+    projects.projects.value = (await projectList).projects;
+    const restoration = projects.restoreProject();
+    projectResolved.value = true;
+    const restored = await restoration;
     if (projects.activeProject.value) {
       if (sessions.sessions.value.length === 0) {
         sessions.addSession(
@@ -334,6 +337,10 @@ export function createWorkspace() {
         await sessions.openChatTab(sessions.sessions.value[0]);
       }
     }
+  }
+
+  async function loadModels() {
+    settings.applyProviders((await api.providers()).providers);
     try {
       const dm = await api.defaultModel();
       settings.defaultModelKey.value = modelKey(dm.provider, dm.model);
@@ -398,7 +405,10 @@ export function createWorkspace() {
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     feed.start();
-    bootstrap().catch((err) => notices.showNotice(t('loadError') + ' ' + String(err)));
+    bootstrap().catch((err) => {
+      projectResolved.value = true;
+      reportLoadError(err);
+    });
   }
 
   function dispose() {
@@ -435,6 +445,7 @@ export function createWorkspace() {
     commandPaletteOpen,
     openCommandPalette,
     closeCommandPalette,
+    projectResolved,
     setPluginEventSink,
     init,
     dispose,

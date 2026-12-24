@@ -75,6 +75,7 @@ function emptyLayout(): LayoutNode {
 }
 
 function makeDeps(overrides: {
+  refreshGitStatus?: () => Promise<void>;
   loadSessions?: (projectId?: string) => Promise<Session[]>;
   createNewChat?: () => Promise<void>;
   openChatTab?: (session: Session) => Promise<void>;
@@ -83,12 +84,14 @@ function makeDeps(overrides: {
   let createCalls = 0;
   const openedTabs: Session[] = [];
 
+  const activePaneId = ref('p1');
+  const layoutRoot = ref(emptyLayout());
   const projects = useProjects({
     showNotice: () => {},
     layout: {
-      layoutRoot: ref(emptyLayout()),
-      activePaneId: ref('p1'),
-      restoreLayout: () => {},
+      layoutRoot,
+      activePaneId,
+      restoreLayout: (node: LayoutNode) => { layoutRoot.value = node; },
       resetLayout: () => {},
     },
     shell: { leftOpen: ref(false), leftWidth: ref(260), leftTab: ref('files') },
@@ -117,11 +120,11 @@ function makeDeps(overrides: {
       loadDiff: async () => {},
       loadFullDiff: async () => {},
     },
-    git: { refreshGitStatus: async () => {}, reset: () => {} },
+    git: { refreshGitStatus: overrides.refreshGitStatus ?? (async () => {}), reset: () => {} },
     terminals: { loadTerminalConfig: async () => {}, restoreRunningTerminals: async () => {} },
   });
 
-  return { projects, loadCalls, getCreateCalls: () => createCalls, openedTabs };
+  return { projects, activePaneId, layoutRoot, loadCalls, getCreateCalls: () => createCalls, openedTabs };
 }
 
 test('closeProjectPicker stays open when no workspace is active, and closes once active', async () => {
@@ -244,4 +247,33 @@ test('ProjectPickerModal and CatModal enforce non-closable state when no workspa
   assert.match(modalSrc, /closable\?:\s*boolean/);
   assert.match(modalSrc, /v-if="closable"/);
   assert.match(modalSrc, /@cancel\.prevent="closable && emit\('close'\)"/);
+});
+
+test('reload restores the focused plugin pane and starts chats while Git is pending', async () => {
+  installBrowserStubs();
+  const git = Promise.withResolvers<void>();
+  try {
+    const { projects, activePaneId, layoutRoot, loadCalls, openedTabs } = makeDeps({
+      refreshGitStatus: () => git.promise,
+    });
+    const layout = {
+      type: 'split', id: 'sp3', dir: 'row', ratio: 0.5,
+      a: emptyLayout(),
+      b: { type: 'leaf', id: 'p2', activeTabId: 'report', tabs: [
+        { id: 'report', kind: 'demo.report', title: 'Report', props: { page: 2 } },
+      ] },
+    };
+    const project = makeProject({ layout_json: JSON.stringify({ layout, activePaneId: 'p2' }) });
+    const activation = projects.activateProject(project);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(loadCalls, [project.id]);
+    git.resolve();
+    assert.equal(await activation, true);
+    assert.deepEqual(layoutRoot.value, layout);
+    assert.equal(activePaneId.value, 'p2');
+    assert.deepEqual(openedTabs, []);
+  } finally {
+    git.resolve();
+    restoreBrowserStubs();
+  }
 });

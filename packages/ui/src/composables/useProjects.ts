@@ -82,11 +82,12 @@ export function useProjects(deps: ProjectsDeps) {
   }
 
   async function refreshWorkspaceData() {
-    await deps.git.refreshGitStatus();
+    const gitStatus = deps.git.refreshGitStatus();
     if (deps.shell.leftTab.value === 'files') {
       deps.files.ensureTreeIcons();
       void deps.files.loadTreeDir();
     }
+    await gitStatus;
   }
 
   async function loadSessionsForLayout() {
@@ -166,6 +167,8 @@ export function useProjects(deps: ProjectsDeps) {
         if (activation !== projectActivation) return false;
       }
       deps.layout.restoreLayout(parsed.layout);
+      const leaves = collectLeaves(parsed.layout);
+      deps.layout.activePaneId.value = (leaves.find((pane) => pane.id === parsed.activePaneId) ?? leaves[0]).id;
       deps.shell.leftOpen.value = parsed.leftOpen;
       deps.shell.leftWidth.value = parsed.leftWidth;
       deps.shell.leftTab.value = parsed.leftTab;
@@ -183,7 +186,7 @@ export function useProjects(deps: ProjectsDeps) {
     void deps.terminals
       .restoreRunningTerminals(project.id, () => activation === projectActivation)
       .catch(() => {});
-    await refreshWorkspaceData();
+    void refreshWorkspaceData();
     const loaded = await deps.sessions.loadSessions(project.id);
     if (activation !== projectActivation) return false;
     await loadSessionsForLayout();

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, provide, computed } from 'vue';
+import { onBeforeUnmount, provide, computed, ref, watch } from 'vue';
 import { createWorkspace } from './createWorkspace';
 import { provideWorkspace } from './context';
 import { sidebarResizingKey } from './sidebarResize';
@@ -47,11 +47,22 @@ pluginHost.registerBuiltinComponent('builtin:diff-view', DiffReview);
 
 const pluginLoader = createPluginLoader(pluginHost, workspace);
 providePluginLoader(pluginLoader);
-pluginLoader.start();
+// Give overrides a chance to register before mounting the shell. A stalled
+// plugin must never prevent access to the workspace or plugin settings.
+const shellReady = ref(false);
+let shellTimer: number | undefined;
+watch(workspace.projectResolved, () => {
+  shellTimer = window.setTimeout(() => { shellReady.value = true; }, 500);
+  void pluginLoader.start().then(() => {
+    window.clearTimeout(shellTimer);
+    shellReady.value = true;
+  });
+}, { once: true });
 
 const shellComponent = computed(() => pluginHost.resolveComponent('cathedral:shell'));
 
 onBeforeUnmount(() => {
+  window.clearTimeout(shellTimer);
   workspace.setPluginEventSink(undefined);
   void pluginLoader.stop();
   pluginHost.dispose();
@@ -59,7 +70,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <component :is="shellComponent" />
+  <component v-if="shellReady" :is="shellComponent" />
   <PluginAskModal />
   <ScopeGrantModal />
 </template>

@@ -248,3 +248,40 @@ test('loader ignores builtin plugins without a registered UI module', async () =
     host.dispose();
   }
 });
+
+test('startup imports concurrently and starts hooks in list order without waiting for async activation', async () => {
+  const workspace = workspaceStub();
+  workspace.activeProject.value = { id: 'project' } as never;
+  const calls: string[] = [];
+  const original = api.listPlugins;
+  api.listPlugins = (async (id: string) => {
+    calls.push(id);
+    return { plugins: ['a', 'b'].map(id => pluginInfo({ id })) };
+  }) as never;
+  const first = Promise.withResolvers<PluginModule>();
+  const slow = Promise.withResolvers<void>();
+  const loader = createPluginLoader(createPluginHost(workspace), workspace, {
+    builtinUiModules: {
+      a: () => first.promise,
+      b: async () => {
+        calls.push('import b');
+        return { activate() { calls.push('activate b'); } };
+      },
+    },
+  });
+  try {
+    const started = loader.start();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, ['project', 'import b']);
+    first.resolve({ async activate() { calls.push('activate a'); await slow.promise; } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls.slice(2), ['activate a', 'activate b']);
+    slow.resolve();
+    await started;
+  } finally {
+    first.resolve({});
+    slow.resolve();
+    api.listPlugins = original;
+    await loader.stop();
+  }
+});
