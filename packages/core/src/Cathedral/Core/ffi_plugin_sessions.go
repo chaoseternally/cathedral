@@ -45,6 +45,7 @@ func ffiPluginSubagentsEnabled(_ *flickrt.Fiber, daemonVal flickrt.Value) flickr
 // accepted so simple plugin clients are not forced into one spelling.
 type pluginSessionParams struct {
 	SessionID     string   `json:"session_id"`
+	ScopeID       string   `json:"scope_id"`
 	ID            string   `json:"id"`
 	TaskID        string   `json:"task_id"`
 	TaskIDs       []string `json:"task_ids"`
@@ -192,10 +193,43 @@ func (p *pluginProcess) scopedPluginSession(sessionID string) (*sessionRecord, s
 	if sess == nil {
 		return nil, root, name, pluginRPCBadParams("session not found: " + sessionID)
 	}
+	// Never expose private scope-owned sessions through unscoped workspace calls.
+	if _, ownerScope := p.daemon.sessionOwnerOf(sess.ID); ownerScope != "" {
+		return nil, root, name, pluginRPCDenied("session belongs to a private scope: " + sessionID)
+	}
 	if !p.sessionInPluginScope(sess, root, name) {
 		return nil, root, name, pluginRPCDenied("session belongs to another workspace: " + sessionID)
 	}
 	return sess, root, name, nil
+}
+
+func (p *pluginProcess) resolvePluginSessionWithScope(in pluginSessionParams, op string) (*sessionRecord, *pluginScopeRecord, *pluginRPCError) {
+	sessionID := in.sessionID()
+	if sessionID == "" {
+		return nil, nil, pluginRPCBadParams("session_id is required")
+	}
+	if strings.TrimSpace(in.ScopeID) == "" {
+		sess, _, _, rpcErr := p.scopedPluginSession(sessionID)
+		return sess, nil, rpcErr
+	}
+	scope, rpcErr := p.ownedPluginScope(in.ScopeID)
+	if rpcErr != nil {
+		return nil, nil, rpcErr
+	}
+	if scope.RevokedAt != "" {
+		return nil, nil, pluginRPCDenied("SCOPE_REVOKED")
+	}
+	sess, err := p.daemon.store.getSession(sessionID)
+	if err != nil {
+		return nil, scope, pluginRPCInternal(err)
+	}
+	if sess == nil {
+		return nil, scope, pluginRPCBadParams("session not found: " + sessionID)
+	}
+	if ok, code := p.daemon.scopeCanAccessSession(scope, sess, op); !ok {
+		return nil, scope, pluginRPCDenied(code + ": session access denied: " + sessionID)
+	}
+	return sess, scope, nil
 }
 
 func (p *pluginProcess) handlePluginSessions(method string, params json.RawMessage) (any, *pluginRPCError) {
@@ -256,9 +290,27 @@ func (p *pluginProcess) pluginSessionsList(in pluginSessionParams) (any, *plugin
 	// connection, and the per-session source lookup would deadlock
 	// against the open query.
 	sessions := []sessionRecord{}
-	for i := range all {
-		if p.sessionInPluginScope(&all[i], root, name) {
-			sessions = append(sessions, all[i])
+	if strings.TrimSpace(in.ScopeID) != "" {
+		scope, rpcErr := p.ownedPluginScope(in.ScopeID)
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
+		if scope.RevokedAt != "" {
+			return nil, pluginRPCDenied("SCOPE_REVOKED")
+		}
+		for i := range all {
+			if ok, _ := p.daemon.scopeCanAccessSession(scope, &all[i], "read"); ok {
+				sessions = append(sessions, all[i])
+			}
+		}
+	} else {
+		for i := range all {
+			if _, ownerScope := p.daemon.sessionOwnerOf(all[i].ID); ownerScope != "" {
+				continue
+			}
+			if p.sessionInPluginScope(&all[i], root, name) {
+				sessions = append(sessions, all[i])
+			}
 		}
 	}
 	if in.Limit > 0 && len(sessions) > in.Limit {
@@ -291,9 +343,24 @@ func (p *pluginProcess) pluginSessionsCreate(in pluginSessionParams) (any, *plug
 	if title == "" {
 		title = "Новая сессия"
 	}
+	workspaceRoot := filepath.Clean(root)
+	ownerPlugin := ""
+	ownerScope := ""
+	if strings.TrimSpace(in.ScopeID) != "" {
+		scope, rpcErr := p.ownedPluginScope(in.ScopeID)
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
+		if scope.RevokedAt != "" {
+			return nil, pluginRPCDenied("SCOPE_REVOKED")
+		}
+		workspaceRoot = filepath.Clean(scope.PrivateRoot)
+		ownerPlugin = p.cfg.PluginID
+		ownerScope = scope.ID
+	}
 	rec := sessionRecord{
 		ID:              newID("ses"),
-		Workspace:       filepath.Clean(root),
+		Workspace:       workspaceRoot,
 		Title:           title,
 		Provider:        provider,
 		Model:           model,
@@ -301,9 +368,10 @@ func (p *pluginProcess) pluginSessionsCreate(in pluginSessionParams) (any, *plug
 		ActiveHeadID:    "",
 		CreatedAt:       time.Now().UTC().Format(time.RFC3339),
 	}
+	p.daemon.store.ensurePluginScopeSchema()
 	if _, err := p.daemon.store.db.Exec(
-		"INSERT INTO sessions(id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at) VALUES(?,?,?,?,?,?,?,?)",
-		rec.ID, rec.Workspace, rec.Title, rec.Provider, rec.Model, "{}", rec.ActiveHeadID, rec.CreatedAt,
+		"INSERT INTO sessions(id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at, owner_plugin_id, owner_scope_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
+		rec.ID, rec.Workspace, rec.Title, rec.Provider, rec.Model, "{}", rec.ActiveHeadID, rec.CreatedAt, ownerPlugin, ownerScope,
 	); err != nil {
 		return nil, pluginRPCInternal(err)
 	}
@@ -318,11 +386,7 @@ func (p *pluginProcess) pluginSessionsCreate(in pluginSessionParams) (any, *plug
 }
 
 func (p *pluginProcess) pluginSessionsGet(in pluginSessionParams) (any, *pluginRPCError) {
-	sessionID := in.sessionID()
-	if sessionID == "" {
-		return nil, pluginRPCBadParams("session_id is required")
-	}
-	sess, _, _, rpcErr := p.scopedPluginSession(sessionID)
+	sess, _, rpcErr := p.resolvePluginSessionWithScope(in, "read")
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -330,13 +394,11 @@ func (p *pluginProcess) pluginSessionsGet(in pluginSessionParams) (any, *pluginR
 }
 
 func (p *pluginProcess) pluginSessionsMessages(in pluginSessionParams) (any, *pluginRPCError) {
-	sessionID := in.sessionID()
-	if sessionID == "" {
-		return nil, pluginRPCBadParams("session_id is required")
-	}
-	if _, _, _, rpcErr := p.scopedPluginSession(sessionID); rpcErr != nil {
+	sess, _, rpcErr := p.resolvePluginSessionWithScope(in, "read")
+	if rpcErr != nil {
 		return nil, rpcErr
 	}
+	sessionID := sess.ID
 	messages, err := p.daemon.store.listMessages(sessionID)
 	if err != nil {
 		return nil, pluginRPCInternal(err)
@@ -358,14 +420,11 @@ func (p *pluginProcess) pluginSessionsMessages(in pluginSessionParams) (any, *pl
 // or policy. Model validation also runs here so an unusable session model
 // is reported to the plugin instead of queueing a doomed turn.
 func (p *pluginProcess) pluginSessionsSend(in pluginSessionParams) (any, *pluginRPCError) {
-	sessionID := in.sessionID()
-	if sessionID == "" {
-		return nil, pluginRPCBadParams("session_id is required")
-	}
-	sess, _, _, rpcErr := p.scopedPluginSession(sessionID)
+	sess, _, rpcErr := p.resolvePluginSessionWithScope(in, "send")
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
+	sessionID := sess.ID
 	content := in.contentText()
 	if strings.TrimSpace(content) == "" && len(in.AttachmentIDs) == 0 {
 		return nil, pluginRPCBadParams("content is required")
@@ -449,10 +508,8 @@ func (p *pluginProcess) pluginSubagentsSpawn(in pluginSessionParams) (any, *plug
 		return nil, pluginRPCInternal(errors.New("plugin store is unavailable"))
 	}
 	sessionID := in.sessionID()
-	if sessionID == "" {
-		return nil, pluginRPCBadParams("session_id is required")
-	}
-	if _, _, _, rpcErr := p.scopedPluginSession(sessionID); rpcErr != nil {
+	_, scope, rpcErr := p.resolvePluginSessionWithScope(in, "read")
+	if rpcErr != nil {
 		return nil, rpcErr
 	}
 	roleKey := in.roleKey()
@@ -472,12 +529,28 @@ func (p *pluginProcess) pluginSubagentsSpawn(in pluginSessionParams) (any, *plug
 	if subagentRuntimeOf(ctx) != nil {
 		return nil, pluginRPCDenied("subagents cannot spawn or control other subagents")
 	}
-	// Policy gate: allow/ask/deny for the subagent effect, exactly like
-	// the subagent_spawn tool. `ask` parks on the approval gate.
-	if err := p.daemon.enforcePolicy(ctx, sessionID, "subagent_spawn", "subagent", roleKey); err != nil {
-		return nil, pluginRPCDenied(err.Error())
+	var childScope *pluginScopeRuntime
+	if scope != nil {
+		if !hasActiveSubagentGrant(scope, roleKey) {
+			return nil, pluginRPCDenied("GRANT_DENIED: subagent role not granted: " + roleKey)
+		}
+		rt := pluginScopeRuntime{
+			PluginID:      p.cfg.PluginID,
+			ScopeID:       scope.ID,
+			ScopeLabel:    scope.Label,
+			ManifestCaps:  append([]string(nil), p.cfg.Capabilities...),
+			ApprovalMode:  "deny_ask",
+			GrantsVersion: scope.GrantsVersion,
+		}
+		childScope = &rt
+	} else {
+		// Policy gate: allow/ask/deny for the subagent effect, exactly like
+		// the subagent_spawn tool. `ask` parks on the approval gate.
+		if err := p.daemon.enforcePolicy(ctx, sessionID, "subagent_spawn", "subagent", roleKey); err != nil {
+			return nil, pluginRPCDenied(err.Error())
+		}
 	}
-	task, err := p.daemon.spawnSubagentFromTool(ctx, sessionID, roleKey, prompt)
+	task, err := p.daemon.spawnSubagentFromToolWithScope(ctx, sessionID, roleKey, prompt, childScope)
 	if err != nil {
 		return nil, pluginSpawnError(err)
 	}
@@ -521,8 +594,15 @@ func (p *pluginProcess) pluginSubagentsCancel(in pluginSessionParams) (any, *plu
 	if sessionID := in.sessionID(); sessionID != "" && sessionID != task.SessionID {
 		return nil, pluginRPCDenied("subagent task belongs to another session: " + taskID)
 	}
-	if _, _, _, rpcErr := p.scopedPluginSession(task.SessionID); rpcErr != nil {
-		return nil, rpcErr
+	if strings.TrimSpace(in.ScopeID) != "" && task.SessionID == "scope:"+strings.TrimSpace(in.ScopeID) {
+		if _, rpcErr := p.ownedPluginScope(in.ScopeID); rpcErr != nil {
+			return nil, rpcErr
+		}
+	} else {
+		in.SessionID = task.SessionID
+		if _, _, rpcErr := p.resolvePluginSessionWithScope(in, "read"); rpcErr != nil {
+			return nil, rpcErr
+		}
 	}
 	message, err := p.daemon.cancelSubagentByID(context.Background(), task.SessionID, taskID)
 	if err != nil {
@@ -552,8 +632,15 @@ func (p *pluginProcess) pluginSubagentsWait(in pluginSessionParams) (any, *plugi
 	if sessionID == "" {
 		return nil, pluginRPCBadParams("session_id is required")
 	}
-	if _, _, _, rpcErr := p.scopedPluginSession(sessionID); rpcErr != nil {
-		return nil, rpcErr
+	if strings.TrimSpace(in.ScopeID) != "" && sessionID == "scope:"+strings.TrimSpace(in.ScopeID) {
+		if _, rpcErr := p.ownedPluginScope(in.ScopeID); rpcErr != nil {
+			return nil, rpcErr
+		}
+	} else {
+		in.SessionID = sessionID
+		if _, _, rpcErr := p.resolvePluginSessionWithScope(in, "read"); rpcErr != nil {
+			return nil, rpcErr
+		}
 	}
 	for _, id := range ids {
 		task, err := p.daemon.store.getSubagentTask(id)

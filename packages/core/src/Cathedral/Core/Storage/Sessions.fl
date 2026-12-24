@@ -78,7 +78,9 @@ list_sessions : Unit ->{Db.Db} Result String (List Ffi.SessionData)
 let list_sessions () =
   Db.map_error
     (result {
-      List.map session_of (Db.Db.query "\{session_columns} ORDER BY created_at DESC" []).rows
+      List.map
+        session_of
+        (Db.Db.query "\{session_columns} WHERE owner_scope_id = '' ORDER BY created_at DESC" []).rows
     })
 
 /// One session row; a missing row is the domain error string.

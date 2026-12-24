@@ -445,6 +445,7 @@ suite "Cathedral.Core.Plugins" {
       "cron",
       "ui_ask",
       "agent_run",
+      "scopes",
     ]
     expect (Plugins.capabilities_problem ["fs_read", "llm"] |> Option.is_none) |> to.equal true
     expect (Plugins.capabilities_problem ["shelll"])

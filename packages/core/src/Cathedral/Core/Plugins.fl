@@ -82,6 +82,7 @@ let known_capabilities = [
   "cron",
   "ui_ask",
   "agent_run",
+  "scopes",
 ]
 
 /// The first unknown declared capability, if any.

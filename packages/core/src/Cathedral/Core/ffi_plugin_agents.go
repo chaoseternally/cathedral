@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flick.app/flickrt"
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -28,10 +29,14 @@ type pluginAgentRegistry struct {
 	closed   bool
 }
 type pluginAgentSession struct {
-	id, model string
-	revision  int
-	busy      bool
-	expires   time.Time
+	id, model     string
+	revision      int
+	busy          bool
+	expires       time.Time
+	scopeID       string
+	grantsVersion int
+	hostTools     []string
+	mcpServers    []string
 	// Only the active worker touches the transport until it releases busy.
 	bridge *pluginAgentBridge
 	acp    *agyACPSession
@@ -51,14 +56,19 @@ type pluginAgentRequest struct {
 	Provider   string
 	Model      string
 	Thinking   string
-	ContextRef string `json:"context_ref"`
-	Session    struct {
-		Mode     string
-		Scope    string `json:"scope_key"`
-		Expected string `json:"expected_session_id"`
-		Revision *int   `json:"expected_revision"`
-		Rotate   bool
-		TTL      int `json:"idle_ttl_ms"`
+	ContextRef   string   `json:"context_ref"`
+	ScopeID      string   `json:"scope_id"`
+	HostTools    []string `json:"host_tools"`
+	MCPServers   []string `json:"mcp_servers"`
+	ApprovalMode string   `json:"approval_mode"`
+	Session      struct {
+		Mode                  string
+		Scope                 string `json:"scope_key"`
+		Expected              string `json:"expected_session_id"`
+		Revision              *int   `json:"expected_revision"`
+		ExpectedGrantsVersion *int   `json:"expected_grants_version"`
+		Rotate                bool
+		TTL                   int `json:"idle_ttl_ms"`
 	}
 	Input struct {
 		Mode     string
@@ -138,10 +148,27 @@ func (p *pluginProcess) handlePluginAgent(method string, raw json.RawMessage) (a
 			return nil, agentError("MODEL_UNAVAILABLE")
 		}
 		if method == "agents/capabilities" {
-			return map[string]any{"backend": backend, "session_modes": modes, "plugin_tools": !acp || p.daemon.mcpPluginEnabled(), "strict_isolation": !acp, "stream_modes": []string{"pull"}}, nil
+			return map[string]any{
+				"backend":              backend,
+				"session_modes":        modes,
+				"plugin_tools":         !acp || p.daemon.mcpPluginEnabled(),
+				"strict_isolation":     !acp,
+				"stream_modes":         []string{"pull"},
+				"scoped_host_tools":    true,
+				"strict_shell_sandbox": bwrapAvailable(),
+				"approvals":            true,
+			}, nil
 		}
 		if err := in.validate(acp); err != nil {
 			return nil, agentError(err.Error())
+		}
+	}
+	var scopeRT pluginScopeRuntime
+	if method == "agents/run" {
+		var scopeErr error
+		scopeRT, scopeErr = in.resolveScopeRuntime(p.daemon, owner.plugin, p.cfg.Capabilities)
+		if scopeErr != nil {
+			return nil, agentError(scopeErr.Error())
 		}
 	}
 	reg.mu.Lock()
@@ -179,6 +206,12 @@ func (p *pluginProcess) handlePluginAgent(method string, raw json.RawMessage) (a
 				if !s.sameTools(in) || s.model != in.Model || in.Session.Revision == nil || *in.Session.Revision != s.revision {
 					return nil, agentError("SESSION_STALE")
 				}
+				if in.Session.ExpectedGrantsVersion != nil && *in.Session.ExpectedGrantsVersion != scopeRT.GrantsVersion {
+					return nil, agentError("SESSION_STALE")
+				}
+				if scopeRT.ScopeID != "" && s.grantsVersion != scopeRT.GrantsVersion {
+					return nil, agentError("SESSION_STALE")
+				}
 			} else {
 				if s != nil && !in.Session.Rotate {
 					return nil, agentError("SESSION_EXISTS")
@@ -189,22 +222,36 @@ func (p *pluginProcess) handlePluginAgent(method string, raw json.RawMessage) (a
 				if s != nil {
 					reg.retire(s)
 				}
-				s = &pluginAgentSession{id: newID("ags"), model: in.Model}
+				s = &pluginAgentSession{
+					id:            newID("ags"),
+					model:         in.Model,
+					scopeID:       scopeRT.ScopeID,
+					grantsVersion: scopeRT.GrantsVersion,
+					hostTools:     append([]string(nil), in.HostTools...),
+					mcpServers:    append([]string(nil), in.MCPServers...),
+				}
 				reg.sessions[scope] = s
 			}
 			s.busy = true
 		} else if acp {
-			s = &pluginAgentSession{model: in.Model}
+			s = &pluginAgentSession{
+				model:         in.Model,
+				scopeID:       scopeRT.ScopeID,
+				grantsVersion: scopeRT.GrantsVersion,
+				hostTools:     append([]string(nil), in.HostTools...),
+				mcpServers:    append([]string(nil), in.MCPServers...),
+			}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), pluginLLMTimeout(in.Limits.Timeout))
 		r := &pluginAgentRun{id: newID("run"), owner: owner, ref: in.ContextRef, status: "running", cancel: cancel, events: []map[string]any{}}
+		scopeRT.RunID = r.id
 		reg.runs[r.id] = r
 		ret := map[string]any{"run_id": r.id, "status": "running", "session_reused": reuse, "provider": in.Provider, "model": in.Model, "backend": backend}
 		if persistent {
 			ret["agent_session_id"] = s.id
 		}
 		reg.workers.Add(1)
-		go func() { defer reg.workers.Done(); r.execute(ctx, p.daemon, in, scope, s) }()
+		go func() { defer reg.workers.Done(); r.execute(ctx, p.daemon, in, scope, s, scopeRT) }()
 		return ret, nil
 	}
 	if strings.HasPrefix(method, "agents/session/") {
@@ -304,6 +351,9 @@ func (in *pluginAgentRequest) validate(acp bool) error {
 	if in.Limits.Steps < 1 || in.Limits.Steps > 32 || len(in.Tools) > 64 {
 		return bad
 	}
+	if in.ApprovalMode != "" && in.ApprovalMode != "deny_ask" && in.ApprovalMode != "ask" {
+		return bad
+	}
 	seen := map[string]bool{}
 	for _, t := range in.Tools {
 		if t.Name == "" || seen[t.Name] || t.Schema == nil {
@@ -311,7 +361,64 @@ func (in *pluginAgentRequest) validate(acp bool) error {
 		}
 		seen[t.Name] = true
 	}
+	seenHost := map[string]bool{}
+	for _, name := range in.HostTools {
+		name = strings.TrimSpace(name)
+		if name == "" || seenHost[name] {
+			return bad
+		}
+		if seen[name] {
+			return errors.New("TOOL_NAME_CONFLICT")
+		}
+		seenHost[name] = true
+	}
 	return nil
+}
+
+func (in *pluginAgentRequest) resolveScopeRuntime(d *cathedralDaemon, pluginID string, manifestCaps []string) (pluginScopeRuntime, error) {
+	mode := in.ApprovalMode
+	if mode == "" {
+		mode = "deny_ask"
+	}
+	if len(in.HostTools) == 0 && len(in.MCPServers) == 0 && strings.TrimSpace(in.ScopeID) == "" {
+		return pluginScopeRuntime{PluginID: pluginID, ManifestCaps: manifestCaps, ApprovalMode: mode}, nil
+	}
+	if len(in.MCPServers) > 0 {
+		// Scoped external MCP server forwarding is not wired yet; fail closed
+		// instead of silently ignoring requested servers.
+		return pluginScopeRuntime{}, errors.New("INVALID_AGENT_REQUEST")
+	}
+	if strings.TrimSpace(in.ScopeID) == "" {
+		return pluginScopeRuntime{}, errors.New("SCOPE_NOT_FOUND")
+	}
+	if d == nil || d.store == nil {
+		return pluginScopeRuntime{}, errors.New("SCOPE_NOT_FOUND")
+	}
+	rec, err := d.store.getPluginScope(strings.TrimSpace(in.ScopeID))
+	if err != nil || rec == nil || rec.OwnerPluginID != pluginID {
+		return pluginScopeRuntime{}, errors.New("SCOPE_NOT_FOUND")
+	}
+	if rec.RevokedAt != "" {
+		return pluginScopeRuntime{}, errors.New("SCOPE_REVOKED")
+	}
+	rt := pluginScopeRuntime{
+		PluginID:      pluginID,
+		ScopeID:       rec.ID,
+		ScopeLabel:    rec.Label,
+		ManifestCaps:  append([]string(nil), manifestCaps...),
+		ApprovalMode:  mode,
+		GrantsVersion: rec.GrantsVersion,
+	}
+	catalog := scopedHostToolCatalog()
+	for _, name := range in.HostTools {
+		if _, ok := catalog[name]; !ok {
+			return pluginScopeRuntime{}, errors.New("INVALID_AGENT_REQUEST")
+		}
+		if code, allowErr := d.hostToolAllowed(rt, rec, name); allowErr != nil {
+			return pluginScopeRuntime{}, errors.New(code)
+		}
+	}
+	return rt, nil
 }
 
 func (r *pluginAgentRun) appendLocked(kind string, data map[string]any) {
@@ -346,14 +453,14 @@ func (r *pluginAgentRun) emit(kind string, data map[string]any) {
 }
 func (r *pluginAgentRun) delta(text string) { r.emit("text_delta", map[string]any{"text": text}) }
 
-func (r *pluginAgentRun) execute(ctx context.Context, d *cathedralDaemon, in pluginAgentRequest, scope pluginAgentScope, s *pluginAgentSession) {
+func (r *pluginAgentRun) execute(ctx context.Context, d *cathedralDaemon, in pluginAgentRequest, scope pluginAgentScope, s *pluginAgentSession, scopeRT pluginScopeRuntime) {
 	defer r.cancel()
 	var content string
 	var err error
 	if s != nil {
-		content, err = r.runACP(ctx, d, in, s)
+		content, err = r.runACP(ctx, d, in, s, scopeRT)
 	} else {
-		content, err = r.runNative(ctx, d, in)
+		content, err = r.runNative(ctx, d, in, scopeRT)
 	}
 	reg := &d.pluginAgents
 	reg.mu.Lock()
@@ -438,7 +545,7 @@ func (reg *pluginAgentRegistry) stop(plugin string) {
 	}
 }
 
-func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in pluginAgentRequest) (string, error) {
+func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in pluginAgentRequest, scopeRT pluginScopeRuntime) (string, error) {
 	if err := d.validateSessionModel(ctx, in.Provider, in.Model); err != nil {
 		return "", errors.New("MODEL_UNAVAILABLE")
 	}
@@ -451,10 +558,18 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 		history = append(history, messageRecord{Author: m.Role, Content: m.Content})
 	}
 	var tools []map[string]any
-	allowed := map[string]bool{}
+	pluginAllowed := map[string]bool{}
 	for _, t := range in.Tools {
-		allowed[t.Name] = true
+		pluginAllowed[t.Name] = true
 		tools = append(tools, map[string]any{"type": "function", "function": map[string]any{"name": t.Name, "description": t.Description, "parameters": t.Schema}})
+	}
+	hostAllowed := map[string]bool{}
+	hostCatalog := scopedHostToolCatalog()
+	for _, name := range in.HostTools {
+		if spec, ok := hostCatalog[name]; ok {
+			hostAllowed[name] = true
+			tools = append(tools, map[string]any{"type": "function", "function": map[string]any{"name": spec.Name, "description": spec.Description, "parameters": spec.InputSchema}})
+		}
 	}
 	noop := func(string) {}
 	seen := map[string]bool{}
@@ -483,13 +598,34 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 		row := messageRecord{ID: newID("step"), Author: "assistant", Thinking: thought, Content: content}
 		for _, call := range calls {
 			f := call.Function
-			if !allowed[f.Name] || call.ID == "" || seen[call.ID] || !json.Valid([]byte(f.Arguments)) {
+			if strings.TrimSpace(f.Arguments) == "" {
+				f.Arguments = "{}"
+				call.Function.Arguments = "{}"
+			}
+			if call.ID == "" || seen[call.ID] || !json.Valid([]byte(f.Arguments)) {
 				return "", errors.New("TOOL_CALL_INVALID")
 			}
+			if !pluginAllowed[f.Name] && !hostAllowed[f.Name] {
+				return "", errors.New("TOOL_NOT_ALLOWED")
+			}
 			seen[call.ID] = true
-			result, err := r.tool(ctx, call, in.Limits.ToolTimeout)
-			if err != nil {
-				return "", err
+			var result string
+			if pluginAllowed[f.Name] {
+				result, err = r.tool(ctx, call, in.Limits.ToolTimeout)
+				if err != nil {
+					return "", err
+				}
+			} else {
+				var rawArgs map[string]any
+				_ = json.Unmarshal([]byte(f.Arguments), &rawArgs)
+				r.emit("tool_call_started", map[string]any{"call_id": call.ID, "name": f.Name, "arguments": json.RawMessage(f.Arguments)})
+				out, hErr := d.executeScopedHostTool(ctx, scopeRT, f.Name, rawArgs)
+				r.emit("tool_call_finished", map[string]any{"call_id": call.ID})
+				if hErr != nil {
+					result = "Tool error: " + hErr.Error()
+				} else {
+					result = out
+				}
 			}
 			row.ToolCalls = append(row.ToolCalls, toolCallLog{CallID: call.ID, Tool: f.Name, Arguments: f.Arguments, Output: result})
 		}
@@ -633,7 +769,14 @@ func (b *pluginAgentBridge) permitsPermissionRequest(params map[string]any) bool
 		lower := strings.ToLower(cand)
 		for _, t := range b.tools {
 			tn := strings.ToLower(t.Name)
-			if lower == tn || lower == "cathedral_"+tn || strings.Contains(lower, "cathedral:"+tn) || strings.HasSuffix(lower, ":"+tn) || strings.HasSuffix(lower, "/"+tn) || strings.Contains(lower, "cathedral") && strings.Contains(lower, tn) {
+			// Exact match against bare name or our issued MCP server prefixes only.
+			// Never substring-match so a built-in like "read_secrets" cannot spoof "read".
+			if lower == tn ||
+				lower == "cathedral_"+tn ||
+				lower == "cathedral:"+tn ||
+				lower == "cathedral/"+tn ||
+				lower == "cathedral-mcp:"+tn ||
+				lower == "cathedral-mcp/"+tn {
 				return true
 			}
 		}
@@ -641,7 +784,7 @@ func (b *pluginAgentBridge) permitsPermissionRequest(params map[string]any) bool
 	return false
 }
 
-func (r *pluginAgentRun) runACP(ctx context.Context, d *cathedralDaemon, in pluginAgentRequest, session *pluginAgentSession) (string, error) {
+func (r *pluginAgentRun) runACP(ctx context.Context, d *cathedralDaemon, in pluginAgentRequest, session *pluginAgentSession, scopeRT pluginScopeRuntime) (string, error) {
 	if in.Input.Mode == "snapshot" {
 		dir, err := os.MkdirTemp("", "cathedral-plugin-acp-*")
 		if err != nil {
@@ -650,7 +793,7 @@ func (r *pluginAgentRun) runACP(ctx context.Context, d *cathedralDaemon, in plug
 		session.dir = dir
 		var endpoint, token string
 		var revoke func()
-		if len(in.Tools) > 0 {
+		if len(in.Tools) > 0 || len(in.HostTools) > 0 {
 			if !d.mcpPluginEnabled() {
 				return "", errors.New("MCP_DISABLED")
 			}
@@ -658,7 +801,21 @@ func (r *pluginAgentRun) runACP(ctx context.Context, d *cathedralDaemon, in plug
 			if err != nil {
 				return "", errors.New("MCP_UNAVAILABLE")
 			}
-			session.bridge = &pluginAgentBridge{tools: in.schemas()}
+			pluginNames := map[string]bool{}
+			for _, t := range in.Tools {
+				pluginNames[t.Name] = true
+			}
+			hostNames := map[string]bool{}
+			for _, n := range in.HostTools {
+				hostNames[n] = true
+			}
+			session.bridge = &pluginAgentBridge{
+				daemon:      d,
+				scopeRT:     scopeRT,
+				tools:       in.schemas(),
+				pluginNames: pluginNames,
+				hostNames:   hostNames,
+			}
 			endpoint, token, revoke, err = srv.issueScopedSession("", dir, session.bridge)
 			if err != nil {
 				return "", errors.New("MCP_UNAVAILABLE")
@@ -705,8 +862,10 @@ func (r *pluginAgentRun) runACP(ctx context.Context, d *cathedralDaemon, in plug
 		b.mu.Lock()
 		b.run = r
 		b.ctx = ctx
+		b.scopeRT = scopeRT
 		b.timeout = in.Limits.ToolTimeout
 		b.left = in.Limits.Steps
+		b.maxCalls = in.Limits.Steps
 		b.mu.Unlock()
 		defer func() { b.mu.Lock(); b.run = nil; b.ctx = nil; b.mu.Unlock() }()
 	}
@@ -795,15 +954,21 @@ func (r *pluginAgentRun) runACP(ctx context.Context, d *cathedralDaemon, in plug
 	return text.String(), nil
 }
 
-// A bridge is private to one ACP process. Never fall through to the
-// workspace tool catalogue, even if a plugin tool has a built-in name.
+// A bridge is private to one ACP process. Plugin-defined tools route solely to
+// the plugin callback; explicitly requested host_tools route solely to
+// executeScopedHostTool. Unlisted names are always denied.
 type pluginAgentBridge struct {
+	daemon        *cathedralDaemon
 	tools         []mcpToolSchema
+	pluginNames   map[string]bool
+	hostNames     map[string]bool
 	callMu        sync.Mutex
 	mu            sync.Mutex
 	run           *pluginAgentRun
 	ctx           context.Context
+	scopeRT       pluginScopeRuntime
 	left, timeout int
+	maxCalls      int
 }
 
 func (in pluginAgentRequest) schemas() []mcpToolSchema {
@@ -811,35 +976,58 @@ func (in pluginAgentRequest) schemas() []mcpToolSchema {
 	for _, t := range in.Tools {
 		tools = append(tools, mcpToolSchema{Name: t.Name, Description: t.Description, InputSchema: t.Schema})
 	}
+	catalog := scopedHostToolCatalog()
+	for _, name := range in.HostTools {
+		if spec, ok := catalog[name]; ok {
+			tools = append(tools, spec)
+		}
+	}
 	return tools
 }
 func (s *pluginAgentSession) sameTools(in pluginAgentRequest) bool {
+	if s.scopeID != strings.TrimSpace(in.ScopeID) {
+		return false
+	}
+	if !reflect.DeepEqual(s.hostTools, in.HostTools) || !reflect.DeepEqual(s.mcpServers, in.MCPServers) {
+		return false
+	}
 	if s.bridge == nil {
-		return len(in.Tools) == 0
+		return len(in.Tools) == 0 && len(in.HostTools) == 0
 	}
 	return reflect.DeepEqual(s.bridge.tools, in.schemas())
 }
 func (b *pluginAgentBridge) call(name string, args map[string]any) (any, map[string]any) {
 	deny := map[string]any{"code": -32001, "message": "plugin tool unavailable"}
-	allowed := false
-	for _, t := range b.tools {
-		if t.Name == name {
-			allowed = true
-			break
+	isPlugin := false
+	isHost := false
+	if len(b.pluginNames) == 0 && len(b.hostNames) == 0 {
+		for _, t := range b.tools {
+			if t.Name == name {
+				isPlugin = true
+				break
+			}
 		}
+	} else {
+		isPlugin = b.pluginNames[name]
+		isHost = b.hostNames[name]
 	}
-	if !allowed {
+	if !isPlugin && !isHost {
 		return nil, deny
 	}
 	b.callMu.Lock()
 	defer b.callMu.Unlock()
 	b.mu.Lock()
-	if b.run == nil || b.ctx.Err() != nil || b.left <= 0 {
+	if b.run == nil || b.ctx.Err() != nil {
 		b.mu.Unlock()
-		return nil, deny
+		return nil, map[string]any{"code": -32001, "message": "plugin tool bridge closed (run ended)"}
+	}
+	if b.left <= 0 {
+		maxCalls := b.maxCalls
+		b.mu.Unlock()
+		return nil, map[string]any{"code": -32001, "message": fmt.Sprintf("tool call limit reached (%d calls max per turn)", maxCalls)}
 	}
 	b.left--
-	r, ctx, timeout := b.run, b.ctx, b.timeout
+	r, ctx, timeout, rt := b.run, b.ctx, b.timeout, b.scopeRT
 	b.mu.Unlock()
 	if args == nil {
 		args = map[string]any{}
@@ -848,9 +1036,25 @@ func (b *pluginAgentBridge) call(name string, args map[string]any) (any, map[str
 	if err != nil {
 		return nil, deny
 	}
-	out, err := r.tool(ctx, openAIToolCall{ID: newID("tc"), Function: openAIToolCallFn{Name: name, Arguments: string(data)}}, timeout)
-	if err != nil {
-		return nil, deny
+	var out string
+	if isHost {
+		if b.daemon == nil {
+			return nil, deny
+		}
+		callID := newID("tc")
+		r.emit("tool_call_started", map[string]any{"call_id": callID, "name": name, "arguments": json.RawMessage(data)})
+		hOut, hErr := b.daemon.executeScopedHostTool(ctx, rt, name, args)
+		r.emit("tool_call_finished", map[string]any{"call_id": callID})
+		if hErr != nil {
+			out = "Tool error: " + hErr.Error()
+		} else {
+			out = hOut
+		}
+	} else {
+		out, err = r.tool(ctx, openAIToolCall{ID: newID("tc"), Function: openAIToolCallFn{Name: name, Arguments: string(data)}}, timeout)
+		if err != nil {
+			return nil, deny
+		}
 	}
 	return map[string]any{"content": []map[string]string{{"type": "text", "text": out}}, "isError": strings.HasPrefix(out, "Tool error: ")}, nil
 }

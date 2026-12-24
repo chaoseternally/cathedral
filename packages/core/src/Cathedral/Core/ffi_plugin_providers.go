@@ -401,14 +401,14 @@ func (d *cathedralDaemon) runPluginLLMCompleteStep(
 		})
 	}
 	calls := make([]openAIToolCall, 0, len(resp.ToolCalls))
-	for idx, tc := range resp.ToolCalls {
+	for _, tc := range resp.ToolCalls {
 		name := strings.TrimSpace(tc.Name)
 		if name == "" {
 			continue
 		}
 		id := strings.TrimSpace(tc.ID)
 		if id == "" {
-			id = fmt.Sprintf("plugin_call_%d", idx+1)
+			id = newID("plugin_call")
 		}
 		args := tc.Arguments
 		if strings.TrimSpace(args) == "" {

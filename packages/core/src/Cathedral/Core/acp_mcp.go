@@ -434,14 +434,8 @@ func acpMcpBuiltinSchemas() []mcpToolSchema {
 	}
 }
 
-func (s *acpMcpServer) listTools(sess *acpMcpSession) []mcpToolSchema {
-	// The `cathedral-mcp` built-in owns this bridge: while disabled it
-	// lists no tools over MCP either (sessions issued before the toggle
-	// stay valid tokens but discover and call nothing).
-	if s.daemon != nil && !s.daemon.mcpPluginEnabled() {
-		return []mcpToolSchema{}
-	}
-	tools := []mcpToolSchema{
+func acpMcpSubagentSchemas() []mcpToolSchema {
+	return []mcpToolSchema{
 		{
 			Name:        "subagent_spawn",
 			Description: "Start a background Cathedral subagent with an existing role. Returns immediately; use subagent_wait to collect its result.",
@@ -486,6 +480,16 @@ func (s *acpMcpServer) listTools(sess *acpMcpSession) []mcpToolSchema {
 			},
 		},
 	}
+}
+
+func (s *acpMcpServer) listTools(sess *acpMcpSession) []mcpToolSchema {
+	// The `cathedral-mcp` built-in owns this bridge: while disabled it
+	// lists no tools over MCP either (sessions issued before the toggle
+	// stay valid tokens but discover and call nothing).
+	if s.daemon != nil && !s.daemon.mcpPluginEnabled() {
+		return []mcpToolSchema{}
+	}
+	tools := acpMcpSubagentSchemas()
 
 	if !acpMcpBuiltinsDisabled() {
 		tools = append(tools, acpMcpBuiltinSchemas()...)

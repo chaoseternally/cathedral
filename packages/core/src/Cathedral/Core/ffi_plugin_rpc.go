@@ -655,6 +655,8 @@ func (p *pluginProcess) handleCallback(method string, params json.RawMessage) (a
 		return map[string]any{"ok": true}, nil
 	case "agents/capabilities", "agents/run", "agents/cancel", "agents/poll", "agents/tool_result", "agents/session/close", "agents/session/rotate", "agents/session/status":
 		return p.handlePluginAgent(method, params)
+	case "scopes/create", "scopes/list", "scopes/get", "scopes/request_grant", "scopes/revoke_grant", "scopes/revoke":
+		return p.handlePluginScopes(method, params)
 	case "llm/complete":
 		return p.handleLLMComplete(params)
 	case "jobs/start", "jobs/update", "jobs/finish", "jobs/list", "jobs/cancel":
@@ -666,7 +668,7 @@ func (p *pluginProcess) handleCallback(method string, params json.RawMessage) (a
 			return nil, &pluginRPCError{Code: -32001, Message: "ui_ask capability required"}
 		}
 		return p.handlePluginAsk(params)
-	case "crons/list", "crons/create", "crons/delete", "crons/trigger":
+	case "crons/list", "crons/create", "crons/update", "crons/pause", "crons/resume", "crons/delete", "crons/trigger", "crons/runs", "crons/cancel_run":
 		return p.handleCronsCallback(method, params)
 	case "service/call":
 		var in struct {

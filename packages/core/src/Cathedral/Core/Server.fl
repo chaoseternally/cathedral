@@ -229,6 +229,49 @@ let handle_plugin_ask request ask_id =
   else
     Http.error_response 405 "method not allowed"
 
+handle_plugin_scopes :
+  Contract.HttpRequest -> String ->{RuntimeHost.RuntimeHost} Option Contract.HttpResponse
+let handle_plugin_scopes request plugin_id =
+  if request.method == "GET" then
+    Http.raw_json_response 200 (RuntimeHost.RuntimeHost.list_plugin_scopes plugin_id) catch
+    | RuntimeHost.RuntimeHostError msg -> Http.error_response 400 msg
+  else
+    Http.error_response 405 "method not allowed"
+
+handle_plugin_scope_grants :
+  Contract.HttpRequest -> String -> String ->{RuntimeHost.RuntimeHost} Option Contract.HttpResponse
+let handle_plugin_scope_grants request plugin_id scope_id =
+  if request.method == "POST" then
+    Http.raw_json_response
+      200
+      (RuntimeHost.RuntimeHost.mutate_plugin_scope_grant plugin_id scope_id request.body)
+    catch
+    | RuntimeHost.RuntimeHostError msg -> Http.error_response 400 msg
+  else
+    Http.error_response 405 "method not allowed"
+
+handle_plugin_scope_revoke :
+  Contract.HttpRequest -> String -> String ->{RuntimeHost.RuntimeHost} Option Contract.HttpResponse
+let handle_plugin_scope_revoke request plugin_id scope_id =
+  if request.method == "POST" then
+    Http.raw_json_response 200 (RuntimeHost.RuntimeHost.revoke_plugin_scope plugin_id scope_id)
+    catch
+    | RuntimeHost.RuntimeHostError msg -> Http.error_response 400 msg
+  else
+    Http.error_response 405 "method not allowed"
+
+handle_plugin_grant_request :
+  Contract.HttpRequest -> String ->{RuntimeHost.RuntimeHost} Option Contract.HttpResponse
+let handle_plugin_grant_request request req_id =
+  if request.method == "POST" then
+    Http.raw_json_response
+      200
+      (RuntimeHost.RuntimeHost.resolve_plugin_grant_request req_id request.body)
+    catch
+    | RuntimeHost.RuntimeHostError msg -> Http.error_response 400 msg
+  else
+    Http.error_response 405 "method not allowed"
+
 sessions_acp_action :
   Contract.HttpRequest ->
   String ->
@@ -294,7 +337,13 @@ let route_api request segments =
   | ["", "api", "plugin-jobs"] -> handle_plugin_jobs request
   | ["", "api", "plugin-jobs", job_id, "cancel"] -> handle_plugin_job_cancel request job_id
   | ["", "api", "plugin-asks", ask_id] -> handle_plugin_ask request ask_id
+  | ["", "api", "plugin-grant-requests", req_id] -> handle_plugin_grant_request request req_id
   | ["", "api", "plugins"] -> PluginsApi.handle_collection_live request
+  | ["", "api", "plugins", plugin_id, "scopes"] -> handle_plugin_scopes request plugin_id
+  | ["", "api", "plugins", plugin_id, "scopes", scope_id, "grants"] ->
+    handle_plugin_scope_grants request plugin_id scope_id
+  | ["", "api", "plugins", plugin_id, "scopes", scope_id, "revoke"] ->
+    handle_plugin_scope_revoke request plugin_id scope_id
   | ["", "api", "plugins", plugin_id, "settings"] ->
     PluginsApi.handle_settings_live request plugin_id ""
   | ["", "api", "projects", project_id, "plugins", plugin_id, "settings"] ->

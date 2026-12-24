@@ -85,8 +85,9 @@ const (
 type subagentContextKey struct{}
 
 type subagentRuntime struct {
-	taskID    string
-	overrides map[string]string
+	taskID      string
+	overrides   map[string]string
+	pluginScope *pluginScopeRuntime
 }
 
 // queuedSubagent is one admitted-but-not-started run. The context is created
@@ -196,10 +197,13 @@ type cathedralDaemon struct {
 	// Plugin background jobs and pending ui/ask requests, keyed by job/ask
 	// id (see ffi_plugin_jobs.go). Maps are lazily created so test daemons
 	// built by hand behave the same as ffiCreateDaemon ones.
-	pluginJobsMu sync.Mutex
-	pluginJobs   map[string]*pluginJobRecord
-	pluginAsksMu sync.Mutex
-	pluginAsks   map[string]*pendingPluginAsk
+	pluginJobsMu      sync.Mutex
+	pluginJobs        map[string]*pluginJobRecord
+	pluginJobsLoaded  bool
+	pluginAsksMu      sync.Mutex
+	pluginAsks        map[string]*pendingPluginAsk
+	pluginGrantReqsMu sync.Mutex
+	pluginGrantReqs   map[string]*pendingPluginGrantRequest
 }
 
 func (d *cathedralDaemon) cancelActiveTurn(sessionID string, steer bool) (*activeTurn, bool) {
@@ -495,6 +499,23 @@ func (d *cathedralDaemon) enforcePolicy(ctx context.Context, sessionID, tool, ef
 	case "subagent":
 		rule = pol.Subagent
 	}
+	if runtime := subagentRuntimeOf(ctx); runtime != nil && runtime.pluginScope != nil {
+		// Child subagent launched under a plugin scope inherits the narrowed
+		// scope (never widens to daemon workspace). Role overrides may only
+		// tighten further; subagent and ask are always denied.
+		if effect == "subagent" {
+			d.logScopedTool(*runtime.pluginScope, tool, effect, detail, "SUBAGENT_DEPTH_EXCEEDED", "denied")
+			return errors.New("SUBAGENT_DEPTH_EXCEEDED: subagents cannot spawn or control other subagents")
+		}
+		if level, ok := runtime.overrides[effect]; ok && level == "deny" {
+			d.logScopedTool(*runtime.pluginScope, tool, effect, detail, "denied by role override", "denied")
+			return fmt.Errorf("denied by role policy (%s): %s", effect, detail)
+		}
+		narrowed := *runtime.pluginScope
+		narrowed.ApprovalMode = "deny_ask"
+		_, err := d.enforceScopedPolicy(ctx, narrowed, tool, effect, detail)
+		return err
+	}
 	if runtime := subagentRuntimeOf(ctx); runtime != nil {
 		if level, ok := runtime.overrides[effect]; ok {
 			rule = level
@@ -611,6 +632,27 @@ func (d *cathedralDaemon) executeToolWithCallID(ctx context.Context, sessionID, 
 			"type": "tool_finished", "session_id": sessionID, "call_id": callID, "tool": name, "detail": detail, "status": "error", "output": out,
 		})
 		return out, errors.New(out)
+	}
+
+	if rt := subagentRuntimeOf(ctx); rt != nil && rt.pluginScope != nil {
+		rawArgs := make(map[string]any, len(args))
+		for k, v := range args {
+			rawArgs[k] = v
+		}
+		narrowed := *rt.pluginScope
+		narrowed.ApprovalMode = "deny_ask"
+		out, sErr := d.executeScopedHostTool(ctx, narrowed, name, rawArgs)
+		status := "ok"
+		if sErr != nil {
+			out = sErr.Error()
+			status = "error"
+		}
+		if d.hub != nil {
+			d.hub.broadcast(map[string]any{
+				"type": "tool_finished", "session_id": sessionID, "call_id": callID, "tool": name, "detail": detail, "status": status, "output": out,
+			})
+		}
+		return out, sErr
 	}
 
 	if err := d.enforcePolicy(ctx, sessionID, name, effect, detail); err != nil {
@@ -1893,21 +1935,42 @@ func compactionReduces(previous string, chunk []messageRecord, candidate string)
 func (d *cathedralDaemon) loadAndStartCrons() {
 	crons, _ := d.store.listCrons()
 	for _, c := range crons {
-		if c.Enabled {
+		if c.Enabled && !c.Paused {
 			d.scheduleCron(c)
 		}
 	}
 	d.cronSched.Start()
+	d.catchUpMissedCrons(time.Now().UTC())
 }
 
 func (d *cathedralDaemon) scheduleCron(c cronRecord) {
 	d.cronMu.Lock()
 	defer d.cronMu.Unlock()
 	if oldID, ok := d.cronEntries[c.ID]; ok {
-		d.cronSched.Remove(oldID)
+		if d.cronSched != nil {
+			d.cronSched.Remove(oldID)
+		}
 		delete(d.cronEntries, c.ID)
 	}
-	if !c.Enabled {
+	if !c.Enabled || c.Paused {
+		return
+	}
+	if strings.TrimSpace(c.Kind) == "once" {
+		runAt, err := time.Parse(time.RFC3339, strings.TrimSpace(c.RunAt))
+		if err != nil {
+			return
+		}
+		delay := time.Until(runAt)
+		if delay < 0 {
+			return
+		}
+		snapshot := c
+		time.AfterFunc(delay, func() {
+			_, _ = d.startScheduledCronRun(snapshot)
+		})
+		return
+	}
+	if d.cronSched == nil {
 		return
 	}
 	entryID, err := d.cronSched.AddFunc(c.Schedule, func() {
@@ -1972,6 +2035,10 @@ func (d *cathedralDaemon) resolvedRoleThinking(ctx context.Context, role roleRec
 }
 
 func (d *cathedralDaemon) spawnSubagentFromTool(ctx context.Context, sessionID, roleKey, prompt string) (subagentTaskRecord, error) {
+	return d.spawnSubagentFromToolWithScope(ctx, sessionID, roleKey, prompt, nil)
+}
+
+func (d *cathedralDaemon) spawnSubagentFromToolWithScope(ctx context.Context, sessionID, roleKey, prompt string, scopeRT *pluginScopeRuntime) (subagentTaskRecord, error) {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
 		return subagentTaskRecord{}, errors.New("subagent prompt is required")
@@ -2002,7 +2069,7 @@ func (d *cathedralDaemon) spawnSubagentFromTool(ctx context.Context, sessionID, 
 		ErrorText:    "",
 		CreatedAt:    time.Now().UTC().Format(time.RFC3339),
 	}
-	launched, err := d.launchSubagent(task)
+	launched, err := d.launchSubagentWithScope(task, scopeRT)
 	if err != nil {
 		return task, err
 	}
@@ -2026,6 +2093,15 @@ func (d *cathedralDaemon) runSubagentTask(ctx context.Context, cancel context.Ca
 	settings, _ := d.store.getSettings()
 	role := task.RoleSnapshot
 	ws := d.workspaceForSession(task.SessionID)
+	projSysPrompt := d.projectRootForSession(task.SessionID)
+	if rt := subagentRuntimeOf(ctx); rt != nil && rt.pluginScope != nil {
+		if scope, err := d.store.getPluginScope(rt.pluginScope.ScopeID); err == nil && scope != nil {
+			ws = scope.PrivateRoot
+		} else {
+			ws = ""
+		}
+		projSysPrompt = ""
+	}
 	// Spec layer order: base prompt, the role's own prompt, the configured
 	// global prompt, project context, then the skill catalog (names and
 	// descriptions only; bodies load through `use_skill`). ACP providers
@@ -2033,15 +2109,15 @@ func (d *cathedralDaemon) runSubagentTask(ctx context.Context, cancel context.Ca
 	// omitted for ACP roles.
 	instructions := ""
 	skillCatalog := ""
-	if !isACPProvider(role.Provider) {
+	if !isACPProvider(role.Provider) && ws != "" {
 		instructions = d.projectInstructionsSection(ws)
-		if d.skillsPluginEnabled() {
+		if d.skillsPluginEnabled() && (subagentRuntimeOf(ctx) == nil || subagentRuntimeOf(ctx).pluginScope == nil) {
 			skillCatalog = skillCatalogSection(discoverSkills(ws))
 		}
 	}
 	sysPrompt := joinPromptLayers(
 		role.Prompt,
-		d.configuredSystemPrompt(settings, d.projectRootForSession(task.SessionID)),
+		d.configuredSystemPrompt(settings, projSysPrompt),
 		instructions,
 		skillCatalog,
 	)
@@ -2496,6 +2572,7 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 		fakeLLM:         flickrt.AsBool(fakeVal),
 		pluginJobs:           map[string]*pluginJobRecord{},
 		pluginAsks:           map[string]*pendingPluginAsk{},
+		pluginGrantReqs:      map[string]*pendingPluginGrantRequest{},
 		preparedCompactions:  map[string]*preparedCompaction{},
 		preparingCompactions: map[string]bool{},
 		idleCompactStop:      make(chan struct{}),

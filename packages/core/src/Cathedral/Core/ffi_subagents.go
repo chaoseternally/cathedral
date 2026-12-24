@@ -81,6 +81,10 @@ func ffiGetSubagentTask(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) (flick
 // queued until an execution slot frees. The limit keeps a burst of subagents
 // from opening unbounded provider streams.
 func (d *cathedralDaemon) launchSubagent(task subagentTaskRecord) (subagentTaskRecord, error) {
+	return d.launchSubagentWithScope(task, nil)
+}
+
+func (d *cathedralDaemon) launchSubagentWithScope(task subagentTaskRecord, scopeRT *pluginScopeRuntime) (subagentTaskRecord, error) {
 	ctxRun, cancel := context.WithCancel(context.Background())
 	overrides := map[string]string{}
 	for _, override := range task.RoleSnapshot.PolicyOverrides {
@@ -88,7 +92,14 @@ func (d *cathedralDaemon) launchSubagent(task subagentTaskRecord) (subagentTaskR
 			overrides[override.Effect] = override.Level
 		}
 	}
-	ctxRun = context.WithValue(ctxRun, subagentContextKey{}, &subagentRuntime{taskID: task.ID, overrides: overrides})
+	var childScope *pluginScopeRuntime
+	if scopeRT != nil {
+		cp := *scopeRT
+		cp.ApprovalMode = "deny_ask"
+		cp.ManifestCaps = append([]string(nil), scopeRT.ManifestCaps...)
+		childScope = &cp
+	}
+	ctxRun = context.WithValue(ctxRun, subagentContextKey{}, &subagentRuntime{taskID: task.ID, overrides: overrides, pluginScope: childScope})
 
 	d.subagentMu.Lock()
 	queued := d.subagentActive >= d.subagentLimit

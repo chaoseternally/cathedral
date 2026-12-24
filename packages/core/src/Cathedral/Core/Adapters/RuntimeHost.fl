@@ -68,6 +68,10 @@ service RuntimeHost =
   list_plugin_jobs : Unit ->{} String
   cancel_plugin_job : String ->{; RuntimeHostError} String
   resolve_plugin_ask : String -> String ->{; RuntimeHostError} String
+  list_plugin_scopes : String ->{; RuntimeHostError} String
+  mutate_plugin_scope_grant : String -> String -> String ->{; RuntimeHostError} String
+  revoke_plugin_scope : String -> String ->{; RuntimeHostError} String
+  resolve_plugin_grant_request : String -> String ->{; RuntimeHostError} String
   register_ws_socket : Http.WebSocket.WebSocket ->{} Unit
   unregister_ws_socket : Http.WebSocket.WebSocket ->{} Unit
   watch_workspace : Http.WebSocket.WebSocket -> FfiTypes.WatchWorkspaceData ->{} Unit
@@ -199,6 +203,14 @@ let live daemon =
     cancel_plugin_job = fun id -> map_plugin (fun () -> Ffi.cancel_plugin_job daemon id)
     resolve_plugin_ask = fun ask_id body ->
       map_plugin (fun () -> Ffi.resolve_plugin_ask daemon ask_id body)
+    list_plugin_scopes = fun plugin_id ->
+      map_plugin (fun () -> Ffi.list_plugin_scopes daemon plugin_id)
+    mutate_plugin_scope_grant = fun plugin_id scope_id body ->
+      map_plugin (fun () -> Ffi.mutate_plugin_scope_grant daemon plugin_id scope_id body)
+    revoke_plugin_scope = fun plugin_id scope_id ->
+      map_plugin (fun () -> Ffi.revoke_plugin_scope daemon plugin_id scope_id)
+    resolve_plugin_grant_request = fun req_id body ->
+      map_plugin (fun () -> Ffi.resolve_plugin_grant_request daemon req_id body)
     register_ws_socket = Ffi.register_ws_socket daemon
     unregister_ws_socket = Ffi.unregister_ws_socket daemon
     watch_workspace = Ffi.watch_workspace daemon

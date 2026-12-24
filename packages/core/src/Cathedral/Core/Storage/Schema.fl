@@ -31,6 +31,12 @@ let ddl = [
   "CREATE TABLE IF NOT EXISTS plugin_states ( plugin_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL )",
   "CREATE TABLE IF NOT EXISTS plugin_kv ( plugin_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (plugin_id, key) )",
   "CREATE INDEX IF NOT EXISTS idx_plugin_kv_plugin ON plugin_kv(plugin_id, key)",
+  "CREATE TABLE IF NOT EXISTS plugin_jobs ( id TEXT PRIMARY KEY, plugin_id TEXT NOT NULL, project_id TEXT NOT NULL DEFAULT '', scope_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, progress REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0 )",
+  "CREATE INDEX IF NOT EXISTS idx_plugin_jobs_plugin ON plugin_jobs(plugin_id, created_at DESC)",
+  "CREATE TABLE IF NOT EXISTS plugin_scopes ( id TEXT PRIMARY KEY, owner_plugin_id TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', private_root TEXT NOT NULL, grants_version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, revoked_at TEXT )",
+  "CREATE INDEX IF NOT EXISTS idx_plugin_scopes_owner ON plugin_scopes(owner_plugin_id)",
+  "CREATE TABLE IF NOT EXISTS plugin_scope_grants ( id TEXT PRIMARY KEY, scope_id TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', mode TEXT NOT NULL, config_json TEXT NOT NULL DEFAULT '{}', granted_by TEXT NOT NULL, created_at TEXT NOT NULL, revoked_at TEXT, UNIQUE (scope_id, kind, target), FOREIGN KEY (scope_id) REFERENCES plugin_scopes(id) ON DELETE CASCADE )",
+  "CREATE INDEX IF NOT EXISTS idx_scope_grants_scope ON plugin_scope_grants(scope_id)",
   "CREATE TABLE IF NOT EXISTS projects ( id TEXT PRIMARY KEY, name TEXT NOT NULL, root_path TEXT NOT NULL UNIQUE, layout_json TEXT NOT NULL DEFAULT '', last_opened_at TEXT NOT NULL, system_prompt TEXT NOT NULL DEFAULT '' )",
   "CREATE INDEX IF NOT EXISTS idx_projects_last_opened ON projects(last_opened_at DESC)",
   "CREATE TABLE IF NOT EXISTS model_context_limits ( provider TEXT NOT NULL, model TEXT NOT NULL, context_limit INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (provider, model) )",
@@ -74,6 +80,15 @@ let migrations = [
   "ALTER TABLE crons ADD COLUMN thinking TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE crons ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'read_only'",
   "ALTER TABLE projects ADD COLUMN system_prompt TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE sessions ADD COLUMN owner_plugin_id TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE sessions ADD COLUMN owner_scope_id TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE crons ADD COLUMN owner_plugin_id TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE crons ADD COLUMN scope_id TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE crons ADD COLUMN kind TEXT NOT NULL DEFAULT 'cron'",
+  "ALTER TABLE crons ADD COLUMN run_at TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE crons ADD COLUMN paused INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE crons ADD COLUMN last_claimed_occurrence TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE crons ADD COLUMN delivery_target TEXT NOT NULL DEFAULT ''",
 ]
 migrate : Unit ->{Db.Db} Result String Unit
 let migrate () =

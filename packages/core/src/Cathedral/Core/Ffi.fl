@@ -457,6 +457,26 @@ resolve_plugin_ask : Daemon -> String -> String ->{; FfiPluginError} String
 foreign resolve_plugin_ask from "./ffi_plugin_jobs.go" "ffiResolvePluginAsk"
   catch ffi_plugin_error
 
+/// Plugin isolated scopes (`scopes/*` host callbacks in `ffi_plugin_scopes.go`,
+/// `ffi_plugin_scope_paths.go`, and `ffi_plugin_scope_tools.go`): scope
+/// inspection, user-mediated grant mutations/revocation, and resolving pending
+/// `scopes/request_grant` calls.
+list_plugin_scopes : Daemon -> String ->{; FfiPluginError} String
+foreign list_plugin_scopes from "./ffi_plugin_scopes.go" "ffiListPluginScopes"
+  catch ffi_plugin_error
+
+mutate_plugin_scope_grant : Daemon -> String -> String -> String ->{; FfiPluginError} String
+foreign mutate_plugin_scope_grant from "./ffi_plugin_scopes.go" "ffiMutatePluginScopeGrant"
+  catch ffi_plugin_error
+
+revoke_plugin_scope : Daemon -> String -> String ->{; FfiPluginError} String
+foreign revoke_plugin_scope from "./ffi_plugin_scope_paths.go" "ffiRevokePluginScope"
+  catch ffi_plugin_error
+
+resolve_plugin_grant_request : Daemon -> String -> String ->{; FfiPluginError} String
+foreign resolve_plugin_grant_request from "./ffi_plugin_scope_tools.go" "ffiResolvePluginGrantRequest"
+  catch ffi_plugin_error
+
 command_available : String ->{} Bool
 foreign effect command_available from "./ffi_misc.go" "ffiCommandAvailable"
 
