@@ -54,6 +54,9 @@ func pluginCronTag(pluginID string) string {
 }
 
 func pluginOwnsCron(pluginID string, c cronRecord) bool {
+	if c.OwnerPluginID != "" {
+		return c.OwnerPluginID == pluginID
+	}
 	return strings.HasPrefix(c.Name, pluginCronTag(pluginID))
 }
 
@@ -78,6 +81,11 @@ type pluginCronCreateParams struct {
 	Name           string `json:"name"`
 	Schedule       string `json:"schedule"`
 	Expression     string `json:"expression"`
+	Kind           string `json:"kind"`
+	RunAt          string `json:"run_at"`
+	ScopeID        string `json:"scope_id"`
+	DeliveryTarget string `json:"delivery_target"`
+	Paused         *bool  `json:"paused"`
 	Prompt         string `json:"prompt"`
 	RoleID         string `json:"role_id"`
 	Workspace      string `json:"workspace"`
@@ -86,6 +94,27 @@ type pluginCronCreateParams struct {
 	Thinking       string `json:"thinking"`
 	PermissionMode string `json:"permission_mode"`
 	Enabled        *bool  `json:"enabled"`
+}
+
+type pluginCronUpdateParams struct {
+	ID             string  `json:"id"`
+	CronID         string  `json:"cron_id"`
+	Name           *string `json:"name"`
+	Schedule       *string `json:"schedule"`
+	Expression     *string `json:"expression"`
+	RunAt          *string `json:"run_at"`
+	DeliveryTarget *string `json:"delivery_target"`
+	Prompt         *string `json:"prompt"`
+	PermissionMode *string `json:"permission_mode"`
+	Enabled        *bool   `json:"enabled"`
+	Paused         *bool   `json:"paused"`
+}
+
+func (in pluginCronUpdateParams) cronID() string {
+	if strings.TrimSpace(in.ID) != "" {
+		return strings.TrimSpace(in.ID)
+	}
+	return strings.TrimSpace(in.CronID)
 }
 
 type pluginCronIDParams struct {
@@ -139,6 +168,137 @@ func (p *pluginProcess) handleCronsCallback(method string, params json.RawMessag
 			p.daemon.scheduleCron(record)
 		}
 		return map[string]any{"cron": pluginCronViewOf(p.cfg.PluginID, record)}, nil
+	case "crons/update":
+		var in pluginCronUpdateParams
+		if err := json.Unmarshal(params, &in); err != nil {
+			return nil, badParams("invalid crons/update params")
+		}
+		idRaw, _ := json.Marshal(pluginCronIDParams{ID: in.cronID()})
+		record, rpcErr := p.ownedPluginCron(idRaw, badParams)
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
+		updated := *record
+		if in.Name != nil {
+			name := strings.TrimSpace(*in.Name)
+			if name == "" {
+				return nil, badParams("name cannot be empty")
+			}
+			updated.Name = pluginCronTag(p.cfg.PluginID) + name
+		}
+		if in.Prompt != nil {
+			prompt := strings.TrimSpace(*in.Prompt)
+			if prompt == "" {
+				return nil, badParams("prompt cannot be empty")
+			}
+			updated.Prompt = prompt
+		}
+		if in.Schedule != nil || in.Expression != nil {
+			sched := ""
+			if in.Schedule != nil {
+				sched = strings.TrimSpace(*in.Schedule)
+			}
+			if sched == "" && in.Expression != nil {
+				sched = strings.TrimSpace(*in.Expression)
+			}
+			if sched == "" {
+				return nil, badParams("schedule cannot be empty")
+			}
+			if _, err := cron.ParseStandard(sched); err != nil {
+				return nil, badParams(fmt.Sprintf("invalid cron schedule: %v", err))
+			}
+			updated.Schedule = sched
+		}
+		if in.RunAt != nil {
+			ra := strings.TrimSpace(*in.RunAt)
+			if ra != "" {
+				if _, err := time.Parse(time.RFC3339, ra); err != nil {
+					return nil, badParams("invalid run_at (RFC3339 required)")
+				}
+			}
+			updated.RunAt = ra
+		}
+		if in.PermissionMode != nil {
+			pm := normalizePermissionMode(*in.PermissionMode)
+			if pm != "read_only" && pm != "workspace_auto" {
+				return nil, badParams("invalid permission_mode: " + pm)
+			}
+			updated.PermissionMode = pm
+		}
+		if in.DeliveryTarget != nil {
+			updated.DeliveryTarget = strings.TrimSpace(*in.DeliveryTarget)
+		}
+		if in.Enabled != nil {
+			updated.Enabled = *in.Enabled
+		}
+		if in.Paused != nil {
+			updated.Paused = *in.Paused
+		}
+		if err := p.daemon.store.upsertCron(updated); err != nil {
+			return nil, &pluginRPCError{Code: -32603, Message: err.Error()}
+		}
+		if p.daemon.cronSched != nil {
+			p.daemon.scheduleCron(updated)
+		}
+		return map[string]any{"cron": pluginCronViewOf(p.cfg.PluginID, updated)}, nil
+	case "crons/pause", "crons/resume":
+		record, rpcErr := p.ownedPluginCron(params, badParams)
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
+		updated := *record
+		updated.Paused = method == "crons/pause"
+		if err := p.daemon.store.upsertCron(updated); err != nil {
+			return nil, &pluginRPCError{Code: -32603, Message: err.Error()}
+		}
+		if p.daemon.cronSched != nil {
+			p.daemon.scheduleCron(updated)
+		}
+		return map[string]any{"cron": pluginCronViewOf(p.cfg.PluginID, updated)}, nil
+	case "crons/runs":
+		record, rpcErr := p.ownedPluginCron(params, badParams)
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
+		runs, err := p.daemon.store.listCronRuns(record.ID, 50)
+		if err != nil {
+			return nil, &pluginRPCError{Code: -32603, Message: err.Error()}
+		}
+		return map[string]any{"runs": runs}, nil
+	case "crons/cancel_run":
+		var in struct {
+			ID     string `json:"id"`
+			CronID string `json:"cron_id"`
+			RunID  string `json:"run_id"`
+		}
+		if err := json.Unmarshal(params, &in); err != nil {
+			return nil, badParams("invalid crons/cancel_run params")
+		}
+		idRaw, _ := json.Marshal(pluginCronIDParams{ID: in.ID, CronID: in.CronID})
+		record, rpcErr := p.ownedPluginCron(idRaw, badParams)
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
+		runID := strings.TrimSpace(in.RunID)
+		if runID == "" {
+			return nil, badParams("run_id is required")
+		}
+		runs, err := p.daemon.store.listCronRuns(record.ID, 200)
+		if err != nil {
+			return nil, &pluginRPCError{Code: -32603, Message: err.Error()}
+		}
+		found := false
+		for _, r := range runs {
+			if r.ID == runID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, &pluginRPCError{Code: -32001, Message: "crons denied: run does not belong to this cron"}
+		}
+		cancelled := p.daemon.cancelCronRunByID(runID)
+		return map[string]any{"ok": true, "cancelled": cancelled, "run_id": runID}, nil
 	case "crons/delete":
 		record, rpcErr := p.ownedPluginCron(params, badParams)
 		if rpcErr != nil {
@@ -199,15 +359,72 @@ func (p *pluginProcess) buildPluginCron(in pluginCronCreateParams) (cronRecord, 
 	if name == "" {
 		return cronRecord{}, fmt.Errorf("name is required")
 	}
+	kind := strings.TrimSpace(in.Kind)
+	if kind == "" {
+		kind = "cron"
+	}
+	if kind != "cron" && kind != "once" {
+		return cronRecord{}, fmt.Errorf("invalid cron kind: %s", kind)
+	}
 	schedule := strings.TrimSpace(in.Schedule)
 	if schedule == "" {
 		schedule = strings.TrimSpace(in.Expression)
 	}
-	if schedule == "" {
-		return cronRecord{}, fmt.Errorf("schedule is required")
+	runAt := strings.TrimSpace(in.RunAt)
+	if kind == "once" {
+		if runAt == "" {
+			return cronRecord{}, fmt.Errorf("run_at is required for kind=once")
+		}
+		parsedAt, err := time.Parse(time.RFC3339, runAt)
+		if err != nil {
+			return cronRecord{}, fmt.Errorf("invalid run_at (RFC3339 required): %v", err)
+		}
+		runAt = parsedAt.UTC().Format(time.RFC3339)
+		if schedule == "" {
+			schedule = "@once"
+		}
+	} else {
+		if schedule == "" {
+			return cronRecord{}, fmt.Errorf("schedule is required")
+		}
+		if _, err := cron.ParseStandard(schedule); err != nil {
+			return cronRecord{}, fmt.Errorf("invalid cron schedule: %v", err)
+		}
 	}
-	if _, err := cron.ParseStandard(schedule); err != nil {
-		return cronRecord{}, fmt.Errorf("invalid cron schedule: %v", err)
+	scopeID := strings.TrimSpace(in.ScopeID)
+	if scopeID != "" {
+		scope, rpcErr := p.ownedPluginScope(scopeID)
+		if rpcErr != nil {
+			return cronRecord{}, fmt.Errorf("%s", rpcErr.Message)
+		}
+		if scope.RevokedAt != "" {
+			return cronRecord{}, fmt.Errorf("SCOPE_REVOKED")
+		}
+		g, ok := activeGrantOf(scope, "cron", "")
+		if !ok || g.Mode != "allow" {
+			return cronRecord{}, fmt.Errorf("GRANT_DENIED: cron grant required on scope %s", scopeID)
+		}
+		if kind == "once" {
+			if allow, exists := g.Config["one_shot"].(bool); exists && !allow {
+				return cronRecord{}, fmt.Errorf("GRANT_DENIED: one_shot crons not allowed on scope")
+			}
+		} else {
+			if allow, exists := g.Config["recurring"].(bool); exists && !allow {
+				return cronRecord{}, fmt.Errorf("GRANT_DENIED: recurring crons not allowed on scope")
+			}
+		}
+		if maxF, exists := g.Config["max_active"].(float64); exists && maxF > 0 {
+			all, _ := p.daemon.store.listCrons()
+			active := 0
+			for _, existing := range all {
+				if existing.ScopeID == scopeID && existing.Enabled && !existing.Paused {
+					active++
+				}
+			}
+			if active >= int(maxF) {
+				return cronRecord{}, fmt.Errorf("GRANT_DENIED: scope max_active cron limit reached (%d)", int(maxF))
+			}
+		}
 	}
 	prompt := strings.TrimSpace(in.Prompt)
 	if prompt == "" {
@@ -250,6 +467,10 @@ func (p *pluginProcess) buildPluginCron(in pluginCronCreateParams) (cronRecord, 
 	if in.Enabled != nil {
 		enabled = *in.Enabled
 	}
+	paused := false
+	if in.Paused != nil {
+		paused = *in.Paused
+	}
 	return cronRecord{
 		ID:             newID("cron"),
 		Name:           pluginCronTag(p.cfg.PluginID) + name,
@@ -263,6 +484,12 @@ func (p *pluginProcess) buildPluginCron(in pluginCronCreateParams) (cronRecord, 
 		PermissionMode: permissionMode,
 		Enabled:        enabled,
 		CreatedAt:      time.Now().UTC().Format(time.RFC3339),
+		OwnerPluginID:  p.cfg.PluginID,
+		ScopeID:        scopeID,
+		Kind:           kind,
+		RunAt:          runAt,
+		Paused:         paused,
+		DeliveryTarget: strings.TrimSpace(in.DeliveryTarget),
 	}, nil
 }
 

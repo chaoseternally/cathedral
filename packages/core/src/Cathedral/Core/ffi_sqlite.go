@@ -262,19 +262,26 @@ const sessionQueueDDL = `CREATE TABLE IF NOT EXISTS session_queue (
 const sessionQueueIndexDDL = `CREATE INDEX IF NOT EXISTS idx_session_queue_session ON session_queue(session_id, position, created_at)`
 
 type cronRecord struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Schedule       string `json:"schedule"`
-	Prompt         string `json:"prompt"`
-	RoleID         string `json:"role_id"`
-	Workspace      string `json:"workspace"`
-	Provider       string `json:"provider"`
-	Model          string `json:"model"`
-	Thinking       string `json:"thinking"`
-	PermissionMode string `json:"permission_mode"`
-	Enabled        bool   `json:"enabled"`
-	LastRunAt      string `json:"last_run_at"`
-	CreatedAt      string `json:"created_at"`
+	ID                    string `json:"id"`
+	Name                  string `json:"name"`
+	Schedule              string `json:"schedule"`
+	Prompt                string `json:"prompt"`
+	RoleID                string `json:"role_id"`
+	Workspace             string `json:"workspace"`
+	Provider              string `json:"provider"`
+	Model                 string `json:"model"`
+	Thinking              string `json:"thinking"`
+	PermissionMode        string `json:"permission_mode"`
+	Enabled               bool   `json:"enabled"`
+	LastRunAt             string `json:"last_run_at"`
+	CreatedAt             string `json:"created_at"`
+	OwnerPluginID         string `json:"owner_plugin_id,omitempty"`
+	ScopeID               string `json:"scope_id,omitempty"`
+	Kind                  string `json:"kind,omitempty"`
+	RunAt                 string `json:"run_at,omitempty"`
+	Paused                bool   `json:"paused"`
+	LastClaimedOccurrence string `json:"last_claimed_occurrence,omitempty"`
+	DeliveryTarget        string `json:"delivery_target,omitempty"`
 }
 
 // cronRunRecord is one recorded cron execution. ToolCalls/Parts are the
@@ -331,13 +338,16 @@ type jobRecord struct {
 }
 
 type pendingApproval struct {
-	ID        string    `json:"id"`
-	SessionID string    `json:"session_id"`
-	Tool      string    `json:"tool"`
-	Effect    string    `json:"effect"`
-	Detail    string    `json:"detail"`
-	CreatedAt string    `json:"created_at"`
-	ch        chan bool `json:"-"`
+	ID         string    `json:"id"`
+	SessionID  string    `json:"session_id"`
+	Tool       string    `json:"tool"`
+	Effect     string    `json:"effect"`
+	Detail     string    `json:"detail"`
+	PluginID   string    `json:"plugin_id,omitempty"`
+	ScopeID    string    `json:"scope_id,omitempty"`
+	ScopeLabel string    `json:"scope_label,omitempty"`
+	CreatedAt  string    `json:"created_at"`
+	ch         chan bool `json:"-"`
 }
 
 type modelInfo struct {
@@ -1490,7 +1500,7 @@ func (s *sqliteStore) saveModelContextLimit(provider, model string, limit int) e
 	return err
 }
 
-const cronColumnsSQL = "id, name, schedule, prompt, role_id, workspace, provider, model, thinking, permission_mode, enabled, last_run_at, created_at"
+const cronColumnsSQL = "id, name, schedule, prompt, role_id, workspace, provider, model, thinking, permission_mode, enabled, last_run_at, created_at, COALESCE(owner_plugin_id, ''), COALESCE(scope_id, ''), COALESCE(kind, 'cron'), COALESCE(run_at, ''), COALESCE(paused, 0), COALESCE(last_claimed_occurrence, ''), COALESCE(delivery_target, '')"
 
 const cronRunsDDL = `CREATE TABLE IF NOT EXISTS cron_runs (
 	id TEXT PRIMARY KEY,
@@ -1537,6 +1547,13 @@ func (s *sqliteStore) ensureCronSchema() {
 		"ALTER TABLE crons ADD COLUMN model TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE crons ADD COLUMN thinking TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE crons ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'read_only'",
+		"ALTER TABLE crons ADD COLUMN owner_plugin_id TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE crons ADD COLUMN scope_id TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE crons ADD COLUMN kind TEXT NOT NULL DEFAULT 'cron'",
+		"ALTER TABLE crons ADD COLUMN run_at TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE crons ADD COLUMN paused INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE crons ADD COLUMN last_claimed_occurrence TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE crons ADD COLUMN delivery_target TEXT NOT NULL DEFAULT ''",
 		cronRunsDDL,
 		cronRunsIndexDDL,
 	} {
@@ -1554,11 +1571,16 @@ func normalizePermissionMode(mode string) string {
 func scanCronRecord(scan func(dest ...any) error) (cronRecord, error) {
 	var c cronRecord
 	var en int
-	err := scan(&c.ID, &c.Name, &c.Schedule, &c.Prompt, &c.RoleID, &c.Workspace, &c.Provider, &c.Model, &c.Thinking, &c.PermissionMode, &en, &c.LastRunAt, &c.CreatedAt)
+	var paused int
+	err := scan(&c.ID, &c.Name, &c.Schedule, &c.Prompt, &c.RoleID, &c.Workspace, &c.Provider, &c.Model, &c.Thinking, &c.PermissionMode, &en, &c.LastRunAt, &c.CreatedAt, &c.OwnerPluginID, &c.ScopeID, &c.Kind, &c.RunAt, &paused, &c.LastClaimedOccurrence, &c.DeliveryTarget)
 	if err != nil {
 		return c, err
 	}
 	c.Enabled = en != 0
+	c.Paused = paused != 0
+	if strings.TrimSpace(c.Kind) == "" {
+		c.Kind = "cron"
+	}
 	c.PermissionMode = normalizePermissionMode(c.PermissionMode)
 	return c, nil
 }
@@ -1595,13 +1617,31 @@ func (s *sqliteStore) getCron(id string) (*cronRecord, error) {
 // upsertCron persists one cron row (the Go twin of Storage.Crons.upsert_cron,
 // used by tests and daemon-side writers; HTTP writes stay in Flick).
 func (s *sqliteStore) upsertCron(c cronRecord) error {
+	s.ensureCronSchema()
+	kind := strings.TrimSpace(c.Kind)
+	if kind == "" {
+		kind = "cron"
+	}
 	_, err := s.db.Exec(
-		`INSERT INTO crons(id, name, schedule, prompt, role_id, workspace, provider, model, thinking, permission_mode, enabled, last_run_at, created_at)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-		 ON CONFLICT(id) DO UPDATE SET name=excluded.name, schedule=excluded.schedule, prompt=excluded.prompt, role_id=excluded.role_id, workspace=excluded.workspace, provider=excluded.provider, model=excluded.model, thinking=excluded.thinking, permission_mode=excluded.permission_mode, enabled=excluded.enabled, last_run_at=excluded.last_run_at`,
-		c.ID, c.Name, c.Schedule, c.Prompt, c.RoleID, c.Workspace, c.Provider, c.Model, c.Thinking, normalizePermissionMode(c.PermissionMode), boolInt(c.Enabled), c.LastRunAt, c.CreatedAt,
+		`INSERT INTO crons(id, name, schedule, prompt, role_id, workspace, provider, model, thinking, permission_mode, enabled, last_run_at, created_at, owner_plugin_id, scope_id, kind, run_at, paused, last_claimed_occurrence, delivery_target)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		 ON CONFLICT(id) DO UPDATE SET name=excluded.name, schedule=excluded.schedule, prompt=excluded.prompt, role_id=excluded.role_id, workspace=excluded.workspace, provider=excluded.provider, model=excluded.model, thinking=excluded.thinking, permission_mode=excluded.permission_mode, enabled=excluded.enabled, last_run_at=excluded.last_run_at, owner_plugin_id=excluded.owner_plugin_id, scope_id=excluded.scope_id, kind=excluded.kind, run_at=excluded.run_at, paused=excluded.paused, last_claimed_occurrence=excluded.last_claimed_occurrence, delivery_target=excluded.delivery_target`,
+		c.ID, c.Name, c.Schedule, c.Prompt, c.RoleID, c.Workspace, c.Provider, c.Model, c.Thinking, normalizePermissionMode(c.PermissionMode), boolInt(c.Enabled), c.LastRunAt, c.CreatedAt, c.OwnerPluginID, c.ScopeID, kind, c.RunAt, boolInt(c.Paused), c.LastClaimedOccurrence, c.DeliveryTarget,
 	)
 	return err
+}
+
+func (s *sqliteStore) claimCronOccurrence(cronID, occurrenceKey string) (bool, error) {
+	s.ensureCronSchema()
+	res, err := s.db.Exec(
+		`UPDATE crons SET last_claimed_occurrence = ? WHERE id = ? AND COALESCE(last_claimed_occurrence, '') != ?`,
+		occurrenceKey, cronID, occurrenceKey,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
 }
 
 func (s *sqliteStore) touchCronLastRun(cronID, at string) error {

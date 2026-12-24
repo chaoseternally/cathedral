@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -91,9 +92,140 @@ func (d *cathedralDaemon) hasActiveCronRun(cronID string) bool {
 // startScheduledCronRun starts a scheduled run unless the cron already
 // has an active run. Manual runs go through startCronRun directly and
 // are not skipped.
+// cronExecutionAllowed checks live plugin enablement and scope/cron grant
+// revocation at fire time. Ordinary user crons (empty owner/scope) always pass.
+func (d *cathedralDaemon) cronExecutionAllowed(c cronRecord) bool {
+	if c.OwnerPluginID != "" && d.store != nil {
+		var enabled int
+		if err := d.store.db.QueryRow("SELECT enabled FROM plugin_states WHERE plugin_id = ?", c.OwnerPluginID).Scan(&enabled); err == nil && enabled == 0 {
+			return false
+		}
+	}
+	if c.ScopeID != "" {
+		if d.store == nil {
+			return false
+		}
+		scope, err := d.store.getPluginScope(c.ScopeID)
+		if err != nil || scope == nil || scope.RevokedAt != "" {
+			return false
+		}
+		if c.OwnerPluginID != "" && scope.OwnerPluginID != c.OwnerPluginID {
+			return false
+		}
+		g, ok := activeGrantOf(scope, "cron", "")
+		if !ok || g.Mode != "allow" {
+			return false
+		}
+	}
+	return true
+}
+
+// latestMissedOccurrence computes at most one latest missed firing key <= now.
+// For one-shot schedules, returns ("once:<run_at>", true) once due.
+// For recurring crons, walks forward from max(last_run_at, created_at) and
+// returns ("cron:<latest_rfc3339>", true) only if strictly after base.
+func latestMissedOccurrence(c cronRecord, now time.Time) (string, bool) {
+	if !c.Enabled || c.Paused {
+		return "", false
+	}
+	now = now.UTC()
+	if strings.TrimSpace(c.Kind) == "once" {
+		runAt, err := time.Parse(time.RFC3339, strings.TrimSpace(c.RunAt))
+		if err != nil {
+			return "", false
+		}
+		runAt = runAt.UTC()
+		if runAt.After(now) {
+			return "", false
+		}
+		key := "once:" + runAt.Format(time.RFC3339)
+		if c.LastClaimedOccurrence == key {
+			return "", false
+		}
+		return key, true
+	}
+	sched, err := cron.ParseStandard(strings.TrimSpace(c.Schedule))
+	if err != nil {
+		return "", false
+	}
+	baseStr := strings.TrimSpace(c.LastRunAt)
+	if baseStr == "" {
+		baseStr = strings.TrimSpace(c.CreatedAt)
+	}
+	base, err := time.Parse(time.RFC3339, baseStr)
+	if err != nil {
+		return "", false
+	}
+	base = base.UTC()
+	if !base.Before(now) {
+		return "", false
+	}
+	var latest time.Time
+	curr := base
+	for i := 0; i < 4096; i++ {
+		next := sched.Next(curr).UTC()
+		if next.IsZero() || next.After(now) || !next.After(curr) {
+			break
+		}
+		latest = next
+		curr = next
+	}
+	if latest.IsZero() {
+		return "", false
+	}
+	key := "cron:" + latest.Format(time.RFC3339)
+	if c.LastClaimedOccurrence == key {
+		return "", false
+	}
+	return key, true
+}
+
+// catchUpMissedCrons claims and triggers at most one latest missed occurrence
+// per enabled, unpaused, non-revoked schedule on daemon startup.
+func (d *cathedralDaemon) catchUpMissedCrons(now time.Time) int {
+	if d == nil || d.store == nil {
+		return 0
+	}
+	crons, err := d.store.listCrons()
+	if err != nil {
+		return 0
+	}
+	launched := 0
+	for _, c := range crons {
+		if !c.Enabled || c.Paused || !d.cronExecutionAllowed(c) {
+			continue
+		}
+		key, ok := latestMissedOccurrence(c, now)
+		if !ok {
+			continue
+		}
+		claimed, err := d.store.claimCronOccurrence(c.ID, key)
+		if err != nil || !claimed {
+			continue
+		}
+		c.LastClaimedOccurrence = key
+		if _, started := d.startScheduledCronRun(c); started {
+			launched++
+		}
+	}
+	return launched
+}
+
 func (d *cathedralDaemon) startScheduledCronRun(c cronRecord) (string, bool) {
+	if d.store != nil {
+		if fresh, err := d.store.getCron(c.ID); err == nil && fresh != nil {
+			c = *fresh
+		}
+	}
+	if !c.Enabled || c.Paused || !d.cronExecutionAllowed(c) {
+		return "", false
+	}
 	if d.hasActiveCronRun(c.ID) {
 		return "", false
+	}
+	if strings.TrimSpace(c.Kind) == "once" && d.store != nil {
+		c.Enabled = false
+		_ = d.store.upsertCron(c)
 	}
 	runID, err := d.startCronRun(c, "schedule")
 	if err != nil {
@@ -345,13 +477,29 @@ func (d *cathedralDaemon) runCronRun(ctx context.Context, cancel context.CancelF
 		cancel()
 	}()
 
-	// finalize settles the run terminally: stamp, persist, broadcast.
+	// finalize settles the run terminally: stamp, persist, broadcast, and
+	// emit a plugin completion event when owned by a plugin.
 	finalize := func(status, errorText string) {
 		run.Status = status
 		run.ErrorText = errorText
 		run.FinishedAt = time.Now().UTC().Format(time.RFC3339)
 		run.DurationMs = time.Since(startedAt).Milliseconds()
 		d.persistCronRun(run)
+		if d.store != nil && d.hub != nil {
+			if c, err := d.store.getCron(run.CronID); err == nil && c != nil && c.OwnerPluginID != "" {
+				payload, _ := json.Marshal(map[string]any{
+					"cron_id":         c.ID,
+					"run_id":          run.ID,
+					"scope_id":        c.ScopeID,
+					"delivery_target": c.DeliveryTarget,
+					"status":          run.Status,
+					"content":         run.Content,
+					"error_text":      run.ErrorText,
+					"finished_at":     run.FinishedAt,
+				})
+				_ = d.hub.broadcastPluginEvent(c.OwnerPluginID, "", "cron_completed", payload)
+			}
+		}
 	}
 
 	if exec.roleErr != nil {

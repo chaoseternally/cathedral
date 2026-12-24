@@ -61,6 +61,7 @@ type pluginJobRecord struct {
 	JobID     string  `json:"job_id"`
 	PluginID  string  `json:"plugin_id"`
 	ProjectID string  `json:"project_id"`
+	ScopeID   string  `json:"scope_id,omitempty"`
 	Title     string  `json:"title"`
 	Detail    string  `json:"detail,omitempty"`
 	Error     string  `json:"error,omitempty"`
@@ -131,6 +132,92 @@ func (job *pluginJobRecord) view() pluginJobRecord {
 	return out
 }
 
+func (s *sqliteStore) ensurePluginJobsSchema() {
+	if s == nil || s.db == nil {
+		return
+	}
+	for _, ddl := range []string{
+		`CREATE TABLE IF NOT EXISTS plugin_jobs (
+			id TEXT PRIMARY KEY,
+			plugin_id TEXT NOT NULL,
+			project_id TEXT NOT NULL DEFAULT '',
+			scope_id TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL,
+			detail TEXT NOT NULL DEFAULT '',
+			error TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL,
+			progress REAL NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			started_at TEXT NOT NULL,
+			finished_at TEXT NOT NULL DEFAULT '',
+			duration_ms INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_plugin_jobs_plugin ON plugin_jobs(plugin_id, created_at DESC)`,
+	} {
+		_, _ = s.db.Exec(ddl)
+	}
+}
+
+func (s *sqliteStore) upsertPluginJob(job pluginJobRecord) {
+	if s == nil || s.db == nil {
+		return
+	}
+	s.ensurePluginJobsSchema()
+	_, _ = s.db.Exec(
+		`INSERT INTO plugin_jobs(id, plugin_id, project_id, scope_id, title, detail, error, status, progress, created_at, updated_at, started_at, finished_at, duration_ms)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		 ON CONFLICT(id) DO UPDATE SET
+		   scope_id=excluded.scope_id,
+		   title=excluded.title,
+		   detail=excluded.detail,
+		   error=excluded.error,
+		   status=excluded.status,
+		   progress=excluded.progress,
+		   updated_at=excluded.updated_at,
+		   finished_at=excluded.finished_at,
+		   duration_ms=excluded.duration_ms`,
+		job.ID, job.PluginID, job.ProjectID, job.ScopeID, job.Title, job.Detail, job.Error, job.Status, job.Progress,
+		job.CreatedAt, job.UpdatedAt, job.StartedAt, job.FinishedAt, job.DurationMs,
+	)
+}
+
+func (d *cathedralDaemon) loadPluginJobsLocked() {
+	if d.pluginJobsLoaded || d.store == nil || d.store.db == nil {
+		return
+	}
+	d.pluginJobsLoaded = true
+	d.store.ensurePluginJobsSchema()
+	rows, err := d.store.db.Query(
+		`SELECT id, plugin_id, project_id, COALESCE(scope_id, ''), title, detail, error, status, progress, created_at, updated_at, started_at, finished_at, duration_ms
+		 FROM plugin_jobs ORDER BY created_at DESC LIMIT ?`,
+		pluginJobsMaxRetained,
+	)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var j pluginJobRecord
+		if err := rows.Scan(&j.ID, &j.PluginID, &j.ProjectID, &j.ScopeID, &j.Title, &j.Detail, &j.Error, &j.Status, &j.Progress, &j.CreatedAt, &j.UpdatedAt, &j.StartedAt, &j.FinishedAt, &j.DurationMs); err != nil {
+			continue
+		}
+		j.JobID = j.ID
+		if t, err := time.Parse(time.RFC3339, j.CreatedAt); err == nil {
+			j.createdAt = t
+		}
+		if j.FinishedAt != "" {
+			if t, err := time.Parse(time.RFC3339, j.FinishedAt); err == nil {
+				j.finishedAt = t
+			}
+		}
+		if _, exists := d.pluginJobs[j.ID]; !exists {
+			cp := j
+			d.pluginJobs[j.ID] = &cp
+		}
+	}
+}
+
 func (d *cathedralDaemon) ensurePluginJobMapsLocked() {
 	if d.pluginJobs == nil {
 		d.pluginJobs = map[string]*pluginJobRecord{}
@@ -138,6 +225,7 @@ func (d *cathedralDaemon) ensurePluginJobMapsLocked() {
 	if d.pluginAsks == nil {
 		d.pluginAsks = map[string]*pendingPluginAsk{}
 	}
+	d.loadPluginJobsLocked()
 }
 
 func (d *cathedralDaemon) broadcastPluginJob(job pluginJobRecord) {
@@ -153,11 +241,16 @@ func (d *cathedralDaemon) broadcastPluginJob(job pluginJobRecord) {
 }
 
 func (d *cathedralDaemon) createPluginJob(pluginID, projectID, title, detail string, progress *float64) pluginJobRecord {
+	return d.createPluginJobWithScope(pluginID, projectID, "", title, detail, progress)
+}
+
+func (d *cathedralDaemon) createPluginJobWithScope(pluginID, projectID, scopeID, title, detail string, progress *float64) pluginJobRecord {
 	now := time.Now().UTC()
 	job := &pluginJobRecord{
 		ID:        newID("job"),
 		PluginID:  pluginID,
 		ProjectID: projectID,
+		ScopeID:   scopeID,
 		Title:     title,
 		Detail:    detail,
 		Status:    "running",
@@ -177,6 +270,9 @@ func (d *cathedralDaemon) createPluginJob(pluginID, projectID, title, detail str
 	d.prunePluginJobsLocked()
 	view := job.view()
 	d.pluginJobsMu.Unlock()
+	if d.store != nil {
+		d.store.upsertPluginJob(view)
+	}
 	d.broadcastPluginJob(view)
 	return view
 }
@@ -277,6 +373,9 @@ func (d *cathedralDaemon) updatePluginJob(pluginID, id string, status *string, d
 	}
 	view := job.view()
 	d.pluginJobsMu.Unlock()
+	if d.store != nil {
+		d.store.upsertPluginJob(view)
+	}
 	d.broadcastPluginJob(view)
 	return view, true, true
 }
@@ -305,6 +404,9 @@ func (d *cathedralDaemon) finishPluginJob(pluginID, id string, ok bool, detail, 
 	}
 	view := job.view()
 	d.pluginJobsMu.Unlock()
+	if d.store != nil {
+		d.store.upsertPluginJob(view)
+	}
 	d.broadcastPluginJob(view)
 	return view, true, true
 }
@@ -322,6 +424,9 @@ func (d *cathedralDaemon) cancelPluginJob(pluginID, id string) (pluginJobRecord,
 	}
 	view := job.view()
 	d.pluginJobsMu.Unlock()
+	if d.store != nil {
+		d.store.upsertPluginJob(view)
+	}
 	d.broadcastPluginJob(view)
 	return view, true, true
 }
@@ -339,6 +444,7 @@ func (d *cathedralDaemon) cancelPluginArtifacts(pluginID string) {
 		}
 	}
 	d.cancelPluginAsksForPlugin(pluginID)
+	d.cancelPluginGrantRequestsForPlugin(pluginID)
 }
 
 // --- jobs/* callbacks --------------------------------------------------------
@@ -346,6 +452,7 @@ func (d *cathedralDaemon) cancelPluginArtifacts(pluginID string) {
 type pluginJobStartParams struct {
 	Title    string   `json:"title"`
 	Detail   string   `json:"detail"`
+	ScopeID  string   `json:"scope_id"`
 	Progress *float64 `json:"progress"`
 }
 
@@ -411,7 +518,13 @@ func (p *pluginProcess) handlePluginJobs(method string, params json.RawMessage) 
 		if title == "" {
 			return nil, pluginRPCBadParams("title is required")
 		}
-		job := p.daemon.createPluginJob(p.cfg.PluginID, p.cfg.ProjectID, title, strings.TrimSpace(in.Detail), in.Progress)
+		scopeID := strings.TrimSpace(in.ScopeID)
+		if scopeID != "" {
+			if _, rpcErr := p.ownedPluginScope(scopeID); rpcErr != nil {
+				return nil, rpcErr
+			}
+		}
+		job := p.daemon.createPluginJobWithScope(p.cfg.PluginID, p.cfg.ProjectID, scopeID, title, strings.TrimSpace(in.Detail), in.Progress)
 		return map[string]any{"job_id": job.ID, "id": job.ID, "job": job}, nil
 	case "jobs/list":
 		return map[string]any{"jobs": p.daemon.listPluginJobs(p.cfg.PluginID)}, nil
