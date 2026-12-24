@@ -78,10 +78,17 @@ func TestPluginAgentLifecycle(t *testing.T) {
 func TestPluginAgentIsolation(t *testing.T) {
 	p := pluginLLMTestProc(t, []string{"agent_run"}, false, nil)
 	p.cfg.ProjectID = "one"
-	t.Setenv("CATHEDRAL_PLUGIN_OPENCODE", "1")
 	req := `{"provider":"opencode-acp","model":"test","session":{"mode":"persistent","scope_key":"reed"},"input":{"mode":"snapshot","messages":[{"role":"user","content":"hello"}]}}`
 	if _, e := p.handleCallback("agents/run", json.RawMessage(req)); e == nil || e.Message != "ACP_ISOLATION_UNAVAILABLE" {
 		t.Fatal(e)
+	}
+	// Any registered ACP provider (e.g. agy-acp, codex-acp, or plugin ACP) is supported via capabilities.
+	for _, prov := range []string{"opencode-acp", "agy-acp", "codex-acp"} {
+		capReq := fmt.Sprintf(`{"provider":%q,"model":"test"}`, prov)
+		v, e := p.handleCallback("agents/capabilities", json.RawMessage(capReq))
+		if e != nil || v.(map[string]any)["backend"] != "acp" {
+			t.Fatalf("expected acp capabilities for %s, got %v err=%v", prov, v, e)
+		}
 	}
 }
 
@@ -90,7 +97,6 @@ func TestPluginAgentLiveOpenCode(t *testing.T) {
 	if os.Getenv("CATHEDRAL_TEST_PLUGIN_OPENCODE") != "1" {
 		t.Skip("live provider")
 	}
-	t.Setenv("CATHEDRAL_PLUGIN_OPENCODE", "1")
 	p := pluginLLMTestProc(t, []string{"agent_run"}, false, nil)
 	p.cfg.ProjectID = "test"
 	defer p.daemon.stopPlugins()

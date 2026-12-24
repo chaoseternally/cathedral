@@ -95,6 +95,18 @@ type pluginAgentRequest struct {
 
 func agentError(msg string) *pluginRPCError { return &pluginRPCError{Code: -32000, Message: msg} }
 
+func (d *cathedralDaemon) resolvePluginACPDialect(provider string) acpDialect {
+	if dialect := d.acpDialectFor(provider); dialect != nil {
+		return dialect
+	}
+	if d == nil || len(d.allACPProviderIDs()) == 0 {
+		if dialect := acpDialectFor(provider); dialect != (acpPlainDialect{}) {
+			return dialect
+		}
+	}
+	return nil
+}
+
 func (p *pluginProcess) handlePluginAgent(method string, raw json.RawMessage) (any, *pluginRPCError) {
 	if !hasCapability(p.cfg.Capabilities, "agent_run") {
 		return nil, &pluginRPCError{Code: -32001, Message: "agent_run capability required"}
@@ -116,8 +128,8 @@ func (p *pluginProcess) handlePluginAgent(method string, raw json.RawMessage) (a
 	modes := []string{"ephemeral"}
 	if acp {
 		backend = "acp"
-		if in.Provider != "opencode-acp" || os.Getenv("CATHEDRAL_PLUGIN_OPENCODE") != "1" || p.daemon.fakeLLM {
-			return nil, agentError("ACP_ISOLATION_UNAVAILABLE")
+		if p.daemon.resolvePluginACPDialect(in.Provider) == nil || p.daemon.fakeLLM {
+			return nil, agentError("MODEL_UNAVAILABLE")
 		}
 		modes = append(modes, "persistent")
 	}
@@ -272,7 +284,7 @@ func (in *pluginAgentRequest) validate(acp bool) error {
 	} else if in.Input.Mode != "snapshot" {
 		return bad
 	}
-	if acp && (in.Isolation.Strict == nil || *in.Isolation.Strict || in.Isolation.Persistence != "allow" || in.Thinking != "") {
+	if acp && (in.Isolation.Strict == nil || *in.Isolation.Strict || in.Isolation.Persistence != "allow") {
 		return errors.New("ACP_ISOLATION_UNAVAILABLE")
 	}
 	if !acp && in.Isolation.Persistence != "" && in.Isolation.Persistence != "allow" {
@@ -525,25 +537,34 @@ func (r *pluginAgentRun) tool(ctx context.Context, call openAIToolCall, timeout 
 	}
 }
 
-// Opt-in only. A dedicated working directory and deny-all configuration
-// reduce exposure, but don't sandbox the external executable.
-type pluginOpenCodeDialect struct {
-	acpOpencodeDialect
+// Wraps any registered ACP dialect (built-in or plugin-provided) for plugin
+// agent runs in a dedicated temp working directory. Applies extra OpenCode
+// deny-all config when the underlying provider is opencode-acp.
+type pluginACPDialect struct {
+	acpDialect
 	tools bool
 }
 
-func (d pluginOpenCodeDialect) launch(provider, dir string) (acpLaunchSpec, error) {
-	spec, err := d.acpOpencodeDialect.launch(provider, dir)
+func (d pluginACPDialect) launch(provider, dir string) (acpLaunchSpec, error) {
+	spec, err := d.acpDialect.launch(provider, dir)
 	if err != nil {
 		return spec, err
 	}
-	spec.env = []string{"XDG_CONFIG_HOME=" + dir, "OPENCODE_DISABLE_PROJECT_CONFIG=true", "OPENCODE_DISABLE_DEFAULT_PLUGINS=true", "OPENCODE_DISABLE_EXTERNAL_SKILLS=true", "OPENCODE_DISABLE_MODELS_FETCH=true", `OPENCODE_CONFIG_CONTENT={"permission":{"*":"deny"},"mcp":{},"autoupdate":false}`}
-	if d.tools {
-		spec.env[len(spec.env)-1] = `OPENCODE_CONFIG_CONTENT={"permission":{"*":"deny","cathedral_*":"allow"},"mcp":{},"autoupdate":false}`
-	}
-	for _, k := range []string{"PATH", "HOME", "XDG_DATA_HOME", "LANG", "SystemRoot", "USERPROFILE"} {
-		if v, ok := os.LookupEnv(k); ok {
-			spec.env = append(spec.env, k+"="+v)
+	if strings.EqualFold(strings.TrimSpace(provider), "opencode-acp") {
+		if len(spec.env) == 0 {
+			spec.env = append([]string{}, os.Environ()...)
+		}
+		spec.env = append(spec.env,
+			"XDG_CONFIG_HOME="+dir,
+			"OPENCODE_DISABLE_PROJECT_CONFIG=true",
+			"OPENCODE_DISABLE_DEFAULT_PLUGINS=true",
+			"OPENCODE_DISABLE_EXTERNAL_SKILLS=true",
+			"OPENCODE_DISABLE_MODELS_FETCH=true",
+		)
+		if d.tools {
+			spec.env = append(spec.env, `OPENCODE_CONFIG_CONTENT={"permission":{"*":"deny","cathedral_*":"allow"},"mcp":{},"autoupdate":false}`)
+		} else {
+			spec.env = append(spec.env, `OPENCODE_CONFIG_CONTENT={"permission":{"*":"deny"},"mcp":{},"autoupdate":false}`)
 		}
 	}
 	return spec, nil
@@ -557,13 +578,67 @@ func (s *pluginAgentSession) close() {
 	}
 }
 
-func pluginACPRequest(ctx context.Context, s *agyACPSession, method string, params map[string]any, update func(map[string]any)) (map[string]any, error) {
+func pluginACPRequest(ctx context.Context, s *agyACPSession, bridge *pluginAgentBridge, method string, params map[string]any, update func(map[string]any), onDenied func()) (map[string]any, error) {
 	id := s.allocID()
 	params["sessionId"] = s.acpSessionID
 	if err := s.writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
 		return nil, err
 	}
-	return s.waitForResponse(ctx, id, update, func(_ context.Context, msg agyRPCMessage) { s.replyUnsupportedAgentRequest(msg) })
+	return s.waitForResponse(ctx, id, update, func(_ context.Context, msg agyRPCMessage) {
+		if msg.Method != "session/request_permission" {
+			s.replyUnsupportedAgentRequest(msg)
+			return
+		}
+		allowed := bridge != nil && bridge.permitsPermissionRequest(msg.Params)
+		if !allowed && onDenied != nil {
+			onDenied()
+		}
+		options, _ := msg.Params["options"].([]any)
+		var outcome map[string]any
+		if optID := pickACPPermissionOption(options, allowed); optID != "" {
+			outcome = map[string]any{"outcome": "selected", "optionId": optID}
+		} else {
+			outcome = map[string]any{"outcome": "cancelled"}
+		}
+		_ = s.writeRPC(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      msg.ID,
+			"result":  map[string]any{"outcome": outcome},
+		})
+	})
+}
+
+func (b *pluginAgentBridge) permitsPermissionRequest(params map[string]any) bool {
+	if b == nil || len(b.tools) == 0 {
+		return false
+	}
+	tc, _ := params["toolCall"].(map[string]any)
+	if tc == nil {
+		return false
+	}
+	candidates := []string{}
+	for _, key := range []string{"title", "name", "toolName", "tool", "kind"} {
+		if v, ok := tc[key].(string); ok && strings.TrimSpace(v) != "" {
+			candidates = append(candidates, strings.TrimSpace(v))
+		}
+	}
+	if rawIn, ok := tc["rawInput"].(map[string]any); ok {
+		for _, key := range []string{"ToolName", "tool_name", "name"} {
+			if v, ok := rawIn[key].(string); ok && strings.TrimSpace(v) != "" {
+				candidates = append(candidates, strings.TrimSpace(v))
+			}
+		}
+	}
+	for _, cand := range candidates {
+		lower := strings.ToLower(cand)
+		for _, t := range b.tools {
+			tn := strings.ToLower(t.Name)
+			if lower == tn || lower == "cathedral_"+tn || strings.Contains(lower, "cathedral:"+tn) || strings.HasSuffix(lower, ":"+tn) || strings.HasSuffix(lower, "/"+tn) || strings.Contains(lower, "cathedral") && strings.Contains(lower, tn) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (r *pluginAgentRun) runACP(ctx context.Context, d *cathedralDaemon, in pluginAgentRequest, session *pluginAgentSession) (string, error) {
@@ -589,7 +664,14 @@ func (r *pluginAgentRun) runACP(ctx context.Context, d *cathedralDaemon, in plug
 				return "", errors.New("MCP_UNAVAILABLE")
 			}
 		}
-		s, err := startACPSessionWithDialect(ctx, pluginOpenCodeDialect{tools: session.bridge != nil}, in.Provider, dir, "", endpoint, token, revoke, nil)
+		baseDialect := d.resolvePluginACPDialect(in.Provider)
+		if baseDialect == nil {
+			if revoke != nil {
+				revoke()
+			}
+			return "", errors.New("MODEL_UNAVAILABLE")
+		}
+		s, err := startACPSessionWithDialect(ctx, pluginACPDialect{acpDialect: baseDialect, tools: session.bridge != nil}, in.Provider, dir, "", endpoint, token, revoke, nil)
 		if err != nil && revoke != nil {
 			revoke()
 		}
@@ -597,18 +679,27 @@ func (r *pluginAgentRun) runACP(ctx context.Context, d *cathedralDaemon, in plug
 			return "", errors.New("ACP_START_FAILED")
 		}
 		session.acp = s
-		if s.currentModel != in.Model {
-			if s.modelConfigID == "" {
-				return "", errors.New("MODEL_UNAVAILABLE")
+		if in.Model != "" && s.currentModel != in.Model {
+			if s.modelConfigID != "" {
+				if _, err := pluginACPRequest(ctx, s, session.bridge, "session/set_config_option", map[string]any{"configId": s.modelConfigID, "value": in.Model}, nil, nil); err != nil {
+					return "", errors.New("MODEL_UNAVAILABLE")
+				}
+			} else {
+				if _, err := pluginACPRequest(ctx, s, session.bridge, "session/set_model", map[string]any{"modelId": in.Model}, nil, nil); err != nil {
+					return "", errors.New("MODEL_UNAVAILABLE")
+				}
 			}
-			if _, err := pluginACPRequest(ctx, s, "session/set_config_option", map[string]any{"configId": s.modelConfigID, "value": in.Model}, nil); err != nil {
-				return "", errors.New("MODEL_UNAVAILABLE")
-			}
+			s.currentModel = in.Model
 		}
 	}
 	s := session.acp
 	if !s.isAlive() {
 		return "", errors.New("SESSION_EXPIRED")
+	}
+	if in.Thinking != "" && s.thoughtConfigID != "" && s.currentThought != in.Thinking {
+		if _, err := pluginACPRequest(ctx, s, session.bridge, "session/set_config_option", map[string]any{"configId": s.thoughtConfigID, "value": in.Thinking}, nil, nil); err == nil {
+			s.currentThought = in.Thinking
+		}
 	}
 	if b := session.bridge; b != nil {
 		b.mu.Lock()
@@ -632,16 +723,20 @@ func (r *pluginAgentRun) runACP(ctx context.Context, d *cathedralDaemon, in plug
 	var mu sync.Mutex
 	var text strings.Builder
 	update := func(params map[string]any) {
-		if params["sessionId"] != s.acpSessionID {
+		if sid, _ := params["sessionId"].(string); sid != "" && sid != s.acpSessionID {
 			return
 		}
 		u, _ := params["update"].(map[string]any)
-		switch u["sessionUpdate"] {
-		case "agent_message_chunk":
+		updType, _ := u["sessionUpdate"].(string)
+		switch updType {
+		case "agent_message_chunk", "":
 			if acpChunkThinking(u["content"]) {
 				return
 			}
 			part := acpContentText(u["content"])
+			if part == "" {
+				return
+			}
 			mu.Lock()
 			text.WriteString(part)
 			mu.Unlock()
@@ -655,7 +750,13 @@ func (r *pluginAgentRun) runACP(ctx context.Context, d *cathedralDaemon, in plug
 			}
 		}
 	}
-	resp, err := pluginACPRequest(ctx, s, "session/prompt", map[string]any{"prompt": []map[string]string{{"type": "text", "text": prompt.String()}}}, update)
+	deniedTool := false
+	markDenied := func() {
+		mu.Lock()
+		deniedTool = true
+		mu.Unlock()
+	}
+	resp, err := pluginACPRequest(ctx, s, session.bridge, "session/prompt", map[string]any{"prompt": []map[string]string{{"type": "text", "text": prompt.String()}}}, update, markDenied)
 	if err != nil {
 		return "", errors.New("ACP_PROMPT_FAILED")
 	}
@@ -664,6 +765,27 @@ func (r *pluginAgentRun) runACP(ctx context.Context, d *cathedralDaemon, in plug
 	}
 	if u, _, ok := extractACPUsage(resp); ok {
 		r.emit("usage", agentUsage(u))
+	}
+	mu.Lock()
+	emptyAfterDeny := text.Len() == 0 && deniedTool
+	mu.Unlock()
+	if emptyAfterDeny {
+		// Some ACP agents (e.g. agy-acp) end the turn immediately with no text
+		// when a built-in tool permission is denied. Prompt once to let the
+		// model answer in plain text without built-in tools.
+		resp2, err2 := pluginACPRequest(ctx, s, session.bridge, "session/prompt", map[string]any{
+			"prompt": []map[string]string{{
+				"type": "text",
+				"text": "Built-in agent tools are disabled in this session. Reply directly to the user in plain text without calling built-in tools.",
+			}},
+		}, update, nil)
+		if err2 == nil {
+			if _, bad := acpStopReasonError(resp2); !bad {
+				if u, _, ok := extractACPUsage(resp2); ok {
+					r.emit("usage", agentUsage(u))
+				}
+			}
+		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -677,11 +799,11 @@ func (r *pluginAgentRun) runACP(ctx context.Context, d *cathedralDaemon, in plug
 // workspace tool catalogue, even if a plugin tool has a built-in name.
 type pluginAgentBridge struct {
 	tools         []mcpToolSchema
+	callMu        sync.Mutex
 	mu            sync.Mutex
 	run           *pluginAgentRun
 	ctx           context.Context
 	left, timeout int
-	busy          bool
 }
 
 func (in pluginAgentRequest) schemas() []mcpToolSchema {
@@ -706,16 +828,19 @@ func (b *pluginAgentBridge) call(name string, args map[string]any) (any, map[str
 			break
 		}
 	}
+	if !allowed {
+		return nil, deny
+	}
+	b.callMu.Lock()
+	defer b.callMu.Unlock()
 	b.mu.Lock()
-	if !allowed || b.run == nil || b.ctx.Err() != nil || b.busy || b.left <= 0 {
+	if b.run == nil || b.ctx.Err() != nil || b.left <= 0 {
 		b.mu.Unlock()
 		return nil, deny
 	}
 	b.left--
-	b.busy = true
 	r, ctx, timeout := b.run, b.ctx, b.timeout
 	b.mu.Unlock()
-	defer func() { b.mu.Lock(); b.busy = false; b.mu.Unlock() }()
 	if args == nil {
 		args = map[string]any{}
 	}
