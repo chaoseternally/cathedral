@@ -134,6 +134,8 @@ test('capability consent details cover every known capability with labels and ri
     'sessions_write',
     'cron',
     'ui_ask',
+    'agent_run',
+    'scopes',
   ];
   for (const capability of known) {
     const detail = capabilityDetail(capability);
@@ -378,6 +380,7 @@ test('SettingsPluginsTab renders source badges, graph chips and sorted rows', as
       '../../ui': 'stub:stub-ui.ts',
       '../../plugins/context': srcUrl('plugins/context.ts'),
       '../../plugins/pluginSettings': srcUrl('plugins/pluginSettings.ts'),
+      '../../pluginScopes': srcUrl('pluginScopes.ts'),
     },
     stubs: {
       'stub-api.ts': `export const api = globalThis.__wave0ApiStub;`,
@@ -485,6 +488,7 @@ test('SettingsPluginsTab renders an auto-generated form for declarative settings
       '../../ui': 'stub:stub-ui.ts',
       '../../plugins/context': srcUrl('plugins/context.ts'),
       '../../plugins/pluginSettings': srcUrl('plugins/pluginSettings.ts'),
+      '../../pluginScopes': srcUrl('pluginScopes.ts'),
     },
     stubs: {
       'stub-api.ts': `export const api = globalThis.__wave0ApiStub;`,

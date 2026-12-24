@@ -19,7 +19,8 @@ import {
 } from '../../plugins/pluginSettings';
 import type { PluginSettingFieldLike } from '../../plugins/pluginSettings';
 import type { CapabilityConsentRequest } from '../../plugins/pluginSettings';
-import type { ExtendedPluginInfo, PluginInfo, PluginPortBinding } from '../../types';
+import { activeScopeGrants, scopeGrantRisk, scopeGrantSummary } from '../../pluginScopes';
+import type { ExtendedPluginInfo, PluginInfo, PluginPortBinding, PluginScope, PluginScopeGrant } from '../../types';
 import { CatBadge, CatButton, CatCallout, CatEmptyState, CatIcon, CatModal, CatSwitch } from '../../ui';
 
 const workspace = useWorkspace();
@@ -198,6 +199,59 @@ function toggleDetails(id: string) {
   if (expanding) {
     const info = plugins.value.find((plugin) => plugin.id === id);
     if (info && pluginSettingsOf(info).length > 0) void loadPluginSettings(info);
+    if (info && info.capabilities.includes('scopes')) void loadPluginScopes(info.id);
+  }
+}
+
+// --- Plugin scopes & grants panel -------------------------------------------
+
+const pluginScopesByPlugin = ref<Record<string, PluginScope[]>>({});
+const pluginScopesLoading = ref<Record<string, boolean>>({});
+const pluginScopesBusy = ref('');
+
+async function loadPluginScopes(pluginId: string) {
+  pluginScopesLoading.value = { ...pluginScopesLoading.value, [pluginId]: true };
+  try {
+    const res = await api.listPluginScopes(pluginId);
+    pluginScopesByPlugin.value = { ...pluginScopesByPlugin.value, [pluginId]: res.scopes ?? [] };
+  } catch (error) {
+    status.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    pluginScopesLoading.value = { ...pluginScopesLoading.value, [pluginId]: false };
+  }
+}
+
+function replacePluginScope(pluginId: string, updated: PluginScope) {
+  const prev = pluginScopesByPlugin.value[pluginId] ?? [];
+  const next = prev.map((s) => (s.scope_id === updated.scope_id ? updated : s));
+  pluginScopesByPlugin.value = { ...pluginScopesByPlugin.value, [pluginId]: next };
+}
+
+async function revokeOneGrant(pluginId: string, scopeId: string, grant: PluginScopeGrant) {
+  pluginScopesBusy.value = grant.id;
+  try {
+    const res = await api.mutatePluginScopeGrant(pluginId, scopeId, {
+      kind: grant.kind,
+      target: grant.target,
+      revoke: true,
+    });
+    replacePluginScope(pluginId, res.scope);
+  } catch (error) {
+    status.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    pluginScopesBusy.value = '';
+  }
+}
+
+async function revokeWholeScope(pluginId: string, scopeId: string) {
+  pluginScopesBusy.value = scopeId;
+  try {
+    const res = await api.revokePluginScope(pluginId, scopeId);
+    replacePluginScope(pluginId, res.scope);
+  } catch (error) {
+    status.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    pluginScopesBusy.value = '';
   }
 }
 
@@ -405,6 +459,65 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
           <span class="plugin-detail-label">{{ t('ports') }}</span>
           <span class="mono plugin-detail-value">{{ corePorts(info).join(' · ') }}</span>
         </div>
+        <div v-if="info.capabilities.includes('scopes')" class="plugin-scopes">
+          <div class="plugin-scopes-head">
+            <span class="plugin-settings-title">{{ t('scopesSectionTitle') }}</span>
+            <CatButton
+              variant="ghost"
+              size="sm"
+              :loading="pluginScopesLoading[info.id]"
+              @click="loadPluginScopes(info.id)"
+            >
+              {{ t('scopesRefresh') }}
+            </CatButton>
+          </div>
+          <div v-if="!(pluginScopesByPlugin[info.id] || []).length" class="plugin-setting-desc">
+            {{ t('scopesEmpty') }}
+          </div>
+          <div
+            v-for="scope in pluginScopesByPlugin[info.id] || []"
+            :key="scope.scope_id"
+            class="plugin-scope-card"
+          >
+            <div class="plugin-scope-head">
+              <span class="plugin-scope-title">
+                <strong>{{ scope.label || scope.scope_id }}</strong>
+                <span class="mono plugin-scope-id">{{ scope.scope_id }} · v{{ scope.grants_version }}</span>
+                <CatBadge v-if="scope.revoked_at" tone="err">{{ t('scopesRevoked') }}</CatBadge>
+              </span>
+              <CatButton
+                v-if="!scope.revoked_at"
+                variant="secondary"
+                size="sm"
+                :disabled="pluginScopesBusy === scope.scope_id"
+                @click="revokeWholeScope(info.id, scope.scope_id)"
+              >
+                {{ t('scopesRevoke') }}
+              </CatButton>
+            </div>
+            <div v-if="activeScopeGrants(scope).length" class="plugin-scope-grants">
+              <div
+                v-for="grant in activeScopeGrants(scope)"
+                :key="grant.id"
+                class="plugin-scope-grant-row"
+              >
+                <span class="mono plugin-scope-grant-text">{{ scopeGrantSummary(grant) }}</span>
+                <span class="plugin-scope-grant-actions">
+                  <CatBadge :tone="riskTone(scopeGrantRisk(grant))">{{ scopeGrantRisk(grant) }}</CatBadge>
+                  <CatButton
+                    v-if="!scope.revoked_at"
+                    variant="ghost"
+                    size="sm"
+                    :disabled="pluginScopesBusy === grant.id"
+                    @click="revokeOneGrant(info.id, scope.scope_id, grant)"
+                  >
+                    {{ t('scopesRevokeGrant') }}
+                  </CatButton>
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
         <div v-if="pluginSettingsOf(info).length" class="plugin-settings">
           <div class="plugin-settings-title">{{ t('settings') }}</div>
           <div
@@ -531,6 +644,55 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
 </template>
 
 <style scoped>
+.plugin-scopes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ds-border-subtle);
+}
+
+.plugin-scopes-head,
+.plugin-scope-head,
+.plugin-scope-grant-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.plugin-scope-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--ds-border);
+  border-radius: var(--ds-radius-md);
+  background: var(--ds-bg);
+}
+
+.plugin-scope-title,
+.plugin-scope-grant-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.plugin-scope-id,
+.plugin-scope-grant-text {
+  font-size: var(--ds-text-xs);
+  color: var(--ds-text-muted);
+  word-break: break-word;
+}
+
+.plugin-scope-grants {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .plugins-list {
   display: flex;
   flex-direction: column;

@@ -217,6 +217,11 @@ const CAPABILITY_DETAILS: Record<string, { label: string; description: string; r
     get description() { return t('thePluginCanDisplayRequestsAnd'); },
     risk: 'low',
   },
+  scopes: {
+    get label() { return t('pluginScopes'); },
+    get description() { return t('pluginScopesConsent'); },
+    risk: 'medium',
+  },
 };
 
 /** Declared capabilities of a plugin, trimmed and deduped in declaration order. */

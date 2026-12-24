@@ -19,6 +19,7 @@ import ChatPane from './panes/ChatPane.vue';
 import ChatComposer from './panes/ChatComposer.vue';
 import ChatMessage from './panes/ChatMessage.vue';
 import PluginAskModal from './components/PluginAskModal.vue';
+import ScopeGrantModal from './components/ScopeGrantModal.vue';
 import { DiffReview } from './lazy';
 
 const workspace = createWorkspace();
@@ -60,4 +61,5 @@ onBeforeUnmount(() => {
 <template>
   <component :is="shellComponent" />
   <PluginAskModal />
+  <ScopeGrantModal />
 </template>

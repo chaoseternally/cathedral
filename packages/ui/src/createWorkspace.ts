@@ -288,6 +288,8 @@ export function createWorkspace() {
     onPluginJobUpdated: (job) => pluginJobsState.applyPluginJob(job),
     onPluginAskRequested: (ask) => pluginJobsState.applyPluginAskRequested(ask),
     onPluginAskResolved: (askId) => pluginJobsState.applyPluginAskResolved(askId),
+    onScopeGrantRequested: (req) => pluginJobsState.applyScopeGrantRequested(req),
+    onScopeGrantResolved: (reqId) => pluginJobsState.applyScopeGrantResolved(reqId),
   });
 
   /** App.vue wires this to the plugin host once it exists. */

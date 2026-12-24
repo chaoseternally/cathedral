@@ -793,6 +793,66 @@ export interface PluginAskAnswer {
   value: string;
 }
 
+export interface PluginScopeGrant {
+  id: string;
+  scope_id: string;
+  kind:
+    | 'private_fs'
+    | 'project_fs'
+    | 'shell'
+    | 'net'
+    | 'mcp'
+    | 'skills'
+    | 'sessions'
+    | 'subagent'
+    | 'cron'
+    | string;
+  target: string;
+  mode: string;
+  config: Record<string, unknown>;
+  granted_by: string;
+  created_at: string;
+  revoked_at?: string;
+}
+
+export interface PluginScope {
+  scope_id: string;
+  owner_plugin_id: string;
+  label: string;
+  private_root: string;
+  grants_version: number;
+  created_at: string;
+  updated_at: string;
+  revoked_at?: string;
+  grants: PluginScopeGrant[];
+}
+
+export interface PluginScopeGrantInput {
+  kind: string;
+  target?: string;
+  mode?: string;
+  config?: Record<string, unknown>;
+  revoke?: boolean;
+}
+
+export interface ScopeGrantRequest {
+  req_id: string;
+  plugin_id: string;
+  scope_id: string;
+  scope_label: string;
+  grants: PluginScopeGrantInput[];
+  reason: string;
+  timeout_ms?: number;
+}
+
+export interface ScopeGrantAnswer {
+  answered: boolean;
+  approved: boolean;
+  cancelled: boolean;
+  reason?: string;
+  scope?: PluginScope | null;
+}
+
 /**
  * One item of the persistent server-side queue (`session_queue`). References
  * arrive with the Flick schema spelling (`ref_kind`); `kind` is accepted for
@@ -854,6 +914,8 @@ export interface WsEvent {
     | 'plugin_job_updated'
     | 'plugin_ask_requested'
     | 'plugin_ask_resolved'
+    | 'scope_grant_requested'
+    | 'scope_grant_resolved'
     | 'workspace_changed'
     | `plugin:${string}`;
   session_id?: string;
@@ -930,6 +992,11 @@ export interface WsEvent {
   options?: string[];
   default_value?: string;
   timeout_ms?: number;
+  /** scope_grant_requested / scope_grant_resolved fields. */
+  req_id?: string;
+  scope_id?: string;
+  scope_label?: string;
+  grants?: PluginScopeGrantInput[];
   /** cron_run_updated: the full run snapshot (tool_calls/parts are [] when empty). */
   run?: CronRun;
   git_changed?: boolean;

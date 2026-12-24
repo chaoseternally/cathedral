@@ -7,7 +7,11 @@ import {
   sortPluginJobs,
   upsertPluginJob,
 } from '../pluginJobs';
-import type { PluginAskRequest, PluginJob } from '../types';
+import {
+  dequeueGrantRequest,
+  enqueueGrantRequest,
+} from '../pluginScopes';
+import type { PluginAskRequest, PluginJob, ScopeGrantRequest } from '../types';
 
 export interface PluginJobsDeps {
   showNotice(text: string): void;
@@ -24,6 +28,8 @@ export function usePluginJobs(deps: PluginJobsDeps) {
   const pluginJobs = shallowRef<PluginJob[]>([]);
   const pendingAsks = shallowRef<PluginAskRequest[]>([]);
   const pendingPluginAsk = computed(() => pendingAsks.value[0] || null);
+  const pendingGrantRequests = shallowRef<ScopeGrantRequest[]>([]);
+  const pendingScopeGrant = computed(() => pendingGrantRequests.value[0] || null);
 
   async function loadPluginJobs(): Promise<void> {
     try {
@@ -71,15 +77,41 @@ export function usePluginJobs(deps: PluginJobsDeps) {
     }
   }
 
+  function applyScopeGrantRequested(req: ScopeGrantRequest): void {
+    pendingGrantRequests.value = enqueueGrantRequest(pendingGrantRequests.value, req);
+  }
+
+  function applyScopeGrantResolved(reqId: string): void {
+    pendingGrantRequests.value = dequeueGrantRequest(pendingGrantRequests.value, reqId);
+  }
+
+  async function resolveScopeGrant(approved: boolean): Promise<boolean> {
+    const req = pendingScopeGrant.value;
+    if (!req) return false;
+    pendingGrantRequests.value = dequeueGrantRequest(pendingGrantRequests.value, req.req_id);
+    try {
+      await api.resolvePluginGrantRequest(req.req_id, { approved, cancelled: !approved });
+      return true;
+    } catch (err) {
+      deps.showNotice(`${t('replyPluginError')}: ${String(err)}`);
+      return false;
+    }
+  }
+
   return {
     pluginJobs,
     pendingAsks,
     pendingPluginAsk,
+    pendingGrantRequests,
+    pendingScopeGrant,
     loadPluginJobs,
     applyPluginJob,
     cancelPluginJob,
     applyPluginAskRequested,
     applyPluginAskResolved,
     resolvePluginAsk,
+    applyScopeGrantRequested,
+    applyScopeGrantResolved,
+    resolveScopeGrant,
   };
 }

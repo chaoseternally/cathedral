@@ -31,6 +31,9 @@ import type {
   ModelInfo,
   PendingApproval,
   PluginAskAnswer,
+  PluginScope,
+  PluginScopeGrantInput,
+  ScopeGrantAnswer,
   PluginInfo,
   PluginJob,
   PluginPortConflict,
@@ -676,6 +679,27 @@ export const api = {
     ),
   resolvePluginAsk: (askId: string, body: { cancelled?: boolean; value?: string }) =>
     jsonFetch<PluginAskAnswer>(`/api/plugin-asks/${encodeURIComponent(askId)}`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  listPluginScopes: (pluginId: string) =>
+    jsonFetch<{ scopes: PluginScope[] }>(`/api/plugins/${encodeURIComponent(pluginId)}/scopes`),
+  mutatePluginScopeGrant: (
+    pluginId: string,
+    scopeId: string,
+    body: PluginScopeGrantInput | { grants: PluginScopeGrantInput[] },
+  ) =>
+    jsonFetch<{ scope: PluginScope }>(
+      `/api/plugins/${encodeURIComponent(pluginId)}/scopes/${encodeURIComponent(scopeId)}/grants`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  revokePluginScope: (pluginId: string, scopeId: string) =>
+    jsonFetch<{ scope: PluginScope }>(
+      `/api/plugins/${encodeURIComponent(pluginId)}/scopes/${encodeURIComponent(scopeId)}/revoke`,
+      { method: 'POST' },
+    ),
+  resolvePluginGrantRequest: (reqId: string, body: { approved: boolean; cancelled?: boolean }) =>
+    jsonFetch<ScopeGrantAnswer>(`/api/plugin-grant-requests/${encodeURIComponent(reqId)}`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),

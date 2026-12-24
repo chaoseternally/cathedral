@@ -21,11 +21,13 @@ import type {
   MessageNode,
   PluginAskRequest,
   PluginJob,
+  ScopeGrantRequest,
   StreamState,
   SubagentTask,
   WsEvent,
 } from '../types';
 import { pluginAskFromEvent } from '../pluginJobs';
+import { scopeGrantFromEvent } from '../pluginScopes';
 import { appendTextPart, upsertToolPart } from '../turnParts';
 import { emptyStream } from './useSessions';
 
@@ -93,6 +95,10 @@ export interface LiveFeedDeps {
   onPluginAskRequested?(ask: PluginAskRequest): void;
   /** A pending `ui/ask` settled (answered, cancelled, timeout, plugin stop). */
   onPluginAskResolved?(askId: string): void;
+  /** A plugin is blocked in `scopes/request_grant` waiting for user consent. */
+  onScopeGrantRequested?(req: ScopeGrantRequest): void;
+  /** A pending `scopes/request_grant` settled. */
+  onScopeGrantResolved?(reqId: string): void;
 }
 
 interface DeltaBuffer {
@@ -514,6 +520,12 @@ export function useLiveFeed(deps: LiveFeedDeps) {
     } else if (ev.type === 'plugin_ask_resolved') {
       const askId = ev.ask_id || ev.id;
       if (askId) deps.onPluginAskResolved?.(askId);
+    } else if (ev.type === 'scope_grant_requested') {
+      const req = scopeGrantFromEvent(ev);
+      if (req) deps.onScopeGrantRequested?.(req);
+    } else if (ev.type === 'scope_grant_resolved') {
+      const reqId = ev.req_id || ev.id;
+      if (reqId) deps.onScopeGrantResolved?.(reqId);
     } else if (ev.type === 'queue_updated' && ev.session_id) {
       deps.onQueueUpdated?.(ev);
     } else if (ev.type === 'message_created' && ev.session_id && ev.message) {
