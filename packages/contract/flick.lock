@@ -15,6 +15,6 @@ url = "https://github.com/bondiano/flick-lang/releases/download/backend-go-v0.5.
 
 [[backend]]
 id = "flick/js"
-version = "0.4.0"
-sha256 = "2b5e1c369eb4737204ae256b561ad892e75b1da3f985ab7da48fe0a4e79a5b3c"
-url = "https://github.com/bondiano/flick-lang/releases/download/backend-js-v0.4.0/component.wasm"
+version = "0.5.0"
+sha256 = "69adccd452148a219309973ec4285dc9f8c5722b903ba087dd7b455c6c61cbfb"
+url = "https://github.com/bondiano/flick-lang/releases/download/backend-js-v0.5.0/component.wasm"
