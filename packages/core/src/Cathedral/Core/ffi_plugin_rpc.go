@@ -714,6 +714,100 @@ func (p *pluginProcess) handleCallback(method string, params json.RawMessage) (a
 	}
 }
 
+func (p *pluginProcess) sendNotification(method string, params any) error {
+	var raw json.RawMessage
+	if params != nil {
+		b, err := json.Marshal(params)
+		if err != nil {
+			return err
+		}
+		raw = b
+	}
+	line, err := json.Marshal(pluginRPCEnvelope{
+		JSONRPC: "2.0",
+		Method:  method,
+		Params:  raw,
+	})
+	if err != nil {
+		return err
+	}
+	line = append(line, '\n')
+	p.mu.Lock()
+	ch := p.writeCh
+	done := p.done
+	running := p.status == "running"
+	p.mu.Unlock()
+	if !running || ch == nil || done == nil {
+		return errors.New("plugin process is not running")
+	}
+	select {
+	case ch <- line:
+		return nil
+	case <-done:
+		return errors.New("plugin process stopped")
+	default:
+		// Best-effort push: never kill the plugin process if its stdin queue is full.
+		return errors.New("plugin stdin queue is full")
+	}
+}
+
+func (p *pluginPool) notifyPlugin(pluginID, projectID, event string, data json.RawMessage) int {
+	pluginID = strings.TrimSpace(pluginID)
+	projectID = strings.TrimSpace(projectID)
+	if pluginID == "" || event == "" || len(event) > 128 {
+		return 0
+	}
+	for _, r := range event {
+		if r < 0x20 || r == 0x7f {
+			return 0
+		}
+	}
+	if len(data) > 0 && !json.Valid(data) {
+		return 0
+	}
+	var payload any
+	if len(data) > 0 {
+		payload = data
+	}
+	p.mu.Lock()
+	targets := make([]*pluginProcess, 0, 2)
+	for _, proc := range p.procs {
+		if proc == nil || proc.cfg.PluginID != pluginID {
+			continue
+		}
+		if projectID != "" && proc.cfg.ProjectID != projectID {
+			continue
+		}
+		targets = append(targets, proc)
+	}
+	p.mu.Unlock()
+	sent := 0
+	for _, proc := range targets {
+		params := map[string]any{
+			"event":      event,
+			"plugin_id":  pluginID,
+			"project_id": proc.cfg.ProjectID,
+			"data":       payload,
+		}
+		if err := proc.sendNotification("event/notify", params); err == nil {
+			sent++
+		}
+	}
+	return sent
+}
+
+func (d *cathedralDaemon) emitPluginEvent(pluginID, projectID, event string, data json.RawMessage) {
+	if d == nil {
+		return
+	}
+	if d.hub != nil {
+		_ = d.hub.broadcastPluginEvent(pluginID, projectID, event, data)
+	}
+	if d.plugins != nil {
+		d.plugins.notifyPlugin(pluginID, projectID, event, data)
+	}
+}
+
 func (p *pluginProcess) sendLine(line []byte) error {
 	p.mu.Lock()
 	ch := p.writeCh

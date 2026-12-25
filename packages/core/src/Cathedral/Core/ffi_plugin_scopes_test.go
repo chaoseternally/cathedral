@@ -1044,3 +1044,72 @@ func TestPluginAgentIdleTimeoutAndUnlimitedSteps(t *testing.T) {
 		t.Fatalf("expected unlimited bridge call to succeed, got res=%+v err=%+v", res, errObj)
 	}
 }
+
+func TestPluginNotifyAndEmitEvent(t *testing.T) {
+	d, _ := newPluginScopesTestDaemon(t)
+	pool := newPluginPool(d)
+	d.plugins = pool
+
+	makeProc := func(pluginID, projectID string, buf int) (*pluginProcess, chan []byte) {
+		ch := make(chan []byte, buf)
+		p := newPluginProcess(d, pluginLaunchConfig{PluginID: pluginID, ProjectID: projectID})
+		p.status = "running"
+		p.writeCh = ch
+		p.done = make(chan struct{})
+		return p, ch
+	}
+
+	botsA, chBotsA := makeProc("bots", "prj_a", 4)
+	botsB, chBotsB := makeProc("bots", "prj_b", 4)
+	other, chOther := makeProc("other", "prj_a", 4)
+	pool.procs[botsA.cfg.key()] = botsA
+	pool.procs[botsB.cfg.key()] = botsB
+	pool.procs[other.cfg.key()] = other
+
+	// Broadcast to all projects for "bots" (projectID == "")
+	sent := pool.notifyPlugin("bots", "", "subagent_finished", json.RawMessage(`{"task_id":"t1","scope_id":"scp_1"}`))
+	if sent != 2 {
+		t.Fatalf("expected 2 bots procs notified, got %d", sent)
+	}
+	if len(chOther) != 0 {
+		t.Fatalf("expected unrelated plugin not to receive event")
+	}
+
+	// Verify JSON-RPC 2.0 notification frame (no id field)
+	frameBytes := <-chBotsA
+	var env map[string]any
+	if err := json.Unmarshal(frameBytes, &env); err != nil {
+		t.Fatalf("unmarshal notification: %v", err)
+	}
+	if _, hasID := env["id"]; hasID {
+		t.Fatalf("expected notification without id, got %+v", env)
+	}
+	if env["method"] != "event/notify" {
+		t.Fatalf("expected method event/notify, got %v", env["method"])
+	}
+	params := env["params"].(map[string]any)
+	if params["event"] != "subagent_finished" || params["plugin_id"] != "bots" || params["project_id"] != "prj_a" {
+		t.Fatalf("unexpected params: %+v", params)
+	}
+	<-chBotsB
+
+	// Project-filtered notify hits only prj_b
+	sent = pool.notifyPlugin("bots", "prj_b", "cron_completed", json.RawMessage(`{"run_id":"cr_1"}`))
+	if sent != 1 || len(chBotsA) != 0 || len(chBotsB) != 1 {
+		t.Fatalf("expected only prj_b notified, sent=%d lenA=%d lenB=%d", sent, len(chBotsA), len(chBotsB))
+	}
+	<-chBotsB
+
+	// Full queue must drop cleanly without killing the plugin process
+	fullProc, chFull := makeProc("bots", "prj_full", 1)
+	chFull <- []byte("{}\n")
+	if err := fullProc.sendNotification("event/notify", map[string]any{"event": "subagent_finished"}); err == nil {
+		t.Fatalf("expected error when stdin queue is full")
+	}
+	fullProc.mu.Lock()
+	status := fullProc.status
+	fullProc.mu.Unlock()
+	if status != "running" {
+		t.Fatalf("expected plugin process to remain running on full queue, got %q", status)
+	}
+}

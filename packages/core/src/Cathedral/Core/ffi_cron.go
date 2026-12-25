@@ -485,7 +485,7 @@ func (d *cathedralDaemon) runCronRun(ctx context.Context, cancel context.CancelF
 		run.FinishedAt = time.Now().UTC().Format(time.RFC3339)
 		run.DurationMs = time.Since(startedAt).Milliseconds()
 		d.persistCronRun(run)
-		if d.store != nil && d.hub != nil {
+		if d.store != nil {
 			if c, err := d.store.getCron(run.CronID); err == nil && c != nil && c.OwnerPluginID != "" {
 				payload, _ := json.Marshal(map[string]any{
 					"cron_id":         c.ID,
@@ -497,7 +497,7 @@ func (d *cathedralDaemon) runCronRun(ctx context.Context, cancel context.CancelF
 					"error_text":      run.ErrorText,
 					"finished_at":     run.FinishedAt,
 				})
-				_ = d.hub.broadcastPluginEvent(c.OwnerPluginID, "", "cron_completed", payload)
+				d.emitPluginEvent(c.OwnerPluginID, "", "cron_completed", payload)
 			}
 		}
 	}

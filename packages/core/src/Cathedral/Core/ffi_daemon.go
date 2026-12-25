@@ -2164,6 +2164,23 @@ func (d *cathedralDaemon) completeSubagentTask(task subagentTaskRecord) {
 	d.subagentMu.Unlock()
 	d.hub.broadcast(map[string]any{"type": "subagent_updated", "task": task})
 	d.hub.broadcast(map[string]any{"type": "subagent_finished", "task": task})
+	if strings.HasPrefix(task.SessionID, "scope:") && d.store != nil {
+		scopeID := strings.TrimPrefix(task.SessionID, "scope:")
+		if scope, err := d.store.getPluginScope(scopeID); err == nil && scope != nil && scope.OwnerPluginID != "" {
+			payload, _ := json.Marshal(map[string]any{
+				"scope_id":             scopeID,
+				"task_id":              task.ID,
+				"role":                 task.RoleSnapshot.Name,
+				"status":               task.Status,
+				"result_text":          truncateRunes(task.ResultText, 8000),
+				"error_text":           task.ErrorText,
+				"finished_at":          task.FinishedAt,
+				"delivered":            task.Delivered,
+				"notification_pending": task.NotificationPending,
+			})
+			d.emitPluginEvent(scope.OwnerPluginID, "", "subagent_finished", payload)
+		}
+	}
 	d.startQueuedSubagents()
 	d.maybeDeliverSubagentResults(task.SessionID)
 }
@@ -2289,6 +2306,10 @@ func (d *cathedralDaemon) cancelSubagentByID(ctx context.Context, sessionID, tas
 // result, but only when the chat has no active turn. A wait/status call already
 // marks results delivered, so no duplicate turn is started for them.
 func (d *cathedralDaemon) maybeDeliverSubagentResults(sessionID string) {
+	if strings.HasPrefix(sessionID, "scope:") {
+		// Scope-owned subagents are pushed to their plugin process via event/notify.
+		return
+	}
 	d.notifyMu.Lock()
 	defer d.notifyMu.Unlock()
 	if d.subagentWaits[sessionID] > 0 {
