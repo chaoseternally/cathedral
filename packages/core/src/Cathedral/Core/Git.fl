@@ -75,6 +75,10 @@ type alias GitOutput = { stdout : String; truncated : Bool }
 project_diff_limit : Int
 let project_diff_limit = 4194304
 
+/// Maximum bytes of stderr kept for a failed git run's error message.
+stderr_cap : Int
+let stderr_cap = 65536
+
 // ============================================================================
 // Running git
 // ============================================================================
@@ -83,13 +87,29 @@ type alias RunAcc = {
   out_chunks : List (List Int)
   err_chunks : List (List Int)
   seen : Int
+  err_seen : Int
   truncated : Bool
 }
 
 run_step : Int -> RunAcc -> Result (List Int) (List Int) -> RunAcc
 let run_step max_out acc chunk =
   match chunk with
-  | Err bytes -> ({ ...acc; err_chunks = List.append [bytes] acc.err_chunks })
+  | Err bytes ->
+    let count = List.length bytes
+    if acc.err_seen >= stderr_cap then
+      ({ ...acc; err_seen = acc.err_seen + count })
+    else if acc.err_seen + count > stderr_cap then
+      ({
+        ...acc
+        err_chunks = List.append [List.take (stderr_cap - acc.err_seen) bytes] acc.err_chunks
+        err_seen = acc.err_seen + count
+      })
+    else
+      ({
+        ...acc
+        err_chunks = List.append [bytes] acc.err_chunks
+        err_seen = acc.err_seen + count
+      })
   | Ok bytes ->
     let count = List.length bytes
     if max_out <= 0 then
@@ -126,8 +146,9 @@ let git_exit_result code acc =
 /// Runs `git <args>` in `root` with `LC_ALL=C` and `GIT_OPTIONAL_LOCKS=0`,
 /// feeding `stdin_text` to its stdin and then closing it. Stdout is capped at
 /// the first `max_out` bytes (`<= 0` means unbounded) with the dropped tail
-/// reported through `truncated`; a non-zero exit fails with the trimmed
-/// stderr text, exactly as the old `runGit` did.
+/// reported through `truncated`; stderr kept for failures is capped at
+/// `stderr_cap` bytes; a non-zero exit fails with the trimmed stderr text,
+/// exactly as the old `runGit` did.
 run_git : String -> Int -> String -> List String ->{Host.Process, Async} Result String GitOutput
 let run_git root max_out stdin_text args =
   let base =
@@ -139,7 +160,13 @@ let run_git root max_out stdin_text args =
     try
       let child = ChildProcess.spawn command
       let merged = Stream.merge_result (ChildProcess.stderr child) (ChildProcess.stdout child)
-      let initial = { out_chunks = []; err_chunks = []; seen = 0; truncated = false }
+      let initial = {
+        out_chunks = []
+        err_chunks = []
+        seen = 0
+        err_seen = 0
+        truncated = false
+      }
       let acc = Stream.run_fold initial (run_step max_out) merged
       let code = ChildProcess.wait child
       git_exit_result code acc
@@ -211,14 +238,10 @@ digit_at : String -> String -> Int
 let digit_at alphabet char =
   Option.with_default (-1) (List.find_index (== char) (String.chars alphabet))
 
-digit_value : String -> Int
+digit_value : String -> Option Int
 let digit_value char =
-  let dec = digit_at "0123456789" char
-  if dec >= 0 then
-    dec
-  else
-    let hex = digit_at "abcdef" (String.to_lower char)
-    if hex >= 0 then hex + 10 else digit_at "ABCDEF" char + 10
+  let value = digit_at "0123456789abcdef" (String.to_lower char)
+  if value >= 0 then Some value else None
 
 decode_quoted_bytes : List Int -> Option String
 let decode_quoted_bytes bytes =
@@ -277,19 +300,19 @@ rec {
   let unquote_hex bytes chars =
     match chars with
     | [hi, lo, ...after] ->
-      let hv = digit_value hi
-      let lv = digit_value lo
-      if hv < 0 || hv > 15 || lv < 0 || lv > 15 then
-        None
-      else
-        unquote_go (List.append bytes [hv * 16 + lv]) after
+      match (digit_value hi, digit_value lo) with
+      | (Some hv, Some lv) -> unquote_go (List.append bytes [hv * 16 + lv]) after
+      | _ -> None
     | _ -> None
 
   unquote_escape_rest : List Int -> String -> List String -> Option String
   let unquote_escape_rest bytes escaped rest =
     if is_octal escaped then
-      let (value, after) = octal_value (digit_value escaped) rest 1
-      if value > 255 then None else unquote_go (List.append bytes [value]) after
+      match digit_value escaped with
+      | Some first ->
+        let (value, after) = octal_value first rest 1
+        if value > 255 then None else unquote_go (List.append bytes [value]) after
+      | None -> None
     else if escaped == "x" then
       unquote_hex bytes rest
     else
@@ -305,7 +328,9 @@ let rec octal_value value chars taken =
     match chars with
     | [char, ...rest] ->
       if is_octal char then
-        octal_value (value * 8 + digit_value char) rest (taken + 1)
+        match digit_value char with
+        | Some digit -> octal_value (value * 8 + digit) rest (taken + 1)
+        | None -> (value, chars)
       else
         (value, chars)
     | [] -> (value, chars)
@@ -395,15 +420,19 @@ let rec hex_encode bytes =
     let low = byte - high * 16
     "\{hex_digit high}\{hex_digit low}\{hex_encode rest}"
 
+/// One platform operation as a `Result`, so a `CryptoError` is reported
+/// instead of swallowed.
+attempt_crypto : (Unit ->{r; Crypto.CryptoError} a) ->{r} Result String a
+let attempt_crypto body =
+  try Ok (body ()) with
+  | Crypto.CryptoError message -> Err message
+
 /// The stable content hash of one hunk: hex SHA-256 of
 /// `path`, the header and the joined lines, NUL-separated — as `hashHunk` did.
-hash_hunk : String -> String -> List String ->{Crypto.Crypto, Async} String
+hash_hunk : String -> String -> List String ->{Crypto.Crypto, Async; Crypto.CryptoError} String
 let hash_hunk path header lines =
   let payload = "\{path}\u{0}\{header}\u{0}\{String.join "\n" lines}"
-  let digest =
-    try Crypto.digest Crypto.Sha256 (Bytes.from_string payload) with
-    | Crypto.CryptoError _ -> []
-  hex_encode digest
+  Crypto.digest Crypto.Sha256 (Bytes.from_string payload) |> hex_encode
 
 // ============================================================================
 // `git status --porcelain=v1 -z`
@@ -477,7 +506,7 @@ type alias DiffState = {
   hunk : Option DiffHunk
 }
 
-diff_flush_hunk : DiffState ->{Crypto.Crypto, Async} DiffState
+diff_flush_hunk : DiffState ->{Crypto.Crypto, Async; Crypto.CryptoError} DiffState
 let diff_flush_hunk state =
   match (state.cur, state.hunk) with
   | (Some cur, Some hunk) ->
@@ -487,7 +516,7 @@ let diff_flush_hunk state =
     { ...state; cur = Some next_cur; hunk = None }
   | _ -> state
 
-diff_flush_file : DiffState ->{Crypto.Crypto, Async} DiffState
+diff_flush_file : DiffState ->{Crypto.Crypto, Async; Crypto.CryptoError} DiffState
 let diff_flush_file state =
   match diff_flush_hunk state with
   | flushed ->
@@ -509,7 +538,7 @@ let diff_flush_file state =
       let finished = { ...cur; path; old_path }
       { ...flushed; files = List.append flushed.files [finished]; cur = None; hunk = None }
 
-diff_start_hunk : DiffState -> String ->{Crypto.Crypto, Async} DiffState
+diff_start_hunk : DiffState -> String ->{Crypto.Crypto, Async; Crypto.CryptoError} DiffState
 let diff_start_hunk state line =
   match diff_flush_hunk state with
   | flushed ->
@@ -524,7 +553,7 @@ let diff_start_hunk state line =
       { ...flushed; hunk = Some hunk }
     | None -> flushed
 
-diff_step : String -> DiffState -> String ->{Crypto.Crypto, Async} DiffState
+diff_step : String -> DiffState -> String ->{Crypto.Crypto, Async; Crypto.CryptoError} DiffState
 let diff_step mode state line =
   if String.starts_with "diff --git " line then
     match diff_flush_file state with
@@ -583,7 +612,7 @@ let diff_preamble_line state cur line =
 
 /// Turns raw `git diff` output into per-file hunks with stable content
 /// hashes, line-based exactly as the old `parseUnifiedDiff` was.
-parse_unified_diff : String -> String ->{Crypto.Crypto, Async} List DiffFile
+parse_unified_diff : String -> String ->{Crypto.Crypto, Async; Crypto.CryptoError} List DiffFile
 let parse_unified_diff raw mode =
   let initial = { files = []; cur = None; old_side = ""; new_side = ""; hunk = None }
   let folded = List.fold_effect (diff_step mode) initial (String.lines raw)
@@ -593,7 +622,9 @@ let parse_unified_diff raw mode =
 /// Renders an untracked file as an added file without mutating the index,
 /// exactly as `syntheticUntrackedDiff` did.
 synthetic_untracked_diff :
-  String -> String ->{Crypto.Crypto, FileSystem.FileSystem, Path.Path, Async} DiffFile
+  String ->
+  String ->{Crypto.Crypto, FileSystem.FileSystem, Path.Path, Async; Crypto.CryptoError}
+  DiffFile
 let synthetic_untracked_diff root rel =
   match Fs.read_project_file root rel with
   | Err _ ->
@@ -627,7 +658,7 @@ let synthetic_untracked_diff root rel =
     else
       synthetic_hunk base view.content
 
-synthetic_hunk : DiffFile -> String ->{Crypto.Crypto, Async} DiffFile
+synthetic_hunk : DiffFile -> String ->{Crypto.Crypto, Async; Crypto.CryptoError} DiffFile
 let synthetic_hunk base content =
   let split = String.split "\n" content
   let lines =
@@ -826,14 +857,16 @@ let commit_diff_files root sha commit =
   match run_git root project_diff_limit "" diff_args with
   | Err msg -> Err msg
   | Ok diff_out ->
-    let parsed = parse_unified_diff diff_out.stdout "commit"
-    let files = if diff_out.truncated then mark_last_truncated parsed else parsed
-    Ok
-      ({
-        commit
-        truncated = diff_out.truncated
-        files = with_file_sizes root files
-      })
+    match attempt_crypto (fun () -> parse_unified_diff diff_out.stdout "commit") with
+    | Err msg -> Err msg
+    | Ok parsed ->
+      let files = if diff_out.truncated then mark_last_truncated parsed else parsed
+      Ok
+        ({
+          commit
+          truncated = diff_out.truncated
+          files = with_file_sizes root files
+        })
 
 /// Metadata + parsed unified diff for a single commit SHA.
 git_commit_diff :
@@ -919,7 +952,8 @@ type alias DiffCollectData = {
   acc : (List DiffFile, Bool)
 }
 
-diff_collect : DiffCollectData ->{Host.Process, Crypto.Crypto, Async} (List DiffFile, Bool)
+diff_collect :
+  DiffCollectData ->{Host.Process, Crypto.Crypto, Async; Crypto.CryptoError} (List DiffFile, Bool)
 let diff_collect data =
   let root = data.root
   let mode = data.mode
@@ -972,7 +1006,7 @@ let diff_size root file =
 project_diff :
   String ->
   String ->
-  String ->{Host.Process, Crypto.Crypto, FileSystem.FileSystem, Path.Path, Async}
+  String ->{Host.Process, Crypto.Crypto, FileSystem.FileSystem, Path.Path, Async; Crypto.CryptoError}
   ProjectDiffResult
 let project_diff root mode rel =
   let path_args = if rel == "" then [] else ["--", rel]
@@ -998,7 +1032,7 @@ diff_unstaged :
   String ->
   String ->
   List String ->
-  (List DiffFile, Bool) ->{Host.Process, Crypto.Crypto, FileSystem.FileSystem, Path.Path, Async}
+  (List DiffFile, Bool) ->{Host.Process, Crypto.Crypto, FileSystem.FileSystem, Path.Path, Async; Crypto.CryptoError}
   (List DiffFile, Bool)
 let diff_unstaged root rel path_args acc =
   let collected =
@@ -1016,7 +1050,7 @@ diff_untracked_step :
   String ->
   String ->
   (List DiffFile, Bool) ->
-  GitFileChange ->{Crypto.Crypto, FileSystem.FileSystem, Path.Path, Async}
+  GitFileChange ->{Crypto.Crypto, FileSystem.FileSystem, Path.Path, Async; Crypto.CryptoError}
   (List DiffFile, Bool)
 let diff_untracked_step root rel acc change =
   let (files, truncated) = acc

@@ -1567,7 +1567,7 @@ func (d *cathedralDaemon) accessibleWorkspaceGo(workspace string) bool {
 	if d.store == nil || d.store.db == nil {
 		return false
 	}
-	rows, err := d.store.db.Query("SELECT root_path FROM projects")
+	rows, err := d.store.reader().Query("SELECT root_path FROM projects")
 	if err != nil {
 		return false
 	}

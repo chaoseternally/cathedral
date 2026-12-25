@@ -110,40 +110,46 @@ func (s *sqliteStore) ensurePluginScopeSchema() {
 	if s == nil || s.db == nil {
 		return
 	}
-	for _, ddl := range []string{
-		`CREATE TABLE IF NOT EXISTS plugin_scopes (
-			id TEXT PRIMARY KEY,
-			owner_plugin_id TEXT NOT NULL,
-			label TEXT NOT NULL DEFAULT '',
-			private_root TEXT NOT NULL,
-			grants_version INTEGER NOT NULL DEFAULT 1,
-			created_at TEXT NOT NULL,
-			updated_at TEXT NOT NULL,
-			revoked_at TEXT
-		)`,
-		`CREATE INDEX IF NOT EXISTS idx_plugin_scopes_owner ON plugin_scopes(owner_plugin_id)`,
-		`CREATE TABLE IF NOT EXISTS plugin_scope_grants (
-			id TEXT PRIMARY KEY,
-			scope_id TEXT NOT NULL,
-			kind TEXT NOT NULL,
-			target TEXT NOT NULL DEFAULT '',
-			mode TEXT NOT NULL,
-			config_json TEXT NOT NULL DEFAULT '{}',
-			granted_by TEXT NOT NULL,
-			created_at TEXT NOT NULL,
-			revoked_at TEXT,
-			UNIQUE (scope_id, kind, target),
-			FOREIGN KEY (scope_id) REFERENCES plugin_scopes(id) ON DELETE CASCADE
-		)`,
-		`CREATE INDEX IF NOT EXISTS idx_scope_grants_scope ON plugin_scope_grants(scope_id)`,
-	} {
-		_, _ = s.db.Exec(ddl)
-	}
-	for _, alter := range []string{
-		`ALTER TABLE sessions ADD COLUMN owner_plugin_id TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE sessions ADD COLUMN owner_scope_id TEXT NOT NULL DEFAULT ''`,
-	} {
-		_, _ = s.db.Exec(alter)
+	s.pluginScopesOnce.Do(func() {
+		for _, ddl := range []string{
+			`CREATE TABLE IF NOT EXISTS plugin_scopes (
+				id TEXT PRIMARY KEY,
+				owner_plugin_id TEXT NOT NULL,
+				label TEXT NOT NULL DEFAULT '',
+				private_root TEXT NOT NULL,
+				grants_version INTEGER NOT NULL DEFAULT 1,
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL,
+				revoked_at TEXT
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_plugin_scopes_owner ON plugin_scopes(owner_plugin_id)`,
+			`CREATE TABLE IF NOT EXISTS plugin_scope_grants (
+				id TEXT PRIMARY KEY,
+				scope_id TEXT NOT NULL,
+				kind TEXT NOT NULL,
+				target TEXT NOT NULL DEFAULT '',
+				mode TEXT NOT NULL,
+				config_json TEXT NOT NULL DEFAULT '{}',
+				granted_by TEXT NOT NULL,
+				created_at TEXT NOT NULL,
+				revoked_at TEXT,
+				UNIQUE (scope_id, kind, target),
+				FOREIGN KEY (scope_id) REFERENCES plugin_scopes(id) ON DELETE CASCADE
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_scope_grants_scope ON plugin_scope_grants(scope_id)`,
+		} {
+			_, _ = s.db.Exec(ddl)
+		}
+	})
+	if s.hasTable("sessions") {
+		s.pluginScopeColumnsOnce.Do(func() {
+			for _, alter := range []string{
+				`ALTER TABLE sessions ADD COLUMN owner_plugin_id TEXT NOT NULL DEFAULT ''`,
+				`ALTER TABLE sessions ADD COLUMN owner_scope_id TEXT NOT NULL DEFAULT ''`,
+			} {
+				_, _ = s.db.Exec(alter)
+			}
+		})
 	}
 }
 
@@ -378,7 +384,7 @@ func (s *sqliteStore) createPluginScope(ownerPluginID, label, privateRoot string
 		label = label[:pluginScopeMaxLabelLen]
 	}
 	var count int
-	_ = s.db.QueryRow("SELECT COUNT(*) FROM plugin_scopes WHERE owner_plugin_id = ? AND revoked_at IS NULL", ownerPluginID).Scan(&count)
+	_ = s.reader().QueryRow("SELECT COUNT(*) FROM plugin_scopes WHERE owner_plugin_id = ? AND revoked_at IS NULL", ownerPluginID).Scan(&count)
 	if count >= pluginScopeMaxPerPluginCount {
 		return pluginScopeRecord{}, errors.New("SCOPE_LIMIT")
 	}
@@ -428,7 +434,7 @@ func (s *sqliteStore) createPluginScope(ownerPluginID, label, privateRoot string
 
 func (s *sqliteStore) listPluginScopeGrants(scopeID string) ([]pluginScopeGrantRecord, error) {
 	s.ensurePluginScopeSchema()
-	rows, err := s.db.Query(
+	rows, err := s.reader().Query(
 		`SELECT id, scope_id, kind, target, mode, config_json, granted_by, created_at, COALESCE(revoked_at, '')
 		 FROM plugin_scope_grants
 		 WHERE scope_id = ?
@@ -457,7 +463,7 @@ func (s *sqliteStore) listPluginScopeGrants(scopeID string) ([]pluginScopeGrantR
 func (s *sqliteStore) getPluginScope(scopeID string) (*pluginScopeRecord, error) {
 	s.ensurePluginScopeSchema()
 	var rec pluginScopeRecord
-	err := s.db.QueryRow(
+	err := s.reader().QueryRow(
 		`SELECT id, owner_plugin_id, label, private_root, grants_version, created_at, updated_at, COALESCE(revoked_at, '')
 		 FROM plugin_scopes WHERE id = ?`,
 		scopeID,
@@ -478,7 +484,7 @@ func (s *sqliteStore) getPluginScope(scopeID string) (*pluginScopeRecord, error)
 
 func (s *sqliteStore) listPluginScopes(ownerPluginID string) ([]pluginScopeRecord, error) {
 	s.ensurePluginScopeSchema()
-	rows, err := s.db.Query(
+	rows, err := s.reader().Query(
 		`SELECT id, owner_plugin_id, label, private_root, grants_version, created_at, updated_at, COALESCE(revoked_at, '')
 		 FROM plugin_scopes
 		 WHERE owner_plugin_id = ?
