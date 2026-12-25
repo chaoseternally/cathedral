@@ -160,12 +160,37 @@ let run_git_text root args =
 git_porcelain : String ->{Host.Process, Async} String
 let git_porcelain root = run_git_text root ["status", "--porcelain"]
 
-/// `git diff [-- <clean rel>]` verbatim, for the workspace diff route.
-git_diff_text : String -> String ->{Host.Process, Path.Path, Async} String
+has_parent_segment : String -> Bool
+let has_parent_segment rel = List.any (== "..") (String.split "/" rel)
+
+safe_diff_rel : String ->{Path.Path} Option String
+let safe_diff_rel raw =
+  let trimmed = String.trim raw
+  if String.contains "\u{0}" trimmed || Path.is_absolute trimmed || has_parent_segment trimmed then
+    None
+  else
+    let clean = Paths.clean trimmed
+    if clean == "" || clean == "." || clean == ".." || String.starts_with "../" clean then
+      None
+    else
+      Some clean
+
+/// `git diff [-- <clean rel>]` verbatim, for the workspace diff route. A
+/// non-empty path must stay inside the workspace lexically (absolute paths,
+/// `..` segments and NUL bytes are refused) and after symlink resolution.
+git_diff_text :
+  String -> String ->{Host.Process, FileSystem.FileSystem, Path.Path, Async} Result String String
 let git_diff_text root rel =
   let trimmed = String.trim rel
-  let args = if trimmed == "" then ["diff"] else ["diff", "--", Paths.clean trimmed]
-  run_git_text root args
+  if trimmed == "" then
+    Ok (run_git_text root ["diff"])
+  else
+    match safe_diff_rel trimmed with
+    | None -> Err "path escapes workspace"
+    | Some clean ->
+      match Fs.resolve_workspace_path root clean with
+      | Err message -> Err message
+      | Ok _ -> Ok (run_git_text root ["diff", "--", clean])
 
 // ============================================================================
 // Path unquoting (git's C-style quoting in status/diff output)

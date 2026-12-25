@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flick.app/flickrt"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -246,6 +247,10 @@ func ffiGzipB64Encode(_ *flickrt.Fiber, textVal flickrt.Value) (flickrt.Value, e
 	return base64.RawURLEncoding.EncodeToString(compressed.Bytes()), nil
 }
 
+// maxGzipB64DecodeBytes caps the decompressed `cath1_` bundle size so a small
+// zip bomb cannot exhaust daemon memory.
+const maxGzipB64DecodeBytes = 64 << 20
+
 // ffiGzipB64Decode reverses ffiGzipB64Encode; the `cath1_` prefix is Flick's.
 func ffiGzipB64Decode(_ *flickrt.Fiber, textVal flickrt.Value) (flickrt.Value, error) {
 	compressed, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(flickrt.AsString(textVal)))
@@ -257,9 +262,12 @@ func ffiGzipB64Decode(_ *flickrt.Fiber, textVal flickrt.Value) (flickrt.Value, e
 		return nil, errors.New("invalid gzip stream")
 	}
 	defer reader.Close()
-	var out bytes.Buffer
-	if _, err := out.ReadFrom(reader); err != nil {
+	out, err := io.ReadAll(io.LimitReader(reader, maxGzipB64DecodeBytes+1))
+	if err != nil {
 		return nil, errors.New("invalid gzip stream")
 	}
-	return out.String(), nil
+	if len(out) > maxGzipB64DecodeBytes {
+		return nil, fmt.Errorf("decompressed bundle exceeds %d byte limit", maxGzipB64DecodeBytes)
+	}
+	return string(out), nil
 }
