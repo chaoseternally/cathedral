@@ -52,7 +52,7 @@ let is_flick_tool tool = List.contains tool flick_tools
 /// rule: the session's own workspace when it names an existing directory,
 /// otherwise the daemon workspace (the `AcpService` seam, whose layer is
 /// provided from the caller's daemon handle).
-workspace_for_session : Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async} String
+workspace_for_session : Ffi.Daemon -> String ->{IO, Db.Db, FileSystem.FileSystem, Async} String
 let workspace_for_session daemon session_id =
   let hint =
     match SessionStore.get_session session_id with
@@ -646,11 +646,11 @@ let grep_file_hits file matcher accumulated =
         List.fold_left
           (fun hits index ->
             grep_line_step {
-              file = file
-              matcher = matcher
-              lines = lines
-              hits = hits
-              index = index
+              file
+              matcher
+              lines
+              hits
+              index
             }
           )
           accumulated
@@ -803,7 +803,7 @@ let use_skill_from snapshots name =
 /// skill; anything else is an error, never a guessed path.
 use_skill_tool :
   Ffi.Daemon ->
-  List (String, String) ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  List (String, String) ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let use_skill_tool daemon args =
   let name = arg_of "name" args
@@ -874,7 +874,7 @@ type alias Call = {
 /// with the log/broadcast wrapper the Go dispatcher used to own; every
 /// other tool delegates to `SessionHost.SessionHost.execute_tool` untouched.
 execute :
-  Call ->{Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async, Host.Environment, SessionHost.SessionHost}
+  Call ->{IO, Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async, Host.Environment, SessionHost.SessionHost}
   ExecResult
 let execute call =
   if is_flick_tool call.tool then
@@ -923,18 +923,18 @@ let render_session_page session target norm =
         session_id = target
         title = session.title
         workspace = session.workspace
-        entries = entries
-        summary = summary
-        offset = offset
-        limit = limit
-        include_summary = include_summary
+        entries
+        summary
+        offset
+        limit
+        include_summary
       }))
 
 /// Reads a paginated slice of user/assistant messages and optional compaction
 /// summary from another accessible Cathedral session.
 read_session_tool :
   Ffi.Daemon ->
-  List (String, String) ->{Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  List (String, String) ->{IO, Db.Db, Path.Path, FileSystem.FileSystem, Async}
   Result String String
 let read_session_tool daemon args =
   match normalize_tool_args "read_session" args with
@@ -959,7 +959,7 @@ run_call_tool :
   Ffi.Daemon ->
   String ->
   String ->
-  List (String, String) ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Db.Db}
+  List (String, String) ->{IO, Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Db.Db}
   Result String String
 let run_call_tool daemon ws tool args =
   if tool == "use_skill" then
@@ -970,7 +970,7 @@ let run_call_tool daemon ws tool args =
     run_tool ws tool args
 
 execute_flick :
-  Call ->{Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async, Host.Environment, SessionHost.SessionHost}
+  Call ->{IO, Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async, Host.Environment, SessionHost.SessionHost}
   ExecResult
 let execute_flick call =
   let started = Host.Clock.current_time_millis ()
@@ -981,7 +981,7 @@ let execute_flick call =
       call_id = call.call_id
       tool = call.tool
       detail = call.detail
-      arguments = arguments
+      arguments
     }
   let ws = workspace_for_session call.daemon call.session_id
   let result = run_call_tool call.daemon ws call.tool call.args
@@ -1012,7 +1012,7 @@ let finish_flick call arguments result duration_ms =
       effect = call.effect
       detail = call.detail
       output = text
-      status = status
+      status
     }
   let _ =
     SessionHost.SessionHost.broadcast_tool_finished {
@@ -1020,9 +1020,9 @@ let finish_flick call arguments result duration_ms =
       call_id = call.call_id
       tool = call.tool
       detail = call.detail
-      status = status
+      status
       output = text
-      arguments = arguments
-      duration_ms = duration_ms
+      arguments
+      duration_ms
     }
-  ({ ok = ok; output = output; message = message; duration_ms = duration_ms })
+  ({ ok; output; message; duration_ms })

@@ -36,67 +36,57 @@ let normalize_status raw =
 // zeroes, so a legacy column decodes exactly as Go decoded it.
 
 child_event_codec : PureCodec Json Ffi.AcpChildEventData
-let child_event_codec =
-  ignore_extra_fields
-    (codec Ffi.AcpChildEventData.schema {
-      event_kind = on_missing (fun () -> "") (field "kind" String.json)
-      title = on_missing (fun () -> "") (field "title" String.json)
-      status = on_missing (fun () -> "") (field "status" String.json)
-      at = on_missing (fun () -> "") (field "at" String.json)
-    })
+let child_event_codec = ignore_extra_fields (codec Ffi.AcpChildEventData.schema {
+    event_kind = on_missing (fun () -> "") (field "kind" String.json)
+    title = on_missing (fun () -> "") (field "title" String.json)
+    status = on_missing (fun () -> "") (field "status" String.json)
+    at = on_missing (fun () -> "") (field "at" String.json)
+  })
 
 child_tool_codec : PureCodec Json Ffi.AcpChildToolData
-let child_tool_codec =
-  ignore_extra_fields
-    (codec Ffi.AcpChildToolData.schema {
-      call_id = on_missing (fun () -> "") (field "call_id" String.json)
-      title = on_missing (fun () -> "") (field "title" String.json)
-      status = on_missing (fun () -> "") (field "status" String.json)
-    })
+let child_tool_codec = ignore_extra_fields (codec Ffi.AcpChildToolData.schema {
+    call_id = on_missing (fun () -> "") (field "call_id" String.json)
+    title = on_missing (fun () -> "") (field "title" String.json)
+    status = on_missing (fun () -> "") (field "status" String.json)
+  })
 
 child_codec : PureCodec Json Ffi.AcpChildData
-let child_codec =
-  ignore_extra_fields
-    (codec Ffi.AcpChildData.schema {
-      id = on_missing (fun () -> "") (field "id" String.json)
-      parent_session_id = on_missing (fun () -> "") (field "parent_session_id" String.json)
-      call_id = on_missing (fun () -> "") (field "call_id" String.json)
-      title = on_missing (fun () -> "") (field "title" String.json)
-      agent = on_missing (fun () -> "") (field "agent" String.json)
-      prompt = on_missing (fun () -> "") (field "prompt" String.json)
-      status = on_missing (fun () -> "") (field "status" String.json)
-      text = on_missing (fun () -> "") (field "text" String.json)
-      thinking = on_missing (fun () -> "") (field "thinking" String.json)
-      tools = on_missing (fun () -> []) (field "tools" (Codec.list child_tool_codec))
-      events = on_missing (fun () -> []) (field "events" (Codec.list child_event_codec))
-      used_tokens = on_missing (fun () -> 0) (field "used_tokens" Int.json)
-      context_size = on_missing (fun () -> 0) (field "context_size" Int.json)
-      started_at = on_missing (fun () -> "") (field "started_at" String.json)
-      ended_at = on_missing (fun () -> "") (field "ended_at" String.json)
-    })
+let child_codec = ignore_extra_fields (codec Ffi.AcpChildData.schema {
+    id = on_missing (fun () -> "") (field "id" String.json)
+    parent_session_id = on_missing (fun () -> "") (field "parent_session_id" String.json)
+    call_id = on_missing (fun () -> "") (field "call_id" String.json)
+    title = on_missing (fun () -> "") (field "title" String.json)
+    agent = on_missing (fun () -> "") (field "agent" String.json)
+    prompt = on_missing (fun () -> "") (field "prompt" String.json)
+    status = on_missing (fun () -> "") (field "status" String.json)
+    text = on_missing (fun () -> "") (field "text" String.json)
+    thinking = on_missing (fun () -> "") (field "thinking" String.json)
+    tools = on_missing (fun () -> []) (field "tools" (Codec.list child_tool_codec))
+    events = on_missing (fun () -> []) (field "events" (Codec.list child_event_codec))
+    used_tokens = on_missing (fun () -> 0) (field "used_tokens" Int.json)
+    context_size = on_missing (fun () -> 0) (field "context_size" Int.json)
+    started_at = on_missing (fun () -> "") (field "started_at" String.json)
+    ended_at = on_missing (fun () -> "") (field "ended_at" String.json)
+  })
 
 tool_call_codec : PureCodec Json Ffi.ToolCallData
-let tool_call_codec =
-  ignore_extra_fields
-    (codec Ffi.ToolCallData.schema {
-      call_id = on_missing (fun () -> "") (field "call_id" String.json)
-      tool = on_missing (fun () -> "") (field "tool" String.json)
-      detail = on_missing (fun () -> "") (field "detail" String.json)
-      arguments = on_missing (fun () -> "") (field "arguments" String.json)
-      status = on_missing (fun () -> "") (field "status" String.json)
-      output = on_missing (fun () -> "") (field "output" String.json)
-      duration_ms = on_missing (fun () -> 0) (field "duration_ms" Int.json)
-      child = optional_field "child" child_codec
-    })
+let tool_call_codec = ignore_extra_fields (codec Ffi.ToolCallData.schema {
+    call_id = on_missing (fun () -> "") (field "call_id" String.json)
+    tool = on_missing (fun () -> "") (field "tool" String.json)
+    detail = on_missing (fun () -> "") (field "detail" String.json)
+    arguments = on_missing (fun () -> "") (field "arguments" String.json)
+    status = on_missing (fun () -> "") (field "status" String.json)
+    output = on_missing (fun () -> "") (field "output" String.json)
+    duration_ms = on_missing (fun () -> 0) (field "duration_ms" Int.json)
+    child = optional_field "child" child_codec
+  })
 
 part_codec : PureCodec Json Ffi.MessagePart
-let part_codec =
-  ignore_extra_fields
-    (codec Ffi.MessagePart.schema {
-      part_type = on_missing (fun () -> "") (field "part_type" String.json)
-      text = on_missing (fun () -> "") (field "text" String.json)
-      tool_calls = on_missing (fun () -> []) (field "tool_calls" (Codec.list tool_call_codec))
-    })
+let part_codec = ignore_extra_fields (codec Ffi.MessagePart.schema {
+    part_type = on_missing (fun () -> "") (field "part_type" String.json)
+    text = on_missing (fun () -> "") (field "text" String.json)
+    tool_calls = on_missing (fun () -> []) (field "tool_calls" (Codec.list tool_call_codec))
+  })
 
 /// The persisted attachment shape: kind as its raw spelling, so a row
 /// written before the text/image split (no kind at all) reads as an image
@@ -117,21 +107,19 @@ type alias DbAttachment = {
 } deriving Schema
 
 attachment_codec : PureCodec Json DbAttachment
-let attachment_codec =
-  ignore_extra_fields
-    (codec DbAttachment.schema {
-      id = on_missing (fun () -> "") (field "id" String.json)
-      session_id = on_missing (fun () -> "") (field "session_id" String.json)
-      name = on_missing (fun () -> "") (field "name" String.json)
-      mime = on_missing (fun () -> "") (field "mime" String.json)
-      size = on_missing (fun () -> 0) (field "size" Int.json)
-      width = on_missing (fun () -> 0) (field "width" Int.json)
-      height = on_missing (fun () -> 0) (field "height" Int.json)
-      has_thumbnail = on_missing (fun () -> false) (field "has_thumbnail" Codec.bool)
-      created_at = on_missing (fun () -> "") (field "created_at" String.json)
-      attachment_kind = on_missing (fun () -> "") (field "attachment_kind" String.json)
-      line_count = on_missing (fun () -> 0) (field "line_count" Int.json)
-    })
+let attachment_codec = ignore_extra_fields (codec DbAttachment.schema {
+    id = on_missing (fun () -> "") (field "id" String.json)
+    session_id = on_missing (fun () -> "") (field "session_id" String.json)
+    name = on_missing (fun () -> "") (field "name" String.json)
+    mime = on_missing (fun () -> "") (field "mime" String.json)
+    size = on_missing (fun () -> 0) (field "size" Int.json)
+    width = on_missing (fun () -> 0) (field "width" Int.json)
+    height = on_missing (fun () -> 0) (field "height" Int.json)
+    has_thumbnail = on_missing (fun () -> false) (field "has_thumbnail" Codec.bool)
+    created_at = on_missing (fun () -> "") (field "created_at" String.json)
+    attachment_kind = on_missing (fun () -> "") (field "attachment_kind" String.json)
+    line_count = on_missing (fun () -> 0) (field "line_count" Int.json)
+  })
 
 type alias DbSkill = {
   name : String
@@ -155,34 +143,28 @@ type alias DbContext = {
 } deriving Schema
 
 skill_codec : PureCodec Json DbSkill
-let skill_codec =
-  ignore_extra_fields
-    (codec DbSkill.schema {
-      name = on_missing (fun () -> "") (field "name" String.json)
-      source = on_missing (fun () -> "") (field "source" String.json)
-      location = on_missing (fun () -> "") (field "location" String.json)
-      bytes = on_missing (fun () -> 0) (field "bytes" Int.json)
-      content = on_missing (fun () -> "") (field "content" String.json)
-    })
+let skill_codec = ignore_extra_fields (codec DbSkill.schema {
+    name = on_missing (fun () -> "") (field "name" String.json)
+    source = on_missing (fun () -> "") (field "source" String.json)
+    location = on_missing (fun () -> "") (field "location" String.json)
+    bytes = on_missing (fun () -> 0) (field "bytes" Int.json)
+    content = on_missing (fun () -> "") (field "content" String.json)
+  })
 
 reference_codec : PureCodec Json DbReference
-let reference_codec =
-  ignore_extra_fields
-    (codec DbReference.schema {
-      reference_kind = on_missing (fun () -> "") (field "reference_kind" String.json)
-      target = on_missing (fun () -> "") (field "target" String.json)
-      status = on_missing (fun () -> "") (field "status" String.json)
-      bytes = on_missing (fun () -> 0) (field "bytes" Int.json)
-      content = on_missing (fun () -> "") (field "content" String.json)
-    })
+let reference_codec = ignore_extra_fields (codec DbReference.schema {
+    reference_kind = on_missing (fun () -> "") (field "reference_kind" String.json)
+    target = on_missing (fun () -> "") (field "target" String.json)
+    status = on_missing (fun () -> "") (field "status" String.json)
+    bytes = on_missing (fun () -> 0) (field "bytes" Int.json)
+    content = on_missing (fun () -> "") (field "content" String.json)
+  })
 
 context_codec : PureCodec Json DbContext
-let context_codec =
-  ignore_extra_fields
-    (codec DbContext.schema {
-      skills = on_missing (fun () -> []) (field "skills" (Codec.list skill_codec))
-      references = on_missing (fun () -> []) (field "references" (Codec.list reference_codec))
-    })
+let context_codec = ignore_extra_fields (codec DbContext.schema {
+    skills = on_missing (fun () -> []) (field "skills" (Codec.list skill_codec))
+    references = on_missing (fun () -> []) (field "references" (Codec.list reference_codec))
+  })
 
 encode_with : PureCodec Json a -> a -> String
 let encode_with codec value =
@@ -607,10 +589,10 @@ let persist_with_head session_id covered summary head =
       orelse Fail.fail (Db.DbError "covered_until_id is not on the active branch")
   let id = Ids.new_id "cmp"
   let compaction = {
-    id = id
-    session_id = session_id
+    id
+    session_id
     covered_through_id = covered
-    summary = summary
+    summary
     created_at = ""
   }
   let insert =

@@ -74,7 +74,7 @@ let tree_body_json = codec TreeBody.schema {
 with_root :
   Contract.HttpRequest ->
   (String ->{WorkspaceHost.WorkspaceHost, Db.Db, Host.Process, Path.Path, FileSystem.FileSystem, Async}
-    Option Contract.HttpResponse) ->{AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, Host.Process, Path.Path, FileSystem.FileSystem, Async}
+    Option Contract.HttpResponse) ->{IO, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, Host.Process, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let with_root request handler =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -83,7 +83,7 @@ let with_root request handler =
   | Ok root -> handler root
 
 handle_files_live :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, Host.Process, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{IO, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, Host.Process, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_files_live request =
   match request.method with
@@ -91,7 +91,7 @@ let handle_files_live request =
     with_root request (fun root ->
       match Git.walk_files root Workspace.ignore_dirs 5000 with
       | Err message -> Http.error_response 500 message
-      | Ok files -> Http.json_response 200 FilesBody.schema ({ files = files })
+      | Ok files -> Http.json_response 200 FilesBody.schema ({ files })
     )
   | _ -> Http.method_not_allowed
 
@@ -133,7 +133,7 @@ let tree_of root rel =
       | Ok entries -> tree_response root rel entries
 
 handle_tree_live :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, Host.Process, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{IO, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, Host.Process, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_tree_live request =
   match request.method with
@@ -154,10 +154,10 @@ let file_response root rel =
   | Ok abs ->
     match Fs.read_text_file abs with
     | Err message -> Http.error_response 404 message
-    | Ok content -> Http.json_response 200 FileBody.schema ({ path = clean; content = content })
+    | Ok content -> Http.json_response 200 FileBody.schema ({ path = clean; content })
 
 handle_file_live :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, Host.Process, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{IO, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, Host.Process, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_file_live request =
   match request.method with
@@ -169,7 +169,7 @@ let handle_file_live request =
   | _ -> Http.method_not_allowed
 
 handle_git_live :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, Host.Process, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{IO, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, Host.Process, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_git_live request =
   match request.method with
@@ -179,14 +179,14 @@ let handle_git_live request =
       Http.json_response
         200
         GitBody.schema
-        ({ root = root; is_git = Fs.is_git_repo root; changes = Workspace.parse_porcelain raw })
+        ({ root; is_git = Fs.is_git_repo root; changes = Workspace.parse_porcelain raw })
     )
   | _ -> Http.method_not_allowed
 
 /// GET /api/workspace/git/branches (alias of the project route for the
 /// daemon workspace): local branches plus the current one.
 handle_branches_live :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, Host.Process, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{IO, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, Host.Process, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_branches_live request =
   match request.method with
@@ -198,7 +198,7 @@ let handle_branches_live request =
           200
           Contract.WorktreeBranches.schema
           ({
-            branches = branches
+            branches
             current = WorkspaceHost.WorkspaceHost.worktree_current_branch root
           })
       with
@@ -207,7 +207,7 @@ let handle_branches_live request =
   | _ -> Http.method_not_allowed
 
 handle_diff_live :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, Host.Process, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{IO, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, Host.Process, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_diff_live request =
   match request.method with
@@ -215,13 +215,13 @@ let handle_diff_live request =
     with_root request (fun root ->
       let rel = Http.query_param "path" request
       let diff = Git.git_diff_text root rel
-      Http.json_response 200 DiffBody.schema ({ path = rel; diff = diff })
+      Http.json_response 200 DiffBody.schema ({ path = rel; diff })
     )
   | _ -> Http.method_not_allowed
 
 /// The `DaemonHost` and git services the compatibility wrappers below build
 /// from the daemon they still receive explicitly.
-daemon_layer : Ffi.Daemon -> Layer none none {AppLayer.DaemonHost, WorkspaceHost.WorkspaceHost}
+daemon_layer : Ffi.Daemon -> Layer {IO} none {AppLayer.DaemonHost, WorkspaceHost.WorkspaceHost}
 let daemon_layer daemon = Layer.merge (AppLayer.daemon_layer daemon) (WorkspaceHost.live daemon)
 
 /// Compatibility wrappers for sibling-owned callers that still pass the
@@ -229,36 +229,36 @@ let daemon_layer daemon = Layer.merge (AppLayer.daemon_layer daemon) (WorkspaceH
 /// service-based `_live` handler.
 handle_diff :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, Host.Process, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{IO, Db.Db, Host.Process, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_diff daemon request = provide (daemon_layer daemon) { handle_diff_live request }
 
 handle_branches :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, Host.Process, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{IO, Db.Db, Host.Process, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_branches daemon request = provide (daemon_layer daemon) { handle_branches_live request }
 
 handle_git :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, Host.Process, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{IO, Db.Db, Host.Process, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_git daemon request = provide (daemon_layer daemon) { handle_git_live request }
 
 handle_file :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, Host.Process, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{IO, Db.Db, Host.Process, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_file daemon request = provide (daemon_layer daemon) { handle_file_live request }
 
 handle_tree :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, Host.Process, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{IO, Db.Db, Host.Process, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_tree daemon request = provide (daemon_layer daemon) { handle_tree_live request }
 
 handle_files :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Db.Db, Host.Process, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{IO, Db.Db, Host.Process, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_files daemon request = provide (daemon_layer daemon) { handle_files_live request }

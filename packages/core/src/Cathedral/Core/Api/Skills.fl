@@ -27,7 +27,7 @@ type alias SkillsBody = { skills : List Contract.SkillSummary }
   deriving Schema
 
 handle_collection_live :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Contract.HttpRequest ->{IO, AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let handle_collection_live _ =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -40,7 +40,7 @@ let routable_name name = Skills.valid_name name && (String.contains "%" name |> 
 
 handle_by_name_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let handle_by_name_live _request name =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -62,7 +62,7 @@ let handle_by_name_live _request name =
             description = skill.description
             source = skill.source
             location = skill.location
-            content = content
+            content
           })
 
 /// Compatibility wrappers for sibling-owned callers that still pass the
@@ -71,7 +71,7 @@ let handle_by_name_live _request name =
 handle_by_name :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let handle_by_name daemon _request name = provide (AppLayer.daemon_layer daemon) {
   handle_by_name_live _request name
@@ -79,7 +79,7 @@ let handle_by_name daemon _request name = provide (AppLayer.daemon_layer daemon)
 
 handle_collection :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Contract.HttpRequest ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let handle_collection daemon _ignored = provide (AppLayer.daemon_layer daemon) {
   handle_collection_live _ignored

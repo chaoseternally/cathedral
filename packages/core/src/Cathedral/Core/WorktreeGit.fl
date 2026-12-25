@@ -184,8 +184,7 @@ wait_output : ChildProcess.Process s -> List OutputChunk ->{Async} Result String
 let wait_output child chunks =
   match attempt (fun () -> ChildProcess.wait child) with
   | Err message -> Err message
-  | Ok exit_code ->
-    Ok { exit_code = exit_code; text = text_of_bytes (List.flat_map chunk_bytes chunks) }
+  | Ok exit_code -> Ok { exit_code; text = text_of_bytes (List.flat_map chunk_bytes chunks) }
 
 child_output : ChildProcess.Process s ->{Async} Result String GitRun
 let child_output child =

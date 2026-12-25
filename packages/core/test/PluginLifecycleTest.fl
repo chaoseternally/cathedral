@@ -45,7 +45,7 @@ run_with :
   Hooks.ChainResult
 let run_with probe wraps =
   let layer = Layer.succeed PluginLifecycle.LifecycleProbe { call = probe }
-  provide fx_layers { provide layer { PluginLifecycle.evaluate request wraps } }
+  provide fx_layers, layer { PluginLifecycle.evaluate request wraps }
 
 run_request_with :
   (String ->
@@ -56,7 +56,7 @@ run_request_with :
   Hooks.ChainResult
 let run_request_with probe req wraps =
   let layer = Layer.succeed PluginLifecycle.LifecycleProbe { call = probe }
-  provide fx_layers { provide layer { PluginLifecycle.evaluate req wraps } }
+  provide fx_layers, layer { PluginLifecycle.evaluate req wraps }
 
 suite "Cathedral.Core.PluginLifecycle" {
   test "legacy and lifecycle event names map both ways" {

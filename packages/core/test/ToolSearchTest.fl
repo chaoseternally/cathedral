@@ -7,9 +7,9 @@ import Test exposing (expect, to)
 tool : String -> String -> String -> Contract.PluginToolDef
 let tool plugin_id name description =
   ({
-    plugin_id = plugin_id
-    name = name
-    description = description
+    plugin_id
+    name
+    description
     effect = Contract.Mcp
     parameters_json = "{\"type\":\"object\"}"
   })

@@ -40,13 +40,11 @@ type alias SpawnRequest = {
 } deriving Schema
 
 spawn_request_json : PureCodec Json SpawnRequest
-let spawn_request_json =
-  ignore_extra_fields
-    (codec SpawnRequest.schema {
-      prompt = optional_field "prompt" String.json
-      session_id = optional_field "session_id" String.json
-      role_id = optional_field "role_id" String.json
-    })
+let spawn_request_json = ignore_extra_fields (codec SpawnRequest.schema {
+    prompt = optional_field "prompt" String.json
+    session_id = optional_field "session_id" String.json
+    role_id = optional_field "role_id" String.json
+  })
 
 handle_collection_live :
   Contract.HttpRequest ->{Async, AppLayer.DaemonHost, Crypto.Crypto, Db.Db, Host.Clock, Roles.RoleStore, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
@@ -58,7 +56,7 @@ let handle_collection_live request =
       Option.with_default "" (Http.param "session_id" (Http.pairs request.query_pairs))
     try
       let tasks = SessionHost.SessionHost.list_subagent_tasks session_id 200
-      Http.json_response 200 TasksBody.schema ({ tasks = tasks })
+      Http.json_response 200 TasksBody.schema ({ tasks })
     with
     | SessionHost.SessionHostError message -> Http.error_response 500 message
   | "POST" -> spawn request
@@ -128,9 +126,9 @@ let start session_id prompt role =
       let record =
         ({
           id = Ids.new_id "sub"
-          session_id = session_id
+          session_id
           role_snapshot = snapshot
-          prompt = prompt
+          prompt
           status = "running"
           result_text = ""
           error_text = ""
@@ -173,28 +171,28 @@ let cancel id =
   | Some record ->
     try
       let status = SessionHost.SessionHost.cancel_subagent record.session_id id
-      Http.json_response 200 CancelBody.schema ({ cancelled = id; status = status })
+      Http.json_response 200 CancelBody.schema ({ cancelled = id; status })
     with
     | SessionHost.SessionHostError message -> Http.error_response 400 message
 
 /// The layers the daemon handle builds: the host seam plus the subagent one.
-subagent_layers : Ffi.Daemon -> Layer none none {AppLayer.DaemonHost, SessionHost.SessionHost}
+subagent_layers : Ffi.Daemon -> Layer {IO} none {AppLayer.DaemonHost, SessionHost.SessionHost}
 let subagent_layers daemon = Layer.merge (AppLayer.daemon_layer daemon) (SessionHost.live daemon)
 
 /// Compatibility wrappers for sibling-owned callers that still pass the
 /// daemon explicitly: provide both layers locally and delegate to the
 /// service-based `_live` handler.
-handle_cancel : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+handle_cancel : Ffi.Daemon -> Contract.HttpRequest -> String ->{IO} Option Contract.HttpResponse
 let handle_cancel daemon request id = provide (subagent_layers daemon) {
   handle_cancel_live request id
 }
 
-handle_task : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+handle_task : Ffi.Daemon -> Contract.HttpRequest -> String ->{IO} Option Contract.HttpResponse
 let handle_task daemon request id = provide (subagent_layers daemon) { handle_task_live request id }
 
 handle_collection :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Async, Crypto.Crypto, Db.Db, Host.Clock, Roles.RoleStore}
+  Contract.HttpRequest ->{IO, Async, Crypto.Crypto, Db.Db, Host.Clock, Roles.RoleStore}
   Option Contract.HttpResponse
 let handle_collection daemon request = provide (Layer.merge
   (subagent_layers daemon)

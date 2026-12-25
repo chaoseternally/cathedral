@@ -49,22 +49,22 @@ let record_with spec = {
 record : String -> String -> Bool -> List String -> Plugins.PluginRecord
 let record id source enabled requires =
   record_with {
-    id = id
-    source = source
-    enabled = enabled
+    id
+    source
+    enabled
     error_text = None
-    requires = requires
+    requires
   }
 
 setting_field : String -> Contract.PluginSettingKind -> Bool -> Contract.PluginSettingField
 let setting_field key setting_type required = {
-  key = key
+  key
   label = key
-  setting_type = setting_type
+  setting_type
   description = ""
   default_json = "null"
   options = ["fast", "safe"]
-  required = required
+  required
 }
 
 suite "Cathedral.Core.Plugins" {

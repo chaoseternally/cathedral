@@ -72,24 +72,20 @@ type alias WidgetPatchBody = { updated : Bool }
   deriving Schema
 
 repair_request_json : PureCodec Json WidgetRepairRequest
-let repair_request_json =
-  ignore_extra_fields
-    (codec WidgetRepairRequest.schema {
-      original = on_missing (fun () -> "") (field "original" String.json)
-      original_error = on_missing (fun () -> "") (field "original_error" String.json)
-      previous = field "previous" (option_as_nullish String.json)
-      browser_error = on_missing (fun () -> "") (field "error" String.json)
-      attempt = field "attempt" (option_as_nullish Int.json)
-      attempt_limit = field "limit" (option_as_nullish Int.json)
-    })
+let repair_request_json = ignore_extra_fields (codec WidgetRepairRequest.schema {
+    original = on_missing (fun () -> "") (field "original" String.json)
+    original_error = on_missing (fun () -> "") (field "original_error" String.json)
+    previous = field "previous" (option_as_nullish String.json)
+    browser_error = on_missing (fun () -> "") (field "error" String.json)
+    attempt = field "attempt" (option_as_nullish Int.json)
+    attempt_limit = field "limit" (option_as_nullish Int.json)
+  })
 
 patch_request_json : PureCodec Json WidgetPatchRequest
-let patch_request_json =
-  ignore_extra_fields
-    (codec WidgetPatchRequest.schema {
-      original_code = field "original_code" String.json
-      repaired_code = field "repaired_code" String.json
-    })
+let patch_request_json = ignore_extra_fields (codec WidgetPatchRequest.schema {
+    original_code = field "original_code" String.json
+    repaired_code = field "repaired_code" String.json
+  })
 
 /// The resolved doctor pairing: a native provider/model, the role thinking
 /// mode when the doctor role supplied it, and any extra role prompt to
@@ -118,8 +114,8 @@ let catalog_valid provider model =
     let info = WorkspaceHost.WorkspaceHost.catalog_model_info provider model
     match
       Router.validate_model {
-        provider = provider
-        model = model
+        provider
+        model
         found = info.found
         context_limit = info.context_limit
       }
@@ -160,12 +156,11 @@ let fallback_model session =
     (setting_or_empty "default_provider", setting_or_empty "default_model"),
   ]
   match usable_first candidates with
-  | Some (provider, model) ->
-    Ok { provider = provider; model = model; thinking = ""; extra_prompt = "" }
+  | Some (provider, model) -> Ok { provider; model; thinking = ""; extra_prompt = "" }
   | None ->
     if WorkspaceHost.WorkspaceHost.is_fake () then
       let model = if String.trim session.model == "" then "fake" else String.trim session.model
-      Ok ({ provider = "fake"; model = model; thinking = ""; extra_prompt = "" })
+      Ok ({ provider = "fake"; model; thinking = ""; extra_prompt = "" })
     else
       Err
         "no native model is available for widget repair: select a native model for this chat or configure the default chat model in Settings"
@@ -199,12 +194,12 @@ let doctor_system_prompt = AgentContext.append_section doctor_prompt
 repair_message : String -> String -> String ->{Crypto.Crypto, Host.Clock} Ffi.MessageData
 let repair_message session_id author content = {
   id = Ids.new_id "msg"
-  session_id = session_id
+  session_id
   parent_id = ""
-  author = author
+  author
   model = ""
   thinking = ""
-  content = content
+  content
   tool_calls = []
   attachments = []
   context = None
@@ -284,7 +279,7 @@ let patch_text_parts original_code repaired_code parts =
 
 run_repair :
   Ffi.SessionData ->
-  WidgetRepairRequest ->{Async, AppLayer.DaemonHost, Db.Db, Db.SecretBox, Roles.RoleStore, Crypto.Crypto, Host.Clock, WorkspaceHost.WorkspaceHost}
+  WidgetRepairRequest ->{IO, Async, AppLayer.DaemonHost, Db.Db, Db.SecretBox, Roles.RoleStore, Crypto.Crypto, Host.Clock, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let run_repair session body =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -317,7 +312,7 @@ let run_repair session body =
 /// POST /sessions/:id/widget-repair (under the plugin mount).
 handle_repair_live :
   Contract.HttpRequest ->
-  String ->{Async, AppLayer.DaemonHost, Db.Db, Db.SecretBox, Roles.RoleStore, Crypto.Crypto, Host.Clock, WorkspaceHost.WorkspaceHost}
+  String ->{IO, Async, AppLayer.DaemonHost, Db.Db, Db.SecretBox, Roles.RoleStore, Crypto.Crypto, Host.Clock, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let handle_repair_live request session_id =
   match request.method with
@@ -394,7 +389,7 @@ let role_store = {
 handle_builtin_live :
   String ->
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient, WorkspaceHost.WorkspaceHost}
+  String ->{IO, AppLayer.DaemonHost, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let handle_builtin_live _project_id request path = provide (Layer.succeed
   Roles.RoleStore
@@ -414,7 +409,7 @@ handle_builtin :
   Ffi.Daemon ->
   String ->
   Contract.HttpRequest ->
-  String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+  String ->{IO, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let handle_builtin daemon _project_id request path = provide (Layer.merge
   (AppLayer.daemon_layer daemon)
@@ -429,7 +424,7 @@ let handle_patch daemon request session_id message_id = provide (AppLayer.daemon
 handle_repair :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Async, Db.Db, Db.SecretBox, Roles.RoleStore, Crypto.Crypto, Host.Clock}
+  String ->{IO, Async, Db.Db, Db.SecretBox, Roles.RoleStore, Crypto.Crypto, Host.Clock}
   Option Contract.HttpResponse
 let handle_repair daemon request session_id = provide (Layer.merge
   (AppLayer.daemon_layer daemon)

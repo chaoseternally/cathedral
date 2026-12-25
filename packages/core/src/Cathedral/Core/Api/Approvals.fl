@@ -18,11 +18,9 @@ type alias ResolveRequest = { allow : Option Bool }
   deriving Schema
 
 resolve_request_json : PureCodec Json ResolveRequest
-let resolve_request_json =
-  ignore_extra_fields
-    (codec ResolveRequest.schema {
-      allow = optional_field "allow" Codec.bool
-    })
+let resolve_request_json = ignore_extra_fields (codec ResolveRequest.schema {
+    allow = optional_field "allow" Codec.bool
+  })
 
 handle_list_live : Contract.HttpRequest ->{SessionHost.SessionHost} Option Contract.HttpResponse
 let handle_list_live _ =
@@ -42,7 +40,7 @@ let handle_resolve_live request id =
       let allow = Option.with_default false body.allow
       try
         let resolved = SessionHost.SessionHost.resolve_approval id allow
-        Http.json_response 200 ResolvedBody.schema ({ id = id; allow = resolved })
+        Http.json_response 200 ResolvedBody.schema ({ id; allow = resolved })
       with
       | SessionHost.SessionHostError message -> Http.ffi_error message
   | _ -> Http.method_not_allowed

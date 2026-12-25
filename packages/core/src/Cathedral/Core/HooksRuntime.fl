@@ -26,10 +26,10 @@ import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.PluginLifecycle as PluginLifecycle
 import Cathedral.Core.Storage.Db as Db
 
-workspace_root : Ffi.Daemon ->{Db.Db, FileSystem.FileSystem, Async} String
+workspace_root : Ffi.Daemon ->{IO, Db.Db, FileSystem.FileSystem, Async} String
 let workspace_root = HookEvaluate.workspace_root
 
-session_workspace : Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async} String
+session_workspace : Ffi.Daemon -> String ->{IO, Db.Db, FileSystem.FileSystem, Async} String
 let session_workspace = HookEvaluate.session_workspace
 
 log_of_run : Hooks.HookRun ->{Crypto.Crypto, Host.Clock} Contract.HookExecutionLog
@@ -39,7 +39,7 @@ let log_of_run = HookEvaluate.log_of_run
 /// attempt (the pre-port behaviour, kept for direct callers/tests).
 evaluate :
   Ffi.Daemon ->
-  Hooks.ChainInput ->{Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
+  Hooks.ChainInput ->{IO, Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
   Hooks.ChainResult
 let evaluate = HookEvaluate.evaluate
 
@@ -47,7 +47,7 @@ let evaluate = HookEvaluate.evaluate
 /// of its session.
 run_event :
   Ffi.Daemon ->
-  PluginLifecycle.HookEventData ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  PluginLifecycle.HookEventData ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Hooks.ChainResult
 let run_event daemon data = PluginLifecycle.run_event daemon data
 
@@ -55,7 +55,7 @@ let run_event daemon data = PluginLifecycle.run_event daemon data
 /// were queued in the store at finalize time (Go cannot run this chain)
 /// and are drained here, at turn starts and at daemon startup.
 drain_pending_turn_end :
-  Ffi.Daemon ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async} Unit
+  Ffi.Daemon ->{IO, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async} Unit
 let drain_pending_turn_end daemon =
   let pending = provide (SessionHost.live daemon) {
     SessionHost.SessionHost.take_pending_turn_end_hooks ()

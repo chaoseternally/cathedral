@@ -17,7 +17,7 @@ read_file : String ->{FileSystem.FileSystem, Async} Option Instructions.FileData
 let read_file path =
   match Fs.read_text_file path with
   | Err _ -> None
-  | Ok content -> Some ({ name = Instructions.file_name path; path = path; content = content })
+  | Ok content -> Some ({ name = Instructions.file_name path; path; content })
 
 /// Every readable instruction file of a workspace root, in priority order.
 files_in : String ->{FileSystem.FileSystem, Async} List Instructions.FileData
@@ -34,7 +34,7 @@ let files_in workspace =
 /// The block appended to the system prompt of a session, or `""` when the
 /// feature is disabled or the workspace has no instruction files.
 section_for_session :
-  Ffi.Daemon -> String ->{Db.Db, Host.Environment, FileSystem.FileSystem, Async} String
+  Ffi.Daemon -> String ->{IO, Db.Db, Host.Environment, FileSystem.FileSystem, Async} String
 let section_for_session daemon session_id =
   let setting = SettingsStore.get_plain Instructions.setting_key
   let env = Host.Environment.env Instructions.env_var

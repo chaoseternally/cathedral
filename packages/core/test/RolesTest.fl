@@ -10,10 +10,10 @@ import Test exposing (expect, to)
 role_data : String -> String -> String -> String -> Ffi.RoleData
 let role_data id provider name model =
   ({
-    id = id
-    name = name
-    provider = provider
-    model = model
+    id
+    name
+    provider
+    model
     thinking = ""
     policy_overrides = []
     prompt = ""
@@ -22,13 +22,13 @@ let role_data id provider name model =
 put_request : String -> String -> Contract.HttpRequest
 let put_request path body = {
   method = "PUT"
-  path = path
+  path
   host = ""
   origin = ""
   tls = false
   query = ""
   query_pairs = []
-  body = body
+  body
 }
 
 suite "Cathedral.Core.Roles" {

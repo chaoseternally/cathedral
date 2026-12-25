@@ -114,13 +114,11 @@ type alias CommitMessageRequest = {
 } deriving Schema
 
 commit_message_request_json : PureCodec Json CommitMessageRequest
-let commit_message_request_json =
-  ignore_extra_fields
-    (codec CommitMessageRequest.schema {
-      session_id = optional_field "session_id" String.json
-      provider = optional_field "provider" String.json
-      model = optional_field "model" String.json
-    })
+let commit_message_request_json = ignore_extra_fields (codec CommitMessageRequest.schema {
+    session_id = optional_field "session_id" String.json
+    provider = optional_field "provider" String.json
+    model = optional_field "model" String.json
+  })
 
 type alias CommitMessageBody = {
   message : String
@@ -147,23 +145,19 @@ type alias CheckoutRequest = { branch : Option String; create : Option Bool }
   deriving Schema
 
 checkout_request_json : PureCodec Json CheckoutRequest
-let checkout_request_json =
-  ignore_extra_fields
-    (codec CheckoutRequest.schema {
-      branch = optional_field "branch" String.json
-      create = optional_field "create" Codec.bool
-    })
+let checkout_request_json = ignore_extra_fields (codec CheckoutRequest.schema {
+    branch = optional_field "branch" String.json
+    create = optional_field "create" Codec.bool
+  })
 
 type alias DeleteBranchRequest = { branch : Option String; force : Option Bool }
   deriving Schema
 
 delete_branch_request_json : PureCodec Json DeleteBranchRequest
-let delete_branch_request_json =
-  ignore_extra_fields
-    (codec DeleteBranchRequest.schema {
-      branch = optional_field "branch" String.json
-      force = optional_field "force" Codec.bool
-    })
+let delete_branch_request_json = ignore_extra_fields (codec DeleteBranchRequest.schema {
+    branch = optional_field "branch" String.json
+    force = optional_field "force" Codec.bool
+  })
 
 /// The two index operations exposed by POST /git/{stage,unstage}.
 type IndexAction = Stage | Unstage
@@ -257,7 +251,7 @@ let empty_status root =
     200
     StatusBody.schema
     ({
-      root = root
+      root
       is_git = false
       head = ""
       branch = ""
@@ -283,7 +277,7 @@ let handle_status_live request id =
           200
           StatusBody.schema
           ({
-            root = root
+            root
             is_git = true
             head = status.head
             branch = status.branch
@@ -326,7 +320,7 @@ let empty_diff root mode =
   Http.json_response
     200
     DiffBody.schema
-    ({ root = root; is_git = false; diff_scope = mode; truncated = false; files = [] })
+    ({ root; is_git = false; diff_scope = mode; truncated = false; files = [] })
 
 diff_response :
   String ->
@@ -342,7 +336,7 @@ let diff_response root mode rel =
       200
       DiffBody.schema
       ({
-        root = root
+        root
         is_git = true
         diff_scope = mode
         truncated = result.truncated
@@ -628,7 +622,7 @@ let commit_prompt_message diff_text = {
 
 generate_commit_message_at_root :
   String ->
-  Contract.HttpRequest ->{AppLayer.DaemonHost, WorkspaceHost.WorkspaceHost, Db.Db, Db.SecretBox, Host.Process, Host.Clock, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{IO, AppLayer.DaemonHost, WorkspaceHost.WorkspaceHost, Db.Db, Db.SecretBox, Host.Process, Host.Clock, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let generate_commit_message_at_root root request =
   if Fs.is_git_repo root |> not then
@@ -648,8 +642,8 @@ let generate_commit_message_at_root root request =
         let step = provide (SessionHost.live daemon) {
           SessionHost.SessionHost.llm_step_silent {
             session_id = ""
-            provider = provider
-            model = model
+            provider
+            model
             thinking = ""
             system_prompt = commit_msg_system_prompt
             tools = []
@@ -662,11 +656,11 @@ let generate_commit_message_at_root root request =
           Http.json_response
             200
             CommitMessageBody.schema
-            ({ message = strip_commit_fences step.content; provider = provider; model = model })
+            ({ message = strip_commit_fences step.content; provider; model })
 
 handle_commit_message_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, WorkspaceHost.WorkspaceHost, Db.Db, Db.SecretBox, Host.Process, Host.Clock, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{IO, AppLayer.DaemonHost, WorkspaceHost.WorkspaceHost, Db.Db, Db.SecretBox, Host.Process, Host.Clock, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_commit_message_live request id =
   match request.method with
@@ -697,7 +691,7 @@ let handle_branches_live request id =
           200
           Contract.WorktreeBranches.schema
           ({
-            branches = branches
+            branches
             current = WorkspaceHost.WorkspaceHost.worktree_current_branch root
           })
       with
@@ -711,10 +705,7 @@ let branch_action_response root branch =
   try
     let branches = WorkspaceHost.WorkspaceHost.worktree_branches root
     let current = WorkspaceHost.WorkspaceHost.worktree_current_branch root
-    Http.json_response
-      200
-      BranchActionBody.schema
-      ({ branch = branch; current = current; branches = branches })
+    Http.json_response 200 BranchActionBody.schema ({ branch; current; branches })
   with
   | WorkspaceHost.WorkspaceHostError message -> Http.error_response 400 message
 
@@ -779,15 +770,12 @@ let commits_at_root root request =
     Http.json_response
       200
       CommitsBody.schema
-      ({ root = root; is_git = false; commits = []; has_more = false })
+      ({ root; is_git = false; commits = []; has_more = false })
   else
     let limit = Http.query_param "limit" request |> Int.parse |> Option.with_default 30
     let offset = Http.query_param "offset" request |> Int.parse |> Option.with_default 0
     let (commits, has_more) = Git.git_commits root limit offset
-    Http.json_response
-      200
-      CommitsBody.schema
-      ({ root = root; is_git = true; commits = commits; has_more = has_more })
+    Http.json_response 200 CommitsBody.schema ({ root; is_git = true; commits; has_more })
 
 handle_commits_live :
   Contract.HttpRequest ->
@@ -814,7 +802,7 @@ let commit_diff_at_root root request =
         200
         CommitDiffBody.schema
         ({
-          root = root
+          root
           is_git = true
           commit = result.commit
           truncated = result.truncated
@@ -832,7 +820,7 @@ let handle_commit_diff_live request id =
 
 /// The `DaemonHost` and git services the compatibility wrappers below build
 /// from the daemon they still receive explicitly.
-daemon_layer : Ffi.Daemon -> Layer none none {AppLayer.DaemonHost, WorkspaceHost.WorkspaceHost}
+daemon_layer : Ffi.Daemon -> Layer {IO} none {AppLayer.DaemonHost, WorkspaceHost.WorkspaceHost}
 let daemon_layer daemon = Layer.merge (AppLayer.daemon_layer daemon) (WorkspaceHost.live daemon)
 
 /// Compatibility wrappers for sibling-owned callers that still pass the
@@ -841,7 +829,7 @@ let daemon_layer daemon = Layer.merge (AppLayer.daemon_layer daemon) (WorkspaceH
 handle_branches :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{IO, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_branches daemon request id = provide (daemon_layer daemon) {
   handle_branches_live request id
@@ -850,7 +838,7 @@ let handle_branches daemon request id = provide (daemon_layer daemon) {
 handle_checkout :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{IO, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_checkout daemon request id = provide (daemon_layer daemon) {
   handle_checkout_live request id
@@ -859,7 +847,7 @@ let handle_checkout daemon request id = provide (daemon_layer daemon) {
 handle_branch_delete :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{IO, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_branch_delete daemon request id = provide (daemon_layer daemon) {
   handle_branch_delete_live request id
@@ -868,7 +856,7 @@ let handle_branch_delete daemon request id = provide (daemon_layer daemon) {
 handle_commits :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{IO, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_commits daemon request id = provide (daemon_layer daemon) {
   handle_commits_live request id
@@ -877,7 +865,7 @@ let handle_commits daemon request id = provide (daemon_layer daemon) {
 handle_commit_diff :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{IO, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_commit_diff daemon request id = provide (daemon_layer daemon) {
   handle_commit_diff_live request id
@@ -886,7 +874,7 @@ let handle_commit_diff daemon request id = provide (daemon_layer daemon) {
 handle_discard :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{IO, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_discard daemon request id = provide (daemon_layer daemon) {
   handle_discard_live request id
@@ -896,7 +884,7 @@ handle_index_all :
   Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->
-  IndexAction ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  IndexAction ->{IO, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_index_all daemon request id action = provide (daemon_layer daemon) {
   handle_index_all_live request id action
@@ -905,7 +893,7 @@ let handle_index_all daemon request id action = provide (daemon_layer daemon) {
 handle_commit :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{IO, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_commit daemon request id = provide (daemon_layer daemon) {
   handle_commit_live request id
@@ -914,7 +902,7 @@ let handle_commit daemon request id = provide (daemon_layer daemon) {
 handle_commit_message :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Db.Db, Db.SecretBox, Host.Process, Host.Clock, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{IO, Db.Db, Db.SecretBox, Host.Process, Host.Clock, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_commit_message daemon request id = provide (daemon_layer daemon) {
   handle_commit_message_live request id
@@ -924,7 +912,7 @@ handle_index :
   Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->
-  IndexAction ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  IndexAction ->{IO, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_index daemon request id action = provide (daemon_layer daemon) {
   handle_index_live request id action
@@ -933,14 +921,14 @@ let handle_index daemon request id action = provide (daemon_layer daemon) {
 handle_diff :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{IO, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_diff daemon request id = provide (daemon_layer daemon) { handle_diff_live request id }
 
 handle_status :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{IO, Db.Db, Host.Process, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_status daemon request id = provide (daemon_layer daemon) {
   handle_status_live request id
@@ -949,6 +937,6 @@ let handle_status daemon request id = provide (daemon_layer daemon) {
 handle_file :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Db.Db, Host.Process, Host.Environment, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{IO, Db.Db, Host.Process, Host.Environment, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_file daemon request id = provide (daemon_layer daemon) { handle_file_live request id }

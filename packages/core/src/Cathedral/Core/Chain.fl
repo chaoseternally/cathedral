@@ -27,9 +27,9 @@ let rec chain_step data =
         acc
       else
         chain_step {
-          id_of = id_of
-          parent_of = parent_of
-          all = all
+          id_of
+          parent_of
+          all
           current = parent_of node
           acc = List.append [node] acc
         }
@@ -38,4 +38,4 @@ let rec chain_step data =
 /// accessors. An empty target, a missing node and a repeated id end the walk.
 chain : (a -> String) -> (a -> String) -> List a -> String -> List a
 let chain id_of parent_of all target =
-  chain_step { id_of = id_of; parent_of = parent_of; all = all; current = target; acc = [] }
+  chain_step { id_of; parent_of; all; current = target; acc = [] }

@@ -6,8 +6,8 @@ import Test exposing (expect, to)
 role : String -> String -> Subagents.RoleData
 let role id name =
   ({
-    id = id
-    name = name
+    id
+    name
     provider = "fake"
     model = "fake-default"
     thinking = ""

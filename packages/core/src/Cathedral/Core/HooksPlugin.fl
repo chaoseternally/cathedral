@@ -32,9 +32,11 @@ import Cathedral.Core.Storage.Db as Db
 /// adapter `AppLayer` installs, provided locally so the built-in handler
 /// keeps the narrow `RpcHandler` effect row (the legacy chain runs with
 /// exactly the same Go adapter either way).
-hook_layer : Ffi.Daemon -> Layer none none {Hooks.HookRunner}
+hook_layer : Ffi.Daemon -> Layer {IO} none {Hooks.HookRunner}
 let hook_layer daemon =
-  let runner : { exec : Contract.HookRule -> Hooks.HookContext ->{Async} Hooks.CommandExecResult } = {
+  let runner : {
+    exec : Contract.HookRule -> Hooks.HookContext ->{IO, Async} Hooks.CommandExecResult
+  } = {
     exec = fun rule context ->
       let result = provide (Layer.merge
         (Layer.merge Host.clock Host.process)
@@ -91,15 +93,13 @@ type alias EventParams = {
 } deriving Schema
 
 event_params_json : PureCodec Json EventParams
-let event_params_json =
-  ignore_extra_fields
-    (codec EventParams.schema {
-      event = optional_field "event" String.json
-      hook_event = optional_field "hook_event" String.json
-      tool = optional_field "tool" String.json
-      session_id = optional_field "session_id" String.json
-      payload = optional_field "payload" String.json
-    })
+let event_params_json = ignore_extra_fields (codec EventParams.schema {
+    event = optional_field "event" String.json
+    hook_event = optional_field "hook_event" String.json
+    tool = optional_field "tool" String.json
+    session_id = optional_field "session_id" String.json
+    payload = optional_field "payload" String.json
+  })
 
 default_event_params : EventParams
 let default_event_params = {
@@ -115,7 +115,7 @@ let default_event_params = {
 /// chain in the session workspace and answers with the chain verdict.
 handle_event :
   Ffi.Daemon ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let handle_event daemon params =
   let decoded =
@@ -134,11 +134,11 @@ let handle_event daemon params =
       daemon
       ({
         rules = []
-        workspace = workspace
+        workspace
         event = legacy_event
-        tool = tool
-        session_id = session_id
-        payload = payload
+        tool
+        session_id
+        payload
       })
   }
   Ok (lifecycle_result_json result)
@@ -148,7 +148,7 @@ rpc_handler :
   Ffi.Daemon ->
   String ->
   String ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let rpc_handler daemon _project_id method params =
   match method with
@@ -163,7 +163,7 @@ http_handler :
   Ffi.Daemon ->
   String ->
   Contract.HttpRequest ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let http_handler daemon project_id request path = provide Crypto.system {
   HooksApi.handle_builtin daemon project_id request path

@@ -11,8 +11,8 @@ let count_occurrences needle text = List.length (String.split needle text) - 1
 summary : String -> String -> Contract.SkillSummary
 let summary name description =
   ({
-    name = name
-    description = description
+    name
+    description
     source = Contract.Project
     location = "/w/.cathedral/skills/\{name}/SKILL.md"
   })

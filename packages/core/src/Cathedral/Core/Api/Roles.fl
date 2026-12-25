@@ -28,19 +28,17 @@ type alias RoleRequest = {
 } deriving Schema
 
 role_request_json : PureCodec Json RoleRequest
-let role_request_json =
-  ignore_extra_fields
-    (codec RoleRequest.schema {
-      id = optional_field "id" String.json
-      name = optional_field "name" String.json
-      provider = optional_field "provider" String.json
-      model = optional_field "model" String.json
-      thinking = optional_field "thinking" String.json
-      policy_overrides = optional_field
-        "policy_overrides"
-        (Codec.list (Codec.json Contract.RolePolicyOverride.schema))
-      prompt = optional_field "prompt" String.json
-    })
+let role_request_json = ignore_extra_fields (codec RoleRequest.schema {
+    id = optional_field "id" String.json
+    name = optional_field "name" String.json
+    provider = optional_field "provider" String.json
+    model = optional_field "model" String.json
+    thinking = optional_field "thinking" String.json
+    policy_overrides = optional_field
+      "policy_overrides"
+      (Codec.list (Codec.json Contract.RolePolicyOverride.schema))
+    prompt = optional_field "prompt" String.json
+  })
 
 to_ffi_override : Contract.RolePolicyOverride -> Ffi.RolePolicyOverride
 let to_ffi_override override = {
@@ -65,7 +63,7 @@ list_roles : Unit ->{Db.Db, Roles.RoleStore} Option Contract.HttpResponse
 let list_roles () =
   match Roles.RoleStore.list () with
   | Err message -> Http.error_response 500 message
-  | Ok roles -> Http.json_response 200 RolesBody.schema ({ roles = roles })
+  | Ok roles -> Http.json_response 200 RolesBody.schema ({ roles })
 
 create_role :
   Contract.HttpRequest ->{Crypto.Crypto, Db.Db, Roles.RoleStore} Option Contract.HttpResponse
@@ -92,7 +90,7 @@ apply_role_update :
   String -> RoleRequest -> Ffi.RoleData ->{Db.Db, Roles.RoleStore} Option Contract.HttpResponse
 let apply_role_update id req existing =
   let candidate : Ffi.RoleData = {
-    id = id
+    id
     name = Option.with_default "" req.name
     provider = Option.with_default "" req.provider
     model = Option.with_default "" req.model

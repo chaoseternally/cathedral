@@ -130,7 +130,7 @@ let hook_event_for event =
   | _ -> ""
 
 continue_with : Option String -> Contract.HookDecision
-let continue_with reason = { action = Contract.Continue; reason = reason; patch_json = None }
+let continue_with reason = { action = Contract.Continue; reason; patch_json = None }
 
 continue_decision : Contract.HookDecision
 let continue_decision = continue_with None
@@ -215,10 +215,10 @@ let validate_rule rule = do {
   Ok
     ({
       id = String.trim rule.id
-      name = name
-      event = event
+      name
+      event
       match_tool = List.map String.trim rule.match_tool |> List.filter (!= "")
-      command = command
+      command
       timeout_ms = timeout
       fail_policy = policy
       enabled = rule.enabled
@@ -295,13 +295,11 @@ type alias HookResponseWire = {
 } deriving Schema
 
 hook_response_wire_json : PureCodec Json HookResponseWire
-let hook_response_wire_json =
-  ignore_extra_fields
-    (codec HookResponseWire.schema {
-      action = optional_field "action" String.json
-      reason = optional_field "reason" String.json
-      patch = optional_field "patch" (Codec.json Schema.unknown)
-    })
+let hook_response_wire_json = ignore_extra_fields (codec HookResponseWire.schema {
+    action = optional_field "action" String.json
+    reason = optional_field "reason" String.json
+    patch = optional_field "patch" (Codec.json Schema.unknown)
+  })
 
 hook_response_of : String -> Option HookResponseWire
 let hook_response_of raw =
@@ -328,10 +326,10 @@ let interpret_stdout rule stdout =
     let reason = wire.reason
     match Contract.HookAction.parse action with
     | Err _ -> fail_or_continue rule "invalid hook response"
-    | Ok Contract.Continue -> { action = Contract.Continue; reason = reason; patch_json = None }
+    | Ok Contract.Continue -> { action = Contract.Continue; reason; patch_json = None }
     | Ok Contract.Mutate -> {
       action = Contract.Mutate
-      reason = reason
+      reason
       patch_json = Option.map unknown_text_of wire.patch
     }
     | Ok Contract.Block -> block_decision (blocked_reason rule (Option.with_default "" reason))
@@ -430,7 +428,7 @@ let patched_keys decision =
 
 stop_chain : ChainState -> Contract.HookDecision -> ChainResult
 let stop_chain state decision = {
-  decision = decision
+  decision
   payload = state.payload
   runs = state.runs
   patched = state.patched
@@ -467,8 +465,7 @@ let rec run_rules exec_fn input state =
     }
     let runs = List.append state.runs [run]
     match decision.action with
-    | Contract.Block ->
-      ({ decision = decision; payload = state.payload; runs = runs; patched = state.patched })
+    | Contract.Block -> ({ decision; payload = state.payload; runs; patched = state.patched })
     | Contract.Mutate ->
       let next_payload =
         match decision.patch_json with
@@ -480,7 +477,7 @@ let rec run_rules exec_fn input state =
         ({
           payload = next_payload
           rules = rest
-          runs = runs
+          runs
           patched = List.append state.patched (patched_keys decision)
           carried = decision
         })
@@ -491,7 +488,7 @@ let rec run_rules exec_fn input state =
         ({
           payload = state.payload
           rules = rest
-          runs = runs
+          runs
           patched = state.patched
           carried = state.carried
         })

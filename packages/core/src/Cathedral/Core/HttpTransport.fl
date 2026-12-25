@@ -184,7 +184,7 @@ let connected_text =
 
 /// Serves one UI socket: register it, announce it, then read until the peer
 /// closes, at which point it leaves the hub.
-ws_on_socket : Ffi.Daemon -> WebSocket.WebSocket ->{Async; WebSocket.WebSocketError} Unit
+ws_on_socket : Ffi.Daemon -> WebSocket.WebSocket ->{IO, Async; WebSocket.WebSocketError} Unit
 let ws_on_socket daemon ws = provide (RuntimeHost.live daemon) {
   let _ = RuntimeHost.RuntimeHost.register_ws_socket ws
   let _ = WebSocket.send_text ws connected_text
@@ -201,7 +201,8 @@ let ws_on_socket daemon ws = provide (RuntimeHost.live daemon) {
 
 /// Serves one terminal stream: Go forwards output and exit, this fiber reads
 /// binary input and resize frames.
-terminal_ws : Ffi.Daemon -> String -> WebSocket.WebSocket ->{Async; WebSocket.WebSocketError} Unit
+terminal_ws :
+  Ffi.Daemon -> String -> WebSocket.WebSocket ->{IO, Async; WebSocket.WebSocketError} Unit
 let terminal_ws daemon terminal_id ws = provide (RuntimeHost.live daemon) {
   let registered =
     (Ok (RuntimeHost.RuntimeHost.terminal_register_ws terminal_id ws)) catch
@@ -349,13 +350,13 @@ let handle_multipart_upload session_id req =
             let resp =
               AttachmentsApi.upload_binary session_id {
                 attachment_kind = att_kind
-                name = name
-                mime = mime
-                data = data
+                name
+                mime
+                data
                 thumbnail_mime = thumb_mime
                 thumbnail_data = thumb_data
-                width = width
-                height = height
+                width
+                height
               }
             Ok
               (
@@ -391,13 +392,13 @@ let handle_raw_binary_upload session_id ctype req =
   match
     AttachmentsApi.upload_binary session_id {
       attachment_kind = att_kind
-      name = name
-      mime = mime
-      data = data
+      name
+      mime
+      data
       thumbnail_mime = ""
       thumbnail_data = []
-      width = width
-      height = height
+      width
+      height
     }
   with
   | Some resp -> response_of resp
@@ -406,7 +407,7 @@ let handle_raw_binary_upload session_id ctype req =
 handle_http_or_upload :
   Ffi.Daemon ->
   Option (ServerRequest.ServerRequest ->{Async; HttpServerError} ServerResponse.ServerResponse) ->
-  ServerRequest.ServerRequest ->{Async, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Path.Path, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, HttpClient.HttpClient, Platform.HttpPlatform; HttpServerError, PlatformError.PlatformError}
+  ServerRequest.ServerRequest ->{IO, Async, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Path.Path, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, HttpClient.HttpClient, Platform.HttpPlatform; HttpServerError, PlatformError.PlatformError}
   ServerResponse.ServerResponse
 let handle_http_or_upload daemon static_handler request =
   match attachment_upload_session request with
@@ -430,7 +431,7 @@ let handle_http_or_upload daemon static_handler request =
 handler :
   Ffi.Daemon ->
   String ->{Async; PlatformError.PlatformError}
-  (ServerRequest.ServerRequest ->{Async, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Path.Path, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, HttpClient.HttpClient, Async, Platform.HttpPlatform; HttpServerError, WebSocket.WebSocketError, PlatformError.PlatformError}
+  (ServerRequest.ServerRequest ->{IO, Async, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Path.Path, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, HttpClient.HttpClient, Async, Platform.HttpPlatform; HttpServerError, WebSocket.WebSocketError, PlatformError.PlatformError}
     ServerResponse.ServerResponse)
 let handler daemon static_dir =
   let static_handler =

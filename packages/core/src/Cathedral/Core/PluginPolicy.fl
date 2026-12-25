@@ -118,7 +118,7 @@ let safe_ask request plugin_id =
 tighter : Verdict -> Verdict -> Verdict
 let tighter current next =
   let decision = strictest current.decision next.decision
-  if decision != current.decision then ({ decision = decision; reason = next.reason }) else current
+  if decision != current.decision then ({ decision; reason = next.reason }) else current
 
 run_wraps :
   Request ->
@@ -168,7 +168,7 @@ type alias RawCallWithData = {
 
 raw_call_with :
   Ffi.Daemon ->
-  RawCallWithData ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  RawCallWithData ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let raw_call_with daemon data =
   let project_id = data.project_id
@@ -179,8 +179,8 @@ let raw_call_with daemon data =
   | None -> Err "policy plugin not found: \{plugin_id}"
   | Some record ->
     PluginRuntime.call daemon {
-      project_id = project_id
-      record = record
+      project_id
+      record
       method = "policy/decide"
       params = request_json request
     }
@@ -190,7 +190,7 @@ decide_verdict_with_records :
   Ffi.Daemon ->
   String ->
   List Plugins.PluginRecord ->
-  Request ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Request ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Verdict
 let decide_verdict_with_records daemon project_id records request =
   let wraps = PluginPorts.resolve_wrap_chain "policy" records |> List.map .info.id
@@ -199,10 +199,10 @@ let decide_verdict_with_records daemon project_id records request =
     Layer.succeed PolicyProbe {
       ask = fun plugin_id request ->
         raw_call_with daemon {
-          project_id = project_id
-          records = records
-          plugin_id = plugin_id
-          request = request
+          project_id
+          records
+          plugin_id
+          request
         }
     }
   provide layer { evaluate_verdict request wraps override }
@@ -210,7 +210,7 @@ let decide_verdict_with_records daemon project_id records request =
 decide_verdict :
   Ffi.Daemon ->
   String ->
-  Request ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Request ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Verdict
 let decide_verdict daemon project_id request =
   decide_verdict_with_records daemon project_id (Plugins.discover_records daemon project_id) request
@@ -218,6 +218,6 @@ let decide_verdict daemon project_id request =
 decide :
   Ffi.Daemon ->
   String ->
-  Request ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Request ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Policy.Decision
 let decide daemon project_id request = (decide_verdict daemon project_id request).decision

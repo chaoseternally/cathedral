@@ -111,15 +111,15 @@ snapshot :
   Contract.ContextRefKind ->
   String ->
   Contract.ContextRefStatus ->
-  String ->{}
+  String ->
   Contract.ReferenceSnapshot
 let snapshot ref_kind target status content =
   ({
     reference_kind = ref_kind
-    target = target
-    status = status
+    target
+    status
     bytes = bytes_of content
-    content = content
+    content
   })
 
 missing_block : String -> String -> String -> String
@@ -128,7 +128,7 @@ let missing_block tag attribute target =
   "<\{tag} \{attribute}=\"\{clean}\" status=\"missing\"/>"
 
 missing_snapshot :
-  Contract.ContextRefKind -> String -> String -> String ->{} Contract.ReferenceSnapshot
+  Contract.ContextRefKind -> String -> String -> String -> Contract.ReferenceSnapshot
 let missing_snapshot ref_kind tag attribute target =
   snapshot ref_kind target Contract.RefMissing (missing_block tag attribute target)
 
@@ -198,8 +198,7 @@ no_counts : DirCounts
 let no_counts = { omitted = 0; binary = 0; symlinks = 0; ignored = 0 }
 
 counts_of : Int -> Int -> Int -> Int -> DirCounts
-let counts_of omitted binary symlinks ignored =
-  ({ omitted = omitted; binary = binary; symlinks = symlinks; ignored = ignored })
+let counts_of omitted binary symlinks ignored = ({ omitted; binary; symlinks; ignored })
 
 skipped : DirCounts -> DirCounts
 let skipped counts = counts_of (counts.omitted + 1) counts.binary counts.symlinks counts.ignored
@@ -315,15 +314,15 @@ let add_file data =
       else
         let files =
           List.append walk.files [
-            { path = path; content = view.content; truncated = view.truncated },
+            { path; content = view.content; truncated = view.truncated },
           ]
         let full = List.length files >= limits.max_files
         dir_walk {
-          files = files
+          files
           shown_bytes = walk.shown_bytes + size
           counts = walk.counts
           dirs = walk.dirs
-          full = full
+          full
         }
 
 bump_symlinks : DirWalk -> DirWalk
@@ -391,7 +390,7 @@ let fold_entry ctx ignored acc entry =
       rel = ctx.rel
       limits = ctx.limits
       walk = acc
-      entry = entry
+      entry
     }
 
 rec {
@@ -491,8 +490,7 @@ let resolve_dir root raw =
       if Fs.path_is_dir abs |> not then
         missing_snapshot Contract.Dir "dir" "path" target
       else
-        let walk =
-          walk_dir ({ root = root; rel = target; depth = 0; limits = dir_limits }) empty_walk
+        let walk = walk_dir ({ root; rel = target; depth = 0; limits = dir_limits }) empty_walk
         let status =
           if walk.counts.omitted > 0
             || walk.counts.binary > 0
@@ -632,18 +630,13 @@ page_max_chars : Int
 let page_max_chars = 32000
 
 clamp_page_limit : Int -> Int
-let clamp_page_limit raw =
-  if raw <= 0 then 10 else if raw > 50 then 50 else raw
+let clamp_page_limit raw = if raw <= 0 then 10 else if raw > 50 then 50 else raw
 
 page_start_index : Int -> Option Int -> Int -> Int
 let page_start_index total offset limit =
   match offset with
   | None -> Int.max 0 (total - limit)
-  | Some value ->
-    if value < 0 then
-      Int.max 0 (total + value)
-    else
-      Int.min total value
+  | Some value -> if value < 0 then Int.max 0 (total + value) else Int.min total value
 
 format_page_entry : Int -> ConversationEntry -> String
 let format_page_entry idx entry =
@@ -678,14 +671,15 @@ same_root : String -> String ->{Path.Path} Bool
 let same_root left right = Paths.clean (String.trim left) == Paths.clean (String.trim right)
 
 /// The daemon's own workspace root, read through the `WorkspaceHost` seam.
-workspace_root : Ffi.Daemon ->{} String
+workspace_root : Ffi.Daemon ->{IO} String
 let workspace_root daemon = provide (WorkspaceHost.live daemon) {
   WorkspaceHost.WorkspaceHost.workspace_dir ()
 }
 
 /// A session may be referenced only from a workspace the daemon can reach:
 /// its own root or one of the registered projects.
-accessible_workspace : Ffi.Daemon -> String ->{Db.Db, Path.Path, FileSystem.FileSystem, Async} Bool
+accessible_workspace :
+  Ffi.Daemon -> String ->{IO, Db.Db, Path.Path, FileSystem.FileSystem, Async} Bool
 let accessible_workspace daemon workspace =
   let target = String.trim workspace
   if target == "" then
@@ -702,7 +696,9 @@ let accessible_workspace daemon workspace =
 /// An inaccessible session is reported exactly like a missing one: the block
 /// never reveals that a session with that id exists somewhere else.
 resolve_session :
-  Ffi.Daemon -> String ->{Db.Db, Path.Path, FileSystem.FileSystem, Async} Contract.ReferenceSnapshot
+  Ffi.Daemon ->
+  String ->{IO, Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  Contract.ReferenceSnapshot
 let resolve_session daemon raw =
   let target = String.trim raw
   if target == "" then
@@ -732,7 +728,7 @@ let resolve_session daemon raw =
           session_id = target
           title = session.title
           workspace = session.workspace
-          updated_at = updated_at
+          updated_at
           message_count = List.length entries
           has_summary = String.trim summary != ""
         }
@@ -760,7 +756,7 @@ let dedupe_kind found input =
       if already_listed found parsed target then
         Ok found
       else
-        Ok (List.append found [{ reference_kind = parsed; target = target }])
+        Ok (List.append found [{ reference_kind = parsed; target }])
 
 dedupe_step :
   Result String (List ResolvedInput) ->
@@ -782,7 +778,7 @@ let dedupe_inputs =
 resolve_one :
   Ffi.Daemon ->
   String ->
-  ResolvedInput ->{Host.Process, Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  ResolvedInput ->{IO, Host.Process, Db.Db, Path.Path, FileSystem.FileSystem, Async}
   Contract.ReferenceSnapshot
 let resolve_one daemon root input =
   if input.reference_kind == Contract.Session then
@@ -799,7 +795,7 @@ let resolve_one daemon root input =
 resolve :
   Ffi.Daemon ->
   String ->
-  List Contract.ContextRefInput ->{Host.Process, Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  List Contract.ContextRefInput ->{IO, Host.Process, Db.Db, Path.Path, FileSystem.FileSystem, Async}
   Result String (List Contract.ReferenceSnapshot)
 let resolve daemon root inputs =
   dedupe_inputs inputs

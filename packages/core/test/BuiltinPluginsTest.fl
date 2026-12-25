@@ -39,10 +39,10 @@ let daemon = Ffi.daemon_handle "test-daemon"
 
 rpc_request : String -> String -> BuiltinPlugins.RpcRequest
 let rpc_request key method = {
-  daemon = daemon
+  daemon
   project_id = ""
-  key = key
-  method = method
+  key
+  method
   params = "{}"
 }
 

@@ -65,44 +65,44 @@ gzip_b64_decode : String ->{; FfiDbError} String
 foreign gzip_b64_decode from "./ffi_db.go" "ffiGzipB64Decode"
   catch ffi_db_error
 
-create_daemon : Store -> String -> String -> Bool ->{} Daemon
+create_daemon : Store -> String -> String -> Bool ->{IO} Daemon
 foreign effect create_daemon from "./ffi_daemon.go" "ffiCreateDaemon"
 
 /// Graceful shutdown: cancel every active turn and wait briefly (~2s) for
 /// their final checkpoint flush before the store is closed.
-cancel_all_turns : Daemon ->{} Unit
+cancel_all_turns : Daemon ->{IO} Unit
 foreign effect cancel_all_turns from "./ffi_daemon.go" "ffiCancelAllTurns"
 
 /// Close the SQLite connection so the WAL finishes cleanly on shutdown.
-close_store : Store ->{} Unit
+close_store : Store ->{IO} Unit
 foreign effect close_store from "./ffi_sqlite.go" "ffiCloseStore"
 
-load_crons : Daemon ->{} Unit
+load_crons : Daemon ->{IO} Unit
 foreign effect load_crons from "./ffi_sys.go" "ffiLoadCrons"
 
 warm_models : Daemon ->{Async} Unit
 foreign warm_models from "./ffi_llm.go" "ffiWarmModels"
   cancel context
 
-is_fake : Daemon ->{} Bool
+is_fake : Daemon ->{IO} Bool
 foreign effect is_fake from "./ffi_daemon.go" "ffiIsFake"
 
 /// Attachment files are Flick functions over the std `FileSystem` service
 /// (`Cathedral.Core.Storage.Attachments`); there is no FFI primitive left.
 
-invalidate_model_cache : Daemon ->{} Unit
+invalidate_model_cache : Daemon ->{IO} Unit
 foreign effect invalidate_model_cache from "./ffi_misc.go" "ffiInvalidateModelCache"
 
 /// Push the Flick-validated snapshot of plugin-registered LLM and ACP
 /// providers into the Go daemon runtime registry.
-plugin_providers : Daemon ->{} String
+plugin_providers : Daemon ->{IO} String
 foreign effect plugin_providers from "./ffi_plugin_providers.go" "ffiPluginProviders"
 
-set_plugin_providers : Daemon -> String ->{} Unit
+set_plugin_providers : Daemon -> String ->{IO} Unit
 foreign effect set_plugin_providers from "./ffi_plugin_providers.go" "ffiSetPluginProviders"
 
 /// The daemon's own workspace root, the fallback when no project is selected.
-workspace_dir : Daemon ->{} String
+workspace_dir : Daemon ->{IO} String
 foreign effect workspace_dir from "./ffi_workspace.go" "ffiWorkspaceDir"
 
 /// Raw rows and catalog windows for the Context Inspector; the arithmetic is
@@ -114,21 +114,21 @@ foreign session_context_data from "./ffi_daemon.go" "ffiSessionContextData"
 /// The catalog window of a model, cache-first: a stale or missing catalog
 /// returns the cached value and refreshes in the background, so a read of
 /// `/context` never waits on a provider.
-model_context_limit : Daemon -> String -> String ->{} Int
+model_context_limit : Daemon -> String -> String ->{IO} Int
 foreign effect model_context_limit from "./acp_dialect_agy.go" "ffiModelContextLimit"
 
 acp_auth_check : Daemon -> String -> Bool ->{Async} AcpAuthInfo
 foreign acp_auth_check from "./acp_dialect.go" "ffiAcpAuthCheck"
   cancel context
 
-acp_launch_override : Daemon -> String ->{} AcpLaunchData
+acp_launch_override : Daemon -> String ->{IO} AcpLaunchData
 foreign effect acp_launch_override from "./acp_dialect.go" "ffiAcpLaunchOverride"
 
 acp_set_launch_override : Daemon -> AcpLaunchOverride ->{; FfiAcpError} Unit
 foreign acp_set_launch_override from "./acp_dialect.go" "ffiSetAcpLaunchOverride"
   catch ffi_acp_error
 
-take_pending_turn_end_hooks : Daemon ->{} List PendingHookData
+take_pending_turn_end_hooks : Daemon ->{IO} List PendingHookData
 foreign effect take_pending_turn_end_hooks from "./acp_stream.go" "ffiTakePendingTurnEndHooks"
 
 start_compaction : Daemon -> StartCompactionRequest ->{Async; FfiAcpError} Unit
@@ -148,17 +148,17 @@ foreign cancel_subagents from "./ffi_sessions.go" "ffiCancelSubagents"
 /// Cancels the active turn. `wait` blocks for its persistence window; `steer`
 /// marks a cancellation caused by a new user message rather than the stop
 /// button, so the persisted reply carries no "[остановлено]" marker.
-cancel_turn : Daemon -> String -> Bool -> Bool ->{} Bool
+cancel_turn : Daemon -> String -> Bool -> Bool ->{IO} Bool
 foreign effect cancel_turn from "./ffi_sessions.go" "ffiCancelTurn"
 
-workspace_name : Daemon ->{} String
+workspace_name : Daemon ->{IO} String
 foreign effect workspace_name from "./ffi_sessions.go" "ffiWorkspaceName"
 
 catalog_model_info : Daemon -> String -> String ->{Async} ModelInfo
 foreign catalog_model_info from "./acp_dialect_codex.go" "ffiCatalogModelInfo"
   cancel context
 
-list_approvals : Daemon ->{} List ApprovalData
+list_approvals : Daemon ->{IO} List ApprovalData
 foreign effect list_approvals from "./ffi_sessions.go" "ffiListApprovals"
 
 resolve_approval : Daemon -> String -> Bool ->{; FfiSessionError} Bool
@@ -196,52 +196,52 @@ foreign cancel_subagent from "./ffi_subagents.go" "ffiCancelSubagent"
 /// the system prompt while the plugin is disabled. The implementation
 /// lives in ffi_plugin_sessions.go alongside the `subagents/*` plugin host
 /// service, whose callback gate reads the same state.
-subagents_plugin_enabled : Daemon ->{} Bool
+subagents_plugin_enabled : Daemon ->{IO} Bool
 foreign effect subagents_plugin_enabled from "./ffi_plugin_sessions.go" "ffiPluginSubagentsEnabled"
 
-begin_turn : Daemon -> String -> String ->{} Unit
+begin_turn : Daemon -> String -> String ->{IO} Unit
 foreign effect begin_turn from "./ffi_agent.go" "ffiBeginTurn"
 
-end_turn : Daemon -> String -> String ->{} Unit
+end_turn : Daemon -> String -> String ->{IO} Unit
 foreign effect end_turn from "./ffi_agent.go" "ffiEndTurn"
 
-turn_cancelled : Daemon -> String ->{} Bool
+turn_cancelled : Daemon -> String ->{IO} Bool
 foreign effect turn_cancelled from "./ffi_agent.go" "ffiTurnCancelled"
 
 /// True while the turn identified by its assistant message id was cancelled by
 /// a steering message, not by the stop button.
-turn_steered : Daemon -> String ->{} Bool
+turn_steered : Daemon -> String ->{IO} Bool
 foreign effect turn_steered from "./ffi_agent.go" "ffiTurnSteered"
 
 /// Records one steer payload for the session's active turn; `mode` picks the
 /// cancellation policy (0 never, 1 always, 2 only while no Go tool runs).
 /// The payload JSON is `{content, attachment_ids, skills, references}` with
 /// references as `{kind, target}`. Returns whether a turn was active.
-queue_steer : Daemon -> String -> String -> Int ->{} Bool
+queue_steer : Daemon -> String -> String -> Int ->{IO} Bool
 foreign effect queue_steer from "./ffi_queue.go" "ffiQueueSteer"
 
 /// Pops the session's pending steer payload as JSON, or None. The drain in
 /// SessionTurn takes it after the steered turn finalizes and launches the
 /// payload as the next turn.
-take_steer : Daemon -> String ->{} Option String
+take_steer : Daemon -> String ->{IO} Option String
 foreign effect take_steer from "./ffi_queue.go" "ffiTakeSteer"
 
 /// True while a steer payload waits for the session's active turn; the
 /// agent loop polls this between steps to stop softly.
-turn_steer_pending : Daemon -> String ->{} Bool
+turn_steer_pending : Daemon -> String ->{IO} Bool
 foreign effect turn_steer_pending from "./ffi_queue.go" "ffiTurnSteerPending"
 
 /// True while any turn is registered for the session.
-turn_active : Daemon -> String ->{} Bool
+turn_active : Daemon -> String ->{IO} Bool
 foreign effect turn_active from "./ffi_queue.go" "ffiTurnActive"
 
 /// The assistant message id of the session's active turn, or None.
-active_turn_id : Daemon -> String ->{} Option String
+active_turn_id : Daemon -> String ->{IO} Option String
 foreign effect active_turn_id from "./ffi_queue.go" "ffiActiveTurnID"
 
 /// Broadcasts `queue_updated` with the session's queue items as a JSON
 /// array built by the storage layer (same shape as the HTTP response).
-broadcast_queue_updated : Daemon -> String -> String ->{} Unit
+broadcast_queue_updated : Daemon -> String -> String ->{IO} Unit
 foreign effect broadcast_queue_updated from "./ffi_queue.go" "ffiBroadcastQueueUpdated"
 
 /// Runs the turn callback (session id, assistant id) as a child of the
@@ -270,17 +270,17 @@ foreign wait_turn_slice from "./ffi_agent.go" "ffiWaitTurnSlice"
 
 /// The live streaming draft of the session's active turn, for re-attaching
 /// a reopened chat; `None` when no turn is running.
-active_turn_message : Daemon -> String ->{} Option MessageData
+active_turn_message : Daemon -> String ->{IO} Option MessageData
 foreign effect active_turn_message from "./ffi_agent.go" "ffiActiveTurnMessage"
 
 /// Settles a streaming draft whose turn is no longer live, with the same
 /// rules as crash recovery; a live turn's draft is never touched.
-repair_orphan_streaming : Daemon -> String ->{} Unit
+repair_orphan_streaming : Daemon -> String ->{IO} Unit
 foreign effect repair_orphan_streaming from "./ffi_agent.go" "ffiRepairOrphanStreaming"
 
 /// Registers graceful-shutdown cancellation of every active turn on the
 /// calling scope's owner (the server scope, before the server starts).
-arm_turn_cancel_finalizer : Daemon ->{} Unit
+arm_turn_cancel_finalizer : Daemon ->{IO} Unit
 foreign effect arm_turn_cancel_finalizer from "./ffi_agent.go" "ffiArmTurnCancelFinalizer"
 
 llm_step : Daemon -> LlmStepRequest ->{Async} LlmStepResult
@@ -298,62 +298,62 @@ foreign llm_step_silent from "./ffi_plugin_llm.go" "ffiLLMStepSilent"
 /// Publishes a streaming checkpoint as the live draft snapshot of its
 /// turn, ahead of (and independently of) the DB row `Storage.Messages`
 /// just wrote.
-publish_live_draft : Daemon -> MessageData ->{} Unit
+publish_live_draft : Daemon -> MessageData ->{IO} Unit
 foreign effect publish_live_draft from "./ffi_agent.go" "ffiPublishLiveDraft"
 
 /// Broadcasts `message_created` for a message `Storage.Messages.append_message`
 /// just persisted.
-broadcast_message_created : Daemon -> MessageData ->{} Unit
+broadcast_message_created : Daemon -> MessageData ->{IO} Unit
 foreign effect broadcast_message_created from "./ffi_agent.go" "ffiBroadcastMessageCreated"
 
-broadcast_usage_updated : Daemon -> UsageBroadcast ->{} Unit
+broadcast_usage_updated : Daemon -> UsageBroadcast ->{IO} Unit
 foreign effect broadcast_usage_updated from "./acp_dialect.go" "ffiBroadcastUsageUpdated"
 
-broadcast_turn_done : Daemon -> String -> Bool -> MessageData ->{} Unit
+broadcast_turn_done : Daemon -> String -> Bool -> MessageData ->{IO} Unit
 foreign effect broadcast_turn_done from "./ffi_agent.go" "ffiBroadcastTurnDone"
 
-broadcast_token : Daemon -> TokenBroadcast ->{} Unit
+broadcast_token : Daemon -> TokenBroadcast ->{IO} Unit
 foreign effect broadcast_token from "./ffi_agent.go" "ffiBroadcastToken"
 
 /// Side chat (`/btw`): a read-only run that lives in its own registry beside
 /// the main turn (see `ffi_btw.go`). `begin_btw` announces `btw_started`
 /// and cancels the session's previous run; `llm_step_btw` streams `btw_delta`
 /// frames instead of the main feed's token events and never checkpoints.
-begin_btw : Daemon -> String -> String -> String ->{} Unit
+begin_btw : Daemon -> String -> String -> String ->{IO} Unit
 foreign effect begin_btw from "./ffi_btw.go" "ffiBeginBtw"
 
-end_btw : Daemon -> String -> String ->{} Unit
+end_btw : Daemon -> String -> String ->{IO} Unit
 foreign effect end_btw from "./ffi_btw.go" "ffiEndBtw"
 
-cancel_btw : Daemon -> String ->{} Bool
+cancel_btw : Daemon -> String ->{IO} Bool
 foreign effect cancel_btw from "./ffi_btw.go" "ffiCancelBtw"
 
-btw_cancelled : Daemon -> String ->{} Bool
+btw_cancelled : Daemon -> String ->{IO} Bool
 foreign effect btw_cancelled from "./ffi_btw.go" "ffiBtwCancelled"
 
 llm_step_btw : Daemon -> LlmStepBtwRequest ->{Async} LlmStepResult
 foreign llm_step_btw from "./ffi_btw.go" "ffiLLMStepBtw"
   cancel context
 
-broadcast_btw_done : Daemon -> BtwDoneBroadcast ->{} Unit
+broadcast_btw_done : Daemon -> BtwDoneBroadcast ->{IO} Unit
 foreign effect broadcast_btw_done from "./ffi_btw.go" "ffiBroadcastBtwDone"
 
-broadcast_btw_error : Daemon -> String -> String -> String ->{} Unit
+broadcast_btw_error : Daemon -> String -> String -> String ->{IO} Unit
 foreign effect broadcast_btw_error from "./ffi_btw.go" "ffiBroadcastBtwError"
 
-broadcast_btw_tool : Daemon -> BtwToolBroadcast ->{} Unit
+broadcast_btw_tool : Daemon -> BtwToolBroadcast ->{IO} Unit
 foreign effect broadcast_btw_tool from "./ffi_btw.go" "ffiBroadcastBtwTool"
 
-schedule_subagent_delivery : Daemon -> String ->{} Unit
+schedule_subagent_delivery : Daemon -> String ->{IO} Unit
 foreign effect schedule_subagent_delivery from "./ffi_agent.go" "ffiScheduleSubagentDelivery"
 
-broadcast_tool_error : Daemon -> ToolErrorBroadcast ->{} Unit
+broadcast_tool_error : Daemon -> ToolErrorBroadcast ->{IO} Unit
 foreign effect broadcast_tool_error from "./ffi_agent.go" "ffiBroadcastToolError"
 
-broadcast_tool_started : Daemon -> ToolStartedBroadcast ->{} Unit
+broadcast_tool_started : Daemon -> ToolStartedBroadcast ->{IO} Unit
 foreign effect broadcast_tool_started from "./acp_tracker.go" "ffiPluginBroadcastToolStarted"
 
-broadcast_tool_finished : Daemon -> ToolFinishedBroadcast ->{} Unit
+broadcast_tool_finished : Daemon -> ToolFinishedBroadcast ->{IO} Unit
 foreign effect broadcast_tool_finished from "./ffi_agent.go" "ffiPluginBroadcastToolFinished"
 
 compact_once : Daemon -> CompactionRequest ->{Async; FfiAcpError} Unit
@@ -361,16 +361,16 @@ foreign compact_once from "./acp_dialect_opencode.go" "ffiCompactOnce"
   catch ffi_acp_error
   cancel context
 
-broadcast_context_compacted : Daemon -> ContextCompactedBroadcast ->{} Unit
+broadcast_context_compacted : Daemon -> ContextCompactedBroadcast ->{IO} Unit
 foreign effect broadcast_context_compacted from "./ffi_plugin_ports.go" "ffiBroadcastContextCompacted"
 
 /// (Re)schedules one stored cron row in the Go scheduler; the row itself
 /// is persisted by `Cathedral.Core.Storage.Crons`.
-schedule_cron : Daemon -> CronData ->{} Unit
+schedule_cron : Daemon -> CronData ->{IO} Unit
 foreign effect schedule_cron from "./ffi_misc.go" "ffiScheduleCron"
 
 /// Removes one cron from the Go scheduler before its row is deleted.
-unschedule_cron : Daemon -> String ->{} Unit
+unschedule_cron : Daemon -> String ->{IO} Unit
 foreign effect unschedule_cron from "./ffi_misc.go" "ffiUnscheduleCron"
 
 /// Validation must match the Go scheduler (`robfig/cron`): it accepts
@@ -383,7 +383,7 @@ foreign cron_valid from "./ffi_plugin_crons.go" "ffiCronValid"
 
 /// The next fire time of a standard cron schedule (robfig/cron), RFC 3339
 /// UTC, or `None` when the schedule does not parse.
-cron_next_run : String ->{} Option String
+cron_next_run : String ->{IO} Option String
 foreign effect cron_next_run from "./ffi_cron.go" "ffiCronNextRun"
 
 /// Starts a real background agent run for one cron row now (`trigger` is
@@ -395,10 +395,10 @@ foreign trigger_cron_run from "./ffi_cron.go" "ffiTriggerCronRun"
   catch ffi_cron_error
 
 /// Cancels one active cron run by id; `false` when no such run is active.
-cancel_cron_run : Daemon -> String ->{} Bool
+cancel_cron_run : Daemon -> String ->{IO} Bool
 foreign effect cancel_cron_run from "./ffi_cron.go" "ffiCancelCronRun"
 
-plugin_rpc_configure : Daemon -> PluginRpcConfig ->{} Unit
+plugin_rpc_configure : Daemon -> PluginRpcConfig ->{IO} Unit
 foreign effect plugin_rpc_configure from "./ffi_plugin_rpc.go" "ffiPluginRPCConfigure"
 
 plugin_rpc_call : Daemon -> PluginCallData ->{Async; FfiPluginError} String
@@ -412,15 +412,15 @@ foreign plugin_rpc_call_cached from "./ffi_plugin_rpc.go" "ffiPluginRPCCallCache
   catch ffi_plugin_error
   cancel context
 
-plugin_core_status : Daemon -> String -> String ->{} String
+plugin_core_status : Daemon -> String -> String ->{IO} String
 foreign effect plugin_core_status from "./ffi_plugin_rpc.go" "ffiPluginCoreStatus"
 
 /// Stops every process owned by this plugin id (project-scoped launches
 /// included) and makes late starts fail until configured again.
-stop_plugin_process : Daemon -> String ->{} Unit
+stop_plugin_process : Daemon -> String ->{IO} Unit
 foreign effect stop_plugin_process from "./ffi_plugin_agents.go" "ffiStopPluginProcess"
 
-plugin_wasm_configure : Daemon -> PluginWasmConfig ->{} Unit
+plugin_wasm_configure : Daemon -> PluginWasmConfig ->{IO} Unit
 foreign effect plugin_wasm_configure from "./ffi_plugin_wasm_runtime.go" "ffiPluginWasmConfigure"
 
 /// One JSON-RPC request into the plugin's WASM guest (`cathedral_call`).
@@ -432,18 +432,18 @@ foreign plugin_wasm_call from "./ffi_plugin_wasm_runtime.go" "ffiPluginWasmCall"
 
 /// Stops the WASM generation owned by this plugin id and makes late starts
 /// fail until configured again.
-plugin_wasm_stop : Daemon -> String ->{} Unit
+plugin_wasm_stop : Daemon -> String ->{IO} Unit
 foreign effect plugin_wasm_stop from "./ffi_plugin_agents.go" "ffiPluginWasmStop"
 
 /// Stops every WASM plugin generation (daemon shutdown).
-plugin_wasm_stop_all : Daemon ->{} Unit
+plugin_wasm_stop_all : Daemon ->{IO} Unit
 foreign effect plugin_wasm_stop_all from "./ffi_plugin_wasm_runtime.go" "ffiPluginWasmStopAll"
 
 /// Plugin background jobs (`jobs/*` host callbacks in `ffi_plugin_jobs.go`):
 /// the in-memory job list as JSON text, and one job cancellation by id.
 /// These used declarations are what make `flick build` bundle
 /// `ffi_plugin_jobs.go`, which also owns the `ui/ask` pending-ask registry.
-list_plugin_jobs : Daemon ->{} String
+list_plugin_jobs : Daemon ->{IO} String
 foreign effect list_plugin_jobs from "./ffi_plugin_jobs.go" "ffiListPluginJobs"
 
 cancel_plugin_job : Daemon -> String ->{; FfiPluginError} String
@@ -477,7 +477,7 @@ resolve_plugin_grant_request : Daemon -> String -> String ->{; FfiPluginError} S
 foreign resolve_plugin_grant_request from "./ffi_plugin_scope_tools.go" "ffiResolvePluginGrantRequest"
   catch ffi_plugin_error
 
-command_available : String ->{} Bool
+command_available : String ->{IO} Bool
 foreign effect command_available from "./ffi_misc.go" "ffiCommandAvailable"
 
 model_catalog_json : Daemon -> Bool -> Bool ->{Async} ModelCatalogJson
@@ -485,25 +485,25 @@ foreign model_catalog_json from "./ffi_misc.go" "ffiModelCatalogJSON"
   cancel context
 
 /// One runtime WebSocket the `/ws` hub fans events out to.
-register_ws_socket : Daemon -> Http.WebSocket.WebSocket ->{} Unit
+register_ws_socket : Daemon -> Http.WebSocket.WebSocket ->{IO} Unit
 foreign effect register_ws_socket from "./ffi_http_ws.go" "ffiRegisterWSocket"
   retention owner
 
-unregister_ws_socket : Daemon -> Http.WebSocket.WebSocket ->{} Unit
+unregister_ws_socket : Daemon -> Http.WebSocket.WebSocket ->{IO} Unit
 foreign effect unregister_ws_socket from "./ffi_http_ws.go" "ffiUnregisterWSocket"
   retention call
 
-watch_workspace : Daemon -> Http.WebSocket.WebSocket -> WatchWorkspaceData ->{} Unit
+watch_workspace : Daemon -> Http.WebSocket.WebSocket -> WatchWorkspaceData ->{IO} Unit
 foreign effect watch_workspace from "./ffi_watcher.go" "ffiWatchWorkspace"
   retention owner
 
-stop_watcher : Daemon ->{} Unit
+stop_watcher : Daemon ->{IO} Unit
 foreign effect stop_watcher from "./ffi_watcher.go" "ffiStopWatcher"
 
-close_acp : Daemon ->{} Unit
+close_acp : Daemon ->{IO} Unit
 foreign effect close_acp from "./acp_session.go" "ffiCloseACP"
 
-close_acp_mcp : Daemon ->{} Unit
+close_acp_mcp : Daemon ->{IO} Unit
 foreign effect close_acp_mcp from "./acp_mcp.go" "ffiCloseACPMcp"
 
 acp_session_controls : Daemon -> String ->{Async} String
@@ -529,10 +529,10 @@ start_terminal : Daemon -> String -> String ->{; FfiPtyError} TerminalInfoData
 foreign start_terminal from "./ffi_pty.go" "ffiStartTerminal"
   catch ffi_pty_error
 
-list_terminals : Daemon -> String ->{} List TerminalInfoData
+list_terminals : Daemon -> String ->{IO} List TerminalInfoData
 foreign effect list_terminals from "./ffi_pty.go" "ffiListTerminals"
 
-terminal_exists : Daemon -> String ->{} Bool
+terminal_exists : Daemon -> String ->{IO} Bool
 foreign effect terminal_exists from "./ffi_pty.go" "ffiTerminalExists"
 
 close_terminal : Daemon -> String ->{; FfiPtyError} Unit
@@ -543,12 +543,12 @@ rename_terminal : Daemon -> String -> String ->{; FfiPtyError} TerminalInfoData
 foreign rename_terminal from "./ffi_pty.go" "ffiRenameTerminal"
   catch ffi_pty_error
 
-close_all_terminals : Daemon ->{} Unit
+close_all_terminals : Daemon ->{IO} Unit
 foreign effect close_all_terminals from "./ffi_pty.go" "ffiCloseAllTerminals"
 
 /// Whether the `cathedral-terminal` built-in plugin is effectively enabled
 /// (explicit `plugin_states` row wins, built-in default is enabled).
-terminal_plugin_enabled : Daemon ->{} Bool
+terminal_plugin_enabled : Daemon ->{IO} Bool
 foreign effect terminal_plugin_enabled from "./ffi_pty.go" "ffiTerminalPluginEnabled"
 
 register_terminal_ws : Daemon -> String -> Http.WebSocket.WebSocket ->{; FfiPtyError} Unit
@@ -556,15 +556,15 @@ foreign register_terminal_ws from "./ffi_pty.go" "ffiRegisterTerminalWS"
   catch ffi_pty_error
   retention owner
 
-unregister_terminal_ws : Daemon -> Http.WebSocket.WebSocket ->{} Unit
+unregister_terminal_ws : Daemon -> Http.WebSocket.WebSocket ->{IO} Unit
 foreign effect unregister_terminal_ws from "./ffi_pty.go" "ffiUnregisterTerminalWS"
   retention call
 
-terminal_write : Daemon -> String -> List Int ->{} Unit
+terminal_write : Daemon -> String -> List Int ->{IO} Unit
 foreign effect terminal_write from "./ffi_pty.go" "ffiTerminalWrite"
 
-terminal_resize : Daemon -> String -> Int -> Int ->{} Unit
+terminal_resize : Daemon -> String -> Int -> Int ->{IO} Unit
 foreign effect terminal_resize from "./ffi_pty.go" "ffiTerminalResize"
 
-stop_terminals : Daemon ->{} Unit
+stop_terminals : Daemon ->{IO} Unit
 foreign effect stop_terminals from "./ffi_pty.go" "ffiStopTerminals"

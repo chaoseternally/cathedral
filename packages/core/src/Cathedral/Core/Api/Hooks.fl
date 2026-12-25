@@ -49,19 +49,17 @@ type alias HookRuleRequest = {
 } deriving Schema
 
 hook_rule_request_json : PureCodec Json HookRuleRequest
-let hook_rule_request_json =
-  ignore_extra_fields
-    (codec HookRuleRequest.schema {
-      id = optional_field "id" String.json
-      name = optional_field "name" String.json
-      event = optional_field "event" String.json
-      match_tool = optional_field "match_tool" (Codec.list String.json)
-      command = optional_field "command" (Codec.list String.json)
-      timeout_ms = optional_field "timeout_ms" Int.json
-      fail_policy = optional_field "fail_policy" String.json
-      enabled = optional_field "enabled" Codec.bool
-      priority = optional_field "priority" Int.json
-    })
+let hook_rule_request_json = ignore_extra_fields (codec HookRuleRequest.schema {
+    id = optional_field "id" String.json
+    name = optional_field "name" String.json
+    event = optional_field "event" String.json
+    match_tool = optional_field "match_tool" (Codec.list String.json)
+    command = optional_field "command" (Codec.list String.json)
+    timeout_ms = optional_field "timeout_ms" Int.json
+    fail_policy = optional_field "fail_policy" String.json
+    enabled = optional_field "enabled" Codec.bool
+    priority = optional_field "priority" Int.json
+  })
 
 rule_of : HookRuleRequest ->{Crypto.Crypto} Result String Contract.HookRule
 let rule_of request =
@@ -87,7 +85,7 @@ let list_all workspace =
   List.append global project
 
 handle_live :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Crypto.Crypto, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{IO, AppLayer.DaemonHost, Crypto.Crypto, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_live request =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -119,7 +117,7 @@ let handle_logs_live request =
     let limit = Http.query_param "limit" request |> Int.parse |> Option.with_default 50
     match HookStore.list_logs limit with
     | Err message -> Http.error_response 500 message
-    | Ok logs -> Http.json_response 200 LogsBody.schema ({ logs = logs })
+    | Ok logs -> Http.json_response 200 LogsBody.schema ({ logs })
   | _ -> Http.method_not_allowed
 
 /// The built-in plugin HTTP handler: `path` is the subpath after the
@@ -128,7 +126,7 @@ let handle_logs_live request =
 handle_builtin_live :
   String ->
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Environment, Crypto.Crypto, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  String ->{IO, AppLayer.DaemonHost, Host.Environment, Crypto.Crypto, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_builtin_live _project_id request path =
   if path == "/hooks" || path == "/hooks/" || path == "/" || path == "" then
@@ -167,7 +165,7 @@ handle_builtin :
   Ffi.Daemon ->
   String ->
   Contract.HttpRequest ->
-  String ->{Host.Environment, Crypto.Crypto, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  String ->{IO, Host.Environment, Crypto.Crypto, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_builtin daemon _project_id request path = provide (AppLayer.daemon_layer daemon) {
   handle_builtin_live _project_id request path
@@ -178,6 +176,6 @@ let handle_logs daemon request = provide (AppLayer.daemon_layer daemon) { handle
 
 handle :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Crypto.Crypto, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{IO, Crypto.Crypto, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle daemon request = provide (AppLayer.daemon_layer daemon) { handle_live request }

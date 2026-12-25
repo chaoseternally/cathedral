@@ -52,7 +52,7 @@ let rec decode_segments parts =
   | [head, ...tail] -> List.append [Http.percent_decode head] (decode_segments tail)
 
 handle_http_live :
-  Contract.HttpRequest ->{SessionHost.SessionHost, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, ProvidersUsage.UsageService, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
+  Contract.HttpRequest ->{IO, SessionHost.SessionHost, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, ProvidersUsage.UsageService, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let handle_http_live request =
   // Decode per segment, after splitting: `%2F` inside an id stays data
@@ -87,7 +87,7 @@ let handle_http_live request =
 
 route_non_session :
   Contract.HttpRequest ->
-  List String ->{SessionHost.SessionHost, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, ProvidersUsage.UsageService, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
+  List String ->{IO, SessionHost.SessionHost, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, ProvidersUsage.UsageService, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let route_non_session request segments =
   match segments with
@@ -117,9 +117,9 @@ attachment_file :
   Option Contract.HttpResponse
 let attachment_file request session_id attachment_id =
   attachments_item {
-    request = request
-    session_id = session_id
-    attachment_id = attachment_id
+    request
+    session_id
+    attachment_id
     area = ""
   }
 
@@ -133,10 +133,10 @@ let session_attachment_route request segments =
     attachment_file request session_id attachment_id
   | ["", "api", "sessions", session_id, "attachments", attachment_id, area] ->
     attachments_item {
-      request = request
-      session_id = session_id
-      attachment_id = attachment_id
-      area = area
+      request
+      session_id
+      attachment_id
+      area
     }
   | _ -> None
 
@@ -171,7 +171,7 @@ let attachments_item data =
 sessions_action :
   Contract.HttpRequest ->
   String ->
-  String ->{WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Host.Process, Crypto.Crypto, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Async, HttpClient.HttpClient}
+  String ->{IO, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Host.Process, Crypto.Crypto, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let sessions_action request session_id action =
   match action with
@@ -303,7 +303,7 @@ let sessions_acp_action request session_id action =
 /// Every non-session route, matched on the segments after the leading slash.
 route_api :
   Contract.HttpRequest ->
-  List String ->{SessionHost.SessionHost, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, ProvidersUsage.UsageService, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
+  List String ->{IO, SessionHost.SessionHost, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, ProvidersUsage.UsageService, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let route_api request segments =
   match segments with
@@ -357,7 +357,7 @@ let route_api request segments =
 
 provider_route :
   Contract.HttpRequest ->
-  List String ->{RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, ProvidersUsage.UsageService, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
+  List String ->{IO, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, ProvidersUsage.UsageService, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let provider_route request segments =
   match segments with
@@ -376,7 +376,7 @@ let provider_route request segments =
 /// service-based `_live` handler.
 handle_http :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
+  Contract.HttpRequest ->{IO, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Async, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let handle_http daemon request =
   let layers =

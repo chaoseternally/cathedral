@@ -151,10 +151,10 @@ response : Int -> String -> String -> String -> Option Contract.HttpResponse
 let response status content_type cache_control body =
   Some
     ({
-      status = status
-      content_type = content_type
-      cache_control = cache_control
-      body = body
+      status
+      content_type
+      cache_control
+      body
       body_file = None
     })
 
@@ -164,9 +164,9 @@ file_response : Int -> String -> String -> String -> Option Contract.HttpRespons
 let file_response status content_type cache_control path =
   Some
     ({
-      status = status
-      content_type = content_type
-      cache_control = cache_control
+      status
+      content_type
+      cache_control
       body = ""
       body_file = Some path
     })
@@ -189,10 +189,10 @@ raw_json_response : Int -> String -> Option Contract.HttpResponse
 let raw_json_response status body =
   Some
     ({
-      status = status
+      status
       content_type = "application/json; charset=utf-8"
       cache_control = ""
-      body = body
+      body
       body_file = None
     })
 
@@ -201,7 +201,7 @@ let error_with_output status message output =
   match
     Codec.encode_result error_output_json {
       msg = message
-      output = output
+      output
     }
   with
   | Ok json -> raw_json_response status (Json.stringify json)

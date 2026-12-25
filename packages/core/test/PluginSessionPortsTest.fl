@@ -44,7 +44,7 @@ let answer text = {
 
 block : String -> Ports.ExtraBlock
 let block id = {
-  id = id
+  id
   title = id
   content = id
   source = "test"
@@ -82,16 +82,12 @@ suite "Cathedral.Core.PluginSessionPorts" {
         let prefix = if id == "override" then "" else current.system_prompt
         Ok (answer "\{prefix}\{id}|")
     }
-    let result = provide fx_layers {
-      provide (Layer.succeed Ports.ContextAdapterCall call) {
-        provide (Layer.succeed Ports.ContextBuilder builtin) {
+    let result = provide fx_layers, (Layer.succeed Ports.ContextAdapterCall call), (Layer.succeed Ports.ContextBuilder builtin) {
           Ports.apply_context
             (Some { plugin_id = "override" })
             [{ plugin_id = "w1" }, { plugin_id = "w2" }]
             request
         }
-      }
-    }
     expect
       (result
         |> Result.map (Option.with_default "" _.system_prompt)
@@ -110,13 +106,9 @@ suite "Cathedral.Core.PluginSessionPorts" {
     } = {
       build = fun id current -> Ok (answer "\{current.system_prompt}\{id}|")
     }
-    let result = provide fx_layers {
-      provide (Layer.succeed Ports.ContextAdapterCall call) {
-        provide (Layer.succeed Ports.ContextBuilder builtin) {
+    let result = provide fx_layers, (Layer.succeed Ports.ContextAdapterCall call), (Layer.succeed Ports.ContextBuilder builtin) {
           Ports.apply_context None [{ plugin_id = "w1" }] request
         }
-      }
-    }
     expect
       (result
         |> Result.map (Option.with_default "" _.system_prompt)
@@ -139,16 +131,12 @@ suite "Cathedral.Core.PluginSessionPorts" {
         | "w2" -> Ok (blocks_result ["b"])
         | _ -> Ok (blocks_result [])
     }
-    let result = provide fx_layers {
-      provide (Layer.succeed Ports.ContextAdapterCall call) {
-        provide (Layer.succeed Ports.ContextBuilder builtin) {
+    let result = provide fx_layers, (Layer.succeed Ports.ContextAdapterCall call), (Layer.succeed Ports.ContextBuilder builtin) {
           Ports.apply_context
             None
             [{ plugin_id = "w1" }, { plugin_id = "w2" }, { plugin_id = "w3" }]
             request
         }
-      }
-    }
     expect
       (result
         |> Result.map (fun value ->
@@ -200,9 +188,7 @@ suite "Cathedral.Core.PluginSessionPorts" {
             cancelled = false
           })
     }
-    let result = provide fx_layers {
-      provide (Layer.succeed Ports.AgentLoopRunner runner) { Ports.run_agent_loop_with request }
-    }
+    let result = provide fx_layers, (Layer.succeed Ports.AgentLoopRunner runner) { Ports.run_agent_loop_with request }
     expect (Result.map .content result) |> to.equal (Ok "ses")
   }
 

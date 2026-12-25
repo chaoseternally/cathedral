@@ -392,16 +392,16 @@ let parse_status_z raw = parse_status_go (String.split "\u{0}" raw) [] []
 status_staged : String -> String -> String -> Option GitFileChange
 let status_staged x path old_path =
   if x != " " && x != "?" && x != "!" then
-    Some ({ status = x; path = path; old_path = old_path; untracked = false })
+    Some ({ status = x; path; old_path; untracked = false })
   else
     None
 
 status_unstaged : String -> String -> String -> String -> Option GitFileChange
 let status_unstaged x y path old_path =
   if x == "?" && y == "?" then
-    Some ({ status = "??"; path = path; old_path = ""; untracked = true })
+    Some ({ status = "??"; path; old_path = ""; untracked = true })
   else if y != " " && y != "!" then
-    Some ({ status = y; path = path; old_path = old_path; untracked = false })
+    Some ({ status = y; path; old_path; untracked = false })
   else
     None
 
@@ -481,7 +481,7 @@ let diff_flush_file state =
           flushed.old_side
         else
           cur.old_path
-      let finished = { ...cur; path = path; old_path = old_path }
+      let finished = { ...cur; path; old_path }
       { ...flushed; files = List.append flushed.files [finished]; cur = None; hunk = None }
 
 diff_start_hunk : DiffState -> String ->{Crypto.Crypto, Async} DiffState
@@ -519,7 +519,7 @@ let diff_step mode state line =
         preamble = []
         hunks = []
       }
-      { ...flushed; cur = Some fresh; old_side = old_side; new_side = new_side; hunk = None }
+      { ...flushed; cur = Some fresh; old_side; new_side; hunk = None }
   else
     match state.cur with
     | None -> state
@@ -615,7 +615,7 @@ let synthetic_hunk base content =
     let body = List.map ("+\{_}") lines
     let header = "@@ -0,0 +1,\{List.length lines} @@"
     let hash = hash_hunk base.path header body
-    let hunk = { index = 0; header = header; hunk_hash = hash; lines = body }
+    let hunk = { index = 0; header; hunk_hash = hash; lines = body }
     { ...base; hunks = [hunk] }
 
 // ============================================================================
@@ -657,12 +657,12 @@ let git_status root =
     | Ok output -> parse_status_z output.stdout
     | Err _ -> ([], [])
   ({
-    head = head
-    branch = branch
-    ahead = ahead
-    behind = behind
-    staged = staged
-    unstaged = unstaged
+    head
+    branch
+    ahead
+    behind
+    staged
+    unstaged
   })
 
 /// Stage or unstage all working-tree/index changes in one git call.
@@ -740,10 +740,10 @@ let parse_commit_record raw =
         ({
           sha = String.trim sha
           short_sha = String.trim short_sha
-          subject = subject
+          subject
           body = String.trim body
-          author = author
-          date = date
+          author
+          date
           refs = parse_commit_refs refs_raw
         })
     | [sha, short_sha, subject, author, date, refs_raw] ->
@@ -751,10 +751,10 @@ let parse_commit_record raw =
         ({
           sha = String.trim sha
           short_sha = String.trim short_sha
-          subject = subject
+          subject
           body = ""
-          author = author
-          date = date
+          author
+          date
           refs = parse_commit_refs refs_raw
         })
     | _ -> None
@@ -805,7 +805,7 @@ let commit_diff_files root sha commit =
     let files = if diff_out.truncated then mark_last_truncated parsed else parsed
     Ok
       ({
-        commit = commit
+        commit
         truncated = diff_out.truncated
         files = with_file_sizes root files
       })
@@ -956,10 +956,10 @@ let project_diff root mode rel =
   let after_staged =
     if want_staged then
       diff_collect {
-        root = root
+        root
         mode = "staged"
         extra = ["--cached"]
-        path_args = path_args
+        path_args
         acc = ([], false)
       }
     else
@@ -967,7 +967,7 @@ let project_diff root mode rel =
   let after_unstaged =
     if want_unstaged then diff_unstaged root rel path_args after_staged else after_staged
   let (files, truncated) = after_unstaged
-  ({ truncated = truncated; files = with_file_sizes root files })
+  ({ truncated; files = with_file_sizes root files })
 
 diff_unstaged :
   String ->
@@ -978,11 +978,11 @@ diff_unstaged :
 let diff_unstaged root rel path_args acc =
   let collected =
     diff_collect {
-      root = root
+      root
       mode = "unstaged"
       extra = []
-      path_args = path_args
-      acc = acc
+      path_args
+      acc
     }
   let status = git_status root
   List.fold_effect (diff_untracked_step root rel) collected status.unstaged

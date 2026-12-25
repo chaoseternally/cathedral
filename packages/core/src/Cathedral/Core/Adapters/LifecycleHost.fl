@@ -11,14 +11,14 @@ import Cathedral.Core.FfiTypes as FfiTypes
 
 service LifecycleHost =
   open_store : String ->{; FfiTypes.FfiDbError} FfiTypes.Store
-  close_store : FfiTypes.Store ->{} Unit
-  create_daemon : FfiTypes.Store -> String -> String -> Bool ->{} FfiTypes.Daemon
-  cancel_all_turns : FfiTypes.Daemon ->{} Unit
-  close_acp : FfiTypes.Daemon ->{} Unit
-  close_acp_mcp : FfiTypes.Daemon ->{} Unit
-  stop_watcher : FfiTypes.Daemon ->{} Unit
+  close_store : FfiTypes.Store -> Unit
+  create_daemon : FfiTypes.Store -> String -> String -> Bool -> FfiTypes.Daemon
+  cancel_all_turns : FfiTypes.Daemon -> Unit
+  close_acp : FfiTypes.Daemon -> Unit
+  close_acp_mcp : FfiTypes.Daemon -> Unit
+  stop_watcher : FfiTypes.Daemon -> Unit
 
-live : Layer none none {LifecycleHost}
+live : Layer {IO} none {LifecycleHost}
 let live =
   Layer.succeed LifecycleHost {
     open_store = Ffi.open_store

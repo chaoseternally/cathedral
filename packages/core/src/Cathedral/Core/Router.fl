@@ -81,7 +81,7 @@ let role_thinking query =
     ({ ok = true; mode = query.default; message = "" })
   else
     match List.head query.supported with
-    | Some mode -> ({ ok = true; mode = mode; message = "" })
+    | Some mode -> ({ ok = true; mode; message = "" })
     | None -> ({ ok = true; mode = ""; message = "" })
 
 /// The chat's default provider/model pair: a model without a provider is
@@ -105,7 +105,7 @@ let normalize_default_model query =
   else if model == "" then
     ({ ok = true; provider = ""; model = ""; message = "" })
   else
-    ({ ok = true; provider = provider; model = model; message = "" })
+    ({ ok = true; provider; model; message = "" })
 
 /// Everything the side-chat model choice reads: the session's own pair, the
 /// dedicated `btw_*` settings, and the two default-model fallbacks.
@@ -174,5 +174,5 @@ let btw_native_model query =
         (query.default_provider, query.default_model),
       ]
     with
-    | Some (provider, model) -> ({ ok = true; provider = provider; model = model; message = "" })
+    | Some (provider, model) -> ({ ok = true; provider; model; message = "" })
     | None -> ({ ok = false; provider = ""; model = ""; message = btw_no_native_message })

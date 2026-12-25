@@ -345,7 +345,7 @@ let tests = [
       (Gen.list 8 (Gen.pair (Gen.one_of ["a", "b", "c", ""]) (Gen.one_of ["a", "b", "c", ""])))
       (Gen.one_of ["a", "b", "c", "x", ""]))
     (fun (pairs, target) ->
-      let nodes = List.map (fun (id, parent) -> { id = id; parent_id = parent }) pairs
+      let nodes = List.map (fun (id, parent) -> { id; parent_id = parent }) pairs
       let walked = Chain.chain .id .parent_id nodes target
       let walked_ids = List.map .id walked
       Test.is_true

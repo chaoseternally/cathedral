@@ -162,7 +162,7 @@ let parse_string_map key fields =
       | Some value when clean_key != ""
         && (Plugins.has_null clean_key |> not)
         && (Plugins.has_null value |> not) ->
-        Some { key = clean_key; value = value }
+        Some { key = clean_key; value }
       | _ -> None
     )
 
@@ -191,11 +191,11 @@ let parse_model_entry item =
       |> List.map String.trim
       |> List.filter (!= "")
     Some {
-      id = id
+      id
       name = if name == "" then id else name
       context_limit = if context_limit < 0 then 0 else context_limit
       output_limit = if output_limit < 0 then 0 else output_limit
-      thinking_modes = thinking_modes
+      thinking_modes
       default_thinking = trimmed_field "default_thinking" fields
       supports_images = JsonObject.bool_field "supports_images" fields
       recommended_api = trimmed_field "recommended_api" fields
@@ -238,11 +238,11 @@ let build_llm_provider owner base fields =
     plugin_root = owner.plugin_root
     project_id = owner.project_id
     transport = base.transport
-    configured = configured
+    configured
     source = if raw_source == "" then "plugin" else raw_source
-    masked_hint = masked_hint
+    masked_hint
     base_url = base.base_url
-    api_key = api_key
+    api_key
     headers = parse_string_map "headers" fields
     models = parse_models_field fields
   }
@@ -256,7 +256,7 @@ let parse_one_llm_provider owner item =
   if transport == "openai_compat" && (is_http_url base_url |> not) then
     None
   else
-    Some (build_llm_provider owner { id = id; transport = transport; base_url = base_url } fields)
+    Some (build_llm_provider owner { id; transport; base_url } fields)
 
 extract_providers_list : String -> List Unknown
 let extract_providers_list raw_json =
@@ -269,7 +269,7 @@ let extract_providers_list raw_json =
 /// Parses the JSON result of `llm_provider/list` for one plugin.
 parse_llm_providers : String -> String -> String -> String -> List PluginLlmProviderSpec
 let parse_llm_providers plugin_id plugin_root project_id raw_json =
-  let owner = { plugin_id = plugin_id; plugin_root = plugin_root; project_id = project_id }
+  let owner = { plugin_id; plugin_root; project_id }
   extract_providers_list raw_json
   |> List.filter_map (parse_one_llm_provider owner)
 
@@ -306,18 +306,18 @@ let parse_one_acp_provider plugin_id plugin_root project_id item =
     |> List.map String.trim
     |> List.filter (!= "")
   Some {
-    id = id
+    id
     name = if name == "" then id else name
     usage = Option.with_default false (JsonObject.bool_field "usage" fields)
     subtitle = trimmed_field "subtitle" fields
-    plugin_id = plugin_id
-    plugin_root = plugin_root
-    project_id = project_id
+    plugin_id
+    plugin_root
+    project_id
     capabilities = []
-    command = command
+    command
     args = JsonObject.string_list_field "args" fields
     env = parse_string_map "env" fields
-    scrub_env = scrub_env
+    scrub_env
     skip_authenticate = Option.with_default false (JsonObject.bool_field "skip_authenticate" fields)
     auth_hint = trimmed_field "auth_hint" fields
     install_hint = trimmed_field "install_hint" fields
@@ -372,14 +372,12 @@ let current () =
 list_providers :
   Ffi.Daemon ->
   String ->
-  Plugins.PluginRecord ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost}
+  Plugins.PluginRecord ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost}
   Result String String
 let list_providers daemon port record =
   let method = "\{port}/list"
   let failure = Err "\{record.info.id}: invalid or unavailable \{method}"
-  match
-    PluginRuntime.call daemon { project_id = ""; record = record; method = method; params = "{}" }
-  with
+  match PluginRuntime.call daemon { project_id = ""; record; method; params = "{}" } with
   | Err _ -> failure
   | Ok raw ->
     let Some items = JsonObject.raw_field "providers" (JsonObject.fields raw) else failure
@@ -389,7 +387,7 @@ let list_providers daemon port record =
 
 /// The daemon has one catalog. Resolve dependencies only in the global scope.
 sync :
-  Ffi.Daemon ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost}
+  Ffi.Daemon ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost}
   Unit
 let sync daemon =
   let records =
@@ -421,5 +419,5 @@ let sync daemon =
       builtins = List.filter (List.contains _.plugin_id enabled) ProviderPlugins.all
       llm = dedupe_llm_providers llm
       acp = dedupe_acp_providers acp
-      failures = failures
+      failures
     })

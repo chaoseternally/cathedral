@@ -68,11 +68,11 @@ let handle_live request =
   | "GET" ->
     match ProjectStore.list () with
     | Err message -> Http.error_response 500 message
-    | Ok projects -> Http.json_response 200 ProjectsBody.schema ({ projects = projects })
+    | Ok projects -> Http.json_response 200 ProjectsBody.schema ({ projects })
   | _ -> Http.method_not_allowed
 
 handle_open_live :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Crypto.Crypto, Db.Db, FileSystem.FileSystem, Async, Path.Path, Host.Environment}
+  Contract.HttpRequest ->{IO, AppLayer.DaemonHost, Crypto.Crypto, Db.Db, FileSystem.FileSystem, Async, Path.Path, Host.Environment}
   Option Contract.HttpResponse
 let handle_open_live request =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -167,7 +167,7 @@ let handle_system_prompt daemon request id = provide (AppLayer.daemon_layer daem
 
 handle_open :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, FileSystem.FileSystem, Async, Path.Path, Host.Environment}
+  Contract.HttpRequest ->{IO, Crypto.Crypto, Db.Db, FileSystem.FileSystem, Async, Path.Path, Host.Environment}
   Option Contract.HttpResponse
 let handle_open daemon request = provide (AppLayer.daemon_layer daemon) { handle_open_live request }
 

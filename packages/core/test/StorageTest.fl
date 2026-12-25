@@ -33,7 +33,7 @@ rows_db :
     exec_batch : List Db.Statement ->{; Db.DbError} Int
   }
 let rows_db rows = {
-  query = fun _ _ -> ({ columns = []; rows = rows })
+  query = fun _ _ -> ({ columns = []; rows })
   exec = fun _ _ -> 1
   exec_batch = fun _ -> 1
 }
@@ -70,9 +70,8 @@ capture_db :
     exec_batch : List Db.Statement ->{; Db.DbError} Int
   }
 let capture_db rows = {
-  query = fun _ _ -> ({ columns = []; rows = rows })
-  exec = fun sql params ->
-    Fail.fail (Db.DbError ("EXEC:\{statement_text ({ sql = sql; params = params })}"))
+  query = fun _ _ -> ({ columns = []; rows })
+  exec = fun sql params -> Fail.fail (Db.DbError ("EXEC:\{statement_text ({ sql; params })}"))
   exec_batch = fun statements ->
     Fail.fail (Db.DbError ("BATCH:\{String.join ";;" (List.map statement_text statements)}"))
 }
@@ -85,8 +84,8 @@ let draft_message status content parent tool_calls = {
   author = "assistant"
   model = "fake-default"
   thinking = ""
-  content = content
-  tool_calls = tool_calls
+  content
+  tool_calls
   attachments = []
   context = None
   parts = []
@@ -94,7 +93,7 @@ let draft_message status content parent tool_calls = {
   ttft_ms = 0
   duration_ms = 0
   output_tokens = 0
-  status = status
+  status
 }
 
 child_fixture : Ffi.AcpChildData

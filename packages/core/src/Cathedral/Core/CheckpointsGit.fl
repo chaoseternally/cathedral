@@ -182,7 +182,7 @@ let rec preview_loop parts counts acc =
     else
       let (adds, dels) = count_for counts path
       let file = {
-        path = path
+        path
         status = status_for_code code
         additions = adds
         deletions = dels
@@ -205,7 +205,7 @@ let parse_preview name_status numstat =
     List.sort_with .path (preview_loop (String.split nul name_status) (parse_numstat numstat) [])
   {
     git_available = true
-    files = files
+    files
     additions = additions_of files
     deletions = deletions_of files
   }
@@ -219,8 +219,7 @@ let tree_entry record =
   | [meta, first, ...rest] ->
     let fields = List.filter String.is_non_empty (String.split " " meta)
     match fields with
-    | [mode, _, sha] ->
-      Some { mode = mode; sha = sha; path = String.join "\t" (List.append [first] rest) }
+    | [mode, _, sha] -> Some { mode; sha; path = String.join "\t" (List.append [first] rest) }
     | _ -> None
   | _ -> None
 
@@ -314,7 +313,7 @@ let wait_output child chunks =
   | Err message -> Err message
   | Ok exit_code ->
     Ok {
-      exit_code = exit_code
+      exit_code
       stdout_bytes = bytes_of_chunks chunks true
       stderr_text = text_of_bytes (bytes_of_chunks chunks false)
     }

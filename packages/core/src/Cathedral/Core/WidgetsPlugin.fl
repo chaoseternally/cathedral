@@ -45,7 +45,9 @@ let prompt_with_widgets prompt enabled =
 /// The widget capability instructions for one session's project: the full
 /// text only while `cathedral-widgets` is effectively enabled there.
 instructions :
-  Ffi.Daemon -> String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path} String
+  Ffi.Daemon ->
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String
 let instructions daemon session_id =
   let records = Plugins.discover_records daemon (PluginRuntime.session_project daemon session_id)
   instructions_for_enabled (Plugins.is_effectively_enabled records plugin_id)

@@ -9,11 +9,11 @@ let approval effect detail = {
   session_id = ""
   tool = Policy.effect_name effect
   effect = Policy.effect_name effect
-  detail = detail
+  detail
 }
 
 decision : Contract.EffectKind -> Policy.Decision
-let decision effect = Policy.decide_tool { effect = effect; override = None; is_subagent = false }
+let decision effect = Policy.decide_tool { effect; override = None; is_subagent = false }
 
 suite "Cathedral.Core.Policy" {
   test "allows FsRead without prompting" {

@@ -10,11 +10,9 @@ type alias SampleRequest = { name : Option String }
   deriving Schema
 
 sample_request_json : PureCodec Json SampleRequest
-let sample_request_json =
-  ignore_extra_fields
-    (codec SampleRequest.schema {
-      name = optional_field "name" String.json
-    })
+let sample_request_json = ignore_extra_fields (codec SampleRequest.schema {
+    name = optional_field "name" String.json
+  })
 
 suite "Cathedral.Core.Http" {
   test "codec requests tolerate missing optionals and extra keys" {

@@ -21,12 +21,12 @@ type alias Provider = {
 
 provider : String -> String -> String -> String -> Provider
 let provider id name subtitle usage = {
-  id = id
-  name = name
-  subtitle = subtitle
+  id
+  name
+  subtitle
   plugin_id = "cathedral-provider-" ++ id
   port = "llm_provider"
-  usage = usage
+  usage
   key_env = ""
   key_setting = ""
   base_env = ""

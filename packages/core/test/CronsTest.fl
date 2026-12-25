@@ -13,7 +13,7 @@ rows_db :
     exec_batch : List Db.Statement ->{; Db.DbError} Int
   }
 let rows_db rows = {
-  query = fun _ _ -> ({ columns = []; rows = rows })
+  query = fun _ _ -> ({ columns = []; rows })
   exec = fun _ _ -> 1
   exec_batch = fun _ -> 1
 }
@@ -37,8 +37,7 @@ capture_query_db :
     exec_batch : List Db.Statement ->{; Db.DbError} Int
   }
 let capture_query_db = {
-  query = fun sql params ->
-    Fail.fail (Db.DbError ("QUERY:\{statement_text ({ sql = sql; params = params })}"))
+  query = fun sql params -> Fail.fail (Db.DbError ("QUERY:\{statement_text ({ sql; params })}"))
   exec = fun _ _ -> 1
   exec_batch = fun _ -> 1
 }
@@ -51,8 +50,7 @@ capture_db :
   }
 let capture_db = {
   query = fun _ _ -> ({ columns = []; rows = [] })
-  exec = fun sql params ->
-    Fail.fail (Db.DbError ("EXEC:\{statement_text ({ sql = sql; params = params })}"))
+  exec = fun sql params -> Fail.fail (Db.DbError ("EXEC:\{statement_text ({ sql; params })}"))
   exec_batch = fun statements ->
     Fail.fail (Db.DbError ("BATCH:\{String.join ";;" (List.map statement_text statements)}"))
 }

@@ -6,7 +6,7 @@ import Cathedral.Core.Storage.Messages as MessageStore
 import Test exposing (expect, to)
 
 text_part : String -> Ffi.MessagePart
-let text_part text = { part_type = "text"; text = text; tool_calls = [] }
+let text_part text = { part_type = "text"; text; tool_calls = [] }
 
 suite "Cathedral.Core.Api.SessionWidgetRepair fence stripping" {
   test "strips a widget/title fence pair" {
