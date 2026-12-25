@@ -49,9 +49,15 @@ func pluginLLMTimeout(ms int) time.Duration {
 	return d
 }
 
+type pluginLLMImage struct {
+	Path string `json:"path"`
+	Mime string `json:"mime,omitempty"`
+}
+
 type pluginLLMMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string           `json:"role"`
+	Content string           `json:"content"`
+	Images  []pluginLLMImage `json:"images,omitempty"`
 }
 
 type pluginLLMRequest struct {

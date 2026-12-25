@@ -159,6 +159,7 @@ type attachmentRecord struct {
 	Height       int    `json:"height"`
 	HasThumbnail bool   `json:"has_thumbnail"`
 	CreatedAt    string `json:"created_at"`
+	inlinePath   string
 	// Kind is "image" or "text"; snapshots written before the split carry an
 	// empty kind and read as images. The JSON key matches the contract field
 	// (`kind` alone is a reserved Flick word).

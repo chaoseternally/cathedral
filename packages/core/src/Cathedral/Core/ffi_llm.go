@@ -1195,6 +1195,13 @@ func openAIToolsFromSpecs(ctx context.Context, specs []toolSpec) []map[string]an
 }
 
 func (d *cathedralDaemon) attachmentBytes(item attachmentRecord) ([]byte, string, error) {
+	if item.inlinePath != "" {
+		data, err := os.ReadFile(item.inlinePath)
+		if err != nil {
+			return nil, "", err
+		}
+		return data, item.Mime, nil
+	}
 	row, err := d.store.getAttachment(item.ID)
 	if err != nil {
 		return nil, "", err

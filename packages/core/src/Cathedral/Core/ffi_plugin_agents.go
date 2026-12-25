@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flick.app/flickrt"
@@ -347,8 +348,19 @@ func (in *pluginAgentRequest) validate(acp bool) error {
 		return bad
 	}
 	for _, m := range in.Input.Messages {
-		if (m.Role != "user" && m.Role != "assistant") || strings.TrimSpace(m.Content) == "" {
+		if (m.Role != "user" && m.Role != "assistant") || (strings.TrimSpace(m.Content) == "" && len(m.Images) == 0) {
 			return bad
+		}
+		if len(m.Images) > 8 {
+			return bad
+		}
+		if len(m.Images) > 0 && strings.TrimSpace(in.ScopeID) == "" {
+			return bad
+		}
+		for _, img := range m.Images {
+			if strings.TrimSpace(img.Path) == "" {
+				return bad
+			}
 		}
 	}
 	if in.Limits.Steps == 0 {
@@ -618,7 +630,27 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 	}
 	var history []messageRecord
 	for _, m := range in.Input.Messages {
-		history = append(history, messageRecord{Author: m.Role, Content: m.Content})
+		rec := messageRecord{Author: m.Role, Content: m.Content}
+		if len(m.Images) > 0 {
+			if scopeRT.ScopeID == "" {
+				return "", errors.New("SCOPE_REQUIRED")
+			}
+			for _, img := range m.Images {
+				p, data, mime, nameOnly, lErr := d.loadScopedImage(scopeRT.ScopeID, img.Path, img.Mime)
+				if lErr != nil {
+					return "", lErr
+				}
+				rec.Attachments = append(rec.Attachments, attachmentRecord{
+					ID:         newID("pimg"),
+					Name:       nameOnly,
+					Mime:       mime,
+					Size:       int64(len(data)),
+					Kind:       "image",
+					inlinePath: p,
+				})
+			}
+		}
+		history = append(history, rec)
 	}
 	var tools []map[string]any
 	pluginAllowed := map[string]bool{}
@@ -659,6 +691,7 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 			return content, nil
 		}
 		row := messageRecord{ID: newID("step"), Author: "assistant", Thinking: thought, Content: content}
+		var pendingImageMsgs []messageRecord
 		for _, call := range calls {
 			f := call.Function
 			if strings.TrimSpace(f.Arguments) == "" {
@@ -688,11 +721,30 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 					result = "Tool error: " + hErr.Error()
 				} else {
 					result = out
+					if f.Name == "read_image" {
+						if imgPath, _ := rawArgs["path"].(string); strings.TrimSpace(imgPath) != "" {
+							if p, data, mime, nameOnly, lErr := d.loadScopedImage(scopeRT.ScopeID, imgPath, ""); lErr == nil {
+								pendingImageMsgs = append(pendingImageMsgs, messageRecord{
+									Author:  "user",
+									Content: fmt.Sprintf("[Image loaded via read_image: %s (%s, %d bytes)]", imgPath, mime, len(data)),
+									Attachments: []attachmentRecord{{
+										ID:         newID("pimg"),
+										Name:       nameOnly,
+										Mime:       mime,
+										Size:       int64(len(data)),
+										Kind:       "image",
+										inlinePath: p,
+									}},
+								})
+							}
+						}
+					}
 				}
 			}
 			row.ToolCalls = append(row.ToolCalls, toolCallLog{CallID: call.ID, Tool: f.Name, Arguments: f.Arguments, Output: result})
 		}
 		history = append(history, row)
+		history = append(history, pendingImageMsgs...)
 	}
 	return "", errors.New("STEP_LIMIT")
 }
@@ -1036,7 +1088,24 @@ func (r *pluginAgentRun) runACP(ctx context.Context, d *cathedralDaemon, in plug
 		deniedTool = true
 		mu.Unlock()
 	}
-	resp, drained, err := pluginACPPrompt(ctx, s, session.bridge, map[string]any{"prompt": []map[string]string{{"type": "text", "text": prompt.String()}}}, update, markDenied)
+	promptBlocks := []map[string]any{{"type": "text", "text": prompt.String()}}
+	for _, m := range in.Input.Messages {
+		for _, img := range m.Images {
+			if scopeRT.ScopeID == "" {
+				return "", errors.New("SCOPE_REQUIRED")
+			}
+			_, data, mime, _, lErr := d.loadScopedImage(scopeRT.ScopeID, img.Path, img.Mime)
+			if lErr != nil {
+				return "", lErr
+			}
+			promptBlocks = append(promptBlocks, map[string]any{
+				"type":     "image",
+				"mimeType": mime,
+				"data":     base64.StdEncoding.EncodeToString(data),
+			})
+		}
+	}
+	resp, drained, err := pluginACPPrompt(ctx, s, session.bridge, map[string]any{"prompt": promptBlocks}, update, markDenied)
 	if err != nil {
 		if drained {
 			r.mu.Lock()
@@ -1170,6 +1239,7 @@ func (b *pluginAgentBridge) call(name string, args map[string]any) (any, map[str
 		return nil, deny
 	}
 	var out string
+	var imgBlock map[string]any
 	if isHost {
 		if b.daemon == nil {
 			return nil, deny
@@ -1182,6 +1252,17 @@ func (b *pluginAgentBridge) call(name string, args map[string]any) (any, map[str
 			out = "Tool error: " + hErr.Error()
 		} else {
 			out = hOut
+			if name == "read_image" {
+				if imgPath, _ := args["path"].(string); strings.TrimSpace(imgPath) != "" {
+					if _, imgData, mime, _, lErr := b.daemon.loadScopedImage(rt.ScopeID, imgPath, ""); lErr == nil {
+						imgBlock = map[string]any{
+							"type":     "image",
+							"mimeType": mime,
+							"data":     base64.StdEncoding.EncodeToString(imgData),
+						}
+					}
+				}
+			}
 		}
 	} else {
 		out, err = r.tool(ctx, openAIToolCall{ID: newID("tc"), Function: openAIToolCallFn{Name: name, Arguments: string(data)}}, timeout)
@@ -1189,7 +1270,11 @@ func (b *pluginAgentBridge) call(name string, args map[string]any) (any, map[str
 			return nil, deny
 		}
 	}
-	return map[string]any{"content": []map[string]string{{"type": "text", "text": out}}, "isError": strings.HasPrefix(out, "Tool error: ")}, nil
+	content := []map[string]any{{"type": "text", "text": out}}
+	if imgBlock != nil {
+		content = append(content, imgBlock)
+	}
+	return map[string]any{"content": content, "isError": strings.HasPrefix(out, "Tool error: ")}, nil
 }
 
 func ffiStopPluginProcess(_ *flickrt.Fiber, daemonVal, pluginVal flickrt.Value) flickrt.Value {

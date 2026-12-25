@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -44,6 +45,17 @@ func scopedHostToolCatalog() map[string]mcpToolSchema {
 	}
 	for _, t := range acpMcpSubagentSchemas() {
 		out[t.Name] = t
+	}
+	out["read_image"] = mcpToolSchema{
+		Name:        "read_image",
+		Description: "Load an image file (png, jpeg, webp, gif, up to 4 MiB) from private:/ or a granted project:<id>:/ path so you can inspect it visually.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"path": map[string]any{"type": "string", "description": "Image path (e.g. private:/uploads/photo.png or project:<id>:/docs/ui.png)."},
+			},
+			"required": []string{"path"},
+		},
 	}
 	out["list_sessions"] = mcpToolSchema{
 		Name:        "list_sessions",
@@ -218,7 +230,7 @@ func (d *cathedralDaemon) hostToolAllowed(rt pluginScopeRuntime, scope *pluginSc
 		return "SCOPE_REVOKED", errors.New("scope is revoked")
 	}
 	switch toolName {
-	case "read", "glob", "grep":
+	case "read", "read_image", "glob", "grep":
 		if d != nil && !d.coreToolsPluginEnabled() {
 			return "GRANT_DENIED", errors.New("cathedral-core-tools is disabled")
 		}
@@ -382,6 +394,74 @@ func (d *cathedralDaemon) enforceScopedPolicy(ctx context.Context, rt pluginScop
 	return scope, nil
 }
 
+const scopedImageMaxBytes = 4 << 20
+
+var allowedScopedImageMimes = map[string]string{
+	"image/png":  "image/png",
+	"image/jpeg": "image/jpeg",
+	"image/jpg":  "image/jpeg",
+	"image/webp": "image/webp",
+	"image/gif":  "image/gif",
+}
+
+func scopedImageMimeFor(declared, path string, data []byte) (string, error) {
+	norm := func(s string) string {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if i := strings.IndexByte(s, ';'); i >= 0 {
+			s = strings.TrimSpace(s[:i])
+		}
+		return allowedScopedImageMimes[s]
+	}
+	if len(data) > 0 {
+		if m := norm(http.DetectContentType(data)); m != "" {
+			return m, nil
+		}
+	}
+	if m := norm(declared); m != "" {
+		return m, nil
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png":
+		return "image/png", nil
+	case ".jpg", ".jpeg":
+		return "image/jpeg", nil
+	case ".webp":
+		return "image/webp", nil
+	case ".gif":
+		return "image/gif", nil
+	}
+	return "", &scopedPathError{Code: "UNSUPPORTED_MEDIA", Message: "unsupported image format (allowed: png, jpeg, webp, gif)"}
+}
+
+func (d *cathedralDaemon) loadScopedImage(scopeID, rawPath, declaredMime string) (string, []byte, string, string, error) {
+	p, _, pErr := d.resolveScopedPath(scopeID, rawPath, "ro")
+	if pErr != nil {
+		return "", nil, "", "", pErr
+	}
+	info, statErr := os.Stat(p)
+	if statErr != nil {
+		return "", nil, "", "", statErr
+	}
+	if !info.Mode().IsRegular() {
+		return "", nil, "", "", errors.New("path is not a regular file")
+	}
+	if info.Size() <= 0 {
+		return "", nil, "", "", errors.New("image file is empty")
+	}
+	if info.Size() > scopedImageMaxBytes {
+		return "", nil, "", "", fmt.Errorf("image exceeds max size (%d bytes)", scopedImageMaxBytes)
+	}
+	data, rErr := os.ReadFile(p)
+	if rErr != nil {
+		return "", nil, "", "", rErr
+	}
+	mime, mErr := scopedImageMimeFor(declaredMime, p, data)
+	if mErr != nil {
+		return "", nil, "", "", mErr
+	}
+	return p, data, mime, filepath.Base(p), nil
+}
+
 // --- scoped host tool dispatcher (reuses cathedral-core-tools helpers) ------
 
 func (d *cathedralDaemon) executeScopedHostTool(ctx context.Context, rt pluginScopeRuntime, name string, rawArgs map[string]any) (string, error) {
@@ -397,7 +477,7 @@ func (d *cathedralDaemon) executeScopedHostTool(ctx context.Context, rt pluginSc
 			args[k] = string(b)
 		}
 	}
-	if name != "web_fetch" && name != "list_sessions" {
+	if name != "web_fetch" && name != "list_sessions" && name != "read_image" {
 		normArgs, normErr := normalizeToolArgs(name, args)
 		if normErr != nil {
 			return "", normErr
@@ -408,6 +488,9 @@ func (d *cathedralDaemon) executeScopedHostTool(ctx context.Context, rt pluginSc
 	if name == "list_sessions" {
 		effect = "fs_read"
 		detail = strings.TrimSpace(args["query"])
+	} else if name == "read_image" {
+		effect = "fs_read"
+		detail = strings.TrimSpace(args["path"])
 	}
 	if effect == "" {
 		return "", &scopedPathError{Code: "TOOL_NOT_ALLOWED", Message: "unknown tool: " + name}
@@ -418,6 +501,26 @@ func (d *cathedralDaemon) executeScopedHostTool(ctx context.Context, rt pluginSc
 	}
 
 	switch name {
+	case "read_image":
+		rawPath := strings.TrimSpace(args["path"])
+		if rawPath == "" {
+			return "", errors.New("path is required")
+		}
+		_, data, mime, nameOnly, lErr := d.loadScopedImage(scope.ID, rawPath, "")
+		if lErr != nil {
+			d.logScopedTool(rt, name, effect, detail, lErr.Error(), "error")
+			return "", lErr
+		}
+		meta, _ := json.Marshal(map[string]any{
+			"ok":    true,
+			"path":  rawPath,
+			"name":  nameOnly,
+			"mime":  mime,
+			"bytes": len(data),
+		})
+		d.logScopedTool(rt, name, effect, detail, fmt.Sprintf("%s (%d bytes)", mime, len(data)), "ok")
+		return string(meta), nil
+
 	case "read":
 		p, _, pErr := d.resolveScopedPath(scope.ID, args["path"], "ro")
 		if pErr != nil {

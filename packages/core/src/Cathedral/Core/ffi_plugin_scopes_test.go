@@ -537,8 +537,12 @@ func TestPluginAgentScopedHostToolsAndPermissions(t *testing.T) {
 		t.Fatalf("scoped write failed: %+v", errMap)
 	}
 	res, errMap := bridge.call("read", map[string]any{"path": "hello.txt"})
-	if errMap != nil || !strings.Contains(res.(map[string]any)["content"].([]map[string]string)[0]["text"], "world") {
-		t.Fatalf("scoped read failed: res=%+v err=%+v", res, errMap)
+	if errMap != nil {
+		t.Fatalf("scoped read failed: err=%+v", errMap)
+	}
+	readContent, ok := res.(map[string]any)["content"].([]map[string]any)
+	if !ok || len(readContent) == 0 || !strings.Contains(readContent[0]["text"].(string), "world") {
+		t.Fatalf("scoped read unexpected content: res=%+v", res)
 	}
 	secretPath := filepath.Join(home, ".cathedral", "secrets", "x.txt")
 	resEsc, _ := bridge.call("read", map[string]any{"path": secretPath})
@@ -568,6 +572,124 @@ func TestPluginAgentScopedHostToolsAndPermissions(t *testing.T) {
 	bridge.maxCalls = 8
 	if _, errObj := bridge.call("read", map[string]any{"path": "private:/x"}); errObj == nil || !strings.Contains(errObj["message"].(string), "tool call limit reached (8 calls max per turn)") {
 		t.Fatalf("expected explicit tool call limit message, got %+v", errObj)
+	}
+}
+
+func TestPluginAgentScopedImagesAndReadImage(t *testing.T) {
+	d, home := newPluginScopesTestDaemon(t)
+	s1, err := d.store.createPluginScope("bots", "Reed", "")
+	if err != nil {
+		t.Fatalf("create scope: %v", err)
+	}
+	_, _ = d.store.db.Exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`)
+	_, _ = d.store.db.Exec(`INSERT OR REPLACE INTO settings(key, value) VALUES ('policy_profile', '{"fs_read":"allow","fs_write":"allow","shell":"allow","net":"allow","mcp":"allow","subagent":"allow","use_bwrap":true}')`)
+
+	// Minimal valid PNG header + IHDR + IEND bytes (1x1 transparent PNG).
+	pngBytes := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+		0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+		0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+		0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+		0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+		0x42, 0x60, 0x82,
+	}
+	uploadsDir := filepath.Join(s1.PrivateRoot, "uploads")
+	if err := os.MkdirAll(uploadsDir, 0o700); err != nil {
+		t.Fatalf("mkdir uploads: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(uploadsDir, "pic.png"), pngBytes, 0o600); err != nil {
+		t.Fatalf("write png: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(uploadsDir, "note.txt"), []byte("hello text"), 0o600); err != nil {
+		t.Fatalf("write txt: %v", err)
+	}
+
+	// validate() requires scope_id whenever messages carry images and caps at 8 per message.
+	reqNoScope := pluginAgentRequest{Provider: "fake", Model: "fake"}
+	reqNoScope.Input.Mode = "snapshot"
+	reqNoScope.Input.Messages = []pluginLLMMessage{{
+		Role:   "user",
+		Images: []pluginLLMImage{{Path: "private:/uploads/pic.png", Mime: "image/png"}},
+	}}
+	if err := reqNoScope.validate(false); err == nil {
+		t.Fatalf("expected validation error when images are supplied without scope_id")
+	}
+	reqTooMany := pluginAgentRequest{Provider: "fake", Model: "fake", ScopeID: s1.ID}
+	reqTooMany.Input.Mode = "snapshot"
+	nine := make([]pluginLLMImage, 9)
+	for i := range nine {
+		nine[i] = pluginLLMImage{Path: "private:/uploads/pic.png", Mime: "image/png"}
+	}
+	reqTooMany.Input.Messages = []pluginLLMMessage{{Role: "user", Content: "hi", Images: nine}}
+	if err := reqTooMany.validate(false); err == nil {
+		t.Fatalf("expected validation error for >8 images in one message")
+	}
+	reqValid := pluginAgentRequest{Provider: "fake", Model: "fake", ScopeID: s1.ID}
+	reqValid.Input.Mode = "snapshot"
+	reqValid.Input.Messages = []pluginLLMMessage{{
+		Role:   "user",
+		Images: []pluginLLMImage{{Path: "private:/uploads/pic.png", Mime: "image/png"}},
+	}}
+	if err := reqValid.validate(false); err != nil {
+		t.Fatalf("expected image-only message with scope_id to be valid, got %v", err)
+	}
+
+	// loadScopedImage resolves valid image, rejects unsupported format, and rejects escape.
+	_, gotData, gotMime, gotName, err := d.loadScopedImage(s1.ID, "private:/uploads/pic.png", "")
+	if err != nil {
+		t.Fatalf("loadScopedImage png failed: %v", err)
+	}
+	if gotMime != "image/png" || gotName != "pic.png" || len(gotData) != len(pngBytes) {
+		t.Fatalf("unexpected image metadata: mime=%q name=%q len=%d", gotMime, gotName, len(gotData))
+	}
+	if _, _, _, _, err := d.loadScopedImage(s1.ID, "private:/uploads/note.txt", ""); err == nil || !strings.Contains(err.Error(), "unsupported image format") {
+		t.Fatalf("expected unsupported image format error, got %v", err)
+	}
+	secretPath := filepath.Join(home, ".cathedral", "secrets", "x.png")
+	if _, _, _, _, err := d.loadScopedImage(s1.ID, secretPath, ""); err == nil {
+		t.Fatalf("expected scope escape denial for %s", secretPath)
+	}
+
+	// read_image via bridge returns text metadata + MCP image block.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	run := &pluginAgentRun{id: "run_img", status: "running", cancel: cancel, events: []map[string]any{}}
+	rt := pluginScopeRuntime{
+		PluginID:      "bots",
+		ScopeID:       s1.ID,
+		ManifestCaps:  []string{"agent_run", "scopes", "fs_read"},
+		ApprovalMode:  "deny_ask",
+		GrantsVersion: s1.GrantsVersion,
+	}
+	bridge := &pluginAgentBridge{
+		daemon:      d,
+		scopeRT:     rt,
+		tools:       []mcpToolSchema{{Name: "read_image", InputSchema: map[string]any{}}},
+		pluginNames: map[string]bool{},
+		hostNames:   map[string]bool{"read_image": true},
+		run:         run,
+		ctx:         ctx,
+		left:        4,
+		maxCalls:    4,
+	}
+	res, errMap := bridge.call("read_image", map[string]any{"path": "private:/uploads/pic.png"})
+	if errMap != nil {
+		t.Fatalf("bridge read_image failed: %+v", errMap)
+	}
+	m := res.(map[string]any)
+	if m["isError"].(bool) {
+		t.Fatalf("expected read_image ok, got %+v", m)
+	}
+	blocks := m["content"].([]map[string]any)
+	if len(blocks) != 2 || blocks[0]["type"] != "text" || blocks[1]["type"] != "image" || blocks[1]["mimeType"] != "image/png" {
+		t.Fatalf("expected [text, image] MCP blocks, got %+v", blocks)
+	}
+	resBad, _ := bridge.call("read_image", map[string]any{"path": "private:/uploads/note.txt"})
+	if !resBad.(map[string]any)["isError"].(bool) {
+		t.Fatalf("expected isError for non-image file, got %+v", resBad)
 	}
 }
 
