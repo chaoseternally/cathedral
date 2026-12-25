@@ -22,7 +22,6 @@ import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Http as Http
-import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.Plugins as Plugins
 import Cathedral.Core.PluginPorts as PluginPorts
 import Cathedral.Core.PluginRuntime as PluginRuntime
@@ -30,6 +29,17 @@ import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Storage.Db as Db
 
 type alias Verdict = { decision : Policy.Decision; reason : Option String }
+
+type alias PolicyResponse = {
+  decision : Option String
+  reason : Option String
+} deriving Schema
+
+policy_response_json : PureCodec Json PolicyResponse
+let policy_response_json = ignore_extra_fields (codec PolicyResponse.schema {
+    decision = optional_field "decision" String.json
+    reason = optional_field "reason" String.json
+  })
 
 type alias Request = {
   tool : String
@@ -91,17 +101,13 @@ let request_json = Http.encode_json Request.schema
 
 response_verdict : String -> Verdict
 let response_verdict raw =
-  let fields = JsonObject.fields raw
-  if List.is_empty fields then
-    ({ decision = Policy.Denied; reason = Some "invalid policy response" })
-  else
-    match JsonObject.string_field "decision" fields with
+  match Http.decode_codec policy_response_json raw with
+  | None -> ({ decision = Policy.Denied; reason = Some "invalid policy response" })
+  | Some response ->
+    match response.decision with
     | Some value ->
       if List.contains (String.trim value) ["allow", "ask", "deny"] then
-        ({
-          decision = decision_of value
-          reason = JsonObject.string_field "reason" fields
-        })
+        ({ decision = decision_of value; reason = response.reason })
       else
         ({ decision = Policy.Denied; reason = Some "invalid policy decision" })
     | None -> ({ decision = Policy.Denied; reason = Some "invalid policy response" })

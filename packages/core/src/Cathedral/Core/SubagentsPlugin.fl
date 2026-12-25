@@ -39,6 +39,7 @@ import Cathedral.Core.Api.Roles as RolesApi
 import Cathedral.Core.Api.Subagents as SubagentsApi
 import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Http as Http
+import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.Policy as Policy
 import Cathedral.Core.Roles as Roles
 import Cathedral.Core.Storage.Db as Db
@@ -88,23 +89,8 @@ call_params_of : String -> CallParams
 let call_params_of params =
   Option.with_default default_call_params (Http.decode_codec call_params_json params)
 
-/// Argument pairs of a JSON arguments object: string values decode to
-/// their text, every other value keeps its JSON text.
 pairs_of : String -> List (String, String)
-let pairs_of raw =
-  match Json.parse raw with
-  | Err _ -> []
-  | Ok input ->
-    match Codec.decode_result (Codec.entries Json.json) input with
-    | Err _ -> []
-    | Ok entries ->
-      List.map
-        (fun (key, value) ->
-          match Codec.decode_result (Codec.json Schema.string) (Json.to_unknown value) with
-          | Ok text -> (key, text)
-          | Err _ -> (key, Json.stringify value)
-        )
-        entries
+let pairs_of = JsonObject.arg_pairs
 
 /// The production role store: the same `Storage.Roles` adapter the app
 /// layer installs, provided locally so the built-in handlers keep the
