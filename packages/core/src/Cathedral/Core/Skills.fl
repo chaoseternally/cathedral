@@ -20,10 +20,15 @@ module Cathedral.Core.Skills exposing (
 
 import Host
 import Bytes
+import EqHash
+import HashMap
+import HashSet
+import Schema
 import FileSystem
 import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.FfiTypes as Ffi
+import Cathedral.Core.Http as Http
 import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Fs as Fs
@@ -253,7 +258,10 @@ let roots daemon =
     |> Option.with_default ""
   roots_for (Paths.user_home ()) workspace
 
-type alias Found = { entries : List SkillEntry; seen : List String }
+type alias Found = {
+  entries : List SkillEntry
+  seen : HashSet.HashSet EqHash.Canonical String
+}
 
 skill_at : SkillRoot -> String ->{FileSystem.FileSystem, Async} Option SkillEntry
 let skill_at root dir_name =
@@ -279,12 +287,12 @@ let skill_at root dir_name =
 
 add_skill : Found -> SkillEntry -> Found
 let add_skill found entry =
-  if List.contains entry.summary.name found.seen then
+  if HashSet.member entry.summary.name found.seen then
     found
   else
     ({
       entries = List.append found.entries [entry]
-      seen = List.append found.seen [entry.summary.name]
+      seen = HashSet.insert entry.summary.name found.seen
     })
 
 scan_root : Found -> SkillRoot ->{FileSystem.FileSystem, Async, Path.Path} Found
@@ -305,11 +313,56 @@ let scan_root found root =
       found
       entries
 
+type alias SkillEntryCache = {
+  summary : Contract.SkillSummary
+  disable_model_invocation : Bool
+} deriving Schema
+
+entry_cache : SkillEntry -> SkillEntryCache
+let entry_cache entry =
+  ({ summary = entry.summary; disable_model_invocation = entry.disable_model_invocation })
+
+entry_of_cache : SkillEntryCache -> SkillEntry
+let entry_of_cache cached =
+  ({ summary = cached.summary; disable_model_invocation = cached.disable_model_invocation })
+
+skill_roots_key : List SkillRoot -> String
+let skill_roots_key root_list =
+  root_list
+  |> List.map (fun root ->
+    let source =
+      match root.source with
+      | Contract.Global -> "global"
+      | Contract.Agents -> "agents"
+      | Contract.Project -> "project"
+    "\{source}:\{root.path}"
+  )
+  |> String.join ";"
+
 discover_entries :
   Ffi.Daemon ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   List SkillEntry
 let discover_entries daemon =
-  List.fold_effect scan_root ({ entries = []; seen = [] }) (roots daemon) |> .entries
+  let root_list = roots daemon
+  let stamp = Db.paths_stamp (List.map .path root_list)
+  let key = "skills|\{skill_roots_key root_list}|\{stamp}"
+  let cached = Db.cache_get daemon key
+  let decoded =
+    if cached == "" then
+      None
+    else
+      Http.decode (Schema.list SkillEntryCache.schema) cached
+      |> Option.map (List.map entry_of_cache)
+  match decoded with
+  | Some entries -> entries
+  | None ->
+    let entries =
+      List.fold_effect scan_root ({ entries = []; seen = HashSet.with EqHash.canonical }) root_list
+      |> .entries
+    let encoded =
+      Http.encode_json (Schema.list SkillEntryCache.schema) (List.map entry_cache entries)
+    let _ = Db.cache_set daemon key encoded
+    entries
 
 discover :
   Ffi.Daemon ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path} List SkillData
@@ -328,19 +381,35 @@ let discover_for_model daemon =
 /// request resolves to an empty list instead of every skill on disk.
 unique_names : List String -> List String
 let unique_names names =
-  List.fold_left
-    (fun acc raw ->
-      let name = String.trim raw
-      if name == "" || List.contains name acc then acc else List.append acc [name]
-    )
-    []
-    names
+  let (out, _seen) =
+    List.fold_left
+      (fun (acc, seen) raw ->
+        let name = String.trim raw
+        if name == "" || HashSet.member name seen then
+          (acc, seen)
+        else
+          (List.append acc [name], HashSet.insert name seen)
+      )
+      ([], HashSet.with EqHash.canonical)
+      names
+  out
 
 /// Maps requested names onto discovered skills without touching the disk: a
 /// name that discovery did not produce is a hard error, so a deleted or
 /// mistyped skill never becomes a silently empty turn.
+skills_by_name :
+  List Contract.SkillSummary -> HashMap.HashMap EqHash.Canonical String Contract.SkillSummary
+let skills_by_name available =
+  List.fold_left
+    (fun map skill ->
+      if HashMap.has skill.name map then map else HashMap.insert skill.name skill map
+    )
+    (HashMap.with EqHash.canonical)
+    available
+
 resolve_names : List SkillData -> List String -> Result String (List SkillData)
 let resolve_names available requested =
+  let by_name = skills_by_name available
   List.fold_left
     (fun acc name ->
       match acc with
@@ -349,19 +418,32 @@ let resolve_names available requested =
         if valid_name name |> not then
           Err "bad_request: invalid skill name '\{name}'"
         else
-          match List.find (_.name == name) available with
+          match HashMap.get name by_name with
           | Some skill -> Ok (List.append found [skill])
           | None -> Err "not_found: Skill '\{name}' not found"
     )
     (Ok [])
     (unique_names requested)
 
-resolve_one_for_model : List SkillEntry -> String -> Result String SkillData
-let resolve_one_for_model available name =
+entries_by_name : List SkillEntry -> HashMap.HashMap EqHash.Canonical String SkillEntry
+let entries_by_name entries =
+  List.fold_left
+    (fun map entry ->
+      if HashMap.has entry.summary.name map then
+        map
+      else
+        HashMap.insert entry.summary.name entry map
+    )
+    (HashMap.with EqHash.canonical)
+    entries
+
+resolve_named_entry :
+  HashMap.HashMap EqHash.Canonical String SkillEntry -> String -> Result String SkillData
+let resolve_named_entry by_name name =
   if valid_name name |> not then
     Err "bad_request: invalid skill name '\{name}'"
   else
-    match List.find (_.summary.name == name) available with
+    match HashMap.get name by_name with
     | None -> Err "not_found: Skill '\{name}' not found"
     | Some entry ->
       if entry.disable_model_invocation then
@@ -375,10 +457,11 @@ let resolve_one_for_model available name =
 /// the user in the UI.
 resolve_names_for_model : List SkillEntry -> List String -> Result String (List SkillData)
 let resolve_names_for_model available requested =
+  let by_name = entries_by_name available
   List.fold_left
     (fun acc name -> do {
       found <- acc
-      summary <- resolve_one_for_model available name
+      summary <- resolve_named_entry by_name name
       Ok (List.append found [summary])
     })
     (Ok [])

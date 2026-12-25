@@ -93,6 +93,21 @@ foreign effect is_fake from "./ffi_daemon.go" "ffiIsFake"
 invalidate_model_cache : Daemon ->{IO} Unit
 foreign effect invalidate_model_cache from "./ffi_misc.go" "ffiInvalidateModelCache"
 
+/// Bounded daemon-side string cache and filesystem fingerprint used by the
+/// discovery caches. Keys carry the fingerprint so a changed file or state
+/// row misses; prefix invalidation is used on explicit plugin state changes.
+cache_get : Daemon -> String ->{IO} String
+foreign effect cache_get from "./ffi_cache.go" "ffiCacheGet"
+
+cache_set : Daemon -> String -> String ->{IO} Unit
+foreign effect cache_set from "./ffi_cache.go" "ffiCacheSet"
+
+cache_invalidate_prefix : Daemon -> String ->{IO} Unit
+foreign effect cache_invalidate_prefix from "./ffi_cache.go" "ffiCacheInvalidatePrefix"
+
+paths_stamp : List String ->{IO} String
+foreign effect paths_stamp from "./ffi_cache.go" "ffiPathsStamp"
+
 /// Push the Flick-validated snapshot of plugin-registered LLM and ACP
 /// providers into the Go daemon runtime registry.
 plugin_providers : Daemon ->{IO} String

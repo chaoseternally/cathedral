@@ -266,6 +266,10 @@ let set_state data =
           if enable_dependencies then PluginCore.dependency_closure records plugin_id else []
         else
           PluginCore.enabled_transitive_dependents records plugin_id
+      // Discovery cache keys already include plugin state, but an explicit
+      // prefix invalidation keeps the next read authoritative after a toggle.
+      let _ = Db.cache_invalidate_prefix daemon "plugins|"
+      let _ = Db.cache_invalidate_prefix daemon "prompts|"
       sync_provider_if_needed
         daemon
         response

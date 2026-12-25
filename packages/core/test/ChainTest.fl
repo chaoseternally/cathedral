@@ -1,0 +1,56 @@
+module ChainTest
+
+import Cathedral.Core.Chain as Chain
+import Test exposing (expect, to)
+
+type alias Node = {
+  id : String
+  parent : String
+  label : String
+}
+
+node : String -> String -> Node
+let node id parent = { id; parent; label = "label-" ++ id }
+
+suite "Cathedral.Core.Chain" {
+  test "walks a linear chain from root to target" {
+    let all = [node "a" "", node "b" "a", node "c" "b"]
+    expect (List.map .id (Chain.chain .id .parent all "c")) |> to.equal ["a", "b", "c"]
+    expect (List.map .label (Chain.chain .id .parent all "c"))
+    |> to.equal ["label-a", "label-b", "label-c"]
+  }
+
+  test "empty target and missing nodes end the walk" {
+    let all = [node "a" "", node "b" "a"]
+    expect (Chain.chain .id .parent all "") |> to.equal []
+    expect (Chain.chain .id .parent all "ghost") |> to.equal []
+  }
+
+  test "duplicate ids resolve to the first occurrence" {
+    let all = [node "a" "", node "b" "a", node "b" "ghost"]
+    expect (List.map .parent (Chain.chain .id .parent all "b")) |> to.equal ["", "a"]
+  }
+
+  test "cycles stop once an id repeats" {
+    let cycle = [node "a" "b", node "b" "a"]
+    expect (List.map .id (Chain.chain .id .parent cycle "a")) |> to.equal ["b", "a"]
+
+    let self = [node "s" "s"]
+    expect (List.map .id (Chain.chain .id .parent self "s")) |> to.equal ["s"]
+  }
+
+  test "a long chain stays complete and ordered" {
+    let all =
+      List.map
+        (fun index ->
+          node
+            "n\{index}"
+            (if index == 0 then "" else "n\{index - 1}")
+        )
+        (List.range 0 1200)
+    let result = Chain.chain .id .parent all "n1199"
+    expect (List.length result) |> to.equal 1200
+    expect (Option.map .id (List.head result)) |> to.equal (Some "n0")
+    expect (Option.map .id (List.last result)) |> to.equal (Some "n1199")
+  }
+}

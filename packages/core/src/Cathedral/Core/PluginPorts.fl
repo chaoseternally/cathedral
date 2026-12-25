@@ -10,6 +10,9 @@ module Cathedral.Core.PluginPorts exposing (
   builtin_priority,
 )
 
+import EqHash
+import HashMap
+import HashSet
 import Cathedral.Contract as Contract
 import Cathedral.Core.Plugins as Plugins
 
@@ -49,22 +52,21 @@ let compare_candidates left right =
 
 candidates_of : List Plugins.PluginRecord -> List PortCandidate
 let candidates_of records =
-  List.flat_map
-    (fun record ->
-      match record.core with
-      | None -> []
-      | Some core ->
-        let enabled = Plugins.is_effectively_enabled records record.info.id
-        List.map
-          (fun binding -> {
-            plugin_id = record.info.id
-            source = record.info.source
-            enabled
-            binding
-          })
-          core.ports
-    )
-    records
+  Plugins.with_effective_enabled records
+  |> List.flat_map (fun record ->
+    match record.core with
+    | None -> []
+    | Some core ->
+      let enabled = record.info.enabled
+      List.map
+        (fun binding -> {
+          plugin_id = record.info.id
+          source = record.info.source
+          enabled
+          binding
+        })
+        core.ports
+  )
 
 binding_target : Contract.PluginPortBinding -> Option String
 let binding_target binding = Option.map String.trim binding.tool_name |> Option.filter (!= "")
@@ -90,9 +92,9 @@ let matches_binding key binding =
   else
     same_port binding.port key
 
-override_candidates : String -> List Plugins.PluginRecord -> List PortCandidate
-let override_candidates key records =
-  candidates_of records
+override_candidates_from : List PortCandidate -> String -> List PortCandidate
+let override_candidates_from candidates key =
+  candidates
   |> List.filter (fun candidate ->
     candidate.enabled
       && mode_is Contract.OverrideMode candidate.binding
@@ -101,30 +103,59 @@ let override_candidates key records =
   )
   |> List.sort_by compare_candidates
 
-record_of : List Plugins.PluginRecord -> String -> Option Plugins.PluginRecord
-let record_of records id = List.find (_.info.id == id) records
+override_candidates : String -> List Plugins.PluginRecord -> List PortCandidate
+let override_candidates key records = override_candidates_from (candidates_of records) key
+
+records_by_id :
+  List Plugins.PluginRecord -> HashMap.HashMap EqHash.Canonical String Plugins.PluginRecord
+let records_by_id records =
+  List.fold_left
+    (fun map record ->
+      if HashMap.has record.info.id map then map else HashMap.insert record.info.id record map
+    )
+    (HashMap.with EqHash.canonical)
+    records
 
 /// The plugin that takes `key` over, or `None` when the built-in layer stays
 /// in place. Built-in plugins bind at `builtin_priority` (0), so an external
 /// plugin with `priority > 0` cleanly overrides them. Equal priorities
 /// prefer the project plugin, then global, then built-in, then the
 /// alphabetically first id.
+unique_records : List Plugins.PluginRecord -> List Plugins.PluginRecord
+let unique_records records =
+  let (out, _seen) =
+    List.fold_left
+      (fun (out, seen) record ->
+        if HashSet.member record.info.id seen then
+          (out, seen)
+        else
+          (List.append out [record], HashSet.insert record.info.id seen)
+      )
+      ([], HashSet.with EqHash.canonical)
+      records
+  out
+
 resolve_override : String -> List Plugins.PluginRecord -> Option Plugins.PluginRecord
 let resolve_override key records =
+  let by_id = records_by_id records
   override_candidates key records
   |> List.head
-  |> Option.bind (record_of records _.plugin_id)
+  |> Option.bind (HashMap.get _.plugin_id by_id)
 
 /// Wrap adapters from highest to lowest priority. Equal priorities follow the
 /// same project-then-id order as overrides.
 resolve_wrap_chain : String -> List Plugins.PluginRecord -> List Plugins.PluginRecord
 let resolve_wrap_chain key records =
+  let by_id = records_by_id records
   candidates_of records
-  |> List.filter
-    (_1.enabled && mode_is Contract.WrapMode _1.binding && matches_binding key _1.binding)
+  |> List.filter (fun candidate ->
+    candidate.enabled
+      && mode_is Contract.WrapMode candidate.binding
+      && matches_binding key candidate.binding
+  )
   |> List.sort_by compare_candidates
-  |> List.filter_map (record_of records _.plugin_id)
-  |> List.dedupe
+  |> List.filter_map (HashMap.get _.plugin_id by_id)
+  |> unique_records
 
 conflict_key : Contract.PluginPortBinding -> String
 let conflict_key binding =
@@ -139,18 +170,38 @@ let conflict_key binding =
 /// Duplicate bindings inside a single manifest are not a conflict.
 detect_conflicts : List Plugins.PluginRecord -> List Contract.PluginPortConflict
 let detect_conflicts records =
+  let candidates = candidates_of records
   let overrides =
-    candidates_of records
+    candidates
     |> List.filter (fun candidate ->
       candidate.enabled
         && mode_is Contract.OverrideMode candidate.binding
         && candidate.binding.priority > builtin_priority
     )
-  let keys = List.dedupe (List.map (conflict_key _.binding) overrides)
+  let (keys, _seen) =
+    List.fold_left
+      (fun (keys, seen) override ->
+        let key = conflict_key override.binding
+        if HashSet.member key seen then
+          (keys, seen)
+        else
+          (List.append keys [key], HashSet.insert key seen)
+      )
+      ([], HashSet.with EqHash.canonical)
+      overrides
   List.filter_map
     (fun key ->
-      let ordered = override_candidates key records
-      let plugin_ids = List.dedupe (List.map .plugin_id ordered)
+      let ordered = override_candidates_from candidates key
+      let (plugin_ids, _seen) =
+        List.fold_left
+          (fun (ids, seen) candidate ->
+            if HashSet.member candidate.plugin_id seen then
+              (ids, seen)
+            else
+              (List.append ids [candidate.plugin_id], HashSet.insert candidate.plugin_id seen)
+          )
+          ([], HashSet.with EqHash.canonical)
+          ordered
       if List.length plugin_ids < 2 then
         None
       else

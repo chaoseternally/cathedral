@@ -776,18 +776,18 @@ let agy_structured_windows value =
 /// search below sees single spaces whatever `agy` printed.
 collapse_spaces : String -> String
 let collapse_spaces text =
-  let mut out = ""
+  let mut chunks : List String = []
   let mut pending_space = false
   for char <- String.chars (String.trim text) do {
     if char == " " || char == "\t" || char == "\n" || char == "\r" then { pending_space = true } else {
       if pending_space then {
-        out = out ++ " "
+        chunks = List.append chunks [" "]
         pending_space = false
       }
-      out = out ++ char
+      chunks = List.append chunks [char]
     }
   }
-  out
+  String.join "" chunks
 
 type alias WindowMarker = { text : String; weekly : Bool }
 

@@ -371,4 +371,10 @@ suite "Cathedral.Core.ProvidersUsage" {
     |> to.equal (Some 1)
     expect (Usage.cached_payload 1060.0 (Ref.get cache) |> Option.is_none) |> to.be_true
   }
+  test "collapse_spaces single-spaces whitespace runs" {
+    expect (Usage.collapse_spaces "  Weekly \t Limit\nRemaining  ")
+    |> to.equal "Weekly Limit Remaining"
+    expect (Usage.collapse_spaces "   ") |> to.equal ""
+  }
+
 }

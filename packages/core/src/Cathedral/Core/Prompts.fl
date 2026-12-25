@@ -4,10 +4,15 @@
 module Cathedral.Core.Prompts exposing (..)
 
 import Host
+import EqHash
+import HashMap
+import HashSet
+import Schema
 import FileSystem
 import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.FfiTypes as Ffi
+import Cathedral.Core.Http as Http
 import Cathedral.Core.Paths as Paths
 import Cathedral.Core.Plugins as Plugins
 import Cathedral.Core.Storage.Db as Db
@@ -18,7 +23,10 @@ type alias Root = { root : String; source : String }
 
 type alias Frontmatter = { name : String; description : String }
 
-type alias Found = { prompts : List Contract.PromptTemplate; seen : List String }
+type alias Found = {
+  prompts : List Contract.PromptTemplate
+  seen : HashSet.HashSet EqHash.Canonical String
+}
 
 strip_quotes : String -> String
 let strip_quotes raw =
@@ -112,12 +120,12 @@ let prompt_at root file_name =
 
 add_prompt : Found -> Contract.PromptTemplate -> Found
 let add_prompt found template =
-  if List.contains template.name found.seen then
+  if HashSet.member template.name found.seen then
     found
   else
     ({
       prompts = List.append found.prompts [template]
-      seen = List.append found.seen [template.name]
+      seen = HashSet.insert template.name found.seen
     })
 
 scan_root : Found -> Root ->{FileSystem.FileSystem, Async, Path.Path} Found
@@ -177,24 +185,51 @@ let roots daemon project_id =
     |> Option.with_default ""
   List.concat [ordered_roots workspace (Paths.user_home ()), plugin_roots daemon project_id]
 
+roots_key : List Root -> String
+let roots_key root_list =
+  root_list
+  |> List.map (fun root -> "\{root.source}:\{root.root}")
+  |> String.join ";"
+
 discover :
   Ffi.Daemon ->
   String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   List Contract.PromptTemplate
 let discover daemon project_id =
-  List.fold_effect scan_root ({ prompts = []; seen = [] }) (roots daemon project_id)
-  |> .prompts
+  let root_list = roots daemon project_id
+  let stamp = Db.paths_stamp (List.map .root root_list)
+  let key = "prompts|\{project_id}|\{roots_key root_list}|\{stamp}"
+  let cached = Db.cache_get daemon key
+  let decoded =
+    if cached == "" then None else Http.decode (Schema.list Contract.PromptTemplate.schema) cached
+  match decoded with
+  | Some prompts -> prompts
+  | None ->
+    let prompts =
+      List.fold_effect scan_root ({ prompts = []; seen = HashSet.with EqHash.canonical }) root_list
+      |> .prompts
+    let encoded = Http.encode_json (Schema.list Contract.PromptTemplate.schema) prompts
+    let _ = Db.cache_set daemon key encoded
+    prompts
 
 find :
   Ffi.Daemon ->
   String ->
   String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.PromptTemplate
-let find daemon project_id name = List.find (_.name == name) (discover daemon project_id)
+let find daemon project_id name =
+  let by_name =
+    discover daemon project_id
+    |> List.fold_left
+      (fun map template ->
+        if HashMap.has template.name map then map else HashMap.insert template.name template map
+      )
+      (HashMap.with EqHash.canonical)
+  HashMap.get name by_name
 
 type alias ArgState = {
   tokens : List String
-  current : String
+  current : List String
   quote : String
   started : Bool
 }
@@ -203,8 +238,8 @@ flush_token : ArgState -> ArgState
 let flush_token state =
   if state.started then
     ({
-      tokens = List.append state.tokens [state.current]
-      current = ""
+      tokens = List.append state.tokens [String.join "" state.current]
+      current = []
       quote = ""
       started = false
     })
@@ -226,7 +261,7 @@ let rec walk_tokens state chars =
         walk_tokens
           {
             tokens = state.tokens
-            current = "\{state.current}\{char}"
+            current = List.append state.current [char]
             quote = state.quote
             started = true
           }
@@ -239,14 +274,19 @@ let rec walk_tokens state chars =
       walk_tokens (flush_token state) rest
     else
       walk_tokens
-        { tokens = state.tokens; current = "\{state.current}\{char}"; quote = ""; started = true }
+        {
+          tokens = state.tokens
+          current = List.append state.current [char]
+          quote = ""
+          started = true
+        }
         rest
 
 /// Split an argument string into tokens. Single and double quotes group
 /// whitespace; quotes are removed; a quoted empty token is kept.
 tokenize_args : String -> List String
 let tokenize_args args =
-  walk_tokens { tokens = []; current = ""; quote = ""; started = false } (String.chars args)
+  walk_tokens { tokens = []; current = []; quote = ""; started = false } (String.chars args)
 
 is_digit : String -> Bool
 let is_digit char = String.length char == 1 && String.contains char "0123456789"

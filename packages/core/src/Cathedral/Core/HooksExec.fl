@@ -42,8 +42,8 @@ let empty_command_result = {
   duration_ms = 0
 }
 
-/// Output accumulator: chunks are prepended and reversed at the end, and
-/// only the first `output_cap` bytes of each stream are kept.
+/// Output accumulator: chunks keep stream order, and only the first
+/// `output_cap` bytes of each stream are kept.
 type alias Capture = {
   out_chunks : List (List Int)
   err_chunks : List (List Int)
@@ -64,20 +64,19 @@ let capture_step acc chunk =
   | Ok bytes ->
     ({
       ...acc
-      out_chunks = List.append [kept_bytes acc.out_seen bytes] acc.out_chunks
+      out_chunks = List.append acc.out_chunks [kept_bytes acc.out_seen bytes]
       out_seen = acc.out_seen + List.length bytes
     })
   | Err bytes ->
     ({
       ...acc
-      err_chunks = List.append [kept_bytes acc.err_seen bytes] acc.err_chunks
+      err_chunks = List.append acc.err_chunks [kept_bytes acc.err_seen bytes]
       err_seen = acc.err_seen + List.length bytes
     })
 
 text_of_chunks : List (List Int) -> String
 let text_of_chunks chunks =
   chunks
-  |> List.reverse
   |> List.flat_map identity
   |> Bytes.to_string
   |> Option.with_default ""

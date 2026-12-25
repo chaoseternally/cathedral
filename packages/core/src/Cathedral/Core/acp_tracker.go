@@ -18,6 +18,24 @@ type acpToolState struct {
 	// background=true with a command): it outlives the turn by design, so it
 	// is not blocking open work and finishAll notes that it keeps running.
 	backgroundShell bool
+	outputBuf       strings.Builder
+}
+
+func (s *acpToolState) setOutput(text string) {
+	s.outputBuf.Reset()
+	s.outputBuf.WriteString(text)
+	s.log.Output = text
+}
+
+func (s *acpToolState) appendOutput(text string) {
+	if text == "" {
+		return
+	}
+	if s.outputBuf.Len() == 0 && s.log.Output != "" {
+		s.outputBuf.WriteString(s.log.Output)
+	}
+	s.outputBuf.WriteString(text)
+	s.log.Output = s.outputBuf.String()
 }
 
 // acpBackgroundShellMarker is appended to a background shell tool's output
@@ -141,6 +159,36 @@ type acpChildRuntime struct {
 	StartedAt       time.Time
 	EndedAt         time.Time // zero while running
 	lastBroadcast   time.Time
+	textBuf         strings.Builder
+	thinkingBuf     strings.Builder
+}
+
+func (c *acpChildRuntime) appendText(text string) {
+	if text == "" {
+		return
+	}
+	if c.textBuf.Len() == 0 && c.Text != "" {
+		c.textBuf.WriteString(c.Text)
+	}
+	c.textBuf.WriteString(text)
+	c.Text = c.textBuf.String()
+}
+
+func (c *acpChildRuntime) setText(text string) {
+	c.textBuf.Reset()
+	c.textBuf.WriteString(text)
+	c.Text = text
+}
+
+func (c *acpChildRuntime) appendThinking(text string) {
+	if text == "" {
+		return
+	}
+	if c.thinkingBuf.Len() == 0 && c.Thinking != "" {
+		c.thinkingBuf.WriteString(c.Thinking)
+	}
+	c.thinkingBuf.WriteString(text)
+	c.Thinking = c.thinkingBuf.String()
 }
 
 func isTerminalChildStatus(status string) bool {
@@ -245,6 +293,7 @@ type acpToolTracker struct {
 	children         map[string]*acpChildRuntime
 	childOrder       []string
 	dialect          acpDialect
+	partTextBuf      strings.Builder
 }
 
 func newACPToolTracker(d *cathedralDaemon, sessionID string) *acpToolTracker {
@@ -472,7 +521,7 @@ func seedChildTextFromOutput(child *acpChildRuntime, output string) {
 		return
 	}
 	if strings.TrimSpace(child.Text) == "" {
-		child.Text = cleaned
+		child.setText(cleaned)
 		return
 	}
 	if strings.Contains(child.Text, cleaned) {
@@ -496,9 +545,9 @@ func seedChildTextFromOutput(child *acpChildRuntime, output string) {
 		return
 	}
 	if !strings.HasSuffix(child.Text, "\n") {
-		child.Text += "\n"
+		child.appendText("\n")
 	}
-	child.Text += strings.Join(missing, "\n")
+	child.appendText(strings.Join(missing, "\n"))
 }
 
 // recordChildUsage folds a child usage_update into its runtime model.
@@ -571,7 +620,7 @@ func (t *acpToolTracker) bindTaskSession(task *acpTaskState, sessionID string) {
 		// later chunks only — replay it as one output chunk so the live row
 		// matches the summary the checkpoints carry.
 		if state := t.byID[task.callID]; state != nil && !state.finished {
-			state.log.Output = task.summary.String()
+			state.setOutput(task.summary.String())
 			t.upsertToolAnywhere(state.log)
 			if t.sessionID != "" && t.daemon != nil {
 				t.daemon.hub.broadcast(map[string]any{
@@ -736,7 +785,7 @@ func (t *acpToolTracker) endTask(task *acpTaskState, status string) {
 	}
 	state.finished = true
 	state.log.Status = status
-	state.log.Output = task.summary.String()
+	state.setOutput(task.summary.String())
 	state.log.DurationMs = time.Since(state.startedAt).Milliseconds()
 	t.upsertToolAnywhere(state.log)
 	t.broadcastTurnEvent(map[string]any{
@@ -773,13 +822,13 @@ func (t *acpToolTracker) appendChildText(sessionID, text string) {
 		// runtime only. The parent task row (summary/output) is frozen;
 		// without a runtime there is nowhere to land it, so drop it.
 		if child := t.children[sessionID]; child != nil {
-			child.Text += text
+			child.appendText(text)
 			t.broadcastChild(child, false)
 		}
 		return
 	}
 	if child := t.ensureChild(sessionID, task.callID, task.title, task.agent, task.prompt); child != nil {
-		child.Text += text
+		child.appendText(text)
 		t.broadcastChild(child, false)
 	}
 	task.summary.WriteString(text)
@@ -787,7 +836,7 @@ func (t *acpToolTracker) appendChildText(sessionID, text string) {
 	if state == nil {
 		return
 	}
-	state.log.Output = task.summary.String()
+	state.setOutput(task.summary.String())
 	t.upsertToolAnywhere(state.log)
 	t.broadcastTurnEvent(map[string]any{
 		"type":       "tool_output",
@@ -811,7 +860,7 @@ func (t *acpToolTracker) appendChildThinking(sessionID, text string) {
 	if task != nil && task.ended {
 		// Same late-chunk rule as appendChildText: runtime-only update.
 		if child := t.children[sessionID]; child != nil {
-			child.Thinking += text
+			child.appendThinking(text)
 			t.broadcastChild(child, false)
 		}
 		return
@@ -824,7 +873,7 @@ func (t *acpToolTracker) appendChildThinking(sessionID, text string) {
 	if child == nil {
 		return
 	}
-	child.Thinking += text
+	child.appendThinking(text)
 	t.broadcastChild(child, false)
 }
 
@@ -891,7 +940,7 @@ func (t *acpToolTracker) handleChildToolUpdate(sessionID string, upd map[string]
 	chunk := "\n→ " + line
 	task.summary.WriteString(chunk)
 	if state := t.byID[task.callID]; state != nil {
-		state.log.Output = task.summary.String()
+		state.setOutput(task.summary.String())
 		t.upsertToolAnywhere(state.log)
 		t.broadcastTurnEvent(map[string]any{
 			"type":       "tool_output",
@@ -959,7 +1008,7 @@ func (t *acpToolTracker) handleCompactionUpdate(upd map[string]any, childSession
 	terminal := status == "completed" || status == "failed" || status == "cancelled"
 	newlyFinished := false
 	if summary != "" {
-		state.log.Output = summary
+		state.setOutput(summary)
 	}
 	if terminal && !state.finished {
 		newlyFinished = true
@@ -969,7 +1018,7 @@ func (t *acpToolTracker) handleCompactionUpdate(upd map[string]any, childSession
 		} else {
 			state.log.Status = "error"
 			if state.log.Output == "" {
-				state.log.Output = acpCompactionText(upd["error"])
+				state.setOutput(acpCompactionText(upd["error"]))
 			}
 		}
 		state.log.DurationMs = time.Since(state.startedAt).Milliseconds()
@@ -1022,7 +1071,7 @@ func (t *acpToolTracker) handleCompactionSummaryChunk(upd map[string]any, childS
 		t.broadcastCompaction(compactionID, "started", "", "")
 		return false
 	}
-	state.log.Output += text
+	state.appendOutput(text)
 	t.upsertToolAnywhere(state.log)
 	if t.sessionID != "" && t.daemon != nil && t.daemon.hub != nil {
 		t.daemon.hub.broadcast(map[string]any{
@@ -1059,12 +1108,18 @@ func (t *acpToolTracker) appendTextPart(partType, delta string) {
 		return
 	}
 	if n := len(t.parts); n > 0 && t.parts[n-1].PartType == partType {
-		t.parts[n-1].Text += delta
+		if t.partTextBuf.Len() == 0 && t.parts[n-1].Text != "" {
+			t.partTextBuf.WriteString(t.parts[n-1].Text)
+		}
+		t.partTextBuf.WriteString(delta)
+		t.parts[n-1].Text = t.partTextBuf.String()
 		return
 	}
+	t.partTextBuf.Reset()
+	t.partTextBuf.WriteString(delta)
 	t.parts = append(t.parts, messagePartRecord{
 		PartType: partType,
-		Text:     delta,
+		Text:     t.partTextBuf.String(),
 	})
 }
 
@@ -1420,7 +1475,7 @@ func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession strin
 		}
 		if prev == "" || strings.HasPrefix(newOutput, prev) {
 			delta := strings.TrimPrefix(newOutput, prev)
-			state.log.Output = newOutput
+			state.setOutput(newOutput)
 			state.truncated = state.truncated || wasTrunc
 			if !isTerminal && delta != "" {
 				t.broadcastTurnEvent(map[string]any{
@@ -1433,7 +1488,7 @@ func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession strin
 			}
 		} else if newOutput != prev {
 			if isTerminal {
-				state.log.Output = newOutput
+				state.setOutput(newOutput)
 				state.truncated = wasTrunc
 			} else if state.truncated {
 				// Buffer already reached the cap; ignore further cumulative updates
@@ -1444,10 +1499,10 @@ func (t *acpToolTracker) handleToolUpdate(upd map[string]any, childSession strin
 				// output accumulated so far.
 				combined, combTrunc := truncateBytesUTF8(prev+newOutput, maxOutputBytes)
 				if combTrunc {
-					state.log.Output = combined + truncMarker
+					state.setOutput(combined + truncMarker)
 					state.truncated = true
 				} else {
-					state.log.Output = combined
+					state.setOutput(combined)
 				}
 				delta := strings.TrimPrefix(state.log.Output, prev)
 				if delta != "" {
@@ -1553,7 +1608,7 @@ func (t *acpToolTracker) finishAll(failed bool) []toolCallLog {
 			state.finished = true
 			state.log.Status = fallbackStatus
 			if state.backgroundShell && !failed && !strings.Contains(state.log.Output, acpBackgroundShellMarker) {
-				state.log.Output += "\n" + acpBackgroundShellMarker
+				state.appendOutput("\n" + acpBackgroundShellMarker)
 			}
 			state.log.DurationMs = time.Since(state.startedAt).Milliseconds()
 			t.upsertToolAnywhere(state.log)

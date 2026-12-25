@@ -14,6 +14,8 @@ module Cathedral.Core.PluginTools exposing (
 
 import Codec
 import Crypto
+import EqHash
+import HashSet
 import Host
 import Log
 import Json
@@ -233,10 +235,18 @@ let def_named name defs = List.find (_.name == name) defs
 
 override_names : List (String, List Contract.PluginToolDef) -> List String
 let override_names table =
-  table
-  |> List.flat_map (fun (_, defs) -> defs)
-  |> List.map .name
-  |> List.dedupe
+  let (names, _seen) =
+    table
+    |> List.flat_map (fun (_, defs) -> defs)
+    |> List.fold_left
+      (fun (names, seen) def ->
+        if HashSet.member def.name seen then
+          (names, seen)
+        else
+          (List.append names [def.name], HashSet.insert def.name seen)
+      )
+      ([], HashSet.with EqHash.canonical)
+  names
 
 override_def :
   List Plugins.PluginRecord ->
@@ -254,15 +264,20 @@ let override_def records table name =
 
 type alias Resolution = {
   names : List String
+  name_set : HashSet.HashSet EqHash.Canonical String
   defs : List Contract.PluginToolDef
 }
 
 add_unique : Resolution -> Contract.PluginToolDef -> Resolution
 let add_unique acc def =
-  if List.contains def.name acc.names then
+  if HashSet.member def.name acc.name_set then
     acc
   else
-    ({ names = List.append acc.names [def.name]; defs = List.append acc.defs [def] })
+    ({
+      names = List.append acc.names [def.name]
+      name_set = HashSet.insert def.name acc.name_set
+      defs = List.append acc.defs [def]
+    })
 
 resolve :
   Ffi.Daemon ->
@@ -274,14 +289,18 @@ let resolve daemon project_id records =
   let extras =
     override_names table
     |> List.filter_map (override_def records table)
-  let initial = List.fold_left add_unique ({ names = []; defs = [] }) extras
+  let initial =
+    List.fold_left
+      add_unique
+      ({ names = []; name_set = HashSet.with EqHash.canonical; defs = [] })
+      extras
   let wraps = PluginPorts.resolve_wrap_chain "tools" records
   let with_wraps =
     List.fold_effect
       (fun acc record ->
         List.fold_effect
           (fun inner def ->
-            if List.contains def.name inner.names then
+            if HashSet.member def.name inner.name_set then
               let _ = log_problem record.info.id def.name "wrap tool name collides; skipped"
               inner
             else

@@ -1,5 +1,6 @@
 module HttpTest
 
+import Bytes
 import Crypto
 import Schema
 import Cathedral.Core.Ids as Ids
@@ -71,6 +72,13 @@ suite "Cathedral.Core.Http" {
   test "decodes a float field and ignores unknown keys" {
     let fields = Http.pairs ["foo", "1", "autocompact_ratio", "0.65"]
     expect (Http.json_field Schema.number "autocompact_ratio" fields) |> to.equal (Some 0.65)
+  }
+
+  test "percent_bytes decodes escapes in one tail-recursive pass" {
+    expect (Http.percent_bytes (Bytes.from_string "%41%zz%2f+"))
+    |> to.equal [65, 37, 122, 122, 47, 43]
+    expect (Http.percent_bytes (Bytes.from_string "%C3%A9")) |> to.equal [195, 169]
+    expect (Http.percent_bytes (Bytes.from_string "")) |> to.equal []
   }
 
   test "percent_decode decodes escapes and keeps malformed ones and plus" {

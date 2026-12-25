@@ -155,6 +155,53 @@ type openAIToolCall struct {
 	Function openAIToolCallFn `json:"function"`
 }
 
+// openAIToolCallAcc accumulates streamed tool-call name/argument fragments in
+// builders while keeping the public JSON shape unchanged. String() is O(1) on
+// a strings.Builder, so keeping call.Function in sync on every delta is cheap.
+type openAIToolCallAcc struct {
+	call openAIToolCall
+	name strings.Builder
+	args strings.Builder
+}
+
+func newOpenAIToolCallAcc() *openAIToolCallAcc {
+	return &openAIToolCallAcc{call: openAIToolCall{Type: "function"}}
+}
+
+func (a *openAIToolCallAcc) appendName(delta string) {
+	if delta == "" {
+		return
+	}
+	if a.name.Len() == 0 && a.call.Function.Name != "" {
+		a.name.WriteString(a.call.Function.Name)
+	}
+	a.name.WriteString(delta)
+	a.call.Function.Name = a.name.String()
+}
+
+func (a *openAIToolCallAcc) setName(name string) {
+	a.name.Reset()
+	a.name.WriteString(name)
+	a.call.Function.Name = name
+}
+
+func (a *openAIToolCallAcc) appendArguments(delta string) {
+	if delta == "" {
+		return
+	}
+	if a.args.Len() == 0 && a.call.Function.Arguments != "" {
+		a.args.WriteString(a.call.Function.Arguments)
+	}
+	a.args.WriteString(delta)
+	a.call.Function.Arguments = a.args.String()
+}
+
+func (a *openAIToolCallAcc) setArguments(args string) {
+	a.args.Reset()
+	a.args.WriteString(args)
+	a.call.Function.Arguments = args
+}
+
 const defaultReasoningField = "reasoning_content"
 
 type openAIChatMsg struct {
@@ -700,7 +747,7 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 
 	var stepThought strings.Builder
 	var stepContent strings.Builder
-	toolCallsByIdx := map[int]*openAIToolCall{}
+	toolCallsByIdx := map[int]*openAIToolCallAcc{}
 
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
@@ -775,20 +822,20 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 				for _, tcDelta := range del.ToolCalls {
 					acc, ok := toolCallsByIdx[tcDelta.Index]
 					if !ok {
-						acc = &openAIToolCall{Type: "function"}
+						acc = newOpenAIToolCallAcc()
 						toolCallsByIdx[tcDelta.Index] = acc
 					}
 					if tcDelta.ID != "" {
-						acc.ID = tcDelta.ID
+						acc.call.ID = tcDelta.ID
 					}
 					if tcDelta.Type != "" {
-						acc.Type = tcDelta.Type
+						acc.call.Type = tcDelta.Type
 					}
 					if tcDelta.Function.Name != "" {
-						acc.Function.Name += tcDelta.Function.Name
+						acc.appendName(tcDelta.Function.Name)
 					}
 					if tcDelta.Function.Arguments != "" {
-						acc.Function.Arguments += tcDelta.Function.Arguments
+						acc.appendArguments(tcDelta.Function.Arguments)
 						onToolArgs(tcDelta.Function.Arguments)
 					} else if tcDelta.Function.Name != "" {
 						// The call name is generated output too, and often the first visible token.
@@ -809,7 +856,7 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 	sort.Ints(indices)
 	toolCalls := make([]openAIToolCall, 0, len(indices))
 	for _, idx := range indices {
-		tc := toolCallsByIdx[idx]
+		tc := toolCallsByIdx[idx].call
 		if tc.Function.Name == "" {
 			continue
 		}
@@ -819,7 +866,7 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 		if tc.Type == "" {
 			tc.Type = "function"
 		}
-		toolCalls = append(toolCalls, *tc)
+		toolCalls = append(toolCalls, tc)
 	}
 	return stepThought.String(), stepContent.String(), toolCalls, nil
 }
@@ -993,12 +1040,12 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 
 	var stepThought strings.Builder
 	var stepContent strings.Builder
-	toolCallsByIdx := map[int]*openAIToolCall{}
+	toolCallsByIdx := map[int]*openAIToolCallAcc{}
 
-	ensureToolCall := func(idx int) *openAIToolCall {
+	ensureToolCall := func(idx int) *openAIToolCallAcc {
 		acc, ok := toolCallsByIdx[idx]
 		if !ok {
-			acc = &openAIToolCall{Type: "function"}
+			acc = newOpenAIToolCallAcc()
 			toolCallsByIdx[idx] = acc
 		}
 		return acc
@@ -1066,29 +1113,29 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 			if ev.Item != nil && ev.Item.Type == "function_call" {
 				acc := ensureToolCall(ev.OutputIndex)
 				if id := firstNonEmpty(ev.Item.CallID, ev.Item.ID); id != "" {
-					acc.ID = id
+					acc.call.ID = id
 				}
 				if ev.Item.Name != "" {
-					acc.Function.Name = ev.Item.Name
+					acc.setName(ev.Item.Name)
 					onToolArgs(ev.Item.Name)
 				}
 				if ev.Item.Arguments != "" {
-					acc.Function.Arguments = ev.Item.Arguments
+					acc.setArguments(ev.Item.Arguments)
 				}
 			}
 		case "response.function_call_arguments.delta":
 			if ev.Delta != "" {
 				acc := ensureToolCall(ev.OutputIndex)
-				acc.Function.Arguments += ev.Delta
+				acc.appendArguments(ev.Delta)
 				onToolArgs(ev.Delta)
 			}
 		case "response.function_call_arguments.done":
 			acc := ensureToolCall(ev.OutputIndex)
 			if ev.Name != "" {
-				acc.Function.Name = ev.Name
+				acc.setName(ev.Name)
 			}
 			if ev.Arguments != "" {
-				acc.Function.Arguments = ev.Arguments
+				acc.setArguments(ev.Arguments)
 			}
 		case "response.output_item.done":
 			if ev.Item == nil {
@@ -1097,13 +1144,13 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 			if ev.Item.Type == "function_call" {
 				acc := ensureToolCall(ev.OutputIndex)
 				if id := firstNonEmpty(ev.Item.CallID, ev.Item.ID); id != "" {
-					acc.ID = id
+					acc.call.ID = id
 				}
 				if ev.Item.Name != "" {
-					acc.Function.Name = ev.Item.Name
+					acc.setName(ev.Item.Name)
 				}
 				if ev.Item.Arguments != "" {
-					acc.Function.Arguments = ev.Item.Arguments
+					acc.setArguments(ev.Item.Arguments)
 				}
 			} else if ev.Item.Type == "message" && stepContent.Len() == 0 {
 				for _, part := range ev.Item.Content {
@@ -1150,7 +1197,7 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 	sort.Ints(indices)
 	toolCalls := make([]openAIToolCall, 0, len(indices))
 	for _, idx := range indices {
-		tc := toolCallsByIdx[idx]
+		tc := toolCallsByIdx[idx].call
 		if tc.Function.Name == "" {
 			continue
 		}
@@ -1160,7 +1207,7 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 		if tc.Type == "" {
 			tc.Type = "function"
 		}
-		toolCalls = append(toolCalls, *tc)
+		toolCalls = append(toolCalls, tc)
 	}
 	return stepThought.String(), stepContent.String(), toolCalls, nil
 }
@@ -1194,31 +1241,162 @@ func openAIToolsFromSpecs(ctx context.Context, specs []toolSpec) []map[string]an
 	return tools
 }
 
-func (d *cathedralDaemon) attachmentBytes(item attachmentRecord) ([]byte, string, error) {
-	if item.inlinePath != "" {
-		data, err := os.ReadFile(item.inlinePath)
-		if err != nil {
-			return nil, "", err
+const (
+	attachmentCacheMaxEntries = 64
+	attachmentCacheMaxBytes   = 64 << 20
+)
+
+type attachmentCacheKey struct {
+	path  string
+	kind  byte // 't' for decoded text, 'b' for base64-encoded bytes
+	mtime int64
+	size  int64
+}
+
+type attachmentCacheEntry struct {
+	value  string
+	bytes  int
+	usedAt uint64
+}
+
+// attachmentCache is a small bounded (64 entries / 64 MiB) LRU-ish cache of
+// attachment contents on the daemon. Keys include the file's mtime and size,
+// so replacing or truncating the backing file invalidates automatically.
+type attachmentCache struct {
+	mu      sync.Mutex
+	entries map[attachmentCacheKey]attachmentCacheEntry
+	total   int
+	clock   uint64
+}
+
+func (c *attachmentCache) get(key attachmentCacheKey) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok {
+		return "", false
+	}
+	c.clock++
+	entry.usedAt = c.clock
+	c.entries[key] = entry
+	return entry.value, true
+}
+
+func (c *attachmentCache) put(key attachmentCacheKey, value string) {
+	size := len(value)
+	if size > attachmentCacheMaxBytes {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = map[attachmentCacheKey]attachmentCacheEntry{}
+	}
+	if old, ok := c.entries[key]; ok {
+		c.total -= old.bytes
+	}
+	c.clock++
+	c.entries[key] = attachmentCacheEntry{value: value, bytes: size, usedAt: c.clock}
+	c.total += size
+	for len(c.entries) > attachmentCacheMaxEntries || c.total > attachmentCacheMaxBytes {
+		var oldestKey attachmentCacheKey
+		var oldestAt uint64
+		first := true
+		for k, entry := range c.entries {
+			if first || entry.usedAt < oldestAt {
+				oldestKey, oldestAt, first = k, entry.usedAt, false
+			}
 		}
-		return data, item.Mime, nil
+		if first {
+			break
+		}
+		c.total -= c.entries[oldestKey].bytes
+		delete(c.entries, oldestKey)
+	}
+}
+
+// attachmentSource resolves the backing file path and MIME type of an
+// attachment record without reading the file contents.
+func (d *cathedralDaemon) attachmentSource(item attachmentRecord) (string, string, error) {
+	if item.inlinePath != "" {
+		return item.inlinePath, item.Mime, nil
 	}
 	row, err := d.store.getAttachment(item.ID)
 	if err != nil {
-		return nil, "", err
+		return "", "", err
 	}
-	data, err := os.ReadFile(row.StoragePath)
+	return row.StoragePath, row.Attachment.Mime, nil
+}
+
+func (d *cathedralDaemon) attachmentStatKey(item attachmentRecord, kind byte) (attachmentCacheKey, string, error) {
+	path, mime, err := d.attachmentSource(item)
+	if err != nil {
+		return attachmentCacheKey{}, "", err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return attachmentCacheKey{}, "", err
+	}
+	return attachmentCacheKey{
+		path:  path,
+		kind:  kind,
+		mtime: info.ModTime().UnixNano(),
+		size:  info.Size(),
+	}, mime, nil
+}
+
+func (d *cathedralDaemon) attachmentBytes(item attachmentRecord) ([]byte, string, error) {
+	path, mime, err := d.attachmentSource(item)
 	if err != nil {
 		return nil, "", err
 	}
-	return data, row.Attachment.Mime, nil
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, "", err
+	}
+	return data, mime, nil
 }
 
-func (d *cathedralDaemon) attachmentDataURL(item attachmentRecord) (string, error) {
-	data, mime, err := d.attachmentBytes(item)
+func (d *cathedralDaemon) attachmentText(item attachmentRecord) (string, error) {
+	key, _, err := d.attachmentStatKey(item, 't')
 	if err != nil {
 		return "", err
 	}
-	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+	if value, ok := d.attachmentCache.get(key); ok {
+		return value, nil
+	}
+	data, err := os.ReadFile(key.path)
+	if err != nil {
+		return "", err
+	}
+	value := string(data)
+	d.attachmentCache.put(key, value)
+	return value, nil
+}
+
+func (d *cathedralDaemon) attachmentBase64(item attachmentRecord) (string, string, error) {
+	key, mime, err := d.attachmentStatKey(item, 'b')
+	if err != nil {
+		return "", "", err
+	}
+	if encoded, ok := d.attachmentCache.get(key); ok {
+		return mime, encoded, nil
+	}
+	data, err := os.ReadFile(key.path)
+	if err != nil {
+		return "", "", err
+	}
+	encoded := base64.StdEncoding.EncodeToString(data)
+	d.attachmentCache.put(key, encoded)
+	return mime, encoded, nil
+}
+
+func (d *cathedralDaemon) attachmentDataURL(item attachmentRecord) (string, error) {
+	mime, encoded, err := d.attachmentBase64(item)
+	if err != nil {
+		return "", err
+	}
+	return "data:" + mime + ";base64," + encoded, nil
 }
 
 // attachmentBlock renders one stored text attachment as an explicit block. The
@@ -1247,8 +1425,8 @@ func (d *cathedralDaemon) userAttachments(attachments []attachmentRecord) (strin
 	for _, item := range attachments {
 		if item.isTextAttachment() {
 			block := attachmentOmitted(item)
-			if data, _, err := d.attachmentBytes(item); err == nil {
-				block = attachmentBlock(item, string(data))
+			if text, err := d.attachmentText(item); err == nil {
+				block = attachmentBlock(item, text)
 			}
 			if blocks != "" {
 				blocks += "\n\n"
