@@ -110,11 +110,17 @@ func subagentRuntimeOf(ctx context.Context) *subagentRuntime {
 type cathedralDaemon struct {
 	pluginAgents pluginAgentRegistry
 
-	store       *sqliteStore
-	hub         *wsHub
-	cronSched   *cron.Cron
-	cronMu      sync.Mutex
-	cronEntries map[string]cron.EntryID
+	store *sqliteStore
+	hub   *wsHub
+	// attachmentCache caches decoded text attachment bodies and base64-encoded
+	// image data (keyed by path + mtime + size) across model steps.
+	attachmentCache attachmentCache
+	// runtimeCache backs the Flick discovery caches (plugins, skills, prompts,
+	// instructions) keyed by mtime/size/state fingerprints.
+	runtimeCache runtimeStringCache
+	cronSched    *cron.Cron
+	cronMu       sync.Mutex
+	cronEntries  map[string]cron.EntryID
 	// Active cron runs by run id (see ffi_cron.go). The run id doubles as
 	// the ephemeral "session" of a headless run, so workspace resolution
 	// for its tool calls goes through this registry.
@@ -1370,16 +1376,9 @@ func parseSkillFrontmatter(fallback, content string) (string, string, bool) {
 // roots (global Cathedral harness, ~/.agents compatibility, then the
 // project directory), first name wins.
 func discoverSkills(workspace string) []discoveredSkill {
-	roots := []string{}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		roots = append(roots, filepath.Join(home, ".cathedral", "skills"))
-		roots = append(roots, filepath.Join(home, ".agents", "skills"))
-	}
-	if strings.TrimSpace(workspace) != "" {
-		roots = append(roots,
-			filepath.Join(workspace, ".cathedral", "skills"),
-			filepath.Join(workspace, ".agents", "skills"),
-		)
+	roots, key := skillRootsAndKey(workspace)
+	if cached, ok := skillsFromCache(key); ok {
+		return cached
 	}
 	seen := map[string]bool{}
 	out := []discoveredSkill{}
@@ -1410,7 +1409,8 @@ func discoverSkills(workspace string) []discoveredSkill {
 			})
 		}
 	}
-	return out
+	storeSkillsCache(key, out)
+	return cloneDiscoveredSkills(out)
 }
 
 // skillCatalogSection renders the layer-5 catalog exactly like

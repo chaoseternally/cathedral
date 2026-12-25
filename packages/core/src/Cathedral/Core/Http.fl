@@ -238,20 +238,23 @@ let hex_byte byte =
 /// literal bytes (`+` is data in a path, not a space). When the decoded
 /// bytes are not valid UTF-8 the segment is returned unchanged, as the old
 /// boundary returned the raw segment on any decode failure.
-percent_bytes : List Int -> List Int
-let rec percent_bytes bytes =
+percent_bytes_loop : List Int -> List Int -> List Int
+let rec percent_bytes_loop bytes acc =
   match bytes with
-  | [] -> []
+  | [] -> acc
   | [byte, ...tail] ->
     if byte == 37 then
       match tail with
       | [hi, lo, ...rest] ->
         match (hex_byte hi, hex_byte lo) with
-        | (Some high, Some low) -> List.append [high * 16 + low] (percent_bytes rest)
-        | _ -> List.append [byte] (percent_bytes tail)
-      | _ -> List.append [byte] (percent_bytes tail)
+        | (Some high, Some low) -> percent_bytes_loop rest (List.append acc [high * 16 + low])
+        | _ -> percent_bytes_loop tail (List.append acc [byte])
+      | _ -> percent_bytes_loop tail (List.append acc [byte])
     else
-      List.append [byte] (percent_bytes tail)
+      percent_bytes_loop tail (List.append acc [byte])
+
+percent_bytes : List Int -> List Int
+let percent_bytes bytes = percent_bytes_loop bytes []
 
 percent_decode : String -> String
 let percent_decode raw =

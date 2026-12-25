@@ -28,10 +28,10 @@ let segment_char_ok char =
 sanitize_chars : List String -> List String -> List String
 let rec sanitize_chars chars acc =
   match chars with
-  | [] -> List.reverse acc
+  | [] -> acc
   | [char, ...rest] ->
     if segment_char_ok char then
-      sanitize_chars rest (List.append [char] acc)
+      sanitize_chars rest (List.append acc [char])
     else
       sanitize_chars rest acc
 

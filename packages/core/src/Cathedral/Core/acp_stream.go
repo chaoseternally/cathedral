@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flick.app/flickrt"
@@ -91,11 +90,11 @@ func skillSection(ctx *messageContext) string {
 // with an explicit marker: silently dropping an attached paste would hide
 // context the user deliberately provided.
 func (d *cathedralDaemon) attachmentBlockForHistory(item attachmentRecord) string {
-	data, _, err := d.attachmentBytes(item)
+	text, err := d.attachmentText(item)
 	if err != nil {
 		return attachmentOmitted(item)
 	}
-	runes := []rune(string(data))
+	runes := []rune(text)
 	if len(runes) > acpHistoryAttachmentRunes {
 		return attachmentBlock(item, string(runes[:acpHistoryAttachmentRunes])+
 			fmt.Sprintf("\n…[вложение усечено: %d из %d символов]", acpHistoryAttachmentRunes, len(runes)))
@@ -446,22 +445,22 @@ func (d *cathedralDaemon) newACPContextPrefix(sessionID, systemPrompt string, pr
 // turn's tracker, checkpoint and live broadcasts; the two callers differ
 // only in their builders, checkpoint target and delta callbacks.
 type acpSinkDeps struct {
-	d            *cathedralDaemon
-	s            *agyACPSession
-	sessionID    string
-	provider     string
-	model        string
-	tracker      *acpToolTracker
-	checkpoint   func(bool)
-	onUsage      func(providerUsage)
-	onThinking   func(string)
-	onDelta      func(string)
-	fullThought  *strings.Builder
-	full         *strings.Builder
-	unknownSeen  map[string]bool
-	lastFrame    *atomic.Int64
-	onFrame      func(params map[string]any, updType, child string)
-	afterFrame   func(params map[string]any, updType, child string)
+	d           *cathedralDaemon
+	s           *agyACPSession
+	sessionID   string
+	provider    string
+	model       string
+	tracker     *acpToolTracker
+	checkpoint  func(bool)
+	onUsage     func(providerUsage)
+	onThinking  func(string)
+	onDelta     func(string)
+	fullThought *strings.Builder
+	full        *strings.Builder
+	unknownSeen map[string]bool
+	lastFrame   *atomic.Int64
+	onFrame     func(params map[string]any, updType, child string)
+	afterFrame  func(params map[string]any, updType, child string)
 }
 
 // makeACPUpdateHandler builds the session/update handler for one turn.
@@ -663,8 +662,8 @@ func (d *cathedralDaemon) streamACP(
 	for _, item := range last.Attachments {
 		if item.isTextAttachment() {
 			block := attachmentOmitted(item)
-			if data, _, readErr := d.attachmentBytes(item); readErr == nil {
-				block = attachmentBlock(item, string(data))
+			if text, readErr := d.attachmentText(item); readErr == nil {
+				block = attachmentBlock(item, text)
 			}
 			attachmentBlocks = append(attachmentBlocks, block)
 			continue
@@ -904,14 +903,14 @@ func (d *cathedralDaemon) streamACP(
 	// without guessing (projector's promptBlocks shape).
 	promptBlocks = append(promptBlocks, acpResourceLinks(last.Context, s.workspaceDir)...)
 	for _, item := range promptImages {
-		data, mime, readErr := d.attachmentBytes(item)
+		mime, encoded, readErr := d.attachmentBase64(item)
 		if readErr != nil {
 			continue
 		}
 		promptBlocks = append(promptBlocks, map[string]any{
 			"type":     "image",
 			"mimeType": mime,
-			"data":     base64.StdEncoding.EncodeToString(data),
+			"data":     encoded,
 		})
 	}
 	if len(promptBlocks) == 0 {
@@ -1460,10 +1459,10 @@ func (d *cathedralDaemon) startSyntheticLocked(s *agyACPSession, sessionID strin
 				d.hub.broadcast(map[string]any{"type": "token_delta", "session_id": sessionID, "message_id": assistantID, "delta": delta, "model": model})
 			}
 		},
-		fullThought:  &st.fullThought,
-		full:         &st.full,
-		unknownSeen:  s.idleUnknownSeen,
-		lastFrame:    &st.lastFrame,
+		fullThought: &st.fullThought,
+		full:        &st.full,
+		unknownSeen: s.idleUnknownSeen,
+		lastFrame:   &st.lastFrame,
 	})
 	s.synthetic = st
 	go d.watchSynthetic(s, st)
@@ -1621,13 +1620,13 @@ func (d *cathedralDaemon) finalizeSyntheticLocked(s *agyACPSession, st *acpSynth
 		d.hub.broadcast(map[string]any{"type": "turn_done", "session_id": st.sessionID, "cancelled": cancelled, "message": final})
 	}
 	if payload, err := json.Marshal(map[string]any{
-		"session_id":       st.sessionID,
-		"workspace":        d.workspaceForSession(st.sessionID),
-		"provider":         st.provider,
-		"model":            st.model,
-		"cancelled":        cancelled,
+		"session_id":        st.sessionID,
+		"workspace":         d.workspaceForSession(st.sessionID),
+		"provider":          st.provider,
+		"model":             st.model,
+		"cancelled":         cancelled,
 		"assistant_content": content,
-		"tool_calls_count": len(logs),
+		"tool_calls_count":  len(logs),
 	}); err == nil {
 		_ = d.store.enqueuePendingHook(st.sessionID, string(payload))
 	}
@@ -1636,6 +1635,19 @@ func (d *cathedralDaemon) finalizeSyntheticLocked(s *agyACPSession, st *acpSynth
 		s.quarantine = true
 	}
 	d.endTurnByID(st.sessionID, st.assistantID)
+}
+
+// appendStreamText concatenates one streamed delta through a strings.Builder
+// so large child snapshots do not rely on repeated += copies.
+func appendStreamText(current, delta string) string {
+	if delta == "" {
+		return current
+	}
+	var b strings.Builder
+	b.Grow(len(current) + len(delta))
+	b.WriteString(current)
+	b.WriteString(delta)
+	return b.String()
 }
 
 // projectLateChildFrameLocked folds a child-session frame that arrived
@@ -1661,9 +1673,9 @@ func (d *cathedralDaemon) projectLateChildFrameLocked(s *agyACPSession, sessionI
 				}
 				switch updType {
 				case "agent_thought_chunk":
-					snap.Thinking += acpContentText(upd["content"])
+					snap.Thinking = appendStreamText(snap.Thinking, acpContentText(upd["content"]))
 				case "agent_message_chunk", "":
-					snap.Text += acpContentText(upd["content"])
+					snap.Text = appendStreamText(snap.Text, acpContentText(upd["content"]))
 				case "tool_call", "tool_call_update":
 					callID, _ := upd["toolCallId"].(string)
 					title, _ := upd["title"].(string)

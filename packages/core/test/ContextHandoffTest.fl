@@ -30,6 +30,7 @@ suite "Cathedral.Core.ContextHandoff" {
       }
     expect res.omitted_count |> to.equal 0
     expect (List.length res.recent) |> to.equal 3
+    expect (List.map .index res.recent) |> to.equal [1, 2, 3]
     let text = Handoff.render_handoff "ses_1" res
     expect (String.contains "Initial goal" text) |> to.equal true
     expect (String.contains "Done" text) |> to.equal true

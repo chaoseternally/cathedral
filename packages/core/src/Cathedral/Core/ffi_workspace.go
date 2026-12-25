@@ -74,6 +74,10 @@ func (d *cathedralDaemon) projectInstructionsSection(workspace string) string {
 	if root == "" {
 		return ""
 	}
+	cacheKey := instructionsCacheKey(root)
+	if cached, ok := instructionsFromCache(cacheKey); ok {
+		return cached
+	}
 	var body, names []string
 	for _, name := range projectInstructionFiles {
 		raw, err := os.ReadFile(filepath.Join(root, name))
@@ -90,9 +94,11 @@ func (d *cathedralDaemon) projectInstructionsSection(workspace string) string {
 	if len(body) == 0 {
 		return ""
 	}
-	return "\n\nИнструкции проекта (автозагружены из репозитория: " + strings.Join(names, ", ") +
+	section := "\n\nИнструкции проекта (автозагружены из репозитория: " + strings.Join(names, ", ") +
 		"). Считай их правилами проекта; при конфликте приоритет у прямых указаний пользователя." +
 		truncateInstructions(strings.Join(body, ""))
+	storeInstructionsCache(cacheKey, section)
+	return section
 }
 
 // projectSystemPromptForWorkspace returns the per-project system prompt saved

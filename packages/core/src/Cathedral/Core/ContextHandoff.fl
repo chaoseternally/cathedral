@@ -69,13 +69,13 @@ take_recent_within :
   Int -> List HandoffMessage -> Int -> List HandoffMessage -> (List HandoffMessage, Int)
 let rec take_recent_within budget rev_msgs used acc =
   match rev_msgs with
-  | [] -> (acc, used)
+  | [] -> (List.reverse acc, used)
   | [head, ...tail] ->
     let cost = entry_tokens head
     if used + cost > budget && not (List.is_empty acc) then
-      (acc, used)
+      (List.reverse acc, used)
     else
-      take_recent_within budget tail (used + cost) (List.append [head] acc)
+      take_recent_within budget tail (used + cost) (List.append acc [head])
 
 /// Selects summary, original request, and as many newest turns as fit within
 /// `token_cap`. Messages are expected to be user/assistant entries in branch

@@ -26,6 +26,7 @@ import Cathedral.Core.Api.Skills as SkillsApi
 import Cathedral.Core.BuiltinTools as BuiltinTools
 import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Http as Http
+import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.Skills as Skills
 import Cathedral.Core.Storage.Db as Db
 
@@ -67,17 +68,6 @@ call_params_of : String -> CallParams
 let call_params_of params =
   Option.with_default default_call_params (Http.decode_codec call_params_json params)
 
-/// The entries of a JSON arguments object, in object order; anything that
-/// is not a JSON object decodes to no entries.
-entries_of : String -> List (String, Json)
-let entries_of raw =
-  match Json.parse raw with
-  | Err _ -> []
-  | Ok input ->
-    match Codec.decode_result (Codec.entries Json.json) input with
-    | Err _ -> []
-    | Ok entries -> entries
-
 /// The `use_skill` definition advertised by `tools/list`, byte-identical to
 /// the spec that used to live in `PluginTools.builtin_specs`: the plugin
 /// pipeline validates the `fs_read` effect against the declared
@@ -108,13 +98,7 @@ let call_result_json ok text =
 
 /// String pairs of a JSON arguments object, in object order.
 pairs_of : String -> List (String, String)
-let pairs_of raw =
-  entries_of raw
-  |> List.filter_map (fun (key, value) ->
-    match Codec.decode_result (Codec.json Schema.string) (Json.to_unknown value) with
-    | Ok text -> Some (key, text)
-    | Err _ -> None
-  )
+let pairs_of = JsonObject.string_pairs
 
 /// Runs the one tool this plugin owns. Argument aliases and required
 /// checks are the shared `BuiltinTools` normalization, so the plugin tool

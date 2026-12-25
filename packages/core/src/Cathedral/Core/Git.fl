@@ -101,33 +101,33 @@ let run_step max_out acc chunk =
     else if acc.err_seen + count > stderr_cap then
       ({
         ...acc
-        err_chunks = List.append [List.take (stderr_cap - acc.err_seen) bytes] acc.err_chunks
+        err_chunks = List.append acc.err_chunks [List.take (stderr_cap - acc.err_seen) bytes]
         err_seen = acc.err_seen + count
       })
     else
       ({
         ...acc
-        err_chunks = List.append [bytes] acc.err_chunks
+        err_chunks = List.append acc.err_chunks [bytes]
         err_seen = acc.err_seen + count
       })
   | Ok bytes ->
     let count = List.length bytes
     if max_out <= 0 then
-      ({ ...acc; out_chunks = List.append [bytes] acc.out_chunks; seen = acc.seen + count })
+      ({ ...acc; out_chunks = List.append acc.out_chunks [bytes]; seen = acc.seen + count })
     else if acc.seen >= max_out then
       ({ ...acc; seen = acc.seen + count; truncated = true })
     else if acc.seen + count > max_out then
       ({
         ...acc
-        out_chunks = List.append [List.take (max_out - acc.seen) bytes] acc.out_chunks
+        out_chunks = List.append acc.out_chunks [List.take (max_out - acc.seen) bytes]
         seen = acc.seen + count
         truncated = true
       })
     else
-      ({ ...acc; out_chunks = List.append [bytes] acc.out_chunks; seen = acc.seen + count })
+      ({ ...acc; out_chunks = List.append acc.out_chunks [bytes]; seen = acc.seen + count })
 
 acc_bytes : List (List Int) -> List Int
-let acc_bytes chunks = List.reverse chunks |> List.flat_map identity
+let acc_bytes chunks = List.flat_map identity chunks
 
 acc_text : List (List Int) -> String
 let acc_text chunks =

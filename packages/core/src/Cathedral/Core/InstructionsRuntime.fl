@@ -36,9 +36,20 @@ let files_in workspace =
 section_for_session :
   Ffi.Daemon -> String ->{IO, Db.Db, Host.Environment, FileSystem.FileSystem, Async} String
 let section_for_session daemon session_id =
-  let setting = SettingsStore.get_plain Instructions.setting_key
-  let env = Host.Environment.env Instructions.env_var
-  if Instructions.enabled setting env |> not then
+  let setting_raw = SettingsStore.get_plain Instructions.setting_key
+  let env_raw = Host.Environment.env Instructions.env_var
+  if Instructions.enabled setting_raw env_raw |> not then
     ""
   else
-    Instructions.section (files_in (HookRuntime.session_workspace daemon session_id))
+    let setting = Option.with_default "" setting_raw
+    let env = Option.with_default "" env_raw
+    let workspace = HookRuntime.session_workspace daemon session_id
+    let stamp = Db.paths_stamp (Instructions.candidates workspace)
+    let key = "instructions|\{workspace}|\{setting}|\{env}|\{stamp}"
+    let cached = Db.cache_get daemon key
+    if cached != "" then
+      String.slice 1 (String.length cached) cached
+    else
+      let section = Instructions.section (files_in workspace)
+      let _ = Db.cache_set daemon key ("|" ++ section)
+      section

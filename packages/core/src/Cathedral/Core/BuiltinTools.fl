@@ -10,6 +10,8 @@ module Cathedral.Core.BuiltinTools exposing (..)
 
 import Bytes
 import Crypto
+import EqHash
+import HashSet
 import FileSystem
 import Host
 import Http.Client as HttpClient
@@ -555,8 +557,11 @@ let glob_tool ws args =
     match Fs.attempt (fun () -> FileSystem.read_directory true ws) with
     | Err _ -> []
     | Ok paths -> paths
+  let matched_set = HashSet.from_list EqHash.canonical matched
+  let enumerated_set = HashSet.from_list EqHash.canonical enumerated
   let keep rel =
-    List.contains rel matched && not (Fs.has_ignored_dir glob_skipped_dirs (String.split "/" rel))
+    HashSet.member rel matched_set
+      && not (Fs.has_ignored_dir glob_skipped_dirs (String.split "/" rel))
   let ordered =
     List.fold_effect
       (fun acc rel ->
@@ -565,7 +570,7 @@ let glob_tool ws args =
       []
       enumerated
   let extras =
-    List.filter (fun rel -> not (List.contains rel enumerated)) matched
+    List.filter (fun rel -> not (HashSet.member rel enumerated_set)) matched
     |> List.filter (fun rel ->
       rel != "" && not (Fs.has_ignored_dir glob_skipped_dirs (String.split "/" rel))
     )
@@ -683,7 +688,11 @@ let grep_search ws args matcher =
     if String.trim path_arg == "" then Ok ws else Fs.resolve_workspace_path ws path_arg
   root_result
   |> Http.bind_eff (fun root ->
-    let matched = if glob_pat == "**/*" then None else Some (glob_matches ws glob_pat)
+    let matched =
+      if glob_pat == "**/*" then
+        None
+      else
+        Some (HashSet.from_list EqHash.canonical (glob_matches ws glob_pat))
     let prefix = relative_prefix ws root
     let files = grep_files root prefix
     let acc =
@@ -712,14 +721,14 @@ let grep_files root prefix =
 grep_step :
   GrepFile ->
   (String -> Bool) ->
-  Option (List String) ->
+  Option (HashSet.HashSet EqHash.Canonical String) ->
   GrepAcc ->{FileSystem.FileSystem, Async, Path.Path}
   GrepAcc
 let grep_step file matcher matched acc =
   let glob_ok =
     match matched with
     | None -> true
-    | Some rels -> List.contains file.rel rels
+    | Some rels -> HashSet.member file.rel rels
   if Fs.has_ignored_dir grep_skipped_dirs (String.split "/" file.rel) then
     acc
   else if not glob_ok then

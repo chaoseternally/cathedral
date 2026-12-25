@@ -18,6 +18,8 @@ module Cathedral.Core.ToolSearch exposing (
   merge_unlocked,
 )
 
+import EqHash
+import HashSet
 import Cathedral.Contract as Contract
 import Cathedral.Core.Http as Http
 import Schema
@@ -82,7 +84,8 @@ let visible_tools_with_mode env_override all_tools unlocked =
   if not (should_defer env_override (List.length deferred)) then
     all_tools
   else
-    let active = List.filter (List.contains _.name unlocked) deferred
+    let unlocked_set = HashSet.from_list EqHash.canonical unlocked
+    let active = List.filter (HashSet.member _.name unlocked_set) deferred
     List.append (List.append direct [tool_search_def]) active
 
 /// Tools advertised to the LLM for one step using the default threshold.
@@ -183,4 +186,14 @@ let format_results matched total_deferred =
 /// Appends newly unlocked tool names without duplicates.
 merge_unlocked : List String -> List String -> List String
 let merge_unlocked current added =
-  List.fold_left (if List.contains _2 _1 then _1 else List.append _1 [_2]) current added
+  let (out, _seen) =
+    List.fold_left
+      (fun (out, seen) name ->
+        if HashSet.member name seen then
+          (out, seen)
+        else
+          (List.append out [name], HashSet.insert name seen)
+      )
+      (current, HashSet.from_list EqHash.canonical current)
+      added
+  out

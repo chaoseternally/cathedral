@@ -1,5 +1,7 @@
 module PromptsTest
 
+import EqHash
+import HashSet
 import Cathedral.Core.Prompts as Prompts
 import Test exposing (expect, to)
 
@@ -47,7 +49,7 @@ suite "Cathedral.Core.Prompts" {
       source = "global"
       path = "/g"
     }
-    let found = Prompts.add_prompt (Prompts.add_prompt { prompts = []; seen = [] } project) global
+    let found = Prompts.add_prompt (Prompts.add_prompt { prompts = []; seen = HashSet.with EqHash.canonical } project) global
     expect (List.length found.prompts) |> to.equal 1
     expect (List.head found.prompts |> Option.map .content |> Option.with_default "")
     |> to.equal "project"
@@ -78,5 +80,12 @@ suite "Cathedral.Core.Prompts" {
 
   test "a quoted empty token is preserved" {
     expect (Prompts.expand "[$1]" "\"\"") |> to.equal "[]"
+  }
+
+  test "tokenize_args groups quotes and collapses unquoted whitespace" {
+    expect (Prompts.tokenize_args "  a\t\"b c\" 'd  e'  ")
+    |> to.equal ["a", "b c", "d  e"]
+    expect (Prompts.tokenize_args "\"\"") |> to.equal [""]
+    expect (Prompts.tokenize_args "   ") |> to.equal []
   }
 }

@@ -73,6 +73,21 @@ let exec_batch_result store statements =
   try Ffi.db_exec_batch store (List.map statement_data statements) with
   | FfiTypes.FfiDbError message -> Fail.fail (DbError message)
 
+/// Bounded daemon-side discovery cache (opaque strings) and the mtime/size
+/// fingerprint of a path set. Higher-level modules use these without importing
+/// the private `Ffi` module.
+cache_get : FfiTypes.Daemon -> String ->{IO} String
+let cache_get daemon key = Ffi.cache_get daemon key
+
+cache_set : FfiTypes.Daemon -> String -> String ->{IO} Unit
+let cache_set daemon key value = Ffi.cache_set daemon key value
+
+cache_invalidate_prefix : FfiTypes.Daemon -> String ->{IO} Unit
+let cache_invalidate_prefix daemon prefix = Ffi.cache_invalidate_prefix daemon prefix
+
+paths_stamp : List String ->{IO} String
+let paths_stamp paths = Ffi.paths_stamp paths
+
 seal_result : FfiTypes.Store -> String ->{; DbError} String
 let seal_result store plain =
   try Ffi.crypto_seal store plain with

@@ -10,6 +10,8 @@ module Cathedral.Core.SessionTree exposing (
   visible_messages,
 )
 
+import EqHash
+import HashMap
 import Cathedral.Contract as Contract
 import Cathedral.Core.Chain as Chain
 import Cathedral.Core.FfiTypes as Ffi
@@ -66,6 +68,7 @@ let regenerate_user_for all target_id =
 type alias CloneState = {
   messages : List Ffi.MessageData
   ids : List (String, String)
+  id_map : HashMap.HashMap EqHash.Canonical String String
   attachment_pairs : List (String, String)
 }
 
@@ -114,9 +117,7 @@ let clone_one next_id forked_id state old =
     if old.parent_id == "" then
       ""
     else
-      match List.find (fun (old_id, _) -> old_id == old.parent_id) state.ids with
-      | Some (_, mapped) -> mapped
-      | None -> ""
+      Option.with_default "" (HashMap.get old.parent_id state.id_map)
   let cloned_attachments =
     clone_attachments next_id forked_id ({ attachments = []; pairs = [] }) old.attachments
   ({
@@ -138,6 +139,7 @@ let clone_one next_id forked_id state old =
         }),
       ]
     ids = List.append state.ids [(old.id, new_id)]
+    id_map = HashMap.insert old.id new_id state.id_map
     attachment_pairs = List.append state.attachment_pairs cloned_attachments.pairs
   })
 
@@ -151,6 +153,6 @@ let clone_messages next_id forked_id chain =
   let state =
     List.fold_effect
       (clone_one next_id forked_id)
-      ({ messages = []; ids = []; attachment_pairs = [] })
+      ({ messages = []; ids = []; id_map = HashMap.with EqHash.canonical; attachment_pairs = [] })
       chain
   (state.messages, state.ids, state.attachment_pairs)

@@ -30,6 +30,43 @@ let raw_field key fields =
   | Some (_, value) -> Some value
   | None -> None
 
+/// Argument pairs of a JSON arguments object: string values decode to
+/// their text, every other value keeps its JSON text so numeric and
+/// boolean arguments survive to tool implementations.
+arg_pairs : String -> List (String, String)
+let arg_pairs raw =
+  match Json.parse raw with
+  | Err _ -> []
+  | Ok input ->
+    match Codec.decode_result (Codec.entries Json.json) input with
+    | Err _ -> []
+    | Ok entries ->
+      List.map
+        (fun (key, value) ->
+          match Codec.decode_result (Codec.json Schema.string) (Json.to_unknown value) with
+          | Ok text -> (key, text)
+          | Err _ -> (key, Json.stringify value)
+        )
+        entries
+
+/// String-valued argument pairs of a JSON arguments object, in object
+/// order; non-string entries and non-objects are skipped.
+string_pairs : String -> List (String, String)
+let string_pairs raw =
+  match Json.parse raw with
+  | Err _ -> []
+  | Ok input ->
+    match Codec.decode_result (Codec.entries Json.json) input with
+    | Err _ -> []
+    | Ok entries ->
+      List.filter_map
+        (fun (key, value) ->
+          match Codec.decode_result (Codec.json Schema.string) (Json.to_unknown value) with
+          | Ok text -> Some (key, text)
+          | Err _ -> None
+        )
+        entries
+
 /// Decodes one raw JSON fragment with the given schema.
 decode_field : Schema a -> String -> Option a
 let decode_field schema raw =
