@@ -49,6 +49,10 @@ type pluginAgentRun struct {
 	mu              sync.Mutex
 	events          []map[string]any
 	failCode        string
+	timedOut        bool
+	sessionDrained  bool
+	idleTimeout     time.Duration
+	idleTimer       *time.Timer
 	pending         string
 	result          chan string
 }
@@ -88,6 +92,7 @@ type pluginAgentRequest struct {
 	}
 	Limits struct {
 		Timeout     int `json:"timeout_ms"`
+		IdleTimeout int `json:"idle_timeout_ms"`
 		Steps       int `json:"max_steps"`
 		ToolTimeout int `json:"tool_timeout_ms"`
 	}
@@ -242,8 +247,9 @@ func (p *pluginProcess) handlePluginAgent(method string, raw json.RawMessage) (a
 				mcpServers:    append([]string(nil), in.MCPServers...),
 			}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), pluginLLMTimeout(in.Limits.Timeout))
+		ctx, cancel := context.WithCancel(context.Background())
 		r := &pluginAgentRun{id: newID("run"), owner: owner, ref: in.ContextRef, status: "running", cancel: cancel, events: []map[string]any{}}
+		r.startIdle(pluginAgentIdleTimeout(in.Limits.Timeout, in.Limits.IdleTimeout))
 		scopeRT.RunID = r.id
 		reg.runs[r.id] = r
 		ret := map[string]any{"run_id": r.id, "status": "running", "session_reused": reuse, "provider": in.Provider, "model": in.Model, "backend": backend}
@@ -348,7 +354,10 @@ func (in *pluginAgentRequest) validate(acp bool) error {
 	if in.Limits.Steps == 0 {
 		in.Limits.Steps = 8
 	}
-	if in.Limits.Steps < 1 || in.Limits.Steps > 32 || len(in.Tools) > 64 {
+	if in.Limits.Steps < 0 {
+		in.Limits.Steps = -1
+	}
+	if len(in.Tools) > 64 {
 		return bad
 	}
 	if in.ApprovalMode != "" && in.ApprovalMode != "deny_ask" && in.ApprovalMode != "ask" {
@@ -421,12 +430,57 @@ func (in *pluginAgentRequest) resolveScopeRuntime(d *cathedralDaemon, pluginID s
 	return rt, nil
 }
 
+func pluginAgentIdleTimeout(timeoutMS, idleTimeoutMS int) time.Duration {
+	ms := idleTimeoutMS
+	if ms == 0 {
+		ms = timeoutMS
+	}
+	if ms < 0 {
+		return 0
+	}
+	if ms == 0 {
+		return 5 * time.Minute
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+func (r *pluginAgentRun) startIdle(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.idleTimeout = d
+	r.idleTimer = time.AfterFunc(d, func() {
+		r.mu.Lock()
+		if r.status != "running" {
+			r.mu.Unlock()
+			return
+		}
+		r.timedOut = true
+		r.mu.Unlock()
+		r.cancel()
+	})
+}
+
+func (r *pluginAgentRun) stopIdle() {
+	r.mu.Lock()
+	if r.idleTimer != nil {
+		r.idleTimer.Stop()
+		r.idleTimer = nil
+	}
+	r.mu.Unlock()
+}
+
 func (r *pluginAgentRun) appendLocked(kind string, data map[string]any) {
 	data["type"] = kind
 	data["seq"] = len(r.events) + 1
 	data["run_id"] = r.id
 	data["context_ref"] = r.ref
 	r.events = append(r.events, data)
+	if r.status == "running" && r.idleTimer != nil && r.idleTimeout > 0 {
+		r.idleTimer.Reset(r.idleTimeout)
+	}
 }
 func (r *pluginAgentRun) fail(code string) {
 	r.mu.Lock()
@@ -454,6 +508,7 @@ func (r *pluginAgentRun) emit(kind string, data map[string]any) {
 func (r *pluginAgentRun) delta(text string) { r.emit("text_delta", map[string]any{"text": text}) }
 
 func (r *pluginAgentRun) execute(ctx context.Context, d *cathedralDaemon, in pluginAgentRequest, scope pluginAgentScope, s *pluginAgentSession, scopeRT pluginScopeRuntime) {
+	defer r.stopIdle()
 	defer r.cancel()
 	var content string
 	var err error
@@ -470,6 +525,9 @@ func (r *pluginAgentRun) execute(ctx context.Context, d *cathedralDaemon, in plu
 	case r.failCode != "":
 		r.status = "failed"
 		event["code"] = r.failCode
+	case r.timedOut:
+		r.status = "failed"
+		event["code"] = "TIMEOUT"
 	case ctx.Err() == context.Canceled:
 		r.status = "cancelled"
 	case ctx.Err() != nil:
@@ -484,10 +542,15 @@ func (r *pluginAgentRun) execute(ctx context.Context, d *cathedralDaemon, in plu
 	}
 	if s != nil {
 		s.busy = false
-		if reg.sessions[scope] == s && r.status == "completed" {
+		keepAlive := reg.sessions[scope] == s &&
+			(r.status == "completed" || (r.status == "cancelled" && r.sessionDrained && s.acp != nil && s.acp.isAlive()))
+		if keepAlive {
 			s.revision++
 			event["agent_session_id"] = s.id
 			event["revision"] = s.revision
+			if r.status == "cancelled" {
+				event["session_alive"] = true
+			}
 			ttl := 30 * time.Minute
 			if in.Session.TTL > 0 {
 				ttl = time.Duration(min(in.Session.TTL, 3600000)) * time.Millisecond
@@ -573,7 +636,7 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 	}
 	noop := func(string) {}
 	seen := map[string]bool{}
-	for step := 0; step < in.Limits.Steps; step++ {
+	for step := 0; in.Limits.Steps < 0 || step < in.Limits.Steps; step++ {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
@@ -712,6 +775,64 @@ func (s *pluginAgentSession) close() {
 	if s.dir != "" {
 		_ = os.RemoveAll(s.dir)
 	}
+}
+
+func pluginACPPrompt(ctx context.Context, s *agyACPSession, bridge *pluginAgentBridge, params map[string]any, update func(map[string]any), onDenied func()) (map[string]any, bool, error) {
+	id := s.allocID()
+	params["sessionId"] = s.acpSessionID
+	if err := s.writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "method": "session/prompt", "params": params}); err != nil {
+		return nil, false, err
+	}
+	resp, err := s.waitForResponse(ctx, id, update, func(_ context.Context, msg agyRPCMessage) {
+		if msg.Method != "session/request_permission" {
+			s.replyUnsupportedAgentRequest(msg)
+			return
+		}
+		allowed := bridge != nil && bridge.permitsPermissionRequest(msg.Params)
+		if !allowed && onDenied != nil {
+			onDenied()
+		}
+		options, _ := msg.Params["options"].([]any)
+		var outcome map[string]any
+		if optID := pickACPPermissionOption(options, allowed); optID != "" {
+			outcome = map[string]any{"outcome": "selected", "optionId": optID}
+		} else {
+			outcome = map[string]any{"outcome": "cancelled"}
+		}
+		_ = s.writeRPC(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      msg.ID,
+			"result":  map[string]any{"outcome": outcome},
+		})
+	})
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			// Notify the ACP agent to stop the active turn and drain the prompt
+			// response so the session can remain reusable after a user Stop.
+			_ = s.writeRPC(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/cancel",
+				"params":  map[string]any{"sessionId": s.acpSessionID},
+			})
+			drainCtx, drainCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			cancelReq := func(_ context.Context, msg agyRPCMessage) {
+				if msg.Method == "session/request_permission" {
+					_ = s.writeRPC(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      msg.ID,
+						"result":  map[string]any{"outcome": map[string]any{"outcome": "cancelled"}},
+					})
+					return
+				}
+				s.replyUnsupportedAgentRequest(msg)
+			}
+			_, drainErr := s.waitForResponse(drainCtx, id, nil, cancelReq)
+			drainCancel()
+			return nil, drainErr == nil && errors.Is(err, context.Canceled), err
+		}
+		return nil, false, err
+	}
+	return resp, false, nil
 }
 
 func pluginACPRequest(ctx context.Context, s *agyACPSession, bridge *pluginAgentBridge, method string, params map[string]any, update func(map[string]any), onDenied func()) (map[string]any, error) {
@@ -915,8 +1036,13 @@ func (r *pluginAgentRun) runACP(ctx context.Context, d *cathedralDaemon, in plug
 		deniedTool = true
 		mu.Unlock()
 	}
-	resp, err := pluginACPRequest(ctx, s, session.bridge, "session/prompt", map[string]any{"prompt": []map[string]string{{"type": "text", "text": prompt.String()}}}, update, markDenied)
+	resp, drained, err := pluginACPPrompt(ctx, s, session.bridge, map[string]any{"prompt": []map[string]string{{"type": "text", "text": prompt.String()}}}, update, markDenied)
 	if err != nil {
+		if drained {
+			r.mu.Lock()
+			r.sessionDrained = true
+			r.mu.Unlock()
+		}
 		return "", errors.New("ACP_PROMPT_FAILED")
 	}
 	if _, bad := acpStopReasonError(resp); bad {
@@ -932,12 +1058,17 @@ func (r *pluginAgentRun) runACP(ctx context.Context, d *cathedralDaemon, in plug
 		// Some ACP agents (e.g. agy-acp) end the turn immediately with no text
 		// when a built-in tool permission is denied. Prompt once to let the
 		// model answer in plain text without built-in tools.
-		resp2, err2 := pluginACPRequest(ctx, s, session.bridge, "session/prompt", map[string]any{
+		resp2, drained2, err2 := pluginACPPrompt(ctx, s, session.bridge, map[string]any{
 			"prompt": []map[string]string{{
 				"type": "text",
 				"text": "Built-in agent tools are disabled in this session. Reply directly to the user in plain text without calling built-in tools.",
 			}},
 		}, update, nil)
+		if drained2 {
+			r.mu.Lock()
+			r.sessionDrained = true
+			r.mu.Unlock()
+		}
 		if err2 == nil {
 			if _, bad := acpStopReasonError(resp2); !bad {
 				if u, _, ok := extractACPUsage(resp2); ok {
@@ -1021,12 +1152,14 @@ func (b *pluginAgentBridge) call(name string, args map[string]any) (any, map[str
 		b.mu.Unlock()
 		return nil, map[string]any{"code": -32001, "message": "plugin tool bridge closed (run ended)"}
 	}
-	if b.left <= 0 {
-		maxCalls := b.maxCalls
-		b.mu.Unlock()
-		return nil, map[string]any{"code": -32001, "message": fmt.Sprintf("tool call limit reached (%d calls max per turn)", maxCalls)}
+	if b.maxCalls > 0 {
+		if b.left <= 0 {
+			maxCalls := b.maxCalls
+			b.mu.Unlock()
+			return nil, map[string]any{"code": -32001, "message": fmt.Sprintf("tool call limit reached (%d calls max per turn)", maxCalls)}
+		}
+		b.left--
 	}
-	b.left--
 	r, ctx, timeout, rt := b.run, b.ctx, b.timeout, b.scopeRT
 	b.mu.Unlock()
 	if args == nil {

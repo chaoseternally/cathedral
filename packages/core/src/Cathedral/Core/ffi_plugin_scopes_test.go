@@ -788,3 +788,89 @@ func TestPhase3_SubagentScopeInheritanceAndIsolation(t *testing.T) {
 		t.Fatalf("expected cross-scope subagent_wait DENIED, got %v", err)
 	}
 }
+
+func TestPluginAgentIdleTimeoutAndUnlimitedSteps(t *testing.T) {
+	if got := pluginAgentIdleTimeout(0, 0); got != 5*time.Minute {
+		t.Fatalf("default idle timeout = %v, want 5m", got)
+	}
+	if got := pluginAgentIdleTimeout(-1, 0); got != 0 {
+		t.Fatalf("disabled via timeout_ms = %v, want 0", got)
+	}
+	if got := pluginAgentIdleTimeout(90000, -1); got != 0 {
+		t.Fatalf("disabled via idle_timeout_ms = %v, want 0", got)
+	}
+	if got := pluginAgentIdleTimeout(90000, 600000); got != 600*time.Second {
+		t.Fatalf("idle_timeout_ms override = %v, want 10m", got)
+	}
+
+	makeReq := func(steps int) pluginAgentRequest {
+		var req pluginAgentRequest
+		req.Input.Mode = "snapshot"
+		req.Input.Messages = []pluginLLMMessage{{Role: "user", Content: "hi"}}
+		req.Limits.Steps = steps
+		return req
+	}
+	r0 := makeReq(0)
+	if err := r0.validate(false); err != nil || r0.Limits.Steps != 8 {
+		t.Fatalf("steps=0 validate err=%v steps=%d, want nil, 8", err, r0.Limits.Steps)
+	}
+	rNeg := makeReq(-5)
+	if err := rNeg.validate(false); err != nil || rNeg.Limits.Steps != -1 {
+		t.Fatalf("steps=-5 validate err=%v steps=%d, want nil, -1", err, rNeg.Limits.Steps)
+	}
+	rHigh := makeReq(200)
+	if err := rHigh.validate(false); err != nil || rHigh.Limits.Steps != 200 {
+		t.Fatalf("steps=200 validate err=%v steps=%d, want nil, 200", err, rHigh.Limits.Steps)
+	}
+
+	// Idle timer resets on emitted activity, then fires when truly idle.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	run := &pluginAgentRun{id: "run_idle", status: "running", cancel: cancel}
+	run.startIdle(80 * time.Millisecond)
+	defer run.stopIdle()
+	for i := 0; i < 3; i++ {
+		time.Sleep(40 * time.Millisecond)
+		run.delta("tick")
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("run cancelled while actively emitting deltas: %v", ctx.Err())
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(300 * time.Millisecond):
+		t.Fatalf("expected idle timer to cancel inactive run")
+	}
+	run.mu.Lock()
+	timedOut := run.timedOut
+	run.mu.Unlock()
+	if !timedOut {
+		t.Fatalf("expected timedOut=true when idle timer fired")
+	}
+
+	// Unlimited tool call budget on ACP bridge allows calls even with left=0.
+	d, _ := newPluginScopesTestDaemon(t)
+	s1, err := d.store.createPluginScope("bots", "Reed", "")
+	if err != nil {
+		t.Fatalf("create scope: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(s1.PrivateRoot, "ok.txt"), []byte("hello"), 0o600); err != nil {
+		t.Fatalf("write ok.txt: %v", err)
+	}
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	rt := pluginScopeRuntime{PluginID: "bots", ScopeID: s1.ID, ManifestCaps: []string{"scopes", "fs_read"}, ApprovalMode: "deny_ask", GrantsVersion: s1.GrantsVersion}
+	bridge := &pluginAgentBridge{
+		daemon:    d,
+		hostNames: map[string]bool{"read": true},
+		run:       &pluginAgentRun{id: "run_unl", status: "running", cancel: cancel2},
+		ctx:       ctx2,
+		scopeRT:   rt,
+		left:      0,
+		maxCalls:  -1,
+	}
+	res, errObj := bridge.call("read", map[string]any{"path": "private:/ok.txt"})
+	if errObj != nil || res == nil || res.(map[string]any)["isError"].(bool) {
+		t.Fatalf("expected unlimited bridge call to succeed, got res=%+v err=%+v", res, errObj)
+	}
+}
