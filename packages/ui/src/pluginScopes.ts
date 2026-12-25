@@ -37,6 +37,12 @@ export function scopeGrantSummary(grant: {
     const ops = ['read', 'create', 'send'].filter((op) => grant.config?.[op] === true);
     if (ops.length) notes.push(ops.join(', '));
   }
+  if (grant.kind === 'shell') {
+    const binds = Array.isArray(grant.config?.ro_binds)
+      ? grant.config.ro_binds.filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+      : [];
+    if (binds.length) notes.push(`ro_binds: ${binds.join(', ')}`);
+  }
   const head = parts.join(' · ');
   return notes.length ? `${head} (${notes.join('; ')})` : head;
 }

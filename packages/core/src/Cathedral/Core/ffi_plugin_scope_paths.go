@@ -255,7 +255,95 @@ func bwrapAvailable() bool {
 	return err == nil
 }
 
-func (d *cathedralDaemon) buildScopedShellArgs(scope *pluginScopeRecord, shellMode string, allowNet bool, cwd, cmdStr string) ([]string, error) {
+const defaultScopedShellPATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+func scopedShellPATH() string {
+	raw := os.Getenv("PATH")
+	if strings.TrimSpace(raw) == "" {
+		return defaultScopedShellPATH
+	}
+	seen := make(map[string]struct{})
+	var kept []string
+	for _, entry := range filepath.SplitList(raw) {
+		p := strings.TrimSpace(entry)
+		if p == "" || strings.ContainsRune(p, 0) || !filepath.IsAbs(p) {
+			continue
+		}
+		clean := filepath.Clean(p)
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		kept = append(kept, clean)
+	}
+	if len(kept) == 0 {
+		return defaultScopedShellPATH
+	}
+	return strings.Join(kept, string(os.PathListSeparator))
+}
+
+func resolveScopedShellROBinds(shellGrant *pluginScopeGrantRecord, canonPriv string) []string {
+	if shellGrant == nil || shellGrant.Config == nil {
+		return nil
+	}
+	rawBinds, _ := asStringSlice(shellGrant.Config["ro_binds"])
+	if len(rawBinds) == 0 {
+		return nil
+	}
+	home, _ := os.UserHomeDir()
+	canonHome := ""
+	canonCathedral := ""
+	if strings.TrimSpace(home) != "" {
+		if ch, err := canonicalizePathWithAncestor(home); err == nil {
+			canonHome = ch
+		} else {
+			canonHome = filepath.Clean(home)
+		}
+		cathedralHome := filepath.Join(home, ".cathedral")
+		if cc, err := canonicalizePathWithAncestor(cathedralHome); err == nil {
+			canonCathedral = cc
+		} else {
+			canonCathedral = filepath.Clean(cathedralHome)
+		}
+	}
+	seen := make(map[string]struct{})
+	var out []string
+	for _, raw := range rawBinds {
+		p := strings.TrimSpace(raw)
+		if p == "" || strings.ContainsRune(p, 0) {
+			continue
+		}
+		if strings.HasPrefix(p, "~/") && strings.TrimSpace(home) != "" {
+			p = filepath.Join(home, p[2:])
+		}
+		if !filepath.IsAbs(p) {
+			continue
+		}
+		canon, err := canonicalizePathWithAncestor(p)
+		if err != nil {
+			continue
+		}
+		if canon == "/" ||
+			(canonHome != "" && pathWithinRoot(canonHome, canon)) ||
+			(canonCathedral != "" && pathWithinRoot(canonCathedral, canon)) {
+			continue
+		}
+		if isForbiddenCathedralPath(canon, canonPriv) {
+			continue
+		}
+		if _, err := os.Stat(canon); err != nil {
+			continue
+		}
+		if _, dup := seen[canon]; dup {
+			continue
+		}
+		seen[canon] = struct{}{}
+		out = append(out, canon)
+	}
+	return out
+}
+
+func (d *cathedralDaemon) buildScopedShellArgs(scope *pluginScopeRecord, shellMode string, allowNet bool, cwd, cmdStr string, extraROBinds []string) ([]string, error) {
 	bwrapArgs := []string{
 		"--die-with-parent",
 		"--unshare-pid",
@@ -279,6 +367,9 @@ func (d *cathedralDaemon) buildScopedShellArgs(scope *pluginScopeRecord, shellMo
 		if _, err := os.Stat(p); err == nil {
 			bwrapArgs = append(bwrapArgs, "--ro-bind", p, p)
 		}
+	}
+	for _, p := range extraROBinds {
+		bwrapArgs = append(bwrapArgs, "--ro-bind", p, p)
 	}
 	if !allowNet {
 		bwrapArgs = append(bwrapArgs, "--unshare-net")
@@ -372,15 +463,16 @@ func (d *cathedralDaemon) execScopedShell(ctx context.Context, rt pluginScopeRun
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
 
-	bwrapArgs, bErr := d.buildScopedShellArgs(scope, shellGrant.Mode, allowNet, cwd, cmdStr)
+	canonPriv, _ := canonicalizePathWithAncestor(scope.PrivateRoot)
+	extraROBinds := resolveScopedShellROBinds(shellGrant, canonPriv)
+	bwrapArgs, bErr := d.buildScopedShellArgs(scope, shellGrant.Mode, allowNet, cwd, cmdStr, extraROBinds)
 	if bErr != nil {
 		return "", bErr
 	}
 	cmd := exec.CommandContext(runCtx, bwrapBin, bwrapArgs...)
-	canonPriv, _ := canonicalizePathWithAncestor(scope.PrivateRoot)
-	// Scrubbed environment: no daemon secrets, API keys, or Cathedral tokens.
+	// Scrubbed environment: inherit absolute PATH entries only; no daemon secrets, API keys, or Cathedral tokens.
 	cmd.Env = []string{
-		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"PATH=" + scopedShellPATH(),
 		"HOME=" + filepath.Join(canonPriv, "home"),
 		"TMPDIR=/tmp",
 		"LANG=C.UTF-8",

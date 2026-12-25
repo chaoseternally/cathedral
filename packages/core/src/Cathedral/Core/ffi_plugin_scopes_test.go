@@ -420,6 +420,54 @@ func TestExecScopedShell_SandboxAndFailClosed(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(projRO, "pwn.txt")); err == nil {
 		t.Fatalf("pwn.txt should not exist in RO project")
 	}
+
+	// Host PATH inheritance filters relative/duplicate entries, and explicit
+	// shell ro_binds mounts only safe non-Cathedral absolute paths read-only.
+	t.Run("host_path_and_ro_binds", func(t *testing.T) {
+		toolDir := t.TempDir()
+		toolPath := filepath.Join(toolDir, "hello-tool")
+		if err := os.WriteFile(toolPath, []byte("#!/bin/sh\necho from-ro-bind\n"), 0o755); err != nil {
+			t.Fatalf("write hello-tool: %v", err)
+		}
+		t.Setenv("PATH", toolDir+":./rel:"+toolDir+":"+os.Getenv("PATH"))
+		gotPath := scopedShellPATH()
+		if !strings.Contains(gotPath, toolDir) {
+			t.Fatalf("expected toolDir in scopedShellPATH, got %q", gotPath)
+		}
+		if strings.Contains(gotPath, "./rel") {
+			t.Fatalf("expected relative entry stripped from scopedShellPATH, got %q", gotPath)
+		}
+
+		// Forbidden paths (/, $HOME, parent of $HOME, ~/.cathedral) must be ignored by resolveScopedShellROBinds.
+		grant := &pluginScopeGrantRecord{
+			Kind: "shell",
+			Mode: "scoped",
+			Config: map[string]any{
+				"ro_binds": []string{toolDir, "/", home, filepath.Dir(home), secretDir, "relative/path"},
+			},
+		}
+		binds := resolveScopedShellROBinds(grant, s1.PrivateRoot)
+		if len(binds) != 1 || binds[0] != toolDir {
+			t.Fatalf("expected only [%s], got %v", toolDir, binds)
+		}
+
+		s2, gErr := d.store.upsertPluginScopeGrants(s1.ID, []pluginScopeGrantInput{
+			{Kind: "shell", Target: "", Mode: "scoped", Config: grant.Config},
+		}, "user")
+		if gErr != nil {
+			t.Fatalf("update shell grant: %v", gErr)
+		}
+		rt2 := rt
+		rt2.GrantsVersion = s2.GrantsVersion
+
+		out, shErr := d.execScopedShell(context.Background(), rt2, &s2, "hello-tool && test ! -e '"+secretFile+"'", "", 15)
+		if shErr != nil || !strings.Contains(out, "from-ro-bind") {
+			t.Fatalf("expected hello-tool from ro_binds, got err=%v out=%q", shErr, out)
+		}
+		if _, wErr := d.execScopedShell(context.Background(), rt2, &s2, "echo nope > '"+filepath.Join(toolDir, "x")+"'", "", 15); wErr == nil {
+			t.Fatalf("expected ro_binds directory to be read-only")
+		}
+	})
 }
 
 func TestScopedFetchURL_SSRFAndAllowHosts(t *testing.T) {

@@ -208,6 +208,68 @@ function toggleDetails(id: string) {
 const pluginScopesByPlugin = ref<Record<string, PluginScope[]>>({});
 const pluginScopesLoading = ref<Record<string, boolean>>({});
 const pluginScopesBusy = ref('');
+const shellRoBindsDraft = ref<Record<string, string>>({});
+const shellRoBindsSaved = ref<Record<string, boolean>>({});
+
+function shellRoBindsFromGrant(grant: PluginScopeGrant): string {
+  const raw = grant.config?.ro_binds;
+  if (!Array.isArray(raw)) return '';
+  return raw.filter((v): v is string => typeof v === 'string' && v.trim() !== '').join('\n');
+}
+
+function shellRoBindsValue(grant: PluginScopeGrant): string {
+  const stored = shellRoBindsDraft.value[grant.id];
+  return stored !== undefined ? stored : shellRoBindsFromGrant(grant);
+}
+
+function onShellRoBindsInput(grant: PluginScopeGrant, event: Event) {
+  const target = event.target as HTMLTextAreaElement;
+  shellRoBindsDraft.value = { ...shellRoBindsDraft.value, [grant.id]: target.value };
+  if (shellRoBindsSaved.value[grant.id]) {
+    shellRoBindsSaved.value = { ...shellRoBindsSaved.value, [grant.id]: false };
+  }
+}
+
+function clearShellRoBindsDraftsForScope(scope: PluginScope) {
+  const nextDraft = { ...shellRoBindsDraft.value };
+  for (const g of scope.grants ?? []) {
+    if (g.kind === 'shell') delete nextDraft[g.id];
+  }
+  shellRoBindsDraft.value = nextDraft;
+}
+
+function parseShellRoBinds(text: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+async function saveShellRoBinds(pluginId: string, scopeId: string, grant: PluginScopeGrant) {
+  pluginScopesBusy.value = grant.id;
+  try {
+    const ro_binds = parseShellRoBinds(shellRoBindsValue(grant));
+    const nextConfig: Record<string, unknown> = { ...(grant.config ?? {}), ro_binds };
+    const res = await api.mutatePluginScopeGrant(pluginId, scopeId, {
+      kind: grant.kind,
+      target: grant.target || '',
+      mode: grant.mode,
+      config: nextConfig,
+    });
+    clearShellRoBindsDraftsForScope(res.scope);
+    replacePluginScope(pluginId, res.scope);
+    shellRoBindsSaved.value = { ...shellRoBindsSaved.value, [grant.id]: true };
+  } catch (error) {
+    status.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    pluginScopesBusy.value = '';
+  }
+}
 
 async function loadPluginScopes(pluginId: string) {
   pluginScopesLoading.value = { ...pluginScopesLoading.value, [pluginId]: true };
@@ -499,21 +561,55 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
               <div
                 v-for="grant in activeScopeGrants(scope)"
                 :key="grant.id"
-                class="plugin-scope-grant-row"
+                class="plugin-scope-grant-item"
               >
-                <span class="mono plugin-scope-grant-text">{{ scopeGrantSummary(grant) }}</span>
-                <span class="plugin-scope-grant-actions">
-                  <CatBadge :tone="riskTone(scopeGrantRisk(grant))">{{ scopeGrantRisk(grant) }}</CatBadge>
-                  <CatButton
-                    v-if="!scope.revoked_at"
-                    variant="ghost"
-                    size="sm"
-                    :disabled="pluginScopesBusy === grant.id"
-                    @click="revokeOneGrant(info.id, scope.scope_id, grant)"
+                <div class="plugin-scope-grant-row">
+                  <span class="mono plugin-scope-grant-text">{{ scopeGrantSummary(grant) }}</span>
+                  <span class="plugin-scope-grant-actions">
+                    <CatBadge :tone="riskTone(scopeGrantRisk(grant))">{{ scopeGrantRisk(grant) }}</CatBadge>
+                    <CatButton
+                      v-if="!scope.revoked_at"
+                      variant="ghost"
+                      size="sm"
+                      :disabled="pluginScopesBusy === grant.id"
+                      @click="revokeOneGrant(info.id, scope.scope_id, grant)"
+                    >
+                      {{ t('scopesRevokeGrant') }}
+                    </CatButton>
+                  </span>
+                </div>
+                <div
+                  v-if="grant.kind === 'shell' && !scope.revoked_at"
+                  class="plugin-scope-shell-binds"
+                >
+                  <label
+                    class="plugin-setting-label"
+                    :for="`scope-ro-binds-${grant.id}`"
                   >
-                    {{ t('scopesRevokeGrant') }}
-                  </CatButton>
-                </span>
+                    {{ t('scopesShellRoBinds') }}
+                  </label>
+                  <textarea
+                    :id="`scope-ro-binds-${grant.id}`"
+                    class="plugin-scope-binds-input mono"
+                    rows="2"
+                    :placeholder="t('scopesShellRoBindsPlaceholder')"
+                    :value="shellRoBindsValue(grant)"
+                    @input="(event: Event) => onShellRoBindsInput(grant, event)"
+                  />
+                  <div class="plugin-scope-binds-actions">
+                    <span v-if="shellRoBindsSaved[grant.id]" class="plugin-scope-binds-saved">
+                      {{ t('scopesSaved') }}
+                    </span>
+                    <CatButton
+                      variant="secondary"
+                      size="sm"
+                      :disabled="pluginScopesBusy === grant.id"
+                      @click="saveShellRoBinds(info.id, scope.scope_id, grant)"
+                    >
+                      {{ t('scopesSave') }}
+                    </CatButton>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -690,7 +786,49 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
 .plugin-scope-grants {
   display: flex;
   flex-direction: column;
+  gap: 6px;
+}
+
+.plugin-scope-grant-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plugin-scope-shell-binds {
+  display: flex;
+  flex-direction: column;
   gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: var(--ds-radius-sm);
+  background: var(--ds-bg-panel);
+}
+
+.plugin-scope-binds-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 5px 8px;
+  border: 1px solid var(--ds-border);
+  border-radius: var(--ds-radius-sm);
+  background: var(--ds-bg);
+  color: var(--ds-text);
+  font-size: var(--ds-text-xs);
+  line-height: 1.4;
+  resize: vertical;
+}
+
+.plugin-scope-binds-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.plugin-scope-binds-saved {
+  font-size: var(--ds-text-xs);
+  color: var(--ds-ok);
 }
 
 .plugins-list {

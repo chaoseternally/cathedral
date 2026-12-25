@@ -131,7 +131,7 @@ When a plugin calls `scopes/create`, the host creates `private_root` (mode `0700
 | --- | --- | --- | --- | --- |
 | `private_fs` | `""` | `ro` \| `rw` | `{}` | Host-allocated directory only; never caller-supplied path. |
 | `project_fs` | `<project_id>` | `ro` \| `rw` | `{}` | Requires user consent. Whole-project canonicalized root in Phase 1; `subpaths` restriction is deferred to a later phase. |
-| `shell` | `""` | `deny` \| `private_only` \| `scoped` | `{"timeout_max_s": 300}` | `private_only` mounts only `private_root`; `scoped` also mounts active `project_fs` grants with matching `ro`/`rw`. |
+| `shell` | `""` | `deny` \| `private_only` \| `scoped` | `{"timeout_max_s": 300, "ro_binds": []}` | `private_only` mounts only `private_root`; `scoped` also mounts active `project_fs` grants with matching `ro`/`rw`. `PATH` is inherited from the host (absolute entries only). Optional `ro_binds` adds explicit read-only host mounts (never `/`, `$HOME`, or `~/.cathedral`). |
 | `net` | `""` | `deny` \| `allow` | `{"allow_hosts": [], "allow_private_net": false}` | Empty `allow_hosts` means any public host. SSRF blocking (loopback, link-local, RFC1918, cloud metadata) is **on by default** and may be explicitly opted out per grant via `allow_private_net: true` for local dev servers. Governs both `web_fetch` and `shell` (`--unshare-net` when denied). |
 | `mcp` | `<server_id>` | `deny` \| `allow` | `{"tools": []}` | Empty `tools` allows all non-excluded tools of that MCP server. Excludes Cathedral's built-in bridge. |
 | `skills` | `<skill_name>` \| `*` | `deny` \| `allow` | `{}` | Intersected with `cathedral-skills` enabled state. |
