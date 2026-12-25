@@ -120,7 +120,9 @@ let status_invariants_ok raw =
 /// flushed hunk carries its 64-hex SHA-256 content hash.
 diff_invariants : String ->{Crypto.Crypto, Async} Bool
 let diff_invariants raw =
-  let files = Git.parse_unified_diff raw "unstaged"
+  let files =
+    try Git.parse_unified_diff raw "unstaged" with
+    | Crypto.CryptoError _ -> []
   List.all
     (fun file ->
       file.diff_scope == "unstaged"

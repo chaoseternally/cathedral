@@ -136,27 +136,29 @@ func (s *sqliteStore) ensurePluginJobsSchema() {
 	if s == nil || s.db == nil {
 		return
 	}
-	for _, ddl := range []string{
-		`CREATE TABLE IF NOT EXISTS plugin_jobs (
-			id TEXT PRIMARY KEY,
-			plugin_id TEXT NOT NULL,
-			project_id TEXT NOT NULL DEFAULT '',
-			scope_id TEXT NOT NULL DEFAULT '',
-			title TEXT NOT NULL,
-			detail TEXT NOT NULL DEFAULT '',
-			error TEXT NOT NULL DEFAULT '',
-			status TEXT NOT NULL,
-			progress REAL NOT NULL DEFAULT 0,
-			created_at TEXT NOT NULL,
-			updated_at TEXT NOT NULL,
-			started_at TEXT NOT NULL,
-			finished_at TEXT NOT NULL DEFAULT '',
-			duration_ms INTEGER NOT NULL DEFAULT 0
-		)`,
-		`CREATE INDEX IF NOT EXISTS idx_plugin_jobs_plugin ON plugin_jobs(plugin_id, created_at DESC)`,
-	} {
-		_, _ = s.db.Exec(ddl)
-	}
+	s.pluginJobsOnce.Do(func() {
+		for _, ddl := range []string{
+			`CREATE TABLE IF NOT EXISTS plugin_jobs (
+				id TEXT PRIMARY KEY,
+				plugin_id TEXT NOT NULL,
+				project_id TEXT NOT NULL DEFAULT '',
+				scope_id TEXT NOT NULL DEFAULT '',
+				title TEXT NOT NULL,
+				detail TEXT NOT NULL DEFAULT '',
+				error TEXT NOT NULL DEFAULT '',
+				status TEXT NOT NULL,
+				progress REAL NOT NULL DEFAULT 0,
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL,
+				started_at TEXT NOT NULL,
+				finished_at TEXT NOT NULL DEFAULT '',
+				duration_ms INTEGER NOT NULL DEFAULT 0
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_plugin_jobs_plugin ON plugin_jobs(plugin_id, created_at DESC)`,
+		} {
+			_, _ = s.db.Exec(ddl)
+		}
+	})
 }
 
 func (s *sqliteStore) upsertPluginJob(job pluginJobRecord) {
@@ -188,7 +190,7 @@ func (d *cathedralDaemon) loadPluginJobsLocked() {
 	}
 	d.pluginJobsLoaded = true
 	d.store.ensurePluginJobsSchema()
-	rows, err := d.store.db.Query(
+	rows, err := d.store.reader().Query(
 		`SELECT id, plugin_id, project_id, COALESCE(scope_id, ''), title, detail, error, status, progress, created_at, updated_at, started_at, finished_at, duration_ms
 		 FROM plugin_jobs ORDER BY created_at DESC LIMIT ?`,
 		pluginJobsMaxRetained,

@@ -19,6 +19,11 @@ let request query_pairs =
     body = ""
   })
 
+diff_of : String -> String ->{Crypto.Crypto, Async} List Git.DiffFile
+let diff_of raw mode =
+  try Git.parse_unified_diff raw mode with
+  | Crypto.CryptoError _ -> []
+
 diff_sample : String
 let diff_sample =
   "diff --git a/src/a.txt b/src/a.txt\n"
@@ -103,7 +108,7 @@ suite "Cathedral.Core.Git.parse_ls_files" {
 
 suite "Cathedral.Core.Git.parse_unified_diff" {
   test "files, preamble, hunks and the content hash match the Go parser" {
-    let files = provide Crypto.system { Git.parse_unified_diff diff_sample "unstaged" }
+    let files = provide Crypto.system { diff_of diff_sample "unstaged" }
     expect (List.length files) |> to.equal 2
     let first = Option.with_default Git.empty_diff_file (List.head files)
     expect first.path |> to.equal "src/a.txt"
@@ -133,7 +138,7 @@ suite "Cathedral.Core.Git.parse_unified_diff" {
 
   test "a binary preamble marks the file binary" {
     let raw = "diff --git a/img.png b/img.png\nBinary files a/img.png and b/img.png differ\n"
-    let files = provide Crypto.system { Git.parse_unified_diff raw "staged" }
+    let files = provide Crypto.system { diff_of raw "staged" }
     let first = Option.with_default Git.empty_diff_file (List.head files)
     expect first.is_binary |> to.equal true
     expect first.path |> to.equal "img.png"
@@ -147,13 +152,13 @@ suite "Cathedral.Core.Git.parse_unified_diff" {
         ++ "@@ -1 +1 @@\n"
         ++ "-x\n"
         ++ "+y\n"
-    let files = provide Crypto.system { Git.parse_unified_diff raw "unstaged" }
+    let files = provide Crypto.system { diff_of raw "unstaged" }
     let first = Option.with_default Git.empty_diff_file (List.head files)
     expect first.path |> to.equal "sp ace.txt"
   }
 
   test "nothing before the first diff --git line is kept" {
-    let files = provide Crypto.system { Git.parse_unified_diff "noise\nmore noise\n" "all" }
+    let files = provide Crypto.system { diff_of "noise\nmore noise\n" "all" }
     expect files |> to.equal []
   }
 }
@@ -165,6 +170,23 @@ suite "Cathedral.Core.Git paths" {
     expect (Git.unquote_git_path "\"tab\\there.txt\"") |> to.equal "tab\there.txt"
     expect (Git.unquote_git_path "plain.txt") |> to.equal "plain.txt"
     expect (Git.unquote_git_path "\"unterminated") |> to.equal "\"unterminated"
+  }
+
+  test "digit_value decodes hex digits and rejects other characters" {
+    expect (Git.digit_value "0") |> to.equal (Some 0)
+    expect (Git.digit_value "9") |> to.equal (Some 9)
+    expect (Git.digit_value "a") |> to.equal (Some 10)
+    expect (Git.digit_value "F") |> to.equal (Some 15)
+    expect (Git.digit_value "g") |> to.equal None
+    expect (Git.digit_value "G") |> to.equal None
+    expect (Git.digit_value " ") |> to.equal None
+  }
+
+  test "invalid hex escapes leave the token unchanged" {
+    expect (Git.unquote_git_path "\"a/\\xgg.txt\"") |> to.equal "\"a/\\xgg.txt\""
+    expect (Git.unquote_git_path "\"\\xZZ\"") |> to.equal "\"\\xZZ\""
+    expect (Git.unquote_git_path "\"\\x4A\"") |> to.equal "J"
+    expect (Git.unquote_git_path "\"\\x41\"") |> to.equal "A"
   }
 
   test "diff_side_path strips the a/ b/ prefixes and /dev/null" {

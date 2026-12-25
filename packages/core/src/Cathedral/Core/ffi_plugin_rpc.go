@@ -30,6 +30,9 @@ const (
 	pluginRPCBadFramesLimit   = 32
 	pluginRPCMaxQueue         = 128
 	pluginRPCGracePeriod      = 2 * time.Second
+	// pluginRPCMaxConcurrentCallbacks bounds in-flight callbacks so a plugin
+	// cannot fan out unbounded goroutines; excess requests get a JSON-RPC error.
+	pluginRPCMaxConcurrentCallbacks = 64
 )
 
 type pluginLaunchConfig struct {
@@ -315,6 +318,9 @@ type pluginProcess struct {
 	streams   map[int64]pendingProviderStream
 	nextID    int64
 
+	callbackOnce  sync.Once
+	callbackSlots chan struct{}
+
 	cacheMu sync.Mutex
 	cache   map[string]string
 }
@@ -489,6 +495,21 @@ func readPluginRPCLine(r *bufio.Reader) ([]byte, error) {
 func (p *pluginProcess) readLoop(stdout *os.File, done <-chan struct{}) {
 	defer stdout.Close()
 	reader := bufio.NewReaderSize(stdout, 64<<10)
+	notifyCh := make(chan pluginRPCEnvelope, pluginRPCMaxQueue)
+	notifyStop := make(chan struct{})
+	defer close(notifyStop)
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case <-notifyStop:
+				return
+			case env := <-notifyCh:
+				p.handlePluginFrame(env)
+			}
+		}
+	}()
 	badFrames := 0
 	for {
 		line, err := readPluginRPCLine(reader)
@@ -516,7 +537,23 @@ func (p *pluginProcess) readLoop(stdout *os.File, done <-chan struct{}) {
 		}
 		badFrames = 0
 		if env.Method != "" {
-			p.handlePluginFrame(env)
+			if env.Method == "ws/emit" && len(env.ID) == 0 {
+				// Keep plugin-emitted events in arrival order on a dedicated
+				// worker so a slow callback never blocks the reader.
+				select {
+				case notifyCh <- env:
+				case <-done:
+					return
+				default:
+					p.dispatchPluginCallback(env, done)
+				}
+				continue
+			}
+			if pluginFrameNeedsAsyncCallback(env) {
+				p.dispatchPluginCallback(env, done)
+			} else {
+				p.handlePluginFrame(env)
+			}
 			continue
 		}
 		if len(env.ID) == 0 || string(env.ID) == "null" || (len(env.Result) == 0 && env.Error == nil) {
@@ -533,11 +570,97 @@ func (p *pluginProcess) readLoop(stdout *os.File, done <-chan struct{}) {
 		if ch == nil {
 			continue
 		}
+		reply := pluginRPCReply{result: env.Result}
 		if env.Error != nil {
-			ch <- pluginRPCReply{err: fmt.Errorf("plugin error %d: %s", env.Error.Code, env.Error.Message)}
-		} else {
-			ch <- pluginRPCReply{result: env.Result}
+			reply = pluginRPCReply{err: fmt.Errorf("plugin error %d: %s", env.Error.Code, env.Error.Message)}
 		}
+		select {
+		case ch <- reply:
+		case <-done:
+			return
+		}
+	}
+}
+
+// pluginFrameNeedsAsyncCallback leaves ordered streaming deltas and ignored
+// notifications on the reader fast path; every callback/request is offloaded
+// so a slow or re-entrant host callback cannot block response/event delivery.
+func pluginFrameNeedsAsyncCallback(env pluginRPCEnvelope) bool {
+	if env.Method == "llm_provider/delta" && len(env.ID) == 0 {
+		return false
+	}
+	if env.Method != "ws/emit" && len(env.ID) == 0 {
+		return false
+	}
+	return true
+}
+
+func (p *pluginProcess) callbackSemaphore() chan struct{} {
+	p.callbackOnce.Do(func() {
+		p.callbackSlots = make(chan struct{}, pluginRPCMaxConcurrentCallbacks)
+	})
+	return p.callbackSlots
+}
+
+func (p *pluginProcess) dispatchPluginCallback(env pluginRPCEnvelope, done <-chan struct{}) {
+	sem := p.callbackSemaphore()
+	select {
+	case sem <- struct{}{}:
+	case <-done:
+		return
+	default:
+		p.sendPluginCallbackReply(env.ID, nil, &pluginRPCError{
+			Code:    -32000,
+			Message: "plugin callback concurrency limit exceeded",
+		})
+		return
+	}
+	go func() {
+		defer func() {
+			<-sem
+			if r := recover(); r != nil {
+				p.sendPluginCallbackReply(env.ID, nil, &pluginRPCError{
+					Code:    -32603,
+					Message: fmt.Sprintf("plugin callback panicked: %v", r),
+				})
+			}
+		}()
+		select {
+		case <-done:
+			return
+		default:
+		}
+		p.handlePluginFrame(env)
+	}()
+}
+
+func (p *pluginProcess) invokePluginCallbackSafe(method string, params json.RawMessage) (result any, rpcErr *pluginRPCError) {
+	defer func() {
+		if r := recover(); r != nil {
+			result = nil
+			rpcErr = &pluginRPCError{Code: -32603, Message: fmt.Sprintf("plugin callback panicked: %v", r)}
+		}
+	}()
+	return p.handleCallback(method, params)
+}
+
+func (p *pluginProcess) sendPluginCallbackReply(id json.RawMessage, result any, rpcErr *pluginRPCError) {
+	if len(id) == 0 || string(id) == "null" {
+		return
+	}
+	payload := map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(id)}
+	if rpcErr != nil {
+		payload["error"] = rpcErr
+	} else {
+		payload["result"] = result
+	}
+	line, err := json.Marshal(payload)
+	if err != nil || len(line)+1 > pluginRPCMaxLineBytes {
+		return
+	}
+	line = append(line, '\n')
+	if err := p.sendLine(line); err != nil {
+		p.fail(err)
 	}
 }
 
@@ -561,24 +684,8 @@ func (p *pluginProcess) handlePluginFrame(env pluginRPCEnvelope) {
 	if env.Method != "ws/emit" && len(env.ID) == 0 {
 		return // notifications other than ws/emit have no callback contract
 	}
-	result, rpcErr := p.handleCallback(env.Method, env.Params)
-	if len(env.ID) == 0 || string(env.ID) == "null" {
-		return
-	}
-	payload := map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(env.ID)}
-	if rpcErr != nil {
-		payload["error"] = rpcErr
-	} else {
-		payload["result"] = result
-	}
-	line, err := json.Marshal(payload)
-	if err != nil || len(line)+1 > pluginRPCMaxLineBytes {
-		return
-	}
-	line = append(line, '\n')
-	if err := p.sendLine(line); err != nil {
-		p.fail(err)
-	}
+	result, rpcErr := p.invokePluginCallbackSafe(env.Method, env.Params)
+	p.sendPluginCallbackReply(env.ID, result, rpcErr)
 }
 
 func (p *pluginProcess) handleCallback(method string, params json.RawMessage) (any, *pluginRPCError) {
@@ -946,7 +1053,7 @@ func (d *cathedralDaemon) pluginWorkingDir(projectID string) (string, error) {
 		return d.workspaceDir, nil
 	}
 	var root string
-	if err := d.store.db.QueryRow("SELECT root_path FROM projects WHERE id = ?", projectID).Scan(&root); err != nil {
+	if err := d.store.reader().QueryRow("SELECT root_path FROM projects WHERE id = ?", projectID).Scan(&root); err != nil {
 		return "", fmt.Errorf("unknown project: %s", projectID)
 	}
 	info, err := os.Stat(root)

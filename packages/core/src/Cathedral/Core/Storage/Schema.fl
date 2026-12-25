@@ -90,6 +90,18 @@ let migrations = [
   "ALTER TABLE crons ADD COLUMN last_claimed_occurrence TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE crons ADD COLUMN delivery_target TEXT NOT NULL DEFAULT ''",
 ]
+
+/// Indexes for the hot queries flagged by the audit. They run after the
+/// ALTER migrations because `sessions.owner_scope_id` only exists on new and
+/// migrated databases.
+hot_indexes : List String
+let hot_indexes = [
+  "CREATE INDEX IF NOT EXISTS idx_messages_session_created ON messages(session_id, created_at)",
+  "CREATE INDEX IF NOT EXISTS idx_tool_logs_session ON tool_logs(session_id)",
+  "CREATE INDEX IF NOT EXISTS idx_sessions_owner_scope_created ON sessions(owner_scope_id, created_at)",
+  "CREATE INDEX IF NOT EXISTS idx_messages_status ON messages(status)",
+]
+
 migrate : Unit ->{Db.Db} Result String Unit
 let migrate () =
   result {
@@ -100,5 +112,6 @@ let migrate () =
         | Db.DbError _ -> ()
       )
       migrations)
+    ignore (Db.Db.exec_batch (List.map Db.statement hot_indexes))
   }
   |> Db.map_error

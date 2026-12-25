@@ -97,7 +97,7 @@ func (d *cathedralDaemon) hasActiveCronRun(cronID string) bool {
 func (d *cathedralDaemon) cronExecutionAllowed(c cronRecord) bool {
 	if c.OwnerPluginID != "" && d.store != nil {
 		var enabled int
-		if err := d.store.db.QueryRow("SELECT enabled FROM plugin_states WHERE plugin_id = ?", c.OwnerPluginID).Scan(&enabled); err == nil && enabled == 0 {
+		if err := d.store.reader().QueryRow("SELECT enabled FROM plugin_states WHERE plugin_id = ?", c.OwnerPluginID).Scan(&enabled); err == nil && enabled == 0 {
 			return false
 		}
 	}

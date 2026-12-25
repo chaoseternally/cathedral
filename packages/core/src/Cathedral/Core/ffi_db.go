@@ -117,7 +117,7 @@ func ffiDBQuery(_ *flickrt.Fiber, storeVal, sqlVal, paramsVal flickrt.Value) (fl
 	if !ok {
 		return nil, errors.New("cathedral: unknown store handle")
 	}
-	rows, err := store.db.Query(flickrt.AsString(sqlVal), sqlParamsFromValue(paramsVal)...)
+	rows, err := store.reader().Query(flickrt.AsString(sqlVal), sqlParamsFromValue(paramsVal)...)
 	if err != nil {
 		return nil, err
 	}

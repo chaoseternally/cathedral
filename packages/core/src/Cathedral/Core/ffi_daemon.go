@@ -145,6 +145,8 @@ type cathedralDaemon struct {
 	turnDrainCallback flickrt.Value
 	acpMu             sync.Mutex
 	acpSessions       map[string]*agyACPSession
+	acpStartMu        sync.Mutex
+	acpStartLocks     map[string]chan struct{}
 	acpLifecycleMu    sync.Mutex
 	acpLifecycle      *acpLifecycle
 	acpAuthMu         sync.Mutex
@@ -3066,7 +3068,7 @@ func (d *cathedralDaemon) runIdleCompactionSweep() {
 	}
 	windowStart := ttl - lead
 
-	rows, err := d.store.db.Query(
+	rows, err := d.store.reader().Query(
 		"SELECT session_id, input_tokens, measured_at FROM session_usage WHERE input_tokens >= ? AND measured_at != ''",
 		minTokens,
 	)

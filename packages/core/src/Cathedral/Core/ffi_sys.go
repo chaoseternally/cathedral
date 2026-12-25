@@ -30,7 +30,7 @@ func isGitRepo(path string) bool {
 
 func (d *cathedralDaemon) projectRecord(id string) (projectRecord, error) {
 	rec := projectRecord{ID: id}
-	err := d.store.db.QueryRow(
+	err := d.store.reader().QueryRow(
 		"SELECT name, root_path, layout_json, last_opened_at FROM projects WHERE id = ?", id,
 	).Scan(&rec.Name, &rec.RootPath, &rec.LayoutJSON, &rec.LastOpenedAt)
 	if err != nil {

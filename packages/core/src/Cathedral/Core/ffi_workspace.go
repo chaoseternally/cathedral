@@ -103,7 +103,7 @@ func (d *cathedralDaemon) projectSystemPromptForWorkspace(workspace string) stri
 		return ""
 	}
 	var prompt string
-	if err := d.store.db.QueryRow("SELECT system_prompt FROM projects WHERE root_path = ?", root).Scan(&prompt); err != nil {
+	if err := d.store.reader().QueryRow("SELECT system_prompt FROM projects WHERE root_path = ?", root).Scan(&prompt); err != nil {
 		return ""
 	}
 	return strings.TrimSpace(prompt)
@@ -122,7 +122,7 @@ func (d *cathedralDaemon) configuredSystemPrompt(settings map[string]string, wor
 func (d *cathedralDaemon) projectRootForSession(sessionID string) string {
 	if d.store != nil && d.store.db != nil && strings.TrimSpace(sessionID) != "" {
 		var src string
-		if err := d.store.db.QueryRow("SELECT source_workspace FROM sessions WHERE id = ?", sessionID).Scan(&src); err == nil {
+		if err := d.store.reader().QueryRow("SELECT source_workspace FROM sessions WHERE id = ?", sessionID).Scan(&src); err == nil {
 			if trimmed := strings.TrimSpace(src); trimmed != "" {
 				return trimmed
 			}

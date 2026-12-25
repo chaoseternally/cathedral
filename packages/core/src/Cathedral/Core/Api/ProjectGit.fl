@@ -331,17 +331,22 @@ let diff_response root mode rel =
   if Fs.is_git_repo root |> not then
     empty_diff root mode
   else
-    let result = Git.project_diff root mode rel
-    Http.json_response
-      200
-      DiffBody.schema
-      ({
-        root
-        is_git = true
-        diff_scope = mode
-        truncated = result.truncated
-        files = result.files
-      })
+    let outcome =
+      try Ok (Git.project_diff root mode rel) with
+      | Crypto.CryptoError message -> Err message
+    match outcome with
+    | Err message -> Http.error_response 500 message
+    | Ok result ->
+      Http.json_response
+        200
+        DiffBody.schema
+        ({
+          root
+          is_git = true
+          diff_scope = mode
+          truncated = result.truncated
+          files = result.files
+        })
 
 handle_diff_live :
   Contract.HttpRequest ->

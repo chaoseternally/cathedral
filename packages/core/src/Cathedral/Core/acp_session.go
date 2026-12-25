@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"flick.app/flickrt"
-	"io"
 	"os"
 	"os/exec"
 	"regexp"
@@ -434,6 +433,39 @@ func acpSetupSessionID(result json.RawMessage) string {
 	}
 	return strings.TrimSpace(setup.SessionID)
 }
+
+// acpInitTimeoutDefault bounds the non-NPX initialize/resume/load/new
+// handshake; the NPX default keeps its extra package-launch allowance.
+const (
+	acpInitDefaultTimeout    = 60 * time.Second
+	acpInitNPXDefaultTimeout = 30 * time.Second
+)
+
+// acpInitTimeout reads CATHEDRAL_ACP_INIT_TIMEOUT (Go duration or positive
+// bare seconds). Invalid or non-positive values fall back to 60s; with no
+// override a non-NPX provider uses 60s and NPX keeps 30s.
+func acpInitTimeout(isNPX ...bool) time.Duration {
+	useNPXDefault := len(isNPX) > 0 && isNPX[0]
+	raw := strings.TrimSpace(os.Getenv("CATHEDRAL_ACP_INIT_TIMEOUT"))
+	if raw == "" {
+		if useNPXDefault {
+			return acpInitNPXDefaultTimeout
+		}
+		return acpInitDefaultTimeout
+	}
+	if n, err := strconv.Atoi(raw); err == nil {
+		if n > 0 && int64(n) <= (1<<63-1)/1_000_000_000 {
+			return time.Duration(n) * time.Second
+		}
+		return acpInitDefaultTimeout
+	}
+	parsed, err := time.ParseDuration(raw)
+	if err != nil || parsed <= 0 {
+		return acpInitDefaultTimeout
+	}
+	return parsed
+}
+
 func startACPSession(ctx context.Context, provider, workspaceDir, savedACPSessionID string) (*agyACPSession, error) {
 	return startACPSessionWithMCP(ctx, provider, workspaceDir, savedACPSessionID, "", "", nil, nil)
 }
@@ -509,13 +541,14 @@ func startACPSessionWithDialect(ctx context.Context, dialect acpDialect, provide
 			if len(line) > 0 {
 				var msg agyRPCMessage
 				if json.Unmarshal(line, &msg) == nil {
-					s.msgCh <- msg
+					select {
+					case s.msgCh <- msg:
+					case <-s.doneCh:
+						return
+					}
 				}
 			}
 			if readErr != nil {
-				if !errors.Is(readErr, io.EOF) {
-					return
-				}
 				return
 			}
 		}
@@ -525,10 +558,7 @@ func startACPSessionWithDialect(ctx context.Context, dialect acpDialect, provide
 		close(s.doneCh)
 	}()
 
-	initTimeout := 15 * time.Second
-	if spec.isNPX {
-		initTimeout = 30 * time.Second
-	}
+	initTimeout := acpInitTimeout(spec.isNPX)
 	initCtx, cancel := context.WithTimeout(ctx, initTimeout)
 	defer cancel()
 
@@ -734,7 +764,55 @@ func (d *cathedralDaemon) broadcastModelLimit(sessionID, provider, model string,
 	})
 }
 
+// lockACPSessionStart serializes starts for one session id with a per-key
+// channel lock, so waiting on a slow handshake never blocks other sessions.
+// The returned release closure must be called once the start completes.
+func (d *cathedralDaemon) lockACPSessionStart(ctx context.Context, sessionID string) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	key := strings.TrimSpace(sessionID)
+	for {
+		d.acpStartMu.Lock()
+		if d.acpStartLocks == nil {
+			d.acpStartLocks = map[string]chan struct{}{}
+		}
+		if wait, busy := d.acpStartLocks[key]; busy {
+			d.acpStartMu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		releaseCh := make(chan struct{})
+		d.acpStartLocks[key] = releaseCh
+		d.acpStartMu.Unlock()
+		var once sync.Once
+		return func() {
+			once.Do(func() {
+				d.acpStartMu.Lock()
+				if d.acpStartLocks[key] == releaseCh {
+					delete(d.acpStartLocks, key)
+				}
+				close(releaseCh)
+				d.acpStartMu.Unlock()
+			})
+		}, nil
+	}
+}
+
 func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, sessionID string, forceNew bool) (*agyACPSession, bool, error) {
+	release, err := d.lockACPSessionStart(ctx, sessionID)
+	if err != nil {
+		return nil, false, err
+	}
+	defer release()
+	return d.getOrCreateACPSessionLocked(ctx, provider, sessionID, forceNew)
+}
+
+func (d *cathedralDaemon) getOrCreateACPSessionLocked(ctx context.Context, provider, sessionID string, forceNew bool) (*agyACPSession, bool, error) {
 	if _, ok := d.pluginACPProvider(provider); !ok {
 		return nil, false, errors.New("unknown ACP provider")
 	}

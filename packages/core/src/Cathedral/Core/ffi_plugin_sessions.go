@@ -155,7 +155,7 @@ func (p *pluginProcess) sessionSourceWorkspace(sessionID string) string {
 		return ""
 	}
 	var source string
-	if err := p.daemon.store.db.QueryRow(
+	if err := p.daemon.store.reader().QueryRow(
 		"SELECT source_workspace FROM sessions WHERE id = ?", sessionID,
 	).Scan(&source); err != nil {
 		return ""
@@ -264,7 +264,7 @@ func (p *pluginProcess) pluginSessionsList(in pluginSessionParams) (any, *plugin
 	if ws := strings.TrimSpace(in.Workspace); ws != "" && !workspaceHintMatches(ws, root, name) {
 		return nil, pluginRPCDenied("workspace does not belong to this plugin: " + ws)
 	}
-	rows, err := p.daemon.store.db.Query(
+	rows, err := p.daemon.store.reader().Query(
 		"SELECT id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at, acp_session_id, acp_synced_head_id FROM sessions ORDER BY created_at DESC",
 	)
 	if err != nil {

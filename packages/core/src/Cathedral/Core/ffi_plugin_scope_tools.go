@@ -170,7 +170,7 @@ func (d *cathedralDaemon) sessionOwnerOf(sessionID string) (pluginID, scopeID st
 	if d == nil || d.store == nil || d.store.db == nil || strings.TrimSpace(sessionID) == "" {
 		return "", ""
 	}
-	_ = d.store.db.QueryRow(
+	_ = d.store.reader().QueryRow(
 		"SELECT COALESCE(owner_plugin_id, ''), COALESCE(owner_scope_id, '') FROM sessions WHERE id = ?",
 		sessionID,
 	).Scan(&pluginID, &scopeID)
@@ -183,7 +183,7 @@ func (d *cathedralDaemon) projectIDForWorkspace(ws string) string {
 	}
 	clean := filepath.Clean(strings.TrimSpace(ws))
 	var id string
-	if err := d.store.db.QueryRow("SELECT id FROM projects WHERE root_path = ?", clean).Scan(&id); err == nil {
+	if err := d.store.reader().QueryRow("SELECT id FROM projects WHERE root_path = ?", clean).Scan(&id); err == nil {
 		return id
 	}
 	return ""
@@ -653,7 +653,7 @@ func (d *cathedralDaemon) executeScopedHostTool(ctx context.Context, rt pluginSc
 			limit = 50
 		}
 		query := strings.ToLower(strings.TrimSpace(args["query"]))
-		rows, qErr := d.store.db.Query(
+		rows, qErr := d.store.reader().Query(
 			`SELECT s.id, s.title, s.workspace, s.created_at,
 			        (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS msg_count,
 			        COALESCE(s.owner_plugin_id, ''), COALESCE(s.owner_scope_id, '')

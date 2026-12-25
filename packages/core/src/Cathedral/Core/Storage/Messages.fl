@@ -449,9 +449,11 @@ let upsert_message message =
   Db.map_error (result { ignore (Db.Db.exec sql (message_params message)) })
 
 /// Inserts a message under the session's current active head (when its
-/// parent is empty) and moves the head onto it in one batch, so a turn
-/// that starts while an older one is still persisting extends the branch
-/// instead of forking it. The stored message is assembled here, in Flick.
+/// parent is empty) and moves the head onto it in one `exec_batch`
+/// transaction, so a failure rolls back both writes and partial messages
+/// cannot be left behind. A turn that starts while an older one is still
+/// persisting therefore extends the branch instead of forking it. The stored
+/// message is assembled here, in Flick.
 append_message : Ffi.MessageData ->{Db.Db} Result String Ffi.MessageData
 let append_message message =
   Db.map_error

@@ -179,30 +179,30 @@ type agyACPSession struct {
 	// the active turn's base handler, then the idle/synthetic handler).
 	// This replaces the old per-turn consumers plus drainIdle, which
 	// silently discarded frames that arrived between turns.
-	dispMu       sync.Mutex
-	dispStarted  bool
-	dispDone     chan struct{}
-	respWaiters  map[int]chan agyRPCMessage
-	pendingResp  map[int]agyRPCMessage
-	overrideSet  bool
-	overrideUpd  func(map[string]any)
-	overrideReq  func(agyRPCMessage)
-	baseUpd      func(map[string]any)
-	baseReq      func(agyRPCMessage)
-	idleUpd      func(map[string]any)
-	idleReq      func(agyRPCMessage)
-	closingFlag  bool
+	dispMu      sync.Mutex
+	dispStarted bool
+	dispDone    chan struct{}
+	respWaiters map[int]chan agyRPCMessage
+	pendingResp map[int]agyRPCMessage
+	overrideSet bool
+	overrideUpd func(map[string]any)
+	overrideReq func(agyRPCMessage)
+	baseUpd     func(map[string]any)
+	baseReq     func(agyRPCMessage)
+	idleUpd     func(map[string]any)
+	idleReq     func(agyRPCMessage)
+	closingFlag bool
 
 	// Idle/synthetic-turn state, owned by the daemon's idle handler (see
 	// acp_stream.go). idleMu serializes synthetic creation, frame
 	// processing while idle, quarantine transitions and finalization.
-	idleMu            sync.Mutex
-	synthetic         *acpSyntheticTurn
-	quarantine        bool
-	idleUnknownSeen   map[string]bool
-	idleLogSeen       map[string]bool
-	syntheticQuiet    time.Duration
-	syntheticMaxTurn  time.Duration
+	idleMu           sync.Mutex
+	synthetic        *acpSyntheticTurn
+	quarantine       bool
+	idleUnknownSeen  map[string]bool
+	idleLogSeen      map[string]bool
+	syntheticQuiet   time.Duration
+	syntheticMaxTurn time.Duration
 }
 
 // acpAvailableCommand is one slash command an ACP agent advertised via
@@ -683,6 +683,8 @@ func (s *agyACPSession) waitForResponse(
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	case <-s.doneCh:
+		return nil, s.formatError(firstNonEmpty(s.provider, "acp")+" exited unexpectedly", nil)
 	case msg, ok := <-ch:
 		if !ok {
 			return nil, s.formatError(firstNonEmpty(s.provider, "acp")+" exited unexpectedly", nil)

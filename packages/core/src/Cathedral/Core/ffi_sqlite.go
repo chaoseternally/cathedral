@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -369,8 +370,48 @@ type modelInfo struct {
 // ============================================================================
 
 type sqliteStore struct {
-	db        *sql.DB
+	// db is the single writer connection. All mutations and transactions run
+	// through it so writes stay serialized.
+	db *sql.DB
+	// readDB is a separate read-only pool over the same WAL database, so
+	// concurrent reads do not contend with the writer connection.
+	readDB    *sql.DB
 	masterKey []byte
+
+	sessionQueueOnce       sync.Once
+	sessionQueueErr        error
+	sessionWorktreeOnce    sync.Once
+	sessionWorktreeErr     error
+	cronOnce               sync.Once
+	pendingHooksOnce       sync.Once
+	pendingHooksErr        error
+	hotIndexesMu           sync.Mutex
+	hotIndexesReady        bool
+	pluginJobsOnce         sync.Once
+	pluginScopesOnce       sync.Once
+	pluginScopeColumnsOnce sync.Once
+}
+
+// hasTable reports whether a table exists yet; Go-side migrations may run
+// before Flick's schema creates it.
+func (s *sqliteStore) hasTable(name string) bool {
+	if s == nil || s.db == nil {
+		return false
+	}
+	var count int
+	return s.db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?", name).Scan(&count) == nil && count > 0
+}
+
+// reader returns the read pool, falling back to the writer for hand-built
+// stores in tests that only set db.
+func (s *sqliteStore) reader() *sql.DB {
+	if s == nil {
+		return nil
+	}
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.db
 }
 
 func loadMasterKeyFile(keyPath string) ([]byte, error) {
@@ -487,22 +528,73 @@ func newSQLiteStore(dbPath string) (*sqliteStore, error) {
 	}
 	// synchronous(FULL) makes every committed checkpoint fsync the WAL, so a
 	// power loss cannot take checkpointed turn progress with it.
-	dsn := dbPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=synchronous(FULL)"
-	db, err := sql.Open("sqlite", dsn)
+	writeDSN := dbPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=synchronous(FULL)"
+	db, err := sql.Open("sqlite", writeDSN)
 	if err != nil {
 		return nil, err
 	}
+	// One writer connection serializes every write and transaction. Readers
+	// use a separate pool below and only need WAL + busy_timeout + query_only.
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	_ = os.Chmod(dbPath, 0o600)
 	store := &sqliteStore{db: db, masterKey: masterKey}
 	if err := store.ensureSessionQueueSchema(); err != nil {
+		_ = db.Close()
 		return nil, err
 	}
 	if err := store.ensureSessionWorktreeColumns(); err != nil {
+		_ = db.Close()
 		return nil, err
 	}
 	store.ensureCronSchema()
+	store.ensureHotIndexes()
+
+	readDSN := dbPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=query_only(ON)"
+	readDB, err := sql.Open("sqlite", readDSN)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	readDB.SetMaxOpenConns(4)
+	readDB.SetMaxIdleConns(4)
+	if err := readDB.Ping(); err != nil {
+		_ = readDB.Close()
+		_ = db.Close()
+		return nil, err
+	}
+	store.readDB = readDB
 	return store, nil
+}
+
+// Hot-query indexes mirrored in Storage.Schema. Missing tables/columns on a
+// pre-migration database make these harmless no-ops; Flick's migration creates
+// them once the tables and columns exist.
+var hotIndexDDL = []string{
+	`CREATE INDEX IF NOT EXISTS idx_messages_session_created ON messages(session_id, created_at)`,
+	`CREATE INDEX IF NOT EXISTS idx_tool_logs_session ON tool_logs(session_id)`,
+	`CREATE INDEX IF NOT EXISTS idx_sessions_owner_scope_created ON sessions(owner_scope_id, created_at)`,
+	`CREATE INDEX IF NOT EXISTS idx_messages_status ON messages(status)`,
+}
+
+func (s *sqliteStore) ensureHotIndexes() {
+	if s == nil || s.db == nil {
+		return
+	}
+	s.hotIndexesMu.Lock()
+	defer s.hotIndexesMu.Unlock()
+	if s.hotIndexesReady {
+		return
+	}
+	allReady := true
+	for _, ddl := range hotIndexDDL {
+		if _, err := s.db.Exec(ddl); err != nil {
+			allReady = false
+		}
+	}
+	if allReady {
+		s.hotIndexesReady = true
+	}
 }
 
 // ensureSessionWorktreeColumns adds the git-worktree columns to sessions on
@@ -510,21 +602,33 @@ func newSQLiteStore(dbPath string) (*sqliteStore, error) {
 // Schema migration carries the same ALTERs; this keeps Go-side readers
 // (checkpoint tests, future primitives) safe before it runs.
 func (s *sqliteStore) ensureSessionWorktreeColumns() error {
-	for _, col := range []string{"worktree_path", "worktree_branch", "base_branch", "source_workspace"} {
-		_, _ = s.db.Exec("ALTER TABLE sessions ADD COLUMN " + col + " TEXT NOT NULL DEFAULT ''")
+	if s == nil || s.db == nil || !s.hasTable("sessions") {
+		return nil
 	}
-	return nil
+	s.sessionWorktreeOnce.Do(func() {
+		for _, col := range []string{"worktree_path", "worktree_branch", "base_branch", "source_workspace"} {
+			_, _ = s.db.Exec("ALTER TABLE sessions ADD COLUMN " + col + " TEXT NOT NULL DEFAULT ''")
+		}
+	})
+	return s.sessionWorktreeErr
 }
 
 // ensureSessionQueueSchema creates the queue table/index if missing. A
 // foreign key to a not-yet-created sessions table is legal in SQLite, so
-// this is safe before Flick's schema migration runs.
+// this is safe before Flick's schema migration runs. Guarded so it runs once
+// per opened store instead of on every queue call.
 func (s *sqliteStore) ensureSessionQueueSchema() error {
-	if _, err := s.db.Exec(sessionQueueDDL); err != nil {
-		return err
+	if s == nil || s.db == nil {
+		return nil
 	}
-	_, err := s.db.Exec(sessionQueueIndexDDL)
-	return err
+	s.sessionQueueOnce.Do(func() {
+		if _, err := s.db.Exec(sessionQueueDDL); err != nil {
+			s.sessionQueueErr = err
+			return
+		}
+		_, s.sessionQueueErr = s.db.Exec(sessionQueueIndexDDL)
+	})
+	return s.sessionQueueErr
 }
 
 func decodeQueueStringList(raw string) []string {
@@ -599,7 +703,7 @@ func (s *sqliteStore) listSessionQueueItems(sessionID string) ([]sessionQueueRec
 	if err := s.ensureSessionQueueSchema(); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(
+	rows, err := s.reader().Query(
 		"SELECT "+sessionQueueColumns+" FROM session_queue WHERE session_id = ? ORDER BY position ASC, created_at ASC, rowid ASC",
 		sessionID,
 	)
@@ -700,7 +804,7 @@ func (s *sqliteStore) getSessionACPID(sessionID string) string {
 		return ""
 	}
 	var acpID string
-	_ = s.db.QueryRow("SELECT acp_session_id FROM sessions WHERE id = ?", sessionID).Scan(&acpID)
+	_ = s.reader().QueryRow("SELECT acp_session_id FROM sessions WHERE id = ?", sessionID).Scan(&acpID)
 	return strings.TrimSpace(acpID)
 }
 
@@ -722,7 +826,7 @@ func decodeRoleOverrides(raw string) []roleOverride {
 }
 
 func (s *sqliteStore) listRoles() ([]roleRecord, error) {
-	rows, err := s.db.Query("SELECT id, name, provider, model, thinking, policy_overrides_json, system_prompt FROM roles ORDER BY created_at ASC")
+	rows, err := s.reader().Query("SELECT id, name, provider, model, thinking, policy_overrides_json, system_prompt FROM roles ORDER BY created_at ASC")
 	if err != nil {
 		return nil, err
 	}
@@ -743,7 +847,7 @@ func (s *sqliteStore) listRoles() ([]roleRecord, error) {
 func (s *sqliteStore) getRole(id string) (*roleRecord, error) {
 	var r roleRecord
 	var overridesJSON string
-	err := s.db.QueryRow("SELECT id, name, provider, model, thinking, policy_overrides_json, system_prompt FROM roles WHERE id = ?", id).
+	err := s.reader().QueryRow("SELECT id, name, provider, model, thinking, policy_overrides_json, system_prompt FROM roles WHERE id = ?", id).
 		Scan(&r.ID, &r.Name, &r.Provider, &r.Model, &r.Thinking, &overridesJSON, &r.Prompt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -783,7 +887,7 @@ func thinkingChoices(choices map[string]string) []thinkingChoice {
 func (s *sqliteStore) getSession(id string) (*sessionRecord, error) {
 	var sRec sessionRecord
 	var thinkingJSON string
-	err := s.db.QueryRow(
+	err := s.reader().QueryRow(
 		"SELECT id, workspace, title, provider, model, thinking_by_model_json, active_head_id, created_at, acp_session_id, acp_synced_head_id FROM sessions WHERE id = ?", id,
 	).Scan(&sRec.ID, &sRec.Workspace, &sRec.Title, &sRec.Provider, &sRec.Model, &thinkingJSON, &sRec.ActiveHeadID, &sRec.CreatedAt, &sRec.ACPSessionID, &sRec.ACPSyncedHead)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -802,7 +906,7 @@ func (s *sqliteStore) resetSessionACP(id string) error {
 }
 
 func (s *sqliteStore) getSessionACPState(id string) (acpID, syncedHead string) {
-	_ = s.db.QueryRow("SELECT acp_session_id, acp_synced_head_id FROM sessions WHERE id = ?", id).Scan(&acpID, &syncedHead)
+	_ = s.reader().QueryRow("SELECT acp_session_id, acp_synced_head_id FROM sessions WHERE id = ?", id).Scan(&acpID, &syncedHead)
 	return strings.TrimSpace(acpID), strings.TrimSpace(syncedHead)
 }
 
@@ -839,10 +943,21 @@ const pendingHooksDDL = `CREATE TABLE IF NOT EXISTS acp_pending_hooks (
 	created_at TEXT NOT NULL DEFAULT ''
 )`
 
+// ensurePendingHooksSchema creates the lazy hook queue table once per store.
+func (s *sqliteStore) ensurePendingHooksSchema() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	s.pendingHooksOnce.Do(func() {
+		_, s.pendingHooksErr = s.db.Exec(pendingHooksDDL)
+	})
+	return s.pendingHooksErr
+}
+
 // enqueuePendingHook stores one turn_end payload for Flick to fire. The
 // table is created lazily so no schema migration is needed for the queue.
 func (s *sqliteStore) enqueuePendingHook(sessionID, payload string) error {
-	if _, err := s.db.Exec(pendingHooksDDL); err != nil {
+	if err := s.ensurePendingHooksSchema(); err != nil {
 		return err
 	}
 	_, err := s.db.Exec(
@@ -855,7 +970,7 @@ func (s *sqliteStore) enqueuePendingHook(sessionID, payload string) error {
 // takePendingHooks atomically reads and deletes every queued payload in
 // insertion order, so a drain never fires the same completion twice.
 func (s *sqliteStore) takePendingHooks() ([]pendingHook, error) {
-	if _, err := s.db.Exec(pendingHooksDDL); err != nil {
+	if err := s.ensurePendingHooksSchema(); err != nil {
 		return nil, err
 	}
 	tx, err := s.db.Begin()
@@ -899,7 +1014,7 @@ func (s *sqliteStore) insertCompaction(rec compactionRecord) error {
 }
 
 func (s *sqliteStore) listCompactions(sessionID string) ([]compactionRecord, error) {
-	rows, err := s.db.Query(
+	rows, err := s.reader().Query(
 		"SELECT id, session_id, covered_through_id, summary, created_at FROM session_compactions WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
 		sessionID,
 	)
@@ -935,7 +1050,7 @@ func (s *sqliteStore) saveSessionUsage(u sessionUsage) error {
 
 func (s *sqliteStore) getSessionUsage(sessionID string) (sessionUsage, bool, error) {
 	var u sessionUsage
-	err := s.db.QueryRow(
+	err := s.reader().QueryRow(
 		"SELECT session_id, input_tokens, output_tokens, cache_read_tokens, model, measured_at FROM session_usage WHERE session_id = ?",
 		sessionID,
 	).Scan(&u.SessionID, &u.InputTokens, &u.OutputTokens, &u.CacheReadTokens, &u.Model, &u.MeasuredAt)
@@ -1043,7 +1158,7 @@ func scanMessageRow(scan func(dest ...any) error) (messageRecord, error) {
 // row exists. Streaming checkpoints snapshot the live draft through it.
 func (s *sqliteStore) getMessage(id string) (messageRecord, bool, error) {
 	m, err := scanMessageRow(func(dest ...any) error {
-		return s.db.QueryRow("SELECT "+messageColumns+" FROM messages WHERE id = ?", id).Scan(dest...)
+		return s.reader().QueryRow("SELECT "+messageColumns+" FROM messages WHERE id = ?", id).Scan(dest...)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return messageRecord{}, false, nil
@@ -1055,7 +1170,7 @@ func (s *sqliteStore) getMessage(id string) (messageRecord, bool, error) {
 }
 
 func (s *sqliteStore) listMessages(sessionID string) ([]messageRecord, error) {
-	rows, err := s.db.Query(
+	rows, err := s.reader().Query(
 		"SELECT "+messageColumns+" FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
 		sessionID,
 	)
@@ -1113,13 +1228,27 @@ func (s *sqliteStore) upsertMessage(m messageRecord) error {
 	return err
 }
 
-// close flushes and closes the SQLite connection so a graceful shutdown
-// finishes the WAL cleanly instead of leaving it to the next open.
+// close flushes and closes both SQLite pools so a graceful shutdown finishes
+// the WAL cleanly instead of leaving it to the next open. Readers close first
+// so the writer's final close can checkpoint without active readers.
 func (s *sqliteStore) close() error {
-	if s == nil || s.db == nil {
+	if s == nil {
 		return nil
 	}
-	return s.db.Close()
+	var errs []error
+	if s.readDB != nil {
+		if err := s.readDB.Close(); err != nil {
+			errs = append(errs, err)
+		}
+		s.readDB = nil
+	}
+	if s.db != nil {
+		if err := s.db.Close(); err != nil {
+			errs = append(errs, err)
+		}
+		s.db = nil
+	}
+	return errors.Join(errs...)
 }
 
 const interruptedToolOutput = "interrupted: daemon restarted"
@@ -1361,7 +1490,7 @@ func (s *sqliteStore) insertAttachment(item attachmentRow) error {
 
 func (s *sqliteStore) getAttachment(id string) (attachmentRow, error) {
 	var item attachmentRow
-	err := s.db.QueryRow(
+	err := s.reader().QueryRow(
 		"SELECT id, session_id, name, mime, size, width, height, storage_path, thumbnail_path, created_at, kind, line_count FROM attachments WHERE id = ?",
 		id,
 	).Scan(
@@ -1393,7 +1522,7 @@ func (s *sqliteStore) deleteAttachment(id string) (string, string, error) {
 func (s *sqliteStore) getSettings() (map[string]string, error) {
 	// The opaque terminal profile (up to 64 KiB) is only read by its dedicated
 	// endpoint, so bulk settings consumers never pay to decrypt it.
-	rows, err := s.db.Query("SELECT key, value FROM settings WHERE key <> ?", terminalConfigKey)
+	rows, err := s.reader().Query("SELECT key, value FROM settings WHERE key <> ?", terminalConfigKey)
 	if err != nil {
 		return nil, err
 	}
@@ -1418,7 +1547,7 @@ func (s *sqliteStore) getSettings() (map[string]string, error) {
 
 func (s *sqliteStore) getSetting(key string) (string, bool, error) {
 	var val string
-	err := s.db.QueryRow("SELECT value FROM settings WHERE key = ?", key).Scan(&val)
+	err := s.reader().QueryRow("SELECT value FROM settings WHERE key = ?", key).Scan(&val)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -1458,7 +1587,7 @@ func (s *sqliteStore) loadModelContextLimits() map[string]int {
 	if s == nil {
 		return out
 	}
-	rows, err := s.db.Query("SELECT provider, model, context_limit FROM model_context_limits WHERE context_limit > 0")
+	rows, err := s.reader().Query("SELECT provider, model, context_limit FROM model_context_limits WHERE context_limit > 0")
 	if err != nil {
 		return out
 	}
@@ -1564,34 +1693,37 @@ const cronRunsIndexDDL = `CREATE INDEX IF NOT EXISTS idx_cron_runs_cron ON cron_
 // ensureCronSchema mirrors the Flick schema (Storage.Schema) for Go-side
 // readers: the crons table plus its executor columns on older databases,
 // and the cron_runs table with its index. Duplicate-column errors from the
-// ALTERs are the expected no-op on migrated databases.
+// ALTERs are the expected no-op on migrated databases. Guarded so the DDL
+// runs once per opened store instead of on every cron write/claim.
 func (s *sqliteStore) ensureCronSchema() {
 	if s == nil || s.db == nil {
 		return
 	}
-	_, _ = s.db.Exec(`CREATE TABLE IF NOT EXISTS crons (
-		id TEXT PRIMARY KEY, name TEXT NOT NULL, schedule TEXT NOT NULL, prompt TEXT NOT NULL,
-		role_id TEXT NOT NULL DEFAULT '', workspace TEXT NOT NULL DEFAULT '', provider TEXT NOT NULL DEFAULT '',
-		model TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', permission_mode TEXT NOT NULL DEFAULT 'read_only',
-		enabled INTEGER NOT NULL DEFAULT 1, last_run_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)`)
-	for _, ddl := range []string{
-		"ALTER TABLE crons ADD COLUMN workspace TEXT NOT NULL DEFAULT ''",
-		"ALTER TABLE crons ADD COLUMN provider TEXT NOT NULL DEFAULT ''",
-		"ALTER TABLE crons ADD COLUMN model TEXT NOT NULL DEFAULT ''",
-		"ALTER TABLE crons ADD COLUMN thinking TEXT NOT NULL DEFAULT ''",
-		"ALTER TABLE crons ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'read_only'",
-		"ALTER TABLE crons ADD COLUMN owner_plugin_id TEXT NOT NULL DEFAULT ''",
-		"ALTER TABLE crons ADD COLUMN scope_id TEXT NOT NULL DEFAULT ''",
-		"ALTER TABLE crons ADD COLUMN kind TEXT NOT NULL DEFAULT 'cron'",
-		"ALTER TABLE crons ADD COLUMN run_at TEXT NOT NULL DEFAULT ''",
-		"ALTER TABLE crons ADD COLUMN paused INTEGER NOT NULL DEFAULT 0",
-		"ALTER TABLE crons ADD COLUMN last_claimed_occurrence TEXT NOT NULL DEFAULT ''",
-		"ALTER TABLE crons ADD COLUMN delivery_target TEXT NOT NULL DEFAULT ''",
-		cronRunsDDL,
-		cronRunsIndexDDL,
-	} {
-		_, _ = s.db.Exec(ddl)
-	}
+	s.cronOnce.Do(func() {
+		_, _ = s.db.Exec(`CREATE TABLE IF NOT EXISTS crons (
+			id TEXT PRIMARY KEY, name TEXT NOT NULL, schedule TEXT NOT NULL, prompt TEXT NOT NULL,
+			role_id TEXT NOT NULL DEFAULT '', workspace TEXT NOT NULL DEFAULT '', provider TEXT NOT NULL DEFAULT '',
+			model TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', permission_mode TEXT NOT NULL DEFAULT 'read_only',
+			enabled INTEGER NOT NULL DEFAULT 1, last_run_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)`)
+		for _, ddl := range []string{
+			"ALTER TABLE crons ADD COLUMN workspace TEXT NOT NULL DEFAULT ''",
+			"ALTER TABLE crons ADD COLUMN provider TEXT NOT NULL DEFAULT ''",
+			"ALTER TABLE crons ADD COLUMN model TEXT NOT NULL DEFAULT ''",
+			"ALTER TABLE crons ADD COLUMN thinking TEXT NOT NULL DEFAULT ''",
+			"ALTER TABLE crons ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'read_only'",
+			"ALTER TABLE crons ADD COLUMN owner_plugin_id TEXT NOT NULL DEFAULT ''",
+			"ALTER TABLE crons ADD COLUMN scope_id TEXT NOT NULL DEFAULT ''",
+			"ALTER TABLE crons ADD COLUMN kind TEXT NOT NULL DEFAULT 'cron'",
+			"ALTER TABLE crons ADD COLUMN run_at TEXT NOT NULL DEFAULT ''",
+			"ALTER TABLE crons ADD COLUMN paused INTEGER NOT NULL DEFAULT 0",
+			"ALTER TABLE crons ADD COLUMN last_claimed_occurrence TEXT NOT NULL DEFAULT ''",
+			"ALTER TABLE crons ADD COLUMN delivery_target TEXT NOT NULL DEFAULT ''",
+			cronRunsDDL,
+			cronRunsIndexDDL,
+		} {
+			_, _ = s.db.Exec(ddl)
+		}
+	})
 }
 
 func normalizePermissionMode(mode string) string {
@@ -1619,7 +1751,7 @@ func scanCronRecord(scan func(dest ...any) error) (cronRecord, error) {
 }
 
 func (s *sqliteStore) listCrons() ([]cronRecord, error) {
-	rows, err := s.db.Query("SELECT " + cronColumnsSQL + " FROM crons ORDER BY created_at DESC")
+	rows, err := s.reader().Query("SELECT " + cronColumnsSQL + " FROM crons ORDER BY created_at DESC")
 	if err != nil {
 		return nil, err
 	}
@@ -1636,7 +1768,7 @@ func (s *sqliteStore) listCrons() ([]cronRecord, error) {
 }
 
 func (s *sqliteStore) getCron(id string) (*cronRecord, error) {
-	row := s.db.QueryRow("SELECT "+cronColumnsSQL+" FROM crons WHERE id = ?", id)
+	row := s.reader().QueryRow("SELECT "+cronColumnsSQL+" FROM crons WHERE id = ?", id)
 	c, err := scanCronRecord(row.Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -1749,7 +1881,7 @@ func scanCronRunRecord(scan func(dest ...any) error) (cronRunRecord, error) {
 }
 
 func (s *sqliteStore) getCronRun(id string) (cronRunRecord, bool, error) {
-	row := s.db.QueryRow("SELECT "+cronRunColumnsSQL+" FROM cron_runs WHERE id = ?", id)
+	row := s.reader().QueryRow("SELECT "+cronRunColumnsSQL+" FROM cron_runs WHERE id = ?", id)
 	run, err := scanCronRunRecord(row.Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return run, false, nil
@@ -1764,7 +1896,7 @@ func (s *sqliteStore) listCronRuns(cronID string, limit int) ([]cronRunRecord, e
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.db.Query("SELECT "+cronRunColumnsSQL+" FROM cron_runs WHERE cron_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?", cronID, limit)
+	rows, err := s.reader().Query("SELECT "+cronRunColumnsSQL+" FROM cron_runs WHERE cron_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?", cronID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1858,7 +1990,7 @@ const subagentTaskColumns = "id, session_id, role_snapshot_json, prompt, status,
 
 func (s *sqliteStore) getSubagentTask(id string) (*subagentTaskRecord, error) {
 	task, err := scanSubagentTask(func(dest ...any) error {
-		return s.db.QueryRow("SELECT "+subagentTaskColumns+" FROM subagent_tasks WHERE id = ?", id).Scan(dest...)
+		return s.reader().QueryRow("SELECT "+subagentTaskColumns+" FROM subagent_tasks WHERE id = ?", id).Scan(dest...)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -1870,7 +2002,7 @@ func (s *sqliteStore) getSubagentTask(id string) (*subagentTaskRecord, error) {
 }
 
 func (s *sqliteStore) listSubagentTasks(sessionID string) ([]subagentTaskRecord, error) {
-	rows, err := s.db.Query("SELECT "+subagentTaskColumns+" FROM subagent_tasks WHERE session_id = ? ORDER BY created_at ASC", sessionID)
+	rows, err := s.reader().Query("SELECT "+subagentTaskColumns+" FROM subagent_tasks WHERE session_id = ? ORDER BY created_at ASC", sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -1890,7 +2022,7 @@ func (s *sqliteStore) listAllSubagentTasks(limit int) ([]subagentTaskRecord, err
 	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := s.db.Query("SELECT "+subagentTaskColumns+" FROM subagent_tasks ORDER BY created_at DESC LIMIT ?", limit)
+	rows, err := s.reader().Query("SELECT "+subagentTaskColumns+" FROM subagent_tasks ORDER BY created_at DESC LIMIT ?", limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1907,7 +2039,7 @@ func (s *sqliteStore) listAllSubagentTasks(limit int) ([]subagentTaskRecord, err
 }
 
 func (s *sqliteStore) listPendingSubagentTasks(sessionID string) ([]subagentTaskRecord, error) {
-	rows, err := s.db.Query("SELECT "+subagentTaskColumns+" FROM subagent_tasks WHERE session_id = ? AND notification_pending = 1 AND delivered = 0 ORDER BY created_at ASC", sessionID)
+	rows, err := s.reader().Query("SELECT "+subagentTaskColumns+" FROM subagent_tasks WHERE session_id = ? AND notification_pending = 1 AND delivered = 0 ORDER BY created_at ASC", sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -1983,7 +2115,7 @@ func ffiCloseStore(_ *flickrt.Fiber, storeVal flickrt.Value) flickrt.Value {
 // id reaches this layer from a plugin process callback.
 func (s *sqliteStore) pluginKVGet(pluginID, key string) (string, bool, error) {
 	var value string
-	err := s.db.QueryRow(
+	err := s.reader().QueryRow(
 		"SELECT value FROM plugin_kv WHERE plugin_id = ? AND key = ?",
 		pluginID, key,
 	).Scan(&value)
@@ -2029,7 +2161,7 @@ func (s *sqliteStore) builtinPluginEnabled(pluginID string) (bool, error) {
 		return true, nil
 	}
 	var enabled int
-	err := s.db.QueryRow(
+	err := s.reader().QueryRow(
 		"SELECT enabled FROM plugin_states WHERE plugin_id = ?", pluginID,
 	).Scan(&enabled)
 	if err == sql.ErrNoRows {
@@ -2045,7 +2177,7 @@ func (s *sqliteStore) builtinPluginEnabled(pluginID string) (bool, error) {
 // missing row is disabled, never an implicit allow.
 func (s *sqliteStore) pluginEnabled(pluginID string) (bool, error) {
 	var enabled int
-	err := s.db.QueryRow(
+	err := s.reader().QueryRow(
 		"SELECT enabled FROM plugin_states WHERE plugin_id = ?", pluginID,
 	).Scan(&enabled)
 	if err == sql.ErrNoRows {
@@ -2060,7 +2192,7 @@ func (s *sqliteStore) pluginEnabled(pluginID string) (bool, error) {
 // pluginKVKeys selects keys only for kv/list; the prefix filter stays here so
 // no values are loaded for a keys request.
 func (s *sqliteStore) pluginKVKeys(pluginID, prefix string) ([]string, error) {
-	rows, err := s.db.Query(
+	rows, err := s.reader().Query(
 		"SELECT key FROM plugin_kv WHERE plugin_id = ? ORDER BY key ASC", pluginID,
 	)
 	if err != nil {
