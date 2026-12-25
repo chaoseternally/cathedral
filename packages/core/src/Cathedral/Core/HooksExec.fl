@@ -167,12 +167,12 @@ let run request =
       stderr = ""
       exit_code = -1
       timed_out = true
-      duration_ms = duration_ms
+      duration_ms
     }
     | Some raw -> {
       stdout = raw.stdout
       stderr = raw.stderr
       exit_code = raw.exit_code
       timed_out = false
-      duration_ms = duration_ms
+      duration_ms
     }

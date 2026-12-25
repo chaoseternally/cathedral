@@ -7,8 +7,8 @@ import Test exposing (expect, to)
 rule : String -> String -> Contract.HookRule
 let rule name event = {
   id = name
-  name = name
-  event = event
+  name
+  event
   match_tool = []
   command = ["true"]
   timeout_ms = 5000
@@ -23,21 +23,21 @@ let rule_of name source flags tools =
   let (priority, enabled) = flags
   {
     id = name
-    name = name
+    name
     event = "tool_call"
     match_tool = tools
     command = ["true"]
     timeout_ms = 5000
     fail_policy = ""
-    enabled = enabled
-    priority = priority
-    source = source
+    enabled
+    priority
+    source
   }
 
 rule_named : String -> Contract.HookRule
 let rule_named name = {
   id = name
-  name = name
+  name
   event = "tool_call"
   match_tool = []
   command = ["true"]
@@ -68,7 +68,7 @@ let rule_command command = {
   name = "a"
   event = "tool_call"
   match_tool = []
-  command = command
+  command
   timeout_ms = 5000
   fail_policy = ""
   enabled = true
@@ -79,8 +79,8 @@ let rule_command command = {
 rule_policy : String -> String -> String -> Contract.HookRule
 let rule_policy name event policy = {
   id = name
-  name = name
-  event = event
+  name
+  event
   match_tool = []
   command = ["true"]
   timeout_ms = 5000
@@ -92,7 +92,7 @@ let rule_policy name event policy = {
 
 ok_result : String -> Hooks.CommandExecResult
 let ok_result stdout = {
-  stdout = stdout
+  stdout
   stderr = ""
   exit_code = 0
   timed_out = false
@@ -102,7 +102,7 @@ let ok_result stdout = {
 failed_result : Int -> String -> Hooks.CommandExecResult
 let failed_result code stderr = {
   stdout = ""
-  stderr = stderr
+  stderr
   exit_code = code
   timed_out = false
   duration_ms = 1
@@ -119,19 +119,19 @@ let timeout_result = {
 
 chain : List Contract.HookRule -> String -> Hooks.ChainInput
 let chain rules payload = {
-  rules = rules
+  rules
   workspace = "."
   event = "tool_call"
   tool = "write"
   session_id = "s1"
-  payload = payload
+  payload
 }
 
 run_with :
   (Contract.HookRule -> Hooks.HookContext -> Hooks.CommandExecResult) ->
   Hooks.ChainInput ->{Async}
   Hooks.ChainResult
-let run_with exec input = provide (Layer.succeed Hooks.HookRunner { exec = exec }) {
+let run_with exec input = provide (Layer.succeed Hooks.HookRunner { exec }) {
   Hooks.run_chain input
 }
 

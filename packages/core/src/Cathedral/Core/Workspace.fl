@@ -34,9 +34,9 @@ let tree_entries rel entries ignored_paths =
             List.any (== path) ignored_paths
         ({
           name = entry.name
-          path = path
+          path
           entry_kind = entry.entry_kind
-          ignored = ignored
+          ignored
           has_children = entry.has_children
         })
       )

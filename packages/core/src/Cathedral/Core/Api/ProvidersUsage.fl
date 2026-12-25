@@ -65,7 +65,7 @@ let sources snapshot =
 plugin_probe :
   List Plugins.PluginRecord ->
   Bool ->
-  Source ->{AppLayer.DaemonHost, RuntimeHost.RuntimeHost, Host.Environment, Host.Clock, FileSystem.FileSystem, Path.Path, Db.Db, Async}
+  Source ->{IO, AppLayer.DaemonHost, RuntimeHost.RuntimeHost, Host.Environment, Host.Clock, FileSystem.FileSystem, Path.Path, Db.Db, Async}
   Usage.ProviderUsage
 let plugin_probe records refresh source =
   let base = Usage.empty_usage source.id source.name "unavailable" (Usage.now_seconds ())
@@ -79,18 +79,18 @@ let plugin_probe records refresh source =
   let result_json =
     PluginRuntime.call (AppLayer.DaemonHost.daemon ()) {
       project_id = ""
-      record = record
+      record
       method = source.port ++ "/usage"
-      params = Http.encode_json Params.schema { provider = source.id; refresh = refresh }
+      params = Http.encode_json Params.schema { provider = source.id; refresh }
     }
   match result_json with
   | Ok raw -> Usage.plugin_usage base raw
   | Err _ -> base
 
 type alias ProbeEffects =
-  {AppLayer.DaemonHost, RuntimeHost.RuntimeHost, FileSystem.FileSystem, Path.Path, Db.Db, Host.Environment, Host.Clock, Host.Process, HttpClient.HttpClient, Async}
+  {IO, State, AppLayer.DaemonHost, RuntimeHost.RuntimeHost, FileSystem.FileSystem, Path.Path, Db.Db, Host.Environment, Host.Clock, Host.Process, HttpClient.HttpClient, Async}
 
-type alias ProbeTask = Eff ProbeEffects none Usage.ProviderUsage
+type alias ProbeTask = (Eff ProbeEffects none Usage.ProviderUsage)^{}
 
 max_probe_concurrency : Int
 let max_probe_concurrency = 8
@@ -100,10 +100,9 @@ let plugin_probe_task records refresh source = task { plugin_probe records refre
 
 builtin_tasks :
   Registry.ProviderRegistrySnapshot ->
-  Usage.Cache ->
-  Bool ->{Db.Db, Db.SecretBox, Host.Environment}
+  Option Usage.ProviderUsage ->{Db.Db, Db.SecretBox, Host.Environment}
   List ProbeTask
-let builtin_tasks snapshot cache refresh =
+let builtin_tasks snapshot cached_agy =
   let probes = List.map .usage snapshot.builtins
   let opencode =
     if List.contains "opencode" probes then {
@@ -127,19 +126,27 @@ let builtin_tasks snapshot cache refresh =
       None
   let agy =
     if List.contains "agy" probes then
-      Some (task { Usage.antigravity_for_request refresh cache })
+      match cached_agy with
+      | Some usage -> Some (task { usage })
+      | None -> Some (task { Usage.fetch_antigravity_usage () })
     else
       None
   List.filter_map identity [opencode, codex, agy]
+
+replace_provider : Usage.ProviderUsage -> List Usage.ProviderUsage -> List Usage.ProviderUsage
+let replace_provider updated items =
+  List.map (fun item -> if item.provider == updated.provider then updated else item) items
 
 run_probes :
   Registry.ProviderRegistrySnapshot ->
   Usage.Cache ->
   List Source ->
-  Bool ->{AppLayer.DaemonHost, RuntimeHost.RuntimeHost, FileSystem.FileSystem, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Host.Process, HttpClient.HttpClient, Async}
+  Bool ->{IO, State, AppLayer.DaemonHost, RuntimeHost.RuntimeHost, FileSystem.FileSystem, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Host.Process, HttpClient.HttpClient, Async}
   List Usage.ProviderUsage
 let run_probes snapshot cache external refresh =
-  let builtin = builtin_tasks snapshot cache refresh
+  let cached_agy =
+    if refresh then None else Usage.fresh_antigravity (Usage.now_seconds ()) (Ref.get cache)
+  let builtin = builtin_tasks snapshot cached_agy
   let records =
     if List.is_empty external then
       []
@@ -150,10 +157,13 @@ let run_probes snapshot cache external refresh =
   if List.is_empty tasks then
     []
   else
-    parallel_all (Int.min max_probe_concurrency (List.length tasks)) tasks
+    let results = parallel_all (Int.min max_probe_concurrency (List.length tasks)) tasks
+    match (cached_agy, List.find (_.provider == "agy-acp") results) with
+    | (None, Some fresh) -> replace_provider (Usage.antigravity_refresh cache fresh) results
+    | _ -> results
 
 handle_live :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, FileSystem.FileSystem, Path.Path, Usage.UsageService, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Host.Process, HttpClient.HttpClient, Async}
+  Contract.HttpRequest ->{IO, State, AppLayer.DaemonHost, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, FileSystem.FileSystem, Path.Path, Usage.UsageService, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Host.Process, HttpClient.HttpClient, Async}
   Option Contract.HttpResponse
 let handle_live request =
   let "GET" = request.method else Http.method_not_allowed

@@ -59,14 +59,12 @@ type alias CreateRequest = {
 } deriving Schema
 
 create_request_json : PureCodec Json CreateRequest
-let create_request_json =
-  ignore_extra_fields
-    (codec CreateRequest.schema {
-      title = optional_field "title" String.json
-      workspace = optional_field "workspace" String.json
-      use_worktree = optional_field "use_worktree" Codec.bool
-      base_branch = optional_field "base_branch" String.json
-    })
+let create_request_json = ignore_extra_fields (codec CreateRequest.schema {
+    title = optional_field "title" String.json
+    workspace = optional_field "workspace" String.json
+    use_worktree = optional_field "use_worktree" Codec.bool
+    base_branch = optional_field "base_branch" String.json
+  })
 
 type alias PatchRequest = {
   title : Option String
@@ -76,23 +74,21 @@ type alias PatchRequest = {
 } deriving Schema
 
 patch_request_json : PureCodec Json PatchRequest
-let patch_request_json =
-  ignore_extra_fields
-    (codec PatchRequest.schema {
-      title = optional_field "title" String.json
-      provider = optional_field "provider" String.json
-      model = optional_field "model" String.json
-      thinking = optional_field "thinking" String.json
-    })
+let patch_request_json = ignore_extra_fields (codec PatchRequest.schema {
+    title = optional_field "title" String.json
+    provider = optional_field "provider" String.json
+    model = optional_field "model" String.json
+    thinking = optional_field "thinking" String.json
+  })
 
 session_error : String -> Option Contract.HttpResponse
 let session_error = Http.ffi_error
 
 with_title : Ffi.SessionData -> String -> Ffi.SessionData
-let with_title session title = { ...session; title = title }
+let with_title session title = { ...session; title }
 
 with_model : Ffi.SessionData -> String -> String -> Ffi.SessionData
-let with_model session provider model = { ...session; provider = provider; model = model }
+let with_model session provider model = { ...session; provider; model }
 
 /// The real project root a new worktree is created from: the requested
 /// workspace when it is a path, otherwise the daemon workspace.
@@ -133,8 +129,8 @@ let blank_session data =
     id = Ids.new_id "ses"
     workspace = if workspace == "" then WorkspaceHost.WorkspaceHost.workspace_name () else workspace
     title = if title == "" then "Новая сессия" else title
-    provider = provider
-    model = model
+    provider
+    model
     thinking_by_model = []
     active_head_id = ""
     created_at = Ids.now_rfc3339 ()
@@ -218,7 +214,7 @@ let create_with_base source branches body session =
   | Ok base -> create_worktree_from source base session
 
 create_from_body :
-  CreateRequest ->{Host.Process, SessionHost.SessionHost, AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  CreateRequest ->{IO, Host.Process, SessionHost.SessionHost, AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let create_from_body body =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -237,10 +233,10 @@ let create_from_body body =
   let (provider, model) = if model == "" then ("", "") else (provider, model)
   let session =
     blank_session {
-      workspace = workspace
-      title = title
-      provider = provider
-      model = model
+      workspace
+      title
+      provider
+      model
     }
   let response =
     if Option.with_default false body.use_worktree then
@@ -257,7 +253,7 @@ let create_from_body body =
   response
 
 create_session :
-  Contract.HttpRequest ->{Host.Process, SessionHost.SessionHost, AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{IO, Host.Process, SessionHost.SessionHost, AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let create_session request =
   match Http.decode_codec create_request_json request.body with
@@ -278,7 +274,7 @@ let session_in_workspace root name session =
 /// `GET /api/sessions` lists the chats of the requested workspace only:
 /// `?project=<id>` selects a project, otherwise the daemon workspace is used.
 sessions_for :
-  Contract.HttpRequest ->{WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, AppLayer.DaemonHost, Db.Db, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{IO, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, AppLayer.DaemonHost, Db.Db, Path.Path, FileSystem.FileSystem, Async}
   Result String (List Ffi.SessionData)
 let sessions_for request =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -299,14 +295,14 @@ let sessions_for request =
   )
 
 handle_collection_live :
-  Contract.HttpRequest ->{Host.Process, SessionHost.SessionHost, AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  Contract.HttpRequest ->{IO, Host.Process, SessionHost.SessionHost, AppLayer.DaemonHost, Crypto.Crypto, Host.Clock, Db.Db, Db.SecretBox, WorkspaceHost.WorkspaceHost, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_collection_live request =
   match request.method with
   | "GET" ->
     match sessions_for request with
     | Err message -> Http.error_response 500 message
-    | Ok sessions -> Http.json_response 200 SessionsBody.schema ({ sessions = sessions })
+    | Ok sessions -> Http.json_response 200 SessionsBody.schema ({ sessions })
   | "POST" -> create_session request
   | _ -> Http.method_not_allowed
 
@@ -332,8 +328,8 @@ validate_target :
 let validate_target provider model =
   let info = WorkspaceHost.WorkspaceHost.catalog_model_info provider model
   let check : Router.ModelCheck = {
-    provider = provider
-    model = model
+    provider
+    model
     found = info.found
     context_limit = info.context_limit
   }
@@ -435,7 +431,7 @@ let patch_session request session_id =
     | Ok session -> apply_patches session_id patch session
 
 remove_session :
-  String ->{Host.Process, SessionHost.SessionHost, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
+  String ->{IO, Host.Process, SessionHost.SessionHost, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
   Option Contract.HttpResponse
 let remove_session session_id =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -478,7 +474,7 @@ let remove_session session_id =
 
 handle_by_id_live :
   Contract.HttpRequest ->
-  String ->{Host.Process, SessionHost.SessionHost, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
+  String ->{IO, Host.Process, SessionHost.SessionHost, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Path.Path, FileSystem.FileSystem, Host.Environment, Async}
   Option Contract.HttpResponse
 let handle_by_id_live request session_id =
   match request.method with
@@ -509,11 +505,11 @@ let messages_body request session =
       else
         SessionTree.active_branch_with_errors all session.active_head_id
     let active_turn = SessionHost.SessionHost.active_turn_message session.id
-    Http.json_response 200 MessagesBody.schema ({ messages = messages; active_turn = active_turn })
+    Http.json_response 200 MessagesBody.schema ({ messages; active_turn })
 
 handle_messages_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto, SessionHost.SessionHost}
+  String ->{IO, AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto, SessionHost.SessionHost}
   Option Contract.HttpResponse
 let handle_messages_live request session_id =
   let daemon = AppLayer.DaemonHost.daemon ()

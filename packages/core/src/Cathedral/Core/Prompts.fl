@@ -89,7 +89,7 @@ let parse_template fallback_name path raw =
     description = meta.description
     content = String.join "\n" body
     source = ""
-    path = path
+    path
   }
 
 prompt_at : Root -> String ->{FileSystem.FileSystem, Async} Option Contract.PromptTemplate
@@ -139,7 +139,7 @@ let scan_root found root =
 
 plugin_roots :
   Ffi.Daemon ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   List Root
 let plugin_roots daemon project_id =
   Plugins.discover_records daemon project_id
@@ -168,7 +168,7 @@ let ordered_roots workspace home =
 
 roots :
   Ffi.Daemon ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   List Root
 let roots daemon project_id =
   let workspace =
@@ -179,7 +179,7 @@ let roots daemon project_id =
 
 discover :
   Ffi.Daemon ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   List Contract.PromptTemplate
 let discover daemon project_id =
   List.fold_effect scan_root ({ prompts = []; seen = [] }) (roots daemon project_id)
@@ -188,7 +188,7 @@ let discover daemon project_id =
 find :
   Ffi.Daemon ->
   String ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.PromptTemplate
 let find daemon project_id name = List.find (_.name == name) (discover daemon project_id)
 

@@ -5,24 +5,24 @@
   autoPatchelfHook,
 }:
 let
-  version = "0.4.0";
+  version = "0.5.0";
 
   sources = {
     x86_64-linux = {
       target = "x86_64-unknown-linux-gnu";
-      hash = "sha256-v2KgZpzZlW6/ebPlhFj9t+gO8iEH0q7jDVZuXFNwN6Y=";
+      hash = "sha256-wPj91LwGnk+uqf0TL4pzxRFA4P5SUV9o1DbcBBcWZpc=";
     };
     aarch64-linux = {
       target = "aarch64-unknown-linux-gnu";
-      hash = "sha256-YORiy4zOnMmfNgCJh3xjUG3zz4jtxyyHWXf8wv7WaWM=";
+      hash = "sha256-VZORoLL7xMCeD0m5t8ntINKOrmQxjwtG60XygL9AdCE=";
     };
     aarch64-darwin = {
       target = "aarch64-apple-darwin";
-      hash = "sha256-hPZ2eb2wvNSXwkHUDyU9YOf6l3piXzceBymq7IDykCs=";
+      hash = "sha256-WlMiNVBOdEWNOsB185v3TU85K7/vS+W+K0RujzbMHog=";
     };
     x86_64-darwin = {
       target = "x86_64-apple-darwin";
-      hash = "sha256-pdTLcSmPhMVjAlx3gRLZIqcdZqBO8SeCbo6oBmNRMzQ=";
+      hash = "sha256-ZLdbUfDZyNW9/5X3bcktCbkYPHMT6gBM3UOo1ch4eJk=";
     };
   };
 

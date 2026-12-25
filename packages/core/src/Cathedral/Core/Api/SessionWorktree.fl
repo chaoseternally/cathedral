@@ -48,13 +48,11 @@ type alias MergeRequest = {
 } deriving Schema
 
 merge_request_json : PureCodec Json MergeRequest
-let merge_request_json =
-  ignore_extra_fields
-    (codec MergeRequest.schema {
-      strategy = optional_field "strategy" String.json
-      commit_message = optional_field "commit_message" String.json
-      auto_commit = optional_field "auto_commit" Codec.bool
-    })
+let merge_request_json = ignore_extra_fields (codec MergeRequest.schema {
+    strategy = optional_field "strategy" String.json
+    commit_message = optional_field "commit_message" String.json
+    auto_commit = optional_field "auto_commit" Codec.bool
+  })
 
 type alias DiscardRequest = { force : Option Bool }
   deriving Schema
@@ -93,14 +91,14 @@ empty_action : String -> Bool -> Contract.WorktreeActionResult
 let empty_action message requires_force =
   ({
     ok = false
-    message = message
+    message
     dirty = false
     dirty_files = 0
     ahead_commits = 0
     source_dirty_files = 0
     conflict_files = []
     conflicts_hint = None
-    requires_force = requires_force
+    requires_force
   })
 
 merge_action : Ffi.WorktreeMergeData -> Contract.WorktreeActionResult
@@ -234,11 +232,11 @@ let enable_on request session_id session =
   try
     let branches = WorkspaceHost.WorkspaceHost.worktree_branches source
     enable_with_branches {
-      source = source
-      branches = branches
-      request = request
-      session_id = session_id
-      session = session
+      source
+      branches
+      request
+      session_id
+      session
     }
   with
   | WorkspaceHost.WorkspaceHostError message -> Http.error_response 400 message
@@ -277,11 +275,11 @@ let enable_at_home source base session_id session =
     Http.error_response 500 "cannot resolve the Cathedral home"
   else
     create_enabled {
-      source = source
-      base = base
-      home = home
-      session_id = session_id
-      session = session
+      source
+      base
+      home
+      session_id
+      session
     }
 
 handle_merge_live :
@@ -335,7 +333,7 @@ let run_merge session strategy body =
       worktree_path = session.worktree_path
       worktree_branch = session.worktree_branch
       base_branch = session.base_branch
-      strategy = strategy
+      strategy
       message = String.trim (Option.with_default "" body.commit_message)
       auto_commit = Option.with_default false body.auto_commit
     }
@@ -411,7 +409,7 @@ let discard_now session_id session =
 /// compatibility wrappers still pass explicitly.
 daemon_git_layer :
   Ffi.Daemon ->
-  Layer none none {AppLayer.DaemonHost, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
+  Layer {IO} none {AppLayer.DaemonHost, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
 let daemon_git_layer daemon =
   Layer.merge
     (AppLayer.daemon_layer daemon)
@@ -423,7 +421,7 @@ let daemon_git_layer daemon =
 handle_discard :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Host.Process, Async, Db.Db, Path.Path}
+  String ->{IO, Host.Process, Async, Db.Db, Path.Path}
   Option Contract.HttpResponse
 let handle_discard daemon request session_id = provide (daemon_git_layer daemon) {
   handle_discard_live request session_id
@@ -432,7 +430,7 @@ let handle_discard daemon request session_id = provide (daemon_git_layer daemon)
 handle_merge :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Host.Process, Async, Db.Db, Path.Path}
+  String ->{IO, Host.Process, Async, Db.Db, Path.Path}
   Option Contract.HttpResponse
 let handle_merge daemon request session_id = provide (daemon_git_layer daemon) {
   handle_merge_live request session_id
@@ -441,7 +439,7 @@ let handle_merge daemon request session_id = provide (daemon_git_layer daemon) {
 handle_enable :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Host.Process, Db.Db, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
+  String ->{IO, Host.Process, Db.Db, Host.Environment, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_enable daemon request session_id = provide (daemon_git_layer daemon) {
   handle_enable_live request session_id
@@ -450,7 +448,7 @@ let handle_enable daemon request session_id = provide (daemon_git_layer daemon) 
 handle_status :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Host.Process, Async, Db.Db, Path.Path}
+  String ->{IO, Host.Process, Async, Db.Db, Path.Path}
   Option Contract.HttpResponse
 let handle_status daemon request session_id = provide (daemon_git_layer daemon) {
   handle_status_live request session_id

@@ -56,7 +56,7 @@ let checkpoint_list_json = codec CheckpointListBody.schema {
 
 list_response : List Contract.SessionCheckpoint -> Option Contract.HttpResponse
 let list_response checkpoints =
-  match Codec.encode_result checkpoint_list_json ({ checkpoints = checkpoints }) with
+  match Codec.encode_result checkpoint_list_json ({ checkpoints }) with
   | Ok json -> Http.raw_json_response 200 (Json.stringify json)
   | Err _ -> Http.error_response 500 "response cannot be encoded"
 
@@ -98,7 +98,7 @@ let prompt_text_for target messages =
       | Some parent -> parent.content
       | None -> ""
 
-session_root : String ->{AppLayer.DaemonHost, Db.Db, FileSystem.FileSystem, Async} String
+session_root : String ->{IO, AppLayer.DaemonHost, Db.Db, FileSystem.FileSystem, Async} String
 let session_root = HookRuntime.session_workspace (AppLayer.DaemonHost.daemon ()) _
 
 /// Snapshots the session workspace into a hidden git tree and stores its row.
@@ -107,7 +107,7 @@ let session_root = HookRuntime.session_workspace (AppLayer.DaemonHost.daemon ())
 capture_checkpoint :
   Ffi.SessionData ->
   String ->
-  String ->{Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, Host.Clock, FileSystem.FileSystem, Async}
+  String ->{IO, Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, Host.Clock, FileSystem.FileSystem, Async}
   Option Contract.SessionCheckpoint
 let capture_checkpoint session message_id checkpoint_kind =
   let root = session_root session.id
@@ -120,10 +120,10 @@ let capture_checkpoint session message_id checkpoint_kind =
         let row = {
           id = checkpoint_id
           session_id = session.id
-          message_id = message_id
+          message_id
           tree_sha = snap.tree_sha
           ref_name = snap.ref_name
-          checkpoint_kind = checkpoint_kind
+          checkpoint_kind
           created_at = Ids.now_rfc3339 ()
           git_available = true
         }
@@ -141,7 +141,7 @@ let capture_checkpoint session message_id checkpoint_kind =
 /// they were before this turn's agent run starts editing them.
 capture_pre_turn_live :
   Ffi.SessionData ->
-  String ->{Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, Host.Clock, FileSystem.FileSystem, Async}
+  String ->{IO, Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, Host.Clock, FileSystem.FileSystem, Async}
   Unit
 let capture_pre_turn_live session message_id =
   let _ = capture_checkpoint session message_id "pre_turn"
@@ -153,12 +153,10 @@ type alias TargetRequest = {
 } deriving Schema
 
 target_request_json : PureCodec Json TargetRequest
-let target_request_json =
-  ignore_extra_fields
-    (codec TargetRequest.schema {
-      target_message_id = optional_field "target_message_id" String.json
-      checkpoint_id = optional_field "checkpoint_id" String.json
-    })
+let target_request_json = ignore_extra_fields (codec TargetRequest.schema {
+    target_message_id = optional_field "target_message_id" String.json
+    checkpoint_id = optional_field "checkpoint_id" String.json
+  })
 
 type alias RewindRequest = {
   target_message_id : Option String
@@ -168,14 +166,12 @@ type alias RewindRequest = {
 } deriving Schema
 
 rewind_request_json : PureCodec Json RewindRequest
-let rewind_request_json =
-  ignore_extra_fields
-    (codec RewindRequest.schema {
-      target_message_id = optional_field "target_message_id" String.json
-      checkpoint_id = optional_field "checkpoint_id" String.json
-      mode = optional_field "mode" String.json
-      restore_prompt = optional_field "restore_prompt" Codec.bool
-    })
+let rewind_request_json = ignore_extra_fields (codec RewindRequest.schema {
+    target_message_id = optional_field "target_message_id" String.json
+    checkpoint_id = optional_field "checkpoint_id" String.json
+    mode = optional_field "mode" String.json
+    restore_prompt = optional_field "restore_prompt" Codec.bool
+  })
 
 type alias ResolveError = Option Contract.HttpResponse
 
@@ -212,7 +208,7 @@ let target_message_of messages target_message_id checkpoint_message_id =
 
 handle_list_live :
   Contract.HttpRequest ->
-  String ->{Host.Process, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, FileSystem.FileSystem, Async}
+  String ->{IO, Host.Process, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_list_live request session_id =
   match request.method with
@@ -238,7 +234,7 @@ let preview_file_of file = {
 
 handle_preview_live :
   Contract.HttpRequest ->
-  String ->{Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, FileSystem.FileSystem, Async}
+  String ->{IO, Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_preview_live request session_id =
   match request.method with
@@ -251,7 +247,7 @@ let handle_preview_live request session_id =
 handle_preview_target :
   Contract.HttpRequest ->
   String ->
-  TargetRequest ->{Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, FileSystem.FileSystem, Async}
+  TargetRequest ->{IO, Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, WorkspaceHost.WorkspaceHost, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_preview_target _request session_id body =
   match SessionStore.get_session session_id with
@@ -291,7 +287,7 @@ type alias RewindPlan = {
 
 rewind_files :
   Ffi.SessionData ->
-  Contract.SessionCheckpoint ->{Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, Host.Clock, FileSystem.FileSystem, Async}
+  Contract.SessionCheckpoint ->{IO, Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, Host.Clock, FileSystem.FileSystem, Async}
   Result (Option Contract.HttpResponse) (Option Contract.SessionCheckpoint, Int)
 let rewind_files session checkpoint =
   match capture_checkpoint session "" "safety" with
@@ -323,7 +319,7 @@ let move_head session_id target =
 apply_rewind :
   Ffi.SessionData ->
   RewindPlan ->
-  List Ffi.MessageData ->{Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Host.Clock, FileSystem.FileSystem, Async}
+  List Ffi.MessageData ->{IO, Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Host.Clock, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let apply_rewind session plan messages =
   let restore_files = plan.mode != "chat"
@@ -348,7 +344,7 @@ let apply_rewind session plan messages =
           safety_checkpoint_id = Option.map .id safety
           restored_prompt = if prompt == "" then None else Some prompt
           active_head_id = head
-          files_changed = files_changed
+          files_changed
         })
 
 validate_plan :
@@ -376,16 +372,16 @@ let validate_plan session body messages =
       else
         Ok
           ({
-            checkpoint = checkpoint
-            target = target
-            mode = mode
+            checkpoint
+            target
+            mode
             restore_prompt = Option.with_default false body.restore_prompt
           })
     )
 
 handle_rewind_live :
   Contract.HttpRequest ->
-  String ->{Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Host.Clock, FileSystem.FileSystem, Async}
+  String ->{IO, Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Host.Clock, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_rewind_live request session_id =
   match request.method with
@@ -397,7 +393,7 @@ let handle_rewind_live request session_id =
 
 rewind_session :
   String ->
-  RewindRequest ->{Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Host.Clock, FileSystem.FileSystem, Async}
+  RewindRequest ->{IO, Host.Process, Path.Path, AppLayer.DaemonHost, Db.Db, Crypto.Crypto, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost, Host.Clock, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let rewind_session session_id body =
   match SessionStore.get_session session_id with
@@ -415,7 +411,7 @@ let rewind_session session_id body =
 
 /// The services a `_live` checkpoint handler needs, built from the daemon the
 /// compatibility wrappers still pass explicitly.
-daemon_git_layer : Ffi.Daemon -> Layer none none {AppLayer.DaemonHost, WorkspaceHost.WorkspaceHost}
+daemon_git_layer : Ffi.Daemon -> Layer {IO} none {AppLayer.DaemonHost, WorkspaceHost.WorkspaceHost}
 let daemon_git_layer daemon = Layer.merge (AppLayer.daemon_layer daemon) (WorkspaceHost.live daemon)
 
 /// Compatibility wrapper for sibling-owned callers that still pass the
@@ -424,7 +420,7 @@ let daemon_git_layer daemon = Layer.merge (AppLayer.daemon_layer daemon) (Worksp
 capture_pre_turn :
   Ffi.Daemon ->
   Ffi.SessionData ->
-  String ->{Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
+  String ->{IO, Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
   Unit
 let capture_pre_turn daemon session message_id = provide (Layer.merge
   (Layer.merge Host.process Path.layer)

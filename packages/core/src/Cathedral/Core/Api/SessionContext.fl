@@ -48,11 +48,9 @@ let ref_input_json = codec Contract.ContextRefInput.schema {
 }
 
 reference_request_json : PureCodec Json ReferenceRequest
-let reference_request_json =
-  ignore_extra_fields
-    (codec ReferenceRequest.schema {
-      references = optional_field "references" (Codec.list ref_input_json)
-    })
+let reference_request_json = ignore_extra_fields (codec ReferenceRequest.schema {
+    references = optional_field "references" (Codec.list ref_input_json)
+  })
 
 type alias ReferencesBody = { references : List Contract.ReferenceSnapshot }
   deriving Schema
@@ -62,7 +60,7 @@ type alias ReferencesBody = { references : List Contract.ReferenceSnapshot }
 /// `truncated` and a session chip can preview the exact excerpt.
 handle_references_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, FileSystem.FileSystem, Async, WorkspaceHost.WorkspaceHost}
+  String ->{IO, AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, FileSystem.FileSystem, Async, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let handle_references_live request session_id =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -82,8 +80,7 @@ let handle_references_live request session_id =
             session.workspace
         match ContextResolver.resolve daemon root inputs with
         | Err message -> Http.ffi_error message
-        | Ok references ->
-          Http.json_response 200 ReferencesBody.schema ({ references = references })
+        | Ok references -> Http.json_response 200 ReferencesBody.schema ({ references })
   | _ -> Http.method_not_allowed
 
 last_model : List Context.ContextMessage -> String
@@ -114,14 +111,14 @@ let compact_status message = if Http.ffi_status message == 404 then 404 else 409
 
 /// The session's context rows as the plain `Result String` the HTTP helpers
 /// classify, with the turn seam provided on the spot.
-context_data : Ffi.Daemon -> String ->{} Result String Context.SessionContextData
+context_data : Ffi.Daemon -> String ->{IO} Result String Context.SessionContextData
 let context_data daemon session_id =
   provide (SessionHost.live daemon) { Ok (SessionHost.SessionHost.session_context_data session_id) }
   catch
   | SessionHost.SessionHostError msg -> Err msg
 
 /// Starts a compaction on its own goroutine; progress arrives as WS events.
-compact_start : Ffi.Daemon -> Ffi.StartCompactionRequest ->{Async} Result String Unit
+compact_start : Ffi.Daemon -> Ffi.StartCompactionRequest ->{IO, Async} Result String Unit
 let compact_start daemon request =
   provide (SessionHost.live daemon) {
     let _ = SessionHost.SessionHost.start_compaction request
@@ -134,12 +131,10 @@ type alias CompactRequest = { provider : Option String; model : Option String }
   deriving Schema
 
 compact_request_json : PureCodec Json CompactRequest
-let compact_request_json =
-  ignore_extra_fields
-    (codec CompactRequest.schema {
-      provider = optional_field "provider" String.json
-      model = optional_field "model" String.json
-    })
+let compact_request_json = ignore_extra_fields (codec CompactRequest.schema {
+    provider = optional_field "provider" String.json
+    model = optional_field "model" String.json
+  })
 
 /// Everything the pending turn adds on top of the stored history: the draft
 /// text, the full bodies of the attached skills, the resolved `@` references
@@ -163,7 +158,7 @@ type alias PendingForecast = {
 /// enabled and not at all when it is disabled. Returns the (empty) catalog
 /// slot and the build prompt.
 inspector_prompt :
-  Context.SessionContextData ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Context.SessionContextData ->{IO, AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   (String, String)
 let inspector_prompt data =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -178,7 +173,7 @@ let inspector_prompt data =
 /// the requested or session provider/model.
 forecast_response :
   String ->
-  PendingForecast ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, FileSystem.FileSystem, Async, WorkspaceHost.WorkspaceHost}
+  PendingForecast ->{IO, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, FileSystem.FileSystem, Async, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let forecast_response session_id pending =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -198,12 +193,12 @@ let forecast_response session_id pending =
         |> List.drop view.count
     let (skill_catalog, build_prompt) = inspector_prompt data
     let build_request = {
-      session_id = session_id
+      session_id
       provider = target_provider
       model = target_model
       system_prompt = build_prompt
       summary = view.summary
-      messages = messages
+      messages
     }
     let built = PluginSessionPorts.build_context daemon build_request
     let extra_blocks =
@@ -224,15 +219,15 @@ let forecast_response session_id pending =
     let snapshot =
       Context.snapshot
         ({
-          data = data
-          config = config
-          model_limit = model_limit
+          data
+          config
+          model_limit
           provider = target_provider
           model = target_model
           draft = pending.draft
-          extra_blocks = extra_blocks
-          assembled = assembled
-          skill_catalog = skill_catalog
+          extra_blocks
+          assembled
+          skill_catalog
           widget_instructions = WidgetsPlugin.instructions daemon session_id
           skills = pending.skills
           references = pending.references
@@ -242,7 +237,7 @@ let forecast_response session_id pending =
 
 handle_context_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, FileSystem.FileSystem, Async, WorkspaceHost.WorkspaceHost}
+  String ->{IO, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, FileSystem.FileSystem, Async, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let handle_context_live request session_id =
   match request.method with
@@ -254,9 +249,9 @@ let handle_context_live request session_id =
     forecast_response
       session_id
       ({
-        provider = provider
-        model = model
-        draft = draft
+        provider
+        model
+        draft
         skills = []
         references = []
         text_attachments = []
@@ -269,12 +264,10 @@ type alias EstimateTextAttachment = { bytes : Option Int; content : Option Strin
   deriving Schema
 
 estimate_text_json : PureCodec Json EstimateTextAttachment
-let estimate_text_json =
-  ignore_extra_fields
-    (codec EstimateTextAttachment.schema {
-      bytes = optional_field "bytes" Int.json
-      content = optional_field "content" String.json
-    })
+let estimate_text_json = ignore_extra_fields (codec EstimateTextAttachment.schema {
+    bytes = optional_field "bytes" Int.json
+    content = optional_field "content" String.json
+  })
 
 /// POST /api/sessions/:id/context/estimate body. Every field is optional:
 /// an absent field is an empty pending addition, so `{}` forecasts exactly
@@ -291,18 +284,16 @@ type alias EstimateRequest = {
 } deriving Schema
 
 estimate_request_json : PureCodec Json EstimateRequest
-let estimate_request_json =
-  ignore_extra_fields
-    (codec EstimateRequest.schema {
-      provider = optional_field "provider" String.json
-      model = optional_field "model" String.json
-      draft = optional_field "draft" String.json
-      skills = optional_field "skills" (Codec.list String.json)
-      references = optional_field "references" (Codec.list ref_input_json)
-      refs = optional_field "refs" (Codec.list ref_input_json)
-      text_attachment_ids = optional_field "text_attachment_ids" (Codec.list String.json)
-      text_attachments = optional_field "text_attachments" (Codec.list estimate_text_json)
-    })
+let estimate_request_json = ignore_extra_fields (codec EstimateRequest.schema {
+    provider = optional_field "provider" String.json
+    model = optional_field "model" String.json
+    draft = optional_field "draft" String.json
+    skills = optional_field "skills" (Codec.list String.json)
+    references = optional_field "references" (Codec.list ref_input_json)
+    refs = optional_field "refs" (Codec.list ref_input_json)
+    text_attachment_ids = optional_field "text_attachment_ids" (Codec.list String.json)
+    text_attachments = optional_field "text_attachments" (Codec.list estimate_text_json)
+  })
 
 unique_ids : List String -> List String
 let unique_ids ids =
@@ -368,7 +359,7 @@ let draft_text_attachment draft =
     mime = Attachments.text_mime
     width = 0
     height = 0
-    size = size
+    size
     attachment_kind = Contract.Text
   })
 
@@ -389,15 +380,15 @@ let make_pending body skills references uploaded =
     provider = String.trim (Option.with_default "" body.provider)
     model = String.trim (Option.with_default "" body.model)
     draft = Option.with_default "" body.draft
-    skills = skills
-    references = references
+    skills
+    references
     text_attachments = List.append uploaded drafts
   })
 
 resolve_refs_and_texts :
   Ffi.SessionData ->
   EstimateRequest ->
-  List Contract.SkillSnapshot ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, FileSystem.FileSystem, Async, WorkspaceHost.WorkspaceHost}
+  List Contract.SkillSnapshot ->{IO, AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, FileSystem.FileSystem, Async, WorkspaceHost.WorkspaceHost}
   Result String PendingForecast
 let resolve_refs_and_texts session body skills =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -418,7 +409,7 @@ let resolve_refs_and_texts session body skills =
 
 resolve_pending :
   Ffi.SessionData ->
-  EstimateRequest ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, FileSystem.FileSystem, Async, Host.Environment, WorkspaceHost.WorkspaceHost}
+  EstimateRequest ->{IO, AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, FileSystem.FileSystem, Async, Host.Environment, WorkspaceHost.WorkspaceHost}
   Result String PendingForecast
 let resolve_pending session body =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -429,7 +420,7 @@ let resolve_pending session body =
 /// starting one.
 handle_context_estimate_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Host.Environment, FileSystem.FileSystem, Async, WorkspaceHost.WorkspaceHost}
+  String ->{IO, AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Host.Environment, FileSystem.FileSystem, Async, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let handle_context_estimate_live request session_id =
   match request.method with
@@ -483,7 +474,7 @@ type alias HandlePluginCompactData = {
 }
 
 handle_plugin_compact :
-  HandlePluginCompactData ->{AppLayer.DaemonHost, Host.Environment, Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Async}
+  HandlePluginCompactData ->{IO, AppLayer.DaemonHost, Host.Environment, Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_plugin_compact data =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -497,7 +488,7 @@ let handle_plugin_compact data =
     let chain = Context.active_chain data.active_head_id data.messages
     let view = Context.compaction_view chain data.compactions
     let compact_request = {
-      session_id = session_id
+      session_id
       provider = target_provider provider data
       model = target_model model data
       messages = active_messages session_id data.active_head_id view.count
@@ -511,7 +502,7 @@ let handle_plugin_compact data =
 
 handle_compact_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Environment, Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
+  String ->{IO, AppLayer.DaemonHost, Host.Environment, Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_compact_live request session_id =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -521,16 +512,16 @@ let handle_compact_live request session_id =
     let provider = body |> Option.bind .provider |> Option.with_default ""
     let model = body |> Option.bind .model |> Option.with_default ""
     let payload : Hooks.CompactPayload = {
-      session_id = session_id
-      provider = provider
-      model = model
+      session_id
+      provider
+      model
       auto = false
     }
     let hook =
       HookRuntime.run_event daemon {
         event = "session_before_compact"
         tool = ""
-        session_id = session_id
+        session_id
         payload = (Http.encode_json Hooks.CompactPayload.schema payload)
       }
     match hook.decision.action with
@@ -543,24 +534,21 @@ let handle_compact_live request session_id =
       match PluginSessionPorts.compactor_override daemon session_id with
       | Some _ ->
         handle_plugin_compact {
-          session_id = session_id
-          provider = provider
-          model = model
-          custom = custom
+          session_id
+          provider
+          model
+          custom
         }
       | None ->
         match
           compact_start daemon {
-            session_id = session_id
-            provider = provider
-            model = model
+            session_id
+            provider
+            model
             custom_instructions = custom
           }
         with
         | Ok _ ->
-          Http.json_response
-            202
-            CompactStartBody.schema
-            ({ status = "started"; session_id = session_id })
+          Http.json_response 202 CompactStartBody.schema ({ status = "started"; session_id })
         | Err message -> Http.error_response (compact_status message) message
   | _ -> Http.method_not_allowed

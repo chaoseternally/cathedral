@@ -329,10 +329,10 @@ let core_port capabilities item =
       | Err message -> Err message
       | Ok tool_name ->
         validate_core_port capabilities {
-          port = port
-          mode = mode
-          priority = priority
-          tool_name = tool_name
+          port
+          mode
+          priority
+          tool_name
         }
 
 /// The mode problem of one binding, if any: `compactor`/`agent_loop` are
@@ -426,7 +426,7 @@ let validate_core core =
     | Err message -> Err message
     | Ok command ->
       Ok {
-        transport = StdioJsonRpc { command = command }
+        transport = StdioJsonRpc { command }
         timeout_ms = core.timeout_ms
         ports = core.ports
       }
@@ -435,7 +435,7 @@ let validate_core core =
     | Err message -> Err message
     | Ok module_path ->
       Ok {
-        transport = WasmTransport { module_path = module_path; stateful = config.stateful }
+        transport = WasmTransport { module_path; stateful = config.stateful }
         timeout_ms = core.timeout_ms
         ports = core.ports
       }
@@ -447,7 +447,7 @@ let core_transport_of transport_name_raw handler_key command wasm_config =
   else if transport_name_raw == "wasm" then
     WasmTransport wasm_config
   else
-    StdioJsonRpc { command = command }
+    StdioJsonRpc { command }
 
 core_transport_problem : String -> Option String
 let core_transport_problem transport_name_raw =
@@ -476,22 +476,22 @@ let parse_core fallback_id capabilities manifest_fields =
     let stateful = Option.with_default false (bool_field "stateful" fields)
     let transport =
       core_transport_of transport_name_raw handler_key command {
-        module_path = module_path
-        stateful = stateful
+        module_path
+        stateful
       }
     let raw_timeout = Option.with_default default_core_timeout (int_field "timeout_ms" fields)
     let timeout_ms = if raw_timeout <= 0 then default_core_timeout else raw_timeout
     let unsupported = core_transport_problem transport_name_raw
     match core_ports capabilities fields with
     | Err message -> {
-      core = Some { transport = transport; timeout_ms = timeout_ms; ports = [] }
+      core = Some { transport; timeout_ms; ports = [] }
       problem = Some message
     }
     | Ok ports ->
       let core = {
-        transport = transport
-        timeout_ms = timeout_ms
-        ports = ports
+        transport
+        timeout_ms
+        ports
       }
       match unsupported with
       | Some message -> { core = Some core; problem = Some message }
@@ -525,7 +525,7 @@ let validate_setting_field field =
     Err "plugin setting \{key} requires options"
   else
     Ok {
-      key = key
+      key
       label = if String.trim field.label == "" then key else String.trim field.label
       setting_type = field.setting_type
       description = field.description
@@ -604,7 +604,7 @@ let one_setting item =
       | Err message -> Err message
       | Ok required_value ->
         validate_setting_field {
-          key = key
+          key
           label = Option.with_default "" (string_field "label" fields)
           setting_type = setting_kind
           description = Option.with_default "" (string_field "description" fields)
@@ -695,18 +695,18 @@ let parse_manifest fallback_id raw =
         core_parse.problem,
       ]
   {
-    id = id
+    id
     name = Option.with_default id (string_field "name" fields)
     version = Option.with_default "0.0.0" (string_field "version" fields)
     description = Option.with_default "" (string_field "description" fields)
-    api_version = api_version
-    capabilities = capabilities
+    api_version
+    capabilities
     entry = Option.bind (validate_relative_path >> Result.to_option) entry
     styles = safe_paths styles
     themes = safe_paths themes
-    shell_override = shell_override
+    shell_override
     prompts_dir = Option.bind (validate_relative_path >> Result.to_option) prompts_dir
-    requires = requires
+    requires
     core = core_parse.core
     settings = Result.with_default [] settings_parse
     error_text = error_message
@@ -727,7 +727,7 @@ let manifest_info project_id source manifest enabled = {
   version = manifest.version
   description = manifest.description
   api_version = manifest.api_version
-  source = source
+  source
   enabled = enabled && Option.is_none manifest.error_text
   default_enabled = default_enabled_for source
   requires = manifest.requires
@@ -785,7 +785,7 @@ let plugin_at states project_id route dir_name =
         ({ ...info; enabled = false; error_text = Some "Provider ports require a global plugin" })
       else
         info
-    Some ({ info = info; root = root; core = manifest.core })
+    Some ({ info; root; core = manifest.core })
 
 /// Finds a record by id in an already discovered list.
 record_of_id : List PluginRecord -> String -> Option PluginRecord
@@ -984,16 +984,16 @@ let builtin_record_of states project_id def =
     themes = safe_paths def.themes
     shell_override = def.shell_override
     prompts_dir = Option.bind (validate_relative_path >> Result.to_option) def.prompts_dir
-    requires = requires
-    core = core
+    requires
+    core
     settings = []
-    error_text = error_text
+    error_text
   }
   let enabled = state_enabled_with_default states true def.id
   {
     info = manifest_info project_id "builtin" manifest enabled
     root = ""
-    core = core
+    core
   }
 
 /// Converts registry entries to records (unresolved; see `resolve_records`).
@@ -1059,7 +1059,7 @@ let ordered_roots workspace home =
       [{ root = "\{workspace}/.cathedral/plugins"; source = "project" }]
   List.concat [global, project]
 
-roots : Ffi.Daemon -> String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async} List Root
+roots : Ffi.Daemon -> String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async} List Root
 let roots daemon project_id =
   let workspace =
     ProjectStore.workspace_root daemon project_id
@@ -1069,7 +1069,7 @@ let roots daemon project_id =
 
 discover_records :
   Ffi.Daemon ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   List PluginRecord
 let discover_records daemon project_id =
   let states = PluginStore.list_states () |> Result.with_default []
@@ -1083,14 +1083,14 @@ let discover_records daemon project_id =
 
 discover :
   Ffi.Daemon ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   List Contract.PluginInfo
 let discover daemon project_id = List.map .info (discover_records daemon project_id)
 
 find_record :
   Ffi.Daemon ->
   String ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option PluginRecord
 let find_record daemon project_id id =
   List.find (_.info.id == id) (discover_records daemon project_id)
@@ -1098,7 +1098,7 @@ let find_record daemon project_id id =
 find_plugin :
   Ffi.Daemon ->
   String ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.PluginInfo
 let find_plugin daemon project_id id = Option.map .info (find_record daemon project_id id)
 

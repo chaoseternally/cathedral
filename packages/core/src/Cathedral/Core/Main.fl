@@ -55,7 +55,7 @@ let listen_line address =
 serve :
   Ffi.Daemon ->
   String ->
-  Float ->{Path.Path, Async, Host.Console, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, HttpClient.HttpClient, Http.Platform.HttpPlatform, SessionHost.SessionHost; Http.ServerError.ServeError, PlatformError.PlatformError}
+  Float ->{IO, Path.Path, Async, Host.Console, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, Policy.PolicyPrompt, Hooks.HookRunner, Roles.RoleStore, FileSystem.FileSystem, Crypto.Crypto, Host.Process, HttpClient.HttpClient, Http.Platform.HttpPlatform, SessionHost.SessionHost; Http.ServerError.ServeError, PlatformError.PlatformError}
   Unit
 let serve daemon static_dir port =
   let handler = HttpTransport.handler daemon static_dir
@@ -74,7 +74,7 @@ let serve daemon static_dir port =
       )
     let options : HttpServer.ServeOptions = {
       host = "127.0.0.1"
-      port = port
+      port
       gracefulShutdownTimeout = None
     }
     let server = HttpServer.serve options handler
@@ -101,10 +101,10 @@ let warn_legacy_db () =
 
 /// Report a startup failure and end `main` with it: a schema that did not
 /// migrate must never be served.
-fatal : String ->{} a
+fatal : String -> a
 let fatal = Effect.die
 
-main : Unit ->{Host.Environment, Host.Console, Async} Unit
+main : Unit ->{IO, Host.Environment, Host.Console, Async} Unit
 let main () =
   let port =
     read_env "CATHEDRAL_PORT" "8787"

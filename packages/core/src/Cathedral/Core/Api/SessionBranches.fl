@@ -36,11 +36,9 @@ type alias BranchRequest = { head_id : Option String }
   deriving Schema
 
 branch_request_json : PureCodec Json BranchRequest
-let branch_request_json =
-  ignore_extra_fields
-    (codec BranchRequest.schema {
-      head_id = optional_field "head_id" String.json
-    })
+let branch_request_json = ignore_extra_fields (codec BranchRequest.schema {
+    head_id = optional_field "head_id" String.json
+  })
 
 handle_branches_live : Contract.HttpRequest -> String ->{Db.Db} Option Contract.HttpResponse
 let handle_branches_live _request session_id =
@@ -52,9 +50,9 @@ let handle_branches_live _request session_id =
       | Ok messages -> SessionTree.visible_messages messages
       | Err _ -> []
     ({
-      session_id = session_id
+      session_id
       active_head_id = session.active_head_id
-      nodes = nodes
+      nodes
     })
     |> Http.json_response 200 BranchesBody.schema
 
@@ -86,10 +84,7 @@ let handle_branch_live request session_id =
         | Ok _ ->
           let _ = SessionStore.clear_session_usage session_id
           let _ = close_acp_best_effort session_id
-          Http.json_response
-            200
-            BranchBody.schema
-            ({ session_id = session_id; active_head_id = head_id })
+          Http.json_response 200 BranchBody.schema ({ session_id; active_head_id = head_id })
   | _ -> Http.method_not_allowed
 
 handle_cancel_live :
@@ -101,7 +96,7 @@ let handle_cancel_live request session_id =
       200
       CancelBody.schema
       ({
-        session_id = session_id
+        session_id
         cancelled = SessionHost.SessionHost.cancel_turn session_id false false
       })
   | _ -> Http.method_not_allowed
@@ -109,13 +104,13 @@ let handle_cancel_live request session_id =
 /// Compatibility wrappers for sibling-owned callers that still pass the
 /// daemon explicitly: provide `SessionHost` locally and delegate to the
 /// service-based `_live` handler.
-handle_cancel : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+handle_cancel : Ffi.Daemon -> Contract.HttpRequest -> String ->{IO} Option Contract.HttpResponse
 let handle_cancel daemon request session_id = provide (SessionHost.live daemon) {
   handle_cancel_live request session_id
 }
 
 handle_branch :
-  Ffi.Daemon -> Contract.HttpRequest -> String ->{Async, Db.Db} Option Contract.HttpResponse
+  Ffi.Daemon -> Contract.HttpRequest -> String ->{IO, Async, Db.Db} Option Contract.HttpResponse
 let handle_branch daemon request session_id = provide (SessionHost.live daemon) {
   handle_branch_live request session_id
 }

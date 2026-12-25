@@ -30,12 +30,10 @@ type alias QueueItem = {
 /// The on-disk reference shape: `kind`/`target`, the same spelling the turn
 /// request and the steer payload use.
 ref_db_codec : PureCodec Json Contract.ContextRefInput
-let ref_db_codec =
-  ignore_extra_fields
-    (codec Contract.ContextRefInput.schema {
-      ref_kind = field "kind" String.json
-      target = field "target" String.json
-    })
+let ref_db_codec = ignore_extra_fields (codec Contract.ContextRefInput.schema {
+    ref_kind = field "kind" String.json
+    target = field "target" String.json
+  })
 
 encode_with : PureCodec Json a -> a -> String
 let encode_with codec value =
@@ -195,7 +193,7 @@ let clear_session session_id =
 
 /// Broadcasts `queue_updated` with the session's items in the HTTP shape,
 /// so every client re-renders its queue banner from the same payload.
-broadcast_updated : Ffi.Daemon -> String ->{Db.Db} Unit
+broadcast_updated : Ffi.Daemon -> String ->{IO, Db.Db} Unit
 let broadcast_updated daemon session_id =
   let items = list_items session_id |> Result.with_default []
   let raw = Http.encode_json (Schema.list QueueItem.schema) items

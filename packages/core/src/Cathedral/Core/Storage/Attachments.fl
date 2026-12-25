@@ -182,11 +182,11 @@ let write_attachment_file data =
       write_checked_image
         ({
           path = trimmed_path
-          declared = declared
-          thumb_base = thumb_base
-          thumbnail = thumbnail
-          data_mime = data_mime
-          data = data
+          declared
+          thumb_base
+          thumbnail
+          data_mime
+          data
         })
     )
 

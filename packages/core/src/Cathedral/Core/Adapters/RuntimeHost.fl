@@ -38,43 +38,43 @@ let terminal_of data = {
 
 service RuntimeHost =
   terminal_start : String -> String ->{; RuntimeHostError} Contract.TerminalInfo
-  terminal_list : String ->{} List Contract.TerminalInfo
-  terminal_exists : String ->{} Bool
+  terminal_list : String -> List Contract.TerminalInfo
+  terminal_exists : String -> Bool
   terminal_close : String ->{; RuntimeHostError} Unit
   terminal_rename : String -> String ->{; RuntimeHostError} Contract.TerminalInfo
-  terminal_close_all : Unit ->{} Unit
-  terminal_plugin_enabled : Unit ->{} Bool
+  terminal_close_all : Unit -> Unit
+  terminal_plugin_enabled : Unit -> Bool
   terminal_register_ws : String -> Http.WebSocket.WebSocket ->{; RuntimeHostError} Unit
-  terminal_unregister_ws : Http.WebSocket.WebSocket ->{} Unit
-  terminal_write : String -> List Int ->{} Unit
-  terminal_resize : String -> Int -> Int ->{} Unit
-  terminal_stop : Unit ->{} Unit
-  load_crons : Unit ->{} Unit
-  schedule_cron : FfiTypes.CronData ->{} Unit
-  unschedule_cron : String ->{} Unit
+  terminal_unregister_ws : Http.WebSocket.WebSocket -> Unit
+  terminal_write : String -> List Int -> Unit
+  terminal_resize : String -> Int -> Int -> Unit
+  terminal_stop : Unit -> Unit
+  load_crons : Unit -> Unit
+  schedule_cron : FfiTypes.CronData -> Unit
+  unschedule_cron : String -> Unit
   cron_valid : String ->{; RuntimeHostError} Unit
-  cron_next_run : String ->{} Option String
+  cron_next_run : String -> Option String
   trigger_cron_run : FfiTypes.CronData -> String ->{Async; RuntimeHostError} String
-  cancel_cron_run : String ->{} Bool
-  plugin_rpc_configure : FfiTypes.PluginRpcConfig ->{} Unit
+  cancel_cron_run : String -> Bool
+  plugin_rpc_configure : FfiTypes.PluginRpcConfig -> Unit
   plugin_rpc_call : FfiTypes.PluginCallData ->{Async; RuntimeHostError} String
   plugin_rpc_call_cached : FfiTypes.PluginCallData ->{Async; RuntimeHostError} String
-  plugin_core_status : String -> String ->{} String
-  stop_plugin_process : String ->{} Unit
-  plugin_wasm_configure : FfiTypes.PluginWasmConfig ->{} Unit
+  plugin_core_status : String -> String -> String
+  stop_plugin_process : String -> Unit
+  plugin_wasm_configure : FfiTypes.PluginWasmConfig -> Unit
   plugin_wasm_call : FfiTypes.PluginCallData ->{Async; RuntimeHostError} String
-  plugin_wasm_stop : String ->{} Unit
-  plugin_wasm_stop_all : Unit ->{} Unit
-  list_plugin_jobs : Unit ->{} String
+  plugin_wasm_stop : String -> Unit
+  plugin_wasm_stop_all : Unit -> Unit
+  list_plugin_jobs : Unit -> String
   cancel_plugin_job : String ->{; RuntimeHostError} String
   resolve_plugin_ask : String -> String ->{; RuntimeHostError} String
   list_plugin_scopes : String ->{; RuntimeHostError} String
   mutate_plugin_scope_grant : String -> String -> String ->{; RuntimeHostError} String
   revoke_plugin_scope : String -> String ->{; RuntimeHostError} String
   resolve_plugin_grant_request : String -> String ->{; RuntimeHostError} String
-  register_ws_socket : Http.WebSocket.WebSocket ->{} Unit
-  unregister_ws_socket : Http.WebSocket.WebSocket ->{} Unit
-  watch_workspace : Http.WebSocket.WebSocket -> FfiTypes.WatchWorkspaceData ->{} Unit
+  register_ws_socket : Http.WebSocket.WebSocket -> Unit
+  unregister_ws_socket : Http.WebSocket.WebSocket -> Unit
+  watch_workspace : Http.WebSocket.WebSocket -> FfiTypes.WatchWorkspaceData -> Unit
   gzip_b64_encode : String ->{; RuntimeHostError} String
   gzip_b64_decode : String ->{; RuntimeHostError} String
   run_hook_command :
@@ -164,7 +164,7 @@ let map_plugin_async call =
   try call () with
   | FfiTypes.FfiPluginError message -> Fail.fail (RuntimeHostError message)
 
-live : FfiTypes.Daemon -> Layer none none {RuntimeHost}
+live : FfiTypes.Daemon -> Layer {IO} none {RuntimeHost}
 let live daemon =
   Layer.succeed RuntimeHost {
     terminal_start = fun project_id root ->

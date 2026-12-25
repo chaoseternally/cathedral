@@ -44,7 +44,7 @@ type alias BudgetResult = { limit : Int; source : String; model_limit : Int }
 resolve_budget : Budget -> BudgetResult
 let resolve_budget budget =
   match budget.env with
-  | Some limit -> ({ limit = limit; source = "env"; model_limit = budget.model })
+  | Some limit -> ({ limit; source = "env"; model_limit = budget.model })
   | None ->
     if budget.model > 0 then
       ({ limit = budget.model; source = "model"; model_limit = budget.model })
@@ -649,9 +649,9 @@ let prompt_view input view chain =
     let system = if total_system > summary then total_system - summary else 0
     ({
       tail = assembled.messages
-      system = system
-      summary = summary
-      base = base
+      system
+      summary
+      base
     })
   | None ->
     let base = AgentContext.ensure_base input.data.system_prompt
@@ -659,7 +659,7 @@ let prompt_view input view chain =
       tail = List.drop view.count chain
       system = system_prompt_tokens base + estimate_text_tokens input.skill_catalog
       summary = estimate_text_tokens (summary_system_section view.summary)
-      base = base
+      base
     })
 
 /// The prompt the inspector displays: the one the provider actually
@@ -727,12 +727,12 @@ let snapshot input =
     reserve_tokens = input.config.reserve
     total_tokens = if measured > 0 then measured else estimated
     limit_tokens = limit
-    limit_source = limit_source
+    limit_source
     model_limit_tokens = input.model_limit
     model = input.model
     provider = input.provider
-    is_acp = is_acp
-    draft_tokens = draft_tokens
+    is_acp
+    draft_tokens
     forecast_tokens = forecast
     over_limit = limit > 0 && forecast > limit
     available_tokens = available_of limit forecast

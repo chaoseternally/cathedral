@@ -54,15 +54,13 @@ type alias CallParams = {
 } deriving Schema
 
 call_params_json : PureCodec Json CallParams
-let call_params_json =
-  ignore_extra_fields
-    (codec CallParams.schema {
-      tool = optional_field "tool" String.json
-      name = optional_field "name" String.json
-      arguments_json = optional_field "arguments_json" String.json
-      session_id = optional_field "session_id" String.json
-      call_id = optional_field "call_id" String.json
-    })
+let call_params_json = ignore_extra_fields (codec CallParams.schema {
+    tool = optional_field "tool" String.json
+    name = optional_field "name" String.json
+    arguments_json = optional_field "arguments_json" String.json
+    session_id = optional_field "session_id" String.json
+    call_id = optional_field "call_id" String.json
+  })
 
 default_call_params : CallParams
 let default_call_params = {
@@ -181,7 +179,7 @@ let tools_list_json =
 call_result_json : Bool -> String -> String
 let call_result_json ok text =
   Http.encode_json Contract.PluginCallResult.schema {
-    ok = ok
+    ok
     output = text
     message = if ok then "" else text
   }
@@ -196,7 +194,7 @@ let first_non_empty values =
 call_shell :
   Ffi.Daemon ->
   CallParams ->
-  List (String, String) ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  List (String, String) ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   String
 let call_shell daemon decoded args =
   let flat = shell_flat args
@@ -226,7 +224,7 @@ call_workspace_tool :
   Ffi.Daemon ->
   String ->
   String ->
-  List (String, String) ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  List (String, String) ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let call_workspace_tool daemon session_id tool args =
   match BuiltinTools.normalize_tool_args tool args with
@@ -248,7 +246,7 @@ let call_workspace_tool daemon session_id tool args =
 /// One `tools/call` exchange for this plugin's tools.
 call_tool :
   Ffi.Daemon ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let call_tool daemon params =
   let decoded = call_params_of params
@@ -282,7 +280,7 @@ rpc_handler :
   Ffi.Daemon ->
   String ->
   String ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let rpc_handler daemon _project_id method params =
   match method with

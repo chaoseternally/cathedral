@@ -5,8 +5,7 @@ import Cathedral.Core.Workspace as Workspace
 import Test exposing (expect, to)
 
 entry : String -> String -> Bool -> Ffi.DirEntry
-let entry name entry_kind has_children =
-  ({ name = name; entry_kind = entry_kind; has_children = has_children })
+let entry name entry_kind has_children = ({ name; entry_kind; has_children })
 
 suite "Cathedral.Core.Workspace" {
   test "the ignore set covers build and vcs folders" {

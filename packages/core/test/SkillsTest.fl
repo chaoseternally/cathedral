@@ -5,8 +5,7 @@ import Cathedral.Core.Skills as Skills
 import Test exposing (expect, to)
 
 skill : String -> Contract.SkillSource -> String -> Contract.SkillSummary
-let skill name source location =
-  ({ name = name; description = ""; source = source; location = location })
+let skill name source location = ({ name; description = ""; source; location })
 
 suite "Cathedral.Core.Skills" {
   test "front matter overrides the directory name and strips quotes" {

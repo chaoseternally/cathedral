@@ -36,13 +36,11 @@ type alias ToolRunRequest = {
 } deriving Schema
 
 tool_run_request_json : PureCodec Json ToolRunRequest
-let tool_run_request_json =
-  ignore_extra_fields
-    (codec ToolRunRequest.schema {
-      session_id = optional_field "session_id" String.json
-      tool = optional_field "tool" String.json
-      args = optional_field "args" (Codec.json Schema.unknown)
-    })
+let tool_run_request_json = ignore_extra_fields (codec ToolRunRequest.schema {
+    session_id = optional_field "session_id" String.json
+    tool = optional_field "tool" String.json
+    args = optional_field "args" (Codec.json Schema.unknown)
+  })
 
 type alias ToolCall = {
   daemon : Ffi.Daemon
@@ -74,7 +72,7 @@ let args_json args =
   JsonObject.object_of_pairs (List.map (fun (key, value) -> (key, JsonObject.quote value)) args)
 
 execute :
-  ToolCall ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
+  ToolCall ->{IO, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
   Option Contract.HttpResponse
 let execute call =
   // `cathedral-core-tools` and `cathedral-subagents` definitions execute
@@ -91,7 +89,7 @@ let execute call =
         PluginTools.execute
           call.daemon
           ({
-            def = def
+            def
             session_id = call.session_id
             call_id = ""
             arguments_json = args_json call.args
@@ -134,7 +132,7 @@ let execute call =
     Http.error_with_output 403 (Option.with_default "blocked by hook" hook.decision.reason) output
   | _ ->
     if result.ok then
-      Http.json_response 200 ToolOkBody.schema ({ tool = call.tool; output = output })
+      Http.json_response 200 ToolOkBody.schema ({ tool = call.tool; output })
     else
       Http.error_with_output 403 result.message output
 
@@ -160,7 +158,7 @@ let use_hook_args raw args =
 
 dispatch_call :
   ToolCall ->
-  Contract.EffectKind ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment, SessionHost.SessionHost}
+  Contract.EffectKind ->{IO, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, Host.Environment, SessionHost.SessionHost}
   Option Contract.HttpResponse
 let dispatch_call call effect =
   let request : PluginPolicy.Request = {
@@ -190,7 +188,7 @@ type alias ToolRequest = {
 }
 
 handle_call :
-  ToolRequest ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
+  ToolRequest ->{IO, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
   Option Contract.HttpResponse
 let handle_call request =
   let effect_name = Policy.effect_name request.effect
@@ -218,7 +216,7 @@ let handle_call request =
       daemon = request.daemon
       session_id = request.session_id
       tool = request.tool
-      args = args
+      args
       effect = effect_name
       baseline = request.baseline
       plugin = request.plugin
@@ -231,7 +229,7 @@ let handle_call request =
 dispatch_rule :
   ToolCall ->
   Policy.Decision ->
-  Option String ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
+  Option String ->{IO, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
   Option Contract.HttpResponse
 let dispatch_rule call decision reason =
   match decision with
@@ -254,7 +252,7 @@ let dispatch_rule call decision reason =
     deny call "denied by policy (\{call.effect})\{suffix}"
 
 handle_live :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
+  Contract.HttpRequest ->{IO, AppLayer.DaemonHost, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto, SessionHost.SessionHost}
   Option Contract.HttpResponse
 let handle_live request =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -281,7 +279,7 @@ let handle_live request =
         | None -> builtin_effect
       let profile = SettingsStore.policy_profile ()
       let decide effect =
-        Policy.decide_tool_with profile { effect = effect; override = None; is_subagent = false }
+        Policy.decide_tool_with profile { effect; override = None; is_subagent = false }
       let baseline =
         match (builtin_effect, plugin_effect) with
         | (Some base, Some other) -> PluginPolicy.strictest (decide base) (decide other)
@@ -296,14 +294,14 @@ let handle_live request =
         | Some chosen ->
           handle_call
             ({
-              daemon = daemon
-              session_id = session_id
-              tool = tool
-              raw_args = raw_args
-              args = args
+              daemon
+              session_id
+              tool
+              raw_args
+              args
               effect = chosen
-              baseline = baseline
-              plugin = plugin
+              baseline
+              plugin
             })
   | _ -> Http.method_not_allowed
 
@@ -312,7 +310,7 @@ let handle_live request =
 /// service-based `_live` handler.
 handle :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
+  Contract.HttpRequest ->{IO, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Crypto.Crypto}
   Option Contract.HttpResponse
 let handle daemon request = provide (Layer.merge
   (AppLayer.daemon_layer daemon)

@@ -5,17 +5,16 @@ import Cathedral.Core.ContextResolver as Resolver
 import Test exposing (expect, to)
 
 input : String -> String -> Contract.ContextRefInput
-let input ref_kind target = ({ ref_kind = ref_kind; target = target })
+let input ref_kind target = ({ ref_kind; target })
 
 entry : String -> String -> Resolver.ConversationEntry
-let entry author content = ({ author = author; content = content })
+let entry author content = ({ author; content })
 
 slice : String -> String -> Bool -> Resolver.FileSlice
-let slice path content truncated =
-  ({ path = path; content = content; truncated = truncated; binary = false })
+let slice path content truncated = ({ path; content; truncated; binary = false })
 
 dir_file : String -> String -> Resolver.DirFile
-let dir_file path content = ({ path = path; content = content; truncated = false })
+let dir_file path content = ({ path; content; truncated = false })
 
 suite "Cathedral.Core.ContextResolver" {
   test "dedupe keeps request order and drops repeats of the same kind and target" {

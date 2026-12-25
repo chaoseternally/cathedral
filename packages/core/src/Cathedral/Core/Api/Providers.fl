@@ -77,10 +77,10 @@ let acp_provider_row data =
   let configured =
     stock || (ov.command != "" && WorkspaceHost.WorkspaceHost.command_available ov.command)
   ({
-    id = id
-    name = name
-    subtitle = subtitle
-    configured = configured
+    id
+    name
+    subtitle
+    configured
     source =
       if configured then
         if data.plugin_id != "" then "plugin" else "cli"
@@ -130,7 +130,7 @@ let plugin_acp_row spec =
     id = spec.id
     name = spec.name
     subtitle = spec.subtitle
-    stock = stock
+    stock
     plugin_id = spec.plugin_id
     install_hint = spec.install_hint
   }
@@ -166,7 +166,7 @@ let builtin_row spec =
       name = spec.name
       subtitle = spec.subtitle
       configured = source != "none"
-      source = source
+      source
       masked_hint = hint
       base_url = if base == "https://api.opencode.ai/v1" then spec.base_url else base
       auth_state = "unknown"
@@ -230,7 +230,7 @@ let handle_codex_oauth_start_live request =
         "https://auth.openai.com/oauth/authorize?code_challenge="
           ++ challenge
           ++ "&code_challenge_method=S256&response_type=code&scope=openid+profile+email+offline_access"
-      Http.json_response 200 AuthBody.schema ({ auth_url = auth_url })
+      Http.json_response 200 AuthBody.schema ({ auth_url })
     with
     | Crypto.CryptoError message -> Http.error_response 500 message
   | _ -> Http.method_not_allowed
@@ -250,14 +250,12 @@ type alias LaunchRequest = {
 } deriving Schema
 
 launch_request_json : PureCodec Json LaunchRequest
-let launch_request_json =
-  ignore_extra_fields
-    (codec LaunchRequest.schema {
-      provider = on_missing (fun () -> "") (field "provider" String.json)
-      command = on_missing (fun () -> "") (field "command" String.json)
-      args_text = on_missing (fun () -> "") (field "args_text" String.json)
-      env_text = on_missing (fun () -> "") (field "env_text" String.json)
-    })
+let launch_request_json = ignore_extra_fields (codec LaunchRequest.schema {
+    provider = on_missing (fun () -> "") (field "provider" String.json)
+    command = on_missing (fun () -> "") (field "command" String.json)
+    args_text = on_missing (fun () -> "") (field "args_text" String.json)
+    env_text = on_missing (fun () -> "") (field "env_text" String.json)
+  })
 
 acp_provider_ok : String ->{WorkspaceHost.WorkspaceHost} Bool
 let acp_provider_ok id =
@@ -305,7 +303,7 @@ let handle_acp_launch_live request =
         try
           let _ =
             WorkspaceHost.WorkspaceHost.acp_set_launch_override {
-              provider = provider
+              provider
               command = body.command
               args_text = body.args_text
               env_text = body.env_text

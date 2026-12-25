@@ -29,12 +29,7 @@ let max_token_cap = 64000
 
 clamp_token_cap : Int -> Int
 let clamp_token_cap raw =
-  if raw < min_token_cap then
-    min_token_cap
-  else if raw > max_token_cap then
-    max_token_cap
-  else
-    raw
+  if raw < min_token_cap then min_token_cap else if raw > max_token_cap then max_token_cap else raw
 
 parse_token_cap : Option String -> Int
 let parse_token_cap raw =
@@ -89,7 +84,8 @@ select_handoff : HandoffRequest -> HandoffResult
 let select_handoff req =
   let cap = clamp_token_cap req.token_cap
   let clean_summary = String.trim req.summary
-  let summary_cost = if clean_summary == "" then 0 else Context.estimate_text_tokens clean_summary + 16
+  let summary_cost =
+    if clean_summary == "" then 0 else Context.estimate_text_tokens clean_summary + 16
   let usable = List.filter (_1.author == "user" || _1.author == "assistant") req.messages
   let first_user = List.find (_.author == "user") usable
   let first_cost = Option.map entry_tokens first_user |> Option.with_default 0
@@ -98,8 +94,7 @@ let select_handoff req =
     match first_user with
     | None -> usable
     | Some orig -> List.filter (_.index != orig.index) usable
-  let (recent, recent_cost) =
-    take_recent_within remaining_budget (List.reverse after_first) 0 []
+  let (recent, recent_cost) = take_recent_within remaining_budget (List.reverse after_first) 0 []
   let omitted_count = List.length after_first - List.length recent
   let omitted_start =
     match first_user with
@@ -112,10 +107,10 @@ let select_handoff req =
   ({
     summary = clean_summary
     original = first_user
-    recent = recent
+    recent
     omitted_count = Int.max 0 omitted_count
-    omitted_start = omitted_start
-    omitted_end = omitted_end
+    omitted_start
+    omitted_end
     used_tokens = summary_cost + first_cost + recent_cost
   })
 
@@ -129,10 +124,7 @@ let format_msg msg =
 render_handoff : String -> HandoffResult -> String
 let render_handoff session_id res =
   let summary_part =
-    if res.summary == "" then
-      ""
-    else
-      "=== Сводка предыдущей части диалога ===\n\{res.summary}"
+    if res.summary == "" then "" else "=== Сводка предыдущей части диалога ===\n\{res.summary}"
   let orig_part =
     match res.original with
     | None -> ""

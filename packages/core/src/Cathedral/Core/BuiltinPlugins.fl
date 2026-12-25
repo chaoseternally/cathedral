@@ -40,7 +40,7 @@ type alias RpcHandler =
   Ffi.Daemon ->
     String ->
     String ->
-    String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+    String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
     Result String String
 
 /// One in-process HTTP exchange: the daemon, the project id ("" when
@@ -51,7 +51,7 @@ type alias HttpHandler =
   Ffi.Daemon ->
     String ->
     Contract.HttpRequest ->
-    String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+    String ->{IO, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
     Option Contract.HttpResponse
 
 /// The manifest of one built-in plugin, shaped like a `plugin.json` so
@@ -79,7 +79,7 @@ type alias BuiltinPluginDef = {
 /// on-disk plugin, ready for Wave 1 to fill in.
 builtin_def : String -> BuiltinPluginDef
 let builtin_def id = {
-  id = id
+  id
   name = id
   version = "0.0.0"
   description = ""
@@ -362,7 +362,7 @@ register_rpc_handler :
   List RpcHandlerRegistration -> String -> RpcHandler -> List RpcHandlerRegistration
 let register_rpc_handler registrations key handler =
   let kept = List.filter (_.key != key) registrations
-  List.append kept [{ key = key; handler = handler }]
+  List.append kept [{ key; handler }]
 
 /// The static-registry RPC handler for `key`, if any.
 lookup_rpc_handler : String -> Option RpcHandler
@@ -382,7 +382,7 @@ type alias RpcRequest = {
 /// clean error, never a process spawn.
 call_rpc_with :
   List RpcHandlerRegistration ->
-  RpcRequest ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  RpcRequest ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let call_rpc_with registrations request =
   match find_rpc_handler registrations request.key with
@@ -391,7 +391,7 @@ let call_rpc_with registrations request =
 
 /// Dispatches one RPC call through the static registry.
 invoke_rpc :
-  RpcRequest ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  RpcRequest ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let invoke_rpc request = call_rpc_with rpc_handlers request
 
@@ -404,7 +404,7 @@ register_http_handler :
   List HttpHandlerRegistration -> String -> HttpHandler -> List HttpHandlerRegistration
 let register_http_handler registrations key handler =
   let kept = List.filter (_.key != key) registrations
-  List.append kept [{ key = key; handler = handler }]
+  List.append kept [{ key; handler }]
 
 /// The static-registry HTTP handler for `key`, if any.
 lookup_http_handler : String -> Option HttpHandler

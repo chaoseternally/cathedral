@@ -41,18 +41,16 @@ type alias UploadRequest = {
 } deriving Schema
 
 upload_json : PureCodec Json UploadRequest
-let upload_json =
-  ignore_extra_fields
-    (codec UploadRequest.schema {
-      attachment_kind = optional_field "kind" String.json
-      name = optional_field "name" String.json
-      mime = optional_field "mime" String.json
-      content = optional_field "content" String.json
-      data_url = optional_field "data_url" String.json
-      thumbnail = optional_field "thumbnail" String.json
-      width = optional_field "width" Int.json
-      height = optional_field "height" Int.json
-    })
+let upload_json = ignore_extra_fields (codec UploadRequest.schema {
+    attachment_kind = optional_field "kind" String.json
+    name = optional_field "name" String.json
+    mime = optional_field "mime" String.json
+    content = optional_field "content" String.json
+    data_url = optional_field "data_url" String.json
+    thumbnail = optional_field "thumbnail" String.json
+    width = optional_field "width" Int.json
+    height = optional_field "height" Int.json
+  })
 
 type alias UploadFields = {
   attachment_kind : Contract.AttachmentKind
@@ -76,8 +74,8 @@ let text_fields name content data_url =
     attachment_kind = Contract.Text
     name = if name == "" then "pasted.txt" else name
     mime = Attachments.text_mime
-    content = content
-    data_url = data_url
+    content
+    data_url
     thumbnail = ""
     width = 0
     height = 0
@@ -125,12 +123,12 @@ let decode_upload body =
       Ok {
         attachment_kind = Contract.Image
         name = if name == "" then "image.\{Attachments.extension mime}" else name
-        mime = mime
+        mime
         content = ""
-        data_url = data_url
-        thumbnail = thumbnail
-        width = width
-        height = height
+        data_url
+        thumbnail
+        width
+        height
       }
 
 cleanup_files : String -> String ->{FileSystem.FileSystem, Async} Unit
@@ -198,9 +196,9 @@ let upload_with_home home session_id fields =
     | Ok written ->
       persist
         ({
-          session_id = session_id
-          fields = fields
-          attachment_id = attachment_id
+          session_id
+          fields
+          attachment_id
           storage_path = path
           stored = {
             size = written.size
@@ -218,7 +216,7 @@ let upload_with_home home session_id fields =
         Attachments.thumbnail_base home session_id attachment_id
     match
       AttachmentStore.write_attachment_file {
-        path = path
+        path
         mime = fields.mime
         data_url = fields.data_url
         thumbnail = fields.thumbnail
@@ -229,9 +227,9 @@ let upload_with_home home session_id fields =
     | Ok written ->
       persist
         ({
-          session_id = session_id
-          fields = fields
-          attachment_id = attachment_id
+          session_id
+          fields
+          attachment_id
           storage_path = path
           stored = {
             size = written.size
@@ -326,7 +324,7 @@ let upload_binary_image target input =
     AttachmentStore.write_image_bytes {
       path = target.path
       declared = mime
-      thumb_base = thumb_base
+      thumb_base
       thumbnail_mime = input.thumbnail_mime
       thumbnail_data = input.thumbnail_data
       data = input.data
@@ -340,7 +338,7 @@ let upload_binary_image target input =
         fields = {
           attachment_kind = Contract.Image
           name = if name == "" then "image.\{Attachments.extension mime}" else name
-          mime = mime
+          mime
           content = ""
           data_url = ""
           thumbnail = ""
@@ -367,10 +365,10 @@ let upload_binary_with_home home session_id input =
   let attachment_id = Ids.new_id "att"
   let mime = String.to_lower (String.trim input.mime)
   let target : BinaryTarget = {
-    home = home
-    attachment_id = attachment_id
+    home
+    attachment_id
     path = Attachments.storage_path home session_id attachment_id mime
-    session_id = session_id
+    session_id
   }
   if input.attachment_kind == Contract.Text then
     upload_binary_text target input
@@ -406,7 +404,7 @@ let upload_binary session_id input =
       if home == "" then
         Http.error_response 500 "cannot resolve the Cathedral home"
       else
-        upload_binary_with_home home session_id { ...input; mime = mime }
+        upload_binary_with_home home session_id { ...input; mime }
 
 handle_collection_live :
   Contract.HttpRequest ->

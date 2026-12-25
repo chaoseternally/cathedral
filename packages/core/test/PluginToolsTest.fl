@@ -28,7 +28,7 @@ let fx_layers = Layer.merge (Layer.merge (Layer.succeed Db.Db empty_db) Path.lay
 record : String -> List String -> Plugins.PluginRecord
 let record id capabilities = {
   info = {
-    id = id
+    id
     name = id
     version = "1"
     description = ""
@@ -38,7 +38,7 @@ let record id capabilities = {
     default_enabled = false
     requires = []
     dependents = []
-    capabilities = capabilities
+    capabilities
     entry_url = None
     style_urls = []
     theme_urls = []
@@ -96,7 +96,7 @@ suite "Cathedral.Core.PluginTools" {
       Layer.succeed PluginTools.ToolPort {
         invoke = fun _ -> Ok "{\"ok\":true,\"output\":\"hi\"}"
       }
-    let result = provide fx_layers { provide port { PluginTools.invoke_and_parse "{}" } }
+    let result = provide fx_layers, port { PluginTools.invoke_and_parse "{}" }
     expect (result |> Result.map .output) |> to.equal (Ok "hi")
   }
 
@@ -105,7 +105,7 @@ suite "Cathedral.Core.PluginTools" {
       Layer.succeed PluginTools.ToolPort {
         invoke = fun _ -> Ok "{\"ok\":\"yes\",\"output\":\"hi\"}"
       }
-    let result = provide fx_layers { provide port { PluginTools.invoke_and_parse "{}" } }
+    let result = provide fx_layers, port { PluginTools.invoke_and_parse "{}" }
     expect (Result.is_err result) |> to.equal true
   }
 

@@ -113,8 +113,7 @@ let score_tool def terms =
   List.fold_left (fun acc term -> acc + term_score name desc term) 0 terms
 
 compare_scored : (Int, Contract.PluginToolDef) -> (Int, Contract.PluginToolDef) -> Ordering
-let compare_scored (s1, d1) (s2, d2) =
-  if s1 != s2 then compare s2 s1 else compare d1.name d2.name
+let compare_scored (s1, d1) (s2, d2) = if s1 != s2 then compare s2 s1 else compare d1.name d2.name
 
 /// Searches deferred tools matching `query`, ranked by relevance (max 10).
 search : List Contract.PluginToolDef -> String -> List Contract.PluginToolDef
@@ -160,7 +159,11 @@ let rec fit_items remaining used acc =
   | [] -> acc
   | [head, ...tail] ->
     let full = item_of true head
-    let full_size = String.length full.name + String.length full.description + String.length full.parameters_json + 64
+    let full_size =
+      String.length full.name
+        + String.length full.description
+        + String.length full.parameters_json
+        + 64
     if used + full_size <= max_schema_bytes then
       fit_items tail (used + full_size) (List.append acc [full])
     else
@@ -175,7 +178,7 @@ let rec fit_items remaining used acc =
 format_results : List Contract.PluginToolDef -> Int -> String
 let format_results matched total_deferred =
   let items = fit_items matched 0 []
-  Http.encode_json SearchEnvelope.schema ({ tools = items; total_deferred = total_deferred })
+  Http.encode_json SearchEnvelope.schema ({ tools = items; total_deferred })
 
 /// Appends newly unlocked tool names without duplicates.
 merge_unlocked : List String -> List String -> List String

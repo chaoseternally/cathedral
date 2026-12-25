@@ -15,7 +15,7 @@ let request query_pairs =
     origin = ""
     tls = false
     query = ""
-    query_pairs = query_pairs
+    query_pairs
     body = ""
   })
 

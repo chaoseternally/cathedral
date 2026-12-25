@@ -32,7 +32,7 @@ let request default_decision = {
   arguments_json = "{\"command\":\"ls\"}"
   session_id = "ses"
   is_subagent = false
-  default_decision = default_decision
+  default_decision
 }
 
 run :
@@ -43,8 +43,8 @@ run :
   Policy.Decision
 let run result default_decision wraps override =
   let prompt = Layer.succeed PluginPolicy.PolicyProbe { ask = fun _ _ -> result }
-  (provide fx_layers {
-    provide prompt { PluginPolicy.evaluate_verdict (request default_decision) wraps override }
+  (provide fx_layers, prompt {
+    PluginPolicy.evaluate_verdict (request default_decision) wraps override
   }).decision
 
 run_verdict :
@@ -55,8 +55,8 @@ run_verdict :
   PluginPolicy.Verdict
 let run_verdict result default_decision wraps override =
   let prompt = Layer.succeed PluginPolicy.PolicyProbe { ask = fun _ _ -> result }
-  provide fx_layers {
-    provide prompt { PluginPolicy.evaluate_verdict (request default_decision) wraps override }
+  provide fx_layers, prompt {
+    PluginPolicy.evaluate_verdict (request default_decision) wraps override
   }
 
 suite "Cathedral.Core.PluginPolicy" {

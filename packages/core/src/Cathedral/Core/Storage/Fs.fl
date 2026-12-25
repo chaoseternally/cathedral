@@ -173,7 +173,7 @@ let entry_of path name =
   let full = Path.join [path, name]
   let what = entry_kind full
   ({
-    name = name
+    name
     entry_kind = what
     has_children = if what == "dir" then dir_has_children full else false
   })
@@ -228,7 +228,7 @@ let fs_dirs_body home clean names =
       (fun acc name ->
         let full = Path.join [clean, name]
         if entry_kind full == "dir" then
-          List.append acc [({ name = name; path = full; is_git = is_git_repo full })]
+          List.append acc [({ name; path = full; is_git = is_git_repo full })]
         else
           acc
       )
@@ -237,7 +237,7 @@ let fs_dirs_body home clean names =
   let parent =
     let dirname = Path.dirname clean
     if dirname == clean then "" else dirname
-  ({ path = clean; parent = parent; home = home; dirs = folders })
+  ({ path = clean; parent; home; dirs = folders })
 
 within_root : String -> String -> Bool
 let within_root root target =
@@ -391,8 +391,8 @@ let capped_view view_path bytes size truncated =
     path = view_path
     content = ""
     is_binary = false
-    size = size
-    truncated = truncated
+    size
+    truncated
   }
   if List.any (== 0) bytes then
     ({ ...base; is_binary = true })
@@ -567,11 +567,11 @@ let fallback_walk root ignores limit =
     List.fold_effect
       (fun acc rel ->
         walk_step {
-          root = root
-          ignores = ignores
-          limit = limit
-          acc = acc
-          rel = rel
+          root
+          ignores
+          limit
+          acc
+          rel
         }
       )
       []

@@ -40,7 +40,7 @@ import Cathedral.Core.Storage.Roles as StorageRoles
 /// handle; the Go primitives and sibling-owned kernel modules still take it
 /// explicitly at this edge.
 service DaemonHost =
-  daemon : Unit ->{} Ffi.Daemon
+  daemon : Unit -> Ffi.Daemon
 
 daemon_layer : Ffi.Daemon -> Layer none none {DaemonHost}
 let daemon_layer daemon = Layer.succeed DaemonHost { daemon = fun () -> daemon }
@@ -71,9 +71,9 @@ type AppLive : ServiceRow
 type let AppLive =
   {Host.Clock, Path.Path, FileSystem.FileSystem, Crypto.Crypto, Host.Process, Http.Client.HttpClient} + AppServices
 
-approval_layer : Ffi.Daemon -> Layer none none {Policy.PolicyPrompt}
+approval_layer : Ffi.Daemon -> Layer {IO} none {Policy.PolicyPrompt}
 let approval_layer daemon =
-  let prompt : { confirm : Policy.ApprovalRequest ->{Async} Bool } = {
+  let prompt : { confirm : Policy.ApprovalRequest ->{IO, Async} Bool } = {
     confirm = fun request ->
       try
         provide (SessionHost.live daemon) {
@@ -89,9 +89,11 @@ let approval_layer daemon =
   }
   Layer.succeed Policy.PolicyPrompt prompt
 
-hook_layer : Layer none none {Hooks.HookRunner}
+hook_layer : Layer {IO} none {Hooks.HookRunner}
 let hook_layer =
-  let runner : { exec : Contract.HookRule -> Hooks.HookContext ->{Async} Hooks.CommandExecResult } = {
+  let runner : {
+    exec : Contract.HookRule -> Hooks.HookContext ->{IO, Async} Hooks.CommandExecResult
+  } = {
     exec = fun rule context ->
       let result = provide (Layer.merge Host.clock Host.process) {
         HooksExec.run {
@@ -129,13 +131,13 @@ let role_layer =
 
 host_layers :
   Ffi.Daemon ->
-  Layer none none {RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost}
+  Layer {IO} none {RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost, SessionHost.SessionHost}
 let host_layers daemon =
   Layer.merge
     (RuntimeHost.live daemon)
     (Layer.merge (WorkspaceHost.live daemon) (SessionHost.live daemon))
 
-layer : Ffi.Store -> Ffi.Daemon -> Layer none none AppServices
+layer : Ffi.Store -> Ffi.Daemon -> Layer {IO, State} none AppServices
 let layer store daemon =
   Layer.merge
     (Layer.merge
@@ -143,7 +145,7 @@ let layer store daemon =
       (Layer.merge (Layer.merge hook_layer role_layer) (Db.live store)))
     (Layer.merge (host_layers daemon) ProvidersUsage.live)
 
-live : Ffi.Store -> Ffi.Daemon -> Layer none none AppLive
+live : Ffi.Store -> Ffi.Daemon -> Layer {IO} none AppLive
 let live store daemon =
   Layer.merge
     (Layer.merge

@@ -29,7 +29,7 @@ http_handler :
   Ffi.Daemon ->
   String ->
   Contract.HttpRequest ->
-  String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+  String ->{IO, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let http_handler daemon _project_id request path = provide Host.process {
   let segments = List.filter (!= "") (String.split "/" path)

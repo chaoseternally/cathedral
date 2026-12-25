@@ -79,22 +79,20 @@ type alias CronRequest = {
 } deriving Schema
 
 cron_request_json : PureCodec Json CronRequest
-let cron_request_json =
-  ignore_extra_fields
-    (codec CronRequest.schema {
-      id = optional_field "id" String.json
-      name = optional_field "name" String.json
-      schedule = optional_field "schedule" String.json
-      prompt = optional_field "prompt" String.json
-      role_id = optional_field "role_id" String.json
-      workspace = optional_field "workspace" String.json
-      provider = optional_field "provider" String.json
-      model = optional_field "model" String.json
-      thinking = optional_field "thinking" String.json
-      permission_mode = optional_field "permission_mode" String.json
-      enabled = optional_field "enabled" Codec.bool
-      last_run_at = optional_field "last_run_at" String.json
-    })
+let cron_request_json = ignore_extra_fields (codec CronRequest.schema {
+    id = optional_field "id" String.json
+    name = optional_field "name" String.json
+    schedule = optional_field "schedule" String.json
+    prompt = optional_field "prompt" String.json
+    role_id = optional_field "role_id" String.json
+    workspace = optional_field "workspace" String.json
+    provider = optional_field "provider" String.json
+    model = optional_field "model" String.json
+    thinking = optional_field "thinking" String.json
+    permission_mode = optional_field "permission_mode" String.json
+    enabled = optional_field "enabled" Codec.bool
+    last_run_at = optional_field "last_run_at" String.json
+  })
 
 /// Headless permission modes a cron may run under: `read_only` (reads
 /// allowed, every mutation denied) or `workspace_auto` (asks auto-allowed
@@ -203,15 +201,15 @@ let create request =
         let record =
           ({
             id = if id == "" then Ids.new_id "cron" else id
-            name = name
-            schedule = schedule
+            name
+            schedule
             prompt = Option.with_default "" body.prompt
             role_id = Option.with_default "" body.role_id
             workspace = trimmed_or "" body.workspace
             provider = trimmed_or "" body.provider
             model = trimmed_or "" body.model
             thinking = trimmed_or "" body.thinking
-            permission_mode = permission_mode
+            permission_mode
             enabled = Option.with_default true body.enabled
             last_run_at = Option.with_default "" body.last_run_at
             created_at = Ids.now_rfc3339 ()
@@ -276,15 +274,15 @@ let patch_with current body =
     | Ok _ ->
       let record = {
         id = current.id
-        name = name
-        schedule = schedule
+        name
+        schedule
         prompt = text_or current.prompt body.prompt
         role_id = text_or current.role_id body.role_id
         workspace = trimmed_or current.workspace body.workspace
         provider = trimmed_or current.provider body.provider
         model = trimmed_or current.model body.model
         thinking = trimmed_or current.thinking body.thinking
-        permission_mode = permission_mode
+        permission_mode
         enabled = Option.with_default current.enabled body.enabled
         last_run_at = current.last_run_at
         created_at = current.created_at
@@ -314,7 +312,7 @@ let handle_run_live request id =
         match CronStore.get_cron_run id run_id with
         | Err message -> Http.error_response 500 message
         | Ok None -> Http.error_response 500 "cron run was not recorded"
-        | Ok (Some run) -> Http.json_response 201 CronRunBody.schema ({ run = run })
+        | Ok (Some run) -> Http.json_response 201 CronRunBody.schema ({ run })
   | _ -> Http.method_not_allowed
 
 /// `GET /api/crons/:id/runs`: the cron's runs, newest first (windowed).
@@ -329,7 +327,7 @@ let handle_runs_live request id =
     | Ok (Some _) ->
       match CronStore.list_cron_runs id 50 with
       | Err message -> Http.error_response 500 message
-      | Ok runs -> Http.json_response 200 CronRunsBody.schema ({ runs = runs })
+      | Ok runs -> Http.json_response 200 CronRunsBody.schema ({ runs })
   | _ -> Http.method_not_allowed
 
 /// `GET /api/crons/:id/runs/:runId`.
@@ -344,7 +342,7 @@ let handle_run_by_id_live request id run_id =
     match CronStore.get_cron_run id run_id with
     | Err message -> Http.error_response 500 message
     | Ok None -> Http.error_response 404 "cron run not found"
-    | Ok (Some run) -> Http.json_response 200 CronRunBody.schema ({ run = run })
+    | Ok (Some run) -> Http.json_response 200 CronRunBody.schema ({ run })
   | _ -> Http.method_not_allowed
 
 /// `POST /api/crons/:id/runs/:runId/cancel`: cancels the run when it is

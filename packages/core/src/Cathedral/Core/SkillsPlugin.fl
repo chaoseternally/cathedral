@@ -46,15 +46,13 @@ type alias CallParams = {
 } deriving Schema
 
 call_params_json : PureCodec Json CallParams
-let call_params_json =
-  ignore_extra_fields
-    (codec CallParams.schema {
-      tool = optional_field "tool" String.json
-      name = optional_field "name" String.json
-      arguments_json = optional_field "arguments_json" String.json
-      system_prompt = optional_field "system_prompt" String.json
-      provider = optional_field "provider" String.json
-    })
+let call_params_json = ignore_extra_fields (codec CallParams.schema {
+    tool = optional_field "tool" String.json
+    name = optional_field "name" String.json
+    arguments_json = optional_field "arguments_json" String.json
+    system_prompt = optional_field "system_prompt" String.json
+    provider = optional_field "provider" String.json
+  })
 
 default_call_params : CallParams
 let default_call_params = {
@@ -103,7 +101,7 @@ let tools_list_json =
 call_result_json : Bool -> String -> String
 let call_result_json ok text =
   Http.encode_json Contract.PluginCallResult.schema {
-    ok = ok
+    ok
     output = text
     message = if ok then "" else text
   }
@@ -123,7 +121,7 @@ let pairs_of raw =
 /// answers exactly like the old built-in did.
 call_use_skill :
   Ffi.Daemon ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let call_use_skill daemon params =
   let decoded = call_params_of params
@@ -184,7 +182,7 @@ type alias BuildContextResult = { system_prompt : String }
 /// the previous stage, exactly like a wrap that only edits the prompt.
 build_context :
   Ffi.Daemon ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let build_context daemon params =
   let decoded = call_params_of params
@@ -203,7 +201,7 @@ rpc_handler :
   Ffi.Daemon ->
   String ->
   String ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let rpc_handler daemon _project_id method params =
   match method with
@@ -220,7 +218,7 @@ http_handler :
   Ffi.Daemon ->
   String ->
   Contract.HttpRequest ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let http_handler daemon _project_id request path =
   if path == "/skills" || path == "/skills/" || path == "/" || path == "" then

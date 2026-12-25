@@ -163,7 +163,7 @@ let btw_system_prompt session =
 
 /// The resolved tool list filtered to the read-only allow-list.
 btw_tools :
-  String ->{AppLayer.DaemonHost, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  String ->{IO, AppLayer.DaemonHost, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   List Contract.PluginToolDef
 let btw_tools session_id =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -190,15 +190,15 @@ let emit_tool env data =
       btw_id = env.btw_id
       call_id = call.id
       tool = call.name
-      detail = detail
+      detail
       status = Contract.ToolStatus.value status
-      output = output
+      output
       duration_ms = 0
     }
   ({
     call_id = call.id
     tool = call.name
-    detail = detail
+    detail
     arguments = call.arguments
     status = Contract.ToolStatus.value status
     output = truncate_output output
@@ -221,16 +221,14 @@ let run_allowed env call detail args =
       btw_id = env.btw_id
       call_id = call.id
       tool = call.name
-      detail = detail
+      detail
       status = "running"
       output = ""
       duration_ms = 0
     }
   match BuiltinTools.run_tool env.workspace call.name args with
-  | Ok output ->
-    emit_tool env { call = call; detail = detail; status = Contract.ToolOk; output = output }
-  | Err message ->
-    emit_tool env { call = call; detail = detail; status = Contract.ToolError; output = message }
+  | Ok output -> emit_tool env { call; detail; status = Contract.ToolOk; output }
+  | Err message -> emit_tool env { call; detail; status = Contract.ToolError; output = message }
 
 /// Executes one provider tool call under the read-only allow-list. The
 /// allow-list is enforced here (not only in the offered specs), so a
@@ -243,7 +241,7 @@ let execute_call env call =
   match Http.parse_tool_args call.arguments with
   | Err message ->
     emit_tool env {
-      call = call
+      call
       detail = call.arguments
       status = Contract.ToolError
       output = "invalid tool arguments JSON: \{message}"
@@ -253,8 +251,8 @@ let execute_call env call =
     let detail = Policy.tool_detail call.name args
     if List.contains call.name read_only_tools |> not then
       emit_tool env {
-        call = call
-        detail = detail
+        call
+        detail
         status = Contract.ToolError
         output = "tool \{call.name} is not allowed in /btw (read-only tools only: read, grep, glob)"
       }
@@ -301,8 +299,8 @@ let finish_btw env status text =
     SessionHost.SessionHost.broadcast_btw_done {
       session_id = env.session_id
       btw_id = env.btw_id
-      status = status
-      text = text
+      status
+      text
     }
   SessionHost.SessionHost.end_btw env.session_id env.btw_id
 
@@ -394,7 +392,7 @@ let resolve_model session =
 
 start_btw :
   Ffi.SessionData ->
-  String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
+  String ->{IO, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let start_btw session question =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -406,11 +404,11 @@ let start_btw session question =
     | Err message -> Http.error_response 500 message
     | Ok history ->
       let env : BtwEnv = {
-        daemon = daemon
+        daemon
         session_id = session.id
-        btw_id = btw_id
-        provider = provider
-        model = model
+        btw_id
+        provider
+        model
         system_prompt = btw_system_prompt session
         tools = btw_tools session.id
         workspace = BuiltinTools.workspace_for_session daemon session.id
@@ -426,16 +424,16 @@ let start_btw session question =
         202
         BtwAccepted.schema
         ({
-          btw_id = btw_id
+          btw_id
           session_id = session.id
           status = "streaming"
-          provider = provider
-          model = model
+          provider
+          model
         })
 
 handle_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
+  String ->{IO, AppLayer.DaemonHost, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let handle_live request session_id =
   match request.method with
@@ -460,7 +458,7 @@ let handle_cancel_live request session_id =
     Http.json_response
       200
       BtwCancelBody.schema
-      ({ session_id = session_id; cancelled = SessionHost.SessionHost.cancel_btw session_id })
+      ({ session_id; cancelled = SessionHost.SessionHost.cancel_btw session_id })
   | _ -> Http.method_not_allowed
 
 /// The built-in HTTP handler for `cathedral-btw`. The subpath is what
@@ -473,7 +471,7 @@ let handle_cancel_live request session_id =
 handle_builtin_live :
   String ->
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
+  String ->{IO, AppLayer.DaemonHost, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let handle_builtin_live _project_id request path =
   let segments = List.filter (!= "") (String.split "/" path)
@@ -485,7 +483,7 @@ let handle_builtin_live _project_id request path =
 /// The layers the daemon handle builds: the host seam plus the `/btw` one.
 btw_layers :
   Ffi.Daemon ->
-  Layer none none {AppLayer.DaemonHost, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
+  Layer {IO} none {AppLayer.DaemonHost, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost}
 let btw_layers daemon =
   Layer.merge
     (AppLayer.daemon_layer daemon)
@@ -498,13 +496,13 @@ handle_builtin :
   Ffi.Daemon ->
   String ->
   Contract.HttpRequest ->
-  String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+  String ->{IO, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let handle_builtin daemon _project_id request path = provide (btw_layers daemon) {
   handle_builtin_live _project_id request path
 }
 
-handle_cancel : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+handle_cancel : Ffi.Daemon -> Contract.HttpRequest -> String ->{IO} Option Contract.HttpResponse
 let handle_cancel daemon request session_id = provide (btw_layers daemon) {
   handle_cancel_live request session_id
 }
@@ -512,7 +510,7 @@ let handle_cancel daemon request session_id = provide (btw_layers daemon) {
 handle :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
+  String ->{IO, Path.Path, Db.Db, Db.SecretBox, Host.Environment, Host.Clock, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
 let handle daemon request session_id = provide (btw_layers daemon) {
   handle_live request session_id

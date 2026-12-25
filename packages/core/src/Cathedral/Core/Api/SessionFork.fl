@@ -30,11 +30,9 @@ type alias ForkRequest = { message_id : Option String }
   deriving Schema
 
 fork_request_json : PureCodec Json ForkRequest
-let fork_request_json =
-  ignore_extra_fields
-    (codec ForkRequest.schema {
-      message_id = optional_field "message_id" String.json
-    })
+let fork_request_json = ignore_extra_fields (codec ForkRequest.schema {
+    message_id = optional_field "message_id" String.json
+  })
 
 find_mapped : String -> List (String, String) -> String
 let find_mapped old_id ids =
@@ -134,7 +132,7 @@ let copy_pair_files data =
             attachment_kind = old.attachment.attachment_kind
             line_count = old.attachment.line_count
             storage_path = path
-            thumbnail_path = thumbnail_path
+            thumbnail_path
           }),
         ])
     )
@@ -163,14 +161,14 @@ let copy_pair context acc pair =
           else
             "\{context.thumbnail_root}/\{new_id}_thumbnail.\{Attachments.extension (Attachments.mime_of_extension old.thumbnail_path)}"
         copy_pair_files {
-          context = context
-          acc = acc
-          old = old
-          new_id = new_id
-          path = path
-          thumbnail_path = thumbnail_path
+          context
+          acc
+          old
+          new_id
+          path
+          thumbnail_path
         }
-    )
+  )
 
 copy_attachments :
   CopyContext ->
@@ -193,9 +191,9 @@ copy_all_attachments :
 let copy_all_attachments home forked_id now pairs =
   copy_attachments
     ({
-      home = home
-      forked_id = forked_id
-      now = now
+      home
+      forked_id
+      now
       thumbnail_root = Attachments.session_dir home forked_id
     })
     pairs
@@ -217,7 +215,7 @@ let forked_session session forked_id now active_head_id =
     provider = session.provider
     model = session.model
     thinking_by_model = session.thinking_by_model
-    active_head_id = active_head_id
+    active_head_id
     created_at = now
     worktree_path = ""
     worktree_branch = ""
@@ -262,11 +260,11 @@ let persist_fork session session_id chain =
         forked
         cloned
         (fork_compaction {
-          forked = forked
-          chain = chain
-          compactions = compactions
-          ids = ids
-          now = now
+          forked
+          chain
+          compactions
+          ids
+          now
         })
         copied
     with

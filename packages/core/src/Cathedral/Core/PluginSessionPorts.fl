@@ -53,7 +53,7 @@ type alias ResolvedContext = {
 }
 
 service ContextBuilder =
-  build : ContextBuildRequest ->{} Result String ContextBuildResult
+  build : ContextBuildRequest -> Result String ContextBuildResult
 
 service ContextAdapterCall =
   build :
@@ -63,7 +63,7 @@ service ContextAdapterCall =
 
 type alias ContextAdapter = { plugin_id : String }
 
-builtin_context : { build : ContextBuildRequest ->{} Result String ContextBuildResult }
+builtin_context : { build : ContextBuildRequest -> Result String ContextBuildResult }
 let builtin_context = {
   build = fun request ->
     Ok
@@ -147,7 +147,7 @@ let resolved_context request plugin_applied result = {
     AgentContext.ensure_base (Option.with_default request.system_prompt result.system_prompt)
   messages = Option.with_default request.messages result.messages
   extra_blocks = Option.with_default [] result.extra_blocks
-  plugin_applied = plugin_applied
+  plugin_applied
 }
 
 object_fields : String -> Result String (List (String, String))
@@ -192,7 +192,7 @@ let decode_context_result raw =
         fields
     match (system_prompt, messages, extra_blocks) with
     | (Ok system_prompt, Ok messages, Ok extra_blocks) ->
-      Ok ({ system_prompt = system_prompt; messages = messages; extra_blocks = extra_blocks })
+      Ok ({ system_prompt; messages; extra_blocks })
     | (Err message, _, _) -> Err message
     | (_, Err message, _) -> Err message
     | (_, _, Err message) -> Err message
@@ -202,12 +202,12 @@ plugin_context_build :
   Ffi.Daemon ->
   String ->
   Plugins.PluginRecord ->
-  ContextBuildRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  ContextBuildRequest ->{IO, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String ContextBuildResult
 let plugin_context_build daemon project record request =
   PluginRuntime.call daemon {
     project_id = project
-    record = record
+    record
     method = "context/build"
     params = Http.encode_json ContextBuildRequest.schema request
   }
@@ -215,14 +215,14 @@ let plugin_context_build daemon project record request =
 
 records_of :
   Ffi.Daemon ->
-  String ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  String ->{IO, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   List Plugins.PluginRecord
 let records_of daemon session_id =
   Plugins.discover_records daemon (PluginRuntime.session_project daemon session_id)
 
 build_context :
   Ffi.Daemon ->
-  ContextBuildRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  ContextBuildRequest ->{IO, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String ResolvedContext
 let build_context daemon request =
   let records = records_of daemon request.session_id
@@ -235,7 +235,7 @@ let build_context daemon request =
     |> List.map (fun record -> ({ plugin_id = record.info.id }))
   let call : {
     build : String ->
-      ContextBuildRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+      ContextBuildRequest ->{IO, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
       Result String ContextBuildResult
   } = {
     build = fun id current ->
@@ -243,15 +243,15 @@ let build_context daemon request =
       | Some record -> plugin_context_build daemon project record current
       | None -> Err "context plugin not found"
   }
-  provide (Layer.succeed ContextAdapterCall call) {
-    provide (Layer.succeed ContextBuilder builtin_context) { apply_context override wraps request }
+  provide (Layer.succeed ContextAdapterCall call), (Layer.succeed ContextBuilder builtin_context) {
+    apply_context override wraps request
   }
   |> Result.map
     (resolved_context request ((Option.is_some override) || (List.is_empty wraps |> not)))
 
 context_blocks :
   Ffi.Daemon ->
-  ContextBuildRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  ContextBuildRequest ->{IO, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   List ExtraBlock
 let context_blocks daemon request =
   build_context daemon request |> Result.map .extra_blocks |> Result.with_default []
@@ -278,7 +278,8 @@ service Compactor =
 
 type alias CompactorAdapter = { plugin_id : String }
 
-builtin_compactor : Ffi.Daemon -> { compact : CompactRequest ->{Async} Result String CompactResult }
+builtin_compactor :
+  Ffi.Daemon -> { compact : CompactRequest ->{IO, Async} Result String CompactResult }
 let builtin_compactor daemon = {
   compact = fun request ->
     provide (SessionHost.live daemon) {
@@ -301,7 +302,7 @@ let select_compactor override builtin = Option.with_default builtin override
 
 compactor_override :
   Ffi.Daemon ->
-  String ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  String ->{IO, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Option CompactorAdapter
 let compactor_override daemon session_id =
   PluginPorts.resolve_override "compactor" (records_of daemon session_id)
@@ -329,12 +330,12 @@ run_plugin_compaction :
   Ffi.Daemon ->
   String ->
   Plugins.PluginRecord ->
-  CompactRequest ->{Host.Environment, Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Async}
+  CompactRequest ->{IO, Host.Environment, Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Async}
   Result String CompactResult
 let run_plugin_compaction daemon project record request =
   PluginRuntime.call daemon {
     project_id = project
-    record = record
+    record
     method = "compactor/compact"
     params = Http.encode_json CompactRequest.schema request
   }
@@ -366,7 +367,7 @@ let run_plugin_compaction daemon project record request =
 
 run_compaction_with :
   Ffi.Daemon ->
-  CompactRequest ->{Host.Environment, Path.Path, Db.Db, Crypto.Crypto, Compactor, FileSystem.FileSystem, Async}
+  CompactRequest ->{IO, Host.Environment, Path.Path, Db.Db, Crypto.Crypto, Compactor, FileSystem.FileSystem, Async}
   Result String CompactResult
 let run_compaction_with daemon request =
   let records = records_of daemon request.session_id
@@ -380,7 +381,7 @@ let run_compaction_with daemon request =
 
 run_compaction :
   Ffi.Daemon ->
-  CompactRequest ->{Host.Environment, Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Async}
+  CompactRequest ->{IO, Host.Environment, Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Async}
   Result String CompactResult
 let run_compaction daemon request = provide (Layer.succeed Compactor (builtin_compactor daemon)) {
   run_compaction_with daemon request
@@ -427,7 +428,7 @@ type alias AgentLoopAdapter = { plugin_id : String }
 
 agent_loop_override :
   Ffi.Daemon ->
-  String ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  String ->{IO, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Option AgentLoopAdapter
 let agent_loop_override daemon session_id =
   PluginPorts.resolve_override "agent_loop" (records_of daemon session_id)
@@ -435,7 +436,7 @@ let agent_loop_override daemon session_id =
 
 run_agent_loop :
   Ffi.Daemon ->
-  AgentLoopRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  AgentLoopRequest ->{IO, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String AgentLoopResult
 let run_agent_loop daemon request =
   match agent_loop_override daemon request.session_id with
@@ -446,13 +447,13 @@ let run_agent_loop daemon request =
     | Some record ->
       let project = PluginRuntime.session_project daemon request.session_id
       let runner : {
-        run : AgentLoopRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+        run : AgentLoopRequest ->{IO, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
           Result String AgentLoopResult
       } = {
         run = fun current ->
           PluginRuntime.call daemon {
             project_id = project
-            record = record
+            record
             method = "agent_loop/run"
             params = Http.encode_json AgentLoopRequest.schema current
           }

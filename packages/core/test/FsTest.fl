@@ -11,7 +11,7 @@ not_found : String -> String -> String -> PlatformError.PlatformError
 let not_found method syscall path =
   PlatformError.system_error {
     description = None
-    method = method
+    method
     module_ = "FileSystem"
     pathOrDescriptor = Some path
     syscall = Some syscall
@@ -93,7 +93,7 @@ let setup_viewer base =
   put_viewer (Path.join [root, "src/a.ts"]) "export const a = 1;\n"
   put_viewer outside "outside\n"
   put_viewer (Path.join [home, "note.md"]) "# home\n"
-  { root = root; outside = outside; home = home }
+  { root; outside; home }
 
 suite "Cathedral.Core.Storage.Fs read_viewable_file" {
   test "reads inside, absolute, parent-relative and home paths" {

@@ -22,7 +22,7 @@ type alias CatalogBody = {
 } deriving Schema
 
 handle_live :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Async, WorkspaceHost.WorkspaceHost, RuntimeHost.RuntimeHost, Db.Db, Host.Environment, FileSystem.FileSystem, Path.Path}
+  Contract.HttpRequest ->{IO, AppLayer.DaemonHost, Async, WorkspaceHost.WorkspaceHost, RuntimeHost.RuntimeHost, Db.Db, Host.Environment, FileSystem.FileSystem, Path.Path}
   Option Contract.HttpResponse
 let handle_live request =
   let params = Http.pairs request.query_pairs

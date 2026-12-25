@@ -43,21 +43,21 @@ service WorkspaceHost =
     String
   checkpoint_delete_refs : String -> String ->{Host.Process, Async} Bool
   warm_models : Unit ->{Async} Unit
-  invalidate_model_cache : Unit ->{} Unit
-  plugin_providers : Unit ->{} String
-  set_plugin_providers : String ->{} Unit
-  is_fake : Unit ->{} Bool
-  model_context_limit : String -> String ->{} Int
+  invalidate_model_cache : Unit -> Unit
+  plugin_providers : Unit -> String
+  set_plugin_providers : String -> Unit
+  is_fake : Unit -> Bool
+  model_context_limit : String -> String -> Int
   catalog_model_info : String -> String ->{Async} FfiTypes.ModelInfo
   model_catalog_json : Bool -> Bool ->{Async} FfiTypes.ModelCatalogJson
   acp_auth_check : String -> Bool ->{Async} FfiTypes.AcpAuthInfo
-  acp_launch_override : String ->{} FfiTypes.AcpLaunchData
+  acp_launch_override : String -> FfiTypes.AcpLaunchData
   acp_set_launch_override : FfiTypes.AcpLaunchOverride ->{; WorkspaceHostError} Unit
-  command_available : String ->{} Bool
-  workspace_dir : Unit ->{} String
-  workspace_name : Unit ->{} String
+  command_available : String -> Bool
+  workspace_dir : Unit -> String
+  workspace_name : Unit -> String
 
-live : FfiTypes.Daemon -> Layer none none {WorkspaceHost}
+live : FfiTypes.Daemon -> Layer {IO} none {WorkspaceHost}
 let live daemon =
   Layer.succeed WorkspaceHost {
     worktree_branches = fun root ->

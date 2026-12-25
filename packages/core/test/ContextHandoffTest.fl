@@ -4,7 +4,7 @@ import Cathedral.Core.ContextHandoff as Handoff
 import Test exposing (expect, to)
 
 msg : Int -> String -> String -> Handoff.HandoffMessage
-let msg index author content = ({ index = index; author = author; content = content })
+let msg index author content = ({ index; author; content })
 
 suite "Cathedral.Core.ContextHandoff" {
   test "token cap parses and clamps within [1024, 64000]" {

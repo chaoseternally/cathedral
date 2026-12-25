@@ -36,28 +36,24 @@ type alias ProjectHookFile = { hooks : Option (List ProjectHook) }
   deriving Schema
 
 project_hook_codec : PureCodec Json ProjectHook
-let project_hook_codec =
-  ignore_extra_fields
-    (codec ProjectHook.schema {
-      id = optional_field "id" String.json
-      name = optional_field "name" String.json
-      event = optional_field "event" String.json
-      match_tool = optional_field "match_tool" (Codec.list String.json)
-      command = optional_field "command" (Codec.list String.json)
-      timeout_ms = optional_field "timeout_ms" Int.json
-      fail_policy = optional_field "fail_policy" String.json
-      enabled = optional_field "enabled" Codec.bool
-      priority = optional_field "priority" Int.json
-    })
+let project_hook_codec = ignore_extra_fields (codec ProjectHook.schema {
+    id = optional_field "id" String.json
+    name = optional_field "name" String.json
+    event = optional_field "event" String.json
+    match_tool = optional_field "match_tool" (Codec.list String.json)
+    command = optional_field "command" (Codec.list String.json)
+    timeout_ms = optional_field "timeout_ms" Int.json
+    fail_policy = optional_field "fail_policy" String.json
+    enabled = optional_field "enabled" Codec.bool
+    priority = optional_field "priority" Int.json
+  })
 
 project_file_codec : PureCodec Json ProjectHookFile
-let project_file_codec =
-  ignore_extra_fields
-    (codec ProjectHookFile.schema {
-      hooks = on_missing
-        (fun () -> None)
-        (field "hooks" (option_as_nullish (Codec.list (ignore_extra_fields project_hook_codec))))
-    })
+let project_file_codec = ignore_extra_fields (codec ProjectHookFile.schema {
+    hooks = on_missing
+      (fun () -> None)
+      (field "hooks" (option_as_nullish (Codec.list (ignore_extra_fields project_hook_codec))))
+  })
 
 project_id_of : ProjectHook -> String
 let project_id_of hook =

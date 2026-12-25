@@ -29,12 +29,10 @@ type alias ExpandRequest = { name : Option String; args : Option String }
   deriving Schema
 
 expand_request_json : PureCodec Json ExpandRequest
-let expand_request_json =
-  ignore_extra_fields
-    (codec ExpandRequest.schema {
-      name = optional_field "name" String.json
-      args = optional_field "args" String.json
-    })
+let expand_request_json = ignore_extra_fields (codec ExpandRequest.schema {
+    name = optional_field "name" String.json
+    args = optional_field "args" String.json
+  })
 
 project_param : Contract.HttpRequest -> String
 let project_param request =
@@ -48,7 +46,7 @@ resolve_project_id : String -> Contract.HttpRequest -> String
 let resolve_project_id = (if _1 != "" then _1 else project_param _2)
 
 list_prompts :
-  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let list_prompts project_id =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -57,7 +55,7 @@ let list_prompts project_id =
 expand_prompt :
   Contract.HttpRequest ->
   String ->
-  Option String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Option String ->{IO, AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let expand_prompt request project_id prompt_name =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -95,7 +93,7 @@ let expand_prompt request project_id prompt_name =
 handle_builtin_live :
   String ->
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let handle_builtin_live project_id request path =
   let effective_project_id = resolve_project_id project_id request
@@ -117,7 +115,7 @@ handle_builtin :
   Ffi.Daemon ->
   String ->
   Contract.HttpRequest ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let handle_builtin daemon project_id request path = provide (AppLayer.daemon_layer daemon) {
   handle_builtin_live project_id request path

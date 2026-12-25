@@ -63,17 +63,15 @@ type alias CallParams = {
 } deriving Schema
 
 call_params_json : PureCodec Json CallParams
-let call_params_json =
-  ignore_extra_fields
-    (codec CallParams.schema {
-      tool = optional_field "tool" String.json
-      name = optional_field "name" String.json
-      arguments_json = optional_field "arguments_json" String.json
-      session_id = optional_field "session_id" String.json
-      call_id = optional_field "call_id" String.json
-      task_id = optional_field "task_id" String.json
-      id = optional_field "id" String.json
-    })
+let call_params_json = ignore_extra_fields (codec CallParams.schema {
+    tool = optional_field "tool" String.json
+    name = optional_field "name" String.json
+    arguments_json = optional_field "arguments_json" String.json
+    session_id = optional_field "session_id" String.json
+    call_id = optional_field "call_id" String.json
+    task_id = optional_field "task_id" String.json
+    id = optional_field "id" String.json
+  })
 
 default_call_params : CallParams
 let default_call_params = {
@@ -127,7 +125,7 @@ let role_layer =
 
 /// The layers the `list` service method needs beyond the RPC handler row:
 /// role lookup for a spawn-shaped collection read plus ids and timestamps.
-service_layers : Layer none none {Roles.RoleStore, Crypto.Crypto, Host.Clock}
+service_layers : Layer {IO} none {Roles.RoleStore, Crypto.Crypto, Host.Clock}
 let service_layers = Layer.merge role_layer (Layer.merge Crypto.system Host.clock)
 
 /// The four tool definitions advertised by `tools/list`, byte-identical
@@ -177,7 +175,7 @@ let tools_list_json =
 call_result_json : Bool -> String -> String
 let call_result_json ok text =
   Http.encode_json Contract.PluginCallResult.schema {
-    ok = ok
+    ok
     output = text
     message = if ok then "" else text
   }
@@ -198,7 +196,7 @@ let subagent_tools = ["subagent_spawn", "subagent_wait", "subagent_cancel", "sub
 /// scheduling for `subagent_*` (the same primitive `BuiltinTools` uses).
 call_tool :
   Ffi.Daemon ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let call_tool daemon params =
   let decoded = call_params_of params
@@ -229,7 +227,7 @@ let call_tool daemon params =
 service_request : String -> List String -> Contract.HttpRequest
 let service_request path pairs = {
   method = "GET"
-  path = path
+  path
   host = ""
   origin = ""
   tls = false
@@ -248,7 +246,7 @@ let service_result response =
 /// `GET /subagents`, optionally scoped to one session.
 service_list :
   Ffi.Daemon ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let service_list daemon params = provide service_layers {
   let session_id = Option.with_default "" (call_params_of params).session_id
@@ -257,7 +255,7 @@ let service_list daemon params = provide service_layers {
 }
 
 /// The exported `subagents` service (`status`): one task by id.
-service_status : Ffi.Daemon -> String ->{} Result String String
+service_status : Ffi.Daemon -> String ->{IO} Result String String
 let service_status daemon params =
   let decoded = call_params_of params
   let task_id =
@@ -275,7 +273,7 @@ rpc_handler :
   Ffi.Daemon ->
   String ->
   String ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let rpc_handler daemon _project_id method params =
   match method with
@@ -294,7 +292,7 @@ http_handler :
   Ffi.Daemon ->
   String ->
   Contract.HttpRequest ->
-  String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+  String ->{IO, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let http_handler daemon _project_id request path = provide role_layer {
   let segments = List.filter (!= "") (String.split "/" path)

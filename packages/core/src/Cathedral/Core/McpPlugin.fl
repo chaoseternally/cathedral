@@ -54,7 +54,7 @@ let tools_list_json =
 call_result_json : Bool -> String -> String
 let call_result_json ok text =
   Http.encode_json Contract.PluginCallResult.schema {
-    ok = ok
+    ok
     output = text
     message = if ok then "" else text
   }
@@ -66,12 +66,10 @@ type alias CallParams = {
 } deriving Schema
 
 call_params_json : PureCodec Json CallParams
-let call_params_json =
-  ignore_extra_fields
-    (codec CallParams.schema {
-      tool = optional_field "tool" String.json
-      name = optional_field "name" String.json
-    })
+let call_params_json = ignore_extra_fields (codec CallParams.schema {
+    tool = optional_field "tool" String.json
+    name = optional_field "name" String.json
+  })
 
 call_tool :
   String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path} Result String String
@@ -111,7 +109,7 @@ http_handler :
   Ffi.Daemon ->
   String ->
   Contract.HttpRequest ->
-  String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+  String ->{IO, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let http_handler daemon _project_id request path = provide Host.process {
   let segments = List.filter (!= "") (String.split "/" path)

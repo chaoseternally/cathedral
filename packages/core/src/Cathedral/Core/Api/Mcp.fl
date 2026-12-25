@@ -12,8 +12,6 @@ module Cathedral.Core.Api.Mcp exposing (
 )
 
 import ChildProcess
-import Duration
-import Effect
 import Host
 import PlatformError
 import Crypto
@@ -41,15 +39,13 @@ type alias McpRequest = {
 } deriving Schema
 
 mcp_request_json : PureCodec Json McpRequest
-let mcp_request_json =
-  ignore_extra_fields
-    (codec McpRequest.schema {
-      id = optional_field "id" String.json
-      name = optional_field "name" String.json
-      command = optional_field "command" String.json
-      args = optional_field "args" (Codec.list String.json)
-      url = optional_field "url" String.json
-    })
+let mcp_request_json = ignore_extra_fields (codec McpRequest.schema {
+    id = optional_field "id" String.json
+    name = optional_field "name" String.json
+    command = optional_field "command" String.json
+    args = optional_field "args" (Codec.list String.json)
+    url = optional_field "url" String.json
+  })
 
 handle_live :
   Contract.HttpRequest ->{AppLayer.DaemonHost, Crypto.Crypto, Db.Db} Option Contract.HttpResponse
@@ -58,7 +54,7 @@ let handle_live request =
   | "GET" ->
     match McpStore.list () with
     | Err message -> Http.error_response 500 message
-    | Ok servers -> Http.json_response 200 McpBody.schema ({ servers = servers })
+    | Ok servers -> Http.json_response 200 McpBody.schema ({ servers })
   | "POST" -> create request
   | _ -> Http.method_not_allowed
 
@@ -75,7 +71,7 @@ let create request =
       let record =
         ({
           id = if id == "" then Ids.new_id "mcp" else id
-          name = name
+          name
           command = Option.with_default "" body.command
           args = Option.with_default [] body.args
           url = Option.with_default "" body.url
@@ -104,9 +100,7 @@ let handle_tools_live request id =
 
 /// One `tools/list` probe: stdin carries `initialize` then `tools/list`
 /// (newline-delimited, then closed), stdout is read to EOF and capped at
-/// 128 KiB. The 10s ceiling is a race: whichever of the read and
-/// sleep-then-kill finishes first wins, mirroring the old context kill —
-/// a killed server's read ends with whatever it already wrote.
+/// 128 KiB. The 10s ceiling interrupts the child scope on timeout.
 probe_command : String -> List String ->{Host.Process, Async; PlatformError.PlatformError} String
 let probe_command command args =
   let body =
@@ -114,22 +108,19 @@ let probe_command command args =
       ++ "\n"
       ++ "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}"
       ++ "\n"
-  let cmd =
-    ChildProcess.make command args
-    |> ChildProcess.set_stdin body
-  let ceiling =
-    Duration.seconds 10.0
-    |> Result.with_default Duration.zero
-  scope s {
-    let child = ChildProcess.spawn cmd
-    let read = task { ChildProcess.output_string child }
-    let timed_out = task {
-      Effect.sleep ceiling
-      ChildProcess.kill child
-      ""
-    }
-    String.slice 0 (128 * 1024) (Effect.race_all_first [read, timed_out])
-  }
+  timeout_option
+    10000.0
+    (task {
+      scope {
+        let child =
+          ChildProcess.make command args
+          |> ChildProcess.set_stdin body
+          |> ChildProcess.spawn
+        ChildProcess.output_string child
+      }
+    })
+  |> Option.with_default ""
+  |> String.slice 0 (128 * 1024)
 
 probe : String ->{Db.Db, Host.Process, Async} Option Contract.HttpResponse
 let probe id =
@@ -141,7 +132,7 @@ let probe id =
     | Some server ->
       try
         let raw = probe_command server.command server.args
-        Http.json_response 200 ProbeBody.schema ({ server = server.name; raw = raw })
+        Http.json_response 200 ProbeBody.schema ({ server = server.name; raw })
       with
       | PlatformError.PlatformError reason -> Http.error_response 502 (show reason)
 

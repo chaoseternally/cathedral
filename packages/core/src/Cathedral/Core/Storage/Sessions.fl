@@ -27,7 +27,7 @@ let thinking_entries raw =
 decode_thinking : String -> List Contract.ThinkingChoice
 let decode_thinking raw =
   thinking_entries raw
-  |> List.map (fun (model, mode) -> ({ model = model; mode = mode }))
+  |> List.map (fun (model, mode) -> ({ model; mode }))
   |> List.sort_with .model
 
 /// One choice replaces any earlier choice for the same model, mirroring the
@@ -180,7 +180,7 @@ let set_session_thinking id model mode =
         if mode == "" then
           List.filter (_.model != model) choices
         else
-          put_thinking choices ({ model = model; mode = mode })
+          put_thinking choices ({ model; mode })
       ignore (Db.Db.exec "UPDATE sessions SET thinking_by_model_json = ? WHERE id = ?" [
         Db.SqlText (encode_thinking updated),
         Db.SqlText id,

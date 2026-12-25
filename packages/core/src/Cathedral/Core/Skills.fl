@@ -245,7 +245,7 @@ let roots_for home workspace =
       ]
   List.concat [global, agents, project]
 
-roots : Ffi.Daemon ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async} List SkillRoot
+roots : Ffi.Daemon ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async} List SkillRoot
 let roots daemon =
   let workspace =
     ProjectStore.workspace_root daemon ""
@@ -270,7 +270,7 @@ let skill_at root dir_name =
               name = meta.name
               description = meta.description
               source = root.source
-              location = location
+              location
             })
           disable_model_invocation = meta.disable_model_invocation
         })
@@ -306,18 +306,19 @@ let scan_root found root =
       entries
 
 discover_entries :
-  Ffi.Daemon ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path} List SkillEntry
+  Ffi.Daemon ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  List SkillEntry
 let discover_entries daemon =
   List.fold_effect scan_root ({ entries = []; seen = [] }) (roots daemon) |> .entries
 
 discover :
-  Ffi.Daemon ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path} List SkillData
+  Ffi.Daemon ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path} List SkillData
 let discover daemon = List.map .summary (discover_entries daemon)
 
 /// Discovered skills visible to model auto-discovery (`<available_skills>`):
 /// excludes skills marked `disable-model-invocation: true`.
 discover_for_model :
-  Ffi.Daemon ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path} List SkillData
+  Ffi.Daemon ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path} List SkillData
 let discover_for_model daemon =
   discover_entries daemon
   |> List.filter (_.disable_model_invocation |> not)
@@ -396,7 +397,7 @@ let snapshot_of skill =
         source = skill.source
         location = skill.location
         bytes = Bytes.length (Bytes.encode_utf8 content)
-        content = content
+        content
       })
 
 snapshot_all :
@@ -414,7 +415,7 @@ let rec snapshot_all skills acc =
 /// Resolves the names of one turn into snapshots, deduplicated in request order.
 resolve :
   Ffi.Daemon ->
-  List String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  List String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String (List Contract.SkillSnapshot)
 let resolve daemon names =
   match resolve_names (discover daemon) names with
@@ -425,7 +426,7 @@ let resolve daemon names =
 /// with `disable-model-invocation: true`.
 resolve_for_model :
   Ffi.Daemon ->
-  List String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  List String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String (List Contract.SkillSnapshot)
 let resolve_for_model daemon names =
   match resolve_names_for_model (discover_entries daemon) names with

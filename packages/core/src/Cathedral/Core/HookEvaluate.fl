@@ -24,12 +24,12 @@ import Cathedral.Core.Storage.Fs as Fs
 import Cathedral.Core.Storage.Hooks as HookStore
 import Cathedral.Core.Storage.Projects as ProjectStore
 
-workspace_root : Ffi.Daemon ->{Db.Db, FileSystem.FileSystem, Async} String
+workspace_root : Ffi.Daemon ->{IO, Db.Db, FileSystem.FileSystem, Async} String
 let workspace_root daemon = ProjectStore.workspace_root daemon "" |> Result.with_default ""
 
 /// The session stores either a project id, a workspace root path, or the
 /// daemon workspace name; resolve all three, falling back to the daemon root.
-session_workspace : Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async} String
+session_workspace : Ffi.Daemon -> String ->{IO, Db.Db, FileSystem.FileSystem, Async} String
 let session_workspace daemon session_id =
   let fallback = workspace_root daemon
   let hint =
@@ -62,7 +62,7 @@ let log_of_run run = {
 /// Loads global and project rules, runs the chain and journals every attempt.
 evaluate :
   Ffi.Daemon ->
-  Hooks.ChainInput ->{Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
+  Hooks.ChainInput ->{IO, Crypto.Crypto, Path.Path, Db.Db, Host.Clock, Hooks.HookRunner, FileSystem.FileSystem, Async}
   Hooks.ChainResult
 let evaluate daemon input =
   let workspace =
@@ -75,8 +75,8 @@ let evaluate daemon input =
   let result =
     Hooks.run_chain
       ({
-        rules = rules
-        workspace = workspace
+        rules
+        workspace
         event = input.event
         tool = input.tool
         session_id = input.session_id

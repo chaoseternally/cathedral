@@ -25,7 +25,7 @@ import Cathedral.Core.Storage.Db as Db
 /// `Crypto`; the plugin handlers provide both locally so their declared
 /// rows stay the narrow `BuiltinPlugins` handler rows (the same Go/FL
 /// adapters the ambient layer installs either way).
-git_layers : Layer none none {Host.Process, Crypto.Crypto}
+git_layers : Layer {IO} none {Host.Process, Crypto.Crypto}
 let git_layers = Layer.merge Host.process Crypto.system
 
 project_id_of : String -> Contract.HttpRequest -> String
@@ -40,7 +40,7 @@ project_action :
   Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->
-  String ->{Db.Db, Db.SecretBox, Host.Process, Host.Clock, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
+  String ->{IO, Db.Db, Db.SecretBox, Host.Process, Host.Clock, Crypto.Crypto, Path.Path, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let project_action daemon request project_id action =
   match action with
@@ -69,7 +69,7 @@ http_handler :
   Ffi.Daemon ->
   String ->
   Contract.HttpRequest ->
-  String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+  String ->{IO, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let http_handler daemon project_id request path = provide git_layers {
   let segments = List.filter (!= "") (String.split "/" path)
@@ -91,14 +91,12 @@ type alias ServiceParams = {
 } deriving Schema
 
 service_params_json : PureCodec Json ServiceParams
-let service_params_json =
-  ignore_extra_fields
-    (codec ServiceParams.schema {
-      project_id = optional_field "project_id" String.json
-      project = optional_field "project" String.json
-      scope_text = optional_field "scope" String.json
-      path = optional_field "path" String.json
-    })
+let service_params_json = ignore_extra_fields (codec ServiceParams.schema {
+    project_id = optional_field "project_id" String.json
+    project = optional_field "project" String.json
+    scope_text = optional_field "scope" String.json
+    path = optional_field "path" String.json
+  })
 
 /// Flattens the service-call params this plugin reads (`project_id`,
 /// `project`, `scope`, `path`) into a synthetic request's query pairs.
@@ -143,7 +141,7 @@ rpc_handler :
   Ffi.Daemon ->
   String ->
   String ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let rpc_handler daemon project_id method params = provide git_layers {
   let request = service_request method params

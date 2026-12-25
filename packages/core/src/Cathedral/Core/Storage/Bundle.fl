@@ -25,27 +25,25 @@ type alias Bundle = {
 } deriving Schema
 
 bundle_codec : PureCodec Json Bundle
-let bundle_codec =
-  ignore_extra_fields
-    (codec Bundle.schema {
-      version = on_missing (fun () -> 1) (field "version" Int.json)
-      default_model = on_missing (fun () -> "") (field "default_model" String.json)
-      theme = on_missing (fun () -> "") (field "theme" String.json)
-      roles = on_missing
-        (fun () -> [])
-        (field "roles" (Codec.list (ignore_extra_fields (Codec.json Ffi.RoleData.schema))))
-      hooks = on_missing
-        (fun () -> [])
-        (field "hooks" (Codec.list (ignore_extra_fields (Codec.json Contract.HookRule.schema))))
-      settings = on_missing (fun () -> []) (field "settings" (Codec.entries String.json))
-      secrets = on_missing (fun () -> []) (field "secrets" (Codec.entries String.json))
-      plugin_states = on_missing
-        (fun () -> [])
-        (field "plugin_states" (Codec.list (Codec.json Plugins.PluginStateData.schema)))
-      plugin_kv = on_missing
-        (fun () -> [])
-        (field "plugin_kv" (Codec.list (Codec.json Plugins.PluginKvData.schema)))
-    })
+let bundle_codec = ignore_extra_fields (codec Bundle.schema {
+    version = on_missing (fun () -> 1) (field "version" Int.json)
+    default_model = on_missing (fun () -> "") (field "default_model" String.json)
+    theme = on_missing (fun () -> "") (field "theme" String.json)
+    roles = on_missing
+      (fun () -> [])
+      (field "roles" (Codec.list (ignore_extra_fields (Codec.json Ffi.RoleData.schema))))
+    hooks = on_missing
+      (fun () -> [])
+      (field "hooks" (Codec.list (ignore_extra_fields (Codec.json Contract.HookRule.schema))))
+    settings = on_missing (fun () -> []) (field "settings" (Codec.entries String.json))
+    secrets = on_missing (fun () -> []) (field "secrets" (Codec.entries String.json))
+    plugin_states = on_missing
+      (fun () -> [])
+      (field "plugin_states" (Codec.list (Codec.json Plugins.PluginStateData.schema)))
+    plugin_kv = on_missing
+      (fun () -> [])
+      (field "plugin_kv" (Codec.list (Codec.json Plugins.PluginKvData.schema)))
+  })
 
 encode : Bundle ->{RuntimeHost.RuntimeHost} Result String String
 let encode bundle =

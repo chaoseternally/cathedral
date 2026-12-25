@@ -106,16 +106,14 @@ type alias LifecycleResultWire = {
 } deriving Schema
 
 lifecycle_result_wire_json : PureCodec Json LifecycleResultWire
-let lifecycle_result_wire_json =
-  ignore_extra_fields
-    (codec LifecycleResultWire.schema {
-      blocked = optional_field "blocked" Codec.bool
-      action = optional_field "action" String.json
-      reason = optional_field "reason" String.json
-      payload = optional_field "payload" (Codec.json Schema.unknown)
-      patch = optional_field "patch" (Codec.json Schema.unknown)
-      patched = optional_field "patched" (Codec.list String.json)
-    })
+let lifecycle_result_wire_json = ignore_extra_fields (codec LifecycleResultWire.schema {
+    blocked = optional_field "blocked" Codec.bool
+    action = optional_field "action" String.json
+    reason = optional_field "reason" String.json
+    payload = optional_field "payload" (Codec.json Schema.unknown)
+    patch = optional_field "patch" (Codec.json Schema.unknown)
+    patched = optional_field "patched" (Codec.list String.json)
+  })
 
 /// Inert JSON data as compact text.
 unknown_text_of : Unknown -> String
@@ -150,8 +148,8 @@ let parse_result raw =
     let blocked = Option.with_default false wire.blocked || is_hook_action Contract.Block action
     Ok
       ({
-        blocked = blocked
-        action = action
+        blocked
+        action
         reason = wire.reason
         payload = Option.map payload_text_of wire.payload
         patch_json = Option.map unknown_text_of wire.patch
@@ -235,14 +233,14 @@ let apply_result state plugin_id parsed =
   if parsed.blocked then
     ({
       payload = next_payload
-      patched = patched
+      patched
       decision = Hooks.block_decision (block_reason plugin_id parsed.reason)
       request = state.request
     })
   else if is_hook_action Contract.Mutate parsed.action || Option.is_some parsed.patch_json then
     ({
       payload = next_payload
-      patched = patched
+      patched
       decision = {
         action = Contract.Mutate
         reason = reason_or state.decision.reason parsed.reason
@@ -253,7 +251,7 @@ let apply_result state plugin_id parsed =
   else
     ({
       payload = next_payload
-      patched = patched
+      patched
       decision = {
         action = Contract.Continue
         reason = reason_or state.decision.reason parsed.reason
@@ -293,7 +291,7 @@ evaluate :
 let evaluate request plugin_ids =
   let state =
     run_wraps plugin_ids {
-      request = request
+      request
       payload = request.payload
       patched = []
       decision = Hooks.continue_decision
@@ -317,7 +315,7 @@ type alias RawCallWithData = {
 
 raw_call_with :
   Ffi.Daemon ->
-  RawCallWithData ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  RawCallWithData ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let raw_call_with daemon data =
   let project_id = data.project_id
@@ -328,8 +326,8 @@ let raw_call_with daemon data =
   | None -> Err "lifecycle plugin not found: \{plugin_id}"
   | Some record ->
     PluginRuntime.call daemon {
-      project_id = project_id
-      record = record
+      project_id
+      record
       method = "lifecycle/event"
       params = request_json request
     }
@@ -341,7 +339,7 @@ run_with_records :
   Ffi.Daemon ->
   String ->
   List Plugins.PluginRecord ->
-  LifecycleRequest ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  LifecycleRequest ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Hooks.ChainResult
 let run_with_records daemon project_id records request =
   let wraps = PluginPorts.resolve_wrap_chain "lifecycle" records |> List.map .info.id
@@ -349,10 +347,10 @@ let run_with_records daemon project_id records request =
     Layer.succeed LifecycleProbe {
       call = fun plugin_id request ->
         raw_call_with daemon {
-          project_id = project_id
-          records = records
-          plugin_id = plugin_id
-          request = request
+          project_id
+          records
+          plugin_id
+          request
         }
     }
   provide layer { evaluate request wraps }
@@ -362,7 +360,7 @@ let run_with_records daemon project_id records request =
 /// `cathedral-hooks` chain.
 run_lifecycle_event :
   Ffi.Daemon ->
-  HookEventData ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  HookEventData ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Hooks.ChainResult
 let run_lifecycle_event daemon data =
   let event = data.event
@@ -372,11 +370,11 @@ let run_lifecycle_event daemon data =
   let project_id = PluginRuntime.session_project daemon session_id
   let records = Plugins.discover_records daemon project_id
   let request = {
-    event = event
+    event
     hook_event = hook_event_for event
-    tool = tool
-    session_id = session_id
-    payload = payload
+    tool
+    session_id
+    payload
   }
   run_with_records daemon project_id records request
 
@@ -384,7 +382,7 @@ let run_lifecycle_event daemon data =
 /// lifecycle name is derived, the legacy name is preserved verbatim.
 run_event :
   Ffi.Daemon ->
-  HookEventData ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  HookEventData ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Hooks.ChainResult
 let run_event daemon data =
   let hook_event = data.event
@@ -395,10 +393,10 @@ let run_event daemon data =
   let records = Plugins.discover_records daemon project_id
   let request = {
     event = lifecycle_name_for hook_event
-    hook_event = hook_event
-    tool = tool
-    session_id = session_id
-    payload = payload
+    hook_event
+    tool
+    session_id
+    payload
   }
   run_with_records daemon project_id records request
 
@@ -407,7 +405,7 @@ let run_event daemon data =
 /// discarded and every failure stays inside the port.
 notify :
   Ffi.Daemon ->
-  HookEventData ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  HookEventData ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Unit
 let notify daemon data =
   let _ = run_lifecycle_event daemon data
@@ -420,7 +418,7 @@ let notify daemon data =
 run_lifecycle_event_in_project :
   Ffi.Daemon ->
   String ->
-  LifecycleRequest ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  LifecycleRequest ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Hooks.ChainResult
 let run_lifecycle_event_in_project daemon project_id request =
   let records = Plugins.discover_records daemon project_id
@@ -430,7 +428,7 @@ let run_lifecycle_event_in_project daemon project_id request =
 notify_for_project :
   Ffi.Daemon ->
   String ->
-  LifecycleRequest ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  LifecycleRequest ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Unit
 let notify_for_project daemon project_id request =
   let _ = run_lifecycle_event_in_project daemon project_id request
@@ -455,9 +453,9 @@ session_created_payload : String -> String -> String -> String
 let session_created_payload session_id workspace title =
   match
     Codec.encode_result session_created_payload_json {
-      session_id = session_id
-      workspace = workspace
-      title = title
+      session_id
+      workspace
+      title
     }
   with
   | Ok json -> Json.stringify json
@@ -475,7 +473,7 @@ let session_deleted_payload_json = codec SessionDeletedPayload.schema {
 /// The `session/deleted` payload: the deleted session's id.
 session_deleted_payload : String -> String
 let session_deleted_payload session_id =
-  match Codec.encode_result session_deleted_payload_json ({ session_id = session_id }) with
+  match Codec.encode_result session_deleted_payload_json ({ session_id }) with
   | Ok json -> Json.stringify json
   | Err _ -> ""
 
@@ -498,8 +496,8 @@ project_switched_payload : String -> String -> String
 let project_switched_payload project_id previous_project_id =
   match
     Codec.encode_result project_switched_payload_json {
-      project_id = project_id
-      previous_project_id = previous_project_id
+      project_id
+      previous_project_id
     }
   with
   | Ok json -> Json.stringify json
@@ -522,8 +520,8 @@ file_changed_payload : String -> String -> String
 let file_changed_payload project_id path =
   match
     Codec.encode_result file_changed_payload_json {
-      project_id = project_id
-      path = path
+      project_id
+      path
     }
   with
   | Ok json -> Json.stringify json
@@ -534,24 +532,24 @@ notify_session_created :
   Ffi.Daemon ->
   String ->
   String ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Unit
 let notify_session_created daemon session_id workspace title =
   notify daemon {
     event = "session/created"
     tool = ""
-    session_id = session_id
+    session_id
     payload = session_created_payload session_id workspace title
   }
 
 /// Observational emitter for a deleted session (fail-open, verdict discarded).
 notify_session_deleted :
-  Ffi.Daemon -> String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path} Unit
+  Ffi.Daemon -> String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path} Unit
 let notify_session_deleted daemon session_id =
   notify daemon {
     event = "session/deleted"
     tool = ""
-    session_id = session_id
+    session_id
     payload = session_deleted_payload session_id
   }
 
@@ -559,7 +557,7 @@ let notify_session_deleted daemon session_id =
 notify_project_switched :
   Ffi.Daemon ->
   String ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Unit
 let notify_project_switched daemon project_id previous_project_id =
   notify_for_project daemon project_id {
@@ -577,7 +575,7 @@ let notify_project_switched daemon project_id previous_project_id =
 notify_file_changed :
   Ffi.Daemon ->
   String ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Unit
 let notify_file_changed daemon project_id path =
   notify_for_project daemon project_id {

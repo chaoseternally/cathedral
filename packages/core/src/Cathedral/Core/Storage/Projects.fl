@@ -25,7 +25,7 @@ let project_of row =
     layout_json = Db.cell 3 row
     last_opened_at = Db.cell 4 row
     system_prompt = Db.cell 5 row
-    exists = exists
+    exists
     is_git = exists && Fs.is_git_repo root
   })
 
@@ -173,7 +173,8 @@ let project_root id =
 
 /// The selected project's root, the daemon workspace when no project is
 /// selected, and the same user-facing errors the Go handler produced.
-workspace_root : Ffi.Daemon -> String ->{Db.Db, FileSystem.FileSystem, Async} Result String String
+workspace_root :
+  Ffi.Daemon -> String ->{IO, Db.Db, FileSystem.FileSystem, Async} Result String String
 let workspace_root daemon project =
   let id = String.trim project
   if id == "" then

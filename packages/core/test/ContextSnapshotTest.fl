@@ -10,7 +10,7 @@ let message id parent author =
   ({
     message_id = id
     parent_id = parent
-    author = author
+    author
     content = ""
     model = ""
     tool_calls = []
@@ -43,8 +43,8 @@ let data messages compactions =
     provider = "fake"
     model = "fake-model"
     system_prompt = ""
-    messages = messages
-    compactions = compactions
+    messages
+    compactions
     usage = empty_usage
   })
 

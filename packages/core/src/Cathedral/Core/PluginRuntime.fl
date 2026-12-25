@@ -82,7 +82,7 @@ let call_rpc use_cache data =
 /// The in-process handler receives the daemon and the project id and runs
 /// with the ambient turn-path effects, exactly like core code.
 dispatch :
-  Dispatch ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost}
+  Dispatch ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost}
   Result String String
 let dispatch request =
   match request.record.core with
@@ -96,7 +96,7 @@ let dispatch request =
         BuiltinPlugins.invoke_rpc {
           daemon = request.daemon
           project_id = request.project_id
-          key = key
+          key
           method = request.method
           params = request.params
         }
@@ -159,11 +159,11 @@ type alias CallParams = {
 /// provide the `RuntimeHost.RuntimeHost` seam locally from it.
 call :
   Ffi.Daemon ->
-  CallParams ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  CallParams ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let call daemon data = provide (RuntimeHost.live daemon) {
   dispatch {
-    daemon = daemon
+    daemon
     project_id = data.project_id
     record = data.record
     use_cache = false
@@ -174,11 +174,11 @@ let call daemon data = provide (RuntimeHost.live daemon) {
 
 call_cached :
   Ffi.Daemon ->
-  CallParams ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  CallParams ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let call_cached daemon data = provide (RuntimeHost.live daemon) {
   dispatch {
-    daemon = daemon
+    daemon
     project_id = data.project_id
     record = data.record
     use_cache = true

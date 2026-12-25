@@ -39,7 +39,7 @@ type alias ExecResult = {
 
 /// Plugin problem reporting on the std logger (stderr at warn level), the
 /// same line the old Go primitive wrote.
-log_problem : String -> String -> String ->{} Unit
+log_problem : String -> String -> String ->{IO} Unit
 let log_problem plugin_id name message = provide Log.console {
   Log.warn ("plugin \{plugin_id} tool \{name}: \{message}")
 }
@@ -55,11 +55,9 @@ type alias ToolsEnvelope = { tools : Option (List Unknown) }
   deriving Schema
 
 tools_envelope_json : PureCodec Json ToolsEnvelope
-let tools_envelope_json =
-  ignore_extra_fields
-    (codec ToolsEnvelope.schema {
-      tools = optional_field "tools" (Codec.list (Codec.json Schema.unknown))
-    })
+let tools_envelope_json = ignore_extra_fields (codec ToolsEnvelope.schema {
+    tools = optional_field "tools" (Codec.list (Codec.json Schema.unknown))
+  })
 
 /// Accepts either a bare array of definitions or `{ "tools": [ ... ] }`.
 decode_items : String -> List Unknown
@@ -85,15 +83,13 @@ type alias ToolDefWire = {
 } deriving Schema
 
 tool_def_wire_json : PureCodec Json ToolDefWire
-let tool_def_wire_json =
-  ignore_extra_fields
-    (codec ToolDefWire.schema {
-      name = optional_field "name" String.json
-      description = optional_field "description" String.json
-      effect = optional_field "effect" String.json
-      parameters_json = optional_field "parameters_json" String.json
-      parameters = optional_field "parameters" (Codec.json Schema.unknown)
-    })
+let tool_def_wire_json = ignore_extra_fields (codec ToolDefWire.schema {
+    name = optional_field "name" String.json
+    description = optional_field "description" String.json
+    effect = optional_field "effect" String.json
+    parameters_json = optional_field "parameters_json" String.json
+    parameters = optional_field "parameters" (Codec.json Schema.unknown)
+  })
 
 parameters_of : ToolDefWire -> String
 let parameters_of wire =
@@ -168,10 +164,10 @@ let parse_defs record raw =
               List.append acc.defs [
                 {
                   plugin_id = record.info.id
-                  name = name
-                  description = description
+                  name
+                  description
                   effect = effect_kind
-                  parameters_json = parameters_json
+                  parameters_json
                 },
               ]
             errors = acc.errors
@@ -183,13 +179,13 @@ let parse_defs record raw =
 tools_of :
   Ffi.Daemon ->
   String ->
-  Plugins.PluginRecord ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Plugins.PluginRecord ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   List Contract.PluginToolDef
 let tools_of daemon project_id record =
   match
     PluginRuntime.call_cached daemon {
-      project_id = project_id
-      record = record
+      project_id
+      record
       method = "tools/list"
       params = "{}"
     }
@@ -212,7 +208,7 @@ let has_tools_binding record =
 defs_by_plugin :
   Ffi.Daemon ->
   String ->
-  List Plugins.PluginRecord ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  List Plugins.PluginRecord ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   List (String, List Contract.PluginToolDef)
 let defs_by_plugin daemon project_id records =
   records
@@ -271,7 +267,7 @@ let add_unique acc def =
 resolve :
   Ffi.Daemon ->
   String ->
-  List Plugins.PluginRecord ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  List Plugins.PluginRecord ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   List Contract.PluginToolDef
 let resolve daemon project_id records =
   let table = defs_by_plugin daemon project_id records
@@ -302,14 +298,14 @@ let resolve daemon project_id records =
 /// sorted by name. Disabled or invalid plugin records never contribute.
 list :
   Ffi.Daemon ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   List Contract.PluginToolDef
 let list daemon project_id = resolve daemon project_id (Plugins.discover_records daemon project_id)
 
 find :
   Ffi.Daemon ->
   String ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.PluginToolDef
 let find daemon project_id name = List.find (_.name == name) (list daemon project_id)
 
@@ -325,10 +321,10 @@ call_params : String -> String -> String -> String -> String
 let call_params name session_id call_id arguments_json =
   Http.encode_json CallParams.schema {
     tool = name
-    name = name
-    arguments_json = arguments_json
-    session_id = session_id
-    call_id = call_id
+    name
+    arguments_json
+    session_id
+    call_id
   }
 
 first_text : List String -> String
@@ -346,14 +342,12 @@ type alias CallResultWire = {
 } deriving Schema
 
 call_result_wire_json : PureCodec Json CallResultWire
-let call_result_wire_json =
-  ignore_extra_fields
-    (codec CallResultWire.schema {
-      ok = optional_field "ok" Codec.bool
-      output = optional_field "output" String.json
-      message = optional_field "message" String.json
-      error_text = optional_field "error" String.json
-    })
+let call_result_wire_json = ignore_extra_fields (codec CallResultWire.schema {
+    ok = optional_field "ok" Codec.bool
+    output = optional_field "output" String.json
+    message = optional_field "message" String.json
+    error_text = optional_field "error" String.json
+  })
 
 parse_call_result : String -> Result String ExecResult
 let parse_call_result raw =
@@ -370,8 +364,8 @@ let parse_call_result raw =
       Ok
         ({
           ok = Option.with_default true wire.ok
-          output = output
-          message = message
+          output
+          message
           duration_ms = 0
         })
     | None -> Err "invalid tools/call response"
@@ -401,7 +395,7 @@ type alias CallCheckedData = {
 
 call_checked :
   Ffi.Daemon ->
-  CallCheckedData ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  CallCheckedData ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String ExecResult
 let call_checked daemon data =
   let project_id = data.project_id
@@ -431,10 +425,10 @@ let call_checked daemon data =
       Layer.succeed ToolPort {
         invoke = fun params ->
           PluginRuntime.call daemon {
-            project_id = project_id
-            record = record
+            project_id
+            record
             method = "tools/call"
-            params = params
+            params
           }
       }
     provide layer { invoke_and_parse params }
@@ -445,7 +439,7 @@ let call_checked daemon data =
 /// rejected without falling back to a built-in tool.
 call :
   Ffi.Daemon ->
-  ToolRequest ->{Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  ToolRequest ->{IO, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String ExecResult
 let call daemon request =
   let project_id = PluginRuntime.session_project daemon request.session_id
@@ -454,10 +448,10 @@ let call daemon request =
   | None -> Err "plugin not found: \{request.def.plugin_id}"
   | Some record ->
     call_checked daemon {
-      project_id = project_id
-      record = record
-      request = request
-      records = records
+      project_id
+      record
+      request
+      records
     }
 
 tool_status_text : Bool -> String
@@ -468,7 +462,7 @@ let tool_status_text ok =
 /// built-in: a `tool_started`/`tool_finished` pair plus the tool journal row.
 execute :
   Ffi.Daemon ->
-  ToolRequest ->{Host.Environment, Path.Path, Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
+  ToolRequest ->{IO, Host.Environment, Path.Path, Db.Db, Crypto.Crypto, Host.Clock, FileSystem.FileSystem, Async}
   ExecResult
 let execute daemon request = provide (SessionHost.live daemon) {
   let def = request.def
@@ -512,10 +506,10 @@ let finish_tool request result duration_ms =
     SessionStore.log_tool {
       session_id = request.session_id
       tool = def.name
-      effect = effect
+      effect
       detail = request.detail
       output = text
-      status = status
+      status
     }
   let _ =
     SessionHost.SessionHost.broadcast_tool_finished {
@@ -523,9 +517,9 @@ let finish_tool request result duration_ms =
       call_id = request.call_id
       tool = def.name
       detail = request.detail
-      status = status
+      status
       output = text
       arguments = request.arguments_json
-      duration_ms = duration_ms
+      duration_ms
     }
-  ({ ok = ok; output = output; message = message; duration_ms = duration_ms })
+  ({ ok; output; message; duration_ms })

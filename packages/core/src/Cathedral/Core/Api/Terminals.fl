@@ -27,22 +27,20 @@ type alias RenameRequest = { title : Option String; name : Option String }
   deriving Schema
 
 rename_request_json : PureCodec Json RenameRequest
-let rename_request_json =
-  ignore_extra_fields
-    (codec RenameRequest.schema {
-      title = optional_field "title" String.json
-      name = optional_field "name" String.json
-    })
+let rename_request_json = ignore_extra_fields (codec RenameRequest.schema {
+    title = optional_field "title" String.json
+    name = optional_field "name" String.json
+  })
 
 /// The terminal provides a host shell, so it answers only loopback hosts and
 /// same-origin browser requests.
-allowed : Contract.HttpRequest ->{} Bool
+allowed : Contract.HttpRequest -> Bool
 let allowed request = RuntimeHost.terminal_request_allowed request.host request.origin request.tls
 
 /// `GET` lists and `POST` starts the shells of one project.
 handle_project_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Db.Db, FileSystem.FileSystem, RuntimeHost.RuntimeHost, Async}
+  String ->{IO, AppLayer.DaemonHost, Db.Db, FileSystem.FileSystem, RuntimeHost.RuntimeHost, Async}
   Option Contract.HttpResponse
 let handle_project_live request project_id =
   if allowed request |> not then
@@ -106,13 +104,13 @@ let rename request terminal_id =
       | RuntimeHost.RuntimeHostError message -> Http.error_response 404 message
 
 /// The layers the daemon handle builds: the host seam plus the terminal one.
-terminal_layers : Ffi.Daemon -> Layer none none {AppLayer.DaemonHost, RuntimeHost.RuntimeHost}
+terminal_layers : Ffi.Daemon -> Layer {IO} none {AppLayer.DaemonHost, RuntimeHost.RuntimeHost}
 let terminal_layers daemon = Layer.merge (AppLayer.daemon_layer daemon) (RuntimeHost.live daemon)
 
 /// Compatibility wrappers for sibling-owned callers that still pass the
 /// daemon explicitly: provide both layers locally and delegate to the
 /// service-based `_live` handler.
-handle_item : Ffi.Daemon -> Contract.HttpRequest -> String ->{} Option Contract.HttpResponse
+handle_item : Ffi.Daemon -> Contract.HttpRequest -> String ->{IO} Option Contract.HttpResponse
 let handle_item daemon request terminal_id = provide (terminal_layers daemon) {
   handle_item_live request terminal_id
 }
@@ -120,7 +118,7 @@ let handle_item daemon request terminal_id = provide (terminal_layers daemon) {
 handle_project :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Db.Db, FileSystem.FileSystem, Async}
+  String ->{IO, Db.Db, FileSystem.FileSystem, Async}
   Option Contract.HttpResponse
 let handle_project daemon request project_id = provide (terminal_layers daemon) {
   handle_project_live request project_id

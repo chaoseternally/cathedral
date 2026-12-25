@@ -17,23 +17,19 @@ type alias DefaultModelRequest = { provider : Option String; model : Option Stri
   deriving Schema
 
 default_model_request_json : PureCodec Json DefaultModelRequest
-let default_model_request_json =
-  ignore_extra_fields
-    (codec DefaultModelRequest.schema {
-      provider = optional_field "provider" String.json
-      model = optional_field "model" String.json
-    })
+let default_model_request_json = ignore_extra_fields (codec DefaultModelRequest.schema {
+    provider = optional_field "provider" String.json
+    model = optional_field "model" String.json
+  })
 
 type alias SettingRequest = { key : Option String; value : Option String }
   deriving Schema
 
 setting_request_json : PureCodec Json SettingRequest
-let setting_request_json =
-  ignore_extra_fields
-    (codec SettingRequest.schema {
-      key = optional_field "key" String.json
-      value = optional_field "value" String.json
-    })
+let setting_request_json = ignore_extra_fields (codec SettingRequest.schema {
+    key = optional_field "key" String.json
+    value = optional_field "value" String.json
+  })
 
 read_current : Unit ->{Db.Db, Db.SecretBox} Router.DefaultModel
 let read_current () =

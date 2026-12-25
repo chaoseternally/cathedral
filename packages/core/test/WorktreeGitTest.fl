@@ -168,8 +168,8 @@ let base_request source wt_path branch = {
 merge_request : Ffi.WorktreeMergeRequest -> String -> Bool -> Ffi.WorktreeMergeRequest
 let merge_request base message auto_commit = {
   ...base
-  message = message
-  auto_commit = auto_commit
+  message
+  auto_commit
 }
 
 test_layers : Layer none none {FileSystem.FileSystem, Path.Path}

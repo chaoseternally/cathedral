@@ -63,12 +63,10 @@ type alias EnableRequest = { enabled : Option Bool; enable_dependencies : Option
   deriving Schema
 
 enable_request_json : PureCodec Json EnableRequest
-let enable_request_json =
-  ignore_extra_fields
-    (codec EnableRequest.schema {
-      enabled = optional_field "enabled" Codec.bool
-      enable_dependencies = optional_field "enable_dependencies" Codec.bool
-    })
+let enable_request_json = ignore_extra_fields (codec EnableRequest.schema {
+    enabled = optional_field "enabled" Codec.bool
+    enable_dependencies = optional_field "enable_dependencies" Codec.bool
+  })
 
 project_param : Contract.HttpRequest -> String
 let project_param request =
@@ -110,7 +108,7 @@ let with_record_status project_id record =
   ({ info = record_status project_id record.info; root = record.root; core = record.core })
 
 handle_collection_live :
-  Contract.HttpRequest ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost}
+  Contract.HttpRequest ->{IO, AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost}
   Option Contract.HttpResponse
 let handle_collection_live request =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -167,8 +165,8 @@ let dependencies_can_be_enabled records plugin_id =
 toggle_response : Bool -> List String -> Option Contract.HttpResponse
 let toggle_response enabled cascaded_disabled =
   Http.json_response 200 ToggleBody.schema {
-    enabled = enabled
-    cascaded_disabled = cascaded_disabled
+    enabled
+    cascaded_disabled
   }
 
 disable_plugin :
@@ -235,7 +233,7 @@ let has_provider_port record =
 sync_provider_if_needed :
   Ffi.Daemon ->
   Option Contract.HttpResponse ->
-  List PluginCore.PluginRecord ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost}
+  List PluginCore.PluginRecord ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost}
   Unit
 let sync_provider_if_needed daemon response changed =
   if (Option.map .status response == Some 200) && List.any has_provider_port changed then
@@ -243,7 +241,7 @@ let sync_provider_if_needed daemon response changed =
     WorkspaceHost.WorkspaceHost.invalidate_model_cache ()
 
 set_state :
-  SetStateData ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost}
+  SetStateData ->{IO, AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let set_state data =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -276,7 +274,7 @@ let set_state data =
 
 handle_by_id_live :
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost}
+  String ->{IO, AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let handle_by_id_live request plugin_id =
   match request.method with
@@ -289,8 +287,8 @@ let handle_by_id_live request plugin_id =
       | Some enabled ->
         set_state {
           project_id = project_param request
-          plugin_id = plugin_id
-          enabled = enabled
+          plugin_id
+          enabled
           enable_dependencies = Option.with_default false body.enable_dependencies
         }
   | _ -> Http.method_not_allowed
@@ -362,7 +360,7 @@ let masked_value field has_value value =
   if Contract.is_secret_setting field then
     ({ key = field.key; value = ""; has_value = has_value && value != ""; is_secret = true })
   else
-    ({ key = field.key; value = value; has_value = has_value; is_secret = false })
+    ({ key = field.key; value; has_value; is_secret = false })
 
 /// The masked wire value of one field from its stored KV text (if any),
 /// falling back to the declared default.
@@ -512,10 +510,7 @@ let settings_response plugin_id fields =
   match setting_values plugin_id fields with
   | Err message -> Http.error_response 500 message
   | Ok values ->
-    Http.json_response
-      200
-      Contract.PluginSettingsResponse.schema
-      ({ plugin_id = plugin_id; values = values })
+    Http.json_response 200 Contract.PluginSettingsResponse.schema ({ plugin_id; values })
 
 handle_settings_values :
   String ->
@@ -542,7 +537,7 @@ let handle_settings_values plugin_id fields request =
 handle_settings_live :
   Contract.HttpRequest ->
   String ->
-  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost}
+  String ->{IO, AppLayer.DaemonHost, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, RuntimeHost.RuntimeHost, WorkspaceHost.WorkspaceHost}
   Option Contract.HttpResponse
 let handle_settings_live request plugin_id scoped_project_id =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -578,9 +573,7 @@ let plugin_asset segments =
   let at = List.get _ segments
   match (at 3, at 4) with
   | (Some plugin_id, Some area) when area == "ui" || area == "assets" ->
-    Option.map
-      ({ project_id = None; plugin_id = plugin_id; area = area; path = _ })
-      (asset_path segments 5)
+    Option.map ({ project_id = None; plugin_id; area; path = _ }) (asset_path segments 5)
   | _ -> None
 
 project_asset : List String -> Option AssetTarget
@@ -591,9 +584,9 @@ let project_asset segments =
     Option.map
       (fun path -> {
         project_id = Some project_id
-        plugin_id = plugin_id
-        area = area
-        path = path
+        plugin_id
+        area
+        path
       })
       (asset_path segments 7)
   | _ -> None
@@ -615,7 +608,7 @@ let asset_target segments =
 
 handle_asset_live :
   Contract.HttpRequest ->
-  AssetTarget ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  AssetTarget ->{IO, AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let handle_asset_live request target =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -644,7 +637,7 @@ let plugin_api segments =
   let at = List.get _ segments
   match (at 3, at 4) with
   | (Some plugin_id, Some "api") ->
-    Some ({ project_id = None; plugin_id = plugin_id; path = api_path segments 5 })
+    Some ({ project_id = None; plugin_id; path = api_path segments 5 })
   | _ -> None
 
 project_api : List String -> Option ApiTarget
@@ -652,7 +645,7 @@ let project_api segments =
   let at = List.get _ segments
   match (at 3, at 4, at 5, at 6) with
   | (Some project_id, Some "plugins", Some plugin_id, Some "api") ->
-    Some ({ project_id = Some project_id; plugin_id = plugin_id; path = api_path segments 7 })
+    Some ({ project_id = Some project_id; plugin_id; path = api_path segments 7 })
   | _ -> None
 
 /// Matches "/api/plugins/<id>/api/<rest...>" and
@@ -670,7 +663,7 @@ let api_target segments =
     None
 
 validate_project :
-  String ->{AppLayer.DaemonHost, Db.Db, FileSystem.FileSystem, Async} Result String String
+  String ->{IO, AppLayer.DaemonHost, Db.Db, FileSystem.FileSystem, Async} Result String String
 let validate_project project_id =
   let daemon = AppLayer.DaemonHost.daemon ()
   if project_id == "" then
@@ -681,7 +674,7 @@ let validate_project project_id =
 
 resolve_project :
   Contract.HttpRequest ->
-  ApiTarget ->{AppLayer.DaemonHost, Path.Path, Db.Db, FileSystem.FileSystem, Async}
+  ApiTarget ->{IO, AppLayer.DaemonHost, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   Result String String
 let resolve_project request target =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -757,7 +750,7 @@ let parse_response raw =
     status <- response_status fields
     content_type <- response_content_type fields
     body <- response_body fields
-    Ok ({ status = status; content_type = content_type; body = body })
+    Ok ({ status; content_type; body })
   })
 
 type alias RpcParams = {
@@ -771,7 +764,7 @@ rpc_params : Contract.HttpRequest -> String -> String
 let rpc_params request path =
   Http.encode_json RpcParams.schema {
     method = request.method
-    path = path
+    path
     query_pairs = Http.pairs request.query_pairs
     body = request.body
   }
@@ -779,16 +772,16 @@ let rpc_params request path =
 rpc_response :
   String ->
   PluginCore.PluginRecord ->
-  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, AppLayer.DaemonHost, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let rpc_response project_id record params =
   let daemon = AppLayer.DaemonHost.daemon ()
   match
     PluginRuntime.call daemon {
-      project_id = project_id
-      record = record
+      project_id
+      record
       method = "http/handle"
-      params = params
+      params
     }
   with
   | Err message -> Http.error_response 502 message
@@ -812,7 +805,7 @@ let rpc_response project_id record params =
 terminal_http_handler :
   String ->
   Contract.HttpRequest ->
-  String ->{AppLayer.DaemonHost, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+  String ->{IO, AppLayer.DaemonHost, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let terminal_http_handler project_id request path =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -855,7 +848,7 @@ type alias BuiltinResponseData = {
 }
 
 builtin_response :
-  BuiltinResponseData ->{AppLayer.DaemonHost, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+  BuiltinResponseData ->{IO, AppLayer.DaemonHost, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let builtin_response data =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -872,7 +865,7 @@ let builtin_response data =
 
 handle_api_live :
   Contract.HttpRequest ->
-  ApiTarget ->{AppLayer.DaemonHost, Host.Environment, Path.Path, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+  ApiTarget ->{IO, AppLayer.DaemonHost, Host.Environment, Path.Path, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let handle_api_live request target =
   let daemon = AppLayer.DaemonHost.daemon ()
@@ -892,9 +885,9 @@ let handle_api_live request target =
         match PluginCore.record_transport record with
         | Some (PluginCore.BuiltinTransport key) ->
           builtin_response {
-            project_id = project_id
-            request = request
-            key = key
+            project_id
+            request
+            key
             path = target.path
           }
         | _ -> rpc_response project_id record (rpc_params request target.path)
@@ -905,7 +898,7 @@ let handle_api_live request target =
 handle_api :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  ApiTarget ->{Host.Environment, Path.Path, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
+  ApiTarget ->{IO, Host.Environment, Path.Path, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Host.Clock, Crypto.Crypto, HttpClient.HttpClient}
   Option Contract.HttpResponse
 let handle_api daemon request target = provide (AppLayer.daemon_layer daemon) {
   handle_api_live request target
@@ -914,7 +907,7 @@ let handle_api daemon request target = provide (AppLayer.daemon_layer daemon) {
 handle_asset :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  AssetTarget ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  AssetTarget ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let handle_asset daemon request target = provide (AppLayer.daemon_layer daemon) {
   handle_asset_live request target
@@ -924,7 +917,7 @@ handle_settings :
   Ffi.Daemon ->
   Contract.HttpRequest ->
   String ->
-  String ->{Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, Db.SecretBox, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let handle_settings daemon request plugin_id scoped_project_id = provide (Layer.merge
   (Layer.merge (AppLayer.daemon_layer daemon) (RuntimeHost.live daemon))
@@ -933,7 +926,7 @@ let handle_settings daemon request plugin_id scoped_project_id = provide (Layer.
 handle_by_id :
   Ffi.Daemon ->
   Contract.HttpRequest ->
-  String ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let handle_by_id daemon request plugin_id = provide (Layer.merge
   (Layer.merge (AppLayer.daemon_layer daemon) (RuntimeHost.live daemon))
@@ -941,7 +934,7 @@ let handle_by_id daemon request plugin_id = provide (Layer.merge
 
 handle_collection :
   Ffi.Daemon ->
-  Contract.HttpRequest ->{Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  Contract.HttpRequest ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Option Contract.HttpResponse
 let handle_collection daemon request = provide (Layer.merge
   (AppLayer.daemon_layer daemon)

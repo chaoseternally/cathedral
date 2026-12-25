@@ -7,13 +7,13 @@ import Test exposing (expect, to)
 message : String -> String -> String -> String -> Ffi.MessageData
 let message id parent author content =
   ({
-    id = id
+    id
     session_id = "ses_1"
     parent_id = parent
-    author = author
+    author
     model = ""
     thinking = ""
-    content = content
+    content
     tool_calls = []
     attachments = []
     context = None

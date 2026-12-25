@@ -10,13 +10,13 @@ The dev shell in `flake.nix` provides everything needed: Flick, Go, Node.js 24, 
 nix develop        # or `direnv allow` (.envrc uses `use flake`)
 ```
 
-Flick is pinned to a prebuilt GitHub release in `nix/flick.nix` (`0.4.0`). To bump it, update the version and release hashes in `nix/flick.nix` and the dependency versions in `packages/*/flick.toml`.
+Flick is pinned to a prebuilt GitHub release in `nix/flick.nix` (`0.5.0`). To bump it, update the version and release hashes in `nix/flick.nix` and the dependency versions in `packages/*/flick.toml`.
 
 ### Manual setup without Nix
 
 Install the same tools manually:
 
-- [Flick](https://flick-lang.dev) (`0.4.0`)
+- [Flick](https://flick-lang.dev) (`0.5.0`)
 - Go >= 1.23
 - Node.js 24 + pnpm
 - `just`, SQLite, `jq`, `curl`, `hurl`
@@ -30,8 +30,8 @@ Set up the toolchain to build and run Cathedral in this repo without Nix:
 1. Detect my OS and package manager. Install anything missing with it: git,
    curl, Go >= 1.23, Node.js >= 24.18, pnpm, just, SQLite, jq, and hurl —
    plus bubblewrap on Linux.
-2. Install Flick 0.4.0 with the official installer:
-   `curl -fsSL https://flick-lang.dev/install.sh | FLICK_VERSION=0.4.0 sh`
+2. Install Flick 0.5.0 with the official installer:
+   `curl -fsSL https://flick-lang.dev/install.sh | FLICK_VERSION=0.5.0 sh`
    (Homebrew on macOS: `brew install bondiano/tap/flick`).
 3. If a step needs sudo/admin rights, stop and give me the exact command
    instead of improvising.

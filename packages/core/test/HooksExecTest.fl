@@ -16,7 +16,7 @@ let base_request = {
 }
 
 req : List String -> Ffi.HookCommandRequest
-let req command = { ...base_request; command = command }
+let req command = { ...base_request; command }
 
 suite "Cathedral.Core.HooksExec" {
   test "runs a plain argv with its arguments intact" {

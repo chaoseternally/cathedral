@@ -109,7 +109,7 @@ let live store =
 
 /// A statement without parameters.
 statement : String -> Statement
-let statement sql = ({ sql = sql; params = [] })
+let statement sql = ({ sql; params = [] })
 
 /// The raw text of a cell; SQL NULL and the empty string both give `""`.
 cell : Int -> List (Option String) -> String

@@ -42,7 +42,7 @@ let handle_live request =
     match request.method with
     | "GET" ->
       let config = Option.with_default "" (SettingsStore.get_option config_key)
-      no_store (Http.json_response 200 ConfigBody.schema ({ config = config }))
+      no_store (Http.json_response 200 ConfigBody.schema ({ config }))
     | "POST" -> save request
     | _ -> no_store (Http.error_response 405 "method not allowed")
 
@@ -67,7 +67,7 @@ let save request =
     | Ok config ->
       match SettingsStore.set config_key config with
       | Err message -> no_store (Http.error_response 500 message)
-      | Ok _ -> no_store (Http.json_response 200 ConfigBody.schema ({ config = config }))
+      | Ok _ -> no_store (Http.json_response 200 ConfigBody.schema ({ config }))
 
 /// Compatibility wrappers for sibling-owned callers that still pass the
 /// daemon explicitly: provide `DaemonHost` locally and delegate to the

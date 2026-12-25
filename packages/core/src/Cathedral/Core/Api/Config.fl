@@ -26,11 +26,9 @@ type alias ImportRequest = { bundle : Option String }
   deriving Schema
 
 import_request_json : PureCodec Json ImportRequest
-let import_request_json =
-  ignore_extra_fields
-    (codec ImportRequest.schema {
-      bundle = optional_field "bundle" String.json
-    })
+let import_request_json = ignore_extra_fields (codec ImportRequest.schema {
+    bundle = optional_field "bundle" String.json
+  })
 
 type alias ExportInput = {
   roles : List Ffi.RoleData
@@ -93,12 +91,12 @@ let handle_export_live request =
     | Err message -> Http.error_response 500 message
     | Ok (roles, hooks, settings, plugin_states, plugin_kv) ->
       encode_bundle {
-        roles = roles
-        hooks = hooks
-        settings = settings
-        plugin_states = plugin_states
-        plugin_kv = plugin_kv
-        include_secrets = include_secrets
+        roles
+        hooks
+        settings
+        plugin_states
+        plugin_kv
+        include_secrets
       }
   | _ -> Http.method_not_allowed
 
