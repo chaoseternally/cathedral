@@ -214,8 +214,9 @@ let handle_diff_live request =
   | "GET" ->
     with_root request (fun root ->
       let rel = Http.query_param "path" request
-      let diff = Git.git_diff_text root rel
-      Http.json_response 200 DiffBody.schema ({ path = rel; diff })
+      match Git.git_diff_text root rel with
+      | Err message -> Http.error_response 400 message
+      | Ok diff -> Http.json_response 200 DiffBody.schema ({ path = rel; diff })
     )
   | _ -> Http.method_not_allowed
 

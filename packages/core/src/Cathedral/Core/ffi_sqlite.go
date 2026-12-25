@@ -290,26 +290,26 @@ type cronRecord struct {
 // broadcast and the HTTP `run` body agree field for field); the JSON
 // columns are derived from them only at the SQL edge.
 type cronRunRecord struct {
-	ID             string             `json:"id"`
-	CronID         string             `json:"cron_id"`
-	Status         string             `json:"status"`
-	Trigger        string             `json:"trigger"`
-	Workspace      string             `json:"workspace"`
-	Provider       string             `json:"provider"`
-	Model          string             `json:"model"`
-	Thinking       string             `json:"thinking"`
-	PermissionMode string             `json:"permission_mode"`
-	Prompt         string             `json:"prompt"`
-	ThinkingText   string             `json:"thinking_text"`
-	Content        string             `json:"content"`
-	ToolCalls      []toolCallLog      `json:"tool_calls"`
+	ID             string              `json:"id"`
+	CronID         string              `json:"cron_id"`
+	Status         string              `json:"status"`
+	Trigger        string              `json:"trigger"`
+	Workspace      string              `json:"workspace"`
+	Provider       string              `json:"provider"`
+	Model          string              `json:"model"`
+	Thinking       string              `json:"thinking"`
+	PermissionMode string              `json:"permission_mode"`
+	Prompt         string              `json:"prompt"`
+	ThinkingText   string              `json:"thinking_text"`
+	Content        string              `json:"content"`
+	ToolCalls      []toolCallLog       `json:"tool_calls"`
 	Parts          []messagePartRecord `json:"parts"`
-	ErrorText      string             `json:"error_text"`
-	DurationMs     int64              `json:"duration_ms"`
-	InputTokens    int                `json:"input_tokens"`
-	OutputTokens   int                `json:"output_tokens"`
-	StartedAt      string             `json:"started_at"`
-	FinishedAt     string             `json:"finished_at"`
+	ErrorText      string              `json:"error_text"`
+	DurationMs     int64               `json:"duration_ms"`
+	InputTokens    int                 `json:"input_tokens"`
+	OutputTokens   int                 `json:"output_tokens"`
+	StartedAt      string              `json:"started_at"`
+	FinishedAt     string              `json:"finished_at"`
 }
 
 type subagentTaskRecord struct {
@@ -373,17 +373,43 @@ type sqliteStore struct {
 	masterKey []byte
 }
 
+func loadMasterKeyFile(keyPath string) ([]byte, error) {
+	b, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) != 32 {
+		return nil, fmt.Errorf("invalid master.key length: got %d bytes, want 32", len(b))
+	}
+	_ = os.Chmod(keyPath, 0o600)
+	return b, nil
+}
+
 func loadOrCreateMasterKey(dbPath string) ([]byte, error) {
 	keyPath := filepath.Join(filepath.Dir(dbPath), "master.key")
-	if b, err := os.ReadFile(keyPath); err == nil && len(b) == 32 {
-		_ = os.Chmod(keyPath, 0o600)
+	if b, err := loadMasterKeyFile(keyPath); err == nil {
 		return b, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+	f, err := os.OpenFile(keyPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return loadMasterKeyFile(keyPath)
+		}
+		return nil, err
+	}
+	if _, err := f.Write(key); err != nil {
+		_ = f.Close()
+		_ = os.Remove(keyPath)
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(keyPath)
 		return nil, err
 	}
 	return key, nil
@@ -399,8 +425,11 @@ func isSecretKey(k string) bool {
 }
 
 func (s *sqliteStore) encryptValue(plain string) (string, error) {
-	if plain == "" || len(s.masterKey) != 32 {
+	if plain == "" {
 		return plain, nil
+	}
+	if len(s.masterKey) != 32 {
+		return "", errors.New("master key is missing or invalid")
 	}
 	block, err := aes.NewCipher(s.masterKey)
 	if err != nil {
@@ -418,28 +447,34 @@ func (s *sqliteStore) encryptValue(plain string) (string, error) {
 	return "enc1:" + base64.RawStdEncoding.EncodeToString(ct), nil
 }
 
-func (s *sqliteStore) decryptValue(stored string) string {
-	if !strings.HasPrefix(stored, "enc1:") || len(s.masterKey) != 32 {
-		return stored
+func (s *sqliteStore) decryptValue(stored string) (string, error) {
+	if stored == "" {
+		return "", nil
+	}
+	if !strings.HasPrefix(stored, "enc1:") {
+		return stored, nil
+	}
+	if len(s.masterKey) != 32 {
+		return "", errors.New("master key is missing or invalid")
 	}
 	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(stored, "enc1:"))
 	if err != nil {
-		return ""
+		return "", errors.New("secret cannot be decrypted")
 	}
 	block, err := aes.NewCipher(s.masterKey)
 	if err != nil {
-		return ""
+		return "", errors.New("secret cannot be decrypted")
 	}
 	gcm, err := cipher.NewGCM(block)
 	if err != nil || len(raw) < gcm.NonceSize() {
-		return ""
+		return "", errors.New("secret cannot be decrypted")
 	}
 	nonce, ct := raw[:gcm.NonceSize()], raw[gcm.NonceSize():]
 	plain, err := gcm.Open(nil, nonce, ct, nil)
 	if err != nil {
-		return ""
+		return "", errors.New("secret cannot be decrypted")
 	}
-	return string(plain)
+	return string(plain), nil
 }
 
 func newSQLiteStore(dbPath string) (*sqliteStore, error) {
@@ -732,7 +767,6 @@ func decodeThinkingMap(raw string) map[string]string {
 	return out
 }
 
-
 func thinkingChoices(choices map[string]string) []thinkingChoice {
 	out := make([]thinkingChoice, 0, len(choices))
 	models := make([]string, 0, len(choices))
@@ -745,7 +779,6 @@ func thinkingChoices(choices map[string]string) []thinkingChoice {
 	}
 	return out
 }
-
 
 func (s *sqliteStore) getSession(id string) (*sessionRecord, error) {
 	var sRec sessionRecord
@@ -763,15 +796,10 @@ func (s *sqliteStore) getSession(id string) (*sessionRecord, error) {
 	return &sRec, nil
 }
 
-
-
-
-
 func (s *sqliteStore) resetSessionACP(id string) error {
 	_, err := s.db.Exec("UPDATE sessions SET acp_session_id = '', acp_synced_head_id = '' WHERE id = ?", id)
 	return err
 }
-
 
 func (s *sqliteStore) getSessionACPState(id string) (acpID, syncedHead string) {
 	_ = s.db.QueryRow("SELECT acp_session_id, acp_synced_head_id FROM sessions WHERE id = ?", id).Scan(&acpID, &syncedHead)
@@ -862,7 +890,6 @@ func (s *sqliteStore) takePendingHooks() ([]pendingHook, error) {
 	return out, nil
 }
 
-
 func (s *sqliteStore) insertCompaction(rec compactionRecord) error {
 	_, err := s.db.Exec(
 		"INSERT INTO session_compactions(id, session_id, covered_through_id, summary, created_at) VALUES(?,?,?,?,?)",
@@ -926,8 +953,6 @@ func (s *sqliteStore) clearSessionUsage(sessionID string) error {
 	return err
 }
 
-
-
 func encodeAttachments(attachments []attachmentRecord) string {
 	if len(attachments) == 0 {
 		return ""
@@ -974,7 +999,6 @@ func decodeAttachments(raw string) []attachmentRecord {
 	}
 	return out
 }
-
 
 const messageColumns = "id, session_id, parent_id, author, model, thinking, content, tool_calls_json, attachments_json, context_json, parts_json, created_at, ttft_ms, duration_ms, output_tokens, status"
 
@@ -1381,7 +1405,11 @@ func (s *sqliteStore) getSettings() (map[string]string, error) {
 			return nil, err
 		}
 		if isSecretKey(k) {
-			v = s.decryptValue(v)
+			dec, dErr := s.decryptValue(v)
+			if dErr != nil {
+				return nil, fmt.Errorf("settings %s: %w", k, dErr)
+			}
+			v = dec
 		}
 		out[k] = v
 	}
@@ -1398,7 +1426,11 @@ func (s *sqliteStore) getSetting(key string) (string, bool, error) {
 		return "", false, err
 	}
 	if isSecretKey(key) {
-		val = s.decryptValue(val)
+		dec, dErr := s.decryptValue(val)
+		if dErr != nil {
+			return "", false, fmt.Errorf("setting %s: %w", key, dErr)
+		}
+		val = dec
 	}
 	return val, true, nil
 }
@@ -1771,8 +1803,6 @@ func (s *sqliteStore) cancelCronRunRow(id, now string) error {
 	return err
 }
 
-
-
 func (s *sqliteStore) upsertJob(j jobRecord) error {
 	_, err := s.db.Exec(
 		`INSERT INTO jobs(id, kind, title, status, session_id, output, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)
@@ -1906,7 +1936,6 @@ func (s *sqliteStore) failRunningSubagents(reason string) error {
 	)
 	return err
 }
-
 
 func (s *sqliteStore) logTool(sessionID, tool, effect, detail, output, status string) {
 	now := time.Now().UTC().Format(time.RFC3339)

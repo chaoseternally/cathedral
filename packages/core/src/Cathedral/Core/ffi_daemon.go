@@ -122,6 +122,7 @@ type cathedralDaemon struct {
 	activeCronRuns  map[string]*activeCronRun
 	approvalMu      sync.Mutex
 	approvals       map[string]*pendingApproval
+	approvalGrants  map[string]approvalGrant
 	elicitationMu   sync.Mutex
 	elicitations    map[string]*pendingElicitation
 	turnsMu         sync.Mutex
@@ -172,28 +173,28 @@ type cathedralDaemon struct {
 	preparingCompactions map[string]bool
 	idleCompactStop      chan struct{}
 	idleCompactOnce      sync.Once
-	pluginACPOrder      []string
-	staticDir           string
-	workspaceDir        string
-	fakeLLM             bool
-	terminalsMu         sync.Mutex
-	terminals           map[string]*ptyTerminal
-	terminalsClosed     bool
-	terminalWSMu        sync.Mutex
-	terminalWS          map[flickrt.Value]*terminalSub
-	subagentMu          sync.Mutex
-	subagentCancels     map[string]context.CancelFunc
-	subagentQueue       []queuedSubagent
-	subagentActive      int
-	subagentLimit       int
-	notifyMu            sync.Mutex
-	subagentWaits       map[string]int
-	compactMu           sync.Mutex
-	compacting          map[string]bool
-	plugins             *pluginPool
-	wasmMu              sync.Mutex
-	wasmPlugins         *wasmPool
-	watcher             *workspaceWatcher
+	pluginACPOrder       []string
+	staticDir            string
+	workspaceDir         string
+	fakeLLM              bool
+	terminalsMu          sync.Mutex
+	terminals            map[string]*ptyTerminal
+	terminalsClosed      bool
+	terminalWSMu         sync.Mutex
+	terminalWS           map[flickrt.Value]*terminalSub
+	subagentMu           sync.Mutex
+	subagentCancels      map[string]context.CancelFunc
+	subagentQueue        []queuedSubagent
+	subagentActive       int
+	subagentLimit        int
+	notifyMu             sync.Mutex
+	subagentWaits        map[string]int
+	compactMu            sync.Mutex
+	compacting           map[string]bool
+	plugins              *pluginPool
+	wasmMu               sync.Mutex
+	wasmPlugins          *wasmPool
+	watcher              *workspaceWatcher
 	// Plugin background jobs and pending ui/ask requests, keyed by job/ask
 	// id (see ffi_plugin_jobs.go). Maps are lazily created so test daemons
 	// built by hand behave the same as ffiCreateDaemon ones.
@@ -375,10 +376,10 @@ func (d *cathedralDaemon) resolveSafePath(rel string) (string, error) {
 }
 
 // resolveSafePathIn resolves a relative or workspace-contained absolute path
-// against an explicit root and rejects traversal outside it.
+// against an explicit root and rejects traversal or symlink escapes outside it.
 func resolveSafePathIn(root, rel string) (string, error) {
 	trimmed := strings.TrimSpace(rel)
-	if trimmed == "" {
+	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
 		return "", errors.New("path escapes workspace")
 	}
 	absRoot, err := filepath.Abs(root)
@@ -393,6 +394,14 @@ func resolveSafePathIn(root, rel string) (string, error) {
 	}
 	relToRoot, err := filepath.Rel(absRoot, candidate)
 	if err != nil || relToRoot == ".." || strings.HasPrefix(relToRoot, ".."+string(filepath.Separator)) || filepath.IsAbs(relToRoot) {
+		return "", errors.New("path escapes workspace")
+	}
+	canonRoot, err := canonicalizePathWithAncestor(absRoot)
+	if err != nil {
+		return "", errors.New("path escapes workspace")
+	}
+	canonCandidate, err := canonicalizePathWithAncestor(candidate)
+	if err != nil || !pathWithinRoot(canonCandidate, canonRoot) {
 		return "", errors.New("path escapes workspace")
 	}
 	return candidate, nil
@@ -459,9 +468,21 @@ func (d *cathedralDaemon) activePolicyProfile() policyProfile {
 	if raw == "" {
 		return pol
 	}
-	var parsed policyProfile
+	var parsed struct {
+		FsRead   string `json:"fs_read"`
+		FsWrite  string `json:"fs_write"`
+		Shell    string `json:"shell"`
+		Net      string `json:"net"`
+		Mcp      string `json:"mcp"`
+		Subagent string `json:"subagent"`
+		UseBwrap *bool  `json:"use_bwrap"`
+	}
 	if json.Unmarshal([]byte(raw), &parsed) != nil {
 		return pol
+	}
+	useBwrap := pol.UseBwrap
+	if parsed.UseBwrap != nil {
+		useBwrap = *parsed.UseBwrap
 	}
 	validLevel := func(v, fallback string) string {
 		switch v {
@@ -478,7 +499,7 @@ func (d *cathedralDaemon) activePolicyProfile() policyProfile {
 		Net:      validLevel(parsed.Net, pol.Net),
 		Mcp:      validLevel(parsed.Mcp, pol.Mcp),
 		Subagent: validLevel(parsed.Subagent, pol.Subagent),
-		UseBwrap: parsed.UseBwrap,
+		UseBwrap: useBwrap,
 	}
 }
 
@@ -790,6 +811,60 @@ func shellTimeoutSeconds(raw string) int {
 	return n // 0 disables the timeout
 }
 
+// daemonShellBwrapArgs builds the runtime-only bwrap mount set for the daemon
+// shell tool. Never bind the host root: only runtime directories, minimal /etc
+// plumbing and the session workspace are mounted.
+func daemonShellBwrapArgs(wsRoot string, pol policyProfile, cmdStr string) []string {
+	bwrapArgs := []string{
+		"--die-with-parent",
+		"--unshare-pid",
+		"--unshare-ipc",
+		"--unshare-uts",
+		"--dev", "/dev",
+		"--proc", "/proc",
+		"--tmpfs", "/tmp",
+	}
+	for _, p := range []string{"/nix/store", "/usr", "/bin", "/sbin", "/lib", "/lib64"} {
+		if info, err := os.Stat(p); err == nil && info.IsDir() {
+			bwrapArgs = append(bwrapArgs, "--ro-bind", p, p)
+		}
+	}
+	for _, p := range []string{
+		"/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/passwd",
+		"/etc/group", "/etc/ssl", "/etc/ca-certificates", "/etc/ld.so.cache",
+		"/etc/ld.so.conf", "/etc/ld.so.conf.d",
+	} {
+		if _, err := os.Stat(p); err == nil {
+			bwrapArgs = append(bwrapArgs, "--ro-bind", p, p)
+		}
+	}
+	selectedCwd := "/tmp"
+	if pol.FsWrite != "deny" {
+		bwrapArgs = append(bwrapArgs, "--bind", wsRoot, wsRoot)
+		selectedCwd = wsRoot
+	} else if pol.FsRead != "deny" {
+		bwrapArgs = append(bwrapArgs, "--ro-bind", wsRoot, wsRoot)
+		selectedCwd = wsRoot
+	}
+	return append(bwrapArgs, "--chdir", selectedCwd, "--", "bash", "-c", cmdStr)
+}
+
+// daemonShellEnv scrubs ambient daemon secrets while keeping basic shell and
+// locale plumbing available to the sandboxed command.
+func daemonShellEnv(wsRoot string) []string {
+	home := strings.TrimSpace(wsRoot)
+	if home == "" {
+		home = "/tmp"
+	}
+	return []string{
+		"PATH=" + scopedShellPATH(),
+		"HOME=" + home,
+		"TMPDIR=/tmp",
+		"LANG=C.UTF-8",
+		"LC_ALL=C.UTF-8",
+	}
+}
+
 func (d *cathedralDaemon) runShellTool(ctx context.Context, sessionID, callID, wsRoot string, args map[string]string) (string, error) {
 	cmdStr := args["command"]
 	if strings.TrimSpace(cmdStr) == "" {
@@ -805,24 +880,17 @@ func (d *cathedralDaemon) runShellTool(ctx context.Context, sessionID, callID, w
 
 	pol := d.activePolicyProfile()
 	var cmd *exec.Cmd
-	if bwrapBin, bErr := exec.LookPath("bwrap"); bErr == nil && pol.UseBwrap && args["no_bwrap"] != "1" {
-		bwrapArgs := []string{"--ro-bind", "/", "/"}
-		if pol.FsWrite != "deny" {
-			bwrapArgs = append(bwrapArgs, "--bind", wsRoot, wsRoot)
-		} else if pol.FsRead != "deny" {
-			bwrapArgs = append(bwrapArgs, "--ro-bind", wsRoot, wsRoot)
+	if pol.UseBwrap {
+		bwrapBin, bErr := exec.LookPath("bwrap")
+		if bErr != nil {
+			return "", &scopedPathError{Code: "SANDBOX_UNAVAILABLE", Message: "bwrap is required for shell sandbox"}
 		}
-		bwrapArgs = append(bwrapArgs,
-			"--dev", "/dev",
-			"--tmpfs", "/tmp",
-			"--chdir", wsRoot,
-			"bash", "-c", cmdStr,
-		)
-		cmd = exec.CommandContext(runCtx, bwrapBin, bwrapArgs...)
+		cmd = exec.CommandContext(runCtx, bwrapBin, daemonShellBwrapArgs(wsRoot, pol, cmdStr)...)
 	} else {
 		cmd = exec.CommandContext(runCtx, "bash", "-c", cmdStr)
 		cmd.Dir = wsRoot
 	}
+	cmd.Env = daemonShellEnv(wsRoot)
 
 	stream := &shellStreamWriter{daemon: d, sessionID: sessionID, callID: callID}
 	// Kill the whole process group on timeout/cancel; otherwise a background
@@ -2570,27 +2638,27 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 		absWorkspace = workspace
 	}
 	d := &cathedralDaemon{
-		store:           store,
-		hub:             newWSHub(),
-		cronSched:       cron.New(),
-		cronEntries:     map[string]cron.EntryID{},
-		activeCronRuns:  map[string]*activeCronRun{},
-		approvals:       map[string]*pendingApproval{},
-		elicitations:    map[string]*pendingElicitation{},
-		activeTurns:     map[string]*activeTurn{},
-		activeTurnsByID: map[string]*activeTurn{},
-		btwTurns:        map[string]*btwTurn{},
-		btwTurnsByID:    map[string]*btwTurn{},
-		acpSessions:     map[string]*agyACPSession{},
-		acpModelLimits:  store.loadModelContextLimits(),
-		terminals:       map[string]*ptyTerminal{},
-		terminalWS:      map[flickrt.Value]*terminalSub{},
-		subagentCancels: map[string]context.CancelFunc{},
-		subagentLimit:   envIntRange("CATHEDRAL_SUBAGENT_LIMIT", 4, 1, 32),
-		subagentWaits:   map[string]int{},
-		staticDir:       flickrt.AsString(staticVal),
-		workspaceDir:    absWorkspace,
-		fakeLLM:         flickrt.AsBool(fakeVal),
+		store:                store,
+		hub:                  newWSHub(),
+		cronSched:            cron.New(),
+		cronEntries:          map[string]cron.EntryID{},
+		activeCronRuns:       map[string]*activeCronRun{},
+		approvals:            map[string]*pendingApproval{},
+		elicitations:         map[string]*pendingElicitation{},
+		activeTurns:          map[string]*activeTurn{},
+		activeTurnsByID:      map[string]*activeTurn{},
+		btwTurns:             map[string]*btwTurn{},
+		btwTurnsByID:         map[string]*btwTurn{},
+		acpSessions:          map[string]*agyACPSession{},
+		acpModelLimits:       store.loadModelContextLimits(),
+		terminals:            map[string]*ptyTerminal{},
+		terminalWS:           map[flickrt.Value]*terminalSub{},
+		subagentCancels:      map[string]context.CancelFunc{},
+		subagentLimit:        envIntRange("CATHEDRAL_SUBAGENT_LIMIT", 4, 1, 32),
+		subagentWaits:        map[string]int{},
+		staticDir:            flickrt.AsString(staticVal),
+		workspaceDir:         absWorkspace,
+		fakeLLM:              flickrt.AsBool(fakeVal),
 		pluginJobs:           map[string]*pluginJobRecord{},
 		pluginAsks:           map[string]*pendingPluginAsk{},
 		pluginGrantReqs:      map[string]*pendingPluginGrantRequest{},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flick.app/flickrt"
+	"fmt"
 	"path/filepath"
 	"sort"
 	"time"
@@ -403,7 +404,89 @@ func ffiRequestApproval(ctx context.Context, daemonVal, dataVal flickrt.Value) (
 	if err != nil {
 		return nil, err
 	}
+	if allow {
+		effect, _ := toolEffectAndDetail(ap.Tool, map[string]string{})
+		if effect != "" {
+			d.recordApprovalGrant(sessionID, ap.Tool, effect, ap.Detail)
+		}
+	}
 	return allow, nil
+}
+
+// approvalGrant remembers a user approval for the Go execution primitive. It
+// is keyed by the derived (not caller-supplied) effect and consumed once so a
+// single approved prompt cannot authorize a different or repeated call.
+type approvalGrant struct {
+	count     int
+	expiresAt time.Time
+}
+
+const approvalGrantTTL = 5 * time.Minute
+
+func approvalGrantKey(sessionID, tool, effect, detail string) string {
+	return sessionID + "\x00" + tool + "\x00" + effect + "\x00" + detail
+}
+
+func (d *cathedralDaemon) recordApprovalGrant(sessionID, tool, effect, detail string) {
+	if d == nil || effect == "" {
+		return
+	}
+	now := time.Now()
+	d.approvalMu.Lock()
+	defer d.approvalMu.Unlock()
+	if d.approvalGrants == nil {
+		d.approvalGrants = map[string]approvalGrant{}
+	}
+	for key, grant := range d.approvalGrants {
+		if !grant.expiresAt.After(now) {
+			delete(d.approvalGrants, key)
+		}
+	}
+	key := approvalGrantKey(sessionID, tool, effect, detail)
+	grant := d.approvalGrants[key]
+	grant.count++
+	grant.expiresAt = now.Add(approvalGrantTTL)
+	d.approvalGrants[key] = grant
+}
+
+func (d *cathedralDaemon) consumeApprovalGrant(sessionID, tool, effect, detail string) bool {
+	if d == nil {
+		return false
+	}
+	key := approvalGrantKey(sessionID, tool, effect, detail)
+	d.approvalMu.Lock()
+	defer d.approvalMu.Unlock()
+	grant, ok := d.approvalGrants[key]
+	if !ok || !grant.expiresAt.After(time.Now()) || grant.count <= 0 {
+		delete(d.approvalGrants, key)
+		return false
+	}
+	if grant.count == 1 {
+		delete(d.approvalGrants, key)
+	} else {
+		grant.count--
+		d.approvalGrants[key] = grant
+	}
+	return true
+}
+
+func policyRuleForEffect(pol policyProfile, effect string) string {
+	switch effect {
+	case "fs_read":
+		return pol.FsRead
+	case "fs_write":
+		return pol.FsWrite
+	case "shell":
+		return pol.Shell
+	case "net":
+		return pol.Net
+	case "mcp":
+		return pol.Mcp
+	case "subagent":
+		return pol.Subagent
+	default:
+		return "deny"
+	}
 }
 
 func argsFromFlat(value flickrt.Value) map[string]string {
@@ -415,23 +498,52 @@ func argsFromFlat(value flickrt.Value) map[string]string {
 	return args
 }
 
-// ffiExecuteTool is the execution primitive: policy was already decided in
-// Flick, so this only runs the tool, logs it and emits WS events.
+// ffiExecuteTool is the execution primitive. Flick already ran its policy and
+// approval prompt, but Go re-derives the effect/detail from the tool name and
+// arguments and re-checks the active policy profile so a forged request cannot
+// bypass a deny or an unanswered ask. Approvals resolved through
+// ffiRequestApproval are recorded as single-use grants for the derived call.
 func ffiExecuteTool(ctx context.Context, daemonVal, dataVal flickrt.Value) flickrt.Value {
 	rec := flickrt.AsRecord(dataVal)
 	sessionVal := rec.Get("session_id")
 	callVal := rec.Get("call_id")
 	nameVal := rec.Get("tool")
 	argsVal := rec.Get("args")
-	effectVal := rec.Get("effect")
-	detailVal := rec.Get("detail")
 	d := takeDaemon(daemonVal)
 	sessionID := flickrt.AsString(sessionVal)
 	callID := flickrt.AsString(callVal)
 	name := flickrt.AsString(nameVal)
-	effect := flickrt.AsString(effectVal)
-	detail := flickrt.AsString(detailVal)
+	args := argsFromFlat(argsVal)
+	effect, detail := toolEffectAndDetail(name, args)
 	started := time.Now()
+	reject := func(err error) flickrt.Value {
+		if d.store != nil {
+			d.store.logTool(sessionID, name, effect, detail, err.Error(), "denied")
+		}
+		if d.hub != nil {
+			d.hub.broadcast(map[string]any{
+				"type": "tool_finished", "session_id": sessionID, "call_id": callID, "tool": name, "detail": detail, "status": "error", "output": err.Error(),
+			})
+		}
+		return flatRecord(
+			[]string{"ok", "output", "message", "duration_ms"},
+			[]flickrt.Value{false, err.Error(), err.Error(), int32(time.Since(started).Milliseconds())},
+		)
+	}
+	if effect == "" {
+		return reject(fmt.Errorf("unknown tool: %s", name))
+	}
+	if d.store != nil {
+		rule := policyRuleForEffect(d.activePolicyProfile(), effect)
+		granted := d.consumeApprovalGrant(sessionID, name, effect, detail)
+		switch {
+		case rule == "allow":
+		case rule == "ask" && !granted:
+			return reject(fmt.Errorf("approval required (%s): %s", effect, detail))
+		case rule != "allow" && rule != "ask":
+			return reject(fmt.Errorf("denied by policy (%s): %s", effect, detail))
+		}
+	}
 	// Mark the tool in flight on its turn so a native steer can defer its
 	// cancellation until the tool finishes (see steerRequest modes).
 	d.turnsMu.Lock()
@@ -442,7 +554,7 @@ func ffiExecuteTool(ctx context.Context, daemonVal, dataVal flickrt.Value) flick
 	d.turnsMu.Unlock()
 	toolCtx, cancelTool := d.fiberTurnContext(ctx, sessionID)
 	defer cancelTool()
-	out, err := d.executeToolRaw(toolCtx, sessionID, callID, name, argsFromFlat(argsVal), effect, detail)
+	out, err := d.executeToolRaw(toolCtx, sessionID, callID, name, args, effect, detail)
 	durationMs := time.Since(started).Milliseconds()
 	message := ""
 	if err != nil {

@@ -515,11 +515,19 @@ func (p *pluginProcess) pluginCronWorkspace(supplied string) (string, error) {
 			return "", fmt.Errorf("workspace must be inside the plugin project workspace: %s", supplied)
 		}
 	}
-	info, err := os.Stat(target)
+	canonRoot, err := canonicalizePathWithAncestor(root)
+	if err != nil {
+		return "", fmt.Errorf("workspace is not an existing directory: %s", target)
+	}
+	canonTarget, err := canonicalizePathWithAncestor(target)
+	if err != nil || !pathWithinRoot(canonTarget, canonRoot) {
+		return "", fmt.Errorf("workspace must be inside the plugin project workspace: %s", supplied)
+	}
+	info, err := os.Stat(canonTarget)
 	if err != nil || !info.IsDir() {
 		return "", fmt.Errorf("workspace is not an existing directory: %s", target)
 	}
-	return target, nil
+	return canonTarget, nil
 }
 
 // unscheduleCron removes one cron from the scheduler and cancels any active

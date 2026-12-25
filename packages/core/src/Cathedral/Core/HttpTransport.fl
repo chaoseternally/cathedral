@@ -30,6 +30,7 @@ import Http.Multipart as Multipart
 import Http.Platform as Platform
 import Http.ServerError exposing (HttpServerError)
 import Http.ServerRequest as ServerRequest
+import Http.Url as Url
 import Http.ServerResponse as ServerResponse
 import Http.StaticServer as StaticServer
 import Http.UrlParams as UrlParams
@@ -38,10 +39,7 @@ import PlatformError
 
 /// The path of a request URL, without its query.
 url_path : String -> String
-let url_path raw_url =
-  match String.split "?" raw_url with
-  | [path, _] -> path
-  | _ -> raw_url
+let url_path raw_url = Option.with_default raw_url (List.head (String.split "?" raw_url))
 
 /// One runtime request, decoded into the daemon's contract. The body is read
 /// last so the pure reads happen first.
@@ -85,7 +83,124 @@ let response_of resp =
 /// Whether this is the UI's WebSocket handshake.
 request_is_ws : ServerRequest.ServerRequest -> Bool
 let request_is_ws req =
-  ServerRequest.url req == "/ws" && Method.to_string (ServerRequest.method req) == "GET"
+  url_path (ServerRequest.url req) == "/ws" && Method.to_string (ServerRequest.method req) == "GET"
+
+type alias ParsedOrigin = { scheme : String; host : String; port : String }
+
+is_digit_char : String -> Bool
+let is_digit_char = String.contains _ "0123456789"
+
+valid_port : String -> Bool
+let valid_port port = (String.is_empty port |> not) && List.all is_digit_char (String.chars port)
+
+valid_origin_authority : String -> Bool
+let valid_origin_authority authority =
+  authority != ""
+    && not (String.contains "/" authority)
+    && not (String.contains "?" authority)
+    && not (String.contains "#" authority)
+    && not (String.contains "@" authority)
+    && not (String.contains "," authority)
+    && not (String.contains " " authority)
+    && not (String.contains "\t" authority)
+
+parse_bracket_authority : String -> Option (String, String)
+let parse_bracket_authority authority =
+  match String.index_of "]" authority with
+  | None -> None
+  | Some close ->
+    let host = String.slice 1 close authority
+    let rest = String.slice (close + 1) (String.length authority) authority
+    if String.is_empty host then
+      None
+    else if rest == "" then
+      Some (String.to_lower host, "")
+    else
+      match String.split ":" rest with
+      | ["", port] -> if valid_port port then Some (String.to_lower host, port) else None
+      | _ -> None
+
+split_host_port : String -> Option (String, String)
+let split_host_port authority =
+  if String.starts_with "[" authority then
+    parse_bracket_authority authority
+  else
+    match String.split ":" authority with
+    | [host] -> if String.is_empty host then None else Some (String.to_lower host, "")
+    | [host, port] ->
+      if String.is_empty host || (valid_port port |> not) then
+        None
+      else
+        Some (String.to_lower host, port)
+    | _ -> None
+
+parse_origin : String -> Option ParsedOrigin
+let parse_origin raw =
+  let text = String.trim raw
+  if text == "" then
+    None
+  else
+    match String.split "://" text with
+    | [scheme_raw, authority] ->
+      let scheme = String.to_lower scheme_raw
+      if scheme != "http" && scheme != "https" then
+        None
+      else if valid_origin_authority authority |> not then
+        None
+      else
+        match split_host_port authority with
+        | None -> None
+        | Some (host, port) -> Some { scheme; host; port }
+    | _ -> None
+
+effective_port : String -> String -> String
+let effective_port scheme port =
+  if port != "" then port else if scheme == "https" then "443" else "80"
+
+origin_is_loopback : ParsedOrigin -> Bool
+let origin_is_loopback origin =
+  origin.host == "localhost" || origin.host == "127.0.0.1" || origin.host == "::1"
+
+request_origin : ServerRequest.ServerRequest -> Option ParsedOrigin
+let request_origin req =
+  match ServerRequest.to_url req with
+  | None -> None
+  | Some url ->
+    let href = Url.href url
+    match String.index_of "://" href with
+    | None -> None
+    | Some marker ->
+      let scheme = String.to_lower (String.slice 0 marker href)
+      let after = String.slice (marker + 3) (String.length href) href
+      let authority = Option.with_default after (List.head (String.split "/" after))
+      match split_host_port authority with
+      | None -> None
+      | Some (host, port) -> Some { scheme; host; port }
+
+origin_matches_request : ServerRequest.ServerRequest -> ParsedOrigin -> Bool
+let origin_matches_request req origin =
+  match request_origin req with
+  | None -> false
+  | Some expected ->
+    origin.scheme == expected.scheme
+      && origin.host == expected.host
+      && effective_port origin.scheme origin.port == effective_port expected.scheme expected.port
+
+/// The WebSocket Origin guard: empty/missing Origin is allowed for non-browser
+/// clients, loopback origins are always allowed, and any other browser Origin
+/// must match the request's own scheme and Host.
+ws_origin_allowed : ServerRequest.ServerRequest -> Bool
+let ws_origin_allowed req =
+  match Headers.get "Origin" (ServerRequest.headers req) with
+  | None -> true
+  | Some raw ->
+    let text = String.trim raw
+    if text == "" then
+      true
+    else
+      match parse_origin text with
+      | None -> false
+      | Some origin -> origin_is_loopback origin || origin_matches_request req origin
 
 /// The terminal id a request to `/ws/terminals/<id>` names, if it is one.
 terminal_ws_target : ServerRequest.ServerRequest -> Option String
@@ -441,17 +556,24 @@ let handler daemon static_dir =
       Some (StaticServer.make { ...StaticServer.static_options static_dir; spa = true })
   fun request ->
     match terminal_ws_target request with
-    | Some terminal_id -> provide (RuntimeHost.live daemon) {
-      if RuntimeHost.RuntimeHost.terminal_plugin_enabled () |> not then
-        error_response_of 503 "cathedral-terminal is disabled"
-      else if RuntimeHost.RuntimeHost.terminal_exists terminal_id then
-        ServerResponse.websocket (terminal_ws daemon terminal_id)
+    | Some terminal_id ->
+      if ws_origin_allowed request |> not then
+        error_response_of 403 "forbidden origin"
       else
-        error_response_of 404 "terminal not found"
-    }
+        provide (RuntimeHost.live daemon) {
+          if RuntimeHost.RuntimeHost.terminal_plugin_enabled () |> not then
+            error_response_of 503 "cathedral-terminal is disabled"
+          else if RuntimeHost.RuntimeHost.terminal_exists terminal_id then
+            ServerResponse.websocket (terminal_ws daemon terminal_id)
+          else
+            error_response_of 404 "terminal not found"
+        }
     | None ->
       if request_is_ws request then
-        ServerResponse.websocket (ws_on_socket daemon)
+        if ws_origin_allowed request then
+          ServerResponse.websocket (ws_on_socket daemon)
+        else
+          error_response_of 403 "forbidden origin"
       else if request_too_large request then
         error_response_of 413 "request body is too large"
       else

@@ -256,6 +256,10 @@ type alias PrepInput = {
   references : List Contract.ReferenceSnapshot
   /// Text attachments of this turn (uploaded rows), measured by stored size.
   text_attachments : List Context.ContextAttachment
+  /// The branch head this turn will run on when it differs from the stored
+  /// one (regeneration prepares against the target user message before the
+  /// destructive head switch); empty means the current head.
+  head_override : String
 }
 
 type alias TurnEnv = {
@@ -313,7 +317,22 @@ snapshot_of :
   Result String Context.ContextSnapshot
 let snapshot_of input draft = provide (WorkspaceHost.live input.daemon) {
   context_data input.session_id
-  |> Http.bind_eff (fun data ->
+  |> Http.bind_eff (fun raw_data ->
+    let data =
+      if input.head_override == "" then
+        raw_data
+      else
+        ({
+          ...raw_data
+          active_head_id = input.head_override
+          usage = {
+            ...raw_data.usage
+            input_tokens = 0
+            output_tokens = 0
+            cache_read_tokens = 0
+            measured_at = ""
+          }
+        })
     Ok
       (Context.snapshot
         ({
@@ -381,7 +400,12 @@ compact_request :
   Result String PluginSessionPorts.CompactRequest
 let compact_request input auto custom =
   context_data input.session_id
-  |> Http.bind_eff (fun data ->
+  |> Http.bind_eff (fun raw_data ->
+    let data =
+      if input.head_override == "" then
+        raw_data
+      else
+        ({ ...raw_data; active_head_id = input.head_override })
     let chain = Context.active_chain data.active_head_id data.messages
     let view = Context.compaction_view chain data.compactions
     let messages =
@@ -1187,6 +1211,22 @@ let pending_text_attachments attachments =
     )
     (List.filter (_.attachment_kind == Contract.Text) attachments)
 
+/// Commits a fully validated, prepared turn: only now is the active turn
+/// cancelled and, for regeneration, the branch head moved/reset/ACP closed.
+/// Every validation, hook and `prepare` failure returns before this point.
+commit_turn :
+  StartInput ->{IO, AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, HttpClient.HttpClient, Async, Crypto.Crypto, SessionHost.SessionHost}
+  Option Contract.HttpResponse
+let commit_turn input =
+  let session_id = input.env.session.id
+  let _ = SessionHost.SessionHost.cancel_turn session_id true true
+  if input.existing_user_id != "" then
+    match switch_head_for_regenerate session_id input.existing_user_id with
+    | Err response -> response
+    | Ok _ -> insert_and_run input
+  else
+    insert_and_run input
+
 continue_start :
   Ffi.SessionData ->
   Ffi.ModelInfo ->
@@ -1207,6 +1247,7 @@ let continue_start session info payload =
       skills = payload.skills
       references = payload.references
       text_attachments = pending_text_attachments payload.attachments
+      head_override = payload.existing_user_id
     })
   let thinking = AgentRun.thinking_for session info
   match prepare prep_input with
@@ -1215,7 +1256,7 @@ let continue_start session info payload =
     Http.json_response 200 AbortedBody.schema ({ session_id = session.id; cancelled = true })
   | TooLarge message forecast limit source -> too_large_response message forecast limit source
   | Ready snapshot ->
-    insert_and_run
+    commit_turn
       ({
         env
         thinking
@@ -1358,7 +1399,6 @@ start_loaded :
 let start_loaded session_id ref inputs =
   let daemon = AppLayer.DaemonHost.daemon ()
   provide (turn_seams daemon) {
-    let _ = SessionHost.SessionHost.cancel_turn session_id true true
     match SessionStore.get_session session_id with
     | Err _ -> Http.error_response 404 "session not found"
     | Ok session ->
@@ -1566,10 +1606,10 @@ let lookup_regenerate_user all target_id =
 
 switch_head_for_regenerate :
   String ->
-  Ffi.MessageData ->{Async, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, AppLayer.DaemonHost, Db.Db}
+  String ->{Async, SessionHost.SessionHost, Db.Db}
   Result (Option Contract.HttpResponse) Unit
-let switch_head_for_regenerate session_id user =
-  match SessionStore.set_session_head session_id user.id with
+let switch_head_for_regenerate session_id user_id =
+  match SessionStore.set_session_head session_id user_id with
   | Err message -> Err (Http.error_response 500 message)
   | Ok _ ->
     let _ = SessionStore.clear_session_usage session_id
@@ -1614,18 +1654,15 @@ let regenerate_replay session user async_turn =
   match regenerate_model_problem session user with
   | Some response -> Some response
   | None ->
-    match switch_head_for_regenerate session.id user with
-    | Err response -> response
-    | Ok _ ->
-      with_session session {
-        content = user.content
-        parent_id = user.parent_id
-        attachments = user.attachments
-        skills = Contract.skills_of user.context
-        references = Contract.references_of user.context
-        async_turn
-        existing_user_id = user.id
-      }
+    with_session session {
+      content = user.content
+      parent_id = user.parent_id
+      attachments = user.attachments
+      skills = Contract.skills_of user.context
+      references = Contract.references_of user.context
+      async_turn
+      existing_user_id = user.id
+    }
 
 regenerate_messages :
   Ffi.SessionData ->
@@ -1646,7 +1683,6 @@ regenerate_session :
   Bool ->{IO, SessionHost.SessionHost, WorkspaceHost.WorkspaceHost, AppLayer.DaemonHost, Host.Process, Path.Path, Db.Db, Db.SecretBox, Roles.RoleStore, Host.Environment, Host.Clock, Hooks.HookRunner, Policy.PolicyPrompt, FileSystem.FileSystem, Async, HttpClient.HttpClient, Crypto.Crypto}
   Option Contract.HttpResponse
 let regenerate_session session_id target_id async_turn =
-  let _ = SessionHost.SessionHost.cancel_turn session_id true true
   match SessionStore.get_session session_id with
   | Err _ -> Http.error_response 404 "session not found"
   | Ok session -> regenerate_messages session target_id async_turn
