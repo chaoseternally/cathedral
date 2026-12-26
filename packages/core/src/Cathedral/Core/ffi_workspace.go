@@ -1,11 +1,10 @@
 package main
 
 import (
-	"errors"
-	"flick.app/flickrt"
 	"os"
-	"path/filepath"
 	"strings"
+
+	"flick.app/flickrt"
 )
 
 // ffiWorkspaceDir is the daemon's own root, the fallback for an empty project.
@@ -16,72 +15,35 @@ func ffiWorkspaceDir(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
 // ---------------------------------------------------------------------------
 // Project instruction files (AGENTS.md / CLAUDE.md)
 //
-// The rule delegates to the pure Flick module Cathedral.Core.Instructions via
-// GoBridge.fl.
+// The rule delegates to the pure Flick modules Cathedral.Core.Instructions /
+// InstructionRuntime through DupsBridge.fl.
 // ---------------------------------------------------------------------------
-
-var projectInstructionFiles = []string{"AGENTS.md", "CLAUDE.md"}
-
-const (
-	projectInstructionsSetting = "project_instructions"
-	projectInstructionsEnvVar  = "CATHEDRAL_PROJECT_INSTRUCTIONS"
-)
-
-func parseInstructionsFlag(raw string) (bool, bool) {
-	return callParseInstructionsFlagFlick(raw)
-}
-
-// projectInstructionsEnabled is on unless the setting or the env override says
-// otherwise; the env override wins so a sandbox run can disable it globally.
-func (d *cathedralDaemon) projectInstructionsEnabled() bool {
-	if value, ok := parseInstructionsFlag(os.Getenv(projectInstructionsEnvVar)); ok {
-		return value
-	}
-	if raw, ok, _ := d.store.getSetting(projectInstructionsSetting); ok {
-		if value, parsed := parseInstructionsFlag(raw); parsed {
-			return value
-		}
-	}
-	return true
-}
-
-func truncateInstructions(body string) string {
-	return callTruncateInstructionsFlick(body)
-}
 
 // projectInstructionsSection renders workspace root AGENTS.md / CLAUDE.md, or
 // "" when the feature is off or no instruction file is readable.
 func (d *cathedralDaemon) projectInstructionsSection(workspace string) string {
-	if !d.projectInstructionsEnabled() {
-		return ""
-	}
 	root := strings.TrimSpace(workspace)
 	if root == "" {
+		return ""
+	}
+	setting := ""
+	if d.store != nil {
+		if raw, ok, _ := d.store.getSetting("project_instructions"); ok {
+			setting = raw
+		}
+	}
+	env := os.Getenv("CATHEDRAL_PROJECT_INSTRUCTIONS")
+	if !callInstructionsEnabledDups(setting, env) {
 		return ""
 	}
 	cacheKey := instructionsCacheKey(root)
 	if cached, ok := instructionsFromCache(cacheKey); ok {
 		return cached
 	}
-	var body, names []string
-	for _, name := range projectInstructionFiles {
-		raw, err := os.ReadFile(filepath.Join(root, name))
-		if err != nil {
-			continue
-		}
-		content := strings.TrimSpace(string(raw))
-		if content == "" {
-			continue
-		}
-		body = append(body, "\n\n===== "+name+" =====\n"+content)
-		names = append(names, name)
-	}
-	if len(body) == 0 {
+	section := callInstructionsSectionDups(root, setting, env)
+	if section == "" {
 		return ""
 	}
-	section := "\n\nИнструкции проекта (автозагружены из репозитория: " + strings.Join(names, ", ") +
-		"). Считай их правилами проекта; при конфликте приоритет у прямых указаний пользователя." +
-		truncateInstructions(strings.Join(body, ""))
 	storeInstructionsCache(cacheKey, section)
 	return section
 }
@@ -93,11 +55,7 @@ func (d *cathedralDaemon) projectSystemPromptForWorkspace(workspace string) stri
 	if root == "" || d.store == nil || d.store.db == nil {
 		return ""
 	}
-	var prompt string
-	if err := d.store.reader().QueryRow("SELECT system_prompt FROM projects WHERE root_path = ?", root).Scan(&prompt); err != nil {
-		return ""
-	}
-	return strings.TrimSpace(prompt)
+	return callProjectSystemPromptDups(flickStoreHandle(d.store), root)
 }
 
 // configuredSystemPrompt combines the global system_prompt setting with any
@@ -112,11 +70,8 @@ func (d *cathedralDaemon) configuredSystemPrompt(settings map[string]string, wor
 // for worktree sessions, otherwise workspaceForSession).
 func (d *cathedralDaemon) projectRootForSession(sessionID string) string {
 	if d.store != nil && d.store.db != nil && strings.TrimSpace(sessionID) != "" {
-		var src string
-		if err := d.store.reader().QueryRow("SELECT source_workspace FROM sessions WHERE id = ?", sessionID).Scan(&src); err == nil {
-			if trimmed := strings.TrimSpace(src); trimmed != "" {
-				return trimmed
-			}
+		if src := callSessionSourceWorkspaceDups(flickStoreHandle(d.store), sessionID); src != "" {
+			return src
 		}
 	}
 	return d.workspaceForSession(sessionID)
@@ -142,38 +97,5 @@ func validatePluginKVScope(pluginID, key string) error {
 }
 
 func resolvePluginAsset(root, rel string) (string, error) {
-	if root == "" {
-		return "", errors.New("plugin directory is missing")
-	}
-	if rel == "" || strings.ContainsRune(rel, 0) {
-		return "", errors.New("asset path is empty")
-	}
-	clean := filepath.Clean(rel)
-	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-		return "", errors.New("asset path escapes the plugin directory")
-	}
-	rootAbs, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return "", err
-	}
-	target := filepath.Join(rootAbs, clean)
-	resolved, err := filepath.EvalSymlinks(target)
-	if err != nil {
-		return "", err
-	}
-	relCheck, err := filepath.Rel(rootAbs, resolved)
-	if err != nil {
-		return "", err
-	}
-	if relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
-		return "", errors.New("asset path escapes the plugin directory")
-	}
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return "", err
-	}
-	if info.IsDir() {
-		return "", errors.New("asset path is a directory")
-	}
-	return resolved, nil
+	return callPluginAssetPathDups(root, rel)
 }

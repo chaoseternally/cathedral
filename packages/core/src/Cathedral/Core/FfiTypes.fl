@@ -63,6 +63,10 @@ type alias DbRows = { columns : List String; rows : List (List (Option String)) 
 daemon_handle : String -> Daemon
 let daemon_handle raw = raw
 
+/// Wraps a raw store handle string, symmetrically with `daemon_handle`.
+store_handle : String -> Store
+let store_handle raw = raw
+
 /// User-defined roles (empty by default). The API prepares ids, defaults and
 /// validation in Flick; `Cathedral.Core.Storage.Roles` persists them.
 type alias RolePolicyOverride = { effect : String; level : String }

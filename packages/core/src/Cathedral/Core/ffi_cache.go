@@ -254,11 +254,7 @@ func storeSkillsCache(key string, skills []discoveredSkill) {
 }
 
 func instructionsCacheKey(root string) string {
-	paths := make([]string, 0, len(projectInstructionFiles))
-	for _, name := range projectInstructionFiles {
-		paths = append(paths, filepath.Join(root, name))
-	}
-	return root + "\x00" + pathsStamp(paths)
+	return root + "\x00" + pathsStamp(callInstructionsCandidatesDups(root))
 }
 
 func instructionsFromCache(key string) (string, bool) {

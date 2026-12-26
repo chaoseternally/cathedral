@@ -1,0 +1,239 @@
+/// Primitive/JSON ABI bridge for the Go→Flick duplicate cleanups: handoff
+/// rendering, workspace/instructions rules and builtin tool execution. Kept in
+/// its own module so Go callers avoid the wider kernel modules' merge surface.
+module Cathedral.Core.DupsBridge exposing (
+  edit_text_json,
+  handoff_token_cap,
+  instructions_candidates_json,
+  instructions_enabled,
+  instructions_section,
+  keep_linked,
+  load_skill_content_json,
+  plugin_asset_path_json,
+  project_system_prompt,
+  format_session_page_json,
+  read_window_text,
+  render_portable_handoff,
+  session_source_workspace,
+  workspace_tool_json,
+)
+
+import Codec
+import FileSystem
+import Path
+import Schema
+import Cathedral.Core.BuiltinTools as BuiltinTools
+import Cathedral.Core.ContextHandoff as Handoff
+import Cathedral.Core.ContextResolver as ContextResolver
+import Cathedral.Core.FfiTypes as FfiTypes
+import Cathedral.Core.Http as Http
+import Cathedral.Core.Instructions as Instructions
+import Cathedral.Core.InstructionsRuntime as InstructionsRuntime
+import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.Skills as Skills
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Fs as Fs
+import Cathedral.Core.Storage.Projects as ProjectStore
+
+type alias HandoffMessageInput = {
+  index : Int
+  author : String
+  content : String
+} deriving Schema
+
+type alias SessionEntryInput = { author : String; content : String }
+  deriving Schema
+
+type alias SessionPageMetaInput = {
+  title : String
+  session_id : String
+  workspace : String
+  summary : String
+} deriving Schema
+
+result_json : Result String String -> String
+let result_json result =
+  match result with
+  | Ok value -> JsonObject.object_of_pairs [("ok", "true"), ("value", JsonObject.quote value)]
+  | Err message -> JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote message)]
+
+handoff_token_cap : String -> Int
+let handoff_token_cap raw = Handoff.parse_token_cap (Some raw)
+
+handoff_message_of : HandoffMessageInput -> Handoff.HandoffMessage
+let handoff_message_of item = ({ index = item.index; author = item.author; content = item.content })
+
+render_portable_handoff : String -> String -> String -> Int -> String
+let render_portable_handoff session_id summary messages_json token_cap =
+  let messages =
+    messages_json
+    |> Http.decode_codec (Codec.list (Codec.json HandoffMessageInput.schema))
+    |> Option.with_default []
+    |> List.map handoff_message_of
+  let res =
+    Handoff.select_handoff {
+      session_id
+      summary
+      messages
+      token_cap
+    }
+  Handoff.render_handoff session_id res
+
+plugin_asset_path_json : String -> String ->{Async} String
+let plugin_asset_path_json root rel =
+  provide (Layer.merge FileSystem.node Path.layer) { Fs.plugin_asset_path root rel }
+  |> result_json
+
+instructions_enabled : String -> String -> Bool
+let instructions_enabled setting env = Instructions.enabled (Some setting) (Some env)
+
+instructions_section : String -> String -> String ->{Async} String
+let instructions_section workspace setting env =
+  if instructions_enabled setting env |> not then
+    ""
+  else
+    provide (Layer.merge FileSystem.node Path.layer) {
+      Instructions.section (InstructionsRuntime.files_in workspace)
+    }
+
+instructions_candidates_json : String -> String
+let instructions_candidates_json workspace =
+  Http.encode_json (Schema.list Schema.string) (Instructions.candidates workspace)
+
+project_system_prompt : FfiTypes.Store -> String -> String
+let project_system_prompt store_handle workspace = provide (Db.live store_handle) {
+  ProjectStore.system_prompt_for_workspace workspace
+}
+
+session_source_workspace : FfiTypes.Store -> String -> String
+let session_source_workspace store_handle session_id =
+  let found = provide (Db.live store_handle) {
+    result {
+      List.head
+        (Db.Db.query "SELECT source_workspace FROM sessions WHERE id = ?" [
+          Db.SqlText session_id,
+        ]).rows
+      |> Option.map (Db.cell 0 >> String.trim)
+      |> Option.with_default ""
+    }
+    |> Db.map_error
+  }
+  match found with
+  | Ok source -> source
+  | Err _ -> ""
+
+read_window_text : String -> Int -> Int -> String
+let read_window_text text offset limit = BuiltinTools.read_window text offset limit
+
+workspace_tool_result :
+  String ->
+  String ->
+  List (String, String) ->{FileSystem.FileSystem, Path.Path, Async}
+  Result String String
+let workspace_tool_result ws tool args =
+  match BuiltinTools.normalize_tool_args tool args with
+  | Err message -> Err message
+  | Ok norm ->
+    match tool with
+    | "read" -> BuiltinTools.read_tool ws norm
+    | "write" -> BuiltinTools.write_tool ws norm
+    | "edit" -> BuiltinTools.edit_tool ws norm
+    | "glob" -> BuiltinTools.glob_tool ws norm
+    | "grep" -> BuiltinTools.grep_tool ws norm
+    | _ -> Err "unknown tool: \{tool}"
+
+workspace_tool_json : String -> String -> String ->{Async} String
+let workspace_tool_json ws tool args_json =
+  let args = JsonObject.string_pairs args_json
+  let result = provide (Layer.merge FileSystem.node Path.layer) {
+    workspace_tool_result ws tool args
+  }
+  result_json result
+
+edit_text_json : String -> String -> String -> Bool -> String
+let edit_text_json original old_text new_text replace_all =
+  match BuiltinTools.plan_edit original old_text new_text replace_all with
+  | Err message -> result_json (Err message)
+  | Ok plan ->
+    let snippet = BuiltinTools.format_edit_snippet old_text new_text
+    JsonObject.object_of_pairs [
+      ("ok", "true"),
+      ("updated", JsonObject.quote plan.updated),
+      ("label", JsonObject.quote plan.label),
+      ("value", JsonObject.quote snippet),
+    ]
+
+skill_content_result :
+  String -> String -> String ->{FileSystem.FileSystem, Path.Path, Async} Result String String
+let skill_content_result home workspace name =
+  if Skills.valid_name name |> not then
+    Err "bad_request: invalid skill name '\{name}'"
+  else
+    Skills.resolve_for_model_in home workspace [String.trim name]
+    |> Http.bind_eff (BuiltinTools.use_skill_from _ name)
+
+load_skill_content_json : String -> String -> String ->{Async} String
+let load_skill_content_json home workspace name =
+  let result = provide (Layer.merge FileSystem.node Path.layer) {
+    skill_content_result home workspace name
+  }
+  result_json result
+
+entry_of_input : SessionEntryInput -> ContextResolver.ConversationEntry
+let entry_of_input item = ({ author = item.author; content = item.content })
+
+/// Renders one read_session page from raw entries and normalized arguments via
+/// `ContextResolver.format_session_page`; Go owns the store access.
+format_session_page_json : String -> String -> String -> String
+let format_session_page_json meta_json entries_json args_json =
+  let meta =
+    Http.decode_codec (Codec.json SessionPageMetaInput.schema) meta_json
+    |> Option.with_default { title = ""; session_id = ""; workspace = ""; summary = "" }
+  let entries =
+    entries_json
+    |> Http.decode_codec (Codec.list (Codec.json SessionEntryInput.schema))
+    |> Option.with_default []
+    |> List.map entry_of_input
+  let args = JsonObject.string_pairs args_json
+  let offset = BuiltinTools.parse_opt_int (BuiltinTools.arg_opt "offset" args)
+  let limit =
+    BuiltinTools.parse_opt_int (BuiltinTools.arg_opt "limit" args) |> Option.with_default 10
+  let include_summary =
+    BuiltinTools.parse_include_summary (BuiltinTools.arg_opt "include_summary" args)
+  ContextResolver.format_session_page {
+    session_id = meta.session_id
+    title = meta.title
+    workspace = meta.workspace
+    entries
+    summary = meta.summary
+    offset
+    limit
+    include_summary
+  }
+
+/// Anchors `./ffi_dups_bridge.go` in Go codegen (Flick only copies Go files
+/// referenced by a reachable `foreign` declaration).
+bridge_linked : Bool -> Bool
+foreign pure bridge_linked from "./ffi_dups_bridge.go" "ffiDupsBridgeLinked"
+
+/// Keeps every Go-callable bridge entrypoint reachable from `Main` codegen.
+keep_linked : Bool ->{Async} Int
+let keep_linked probe =
+  let _ = bridge_linked probe
+  if probe then
+    let store = FfiTypes.store_handle ""
+    let _ = handoff_token_cap ""
+    let _ = render_portable_handoff "" "" "[]" 0
+    let _ = plugin_asset_path_json "" ""
+    let _ = instructions_enabled "" ""
+    let _ = instructions_candidates_json ""
+    let _ = project_system_prompt store ""
+    let _ = session_source_workspace store ""
+    let _ = read_window_text "" 0 0
+    let _ = edit_text_json "" "" "" false
+    let _ = format_session_page_json "{}" "[]" "{}"
+    String.length (instructions_section "" "" "")
+      + String.length (workspace_tool_json "" "read" "{}")
+      + String.length (load_skill_content_json "" "" "")
+  else
+    0

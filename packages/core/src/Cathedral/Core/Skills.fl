@@ -10,6 +10,7 @@ module Cathedral.Core.Skills exposing (
   parse_frontmatter,
   resolve,
   resolve_for_model,
+  resolve_for_model_in,
   resolve_names,
   resolve_names_for_model,
   roots_for,
@@ -513,5 +514,27 @@ resolve_for_model :
   Result String (List Contract.SkillSnapshot)
 let resolve_for_model daemon names =
   match resolve_names_for_model (discover_entries daemon) names with
+  | Err message -> Err message
+  | Ok skills -> snapshot_all skills []
+
+/// Discovery roots and entries for an explicit home/workspace pair, without
+/// the daemon cache: used by Go-side tool paths that already know the
+/// workspace root they resolve against.
+discover_entries_in : String -> String ->{FileSystem.FileSystem, Async, Path.Path} List SkillEntry
+let discover_entries_in home workspace =
+  List.fold_effect
+    scan_root
+    ({ entries = []; seen = HashSet.with EqHash.canonical })
+    (roots_for home workspace)
+  |> .entries
+
+/// Model-invoked resolution against an explicit home/workspace pair.
+resolve_for_model_in :
+  String ->
+  String ->
+  List String ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String (List Contract.SkillSnapshot)
+let resolve_for_model_in home workspace names =
+  match resolve_names_for_model (discover_entries_in home workspace) names with
   | Err message -> Err message
   | Ok skills -> snapshot_all skills []

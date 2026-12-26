@@ -251,126 +251,47 @@ func acpForceNew(history []messageRecord, watermark, savedACPID string) bool {
 }
 
 func handoffTokenCap() int {
-	return envIntRange("CATHEDRAL_CONTEXT_HANDOFF_TOKEN_CAP", 16000, 1024, 64000)
+	return callHandoffTokenCapDups(os.Getenv("CATHEDRAL_CONTEXT_HANDOFF_TOKEN_CAP"))
+}
+
+type handoffEntry struct {
+	Index   int    `json:"index"`
+	Author  string `json:"author"`
+	Content string `json:"content"`
 }
 
 // buildPortableACPHandoff selects the latest compaction summary, the original
 // user request, and as many newest user/assistant turns as fit inside the
 // portable handoff token budget, emitting a `read_session` pointer for any
-// omitted middle turns.
+// omitted middle turns. Selection and rendering are the Flick
+// `Cathedral.Core.ContextHandoff` rules; Go gathers the summary and bodies.
 func (d *cathedralDaemon) buildPortableACPHandoff(sessionID string, prior []messageRecord) string {
-	capTokens := handoffTokenCap()
 	summary := ""
 	if d.store != nil && strings.TrimSpace(sessionID) != "" {
 		if compactions, err := d.store.listCompactions(sessionID); err == nil && len(compactions) > 0 {
 			summary = strings.TrimSpace(compactions[len(compactions)-1].Summary)
 		}
 	}
-	type handoffEntry struct {
-		index   int
-		author  string
-		content string
-	}
-	usable := make([]handoffEntry, 0, len(prior))
+	messages := make([]handoffEntry, 0, len(prior))
 	for _, m := range prior {
-		if m.Author == "user" || m.Author == "assistant" {
-			body := d.formatACPMessageBody(m)
-			if body == "" {
-				continue
-			}
-			usable = append(usable, handoffEntry{
-				index:   len(usable),
-				author:  m.Author,
-				content: body,
-			})
-		}
-	}
-	summaryCost := 0
-	if summary != "" {
-		summaryCost = estimateTextTokens(summary) + 16
-	}
-	firstIdx := -1
-	for i, e := range usable {
-		if e.author == "user" {
-			firstIdx = i
-			break
-		}
-	}
-	firstCost := 0
-	var original *handoffEntry
-	if firstIdx >= 0 {
-		orig := usable[firstIdx]
-		original = &orig
-		firstCost = estimateTextTokens(orig.content) + 12
-	}
-	remainingBudget := capTokens - summaryCost - firstCost
-	if remainingBudget < 256 {
-		remainingBudget = 256
-	}
-	afterFirst := make([]handoffEntry, 0, len(usable))
-	for i, e := range usable {
-		if i == firstIdx {
+		if m.Author != "user" && m.Author != "assistant" {
 			continue
 		}
-		afterFirst = append(afterFirst, e)
-	}
-	var recentRev []handoffEntry
-	used := 0
-	for i := len(afterFirst) - 1; i >= 0; i-- {
-		cost := estimateTextTokens(afterFirst[i].content) + 12
-		if used+cost > remainingBudget && len(recentRev) > 0 {
-			break
+		body := d.formatACPMessageBody(m)
+		if body == "" {
+			continue
 		}
-		recentRev = append(recentRev, afterFirst[i])
-		used += cost
+		messages = append(messages, handoffEntry{
+			Index:   len(messages),
+			Author:  m.Author,
+			Content: body,
+		})
 	}
-	recent := make([]handoffEntry, len(recentRev))
-	for i := range recentRev {
-		recent[i] = recentRev[len(recentRev)-1-i]
+	encoded, err := json.Marshal(messages)
+	if err != nil {
+		return ""
 	}
-	omittedCount := len(afterFirst) - len(recent)
-	omittedStart := 0
-	if original != nil {
-		omittedStart = original.index + 1
-	}
-	omittedEnd := omittedStart + omittedCount
-	if len(recent) > 0 {
-		omittedEnd = recent[0].index
-	}
-
-	formatEntry := func(e handoffEntry) string {
-		role := "Ассистент"
-		if e.author == "user" {
-			role = "Пользователь"
-		}
-		return fmt.Sprintf("[%d] %s: %s", e.index, role, e.content)
-	}
-
-	var parts []string
-	if summary != "" {
-		parts = append(parts, "=== Сводка предыдущей части диалога ===\n"+summary)
-	}
-	if original != nil {
-		parts = append(parts, "=== Исходный запрос ===\n"+formatEntry(*original))
-	}
-	if omittedCount > 0 {
-		limit := omittedCount
-		if limit > 50 {
-			limit = 50
-		}
-		parts = append(parts, fmt.Sprintf(
-			"[… пропущено %d сообщений (индексы %d..%d) из сессии %s; вызови read_session(session_id=%q, offset=%d, limit=%d) при необходимости]",
-			omittedCount, omittedStart, omittedEnd, sessionID, sessionID, omittedStart, limit,
-		))
-	}
-	if len(recent) > 0 {
-		lines := make([]string, 0, len(recent))
-		for _, e := range recent {
-			lines = append(lines, formatEntry(e))
-		}
-		parts = append(parts, "=== Последние сообщения ===\n"+strings.Join(lines, "\n\n"))
-	}
-	return strings.Join(parts, "\n\n")
+	return callRenderPortableHandoffDups(sessionID, summary, string(encoded), handoffTokenCap())
 }
 
 // buildACPContextPrompt decides how much history to transfer to ACP once we
