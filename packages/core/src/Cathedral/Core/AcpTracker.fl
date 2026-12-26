@@ -1,5 +1,5 @@
 /// Pure ACP tool/child status mapping and diff formatting rules extracted from
-/// `acp_tracker.go`. Runtime tracking, locks, and broadcasts stay in Go.
+/// `acp_tracker.go`; the tracker state machine lives in `AcpTrackerState.fl`.
 module Cathedral.Core.AcpTracker exposing (
   child_end_status,
   child_event_kind,

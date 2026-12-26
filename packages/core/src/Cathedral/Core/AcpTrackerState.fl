@@ -1,0 +1,2529 @@
+/// State, folding, parsing, snapshot and payload rules for ACP tool tracking.
+///
+/// Go keeps only the FFI seam (daemon hub broadcasts, checkpoint/parts
+/// handoff, and OpenCode's SQLite side-channel queries). The tracker state
+/// itself is an immutable record owned here: every operation takes the
+/// serialized state plus an op context and returns the next state together
+/// with the JSON payloads Go should broadcast.
+module Cathedral.Core.AcpTrackerState exposing (..)
+
+import Bytes
+import Codec
+import DateTime
+import Json
+import RegExp
+import Schema
+import Cathedral.Core.AcpTracker as AcpTracker
+import Cathedral.Core.Http as Http
+import Cathedral.Core.JsonObject as JsonObject
+
+// ============================================================================
+// Wire / state model
+// ============================================================================
+
+child_event_cap : Int
+let child_event_cap = 50
+
+background_shell_marker : String
+let background_shell_marker = "[фоновая shell-команда продолжается вне хода]"
+
+release_note_text : String
+let release_note_text = "[no completion notify; released after inactivity]"
+
+type alias ChildToolState = { call_id : String; title : String; status : String }
+  deriving Schema
+
+type alias ChildEvent = {
+  event_kind : String
+  title : String
+  status : String
+  at : String
+} deriving Schema
+
+type alias ChildToolSnapshot = { call_id : String; title : String; status : String }
+  deriving Schema
+
+type alias ChildSnapshot = {
+  id : String
+  parent_session_id : String
+  call_id : String
+  title : String
+  agent : String
+  prompt : String
+  status : String
+  text : String
+  thinking : String
+  tools : List ChildToolSnapshot
+  events : List ChildEvent
+  used_tokens : Int
+  context_size : Int
+  started_at : String
+  ended_at : String
+} deriving Schema
+
+type alias ToolLog = {
+  call_id : String
+  tool : String
+  detail : String
+  arguments : String
+  status : String
+  output : String
+  duration_ms : Int
+  child : Option ChildSnapshot
+} deriving Schema
+
+type alias ToolState = {
+  log : ToolLog
+  started_at : Float
+  finished : Bool
+  truncated : Bool
+  background_shell : Bool
+} deriving Schema
+
+type alias PartState = {
+  part_type : String
+  text : String
+  tool_calls : List ToolLog
+} deriving Schema
+
+type alias TaskState = {
+  call_id : String
+  session_id : String
+  title : String
+  agent : String
+  prompt : String
+  background : Bool
+  ended : Bool
+  status : String
+  summary : String
+} deriving Schema
+
+type alias ChildRuntime = {
+  session_id : String
+  parent_session_id : String
+  call_id : String
+  title : String
+  agent : String
+  prompt : String
+  status : String
+  text : String
+  thinking : String
+  tools : List ChildToolState
+  tool_order : List String
+  events : List ChildEvent
+  used_tokens : Int
+  context_size : Int
+  started_at : Float
+  ended_at : Float
+  last_broadcast : Float
+} deriving Schema
+
+type alias OrphanEntry = { session_id : String; text : String }
+  deriving Schema
+
+type alias TrackerState = {
+  order : List String
+  tools : List ToolState
+  parts : List PartState
+  tasks : List TaskState
+  orphan_text : List OrphanEntry
+  children : List ChildRuntime
+  child_order : List String
+} deriving Schema
+
+type alias DialectEnd = { session : String; status : String }
+  deriving Schema
+
+type alias OpContext = {
+  now_ms : String
+  session_id : String
+  assistant_id : String
+  root_session_id : String
+  agent : String
+  description : String
+  prompt : String
+  subagent_background : Bool
+  background_session : String
+  subagent_ends : List DialectEnd
+  hydrate : List ChildRuntime
+} deriving Schema
+
+type alias OpResult = {
+  state : TrackerState
+  broadcasts : List String
+  significant : Bool
+} deriving Schema
+
+type alias TruncateResult = { text : String; truncated : Bool }
+  deriving Schema
+
+type alias OpCtx = {
+  now : Float
+  session_id : String
+  assistant_id : String
+  root_session_id : String
+  agent : String
+  description : String
+  prompt : String
+  subagent_background : Bool
+  background_session : String
+  subagent_ends : List DialectEnd
+  hydrate : List ChildRuntime
+}
+
+type alias ChildLink = {
+  call_id : String
+  title : String
+  agent : String
+  prompt : String
+} deriving Schema
+
+type alias ToolSpec = {
+  call_id : String
+  tool : String
+  detail : String
+  args : String
+}
+
+type alias ParsedToolFrame = {
+  call_id : String
+  kind_name : String
+  title : String
+  loc : String
+  args : String
+  upd : Unknown
+  mapped_status : String
+  is_terminal : Bool
+  new_output : String
+}
+
+type alias ToolMeta = { kind_name : String; title : String; loc : String; args : String }
+
+type alias ChildToolFold = {
+  call_id : String
+  title : String
+  kind_name : String
+  raw_status : String
+  now : Float
+}
+
+type alias OutputStep = { call_id : String; output : String; is_terminal : Bool }
+
+type alias CompactionInfo = {
+  id : String
+  status : String
+  child_session : String
+  summary : String
+  error_text : String
+}
+
+type alias OutputCandidate = { text : String; truncated : Bool; terminal : Bool }
+
+empty_state : TrackerState
+let empty_state = {
+  order = []
+  tools = []
+  parts = []
+  tasks = []
+  orphan_text = []
+  children = []
+  child_order = []
+}
+
+init_state : String -> String
+let init_state _ = Http.encode_json TrackerState.schema empty_state
+
+decode_ctx : String -> OpCtx
+let decode_ctx raw =
+  let wire =
+    match Http.decode OpContext.schema raw with
+    | Some ctx -> ctx
+    | None -> {
+      now_ms = "0"
+      session_id = ""
+      assistant_id = ""
+      root_session_id = ""
+      agent = ""
+      description = ""
+      prompt = ""
+      subagent_background = false
+      background_session = ""
+      subagent_ends = []
+      hydrate = []
+    }
+  {
+    now = Option.with_default 0 (Float.parse wire.now_ms)
+    session_id = wire.session_id
+    assistant_id = wire.assistant_id
+    root_session_id = wire.root_session_id
+    agent = wire.agent
+    description = wire.description
+    prompt = wire.prompt
+    subagent_background = wire.subagent_background
+    background_session = wire.background_session
+    subagent_ends = wire.subagent_ends
+    hydrate = wire.hydrate
+  }
+
+decode_state : String -> TrackerState
+let decode_state raw = Option.with_default empty_state (Http.decode TrackerState.schema raw)
+
+encode_result : TrackerState -> List String -> Bool -> String
+let encode_result state broadcasts significant =
+  Http.encode_json OpResult.schema {
+    state
+    broadcasts
+    significant
+  }
+
+// ============================================================================
+// JSON helpers
+// ============================================================================
+
+unknown_of : String -> Unknown
+let unknown_of raw =
+  match Json.parse raw with
+  | Ok value -> value
+  | Err _ -> JsonObject.unknown_object
+
+u_fields : Unknown -> List (String, Unknown)
+let u_fields value =
+  match Codec.decode_result (Codec.entries Json.json) value with
+  | Ok entries -> List.map (fun (key, entry) -> (key, Json.to_unknown entry)) entries
+  | Err _ -> []
+
+u_field : String -> Unknown -> Option Unknown
+let u_field key value =
+  u_fields value
+  |> List.find (fun (name, _) -> name == key)
+  |> Option.map (fun (_, entry) -> entry)
+
+u_string : Unknown -> Option String
+let u_string value = Codec.decode_result (Codec.json Schema.string) value |> Result.to_option
+
+u_number : Unknown -> Option Float
+let u_number value = Codec.decode_result (Codec.json Schema.number) value |> Result.to_option
+
+u_int : Unknown -> Option Int
+let u_int value = Option.map Int.truncate (u_number value)
+
+u_bool : Unknown -> Option Bool
+let u_bool value = Codec.decode_result (Codec.json Schema.bool) value |> Result.to_option
+
+u_list : Unknown -> List Unknown
+let u_list value =
+  match Codec.decode_result (Codec.list Json.json) value with
+  | Ok items -> List.map Json.to_unknown items
+  | Err _ -> []
+
+u_is_null : Unknown -> Bool
+let u_is_null value =
+  match Codec.encode_result (Codec.json Schema.unknown) value with
+  | Ok json -> Json.stringify json == "null"
+  | Err _ -> false
+
+u_json_text : Unknown -> String
+let u_json_text value =
+  match Codec.encode_result (Codec.json Schema.unknown) value with
+  | Ok json -> Json.stringify json
+  | Err _ -> ""
+
+field_string : String -> Unknown -> String
+let field_string key value =
+  match u_field key value with
+  | Some entry -> Option.with_default "" (u_string entry)
+  | None -> ""
+
+field_number : String -> Unknown -> Option Float
+let field_number key value = Option.bind u_number (u_field key value)
+
+field_bool : String -> Unknown -> Bool
+let field_bool key value = Option.with_default false (Option.bind u_bool (u_field key value))
+
+field_list : String -> Unknown -> List Unknown
+let field_list key value = Option.with_default [] (Option.map u_list (u_field key value))
+
+present_nonnull : String -> Unknown -> Option Unknown
+let present_nonnull key value =
+  match u_field key value with
+  | Some entry -> if u_is_null entry then None else Some entry
+  | None -> None
+
+// ============================================================================
+// Text / JSON formatting helpers
+// ============================================================================
+
+pad2 : Int -> String
+let pad2 n = if n < 10 then "0" ++ show n else show n
+
+format_ts : Float -> String
+let format_ts ms =
+  if ms <= 0 then
+    ""
+  else
+    let parts = DateTime.to_parts_utc (DateTime.unsafe_from_epoch_millis ms)
+    show parts.year
+      ++ "-"
+      ++ pad2 parts.month
+      ++ "-"
+      ++ pad2 parts.day
+      ++ "T"
+      ++ pad2 parts.hour
+      ++ ":"
+      ++ pad2 parts.minute
+      ++ ":"
+      ++ pad2 parts.second
+      ++ "Z"
+
+first_non_empty : List String -> String
+let first_non_empty values = Option.with_default "" (List.find (!= "") values)
+
+json_string : String -> String
+let json_string = JsonObject.quote
+
+json_bool : Bool -> String
+let json_bool value = if value then "true" else "false"
+
+join_blocks : String -> List String -> String
+let join_blocks separator values = values |> List.filter (!= "") |> String.join separator
+
+// ============================================================================
+// Update parsing (moved out of acp_tracker.go)
+// ============================================================================
+
+raw_input_object : Unknown -> Option Unknown
+let raw_input_object raw =
+  match u_string raw with
+  | Some text ->
+    let trimmed = String.trim text
+    if trimmed == "" then None else Some (unknown_of trimmed)
+  | None -> if u_is_null raw then None else Some raw
+
+is_background_shell_value : Unknown -> Bool
+let is_background_shell_value upd =
+  match present_nonnull "rawInput" upd with
+  | None -> false
+  | Some raw ->
+    match raw_input_object raw with
+    | None -> false
+    | Some input ->
+      field_bool "background" input
+        && first_non_empty [
+          String.trim (field_string "command" input),
+          String.trim (field_string "cmd" input),
+        ]
+          != ""
+
+is_background_shell_json : String -> Bool
+let is_background_shell_json raw = is_background_shell_value (unknown_of raw)
+
+extract_tool_location_value : Unknown -> String
+let extract_tool_location_value upd =
+  match List.head (field_list "locations" upd) with
+  | None -> ""
+  | Some first ->
+    let path = String.trim (field_string "path" first)
+    if path == "" then
+      ""
+    else
+      match field_number "line" first with
+      | Some line ->
+        let number = Int.truncate line
+        if number > 0 then "\{path}:\{number}" else path
+      | None -> path
+
+extract_tool_location_json : String -> String
+let extract_tool_location_json raw = extract_tool_location_value (unknown_of raw)
+
+extract_tool_args_value : Unknown -> String
+let extract_tool_args_value upd =
+  match u_field "rawInput" upd with
+  | None -> ""
+  | Some raw ->
+    if u_is_null raw then
+      ""
+    else
+      match u_string raw with
+      | Some text -> String.trim text
+      | None ->
+        let text = u_json_text raw
+        if text == "" || text == "null" then "" else text
+
+extract_tool_args_json : String -> String
+let extract_tool_args_json raw = extract_tool_args_value (unknown_of raw)
+
+diff_block_of : Unknown -> String
+let diff_block_of block =
+  AcpTracker.format_diff_block
+    (String.trim (field_string "path" block))
+    (field_string "oldText" block)
+    (field_string "newText" block)
+
+output_block_text : Unknown -> String
+let output_block_text block =
+  match field_string "type" block with
+  | "content" ->
+    match u_field "content" block with
+    | Some inner -> field_string "text" inner
+    | None -> ""
+  | "diff" -> diff_block_of block
+  | "terminal" ->
+    let output = field_string "output" block
+    if output != "" then
+      output
+    else
+      let terminal_id = field_string "terminalId" block
+      if terminal_id != "" then "terminal: \{terminal_id}" else ""
+  | _ -> field_string "text" block
+
+append_output_block : String -> Unknown -> String
+let append_output_block acc block =
+  let text = output_block_text block
+  if text == "" then acc else if acc == "" then text else "\{acc}\n\{text}"
+
+output_blocks_text : Unknown -> String
+let output_blocks_text upd = List.fold_left append_output_block "" (field_list "content" upd)
+
+output_delta_text : Unknown -> String
+let output_delta_text upd =
+  match u_field "_meta" upd with
+  | None -> ""
+  | Some meta ->
+    match u_field "terminal_output_delta" meta with
+    | None -> ""
+    | Some delta -> field_string "data" delta
+
+pretty_json : Int -> Unknown -> String
+let rec pretty_json indent value =
+  match Codec.decode_result (Codec.entries Json.json) value with
+  | Ok entries ->
+    if List.is_empty entries then
+      "{}"
+    else
+      let pad = String.repeat indent "  "
+      let child_pad = String.repeat (indent + 1) "  "
+      let render (key, entry) =
+        "\{child_pad}\{JsonObject.quote key}: \{pretty_json (indent + 1) (Json.to_unknown entry)}"
+      let body = String.join ",\n" (List.map render entries)
+      "{\n\{body}\n\{pad}}"
+  | Err _ ->
+    match Codec.decode_result (Codec.list Json.json) value with
+    | Ok items ->
+      if List.is_empty items then
+        "[]"
+      else
+        let pad = String.repeat indent "  "
+        let child_pad = String.repeat (indent + 1) "  "
+        let render item = "\{child_pad}\{pretty_json (indent + 1) (Json.to_unknown item)}"
+        let body = String.join ",\n" (List.map render items)
+        "[\n\{body}\n\{pad}]"
+    | Err _ -> u_json_text value
+
+extract_tool_output_value : Unknown -> String
+let extract_tool_output_value upd =
+  let from_blocks =
+    output_blocks_text upd
+    |> fun text ->
+      let delta = output_delta_text upd
+      if delta == "" then text else if text == "" then delta else "\{text}\n\{delta}"
+  if from_blocks != "" then
+    from_blocks
+  else
+    match present_nonnull "rawOutput" upd with
+    | None -> ""
+    | Some raw ->
+      match u_string raw with
+      | Some text -> text
+      | None ->
+        let rendered = pretty_json 0 raw
+        if rendered == "null" || rendered == "{}" then "" else rendered
+
+extract_tool_output_json : String -> String
+let extract_tool_output_json raw = extract_tool_output_value (unknown_of raw)
+
+// ============================================================================
+// Compaction parsing
+// ============================================================================
+
+rec {
+  compaction_object_text : Unknown -> String
+  let compaction_object_text value =
+    let text = field_string "text" value
+    if text != "" then
+      text
+    else
+      let content_text =
+        match u_field "content" value with
+        | Some content -> compaction_text_value content
+        | None -> ""
+      if content_text != "" then content_text else field_string "message" value
+
+  compaction_text_value : Unknown -> String
+  let rec compaction_text_value value =
+    if u_is_null value then
+      ""
+    else
+      match u_string value with
+      | Some text -> text
+      | None ->
+        match Codec.decode_result (Codec.list Json.json) value with
+        | Ok items ->
+          items
+          |> List.map (fun item -> compaction_text_value (Json.to_unknown item))
+          |> List.filter (!= "")
+          |> String.join "\n"
+        | Err _ ->
+          match Codec.decode_result (Codec.entries Json.json) value with
+          | Ok _ -> compaction_object_text value
+          | Err _ -> ""
+}
+
+compaction_text_field : String -> Unknown -> String
+let compaction_text_field key upd =
+  match u_field key upd with
+  | Some value -> compaction_text_value value
+  | None -> ""
+
+compaction_id_value : Unknown -> String
+let compaction_id_value upd =
+  let id = String.trim (field_string "compactionId" upd)
+  if id != "" then id else "run"
+
+compaction_id_json : String -> String
+let compaction_id_json raw = compaction_id_value (unknown_of raw)
+
+normalize_compaction_status : String -> String
+let normalize_compaction_status raw =
+  match String.to_lower (String.trim raw) with
+  | "completed" | "complete" | "done" | "finished" | "success" -> "completed"
+  | "failed" | "error" | "failure" -> "failed"
+  | "cancelled" | "canceled" | "cancel" -> "cancelled"
+  | _ -> "started"
+
+// ============================================================================
+// Usage extraction
+// ============================================================================
+
+first_positive_int : List String -> Unknown -> Int
+let first_positive_int keys obj =
+  let rec loop remaining =
+    match remaining with
+    | [] -> 0
+    | [key, ...rest] ->
+      match field_number key obj with
+      | Some number ->
+        let value = Int.truncate number
+        if value > 0 then value else loop rest
+      | None -> loop rest
+  loop keys
+
+usage_stats : Unknown -> { input : Int; output : Int; size : Int }
+let usage_stats obj =
+  let top_size =
+    first_positive_int
+      [
+        "size",
+        "contextWindow",
+        "contextLimit",
+        "context_window",
+        "context_limit",
+        "maxTokens",
+        "max_tokens",
+      ]
+      obj
+  match u_field "usage" obj with
+  | Some usage ->
+    let input =
+      first_positive_int ["inputTokens", "input_tokens", "promptTokens", "prompt_tokens"] usage
+    let output =
+      first_positive_int
+        ["outputTokens", "output_tokens", "completionTokens", "completion_tokens"]
+        usage
+    let nested_size =
+      if top_size == 0 then
+        first_positive_int
+          ["size", "contextWindow", "contextLimit", "context_window", "context_limit"]
+          usage
+      else
+        top_size
+    if input > 0 || output > 0 || nested_size > 0 then {
+      input
+      output
+      size = nested_size
+    } else
+      let top_input = first_positive_int ["inputTokens", "input_tokens", "used"] obj
+      let top_output = first_positive_int ["outputTokens", "output_tokens"] obj
+      { input = top_input; output = top_output; size = top_size }
+  | None -> {
+    input = first_positive_int ["inputTokens", "input_tokens", "used"] obj
+    output = first_positive_int ["outputTokens", "output_tokens"] obj
+    size = top_size
+  }
+
+unwrap_update : Unknown -> Unknown
+let unwrap_update upd =
+  match u_field "sessionUpdate" upd with
+  | Some _ -> upd
+  | None ->
+    match u_field "update" upd with
+    | Some inner ->
+      match Codec.decode_result (Codec.entries Json.json) inner with
+      | Ok _ -> inner
+      | Err _ -> upd
+    | None -> upd
+
+usage_numbers : Unknown -> (Int, Int)
+let usage_numbers raw =
+  let upd = unwrap_update raw
+  let stats = usage_stats upd
+  let direct = first_positive_int ["used", "usedTokens", "used_tokens"] upd
+  let used = if direct > 0 then direct else if stats.input > 0 then stats.input else stats.output
+  (used, stats.size)
+
+// ============================================================================
+// Generic list/string operations
+// ============================================================================
+
+append_text : String -> String -> String
+let append_text current delta = if delta == "" then current else current ++ delta
+
+replace_last : a -> List a -> List a
+let replace_last value items =
+  let count = List.length items
+  if count == 0 then items else List.set (count - 1) value items
+
+list_put_by : (a -> String) -> a -> List a -> List a
+let list_put_by key_of value items =
+  let key = key_of value
+  let found = List.any (fun item -> key_of item == key) items
+  if found then
+    List.map (fun item -> if key_of item == key then value else item) items
+  else
+    List.append items [value]
+
+list_get_by : (a -> String) -> String -> List a -> Option a
+let list_get_by key_of key items = List.find (fun item -> key_of item == key) items
+
+// ============================================================================
+// Child event / seed / snapshot rules
+// ============================================================================
+
+event_of : String -> String -> String -> Float -> ChildEvent
+let event_of event_kind title status now = {
+  event_kind = String.trim event_kind
+  title = String.trim title
+  status = String.trim status
+  at = format_ts now
+}
+
+capped_events : List ChildEvent -> List ChildEvent
+let capped_events events =
+  let count = List.length events
+  if count > child_event_cap then List.drop (count - child_event_cap) events else events
+
+append_event_child : ChildRuntime -> ChildEvent -> ChildRuntime
+let append_event_child child event =
+  let events = capped_events (List.append child.events [event])
+  { ...child; events }
+
+strip_receipts : String -> String
+let strip_receipts text =
+  match RegExp.make "\\{[^{}]*\"sessionID\"\\s*:\\s*\"ses_[^\"]+\"[^{}]*\\}" "g" with
+  | Ok pattern -> RegExp.replace_all pattern text ""
+  | Err _ -> text
+
+clean_seed_text : String -> String
+let clean_seed_text text =
+  if text == "" then
+    ""
+  else
+    text
+    |> String.replace_all release_note_text ""
+    |> strip_receipts
+    |> String.trim
+
+collect_missing_seed : String -> List String -> List String -> List String -> List String
+let rec collect_missing_seed child_text existing lines missing =
+  match lines with
+  | [] -> missing
+  | [line, ...rest] ->
+    let kept = String.trim_end line
+    let trimmed = String.trim kept
+    if trimmed == "" || List.contains trimmed existing || String.contains child_text trimmed then
+      collect_missing_seed child_text existing rest missing
+    else
+      collect_missing_seed
+        child_text
+        (List.append existing [trimmed])
+        rest
+        (List.append missing [kept])
+
+child_text_with_seed : ChildRuntime -> String -> ChildRuntime
+let child_text_with_seed child output =
+  let cleaned = clean_seed_text output
+  if cleaned == "" then
+    child
+  else if String.trim child.text == "" then
+    { ...child; text = cleaned }
+  else if String.contains child.text cleaned then
+    child
+  else
+    let existing = List.map String.trim (String.split "\n" child.text)
+    let missing = collect_missing_seed child.text existing (String.split "\n" cleaned) []
+    if List.is_empty missing then
+      child
+    else
+      let prefix = if String.ends_with "\n" child.text then "" else "\n"
+      { ...child; text = child.text ++ prefix ++ String.join "\n" missing }
+
+seed_child_text : String -> String -> String
+let seed_child_text child_json output =
+  let child = decode_child_runtime child_json
+  Http.encode_json ChildRuntime.schema (child_text_with_seed child output)
+
+decode_child_runtime : String -> ChildRuntime
+let decode_child_runtime raw =
+  match Http.decode ChildRuntime.schema raw with
+  | Some child -> child
+  | None -> {
+    session_id = ""
+    parent_session_id = ""
+    call_id = ""
+    title = ""
+    agent = ""
+    prompt = ""
+    status = "running"
+    text = ""
+    thinking = ""
+    tools = []
+    tool_order = []
+    events = []
+    used_tokens = 0
+    context_size = 0
+    started_at = 0
+    ended_at = 0
+    last_broadcast = 0
+  }
+
+child_add_event : String -> String -> String -> String
+let child_add_event child_json event_json ctx_json =
+  let child = decode_child_runtime child_json
+  let event_spec = unknown_of event_json
+  let ctx = decode_ctx ctx_json
+  let event =
+    event_of
+      (field_string "kind" event_spec)
+      (field_string "title" event_spec)
+      (field_string "status" event_spec)
+      ctx.now
+  Http.encode_json ChildRuntime.schema (append_event_child child event)
+
+child_snapshot_of : ChildRuntime -> ChildSnapshot
+let child_snapshot_of child =
+  let tool_snapshots =
+    child.tool_order
+    |> List.filter_map (fun call_id ->
+      list_get_by (.call_id) call_id child.tools
+      |> Option.map (fun tool -> {
+        call_id = tool.call_id
+        title = tool.title
+        status = tool.status
+      })
+    )
+  {
+    id = child.session_id
+    parent_session_id = child.parent_session_id
+    call_id = child.call_id
+    title = child.title
+    agent = child.agent
+    prompt = child.prompt
+    status = child.status
+    text = child.text
+    thinking = child.thinking
+    tools = tool_snapshots
+    events = child.events
+    used_tokens = child.used_tokens
+    context_size = child.context_size
+    started_at = format_ts child.started_at
+    ended_at = format_ts child.ended_at
+  }
+
+child_event_public_json : ChildEvent -> String
+let child_event_public_json event =
+  JsonObject.object_of_pairs [
+    ("kind", json_string event.event_kind),
+    ("title", json_string event.title),
+    ("status", json_string event.status),
+    ("at", json_string event.at),
+  ]
+
+child_tool_snapshot_public_json : ChildToolSnapshot -> String
+let child_tool_snapshot_public_json tool =
+  JsonObject.object_of_pairs [
+    ("call_id", json_string tool.call_id),
+    ("title", json_string tool.title),
+    ("status", json_string tool.status),
+  ]
+
+child_snapshot_public_json : ChildSnapshot -> String
+let child_snapshot_public_json snap =
+  let tools = "[" ++ String.join "," (List.map child_tool_snapshot_public_json snap.tools) ++ "]"
+  let events = "[" ++ String.join "," (List.map child_event_public_json snap.events) ++ "]"
+  JsonObject.object_of_pairs [
+    ("id", json_string snap.id),
+    ("parent_session_id", json_string snap.parent_session_id),
+    ("call_id", json_string snap.call_id),
+    ("title", json_string snap.title),
+    ("agent", json_string snap.agent),
+    ("prompt", json_string snap.prompt),
+    ("status", json_string snap.status),
+    ("text", json_string snap.text),
+    ("thinking", json_string snap.thinking),
+    ("tools", tools),
+    ("events", events),
+    ("used_tokens", show snap.used_tokens),
+    ("context_size", show snap.context_size),
+    ("started_at", json_string snap.started_at),
+    ("ended_at", json_string snap.ended_at),
+  ]
+
+snapshot_child : String -> String
+let snapshot_child child_json =
+  child_snapshot_of (decode_child_runtime child_json) |> child_snapshot_public_json
+
+tool_log_public_json : ToolLog -> String
+let tool_log_public_json log =
+  let fields = [
+    ("call_id", json_string log.call_id),
+    ("tool", json_string log.tool),
+    ("detail", json_string log.detail),
+    ("arguments", json_string log.arguments),
+    ("status", json_string log.status),
+    ("output", json_string log.output),
+    ("duration_ms", show log.duration_ms),
+  ]
+  let with_child =
+    match log.child with
+    | Some snap -> List.append fields [("child", child_snapshot_public_json snap)]
+    | None -> fields
+  JsonObject.object_of_pairs with_child
+
+// ============================================================================
+// Truncation
+// ============================================================================
+
+truncate_bytes_utf8_value : String -> Int -> (String, Bool)
+let truncate_bytes_utf8_value text max_bytes =
+  let bytes = Bytes.encode_utf8 text
+  if Bytes.length bytes <= max_bytes then
+    (text, false)
+  else
+    let values = Bytes.to_list bytes
+    let rec back cut =
+      if cut <= 0 then
+        0
+      else
+        let byte = Option.with_default 0 (List.get cut values)
+        if byte >= 128 && byte <= 191 then back (cut - 1) else cut
+    let cut = back max_bytes
+    let clipped =
+      match Bytes.slice 0 cut bytes with
+      | Some prefix -> Option.with_default "" (Bytes.decode_utf8 prefix)
+      | None -> ""
+    (clipped, true)
+
+truncate_utf8_json : String -> Int -> String
+let truncate_utf8_json text max_bytes =
+  let (clipped, truncated) = truncate_bytes_utf8_value text (Int.truncate (into max_bytes : Float))
+  Http.encode_json TruncateResult.schema { text = clipped; truncated }
+
+// ============================================================================
+// State lookups / updates
+// ============================================================================
+
+find_tool : String -> TrackerState -> Option ToolState
+let find_tool call_id state = list_get_by (.log.call_id) call_id state.tools
+
+find_task_by_call : String -> TrackerState -> Option TaskState
+let find_task_by_call call_id state = list_get_by (.call_id) call_id state.tasks
+
+find_task_by_session : String -> TrackerState -> Option TaskState
+let find_task_by_session session_id state = list_get_by (.session_id) session_id state.tasks
+
+find_child : String -> TrackerState -> Option ChildRuntime
+let find_child session_id state = list_get_by (.session_id) session_id state.children
+
+put_tool : ToolState -> TrackerState -> TrackerState
+let put_tool tool state = { ...state; tools = list_put_by (.log.call_id) tool state.tools }
+
+put_task : TaskState -> TrackerState -> TrackerState
+let put_task work_item state = { ...state; tasks = list_put_by (.call_id) work_item state.tasks }
+
+put_child : ChildRuntime -> TrackerState -> TrackerState
+let put_child child state = { ...state; children = list_put_by (.session_id) child state.children }
+
+orphan_get : String -> TrackerState -> String
+let orphan_get session_id state =
+  match List.find (_.session_id == session_id) state.orphan_text with
+  | Some entry -> entry.text
+  | None -> ""
+
+orphan_remove : String -> TrackerState -> TrackerState
+let orphan_remove session_id state = {
+  ...state
+  orphan_text = List.filter (_.session_id != session_id) state.orphan_text
+}
+
+apply_hydrates : TrackerState -> List ChildRuntime -> TrackerState
+let apply_hydrates state hydrates =
+  List.fold_left
+    (fun current child ->
+      if Option.is_some (find_child child.session_id current) then
+        put_child child current
+      else
+        current
+    )
+    state
+    hydrates
+
+// ============================================================================
+// Parts / tool-log upserts
+// ============================================================================
+
+type alias PartsScan = { parts : List PartState; found : Bool }
+
+scan_parts : ToolLog -> List PartState -> PartsScan -> PartsScan
+let rec scan_parts log remaining acc =
+  match remaining with
+  | [] -> acc
+  | [part, ...rest] ->
+    let matches =
+      not acc.found
+        && part.part_type == "tools"
+        && List.any (_.call_id == log.call_id) part.tool_calls
+    if matches then
+      let calls =
+        List.map (fun call -> if call.call_id == log.call_id then log else call) part.tool_calls
+      scan_parts log rest {
+        parts = List.append acc.parts [{ ...part; tool_calls = calls }]
+        found = true
+      }
+    else
+      scan_parts log rest { parts = List.append acc.parts [part]; found = acc.found }
+
+upsert_tool_in_parts : ToolLog -> List PartState -> List PartState
+let upsert_tool_in_parts log parts =
+  let scanned = scan_parts log parts { parts = []; found = false }
+  if scanned.found then
+    scanned.parts
+  else
+    match List.last scanned.parts with
+    | Some last ->
+      if last.part_type == "tools" then
+        replace_last { ...last; tool_calls = List.append last.tool_calls [log] } scanned.parts
+      else
+        List.append scanned.parts [{ part_type = "tools"; text = ""; tool_calls = [log] }]
+    | None -> [{ part_type = "tools"; text = ""; tool_calls = [log] }]
+
+save_tool : ToolState -> TrackerState -> TrackerState
+let save_tool tool state =
+  let tools = list_put_by (.log.call_id) tool state.tools
+  let parts = upsert_tool_in_parts tool.log state.parts
+  { ...state; tools; parts }
+
+save_tool_log : ToolState -> TrackerState -> TrackerState
+let save_tool_log tool state = save_tool tool state
+
+append_part_text : String -> String -> List PartState -> List PartState
+let append_part_text part_type delta parts =
+  if delta == "" then
+    parts
+  else
+    match List.last parts with
+    | Some last ->
+      if last.part_type == part_type then
+        let part_text = append_text last.text delta
+        replace_last { ...last; text = part_text } parts
+      else
+        List.append parts [{ part_type; text = delta; tool_calls = [] }]
+    | None -> [{ part_type; text = delta; tool_calls = [] }]
+
+// ============================================================================
+// Broadcast payload generation
+// ============================================================================
+
+turn_payload : OpCtx -> List (String, String) -> List String
+let turn_payload ctx pairs =
+  if ctx.session_id == "" then
+    []
+  else
+    let with_assistant =
+      if ctx.assistant_id != "" && not (List.any (fun (key, _) -> key == "message_id") pairs) then
+        List.append pairs [("message_id", json_string ctx.assistant_id)]
+      else
+        pairs
+    [JsonObject.object_of_pairs with_assistant]
+
+direct_payload : OpCtx -> List (String, String) -> List String
+let direct_payload ctx pairs =
+  if ctx.session_id == "" then [] else [JsonObject.object_of_pairs pairs]
+
+child_event_payload_type : ChildRuntime -> String
+let child_event_payload_type child =
+  if AcpTracker.is_terminal_child_status child.status then
+    "acp_child_finished"
+  else if child.last_broadcast == 0 then
+    "acp_child_started"
+  else
+    "acp_child_updated"
+
+assign_child_snapshot : TrackerState -> ChildRuntime -> ChildSnapshot -> TrackerState
+let assign_child_snapshot state child snap =
+  if String.trim child.call_id == "" then
+    state
+  else
+    match find_tool child.call_id state with
+    | None -> state
+    | Some tool -> save_tool { ...tool; log = { ...tool.log; child = Some snap } } state
+
+sync_child_to_state : TrackerState -> ChildRuntime -> (TrackerState, ChildRuntime)
+let sync_child_to_state state child =
+  let snap = child_snapshot_of child
+  let updated = assign_child_snapshot state child snap
+  (updated, child)
+
+broadcast_child_state : TrackerState -> String -> Bool -> OpCtx -> (TrackerState, List String)
+let broadcast_child_state state session_id force ctx =
+  match find_child session_id state with
+  | None -> (state, [])
+  | Some child ->
+    let snap = child_snapshot_of child
+    let synced = assign_child_snapshot state child snap
+    match find_child session_id synced with
+    | None -> (synced, [])
+    | Some current ->
+      let throttled =
+        not force && current.last_broadcast != 0 && (ctx.now - current.last_broadcast) < 250
+      if ctx.session_id == "" || throttled then
+        (synced, [])
+      else
+        let event_type = child_event_payload_type current
+        let broadcasts =
+          turn_payload ctx [
+            ("type", json_string event_type),
+            ("session_id", json_string ctx.session_id),
+            ("child", child_snapshot_public_json snap),
+          ]
+        let updated_child = { ...current; last_broadcast = ctx.now }
+        (put_child updated_child synced, broadcasts)
+
+sync_child_log_only : TrackerState -> ChildRuntime -> TrackerState
+let sync_child_log_only state child =
+  let snap = child_snapshot_of child
+  assign_child_snapshot state child snap
+
+// ============================================================================
+// Status / work_item / child folds
+// ============================================================================
+
+new_tool_state : TrackerState -> ToolSpec -> OpCtx -> (TrackerState, List String)
+let new_tool_state state spec ctx =
+  let arguments = if spec.args == "" then "{}" else spec.args
+  let log = {
+    call_id = spec.call_id
+    tool = first_non_empty [spec.tool, "acp"]
+    detail = first_non_empty [spec.detail, spec.tool, "acp"]
+    arguments
+    status = "running"
+    output = ""
+    duration_ms = 0
+    child = None
+  }
+  let tool_state = {
+    log
+    started_at = ctx.now
+    finished = false
+    truncated = false
+    background_shell = false
+  }
+  let state_next =
+    { ...state; order = List.append state.order [spec.call_id] } |> save_tool tool_state
+  let broadcasts =
+    turn_payload ctx [
+      ("type", json_string "tool_started"),
+      ("session_id", json_string ctx.session_id),
+      ("call_id", json_string log.call_id),
+      ("tool", json_string log.tool),
+      ("detail", json_string log.detail),
+      ("arguments", json_string log.arguments),
+    ]
+  (state_next, broadcasts)
+
+start_task : TrackerState -> String -> String -> Bool -> TrackerState
+let start_task state call_id title background =
+  let work_item = {
+    call_id
+    session_id = ""
+    title
+    agent = ""
+    prompt = ""
+    background
+    ended = false
+    status = ""
+    summary = ""
+  }
+  put_task work_item state
+
+latest_open_unbound_task : TrackerState -> Option TaskState
+let latest_open_unbound_task state =
+  List.find (fun work_item -> not work_item.ended && work_item.session_id == "") state.tasks
+
+finish_child_state : TrackerState -> String -> String -> OpCtx -> (TrackerState, List String)
+let finish_child_state state session_id status ctx =
+  match find_child session_id state with
+  | None -> (state, [])
+  | Some child ->
+    if AcpTracker.is_terminal_child_status child.status then
+      (state, [])
+    else
+      let mapped = AcpTracker.child_end_status status
+      let titled = first_non_empty [child.title, child.agent, child.session_id]
+      let finished =
+        {
+          ...child
+          status = mapped
+          ended_at = ctx.now
+        }
+        |> fun current -> append_event_child current (event_of "status" titled mapped ctx.now)
+      let synced = put_child finished state |> fun st -> sync_child_log_only st finished
+      broadcast_child_state synced session_id true ctx
+
+end_task_state : TrackerState -> String -> String -> OpCtx -> (TrackerState, List String)
+let end_task_state state call_id status ctx =
+  match find_task_by_call call_id state with
+  | None -> (state, [])
+  | Some work_item ->
+    if work_item.ended then
+      (state, [])
+    else
+      let ended_task = { ...work_item; ended = true; status }
+      let state1 = put_task ended_task state
+      let (state2, broadcasts1) =
+        if ended_task.session_id != "" then
+          let (ensured, broadcast_ensure) =
+            ensure_child_state state1 ended_task.session_id (link_of_task ended_task) ctx
+          let (finished, broadcast_finish) =
+            finish_child_state ensured ended_task.session_id status ctx
+          (finished, List.concat [broadcast_ensure, broadcast_finish])
+        else
+          (state1, [])
+      match find_tool call_id state2 with
+      | None -> (state2, broadcasts1)
+      | Some tool ->
+        if tool.finished then
+          (state2, broadcasts1)
+        else
+          let updated_tool = {
+            ...tool
+            finished = true
+            log = {
+              ...tool.log
+              status
+              output = ended_task.summary
+              duration_ms = Int.truncate (ctx.now - tool.started_at)
+            }
+          }
+          let state3 = save_tool updated_tool state2
+          let broadcasts2 =
+            turn_payload ctx [
+              ("type", json_string "tool_finished"),
+              ("session_id", json_string ctx.session_id),
+              ("call_id", json_string updated_tool.log.call_id),
+              ("tool", json_string updated_tool.log.tool),
+              ("detail", json_string updated_tool.log.detail),
+              ("status", json_string updated_tool.log.status),
+              ("output", json_string updated_tool.log.output),
+              ("arguments", json_string updated_tool.log.arguments),
+              ("duration_ms", show updated_tool.log.duration_ms),
+            ]
+          (state3, List.concat [broadcasts1, broadcasts2])
+
+replay_orphan_state : TrackerState -> TaskState -> String -> OpCtx -> (TrackerState, List String)
+let replay_orphan_state state bound orphan ctx =
+  let state1 = orphan_remove bound.session_id state
+  let updated_task = { ...bound; summary = bound.summary ++ orphan }
+  let state2 = put_task updated_task state1
+  match find_tool bound.call_id state2 with
+  | None -> (state2, [])
+  | Some tool ->
+    if tool.finished then
+      (state2, [])
+    else
+      let updated_tool = { ...tool; log = { ...tool.log; output = updated_task.summary } }
+      let state3 = save_tool updated_tool state2
+      let broadcasts =
+        direct_payload ctx [
+          ("type", json_string "tool_output"),
+          ("session_id", json_string ctx.session_id),
+          ("call_id", json_string updated_tool.log.call_id),
+          ("tool", json_string updated_tool.log.tool),
+          ("chunk", json_string orphan),
+        ]
+      (state3, broadcasts)
+
+bind_task_session_state : TrackerState -> String -> String -> OpCtx -> (TrackerState, List String)
+let bind_task_session_state state call_id session_id ctx =
+  match find_task_by_call call_id state with
+  | None -> (state, [])
+  | Some work_item ->
+    if session_id == "" || work_item.session_id == session_id then
+      (state, [])
+    else
+      let bound = { ...work_item; session_id }
+      let state1 = put_task bound state
+      let (state2, broadcasts1) = ensure_child_state state1 session_id (link_of_task bound) ctx
+      let orphan = orphan_get session_id state2
+      if orphan == "" then
+        (state2, broadcasts1)
+      else
+        let (state3, broadcasts2) = replay_orphan_state state2 bound orphan ctx
+        (state3, List.concat [broadcasts1, broadcasts2])
+
+bind_child_session_state :
+  TrackerState -> String -> OpCtx -> (TrackerState, List String, Option String)
+let bind_child_session_state state child_session ctx =
+  match find_task_by_session child_session state with
+  | Some work_item -> (state, [], Some work_item.call_id)
+  | None ->
+    match latest_open_unbound_task state with
+    | Some work_item ->
+      let (next, broadcasts) = bind_task_session_state state work_item.call_id child_session ctx
+      (next, broadcasts, Some work_item.call_id)
+    | None ->
+      let call_id = "subagent_" ++ child_session
+      let (state1, broadcasts1) =
+        if Option.is_some (find_tool call_id state) then
+          (state, [])
+        else
+          new_tool_state state { call_id; tool = "agent"; detail = "subagent"; args = "{}" } ctx
+      let state2 = start_task state1 call_id "subagent" true
+      let (state3, broadcasts2) = bind_task_session_state state2 call_id child_session ctx
+      (state3, List.concat [broadcasts1, broadcasts2], Some call_id)
+
+default_link : ChildLink
+let default_link = { call_id = ""; title = ""; agent = ""; prompt = "" }
+
+link_of_task : TaskState -> ChildLink
+let link_of_task work_item = {
+  call_id = work_item.call_id
+  title = work_item.title
+  agent = work_item.agent
+  prompt = work_item.prompt
+}
+
+fill_child_identity : ChildRuntime -> ChildLink -> String -> ChildRuntime
+let fill_child_identity child link root_session_id = {
+  ...child
+  call_id = if child.call_id == "" then link.call_id else child.call_id
+  title = if child.title == "" then link.title else child.title
+  agent = if child.agent == "" then link.agent else child.agent
+  prompt = if child.prompt == "" then link.prompt else child.prompt
+  parent_session_id =
+    if child.parent_session_id == "" then root_session_id else child.parent_session_id
+}
+
+fill_child_from_task : ChildRuntime -> Option TaskState -> ChildRuntime
+let fill_child_from_task child work_item =
+  match work_item with
+  | None -> child
+  | Some value -> {
+    ...child
+    call_id = if child.call_id == "" then value.call_id else child.call_id
+    title = if child.title == "" then value.title else child.title
+    agent = if child.agent == "" then value.agent else child.agent
+    prompt = if child.prompt == "" then value.prompt else child.prompt
+  }
+
+child_from_args : String -> String -> ChildLink -> Float -> ChildRuntime
+let child_from_args session_id root link now = {
+  session_id
+  parent_session_id = root
+  call_id = link.call_id
+  title = link.title
+  agent = link.agent
+  prompt = link.prompt
+  status = "running"
+  text = ""
+  thinking = ""
+  tools = []
+  tool_order = []
+  events = []
+  used_tokens = 0
+  context_size = 0
+  started_at = now
+  ended_at = 0
+  last_broadcast = 0
+}
+
+ensure_child_state : TrackerState -> String -> ChildLink -> OpCtx -> (TrackerState, List String)
+let ensure_child_state state raw_session link ctx =
+  let session_id = String.trim raw_session
+  if session_id == "" then
+    (state, [])
+  else
+    let work_item = find_task_by_session session_id state
+    match find_child session_id state with
+    | Some existing ->
+      let filled = fill_child_identity existing link ctx.root_session_id
+      let with_fields = fill_child_from_task filled work_item
+      (put_child with_fields state, [])
+    | None ->
+      let seed = child_from_args session_id ctx.root_session_id link ctx.now
+      let child = fill_child_from_task seed work_item
+      let state1 =
+        put_child child { ...state; child_order = List.append state.child_order [session_id] }
+      broadcast_child_state state1 session_id false ctx
+
+ensure_task_binding : TrackerState -> String -> OpCtx -> (TrackerState, List String, Option String)
+let ensure_task_binding state session_id ctx =
+  match find_task_by_session session_id state with
+  | Some work_item -> (state, [], Some work_item.call_id)
+  | None -> bind_child_session_state state session_id ctx
+
+child_append_text_broadcast :
+  TrackerState -> String -> String -> OpCtx -> (TrackerState, List String)
+let child_append_text_broadcast state session_id text ctx =
+  match find_child session_id state with
+  | None -> (state, [])
+  | Some child ->
+    let updated = { ...child; text = child.text ++ text }
+    let state1 = put_child updated state
+    broadcast_child_state state1 session_id false ctx
+
+child_append_thinking_broadcast :
+  TrackerState -> String -> String -> OpCtx -> (TrackerState, List String)
+let child_append_thinking_broadcast state session_id text ctx =
+  match find_child session_id state with
+  | None -> (state, [])
+  | Some child ->
+    let updated = { ...child; thinking = child.thinking ++ text }
+    let state1 = put_child updated state
+    broadcast_child_state state1 session_id false ctx
+
+append_task_chunk_state :
+  TrackerState -> TaskState -> String -> OpCtx -> (TrackerState, List String)
+let append_task_chunk_state state work_item chunk ctx =
+  let updated_task = { ...work_item; summary = work_item.summary ++ chunk }
+  let state1 = put_task updated_task state
+  match find_tool work_item.call_id state1 with
+  | None -> (state1, [])
+  | Some tool ->
+    let updated_tool = { ...tool; log = { ...tool.log; output = updated_task.summary } }
+    let state2 = save_tool updated_tool state1
+    let broadcasts =
+      turn_payload ctx [
+        ("type", json_string "tool_output"),
+        ("session_id", json_string ctx.session_id),
+        ("call_id", json_string updated_tool.log.call_id),
+        ("tool", json_string updated_tool.log.tool),
+        ("chunk", json_string chunk),
+      ]
+    (state2, broadcasts)
+
+append_child_text_state : TrackerState -> String -> String -> OpCtx -> (TrackerState, List String)
+let append_child_text_state state session_id text ctx =
+  if String.trim text == "" then
+    (state, [])
+  else
+    let (state1, broadcasts1, task_id) = ensure_task_binding state session_id ctx
+    match task_id with
+    | None -> (state1, broadcasts1)
+    | Some call_id ->
+      match find_task_by_call call_id state1 with
+      | None -> (state1, broadcasts1)
+      | Some work_item ->
+        if work_item.ended then
+          let (state2, broadcasts2) = child_append_text_broadcast state1 session_id text ctx
+          (state2, List.concat [broadcasts1, broadcasts2])
+        else
+          let (state2, broadcasts2) =
+            ensure_child_state state1 session_id (link_of_task work_item) ctx
+          let (state3, broadcasts3) = child_append_text_broadcast state2 session_id text ctx
+          let (state4, broadcasts4) = append_task_chunk_state state3 work_item text ctx
+          (state4, List.concat [broadcasts1, broadcasts2, broadcasts3, broadcasts4])
+
+append_child_thinking_state :
+  TrackerState -> String -> String -> OpCtx -> (TrackerState, List String)
+let append_child_thinking_state state session_id text ctx =
+  if String.trim text == "" || String.trim session_id == "" then
+    (state, [])
+  else
+    let (state1, broadcasts1, task_id) = ensure_task_binding state session_id ctx
+    match task_id with
+    | None -> (state1, broadcasts1)
+    | Some call_id ->
+      match find_task_by_call call_id state1 with
+      | None -> (state1, broadcasts1)
+      | Some work_item ->
+        if work_item.ended then
+          let (state2, broadcasts2) = child_append_thinking_broadcast state1 session_id text ctx
+          (state2, List.concat [broadcasts1, broadcasts2])
+        else
+          let (state2, broadcasts2) =
+            ensure_child_state state1 session_id (link_of_task work_item) ctx
+          let (state3, broadcasts3) = child_append_thinking_broadcast state2 session_id text ctx
+          (state3, List.concat [broadcasts1, broadcasts2, broadcasts3])
+
+record_child_usage_state : TrackerState -> String -> String -> OpCtx -> (TrackerState, List String)
+let record_child_usage_state state raw_session upd_json ctx =
+  let session_id = String.trim raw_session
+  if session_id == "" then
+    (state, [])
+  else
+    let (state1, broadcasts1, task_id) = ensure_task_binding state session_id ctx
+    let link =
+      match Option.bind (find_task_by_call _ state1) task_id with
+      | Some work_item -> link_of_task work_item
+      | None -> default_link
+    let (state2, broadcasts2) = ensure_child_state state1 session_id link ctx
+    match find_child session_id state2 with
+    | None -> (state2, List.concat [broadcasts1, broadcasts2])
+    | Some child ->
+      let (used, size) = usage_numbers (unknown_of upd_json)
+      let updated = {
+        ...child
+        used_tokens = if used > 0 then used else child.used_tokens
+        context_size = if size > 0 then size else child.context_size
+      }
+      let state3 = put_child updated state2
+      let (state4, broadcasts3) = broadcast_child_state state3 session_id false ctx
+      (state4, List.concat [broadcasts1, broadcasts2, broadcasts3])
+
+note_background_receipt_state : TrackerState -> String -> OpCtx -> (TrackerState, List String)
+let note_background_receipt_state state session_id ctx =
+  match find_task_by_session session_id state with
+  | Some work_item -> (put_task { ...work_item; background = true } state, [])
+  | None ->
+    match latest_open_unbound_task state with
+    | Some work_item ->
+      let state1 = put_task { ...work_item; background = true } state
+      bind_task_session_state state1 work_item.call_id session_id ctx
+    | None ->
+      let call_id = "subagent_" ++ session_id
+      let (state1, broadcasts1) =
+        if Option.is_some (find_tool call_id state) then
+          (state, [])
+        else
+          new_tool_state state { call_id; tool = "agent"; detail = "subagent"; args = "{}" } ctx
+      let state2 = start_task state1 call_id "subagent" true
+      let (state3, broadcasts2) = bind_task_session_state state2 call_id session_id ctx
+      (state3, List.concat [broadcasts1, broadcasts2])
+
+next_child_tool_id : String -> ChildRuntime -> String
+let rec next_child_tool_id candidate child =
+  if Option.is_some (list_get_by (.call_id) candidate child.tools) then
+    next_child_tool_id (candidate ++ "_x") child
+  else
+    candidate
+
+apply_child_tool_update : ChildRuntime -> ChildToolFold -> ChildRuntime
+let apply_child_tool_update child fold =
+  let title = String.trim fold.title
+  let mapped = AcpTracker.normalize_tool_status fold.raw_status
+  let event_kind = AcpTracker.child_event_kind mapped
+  match list_get_by (.call_id) fold.call_id child.tools with
+  | Some tool ->
+    let next_title = if title != "" then title else tool.title
+    let terminal_change = mapped != tool.status && (mapped == "ok" || mapped == "error")
+    let updated_tool = { ...tool; title = next_title; status = mapped }
+    let with_tools = { ...child; tools = list_put_by .call_id updated_tool child.tools }
+    if terminal_change then
+      append_event_child with_tools (event_of event_kind next_title mapped fold.now)
+    else
+      with_tools
+  | None ->
+    let tool_title = first_non_empty [title, String.trim fold.kind_name, "tool"]
+    let tool = { call_id = fold.call_id; title = tool_title; status = mapped }
+    let with_tools = {
+      ...child
+      tools = List.append child.tools [tool]
+      tool_order = List.append child.tool_order [fold.call_id]
+    }
+    append_event_child with_tools (event_of event_kind tool_title mapped fold.now)
+
+handle_child_tool_update_state :
+  TrackerState -> String -> Unknown -> OpCtx -> (TrackerState, List String)
+let handle_child_tool_update_state state session_id upd ctx =
+  let (state1, broadcasts1, task_id) = ensure_task_binding state session_id ctx
+  let link =
+    match Option.bind (find_task_by_call _ state1) task_id with
+    | Some work_item -> link_of_task work_item
+    | None -> default_link
+  let (state2, broadcasts2) = ensure_child_state state1 session_id link ctx
+  let title = field_string "title" upd
+  let raw_status = field_string "status" upd
+  let (state3, child_broadcasts) =
+    match find_child (String.trim session_id) state2 with
+    | None -> (state2, [])
+    | Some child ->
+      let given_id = String.trim (field_string "toolCallId" upd)
+      let tool_call_id =
+        if given_id != "" then
+          given_id
+        else
+          next_child_tool_id "child_tool_\{(List.length child.tool_order) + 1}" child
+      let fold = {
+        call_id = tool_call_id
+        title
+        kind_name = field_string "kind" upd
+        raw_status
+        now = ctx.now
+      }
+      let updated = apply_child_tool_update child fold
+      let stateA = put_child updated state2
+      broadcast_child_state stateA (String.trim session_id) false ctx
+  let line_base = String.trim title
+  let (state4, broadcasts4) =
+    match Option.bind (find_task_by_call _ state3) task_id with
+    | None -> (state3, [])
+    | Some work_item ->
+      if line_base == "" || work_item.ended then
+        (state3, [])
+      else
+        let raw = String.trim raw_status
+        let line = if raw != "" then "\{line_base} (\{raw})" else line_base
+        let chunk = "\n→ " ++ line
+        append_task_chunk_state state3 work_item chunk ctx
+  (state4, List.concat [broadcasts1, broadcasts2, child_broadcasts, broadcasts4])
+
+type alias ToolStep = {
+  state : TrackerState
+  tool : ToolState
+  broadcasts : List String
+  significant : Bool
+}
+
+placeholder_tool : String -> ToolState
+let placeholder_tool call_id = {
+  log = {
+    call_id
+    tool = "acp"
+    detail = "acp"
+    arguments = "{}"
+    status = "running"
+    output = ""
+    duration_ms = 0
+    child = None
+  }
+  started_at = 0
+  finished = false
+  truncated = false
+  background_shell = false
+}
+
+meta_tool_name : Unknown -> String
+let meta_tool_name upd =
+  match u_field "_meta" upd with
+  | None -> ""
+  | Some meta ->
+    ["toolName", "tool", "name"]
+    |> List.map (fun key -> String.trim (field_string key meta))
+    |> first_non_empty
+
+update_tool_detail : ToolLog -> String -> String -> (String, Bool)
+let update_tool_detail log title loc =
+  if title != "" && title != log.detail then
+    (title, true)
+  else if log.detail == "" && loc != "" then
+    (loc, true)
+  else
+    (log.detail, false)
+
+update_tool_args : ToolLog -> String -> (String, Bool)
+let update_tool_args log args =
+  if args != "" && (log.arguments == "" || log.arguments == "{}") then
+    (args, true)
+  else
+    (log.arguments, false)
+
+update_tool_meta : ToolState -> ToolMeta -> (ToolState, Bool)
+let update_tool_meta tool meta =
+  let log0 = tool.log
+  let tool_name =
+    if meta.kind_name != "" && (log0.tool == "" || log0.tool == "acp") then
+      meta.kind_name
+    else
+      log0.tool
+  let (detail, detail_changed) = update_tool_detail log0 meta.title meta.loc
+  let (arguments, args_changed) = update_tool_args log0 meta.args
+  let log1 = { ...log0; tool = tool_name; detail; arguments }
+  ({ ...tool; log = log1 }, detail_changed || args_changed || tool_name != log0.tool)
+
+parse_tool_frame : TrackerState -> Unknown -> ParsedToolFrame
+let parse_tool_frame state upd =
+  let raw_id = String.trim (field_string "toolCallId" upd)
+  let call_id = if raw_id != "" then raw_id else "acp_tool_\{(List.length state.order) + 1}"
+  let raw_status = field_string "status" upd
+  let mapped_status = AcpTracker.normalize_tool_status raw_status
+  {
+    call_id
+    kind_name = String.trim (field_string "kind" upd)
+    title = String.trim (field_string "title" upd)
+    loc = extract_tool_location_value upd
+    args = extract_tool_args_value upd
+    upd
+    mapped_status
+    is_terminal = mapped_status == "ok" || mapped_status == "error"
+    new_output = extract_tool_output_value upd
+  }
+
+tool_identity_step : TrackerState -> ParsedToolFrame -> OpCtx -> ToolStep
+let tool_identity_step state frame ctx =
+  match find_tool frame.call_id state with
+  | None ->
+    let meta = meta_tool_name frame.upd
+    let initial = first_non_empty [frame.kind_name, meta, "acp"]
+    let tool_name = if initial == "other" && meta != "" then meta else initial
+    let detail = first_non_empty [frame.title, frame.loc, tool_name]
+    let (state1, broadcasts1) =
+      new_tool_state
+        state
+        {
+          call_id = frame.call_id
+          tool = tool_name
+          detail
+          args = frame.args
+        }
+        ctx
+    let base = Option.with_default (placeholder_tool frame.call_id) (find_tool frame.call_id state1)
+    let updated =
+      if is_background_shell_value frame.upd then { ...base; background_shell = true } else base
+    let state2 =
+      if updated.background_shell != base.background_shell then save_tool updated state1 else state1
+    { state = state2; tool = updated; broadcasts = broadcasts1; significant = true }
+  | Some tool ->
+    let meta = {
+      kind_name = frame.kind_name
+      title = frame.title
+      loc = frame.loc
+      args = frame.args
+    }
+    let (updated_meta, changed) = update_tool_meta tool meta
+    let updated =
+      if is_background_shell_value frame.upd then
+        { ...updated_meta; background_shell = true }
+      else
+        updated_meta
+    let state1 = save_tool updated state
+    let broadcasts =
+      if changed && not frame.is_terminal then
+        turn_payload ctx [
+          ("type", json_string "tool_started"),
+          ("session_id", json_string ctx.session_id),
+          ("call_id", json_string updated.log.call_id),
+          ("tool", json_string updated.log.tool),
+          ("detail", json_string updated.log.detail),
+          ("arguments", json_string updated.log.arguments),
+        ]
+      else
+        []
+    { state = state1; tool = updated; broadcasts; significant = false }
+
+is_subagent_title : String -> Bool
+let is_subagent_title title =
+  let lowered = String.to_lower (String.trim title)
+  lowered == "task" || lowered == "subagent"
+
+create_subagent_task : TrackerState -> ParsedToolFrame -> OpCtx -> (TrackerState, List String, Bool)
+let create_subagent_task state frame ctx =
+  let task_title = first_non_empty [ctx.description, frame.title, ctx.agent]
+  let created = {
+    call_id = frame.call_id
+    session_id = ""
+    title = task_title
+    agent = ctx.agent
+    prompt = ctx.prompt
+    background = ctx.subagent_background
+    ended = false
+    status = ""
+    summary = ""
+  }
+  (put_task created state, [], true)
+
+update_subagent_task : TrackerState -> TaskState -> OpCtx -> (TrackerState, List String, Bool)
+let update_subagent_task state existing ctx =
+  let updated = {
+    ...existing
+    background = existing.background || ctx.subagent_background
+    agent = if existing.agent == "" then ctx.agent else existing.agent
+    prompt = if existing.prompt == "" then ctx.prompt else existing.prompt
+  }
+  let state1 = put_task updated state
+  if updated.session_id != "" && (ctx.agent != "" || ctx.prompt != "") then
+    let (state2, broadcasts) =
+      ensure_child_state state1 updated.session_id (link_of_task updated) ctx
+    let state3 =
+      match find_child updated.session_id state2 with
+      | Some child -> sync_child_log_only state2 child
+      | None -> state2
+    (state3, broadcasts, false)
+  else
+    (state1, [], false)
+
+apply_subagent_detail_state :
+  TrackerState -> ParsedToolFrame -> OpCtx -> (TrackerState, List String, Bool)
+let apply_subagent_detail_state state frame ctx =
+  let work_item = find_task_by_call frame.call_id state
+  if ctx.agent != "" then
+    match work_item with
+    | None -> create_subagent_task state frame ctx
+    | Some existing -> update_subagent_task state existing ctx
+  else if (frame.kind_name == "agent" || is_subagent_title frame.title) && work_item == None then
+    let task_title = first_non_empty [frame.title, "subagent"]
+    (start_task state frame.call_id task_title false, [], true)
+  else
+    (state, [], false)
+
+apply_background_receipt_state :
+  TrackerState -> String -> String -> OpCtx -> (TrackerState, List String, Bool, Bool)
+let apply_background_receipt_state state call_id title ctx =
+  if ctx.background_session == "" then
+    (state, [], false, false)
+  else
+    let (state1, created) =
+      match find_task_by_call call_id state with
+      | None ->
+        let task_title = first_non_empty [title, "subagent"]
+        (start_task state call_id task_title true, true)
+      | Some _ -> (state, false)
+    let state2 =
+      match find_task_by_call call_id state1 with
+      | None -> state1
+      | Some work_item -> put_task { ...work_item; background = true } state1
+    let (state3, broadcasts) = bind_task_session_state state2 call_id ctx.background_session ctx
+    (state3, broadcasts, created, true)
+
+apply_subagent_ends_state : TrackerState -> OpCtx -> (TrackerState, List String, Bool)
+let apply_subagent_ends_state state ctx =
+  List.fold_left
+    (fun (current, broadcasts, significant) ending ->
+      match find_task_by_session ending.session current with
+      | None -> (current, broadcasts, significant)
+      | Some work_item ->
+        if work_item.ended then
+          (current, broadcasts, significant)
+        else
+          let (next, next_broadcasts) = end_task_state current work_item.call_id ending.status ctx
+          (next, List.concat [broadcasts, next_broadcasts], true)
+    )
+    (state, [], false)
+    ctx.subagent_ends
+
+truncate_output : String -> (String, Bool)
+let truncate_output text =
+  let (clipped, truncated) = truncate_bytes_utf8_value text 32768
+  if truncated then (clipped ++ "\n...[truncated]", true) else (clipped, false)
+
+tool_output_broadcasts : OpCtx -> ToolState -> String -> List String
+let tool_output_broadcasts ctx tool chunk =
+  if chunk == "" then
+    []
+  else
+    turn_payload ctx [
+      ("type", json_string "tool_output"),
+      ("session_id", json_string ctx.session_id),
+      ("call_id", json_string tool.log.call_id),
+      ("tool", json_string tool.log.tool),
+      ("chunk", json_string chunk),
+    ]
+
+apply_output_prefix :
+  OpCtx -> TrackerState -> ToolState -> OutputCandidate -> (TrackerState, List String)
+let apply_output_prefix ctx state tool candidate =
+  let prev = tool.log.output
+  let delta = String.slice (String.length prev) (String.length candidate.text) candidate.text
+  let updated = {
+    ...tool
+    log = { ...tool.log; output = candidate.text }
+    truncated = tool.truncated || candidate.truncated
+  }
+  let state1 = save_tool updated state
+  let broadcasts = if candidate.terminal then [] else tool_output_broadcasts ctx updated delta
+  (state1, broadcasts)
+
+apply_output_terminal : TrackerState -> ToolState -> OutputCandidate -> (TrackerState, List String)
+let apply_output_terminal state tool candidate =
+  let updated = {
+    ...tool
+    log = { ...tool.log; output = candidate.text }
+    truncated = candidate.truncated
+  }
+  (save_tool updated state, [])
+
+apply_output_appended :
+  OpCtx -> TrackerState -> ToolState -> OutputCandidate -> (TrackerState, List String)
+let apply_output_appended ctx state tool candidate =
+  let prev = tool.log.output
+  let (combined, combined_truncated) = truncate_bytes_utf8_value (prev ++ candidate.text) 32768
+  let final_text = if combined_truncated then combined ++ "\n...[truncated]" else combined
+  let updated = {
+    ...tool
+    log = { ...tool.log; output = final_text }
+    truncated = combined_truncated
+  }
+  let state1 = save_tool updated state
+  let delta = String.slice (String.length prev) (String.length final_text) final_text
+  (state1, tool_output_broadcasts ctx updated delta)
+
+apply_tool_output_state : TrackerState -> OutputStep -> OpCtx -> (TrackerState, List String)
+let apply_tool_output_state state step ctx =
+  match find_tool step.call_id state with
+  | None -> (state, [])
+  | Some tool ->
+    let prev = tool.log.output
+    let (text, truncated) = truncate_output step.output
+    let candidate = { text; truncated; terminal = step.is_terminal }
+    if prev == "" || String.starts_with candidate.text prev then
+      apply_output_prefix ctx state tool candidate
+    else if candidate.text != prev then
+      if candidate.terminal then
+        apply_output_terminal state tool candidate
+      else if tool.truncated then
+        (state, [])
+      else
+        apply_output_appended ctx state tool candidate
+    else
+      (state, [])
+
+find_child_by_call : String -> TrackerState -> Option ChildRuntime
+let rec find_child_by_call call_id state =
+  match state.child_order with
+  | [] -> None
+  | [session_id, ...rest] ->
+    match find_child session_id state with
+    | Some child ->
+      if child.call_id == call_id then
+        Some child
+      else
+        find_child_by_call call_id { ...state; child_order = rest }
+    | None -> find_child_by_call call_id { ...state; child_order = rest }
+
+terminal_tool_finished_payload : OpCtx -> ToolState -> List String
+let terminal_tool_finished_payload ctx tool =
+  turn_payload ctx [
+    ("type", json_string "tool_finished"),
+    ("session_id", json_string ctx.session_id),
+    ("call_id", json_string tool.log.call_id),
+    ("tool", json_string tool.log.tool),
+    ("detail", json_string tool.log.detail),
+    ("status", json_string tool.log.status),
+    ("output", json_string tool.log.output),
+    ("arguments", json_string tool.log.arguments),
+    ("duration_ms", show tool.log.duration_ms),
+  ]
+
+apply_terminal_tool_state : TrackerState -> String -> String -> OpCtx -> (TrackerState, List String)
+let apply_terminal_tool_state state call_id mapped_status ctx =
+  match find_tool call_id state with
+  | None -> (state, [])
+  | Some tool ->
+    if tool.finished then
+      (state, [])
+    else
+      let tool0 = { ...tool; finished = true }
+      let state0 = save_tool tool0 state
+      let (state1, broadcasts1) =
+        match find_task_by_call call_id state0 with
+        | None -> (state0, [])
+        | Some work_item ->
+          let ended_task = { ...work_item; ended = true; status = mapped_status }
+          let stateA = put_task ended_task state0
+          let (stateB, broadcasts_ensure, child_opt) =
+            if ended_task.session_id != "" then
+              let (ensured, ensure_bc) =
+                ensure_child_state stateA ended_task.session_id (link_of_task ended_task) ctx
+              (ensured, ensure_bc, find_child ended_task.session_id ensured)
+            else
+              (stateA, [], find_child_by_call ended_task.call_id stateA)
+          match child_opt with
+          | None -> (stateB, broadcasts_ensure)
+          | Some child ->
+            let seeded = child_text_with_seed child tool0.log.output
+            let stateC = put_child seeded stateB
+            let stateD = sync_child_log_only stateC seeded
+            let (stateE, finish_bc) = finish_child_state stateD seeded.session_id mapped_status ctx
+            (stateE, List.concat [broadcasts_ensure, finish_bc])
+      let current = Option.with_default tool0 (find_tool call_id state1)
+      let updated = {
+        ...current
+        finished = true
+        log = {
+          ...current.log
+          status = mapped_status
+          duration_ms = Int.truncate (ctx.now - current.started_at)
+        }
+      }
+      let state2 = save_tool updated state1
+      let broadcasts2 = terminal_tool_finished_payload ctx updated
+      (state2, List.concat [broadcasts1, broadcasts2])
+
+background_active_state : TrackerState -> String -> Bool
+let background_active_state state call_id =
+  match find_task_by_call call_id state with
+  | Some work_item -> work_item.background && not work_item.ended
+  | None -> false
+
+apply_tool_output_step : TrackerState -> OutputStep -> OpCtx -> (TrackerState, List String)
+let apply_tool_output_step state step ctx =
+  if step.output != "" then apply_tool_output_state state step ctx else (state, [])
+
+apply_tool_finish_step :
+  TrackerState -> ParsedToolFrame -> Bool -> OpCtx -> (TrackerState, List String, Bool)
+let apply_tool_finish_step state frame terminal ctx =
+  match find_tool frame.call_id state with
+  | None -> (state, [], false)
+  | Some tool ->
+    if terminal && not tool.finished then
+      let (next, broadcasts) = apply_terminal_tool_state state frame.call_id frame.mapped_status ctx
+      (next, broadcasts, true)
+    else
+      (save_tool tool state, [], false)
+
+handle_tool_update_state :
+  TrackerState -> String -> String -> OpCtx -> (TrackerState, List String, Bool)
+let handle_tool_update_state state upd_json child_session ctx =
+  let upd = unknown_of upd_json
+  if child_session != "" then
+    let (next, broadcasts) = handle_child_tool_update_state state child_session upd ctx
+    (next, broadcasts, false)
+  else
+    let frame = parse_tool_frame state upd
+    let identity = tool_identity_step state frame ctx
+    let (state2, broadcasts2, significant2) = apply_subagent_detail_state identity.state frame ctx
+    let (state3, broadcasts3, significant3, cleared_receipt) =
+      apply_background_receipt_state state2 frame.call_id frame.title ctx
+    let (state4, broadcasts4, significant4) = apply_subagent_ends_state state3 ctx
+    let terminal_now = frame.is_terminal && not (background_active_state state4 frame.call_id)
+    let output_text = if cleared_receipt then "" else frame.new_output
+    let (state5, broadcasts5) =
+      apply_tool_output_step
+        state4
+        {
+          call_id = frame.call_id
+          output = output_text
+          is_terminal = terminal_now
+        }
+        ctx
+    let (state6, broadcasts6, will_finish) = apply_tool_finish_step state5 frame terminal_now ctx
+    let broadcasts =
+      List.concat [
+        identity.broadcasts,
+        broadcasts2,
+        broadcasts3,
+        broadcasts4,
+        broadcasts5,
+        broadcasts6,
+      ]
+    let significant =
+      List.contains true [
+        identity.significant,
+        significant2,
+        significant3,
+        significant4,
+        will_finish,
+      ]
+    (state6, broadcasts, significant)
+
+// ============================================================================
+// Compaction folds
+// ============================================================================
+
+compaction_payload : OpCtx -> CompactionInfo -> List String
+let compaction_payload ctx info =
+  let base = [
+    ("type", json_string "acp_compaction"),
+    ("session_id", json_string ctx.session_id),
+    ("compaction_id", json_string info.id),
+    ("status", json_string info.status),
+    ("child_session_id", json_string info.child_session),
+  ]
+  let pairs =
+    if info.status == "completed" then
+      List.append base [("summary", json_string info.summary)]
+    else
+      base
+  turn_payload ctx pairs
+
+ensure_compaction_tool : TrackerState -> String -> OpCtx -> (TrackerState, List String)
+let ensure_compaction_tool state call_id ctx =
+  if Option.is_some (find_tool call_id state) then
+    (state, [])
+  else
+    new_tool_state state { call_id; tool = "think"; detail = "Compact context"; args = "{}" } ctx
+
+compaction_terminal_status : String -> Bool
+let compaction_terminal_status status = List.contains status ["completed", "failed", "cancelled"]
+
+updated_compaction_tool : ToolState -> CompactionInfo -> OpCtx -> (ToolState, Bool)
+let updated_compaction_tool tool info ctx =
+  let terminal = compaction_terminal_status info.status
+  let output = if info.summary != "" then info.summary else tool.log.output
+  let newly_finished = terminal && not tool.finished
+  if newly_finished then
+    let log_status = if info.status == "completed" then "ok" else "error"
+    let final_output = if log_status == "error" && output == "" then info.error_text else output
+    (
+      {
+        ...tool
+        finished = true
+        log = {
+          ...tool.log
+          status = log_status
+          output = final_output
+          duration_ms = Int.truncate (ctx.now - tool.started_at)
+        }
+      },
+      true,
+    )
+  else if info.summary != "" then
+    ({ ...tool; log = { ...tool.log; output } }, false)
+  else
+    (tool, false)
+
+apply_compaction_tool_update :
+  TrackerState -> String -> CompactionInfo -> OpCtx -> (TrackerState, List String, Bool)
+let apply_compaction_tool_update state call_id info ctx =
+  let (state1, broadcasts1) = ensure_compaction_tool state call_id ctx
+  let tool = Option.with_default (placeholder_tool call_id) (find_tool call_id state1)
+  let (updated, newly_finished) = updated_compaction_tool tool info ctx
+  let state2 = save_tool updated state1
+  let direct = if newly_finished then terminal_tool_finished_payload ctx updated else []
+  (state2, List.concat [broadcasts1, direct, compaction_payload ctx info], true)
+
+handle_compaction_update_state :
+  TrackerState -> String -> String -> OpCtx -> (TrackerState, List String, Bool)
+let handle_compaction_update_state state upd_json child_session ctx =
+  let upd = unknown_of upd_json
+  if field_string "sessionUpdate" upd == "compaction_summary_chunk" then
+    handle_compaction_chunk_state state upd child_session ctx
+  else
+    let info = {
+      id = compaction_id_value upd
+      status = normalize_compaction_status (field_string "status" upd)
+      child_session
+      summary =
+        first_non_empty [compaction_text_field "summary" upd, compaction_text_field "content" upd]
+      error_text = compaction_text_field "error" upd
+    }
+    if info.child_session != "" then
+      (state, compaction_payload ctx info, false)
+    else
+      apply_compaction_tool_update state ("acp-compaction:" ++ info.id) info ctx
+
+handle_compaction_chunk_state :
+  TrackerState -> Unknown -> String -> OpCtx -> (TrackerState, List String, Bool)
+let handle_compaction_chunk_state state upd child_session ctx =
+  let compaction_id = compaction_id_value upd
+  let chunk =
+    first_non_empty [
+      compaction_text_field "content" upd,
+      compaction_text_field "summary" upd,
+      field_string "text" upd,
+    ]
+  let child_info = {
+    id = compaction_id
+    status = "started"
+    child_session
+    summary = ""
+    error_text = ""
+  }
+  if child_session != "" then
+    (state, compaction_payload ctx child_info, false)
+  else
+    let call_id = "acp-compaction:" ++ compaction_id
+    let (state1, broadcasts1) = ensure_compaction_tool state call_id ctx
+    let tool = Option.with_default (placeholder_tool call_id) (find_tool call_id state1)
+    let started_info = {
+      id = compaction_id
+      status = "started"
+      child_session = ""
+      summary = ""
+      error_text = ""
+    }
+    if tool.finished || chunk == "" then
+      (state1, List.concat [broadcasts1, compaction_payload ctx started_info], false)
+    else
+      let updated = { ...tool; log = { ...tool.log; output = tool.log.output ++ chunk } }
+      let state2 = save_tool updated state1
+      let direct =
+        direct_payload ctx [
+          ("type", json_string "tool_output"),
+          ("session_id", json_string ctx.session_id),
+          ("call_id", json_string updated.log.call_id),
+          ("tool", json_string updated.log.tool),
+          ("chunk", json_string chunk),
+        ]
+      let broadcasts = List.concat [broadcasts1, direct, compaction_payload ctx started_info]
+      (state2, broadcasts, false)
+
+// ============================================================================
+// Finish-all / snapshots / polling / overlay
+// ============================================================================
+
+snapshot_logs_of : TrackerState -> List ToolLog
+let snapshot_logs_of state =
+  state.order
+  |> List.filter_map (fun call_id -> Option.map (.log) (find_tool call_id state))
+
+snapshot_logs : String -> String
+let snapshot_logs state_json =
+  let logs = snapshot_logs_of (decode_state state_json) |> List.map tool_log_public_json
+  "[" ++ String.join "," logs ++ "]"
+
+finish_children_state : TrackerState -> OpCtx -> (TrackerState, List String)
+let finish_children_state state ctx =
+  let (state1, broadcasts) =
+    List.fold_left
+      (fun (current, broadcasts) session_id ->
+        match find_child session_id current with
+        | None -> (current, broadcasts)
+        | Some child ->
+          if AcpTracker.is_terminal_child_status child.status then
+            (current, broadcasts)
+          else
+            let (next, next_broadcasts) = finish_child_state current session_id "interrupted" ctx
+            (next, List.concat [broadcasts, next_broadcasts])
+      )
+      (state, [])
+      state.child_order
+  let state2 =
+    List.fold_left
+      (fun current session_id ->
+        match find_child session_id current with
+        | None -> current
+        | Some child -> sync_child_log_only current child
+      )
+      state1
+      state1.child_order
+  (state2, broadcasts)
+
+finish_all_state : TrackerState -> Bool -> OpCtx -> (TrackerState, List String)
+let finish_all_state state failed ctx =
+  let (state1, broadcasts_children) = finish_children_state state ctx
+  let fallback = if failed then "error" else "ok"
+  let (state2, broadcasts_tools) =
+    List.fold_left
+      (fun (current, broadcasts) call_id ->
+        match find_tool call_id current with
+        | None -> (current, broadcasts)
+        | Some tool ->
+          if tool.finished then
+            (current, broadcasts)
+          else
+            let output =
+              if tool.background_shell
+                && not failed
+                && not (String.contains tool.log.output background_shell_marker) then
+                tool.log.output ++ "\n" ++ background_shell_marker
+              else
+                tool.log.output
+            let updated = {
+              ...tool
+              finished = true
+              log = {
+                ...tool.log
+                status = fallback
+                output
+                duration_ms = Int.truncate (ctx.now - tool.started_at)
+              }
+            }
+            let next = save_tool updated current
+            let payload =
+              turn_payload ctx [
+                ("type", json_string "tool_finished"),
+                ("session_id", json_string ctx.session_id),
+                ("call_id", json_string updated.log.call_id),
+                ("tool", json_string updated.log.tool),
+                ("detail", json_string updated.log.detail),
+                ("status", json_string updated.log.status),
+                ("output", json_string updated.log.output),
+                ("arguments", json_string updated.log.arguments),
+                ("duration_ms", show updated.log.duration_ms),
+              ]
+            (next, List.concat [broadcasts, payload])
+      )
+      (state1, [])
+      state1.order
+  (state2, List.concat [broadcasts_children, broadcasts_tools])
+
+poll_idle_ids_state : TrackerState -> List String
+let poll_idle_ids_state state =
+  state.tasks
+  |> List.filter (fun work_item ->
+    work_item.background && not work_item.ended && work_item.session_id != ""
+  )
+  |> List.map (.session_id)
+
+poll_idle_ids : String -> String
+let poll_idle_ids state_json =
+  Http.encode_json (Schema.list Schema.string) (poll_idle_ids_state (decode_state state_json))
+
+poll_idle_apply_state : TrackerState -> String -> OpCtx -> (TrackerState, List String, Bool)
+let poll_idle_apply_state state outcomes_json ctx =
+  let outcomes = JsonObject.string_pairs outcomes_json
+  let lookup session_id =
+    match List.find (fun (key, _) -> key == session_id) outcomes with
+    | Some (_, status) -> status
+    | None -> ""
+  let ended =
+    state.tasks
+    |> List.filter (fun work_item -> work_item.background && not work_item.ended)
+    |> List.filter (lookup _.session_id != "")
+  let (final_state, broadcasts, _) =
+    List.fold_left
+      (fun (current, broadcasts, any) work_item ->
+        let raw = lookup work_item.session_id
+        if raw == "" then
+          (current, broadcasts, any)
+        else
+          let status = if raw == "stopped" then "error" else raw
+          let (next, next_broadcasts) = end_task_state current work_item.call_id status ctx
+          (next, List.concat [broadcasts, next_broadcasts], true)
+      )
+      (state, [], false)
+      ended
+  (final_state, broadcasts, not (List.is_empty ended))
+
+overlay_child_state : TrackerState -> ChildRuntime -> OpCtx -> (TrackerState, List String)
+let overlay_child_state state child ctx =
+  if Option.is_none (find_child child.session_id state) then
+    (state, [])
+  else
+    let state1 = put_child child state
+    broadcast_child_state state1 child.session_id false ctx
+
+has_open_background_state : TrackerState -> Bool
+let has_open_background_state state =
+  List.any (fun work_item -> work_item.background && not work_item.ended) state.tasks
+
+has_open_tasks_state : TrackerState -> Bool
+let has_open_tasks_state state = List.any (not _.ended) state.tasks
+
+has_open_work_state : TrackerState -> Bool
+let has_open_work_state state =
+  has_open_background_state state
+    || has_open_tasks_state state
+    || List.any (not _.finished) state.tools
+
+has_blocking_open_work_state : TrackerState -> Bool
+let has_blocking_open_work_state state =
+  has_open_tasks_state state
+    || List.any (fun tool -> not tool.finished && not tool.background_shell) state.tools
+
+// ============================================================================
+// Public entrypoints (Go bridge)
+// ============================================================================
+
+handle_compaction_update : String -> String -> String -> String -> String
+let handle_compaction_update state_json upd_json child_session ctx_json =
+  let ctx = decode_ctx ctx_json
+  let state = apply_hydrates (decode_state state_json) ctx.hydrate
+  let (next, broadcasts, significant) =
+    handle_compaction_update_state state upd_json child_session ctx
+  encode_result next broadcasts significant
+
+handle_compaction_summary_chunk : String -> String -> String -> String -> String
+let handle_compaction_summary_chunk state_json upd_json child_session ctx_json =
+  let ctx = decode_ctx ctx_json
+  let state = apply_hydrates (decode_state state_json) ctx.hydrate
+  let (next, broadcasts, _) =
+    handle_compaction_chunk_state state (unknown_of upd_json) child_session ctx
+  encode_result next broadcasts false
+
+handle_tool_update : String -> String -> String -> String -> String
+let handle_tool_update state_json upd_json child_session ctx_json =
+  let ctx = decode_ctx ctx_json
+  let state = apply_hydrates (decode_state state_json) ctx.hydrate
+  let (next, broadcasts, significant) = handle_tool_update_state state upd_json child_session ctx
+  encode_result next broadcasts significant
+
+handle_child_tool_update : String -> String -> String -> String -> String
+let handle_child_tool_update state_json child_session upd_json ctx_json =
+  let ctx = decode_ctx ctx_json
+  let state = apply_hydrates (decode_state state_json) ctx.hydrate
+  let (next, broadcasts) =
+    handle_child_tool_update_state state child_session (unknown_of upd_json) ctx
+  encode_result next broadcasts false
+
+append_child_text : String -> String -> String -> String -> String
+let append_child_text state_json session_id text ctx_json =
+  let ctx = decode_ctx ctx_json
+  let state = apply_hydrates (decode_state state_json) ctx.hydrate
+  let (next, broadcasts) = append_child_text_state state session_id text ctx
+  encode_result next broadcasts false
+
+append_child_thinking : String -> String -> String -> String -> String
+let append_child_thinking state_json session_id text ctx_json =
+  let ctx = decode_ctx ctx_json
+  let state = apply_hydrates (decode_state state_json) ctx.hydrate
+  let (next, broadcasts) = append_child_thinking_state state session_id text ctx
+  encode_result next broadcasts false
+
+record_child_usage : String -> String -> String -> String -> String
+let record_child_usage state_json child_session upd_json ctx_json =
+  let ctx = decode_ctx ctx_json
+  let state = apply_hydrates (decode_state state_json) ctx.hydrate
+  let (next, broadcasts) = record_child_usage_state state child_session upd_json ctx
+  encode_result next broadcasts false
+
+append_text_part : String -> String -> String -> String
+let append_text_part state_json part_type delta =
+  let state = decode_state state_json
+  let next = { ...state; parts = append_part_text part_type delta state.parts }
+  encode_result next [] false
+
+ensure_child : String -> String -> String -> String -> String
+let ensure_child state_json child_session link_json ctx_json =
+  let ctx = decode_ctx ctx_json
+  let state = apply_hydrates (decode_state state_json) ctx.hydrate
+  let link = Option.with_default default_link (Http.decode ChildLink.schema link_json)
+  let (next, broadcasts) = ensure_child_state state child_session link ctx
+  encode_result next broadcasts false
+
+bind_task_session : String -> String -> String -> String -> String
+let bind_task_session state_json call_id session_id ctx_json =
+  let ctx = decode_ctx ctx_json
+  let state = apply_hydrates (decode_state state_json) ctx.hydrate
+  let (next, broadcasts) = bind_task_session_state state call_id session_id ctx
+  encode_result next broadcasts false
+
+note_background_receipt : String -> String -> String -> String
+let note_background_receipt state_json session_id ctx_json =
+  let ctx = decode_ctx ctx_json
+  let state = apply_hydrates (decode_state state_json) ctx.hydrate
+  let (next, broadcasts) = note_background_receipt_state state session_id ctx
+  encode_result next broadcasts false
+
+release_background_state : TrackerState -> String -> String -> OpCtx -> (TrackerState, List String)
+let release_background_state state status note ctx =
+  let targets =
+    state.tasks
+    |> List.filter (fun work_item -> work_item.background && not work_item.ended)
+    |> List.map (.call_id)
+  List.fold_left
+    (fun (current, broadcasts) call_id ->
+      match find_task_by_call call_id current with
+      | None -> (current, broadcasts)
+      | Some work_item ->
+        let noted =
+          if note != "" then
+            { ...work_item; summary = work_item.summary ++ "\n[" ++ note ++ "]" }
+          else
+            work_item
+        let state1 = put_task noted current
+        let (next, next_broadcasts) = end_task_state state1 call_id status ctx
+        (next, List.concat [broadcasts, next_broadcasts])
+    )
+    (state, [])
+    targets
+
+release_background : String -> String -> String -> String -> String
+let release_background state_json status note ctx_json =
+  let ctx = decode_ctx ctx_json
+  let state = apply_hydrates (decode_state state_json) ctx.hydrate
+  let (next, broadcasts) = release_background_state state status note ctx
+  encode_result next broadcasts false
+
+end_task : String -> String -> String -> String -> String
+let end_task state_json call_id status ctx_json =
+  let ctx = decode_ctx ctx_json
+  let state = apply_hydrates (decode_state state_json) ctx.hydrate
+  let (next, broadcasts) = end_task_state state call_id status ctx
+  encode_result next broadcasts false
+
+finish_child : String -> String -> String -> String -> String
+let finish_child state_json session_id status ctx_json =
+  let ctx = decode_ctx ctx_json
+  let state = apply_hydrates (decode_state state_json) ctx.hydrate
+  let (next, broadcasts) = finish_child_state state session_id status ctx
+  encode_result next broadcasts false
+
+finish_all : String -> String -> String -> String
+let finish_all state_json failed_flag ctx_json =
+  let ctx = decode_ctx ctx_json
+  let state = apply_hydrates (decode_state state_json) ctx.hydrate
+  let (next, broadcasts) = finish_all_state state (failed_flag == "true") ctx
+  encode_result next broadcasts false
+
+overlay_child : String -> String -> String -> String
+let overlay_child state_json child_json ctx_json =
+  let ctx = decode_ctx ctx_json
+  let state = decode_state state_json
+  let child = decode_child_runtime child_json
+  let (next, broadcasts) = overlay_child_state state child ctx
+  encode_result next broadcasts false
+
+poll_idle_apply : String -> String -> String -> String
+let poll_idle_apply state_json outcomes_json ctx_json =
+  let ctx = decode_ctx ctx_json
+  let state = decode_state state_json
+  let (next, broadcasts, ended) = poll_idle_apply_state state outcomes_json ctx
+  encode_result next broadcasts ended
+
+has_open_work : String -> Bool
+let has_open_work state_json = has_open_work_state (decode_state state_json)
+
+has_open_tasks : String -> Bool
+let has_open_tasks state_json = has_open_tasks_state (decode_state state_json)
+
+has_blocking_open_work : String -> Bool
+let has_blocking_open_work state_json = has_blocking_open_work_state (decode_state state_json)
+
+has_open_background : String -> Bool
+let has_open_background state_json = has_open_background_state (decode_state state_json)
+
+had_tasks : String -> Bool
+let had_tasks state_json = not (List.is_empty (decode_state state_json).tasks)
+
+/// Keeps every Go-callable entrypoint reachable from `Main` codegen.
+keep_linked : Bool -> Int
+let keep_linked probe =
+  if probe then
+    let _ = init_state ""
+    let _ = extract_tool_output_json ""
+    let _ = extract_tool_location_json ""
+    let _ = extract_tool_args_json ""
+    let _ = is_background_shell_json ""
+    let _ = compaction_id_json ""
+    let _ = clean_seed_text ""
+    let _ = truncate_utf8_json "" 0
+    let _ = snapshot_child ""
+    let _ = child_add_event "" "" ""
+    let _ = seed_child_text "" ""
+    let _ = snapshot_logs ""
+    let _ = handle_tool_update "" "" "" ""
+    let _ = handle_child_tool_update "" "" "" ""
+    let _ = append_child_text "" "" "" ""
+    let _ = append_child_thinking "" "" "" ""
+    let _ = record_child_usage "" "" "" ""
+    let _ = append_text_part "" "" ""
+    let _ = ensure_child "" "" "" ""
+    let _ = bind_task_session "" "" "" ""
+    let _ = note_background_receipt "" "" ""
+    let _ = release_background "" "" "" ""
+    let _ = end_task "" "" "" ""
+    let _ = finish_child "" "" "" ""
+    let _ = handle_compaction_summary_chunk "" "" "" ""
+    let _ = handle_compaction_update "" "" "" ""
+    let _ = finish_all "" "false" ""
+    let _ = overlay_child "" "" ""
+    let _ = poll_idle_apply "" "" ""
+    let _ = poll_idle_ids ""
+    let _ = has_open_work ""
+    let _ = has_open_tasks ""
+    let _ = has_blocking_open_work ""
+    let _ = has_open_background ""
+    let _ = had_tasks ""
+    1
+  else
+    0

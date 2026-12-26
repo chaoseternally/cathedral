@@ -30,6 +30,7 @@ import Codec
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.AcpTracker as AcpTracker
+import Cathedral.Core.AcpTrackerState as AcpTrackerState
 import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.BuiltinTools as BuiltinTools
 import Cathedral.Core.CoreToolsPlugin as CoreToolsPlugin
@@ -244,5 +245,6 @@ let keep_linked probe =
       + String.length (acp_format_diff_block "" "" "")
       + String.length (format_edit_snippet "" "")
       + String.length (tool_schemas_json "core")
+      + AcpTrackerState.keep_linked probe
   else
     0
