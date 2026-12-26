@@ -2,24 +2,36 @@
 /// Go code calls functions in this module rather than hashed R_*/Tup_*/Result__*
 /// types generated for internal modules.
 module Cathedral.Core.GoBridge exposing (
+  acp_child_end_status,
+  acp_child_event_kind,
+  acp_format_diff_block,
+  acp_is_terminal_child_status,
+  acp_normalize_tool_status,
   join_prompt_layers_json,
   keep_linked,
   normalize_tool_args_json,
+  parse_instructions_flag_code,
   parse_skill_frontmatter_json,
   skill_catalog_section_json,
   tool_search_json,
+  truncate_instructions,
+  valid_plugin_id,
   valid_skill_name,
+  validate_plugin_kv_scope,
   with_base_prompt,
 )
 
 import Codec
 import Schema
 import Cathedral.Contract as Contract
+import Cathedral.Core.AcpTracker as AcpTracker
 import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.BuiltinTools as BuiltinTools
 import Cathedral.Core.Http as Http
+import Cathedral.Core.Instructions as Instructions
 import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.Skills as Skills
+import Cathedral.Core.Storage.Plugins as StoragePlugins
 import Cathedral.Core.ToolSearch as ToolSearch
 
 type alias SkillCatalogInput = {
@@ -119,6 +131,52 @@ let tool_search_json query raw_json =
     |> List.map .name
   Http.encode_json (Schema.list Schema.string) names
 
+/// Parses `CATHEDRAL_PROJECT_INSTRUCTIONS` / `project_instructions` setting:
+/// `1` = Some true, `0` = Some false, `-1` = None.
+parse_instructions_flag_code : String -> Int
+let parse_instructions_flag_code raw =
+  match Instructions.parse_flag raw with
+  | Some true -> 1
+  | Some false -> 0
+  | None -> -1
+
+/// Truncates project instructions text via `Cathedral.Core.Instructions.truncate`.
+truncate_instructions : String -> String
+let truncate_instructions body = Instructions.truncate body
+
+/// Validates a plugin ID via `Cathedral.Core.Storage.Plugins.valid_id`.
+valid_plugin_id : String -> Bool
+let valid_plugin_id id = StoragePlugins.valid_id id
+
+/// Validates `(plugin_id, kv_key)` via `Cathedral.Core.Storage.Plugins.validate_scope`.
+/// Returns `""` on success, or the error message on failure.
+validate_plugin_kv_scope : String -> String -> String
+let validate_plugin_kv_scope plugin_id key =
+  match StoragePlugins.validate_scope plugin_id key with
+  | Ok () -> ""
+  | Err msg -> msg
+
+/// Maps a normalized child tool status onto an event kind.
+acp_child_event_kind : String -> String
+let acp_child_event_kind status = AcpTracker.child_event_kind status
+
+/// Whether a child runtime status is terminal.
+acp_is_terminal_child_status : String -> Bool
+let acp_is_terminal_child_status status = AcpTracker.is_terminal_child_status status
+
+/// Maps endTask's vocabulary onto a child runtime status.
+acp_child_end_status : String -> String
+let acp_child_end_status status = AcpTracker.child_end_status status
+
+/// Normalizes a raw ACP tool status onto `"ok"`, `"error"`, or `"running"`.
+acp_normalize_tool_status : String -> String
+let acp_normalize_tool_status raw = AcpTracker.normalize_tool_status raw
+
+/// Formats an ACP diff block with a 200-line cap.
+acp_format_diff_block : String -> String -> String -> String
+let acp_format_diff_block path old_text new_text =
+  AcpTracker.format_diff_block path old_text new_text
+
 /// Anchors `./ffi_go_bridge.go` in Go codegen (Flick only copies Go files
 /// referenced by a reachable `foreign` declaration).
 bridge_linked : Bool -> Bool
@@ -130,11 +188,20 @@ let keep_linked probe =
   let _ = bridge_linked probe
   if probe then
     let _ = valid_skill_name ""
-    String.length (parse_skill_frontmatter_json "" "")
+    let _ = valid_plugin_id ""
+    let _ = acp_is_terminal_child_status ""
+    parse_instructions_flag_code ""
+      + String.length (parse_skill_frontmatter_json "" "")
       + String.length (normalize_tool_args_json "" "{}")
       + String.length (with_base_prompt "")
       + String.length (join_prompt_layers_json "[]")
       + String.length (skill_catalog_section_json "[]")
       + String.length (tool_search_json "" "[]")
+      + String.length (truncate_instructions "")
+      + String.length (validate_plugin_kv_scope "" "")
+      + String.length (acp_child_event_kind "")
+      + String.length (acp_child_end_status "")
+      + String.length (acp_normalize_tool_status "")
+      + String.length (acp_format_diff_block "" "" "")
   else
     0

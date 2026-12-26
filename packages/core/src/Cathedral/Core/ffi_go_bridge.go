@@ -123,3 +123,50 @@ func callToolSearchNamesFlick(query string, candidates []mcpToolSchema) []string
 	}
 	return names
 }
+
+func callParseInstructionsFlagFlick(raw string) (bool, bool) {
+	switch F_Cathedral_Core_GoBridge__parse_instructions_flag_code(flickBridgeFiber(), raw) {
+	case 1:
+		return true, true
+	case 0:
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+func callTruncateInstructionsFlick(body string) string {
+	return F_Cathedral_Core_GoBridge__truncate_instructions(flickBridgeFiber(), body)
+}
+
+func callValidPluginIDFlick(id string) bool {
+	return F_Cathedral_Core_GoBridge__valid_plugin_id(flickBridgeFiber(), id)
+}
+
+func callValidatePluginKVScopeFlick(pluginID, key string) error {
+	if msg := F_Cathedral_Core_GoBridge__validate_plugin_kv_scope(flickBridgeFiber(), pluginID, key); msg != "" {
+		return errors.New(msg)
+	}
+	return nil
+}
+
+func callACPChildEventKindFlick(status string) string {
+	return F_Cathedral_Core_GoBridge__acp_child_event_kind(flickBridgeFiber(), status)
+}
+
+func callACPIsTerminalChildStatusFlick(status string) bool {
+	return F_Cathedral_Core_GoBridge__acp_is_terminal_child_status(flickBridgeFiber(), status)
+}
+
+func callACPChildEndStatusFlick(status string) string {
+	return F_Cathedral_Core_GoBridge__acp_child_end_status(flickBridgeFiber(), status)
+}
+
+func callACPNormalizeToolStatusFlick(raw string) (string, bool) {
+	status := F_Cathedral_Core_GoBridge__acp_normalize_tool_status(flickBridgeFiber(), raw)
+	return status, status == "ok" || status == "error"
+}
+
+func callACPFormatDiffBlockFlick(path, oldText, newText string) string {
+	return F_Cathedral_Core_GoBridge__acp_format_diff_block(flickBridgeFiber(), path, oldText, newText)
+}
