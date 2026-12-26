@@ -1419,26 +1419,14 @@ var subagentToolNames = map[string]bool{
 func isSubagentTool(name string) bool { return subagentToolNames[name] }
 
 // loadSkillContent returns the complete SKILL.md of one discovered skill
-// for the `use_skill` tool (ACP/MCP path; the native loop loads it in
-// Flick). The name must be a single segment naming a discovered skill.
+// for the `use_skill` tool, delegating discovery/resolution to the Flick
+// `Cathedral.Core.Skills` rules over the explicit workspace root.
 func loadSkillContent(workspace, name string) (string, error) {
-	wanted := strings.TrimSpace(name)
-	if !validSkillName(wanted) {
-		return "", fmt.Errorf("bad_request: invalid skill name '%s'", name)
+	home := ""
+	if h, err := os.UserHomeDir(); err == nil {
+		home = h
 	}
-	for _, skill := range discoverSkills(workspace) {
-		if skill.Name == wanted {
-			if skill.DisableModelInvocation {
-				return "", fmt.Errorf("forbidden: Skill '%s' cannot be invoked by the model (disable-model-invocation: true)", wanted)
-			}
-			raw, err := os.ReadFile(skill.Location)
-			if err != nil {
-				return "", fmt.Errorf("not_found: Skill '%s' not found (%v)", wanted, err)
-			}
-			return string(raw), nil
-		}
-	}
-	return "", fmt.Errorf("not_found: Skill '%s' not found", wanted)
+	return callLoadSkillContentDups(home, workspace, name)
 }
 
 func (d *cathedralDaemon) systemTokens() int {

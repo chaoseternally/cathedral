@@ -17,14 +17,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
-
-	"github.com/bmatcuk/doublestar/v4"
 )
 
 // ============================================================================
@@ -861,19 +857,13 @@ func ffiCloseACPMcp(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
 }
 
 // ============================================================================
-// Go implementations of the six builtin tools for the MCP execution path.
+// Go-side builtin tool adapters for the MCP execution path.
 //
-// The native LLM loop executes read/write/edit/glob/grep/web_fetch in Flick
-// (BuiltinTools.fl). ACP agents, however, reach Cathedral tools over MCP,
-// whose dispatch lives in Go (acp_mcp.go) and previously fell through
-// executeToolRaw's switch for these names, returning empty output with an
-// "ok" status. The implementations below mirror BuiltinTools.fl exactly
-// (argument specs/normalization, workspace confinement via
-// resolveSafePathIn, read windowing, binary refusal, edit snippet format,
-// glob/grep skip dirs and limits, web_fetch 32 KiB cap) so both paths are
-// indistinguishable to the agent. Policy enforcement, the tool journal row
-// and the tool_started/tool_finished broadcasts stay in executeToolWithCallID
-// / executeToolRaw, shared by every caller.
+// The tool rules live in Flick (`BuiltinTools.fl`, `ContextResolver.fl`,
+// `Skills.fl`); the Go dispatcher only resolves the workspace, applies plugin
+// gates/policy and delegates execution through DupsBridge.fl. ACP agents reach
+// Cathedral tools over MCP, whose dispatch, loopback HTTP server, token auth,
+// stdio bridge and plugin-pool RPC stay in Go.
 // ============================================================================
 
 func isBinaryBytes(b []byte) bool {
@@ -922,48 +912,7 @@ func readFileWindow(absPath string, offset, limit int) (string, error) {
 	if isBinaryBytes(b) {
 		return "", fmt.Errorf("binary file (%d bytes), cannot read as text", len(b))
 	}
-	if len(b) == 0 {
-		return "[empty file]", nil
-	}
-	text := strings.ReplaceAll(string(b), "\r\n", "\n")
-	lines := strings.Split(text, "\n")
-	if len(lines) > 0 && lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-	total := len(lines)
-	if offset > total {
-		return fmt.Sprintf("[offset %d exceeds file length (%d lines)]", offset, total), nil
-	}
-	startIdx := offset - 1
-	endIdx := startIdx + limit
-	if endIdx > total {
-		endIdx = total
-	}
-	const maxBytes = 32768
-	var buf strings.Builder
-	actualEnd := startIdx
-	truncatedByBytes := false
-	for i := startIdx; i < endIdx; i++ {
-		line := fmt.Sprintf("%d: %s\n", i+1, lines[i])
-		if buf.Len()+len(line) > maxBytes && actualEnd > startIdx {
-			truncatedByBytes = true
-			break
-		}
-		buf.WriteString(line)
-		actualEnd = i + 1
-	}
-	if actualEnd < total || offset > 1 || truncatedByBytes {
-		if actualEnd < total {
-			fmt.Fprintf(&buf, "[showing lines %d-%d of %d; pass offset=%d to read more]", offset, actualEnd, total, actualEnd+1)
-		} else {
-			fmt.Fprintf(&buf, "[showing lines %d-%d of %d]", offset, actualEnd, total)
-		}
-	}
-	return strings.TrimRight(buf.String(), "\n"), nil
-}
-
-func formatEditSnippet(oldText, newText string) string {
-	return callFormatEditSnippetFlick(oldText, newText)
+	return callReadWindowTextDups(string(b), offset, limit), nil
 }
 
 func editFileSnippet(absPath, relPath, oldText, newText string, replaceAll bool) (string, error) {
@@ -980,160 +929,27 @@ func editFileSnippet(absPath, relPath, oldText, newText string, replaceAll bool)
 	if isBinaryBytes(b) {
 		return "", fmt.Errorf("binary file (%d bytes), cannot edit as text", len(b))
 	}
-	orig := string(b)
-	count := strings.Count(orig, oldText)
-	if count == 0 {
-		return "", errors.New("target text not found in file")
-	}
-	if count > 1 && !replaceAll {
-		return "", fmt.Errorf("target text matched %d times; provide more surrounding context or pass replace_all=true", count)
-	}
-	firstPos := strings.Index(orig, oldText)
-	lineNum := 1 + strings.Count(orig[:firstPos], "\n")
-	var updated string
-	if replaceAll {
-		updated = strings.ReplaceAll(orig, oldText, newText)
-	} else {
-		updated = strings.Replace(orig, oldText, newText, 1)
-	}
-	if err := os.WriteFile(absPath, []byte(updated), 0o644); err != nil {
+	outcome, err := callEditTextDups(string(b), oldText, newText, replaceAll)
+	if err != nil {
 		return "", err
 	}
-	label := fmt.Sprintf("1 replacement at line %d", lineNum)
-	if replaceAll && count > 1 {
-		label = fmt.Sprintf("%d replacements (first at line %d)", count, lineNum)
+	if err := os.WriteFile(absPath, []byte(outcome.Updated), 0o644); err != nil {
+		return "", err
 	}
-	return fmt.Sprintf("edited %s (%s)\n%s", relPath, label, formatEditSnippet(oldText, newText)), nil
-}
-
-func buildLineMatcher(query string, useRegex, ignoreCase bool) (func(string) bool, error) {
-	if useRegex {
-		expr := query
-		if ignoreCase {
-			expr = "(?i)" + expr
-		}
-		re, err := regexp.Compile(expr)
-		if err != nil {
-			return nil, fmt.Errorf("invalid regex: %w", err)
-		}
-		return re.MatchString, nil
-	}
-	if ignoreCase {
-		needle := strings.ToLower(query)
-		return func(line string) bool { return strings.Contains(strings.ToLower(line), needle) }, nil
-	}
-	return func(line string) bool { return strings.Contains(line, query) }, nil
-}
-
-func skipGrepDir(name string) bool {
-	switch name {
-	case ".git", "node_modules", ".flick", "dist", "build", "target", ".venv", "__pycache__":
-		return true
-	}
-	return false
-}
-
-func (d *cathedralDaemon) grepWorkspace(ctx context.Context, wsRoot string, args map[string]string) (string, error) {
-	query := args["query"]
-	if query == "" {
-		return "", errors.New("query is required")
-	}
-	useRegex := parseBoolArg(args["regex"])
-	ignoreCase := parseBoolArg(args["ignore_case"])
-	matcher, mErr := buildLineMatcher(query, useRegex, ignoreCase)
-	if mErr != nil {
-		return "", mErr
-	}
-	globPat := firstNonEmpty(args["glob"], "**/*")
-	maxHits := parsePositiveInt(args["max_results"], 200, 2000)
-
-	root := wsRoot
-	if p := strings.TrimSpace(args["path"]); p != "" {
-		rp, pErr := resolveSafePathIn(wsRoot, p)
-		if pErr != nil {
-			return "", pErr
-		}
-		root = rp
-	}
-
-	hits := make([]string, 0, 64)
-	stopped := false
-	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, wErr error) error {
-		if stopped {
-			return filepath.SkipAll
-		}
-		if ctx != nil {
-			select {
-			case <-ctx.Done():
-				stopped = true
-				return filepath.SkipAll
-			default:
-			}
-		}
-		if wErr != nil {
-			return nil
-		}
-		if entry.IsDir() {
-			if skipGrepDir(entry.Name()) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		rel, rErr := filepath.Rel(wsRoot, path)
-		if rErr != nil {
-			rel = path
-		}
-		rel = filepath.ToSlash(rel)
-		if ok, _ := doublestar.PathMatch(globPat, rel); !ok {
-			return nil
-		}
-		return grepTextFile(path, rel, matcher, maxHits, &hits, &stopped)
-	})
-	return strings.Join(hits, "\n"), nil
-}
-
-// grepTextFile streams one file line-by-line; returning filepath.SkipAll when
-// the hit budget is exhausted stops the whole walk early.
-func grepTextFile(path, rel string, matcher func(string) bool, maxHits int, hits *[]string, stopped *bool) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	head := make([]byte, 8192)
-	n, _ := f.Read(head)
-	if n > 0 && isBinaryBytes(head[:n]) {
-		return nil
-	}
-	if _, sErr := f.Seek(0, io.SeekStart); sErr != nil {
-		return nil
-	}
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	lineNo := 0
-	for scanner.Scan() {
-		lineNo++
-		line := scanner.Text()
-		if !matcher(line) {
-			continue
-		}
-		*hits = append(*hits, fmt.Sprintf("%s:%d:%s", rel, lineNo, strings.TrimSpace(line)))
-		if len(*hits) >= maxHits {
-			*stopped = true
-			return filepath.SkipAll
-		}
-	}
-	return nil
+	return fmt.Sprintf("edited %s (%s)\n%s", relPath, outcome.Label, outcome.Snippet), nil
 }
 
 func normalizeToolArgs(tool string, raw map[string]string) (map[string]string, error) {
 	return callNormalizeToolArgsFlick(tool, raw)
 }
 
-// runBuiltinToolGo executes one of the six builtin tools (plus `use_skill`,
-// which loads a skill's full SKILL.md from the discovery roots) against
-// wsRoot. Returns handled=false for any other tool name so the caller keeps
-// its existing dispatch (shell, subagent_*).
+func (d *cathedralDaemon) grepWorkspace(_ context.Context, wsRoot string, args map[string]string) (string, error) {
+	return callWorkspaceToolDups(wsRoot, "grep", args)
+}
+
+// runBuiltinToolGo executes one of the builtin tools against wsRoot via the
+// Flick `BuiltinTools` rules. Returns handled=false for any other tool name so
+// the caller keeps its existing dispatch (shell, subagent_*).
 func (d *cathedralDaemon) runBuiltinToolGo(ctx context.Context, wsRoot, name string, args map[string]string) (out string, err error, handled bool) {
 	if isCoreTool(name) && !d.coreToolsPluginEnabled() {
 		return "", fmt.Errorf("unknown tool: %s (cathedral-core-tools is disabled)", name), true
@@ -1161,72 +977,8 @@ func (d *cathedralDaemon) runBuiltinToolGo(ctx context.Context, wsRoot, name str
 		out, err = loadSkillContent(wsRoot, args["name"])
 		return out, err, true
 
-	case "read":
-		p, pErr := resolveSafePathIn(wsRoot, args["path"])
-		if pErr != nil {
-			return "", pErr, true
-		}
-		offset := parsePositiveInt(args["offset"], 1, 0)
-		limit := parsePositiveInt(args["limit"], 400, 2000)
-		out, err = readFileWindow(p, offset, limit)
-		return out, err, true
-
-	case "write":
-		p, pErr := resolveSafePathIn(wsRoot, args["path"])
-		if pErr != nil {
-			return "", pErr, true
-		}
-		_, statErr := os.Stat(p)
-		existed := statErr == nil
-		_ = os.MkdirAll(filepath.Dir(p), 0o755)
-		content := args["content"]
-		if wErr := os.WriteFile(p, []byte(content), 0o644); wErr != nil {
-			return "", wErr, true
-		}
-		verb := "created"
-		if existed {
-			verb = "overwrote"
-		}
-		lineCount := 0
-		if len(content) > 0 {
-			lineCount = strings.Count(strings.TrimSuffix(content, "\n"), "\n") + 1
-		}
-		return fmt.Sprintf("%s %s (%d lines, %d bytes)", verb, args["path"], lineCount, len(content)), nil, true
-
-	case "edit":
-		p, pErr := resolveSafePathIn(wsRoot, args["path"])
-		if pErr != nil {
-			return "", pErr, true
-		}
-		out, err = editFileSnippet(p, args["path"], args["old"], args["new"], parseBoolArg(args["replace_all"]))
-		return out, err, true
-
-	case "glob":
-		pat := args["pattern"]
-		matches := []string{}
-		_ = filepath.WalkDir(wsRoot, func(path string, entry os.DirEntry, wErr error) error {
-			if wErr != nil {
-				return nil
-			}
-			n := entry.Name()
-			if entry.IsDir() && (n == ".git" || n == "node_modules" || n == ".flick" || n == "dist") {
-				return filepath.SkipDir
-			}
-			if !entry.IsDir() {
-				rel, _ := filepath.Rel(wsRoot, path)
-				if ok, _ := doublestar.PathMatch(pat, filepath.ToSlash(rel)); ok {
-					matches = append(matches, rel)
-					if len(matches) >= 200 {
-						return filepath.SkipAll
-					}
-				}
-			}
-			return nil
-		})
-		return strings.Join(matches, "\n"), nil, true
-
-	case "grep":
-		out, err = d.grepWorkspace(ctx, wsRoot, args)
+	case "read", "write", "edit", "glob", "grep":
+		out, err = callWorkspaceToolDups(wsRoot, name, args)
 		return out, err, true
 
 	case "web_fetch":
@@ -1278,12 +1030,9 @@ func (d *cathedralDaemon) accessibleWorkspaceGo(workspace string) bool {
 	return false
 }
 
-func truncateRunesWithMarker(s string, maxRunes int) string {
-	r := []rune(s)
-	if len(r) <= maxRunes {
-		return s
-	}
-	return string(r[:maxRunes]) + fmt.Sprintf("\n…[сокращено: %d символов, показано %d]", len(r), maxRunes)
+type sessionPageEntry struct {
+	Author  string `json:"author"`
+	Content string `json:"content"`
 }
 
 func (d *cathedralDaemon) readSessionToolGo(args map[string]string) (string, error) {
@@ -1291,7 +1040,7 @@ func (d *cathedralDaemon) readSessionToolGo(args map[string]string) (string, err
 	if target == "" {
 		return "", fmt.Errorf("session_id is required")
 	}
-	if d.store == nil {
+	if d.store == nil || d.store.db == nil {
 		return "", fmt.Errorf("session not found: %s", target)
 	}
 	sess, err := d.store.getSession(target)
@@ -1299,14 +1048,10 @@ func (d *cathedralDaemon) readSessionToolGo(args map[string]string) (string, err
 		return "", fmt.Errorf("session not found: %s", target)
 	}
 	branch := d.activeBranchMessages(target, sess.ActiveHeadID)
-	type convEntry struct {
-		author  string
-		content string
-	}
-	entries := make([]convEntry, 0, len(branch))
+	entries := make([]sessionPageEntry, 0, len(branch))
 	for _, m := range branch {
 		if m.Author == "user" || m.Author == "assistant" {
-			entries = append(entries, convEntry{author: m.Author, content: m.Content})
+			entries = append(entries, sessionPageEntry{Author: m.Author, Content: m.Content})
 		}
 	}
 	compactions, _ := d.store.listCompactions(target)
@@ -1314,59 +1059,12 @@ func (d *cathedralDaemon) readSessionToolGo(args map[string]string) (string, err
 	if len(compactions) > 0 {
 		summary = strings.TrimSpace(compactions[len(compactions)-1].Summary)
 	}
-
-	limit := 10
-	if raw := strings.TrimSpace(args["limit"]); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
-			if v > 50 {
-				v = 50
-			}
-			limit = v
-		}
-	}
-	total := len(entries)
-	start := total - limit
-	if start < 0 {
-		start = 0
-	}
-	if raw := strings.TrimSpace(args["offset"]); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil {
-			if v < 0 {
-				start = total + v
-				if start < 0 {
-					start = 0
-				}
-			} else if v > total {
-				start = total
-			} else {
-				start = v
-			}
-		}
-	}
-	end := start + limit
-	if end > total {
-		end = total
-	}
-	includeSummary := true
-	switch strings.ToLower(strings.TrimSpace(args["include_summary"])) {
-	case "false", "0", "no", "off":
-		includeSummary = false
-	}
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "Session %q (id: %s, workspace: %s, messages: %d, showing: %d..%d)",
-		sess.Title, target, sess.Workspace, total, start, end)
-	if includeSummary && summary != "" {
-		b.WriteString("\n\n<compaction_summary>\n")
-		b.WriteString(truncateRunesWithMarker(summary, 8000))
-		b.WriteString("\n</compaction_summary>")
-	}
-	if start < end {
-		for i := start; i < end; i++ {
-			fmt.Fprintf(&b, "\n\n[%d] %s:\n%s", i, entries[i].author, truncateRunesWithMarker(entries[i].content, 8000))
-		}
-	} else if !includeSummary || summary == "" {
-		b.WriteString("\n(no messages)")
-	}
-	return truncateRunesWithMarker(b.String(), 32000), nil
+	return callFormatSessionPageDups(
+		sess.Title,
+		target,
+		sess.Workspace,
+		summary,
+		entries,
+		args,
+	), nil
 }

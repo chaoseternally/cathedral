@@ -466,11 +466,12 @@ let edit_decoded request path bytes =
     | None -> Err "binary file (\{List.length bytes} bytes), cannot edit as text"
     | Some original -> edit_body path request original
 
-edit_body : String -> EditRequest -> String ->{FileSystem.FileSystem, Async} Result String String
-let edit_body path request original =
-  let old_text = request.old_text
-  let new_text = request.new_text
-  let replace_all = request.replace_all
+type alias EditPlan = { updated : String; label : String }
+
+/// Pure edit planning over already-decoded text: the replacement payload and
+/// the human-readable label, without touching the filesystem.
+plan_edit : String -> String -> String -> Bool -> Result String EditPlan
+let plan_edit original old_text new_text replace_all =
   let count = count_occurrences old_text original
   if count == 0 then
     Err "target text not found in file"
@@ -485,14 +486,22 @@ let edit_body path request original =
         String.replace_all old_text new_text original
       else
         replace_first old_text new_text original
-    write_text path updated
+    let label =
+      if replace_all && count > 1 then
+        "\{count} replacements (first at line \{line_num})"
+      else
+        "1 replacement at line \{line_num}"
+    Ok ({ updated; label })
+
+edit_body : String -> EditRequest -> String ->{FileSystem.FileSystem, Async} Result String String
+let edit_body path request original =
+  match plan_edit original request.old_text request.new_text request.replace_all with
+  | Err message -> Err message
+  | Ok plan ->
+    write_text path plan.updated
     |> Result.bind (fun _ ->
-      let label =
-        if replace_all && count > 1 then
-          "\{count} replacements (first at line \{line_num})"
-        else
-          "1 replacement at line \{line_num}"
-      Ok "edited \{request.raw_path} (\{label})\n\{format_edit_snippet old_text new_text}"
+      Ok
+        "edited \{request.raw_path} (\{plan.label})\n\{format_edit_snippet request.old_text request.new_text}"
     )
 
 glob_skipped_dirs : List String
