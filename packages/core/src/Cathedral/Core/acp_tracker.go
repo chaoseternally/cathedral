@@ -132,10 +132,7 @@ func addChildEvent(child *acpChildRuntime, kind, title, status string) {
 
 // acpChildEventKind maps a normalized child tool status onto an event kind.
 func acpChildEventKind(status string) string {
-	if status == "error" {
-		return "error"
-	}
-	return "tool"
+	return callACPChildEventKindFlick(status)
 }
 
 // acpChildRuntime is the live runtime model of one child ACP session: the
@@ -192,29 +189,13 @@ func (c *acpChildRuntime) appendThinking(text string) {
 }
 
 func isTerminalChildStatus(status string) bool {
-	switch status {
-	case "completed", "failed", "cancelled", "interrupted":
-		return true
-	default:
-		return false
-	}
+	return callACPIsTerminalChildStatusFlick(status)
 }
 
 // childEndStatus maps endTask's ok/error vocabulary (and pass-through
 // runtime statuses) onto a child runtime status.
 func childEndStatus(status string) string {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "ok", "completed", "complete", "done", "success":
-		return "completed"
-	case "error", "failed", "failure":
-		return "failed"
-	case "cancelled", "canceled":
-		return "cancelled"
-	case "interrupted":
-		return "interrupted"
-	default:
-		return "cancelled"
-	}
+	return callACPChildEndStatusFlick(status)
 }
 
 type acpChildToolSnapshot struct {
@@ -1177,38 +1158,7 @@ func extractACPToolArgs(upd map[string]any) string {
 }
 
 func formatACPDiffBlock(path, oldText, newText string) string {
-	var b strings.Builder
-	if path != "" {
-		b.WriteString("--- " + path + "\n+++ " + path)
-	}
-	if oldText == "" && newText == "" {
-		if path != "" {
-			return "diff: " + path
-		}
-		return ""
-	}
-	const maxLines = 200
-	written := 0
-	writePrefixed := func(prefix, text string) {
-		if text == "" {
-			return
-		}
-		for _, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
-			if written >= maxLines {
-				b.WriteString("\n... [diff truncated]")
-				return
-			}
-			if b.Len() > 0 {
-				b.WriteString("\n")
-			}
-			b.WriteString(prefix)
-			b.WriteString(line)
-			written++
-		}
-	}
-	writePrefixed("- ", oldText)
-	writePrefixed("+ ", newText)
-	return b.String()
+	return callACPFormatDiffBlockFlick(path, oldText, newText)
 }
 
 func extractACPToolOutput(upd map[string]any) string {
@@ -1292,14 +1242,7 @@ func extractACPToolOutput(upd map[string]any) string {
 }
 
 func normalizeACPToolStatus(raw string) (string, bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "completed", "ok", "done", "success":
-		return "ok", true
-	case "failed", "error", "cancelled", "canceled":
-		return "error", true
-	default:
-		return "running", false
-	}
+	return callACPNormalizeToolStatusFlick(raw)
 }
 
 // newToolState opens a running tool call: registers it, upserts its part,

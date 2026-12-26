@@ -1,0 +1,79 @@
+/// Pure ACP tool/child status mapping and diff formatting rules extracted from
+/// `acp_tracker.go`. Runtime tracking, locks, and broadcasts stay in Go.
+module Cathedral.Core.AcpTracker exposing (
+  child_end_status,
+  child_event_kind,
+  format_diff_block,
+  is_terminal_child_status,
+  normalize_tool_status,
+)
+
+/// Maps a normalized child tool status onto a child event kind.
+child_event_kind : String -> String
+let child_event_kind status = if status == "error" then "error" else "tool"
+
+/// Whether a child runtime status is terminal.
+is_terminal_child_status : String -> Bool
+let is_terminal_child_status status =
+  match status with
+  | "completed" | "failed" | "cancelled" | "interrupted" -> true
+  | _ -> false
+
+/// Maps endTask's ok/error vocabulary (and pass-through runtime statuses)
+/// onto a child runtime status.
+child_end_status : String -> String
+let child_end_status status =
+  match String.to_lower (String.trim status) with
+  | "ok" | "completed" | "complete" | "done" | "success" -> "completed"
+  | "error" | "failed" | "failure" -> "failed"
+  | "cancelled" | "canceled" -> "cancelled"
+  | "interrupted" -> "interrupted"
+  | _ -> "cancelled"
+
+/// Normalizes a raw ACP tool status onto `"ok"`, `"error"`, or `"running"`.
+normalize_tool_status : String -> String
+let normalize_tool_status raw =
+  match String.to_lower (String.trim raw) with
+  | "completed" | "ok" | "done" | "success" -> "ok"
+  | "failed" | "error" | "cancelled" | "canceled" -> "error"
+  | _ -> "running"
+
+diff_max_lines : Int
+let diff_max_lines = 200
+
+type alias DiffState = { text : String; written : Int; truncated : Bool }
+
+trim_trailing_newline : String -> String
+let trim_trailing_newline text =
+  if String.ends_with "\n" text then String.slice 0 (String.length text - 1) text else text
+
+append_diff_line : String -> DiffState -> String -> DiffState
+let append_diff_line prefix state line =
+  if state.truncated then
+    state
+  else if state.written >= diff_max_lines then
+    { ...state; text = "\{state.text}\n... [diff truncated]"; truncated = true }
+  else
+    let sep = if state.text == "" then "" else "\n"
+    { ...state; text = "\{state.text}\{sep}\{prefix}\{line}"; written = state.written + 1 }
+
+write_prefixed : String -> String -> DiffState -> DiffState
+let write_prefixed prefix text state =
+  if text == "" || state.truncated then
+    state
+  else
+    String.split "\n" (trim_trailing_newline text)
+    |> List.fold_left (append_diff_line prefix) state
+
+/// Formats an ACP diff block with a 200-line cap matching `formatACPDiffBlock`.
+format_diff_block : String -> String -> String -> String
+let format_diff_block path old_text new_text =
+  if old_text == "" && new_text == "" then
+    if path != "" then "diff: \{path}" else ""
+  else
+    let header = if path != "" then "--- \{path}\n+++ \{path}" else ""
+    let initial = { text = header; written = 0; truncated = false }
+    initial
+    |> write_prefixed "- " old_text
+    |> write_prefixed "+ " new_text
+    |> .text

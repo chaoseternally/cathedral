@@ -18,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -329,157 +328,18 @@ func truncateMCPResult(text string) string {
 	return cut + fmt.Sprintf("\n[truncated at %d chars]", mcpMaxResultChars)
 }
 
-func strProp(desc string) map[string]any {
-	return map[string]any{"type": "string", "description": desc}
-}
-
-func intProp(desc string) map[string]any {
-	return map[string]any{"type": "integer", "description": desc}
-}
-
-func boolProp(desc string) map[string]any {
-	return map[string]any{"type": "boolean", "description": desc}
-}
-
-// acpMcpBuiltinSchemas is the MCP tool catalog for Cathedral's builtin
-// tools: the six Flick file/net tools plus shell. Names and parameters
-// mirror BuiltinTools.fl specs (aliases accepted server-side too).
+// acpMcpBuiltinSchemas returns the MCP tool catalog for Cathedral's builtin
+// tools from CoreToolsPlugin.tools_list_json and SkillsPlugin.tools_list_json.
 func acpMcpBuiltinSchemas() []mcpToolSchema {
-	obj := func(props map[string]any, required ...string) map[string]any {
-		schema := map[string]any{"type": "object", "properties": props}
-		if len(required) > 0 {
-			schema["required"] = required
-		}
-		return schema
-	}
-	return []mcpToolSchema{
-		{
-			Name:        "read",
-			Description: "Read a workspace text file with line numbers. Large files are windowed (32 KiB); pass offset to continue.",
-			InputSchema: obj(map[string]any{
-				"path":   strProp("File path, relative to the workspace or absolute inside it."),
-				"offset": intProp("First line to show, 1-based (default 1)."),
-				"limit":  intProp("Maximum lines to return (default 400, max 2000)."),
-			}, "path"),
-		},
-		{
-			Name:        "write",
-			Description: "Create or overwrite a workspace text file (parent directories are created).",
-			InputSchema: obj(map[string]any{
-				"path":    strProp("File path, relative to the workspace or absolute inside it."),
-				"content": strProp("Full file content."),
-			}, "path", "content"),
-		},
-		{
-			Name:        "edit",
-			Description: "Replace an exact text occurrence in a workspace file. Fails when the text is missing or matches multiple times without replace_all.",
-			InputSchema: obj(map[string]any{
-				"path":        strProp("File path, relative to the workspace or absolute inside it."),
-				"old":         strProp("Exact text to replace."),
-				"new":         strProp("Replacement text."),
-				"replace_all": boolProp("Replace every occurrence instead of requiring a unique match."),
-			}, "path", "old", "new"),
-		},
-		{
-			Name:        "glob",
-			Description: "List workspace files matching a glob pattern (up to 200, skipped dirs excluded).",
-			InputSchema: obj(map[string]any{
-				"pattern": strProp("Glob pattern, e.g. \"**/*.go\"."),
-			}, "pattern"),
-		},
-		{
-			Name:        "grep",
-			Description: "Search workspace text files line by line; hits are \"path:line:text\" (max 200 by default).",
-			InputSchema: obj(map[string]any{
-				"query":       strProp("Text or regular expression to find."),
-				"regex":       boolProp("Treat query as a regular expression."),
-				"ignore_case": boolProp("Case-insensitive matching."),
-				"glob":        strProp("Limit search to files matching this glob pattern."),
-				"path":        strProp("Subdirectory or file to search in instead of the whole workspace."),
-				"max_results": intProp("Maximum hits to return (default 200, max 2000)."),
-			}, "query"),
-		},
-		{
-			Name:        "web_fetch",
-			Description: "Fetch a URL and return its body as text (capped at 32 KiB).",
-			InputSchema: obj(map[string]any{
-				"url": strProp("http(s) URL to fetch."),
-			}, "url"),
-		},
-		{
-			Name:        "read_session",
-			Description: "Read paginated user/assistant messages and optional compaction summary from another accessible Cathedral chat session on demand.",
-			InputSchema: obj(map[string]any{
-				"session_id":      strProp("ID of the referenced Cathedral session."),
-				"offset":          intProp("0-based message index from start, or negative from end. Omit to read the latest messages."),
-				"limit":           intProp("Maximum number of messages to return (default 10, max 50)."),
-				"include_summary": boolProp("Include compaction summary if present (default true)."),
-			}, "session_id"),
-		},
-		{
-			Name:        "shell",
-			Description: "Run a shell command in the workspace (guarded by Cathedral policy/approval and bwrap sandbox).",
-			InputSchema: obj(map[string]any{
-				"command": strProp("Bash command to execute."),
-				"timeout": intProp("Seconds before the command is killed (default 300; 0 disables)."),
-			}, "command"),
-		},
-		{
-			Name:        "use_skill",
-			Description: "Load the full SKILL.md instructions of one available skill by name. The prompt carries only the skill catalog (names and descriptions); call this to read a skill's complete instructions on demand.",
-			InputSchema: obj(map[string]any{
-				"name": strProp("Name of the skill from the available skills catalog."),
-			}, "name"),
-		},
-	}
+	tools := callToolSchemasFlick("core")
+	tools = append(tools, callToolSchemasFlick("skills")...)
+	return tools
 }
 
+// acpMcpSubagentSchemas returns the subagent MCP tool catalog from
+// SubagentsPlugin.tools_list_json.
 func acpMcpSubagentSchemas() []mcpToolSchema {
-	return []mcpToolSchema{
-		{
-			Name:        "subagent_spawn",
-			Description: "Start a background Cathedral subagent with an existing role. Returns immediately; use subagent_wait to collect its result.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"role":   map[string]any{"type": "string", "description": "Existing Cathedral role id or name."},
-					"prompt": map[string]any{"type": "string", "description": "Self-contained assignment and facts for the subagent."},
-				},
-				"required": []string{"role", "prompt"},
-			},
-		},
-		{
-			Name:        "subagent_wait",
-			Description: "Wait for Cathedral subagent tasks in this chat and return their status and last message.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"task_ids": map[string]any{"type": "string", "description": "Comma-separated task ids; empty waits for all."},
-				},
-			},
-		},
-		{
-			Name:        "subagent_cancel",
-			Description: "Cancel a running Cathedral subagent task.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"task_id": map[string]any{"type": "string", "description": "Task id to stop."},
-				},
-				"required": []string{"task_id"},
-			},
-		},
-		{
-			Name:        "subagent_status",
-			Description: "List recent Cathedral subagent tasks of this chat with status and results.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"task_ids": map[string]any{"type": "string", "description": "Comma-separated task ids; empty lists all."},
-				},
-			},
-		},
-	}
+	return callToolSchemasFlick("subagent")
 }
 
 func (s *acpMcpServer) listTools(sess *acpMcpSession) []mcpToolSchema {
@@ -671,49 +531,21 @@ func flattenMCPArgs(raw map[string]any) map[string]string {
 
 func (s *acpMcpServer) handleToolSearch(sess *acpMcpSession, rawArgs map[string]any) map[string]any {
 	query, _ := rawArgs["query"].(string)
-	terms := strings.Fields(strings.ToLower(strings.TrimSpace(query)))
 
 	sess.mu.RLock()
 	candidates := append([]mcpToolSchema(nil), sess.deferredTools...)
 	sess.mu.RUnlock()
 
-	type scoredTool struct {
-		score int
-		tool  mcpToolSchema
+	byName := make(map[string]mcpToolSchema, len(candidates))
+	for _, t := range candidates {
+		byName[t.Name] = t
 	}
-	var matched []scoredTool
-	if len(terms) == 0 {
-		for _, t := range candidates {
-			matched = append(matched, scoredTool{score: 1, tool: t})
+	matchedNames := callToolSearchNamesFlick(query, candidates)
+	matched := make([]mcpToolSchema, 0, len(matchedNames))
+	for _, name := range matchedNames {
+		if t, ok := byName[name]; ok {
+			matched = append(matched, t)
 		}
-	} else {
-		for _, t := range candidates {
-			nameLow := strings.ToLower(t.Name)
-			descLow := strings.ToLower(t.Description)
-			sc := 0
-			for _, term := range terms {
-				switch {
-				case term == nameLow:
-					sc += 100
-				case strings.Contains(nameLow, term):
-					sc += 3
-				case strings.Contains(descLow, term):
-					sc += 1
-				}
-			}
-			if sc > 0 {
-				matched = append(matched, scoredTool{score: sc, tool: t})
-			}
-		}
-		sort.Slice(matched, func(i, j int) bool {
-			if matched[i].score != matched[j].score {
-				return matched[i].score > matched[j].score
-			}
-			return matched[i].tool.Name < matched[j].tool.Name
-		})
-	}
-	if len(matched) > 10 {
-		matched = matched[:10]
 	}
 
 	const maxBytes = 8000
@@ -723,18 +555,18 @@ func (s *acpMcpServer) handleToolSearch(sess *acpMcpSession, rawArgs map[string]
 	if sess.unlockedTools == nil {
 		sess.unlockedTools = map[string]bool{}
 	}
-	for _, m := range matched {
-		sess.unlockedTools[m.tool.Name] = true
+	for _, tool := range matched {
+		sess.unlockedTools[tool.Name] = true
 		entry := map[string]any{
-			"name":        m.tool.Name,
-			"description": m.tool.Description,
-			"inputSchema": m.tool.InputSchema,
+			"name":        tool.Name,
+			"description": tool.Description,
+			"inputSchema": tool.InputSchema,
 		}
 		b, _ := json.Marshal(entry)
 		if used+len(b) > maxBytes {
 			compact := map[string]any{
-				"name":        m.tool.Name,
-				"description": m.tool.Description,
+				"name":        tool.Name,
+				"description": tool.Description,
 			}
 			cb, _ := json.Marshal(compact)
 			if used+len(cb) > maxBytes {
@@ -1068,23 +900,11 @@ func isBinaryBytes(b []byte) bool {
 }
 
 func parsePositiveInt(raw string, fallback, maxVal int) int {
-	n, err := strconv.Atoi(strings.TrimSpace(raw))
-	if err != nil || n <= 0 {
-		return fallback
-	}
-	if maxVal > 0 && n > maxVal {
-		return maxVal
-	}
-	return n
+	return callParsePositiveIntFlick(raw, fallback, maxVal)
 }
 
 func parseBoolArg(raw string) bool {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "1", "true", "yes":
-		return true
-	default:
-		return false
-	}
+	return callParseBoolArgFlick(raw)
 }
 
 func readFileWindow(absPath string, offset, limit int) (string, error) {
@@ -1143,21 +963,7 @@ func readFileWindow(absPath string, offset, limit int) (string, error) {
 }
 
 func formatEditSnippet(oldText, newText string) string {
-	var buf strings.Builder
-	const maxPreviewLines = 12
-	writeBlock := func(prefix, text string) {
-		lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-		for i, line := range lines {
-			if i >= maxPreviewLines {
-				fmt.Fprintf(&buf, "%s... (%d more lines)\n", prefix, len(lines)-i)
-				break
-			}
-			fmt.Fprintf(&buf, "%s %s\n", prefix, line)
-		}
-	}
-	writeBlock("-", oldText)
-	writeBlock("+", newText)
-	return strings.TrimRight(buf.String(), "\n")
+	return callFormatEditSnippetFlick(oldText, newText)
 }
 
 func editFileSnippet(absPath, relPath, oldText, newText string, replaceAll bool) (string, error) {
@@ -1320,119 +1126,8 @@ func grepTextFile(path, rel string, matcher func(string) bool, maxHits int, hits
 	return nil
 }
 
-type toolArgSpec struct {
-	required []string
-	optional []string
-	aliases  map[string]string
-}
-
-var builtInToolSpecs = map[string]toolArgSpec{
-	"read": {
-		required: []string{"path"},
-		optional: []string{"offset", "limit"},
-		aliases: map[string]string{
-			"file_path": "path",
-			"filePath":  "path",
-		},
-	},
-	"write": {
-		required: []string{"path", "content"},
-		aliases: map[string]string{
-			"file_path": "path",
-			"filePath":  "path",
-		},
-	},
-	"edit": {
-		required: []string{"path", "old", "new"},
-		optional: []string{"replace_all"},
-		aliases: map[string]string{
-			"file_path":  "path",
-			"filePath":   "path",
-			"old_string": "old",
-			"oldString":  "old",
-			"new_string": "new",
-			"newString":  "new",
-			"replaceAll": "replace_all",
-		},
-	},
-	"glob": {
-		required: []string{"pattern"},
-		aliases: map[string]string{
-			"file_path": "path",
-			"filePath":  "path",
-		},
-	},
-	"grep": {
-		required: []string{"query"},
-		optional: []string{"regex", "ignore_case", "glob", "path", "max_results"},
-		aliases: map[string]string{
-			"pattern":   "query",
-			"file_path": "path",
-			"filePath":  "path",
-		},
-	},
-	"use_skill": {
-		required: []string{"name"},
-		aliases: map[string]string{
-			"skill": "name",
-		},
-	},
-	"read_session": {
-		required: []string{"session_id"},
-		optional: []string{"offset", "limit", "include_summary"},
-		aliases: map[string]string{
-			"id":        "session_id",
-			"sessionId": "session_id",
-		},
-	},
-}
-
-func formatExpectedParams(spec toolArgSpec) string {
-	if len(spec.optional) == 0 {
-		return fmt.Sprintf("expected: %s", strings.Join(spec.required, ", "))
-	}
-	return fmt.Sprintf("expected: %s, optional: %s", strings.Join(spec.required, ", "), strings.Join(spec.optional, ", "))
-}
-
 func normalizeToolArgs(tool string, raw map[string]string) (map[string]string, error) {
-	spec, ok := builtInToolSpecs[tool]
-	if !ok {
-		return raw, nil
-	}
-	norm := make(map[string]string, len(raw))
-	for k, v := range raw {
-		norm[k] = v
-	}
-	for alias, canonical := range spec.aliases {
-		val, hasAlias := norm[alias]
-		if !hasAlias {
-			continue
-		}
-		if cur, hasCanonical := norm[canonical]; !hasCanonical || cur == "" {
-			norm[canonical] = val
-		}
-		delete(norm, alias)
-	}
-
-	allowed := make(map[string]bool, len(spec.required)+len(spec.optional))
-	for _, k := range spec.required {
-		allowed[k] = true
-	}
-	for _, k := range spec.optional {
-		allowed[k] = true
-	}
-	for k := range norm {
-		if !allowed[k] {
-			return nil, fmt.Errorf("unknown parameter %q for tool %q (%s)", k, tool, formatExpectedParams(spec))
-		}
-	}
-	for _, k := range spec.required {
-		val, exists := norm[k]
-		if !exists || (k != "new" && k != "content" && strings.TrimSpace(val) == "") || (k == "old" && val == "") {
-			return nil, fmt.Errorf("missing required parameter %q (%s)", k, formatExpectedParams(spec))
-		}
-	}
-	return norm, nil
+	return callNormalizeToolArgsFlick(tool, raw)
 }
 
 // runBuiltinToolGo executes one of the six builtin tools (plus `use_skill`,
@@ -1450,7 +1145,7 @@ func (d *cathedralDaemon) runBuiltinToolGo(ctx context.Context, wsRoot, name str
 	if name != "web_fetch" {
 		normArgs, normErr := normalizeToolArgs(name, args)
 		if normErr != nil {
-			if _, isBuiltin := builtInToolSpecs[name]; isBuiltin {
+			if callIsBuiltinToolFlick(name) {
 				return "", normErr, true
 			}
 			return "", nil, false

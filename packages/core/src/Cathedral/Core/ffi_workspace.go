@@ -5,7 +5,6 @@ import (
 	"flick.app/flickrt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 )
 
@@ -17,10 +16,8 @@ func ffiWorkspaceDir(_ *flickrt.Fiber, daemonVal flickrt.Value) flickrt.Value {
 // ---------------------------------------------------------------------------
 // Project instruction files (AGENTS.md / CLAUDE.md)
 //
-// The rule mirrors the pure Flick module Cathedral.Core.Instructions (like
-// shouldAutoCompact mirrors Cathedral.Core.Context): AGENTS.md first, then the
-// Claude Code compatibility alias. It lives in this file because the build only
-// bundles Go files that a `foreign effect` declaration points at.
+// The rule delegates to the pure Flick module Cathedral.Core.Instructions via
+// GoBridge.fl.
 // ---------------------------------------------------------------------------
 
 var projectInstructionFiles = []string{"AGENTS.md", "CLAUDE.md"}
@@ -28,17 +25,10 @@ var projectInstructionFiles = []string{"AGENTS.md", "CLAUDE.md"}
 const (
 	projectInstructionsSetting = "project_instructions"
 	projectInstructionsEnvVar  = "CATHEDRAL_PROJECT_INSTRUCTIONS"
-	projectInstructionsMaxLen  = 32000
 )
 
 func parseInstructionsFlag(raw string) (bool, bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "1", "true", "on", "yes":
-		return true, true
-	case "0", "false", "off", "no":
-		return false, true
-	}
-	return false, false
+	return callParseInstructionsFlagFlick(raw)
 }
 
 // projectInstructionsEnabled is on unless the setting or the env override says
@@ -56,12 +46,7 @@ func (d *cathedralDaemon) projectInstructionsEnabled() bool {
 }
 
 func truncateInstructions(body string) string {
-	runes := []rune(body)
-	if len(runes) <= projectInstructionsMaxLen {
-		return body
-	}
-	return string(runes[:projectInstructionsMaxLen]) + "\n\n[инструкции обрезаны: превышен лимит " +
-		strconv.Itoa(projectInstructionsMaxLen) + " символов]"
+	return callTruncateInstructionsFlick(body)
 }
 
 // projectInstructionsSection renders workspace root AGENTS.md / CLAUDE.md, or
@@ -147,38 +132,13 @@ func (d *cathedralDaemon) projectRootForSession(sessionID string) string {
 // same reason the project-instructions section below does.
 // ---------------------------------------------------------------------------
 
-const pluginKVMaxKeyBytes = 512
-
-// validPluginID mirrors the manifest rule: lower-case ASCII letters, digits,
-// `_` and `-`, at most 80 bytes. A callback never chooses this id; it comes
-// from the configured process.
+// validPluginID delegates to Cathedral.Core.Storage.Plugins.valid_id via GoBridge.fl.
 func validPluginID(id string) bool {
-	if id == "" || len(id) > 80 {
-		return false
-	}
-	for _, r := range id {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
-			continue
-		}
-		return false
-	}
-	return true
+	return callValidPluginIDFlick(id)
 }
 
 func validatePluginKVScope(pluginID, key string) error {
-	if !validPluginID(pluginID) {
-		return errors.New("invalid plugin id")
-	}
-	if key == "" {
-		return errors.New("plugin kv key is required")
-	}
-	if len(key) > pluginKVMaxKeyBytes {
-		return errors.New("plugin kv key is too long")
-	}
-	if strings.ContainsRune(key, 0) {
-		return errors.New("plugin kv key contains a NUL byte")
-	}
-	return nil
+	return callValidatePluginKVScopeFlick(pluginID, key)
 }
 
 func resolvePluginAsset(root, rel string) (string, error) {
