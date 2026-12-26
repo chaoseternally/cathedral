@@ -170,3 +170,53 @@ func callACPNormalizeToolStatusFlick(raw string) (string, bool) {
 func callACPFormatDiffBlockFlick(path, oldText, newText string) string {
 	return F_Cathedral_Core_GoBridge__acp_format_diff_block(flickBridgeFiber(), path, oldText, newText)
 }
+
+func callIsBuiltinToolFlick(name string) bool {
+	return F_Cathedral_Core_GoBridge__is_builtin_tool(flickBridgeFiber(), name)
+}
+
+func callParsePositiveIntFlick(raw string, fallback, maxVal int) int {
+	return int(
+		F_Cathedral_Core_GoBridge__parse_positive_int(
+			flickBridgeFiber(),
+			raw,
+			int32(fallback),
+			int32(maxVal),
+		),
+	)
+}
+
+func callParseBoolArgFlick(raw string) bool {
+	return F_Cathedral_Core_GoBridge__parse_bool_arg(flickBridgeFiber(), raw)
+}
+
+func callFormatEditSnippetFlick(oldText, newText string) string {
+	return F_Cathedral_Core_GoBridge__format_edit_snippet(flickBridgeFiber(), oldText, newText)
+}
+
+type bridgePluginToolDef struct {
+	Name           string `json:"name"`
+	Description    string `json:"description"`
+	ParametersJSON string `json:"parameters_json"`
+}
+
+func callToolSchemasFlick(group string) []mcpToolSchema {
+	raw := F_Cathedral_Core_GoBridge__tool_schemas_json(flickBridgeFiber(), group)
+	var defs []bridgePluginToolDef
+	if err := json.Unmarshal([]byte(raw), &defs); err != nil || len(defs) == 0 {
+		return nil
+	}
+	out := make([]mcpToolSchema, 0, len(defs))
+	for _, def := range defs {
+		var schema map[string]any
+		if err := json.Unmarshal([]byte(def.ParametersJSON), &schema); err != nil || schema == nil {
+			schema = map[string]any{"type": "object", "properties": map[string]any{}}
+		}
+		out = append(out, mcpToolSchema{
+			Name:        def.Name,
+			Description: def.Description,
+			InputSchema: schema,
+		})
+	}
+	return out
+}

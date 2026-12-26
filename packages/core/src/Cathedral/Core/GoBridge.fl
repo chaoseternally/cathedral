@@ -7,12 +7,17 @@ module Cathedral.Core.GoBridge exposing (
   acp_format_diff_block,
   acp_is_terminal_child_status,
   acp_normalize_tool_status,
+  format_edit_snippet,
+  is_builtin_tool,
   join_prompt_layers_json,
   keep_linked,
   normalize_tool_args_json,
+  parse_bool_arg,
   parse_instructions_flag_code,
+  parse_positive_int,
   parse_skill_frontmatter_json,
   skill_catalog_section_json,
+  tool_schemas_json,
   tool_search_json,
   truncate_instructions,
   valid_plugin_id,
@@ -27,11 +32,14 @@ import Cathedral.Contract as Contract
 import Cathedral.Core.AcpTracker as AcpTracker
 import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.BuiltinTools as BuiltinTools
+import Cathedral.Core.CoreToolsPlugin as CoreToolsPlugin
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Instructions as Instructions
 import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.Skills as Skills
+import Cathedral.Core.SkillsPlugin as SkillsPlugin
 import Cathedral.Core.Storage.Plugins as StoragePlugins
+import Cathedral.Core.SubagentsPlugin as SubagentsPlugin
 import Cathedral.Core.ToolSearch as ToolSearch
 
 type alias SkillCatalogInput = {
@@ -177,6 +185,34 @@ acp_format_diff_block : String -> String -> String -> String
 let acp_format_diff_block path old_text new_text =
   AcpTracker.format_diff_block path old_text new_text
 
+/// Whether `name` is a builtin tool with a normalized argument spec.
+is_builtin_tool : String -> Bool
+let is_builtin_tool name = Option.is_some (BuiltinTools.spec_of name)
+
+/// Parses a positive integer argument, falling back and clamping when capped.
+parse_positive_int : String -> Int -> Int -> Int
+let parse_positive_int raw fallback max_value =
+  BuiltinTools.parse_positive_int raw fallback max_value
+
+/// Parses a boolean tool argument (`"1"`, `"true"`, `"yes"`).
+parse_bool_arg : String -> Bool
+let parse_bool_arg raw = BuiltinTools.parse_bool_arg raw
+
+/// Formats an edit tool preview snippet capped at 12 lines per side.
+format_edit_snippet : String -> String -> String
+let format_edit_snippet old_text new_text = BuiltinTools.format_edit_snippet old_text new_text
+
+/// Returns the `Contract.PluginToolDef` JSON array for a builtin tool group:
+/// `"core"` (`CoreToolsPlugin`), `"skills"` (`SkillsPlugin`), or `"subagent"`
+/// (`SubagentsPlugin`).
+tool_schemas_json : String -> String
+let tool_schemas_json group =
+  match group with
+  | "core" -> CoreToolsPlugin.tools_list_json
+  | "skills" -> SkillsPlugin.tools_list_json
+  | "subagent" -> SubagentsPlugin.tools_list_json
+  | _ -> "[]"
+
 /// Anchors `./ffi_go_bridge.go` in Go codegen (Flick only copies Go files
 /// referenced by a reachable `foreign` declaration).
 bridge_linked : Bool -> Bool
@@ -190,7 +226,10 @@ let keep_linked probe =
     let _ = valid_skill_name ""
     let _ = valid_plugin_id ""
     let _ = acp_is_terminal_child_status ""
+    let _ = is_builtin_tool ""
+    let _ = parse_bool_arg ""
     parse_instructions_flag_code ""
+      + parse_positive_int "" 0 0
       + String.length (parse_skill_frontmatter_json "" "")
       + String.length (normalize_tool_args_json "" "{}")
       + String.length (with_base_prompt "")
@@ -203,5 +242,7 @@ let keep_linked probe =
       + String.length (acp_child_end_status "")
       + String.length (acp_normalize_tool_status "")
       + String.length (acp_format_diff_block "" "" "")
+      + String.length (format_edit_snippet "" "")
+      + String.length (tool_schemas_json "core")
   else
     0
