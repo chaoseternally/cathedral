@@ -1,0 +1,53 @@
+/// Stable primitive/JSON ABI bridge for Go code calling pure Flick helpers.
+/// Go code calls functions in this module rather than hashed R_*/Tup_*/Result__*
+/// types generated for internal modules.
+module Cathedral.Core.GoBridge exposing (
+  keep_linked,
+  normalize_tool_args_json,
+  parse_skill_frontmatter_json,
+)
+
+import Cathedral.Core.BuiltinTools as BuiltinTools
+import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.Skills as Skills
+
+/// Parses SKILL.md frontmatter via `Cathedral.Core.Skills.parse_frontmatter`
+/// and returns `{"name": ..., "description": ..., "disable_model_invocation": bool}`.
+parse_skill_frontmatter_json : String -> String -> String
+let parse_skill_frontmatter_json fallback_name content =
+  let fm = Skills.parse_frontmatter fallback_name content
+  JsonObject.object_of_pairs [
+    ("name", JsonObject.quote fm.name),
+    ("description", JsonObject.quote fm.description),
+    ("disable_model_invocation", if fm.disable_model_invocation then "true" else "false"),
+  ]
+
+/// Normalizes builtin tool arguments via `Cathedral.Core.BuiltinTools.normalize_tool_args`.
+/// Input is a JSON object of string parameters.
+/// Output is `{"ok": true, "args": {...}}` or `{"ok": false, "error": "..."}`.
+normalize_tool_args_json : String -> String -> String
+let normalize_tool_args_json tool raw_json =
+  let pairs = JsonObject.string_pairs raw_json
+  match BuiltinTools.normalize_tool_args tool pairs with
+  | Ok normalized ->
+    let args_json =
+      normalized
+      |> List.map (fun (key, value) -> (key, JsonObject.quote value))
+      |> JsonObject.object_of_pairs
+    JsonObject.object_of_pairs [("ok", "true"), ("args", args_json)]
+  | Err message -> JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote message)]
+
+/// Anchors `./ffi_go_bridge.go` in Go codegen (Flick only copies Go files
+/// referenced by a reachable `foreign` declaration).
+bridge_linked : Bool -> Bool
+foreign pure bridge_linked from "./ffi_go_bridge.go" "ffiGoBridgeLinked"
+
+/// Keeps every Go-callable bridge entrypoint reachable from `Main` codegen.
+keep_linked : Bool -> Int
+let keep_linked probe =
+  let _ = bridge_linked probe
+  if probe then
+    String.length (parse_skill_frontmatter_json "" "")
+      + String.length (normalize_tool_args_json "" "{}")
+  else
+    0

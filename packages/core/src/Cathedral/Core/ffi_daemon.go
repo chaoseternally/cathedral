@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/robfig/cron/v3"
 	"io"
-	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -1174,15 +1173,6 @@ func (d *cathedralDaemon) currentCompactionConfig() compactionConfig {
 	}
 }
 
-// shouldAutoCompact mirrors the pure Flick helper in Cathedral.Core.Context.
-func shouldAutoCompact(totalTokens, limitTokens int, ratio float64, messageCount int) bool {
-	if limitTokens <= 0 || messageCount < 4 {
-		return false
-	}
-	ratioPercent := int(math.Round(ratio * 100))
-	return totalTokens*100 >= limitTokens*ratioPercent
-}
-
 // latestCompactionForChain returns the newest persisted summary whose coverage
 // is a prefix of the given chain, plus the number of messages it covers.
 func (d *cathedralDaemon) latestCompactionForChain(sessionID string, chain []messageRecord) (compactionRecord, int) {
@@ -1277,99 +1267,7 @@ func validSkillName(name string) bool {
 }
 
 func parseSkillFrontmatter(fallback, content string) (string, string, bool) {
-	name, description, disableModelInvocation := fallback, "", false
-	strip := func(raw string) string {
-		text := strings.TrimSpace(raw)
-		if len(text) >= 2 {
-			if (text[0] == '"' && text[len(text)-1] == '"') || (text[0] == '\'' && text[len(text)-1] == '\'') {
-				return text[1 : len(text)-1]
-			}
-		}
-		return text
-	}
-	parseBool := func(raw string) bool {
-		v := strings.ToLower(strip(raw))
-		return v == "true" || v == "yes" || v == "1"
-	}
-
-	rawLines := strings.Split(content, "\n")
-	lines := make([]string, 0, len(rawLines))
-	for _, line := range rawLines {
-		lines = append(lines, strings.TrimSuffix(line, "\r"))
-	}
-	if len(lines) > 0 && strings.TrimSpace(lines[0]) == "---" {
-		bounded := make([]string, 0, len(lines))
-		for _, line := range lines[1:] {
-			trimmed := strings.TrimSpace(line)
-			if trimmed == "---" || trimmed == "..." {
-				break
-			}
-			bounded = append(bounded, line)
-		}
-		lines = bounded
-	}
-
-	const (
-		blockNone = iota
-		blockFolded
-		blockLiteral
-	)
-	mode := blockNone
-	var blockLines []string
-	flush := func() {
-		if mode == blockNone {
-			return
-		}
-		if mode == blockFolded {
-			parts := make([]string, 0, len(blockLines))
-			for _, bl := range blockLines {
-				if trimmed := strings.TrimSpace(bl); trimmed != "" {
-					parts = append(parts, trimmed)
-				}
-			}
-			description = strings.Join(parts, " ")
-		} else {
-			parts := make([]string, 0, len(blockLines))
-			for _, bl := range blockLines {
-				parts = append(parts, strings.TrimSpace(bl))
-			}
-			description = strings.TrimSpace(strings.Join(parts, "\n"))
-		}
-		mode = blockNone
-		blockLines = nil
-	}
-	parseKey := func(line string) {
-		if strings.HasPrefix(line, "name:") {
-			name = strip(line[len("name:"):])
-		} else if strings.HasPrefix(line, "description:") {
-			raw := strings.TrimSpace(line[len("description:"):])
-			switch raw {
-			case ">", ">-", ">+", "":
-				mode = blockFolded
-				blockLines = nil
-			case "|", "|-", "|+":
-				mode = blockLiteral
-				blockLines = nil
-			default:
-				description = strip(raw)
-			}
-		} else if strings.HasPrefix(line, "disable-model-invocation:") {
-			disableModelInvocation = parseBool(line[len("disable-model-invocation:"):])
-		}
-	}
-
-	for _, line := range lines {
-		if mode != blockNone {
-			if strings.TrimSpace(line) == "" || strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
-				blockLines = append(blockLines, line)
-				continue
-			}
-			flush()
-		}
-		parseKey(line)
-	}
-	flush()
-	return name, description, disableModelInvocation
+	return callParseSkillFrontmatterFlick(fallback, content)
 }
 
 // discoverSkills mirrors Cathedral.Core.Skills.discover over the same

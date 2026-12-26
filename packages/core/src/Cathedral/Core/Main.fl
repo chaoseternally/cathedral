@@ -14,6 +14,7 @@ import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Core.FfiTypes as Ffi
+import Cathedral.Core.GoBridge as GoBridge
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.HooksRuntime as HooksRuntime
 import Cathedral.Core.HttpTransport as HttpTransport
@@ -106,6 +107,7 @@ let fatal = Effect.die
 
 main : Unit ->{IO, Host.Environment, Host.Console, Async} Unit
 let main () =
+  let _ = GoBridge.keep_linked false
   let port =
     read_env "CATHEDRAL_PORT" "8787"
     |> Int.parse

@@ -1387,52 +1387,8 @@ var builtInToolSpecs = map[string]toolArgSpec{
 	},
 }
 
-func formatExpectedParams(spec toolArgSpec) string {
-	if len(spec.optional) == 0 {
-		return fmt.Sprintf("expected: %s", strings.Join(spec.required, ", "))
-	}
-	return fmt.Sprintf("expected: %s, optional: %s", strings.Join(spec.required, ", "), strings.Join(spec.optional, ", "))
-}
-
 func normalizeToolArgs(tool string, raw map[string]string) (map[string]string, error) {
-	spec, ok := builtInToolSpecs[tool]
-	if !ok {
-		return raw, nil
-	}
-	norm := make(map[string]string, len(raw))
-	for k, v := range raw {
-		norm[k] = v
-	}
-	for alias, canonical := range spec.aliases {
-		val, hasAlias := norm[alias]
-		if !hasAlias {
-			continue
-		}
-		if cur, hasCanonical := norm[canonical]; !hasCanonical || cur == "" {
-			norm[canonical] = val
-		}
-		delete(norm, alias)
-	}
-
-	allowed := make(map[string]bool, len(spec.required)+len(spec.optional))
-	for _, k := range spec.required {
-		allowed[k] = true
-	}
-	for _, k := range spec.optional {
-		allowed[k] = true
-	}
-	for k := range norm {
-		if !allowed[k] {
-			return nil, fmt.Errorf("unknown parameter %q for tool %q (%s)", k, tool, formatExpectedParams(spec))
-		}
-	}
-	for _, k := range spec.required {
-		val, exists := norm[k]
-		if !exists || (k != "new" && k != "content" && strings.TrimSpace(val) == "") || (k == "old" && val == "") {
-			return nil, fmt.Errorf("missing required parameter %q (%s)", k, formatExpectedParams(spec))
-		}
-	}
-	return norm, nil
+	return callNormalizeToolArgsFlick(tool, raw)
 }
 
 // runBuiltinToolGo executes one of the six builtin tools (plus `use_skill`,
