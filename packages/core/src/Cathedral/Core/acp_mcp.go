@@ -18,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -671,49 +670,21 @@ func flattenMCPArgs(raw map[string]any) map[string]string {
 
 func (s *acpMcpServer) handleToolSearch(sess *acpMcpSession, rawArgs map[string]any) map[string]any {
 	query, _ := rawArgs["query"].(string)
-	terms := strings.Fields(strings.ToLower(strings.TrimSpace(query)))
 
 	sess.mu.RLock()
 	candidates := append([]mcpToolSchema(nil), sess.deferredTools...)
 	sess.mu.RUnlock()
 
-	type scoredTool struct {
-		score int
-		tool  mcpToolSchema
+	byName := make(map[string]mcpToolSchema, len(candidates))
+	for _, t := range candidates {
+		byName[t.Name] = t
 	}
-	var matched []scoredTool
-	if len(terms) == 0 {
-		for _, t := range candidates {
-			matched = append(matched, scoredTool{score: 1, tool: t})
+	matchedNames := callToolSearchNamesFlick(query, candidates)
+	matched := make([]mcpToolSchema, 0, len(matchedNames))
+	for _, name := range matchedNames {
+		if t, ok := byName[name]; ok {
+			matched = append(matched, t)
 		}
-	} else {
-		for _, t := range candidates {
-			nameLow := strings.ToLower(t.Name)
-			descLow := strings.ToLower(t.Description)
-			sc := 0
-			for _, term := range terms {
-				switch {
-				case term == nameLow:
-					sc += 100
-				case strings.Contains(nameLow, term):
-					sc += 3
-				case strings.Contains(descLow, term):
-					sc += 1
-				}
-			}
-			if sc > 0 {
-				matched = append(matched, scoredTool{score: sc, tool: t})
-			}
-		}
-		sort.Slice(matched, func(i, j int) bool {
-			if matched[i].score != matched[j].score {
-				return matched[i].score > matched[j].score
-			}
-			return matched[i].tool.Name < matched[j].tool.Name
-		})
-	}
-	if len(matched) > 10 {
-		matched = matched[:10]
 	}
 
 	const maxBytes = 8000
@@ -723,18 +694,18 @@ func (s *acpMcpServer) handleToolSearch(sess *acpMcpSession, rawArgs map[string]
 	if sess.unlockedTools == nil {
 		sess.unlockedTools = map[string]bool{}
 	}
-	for _, m := range matched {
-		sess.unlockedTools[m.tool.Name] = true
+	for _, tool := range matched {
+		sess.unlockedTools[tool.Name] = true
 		entry := map[string]any{
-			"name":        m.tool.Name,
-			"description": m.tool.Description,
-			"inputSchema": m.tool.InputSchema,
+			"name":        tool.Name,
+			"description": tool.Description,
+			"inputSchema": tool.InputSchema,
 		}
 		b, _ := json.Marshal(entry)
 		if used+len(b) > maxBytes {
 			compact := map[string]any{
-				"name":        m.tool.Name,
-				"description": m.tool.Description,
+				"name":        tool.Name,
+				"description": tool.Description,
 			}
 			cb, _ := json.Marshal(compact)
 			if used+len(cb) > maxBytes {

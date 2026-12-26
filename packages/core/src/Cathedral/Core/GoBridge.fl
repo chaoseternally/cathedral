@@ -2,14 +2,36 @@
 /// Go code calls functions in this module rather than hashed R_*/Tup_*/Result__*
 /// types generated for internal modules.
 module Cathedral.Core.GoBridge exposing (
+  join_prompt_layers_json,
   keep_linked,
   normalize_tool_args_json,
   parse_skill_frontmatter_json,
+  skill_catalog_section_json,
+  tool_search_json,
+  valid_skill_name,
+  with_base_prompt,
 )
 
+import Codec
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.BuiltinTools as BuiltinTools
+import Cathedral.Core.Http as Http
 import Cathedral.Core.JsonObject as JsonObject
 import Cathedral.Core.Skills as Skills
+import Cathedral.Core.ToolSearch as ToolSearch
+
+type alias SkillCatalogInput = {
+  name : String
+  description : String
+  disable_model_invocation : Bool
+} deriving Schema
+
+type alias ToolCandidateInput = {
+  name : String
+  description : String
+} deriving Schema
 
 /// Parses SKILL.md frontmatter via `Cathedral.Core.Skills.parse_frontmatter`
 /// and returns `{"name": ..., "description": ..., "disable_model_invocation": bool}`.
@@ -37,6 +59,66 @@ let normalize_tool_args_json tool raw_json =
     JsonObject.object_of_pairs [("ok", "true"), ("args", args_json)]
   | Err message -> JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote message)]
 
+/// Validates a skill directory/frontmatter name via `Cathedral.Core.Skills.valid_name`.
+valid_skill_name : String -> Bool
+let valid_skill_name raw = Skills.valid_name raw
+
+/// Guarantees the Cathedral base prompt leads `prompt` once.
+with_base_prompt : String -> String
+let with_base_prompt prompt = AgentContext.with_base prompt
+
+/// Joins non-empty trimmed layers and prepends the Cathedral base prompt once.
+join_prompt_layers_json : String -> String
+let join_prompt_layers_json raw_json =
+  let layers = Option.with_default [] (Http.decode_codec (Codec.list String.json) raw_json)
+  AgentContext.with_base (AgentContext.join_layers layers)
+
+skill_summary_of : SkillCatalogInput -> Contract.SkillSummary
+let skill_summary_of item =
+  ({
+    name = item.name
+    description = item.description
+    source = Contract.Project
+    location = ""
+  })
+
+/// Renders the `<available_skills>` catalog section, skipping disabled entries.
+skill_catalog_section_json : String -> String
+let skill_catalog_section_json raw_json =
+  let items =
+    Option.with_default
+      []
+      (Http.decode_codec (Codec.list (Codec.json SkillCatalogInput.schema)) raw_json)
+  items
+  |> List.filter (.disable_model_invocation >> not)
+  |> List.map skill_summary_of
+  |> AgentContext.skill_catalog_section
+
+tool_def_of : ToolCandidateInput -> Contract.PluginToolDef
+let tool_def_of item =
+  ({
+    plugin_id = "external"
+    name = item.name
+    description = item.description
+    effect = Contract.FsRead
+    parameters_json = "{}"
+  })
+
+/// Searches deferred tool candidates via `Cathedral.Core.ToolSearch.search`
+/// and returns a JSON array of matched tool names in ranked order (max 10).
+tool_search_json : String -> String -> String
+let tool_search_json query raw_json =
+  let items =
+    Option.with_default
+      []
+      (Http.decode_codec (Codec.list (Codec.json ToolCandidateInput.schema)) raw_json)
+  let names =
+    items
+    |> List.map tool_def_of
+    |> ToolSearch.search _ query
+    |> List.map .name
+  Http.encode_json (Schema.list Schema.string) names
+
 /// Anchors `./ffi_go_bridge.go` in Go codegen (Flick only copies Go files
 /// referenced by a reachable `foreign` declaration).
 bridge_linked : Bool -> Bool
@@ -47,7 +129,12 @@ keep_linked : Bool -> Int
 let keep_linked probe =
   let _ = bridge_linked probe
   if probe then
+    let _ = valid_skill_name ""
     String.length (parse_skill_frontmatter_json "" "")
       + String.length (normalize_tool_args_json "" "{}")
+      + String.length (with_base_prompt "")
+      + String.length (join_prompt_layers_json "[]")
+      + String.length (skill_catalog_section_json "[]")
+      + String.length (tool_search_json "" "[]")
   else
     0

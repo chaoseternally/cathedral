@@ -54,3 +54,72 @@ func callNormalizeToolArgsFlick(tool string, raw map[string]string) (map[string]
 	}
 	return res.Args, nil
 }
+
+type bridgeSkillCatalogItem struct {
+	Name                   string `json:"name"`
+	Description            string `json:"description"`
+	DisableModelInvocation bool   `json:"disable_model_invocation"`
+}
+
+type bridgeToolCandidate struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+func callValidSkillNameFlick(name string) bool {
+	return F_Cathedral_Core_GoBridge__valid_skill_name(flickBridgeFiber(), name)
+}
+
+func callWithBasePromptFlick(prompt string) string {
+	return F_Cathedral_Core_GoBridge__with_base_prompt(flickBridgeFiber(), prompt)
+}
+
+func callJoinPromptLayersFlick(layers []string) string {
+	encoded, err := json.Marshal(layers)
+	if err != nil {
+		return callWithBasePromptFlick("")
+	}
+	return F_Cathedral_Core_GoBridge__join_prompt_layers_json(flickBridgeFiber(), string(encoded))
+}
+
+func callSkillCatalogSectionFlick(skills []discoveredSkill) string {
+	if len(skills) == 0 {
+		return ""
+	}
+	items := make([]bridgeSkillCatalogItem, 0, len(skills))
+	for _, skill := range skills {
+		items = append(items, bridgeSkillCatalogItem{
+			Name:                   skill.Name,
+			Description:            skill.Description,
+			DisableModelInvocation: skill.DisableModelInvocation,
+		})
+	}
+	encoded, err := json.Marshal(items)
+	if err != nil {
+		return ""
+	}
+	return F_Cathedral_Core_GoBridge__skill_catalog_section_json(flickBridgeFiber(), string(encoded))
+}
+
+func callToolSearchNamesFlick(query string, candidates []mcpToolSchema) []string {
+	if len(candidates) == 0 {
+		return nil
+	}
+	items := make([]bridgeToolCandidate, 0, len(candidates))
+	for _, t := range candidates {
+		items = append(items, bridgeToolCandidate{
+			Name:        t.Name,
+			Description: t.Description,
+		})
+	}
+	encoded, err := json.Marshal(items)
+	if err != nil {
+		return nil
+	}
+	raw := F_Cathedral_Core_GoBridge__tool_search_json(flickBridgeFiber(), query, string(encoded))
+	var names []string
+	if err := json.Unmarshal([]byte(raw), &names); err != nil {
+		return nil
+	}
+	return names
+}
