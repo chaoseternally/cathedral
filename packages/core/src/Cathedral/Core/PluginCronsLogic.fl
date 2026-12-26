@@ -1,0 +1,1075 @@
+/// Portable plugin cron logic moved out of `ffi_plugin_crons.go`: the
+/// `crons/*` parameter parsing and validation, ownership/scope checks,
+/// plugin cron persistence (over `Storage.Crons`), plugin cron JSON views and
+/// schedule validation/next-run via std `Cron.parse`/`Cron.next`.
+///
+/// Schedules keep the scheduler's standard semantics: 5 fields or the
+/// descriptors (`@daily`, `@every ...`) are accepted, a 6-field schedule is
+/// rejected (std `Cron.parse` alone accepts 6 fields).
+module Cathedral.Core.PluginCronsLogic exposing (..)
+
+import Codec
+import Schema
+import DateTime
+import Cron
+import Cathedral.Core.FfiTypes as FfiTypes
+import Cathedral.Core.Http as Http
+import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.Storage.Crons as CronStore
+import Cathedral.Core.Storage.Db as Db
+
+cron_capability : String
+let cron_capability = "cron"
+
+store_db : String -> Layer none none {Db.Db, Db.SecretBox}
+let store_db handle = Db.live (FfiTypes.store_handle handle)
+
+type alias PluginCron = {
+  id : String
+  name : String
+  schedule : String
+  prompt : String
+  role_id : String
+  workspace : String
+  provider : String
+  model : String
+  thinking : String
+  permission_mode : String
+  enabled : Bool
+  last_run_at : String
+  created_at : String
+  owner_plugin_id : String
+  scope_id : String
+  cron_kind : String
+  run_at : String
+  paused : Bool
+  last_claimed_occurrence : String
+  delivery_target : String
+}
+
+type alias ParsedSchedule = { cron_text : String; every_ms : Option Float }
+
+// --- schedule validation and next run --------------------------------------
+
+schedule_fields : String -> List String
+let schedule_fields text =
+  let normalized =
+    String.replace_all "\t" " " (String.replace_all "\r" " " (String.replace_all "\n" " " text))
+  String.split " " normalized
+  |> List.filter (!= "")
+
+descriptor_cron_text : String -> Option String
+let descriptor_cron_text text =
+  match text with
+  | "@yearly" -> Some "0 0 1 1 *"
+  | "@annually" -> Some "0 0 1 1 *"
+  | "@monthly" -> Some "0 0 1 * *"
+  | "@weekly" -> Some "0 0 * * 0"
+  | "@daily" -> Some "0 0 * * *"
+  | "@midnight" -> Some "0 0 * * *"
+  | "@hourly" -> Some "0 * * * *"
+  | _ -> None
+
+unit_ms : String -> Option Float
+let unit_ms unit =
+  match unit with
+  | "ns" -> Some 0.000001
+  | "us" -> Some 0.001
+  | "µs" -> Some 0.001
+  | "μs" -> Some 0.001
+  | "ms" -> Some 1.0
+  | "s" -> Some 1000.0
+  | "m" -> Some 60000.0
+  | "h" -> Some 3600000.0
+  | _ -> None
+
+take_number : List String -> String -> (String, String)
+let rec take_number chars acc =
+  match chars with
+  | [] -> (acc, "")
+  | [char, ...rest] ->
+    if String.contains char "0123456789." then
+      take_number rest (acc ++ char)
+    else
+      (acc, String.join "" (List.append [char] rest))
+
+take_unit : List String -> String -> (String, String)
+let take_unit chars acc =
+  let text = String.join "" chars
+  let units = ["ns", "us", "µs", "μs", "ms", "s", "m", "h"]
+  match List.find (String.starts_with _ text) units with
+  | Some unit ->
+    let rest = String.slice (String.length unit) (String.length text) text
+    (acc ++ unit, rest)
+  | None -> (acc, text)
+
+duration_loop : String -> Float -> Bool -> Option Float
+let rec duration_loop remaining total any =
+  let text = String.trim remaining
+  if text == "" then
+    if any then Some total else None
+  else
+    let (number_text, after_num) = take_number (String.chars text) ""
+    let (unit_text, after_unit) = take_unit (String.chars after_num) ""
+    if number_text == "" || unit_text == "" then
+      None
+    else
+      match (Float.parse number_text, unit_ms unit_text) with
+      | (Some number, Some scale) -> duration_loop after_unit (total + number * scale) true
+      | _ -> None
+
+parse_go_duration_ms : String -> Option Float
+let parse_go_duration_ms raw = duration_loop (String.trim raw) 0.0 false
+
+cron_parse_checked : String -> Result String Cron.Cron
+let cron_parse_checked expression =
+  let tz = DateTime.zone_make_offset 0.0
+  match Cron.parse tz expression with
+  | Ok parsed -> Ok parsed
+  | Err (Cron.CronParseError message) -> Err message
+
+parse_standard_schedule : String -> Result String ParsedSchedule
+let parse_standard_schedule raw =
+  let text = String.trim raw
+  if String.starts_with "@" text then
+    match descriptor_cron_text text with
+    | Some expression ->
+      cron_parse_checked expression
+      |> Result.map (fun _ -> { cron_text = expression; every_ms = None })
+    | None ->
+      if String.starts_with "@every " text then
+        let duration_text = String.slice 7 (String.length text) text
+        match parse_go_duration_ms duration_text with
+        | Some ms -> Ok { cron_text = ""; every_ms = Some ms }
+        | None -> Err ("failed to parse duration " ++ text)
+      else
+        Err ("unrecognized descriptor: " ++ text)
+  else
+    let fields = schedule_fields text
+    let count = List.length fields
+    if count != 5 then
+      Err ("expected exactly 5 fields, found " ++ show count ++ ": " ++ text)
+    else
+      let expression = String.join " " fields
+      cron_parse_checked expression
+      |> Result.map (fun _ -> { cron_text = expression; every_ms = None })
+
+cron_schedule_error : String -> String
+let cron_schedule_error raw =
+  match parse_standard_schedule raw with
+  | Ok _ -> ""
+  | Err message -> message
+
+format_rfc3339_utc : DateTime.DateTime -> String
+let format_rfc3339_utc instant =
+  let iso = DateTime.format_iso (DateTime.to_utc instant)
+  String.slice 0 19 iso ++ "Z"
+
+every_next_iso : Float -> Float -> String
+let every_next_iso delay_ms now_ms =
+  let delay = if delay_ms < 1000.0 then 1000.0 else delay_ms - Float.remainder delay_ms 1000.0
+  let floor_now = now_ms - Float.remainder now_ms 1000.0
+  match DateTime.from_epoch_seconds ((floor_now + delay) / 1000.0) with
+  | Ok instant -> format_rfc3339_utc instant
+  | Err _ -> ""
+
+cron_next_run_iso : String -> String -> String
+let cron_next_run_iso schedule now_rfc3339 =
+  match (parse_standard_schedule schedule, DateTime.make (String.trim now_rfc3339)) with
+  | (Ok parsed, Ok now) ->
+    match parsed.every_ms with
+    | Some delay_ms -> every_next_iso delay_ms (DateTime.to_epoch_millis now)
+    | None ->
+      match cron_parse_checked parsed.cron_text with
+      | Err _ -> ""
+      | Ok parsed_cron ->
+        match Cron.next now parsed_cron with
+        | Some instant -> format_rfc3339_utc instant
+        | None -> ""
+  | _ -> ""
+
+// --- JSON helpers -----------------------------------------------------------
+
+object_fields : String -> Result String (List (String, String))
+let object_fields raw =
+  let text = String.trim raw
+  if text == "" || text == "null" then Ok [] else JsonObject.parse text
+
+fields_or_empty : String -> List (String, String)
+let fields_or_empty raw = object_fields raw |> Result.with_default []
+
+fields_string : String -> List (String, String) -> String
+let fields_string key fields = Option.with_default "" (JsonObject.string_field key fields)
+
+raw_field_or_null : String -> List (String, String) -> String
+let raw_field_or_null key fields = Option.with_default "null" (JsonObject.raw_field key fields)
+
+field_present : String -> List (String, String) -> Bool
+let field_present key fields =
+  match JsonObject.raw_field key fields with
+  | Some raw -> String.trim raw != "null"
+  | None -> false
+
+raw_params_of : List (String, String) -> String
+let raw_params_of fields =
+  let raw = raw_field_or_null "params" fields
+  if String.trim raw == "null" then "" else raw
+
+rpc_err : Int -> String -> String
+let rpc_err code message =
+  JsonObject.object_of_pairs [
+    ("ok", "false"),
+    ("code", show code),
+    ("message", JsonObject.quote message),
+  ]
+
+bad_params : String -> String
+let bad_params message = rpc_err (0 - 32602) message
+
+list_json : List String -> String
+let list_json items = "[" ++ String.join "," items ++ "]"
+
+normalize_permission_mode : String -> String
+let normalize_permission_mode raw = CronStore.normalize_permission_mode raw
+
+cron_tag : String -> String
+let cron_tag plugin_id = "[plugin:" ++ plugin_id ++ "] "
+
+plugin_owns_cron : String -> PluginCron -> Bool
+let plugin_owns_cron plugin_id cron =
+  if cron.owner_plugin_id != "" then
+    cron.owner_plugin_id == plugin_id
+  else
+    String.starts_with (cron_tag plugin_id) cron.name
+
+// --- plugin cron row persistence -------------------------------------------
+
+cron_columns : String
+let cron_columns =
+  "SELECT id, name, schedule, prompt, role_id, workspace, provider, model, thinking, permission_mode, enabled, last_run_at, created_at, COALESCE(owner_plugin_id, ''), COALESCE(scope_id, ''), COALESCE(kind, 'cron'), COALESCE(run_at, ''), COALESCE(paused, 0), COALESCE(last_claimed_occurrence, ''), COALESCE(delivery_target, '') FROM crons"
+
+plugin_cron_of : List (Option String) -> PluginCron
+let plugin_cron_of row =
+  let raw_kind = Db.cell 15 row
+  {
+    id = Db.cell 0 row
+    name = Db.cell 1 row
+    schedule = Db.cell 2 row
+    prompt = Db.cell 3 row
+    role_id = Db.cell 4 row
+    workspace = Db.cell 5 row
+    provider = Db.cell 6 row
+    model = Db.cell 7 row
+    thinking = Db.cell 8 row
+    permission_mode = normalize_permission_mode (Db.cell 9 row)
+    enabled = Db.cell_bool 10 row
+    last_run_at = Db.cell 11 row
+    created_at = Db.cell 12 row
+    owner_plugin_id = Db.cell 13 row
+    scope_id = Db.cell 14 row
+    cron_kind = if String.trim raw_kind == "" then "cron" else raw_kind
+    run_at = Db.cell 16 row
+    paused = Db.cell_bool 17 row
+    last_claimed_occurrence = Db.cell 18 row
+    delivery_target = Db.cell 19 row
+  }
+
+record_json_of : PluginCron -> String
+let record_json_of cron =
+  JsonObject.object_of_pairs
+    (List.concat [
+      [
+        ("id", JsonObject.quote cron.id),
+        ("name", JsonObject.quote cron.name),
+        ("schedule", JsonObject.quote cron.schedule),
+        ("prompt", JsonObject.quote cron.prompt),
+        ("role_id", JsonObject.quote cron.role_id),
+        ("workspace", JsonObject.quote cron.workspace),
+        ("provider", JsonObject.quote cron.provider),
+        ("model", JsonObject.quote cron.model),
+        ("thinking", JsonObject.quote cron.thinking),
+        ("permission_mode", JsonObject.quote cron.permission_mode),
+        ("enabled", if cron.enabled then "true" else "false"),
+        ("last_run_at", JsonObject.quote cron.last_run_at),
+        ("created_at", JsonObject.quote cron.created_at),
+        ("paused", if cron.paused then "true" else "false"),
+      ],
+      if cron.owner_plugin_id == "" then
+        []
+      else [("owner_plugin_id", JsonObject.quote cron.owner_plugin_id)],
+      if cron.scope_id == "" then [] else [("scope_id", JsonObject.quote cron.scope_id)],
+      if String.trim cron.cron_kind == "" then [] else [("kind", JsonObject.quote cron.cron_kind)],
+      if cron.run_at == "" then [] else [("run_at", JsonObject.quote cron.run_at)],
+      if cron.last_claimed_occurrence == "" then
+        []
+      else [("last_claimed_occurrence", JsonObject.quote cron.last_claimed_occurrence)],
+      if cron.delivery_target == "" then
+        []
+      else [("delivery_target", JsonObject.quote cron.delivery_target)],
+    ])
+
+cron_view_json : String -> String -> PluginCron -> String
+let cron_view_json plugin_id now cron =
+  let next_run = if cron.enabled then cron_next_run_iso cron.schedule now else ""
+  let fields = JsonObject.fields (record_json_of cron)
+  JsonObject.object_of_pairs
+    (List.concat [
+      fields,
+      [("next_run_at", JsonObject.quote next_run), ("plugin_id", JsonObject.quote plugin_id)],
+    ])
+
+cron_from_json : String -> PluginCron
+let cron_from_json raw =
+  let fields = fields_or_empty raw
+  let bool_of key fallback = Option.with_default fallback (JsonObject.bool_field key fields)
+  {
+    id = fields_string "id" fields
+    name = fields_string "name" fields
+    schedule = fields_string "schedule" fields
+    prompt = fields_string "prompt" fields
+    role_id = fields_string "role_id" fields
+    workspace = fields_string "workspace" fields
+    provider = fields_string "provider" fields
+    model = fields_string "model" fields
+    thinking = fields_string "thinking" fields
+    permission_mode = normalize_permission_mode (fields_string "permission_mode" fields)
+    enabled = bool_of "enabled" true
+    last_run_at = fields_string "last_run_at" fields
+    created_at = fields_string "created_at" fields
+    owner_plugin_id = fields_string "owner_plugin_id" fields
+    scope_id = fields_string "scope_id" fields
+    cron_kind =
+      if String.trim (fields_string "kind" fields) == "" then
+        "cron"
+      else
+        fields_string "kind" fields
+    run_at = fields_string "run_at" fields
+    paused = bool_of "paused" false
+    last_claimed_occurrence = fields_string "last_claimed_occurrence" fields
+    delivery_target = fields_string "delivery_target" fields
+  }
+
+upsert_cron_db : PluginCron ->{Db.Db} Result String Unit
+let upsert_cron_db cron =
+  result {
+    ignore (Db.Db.exec
+      "INSERT INTO crons(id, name, schedule, prompt, role_id, workspace, provider, model, thinking, permission_mode, enabled, last_run_at, created_at, owner_plugin_id, scope_id, kind, run_at, paused, last_claimed_occurrence, delivery_target) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, schedule=excluded.schedule, prompt=excluded.prompt, role_id=excluded.role_id, workspace=excluded.workspace, provider=excluded.provider, model=excluded.model, thinking=excluded.thinking, permission_mode=excluded.permission_mode, enabled=excluded.enabled, last_run_at=excluded.last_run_at, owner_plugin_id=excluded.owner_plugin_id, scope_id=excluded.scope_id, kind=excluded.kind, run_at=excluded.run_at, paused=excluded.paused, last_claimed_occurrence=excluded.last_claimed_occurrence, delivery_target=excluded.delivery_target"
+      [
+        Db.SqlText cron.id,
+        Db.SqlText cron.name,
+        Db.SqlText cron.schedule,
+        Db.SqlText cron.prompt,
+        Db.SqlText cron.role_id,
+        Db.SqlText cron.workspace,
+        Db.SqlText cron.provider,
+        Db.SqlText cron.model,
+        Db.SqlText cron.thinking,
+        Db.SqlText (normalize_permission_mode cron.permission_mode),
+        Db.SqlBool cron.enabled,
+        Db.SqlText cron.last_run_at,
+        Db.SqlText cron.created_at,
+        Db.SqlText cron.owner_plugin_id,
+        Db.SqlText cron.scope_id,
+        Db.SqlText (if String.trim cron.cron_kind == "" then "cron" else cron.cron_kind),
+        Db.SqlText cron.run_at,
+        Db.SqlBool cron.paused,
+        Db.SqlText cron.last_claimed_occurrence,
+        Db.SqlText cron.delivery_target,
+      ])
+  }
+  |> Db.map_error
+
+list_all_crons : Unit ->{Db.Db} Result String (List PluginCron)
+let list_all_crons () =
+  result {
+    List.map plugin_cron_of (Db.Db.query "\{cron_columns} ORDER BY created_at DESC" []).rows
+  }
+  |> Db.map_error
+
+get_cron_row : String ->{Db.Db} Result String (Option PluginCron)
+let get_cron_row id =
+  result {
+    List.head (Db.Db.query "\{cron_columns} WHERE id = ?" [Db.SqlText id]).rows
+    |> Option.map plugin_cron_of
+  }
+  |> Db.map_error
+
+list_plugin_crons_json : String -> String -> String
+let list_plugin_crons_json handle payload =
+  let fields = fields_or_empty payload
+  let plugin_id = fields_string "plugin_id" fields
+  let now = fields_string "now" fields
+  provide (store_db handle) {
+    let loaded =
+      try list_all_crons () with
+      | Db.DbError message -> Err message
+    match loaded with
+    | Err message -> rpc_err (0 - 32603) message
+    | Ok crons ->
+      let views =
+        crons
+        |> List.filter (plugin_owns_cron plugin_id)
+        |> List.map (cron_view_json plugin_id now)
+      JsonObject.object_of_pairs [("ok", "true"), ("crons", list_json views)]
+  }
+
+cron_id_from : List (String, String) -> String
+let cron_id_from params =
+  let direct = String.trim (fields_string "id" params)
+  if direct != "" then direct else String.trim (fields_string "cron_id" params)
+
+owned_lookup_message : String -> String -> String -> Option String
+let owned_lookup_message handle plugin_id id =
+  if id == "" then
+    Some (bad_params "cron id is required")
+  else
+    provide (store_db handle) {
+      let loaded =
+        try get_cron_row id with
+        | Db.DbError message -> Err message
+      match loaded with
+      | Err message -> Some (rpc_err (0 - 32603) message)
+      | Ok None -> Some (bad_params ("cron not found: " ++ id))
+      | Ok (Some cron) ->
+        if plugin_owns_cron plugin_id cron then
+          None
+        else
+          Some (rpc_err (0 - 32001) "crons denied: cron does not belong to this plugin")
+    }
+
+owned_cron_json : String -> String -> String
+let owned_cron_json handle payload =
+  let fields = fields_or_empty payload
+  let plugin_id = fields_string "plugin_id" fields
+  let now = fields_string "now" fields
+  let params = fields_or_empty (raw_params_of fields)
+  let id = cron_id_from params
+  match owned_lookup_message handle plugin_id id with
+  | Some error_json -> error_json
+  | None -> provide (store_db handle) {
+    match
+      (
+        try get_cron_row id with
+        | Db.DbError message -> Err message
+      )
+    with
+    | Err message -> rpc_err (0 - 32603) message
+    | Ok None -> bad_params ("cron not found: " ++ id)
+    | Ok (Some cron) ->
+      JsonObject.object_of_pairs [
+        ("ok", "true"),
+        ("cron", cron_view_json plugin_id now cron),
+        ("record", record_json_of cron),
+      ]
+  }
+
+// --- scope and role validation for create ----------------------------------
+
+grant_cfg_error : String -> String -> String -> String -> String
+let grant_cfg_error handle scope_id cron_kind cfg_json =
+  let cfg = fields_or_empty cfg_json
+  let flag_error =
+    if cron_kind == "once" then
+      if Option.with_default true (JsonObject.bool_field "one_shot" cfg) then
+        ""
+      else
+        "GRANT_DENIED: one_shot crons not allowed on scope"
+    else if Option.with_default true (JsonObject.bool_field "recurring" cfg) then
+      ""
+    else
+      "GRANT_DENIED: recurring crons not allowed on scope"
+  if flag_error != "" then
+    flag_error
+  else
+    let max_f =
+      match JsonObject.raw_field "max_active" cfg with
+      | Some raw -> if String.trim raw == "null" then None else Float.parse (String.trim raw)
+      | None -> None
+    match max_f with
+    | Some value when value > 0.0 ->
+      let limit = Int.truncate value
+      provide (store_db handle) {
+        let active =
+          try
+            let count_rows =
+              (Db.Db.query
+                "SELECT COUNT(*) FROM crons WHERE scope_id = ? AND enabled != 0 AND paused = 0"
+                [Db.SqlText scope_id]).rows
+            Db.cell_int 0 (List.head count_rows |> Option.with_default [])
+          with
+          | Db.DbError _ -> 0
+        if active >= limit then
+          "GRANT_DENIED: scope max_active cron limit reached (" ++ show limit ++ ")"
+        else
+          ""
+      }
+    | _ -> ""
+
+scope_grant_message : String -> String -> String -> String
+let scope_grant_message handle scope_id cron_kind = provide (store_db handle) {
+  let rows =
+    try
+      Ok
+        (Db.Db.query
+          "SELECT mode, COALESCE(config_json, '{}') FROM plugin_scope_grants WHERE scope_id = ? AND kind = 'cron' AND target = '' AND COALESCE(revoked_at, '') = '' AND mode != 'deny' LIMIT 1"
+          [Db.SqlText scope_id]).rows
+    with
+    | Db.DbError message -> Err message
+  match rows with
+  | Err message -> message
+  | Ok grant_rows ->
+    match List.head grant_rows with
+    | None -> "GRANT_DENIED: cron grant required on scope " ++ scope_id
+    | Some grant ->
+      if Db.cell 0 grant != "allow" then
+        "GRANT_DENIED: cron grant required on scope " ++ scope_id
+      else
+        grant_cfg_error handle scope_id cron_kind (Db.cell 1 grant)
+}
+
+scope_cron_check : String -> String -> String -> String -> String
+let scope_cron_check handle plugin_id scope_id cron_kind =
+  if scope_id == "" then
+    ""
+  else
+    provide (store_db handle) {
+      let scope_rows =
+        try
+          Ok
+            (Db.Db.query
+              "SELECT owner_plugin_id, COALESCE(revoked_at, '') FROM plugin_scopes WHERE id = ?"
+              [Db.SqlText scope_id]).rows
+        with
+        | Db.DbError message -> Err message
+      match scope_rows with
+      | Err message -> message
+      | Ok rows ->
+        match List.head rows with
+        | None -> "SCOPE_NOT_FOUND"
+        | Some row ->
+          if Db.cell 0 row != plugin_id || Db.cell 0 row == "" then
+            "SCOPE_NOT_FOUND"
+          else if Db.cell 1 row != "" then
+            "SCOPE_REVOKED"
+          else
+            scope_grant_message handle scope_id cron_kind
+    }
+
+role_error : String -> String -> String
+let role_error handle role_key =
+  if role_key == "" then
+    ""
+  else
+    provide (store_db handle) {
+      let found =
+        try
+          let rows = (Db.Db.query "SELECT id, name FROM roles" []).rows
+          List.any
+            (fun row ->
+              Db.cell 0 row == role_key
+                || String.to_lower (Db.cell 1 row) == String.to_lower role_key
+            )
+            rows
+        with
+        | Db.DbError _ -> false
+      if found then "" else "unknown role_id: " ++ role_key
+    }
+
+// --- create ----------------------------------------------------------------
+
+type alias CreateFields = {
+  name : String
+  cron_kind : String
+  schedule : String
+  prompt : String
+  permission_mode : String
+  provider : String
+  model : String
+  thinking : String
+  role_id : String
+  workspace : String
+  delivery_target : String
+  scope_id : String
+  run_at : String
+  enabled : Bool
+  paused : Bool
+}
+
+once_schedule_values : String -> String -> Result String (String, String)
+let once_schedule_values schedule_candidate run_at_in =
+  if run_at_in == "" then
+    Err "run_at is required for kind=once"
+  else
+    match DateTime.make run_at_in with
+    | Err _ -> Err "invalid run_at (RFC3339 required)"
+    | Ok instant ->
+      let normalized = format_rfc3339_utc instant
+      if schedule_candidate == "" then
+        Ok ("@once", normalized)
+      else
+        Ok (schedule_candidate, normalized)
+
+recurring_schedule_values : String -> Result String (String, String)
+let recurring_schedule_values schedule_candidate =
+  if schedule_candidate == "" then
+    Err "schedule is required"
+  else
+    match parse_standard_schedule schedule_candidate with
+    | Err message -> Err ("invalid cron schedule: " ++ message)
+    | Ok _ -> Ok (schedule_candidate, "")
+
+create_schedule_values : String -> String -> String -> Result String (String, String)
+let create_schedule_values cron_kind schedule_candidate run_at_in =
+  if cron_kind == "once" then
+    once_schedule_values schedule_candidate run_at_in
+  else
+    recurring_schedule_values schedule_candidate
+
+create_role_model_error : String -> String -> String -> String -> String
+let create_role_model_error handle role_id provider model =
+  let role_message = role_error handle role_id
+  if role_message != "" then
+    role_message
+  else if role_id != "" then
+    ""
+  else if provider == "" && model == "" then
+    ""
+  else if provider == "" || model == "" then
+    "provider and model must be provided together"
+  else
+    ""
+
+type alias CreateCtx = { handle : String; plugin_id : String }
+
+validate_create_values :
+  CreateCtx -> List (String, String) -> String -> String -> Result String CreateFields
+let validate_create_values ctx fields schedule run_at =
+  let handle = ctx.handle
+  let plugin_id = ctx.plugin_id
+  let scope_id = String.trim (fields_string "scope_id" fields)
+  let cron_kind_raw = String.trim (fields_string "kind" fields)
+  let cron_kind = if cron_kind_raw == "" then "cron" else cron_kind_raw
+  let scope_message = scope_cron_check handle plugin_id scope_id cron_kind
+  let prompt = String.trim (fields_string "prompt" fields)
+  let permission_mode = normalize_permission_mode (fields_string "permission_mode" fields)
+  let provider = String.trim (fields_string "provider" fields)
+  let model = String.trim (fields_string "model" fields)
+  let role_id = String.trim (fields_string "role_id" fields)
+  if scope_message != "" then
+    Err scope_message
+  else if prompt == "" then
+    Err "prompt is required"
+  else if permission_mode != "read_only" && permission_mode != "workspace_auto" then
+    Err ("invalid permission_mode: " ++ permission_mode)
+  else
+    let role_model_message = create_role_model_error handle role_id provider model
+    if role_model_message != "" then
+      Err role_model_message
+    else
+      Ok {
+        name = String.trim (fields_string "name" fields)
+        cron_kind
+        schedule
+        prompt
+        permission_mode
+        provider
+        model
+        thinking = String.trim (fields_string "thinking" fields)
+        role_id
+        workspace = String.trim (fields_string "workspace" fields)
+        delivery_target = String.trim (fields_string "delivery_target" fields)
+        scope_id
+        run_at
+        enabled = Option.with_default true (JsonObject.bool_field "enabled" fields)
+        paused = Option.with_default false (JsonObject.bool_field "paused" fields)
+      }
+
+build_create_fields : String -> String -> List (String, String) -> Result String CreateFields
+let build_create_fields handle plugin_id fields =
+  let name = String.trim (fields_string "name" fields)
+  let raw_kind = String.trim (fields_string "kind" fields)
+  let cron_kind = if raw_kind == "" then "cron" else raw_kind
+  let schedule_in = String.trim (fields_string "schedule" fields)
+  let expression_in = String.trim (fields_string "expression" fields)
+  let schedule_candidate = if schedule_in != "" then schedule_in else expression_in
+  let run_at_in = String.trim (fields_string "run_at" fields)
+  if name == "" then
+    Err "name is required"
+  else if cron_kind != "cron" && cron_kind != "once" then
+    Err ("invalid cron kind: " ++ cron_kind)
+  else
+    match create_schedule_values cron_kind schedule_candidate run_at_in with
+    | Err message -> Err message
+    | Ok (schedule_value, run_at_value) ->
+      validate_create_values { handle; plugin_id } fields schedule_value run_at_value
+
+prepare_cron_create_json : String -> String -> String
+let prepare_cron_create_json handle payload =
+  let fields = fields_or_empty payload
+  let plugin_id = fields_string "plugin_id" fields
+  let cron_id = fields_string "cron_id" fields
+  let now = fields_string "now" fields
+  match object_fields (raw_params_of fields) with
+  | Err _ -> bad_params "invalid crons/create params"
+  | Ok params ->
+    match build_create_fields handle plugin_id params with
+    | Err message -> bad_params message
+    | Ok built ->
+      let cron : PluginCron = {
+        id = cron_id
+        name = cron_tag plugin_id ++ built.name
+        schedule = built.schedule
+        prompt = built.prompt
+        role_id = built.role_id
+        workspace = ""
+        provider = built.provider
+        model = built.model
+        thinking = built.thinking
+        permission_mode = built.permission_mode
+        enabled = built.enabled
+        last_run_at = ""
+        created_at = now
+        owner_plugin_id = plugin_id
+        scope_id = built.scope_id
+        cron_kind = built.cron_kind
+        run_at = built.run_at
+        paused = built.paused
+        last_claimed_occurrence = ""
+        delivery_target = built.delivery_target
+      }
+      let check_model = built.role_id == "" && built.provider != "" && built.model != ""
+      JsonObject.object_of_pairs [
+        ("ok", "true"),
+        ("record", record_json_of cron),
+        ("workspace", JsonObject.quote built.workspace),
+        ("check_model", if check_model then "true" else "false"),
+      ]
+
+upsert_cron_record_json : String -> String -> String
+let upsert_cron_record_json handle payload =
+  let fields = fields_or_empty payload
+  let now = fields_string "now" fields
+  let cron = cron_from_json (fields_string "record" fields)
+  let view_plugin_id =
+    if cron.owner_plugin_id != "" then cron.owner_plugin_id else fields_string "plugin_id" fields
+  provide (store_db handle) {
+    let saved =
+      try upsert_cron_db cron with
+      | Db.DbError message -> Err message
+    match saved with
+    | Err message -> rpc_err (0 - 32603) message
+    | Ok _ ->
+      JsonObject.object_of_pairs [
+        ("ok", "true"),
+        ("cron", cron_view_json view_plugin_id now cron),
+      ]
+  }
+
+delete_cron_store_json : String -> String -> String
+let delete_cron_store_json handle payload =
+  let fields = fields_or_empty payload
+  let id = fields_string "id" fields
+  provide (store_db handle) {
+    let deleted =
+      try CronStore.delete_cron id with
+      | Db.DbError message -> Err message
+    match deleted with
+    | Err message -> rpc_err (0 - 32603) message
+    | Ok _ -> JsonObject.object_of_pairs [("ok", "true"), ("deleted", JsonObject.quote id)]
+  }
+
+// --- update / pause --------------------------------------------------------
+
+nullable_string : String -> List (String, String) -> Option String
+let nullable_string key fields =
+  if field_present key fields then JsonObject.string_field key fields else None
+
+update_name : PluginCron -> List (String, String) -> Result String PluginCron
+let update_name cron fields =
+  match nullable_string "name" fields with
+  | None -> Ok cron
+  | Some raw ->
+    let trimmed = String.trim raw
+    if trimmed == "" then
+      Err "name cannot be empty"
+    else
+      Ok {
+        id = cron.id
+        name = cron_tag cron.owner_plugin_id ++ trimmed
+        schedule = cron.schedule
+        prompt = cron.prompt
+        role_id = cron.role_id
+        workspace = cron.workspace
+        provider = cron.provider
+        model = cron.model
+        thinking = cron.thinking
+        permission_mode = cron.permission_mode
+        enabled = cron.enabled
+        last_run_at = cron.last_run_at
+        created_at = cron.created_at
+        owner_plugin_id = cron.owner_plugin_id
+        scope_id = cron.scope_id
+        cron_kind = cron.cron_kind
+        run_at = cron.run_at
+        paused = cron.paused
+        last_claimed_occurrence = cron.last_claimed_occurrence
+        delivery_target = cron.delivery_target
+      }
+
+update_prompt_value : PluginCron -> List (String, String) -> Result String String
+let update_prompt_value cron fields =
+  match nullable_string "prompt" fields with
+  | None -> Ok cron.prompt
+  | Some raw ->
+    let trimmed = String.trim raw
+    if trimmed == "" then Err "prompt cannot be empty" else Ok trimmed
+
+update_schedule_value : PluginCron -> List (String, String) -> Result String String
+let update_schedule_value cron fields =
+  if field_present "schedule" fields || field_present "expression" fields then
+    let raw_schedule =
+      if field_present "schedule" fields then String.trim (fields_string "schedule" fields) else ""
+    let raw_expression =
+      if field_present "expression" fields then
+        String.trim (fields_string "expression" fields)
+      else
+        ""
+    let candidate = if raw_schedule != "" then raw_schedule else raw_expression
+    if candidate == "" then
+      Err "schedule cannot be empty"
+    else
+      match parse_standard_schedule candidate with
+      | Err message -> Err ("invalid cron schedule: " ++ message)
+      | Ok _ -> Ok candidate
+  else
+    Ok cron.schedule
+
+update_run_at_value : PluginCron -> List (String, String) -> Result String String
+let update_run_at_value cron fields =
+  match nullable_string "run_at" fields with
+  | None -> Ok cron.run_at
+  | Some raw ->
+    let trimmed = String.trim raw
+    if trimmed == "" then
+      Ok ""
+    else
+      match DateTime.make trimmed with
+      | Err _ -> Err "invalid run_at (RFC3339 required)"
+      | Ok _ -> Ok trimmed
+
+update_permission_value : PluginCron -> List (String, String) -> Result String String
+let update_permission_value cron fields =
+  match nullable_string "permission_mode" fields with
+  | None -> Ok cron.permission_mode
+  | Some raw ->
+    let mode = normalize_permission_mode raw
+    if mode != "read_only" && mode != "workspace_auto" then
+      Err ("invalid permission_mode: " ++ mode)
+    else
+      Ok mode
+
+update_prompt_and_schedule : PluginCron -> List (String, String) -> Result String PluginCron
+let update_prompt_and_schedule cron fields = do {
+  prompt <- update_prompt_value cron fields
+  schedule <- update_schedule_value cron fields
+  run_at <- update_run_at_value cron fields
+  permission_mode <- update_permission_value cron fields
+  Ok {
+    id = cron.id
+    name = cron.name
+    schedule
+    prompt
+    role_id = cron.role_id
+    workspace = cron.workspace
+    provider = cron.provider
+    model = cron.model
+    thinking = cron.thinking
+    permission_mode
+    enabled = cron.enabled
+    last_run_at = cron.last_run_at
+    created_at = cron.created_at
+    owner_plugin_id = cron.owner_plugin_id
+    scope_id = cron.scope_id
+    cron_kind = cron.cron_kind
+    run_at
+    paused = cron.paused
+    last_claimed_occurrence = cron.last_claimed_occurrence
+    delivery_target =
+      match nullable_string "delivery_target" fields with
+      | None -> cron.delivery_target
+      | Some raw -> String.trim raw
+  }
+}
+
+apply_optional_flags : PluginCron -> List (String, String) -> PluginCron
+let apply_optional_flags cron fields =
+  let enabled = Option.with_default cron.enabled (JsonObject.bool_field "enabled" fields)
+  let paused = Option.with_default cron.paused (JsonObject.bool_field "paused" fields)
+  {
+    id = cron.id
+    name = cron.name
+    schedule = cron.schedule
+    prompt = cron.prompt
+    role_id = cron.role_id
+    workspace = cron.workspace
+    provider = cron.provider
+    model = cron.model
+    thinking = cron.thinking
+    permission_mode = cron.permission_mode
+    enabled
+    last_run_at = cron.last_run_at
+    created_at = cron.created_at
+    owner_plugin_id = cron.owner_plugin_id
+    scope_id = cron.scope_id
+    cron_kind = cron.cron_kind
+    run_at = cron.run_at
+    paused
+    last_claimed_occurrence = cron.last_claimed_occurrence
+    delivery_target = cron.delivery_target
+  }
+
+update_cron_record : PluginCron -> List (String, String) -> Result String PluginCron
+let update_cron_record cron params =
+  update_prompt_and_schedule cron params
+  |> Result.bind (update_name _ params)
+  |> Result.map (apply_optional_flags _ params)
+
+update_plugin_cron_json : String -> String -> String
+let update_plugin_cron_json handle payload =
+  let fields = fields_or_empty payload
+  let plugin_id = fields_string "plugin_id" fields
+  let now = fields_string "now" fields
+  match object_fields (raw_params_of fields) with
+  | Err _ -> bad_params "invalid crons/update params"
+  | Ok params ->
+    let id = cron_id_from params
+    match owned_lookup_message handle plugin_id id with
+    | Some error_json -> error_json
+    | None -> provide (store_db handle) {
+      let loaded =
+        try get_cron_row id with
+        | Db.DbError message -> Err message
+      match loaded with
+      | Err message -> rpc_err (0 - 32603) message
+      | Ok None -> bad_params ("cron not found: " ++ id)
+      | Ok (Some cron) -> finish_cron_update { handle; plugin_id; now } cron params
+    }
+
+type alias CronUpdateCtx = { handle : String; plugin_id : String; now : String }
+
+finish_cron_update : CronUpdateCtx -> PluginCron -> List (String, String) ->{Db.Db} String
+let finish_cron_update ctx cron params =
+  match update_cron_record cron params with
+  | Err message -> bad_params message
+  | Ok updated ->
+    let saved =
+      try upsert_cron_db updated with
+      | Db.DbError message -> Err message
+    match saved with
+    | Err message -> rpc_err (0 - 32603) message
+    | Ok _ ->
+      JsonObject.object_of_pairs [
+        ("ok", "true"),
+        ("cron", cron_view_json ctx.plugin_id ctx.now updated),
+      ]
+
+set_plugin_cron_paused_json : String -> String -> String
+let set_plugin_cron_paused_json handle payload =
+  let fields = fields_or_empty payload
+  let plugin_id = fields_string "plugin_id" fields
+  let now = fields_string "now" fields
+  let paused = Option.with_default false (JsonObject.bool_field "paused" fields)
+  let params = fields_or_empty (raw_params_of fields)
+  let id = cron_id_from params
+  match owned_lookup_message handle plugin_id id with
+  | Some error_json -> error_json
+  | None -> provide (store_db handle) {
+    let loaded =
+      try get_cron_row id with
+      | Db.DbError message -> Err message
+    match loaded with
+    | Err message -> rpc_err (0 - 32603) message
+    | Ok None -> bad_params ("cron not found: " ++ id)
+    | Ok (Some cron) ->
+      let updated = {
+        id = cron.id
+        name = cron.name
+        schedule = cron.schedule
+        prompt = cron.prompt
+        role_id = cron.role_id
+        workspace = cron.workspace
+        provider = cron.provider
+        model = cron.model
+        thinking = cron.thinking
+        permission_mode = cron.permission_mode
+        enabled = cron.enabled
+        last_run_at = cron.last_run_at
+        created_at = cron.created_at
+        owner_plugin_id = cron.owner_plugin_id
+        scope_id = cron.scope_id
+        cron_kind = cron.cron_kind
+        run_at = cron.run_at
+        paused
+        last_claimed_occurrence = cron.last_claimed_occurrence
+        delivery_target = cron.delivery_target
+      }
+      let saved =
+        try upsert_cron_db updated with
+        | Db.DbError message -> Err message
+      match saved with
+      | Err message -> rpc_err (0 - 32603) message
+      | Ok _ ->
+        JsonObject.object_of_pairs [
+          ("ok", "true"),
+          ("cron", cron_view_json plugin_id now updated),
+        ]
+  }
+
+cron_runs_json : String -> String -> String
+let cron_runs_json handle payload =
+  let fields = fields_or_empty payload
+  let plugin_id = fields_string "plugin_id" fields
+  let params = fields_or_empty (raw_params_of fields)
+  let id = cron_id_from params
+  match owned_lookup_message handle plugin_id id with
+  | Some error_json -> error_json
+  | None -> provide (store_db handle) {
+    let runs =
+      try CronStore.list_cron_runs id 50 with
+      | Db.DbError message -> Err message
+    match runs with
+    | Err message -> rpc_err (0 - 32603) message
+    | Ok items ->
+      JsonObject.object_of_pairs [
+        ("ok", "true"),
+        ("runs", Http.encode_json (Schema.list FfiTypes.CronRunData.schema) items),
+      ]
+  }
+
+prepare_cancel_cron_run_json : String -> String -> String
+let prepare_cancel_cron_run_json handle payload =
+  let fields = fields_or_empty payload
+  let plugin_id = fields_string "plugin_id" fields
+  match object_fields (raw_params_of fields) with
+  | Err _ -> bad_params "invalid crons/cancel_run params"
+  | Ok params ->
+    let id = cron_id_from params
+    match owned_lookup_message handle plugin_id id with
+    | Some error_json -> error_json
+    | None ->
+      let run_id = String.trim (fields_string "run_id" params)
+      if run_id == "" then bad_params "run_id is required" else cancel_run_check handle id run_id
+
+cancel_run_check : String -> String -> String -> String
+let cancel_run_check handle id run_id = provide (store_db handle) {
+  let runs =
+    try CronStore.list_cron_runs id 200 with
+    | Db.DbError message -> Err message
+  match runs with
+  | Err message -> rpc_err (0 - 32603) message
+  | Ok items ->
+    if List.any (_.id == run_id) items then
+      JsonObject.object_of_pairs [("ok", "true"), ("run_id", JsonObject.quote run_id)]
+    else
+      rpc_err (0 - 32001) "crons denied: run does not belong to this cron"
+}

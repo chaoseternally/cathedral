@@ -36,6 +36,9 @@ import Cathedral.Core.CoreToolsPlugin as CoreToolsPlugin
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Instructions as Instructions
 import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.PluginCronsLogic as PluginCronsLogic
+import Cathedral.Core.PluginJobsLogic as PluginJobsLogic
+import Cathedral.Core.PluginScopesLogic as PluginScopesLogic
 import Cathedral.Core.Skills as Skills
 import Cathedral.Core.SkillsPlugin as SkillsPlugin
 import Cathedral.Core.Storage.Plugins as StoragePlugins
@@ -244,5 +247,8 @@ let keep_linked probe =
       + String.length (acp_format_diff_block "" "" "")
       + String.length (format_edit_snippet "" "")
       + String.length (tool_schemas_json "core")
+      + String.length (PluginScopesLogic.normalize_scope_grant_json "")
+      + String.length (PluginJobsLogic.job_view_json "" "")
+      + String.length (PluginCronsLogic.cron_schedule_error "")
   else
     0

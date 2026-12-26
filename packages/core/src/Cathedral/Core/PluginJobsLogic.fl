@@ -1,0 +1,619 @@
+/// Portable plugin job logic moved out of `ffi_plugin_jobs.go`: the
+/// `plugin_jobs` schema and persistence, job status/progress normalization,
+/// state transitions, pruning, JSON views, `jobs/*` RPC validation and the
+/// `ui/ask` parameter validation. Go keeps the in-memory maps, mutexes, hub
+/// broadcasts, blocking `ui/ask` waits and HTTP anchors.
+module Cathedral.Core.PluginJobsLogic exposing (..)
+
+import Codec
+import Json
+import Schema
+import DateTime
+import Cathedral.Core.Http as Http
+import Cathedral.Core.FfiTypes as FfiTypes
+import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.Storage.Db as Db
+
+ask_default_timeout_ms : Int
+let ask_default_timeout_ms = 60000
+
+ask_min_timeout_ms : Int
+let ask_min_timeout_ms = 5000
+
+ask_max_timeout_ms : Int
+let ask_max_timeout_ms = 120000
+
+jobs_max_retained : Int
+let jobs_max_retained = 200
+
+store_db : String -> Layer none none {Db.Db, Db.SecretBox}
+let store_db handle = Db.live (FfiTypes.store_handle handle)
+
+// --- normalization ----------------------------------------------------------
+
+normalize_job_status : String -> String
+let normalize_job_status raw =
+  let text = String.to_lower (String.trim raw)
+  match text with
+  | "running" -> "running"
+  | "queued" -> "queued"
+  | "done" -> "done"
+  | "completed" -> "done"
+  | "complete" -> "done"
+  | "success" -> "done"
+  | "succeeded" -> "done"
+  | "ok" -> "done"
+  | "failed" -> "failed"
+  | "failure" -> "failed"
+  | "error" -> "failed"
+  | "cancelled" -> "cancelled"
+  | "canceled" -> "cancelled"
+  | "cancel" -> "cancelled"
+  | _ -> ""
+
+normalize_job_progress : Float -> Float
+let normalize_job_progress value =
+  if Float.is_nan value || Float.is_finite value |> not then
+    0.0
+  else if value > 0.0 && value <= 1.0 then
+    value * 100.0
+  else if value < 0.0 then
+    0.0
+  else if value > 100.0 then
+    100.0
+  else
+    value
+
+is_terminal_job_status : String -> Bool
+let is_terminal_job_status status = status == "done" || status == "failed" || status == "cancelled"
+
+clamp_ask_timeout_ms : Int -> Int
+let clamp_ask_timeout_ms ms =
+  if ms <= 0 then
+    ask_default_timeout_ms
+  else if ms < ask_min_timeout_ms then
+    ask_min_timeout_ms
+  else if ms > ask_max_timeout_ms then
+    ask_max_timeout_ms
+  else
+    ms
+
+// --- JSON helpers -----------------------------------------------------------
+
+object_fields : String -> List (String, String)
+let object_fields raw =
+  let text = String.trim raw
+  if text == "" || text == "null" then [] else JsonObject.fields text
+
+string_field : String -> List (String, String) -> String
+let string_field key fields = Option.with_default "" (JsonObject.string_field key fields)
+
+raw_field : String -> List (String, String) -> String
+let raw_field key fields = Option.with_default "null" (JsonObject.raw_field key fields)
+
+field_present : String -> List (String, String) -> Bool
+let field_present key fields =
+  match JsonObject.raw_field key fields with
+  | Some raw -> String.trim raw != "null"
+  | None -> false
+
+quote_or_null : Option String -> String
+let quote_or_null value =
+  match value with
+  | Some text -> JsonObject.quote text
+  | None -> "null"
+
+raw_preserved_or_null : String -> List (String, String) -> String
+let raw_preserved_or_null key fields =
+  if field_present key fields then raw_field key fields else "null"
+
+replace_field_pairs : String -> String -> List (String, String) -> List (String, String)
+let replace_field_pairs key value fields =
+  let kept = List.filter (fun (name, _) -> name != key) fields
+  List.append kept [(key, value)]
+
+replace_field : String -> String -> List (String, String) -> String
+let replace_field key value fields =
+  JsonObject.object_of_pairs (replace_field_pairs key value fields)
+
+list_json : List String -> String
+let list_json items = "[" ++ String.join "," items ++ "]"
+
+raw_array_items : String -> List String
+let raw_array_items raw =
+  match Json.parse raw with
+  | Err _ -> []
+  | Ok input ->
+    match Codec.decode_result (Codec.json (Schema.list Schema.unknown)) input with
+    | Ok items ->
+      List.map
+        (fun item ->
+          match Codec.encode_result (Codec.json Schema.unknown) item with
+          | Ok json -> Json.stringify json
+          | Err _ -> "null"
+        )
+        items
+    | Err _ -> []
+
+// --- job JSON view and transitions -----------------------------------------
+
+time_ms : String -> Option Float
+let time_ms raw =
+  let text = String.trim raw
+  if text == "" then
+    None
+  else
+    match DateTime.make text with
+    | Ok instant -> Some (DateTime.to_epoch_millis instant)
+    | Err _ -> None
+
+job_view_json : String -> String -> String
+let job_view_json job_raw now =
+  let fields = object_fields job_raw
+  let created = string_field "created_at" fields
+  let finished = string_field "finished_at" fields
+  let end_ms =
+    match time_ms finished with
+    | Some value -> Some value
+    | None -> time_ms now
+  match (time_ms created, end_ms) with
+  | (Some created_ms, Some end_value) ->
+    if end_value > created_ms then
+      replace_field "duration_ms" (show (Int.truncate (end_value - created_ms))) fields
+    else
+      JsonObject.object_of_pairs fields
+  | _ -> JsonObject.object_of_pairs fields
+
+settle_fields : String -> String -> List (String, String) -> List (String, String)
+let settle_fields status now fields =
+  let updated =
+    replace_field_pairs
+      "status"
+      (JsonObject.quote status)
+      (replace_field_pairs "updated_at" (JsonObject.quote now) fields)
+  if is_terminal_job_status status then
+    let with_finished =
+      if string_field "finished_at" updated == "" then
+        replace_field_pairs "finished_at" (JsonObject.quote now) updated
+      else
+        updated
+    if status == "done" then replace_field_pairs "progress" "100" with_finished else with_finished
+  else
+    updated
+
+settle_job_json : String -> String -> String -> String
+let settle_job_json job_raw status now =
+  let settled = JsonObject.object_of_pairs (settle_fields status now (object_fields job_raw))
+  job_view_json settled now
+
+apply_update_fields : List (String, String) -> List (String, String) -> List (String, String)
+let apply_update_fields fields updates =
+  let detail_applied =
+    if field_present "detail" updates then
+      replace_field_pairs "detail" (JsonObject.quote (string_field "detail" updates)) fields
+    else
+      fields
+  let progress_applied =
+    if field_present "progress" updates then
+      let raw_progress = raw_field "progress" updates
+      let value =
+        normalize_job_progress (Option.with_default 0.0 (Float.parse (String.trim raw_progress)))
+      replace_field_pairs "progress" (Float.to_string value) detail_applied
+    else
+      detail_applied
+  progress_applied
+
+update_job_json : String -> String -> String -> String
+let update_job_json job_raw update_raw now =
+  let job_fields = object_fields job_raw
+  if is_terminal_job_status (string_field "status" job_fields) then
+    job_view_json job_raw now
+  else
+    let updates = object_fields update_raw
+    let applied = apply_update_fields job_fields updates
+    let settled_fields =
+      if field_present "status" updates then
+        settle_fields (normalize_job_status (string_field "status" updates)) now applied
+      else
+        replace_field_pairs "updated_at" (JsonObject.quote now) applied
+    job_view_json (JsonObject.object_of_pairs settled_fields) now
+
+finish_job_json : String -> String -> String
+let finish_job_json job_raw payload =
+  let job_fields = object_fields job_raw
+  if is_terminal_job_status (string_field "status" job_fields) then
+    job_view_json job_raw (string_field "now" (object_fields payload))
+  else
+    let fields = object_fields payload
+    let now = string_field "now" fields
+    let ok_value =
+      match JsonObject.bool_field "ok" fields with
+      | Some value -> value
+      | None -> String.trim (string_field "error_text" fields) == ""
+    let detail = string_field "detail" fields
+    let with_detail =
+      if String.trim detail != "" then
+        replace_field_pairs "detail" (JsonObject.quote detail) job_fields
+      else
+        job_fields
+    let err_text = string_field "error_text" fields
+    let with_error =
+      if ok_value then
+        with_detail
+      else if String.trim err_text != "" then
+        replace_field_pairs "error" (JsonObject.quote err_text) with_detail
+      else
+        with_detail
+    let status = if ok_value then "done" else "failed"
+    let settled = JsonObject.object_of_pairs (settle_fields status now with_error)
+    job_view_json settled now
+
+cancel_job_json : String -> String -> String
+let cancel_job_json job_raw now =
+  let job_fields = object_fields job_raw
+  if is_terminal_job_status (string_field "status" job_fields) then
+    job_view_json job_raw now
+  else
+    job_view_json (JsonObject.object_of_pairs (settle_fields "cancelled" now job_fields)) now
+
+// --- pruning ----------------------------------------------------------------
+
+type alias PruneJob = { id : String; created_at : String }
+
+prune_job_ids_json : String -> Int -> String
+let prune_job_ids_json jobs_raw max_retained =
+  let items = raw_array_items jobs_raw
+  let total = List.length items
+  if total <= max_retained then
+    "[]"
+  else
+    let terminal =
+      List.filter_map
+        (fun raw ->
+          let fields = object_fields raw
+          if is_terminal_job_status (string_field "status" fields) then
+            Some { id = string_field "id" fields; created_at = string_field "created_at" fields }
+          else
+            None
+        )
+        items
+    let sorted = List.sort_by (fun left right -> compare left.created_at right.created_at) terminal
+    let overflow = total - max_retained
+    let removed = List.take overflow (List.map .id sorted)
+    list_json (List.map JsonObject.quote removed)
+
+// --- SQLite schema and persistence -----------------------------------------
+
+jobs_schema_statements : List Db.Statement
+let jobs_schema_statements =
+  List.map Db.statement [
+    "CREATE TABLE IF NOT EXISTS plugin_jobs ( id TEXT PRIMARY KEY, plugin_id TEXT NOT NULL, project_id TEXT NOT NULL DEFAULT '', scope_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, progress REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0 )",
+    "CREATE INDEX IF NOT EXISTS idx_plugin_jobs_plugin ON plugin_jobs(plugin_id, created_at DESC)",
+  ]
+
+ensure_jobs_schema : String -> String
+let ensure_jobs_schema handle = provide (store_db handle) {
+  let _ =
+    try ignore (Db.Db.exec_batch jobs_schema_statements) with
+    | Db.DbError _ -> ()
+  ""
+}
+
+job_row_json : List (Option String) -> String
+let job_row_json row =
+  let progress = Db.cell 8 row
+  JsonObject.object_of_pairs [
+    ("id", JsonObject.quote (Db.cell 0 row)),
+    ("job_id", JsonObject.quote (Db.cell 0 row)),
+    ("plugin_id", JsonObject.quote (Db.cell 1 row)),
+    ("project_id", JsonObject.quote (Db.cell 2 row)),
+    ("scope_id", JsonObject.quote (Db.cell 3 row)),
+    ("title", JsonObject.quote (Db.cell 4 row)),
+    ("detail", JsonObject.quote (Db.cell 5 row)),
+    ("error", JsonObject.quote (Db.cell 6 row)),
+    ("status", JsonObject.quote (Db.cell 7 row)),
+    ("progress", if progress == "" then "0" else progress),
+    ("created_at", JsonObject.quote (Db.cell 9 row)),
+    ("updated_at", JsonObject.quote (Db.cell 10 row)),
+    ("started_at", JsonObject.quote (Db.cell 11 row)),
+    ("finished_at", JsonObject.quote (Db.cell 12 row)),
+    ("duration_ms", if Db.cell 13 row == "" then "0" else Db.cell 13 row),
+  ]
+
+load_jobs_json : String -> Int -> String
+let load_jobs_json handle limit = provide (store_db handle) {
+  let loaded =
+    result {
+      let rows =
+        (Db.Db.query
+          "SELECT id, plugin_id, project_id, COALESCE(scope_id, ''), title, detail, error, status, progress, created_at, updated_at, started_at, finished_at, duration_ms FROM plugin_jobs ORDER BY created_at DESC LIMIT ?"
+          [Db.SqlInt limit]).rows
+      List.map job_row_json rows
+    }
+    |> Db.map_error
+  match loaded with
+  | Ok jobs -> list_json jobs
+  | Err _ -> "[]"
+}
+
+upsert_job_json : String -> String -> String
+let upsert_job_json handle job_raw =
+  let fields = object_fields job_raw
+  let progress = raw_field "progress" fields
+  let progress_text = if progress == "null" then "0" else progress
+  let duration = Option.with_default 0 (JsonObject.int_field "duration_ms" fields)
+  provide (store_db handle) {
+    let outcome =
+      try
+        ignore (Db.Db.exec
+          "INSERT INTO plugin_jobs(id, plugin_id, project_id, scope_id, title, detail, error, status, progress, created_at, updated_at, started_at, finished_at, duration_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET scope_id=excluded.scope_id, title=excluded.title, detail=excluded.detail, error=excluded.error, status=excluded.status, progress=excluded.progress, updated_at=excluded.updated_at, finished_at=excluded.finished_at, duration_ms=excluded.duration_ms"
+          [
+            Db.SqlText (string_field "id" fields),
+            Db.SqlText (string_field "plugin_id" fields),
+            Db.SqlText (string_field "project_id" fields),
+            Db.SqlText (string_field "scope_id" fields),
+            Db.SqlText (string_field "title" fields),
+            Db.SqlText (string_field "detail" fields),
+            Db.SqlText (string_field "error" fields),
+            Db.SqlText (string_field "status" fields),
+            Db.SqlText progress_text,
+            Db.SqlText (string_field "created_at" fields),
+            Db.SqlText (string_field "updated_at" fields),
+            Db.SqlText (string_field "started_at" fields),
+            Db.SqlText (string_field "finished_at" fields),
+            Db.SqlInt duration,
+          ])
+        Ok ""
+      with
+      | Db.DbError message -> Err message
+    match outcome with
+    | Ok _ -> ""
+    | Err message -> message
+  }
+
+// --- jobs/* RPC validation --------------------------------------------------
+
+rpc_err : Int -> String -> String
+let rpc_err code message =
+  JsonObject.object_of_pairs [
+    ("ok", "false"),
+    ("code", show code),
+    ("message", JsonObject.quote message),
+  ]
+
+rpc_action : String -> String -> String
+let rpc_action action fields_json =
+  JsonObject.object_of_pairs [
+    ("ok", "true"),
+    ("action", JsonObject.quote action),
+    ("data", fields_json),
+  ]
+
+scope_owned_check : String -> String -> String -> Option String
+let scope_owned_check handle plugin_id scope_id =
+  if String.trim scope_id == "" then
+    Some "scope_id is required"
+  else
+    provide (store_db handle) {
+      let owner =
+        try
+          match
+            List.head
+              (Db.Db.query "SELECT owner_plugin_id FROM plugin_scopes WHERE id = ?" [
+                Db.SqlText (String.trim scope_id),
+              ]).rows
+          with
+          | Some row -> Ok (Db.cell 0 row)
+          | None -> Ok ""
+        with
+        | Db.DbError message -> Err message
+      match owner with
+      | Err message -> Some ("INTERNAL:" ++ message)
+      | Ok value -> if value == plugin_id && value != "" then None else Some "SCOPE_NOT_FOUND"
+    }
+
+job_id_of : List (String, String) -> String
+let job_id_of fields =
+  let direct = String.trim (string_field "job_id" fields)
+  if direct != "" then direct else String.trim (string_field "id" fields)
+
+prepare_job_start : String -> String -> List (String, String) -> String
+let prepare_job_start plugin_id project_id fields =
+  let title = String.trim (string_field "title" fields)
+  let scope_id = String.trim (string_field "scope_id" fields)
+  if title == "" then
+    rpc_err (0 - 32602) "title is required"
+  else
+    rpc_action
+      "start"
+      (JsonObject.object_of_pairs [
+        ("scope_id", JsonObject.quote scope_id),
+        ("title", JsonObject.quote title),
+        ("detail", JsonObject.quote (String.trim (string_field "detail" fields))),
+        ("progress", raw_preserved_or_null "progress" fields),
+        ("plugin_id", JsonObject.quote plugin_id),
+        ("project_id", JsonObject.quote project_id),
+      ])
+
+prepare_job_update : List (String, String) -> String
+let prepare_job_update fields =
+  let status_raw = JsonObject.raw_field "status" fields
+  let status_result =
+    match status_raw with
+    | None -> Ok "null"
+    | Some raw ->
+      if String.trim raw == "null" then
+        Ok "null"
+      else
+        match JsonObject.decode_field Schema.string raw with
+        | Some status_text ->
+          let normalized = normalize_job_status status_text
+          if normalized == "" then
+            Err ("invalid job status: " ++ status_text)
+          else
+            Ok (JsonObject.quote normalized)
+        | None -> Err "invalid jobs/update params"
+  match status_result with
+  | Err message -> rpc_err (0 - 32602) message
+  | Ok status_json ->
+    rpc_action
+      "update"
+      (JsonObject.object_of_pairs [
+        ("job_id", JsonObject.quote (job_id_of fields)),
+        ("status", status_json),
+        ("detail", raw_preserved_or_null "detail" fields),
+        ("progress", raw_preserved_or_null "progress" fields),
+      ])
+
+finish_err_text : List (String, String) -> String
+let finish_err_text fields =
+  match JsonObject.raw_field "error" fields with
+  | Some raw ->
+    if String.trim raw != "null" then
+      match JsonObject.decode_field Schema.string raw with
+      | Some text -> if String.trim text != "" then text else ""
+      | None -> ""
+    else
+      match JsonObject.raw_field "error_text" fields with
+      | Some other -> Option.with_default "" (JsonObject.decode_field Schema.string other)
+      | None -> ""
+  | None ->
+    match JsonObject.raw_field "error_text" fields with
+    | Some other -> Option.with_default "" (JsonObject.decode_field Schema.string other)
+    | None -> ""
+
+prepare_job_finish : List (String, String) -> String
+let prepare_job_finish fields =
+  let id = job_id_of fields
+  let err_text = finish_err_text fields
+  let ok_value =
+    match JsonObject.bool_field "ok" fields with
+    | Some value -> value
+    | None -> String.trim err_text == ""
+  let detail = Option.with_default "" (JsonObject.string_field "detail" fields)
+  if id == "" then
+    rpc_err (0 - 32602) "job_id is required"
+  else
+    rpc_action
+      "finish"
+      (JsonObject.object_of_pairs [
+        ("job_id", JsonObject.quote id),
+        ("ok", if ok_value then "true" else "false"),
+        ("detail", JsonObject.quote detail),
+        ("error_text", JsonObject.quote err_text),
+      ])
+
+prepare_job_cancel : List (String, String) -> String
+let prepare_job_cancel fields =
+  let id = job_id_of fields
+  if id == "" then
+    rpc_err (0 - 32602) "job_id is required"
+  else
+    rpc_action "cancel" (JsonObject.object_of_pairs [("job_id", JsonObject.quote id)])
+
+type alias JobRpcCtx = { handle : String; plugin_id : String; project_id : String }
+
+prepare_job_rpc_method : JobRpcCtx -> String -> Result String (List (String, String)) -> String
+let prepare_job_rpc_method ctx method params_result =
+  if method == "jobs/list" then
+    rpc_action "list" "{}"
+  else if method == "jobs/start" then
+    match params_result with
+    | Err _ -> rpc_err (0 - 32602) "invalid jobs/start params"
+    | Ok fields -> prepare_job_start_checked ctx.handle ctx.plugin_id ctx.project_id fields
+  else if method == "jobs/update" then
+    match params_result with
+    | Err _ -> rpc_err (0 - 32602) "invalid jobs/update params"
+    | Ok fields -> prepare_job_update fields
+  else if method == "jobs/finish" then
+    match params_result with
+    | Err _ -> rpc_err (0 - 32602) "invalid jobs/finish params"
+    | Ok fields -> prepare_job_finish fields
+  else if method == "jobs/cancel" then
+    match params_result with
+    | Err _ -> rpc_err (0 - 32602) "invalid jobs/cancel params"
+    | Ok fields -> prepare_job_cancel fields
+  else
+    rpc_err (0 - 32601) ("unknown plugin method: " ++ method)
+
+prepare_job_start_checked : String -> String -> String -> List (String, String) -> String
+let prepare_job_start_checked handle plugin_id project_id fields =
+  let scope_id = String.trim (string_field "scope_id" fields)
+  if scope_id == "" then
+    prepare_job_start plugin_id project_id fields
+  else
+    match scope_owned_check handle plugin_id scope_id with
+    | Some message when String.starts_with "INTERNAL:" message ->
+      rpc_err (0 - 32603) (String.slice 9 (String.length message) message)
+    | Some message -> rpc_err (0 - 32001) message
+    | None -> prepare_job_start plugin_id project_id fields
+
+prepare_job_rpc : String -> String -> String
+let prepare_job_rpc handle payload =
+  let payload_fields = object_fields payload
+  let plugin_id = string_field "plugin_id" payload_fields
+  let project_id = string_field "project_id" payload_fields
+  let method = string_field "method" payload_fields
+  let params_raw = raw_field "params" payload_fields
+  let params_text = if params_raw == "null" then "" else params_raw
+  let params_result =
+    if String.trim params_text == "" || String.trim params_text == "null" then
+      Ok []
+    else
+      match JsonObject.parse (String.trim params_text) with
+      | Ok fields -> Ok fields
+      | Err _ -> Err "invalid json"
+  prepare_job_rpc_method { handle; plugin_id; project_id } method params_result
+
+// --- ui/ask parameter validation -------------------------------------------
+
+parse_ask_params : String -> String
+let parse_ask_params params =
+  let text = String.trim params
+  let fields_result =
+    if text == "" || text == "null" then
+      Ok []
+    else
+      match JsonObject.parse text with
+      | Ok fields -> Ok fields
+      | Err _ -> Err "invalid json"
+  match fields_result with
+  | Err _ -> rpc_err (0 - 32602) "invalid ui/ask params"
+  | Ok fields -> parse_ask_fields fields
+
+parse_ask_fields : List (String, String) -> String
+let parse_ask_fields fields =
+  let title = String.trim (string_field "title" fields)
+  if title == "" then
+    rpc_err (0 - 32602) "title is required"
+  else
+    let raw_kind = String.to_lower (String.trim (string_field "kind" fields))
+    let ask_kind = if raw_kind == "" then "confirm" else raw_kind
+    if ask_kind != "confirm" && ask_kind != "text" && ask_kind != "select" then
+      rpc_err (0 - 32602) ("invalid ui/ask kind: " ++ string_field "kind" fields)
+    else
+      let raw_options_raw = Option.with_default "[]" (JsonObject.raw_field "options" fields)
+      let options =
+        Option.with_default [] (JsonObject.decode_field (Schema.list Schema.string) raw_options_raw)
+        |> List.map String.trim
+        |> List.filter (!= "")
+      if ask_kind == "select" && List.is_empty options then
+        rpc_err (0 - 32602) "ui/ask select requires options"
+      else
+        let raw_default = string_field "default_value" fields
+        let default_value =
+          if ask_kind == "select" && List.contains raw_default options |> not then
+            Option.with_default "" (List.head options)
+          else
+            raw_default
+        let timeout_ms =
+          clamp_ask_timeout_ms (Option.with_default 0 (JsonObject.int_field "timeout_ms" fields))
+        JsonObject.object_of_pairs [
+          ("ok", "true"),
+          ("title", JsonObject.quote title),
+          ("message", JsonObject.quote (string_field "message" fields)),
+          ("kind", JsonObject.quote ask_kind),
+          ("options", Http.encode_json (Schema.list Schema.string) options),
+          ("default_value", JsonObject.quote default_value),
+          ("timeout_ms", show timeout_ms),
+        ]
