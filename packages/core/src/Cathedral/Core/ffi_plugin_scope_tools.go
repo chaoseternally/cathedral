@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -32,45 +31,20 @@ type pluginScopeRuntime struct {
 	GrantsVersion int
 }
 
-// scopedHostToolCatalog returns the built-in tool schemas eligible for
-// scoped host_tools in agents/run, keyed by tool name. Reuses
-// acpMcpBuiltinSchemas() and acpMcpSubagentSchemas() directly.
 func scopedHostToolCatalog() map[string]mcpToolSchema {
-	out := make(map[string]mcpToolSchema)
-	for _, t := range acpMcpBuiltinSchemas() {
-		switch t.Name {
-		case "read", "write", "edit", "glob", "grep", "shell", "web_fetch", "use_skill", "read_session":
-			out[t.Name] = t
-		}
+	raw := F_Cathedral_Core_PluginScopePolicy__catalog_json(flickBridgeFiber(), scopedImageMaxBytes>>20)
+	var tools []mcpToolSchema
+	if json.Unmarshal([]byte(raw), &tools) != nil {
+		return nil
 	}
-	for _, t := range acpMcpSubagentSchemas() {
-		out[t.Name] = t
-	}
-	out["read_image"] = mcpToolSchema{
-		Name:        "read_image",
-		Description: "Load an image file (png, jpeg, webp, gif, up to 4 MiB) from private:/ or a granted project:<id>:/ path so you can inspect it visually.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"path": map[string]any{"type": "string", "description": "Image path (e.g. private:/uploads/photo.png or project:<id>:/docs/ui.png)."},
-			},
-			"required": []string{"path"},
-		},
-	}
-	out["list_sessions"] = mcpToolSchema{
-		Name:        "list_sessions",
-		Description: "List Cathedral sessions accessible to the current scope (returns exact session IDs in ses_<uuid> format, titles, workspaces, and message counts). Use this before read_session.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"query": map[string]any{"type": "string", "description": "Optional substring filter matched against session title or workspace."},
-				"limit": map[string]any{"type": "integer", "description": "Maximum number of sessions to return (default 20, max 50)."},
-			},
-		},
+	out := make(map[string]mcpToolSchema, len(tools))
+	for _, tool := range tools {
+		out[tool.Name] = tool
 	}
 	return out
 }
 
+// Execution adapters need the original grant and its host-specific config.
 func activeGrantOf(scope *pluginScopeRecord, kind, target string) (*pluginScopeGrantRecord, bool) {
 	if scope == nil {
 		return nil, false
@@ -81,89 +55,46 @@ func activeGrantOf(scope *pluginScopeRecord, kind, target string) (*pluginScopeG
 			continue
 		}
 		if g.Kind == kind && g.Target == target {
-			gg := g
-			return &gg, true
+			return &g, true
 		}
 	}
 	return nil, false
 }
 
-func hasActiveProjectGrant(scope *pluginScopeRecord, needMode string) bool {
-	if scope == nil {
-		return false
-	}
+// Project only policy inputs. Keep platform path cleaning and Unicode
+// EqualFold semantics consistent with the host's workspace and role lookups.
+func scopeSnapshot(scope *pluginScopeRecord, op string, roles ...string) map[string]any {
+	grants := make([]map[string]any, 0, len(scope.Grants))
 	for _, g := range scope.Grants {
-		if g.RevokedAt != "" || g.Kind != "project_fs" {
-			continue
-		}
-		if grantCoversMode(g.Mode, needMode) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasActivePrivateGrant(scope *pluginScopeRecord, needMode string) bool {
-	g, ok := activeGrantOf(scope, "private_fs", "")
-	return ok && grantCoversMode(g.Mode, needMode)
-}
-
-func hasActiveSkillGrant(scope *pluginScopeRecord, skillName string) bool {
-	if _, ok := activeGrantOf(scope, "skills", "*"); ok {
-		return true
-	}
-	if skillName == "" {
-		for _, g := range scope.Grants {
-			if g.RevokedAt == "" && g.Kind == "skills" && g.Mode == "allow" {
-				return true
+		enabled, _ := g.Config[op].(bool)
+		matches := []string{}
+		for _, key := range roles {
+			if strings.EqualFold(g.Target, strings.TrimSpace(key)) {
+				matches = append(matches, key)
 			}
 		}
-		return false
+		grants = append(grants, map[string]any{
+			"gkind": g.Kind, "mode": g.Mode, "target": g.Target, "revoked": g.RevokedAt != "",
+			"workspace": filepath.Clean(g.Target), "operation": enabled, "role_keys": matches,
+		})
 	}
-	_, ok := activeGrantOf(scope, "skills", skillName)
-	return ok
+	return map[string]any{"plugin": scope.OwnerPluginID, "id": scope.ID, "revoked": scope.RevokedAt != "", "grants": grants}
 }
 
-func hasActiveSessionGrant(scope *pluginScopeRecord, op string) bool {
-	if scope == nil {
-		return false
+func scopedTargetError(scope *pluginScopeRecord, tool, key string, role *roleRecord) string {
+	var id, name string
+	if role != nil {
+		id, name = role.ID, role.Name
 	}
-	for _, g := range scope.Grants {
-		if g.RevokedAt != "" || g.Kind != "sessions" || g.Mode != "allow" {
-			continue
-		}
-		if boolConfig(g.Config, op) {
-			return true
-		}
-	}
-	return false
+	target, _ := json.Marshal(map[string]any{
+		"snapshot": scopeSnapshot(scope, "", key, id, name),
+		"tool":     tool, "key": key, "role_id": id, "role_name": name,
+	})
+	return F_Cathedral_Core_PluginScopePolicy__target_error(flickBridgeFiber(), string(target))
 }
 
 func hasActiveSubagentGrant(scope *pluginScopeRecord, roleKey string) bool {
-	if scope == nil {
-		return false
-	}
-	if _, ok := activeGrantOf(scope, "subagent", "*"); ok {
-		return true
-	}
-	if roleKey == "" {
-		for _, g := range scope.Grants {
-			if g.RevokedAt == "" && g.Kind == "subagent" && g.Mode == "allow" {
-				return true
-			}
-		}
-		return false
-	}
-	roleKey = strings.TrimSpace(roleKey)
-	for _, g := range scope.Grants {
-		if g.RevokedAt != "" || g.Kind != "subagent" || g.Mode != "allow" {
-			continue
-		}
-		if g.Target == roleKey || strings.EqualFold(g.Target, roleKey) {
-			return true
-		}
-	}
-	return false
+	return scope != nil && scopedTargetError(scope, "subagent_spawn", roleKey, nil) == ""
 }
 
 func (d *cathedralDaemon) sessionOwnerOf(sessionID string) (pluginID, scopeID string) {
@@ -189,118 +120,71 @@ func (d *cathedralDaemon) projectIDForWorkspace(ws string) string {
 	return ""
 }
 
-// scopeCanAccessSession enforces session isolation:
-// - Own private sessions (owner_scope_id == scope.ID) are always accessible to their scope.
-// - Another plugin's or scope's private session is NEVER accessible, even under target "*".
-// - Ordinary project sessions require an active sessions grant matching that project id or "*".
+type scopedSession struct {
+	ID           string `json:"session_id"`
+	Title        string `json:"title"`
+	Workspace    string `json:"workspace"`
+	Clean        string `json:"clean"`
+	ProjectID    string `json:"project_id"`
+	CreatedAt    string `json:"created_at"`
+	MessageCount int    `json:"message_count"`
+	Owner        string `json:"owner"`
+	OwnerScope   string `json:"owner_scope"`
+}
+
+func (d *cathedralDaemon) visibleSessions(scope *pluginScopeRecord, op string, sessions []scopedSession, query, limit string) ([]json.RawMessage, error) {
+	for i := range sessions {
+		sessions[i].Clean = filepath.Clean(sessions[i].Workspace)
+		sessions[i].ProjectID = d.projectIDForWorkspace(sessions[i].Workspace)
+	}
+	snapshot, _ := json.Marshal(scopeSnapshot(scope, op))
+	rows, _ := json.Marshal(sessions)
+	raw := F_Cathedral_Core_PluginScopePolicy__sessions_json(flickBridgeFiber(), string(snapshot), string(rows), query, limit)
+	var out []json.RawMessage
+	err := json.Unmarshal([]byte(raw), &out)
+	return out, err
+}
+
 func (d *cathedralDaemon) scopeCanAccessSession(scope *pluginScopeRecord, sess *sessionRecord, op string) (bool, string) {
 	if scope == nil || sess == nil {
 		return false, "SCOPE_NOT_FOUND"
 	}
-	ownerPlugin, ownerScope := d.sessionOwnerOf(sess.ID)
-	if ownerScope != "" {
-		if ownerPlugin == scope.OwnerPluginID && ownerScope == scope.ID {
-			return true, ""
-		}
+	owner, ownerScope := d.sessionOwnerOf(sess.ID)
+	visible, err := d.visibleSessions(scope, op, []scopedSession{{ID: sess.ID, Workspace: sess.Workspace, Owner: owner, OwnerScope: ownerScope}}, "", "1")
+	if err != nil || len(visible) != 1 {
 		return false, "GRANT_DENIED"
 	}
-	projID := d.projectIDForWorkspace(sess.Workspace)
-	for _, g := range scope.Grants {
-		if g.RevokedAt != "" || g.Kind != "sessions" || g.Mode != "allow" {
-			continue
-		}
-		if !boolConfig(g.Config, op) {
-			continue
-		}
-		if g.Target == "*" || (projID != "" && g.Target == projID) || filepath.Clean(g.Target) == filepath.Clean(sess.Workspace) {
-			return true, ""
-		}
-	}
-	return false, "GRANT_DENIED"
+	return true, ""
 }
 
-// hostToolAllowed checks whether toolName is permitted at the request
-// validation boundary (intersection of enabled built-in, manifest ceiling,
-// and active scope grants). Per-path / per-host checks run again at execution.
+type scopedDecision struct{ Action, Code, Message, Audit string }
+
+func (d *cathedralDaemon) scopedDecision(ctx context.Context, rt pluginScopeRuntime, scope *pluginScopeRecord, tool, effect, detail string, execute bool) scopedDecision {
+	var profile policyProfile
+	if execute {
+		profile = d.activePolicyProfile()
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"snapshot": scopeSnapshot(scope, "read"), "caps": append([]string{}, rt.ManifestCaps...),
+		"core": d.coreToolsPluginEnabled(), "skills": d.skillsPluginEnabled(), "subagents": d.subagentsPluginEnabled(),
+		"tool": tool, "execute": execute, "effect": effect, "detail": detail, "profile": profile,
+		"approval": rt.ApprovalMode, "nested": subagentRuntimeOf(ctx) != nil, "cron": cronRuntimeOf(ctx) != nil,
+	})
+	result := F_Cathedral_Core_PluginScopePolicy__authorize_json(flickBridgeFiber(), string(raw))
+	var decision scopedDecision
+	if json.Unmarshal([]byte(result), &decision) != nil || (decision.Action != "allow" && decision.Action != "ask" && decision.Action != "deny") {
+		return scopedDecision{"deny", "GRANT_DENIED", "invalid scope decision", "GRANT_DENIED"}
+	}
+	return decision
+}
+
 func (d *cathedralDaemon) hostToolAllowed(rt pluginScopeRuntime, scope *pluginScopeRecord, toolName string) (string, error) {
 	if scope == nil {
 		return "SCOPE_NOT_FOUND", errors.New("scope not found")
 	}
-	if scope.RevokedAt != "" {
-		return "SCOPE_REVOKED", errors.New("scope is revoked")
-	}
-	switch toolName {
-	case "read", "read_image", "glob", "grep":
-		if d != nil && !d.coreToolsPluginEnabled() {
-			return "GRANT_DENIED", errors.New("cathedral-core-tools is disabled")
-		}
-		if !hasCapability(rt.ManifestCaps, "fs_read") && !hasCapability(rt.ManifestCaps, "fs_write") {
-			return "GRANT_DENIED", errors.New("fs_read capability required")
-		}
-		if !hasActivePrivateGrant(scope, "ro") && !hasActiveProjectGrant(scope, "ro") {
-			return "GRANT_DENIED", errors.New("no active fs_read scope grant")
-		}
-	case "write", "edit":
-		if d != nil && !d.coreToolsPluginEnabled() {
-			return "GRANT_DENIED", errors.New("cathedral-core-tools is disabled")
-		}
-		if !hasCapability(rt.ManifestCaps, "fs_write") {
-			return "GRANT_DENIED", errors.New("fs_write capability required")
-		}
-		if !hasActivePrivateGrant(scope, "rw") && !hasActiveProjectGrant(scope, "rw") {
-			return "GRANT_DENIED", errors.New("no active fs_write scope grant")
-		}
-	case "shell":
-		if d != nil && !d.coreToolsPluginEnabled() {
-			return "GRANT_DENIED", errors.New("cathedral-core-tools is disabled")
-		}
-		if !hasCapability(rt.ManifestCaps, "shell") {
-			return "GRANT_DENIED", errors.New("shell capability required")
-		}
-		g, ok := activeGrantOf(scope, "shell", "")
-		if !ok || (g.Mode != "private_only" && g.Mode != "scoped") {
-			return "GRANT_DENIED", errors.New("no active shell scope grant")
-		}
-	case "web_fetch":
-		if d != nil && !d.coreToolsPluginEnabled() {
-			return "GRANT_DENIED", errors.New("cathedral-core-tools is disabled")
-		}
-		if !hasCapability(rt.ManifestCaps, "net") {
-			return "GRANT_DENIED", errors.New("net capability required")
-		}
-		g, ok := activeGrantOf(scope, "net", "")
-		if !ok || g.Mode != "allow" {
-			return "GRANT_DENIED", errors.New("no active net scope grant")
-		}
-	case "use_skill":
-		if d != nil && !d.skillsPluginEnabled() {
-			return "GRANT_DENIED", errors.New("cathedral-skills is disabled")
-		}
-		if !hasCapability(rt.ManifestCaps, "fs_read") {
-			return "GRANT_DENIED", errors.New("fs_read capability required")
-		}
-		if !hasActiveSkillGrant(scope, "") {
-			return "GRANT_DENIED", errors.New("no active skills scope grant")
-		}
-	case "read_session", "list_sessions":
-		if !hasCapability(rt.ManifestCaps, "sessions_read") && !hasCapability(rt.ManifestCaps, "sessions_write") {
-			return "GRANT_DENIED", errors.New("sessions_read capability required")
-		}
-		if !hasActiveSessionGrant(scope, "read") {
-			return "GRANT_DENIED", errors.New("no active sessions(read) scope grant")
-		}
-	case "subagent_spawn", "subagent_wait", "subagent_status", "subagent_cancel":
-		if d != nil && !d.subagentsPluginEnabled() {
-			return "GRANT_DENIED", errors.New("cathedral-subagents is disabled")
-		}
-		if !hasCapability(rt.ManifestCaps, "subagent") {
-			return "GRANT_DENIED", errors.New("subagent capability required")
-		}
-		if !hasActiveSubagentGrant(scope, "") {
-			return "GRANT_DENIED", errors.New("no active subagent scope grant")
-		}
-	default:
-		return "INVALID_AGENT_REQUEST", errors.New("unsupported scoped host tool: " + toolName)
+	decision := d.scopedDecision(nil, rt, scope, toolName, "", "", false)
+	if decision.Action != "allow" {
+		return decision.Code, errors.New(decision.Message)
 	}
 	return "", nil
 }
@@ -338,37 +222,13 @@ func (d *cathedralDaemon) enforceScopedPolicy(ctx context.Context, rt pluginScop
 		d.logScopedTool(rt, tool, effect, detail, "GRANT_REVOKED", "denied")
 		return nil, &scopedPathError{Code: "GRANT_REVOKED", Message: "scope grants changed during run"}
 	}
-	if code, allowErr := d.hostToolAllowed(rt, scope, tool); allowErr != nil {
-		d.logScopedTool(rt, tool, effect, detail, code+": "+allowErr.Error(), "denied")
-		return nil, &scopedPathError{Code: code, Message: allowErr.Error()}
-	}
-
-	pol := d.activePolicyProfile()
-	rule := "deny"
-	switch effect {
-	case "fs_read":
-		rule = pol.FsRead
-	case "fs_write":
-		rule = pol.FsWrite
-	case "shell":
-		rule = pol.Shell
-	case "net":
-		rule = pol.Net
-	case "mcp":
-		rule = pol.Mcp
-	case "subagent":
-		rule = pol.Subagent
-	}
-	if rule == "allow" {
+	decision := d.scopedDecision(ctx, rt, scope, tool, effect, detail, true)
+	switch decision.Action {
+	case "allow":
 		return scope, nil
-	}
-	if rule != "ask" {
-		d.logScopedTool(rt, tool, effect, detail, "denied by policy", "denied")
-		return nil, &scopedPathError{Code: "GRANT_DENIED", Message: fmt.Sprintf("denied by policy (%s): %s", effect, detail)}
-	}
-	if rt.ApprovalMode != "ask" || subagentRuntimeOf(ctx) != nil || cronRuntimeOf(ctx) != nil {
-		d.logScopedTool(rt, tool, effect, detail, "APPROVAL_REQUIRED", "denied")
-		return nil, &scopedPathError{Code: "APPROVAL_REQUIRED", Message: fmt.Sprintf("approval required (%s): %s", effect, detail)}
+	case "deny":
+		d.logScopedTool(rt, tool, effect, detail, decision.Audit, "denied")
+		return nil, &scopedPathError{Code: decision.Code, Message: decision.Message}
 	}
 	ap := &pendingApproval{
 		ID:         newID("apr"),
@@ -396,39 +256,14 @@ func (d *cathedralDaemon) enforceScopedPolicy(ctx context.Context, rt pluginScop
 
 const scopedImageMaxBytes = 4 << 20
 
-var allowedScopedImageMimes = map[string]string{
-	"image/png":  "image/png",
-	"image/jpeg": "image/jpeg",
-	"image/jpg":  "image/jpeg",
-	"image/webp": "image/webp",
-	"image/gif":  "image/gif",
-}
-
 func scopedImageMimeFor(declared, path string, data []byte) (string, error) {
-	norm := func(s string) string {
-		s = strings.ToLower(strings.TrimSpace(s))
-		if i := strings.IndexByte(s, ';'); i >= 0 {
-			s = strings.TrimSpace(s[:i])
-		}
-		return allowedScopedImageMimes[s]
-	}
+	var sniffed string
 	if len(data) > 0 {
-		if m := norm(http.DetectContentType(data)); m != "" {
-			return m, nil
-		}
+		sniffed = http.DetectContentType(data)
 	}
-	if m := norm(declared); m != "" {
-		return m, nil
-	}
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".png":
-		return "image/png", nil
-	case ".jpg", ".jpeg":
-		return "image/jpeg", nil
-	case ".webp":
-		return "image/webp", nil
-	case ".gif":
-		return "image/gif", nil
+	mime := F_Cathedral_Core_PluginScopePolicy__image_mime(flickBridgeFiber(), sniffed, declared, filepath.Ext(path))
+	if mime != "" {
+		return mime, nil
 	}
 	return "", &scopedPathError{Code: "UNSUPPORTED_MEDIA", Message: "unsupported image format (allowed: png, jpeg, webp, gif)"}
 }
@@ -629,9 +464,9 @@ func (d *cathedralDaemon) executeScopedHostTool(ctx context.Context, rt pluginSc
 
 	case "use_skill":
 		skillName := strings.TrimSpace(args["name"])
-		if !hasActiveSkillGrant(scope, skillName) {
+		if msg := scopedTargetError(scope, name, skillName, nil); msg != "" {
 			d.logScopedTool(rt, name, effect, detail, "GRANT_DENIED", "denied")
-			return "", &scopedPathError{Code: "GRANT_DENIED", Message: "skill not granted: " + skillName}
+			return "", &scopedPathError{Code: "GRANT_DENIED", Message: msg}
 		}
 		out, sErr := loadSkillContent(d.workspaceDir, skillName)
 		d.logScopedTool(rt, name, effect, detail, statusOrErr(sErr), statusLabel(sErr))
@@ -643,16 +478,6 @@ func (d *cathedralDaemon) executeScopedHostTool(ctx context.Context, rt pluginSc
 		return out, sErr
 
 	case "list_sessions":
-		limit := 20
-		if rawLim := strings.TrimSpace(args["limit"]); rawLim != "" {
-			if n, convErr := strconv.Atoi(rawLim); convErr == nil && n > 0 {
-				limit = n
-			}
-		}
-		if limit > 50 {
-			limit = 50
-		}
-		query := strings.ToLower(strings.TrimSpace(args["query"]))
 		rows, qErr := d.store.reader().Query(
 			`SELECT s.id, s.title, s.workspace, s.created_at,
 			        (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS msg_count,
@@ -665,50 +490,17 @@ func (d *cathedralDaemon) executeScopedHostTool(ctx context.Context, rt pluginSc
 			d.logScopedTool(rt, name, effect, detail, qErr.Error(), "error")
 			return "", qErr
 		}
-		type rawListedSess struct {
-			rec         sessionRecord
-			msgCount    int
-			ownerPlugin string
-			ownerScope  string
-		}
-		var candidates []rawListedSess
+		candidates := []scopedSession{}
 		for rows.Next() {
-			var item rawListedSess
-			if sErr := rows.Scan(&item.rec.ID, &item.rec.Title, &item.rec.Workspace, &item.rec.CreatedAt, &item.msgCount, &item.ownerPlugin, &item.ownerScope); sErr != nil {
-				continue
+			var item scopedSession
+			if err := rows.Scan(&item.ID, &item.Title, &item.Workspace, &item.CreatedAt, &item.MessageCount, &item.Owner, &item.OwnerScope); err == nil {
+				candidates = append(candidates, item)
 			}
-			candidates = append(candidates, item)
 		}
 		rows.Close()
-		type listedSess struct {
-			ID           string `json:"session_id"`
-			Title        string `json:"title"`
-			Workspace    string `json:"workspace"`
-			ProjectID    string `json:"project_id,omitempty"`
-			CreatedAt    string `json:"created_at"`
-			MessageCount int    `json:"message_count"`
-			Private      bool   `json:"private,omitempty"`
-		}
-		outList := make([]listedSess, 0, min(limit, 20))
-		for _, item := range candidates {
-			if len(outList) >= limit {
-				break
-			}
-			if ok, _ := d.scopeCanAccessSession(scope, &item.rec, "read"); !ok {
-				continue
-			}
-			if query != "" && !strings.Contains(strings.ToLower(item.rec.Title), query) && !strings.Contains(strings.ToLower(item.rec.Workspace), query) {
-				continue
-			}
-			outList = append(outList, listedSess{
-				ID:           item.rec.ID,
-				Title:        item.rec.Title,
-				Workspace:    item.rec.Workspace,
-				ProjectID:    d.projectIDForWorkspace(item.rec.Workspace),
-				CreatedAt:    item.rec.CreatedAt,
-				MessageCount: item.msgCount,
-				Private:      item.ownerScope != "",
-			})
+		outList, err := d.visibleSessions(scope, "read", candidates, args["query"], args["limit"])
+		if err != nil {
+			return "", err
 		}
 		raw, _ := json.Marshal(map[string]any{"sessions": outList})
 		d.logScopedTool(rt, name, effect, detail, fmt.Sprintf("%d sessions", len(outList)), "ok")
@@ -738,16 +530,13 @@ func (d *cathedralDaemon) executeScopedHostTool(ctx context.Context, rt pluginSc
 			return "", &scopedPathError{Code: "SUBAGENT_DEPTH_EXCEEDED", Message: "subagents cannot spawn other subagents"}
 		}
 		roleKey := strings.TrimSpace(args["role"])
-		if !hasActiveSubagentGrant(scope, roleKey) {
-			d.logScopedTool(rt, name, effect, detail, "GRANT_DENIED", "denied")
-			return "", &scopedPathError{Code: "GRANT_DENIED", Message: "subagent role not granted: " + roleKey}
+		role, roleErr := d.findRoleByIDOrName(roleKey)
+		if roleErr != nil {
+			role = nil
 		}
-		// Resolve role id as well if granted by id while called by name.
-		if role, rErr := d.findRoleByIDOrName(roleKey); rErr == nil && role != nil {
-			if !hasActiveSubagentGrant(scope, role.ID) && !hasActiveSubagentGrant(scope, role.Name) {
-				d.logScopedTool(rt, name, effect, detail, "GRANT_DENIED", "denied")
-				return "", &scopedPathError{Code: "GRANT_DENIED", Message: "subagent role not granted: " + role.Name}
-			}
+		if msg := scopedTargetError(scope, name, roleKey, role); msg != "" {
+			d.logScopedTool(rt, name, effect, detail, "GRANT_DENIED", "denied")
+			return "", &scopedPathError{Code: "GRANT_DENIED", Message: msg}
 		}
 		ownerSessID := "scope:" + scope.ID
 		childRT := rt
@@ -782,15 +571,23 @@ func (d *cathedralDaemon) executeScopedHostTool(ctx context.Context, rt pluginSc
 			return "", tErr
 		}
 		if len(ids) > 0 {
-			want := map[string]bool{}
-			for _, id := range ids {
-				want[id] = true
+			available := make([]string, len(tasks))
+			for i := range tasks {
+				available[i] = tasks[i].ID
 			}
-			filtered := make([]subagentTaskRecord, 0, len(tasks))
-			for _, task := range tasks {
-				if want[task.ID] {
-					filtered = append(filtered, task)
+			all, _ := json.Marshal(available)
+			wanted, _ := json.Marshal(ids)
+			raw := F_Cathedral_Core_PluginScopePolicy__task_indices_json(flickBridgeFiber(), string(all), string(wanted))
+			var indices []int
+			if err := json.Unmarshal([]byte(raw), &indices); err != nil {
+				return "", err
+			}
+			filtered := make([]subagentTaskRecord, 0, len(indices))
+			for _, i := range indices {
+				if i < 0 || i >= len(tasks) {
+					return "", errors.New("invalid task index")
 				}
+				filtered = append(filtered, tasks[i])
 			}
 			tasks = filtered
 		}
