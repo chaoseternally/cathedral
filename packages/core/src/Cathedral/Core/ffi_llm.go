@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -12,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,6 +50,264 @@ func fakeModels() []modelInfo {
 }
 
 func fakeModelInfo() modelInfo { return fakeModels()[0] }
+
+// ---- LlmProtocol Flick bridge seams (thin JSON conversions) ----
+
+type llmChatMsgWire struct {
+	Role           string           `json:"role"`
+	Content        any              `json:"content"`
+	ToolCalls      []openAIToolCall `json:"tool_calls,omitempty"`
+	ToolCallID     string           `json:"tool_call_id,omitempty"`
+	Name           string           `json:"name,omitempty"`
+	Reasoning      string           `json:"reasoning,omitempty"`
+	ReasoningField string           `json:"reasoning_field,omitempty"`
+	CacheControl   map[string]any   `json:"cache_control,omitempty"`
+}
+
+type llmChatRequestInput struct {
+	Provider        string           `json:"provider"`
+	Model           string           `json:"model"`
+	Thinking        string           `json:"thinking"`
+	DefaultThinking string           `json:"default_thinking"`
+	ReasoningField  string           `json:"reasoning_field"`
+	IncludeTools    bool             `json:"include_tools"`
+	Messages        []llmChatMsgWire `json:"messages"`
+	Tools           []map[string]any `json:"tools"`
+}
+
+type llmResponsesRequestInput struct {
+	Provider     string           `json:"provider"`
+	Model        string           `json:"model"`
+	Thinking     string           `json:"thinking"`
+	SessionID    string           `json:"session_id"`
+	IncludeTools bool             `json:"include_tools"`
+	Messages     []llmChatMsgWire `json:"messages"`
+	Tools        []map[string]any `json:"tools"`
+}
+
+type llmStreamDelta struct {
+	DeltaKind string `json:"delta_kind"`
+	Text      string `json:"text"`
+}
+
+type llmStreamUsage struct {
+	InputTokens     int `json:"input_tokens"`
+	OutputTokens    int `json:"output_tokens"`
+	CacheReadTokens int `json:"cache_read_tokens"`
+}
+
+type llmStreamFold struct {
+	State        json.RawMessage  `json:"state"`
+	Deltas       []llmStreamDelta `json:"deltas"`
+	Usage        *llmStreamUsage  `json:"usage"`
+	Done         bool             `json:"done"`
+	ErrorMessage string           `json:"error_message"`
+}
+
+type llmStreamFinalCall struct {
+	ID        string `json:"id"`
+	CallType  string `json:"call_type"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+type llmStreamFinal struct {
+	Thinking string               `json:"thinking"`
+	Content  string               `json:"content"`
+	Calls    []llmStreamFinalCall `json:"calls"`
+}
+
+type llmModelWire struct {
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Provider        string   `json:"provider"`
+	ContextLimit    int      `json:"context_limit"`
+	OutputLimit     int      `json:"output_limit"`
+	ThinkingModes   []string `json:"thinking_modes"`
+	DefaultThinking string   `json:"default_thinking"`
+	SupportsImages  *bool    `json:"supports_images"`
+	RecommendedAPI  string   `json:"recommended_api"`
+	ReasoningField  string   `json:"reasoning_field"`
+}
+
+type llmHistoryToolCall struct {
+	CallID    string `json:"call_id"`
+	Tool      string `json:"tool"`
+	Output    string `json:"output"`
+	Arguments string `json:"arguments"`
+}
+
+type llmHistoryPart struct {
+	PartType  string               `json:"part_type"`
+	Text      string               `json:"text"`
+	ToolCalls []llmHistoryToolCall `json:"tool_calls"`
+}
+
+type llmHistoryReference struct {
+	Content string `json:"content"`
+}
+
+type llmHistoryAttachment struct {
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Mime      string `json:"mime"`
+	Size      int64  `json:"size"`
+	LineCount int    `json:"line_count"`
+	Text      string `json:"text,omitempty"`
+	Missing   bool   `json:"missing,omitempty"`
+	URL       string `json:"url,omitempty"`
+}
+
+type llmHistoryMessage struct {
+	Author      string                 `json:"author"`
+	ID          string                 `json:"id"`
+	Content     string                 `json:"content"`
+	Thinking    string                 `json:"thinking"`
+	Parts       []llmHistoryPart       `json:"parts"`
+	ToolCalls   []llmHistoryToolCall   `json:"tool_calls"`
+	References  []llmHistoryReference  `json:"references"`
+	Attachments []llmHistoryAttachment `json:"attachments"`
+}
+
+type llmHistoryInput struct {
+	SystemPrompt string              `json:"system_prompt"`
+	History      []llmHistoryMessage `json:"history"`
+}
+
+func chatMessagesWire(msgs []openAIChatMsg) []llmChatMsgWire {
+	out := make([]llmChatMsgWire, 0, len(msgs))
+	for _, m := range msgs {
+		out = append(out, llmChatMsgWire{
+			Role:           m.Role,
+			Content:        m.Content,
+			ToolCalls:      m.ToolCalls,
+			ToolCallID:     m.ToolCallID,
+			Name:           m.Name,
+			Reasoning:      m.Reasoning,
+			ReasoningField: m.ReasoningField,
+			CacheControl:   m.CacheControl,
+		})
+	}
+	return out
+}
+
+func normalizeMessageContent(content any) any {
+	items, ok := content.([]any)
+	if !ok {
+		return content
+	}
+	parts := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		if part, ok := item.(map[string]any); ok {
+			parts = append(parts, part)
+		}
+	}
+	return parts
+}
+
+func callLlmOpenAIBuiltinToolsFlick(core, skills, subagent bool) []map[string]any {
+	input, _ := json.Marshal(map[string]bool{"core": core, "skills": skills, "subagent": subagent})
+	raw := F_Cathedral_Core_LlmProtocol__openai_builtin_tools_json(flickBridgeFiber(), string(input))
+	var tools []map[string]any
+	if json.Unmarshal([]byte(raw), &tools) != nil || tools == nil {
+		return []map[string]any{}
+	}
+	return tools
+}
+
+func callLlmFilterOpenAIToolsFlick(tools []map[string]any, dropNames, dropGroups []string, dropPrefix string) []map[string]any {
+	input, _ := json.Marshal(map[string]any{
+		"tools":       tools,
+		"drop_names":  dropNames,
+		"drop_groups": dropGroups,
+		"drop_prefix": dropPrefix,
+	})
+	raw := F_Cathedral_Core_LlmProtocol__filter_openai_tools_json(flickBridgeFiber(), string(input))
+	var out []map[string]any
+	if json.Unmarshal([]byte(raw), &out) != nil || out == nil {
+		return []map[string]any{}
+	}
+	return out
+}
+
+func callLlmOpenAIToolsFromSpecsFlick(specs []toolSpec, subagent bool) []map[string]any {
+	items := make([]map[string]any, 0, len(specs))
+	for _, spec := range specs {
+		items = append(items, map[string]any{
+			"name":            spec.Name,
+			"description":     spec.Description,
+			"parameters_json": spec.ParametersJSON,
+		})
+	}
+	input, _ := json.Marshal(map[string]any{"specs": items, "subagent": subagent})
+	raw := F_Cathedral_Core_LlmProtocol__openai_tools_from_specs_json(flickBridgeFiber(), string(input))
+	var out []map[string]any
+	if json.Unmarshal([]byte(raw), &out) != nil || out == nil {
+		return []map[string]any{}
+	}
+	return out
+}
+
+func callLlmThinkingBodyFlick(provider, model, level string) map[string]any {
+	input, _ := json.Marshal(map[string]string{"provider": provider, "model": model, "level": level})
+	raw := F_Cathedral_Core_LlmProtocol__thinking_body_json(flickBridgeFiber(), string(input))
+	var out map[string]any
+	if json.Unmarshal([]byte(raw), &out) != nil || len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func callLlmThinkingSupportsOffFlick(provider, model string) bool {
+	input, _ := json.Marshal(map[string]string{"provider": provider, "model": model})
+	return F_Cathedral_Core_LlmProtocol__thinking_supports_off_query(flickBridgeFiber(), string(input))
+}
+
+func callLlmResolveThinkingLevelFlick(provider, model, level, defaultThinking string) string {
+	input, _ := json.Marshal(map[string]string{
+		"provider":         provider,
+		"model":            model,
+		"level":            level,
+		"default_thinking": defaultThinking,
+	})
+	return F_Cathedral_Core_LlmProtocol__resolve_thinking_level(flickBridgeFiber(), string(input))
+}
+
+func callLlmChooseThinkingFlick(requested string, supported []string, defaultMode string, found bool) string {
+	input, _ := json.Marshal(map[string]any{
+		"requested": requested,
+		"supported": supported,
+		"default":   defaultMode,
+		"found":     found,
+	})
+	return F_Cathedral_Core_LlmProtocol__choose_thinking(flickBridgeFiber(), string(input))
+}
+
+func callLlmExtractThinkingMetaFlick(meta map[string]any) ([]string, string) {
+	rawMeta, _ := json.Marshal(meta)
+	raw := F_Cathedral_Core_LlmProtocol__extract_thinking_meta_json(flickBridgeFiber(), string(rawMeta))
+	var res struct {
+		Modes   []string `json:"modes"`
+		Default string   `json:"default"`
+	}
+	if json.Unmarshal([]byte(raw), &res) != nil {
+		return []string{}, ""
+	}
+	if res.Modes == nil {
+		res.Modes = []string{}
+	}
+	return res.Modes, res.Default
+}
+
+func callLlmExtractVisionSupportFlick(meta map[string]any) *bool {
+	rawMeta, _ := json.Marshal(meta)
+	raw := F_Cathedral_Core_LlmProtocol__extract_vision_support_json(flickBridgeFiber(), string(rawMeta))
+	var value *bool
+	if json.Unmarshal([]byte(raw), &value) != nil {
+		return nil
+	}
+	return value
+}
 
 func (d *cathedralDaemon) streamProvider(ctx context.Context, sessionID, assistantID, provider, model, thinking, systemPrompt string, history []messageRecord, onUsage func(providerUsage), onThinking func(string), onDelta func(string)) (string, string, []toolCallLog, error) {
 	// Go-built paths (subagent runs, deliveries, jobs) get the same
@@ -155,53 +411,6 @@ type openAIToolCall struct {
 	Function openAIToolCallFn `json:"function"`
 }
 
-// openAIToolCallAcc accumulates streamed tool-call name/argument fragments in
-// builders while keeping the public JSON shape unchanged. String() is O(1) on
-// a strings.Builder, so keeping call.Function in sync on every delta is cheap.
-type openAIToolCallAcc struct {
-	call openAIToolCall
-	name strings.Builder
-	args strings.Builder
-}
-
-func newOpenAIToolCallAcc() *openAIToolCallAcc {
-	return &openAIToolCallAcc{call: openAIToolCall{Type: "function"}}
-}
-
-func (a *openAIToolCallAcc) appendName(delta string) {
-	if delta == "" {
-		return
-	}
-	if a.name.Len() == 0 && a.call.Function.Name != "" {
-		a.name.WriteString(a.call.Function.Name)
-	}
-	a.name.WriteString(delta)
-	a.call.Function.Name = a.name.String()
-}
-
-func (a *openAIToolCallAcc) setName(name string) {
-	a.name.Reset()
-	a.name.WriteString(name)
-	a.call.Function.Name = name
-}
-
-func (a *openAIToolCallAcc) appendArguments(delta string) {
-	if delta == "" {
-		return
-	}
-	if a.args.Len() == 0 && a.call.Function.Arguments != "" {
-		a.args.WriteString(a.call.Function.Arguments)
-	}
-	a.args.WriteString(delta)
-	a.call.Function.Arguments = a.args.String()
-}
-
-func (a *openAIToolCallAcc) setArguments(args string) {
-	a.args.Reset()
-	a.args.WriteString(args)
-	a.call.Function.Arguments = args
-}
-
 const defaultReasoningField = "reasoning_content"
 
 type openAIChatMsg struct {
@@ -244,249 +453,28 @@ func (m openAIChatMsg) MarshalJSON() ([]byte, error) {
 }
 
 func builtInOpenAITools() []map[string]any {
-	return []map[string]any{
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "read",
-				"description": "Read a text file from the current project workspace with 1-based line numbers. Supports line ranges via offset and limit.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"path":   map[string]any{"type": "string", "description": "Relative path to the file inside the workspace."},
-						"offset": map[string]any{"type": "integer", "description": "1-based starting line number (default 1)."},
-						"limit":  map[string]any{"type": "integer", "description": "Maximum number of lines to return (default 400, max 2000)."},
-					},
-					"required": []string{"path"},
-				},
-			},
-		},
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "write",
-				"description": "Create or overwrite a file in the current project workspace.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"path":    map[string]any{"type": "string", "description": "Relative path to write."},
-						"content": map[string]any{"type": "string", "description": "Full file contents."},
-					},
-					"required": []string{"path", "content"},
-				},
-			},
-		},
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "edit",
-				"description": "Replace an exact text snippet in a workspace file. Fails if `old` matches more than once unless `replace_all` is true.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"path":        map[string]any{"type": "string", "description": "Relative path to the file."},
-						"old":         map[string]any{"type": "string", "description": "Exact existing text to replace."},
-						"new":         map[string]any{"type": "string", "description": "Replacement text."},
-						"replace_all": map[string]any{"type": "boolean", "description": "Replace every occurrence instead of requiring a unique match (default false)."},
-					},
-					"required": []string{"path", "old", "new"},
-				},
-			},
-		},
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "glob",
-				"description": "Find workspace files matching a glob pattern (e.g. '**/*.fl' or 'packages/ui/**/*').",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"pattern": map[string]any{"type": "string", "description": "Glob pattern relative to workspace root."},
-					},
-					"required": []string{"pattern"},
-				},
-			},
-		},
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "grep",
-				"description": "Search workspace text files for a literal substring or regular expression. Optional glob/path filters narrow the search; binary files are skipped and text files of any size are scanned.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"query":       map[string]any{"type": "string", "description": "Substring (or regex, when regex=true) to search for."},
-						"regex":       map[string]any{"type": "boolean", "description": "Treat query as a Go regular expression (default false)."},
-						"ignore_case": map[string]any{"type": "boolean", "description": "Case-insensitive matching (default false)."},
-						"glob":        map[string]any{"type": "string", "description": "Only search files matching this workspace-relative glob (default '**/*', e.g. 'packages/ui/**/*.ts')."},
-						"path":        map[string]any{"type": "string", "description": "Restrict the search to this file or directory (workspace-relative)."},
-						"max_results": map[string]any{"type": "integer", "description": "Maximum number of matching lines to return (default 200, max 2000)."},
-					},
-					"required": []string{"query"},
-				},
-			},
-		},
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "shell",
-				"description": "Run a shell command in the workspace (guarded by policy/approval and bwrap sandbox). Output streams live and the command is killed after the timeout.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"command": map[string]any{"type": "string", "description": "Bash command to execute."},
-						"timeout": map[string]any{"type": "integer", "description": "Seconds before the command is killed (default 300; pass 0 to disable)."},
-					},
-					"required": []string{"command"},
-				},
-			},
-		},
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "web_fetch",
-				"description": "Fetch text content from an HTTP/HTTPS URL (guarded by net policy).",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"url": map[string]any{"type": "string", "description": "URL to fetch."},
-					},
-					"required": []string{"url"},
-				},
-			},
-		},
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "read_session",
-				"description": "Read paginated user/assistant messages and optional compaction summary from another accessible Cathedral chat session on demand.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"session_id":      map[string]any{"type": "string", "description": "ID of the referenced Cathedral session."},
-						"offset":          map[string]any{"type": "integer", "description": "0-based message index from start, or negative from end. Omit to read the latest messages."},
-						"limit":           map[string]any{"type": "integer", "description": "Maximum number of messages to return (default 10, max 50)."},
-						"include_summary": map[string]any{"type": "boolean", "description": "Include compaction summary if present (default true)."},
-					},
-					"required": []string{"session_id"},
-				},
-			},
-		},
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "use_skill",
-				"description": "Load the full SKILL.md instructions of one available skill by name. The prompt carries only the skill catalog (names and descriptions); call this to read a skill's complete instructions on demand.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"name": map[string]any{"type": "string", "description": "Name of the skill from the available skills catalog."},
-					},
-					"required": []string{"name"},
-				},
-			},
-		},
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "subagent_spawn",
-				"description": "Start a background subagent with an existing role. Returns immediately; use subagent_wait to collect its result.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"role":   map[string]any{"type": "string", "description": "Existing role id or name."},
-						"prompt": map[string]any{"type": "string", "description": "Self-contained assignment and facts for the subagent."},
-					},
-					"required": []string{"role", "prompt"},
-				},
-			},
-		},
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "subagent_wait",
-				"description": "Wait for subagent tasks in this chat and return their status and last message.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"task_ids": map[string]any{"type": "string", "description": "Comma-separated task ids; empty waits for all."},
-					},
-				},
-			},
-		},
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "subagent_cancel",
-				"description": "Cancel a running subagent task.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"task_id": map[string]any{"type": "string", "description": "Task id to stop."},
-					},
-					"required": []string{"task_id"},
-				},
-			},
-		},
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "subagent_status",
-				"description": "List recent subagent tasks of this chat with status and results.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"task_ids": map[string]any{"type": "string", "description": "Comma-separated task ids; empty lists all."},
-					},
-				},
-			},
-		},
-	}
+	return callLlmOpenAIBuiltinToolsFlick(true, true, true)
 }
 
 // withoutUseSkillTool drops the `use_skill` definition from a built-in
 // tool payload; used when the `cathedral-skills` plugin is disabled, on the
 // legacy paths that still take the static built-in list.
 func withoutUseSkillTool(tools []map[string]any) []map[string]any {
-	filtered := make([]map[string]any, 0, len(tools))
-	for _, tool := range tools {
-		fn, _ := tool["function"].(map[string]any)
-		name, _ := fn["name"].(string)
-		if name != "use_skill" {
-			filtered = append(filtered, tool)
-		}
-	}
-	return filtered
+	return callLlmFilterOpenAIToolsFlick(tools, nil, []string{"skills"}, "")
 }
 
 // withoutSubagentTools drops the four `cathedral-subagents` definitions
 // from a built-in tool payload; used when that plugin is disabled, on
 // the legacy paths that still take the static built-in list.
 func withoutSubagentTools(tools []map[string]any) []map[string]any {
-	filtered := make([]map[string]any, 0, len(tools))
-	for _, tool := range tools {
-		fn, _ := tool["function"].(map[string]any)
-		name, _ := fn["name"].(string)
-		if !isSubagentTool(name) {
-			filtered = append(filtered, tool)
-		}
-	}
-	return filtered
+	return callLlmFilterOpenAIToolsFlick(tools, nil, []string{"subagent"}, "")
 }
 
-// withoutCoreTools drops the seven `cathedral-core-tools` definitions
+// withoutCoreTools drops the core `cathedral-core-tools` definitions
 // from a built-in tool payload; used when that plugin is disabled, on
 // the legacy paths that still take the static built-in list.
 func withoutCoreTools(tools []map[string]any) []map[string]any {
-	filtered := make([]map[string]any, 0, len(tools))
-	for _, tool := range tools {
-		fn, _ := tool["function"].(map[string]any)
-		name, _ := fn["name"].(string)
-		if !isCoreTool(name) {
-			filtered = append(filtered, tool)
-		}
-	}
-	return filtered
+	return callLlmFilterOpenAIToolsFlick(tools, nil, []string{"core"}, "")
 }
 
 func builtInOpenAIToolsFor(ctx context.Context) []map[string]any {
@@ -498,11 +486,12 @@ func builtInOpenAIToolsFor(ctx context.Context) []map[string]any {
 	if !isSubagent && !readOnlyCron {
 		return tools
 	}
-	filtered := make([]map[string]any, 0, len(tools))
+	dropped := []string{}
 	for _, tool := range tools {
 		fn, _ := tool["function"].(map[string]any)
 		name, _ := fn["name"].(string)
 		if isSubagent && strings.HasPrefix(name, "subagent_") {
+			dropped = append(dropped, name)
 			continue
 		}
 		// A role policy override that denies (or asks, which becomes deny
@@ -512,6 +501,7 @@ func builtInOpenAIToolsFor(ctx context.Context) []map[string]any {
 			effect, _ := toolEffectAndDetail(name, map[string]string{})
 			if effect != "" {
 				if level, ok := runtime.overrides[effect]; ok && level != "allow" {
+					dropped = append(dropped, name)
 					continue
 				}
 			}
@@ -519,11 +509,10 @@ func builtInOpenAIToolsFor(ctx context.Context) []map[string]any {
 		// A read-only cron is never even offered a mutating tool; the
 		// policy check in enforcePolicy stays as the backstop.
 		if readOnlyCron && !isReadOnlyTool(name) {
-			continue
+			dropped = append(dropped, name)
 		}
-		filtered = append(filtered, tool)
 	}
-	return filtered
+	return callLlmFilterOpenAIToolsFlick(tools, dropped, nil, "")
 }
 
 // isReadOnlyTool reports whether a built-in tool only reads (its effect is
@@ -589,86 +578,80 @@ func (d *cathedralDaemon) streamOpenAICompatStep(
 	)
 }
 
-// thinkingDialect selects the wire shape a provider/model expects for a
-// thinking level. It is transport encoding, not policy: the catalog's
-// thinking_modes still decide what the UI may offer.
-type thinkingDialect int
-
-const (
-	dialectReasoningEffort thinkingDialect = iota
-	dialectDeepSeek
-	dialectQwen
-	dialectOpenRouter
-)
-
-func thinkingDialectFor(provider, model string) thinkingDialect {
-	provider = strings.ToLower(strings.TrimSpace(provider))
-	model = strings.ToLower(strings.TrimSpace(model))
-	switch provider {
-	case "openrouter":
-		return dialectOpenRouter
-	case "deepseek":
-		return dialectDeepSeek
-	case "qwen", "dashscope":
-		return dialectQwen
-	}
-	switch {
-	case strings.Contains(model, "deepseek"):
-		return dialectDeepSeek
-	case strings.Contains(model, "qwen"), strings.Contains(model, "qwq"):
-		return dialectQwen
-	}
-	return dialectReasoningEffort
-}
-
-// supportsOff reports whether the dialect can switch thinking off.
-func (d thinkingDialect) supportsOff() bool { return d != dialectReasoningEffort }
-
-// thinkingBodyFor builds the provider-specific thinking fields. A level the
-// dialect cannot encode yields no fields rather than a rejected request.
+// thinkingBodyFor builds provider-specific thinking fields through Flick.
 func thinkingBodyFor(provider, model, level string) map[string]any {
-	level = strings.TrimSpace(level)
-	if level == "" {
-		return nil
-	}
-	off := level == "off"
-	switch thinkingDialectFor(provider, model) {
-	case dialectDeepSeek:
-		if off {
-			return map[string]any{"thinking": map[string]any{"type": "disabled"}}
-		}
-		return map[string]any{
-			"thinking":         map[string]any{"type": "enabled"},
-			"reasoning_effort": level,
-		}
-	case dialectQwen:
-		return map[string]any{"enable_thinking": !off}
-	case dialectOpenRouter:
-		if off {
-			return map[string]any{"reasoning": map[string]any{"enabled": false}}
-		}
-		return map[string]any{"reasoning": map[string]any{"effort": level}}
-	default:
-		if off {
-			return nil
-		}
-		return map[string]any{"reasoning_effort": level}
-	}
+	return callLlmThinkingBodyFlick(provider, model, level)
 }
 
 // thinkingLevelFor resolves the level actually encoded. A dialect without an
 // off switch falls back to the model default instead of sending "off".
 func (d *cathedralDaemon) thinkingLevelFor(ctx context.Context, provider, model, level string) string {
-	level = strings.TrimSpace(level)
-	if level != "off" || thinkingDialectFor(provider, model).supportsOff() {
-		return level
-	}
-	if info, ok := d.findCatalogModel(ctx, provider, model); ok {
-		if fallback := strings.TrimSpace(info.DefaultThinking); fallback != "" && fallback != "off" {
-			return fallback
+	trimmed := strings.TrimSpace(level)
+	defaultThinking := ""
+	if trimmed == "off" && !callLlmThinkingSupportsOffFlick(provider, model) {
+		if info, ok := d.findCatalogModel(ctx, provider, model); ok {
+			defaultThinking = info.DefaultThinking
 		}
 	}
-	return ""
+	return callLlmResolveThinkingLevelFlick(provider, model, level, defaultThinking)
+}
+
+func finalizeLlmStreamFlick(stateJSON string) ([]openAIToolCall, error) {
+	raw := F_Cathedral_Core_LlmProtocol__finalize_stream_state_json(flickBridgeFiber(), stateJSON)
+	var final llmStreamFinal
+	if err := json.Unmarshal([]byte(raw), &final); err != nil {
+		return nil, err
+	}
+	toolCalls := make([]openAIToolCall, 0, len(final.Calls))
+	for _, c := range final.Calls {
+		if c.Name == "" {
+			continue
+		}
+		id := c.ID
+		if id == "" {
+			id = newID("call")
+		}
+		callType := c.CallType
+		if callType == "" {
+			callType = "function"
+		}
+		toolCalls = append(toolCalls, openAIToolCall{
+			ID:       id,
+			Type:     callType,
+			Function: openAIToolCallFn{Name: c.Name, Arguments: c.Arguments},
+		})
+	}
+	return toolCalls, nil
+}
+
+func applyLlmStreamFold(resultRaw string, stateJSON *string, onUsage func(providerUsage), onThinking, onDelta, onToolArgs func(string), stepThought, stepContent *strings.Builder) string {
+	var res llmStreamFold
+	if json.Unmarshal([]byte(resultRaw), &res) != nil {
+		return ""
+	}
+	if len(res.State) > 0 {
+		*stateJSON = string(res.State)
+	}
+	if res.Usage != nil {
+		onUsage(providerUsage{
+			InputTokens:     res.Usage.InputTokens,
+			OutputTokens:    res.Usage.OutputTokens,
+			CacheReadTokens: res.Usage.CacheReadTokens,
+		})
+	}
+	for _, delta := range res.Deltas {
+		switch delta.DeltaKind {
+		case "thinking":
+			stepThought.WriteString(delta.Text)
+			onThinking(delta.Text)
+		case "content":
+			stepContent.WriteString(delta.Text)
+			onDelta(delta.Text)
+		case "tool_args":
+			onToolArgs(delta.Text)
+		}
+	}
+	return res.ErrorMessage
 }
 
 // streamOpenAICompatStepWith sends an already-resolved provider tool payload.
@@ -693,22 +676,7 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 			onUsage, onThinking, onDelta, onToolArgs,
 		)
 	}
-	payload := map[string]any{
-		"model":          model,
-		"stream":         true,
-		"stream_options": map[string]any{"include_usage": true},
-		"messages":       msgs,
-	}
-	if includeTools {
-		payload["tools"] = toolPayload
-		payload["tool_choice"] = "auto"
-	}
 	reasoningField := d.reasoningFieldFor(ctx, provider, model)
-	for i := range msgs {
-		if msgs[i].Reasoning != "" && msgs[i].ReasoningField == "" {
-			msgs[i].ReasoningField = reasoningField
-		}
-	}
 	if provider == "opencode-go" && strings.Contains(strings.ToLower(model), "claude") && len(msgs) > 0 {
 		ephemeral := map[string]any{"type": "ephemeral"}
 		if msgs[0].Role == "system" {
@@ -718,12 +686,26 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 			msgs[len(msgs)-1].CacheControl = ephemeral
 		}
 	}
-	for key, value := range thinkingBodyFor(provider, model, d.thinkingLevelFor(ctx, provider, model, thinking)) {
-		payload[key] = value
+	defaultThinking := ""
+	if strings.TrimSpace(thinking) == "off" && !callLlmThinkingSupportsOffFlick(provider, model) {
+		if info, ok := d.findCatalogModel(ctx, provider, model); ok {
+			defaultThinking = info.DefaultThinking
+		}
 	}
-	bodyBytes, _ := json.Marshal(payload)
+	request := llmChatRequestInput{
+		Provider:        provider,
+		Model:           model,
+		Thinking:        thinking,
+		DefaultThinking: defaultThinking,
+		ReasoningField:  reasoningField,
+		IncludeTools:    includeTools,
+		Messages:        chatMessagesWire(msgs),
+		Tools:           toolPayload,
+	}
+	encoded, _ := json.Marshal(request)
+	body := F_Cathedral_Core_LlmProtocol__build_chat_request_json(flickBridgeFiber(), string(encoded))
 	endpoint := strings.TrimRight(spec.BaseURL, "/") + "/chat/completions"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(body))
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -747,224 +729,30 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 
 	var stepThought strings.Builder
 	var stepContent strings.Builder
-	toolCallsByIdx := map[int]*openAIToolCallAcc{}
-
+	stateJSON := ""
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "data:") {
+		resultRaw := F_Cathedral_Core_LlmProtocol__fold_chat_sse(flickBridgeFiber(), stateJSON, scanner.Text())
+		var res llmStreamFold
+		if json.Unmarshal([]byte(resultRaw), &res) != nil {
 			continue
 		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "[DONE]" {
+		if errMsg := applyLlmStreamFold(resultRaw, &stateJSON, onUsage, onThinking, onDelta, onToolArgs, &stepThought, &stepContent); errMsg != "" {
+			return stepThought.String(), stepContent.String(), nil, errors.New(errMsg)
+		}
+		if res.Done {
 			break
-		}
-		var chunk struct {
-			Usage *struct {
-				PromptTokens         int `json:"prompt_tokens"`
-				CompletionTokens     int `json:"completion_tokens"`
-				InputTokens          int `json:"input_tokens"`
-				OutputTokens         int `json:"output_tokens"`
-				PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
-				CacheReadInputTokens int `json:"cache_read_input_tokens"`
-				PromptTokensDetails  *struct {
-					CachedTokens int `json:"cached_tokens"`
-				} `json:"prompt_tokens_details"`
-				InputTokensDetails *struct {
-					CachedTokens int `json:"cached_tokens"`
-				} `json:"input_tokens_details"`
-			} `json:"usage"`
-			Choices []struct {
-				Delta struct {
-					Content          string `json:"content"`
-					ReasoningContent string `json:"reasoning_content"`
-					Reasoning        string `json:"reasoning"`
-					Thinking         string `json:"thinking"`
-					ToolCalls        []struct {
-						Index    int    `json:"index"`
-						ID       string `json:"id"`
-						Type     string `json:"type"`
-						Function struct {
-							Name      string `json:"name"`
-							Arguments string `json:"arguments"`
-						} `json:"function"`
-					} `json:"tool_calls"`
-				} `json:"delta"`
-			} `json:"choices"`
-		}
-		if json.Unmarshal([]byte(data), &chunk) == nil {
-			if chunk.Usage != nil {
-				input := firstNonZero(chunk.Usage.PromptTokens, chunk.Usage.InputTokens)
-				output := firstNonZero(chunk.Usage.CompletionTokens, chunk.Usage.OutputTokens)
-				cached := firstNonZero(chunk.Usage.PromptCacheHitTokens, chunk.Usage.CacheReadInputTokens)
-				if cached == 0 && chunk.Usage.PromptTokensDetails != nil {
-					cached = chunk.Usage.PromptTokensDetails.CachedTokens
-				}
-				if cached == 0 && chunk.Usage.InputTokensDetails != nil {
-					cached = chunk.Usage.InputTokensDetails.CachedTokens
-				}
-				if input > 0 || output > 0 {
-					onUsage(providerUsage{InputTokens: input, OutputTokens: output, CacheReadTokens: cached})
-				}
-			}
-			if len(chunk.Choices) > 0 {
-				del := chunk.Choices[0].Delta
-				thoughtDelta := firstRawNonEmpty(del.ReasoningContent, del.Reasoning, del.Thinking)
-				if thoughtDelta != "" {
-					stepThought.WriteString(thoughtDelta)
-					onThinking(thoughtDelta)
-				}
-				if del.Content != "" {
-					stepContent.WriteString(del.Content)
-					onDelta(del.Content)
-				}
-				for _, tcDelta := range del.ToolCalls {
-					acc, ok := toolCallsByIdx[tcDelta.Index]
-					if !ok {
-						acc = newOpenAIToolCallAcc()
-						toolCallsByIdx[tcDelta.Index] = acc
-					}
-					if tcDelta.ID != "" {
-						acc.call.ID = tcDelta.ID
-					}
-					if tcDelta.Type != "" {
-						acc.call.Type = tcDelta.Type
-					}
-					if tcDelta.Function.Name != "" {
-						acc.appendName(tcDelta.Function.Name)
-					}
-					if tcDelta.Function.Arguments != "" {
-						acc.appendArguments(tcDelta.Function.Arguments)
-						onToolArgs(tcDelta.Function.Arguments)
-					} else if tcDelta.Function.Name != "" {
-						// The call name is generated output too, and often the first visible token.
-						onToolArgs(tcDelta.Function.Name)
-					}
-				}
-			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return stepThought.String(), stepContent.String(), nil, err
 	}
-
-	indices := make([]int, 0, len(toolCallsByIdx))
-	for idx := range toolCallsByIdx {
-		indices = append(indices, idx)
-	}
-	sort.Ints(indices)
-	toolCalls := make([]openAIToolCall, 0, len(indices))
-	for _, idx := range indices {
-		tc := toolCallsByIdx[idx].call
-		if tc.Function.Name == "" {
-			continue
-		}
-		if tc.ID == "" {
-			tc.ID = newID("call")
-		}
-		if tc.Type == "" {
-			tc.Type = "function"
-		}
-		toolCalls = append(toolCalls, tc)
+	toolCalls, err := finalizeLlmStreamFlick(stateJSON)
+	if err != nil {
+		return stepThought.String(), stepContent.String(), nil, err
 	}
 	return stepThought.String(), stepContent.String(), toolCalls, nil
-}
-
-func buildOpenAIResponsesInput(msgs []openAIChatMsg) (string, []map[string]any) {
-	var systemParts []string
-	input := make([]map[string]any, 0, len(msgs))
-	for _, m := range msgs {
-		switch m.Role {
-		case "system":
-			if text, ok := m.Content.(string); ok && strings.TrimSpace(text) != "" {
-				systemParts = append(systemParts, text)
-			}
-		case "user":
-			switch c := m.Content.(type) {
-			case string:
-				input = append(input, map[string]any{"role": "user", "content": c})
-			case []map[string]any:
-				parts := make([]map[string]any, 0, len(c))
-				for _, part := range c {
-					kind, _ := part["type"].(string)
-					switch kind {
-					case "text":
-						if text, ok := part["text"].(string); ok {
-							parts = append(parts, map[string]any{"type": "input_text", "text": text})
-						}
-					case "image_url":
-						if img, ok := part["image_url"].(map[string]any); ok {
-							if url, ok := img["url"].(string); ok && url != "" {
-								parts = append(parts, map[string]any{"type": "input_image", "image_url": url})
-							}
-						}
-					}
-				}
-				if len(parts) > 0 {
-					input = append(input, map[string]any{"role": "user", "content": parts})
-				}
-			}
-		case "assistant":
-			if text, ok := m.Content.(string); ok && strings.TrimSpace(text) != "" {
-				input = append(input, map[string]any{"role": "assistant", "content": text})
-			}
-			for _, tc := range m.ToolCalls {
-				if tc.ID == "" || tc.Function.Name == "" {
-					continue
-				}
-				args := tc.Function.Arguments
-				if strings.TrimSpace(args) == "" {
-					args = "{}"
-				}
-				input = append(input, map[string]any{
-					"type":      "function_call",
-					"call_id":   tc.ID,
-					"name":      tc.Function.Name,
-					"arguments": args,
-				})
-			}
-		case "tool":
-			if m.ToolCallID == "" {
-				continue
-			}
-			outStr := ""
-			if text, ok := m.Content.(string); ok {
-				outStr = text
-			} else if m.Content != nil {
-				outStr = fmt.Sprint(m.Content)
-			}
-			input = append(input, map[string]any{
-				"type":    "function_call_output",
-				"call_id": m.ToolCallID,
-				"output":  outStr,
-			})
-		}
-	}
-	return strings.Join(systemParts, "\n\n"), input
-}
-
-func openAIResponsesTools(toolPayload []map[string]any) []map[string]any {
-	tools := make([]map[string]any, 0, len(toolPayload))
-	for _, tool := range toolPayload {
-		fn, _ := tool["function"].(map[string]any)
-		name, _ := fn["name"].(string)
-		if strings.TrimSpace(name) == "" {
-			continue
-		}
-		entry := map[string]any{
-			"type": "function",
-			"name": name,
-		}
-		if desc, ok := fn["description"].(string); ok && desc != "" {
-			entry["description"] = desc
-		}
-		if params, ok := fn["parameters"]; ok && params != nil {
-			entry["parameters"] = params
-		}
-		tools = append(tools, entry)
-	}
-	return tools
 }
 
 // streamOpenAIResponsesStepWith speaks the OpenAI Responses API (/responses)
@@ -995,28 +783,19 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 	if onToolArgs == nil {
 		onToolArgs = func(string) {}
 	}
-	instructions, input := buildOpenAIResponsesInput(msgs)
-	payload := map[string]any{
-		"model":  model,
-		"stream": true,
-		"input":  input,
+	request := llmResponsesRequestInput{
+		Provider:     provider,
+		Model:        model,
+		Thinking:     thinking,
+		SessionID:    sessionID,
+		IncludeTools: includeTools,
+		Messages:     chatMessagesWire(msgs),
+		Tools:        toolPayload,
 	}
-	if instructions != "" {
-		payload["instructions"] = instructions
-	}
-	if includeTools {
-		payload["tools"] = openAIResponsesTools(toolPayload)
-		payload["tool_choice"] = "auto"
-	}
-	if thinking != "" {
-		payload["reasoning"] = map[string]any{"effort": thinking}
-	}
-	if sessionID != "" {
-		payload["prompt_cache_key"] = sessionID
-	}
-	bodyBytes, _ := json.Marshal(payload)
+	encoded, _ := json.Marshal(request)
+	body := F_Cathedral_Core_LlmProtocol__build_responses_request_json(flickBridgeFiber(), string(encoded))
 	endpoint := strings.TrimRight(spec.BaseURL, "/") + "/responses"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(body))
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -1040,174 +819,25 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 
 	var stepThought strings.Builder
 	var stepContent strings.Builder
-	toolCallsByIdx := map[int]*openAIToolCallAcc{}
-
-	ensureToolCall := func(idx int) *openAIToolCallAcc {
-		acc, ok := toolCallsByIdx[idx]
-		if !ok {
-			acc = newOpenAIToolCallAcc()
-			toolCallsByIdx[idx] = acc
-		}
-		return acc
-	}
-
+	stateJSON := ""
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "data:") {
+		resultRaw := F_Cathedral_Core_LlmProtocol__fold_responses_sse(flickBridgeFiber(), stateJSON, scanner.Text())
+		var res llmStreamFold
+		if json.Unmarshal([]byte(resultRaw), &res) != nil {
 			continue
 		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" || data == "[DONE]" {
-			continue
-		}
-		var ev struct {
-			Type        string `json:"type"`
-			Delta       string `json:"delta"`
-			OutputIndex int    `json:"output_index"`
-			Name        string `json:"name"`
-			Arguments   string `json:"arguments"`
-			Item        *struct {
-				Type      string `json:"type"`
-				ID        string `json:"id"`
-				CallID    string `json:"call_id"`
-				Name      string `json:"name"`
-				Arguments string `json:"arguments"`
-				Content   []struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"content"`
-			} `json:"item"`
-			Response *struct {
-				Usage *struct {
-					InputTokens        int `json:"input_tokens"`
-					OutputTokens       int `json:"output_tokens"`
-					InputTokensDetails *struct {
-						CachedTokens int `json:"cached_tokens"`
-					} `json:"input_tokens_details"`
-				} `json:"usage"`
-				Error *struct {
-					Message string `json:"message"`
-				} `json:"error"`
-			} `json:"response"`
-			Error *struct {
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if json.Unmarshal([]byte(data), &ev) != nil {
-			continue
-		}
-		switch ev.Type {
-		case "response.output_text.delta":
-			if ev.Delta != "" {
-				stepContent.WriteString(ev.Delta)
-				onDelta(ev.Delta)
-			}
-		case "response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.reasoning.delta":
-			if ev.Delta != "" {
-				stepThought.WriteString(ev.Delta)
-				onThinking(ev.Delta)
-			}
-		case "response.output_item.added":
-			if ev.Item != nil && ev.Item.Type == "function_call" {
-				acc := ensureToolCall(ev.OutputIndex)
-				if id := firstNonEmpty(ev.Item.CallID, ev.Item.ID); id != "" {
-					acc.call.ID = id
-				}
-				if ev.Item.Name != "" {
-					acc.setName(ev.Item.Name)
-					onToolArgs(ev.Item.Name)
-				}
-				if ev.Item.Arguments != "" {
-					acc.setArguments(ev.Item.Arguments)
-				}
-			}
-		case "response.function_call_arguments.delta":
-			if ev.Delta != "" {
-				acc := ensureToolCall(ev.OutputIndex)
-				acc.appendArguments(ev.Delta)
-				onToolArgs(ev.Delta)
-			}
-		case "response.function_call_arguments.done":
-			acc := ensureToolCall(ev.OutputIndex)
-			if ev.Name != "" {
-				acc.setName(ev.Name)
-			}
-			if ev.Arguments != "" {
-				acc.setArguments(ev.Arguments)
-			}
-		case "response.output_item.done":
-			if ev.Item == nil {
-				continue
-			}
-			if ev.Item.Type == "function_call" {
-				acc := ensureToolCall(ev.OutputIndex)
-				if id := firstNonEmpty(ev.Item.CallID, ev.Item.ID); id != "" {
-					acc.call.ID = id
-				}
-				if ev.Item.Name != "" {
-					acc.setName(ev.Item.Name)
-				}
-				if ev.Item.Arguments != "" {
-					acc.setArguments(ev.Item.Arguments)
-				}
-			} else if ev.Item.Type == "message" && stepContent.Len() == 0 {
-				for _, part := range ev.Item.Content {
-					if part.Type == "output_text" && part.Text != "" {
-						stepContent.WriteString(part.Text)
-						onDelta(part.Text)
-					}
-				}
-			}
-		case "response.completed", "response.incomplete":
-			if ev.Response != nil && ev.Response.Usage != nil {
-				inTok := ev.Response.Usage.InputTokens
-				outTok := ev.Response.Usage.OutputTokens
-				cached := 0
-				if ev.Response.Usage.InputTokensDetails != nil {
-					cached = ev.Response.Usage.InputTokensDetails.CachedTokens
-				}
-				if inTok > 0 || outTok > 0 {
-					onUsage(providerUsage{InputTokens: inTok, OutputTokens: outTok, CacheReadTokens: cached})
-				}
-			}
-		case "response.failed", "error":
-			msg := ""
-			if ev.Response != nil && ev.Response.Error != nil {
-				msg = ev.Response.Error.Message
-			}
-			if msg == "" && ev.Error != nil {
-				msg = ev.Error.Message
-			}
-			if msg == "" {
-				msg = data
-			}
-			return stepThought.String(), stepContent.String(), nil, fmt.Errorf("provider error: %s", msg)
+		if errMsg := applyLlmStreamFold(resultRaw, &stateJSON, onUsage, onThinking, onDelta, onToolArgs, &stepThought, &stepContent); errMsg != "" {
+			return stepThought.String(), stepContent.String(), nil, fmt.Errorf("provider error: %s", errMsg)
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return stepThought.String(), stepContent.String(), nil, err
 	}
-
-	indices := make([]int, 0, len(toolCallsByIdx))
-	for idx := range toolCallsByIdx {
-		indices = append(indices, idx)
-	}
-	sort.Ints(indices)
-	toolCalls := make([]openAIToolCall, 0, len(indices))
-	for _, idx := range indices {
-		tc := toolCallsByIdx[idx].call
-		if tc.Function.Name == "" {
-			continue
-		}
-		if tc.ID == "" {
-			tc.ID = newID("call")
-		}
-		if tc.Type == "" {
-			tc.Type = "function"
-		}
-		toolCalls = append(toolCalls, tc)
+	toolCalls, err := finalizeLlmStreamFlick(stateJSON)
+	if err != nil {
+		return stepThought.String(), stepContent.String(), nil, err
 	}
 	return stepThought.String(), stepContent.String(), toolCalls, nil
 }
@@ -1216,29 +846,7 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 // Provider restrictions stay here: subagent tools are unavailable inside a
 // subagent runtime, exactly like the legacy built-in payload.
 func openAIToolsFromSpecs(ctx context.Context, specs []toolSpec) []map[string]any {
-	tools := make([]map[string]any, 0, len(specs))
-	for _, spec := range specs {
-		name := strings.TrimSpace(spec.Name)
-		if name == "" {
-			continue
-		}
-		if subagentRuntimeOf(ctx) != nil && strings.HasPrefix(name, "subagent_") {
-			continue
-		}
-		parameters := json.RawMessage(`{"type":"object","properties":{}}`)
-		if raw := strings.TrimSpace(spec.ParametersJSON); raw != "" && json.Valid([]byte(raw)) {
-			parameters = json.RawMessage(raw)
-		}
-		tools = append(tools, map[string]any{
-			"type": "function",
-			"function": map[string]any{
-				"name":        name,
-				"description": spec.Description,
-				"parameters":  parameters,
-			},
-		})
-	}
-	return tools
+	return callLlmOpenAIToolsFromSpecsFlick(specs, subagentRuntimeOf(ctx) != nil)
 }
 
 const (
@@ -1404,16 +1012,19 @@ func (d *cathedralDaemon) attachmentDataURL(item attachmentRecord) (string, erro
 // dropped): a paste the user attached is context the model must see whole,
 // unlike plain chat history.
 func attachmentBlock(item attachmentRecord, text string) string {
-	return fmt.Sprintf(
-		"<attachment name=%q mime=\"%s\" size=\"%d\" lines=\"%d\">\n%s\n</attachment>",
-		item.Name, item.Mime, item.Size, item.LineCount, strings.TrimRight(text, "\n"),
-	)
+	meta, _ := json.Marshal(map[string]any{
+		"name":       item.Name,
+		"mime":       item.Mime,
+		"size":       item.Size,
+		"line_count": item.LineCount,
+	})
+	return F_Cathedral_Core_LlmProtocol__attachment_block_json(flickBridgeFiber(), string(meta), text)
 }
 
 // attachmentOmitted marks a text attachment whose stored body is gone. The turn
 // still records that the user attached something instead of dropping it silently.
 func attachmentOmitted(item attachmentRecord) string {
-	return fmt.Sprintf("<attachment name=%q omitted=\"файл недоступен\"/>", item.Name)
+	return F_Cathedral_Core_LlmProtocol__attachment_omitted_name(flickBridgeFiber(), item.Name)
 }
 
 // userAttachments returns the text attachment blocks of one user turn and the
@@ -1438,10 +1049,12 @@ func (d *cathedralDaemon) userAttachments(attachments []attachmentRecord) (strin
 		if err != nil {
 			continue
 		}
-		images = append(images, map[string]any{
-			"type":      "image_url",
-			"image_url": map[string]any{"url": url},
-		})
+		raw := F_Cathedral_Core_LlmProtocol__image_part_json(flickBridgeFiber(), url)
+		var part map[string]any
+		if json.Unmarshal([]byte(raw), &part) != nil || part == nil {
+			continue
+		}
+		images = append(images, part)
 	}
 	return blocks, images
 }
@@ -1453,149 +1066,115 @@ func referenceBlocks(ctx *messageContext) string {
 	if ctx == nil || len(ctx.References) == 0 {
 		return ""
 	}
-	parts := make([]string, 0, len(ctx.References))
+	contents := make([]string, 0, len(ctx.References))
 	for _, ref := range ctx.References {
-		if strings.TrimSpace(ref.Content) == "" {
-			continue
-		}
-		parts = append(parts, ref.Content)
+		contents = append(contents, ref.Content)
 	}
-	return strings.Join(parts, "\n\n")
+	encoded, _ := json.Marshal(contents)
+	return F_Cathedral_Core_LlmProtocol__reference_blocks_json(flickBridgeFiber(), string(encoded))
 }
 
 // attachedContextBlock wraps resolved references and text attachments in one
 // explicit `<attached_context>` section of the user turn: the model can tell
 // the user's own words from context the composer attached for it.
 func attachedContextBlock(parts ...string) string {
-	kept := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if strings.TrimSpace(part) != "" {
-			kept = append(kept, part)
-		}
-	}
-	if len(kept) == 0 {
-		return ""
-	}
-	return "<attached_context>\n" + strings.Join(kept, "\n\n") + "\n</attached_context>"
+	encoded, _ := json.Marshal(parts)
+	return F_Cathedral_Core_LlmProtocol__attached_context_block_json(flickBridgeFiber(), string(encoded))
 }
 
 // joinTurnText appends an attached-context block to the user's own text.
 func joinTurnText(content, block string) string {
-	if block == "" {
-		return content
+	return F_Cathedral_Core_LlmProtocol__join_turn_text(flickBridgeFiber(), content, block)
+}
+
+func llmHistoryToolCalls(calls []toolCallLog) []llmHistoryToolCall {
+	out := make([]llmHistoryToolCall, 0, len(calls))
+	for _, call := range calls {
+		out = append(out, llmHistoryToolCall{
+			CallID:    call.CallID,
+			Tool:      call.Tool,
+			Output:    call.Output,
+			Arguments: call.Arguments,
+		})
 	}
-	if content == "" {
-		return block
+	return out
+}
+
+func (d *cathedralDaemon) llmHistoryWire(history []messageRecord) []llmHistoryMessage {
+	out := make([]llmHistoryMessage, 0, len(history))
+	for _, m := range history {
+		item := llmHistoryMessage{
+			Author:    m.Author,
+			ID:        m.ID,
+			Content:   m.Content,
+			Thinking:  m.Thinking,
+			ToolCalls: llmHistoryToolCalls(m.ToolCalls),
+		}
+		for _, part := range m.Parts {
+			item.Parts = append(item.Parts, llmHistoryPart{
+				PartType:  part.PartType,
+				Text:      part.Text,
+				ToolCalls: llmHistoryToolCalls(part.ToolCalls),
+			})
+		}
+		if m.Context != nil {
+			for _, ref := range m.Context.References {
+				item.References = append(item.References, llmHistoryReference{Content: ref.Content})
+			}
+		}
+		if m.Author == "user" {
+			for _, att := range m.Attachments {
+				if att.isTextAttachment() {
+					entry := llmHistoryAttachment{
+						Kind:      "text",
+						Name:      att.Name,
+						Mime:      att.Mime,
+						Size:      att.Size,
+						LineCount: att.LineCount,
+					}
+					if text, err := d.attachmentText(att); err != nil {
+						entry.Missing = true
+					} else {
+						entry.Text = text
+					}
+					item.Attachments = append(item.Attachments, entry)
+					continue
+				}
+				url, err := d.attachmentDataURL(att)
+				if err != nil {
+					continue
+				}
+				item.Attachments = append(item.Attachments, llmHistoryAttachment{Kind: "image", URL: url})
+			}
+		}
+		out = append(out, item)
 	}
-	return content + "\n\n" + block
+	return out
 }
 
 func (d *cathedralDaemon) buildOpenAIMessages(systemPrompt string, history []messageRecord) []openAIChatMsg {
-	msgs := []openAIChatMsg{}
-	if strings.TrimSpace(systemPrompt) != "" {
-		msgs = append(msgs, openAIChatMsg{Role: "system", Content: systemPrompt})
+	input := llmHistoryInput{SystemPrompt: systemPrompt, History: d.llmHistoryWire(history)}
+	encoded, err := json.Marshal(input)
+	if err != nil {
+		return nil
 	}
-	for _, m := range history {
-		switch m.Author {
-		case "user":
-			content := truncateForModel(m.Content, modelMessageLimit)
-			blocks, images := d.userAttachments(m.Attachments)
-			content = joinTurnText(content, attachedContextBlock(referenceBlocks(m.Context), blocks))
-			if len(images) > 0 {
-				parts := []map[string]any{}
-				if content != "" {
-					parts = append(parts, map[string]any{"type": "text", "text": content})
-				}
-				parts = append(parts, images...)
-				msgs = append(msgs, openAIChatMsg{Role: "user", Content: parts})
-				continue
-			}
-			msgs = append(msgs, openAIChatMsg{Role: "user", Content: content})
-		case "assistant":
-			appendToolGroup := func(text string, group []toolCallLog, logged map[string]bool, reasoning string) {
-				calls := make([]openAIToolCall, 0, len(group))
-				kept := make([]toolCallLog, 0, len(group))
-				for _, tc := range group {
-					if tc.CallID == "" || logged[tc.CallID] {
-						continue
-					}
-					arguments := tc.Arguments
-					if strings.TrimSpace(arguments) == "" {
-						arguments = "{}"
-					}
-					calls = append(calls, openAIToolCall{
-						ID:   tc.CallID,
-						Type: "function",
-						Function: openAIToolCallFn{
-							Name:      tc.Tool,
-							Arguments: arguments,
-						},
-					})
-					logged[tc.CallID] = true
-					kept = append(kept, tc)
-				}
-				if len(calls) == 0 {
-					if trimmed := strings.TrimSpace(text); trimmed != "" {
-						msgs = append(msgs, openAIChatMsg{Role: "assistant", Content: truncateForModel(trimmed, modelMessageLimit)})
-					}
-					return
-				}
-				var assistantContent any
-				if trimmed := strings.TrimSpace(text); trimmed != "" {
-					assistantContent = truncateForModel(trimmed, modelMessageLimit)
-				}
-				msgs = append(msgs, openAIChatMsg{Role: "assistant", Content: assistantContent, ToolCalls: calls, Reasoning: reasoning})
-				for _, tc := range kept {
-					msgs = append(msgs, openAIChatMsg{
-						Role:       "tool",
-						ToolCallID: tc.CallID,
-						Name:       tc.Tool,
-						Content:    truncateForModel(tc.Output, modelToolOutputLimit),
-					})
-				}
-			}
-
-			logged := map[string]bool{}
-			if len(m.Parts) > 0 {
-				pendingText := ""
-				for _, part := range m.Parts {
-					switch part.PartType {
-					case "text":
-						if trimmed := strings.TrimSpace(part.Text); trimmed != "" {
-							if pendingText != "" {
-								pendingText += "\n" + trimmed
-							} else {
-								pendingText = trimmed
-							}
-						}
-					case "tools":
-						appendToolGroup(pendingText, part.ToolCalls, logged, "")
-						pendingText = ""
-					}
-				}
-				if pendingText != "" {
-					msgs = append(msgs, openAIChatMsg{Role: "assistant", Content: truncateForModel(pendingText, modelMessageLimit)})
-				}
-				continue
-			}
-
-			content := strings.TrimSpace(m.Content)
-			if len(m.ToolCalls) > 0 {
-				if strings.HasPrefix(m.ID, "step_") {
-					// In-flight step from AgentRun: text was emitted alongside
-					// tool_calls BEFORE the tools ran, so keep it on the
-					// assistant tool_call message and end the prompt with role:tool.
-					appendToolGroup(content, m.ToolCalls, logged, m.Thinking)
-				} else {
-					appendToolGroup("", m.ToolCalls, logged, "")
-					if content != "" {
-						msgs = append(msgs, openAIChatMsg{Role: "assistant", Content: truncateForModel(content, modelMessageLimit)})
-					}
-				}
-			} else if content != "" {
-				msgs = append(msgs, openAIChatMsg{Role: "assistant", Content: truncateForModel(content, modelMessageLimit)})
-			}
-		}
+	raw := F_Cathedral_Core_LlmProtocol__build_openai_messages_json(flickBridgeFiber(), string(encoded))
+	var wire []llmChatMsgWire
+	if err := json.Unmarshal([]byte(raw), &wire); err != nil {
+		return nil
+	}
+	msgs := make([]openAIChatMsg, 0, len(wire))
+	for _, item := range wire {
+		msgs = append(msgs, openAIChatMsg{
+			Role:           item.Role,
+			Content:        normalizeMessageContent(item.Content),
+			ToolCalls:      item.ToolCalls,
+			ToolCallID:     item.ToolCallID,
+			Name:           item.Name,
+			Reasoning:      item.Reasoning,
+			ReasoningField: item.ReasoningField,
+			CacheControl:   item.CacheControl,
+		})
 	}
 	return msgs
 }
@@ -1731,164 +1310,16 @@ func (d *cathedralDaemon) invalidateModelCache() {
 	d.modelsMu.Unlock()
 }
 
-// stringListFromAny accepts the shapes providers use for mode names: plain
-// strings or objects with id/name/mode/value.
-func stringListFromAny(value any) []string {
-	out := []string{}
-	appendValue := func(item any) {
-		switch v := item.(type) {
-		case string:
-			if strings.TrimSpace(v) != "" {
-				out = append(out, strings.TrimSpace(v))
-			}
-		case map[string]any:
-			for _, key := range []string{"id", "name", "mode", "value", "effort"} {
-				if text, ok := v[key].(string); ok && strings.TrimSpace(text) != "" {
-					out = append(out, strings.TrimSpace(text))
-					break
-				}
-			}
-		}
-	}
-	switch v := value.(type) {
-	case []any:
-		for _, item := range v {
-			appendValue(item)
-		}
-	case string:
-		appendValue(v)
-	case map[string]any:
-		appendValue(v)
-	}
-	return out
-}
-
-// extractThinkingMeta reads provider metadata tolerantly because the catalog
-// shape differs between OpenAI-compatible gateways and ACP agents.
+// extractThinkingMeta reads provider metadata through Flick's catalog parser
+// because the catalog shape differs between gateways and ACP agents.
 func extractThinkingMeta(meta map[string]any) ([]string, string) {
-	modes := []string{}
-	defaultMode := ""
-	collect := func(value any) {
-		for _, mode := range stringListFromAny(value) {
-			if !containsString(modes, mode) {
-				modes = append(modes, mode)
-			}
-		}
-	}
-	for _, key := range []string{"thinking_modes", "thinkingModes", "reasoning_modes", "reasoningModes", "thinking_efforts", "reasoning_efforts"} {
-		if value, ok := meta[key]; ok {
-			collect(value)
-		}
-	}
-	// Some providers nest the effort list under reasoning/thinking.
-	for _, key := range []string{"reasoning", "thinking"} {
-		if nested, ok := meta[key].(map[string]any); ok {
-			for _, nestedKey := range []string{"modes", "efforts", "thinking_modes", "thinkingModes"} {
-				if value, ok := nested[nestedKey]; ok {
-					collect(value)
-				}
-			}
-		}
-	}
-	// models.dev / OpenCode catalog shape:
-	// capabilities.reasoning.effort = ["low", "medium", ...]
-	if caps, ok := meta["capabilities"].(map[string]any); ok {
-		if reasoning, ok := caps["reasoning"].(map[string]any); ok {
-			for _, key := range []string{"effort", "efforts", "modes"} {
-				if value, ok := reasoning[key]; ok {
-					collect(value)
-				}
-			}
-		}
-	}
-	// OpenRouter-style supported_parameters tells us reasoning exists but not
-	// its levels; only use it when no explicit levels were reported.
-	if len(modes) == 0 {
-		if params, ok := meta["supported_parameters"].([]any); ok {
-			for _, param := range params {
-				if text, ok := param.(string); ok && (text == "reasoning" || text == "reasoning_effort") {
-					for _, mode := range []string{"low", "medium", "high"} {
-						if !containsString(modes, mode) {
-							modes = append(modes, mode)
-						}
-					}
-					break
-				}
-			}
-		}
-	}
-	for _, key := range []string{"default_thinking", "defaultThinking", "default_mode", "defaultMode", "default_effort"} {
-		if text, ok := meta[key].(string); ok && strings.TrimSpace(text) != "" {
-			defaultMode = strings.TrimSpace(text)
-			break
-		}
-	}
-	if defaultMode == "" && len(modes) > 0 {
-		defaultMode = modes[0]
-	}
-	return modes, defaultMode
+	return callLlmExtractThinkingMetaFlick(meta)
 }
 
-// extractVisionSupport reads the three provider metadata shapes Cathedral
-// already consumes. nil means the provider made no claim, not "unsupported".
+// extractVisionSupport reads the provider vision claim through Flick. nil
+// means the provider made no claim, not "unsupported".
 func extractVisionSupport(meta map[string]any) *bool {
-	truth := func(value bool) *bool { return &value }
-	// OpenCode Go publishes concrete MIME types ("image/png") while other
-	// gateways use the literal "image"; both mean the same capability.
-	isImage := func(text string) bool {
-		normalized := strings.ToLower(strings.TrimSpace(text))
-		return normalized == "image" || strings.HasPrefix(normalized, "image/")
-	}
-	hasImage := func(value any) (bool, bool) {
-		switch list := value.(type) {
-		case []any:
-			for _, item := range list {
-				if text, ok := item.(string); ok && isImage(text) {
-					return true, true
-				}
-			}
-			return false, true
-		case []string:
-			for _, text := range list {
-				if isImage(text) {
-					return true, true
-				}
-			}
-			return false, true
-		case string:
-			return isImage(list), true
-		}
-		return false, false
-	}
-	// Explicit capability claims win over inferred input modalities.
-	for _, key := range []string{"supports_images", "supportsImages", "vision", "attachment"} {
-		if value, ok := meta[key].(bool); ok {
-			return truth(value)
-		}
-	}
-	if caps, ok := meta["capabilities"].(map[string]any); ok {
-		for _, key := range []string{"vision", "images", "image_input", "imageInput", "attachment"} {
-			switch value := caps[key].(type) {
-			case bool:
-				return truth(value)
-			case map[string]any:
-				if enabled, ok := value["supported"].(bool); ok {
-					return truth(enabled)
-				}
-			}
-		}
-	}
-	if modalities, ok := meta["modalities"].(map[string]any); ok {
-		if supported, present := hasImage(modalities["input"]); present {
-			return truth(supported)
-		}
-	}
-	if architecture, ok := meta["architecture"].(map[string]any); ok {
-		if supported, present := hasImage(architecture["input_modalities"]); present {
-			return truth(supported)
-		}
-	}
-	return nil
+	return callLlmExtractVisionSupportFlick(meta)
 }
 
 func containsString(list []string, want string) bool {
@@ -1920,76 +1351,33 @@ func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, spec *plu
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
-	var body struct {
-		Data []json.RawMessage `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	rawBody, err := io.ReadAll(resp.Body)
+	if err != nil {
 		return nil, err
 	}
-	out := make([]modelInfo, 0, len(body.Data))
-	for _, raw := range body.Data {
-		var m struct {
-			ID    string `json:"id"`
-			Name  string `json:"name"`
-			Limit *struct {
-				Context int `json:"context"`
-				Input   int `json:"input"`
-				Output  int `json:"output"`
-			} `json:"limit"`
-			ContextWindow  int                        `json:"context_window"`
-			MaxInput       int                        `json:"max_input_tokens"`
-			MaxOutput      int                        `json:"max_output_tokens"`
-			RecommendedAPI string                     `json:"recommended_api"`
-			API            map[string]json.RawMessage `json:"api"`
-			Compatibility  struct {
-				ReasoningField string `json:"reasoning_field"`
-			} `json:"compatibility"`
-		}
-		if err := json.Unmarshal(raw, &m); err != nil || m.ID == "" {
-			continue
-		}
-		var apiCompat struct {
-			Compatibility struct {
-				ReasoningField string `json:"reasoning_field"`
-			} `json:"compatibility"`
-		}
-		if chat, ok := m.API["chat-completions"]; ok {
-			_ = json.Unmarshal(chat, &apiCompat)
-		}
-		var meta map[string]any
-		_ = json.Unmarshal(raw, &meta)
-		modes, defaultMode := extractThinkingMeta(meta)
-		if len(modes) > 0 && thinkingDialectFor(provider, m.ID).supportsOff() && !containsString(modes, "off") {
-			modes = append(modes, "off")
-		}
-		recommendedAPI := strings.ToLower(strings.TrimSpace(m.RecommendedAPI))
-		if recommendedAPI == "" && len(m.API) > 0 {
-			_, hasResponses := m.API["responses"]
-			_, hasChat := m.API["chat-completions"]
-			if hasResponses && !hasChat {
-				recommendedAPI = "responses"
-			}
-		}
-		info := modelInfo{
-			ID:              m.ID,
-			Name:            firstNonEmpty(m.Name, m.ID),
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(rawBody, &probe); err != nil {
+		return nil, err
+	}
+	modelsRaw := F_Cathedral_Core_LlmProtocol__parse_models_response_json(flickBridgeFiber(), provider, string(rawBody))
+	var wires []llmModelWire
+	if err := json.Unmarshal([]byte(modelsRaw), &wires); err != nil {
+		return nil, err
+	}
+	out := make([]modelInfo, 0, len(wires))
+	for _, wire := range wires {
+		out = append(out, modelInfo{
+			ID:              wire.ID,
+			Name:            wire.Name,
 			Provider:        provider,
-			ThinkingModes:   modes,
-			DefaultThinking: defaultMode,
-			SupportsImages:  extractVisionSupport(meta),
-			RecommendedAPI:  recommendedAPI,
-			ReasoningField:  firstNonEmpty(strings.TrimSpace(apiCompat.Compatibility.ReasoningField), strings.TrimSpace(m.Compatibility.ReasoningField)),
-		}
-		if m.Limit != nil {
-			// `context` is the window; `input` is the narrower per-request cap
-			// when a model publishes one.
-			info.ContextLimit = firstNonZero(m.Limit.Context, m.Limit.Input, m.ContextWindow, m.MaxInput)
-			info.OutputLimit = firstNonZero(m.Limit.Output, m.MaxOutput)
-		} else {
-			info.ContextLimit = firstNonZero(m.ContextWindow, m.MaxInput)
-			info.OutputLimit = m.MaxOutput
-		}
-		out = append(out, info)
+			ContextLimit:    wire.ContextLimit,
+			OutputLimit:     wire.OutputLimit,
+			ThinkingModes:   wire.ThinkingModes,
+			DefaultThinking: wire.DefaultThinking,
+			SupportsImages:  wire.SupportsImages,
+			RecommendedAPI:  wire.RecommendedAPI,
+			ReasoningField:  wire.ReasoningField,
+		})
 	}
 	return out, nil
 }
@@ -2294,29 +1682,13 @@ func thinkingChoicesMap(choices []thinkingChoice) map[string]string {
 	return out
 }
 
-// sessionThinking resolves the remembered mode for a model, falling back to the
-// provider's default only when the remembered mode is gone.
+// sessionThinking resolves the remembered mode for a model through Flick's
+// Router.choose_thinking, falling back to the provider default only when the
+// remembered mode is gone.
 func (d *cathedralDaemon) sessionThinking(ctx context.Context, sess *sessionRecord, provider, model string) string {
 	info, ok := d.findCatalogModel(ctx, provider, model)
 	mode := thinkingChoicesMap(sess.ThinkingByModel)[model]
-	if mode != "" {
-		for _, supported := range info.ThinkingModes {
-			if supported == mode {
-				return mode
-			}
-		}
-	}
-	if ok && info.DefaultThinking != "" {
-		for _, supported := range info.ThinkingModes {
-			if supported == info.DefaultThinking {
-				return info.DefaultThinking
-			}
-		}
-	}
-	if ok && len(info.ThinkingModes) > 0 {
-		return info.ThinkingModes[0]
-	}
-	return ""
+	return callLlmChooseThinkingFlick(mode, info.ThinkingModes, info.DefaultThinking, ok)
 }
 
 func (d *cathedralDaemon) providerConfigured(provider string) bool {

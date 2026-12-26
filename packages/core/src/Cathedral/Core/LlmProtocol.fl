@@ -1,0 +1,1727 @@
+/// Pure LLM wire protocol: OpenAI-compatible and Responses request building,
+/// SSE event folding, thinking encoding/selection, tool payload construction
+/// and filtering, attachment/reference/history formatting, and model catalog
+/// metadata parsing. Go keeps only transport, credentials, ACP, caches and
+/// callback seams.
+module Cathedral.Core.LlmProtocol exposing (..)
+
+import Bytes
+import Codec
+import Json
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.CoreToolsPlugin as CoreToolsPlugin
+import Cathedral.Core.Http as Http
+import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.Router as Router
+import Cathedral.Core.SkillsPlugin as SkillsPlugin
+import Cathedral.Core.SubagentsPlugin as SubagentsPlugin
+
+// ============================================================================
+// JSON / string helpers
+// ============================================================================
+
+decode_string_list : String -> List String
+let decode_string_list raw =
+  Option.with_default [] (Http.decode_codec (Codec.list (Codec.json Schema.string)) raw)
+
+decode_json_list : String -> List String
+let decode_json_list raw =
+  match Json.parse raw with
+  | Err _ -> []
+  | Ok value ->
+    match Codec.decode_result (Codec.list Json.json) value with
+    | Err _ -> []
+    | Ok items -> List.map Json.stringify items
+
+encode_string_list : List String -> String
+let encode_string_list values = Http.encode_json (Schema.list Schema.string) values
+
+json_array : List String -> String
+let json_array items = "[" ++ String.join "," items ++ "]"
+
+field_string : String -> List (String, String) -> String
+let field_string key fields = Option.with_default "" (JsonObject.string_field key fields)
+
+field_int : String -> List (String, String) -> Int
+let field_int key fields = Option.with_default 0 (JsonObject.int_field key fields)
+
+field_bool : String -> List (String, String) -> Bool
+let field_bool key fields = Option.with_default false (JsonObject.bool_field key fields)
+
+nested_fields : String -> List (String, String) -> List (String, String)
+let nested_fields key fields =
+  match JsonObject.raw_field key fields with
+  | Some raw -> JsonObject.fields raw
+  | None -> []
+
+first_nonempty : List String -> String
+let first_nonempty values =
+  List.find (fun value -> String.trim value != "") values
+  |> Option.with_default ""
+  |> String.trim
+
+first_nonzero : List Int -> Int
+let rec first_nonzero values =
+  match values with
+  | [] -> 0
+  | [value, ...rest] -> if value != 0 then value else first_nonzero rest
+
+set_pair : List (String, String) -> String -> String -> List (String, String)
+let set_pair pairs key value =
+  List.append (List.filter (fun (name, _) -> name != key) pairs) [(key, value)]
+
+// ============================================================================
+// Tool payload construction and filtering
+// ============================================================================
+
+plugin_tool_defs : String -> List Contract.PluginToolDef
+let plugin_tool_defs raw =
+  Option.with_default
+    []
+    (Http.decode_codec (Codec.list (Codec.json Contract.PluginToolDef.schema)) raw)
+
+valid_parameters : String -> String
+let valid_parameters raw =
+  let trimmed = String.trim raw
+  if String.starts_with "{" trimmed then trimmed else "{\"type\":\"object\",\"properties\":{}}"
+
+openai_tool_of_def : Contract.PluginToolDef -> String
+let openai_tool_of_def def =
+  JsonObject.object_of_pairs [
+    ("type", "\"function\""),
+    (
+      "function",
+      JsonObject.object_of_pairs [
+        ("name", JsonObject.quote def.name),
+        ("description", JsonObject.quote def.description),
+        ("parameters", valid_parameters def.parameters_json),
+      ],
+    ),
+  ]
+
+/// The built-in OpenAI tool list sourced from the three tool-owning plugins.
+/// Input JSON selects groups: `{"core": Bool, "skills": Bool, "subagent": Bool}`.
+openai_builtin_tools_json : String -> String
+let openai_builtin_tools_json config_json =
+  let fields = JsonObject.fields config_json
+  let enabled key = Option.with_default true (JsonObject.bool_field key fields)
+  let core = if enabled "core" then plugin_tool_defs CoreToolsPlugin.tools_list_json else []
+  let skills = if enabled "skills" then plugin_tool_defs SkillsPlugin.tools_list_json else []
+  let subagents =
+    if enabled "subagent" then plugin_tool_defs SubagentsPlugin.tools_list_json else []
+  json_array (List.map openai_tool_of_def (List.append core (List.append skills subagents)))
+
+function_fields : String -> List (String, String)
+let function_fields raw =
+  JsonObject.fields
+    (Option.with_default "{}" (JsonObject.raw_field "function" (JsonObject.fields raw)))
+
+openai_tool_name : String -> String
+let openai_tool_name raw = String.trim (field_string "name" (function_fields raw))
+
+group_tool_names : String -> List String
+let group_tool_names group =
+  let raw =
+    match group with
+    | "core" -> CoreToolsPlugin.tools_list_json
+    | "skills" -> SkillsPlugin.tools_list_json
+    | "subagent" -> SubagentsPlugin.tools_list_json
+    | _ -> "[]"
+  List.map .name (plugin_tool_defs raw)
+
+/// Filters an OpenAI tool array. Input JSON:
+/// `{"tools": [...], "drop_names": [...], "drop_groups": [...], "drop_prefix": "..."}`.
+filter_openai_tools_json : String -> String
+let filter_openai_tools_json input_json =
+  let fields = JsonObject.fields input_json
+  let tools = decode_json_list (Option.with_default "[]" (JsonObject.raw_field "tools" fields))
+  let dropped =
+    decode_string_list (Option.with_default "[]" (JsonObject.raw_field "drop_names" fields))
+  let groups =
+    decode_string_list (Option.with_default "[]" (JsonObject.raw_field "drop_groups" fields))
+  let dropped = List.append dropped (List.flat_map group_tool_names groups)
+  let prefix = field_string "drop_prefix" fields
+  let keep raw =
+    let name = openai_tool_name raw
+    let not_dropped = not (List.contains name dropped)
+    let not_prefixed = prefix == "" || not (String.starts_with prefix name)
+    not_dropped && not_prefixed
+  json_array (List.filter keep tools)
+
+/// Converts resolver tool specs into OpenAI tool definitions. Input JSON:
+/// `{"specs": [{name, description, parameters_json}], "subagent": Bool}`.
+openai_tools_from_specs_json : String -> String
+let openai_tools_from_specs_json input_json =
+  let fields = JsonObject.fields input_json
+  let specs = decode_json_list (Option.with_default "[]" (JsonObject.raw_field "specs" fields))
+  let subagent = field_bool "subagent" fields
+  let build raw =
+    let sf = JsonObject.fields raw
+    let name = String.trim (field_string "name" sf)
+    if name == "" || (subagent && String.starts_with "subagent_" name) then
+      ""
+    else
+      JsonObject.object_of_pairs [
+        ("type", "\"function\""),
+        (
+          "function",
+          JsonObject.object_of_pairs [
+            ("name", JsonObject.quote name),
+            ("description", JsonObject.quote (field_string "description" sf)),
+            ("parameters", valid_parameters (field_string "parameters_json" sf)),
+          ],
+        ),
+      ]
+  json_array (List.filter (!= "") (List.map build specs))
+
+responses_tool_of : String -> String
+let responses_tool_of raw =
+  let fn_fields = function_fields raw
+  let name = String.trim (field_string "name" fn_fields)
+  if name == "" then
+    ""
+  else
+    let pairs = [("type", "\"function\""), ("name", JsonObject.quote name)]
+    let pairs =
+      match JsonObject.string_field "description" fn_fields with
+      | Some desc when desc != "" -> List.append pairs [("description", JsonObject.quote desc)]
+      | _ -> pairs
+    let pairs =
+      match JsonObject.raw_field "parameters" fn_fields with
+      | Some params when String.trim params != "null" -> List.append pairs [("parameters", params)]
+      | _ -> pairs
+    JsonObject.object_of_pairs pairs
+
+/// Transforms a chat-completions tool array into the Responses API shape.
+openai_responses_tools_json : String -> String
+let openai_responses_tools_json tools_json =
+  json_array (List.filter (!= "") (List.map responses_tool_of (decode_json_list tools_json)))
+
+// ============================================================================
+// Thinking encoding and selection
+// ============================================================================
+
+thinking_dialect : String -> String -> String
+let thinking_dialect provider model =
+  let p = String.to_lower (String.trim provider)
+  let m = String.to_lower (String.trim model)
+  if p == "openrouter" then
+    "openrouter"
+  else if p == "deepseek" then
+    "deepseek"
+  else if p == "qwen" || p == "dashscope" then
+    "qwen"
+  else if String.contains "deepseek" m then
+    "deepseek"
+  else if String.contains "qwen" m || String.contains "qwq" m then
+    "qwen"
+  else
+    "effort"
+
+thinking_supports_off : String -> String -> Bool
+let thinking_supports_off provider model = thinking_dialect provider model != "effort"
+
+/// Answers whether a provider/model dialect can switch thinking off.
+thinking_supports_off_query : String -> Bool
+let thinking_supports_off_query input_json =
+  let fields = JsonObject.fields input_json
+  thinking_supports_off (field_string "provider" fields) (field_string "model" fields)
+
+/// Provider-specific thinking fields as a JSON object (empty object when the
+/// dialect cannot encode the level). Input JSON: `{provider, model, level}`.
+thinking_body_json : String -> String
+let thinking_body_json input_json =
+  let fields = JsonObject.fields input_json
+  let provider = field_string "provider" fields
+  let model = field_string "model" fields
+  let level = String.trim (field_string "level" fields)
+  if level == "" then
+    "{}"
+  else
+    let off = level == "off"
+    match thinking_dialect provider model with
+    | "deepseek" ->
+      if off then
+        "{\"thinking\":{\"type\":\"disabled\"}}"
+      else
+        JsonObject.object_of_pairs [
+          ("thinking", "{\"type\":\"enabled\"}"),
+          ("reasoning_effort", JsonObject.quote level),
+        ]
+    | "qwen" -> "{\"enable_thinking\":" ++ (if off then "false" else "true") ++ "}"
+    | "openrouter" ->
+      if off then
+        "{\"reasoning\":{\"enabled\":false}}"
+      else
+        JsonObject.object_of_pairs [
+          (
+            "reasoning",
+            JsonObject.object_of_pairs [
+              ("effort", JsonObject.quote level),
+            ],
+          ),
+        ]
+    | _ ->
+      if off then
+        "{}"
+      else
+        JsonObject.object_of_pairs [
+          ("reasoning_effort", JsonObject.quote level),
+        ]
+
+/// Resolves the level actually encoded: a dialect without an off switch falls
+/// back to the model default instead of sending "off". Input JSON:
+/// `{provider, model, level, default_thinking}`.
+resolve_thinking_level : String -> String
+let resolve_thinking_level input_json =
+  let fields = JsonObject.fields input_json
+  let provider = field_string "provider" fields
+  let model = field_string "model" fields
+  let level = String.trim (field_string "level" fields)
+  if level != "off" || thinking_supports_off provider model then
+    level
+  else
+    let fallback = String.trim (field_string "default_thinking" fields)
+    if fallback != "" && fallback != "off" then fallback else ""
+
+/// Wraps `Router.choose_thinking` for the Go session seam. Input JSON:
+/// `{requested, supported: [...], default, found}`.
+choose_thinking : String -> String
+let choose_thinking input_json =
+  let fields = JsonObject.fields input_json
+  Router.choose_thinking {
+    requested = field_string "requested" fields
+    supported =
+      decode_string_list (Option.with_default "[]" (JsonObject.raw_field "supported" fields))
+    default = field_string "default" fields
+    found = field_bool "found" fields
+  }
+
+// ============================================================================
+// Model catalog metadata parsing
+// ============================================================================
+
+mode_text_of_entries : List (String, Unknown) -> List String
+let mode_text_of_entries entries =
+  let keys = ["id", "name", "mode", "value", "effort"]
+  let rec find remaining =
+    match remaining with
+    | [] -> []
+    | [key, ...rest] ->
+      match List.find (fun (name, _) -> name == key) entries with
+      | None -> find rest
+      | Some (_, value) ->
+        match Codec.decode_result (Codec.json Schema.string) value with
+        | Ok text -> if String.trim text != "" then [String.trim text] else find rest
+        | Err _ -> find rest
+  find keys
+
+mode_texts : Unknown -> List String
+let rec mode_texts value =
+  match Codec.decode_result (Codec.json Schema.string) value with
+  | Ok text -> if String.trim text != "" then [String.trim text] else []
+  | Err _ ->
+    match Codec.decode_result (Codec.list Json.json) value with
+    | Ok items -> List.flat_map (fun item -> mode_texts (Json.to_unknown item)) items
+    | Err _ ->
+      match Codec.decode_result (Codec.entries Json.json) value with
+      | Ok entries ->
+        mode_text_of_entries (List.map (fun (key, item) -> (key, Json.to_unknown item)) entries)
+      | Err _ -> []
+
+modes_from_raw : String -> List String
+let modes_from_raw raw =
+  match Json.parse raw with
+  | Ok value -> mode_texts value
+  | Err _ -> []
+
+append_modes : List String -> List String -> List String
+let append_modes current additions =
+  List.fold_left
+    (fun acc mode -> if List.contains mode acc then acc else List.append acc [mode])
+    current
+    additions
+
+collect_named_modes : List (String, String) -> List String -> List String -> List String
+let collect_named_modes fields keys modes =
+  List.fold_left
+    (fun acc key ->
+      match JsonObject.raw_field key fields with
+      | Some raw -> append_modes acc (modes_from_raw raw)
+      | None -> acc
+    )
+    modes
+    keys
+
+nested_thinking_modes : List (String, String) -> String -> List String -> List String
+let nested_thinking_modes fields key modes =
+  let nested = nested_fields key fields
+  collect_named_modes nested ["modes", "efforts", "thinking_modes", "thinkingModes"] modes
+
+capability_thinking_modes : List (String, String) -> List String -> List String
+let capability_thinking_modes fields modes =
+  let capabilities = nested_fields "capabilities" fields
+  let reasoning = nested_fields "reasoning" capabilities
+  collect_named_modes reasoning ["effort", "efforts", "modes"] modes
+
+supported_parameter_modes : List (String, String) -> List String -> List String
+let supported_parameter_modes fields modes =
+  if not (List.is_empty modes) then
+    modes
+  else
+    let params =
+      decode_json_list
+        (Option.with_default "[]" (JsonObject.raw_field "supported_parameters" fields))
+    let texts =
+      List.filter_map
+        (fun raw ->
+          match JsonObject.decode_field Schema.string raw with
+          | Some text -> Some text
+          | None -> None
+        )
+        params
+    if List.contains "reasoning" texts || List.contains "reasoning_effort" texts then
+      append_modes modes ["low", "medium", "high"]
+    else
+      modes
+
+default_thinking_of : List (String, String) -> List String -> String
+let default_thinking_of fields modes =
+  let keys = [
+    "default_thinking",
+    "defaultThinking",
+    "default_mode",
+    "defaultMode",
+    "default_effort",
+  ]
+  let rec find remaining =
+    match remaining with
+    | [] -> ""
+    | [key, ...rest] ->
+      match JsonObject.string_field key fields with
+      | Some text ->
+        let clean = String.trim text
+        if clean != "" then clean else find rest
+      | None -> find rest
+  let found = find keys
+  if found != "" then
+    found
+  else if List.is_empty modes then
+    ""
+  else
+    Option.with_default "" (List.head modes)
+
+thinking_meta_of : String -> (List String, String)
+let thinking_meta_of meta_json =
+  let fields = JsonObject.fields meta_json
+  let modes = []
+  let modes =
+    collect_named_modes
+      fields
+      [
+        "thinking_modes",
+        "thinkingModes",
+        "reasoning_modes",
+        "reasoningModes",
+        "thinking_efforts",
+        "reasoning_efforts",
+      ]
+      modes
+  let modes = nested_thinking_modes fields "reasoning" modes
+  let modes = nested_thinking_modes fields "thinking" modes
+  let modes = capability_thinking_modes fields modes
+  let modes = supported_parameter_modes fields modes
+  (modes, default_thinking_of fields modes)
+
+/// Extracts `{"modes": [...], "default": "..."}` from one model metadata object.
+extract_thinking_meta_json : String -> String
+let extract_thinking_meta_json meta_json =
+  let (modes, default_mode) = thinking_meta_of meta_json
+  JsonObject.object_of_pairs [
+    ("modes", encode_string_list modes),
+    ("default", JsonObject.quote default_mode),
+  ]
+
+is_image_text : String -> Bool
+let is_image_text text =
+  let normalized = String.to_lower (String.trim text)
+  normalized == "image" || String.starts_with "image/" normalized
+
+image_support_of_value : Unknown -> Option Bool
+let image_support_of_value value =
+  match Codec.decode_result (Codec.list Json.json) value with
+  | Ok items ->
+    let has =
+      List.any
+        (fun item ->
+          match Codec.decode_result (Codec.json Schema.string) (Json.to_unknown item) with
+          | Ok text -> is_image_text text
+          | Err _ -> false
+        )
+        items
+    Some has
+  | Err _ ->
+    match Codec.decode_result (Codec.json Schema.string) value with
+    | Ok text -> Some (is_image_text text)
+    | Err _ -> None
+
+image_support_of_raw : String -> Option Bool
+let image_support_of_raw raw =
+  match Json.parse raw with
+  | Ok value -> image_support_of_value value
+  | Err _ -> None
+
+first_bool_field : List (String, String) -> List String -> Option Bool
+let rec first_bool_field fields keys =
+  match keys with
+  | [] -> None
+  | [key, ...rest] ->
+    match JsonObject.raw_field key fields with
+    | None -> first_bool_field fields rest
+    | Some raw ->
+      match JsonObject.decode_field Schema.bool raw with
+      | Some value -> Some value
+      | None -> first_bool_field fields rest
+
+capability_vision : List String -> List (String, String) -> Option Bool
+let rec capability_vision keys fields =
+  match keys with
+  | [] -> None
+  | [key, ...rest] ->
+    match JsonObject.raw_field key fields with
+    | None -> capability_vision rest fields
+    | Some raw ->
+      match JsonObject.decode_field Schema.bool raw with
+      | Some value -> Some value
+      | None ->
+        match JsonObject.bool_field "supported" (JsonObject.fields raw) with
+        | Some value -> Some value
+        | None -> capability_vision rest fields
+
+vision_from_caps : List (String, String) -> Option Bool
+let vision_from_caps fields =
+  capability_vision
+    ["vision", "images", "image_input", "imageInput", "attachment"]
+    (nested_fields "capabilities" fields)
+
+vision_from_modalities : List (String, String) -> Option Bool
+let vision_from_modalities fields =
+  let modalities = nested_fields "modalities" fields
+  match JsonObject.raw_field "input" modalities with
+  | Some raw -> image_support_of_raw raw
+  | None -> None
+
+vision_from_architecture : List (String, String) -> Option Bool
+let vision_from_architecture fields =
+  let architecture = nested_fields "architecture" fields
+  match JsonObject.raw_field "input_modalities" architecture with
+  | Some raw -> image_support_of_raw raw
+  | None -> None
+
+/// Returns `true`, `false`, or `null` for the model's vision support claim.
+extract_vision_support_json : String -> String
+let extract_vision_support_json meta_json =
+  let fields = JsonObject.fields meta_json
+  let result =
+    match first_bool_field fields ["supports_images", "supportsImages", "vision", "attachment"] with
+    | Some value -> Some value
+    | None ->
+      match vision_from_caps fields with
+      | Some value -> Some value
+      | None ->
+        match vision_from_modalities fields with
+        | Some value -> Some value
+        | None -> vision_from_architecture fields
+  match result with
+  | Some true -> "true"
+  | Some false -> "false"
+  | None -> "null"
+
+model_limits : List (String, String) -> (Int, Int)
+let model_limits fields =
+  let context_window = field_int "context_window" fields
+  let max_input = field_int "max_input_tokens" fields
+  let max_output = field_int "max_output_tokens" fields
+  match JsonObject.raw_field "limit" fields with
+  | Some raw when String.trim raw != "null" && String.trim raw != "" ->
+    let limit = JsonObject.fields raw
+    let context =
+      first_nonzero [
+        field_int "context" limit,
+        field_int "input" limit,
+        context_window,
+        max_input,
+      ]
+    let output = first_nonzero [field_int "output" limit, max_output]
+    (context, output)
+  | _ -> (first_nonzero [context_window, max_input], max_output)
+
+api_reasoning_field_of : List (String, String) -> String
+let api_reasoning_field_of fields =
+  let api = nested_fields "api" fields
+  let chat = nested_fields "chat-completions" api
+  let compat = nested_fields "compatibility" chat
+  String.trim (field_string "reasoning_field" compat)
+
+top_reasoning_field_of : List (String, String) -> String
+let top_reasoning_field_of fields =
+  let compat = nested_fields "compatibility" fields
+  String.trim (field_string "reasoning_field" compat)
+
+recommended_api_of : List (String, String) -> String
+let recommended_api_of fields =
+  let declared = String.to_lower (String.trim (field_string "recommended_api" fields))
+  if declared != "" then
+    declared
+  else
+    match JsonObject.raw_field "api" fields with
+    | None -> ""
+    | Some raw ->
+      let api = JsonObject.fields raw
+      if List.is_empty api then
+        ""
+      else
+        let has_responses = Option.is_some (JsonObject.raw_field "responses" api)
+        let has_chat = Option.is_some (JsonObject.raw_field "chat-completions" api)
+        if has_responses && not has_chat then "responses" else ""
+
+model_entry_json : String -> String -> String
+let model_entry_json provider raw =
+  let fields = JsonObject.fields raw
+  let id = field_string "id" fields
+  if id == "" then
+    ""
+  else
+    let name = first_nonempty [field_string "name" fields, id]
+    let (modes, default_mode) = thinking_meta_of raw
+    let modes =
+      if (not (List.is_empty modes))
+        && thinking_supports_off provider id
+        && not (List.contains "off" modes) then
+        List.append modes ["off"]
+      else
+        modes
+    let (context_limit, output_limit) = model_limits fields
+    let reasoning_field =
+      let api_field = api_reasoning_field_of fields
+      if api_field != "" then api_field else top_reasoning_field_of fields
+    JsonObject.object_of_pairs [
+      ("id", JsonObject.quote id),
+      ("name", JsonObject.quote name),
+      ("provider", JsonObject.quote provider),
+      ("context_limit", "\{context_limit}"),
+      ("output_limit", "\{output_limit}"),
+      ("thinking_modes", encode_string_list modes),
+      ("default_thinking", JsonObject.quote default_mode),
+      ("supports_images", extract_vision_support_json raw),
+      ("recommended_api", JsonObject.quote (recommended_api_of fields)),
+      ("reasoning_field", JsonObject.quote reasoning_field),
+    ]
+
+/// Parses a provider `/models` response body into catalog model records.
+parse_models_response_json : String -> String -> String
+let parse_models_response_json provider body_json =
+  let fields = JsonObject.fields body_json
+  let items = decode_json_list (Option.with_default "[]" (JsonObject.raw_field "data" fields))
+  json_array (List.filter (!= "") (List.map (model_entry_json provider) items))
+
+// ============================================================================
+// Chat request building
+// ============================================================================
+
+has_json_items : String -> Bool
+let has_json_items raw =
+  let trimmed = String.trim raw
+  trimmed != "" && trimmed != "null" && trimmed != "[]"
+
+type alias ChatMessageContext = {
+  index : Int
+  total : Int
+  reasoning_field : String
+  cache_ephemeral : Bool
+}
+
+append_optional_pair : Bool -> String -> String -> List (String, String) -> List (String, String)
+let append_optional_pair condition key value pairs =
+  if condition then List.append pairs [(key, value)] else pairs
+
+chat_tool_calls_pairs : List (String, String) -> List (String, String) -> List (String, String)
+let chat_tool_calls_pairs pairs fields =
+  let raw_calls = Option.with_default "" (JsonObject.raw_field "tool_calls" fields)
+  append_optional_pair (has_json_items raw_calls) "tool_calls" raw_calls pairs
+
+chat_identity_pairs : List (String, String) -> List (String, String) -> List (String, String)
+let chat_identity_pairs pairs fields =
+  let pairs =
+    let call_id = field_string "tool_call_id" fields
+    append_optional_pair (call_id != "") "tool_call_id" (JsonObject.quote call_id) pairs
+  let name = field_string "name" fields
+  append_optional_pair (name != "") "name" (JsonObject.quote name) pairs
+
+chat_reasoning_pairs :
+  List (String, String) -> List (String, String) -> String -> List (String, String)
+let chat_reasoning_pairs pairs fields reasoning_field =
+  let reasoning = field_string "reasoning" fields
+  if reasoning == "" then
+    pairs
+  else
+    let own = String.trim (field_string "reasoning_field" fields)
+    let fallback =
+      if String.trim reasoning_field != "" then String.trim reasoning_field else "reasoning_content"
+    let field = if own != "" then own else fallback
+    List.append pairs [(field, JsonObject.quote reasoning)]
+
+chat_cache_pairs : List (String, String) -> List (String, String) -> List (String, String)
+let chat_cache_pairs pairs fields =
+  let cache = Option.with_default "" (JsonObject.raw_field "cache_control" fields)
+  append_optional_pair
+    (cache != "" && String.trim cache != "null" && String.trim cache != "{}")
+    "cache_control"
+    cache
+    pairs
+
+chat_message_uses_cache : String -> ChatMessageContext -> Bool
+let chat_message_uses_cache role context =
+  context.cache_ephemeral
+    && ((context.index == 0 && role == "system")
+      || (context.total > 1 && context.index == context.total - 1))
+
+request_chat_message : List (String, String) -> ChatMessageContext -> String
+let request_chat_message fields context =
+  let role = field_string "role" fields
+  let pairs = [
+    ("role", JsonObject.quote role),
+    ("content", Option.with_default "null" (JsonObject.raw_field "content" fields)),
+  ]
+  let pairs = chat_tool_calls_pairs pairs fields
+  let pairs = chat_identity_pairs pairs fields
+  let pairs = chat_reasoning_pairs pairs fields context.reasoning_field
+  let pairs = chat_cache_pairs pairs fields
+  let pairs =
+    if chat_message_uses_cache role context then
+      set_pair pairs "cache_control" "{\"type\":\"ephemeral\"}"
+    else
+      pairs
+  JsonObject.object_of_pairs pairs
+
+request_chat_messages : String -> String -> String -> String -> List String
+let request_chat_messages provider model reasoning_field msgs_json =
+  let raw_msgs = decode_json_list msgs_json
+  let total = List.length raw_msgs
+  let cache_ephemeral =
+    provider == "opencode-go" && String.contains "claude" (String.to_lower model) && total > 0
+  List.range 0 total
+  |> List.filter_map (fun index ->
+    match List.get index raw_msgs with
+    | None -> None
+    | Some raw ->
+      let context = { index; total; reasoning_field; cache_ephemeral }
+      Some (request_chat_message (JsonObject.fields raw) context)
+  )
+
+/// Builds the OpenAI chat-completions request body. Input JSON:
+/// `{provider, model, thinking, default_thinking, reasoning_field,
+///   include_tools, messages, tools}`.
+build_chat_request_json : String -> String
+let build_chat_request_json input_json =
+  let fields = JsonObject.fields input_json
+  let provider = field_string "provider" fields
+  let model = field_string "model" fields
+  let thinking = field_string "thinking" fields
+  let reasoning_field = field_string "reasoning_field" fields
+  let include_tools = field_bool "include_tools" fields
+  let msgs_json = Option.with_default "[]" (JsonObject.raw_field "messages" fields)
+  let level =
+    resolve_thinking_level
+      (JsonObject.object_of_pairs [
+        ("provider", JsonObject.quote provider),
+        ("model", JsonObject.quote model),
+        ("level", JsonObject.quote thinking),
+        ("default_thinking", JsonObject.quote (field_string "default_thinking" fields)),
+      ])
+  let pairs = [
+    ("model", JsonObject.quote model),
+    ("stream", "true"),
+    ("stream_options", "{\"include_usage\":true}"),
+    ("messages", json_array (request_chat_messages provider model reasoning_field msgs_json)),
+  ]
+  let pairs =
+    if include_tools then
+      List.append pairs [
+        ("tools", Option.with_default "null" (JsonObject.raw_field "tools" fields)),
+        ("tool_choice", "\"auto\""),
+      ]
+    else
+      pairs
+  let thinking_pairs =
+    JsonObject.fields
+      (thinking_body_json
+        (JsonObject.object_of_pairs [
+          ("provider", JsonObject.quote provider),
+          ("model", JsonObject.quote model),
+          ("level", JsonObject.quote level),
+        ]))
+  JsonObject.object_of_pairs (List.append pairs thinking_pairs)
+
+// ============================================================================
+// Responses API request building
+// ============================================================================
+
+responses_user_parts : String -> List String
+let responses_user_parts content_raw =
+  decode_json_list content_raw
+  |> List.filter_map (fun raw ->
+    let part = JsonObject.fields raw
+    match field_string "type" part with
+    | "text" ->
+      match JsonObject.string_field "text" part with
+      | Some text ->
+        Some
+          (JsonObject.object_of_pairs [
+            ("type", "\"input_text\""),
+            ("text", JsonObject.quote text),
+          ])
+      | None -> None
+    | "image_url" ->
+      let img = nested_fields "image_url" part
+      let url = field_string "url" img
+      if url == "" then
+        None
+      else
+        Some
+          (JsonObject.object_of_pairs [
+            ("type", "\"input_image\""),
+            ("image_url", JsonObject.quote url),
+          ])
+    | _ -> None
+  )
+
+responses_user_items : List (String, String) -> List String
+let responses_user_items fields =
+  let content_raw = Option.with_default "null" (JsonObject.raw_field "content" fields)
+  match JsonObject.decode_field Schema.string content_raw with
+  | Some text -> [
+    JsonObject.object_of_pairs [
+      ("role", "\"user\""),
+      ("content", JsonObject.quote text),
+    ],
+  ]
+  | None ->
+    let parts = responses_user_parts content_raw
+    if List.is_empty parts then
+      []
+    else
+      [
+        JsonObject.object_of_pairs [
+          ("role", "\"user\""),
+          ("content", json_array parts),
+        ],
+      ]
+
+responses_assistant_calls : String -> List String
+let responses_assistant_calls tool_calls_raw =
+  decode_json_list tool_calls_raw
+  |> List.filter_map (fun raw ->
+    let call = JsonObject.fields raw
+    let id = field_string "id" call
+    let fn = nested_fields "function" call
+    let name = field_string "name" fn
+    if id == "" || name == "" then
+      None
+    else
+      let raw_args = field_string "arguments" fn
+      let args = if String.trim raw_args == "" then "{}" else raw_args
+      Some
+        (JsonObject.object_of_pairs [
+          ("type", "\"function_call\""),
+          ("call_id", JsonObject.quote id),
+          ("name", JsonObject.quote name),
+          ("arguments", JsonObject.quote args),
+        ])
+  )
+
+responses_assistant_items : List (String, String) -> List String
+let responses_assistant_items fields =
+  let content_raw = Option.with_default "null" (JsonObject.raw_field "content" fields)
+  let text_items =
+    match JsonObject.decode_field Schema.string content_raw with
+    | Some text when String.trim text != "" -> [
+      JsonObject.object_of_pairs [
+        ("role", "\"assistant\""),
+        ("content", JsonObject.quote text),
+      ],
+    ]
+    | _ -> []
+  let calls =
+    responses_assistant_calls (Option.with_default "[]" (JsonObject.raw_field "tool_calls" fields))
+  List.append text_items calls
+
+responses_tool_items : List (String, String) -> List String
+let responses_tool_items fields =
+  let call_id = field_string "tool_call_id" fields
+  if call_id == "" then
+    []
+  else
+    let content_raw = Option.with_default "null" (JsonObject.raw_field "content" fields)
+    let output =
+      match JsonObject.decode_field Schema.string content_raw with
+      | Some text -> text
+      | None -> if String.trim content_raw == "null" then "" else content_raw
+    [
+      JsonObject.object_of_pairs [
+        ("type", "\"function_call_output\""),
+        ("call_id", JsonObject.quote call_id),
+        ("output", JsonObject.quote output),
+      ],
+    ]
+
+/// Builds `(instructions, input items)` from the chat message wire array.
+build_openai_responses_input : String -> (String, List String)
+let build_openai_responses_input msgs_json =
+  let msgs = decode_json_list msgs_json
+  let rec loop items system_parts input =
+    match items with
+    | [] -> (String.join "\n\n" system_parts, input)
+    | [raw, ...rest] ->
+      let fields = JsonObject.fields raw
+      let role = field_string "role" fields
+      if role == "system" then
+        let content_raw = Option.with_default "null" (JsonObject.raw_field "content" fields)
+        let text = Option.with_default "" (JsonObject.decode_field Schema.string content_raw)
+        let system_parts =
+          if String.trim text != "" then List.append system_parts [text] else system_parts
+        loop rest system_parts input
+      else if role == "user" then
+        loop rest system_parts (List.append input (responses_user_items fields))
+      else if role == "assistant" then
+        loop rest system_parts (List.append input (responses_assistant_items fields))
+      else if role == "tool" then
+        loop rest system_parts (List.append input (responses_tool_items fields))
+      else
+        loop rest system_parts input
+  loop msgs [] []
+
+/// Builds the OpenAI Responses API request body. Input JSON:
+/// `{provider, model, thinking, session_id, include_tools, messages, tools}`.
+build_responses_request_json : String -> String
+let build_responses_request_json input_json =
+  let fields = JsonObject.fields input_json
+  let model = field_string "model" fields
+  let thinking = field_string "thinking" fields
+  let session_id = field_string "session_id" fields
+  let include_tools = field_bool "include_tools" fields
+  let msgs_json = Option.with_default "[]" (JsonObject.raw_field "messages" fields)
+  let (instructions, input) = build_openai_responses_input msgs_json
+  let pairs = [
+    ("model", JsonObject.quote model),
+    ("stream", "true"),
+    ("input", json_array input),
+  ]
+  let pairs =
+    if instructions != "" then
+      List.append pairs [("instructions", JsonObject.quote instructions)]
+    else
+      pairs
+  let pairs =
+    if include_tools then
+      let tools_raw = Option.with_default "null" (JsonObject.raw_field "tools" fields)
+      List.append pairs [
+        ("tools", openai_responses_tools_json tools_raw),
+        ("tool_choice", "\"auto\""),
+      ]
+    else
+      pairs
+  let pairs =
+    if thinking != "" then
+      List.append pairs [
+        (
+          "reasoning",
+          JsonObject.object_of_pairs [
+            ("effort", JsonObject.quote thinking),
+          ],
+        ),
+      ]
+    else
+      pairs
+  let pairs =
+    if session_id != "" then
+      List.append pairs [("prompt_cache_key", JsonObject.quote session_id)]
+    else
+      pairs
+  JsonObject.object_of_pairs pairs
+
+// ============================================================================
+// SSE event parsing / folding
+// ============================================================================
+
+type alias StreamToolCall = {
+  index : Int
+  id : String
+  call_type : String
+  name : String
+  arguments : String
+} deriving Schema
+
+type alias StreamState = {
+  thinking : String
+  content : String
+  tool_calls : List StreamToolCall
+} deriving Schema
+
+type alias StreamDelta = { delta_kind : String; text : String }
+  deriving Schema
+
+type alias StreamUsage = {
+  input_tokens : Int
+  output_tokens : Int
+  cache_read_tokens : Int
+} deriving Schema
+
+type alias StreamFold = {
+  state : StreamState
+  deltas : List StreamDelta
+  usage : Option StreamUsage
+  done : Bool
+  error_message : String
+} deriving Schema
+
+empty_state : StreamState
+let empty_state = { thinking = ""; content = ""; tool_calls = [] }
+
+decode_stream_state : String -> StreamState
+let decode_stream_state raw =
+  Option.with_default empty_state (Http.decode_codec (Codec.json StreamState.schema) raw)
+
+encode_ok : StreamState -> List StreamDelta -> Option StreamUsage -> Bool -> String
+let encode_ok state deltas usage done =
+  Http.encode_json StreamFold.schema {
+    state
+    deltas
+    usage
+    done
+    error_message = ""
+  }
+
+encode_failed : StreamState -> List StreamDelta -> Option StreamUsage -> String -> String
+let encode_failed state deltas usage error_message =
+  Http.encode_json StreamFold.schema {
+    state
+    deltas
+    usage
+    done = false
+    error_message
+  }
+
+call_at : Int -> List StreamToolCall -> StreamToolCall
+let call_at index calls =
+  Option.with_default
+    { index; id = ""; call_type = ""; name = ""; arguments = "" }
+    (List.find (_.index == index) calls)
+
+put_tool_call : StreamToolCall -> List StreamToolCall -> List StreamToolCall
+let put_tool_call call calls =
+  if List.any (_.index == call.index) calls then
+    List.map (fun item -> if item.index == call.index then call else item) calls
+  else
+    List.append calls [call]
+
+append_name : String -> StreamToolCall -> StreamToolCall
+let append_name delta call = if delta == "" then call else { ...call; name = call.name ++ delta }
+
+append_arguments : String -> StreamToolCall -> StreamToolCall
+let append_arguments delta call =
+  if delta == "" then call else { ...call; arguments = call.arguments ++ delta }
+
+first_raw_text : List (String, String) -> List String -> String
+let rec first_raw_text fields keys =
+  match keys with
+  | [] -> ""
+  | [key, ...rest] ->
+    match JsonObject.string_field key fields with
+    | Some text -> if text != "" then text else first_raw_text fields rest
+    | None -> first_raw_text fields rest
+
+chat_usage_from : List (String, String) -> Option StreamUsage
+let chat_usage_from fields =
+  match JsonObject.raw_field "usage" fields with
+  | None -> None
+  | Some raw when String.trim raw == "null" || String.trim raw == "" -> None
+  | Some raw ->
+    let usage = JsonObject.fields raw
+    let input = first_nonzero [field_int "prompt_tokens" usage, field_int "input_tokens" usage]
+    let output =
+      first_nonzero [field_int "completion_tokens" usage, field_int "output_tokens" usage]
+    let cached =
+      first_nonzero [
+        field_int "prompt_cache_hit_tokens" usage,
+        field_int "cache_read_input_tokens" usage,
+      ]
+    let cached =
+      if cached != 0 then
+        cached
+      else
+        let prompt_details = nested_fields "prompt_tokens_details" usage
+        let from_prompt =
+          JsonObject.int_field "cached_tokens" prompt_details |> Option.with_default 0
+        if from_prompt != 0 then
+          from_prompt
+        else
+          let input_details = nested_fields "input_tokens_details" usage
+          JsonObject.int_field "cached_tokens" input_details |> Option.with_default 0
+    if input > 0 || output > 0 then
+      Some { input_tokens = input; output_tokens = output; cache_read_tokens = cached }
+    else
+      None
+
+fold_chat_tool_calls :
+  StreamState -> List StreamDelta -> List String -> (StreamState, List StreamDelta)
+let rec fold_chat_tool_calls state deltas calls =
+  match calls with
+  | [] -> (state, deltas)
+  | [raw, ...rest] ->
+    let fields = JsonObject.fields raw
+    let index = field_int "index" fields
+    let id = field_string "id" fields
+    let call_type = field_string "type" fields
+    let fn = nested_fields "function" fields
+    let name = field_string "name" fn
+    let args = field_string "arguments" fn
+    let call = call_at index state.tool_calls
+    let call = if id != "" then { ...call; id } else call
+    let call = if call_type != "" then { ...call; call_type } else call
+    let call = if name != "" then append_name name call else call
+    let (call, deltas) =
+      if args != "" then
+        (append_arguments args call, List.append deltas [{ delta_kind = "tool_args"; text = args }])
+      else if name != "" then
+        (call, List.append deltas [{ delta_kind = "tool_args"; text = name }])
+      else
+        (call, deltas)
+    let state = { ...state; tool_calls = put_tool_call call state.tool_calls }
+    fold_chat_tool_calls state deltas rest
+
+fold_chat_delta : StreamState -> List StreamDelta -> String -> (StreamState, List StreamDelta)
+let fold_chat_delta state deltas delta_raw =
+  let fields = JsonObject.fields delta_raw
+  let thought = first_raw_text fields ["reasoning_content", "reasoning", "thinking"]
+  let content = field_string "content" fields
+  let (state, deltas) =
+    if thought != "" then
+      (
+        { ...state; thinking = state.thinking ++ thought },
+        List.append deltas [{ delta_kind = "thinking"; text = thought }],
+      )
+    else
+      (state, deltas)
+  let (state, deltas) =
+    if content != "" then
+      (
+        { ...state; content = state.content ++ content },
+        List.append deltas [{ delta_kind = "content"; text = content }],
+      )
+    else
+      (state, deltas)
+  let calls = decode_json_list (Option.with_default "[]" (JsonObject.raw_field "tool_calls" fields))
+  fold_chat_tool_calls state deltas calls
+
+/// Folds one raw SSE line into chat-completions stream state.
+fold_chat_sse : String -> String -> String
+let fold_chat_sse state_json line =
+  let state = decode_stream_state state_json
+  let trimmed = String.trim line
+  if not (String.starts_with "data:" trimmed) then
+    encode_ok state [] None false
+  else
+    let data = String.trim (String.slice 5 (String.length trimmed) trimmed)
+    if data == "[DONE]" then
+      encode_ok state [] None true
+    else
+      let fields = JsonObject.fields data
+      if List.is_empty fields then
+        encode_ok state [] None false
+      else
+        let usage = chat_usage_from fields
+        let choices =
+          decode_json_list (Option.with_default "[]" (JsonObject.raw_field "choices" fields))
+        let (next_state, deltas) =
+          match List.head choices with
+          | None -> (state, [])
+          | Some choice ->
+            let choice_fields = JsonObject.fields choice
+            let delta_raw = Option.with_default "{}" (JsonObject.raw_field "delta" choice_fields)
+            fold_chat_delta state [] delta_raw
+        encode_ok next_state deltas usage false
+
+responses_usage_from : List (String, String) -> Option StreamUsage
+let responses_usage_from fields =
+  let response = nested_fields "response" fields
+  let usage = nested_fields "usage" response
+  if List.is_empty usage then
+    None
+  else
+    let input = field_int "input_tokens" usage
+    let output = field_int "output_tokens" usage
+    let cached = field_int "cached_tokens" (nested_fields "input_tokens_details" usage)
+    if input > 0 || output > 0 then
+      Some { input_tokens = input; output_tokens = output; cache_read_tokens = cached }
+    else
+      None
+
+response_error_message : List (String, String) -> String -> String
+let response_error_message fields data =
+  let response = nested_fields "response" fields
+  let response_error = nested_fields "error" response
+  let top_error = nested_fields "error" fields
+  let from_response = field_string "message" response_error
+  let from_top = field_string "message" top_error
+  if from_response != "" then from_response else if from_top != "" then from_top else data
+
+apply_responses_added : StreamState -> List (String, String) -> (StreamState, List StreamDelta)
+let apply_responses_added state fields =
+  let item = nested_fields "item" fields
+  if field_string "type" item != "function_call" then
+    (state, [])
+  else
+    let index = field_int "output_index" fields
+    let id = first_nonempty [field_string "call_id" item, field_string "id" item]
+    let name = field_string "name" item
+    let args = field_string "arguments" item
+    let call = call_at index state.tool_calls
+    let call = if id != "" then { ...call; id } else call
+    let call = if name != "" then { ...call; name } else call
+    let call = if args != "" then { ...call; arguments = args } else call
+    let deltas = if name != "" then [{ delta_kind = "tool_args"; text = name }] else []
+    ({ ...state; tool_calls = put_tool_call call state.tool_calls }, deltas)
+
+apply_responses_args_delta : StreamState -> List (String, String) -> (StreamState, List StreamDelta)
+let apply_responses_args_delta state fields =
+  let delta = field_string "delta" fields
+  if delta == "" then
+    (state, [])
+  else
+    let index = field_int "output_index" fields
+    let call = append_arguments delta (call_at index state.tool_calls)
+    (
+      { ...state; tool_calls = put_tool_call call state.tool_calls },
+      [{ delta_kind = "tool_args"; text = delta }],
+    )
+
+apply_responses_args_done : StreamState -> List (String, String) -> (StreamState, List StreamDelta)
+let apply_responses_args_done state fields =
+  let index = field_int "output_index" fields
+  let name = field_string "name" fields
+  let args = field_string "arguments" fields
+  let call = call_at index state.tool_calls
+  let call = if name != "" then { ...call; name } else call
+  let call = if args != "" then { ...call; arguments = args } else call
+  if name == "" && args == "" then
+    (state, [])
+  else
+    ({ ...state; tool_calls = put_tool_call call state.tool_calls }, [])
+
+apply_responses_item_done : StreamState -> List (String, String) -> (StreamState, List StreamDelta)
+let apply_responses_item_done state fields =
+  let item = nested_fields "item" fields
+  match field_string "type" item with
+  | "function_call" ->
+    let index = field_int "output_index" fields
+    let id = first_nonempty [field_string "call_id" item, field_string "id" item]
+    let name = field_string "name" item
+    let args = field_string "arguments" item
+    let call = call_at index state.tool_calls
+    let call = if id != "" then { ...call; id } else call
+    let call = if name != "" then { ...call; name } else call
+    let call = if args != "" then { ...call; arguments = args } else call
+    ({ ...state; tool_calls = put_tool_call call state.tool_calls }, [])
+  | "message" ->
+    if state.content != "" then
+      (state, [])
+    else
+      let parts = decode_json_list (Option.with_default "[]" (JsonObject.raw_field "content" item))
+      List.fold_left append_output_text_part (state, []) parts
+  | _ -> (state, [])
+
+append_output_text_part :
+  (StreamState, List StreamDelta) -> String -> (StreamState, List StreamDelta)
+let append_output_text_part (state, deltas) raw =
+  let part = JsonObject.fields raw
+  let text = if field_string "type" part == "output_text" then field_string "text" part else ""
+  if text == "" then
+    (state, deltas)
+  else
+    (
+      { ...state; content = state.content ++ text },
+      List.append deltas [{ delta_kind = "content"; text }],
+    )
+
+fold_responses_token_event :
+  StreamState -> List (String, String) -> Option (StreamState, List StreamDelta)
+let fold_responses_token_event state fields =
+  let event_type = field_string "type" fields
+  let delta = field_string "delta" fields
+  if event_type == "response.output_text.delta" then
+    if delta == "" then
+      Some (state, [])
+    else
+      Some (
+        { ...state; content = state.content ++ delta },
+        [{ delta_kind = "content"; text = delta }],
+      )
+  else if event_type == "response.reasoning_summary_text.delta"
+    || event_type == "response.reasoning_text.delta"
+    || event_type == "response.reasoning.delta" then
+    if delta == "" then
+      Some (state, [])
+    else
+      Some (
+        { ...state; thinking = state.thinking ++ delta },
+        [{ delta_kind = "thinking"; text = delta }],
+      )
+  else
+    None
+
+fold_responses_event :
+  StreamState -> String -> (StreamState, List StreamDelta, Option StreamUsage, String)
+let fold_responses_event state data =
+  let fields = JsonObject.fields data
+  match fold_responses_token_event state fields with
+  | Some (next_state, deltas) -> (next_state, deltas, None, "")
+  | None ->
+    match field_string "type" fields with
+    | "response.output_item.added" ->
+      let (next_state, deltas) = apply_responses_added state fields
+      (next_state, deltas, None, "")
+    | "response.function_call_arguments.delta" ->
+      let (next_state, deltas) = apply_responses_args_delta state fields
+      (next_state, deltas, None, "")
+    | "response.function_call_arguments.done" ->
+      let (next_state, deltas) = apply_responses_args_done state fields
+      (next_state, deltas, None, "")
+    | "response.output_item.done" ->
+      let (next_state, deltas) = apply_responses_item_done state fields
+      (next_state, deltas, None, "")
+    | "response.completed" | "response.incomplete" -> (state, [], responses_usage_from fields, "")
+    | "response.failed" | "error" -> (state, [], None, response_error_message fields data)
+    | _ -> (state, [], None, "")
+
+/// Folds one raw SSE line into Responses API stream state.
+fold_responses_sse : String -> String -> String
+let fold_responses_sse state_json line =
+  let state = decode_stream_state state_json
+  let trimmed = String.trim line
+  if not (String.starts_with "data:" trimmed) then
+    encode_ok state [] None false
+  else
+    let data = String.trim (String.slice 5 (String.length trimmed) trimmed)
+    if data == "" || data == "[DONE]" then
+      encode_ok state [] None false
+    else
+      let (next_state, deltas, usage, error_message) = fold_responses_event state data
+      encode_failed next_state deltas usage error_message
+
+/// Finalizes a stream state: sorted non-empty tool calls plus accumulated text.
+finalize_stream_state_json : String -> String
+let finalize_stream_state_json state_json =
+  let state = decode_stream_state state_json
+  let calls =
+    state.tool_calls
+    |> List.filter (_.name != "")
+    |> List.sort_with .index
+    |> List.map (fun call ->
+      JsonObject.object_of_pairs [
+        ("id", JsonObject.quote call.id),
+        (
+          "call_type",
+          JsonObject.quote (if call.call_type == "" then "function" else call.call_type),
+        ),
+        ("name", JsonObject.quote call.name),
+        ("arguments", JsonObject.quote call.arguments),
+      ]
+    )
+  JsonObject.object_of_pairs [
+    ("thinking", JsonObject.quote state.thinking),
+    ("content", JsonObject.quote state.content),
+    ("calls", json_array calls),
+  ]
+
+// ============================================================================
+// Attachment / reference / history formatting
+// ============================================================================
+
+trim_trailing_newlines : String -> String
+let rec trim_trailing_newlines text =
+  if String.ends_with "\n" text then
+    let shorter = String.slice 0 (String.length text - 1) text
+    trim_trailing_newlines shorter
+  else
+    text
+
+/// Renders one stored text attachment block. Input JSON metadata: `{name, mime, size, line_count}`.
+attachment_block_json : String -> String -> String
+let attachment_block_json meta_json text =
+  let fields = JsonObject.fields meta_json
+  let name = field_string "name" fields
+  let mime = field_string "mime" fields
+  let size = field_int "size" fields
+  let lines = field_int "line_count" fields
+  "<attachment name="
+    ++ JsonObject.quote name
+    ++ " mime=\""
+    ++ mime
+    ++ "\" size=\""
+    ++ "\{size}"
+    ++ "\" lines=\""
+    ++ "\{lines}"
+    ++ "\">\n"
+    ++ trim_trailing_newlines text
+    ++ "\n</attachment>"
+
+/// Marks a text attachment whose stored body is gone.
+attachment_omitted_name : String -> String
+let attachment_omitted_name name =
+  "<attachment name=" ++ JsonObject.quote name ++ " omitted=\"файл недоступен\"/>"
+
+attached_context_block_parts : List String -> String
+let attached_context_block_parts parts =
+  let kept = List.filter (fun part -> String.trim part != "") parts
+  if List.is_empty kept then
+    ""
+  else
+    "<attached_context>\n" ++ String.join "\n\n" kept ++ "\n</attached_context>"
+
+/// Wraps resolved references and attachment blocks in `<attached_context>`.
+attached_context_block_json : String -> String
+let attached_context_block_json parts_json =
+  attached_context_block_parts (decode_string_list parts_json)
+
+reference_parts : List String -> List String
+let reference_parts contents = List.filter (fun content -> String.trim content != "") contents
+
+/// Renders resolved reference snapshots. Input is a JSON array of content strings.
+reference_blocks_json : String -> String
+let reference_blocks_json contents_json =
+  String.join "\n\n" (reference_parts (decode_string_list contents_json))
+
+/// Appends an attached-context block to the user's own text.
+join_turn_text : String -> String -> String
+let join_turn_text content block =
+  if block == "" then content else if content == "" then block else content ++ "\n\n" ++ block
+
+/// Renders one image URL as an OpenAI vision content part.
+image_part_json : String -> String
+let image_part_json url =
+  JsonObject.object_of_pairs [
+    ("type", "\"image_url\""),
+    ("image_url", JsonObject.object_of_pairs [("url", JsonObject.quote url)]),
+  ]
+
+decode_utf8_truncated : Bytes.Bytes -> String
+let rec decode_utf8_truncated bytes =
+  match Bytes.decode_utf8 bytes with
+  | Some text -> text
+  | None ->
+    match Bytes.slice 0 (Bytes.length bytes - 1) bytes with
+    | Some shorter -> decode_utf8_truncated shorter
+    | None -> ""
+
+/// Mirrors Go's `truncateForModel`: byte cap at a rune boundary plus marker.
+truncate_model_text : String -> Int -> String
+let truncate_model_text text limit =
+  let encoded = Bytes.encode_utf8 text
+  if Bytes.length encoded <= limit then
+    text
+  else
+    let bytes = Bytes.to_list encoded
+    let rec find cut =
+      if cut <= 0 then
+        0
+      else
+        match List.get cut bytes with
+        | Some byte -> if byte < 128 || byte >= 192 then cut else find (cut - 1)
+        | None -> cut
+    let cut = find limit
+    match Bytes.from_list (List.take cut bytes) with
+    | Ok sliced ->
+      let head = Option.with_default "" (Bytes.decode_utf8 sliced)
+      "\{head}\n...[truncated]"
+    | Err _ -> text
+
+message_json : String -> String -> String
+let message_json role content_raw =
+  JsonObject.object_of_pairs [
+    ("role", JsonObject.quote role),
+    ("content", content_raw),
+  ]
+
+history_attachment_part : List (String, String) -> String
+let history_attachment_part fields =
+  let attachment_kind = field_string "kind" fields
+  if attachment_kind == "text" then
+    let name = field_string "name" fields
+    if field_bool "missing" fields then
+      attachment_omitted_name name
+    else
+      attachment_block_json
+        (JsonObject.object_of_pairs [
+          ("name", JsonObject.quote name),
+          ("mime", JsonObject.quote (field_string "mime" fields)),
+          ("size", "\{field_int "size" fields}"),
+          ("line_count", "\{field_int "line_count" fields}"),
+        ])
+        (field_string "text" fields)
+  else
+    let url = field_string "url" fields
+    if url == "" then "" else image_part_json url
+
+user_attachments_of : List (String, String) -> (String, List String)
+let user_attachments_of fields =
+  let items =
+    decode_json_list (Option.with_default "[]" (JsonObject.raw_field "attachments" fields))
+  let blocks = []
+  let images = []
+  List.fold_left
+    (fun (blocks, images) raw ->
+      let att = JsonObject.fields raw
+      if field_string "kind" att == "text" then
+        (List.append blocks [history_attachment_part att], images)
+      else
+        let url = field_string "url" att
+        if url == "" then (blocks, images) else (blocks, List.append images [image_part_json url])
+    )
+    (blocks, images)
+    items
+  |> fun (blocks, images) -> (String.join "\n\n" blocks, images)
+
+references_of : List (String, String) -> String
+let references_of fields =
+  let items = decode_json_list (Option.with_default "[]" (JsonObject.raw_field "references" fields))
+  let contents = List.map (fun raw -> field_string "content" (JsonObject.fields raw)) items
+  reference_blocks_json (encode_string_list contents)
+
+user_history_message : List (String, String) -> String
+let user_history_message fields =
+  let content = truncate_model_text (field_string "content" fields) 16000
+  let (blocks, images) = user_attachments_of fields
+  let attached = attached_context_block_parts [references_of fields, blocks]
+  let joined = join_turn_text content attached
+  if List.is_empty images then
+    message_json "user" (JsonObject.quote joined)
+  else
+    let text_parts =
+      if joined == "" then
+        []
+      else
+        [
+          JsonObject.object_of_pairs [
+            ("type", "\"text\""),
+            ("text", JsonObject.quote joined),
+          ],
+        ]
+    message_json "user" (json_array (List.append text_parts images))
+
+collect_tool_group :
+  List String ->
+  List String ->
+  List String ->
+  List String ->
+  (List String, List String, List String)
+let rec collect_tool_group group logged calls kept =
+  match group with
+  | [] -> (calls, List.reverse kept, logged)
+  | [raw, ...rest] ->
+    let fields = JsonObject.fields raw
+    let call_id = field_string "call_id" fields
+    if call_id == "" || List.contains call_id logged then
+      collect_tool_group rest logged calls kept
+    else
+      let tool = field_string "tool" fields
+      let raw_args = field_string "arguments" fields
+      let args = if String.trim raw_args == "" then "{}" else raw_args
+      let call =
+        JsonObject.object_of_pairs [
+          ("id", JsonObject.quote call_id),
+          ("type", "\"function\""),
+          (
+            "function",
+            JsonObject.object_of_pairs [
+              ("name", JsonObject.quote tool),
+              ("arguments", JsonObject.quote args),
+            ],
+          ),
+        ]
+      let log =
+        JsonObject.object_of_pairs [
+          ("call_id", JsonObject.quote call_id),
+          ("tool", JsonObject.quote tool),
+          ("output", JsonObject.quote (field_string "output" fields)),
+        ]
+      collect_tool_group
+        rest
+        (List.append logged [call_id])
+        (List.append calls [call])
+        (List.append kept [log])
+
+tool_group_messages : String -> List String -> List String -> String -> (List String, List String)
+let tool_group_messages text group logged reasoning =
+  let (calls, kept, new_logged) = collect_tool_group group logged [] []
+  let trimmed = String.trim text
+  if List.is_empty calls then
+    if trimmed == "" then
+      ([], new_logged)
+    else
+      (
+        [message_json "assistant" (JsonObject.quote (truncate_model_text trimmed 16000))],
+        new_logged,
+      )
+  else
+    let content_raw =
+      if trimmed == "" then "null" else JsonObject.quote (truncate_model_text trimmed 16000)
+    let base_pairs = [
+      ("role", "\"assistant\""),
+      ("content", content_raw),
+      ("tool_calls", json_array calls),
+    ]
+    let pairs =
+      if reasoning != "" then
+        List.append base_pairs [("reasoning", JsonObject.quote reasoning)]
+      else
+        base_pairs
+    let assistant = JsonObject.object_of_pairs pairs
+    let tool_messages =
+      List.map
+        (fun raw ->
+          let log = JsonObject.fields raw
+          JsonObject.object_of_pairs [
+            ("role", "\"tool\""),
+            ("tool_call_id", JsonObject.quote (field_string "call_id" log)),
+            ("name", JsonObject.quote (field_string "tool" log)),
+            ("content", JsonObject.quote (truncate_model_text (field_string "output" log) 4000)),
+          ]
+        )
+        kept
+    (List.append [assistant] tool_messages, new_logged)
+
+assistant_parts_messages :
+  List String -> List String -> List String -> String -> (List String, List String)
+let rec assistant_parts_messages parts output logged pending =
+  match parts with
+  | [] ->
+    if pending != "" then
+      (
+        List.append output [
+          message_json "assistant" (JsonObject.quote (truncate_model_text pending 16000)),
+        ],
+        logged,
+      )
+    else
+      (output, logged)
+  | [raw, ...rest] ->
+    let fields = JsonObject.fields raw
+    let part_type = field_string "part_type" fields
+    if part_type == "text" then
+      let trimmed = String.trim (field_string "text" fields)
+      let next_pending =
+        if trimmed == "" then
+          pending
+        else if pending == "" then
+          trimmed
+        else
+          pending ++ "\n" ++ trimmed
+      assistant_parts_messages rest output logged next_pending
+    else if part_type == "tools" then
+      let group =
+        decode_json_list (Option.with_default "[]" (JsonObject.raw_field "tool_calls" fields))
+      let (messages, new_logged) = tool_group_messages pending group logged ""
+      assistant_parts_messages rest (List.append output messages) new_logged ""
+    else
+      assistant_parts_messages rest output logged pending
+
+assistant_history_messages : List (String, String) -> List String -> (List String, List String)
+let assistant_history_messages fields logged =
+  let parts = decode_json_list (Option.with_default "[]" (JsonObject.raw_field "parts" fields))
+  if not (List.is_empty parts) then
+    assistant_parts_messages parts [] logged ""
+  else
+    let content = String.trim (field_string "content" fields)
+    let calls =
+      decode_json_list (Option.with_default "[]" (JsonObject.raw_field "tool_calls" fields))
+    if not (List.is_empty calls) then
+      let id = field_string "id" fields
+      if String.starts_with "step_" id then
+        let thinking = field_string "thinking" fields
+        tool_group_messages content calls logged thinking
+      else
+        let (messages, new_logged) = tool_group_messages "" calls logged ""
+        let extra =
+          if content == "" then
+            []
+          else
+            [message_json "assistant" (JsonObject.quote (truncate_model_text content 16000))]
+        (List.append messages extra, new_logged)
+    else if content != "" then
+      ([message_json "assistant" (JsonObject.quote (truncate_model_text content 16000))], logged)
+    else
+      ([], logged)
+
+/// Builds the OpenAI chat message wire from system prompt + history. Input
+/// JSON: `{system_prompt, history: [...]}` with attachments/references resolved.
+build_openai_messages_json : String -> String
+let build_openai_messages_json input_json =
+  let fields = JsonObject.fields input_json
+  let system_prompt = field_string "system_prompt" fields
+  let history = decode_json_list (Option.with_default "[]" (JsonObject.raw_field "history" fields))
+  let initial =
+    if String.trim system_prompt != "" then
+      [message_json "system" (JsonObject.quote system_prompt)]
+    else
+      []
+  let rec loop items output =
+    match items with
+    | [] -> output
+    | [raw, ...rest] ->
+      let message = JsonObject.fields raw
+      let author = field_string "author" message
+      let messages =
+        if author == "user" then
+          [user_history_message message]
+        else if author == "assistant" then
+          let (messages, _) = assistant_history_messages message []
+          messages
+        else
+          []
+      loop rest (List.append output messages)
+  json_array (loop history initial)
+
+// ============================================================================
+// Codegen anchor: keep every exported Go-callable entrypoint reachable.
+// ============================================================================
+
+keep_linked : Bool -> Int
+let keep_linked probe =
+  if probe then
+    let _ = openai_builtin_tools_json "{}"
+    let _ = filter_openai_tools_json "{}"
+    let _ = openai_tools_from_specs_json "{}"
+    let _ = openai_responses_tools_json "[]"
+    let _ = thinking_supports_off_query "{}"
+    let _ = thinking_body_json "{}"
+    let _ = resolve_thinking_level "{}"
+    let _ = choose_thinking "{}"
+    let _ = extract_thinking_meta_json "{}"
+    let _ = extract_vision_support_json "{}"
+    let _ = parse_models_response_json "" "{}"
+    let _ = build_chat_request_json "{}"
+    let _ = build_responses_request_json "{}"
+    let _ = fold_chat_sse "" ""
+    let _ = fold_responses_sse "" ""
+    let _ = finalize_stream_state_json "{}"
+    let _ = attachment_block_json "{}" ""
+    let _ = attachment_omitted_name ""
+    let _ = attached_context_block_json "[]"
+    let _ = reference_blocks_json "[]"
+    let _ = join_turn_text "" ""
+    let _ = image_part_json ""
+    String.length (build_openai_messages_json "{}")
+  else
+    0
