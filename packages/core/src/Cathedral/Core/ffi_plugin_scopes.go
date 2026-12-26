@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"flick.app/flickrt"
@@ -95,25 +94,6 @@ type scopedPathError struct {
 func (e *scopedPathError) Error() string { return e.Code + ": " + e.Message }
 
 // --- Go bridge helpers ------------------------------------------------------
-
-var flickStoreHandles sync.Map
-
-// flickStoreHandle registers a hand-built store (tests) lazily so Flick SQL
-// helpers can resolve it through the same handle registry as open_store.
-func flickStoreHandle(s *sqliteStore) string {
-	if s == nil {
-		return ""
-	}
-	if value, ok := flickStoreHandles.Load(s); ok {
-		return value.(string)
-	}
-	handle := putHandle(s)
-	actual, _ := flickStoreHandles.LoadOrStore(s, handle)
-	if actual.(string) != handle {
-		handleRegistry.Delete(handle)
-	}
-	return actual.(string)
-}
 
 func scopesCallError(raw string) error {
 	var res struct {
