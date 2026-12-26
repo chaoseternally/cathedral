@@ -1,0 +1,1190 @@
+/// Portable plugin scope logic moved out of `ffi_plugin_scopes.go`: the
+/// scope/grant schema, grant normalization and manifest capability ceiling,
+/// SQLite CRUD, and `scopes/*` validation. Go keeps only the blocking
+/// `request_grant` wait, hub broadcasts and filesystem root allocation.
+module Cathedral.Core.PluginScopesLogic exposing (..)
+
+import Codec
+import Json
+import Schema
+import Cathedral.Core.FfiTypes as FfiTypes
+import Cathedral.Core.Http as Http
+import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Plugins as PluginStore
+
+scopes_capability : String
+let scopes_capability = "scopes"
+
+grant_default_timeout_ms : Int
+let grant_default_timeout_ms = 60000
+
+grant_min_timeout_ms : Int
+let grant_min_timeout_ms = 5000
+
+grant_max_timeout_ms : Int
+let grant_max_timeout_ms = 120000
+
+scope_max_label_len : Int
+let scope_max_label_len = 120
+
+scope_max_grants_per_req : Int
+let scope_max_grants_per_req = 16
+
+scope_max_per_plugin_count : Int
+let scope_max_per_plugin_count = 128
+
+valid_kinds : List String
+let valid_kinds = [
+  "private_fs",
+  "project_fs",
+  "shell",
+  "net",
+  "mcp",
+  "skills",
+  "sessions",
+  "subagent",
+  "cron",
+]
+
+store_db : String -> Layer none none {Db.Db, Db.SecretBox}
+let store_db handle = Db.live (FfiTypes.store_handle handle)
+
+type alias NormGrant = {
+  grant_json : String
+  config_json : String
+  gkind : String
+  target : String
+  mode : String
+  revoke : Bool
+}
+
+type alias GrantParts = {
+  gkind : String
+  target : String
+  mode : String
+  cfg : List (String, String)
+  revoke : Bool
+}
+
+type alias ScopeCreate = {
+  owner_plugin_id : String
+  label : String
+  private_root : String
+  scope_id : String
+  grant_id : String
+  now : String
+}
+
+/// Decodes a JSON object body; empty/null is an empty object, anything else
+/// must be a JSON object (mirroring json.Unmarshal into a struct).
+object_fields : String -> Result String (List (String, String))
+let object_fields raw =
+  let text = String.trim raw
+  if text == "" || text == "null" then Ok [] else JsonObject.parse text
+
+string_field : String -> List (String, String) -> Result String (Option String)
+let string_field key fields =
+  match JsonObject.raw_field key fields with
+  | None -> Ok None
+  | Some raw ->
+    match JsonObject.decode_field Schema.string raw with
+    | Some text -> Ok (Some text)
+    | None -> if String.trim raw == "null" then Ok None else Err "invalid json"
+
+bool_field : String -> List (String, String) -> Result String (Option Bool)
+let bool_field key fields =
+  match JsonObject.raw_field key fields with
+  | None -> Ok None
+  | Some raw ->
+    match JsonObject.decode_field Schema.bool raw with
+    | Some value -> Ok (Some value)
+    | None -> if String.trim raw == "null" then Ok None else Err "invalid json"
+
+trim_strings : List String -> List String
+let trim_strings values =
+  List.filter_map
+    (fun value ->
+      let trimmed = String.trim value
+      if trimmed == "" then None else Some trimmed
+    )
+    values
+
+decode_string_list : String -> Result String (Option (List String))
+let decode_string_list raw =
+  let text = String.trim raw
+  if text == "null" then
+    Ok None
+  else
+    match JsonObject.decode_field (Schema.list Schema.string) text with
+    | Some values -> Ok (Some (trim_strings values))
+    | None -> Err "not string array"
+
+config_pairs : List (String, String) -> String
+let config_pairs fields = JsonObject.object_of_pairs fields
+
+net_config_pairs : List (String, String) -> Result String (List (String, String))
+let net_config_pairs cfg =
+  let private_ok =
+    match JsonObject.raw_field "allow_private_net" cfg with
+    | None -> Ok "false"
+    | Some raw ->
+      let text = String.trim raw
+      if text == "true" || text == "false" then
+        Ok text
+      else
+        Err "net.allow_private_net must be boolean"
+  let hosts_ok =
+    match JsonObject.raw_field "allow_hosts" cfg with
+    | None -> Ok "[]"
+    | Some raw ->
+      let text = String.trim raw
+      if text == "null" then
+        Ok "[]"
+      else
+        match decode_string_list text with
+        | Ok (Some hosts) -> Ok (Http.encode_json (Schema.list Schema.string) hosts)
+        | Ok None -> Ok "[]"
+        | Err _ -> Err "net.allow_hosts must be string array"
+  match (private_ok, hosts_ok) with
+  | (Ok private, Ok hosts) ->
+    Ok [
+      ("allow_private_net", private),
+      ("allow_hosts", hosts),
+    ]
+  | (Err message, _) -> Err message
+  | (_, Err message) -> Err message
+
+mcp_config_pairs : List (String, String) -> Result String (List (String, String))
+let mcp_config_pairs cfg =
+  match JsonObject.raw_field "tools" cfg with
+  | None -> Ok cfg
+  | Some raw ->
+    let trimmed = String.trim raw
+    if trimmed == "null" then
+      Ok (List.filter (fun (key, _) -> key != "tools") cfg)
+    else
+      match decode_string_list trimmed with
+      | Ok (Some tools) -> Ok [("tools", Http.encode_json (Schema.list Schema.string) tools)]
+      | Ok None -> Ok []
+      | Err _ -> Err "mcp.tools must be string array"
+
+norm_grant : String -> GrantParts -> Result String NormGrant
+let norm_grant mode_for pairs =
+  let cfg_json = config_pairs pairs.cfg
+  Ok {
+    grant_json =
+      JsonObject.object_of_pairs [
+        ("kind", JsonObject.quote pairs.gkind),
+        ("target", JsonObject.quote pairs.target),
+        ("mode", JsonObject.quote mode_for),
+        ("config", cfg_json),
+        ("revoke", if pairs.revoke then "true" else "false"),
+      ]
+    config_json = cfg_json
+    gkind = pairs.gkind
+    target = pairs.target
+    mode = mode_for
+    revoke = pairs.revoke
+  }
+
+validate_target : GrantParts -> Result String GrantParts
+let validate_target parts =
+  let target = String.trim parts.target
+  if String.contains target "\u{0000}" then
+    Err "invalid grant target"
+  else
+    Ok { gkind = parts.gkind; target; mode = parts.mode; cfg = parts.cfg; revoke = parts.revoke }
+
+revoke_norm : GrantParts -> Result String NormGrant
+let revoke_norm parts =
+  let mode = if parts.mode == "" then "deny" else parts.mode
+  norm_grant mode parts
+
+private_norm : GrantParts -> Result String NormGrant
+let private_norm parts =
+  if parts.mode != "ro" && parts.mode != "rw" then
+    Err "private_fs mode must be ro or rw"
+  else
+    norm_grant parts.mode {
+      gkind = parts.gkind
+      target = ""
+      mode = parts.mode
+      cfg = parts.cfg
+      revoke = parts.revoke
+    }
+
+project_norm : GrantParts -> Result String NormGrant
+let project_norm parts =
+  if parts.target == "" then
+    Err "project_fs requires target project_id"
+  else if parts.mode != "ro" && parts.mode != "rw" then
+    Err "project_fs mode must be ro or rw"
+  else
+    let cfg = List.filter (fun (key, _) -> key != "subpaths") parts.cfg
+    norm_grant parts.mode {
+      gkind = parts.gkind
+      target = parts.target
+      mode = parts.mode
+      cfg
+      revoke = parts.revoke
+    }
+
+shell_norm : GrantParts -> Result String NormGrant
+let shell_norm parts =
+  if parts.mode != "deny" && parts.mode != "private_only" && parts.mode != "scoped" then
+    Err "shell mode must be deny, private_only, or scoped"
+  else
+    norm_grant parts.mode {
+      gkind = parts.gkind
+      target = ""
+      mode = parts.mode
+      cfg = parts.cfg
+      revoke = parts.revoke
+    }
+
+net_norm : GrantParts -> Result String NormGrant
+let net_norm parts =
+  if parts.mode != "deny" && parts.mode != "allow" then
+    Err "net mode must be deny or allow"
+  else
+    net_config_pairs parts.cfg
+    |> Result.bind (fun cfg ->
+      norm_grant parts.mode {
+        gkind = parts.gkind
+        target = ""
+        mode = parts.mode
+        cfg
+        revoke = parts.revoke
+      }
+    )
+
+mcp_norm : GrantParts -> Result String NormGrant
+let mcp_norm parts =
+  if parts.target == "" then
+    Err "mcp grant requires target server_id"
+  else if parts.mode != "deny" && parts.mode != "allow" then
+    Err "mcp mode must be deny or allow"
+  else
+    mcp_config_pairs parts.cfg
+    |> Result.bind (fun cfg ->
+      norm_grant parts.mode {
+        gkind = parts.gkind
+        target = parts.target
+        mode = parts.mode
+        cfg
+        revoke = parts.revoke
+      }
+    )
+
+targeted_norm : String -> GrantParts -> Result String NormGrant
+let targeted_norm label parts =
+  if parts.target == "" then
+    Err (label ++ " grant requires target " ++ label ++ " name or *")
+  else if parts.mode != "deny" && parts.mode != "allow" then
+    Err (label ++ " mode must be deny or allow")
+  else
+    norm_grant parts.mode parts
+
+sessions_norm : GrantParts -> Result String NormGrant
+let sessions_norm parts =
+  if parts.target == "" then
+    Err "sessions grant requires target project_id or *"
+  else if parts.mode != "deny" && parts.mode != "allow" then
+    Err "sessions mode must be deny or allow"
+  else
+    norm_grant parts.mode parts
+
+subagent_norm : GrantParts -> Result String NormGrant
+let subagent_norm parts =
+  if parts.target == "" then
+    Err "subagent grant requires target role_id or *"
+  else if parts.mode != "deny" && parts.mode != "allow" then
+    Err "subagent mode must be deny or allow"
+  else
+    norm_grant parts.mode parts
+
+cron_norm : GrantParts -> Result String NormGrant
+let cron_norm parts =
+  if parts.mode != "deny" && parts.mode != "allow" then
+    Err "cron mode must be deny or allow"
+  else
+    norm_grant parts.mode {
+      gkind = parts.gkind
+      target = ""
+      mode = parts.mode
+      cfg = parts.cfg
+      revoke = parts.revoke
+    }
+
+dispatch_norm : GrantParts -> Result String NormGrant
+let dispatch_norm parts =
+  match parts.gkind with
+  | "private_fs" -> private_norm parts
+  | "project_fs" -> project_norm parts
+  | "shell" -> shell_norm parts
+  | "net" -> net_norm parts
+  | "mcp" -> mcp_norm parts
+  | "skills" -> targeted_norm "skills" parts
+  | "sessions" -> sessions_norm parts
+  | "subagent" -> subagent_norm parts
+  | _ -> cron_norm parts
+
+normalize_parts : GrantParts -> Result String NormGrant
+let normalize_parts parts =
+  let gkind = String.trim parts.gkind
+  if List.contains gkind valid_kinds |> not then
+    Err ("invalid grant kind: " ++ gkind)
+  else
+    let with_kind = {
+      gkind
+      target = parts.target
+      mode = String.trim parts.mode
+      cfg = parts.cfg
+      revoke = parts.revoke
+    }
+    validate_target with_kind
+    |> Result.bind (fun valid -> if valid.revoke then revoke_norm valid else dispatch_norm valid)
+
+parse_grant_parts : String -> Result String GrantParts
+let parse_grant_parts raw =
+  let fields = object_fields raw
+  match fields with
+  | Err message -> Err message
+  | Ok entries ->
+    let config_result =
+      match JsonObject.raw_field "config" entries with
+      | None -> Ok []
+      | Some value ->
+        let trimmed = String.trim value
+        if trimmed == "" || trimmed == "null" then Ok [] else JsonObject.parse trimmed
+    match
+      (
+        string_field "kind" entries,
+        string_field "target" entries,
+        string_field "mode" entries,
+        bool_field "revoke" entries,
+        config_result,
+      )
+    with
+    | (Ok gkind, Ok target, Ok mode, Ok revoke, Ok cfg) ->
+      Ok {
+        gkind = Option.with_default "" gkind
+        target = Option.with_default "" target
+        mode = Option.with_default "" mode
+        cfg
+        revoke = Option.with_default false revoke
+      }
+    | _ -> Err "invalid grant config"
+
+normalize_grant_result : String -> Result String NormGrant
+let normalize_grant_result raw = parse_grant_parts raw |> Result.bind normalize_parts
+
+normalize_scope_grant_json : String -> String
+let normalize_scope_grant_json raw =
+  match normalize_grant_result raw with
+  | Err message -> JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote message)]
+  | Ok norm ->
+    JsonObject.object_of_pairs [
+      ("ok", "true"),
+      ("grant", norm.grant_json),
+      ("config_json", JsonObject.quote norm.config_json),
+    ]
+
+has_cap : List String -> String -> Bool
+let has_cap caps capability = List.contains capability caps
+
+bool_config_of : List (String, String) -> String -> Bool
+let bool_config_of fields key =
+  match JsonObject.raw_field key fields with
+  | Some raw -> String.trim raw == "true"
+  | None -> false
+
+fs_manifest_allowed : List String -> String -> Bool
+let fs_manifest_allowed caps mode =
+  if mode == "rw" then
+    has_cap caps "fs_write"
+  else
+    has_cap caps "fs_read" || has_cap caps "fs_write"
+
+sessions_manifest_allowed : List String -> List (String, String) -> Bool
+let sessions_manifest_allowed caps cfg =
+  if bool_config_of cfg "create" || bool_config_of cfg "send" then
+    has_cap caps "sessions_write"
+  else
+    has_cap caps "sessions_read" || has_cap caps "sessions_write"
+
+manifest_kind_allowed : List String -> GrantParts -> Bool
+let manifest_kind_allowed caps parts =
+  match parts.gkind with
+  | "private_fs" -> fs_manifest_allowed caps parts.mode
+  | "project_fs" -> fs_manifest_allowed caps parts.mode
+  | "skills" -> has_cap caps "fs_read"
+  | "sessions" -> sessions_manifest_allowed caps parts.cfg
+  | _ -> has_cap caps parts.gkind
+
+grant_allowed_by_manifest_json : String -> String -> Bool
+let grant_allowed_by_manifest_json caps_json grant_raw =
+  let caps = Option.with_default [] (Http.decode_codec (Codec.list String.json) caps_json)
+  match parse_grant_parts grant_raw with
+  | Err _ -> false
+  | Ok parts -> parts.revoke || parts.mode == "deny" || manifest_kind_allowed caps parts
+
+as_string_slice_json : String -> String
+let as_string_slice_json raw =
+  let text = String.trim raw
+  match JsonObject.decode_field (Schema.list Schema.string) text with
+  | Some values ->
+    JsonObject.object_of_pairs [
+      ("ok", "true"),
+      ("values", Http.encode_json (Schema.list Schema.string) (trim_strings values)),
+    ]
+  | None -> JsonObject.object_of_pairs [("ok", "false"), ("values", "[]")]
+
+bool_config_json : String -> String -> Bool
+let bool_config_json cfg_json key =
+  let cfg = object_fields cfg_json |> Result.with_default []
+  bool_config_of cfg key
+
+clamp_grant_timeout_ms : Int -> Int
+let clamp_grant_timeout_ms ms =
+  if ms <= 0 then
+    grant_default_timeout_ms
+  else if ms < grant_min_timeout_ms then
+    grant_min_timeout_ms
+  else if ms > grant_max_timeout_ms then
+    grant_max_timeout_ms
+  else
+    ms
+
+/// --- SQLite schema and CRUD -------------------------------------------------
+
+scope_schema_statements : List Db.Statement
+let scope_schema_statements =
+  List.map Db.statement [
+    "CREATE TABLE IF NOT EXISTS plugin_scopes ( id TEXT PRIMARY KEY, owner_plugin_id TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', private_root TEXT NOT NULL, grants_version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, revoked_at TEXT )",
+    "CREATE INDEX IF NOT EXISTS idx_plugin_scopes_owner ON plugin_scopes(owner_plugin_id)",
+    "CREATE TABLE IF NOT EXISTS plugin_scope_grants ( id TEXT PRIMARY KEY, scope_id TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', mode TEXT NOT NULL, config_json TEXT NOT NULL DEFAULT '{}', granted_by TEXT NOT NULL, created_at TEXT NOT NULL, revoked_at TEXT, UNIQUE (scope_id, kind, target), FOREIGN KEY (scope_id) REFERENCES plugin_scopes(id) ON DELETE CASCADE )",
+    "CREATE INDEX IF NOT EXISTS idx_scope_grants_scope ON plugin_scope_grants(scope_id)",
+  ]
+
+try_exec : String ->{Db.Db} Unit
+let try_exec sql =
+  let _ =
+    try ignore (Db.Db.exec sql []) with
+    | Db.DbError _ -> ()
+  ()
+
+ensure_scope_schema : String -> String
+let ensure_scope_schema handle = provide (store_db handle) {
+  let _ =
+    try ignore (Db.Db.exec_batch scope_schema_statements) with
+    | Db.DbError _ -> ()
+  let has_sessions =
+    try
+      let rows =
+        (Db.Db.query
+          "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sessions'"
+          []).rows
+      let row = List.head rows |> Option.with_default []
+      Db.cell_int 0 row > 0
+    with
+    | Db.DbError _ -> false
+  if has_sessions then
+    let _ = try_exec "ALTER TABLE sessions ADD COLUMN owner_plugin_id TEXT NOT NULL DEFAULT ''"
+    let _ = try_exec "ALTER TABLE sessions ADD COLUMN owner_scope_id TEXT NOT NULL DEFAULT ''"
+    ""
+  else
+    ""
+}
+
+optional_pair : String -> String -> List (String, String)
+let optional_pair key value = if value == "" then [] else [(key, JsonObject.quote value)]
+
+list_json : List String -> String
+let list_json items = "[" ++ String.join "," items ++ "]"
+
+grant_row_json : List (Option String) -> String
+let grant_row_json row =
+  let revoked = Db.cell 8 row
+  JsonObject.object_of_pairs
+    (List.concat [
+      [
+        ("id", JsonObject.quote (Db.cell 0 row)),
+        ("scope_id", JsonObject.quote (Db.cell 1 row)),
+        ("kind", JsonObject.quote (Db.cell 2 row)),
+        ("target", JsonObject.quote (Db.cell 3 row)),
+        ("mode", JsonObject.quote (Db.cell 4 row)),
+      ],
+      [("config", if Db.cell 5 row == "" then "{}" else Db.cell 5 row)],
+      [
+        ("granted_by", JsonObject.quote (Db.cell 6 row)),
+        ("created_at", JsonObject.quote (Db.cell 7 row)),
+      ],
+      optional_pair "revoked_at" revoked,
+    ])
+
+scope_row_json : List (Option String) -> List String -> String
+let scope_row_json row grants =
+  let revoked = Db.cell 7 row
+  JsonObject.object_of_pairs
+    (List.concat [
+      [
+        ("scope_id", JsonObject.quote (Db.cell 0 row)),
+        ("owner_plugin_id", JsonObject.quote (Db.cell 1 row)),
+        ("label", JsonObject.quote (Db.cell 2 row)),
+        ("private_root", JsonObject.quote (Db.cell 3 row)),
+        ("grants_version", Db.cell 4 row),
+        ("created_at", JsonObject.quote (Db.cell 5 row)),
+        ("updated_at", JsonObject.quote (Db.cell 6 row)),
+      ],
+      optional_pair "revoked_at" revoked,
+      [("grants", list_json grants)],
+    ])
+
+load_scope_grants : String ->{Db.Db} Result String (List String)
+let load_scope_grants scope_id =
+  result {
+    let rows =
+      (Db.Db.query
+        "SELECT id, scope_id, kind, target, mode, config_json, granted_by, created_at, COALESCE(revoked_at, '') FROM plugin_scope_grants WHERE scope_id = ? ORDER BY kind ASC, target ASC"
+        [Db.SqlText scope_id]).rows
+    List.map grant_row_json rows
+  }
+  |> Db.map_error
+
+load_scope_row : String ->{Db.Db} Result String (Option String)
+let load_scope_row scope_id =
+  result {
+    match
+      List.head
+        (Db.Db.query
+          "SELECT id, owner_plugin_id, label, private_root, grants_version, created_at, updated_at, COALESCE(revoked_at, '') FROM plugin_scopes WHERE id = ?"
+          [Db.SqlText scope_id]).rows
+    with
+    | None -> None
+    | Some row ->
+      match load_scope_grants (Db.cell 0 row) with
+      | Err message -> Db.fail message
+      | Ok grants -> Some (scope_row_json row grants)
+  }
+  |> Db.map_error
+
+get_scope_json : String -> String -> String
+let get_scope_json handle scope_id = provide (store_db handle) {
+  let result =
+    match load_scope_row scope_id with
+    | Err message ->
+      JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote message)]
+    | Ok None -> JsonObject.object_of_pairs [("ok", "true"), ("scope", "null")]
+    | Ok (Some scp) -> JsonObject.object_of_pairs [("ok", "true"), ("scope", scp)]
+  result
+}
+
+list_scopes_json : String -> String -> String
+let list_scopes_json handle owner_plugin_id = provide (store_db handle) {
+  match
+    result {
+      let rows =
+        (Db.Db.query
+          "SELECT id, owner_plugin_id, label, private_root, grants_version, created_at, updated_at, COALESCE(revoked_at, '') FROM plugin_scopes WHERE owner_plugin_id = ? ORDER BY created_at ASC"
+          [Db.SqlText owner_plugin_id]).rows
+      List.map
+        (fun row ->
+          match load_scope_grants (Db.cell 0 row) with
+          | Err message -> Db.fail message
+          | Ok grants -> scope_row_json row grants
+        )
+        rows
+    }
+      |> Db.map_error
+  with
+  | Err message -> JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote message)]
+  | Ok scopes -> JsonObject.object_of_pairs [("ok", "true"), ("scopes", list_json scopes)]
+}
+
+scope_create_of : List (String, String) -> ScopeCreate
+let scope_create_of fields =
+  let field key = Option.with_default "" (JsonObject.string_field key fields)
+  {
+    owner_plugin_id = field "owner_plugin_id"
+    label = field "label"
+    private_root = field "private_root"
+    scope_id = field "scope_id"
+    grant_id = field "grant_id"
+    now = field "now"
+  }
+
+create_scope_json : String -> String -> String
+let create_scope_json handle payload =
+  let fields = object_fields payload |> Result.with_default []
+  let spec = scope_create_of fields
+  if PluginStore.valid_id spec.owner_plugin_id |> not then
+    JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote "invalid plugin id")]
+  else
+    insert_scope handle spec
+
+insert_scope : String -> ScopeCreate -> String
+let insert_scope handle spec = provide (store_db handle) {
+  let label = String.trim spec.label
+  let truncated =
+    if String.length label > scope_max_label_len then
+      String.slice 0 scope_max_label_len label
+    else
+      label
+  let count =
+    try
+      let rows =
+        (Db.Db.query
+          "SELECT COUNT(*) FROM plugin_scopes WHERE owner_plugin_id = ? AND revoked_at IS NULL"
+          [Db.SqlText spec.owner_plugin_id]).rows
+      Db.cell_int 0 (List.head rows |> Option.with_default [])
+    with
+    | Db.DbError _ -> 0
+  if count >= scope_max_per_plugin_count then
+    JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote "SCOPE_LIMIT")]
+  else
+    let statements = [
+      {
+        sql =
+          "INSERT INTO plugin_scopes(id, owner_plugin_id, label, private_root, grants_version, created_at, updated_at, revoked_at) VALUES (?, ?, ?, ?, 1, ?, ?, NULL)"
+        params = [
+          Db.SqlText spec.scope_id,
+          Db.SqlText spec.owner_plugin_id,
+          Db.SqlText truncated,
+          Db.SqlText spec.private_root,
+          Db.SqlText spec.now,
+          Db.SqlText spec.now,
+        ]
+      },
+      {
+        sql =
+          "INSERT INTO plugin_scope_grants(id, scope_id, kind, target, mode, config_json, granted_by, created_at, revoked_at) VALUES (?, ?, 'private_fs', '', 'rw', '{}', 'default', ?, NULL)"
+        params = [Db.SqlText spec.grant_id, Db.SqlText spec.scope_id, Db.SqlText spec.now]
+      },
+    ]
+    match
+      try Ok (Db.Db.exec_batch statements) with
+      | Db.DbError message -> Err message
+    with
+    | Err message ->
+      JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote message)]
+    | Ok _ -> scope_after_insert spec.scope_id
+}
+
+scope_after_insert : String ->{Db.Db} String
+let scope_after_insert scope_id =
+  match load_scope_row scope_id with
+  | Ok (Some scp) -> JsonObject.object_of_pairs [("ok", "true"), ("scope", scp)]
+  | Ok None ->
+    JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote "SCOPE_NOT_FOUND")]
+  | Err message -> JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote message)]
+
+normalize_all_grants : List String -> Result String (List NormGrant)
+let normalize_all_grants items =
+  List.fold_left
+    (fun acc item ->
+      match acc with
+      | Err message -> Err message
+      | Ok built -> normalize_grant_result item |> Result.map (List.append built [_])
+    )
+    (Ok [])
+    items
+
+parse_grants_array : String -> Result String (List String)
+let parse_grants_array raw =
+  match Json.parse raw with
+  | Err _ -> Err "invalid json"
+  | Ok input ->
+    match Codec.decode_result (Codec.json (Schema.list Schema.unknown)) input with
+    | Ok items ->
+      Ok
+        (List.map
+          (fun item ->
+            match Codec.encode_result (Codec.json Schema.unknown) item with
+            | Ok json -> Json.stringify json
+            | Err _ -> "null"
+          )
+          items)
+    | Err _ -> Err "invalid json"
+
+type alias UpsertCtx = {
+  store : String
+  scope_id : String
+  ids : List String
+  granted_by : String
+  now : String
+}
+
+grant_id_at : UpsertCtx -> Int -> NormGrant -> String
+let grant_id_at ctx index norm =
+  match List.get index ctx.ids with
+  | Some value ->
+    if value == "" then "grn_" ++ ctx.scope_id ++ "_" ++ norm.gkind ++ "_" ++ norm.target else value
+  | None -> "grn_" ++ ctx.scope_id ++ "_" ++ norm.gkind ++ "_" ++ norm.target
+
+upsert_statement : UpsertCtx -> Int -> NormGrant -> Db.Statement
+let upsert_statement ctx index norm =
+  if norm.revoke then {
+    sql =
+      "UPDATE plugin_scope_grants SET revoked_at = ?, mode = 'deny' WHERE scope_id = ? AND kind = ? AND target = ?"
+    params = [
+      Db.SqlText ctx.now,
+      Db.SqlText ctx.scope_id,
+      Db.SqlText norm.gkind,
+      Db.SqlText norm.target,
+    ]
+  } else {
+    sql =
+      "INSERT INTO plugin_scope_grants(id, scope_id, kind, target, mode, config_json, granted_by, created_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL) ON CONFLICT(scope_id, kind, target) DO UPDATE SET mode = excluded.mode, config_json = excluded.config_json, granted_by = excluded.granted_by, revoked_at = NULL"
+    params = [
+      Db.SqlText (grant_id_at ctx index norm),
+      Db.SqlText ctx.scope_id,
+      Db.SqlText norm.gkind,
+      Db.SqlText norm.target,
+      Db.SqlText norm.mode,
+      Db.SqlText norm.config_json,
+      Db.SqlText ctx.granted_by,
+      Db.SqlText ctx.now,
+    ]
+  }
+
+scope_status_code : String ->{Db.Db} Result String String
+let scope_status_code scope_id =
+  result {
+    match
+      List.head
+        (Db.Db.query "SELECT COALESCE(revoked_at, '') FROM plugin_scopes WHERE id = ?" [
+          Db.SqlText scope_id,
+        ]).rows
+    with
+    | None -> "SCOPE_NOT_FOUND"
+    | Some row -> if Db.cell 0 row != "" then "SCOPE_REVOKED" else ""
+  }
+  |> Db.map_error
+
+apply_upsert : UpsertCtx -> List NormGrant -> String
+let apply_upsert ctx normalized = provide (store_db ctx.store) {
+  let status =
+    try scope_status_code ctx.scope_id with
+    | Db.DbError message -> Err message
+  match status with
+  | Err message -> JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote message)]
+  | Ok code when code != "" ->
+    JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote code)]
+  | Ok _ ->
+    let statements = List.map_indexed (upsert_statement ctx) normalized
+    let bump = {
+      sql =
+        "UPDATE plugin_scopes SET grants_version = grants_version + 1, updated_at = ? WHERE id = ?"
+      params = [Db.SqlText ctx.now, Db.SqlText ctx.scope_id]
+    }
+    let changed =
+      try Ok (Db.Db.exec_batch (List.append statements [bump])) with
+      | Db.DbError message -> Err message
+    match changed with
+    | Err message ->
+      JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote message)]
+    | Ok _ ->
+      match load_scope_row ctx.scope_id with
+      | Ok (Some scp) -> JsonObject.object_of_pairs [("ok", "true"), ("scope", scp)]
+      | Ok None ->
+        JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote "SCOPE_NOT_FOUND")]
+      | Err message ->
+        JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote message)]
+}
+
+upsert_grants_json : String -> String -> String
+let upsert_grants_json handle payload =
+  let fields = object_fields payload |> Result.with_default []
+  let scope_id = Option.with_default "" (JsonObject.string_field "scope_id" fields)
+  let granted_by = Option.with_default "" (JsonObject.string_field "granted_by" fields)
+  let now = Option.with_default "" (JsonObject.string_field "now" fields)
+  let grants_raw = Option.with_default "[]" (JsonObject.raw_field "grants" fields)
+  let ids_raw = Option.with_default "[]" (JsonObject.raw_field "grant_ids" fields)
+  let ids = Option.with_default [] (JsonObject.decode_field (Schema.list Schema.string) ids_raw)
+  let parsed =
+    Result.bind
+      (fun items -> if List.is_empty items then Ok [] else normalize_all_grants items)
+      (parse_grants_array grants_raw)
+  match parsed with
+  | Err message -> JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote message)]
+  | Ok [] -> get_scope_json handle scope_id
+  | Ok normalized -> apply_upsert { store = handle; scope_id; ids; granted_by; now } normalized
+
+revoke_scope_json : String -> String -> String
+let revoke_scope_json handle payload =
+  let fields = object_fields payload |> Result.with_default []
+  let scope_id = Option.with_default "" (JsonObject.string_field "scope_id" fields)
+  let now = Option.with_default "" (JsonObject.string_field "now" fields)
+  provide (store_db handle) {
+    let changed =
+      try
+        Ok
+          (Db.Db.exec
+            "UPDATE plugin_scopes SET revoked_at = COALESCE(revoked_at, ?), grants_version = grants_version + 1, updated_at = ? WHERE id = ?"
+            [Db.SqlText now, Db.SqlText now, Db.SqlText scope_id])
+      with
+      | Db.DbError message -> Err message
+    match changed with
+    | Err message ->
+      JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote message)]
+    | Ok 0 ->
+      JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote "SCOPE_NOT_FOUND")]
+    | Ok _ ->
+      match load_scope_row scope_id with
+      | Ok (Some scp) -> JsonObject.object_of_pairs [("ok", "true"), ("scope", scp)]
+      | Ok None ->
+        JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote "SCOPE_NOT_FOUND")]
+      | Err message ->
+        JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote message)]
+  }
+
+/// --- scopes/* RPC validation and HTTP anchor logic --------------------------
+
+rpc_err : Int -> String -> String
+let rpc_err code message =
+  JsonObject.object_of_pairs [
+    ("ok", "false"),
+    ("code", show code),
+    ("message", JsonObject.quote message),
+  ]
+
+rpc_ok : String -> String
+let rpc_ok result_json = JsonObject.object_of_pairs [("ok", "true"), ("result", result_json)]
+
+payload_string : String -> String -> Option String
+let payload_string key raw =
+  match object_fields raw with
+  | Ok fields -> JsonObject.string_field key fields
+  | Err _ -> None
+
+payload_caps : String -> List String
+let payload_caps raw =
+  let fields = object_fields raw |> Result.with_default []
+  match JsonObject.raw_field "caps" fields with
+  | Some caps_raw ->
+    Option.with_default [] (JsonObject.decode_field (Schema.list Schema.string) caps_raw)
+  | None -> []
+
+owned_scope_json : String -> String -> String -> String
+let owned_scope_json handle plugin_id raw_scope_id =
+  let scope_id = String.trim raw_scope_id
+  if scope_id == "" then
+    rpc_err (0 - 32602) "scope_id is required"
+  else
+    provide (store_db handle) {
+      let loaded =
+        try load_scope_row scope_id with
+        | Db.DbError message -> Err message
+      match loaded with
+      | Err message -> rpc_err (0 - 32603) message
+      | Ok None -> rpc_err (0 - 32001) "SCOPE_NOT_FOUND"
+      | Ok (Some scope_json) ->
+        let fields = JsonObject.fields scope_json
+        let owner = Option.with_default "" (JsonObject.string_field "owner_plugin_id" fields)
+        if owner != plugin_id then
+          rpc_err (0 - 32001) "SCOPE_NOT_FOUND"
+        else
+          JsonObject.object_of_pairs [("ok", "true"), ("scope", scope_json)]
+    }
+
+prepare_scope_create : String -> String -> String
+let prepare_scope_create handle payload =
+  let plugin_id = Option.with_default "" (payload_string "plugin_id" payload)
+  let caps = payload_caps payload
+  let params = Option.with_default "" (payload_string "params" payload)
+  if has_cap caps scopes_capability |> not then
+    rpc_err (0 - 32001) "scopes capability required"
+  else
+    match object_fields params with
+    | Err _ -> rpc_err (0 - 32602) "invalid scopes/create params"
+    | Ok fields ->
+      let grants_raw = Option.with_default "[]" (JsonObject.raw_field "grants" fields)
+      let grants_result = parse_grants_array grants_raw
+      match grants_result with
+      | Err _ -> rpc_err (0 - 32602) "invalid scopes/create params"
+      | Ok grants ->
+        if List.is_empty grants |> not then
+          rpc_err
+            (0 - 32001)
+            "GRANT_DENIED: scopes/create cannot self-grant permissions; use scopes/request_grant"
+        else
+          let label = Option.with_default "" (JsonObject.string_field "label" fields)
+          JsonObject.object_of_pairs [
+            ("ok", "true"),
+            ("code", "0"),
+            ("message", ""),
+            ("plugin_id", JsonObject.quote plugin_id),
+            ("label", JsonObject.quote label),
+            ("handle", JsonObject.quote handle),
+          ]
+
+type alias GrantRequest = {
+  caps : List String
+  scope_id : String
+  scope_label : String
+  reason : String
+  timeout_ms : Int
+  items : List String
+}
+
+build_grant_request : String -> GrantRequest -> String
+let build_grant_request handle request =
+  let caps_json = Http.encode_json (Schema.list Schema.string) request.caps
+  if List.is_empty request.items || List.length request.items > scope_max_grants_per_req then
+    rpc_err (0 - 32602) "grants must contain 1..16 items"
+  else
+    match normalize_all_grants request.items with
+    | Err message -> rpc_err (0 - 32602) message
+    | Ok normalized ->
+      let allowed grant = grant_allowed_by_manifest_json caps_json grant.grant_json
+      match List.find (fun grant -> allowed grant |> not) normalized with
+      | Some grant ->
+        rpc_err
+          (0 - 32001)
+          ("GRANT_DENIED: grant exceeds manifest capabilities (" ++ grant.gkind ++ ")")
+      | None ->
+        JsonObject.object_of_pairs [
+          ("ok", "true"),
+          ("code", "0"),
+          ("message", ""),
+          ("scope_id", JsonObject.quote request.scope_id),
+          ("scope_label", JsonObject.quote request.scope_label),
+          ("grants", "[" ++ String.join "," (List.map .grant_json normalized) ++ "]"),
+          ("reason", JsonObject.quote (String.trim request.reason)),
+          ("timeout_ms", show request.timeout_ms),
+          ("handle", JsonObject.quote handle),
+        ]
+
+prepare_grant_request : String -> String -> String
+let prepare_grant_request handle payload =
+  let plugin_id = Option.with_default "" (payload_string "plugin_id" payload)
+  let caps = payload_caps payload
+  let params = Option.with_default "" (payload_string "params" payload)
+  if has_cap caps scopes_capability |> not then
+    rpc_err (0 - 32001) "scopes capability required"
+  else
+    match object_fields params with
+    | Err _ -> rpc_err (0 - 32602) "invalid scopes/request_grant params"
+    | Ok fields ->
+      let scope_id = Option.with_default "" (JsonObject.string_field "scope_id" fields)
+      let owned = owned_scope_json handle plugin_id scope_id
+      if String.contains "\"ok\":false" owned then
+        owned
+      else
+        grant_request_after_owned handle caps fields owned
+
+grant_request_after_owned : String -> List String -> List (String, String) -> String -> String
+let grant_request_after_owned handle caps fields owned =
+  let scope_json = Option.with_default "{}" (JsonObject.raw_field "scope" (JsonObject.fields owned))
+  let scope_fields = JsonObject.fields scope_json
+  let revoked = Option.with_default "" (JsonObject.string_field "revoked_at" scope_fields)
+  let raw_items = Option.with_default "[]" (JsonObject.raw_field "grants" fields)
+  if revoked != "" then
+    rpc_err (0 - 32001) "SCOPE_REVOKED"
+  else
+    match parse_grants_array raw_items with
+    | Err _ -> rpc_err (0 - 32602) "invalid scopes/request_grant params"
+    | Ok items ->
+      let fallback_scope_id = Option.with_default "" (JsonObject.string_field "scope_id" fields)
+      build_grant_request handle {
+        caps
+        scope_id =
+          Option.with_default fallback_scope_id (JsonObject.string_field "scope_id" scope_fields)
+        scope_label = Option.with_default "" (JsonObject.string_field "label" scope_fields)
+        reason = Option.with_default "" (JsonObject.string_field "reason" fields)
+        timeout_ms =
+          clamp_grant_timeout_ms (Option.with_default 0 (JsonObject.int_field "timeout_ms" fields))
+        items
+      }
+
+scope_list_rpc : String -> String -> String
+let scope_list_rpc handle plugin_id = provide (store_db handle) {
+  let loaded =
+    result {
+      let rows =
+        (Db.Db.query
+          "SELECT id, owner_plugin_id, label, private_root, grants_version, created_at, updated_at, COALESCE(revoked_at, '') FROM plugin_scopes WHERE owner_plugin_id = ? ORDER BY created_at ASC"
+          [Db.SqlText plugin_id]).rows
+      List.map
+        (fun row ->
+          match load_scope_grants (Db.cell 0 row) with
+          | Err message -> Db.fail message
+          | Ok grants -> scope_row_json row grants
+        )
+        rows
+    }
+    |> Db.map_error
+  match loaded with
+  | Err message -> rpc_err (0 - 32603) message
+  | Ok scopes -> rpc_ok (JsonObject.object_of_pairs [("scopes", list_json scopes)])
+}
+
+scope_get_rpc : String -> String -> String -> String
+let scope_get_rpc handle plugin_id params =
+  match object_fields params with
+  | Err _ -> rpc_err (0 - 32602) "invalid scopes/get params"
+  | Ok fields ->
+    let scope_id = Option.with_default "" (JsonObject.string_field "scope_id" fields)
+    let owned = owned_scope_json handle plugin_id scope_id
+    if String.contains "\"ok\":false" owned then
+      owned
+    else
+      let scope_json =
+        Option.with_default "" (JsonObject.raw_field "scope" (JsonObject.fields owned))
+      rpc_ok (JsonObject.object_of_pairs [("scope", scope_json)])
+
+scope_revoke_grant_rpc : String -> String -> String -> String -> String
+let scope_revoke_grant_rpc handle plugin_id now params =
+  match object_fields params with
+  | Err _ -> rpc_err (0 - 32602) "invalid scopes/revoke_grant params"
+  | Ok fields ->
+    let scope_id = Option.with_default "" (JsonObject.string_field "scope_id" fields)
+    let owned = owned_scope_json handle plugin_id scope_id
+    if String.contains "\"ok\":false" owned then
+      owned
+    else
+      let grant_raw =
+        JsonObject.object_of_pairs [
+          (
+            "kind",
+            JsonObject.quote (Option.with_default "" (JsonObject.string_field "kind" fields)),
+          ),
+          (
+            "target",
+            JsonObject.quote (Option.with_default "" (JsonObject.string_field "target" fields)),
+          ),
+          ("mode", JsonObject.quote "deny"),
+          ("config", "{}"),
+          ("revoke", "true"),
+        ]
+      match normalize_grant_result grant_raw with
+      | Err message -> rpc_err (0 - 32602) message
+      | Ok norm ->
+        let ctx = { store = handle; scope_id; ids = []; granted_by = "plugin_revoke"; now }
+        let updated = apply_upsert ctx [norm]
+        if String.contains "\"ok\":false" updated then
+          rpc_err
+            (0 - 32602)
+            (Option.with_default "" (JsonObject.string_field "error" (JsonObject.fields updated)))
+        else
+          let scope_json =
+            Option.with_default "" (JsonObject.string_field "scope" (JsonObject.fields updated))
+          rpc_ok (JsonObject.object_of_pairs [("scope", scope_json)])
+
+scope_revoke_rpc : String -> String -> String -> String -> String
+let scope_revoke_rpc handle plugin_id now params =
+  match object_fields params with
+  | Err _ -> rpc_err (0 - 32602) "invalid scopes/revoke params"
+  | Ok fields ->
+    let scope_id = Option.with_default "" (JsonObject.string_field "scope_id" fields)
+    let owned = owned_scope_json handle plugin_id scope_id
+    if String.contains "\"ok\":false" owned then
+      owned
+    else
+      let scope_json =
+        Option.with_default "" (JsonObject.raw_field "scope" (JsonObject.fields owned))
+      let actual_id =
+        Option.with_default
+          scope_id
+          (JsonObject.string_field "scope_id" (JsonObject.fields scope_json))
+      let rev =
+        revoke_scope_json
+          handle
+          (JsonObject.object_of_pairs [
+            ("scope_id", JsonObject.quote actual_id),
+            ("now", JsonObject.quote now),
+          ])
+      if String.contains "\"ok\":false" rev then
+        rpc_err
+          (0 - 32603)
+          (Option.with_default "" (JsonObject.string_field "error" (JsonObject.fields rev)))
+      else
+        let updated =
+          Option.with_default "" (JsonObject.string_field "scope" (JsonObject.fields rev))
+        rpc_ok
+          (JsonObject.object_of_pairs [
+            ("scope", updated),
+            ("scope_id", JsonObject.quote actual_id),
+          ])
+
+handle_scope_rpc : String -> String -> String
+let handle_scope_rpc handle payload =
+  let plugin_id = Option.with_default "" (payload_string "plugin_id" payload)
+  let caps = payload_caps payload
+  let method = Option.with_default "" (payload_string "method" payload)
+  let params = Option.with_default "" (payload_string "params" payload)
+  let now = Option.with_default "" (payload_string "now" payload)
+  if has_cap caps scopes_capability |> not then
+    rpc_err (0 - 32001) "scopes capability required"
+  else if method == "scopes/list" then
+    scope_list_rpc handle plugin_id
+  else if method == "scopes/get" then
+    scope_get_rpc handle plugin_id params
+  else if method == "scopes/revoke_grant" then
+    scope_revoke_grant_rpc handle plugin_id now params
+  else if method == "scopes/revoke" then
+    scope_revoke_rpc handle plugin_id now params
+  else
+    rpc_err (0 - 32601) ("unknown plugin method: " ++ method)
+
+mutate_scope_grant_json : String -> String -> String
+let mutate_scope_grant_json handle payload =
+  let plugin_id = Option.with_default "" (payload_string "plugin_id" payload)
+  let scope_id = Option.with_default "" (payload_string "scope_id" payload)
+  let body = Option.with_default "" (payload_string "body" payload)
+  let now = Option.with_default "" (payload_string "now" payload)
+  let owned = owned_scope_json handle plugin_id scope_id
+  if String.contains "\"ok\":false" owned then
+    JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote "SCOPE_NOT_FOUND")]
+  else
+    match object_fields body with
+    | Err _ ->
+      JsonObject.object_of_pairs [
+        ("ok", "false"),
+        ("error", JsonObject.quote "invalid grant payload"),
+      ]
+    | Ok fields ->
+      let grants_raw = Option.with_default "[]" (JsonObject.raw_field "grants" fields)
+      match parse_grants_array grants_raw with
+      | Err _ ->
+        JsonObject.object_of_pairs [
+          ("ok", "false"),
+          ("error", JsonObject.quote "invalid grant payload"),
+        ]
+      | Ok [] ->
+        let single_kind = Option.with_default "" (JsonObject.string_field "kind" fields)
+        if String.trim single_kind == "" then
+          JsonObject.object_of_pairs [
+            ("ok", "false"),
+            ("error", JsonObject.quote "at least one grant is required"),
+          ]
+        else
+          let single =
+            JsonObject.object_of_pairs [
+              ("kind", JsonObject.quote single_kind),
+              ("target", Option.with_default "\"\"" (JsonObject.raw_field "target" fields)),
+              ("mode", Option.with_default "\"\"" (JsonObject.raw_field "mode" fields)),
+              ("config", Option.with_default "{}" (JsonObject.raw_field "config" fields)),
+              ("revoke", Option.with_default "false" (JsonObject.raw_field "revoke" fields)),
+            ]
+          apply_mutation handle scope_id now [single]
+      | Ok items -> apply_mutation handle scope_id now items
+
+apply_mutation : String -> String -> String -> List String -> String
+let apply_mutation handle scope_id now items =
+  match normalize_all_grants items with
+  | Err message -> JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote message)]
+  | Ok normalized ->
+    let ctx = { store = handle; scope_id; ids = []; granted_by = "user"; now }
+    let updated = apply_upsert ctx normalized
+    if String.contains "\"ok\":false" updated then
+      let message =
+        Option.with_default "" (JsonObject.string_field "error" (JsonObject.fields updated))
+      JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote message)]
+    else
+      let scope_json =
+        Option.with_default "" (JsonObject.string_field "scope" (JsonObject.fields updated))
+      let response = JsonObject.object_of_pairs [("scope", scope_json)]
+      JsonObject.object_of_pairs [("ok", "true"), ("body", JsonObject.quote response)]

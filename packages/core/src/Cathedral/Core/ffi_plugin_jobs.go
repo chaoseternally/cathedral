@@ -3,8 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"math"
-	"sort"
 	"strings"
 	"time"
 
@@ -15,23 +13,14 @@ import (
 // Plugin background jobs (`jobs/*`) and the `ui/ask` host callback
 // ============================================================================
 //
-// Jobs are host-tracked records owned by the plugin that started them
-// (`cfg.PluginID`): `jobs/list` and every mutation are scoped to that owner,
-// and a mutation aimed at another plugin's job is a capability denial
-// (-32001). Records live only in memory; every change is broadcast as
-// `plugin_job_updated` so the UI Jobs surface (SubagentMonitor) updates live,
-// and the same list is served over HTTP (`GET /api/plugin-jobs`,
-// `POST /api/plugin-jobs/:id/cancel`) for the UI to (re)load and cancel.
-//
-// `ui/ask` is strictly gated on the `ui_ask` capability (-32001). The host
-// registers a pending ask, broadcasts `plugin_ask_requested`, and this plugin
-// call blocks until the UI answers over `POST /api/plugin-asks/:ask_id`, the
-// (clamped) timeout expires, or the plugin process stops — mirroring the
-// approval gate's claim-under-lock resolution so an answer is delivered once.
+// Portable job logic (schema, normalization, state transitions, pruning,
+// JSON views, `jobs/*` and `ui/ask` validation) lives in `PluginJobsLogic.fl`.
+// This file keeps the Go runtime seams: the in-memory job/ask maps, mutexes,
+// hub broadcasts, blocking `ui/ask` channel waits tied to process lifecycle,
+// and the HTTP FFI anchors.
 //
 // This file is anchored in the Flick build by the used foreign declarations
-// `list_plugin_jobs` / `cancel_plugin_job` / `resolve_plugin_ask` in Ffi.fl
-// (see ffi_plugin_crons.go for why the anchor is needed at all).
+// `list_plugin_jobs` / `cancel_plugin_job` / `resolve_plugin_ask` in Ffi.fl.
 
 const (
 	pluginAskCapability       = "ui_ask"
@@ -42,16 +31,7 @@ const (
 )
 
 func clampPluginAskTimeoutMS(ms int) int {
-	if ms <= 0 {
-		return pluginAskDefaultTimeoutMS
-	}
-	if ms < pluginAskMinTimeoutMS {
-		return pluginAskMinTimeoutMS
-	}
-	if ms > pluginAskMaxTimeoutMS {
-		return pluginAskMaxTimeoutMS
-	}
-	return ms
+	return int(F_Cathedral_Core_PluginJobsLogic__clamp_ask_timeout_ms(flickBridgeFiber(), int32(ms)))
 }
 
 // --- plugin job records -----------------------------------------------------
@@ -73,61 +53,34 @@ type pluginJobRecord struct {
 	StartedAt  string `json:"started_at"`
 	FinishedAt string `json:"finished_at,omitempty"`
 	DurationMs int64  `json:"duration_ms"`
-
-	createdAt  time.Time `json:"-"`
-	finishedAt time.Time `json:"-"`
 }
 
 func isTerminalPluginJobStatus(status string) bool {
-	switch status {
-	case "done", "failed", "cancelled":
-		return true
-	}
-	return false
+	return F_Cathedral_Core_PluginJobsLogic__is_terminal_job_status(flickBridgeFiber(), status)
 }
 
 // normalizePluginJobStatus maps plugin spellings onto the host vocabulary;
 // "" reports an unknown status.
 func normalizePluginJobStatus(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "running", "queued":
-		return strings.ToLower(strings.TrimSpace(raw))
-	case "done", "completed", "complete", "success", "succeeded", "ok":
-		return "done"
-	case "failed", "failure", "error":
-		return "failed"
-	case "cancelled", "canceled", "cancel":
-		return "cancelled"
-	}
-	return ""
+	return F_Cathedral_Core_PluginJobsLogic__normalize_job_status(flickBridgeFiber(), raw)
 }
 
 // normalizePluginJobProgress accepts a percentage (0-100) or a fraction
 // (0-1, scaled to a percentage) and clamps it into [0, 100].
 func normalizePluginJobProgress(v float64) float64 {
-	if math.IsNaN(v) || math.IsInf(v, 0) {
-		return 0
-	}
-	if v > 0 && v <= 1 {
-		v *= 100
-	}
-	if v < 0 {
-		return 0
-	}
-	if v > 100 {
-		return 100
-	}
-	return v
+	return F_Cathedral_Core_PluginJobsLogic__normalize_job_progress(flickBridgeFiber(), v)
 }
 
-func (job *pluginJobRecord) view() pluginJobRecord {
-	out := *job
-	end := time.Now()
-	if !job.finishedAt.IsZero() {
-		end = job.finishedAt
+func pluginJobView(job pluginJobRecord) pluginJobRecord {
+	encoded, err := json.Marshal(job)
+	if err != nil {
+		return job
 	}
-	if !job.createdAt.IsZero() && end.After(job.createdAt) {
-		out.DurationMs = end.Sub(job.createdAt).Milliseconds()
+	now := time.Now().UTC().Format(time.RFC3339)
+	raw := F_Cathedral_Core_PluginJobsLogic__job_view_json(flickBridgeFiber(), string(encoded), now)
+	var out pluginJobRecord
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return job
 	}
 	return out
 }
@@ -137,27 +90,7 @@ func (s *sqliteStore) ensurePluginJobsSchema() {
 		return
 	}
 	s.pluginJobsOnce.Do(func() {
-		for _, ddl := range []string{
-			`CREATE TABLE IF NOT EXISTS plugin_jobs (
-				id TEXT PRIMARY KEY,
-				plugin_id TEXT NOT NULL,
-				project_id TEXT NOT NULL DEFAULT '',
-				scope_id TEXT NOT NULL DEFAULT '',
-				title TEXT NOT NULL,
-				detail TEXT NOT NULL DEFAULT '',
-				error TEXT NOT NULL DEFAULT '',
-				status TEXT NOT NULL,
-				progress REAL NOT NULL DEFAULT 0,
-				created_at TEXT NOT NULL,
-				updated_at TEXT NOT NULL,
-				started_at TEXT NOT NULL,
-				finished_at TEXT NOT NULL DEFAULT '',
-				duration_ms INTEGER NOT NULL DEFAULT 0
-			)`,
-			`CREATE INDEX IF NOT EXISTS idx_plugin_jobs_plugin ON plugin_jobs(plugin_id, created_at DESC)`,
-		} {
-			_, _ = s.db.Exec(ddl)
-		}
+		_ = F_Cathedral_Core_PluginJobsLogic__ensure_jobs_schema(flickBridgeFiber(), flickStoreHandle(s))
 	})
 }
 
@@ -166,22 +99,11 @@ func (s *sqliteStore) upsertPluginJob(job pluginJobRecord) {
 		return
 	}
 	s.ensurePluginJobsSchema()
-	_, _ = s.db.Exec(
-		`INSERT INTO plugin_jobs(id, plugin_id, project_id, scope_id, title, detail, error, status, progress, created_at, updated_at, started_at, finished_at, duration_ms)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-		 ON CONFLICT(id) DO UPDATE SET
-		   scope_id=excluded.scope_id,
-		   title=excluded.title,
-		   detail=excluded.detail,
-		   error=excluded.error,
-		   status=excluded.status,
-		   progress=excluded.progress,
-		   updated_at=excluded.updated_at,
-		   finished_at=excluded.finished_at,
-		   duration_ms=excluded.duration_ms`,
-		job.ID, job.PluginID, job.ProjectID, job.ScopeID, job.Title, job.Detail, job.Error, job.Status, job.Progress,
-		job.CreatedAt, job.UpdatedAt, job.StartedAt, job.FinishedAt, job.DurationMs,
-	)
+	encoded, err := json.Marshal(job)
+	if err != nil {
+		return
+	}
+	_ = F_Cathedral_Core_PluginJobsLogic__upsert_job_json(flickBridgeFiber(), flickStoreHandle(s), string(encoded))
 }
 
 func (d *cathedralDaemon) loadPluginJobsLocked() {
@@ -190,32 +112,16 @@ func (d *cathedralDaemon) loadPluginJobsLocked() {
 	}
 	d.pluginJobsLoaded = true
 	d.store.ensurePluginJobsSchema()
-	rows, err := d.store.reader().Query(
-		`SELECT id, plugin_id, project_id, COALESCE(scope_id, ''), title, detail, error, status, progress, created_at, updated_at, started_at, finished_at, duration_ms
-		 FROM plugin_jobs ORDER BY created_at DESC LIMIT ?`,
-		pluginJobsMaxRetained,
-	)
-	if err != nil {
+	raw := F_Cathedral_Core_PluginJobsLogic__load_jobs_json(flickBridgeFiber(), flickStoreHandle(d.store), int32(pluginJobsMaxRetained))
+	var loaded []pluginJobRecord
+	if err := json.Unmarshal([]byte(raw), &loaded); err != nil {
 		return
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var j pluginJobRecord
-		if err := rows.Scan(&j.ID, &j.PluginID, &j.ProjectID, &j.ScopeID, &j.Title, &j.Detail, &j.Error, &j.Status, &j.Progress, &j.CreatedAt, &j.UpdatedAt, &j.StartedAt, &j.FinishedAt, &j.DurationMs); err != nil {
-			continue
-		}
-		j.JobID = j.ID
-		if t, err := time.Parse(time.RFC3339, j.CreatedAt); err == nil {
-			j.createdAt = t
-		}
-		if j.FinishedAt != "" {
-			if t, err := time.Parse(time.RFC3339, j.FinishedAt); err == nil {
-				j.finishedAt = t
-			}
-		}
-		if _, exists := d.pluginJobs[j.ID]; !exists {
-			cp := j
-			d.pluginJobs[j.ID] = &cp
+	for _, job := range loaded {
+		job.JobID = job.ID
+		if _, exists := d.pluginJobs[job.ID]; !exists {
+			copy := job
+			d.pluginJobs[job.ID] = &copy
 		}
 	}
 }
@@ -259,7 +165,6 @@ func (d *cathedralDaemon) createPluginJobWithScope(pluginID, projectID, scopeID,
 		CreatedAt: now.Format(time.RFC3339),
 		UpdatedAt: now.Format(time.RFC3339),
 		StartedAt: now.Format(time.RFC3339),
-		createdAt: now,
 	}
 	job.JobID = job.ID
 	if progress != nil {
@@ -270,7 +175,7 @@ func (d *cathedralDaemon) createPluginJobWithScope(pluginID, projectID, scopeID,
 	d.ensurePluginJobMapsLocked()
 	d.pluginJobs[job.ID] = job
 	d.prunePluginJobsLocked()
-	view := job.view()
+	view := pluginJobView(*job)
 	d.pluginJobsMu.Unlock()
 	if d.store != nil {
 		d.store.upsertPluginJob(view)
@@ -285,18 +190,21 @@ func (d *cathedralDaemon) prunePluginJobsLocked() {
 	if len(d.pluginJobs) <= pluginJobsMaxRetained {
 		return
 	}
-	terminal := make([]*pluginJobRecord, 0)
+	jobs := make([]pluginJobRecord, 0, len(d.pluginJobs))
 	for _, job := range d.pluginJobs {
-		if isTerminalPluginJobStatus(job.Status) {
-			terminal = append(terminal, job)
-		}
+		jobs = append(jobs, *job)
 	}
-	sort.Slice(terminal, func(i, j int) bool {
-		return terminal[i].createdAt.Before(terminal[j].createdAt)
-	})
-	for len(d.pluginJobs) > pluginJobsMaxRetained && len(terminal) > 0 {
-		delete(d.pluginJobs, terminal[0].ID)
-		terminal = terminal[1:]
+	encoded, err := json.Marshal(jobs)
+	if err != nil {
+		return
+	}
+	raw := F_Cathedral_Core_PluginJobsLogic__prune_job_ids_json(flickBridgeFiber(), string(encoded), int32(pluginJobsMaxRetained))
+	var ids []string
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+		return
+	}
+	for _, id := range ids {
+		delete(d.pluginJobs, id)
 	}
 }
 
@@ -310,16 +218,22 @@ func (d *cathedralDaemon) listPluginJobs(pluginID string) []pluginJobRecord {
 	jobs := make([]pluginJobRecord, 0, len(d.pluginJobs))
 	for _, job := range d.pluginJobs {
 		if pluginID == "" || job.PluginID == pluginID {
-			jobs = append(jobs, job.view())
+			jobs = append(jobs, pluginJobView(*job))
 		}
 	}
-	sort.Slice(jobs, func(i, j int) bool {
-		if jobs[i].CreatedAt != jobs[j].CreatedAt {
-			return jobs[i].CreatedAt > jobs[j].CreatedAt
-		}
-		return jobs[i].ID > jobs[j].ID
-	})
+	sortPluginJobs(jobs)
 	return jobs
+}
+
+func sortPluginJobs(jobs []pluginJobRecord) {
+	for i := 0; i < len(jobs); i++ {
+		for j := i + 1; j < len(jobs); j++ {
+			if jobs[j].CreatedAt > jobs[i].CreatedAt ||
+				(jobs[j].CreatedAt == jobs[i].CreatedAt && jobs[j].ID > jobs[i].ID) {
+				jobs[i], jobs[j] = jobs[j], jobs[i]
+			}
+		}
+	}
 }
 
 // ownedPluginJobLocked resolves a job under pluginJobsMu. found=false means
@@ -335,20 +249,6 @@ func (d *cathedralDaemon) ownedPluginJobLocked(pluginID, id string) (*pluginJobR
 	return job, true, true
 }
 
-func settlePluginJob(job *pluginJobRecord, status string, now time.Time) {
-	job.Status = status
-	job.UpdatedAt = now.Format(time.RFC3339)
-	if isTerminalPluginJobStatus(status) {
-		if job.finishedAt.IsZero() {
-			job.finishedAt = now
-			job.FinishedAt = now.Format(time.RFC3339)
-		}
-		if status == "done" {
-			job.Progress = 100
-		}
-	}
-}
-
 // updatePluginJob applies one jobs/update mutation. An empty pluginID means
 // the host itself (HTTP), which may touch any plugin's job.
 func (d *cathedralDaemon) updatePluginJob(pluginID, id string, status *string, detail *string, progress *float64) (pluginJobRecord, bool, bool) {
@@ -359,21 +259,19 @@ func (d *cathedralDaemon) updatePluginJob(pluginID, id string, status *string, d
 		d.pluginJobsMu.Unlock()
 		return pluginJobRecord{}, found, owned
 	}
-	if !isTerminalPluginJobStatus(job.Status) {
-		now := time.Now().UTC()
-		if detail != nil {
-			job.Detail = *detail
-		}
-		if progress != nil {
-			job.Progress = normalizePluginJobProgress(*progress)
-		}
-		if status != nil {
-			settlePluginJob(job, *status, now)
-		} else {
-			job.UpdatedAt = now.Format(time.RFC3339)
-		}
+	jobJSON, _ := json.Marshal(*job)
+	updateJSON, _ := json.Marshal(struct {
+		Status   *string  `json:"status,omitempty"`
+		Detail   *string  `json:"detail,omitempty"`
+		Progress *float64 `json:"progress,omitempty"`
+	}{Status: status, Detail: detail, Progress: progress})
+	now := time.Now().UTC().Format(time.RFC3339)
+	raw := F_Cathedral_Core_PluginJobsLogic__update_job_json(flickBridgeFiber(), string(jobJSON), string(updateJSON), now)
+	var updated pluginJobRecord
+	if err := json.Unmarshal([]byte(raw), &updated); err == nil {
+		*job = updated
 	}
-	view := job.view()
+	view := *job
 	d.pluginJobsMu.Unlock()
 	if d.store != nil {
 		d.store.upsertPluginJob(view)
@@ -390,21 +288,20 @@ func (d *cathedralDaemon) finishPluginJob(pluginID, id string, ok bool, detail, 
 		d.pluginJobsMu.Unlock()
 		return pluginJobRecord{}, found, owned
 	}
-	if !isTerminalPluginJobStatus(job.Status) {
-		now := time.Now().UTC()
-		if strings.TrimSpace(detail) != "" {
-			job.Detail = detail
-		}
-		status := "done"
-		if !ok {
-			status = "failed"
-			if strings.TrimSpace(errText) != "" {
-				job.Error = errText
-			}
-		}
-		settlePluginJob(job, status, now)
+	jobJSON, _ := json.Marshal(*job)
+	now := time.Now().UTC().Format(time.RFC3339)
+	payload, _ := json.Marshal(map[string]any{
+		"ok":         ok,
+		"detail":     detail,
+		"error_text": errText,
+		"now":        now,
+	})
+	raw := F_Cathedral_Core_PluginJobsLogic__finish_job_json(flickBridgeFiber(), string(jobJSON), string(payload))
+	var updated pluginJobRecord
+	if err := json.Unmarshal([]byte(raw), &updated); err == nil {
+		*job = updated
 	}
-	view := job.view()
+	view := *job
 	d.pluginJobsMu.Unlock()
 	if d.store != nil {
 		d.store.upsertPluginJob(view)
@@ -421,10 +318,14 @@ func (d *cathedralDaemon) cancelPluginJob(pluginID, id string) (pluginJobRecord,
 		d.pluginJobsMu.Unlock()
 		return pluginJobRecord{}, found, owned
 	}
-	if !isTerminalPluginJobStatus(job.Status) {
-		settlePluginJob(job, "cancelled", time.Now().UTC())
+	jobJSON, _ := json.Marshal(*job)
+	now := time.Now().UTC().Format(time.RFC3339)
+	raw := F_Cathedral_Core_PluginJobsLogic__cancel_job_json(flickBridgeFiber(), string(jobJSON), now)
+	var updated pluginJobRecord
+	if err := json.Unmarshal([]byte(raw), &updated); err == nil {
+		*job = updated
 	}
-	view := job.view()
+	view := *job
 	d.pluginJobsMu.Unlock()
 	if d.store != nil {
 		d.store.upsertPluginJob(view)
@@ -451,151 +352,104 @@ func (d *cathedralDaemon) cancelPluginArtifacts(pluginID string) {
 
 // --- jobs/* callbacks --------------------------------------------------------
 
-type pluginJobStartParams struct {
-	Title    string   `json:"title"`
-	Detail   string   `json:"detail"`
-	ScopeID  string   `json:"scope_id"`
-	Progress *float64 `json:"progress"`
-}
-
-type pluginJobUpdateParams struct {
-	JobID    string   `json:"job_id"`
-	ID       string   `json:"id"`
-	Status   *string  `json:"status"`
-	Detail   *string  `json:"detail"`
-	Progress *float64 `json:"progress"`
-}
-
-func (in pluginJobUpdateParams) jobID() string {
-	if id := strings.TrimSpace(in.JobID); id != "" {
-		return id
-	}
-	return strings.TrimSpace(in.ID)
-}
-
-type pluginJobFinishParams struct {
-	JobID     string  `json:"job_id"`
-	ID        string  `json:"id"`
-	Ok        *bool   `json:"ok"`
-	Detail    *string `json:"detail"`
-	Error     *string `json:"error"`
-	ErrorText *string `json:"error_text"`
-}
-
-type pluginJobIDParams struct {
-	JobID string `json:"job_id"`
-	ID    string `json:"id"`
-}
-
-func (in pluginJobIDParams) jobID() string {
-	if id := strings.TrimSpace(in.JobID); id != "" {
-		return id
-	}
-	return strings.TrimSpace(in.ID)
-}
-
-func pluginJobErrText(in pluginJobFinishParams) string {
-	if in.Error != nil && strings.TrimSpace(*in.Error) != "" {
-		return *in.Error
-	}
-	if in.ErrorText != nil {
-		return *in.ErrorText
-	}
-	return ""
+type jobBridgeResponse struct {
+	OK      bool            `json:"ok"`
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Action  string          `json:"action"`
+	Data    json.RawMessage `json:"data"`
 }
 
 func (p *pluginProcess) handlePluginJobs(method string, params json.RawMessage) (any, *pluginRPCError) {
 	if p.daemon == nil {
 		return nil, pluginRPCInternal(errors.New("plugin daemon is unavailable"))
 	}
-	switch method {
-	case "jobs/start":
-		var in pluginJobStartParams
-		if len(params) > 0 {
-			if err := json.Unmarshal(params, &in); err != nil {
-				return nil, pluginRPCBadParams("invalid jobs/start params")
-			}
-		}
-		title := strings.TrimSpace(in.Title)
-		if title == "" {
-			return nil, pluginRPCBadParams("title is required")
-		}
-		scopeID := strings.TrimSpace(in.ScopeID)
-		if scopeID != "" {
-			if _, rpcErr := p.ownedPluginScope(scopeID); rpcErr != nil {
-				return nil, rpcErr
-			}
-		}
-		job := p.daemon.createPluginJobWithScope(p.cfg.PluginID, p.cfg.ProjectID, scopeID, title, strings.TrimSpace(in.Detail), in.Progress)
-		return map[string]any{"job_id": job.ID, "id": job.ID, "job": job}, nil
-	case "jobs/list":
+	trimmedParams := strings.TrimSpace(string(params))
+	if trimmedParams == "" && (method == "jobs/update" || method == "jobs/finish") {
+		return nil, pluginRPCBadParams("invalid " + method + " params")
+	}
+	if trimmedParams == "" {
+		trimmedParams = "{}"
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"plugin_id":  p.cfg.PluginID,
+		"project_id": p.cfg.ProjectID,
+		"method":     method,
+		"params":     json.RawMessage(trimmedParams),
+	})
+	raw := F_Cathedral_Core_PluginJobsLogic__prepare_job_rpc(flickBridgeFiber(), flickStoreHandle(p.daemon.store), string(payload))
+	var res jobBridgeResponse
+	if err := json.Unmarshal([]byte(raw), &res); err != nil {
+		return nil, pluginRPCInternal(err)
+	}
+	if !res.OK {
+		return nil, &pluginRPCError{Code: res.Code, Message: res.Message}
+	}
+	switch res.Action {
+	case "list":
 		return map[string]any{"jobs": p.daemon.listPluginJobs(p.cfg.PluginID)}, nil
-	case "jobs/update":
-		var in pluginJobUpdateParams
-		if err := json.Unmarshal(params, &in); err != nil {
-			return nil, pluginRPCBadParams("invalid jobs/update params")
+	case "start":
+		var in struct {
+			ScopeID  string   `json:"scope_id"`
+			Title    string   `json:"title"`
+			Detail   string   `json:"detail"`
+			Progress *float64 `json:"progress"`
 		}
-		var status *string
-		if in.Status != nil {
-			normalized := normalizePluginJobStatus(*in.Status)
-			if normalized == "" {
-				return nil, pluginRPCBadParams("invalid job status: " + *in.Status)
-			}
-			status = &normalized
+		if err := json.Unmarshal(res.Data, &in); err != nil {
+			return nil, pluginRPCInternal(err)
 		}
-		job, found, owned := p.daemon.updatePluginJob(p.cfg.PluginID, in.jobID(), status, in.Detail, in.Progress)
-		if id := in.jobID(); id == "" {
+		job := p.daemon.createPluginJobWithScope(p.cfg.PluginID, p.cfg.ProjectID, in.ScopeID, in.Title, in.Detail, in.Progress)
+		return map[string]any{"job_id": job.ID, "id": job.ID, "job": job}, nil
+	case "update":
+		var in struct {
+			JobID    string   `json:"job_id"`
+			Status   *string  `json:"status"`
+			Detail   *string  `json:"detail"`
+			Progress *float64 `json:"progress"`
+		}
+		if err := json.Unmarshal(res.Data, &in); err != nil {
+			return nil, pluginRPCInternal(err)
+		}
+		job, found, owned := p.daemon.updatePluginJob(p.cfg.PluginID, in.JobID, in.Status, in.Detail, in.Progress)
+		if in.JobID == "" {
 			return nil, pluginRPCBadParams("job_id is required")
 		} else if !found {
-			return nil, pluginRPCBadParams("plugin job not found: " + id)
+			return nil, pluginRPCBadParams("plugin job not found: " + in.JobID)
 		} else if !owned {
-			return nil, pluginRPCDenied("plugin job does not belong to this plugin: " + id)
+			return nil, pluginRPCDenied("plugin job does not belong to this plugin: " + in.JobID)
 		}
 		return map[string]any{"ok": true, "job": job}, nil
-	case "jobs/finish":
-		var in pluginJobFinishParams
-		if err := json.Unmarshal(params, &in); err != nil {
-			return nil, pluginRPCBadParams("invalid jobs/finish params")
+	case "finish":
+		var in struct {
+			JobID     string `json:"job_id"`
+			OK        bool   `json:"ok"`
+			Detail    string `json:"detail"`
+			ErrorText string `json:"error_text"`
 		}
-		paramsID := pluginJobIDParams{JobID: in.JobID, ID: in.ID}
-		errText := pluginJobErrText(in)
-		ok := strings.TrimSpace(errText) == ""
-		if in.Ok != nil {
-			ok = *in.Ok
+		if err := json.Unmarshal(res.Data, &in); err != nil {
+			return nil, pluginRPCInternal(err)
 		}
-		detail := ""
-		if in.Detail != nil {
-			detail = *in.Detail
-		}
-		id := paramsID.jobID()
-		if id == "" {
-			return nil, pluginRPCBadParams("job_id is required")
-		}
-		job, found, owned := p.daemon.finishPluginJob(p.cfg.PluginID, id, ok, detail, errText)
+		job, found, owned := p.daemon.finishPluginJob(p.cfg.PluginID, in.JobID, in.OK, in.Detail, in.ErrorText)
 		if !found {
-			return nil, pluginRPCBadParams("plugin job not found: " + id)
+			return nil, pluginRPCBadParams("plugin job not found: " + in.JobID)
 		}
 		if !owned {
-			return nil, pluginRPCDenied("plugin job does not belong to this plugin: " + id)
+			return nil, pluginRPCDenied("plugin job does not belong to this plugin: " + in.JobID)
 		}
 		return map[string]any{"ok": true, "job": job}, nil
-	case "jobs/cancel":
-		var in pluginJobIDParams
-		if len(params) > 0 {
-			if err := json.Unmarshal(params, &in); err != nil {
-				return nil, pluginRPCBadParams("invalid jobs/cancel params")
-			}
+	case "cancel":
+		var in struct {
+			JobID string `json:"job_id"`
 		}
-		id := in.jobID()
-		if id == "" {
-			return nil, pluginRPCBadParams("job_id is required")
+		if err := json.Unmarshal(res.Data, &in); err != nil {
+			return nil, pluginRPCInternal(err)
 		}
-		job, found, owned := p.daemon.cancelPluginJob(p.cfg.PluginID, id)
+		job, found, owned := p.daemon.cancelPluginJob(p.cfg.PluginID, in.JobID)
 		if !found {
-			return nil, pluginRPCBadParams("plugin job not found: " + id)
+			return nil, pluginRPCBadParams("plugin job not found: " + in.JobID)
 		}
 		if !owned {
-			return nil, pluginRPCDenied("plugin job does not belong to this plugin: " + id)
+			return nil, pluginRPCDenied("plugin job does not belong to this plugin: " + in.JobID)
 		}
 		return map[string]any{"ok": true, "job": job}, nil
 	default:
@@ -625,68 +479,54 @@ type pendingPluginAsk struct {
 	ch           chan pluginAskResult
 }
 
-type pluginAskParams struct {
-	Title        string   `json:"title"`
-	Message      string   `json:"message"`
-	Kind         string   `json:"kind"`
-	Options      []string `json:"options"`
-	DefaultValue string   `json:"default_value"`
-	TimeoutMS    int      `json:"timeout_ms"`
-}
-
 func (p *pluginProcess) handlePluginAsk(params json.RawMessage) (any, *pluginRPCError) {
 	if p.daemon == nil {
 		return nil, pluginRPCInternal(errors.New("plugin daemon is unavailable"))
 	}
-	var in pluginAskParams
-	if len(params) > 0 {
-		if err := json.Unmarshal(params, &in); err != nil {
-			return nil, pluginRPCBadParams("invalid ui/ask params")
+	trimmed := strings.TrimSpace(string(params))
+	if trimmed == "" {
+		trimmed = "{}"
+	}
+	raw := F_Cathedral_Core_PluginJobsLogic__parse_ask_params(flickBridgeFiber(), trimmed)
+	var res struct {
+		OK           bool     `json:"ok"`
+		Code         int      `json:"code"`
+		Message      string   `json:"message"`
+		Title        string   `json:"title"`
+		AskMessage   string   `json:"message_text"`
+		Kind         string   `json:"kind"`
+		Options      []string `json:"options"`
+		DefaultValue string   `json:"default_value"`
+		TimeoutMS    int      `json:"timeout_ms"`
+		Body         string   `json:"body"`
+	}
+	// The response uses `message` for both errors and the ask message; decode
+	// twice through a generic map so both survive.
+	var generic map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &generic); err != nil {
+		return nil, pluginRPCInternal(err)
+	}
+	if err := json.Unmarshal([]byte(raw), &res); err != nil {
+		return nil, pluginRPCInternal(err)
+	}
+	if !res.OK {
+		code := res.Code
+		if code == 0 {
+			code = -32602
 		}
+		return nil, &pluginRPCError{Code: code, Message: res.Message}
 	}
-	title := strings.TrimSpace(in.Title)
-	if title == "" {
-		return nil, pluginRPCBadParams("title is required")
-	}
-	kind := strings.ToLower(strings.TrimSpace(in.Kind))
-	if kind == "" {
-		kind = "confirm"
-	}
-	if kind != "confirm" && kind != "text" && kind != "select" {
-		return nil, pluginRPCBadParams("invalid ui/ask kind: " + in.Kind)
-	}
-	options := make([]string, 0, len(in.Options))
-	for _, option := range in.Options {
-		if trimmed := strings.TrimSpace(option); trimmed != "" {
-			options = append(options, trimmed)
-		}
-	}
-	if kind == "select" && len(options) == 0 {
-		return nil, pluginRPCBadParams("ui/ask select requires options")
-	}
-	defaultValue := in.DefaultValue
-	if kind == "select" {
-		found := false
-		for _, option := range options {
-			if option == defaultValue {
-				found = true
-				break
-			}
-		}
-		if !found {
-			defaultValue = options[0]
-		}
-	}
-	timeoutMS := clampPluginAskTimeoutMS(in.TimeoutMS)
+	_ = json.Unmarshal(generic["message"], &res.AskMessage)
+	timeoutMS := res.TimeoutMS
 	ask := &pendingPluginAsk{
 		ID:           newID("ask"),
 		PluginID:     p.cfg.PluginID,
 		ProjectID:    p.cfg.ProjectID,
-		Title:        title,
-		Message:      in.Message,
-		Kind:         kind,
-		Options:      options,
-		DefaultValue: defaultValue,
+		Title:        res.Title,
+		Message:      res.AskMessage,
+		Kind:         res.Kind,
+		Options:      res.Options,
+		DefaultValue: res.DefaultValue,
 		TimeoutMS:    timeoutMS,
 		CreatedAt:    time.Now().UTC().Format(time.RFC3339),
 		ch:           make(chan pluginAskResult, 1),
