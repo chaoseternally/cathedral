@@ -12,11 +12,6 @@ import Cathedral.Core.Context as Context
 /// A handle is an opaque string; Go owns the object behind it.
 opaque type alias Store = String
 
-/// Opaque store handle constructor for Go-bridge modules that accept the
-/// handle as a plain string.
-store_handle : String -> Store
-let store_handle raw = raw
-
 /// The in-memory daemon: store, hub, sessions, terminals and transports.
 opaque type alias Daemon = String
 
