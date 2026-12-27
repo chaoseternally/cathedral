@@ -37,10 +37,26 @@ const readyItems = computed(() =>
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.provider-usage-bar::-webkit-scrollbar {
+  display: none;
 }
 
 .provider-usage-chip {
   display: inline-flex;
   align-items: center;
+  flex: none;
+}
+
+@media (max-width: 720px) {
+  .provider-usage-bar {
+    display: none;
+  }
 }
 </style>

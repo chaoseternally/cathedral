@@ -57,7 +57,7 @@ const widgets = computed(() =>
       </button>
       <span v-if="activeProject && isGitRepo && gitHead" class="topbar-branch mono" :title="'HEAD: ' + gitHead">
         <CatIcon name="git" :size="11" />
-        {{ gitHead }}
+        <span class="topbar-branch__text">{{ gitHead }}</span>
       </span>
     </div>
 
@@ -80,13 +80,26 @@ const widgets = computed(() =>
       <ApprovalCenter />
       <SubagentMonitor v-if="subagentsPluginEnabled" />
       <span class="topbar-sep" aria-hidden="true" />
-      <CatButton variant="secondary" size="xs" :title="t('conversationBranchesAltB')" @click="openBranchesModal">
+      <CatButton
+        variant="secondary"
+        size="xs"
+        :title="t('conversationBranchesAltB')"
+        :aria-label="t('branches')"
+        @click="openBranchesModal"
+      >
         <CatIcon name="branch" :size="13" />
-        {{ t('branches') }}
+        <span class="tb-action-label">{{ t('branches') }}</span>
       </CatButton>
-      <CatButton v-if="terminalPluginEnabled" variant="secondary" size="xs" :title="t('openTerminal')" @click="openTermTab">
+      <CatButton
+        v-if="terminalPluginEnabled"
+        variant="secondary"
+        size="xs"
+        :title="t('openTerminal')"
+        :aria-label="t('terminal')"
+        @click="openTermTab"
+      >
         <CatIcon name="terminal" :size="13" />
-        {{ t('terminal') }}
+        <span class="tb-action-label">{{ t('terminal') }}</span>
       </CatButton>
       <CatButton
         variant="ghost"
@@ -109,7 +122,8 @@ const widgets = computed(() =>
   align-items: center;
   gap: 8px;
   height: var(--ds-ctrl-xs);
-  min-width: 220px;
+  flex: 0 1 340px;
+  min-width: 140px;
   max-width: 340px;
   padding: 0 8px 0 10px;
   border-radius: var(--ds-radius-md);
@@ -118,6 +132,7 @@ const widgets = computed(() =>
   color: var(--ds-text-dim);
   font-size: 12px;
   cursor: pointer;
+  overflow: hidden;
   transition: border-color var(--ds-dur-fast) var(--ds-ease), color var(--ds-dur-fast) var(--ds-ease), background-color var(--ds-dur-fast) var(--ds-ease);
 }
 
@@ -129,17 +144,32 @@ const widgets = computed(() =>
 
 .cmd-trigger__text {
   flex: 1;
+  min-width: 0;
   text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1280px) {
   .cmd-trigger {
+    flex: 0 0 auto;
     min-width: 0;
+    padding: 0 8px;
   }
   .cmd-trigger__text {
+    display: none;
+  }
+}
+
+@media (max-width: 1180px) {
+  .tb-action-label {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .cmd-trigger :deep(.cat-kbd) {
     display: none;
   }
 }

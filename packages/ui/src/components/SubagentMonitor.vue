@@ -621,6 +621,21 @@ onBeforeUnmount(() => {
   font-size: 10.5px;
 }
 
+@media (max-width: 1180px) {
+  .sa-trigger-state {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .sa-trigger {
+    padding: 0 7px;
+  }
+  .sa-trigger-label {
+    display: none;
+  }
+}
+
 .sa-trigger--busy .sa-trigger-state {
   color: var(--text-muted);
 }

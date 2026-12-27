@@ -96,18 +96,21 @@ button { cursor: pointer; }
 .topbar {
   height: 40px;
   flex: none;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  display: flex;
   align-items: center;
+  gap: 8px;
   padding: 0 10px;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
   user-select: none;
+  min-width: 0;
 }
 
-.tb-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.tb-center { display: flex; align-items: center; gap: 8px; font-weight: 500; color: var(--text); min-width: 0; }
-.tb-right { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
+.tb-left { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; }
+.tb-center { display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 500; color: var(--text); flex: 1 1 auto; min-width: 0; }
+.tb-right { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: 0 1 auto; min-width: 0; }
+.tb-right > * { flex: none; }
+.tb-right > .provider-usage-bar { flex: 0 1 auto; min-width: 0; }
 
 /* Brand is not a control: a plain wordmark, visually distinct from the
    project picker button next to it (previously both were identical pills). */
@@ -135,6 +138,8 @@ button { cursor: pointer; }
   align-items: center;
   gap: 6px;
   height: var(--ds-ctrl-xs);
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 240px;
   padding: 0 9px;
   border-radius: var(--ds-radius-md);
@@ -154,6 +159,7 @@ button { cursor: pointer; }
 }
 
 .project-trigger__name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -167,6 +173,7 @@ button { cursor: pointer; }
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex: none;
   height: 22px;
   padding: 0 7px;
   border-radius: var(--ds-radius-sm);
@@ -176,8 +183,13 @@ button { cursor: pointer; }
   font-size: 11px;
   max-width: 150px;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.topbar-branch__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .topbar-sep {
@@ -3846,15 +3858,22 @@ button.tree-row:hover {
 .ctx-actions { margin-top: 16px; display: flex; gap: 8px; flex-wrap: wrap; }
 
 /* ---------- Narrow viewports: shell compresses, nothing clips ---------- */
+@media (max-width: 1360px) {
+  .topbar-branch { display: none; }
+}
+
+@media (max-width: 1040px) {
+  .brand-mark { display: none; }
+  .topbar-sep { display: none; }
+}
+
 @media (max-width: 900px) {
   .tb-notice { max-width: 220px; }
 }
 
 @media (max-width: 720px) {
-  .topbar { padding: 0 8px; }
-  .brand-mark { font-size: 12.5px; }
-  .project-trigger { max-width: 150px; }
-  .topbar-branch { display: none; }
+  .topbar { padding: 0 8px; gap: 6px; }
+  .project-trigger { max-width: 140px; }
   .chat-scroll { padding: 16px 14px 12px; gap: 15px; }
   .composer-wrap { padding: 6px 10px 4px; }
   .msg-assistant .msg-body { padding-left: 2px; }

@@ -77,4 +77,13 @@ const clamped = computed(() => Math.max(0, Math.min(100, Math.round(props.remain
   color: var(--text-muted);
   font-size: 10px;
 }
+
+@media (max-width: 1500px) {
+  .usage-meter-time {
+    display: none;
+  }
+  .usage-meter.compact {
+    min-width: 0;
+  }
+}
 </style>
