@@ -1,0 +1,346 @@
+/// Policy for plugin host tools. The host supplies store and filesystem facts.
+module Cathedral.Core.PluginScopePolicy exposing (..)
+
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.GoBridge as Bridge
+import Cathedral.Core.Http as Http
+import Cathedral.Core.JsonObject as Obj
+
+type alias Grant = {
+  gkind : String
+  target : String
+  mode : String
+  revoked : Bool
+  workspace : String
+  operation : Bool
+  role_keys : List String
+} deriving Schema
+
+type alias Scope = {
+  plugin : String
+  id : String
+  revoked : Bool
+  grants : List Grant
+} deriving Schema
+
+type alias Request = {
+  snapshot : Scope
+  caps : List String
+  core : Bool
+  skills : Bool
+  subagents : Bool
+  tool : String
+  execute : Bool
+  effect : String
+  detail : String
+  profile : Profile
+  approval : String
+  nested : Bool
+  cron : Bool
+} deriving Schema
+
+type alias Profile = {
+  fs_read : String
+  fs_write : String
+  shell : String
+  net : String
+  mcp : String
+  subagent : String
+  use_bwrap : Bool
+} deriving Schema
+
+type alias Decision = { action : String; code : String; message : String; audit : String }
+  deriving Schema
+
+deny : String -> String -> String -> Decision
+let deny code message audit = { action = "deny"; code; message; audit }
+
+denied : String -> Decision
+let denied message = deny "GRANT_DENIED" message ("GRANT_DENIED: " ++ message)
+
+permit : String -> Decision
+let permit action = { action; code = ""; message = ""; audit = "" }
+
+/// Catalog membership and the capability ceiling share one table.
+capability : String -> String
+let capability tool =
+  match tool with
+  | "read" | "read_image" | "glob" | "grep" | "use_skill" -> "fs_read"
+  | "write" | "edit" -> "fs_write"
+  | "shell" -> "shell"
+  | "web_fetch" -> "net"
+  | "read_session" | "list_sessions" -> "sessions_read"
+  | "subagent_spawn" | "subagent_wait" | "subagent_status" | "subagent_cancel" -> "subagent"
+  | _ -> ""
+
+tool_schema : String -> String -> String -> String
+let tool_schema name description parameters =
+  Obj.object_of_pairs [
+    ("name", Obj.quote name),
+    ("description", Obj.quote description),
+    ("inputSchema", parameters),
+  ]
+
+catalog_json : Int -> String
+let catalog_json max_mib =
+  let tools =
+    ["core", "skills", "subagent"]
+    |> List.flat_map
+      (Bridge.tool_schemas_json
+        >> Http.decode (Schema.list Contract.PluginToolDef.schema)
+        >> Option.with_default [])
+    |> List.filter (capability _.name != "")
+    |> List.map (fun tool -> tool_schema tool.name tool.description tool.parameters_json)
+  let image =
+    tool_schema
+      "read_image"
+      "Load an image file (png, jpeg, webp, gif, up to \{max_mib} MiB) from private:/ or a granted project:<id>:/ path so you can inspect it visually."
+      "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Image path (e.g. private:/uploads/photo.png or project:<id>:/docs/ui.png).\"}},\"required\":[\"path\"]}"
+  let sessions =
+    tool_schema
+      "list_sessions"
+      "List Cathedral sessions accessible to the current scope (returns exact session IDs in ses_<uuid> format, titles, workspaces, and message counts). Use this before read_session."
+      "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Optional substring filter matched against session title or workspace.\"},\"limit\":{\"type\":\"integer\",\"description\":\"Maximum number of sessions to return (default 20, max 50).\"}}}"
+  "[" ++ String.join "," (List.append tools [image, sessions]) ++ "]"
+
+active : Scope -> String -> List Grant
+let active snapshot gkind =
+  List.filter (fun g -> g.gkind == gkind && not g.revoked && g.mode != "deny") snapshot.grants
+
+first_mode : Scope -> String -> String
+let first_mode snapshot gkind =
+  active snapshot gkind |> List.find (_.target == "") |> Option.map .mode |> Option.with_default ""
+
+session_grant : Grant -> Bool
+let session_grant g = g.mode == "allow" && g.operation
+
+named_grant : Scope -> String -> String -> Bool
+let named_grant snapshot gkind key =
+  active snapshot gkind
+  |> List.any (fun g ->
+    g.target == "*"
+      || (
+        if key == "" then
+          g.mode == "allow"
+        else if gkind == "skills" then
+          g.target == key
+        else
+          g.mode == "allow" && List.contains key g.role_keys
+      )
+  )
+
+grant_check : Scope -> String -> String -> (String, Bool)
+let grant_check snapshot tool cap =
+  if tool == "use_skill" then
+    ("skills", named_grant snapshot "skills" "")
+  else if cap == "fs_read" || cap == "fs_write" then
+    let modes = if cap == "fs_read" then ["ro", "rw"] else ["rw"]
+    (
+      cap,
+      List.contains (first_mode snapshot "private_fs") modes
+        || List.any (List.contains _.mode modes) (active snapshot "project_fs"),
+    )
+  else if cap == "shell" then
+    (cap, List.contains (first_mode snapshot cap) ["private_only", "scoped"])
+  else if cap == "net" then
+    (cap, first_mode snapshot cap == "allow")
+  else if cap == "sessions_read" then
+    ("sessions(read)", List.any session_grant (active snapshot "sessions"))
+  else
+    (cap, cap == "subagent" && named_grant snapshot cap "")
+
+profile_decision : Request -> Decision
+let profile_decision req =
+  let rule =
+    match req.effect with
+    | "fs_read" -> req.profile.fs_read
+    | "fs_write" -> req.profile.fs_write
+    | "shell" -> req.profile.shell
+    | "net" -> req.profile.net
+    | "mcp" -> req.profile.mcp
+    | "subagent" -> req.profile.subagent
+    | _ -> "deny"
+  let suffix = " (" ++ req.effect ++ "): " ++ req.detail
+  if rule == "allow" then
+    permit "allow"
+  else if rule != "ask" then
+    deny "GRANT_DENIED" ("denied by policy" ++ suffix) "denied by policy"
+  else if req.approval != "ask" || req.nested || req.cron then
+    deny "APPROVAL_REQUIRED" ("approval required" ++ suffix) "APPROVAL_REQUIRED"
+  else
+    permit "ask"
+
+manifest_allows : Request -> String -> Bool
+let manifest_allows req cap =
+  List.contains cap req.caps
+    || (cap == "fs_read" && req.tool != "use_skill" && List.contains "fs_write" req.caps)
+    || (cap == "sessions_read" && List.contains "sessions_write" req.caps)
+
+disabled_builtin : Request -> String -> String
+let disabled_builtin req cap =
+  if req.tool == "use_skill" then
+    if req.skills then "" else "cathedral-skills"
+  else if cap == "subagent" then
+    if req.subagents then "" else "cathedral-subagents"
+  else if cap == "sessions_read" || req.core then
+    ""
+  else
+    "cathedral-core-tools"
+
+authorize : Request -> Decision
+let authorize req =
+  let cap = capability req.tool
+  let disabled = disabled_builtin req cap
+  if req.snapshot.revoked then
+    deny "SCOPE_REVOKED" "scope is revoked" "SCOPE_REVOKED"
+  else if cap == "" then
+    let msg = "unsupported scoped host tool: " ++ req.tool
+    deny "INVALID_AGENT_REQUEST" msg ("INVALID_AGENT_REQUEST: " ++ msg)
+  else if disabled != "" then
+    denied (disabled ++ " is disabled")
+  else if not (manifest_allows req cap) then
+    denied (cap ++ " capability required")
+  else
+    let (name, granted) = grant_check req.snapshot req.tool cap
+    if not granted then
+      denied ("no active " ++ name ++ " scope grant")
+    else if req.execute then
+      profile_decision req
+    else
+      permit "allow"
+
+authorize_json : String -> String
+let authorize_json raw =
+  match Http.decode Request.schema raw with
+  | Some req -> Http.encode_json Decision.schema (authorize req)
+  | None -> ""
+
+normalize : String -> String
+let normalize raw =
+  let mime =
+    String.split ";" raw |> List.head |> Option.with_default "" |> String.trim |> String.to_lower
+  match mime with
+  | "image/jpg" -> "image/jpeg"
+  | "image/jpeg" | "image/png" | "image/webp" | "image/gif" -> mime
+  | _ -> ""
+
+image_mime : String -> String -> String -> String
+let image_mime sniffed declared extension =
+  let detected = normalize sniffed
+  let fallback = normalize declared
+  if detected != "" then
+    detected
+  else if fallback != "" then
+    fallback
+  else
+    match String.to_lower extension with
+    | ".png" -> "image/png"
+    | ".jpg" | ".jpeg" -> "image/jpeg"
+    | ".webp" -> "image/webp"
+    | ".gif" -> "image/gif"
+    | _ -> ""
+
+/// Check both the requested key and any resolved role aliases after approval.
+type alias Target = {
+  snapshot : Scope
+  tool : String
+  key : String
+  role_id : String
+  role_name : String
+} deriving Schema
+
+target_error : String -> String
+let target_error raw =
+  let Some target = Http.decode Target.schema raw else "invalid scope"
+  let role = named_grant target.snapshot "subagent"
+  if target.tool == "use_skill" then
+    if named_grant target.snapshot "skills" target.key then
+      ""
+    else
+      "skill not granted: " ++ target.key
+  else if not (role target.key) then
+    "subagent role not granted: " ++ target.key
+  else if target.role_id != "" && not (role target.role_id || role target.role_name) then
+    "subagent role not granted: " ++ target.role_name
+  else
+    ""
+
+type alias Session = {
+  session_id : String
+  title : String
+  workspace : String
+  clean : String
+  project_id : String
+  created_at : String
+  message_count : Int
+  owner : String
+  owner_scope : String
+} deriving Schema
+
+visible : Scope -> Session -> Bool
+let visible snapshot sess =
+  if sess.owner_scope != "" then
+    sess.owner == snapshot.plugin && sess.owner_scope == snapshot.id
+  else
+    active snapshot "sessions"
+    |> List.any (fun g ->
+      session_grant g
+        && (g.target == "*"
+          || (sess.project_id != "" && g.target == sess.project_id)
+          || g.workspace == sess.clean)
+    )
+
+session_json : Session -> String
+let session_json sess =
+  Obj.object_of_pairs
+    (List.concat [
+      [
+        ("session_id", Obj.quote sess.session_id),
+        ("title", Obj.quote sess.title),
+        ("workspace", Obj.quote sess.workspace),
+        ("created_at", Obj.quote sess.created_at),
+        ("message_count", show sess.message_count),
+      ],
+      if sess.project_id == "" then [] else [("project_id", Obj.quote sess.project_id)],
+      if sess.owner_scope == "" then [] else [("private", "true")],
+    ])
+
+sessions_json : String -> String -> String -> String -> String
+let sessions_json raw rows query limit =
+  let Some snapshot = Http.decode Scope.schema raw else ""
+  let Some candidates = Http.decode (Schema.list Session.schema) rows else ""
+  let needle = String.to_lower (String.trim query)
+  let matches text = String.contains needle (String.to_lower text)
+  let n = Int.parse (String.trim limit) |> Option.with_default 0
+  let selected =
+    candidates
+    |> List.filter (fun sess ->
+      visible snapshot sess && (needle == "" || matches sess.title || matches sess.workspace)
+    )
+    |> List.take (if n <= 0 then 20 else Int.min n 50)
+    |> List.map session_json
+  "[" ++ String.join "," selected ++ "]"
+
+/// Return indices so task payloads never cross the bridge.
+task_indices_json : String -> String -> String
+let task_indices_json raw wanted =
+  let Some ids = Http.decode (Schema.list Schema.string) raw else ""
+  let Some keys = Http.decode (Schema.list Schema.string) wanted else ""
+  List.range 0 (List.length ids)
+  |> List.filter (fun i ->
+    List.is_empty keys || List.contains (Option.with_default "" (List.get i ids)) keys
+  )
+  |> Http.encode_json (Schema.list Schema.int)
+
+keep_linked : Bool -> Int
+let keep_linked probe =
+  if probe then
+    String.length (authorize_json "")
+      + String.length (catalog_json 4)
+      + String.length (target_error "")
+      + String.length (image_mime "" "" "")
+      + String.length (sessions_json "" "" "" "")
+      + String.length (task_indices_json "" "")
+  else
+    0

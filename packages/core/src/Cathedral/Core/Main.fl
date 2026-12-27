@@ -25,6 +25,7 @@ import Cathedral.Core.HooksRuntime as HooksRuntime
 import Cathedral.Core.HttpTransport as HttpTransport
 import Cathedral.Core.Policy as Policy
 import Cathedral.Core.PluginProviders as PluginProviders
+import Cathedral.Core.PluginScopePolicy as PluginScopePolicy
 import Cathedral.Core.Roles as Roles
 import Cathedral.Core.Storage.Db as Db
 import Cathedral.Core.Storage.Schema as Schema
@@ -116,6 +117,7 @@ let main () =
   let _ = GoBridge.keep_linked false
   let _ = PluginGitService.keep_linked false
   let _ = PluginRpcLogic.keep_linked false
+  let _ = PluginScopePolicy.keep_linked false
   let _ = DupsBridge.keep_linked false
   let _ = LlmProtocol.keep_linked false
   let port =
