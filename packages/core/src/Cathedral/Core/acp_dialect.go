@@ -82,16 +82,31 @@ func (acpPlainDialect) scrubEnv(env []string) []string { return env }
 
 func (acpPlainDialect) skipAuthenticate() bool { return false }
 
+func dialectChildSession(dialect string, params, upd map[string]any, root string) string {
+	session, _ := params["sessionId"].(string)
+	// Keep potentially large content and tool outputs off the identity lookup path.
+	identity := map[string]any{
+		"sessionId": upd["sessionId"], "_meta": upd["_meta"], "toolCallId": upd["toolCallId"],
+		"agentThreadId": upd["agentThreadId"], "agent_thread_id": upd["agent_thread_id"],
+	}
+	return F_Cathedral_Core_AcpDialectLogic__child_session(flickBridgeFiber(), dialect, session, marshalBridgeValue(identity), root)
+}
+
+func dialectSubagentInput(dialect string, upd map[string]any) (string, string, string, bool) {
+	title, _ := upd["title"].(string)
+	raw := F_Cathedral_Core_AcpDialectLogic__subagent_input(flickBridgeFiber(), dialect, marshalBridgeValue(upd["rawInput"]), title)
+	var detail struct {
+		Agent, Description, Prompt string
+		Background                 bool
+	}
+	if json.Unmarshal([]byte(raw), &detail) != nil {
+		return "", "", "", false
+	}
+	return detail.Agent, detail.Description, detail.Prompt, detail.Background
+}
+
 func (acpPlainDialect) childSessionID(params, upd map[string]any, root string) string {
-	if params != nil {
-		if sid, _ := params["sessionId"].(string); strings.TrimSpace(sid) != "" && strings.TrimSpace(sid) != root {
-			return strings.TrimSpace(sid)
-		}
-	}
-	if sid, _ := upd["sessionId"].(string); strings.TrimSpace(sid) != "" && strings.TrimSpace(sid) != root {
-		return strings.TrimSpace(sid)
-	}
-	return ""
+	return dialectChildSession("plain", params, upd, root)
 }
 
 func (acpPlainDialect) backgroundSession(string) string      { return "" }
@@ -190,35 +205,24 @@ type acpLaunchOverride struct {
 // acpLaunchShort maps a provider id to its short launch key: the "-acp"
 // suffix is trimmed, and agy's "antigravity" alias folds to "agy".
 func acpLaunchShort(provider string) string {
-	p := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(provider)), "-acp")
-	if p == "antigravity" {
-		return "agy"
-	}
-	return p
+	return F_Cathedral_Core_AcpDialectLogic__launch_short(flickBridgeFiber(), provider)
 }
 
 // acpProviderFullID maps a short launch key (or alias) back to the full
 // provider id used across the daemon; unknown ids pass through trimmed.
 func acpProviderFullID(provider string) string {
-	switch acpLaunchShort(provider) {
-	case "agy":
-		return "agy-acp"
-	case "codex":
-		return "codex-acp"
-	case "opencode":
-		return "opencode-acp"
-	default:
-		return strings.TrimSpace(provider)
-	}
+	return F_Cathedral_Core_AcpDialectLogic__provider_id(flickBridgeFiber(), provider)
 }
 
 // acpLaunchSettingKeys returns the settings keys holding one provider's
 // launch override texts.
 func acpLaunchSettingKeys(provider string) (command, args, env string) {
-	short := acpLaunchShort(provider)
-	return "acp_launch_" + short + "_command",
-		"acp_launch_" + short + "_args_text",
-		"acp_launch_" + short + "_env_text"
+	raw := F_Cathedral_Core_AcpDialectLogic__setting_keys(flickBridgeFiber(), provider)
+	var keys [3]string
+	if json.Unmarshal([]byte(raw), &keys) != nil {
+		panic("invalid ACP launch keys")
+	}
+	return keys[0], keys[1], keys[2]
 }
 
 // acpLaunchOverride reads the persisted launch override for a provider.
@@ -229,42 +233,34 @@ func (d *cathedralDaemon) acpLaunchOverride(provider string) acpLaunchOverride {
 	}
 	settings, _ := d.store.getSettings()
 	cmdKey, argsKey, envKey := acpLaunchSettingKeys(provider)
-	ov := acpLaunchOverride{command: strings.TrimSpace(settings[cmdKey])}
-	// Args: one per line, trimmed, blanks dropped. The line is a single
-	// argv entry as-is (internal spaces kept), never shell-split.
-	args := []string{}
-	for _, line := range strings.Split(settings[argsKey], "\n") {
-		if arg := strings.TrimSpace(line); arg != "" {
-			args = append(args, arg)
-		}
-	}
-	if len(args) > 0 {
-		ov.args = args
-		ov.hasArgs = true
-	}
-	// Env: one KEY=VALUE per line; blanks and comments dropped, the key
-	// trimmed, the value kept as-is apart from a trailing CR.
-	env := map[string]string{}
-	for _, line := range strings.Split(settings[envKey], "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		idx := strings.Index(line, "=")
-		if idx < 0 {
-			continue
-		}
-		key := strings.TrimSpace(line[:idx])
-		if key == "" {
-			continue
-		}
-		env[key] = line[idx+1:]
-	}
-	if len(env) > 0 {
-		ov.env = env
-	}
+	ov, _ := parseACPLaunchOverride(settings[cmdKey], settings[argsKey], settings[envKey])
 	return ov
+}
+
+func parseACPLaunchOverride(command, args, env string) (acpLaunchOverride, error) {
+	raw := F_Cathedral_Core_AcpDialectLogic__launch_override(flickBridgeFiber(), command, args, env)
+	var parsed struct {
+		Command, Problem string
+		Args             []string
+		Env              []struct{ Key, Value string }
+	}
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return acpLaunchOverride{}, err
+	}
+	ov := acpLaunchOverride{command: parsed.Command}
+	if len(parsed.Args) > 0 {
+		ov.args, ov.hasArgs = parsed.Args, true
+	}
+	if len(parsed.Env) > 0 {
+		ov.env = make(map[string]string, len(parsed.Env))
+		for _, entry := range parsed.Env {
+			ov.env[entry.Key] = entry.Value
+		}
+	}
+	if parsed.Problem != "" {
+		return ov, errors.New(parsed.Problem)
+	}
+	return ov, nil
 }
 
 // resolveACPLaunchWithOverride merges a launch override over the stock
@@ -289,7 +285,7 @@ func resolveACPLaunchWithDialectAndOverride(dialect acpDialect, provider, worksp
 		return acpLaunchSpec{}, err
 	}
 	if ov.command != "" {
-		if strings.ContainsAny(ov.command, " \t\r\n") {
+		if !F_Cathedral_Core_AcpDialectLogic__valid_command(flickBridgeFiber(), ov.command) {
 			return acpLaunchSpec{}, errors.New("launch command must be a single executable path/name")
 		}
 		bin, lookErr := exec.LookPath(ov.command)
@@ -369,16 +365,7 @@ const acpAuthFreshWindow = 5 * time.Minute
 // acpAuthHintFor is the terminal login instruction for a provider whose ACP
 // session cannot authenticate.
 func acpAuthHintFor(provider string) string {
-	switch acpLaunchShort(provider) {
-	case "agy":
-		return "Войдите в Antigravity/agy в терминале (браузерный логин: agy acp) — через ACP вход не пройти"
-	case "codex":
-		return "Войдите в Codex в терминале (codex login) и повторите"
-	case "opencode":
-		return "Войдите в OpenCode в терминале (opencode auth login) и повторите"
-	default:
-		return ""
-	}
+	return F_Cathedral_Core_AcpDialectLogic__auth_hint(flickBridgeFiber(), provider)
 }
 
 // acpAuthHintFor returns the built-in auth hint or the plugin-supplied hint
@@ -625,26 +612,12 @@ func ffiSetAcpLaunchOverride(_ *flickrt.Fiber, daemonVal, dataVal flickrt.Value)
 	if _, ok := d.pluginACPProvider(provider); !ok {
 		return nil, errors.New("unknown ACP provider")
 	}
-	command := strings.TrimSpace(flickrt.AsString(commandVal))
-	if strings.ContainsAny(command, " \t\r\n") {
-		return nil, errors.New("команда запуска должна быть одним путём без пробелов")
+	argsText, envText := flickrt.AsString(argsVal), flickrt.AsString(envVal)
+	ov, err := parseACPLaunchOverride(flickrt.AsString(commandVal), argsText, envText)
+	if err != nil {
+		return nil, err
 	}
-	argsText := flickrt.AsString(argsVal)
-	envText := flickrt.AsString(envVal)
-	for _, line := range strings.Split(envText, "\n") {
-		trimmed := strings.TrimSpace(strings.TrimSuffix(line, "\r"))
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		idx := strings.Index(trimmed, "=")
-		key := ""
-		if idx >= 0 {
-			key = strings.TrimSpace(trimmed[:idx])
-		}
-		if idx < 0 || key == "" || strings.ContainsAny(key, " \t") {
-			return nil, errors.New("строка env должна быть KEY=VALUE: " + trimmed)
-		}
-	}
+	command := ov.command
 	if d == nil || d.store == nil {
 		return nil, errors.New("store unavailable")
 	}
@@ -670,12 +643,10 @@ func acpClientCapabilities(provider string) map[string]any {
 }
 
 func acpCapabilitiesFor(dialect acpDialect) map[string]any {
-	caps := map[string]any{
-		"fs":       map[string]any{"readTextFile": false, "writeTextFile": false},
-		"terminal": false,
-		"elicitation": map[string]any{
-			"form": map[string]any{},
-		},
+	raw := F_Cathedral_Core_AcpDialectLogic__capabilities(flickBridgeFiber(), "")
+	caps := map[string]any{}
+	if json.Unmarshal([]byte(raw), &caps) != nil {
+		panic("invalid ACP capabilities")
 	}
 	return dialect.clientCapabilities(caps)
 }
@@ -701,38 +672,7 @@ func acpSubagentInputDetail(upd map[string]any) (string, string, string, bool) {
 }
 
 func (acpPlainDialect) subagentInputDetail(upd map[string]any) (string, string, string, bool) {
-	raw, ok := upd["rawInput"]
-	if !ok || raw == nil {
-		return "", "", "", false
-	}
-	var obj map[string]any
-	switch v := raw.(type) {
-	case map[string]any:
-		obj = v
-	case string:
-		if json.Unmarshal([]byte(v), &obj) != nil {
-			return "", "", "", false
-		}
-	default:
-		b, err := json.Marshal(v)
-		if err != nil || json.Unmarshal(b, &obj) != nil {
-			return "", "", "", false
-		}
-	}
-	agent, _ := obj["agent"].(string)
-	agent = strings.TrimSpace(agent)
-	if agent == "" {
-		// OpenCode's task tool names the field subagent_type.
-		agent, _ = obj["subagent_type"].(string)
-		agent = strings.TrimSpace(agent)
-	}
-	if agent == "" {
-		return "", "", "", false
-	}
-	description, _ := obj["description"].(string)
-	prompt, _ := obj["prompt"].(string)
-	background, _ := obj["background"].(bool)
-	return agent, strings.TrimSpace(description), strings.TrimSpace(prompt), background
+	return dialectSubagentInput("plain", upd)
 }
 
 // ffiBroadcastUsageUpdated fans one stored usage report out to the UI. The
