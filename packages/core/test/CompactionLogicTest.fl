@@ -1,0 +1,38 @@
+module CompactionLogicTest
+
+import Cathedral.Core.CompactionLogic as Logic
+import Cathedral.Core.Context as Context
+import Test exposing (expect, to)
+
+suite "Daemon compaction policy" {
+  test "model limits count UTF-8 bytes while transcript limits count runes" {
+    expect (Context.truncate_for_model 3 "абв") |> to.equal "а\n...[truncated]"
+    expect (Logic.truncate_runes "абв" 2) |> to.equal "аб…"
+  }
+
+  test "malformed present flags disable compaction and missing flags default on" {
+    expect (Logic.enabled "" false "") |> to.equal true
+    expect (Logic.enabled "" true "") |> to.equal false
+    expect (Logic.enabled "true" true "invalid") |> to.equal false
+    expect (Logic.enabled "false" true " TRUE ") |> to.equal true
+  }
+
+  test "short idle windows start at TTL minus one third and exclude expiry" {
+    expect (Logic.idle 40666666666.0 61) |> to.equal false
+    expect (Logic.idle 40666666667.0 61) |> to.equal true
+    expect (Logic.idle 61000000000.0 61) |> to.equal false
+  }
+
+  test "foreground compaction folds the tail when keeping it prevents progress" {
+    expect (Logic.cutoff 10 3 6) |> to.equal 4
+    expect (Logic.cutoff 10 4 6) |> to.equal 10
+    expect (Logic.enough 6 6) |> to.equal false
+  }
+
+  test "only replacement summaries must shrink the context" {
+    expect (Logic.accept 0 "" 1 "long") |> to.equal true
+    expect (Logic.accept 0 "" 1 " ") |> to.equal false
+    expect (Logic.accept 1 "old" 1 "long") |> to.equal false
+    expect (Logic.accept 1 "old" 1 "x") |> to.equal true
+  }
+}

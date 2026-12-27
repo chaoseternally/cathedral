@@ -6,6 +6,7 @@
 module Cathedral.Core.SmartCompaction exposing (
   BackgroundInput,
   IdleInput,
+  at_background_threshold,
   background_start_ratio,
   default_idle_min_tokens,
   default_idle_ttl_ms,
@@ -49,9 +50,12 @@ let should_prepare_background input =
   else if input.uncompacted_messages < input.keep_recent + 2 then
     false
   else
-    let compact_at = (into input.limit_tokens : Float) * input.autocompact_ratio
-    let start_at = compact_at * background_start_ratio
-    (into input.used_tokens : Float) >= start_at
+    at_background_threshold input.used_tokens input.limit_tokens input.autocompact_ratio
+
+at_background_threshold : Int -> Int -> Float -> Bool
+let at_background_threshold used limit ratio =
+  let start_at = (into limit : Float) * ratio * background_start_ratio
+  limit > 0 && (into used : Float) >= start_at
 
 type alias IdleInput = {
   autocompact_enabled : Bool
