@@ -7,6 +7,7 @@ import ConfigProvider
 import Crypto
 import FileSystem
 import Host
+import Cathedral.Core.AcpDialectLogic as AcpDialectLogic
 import Cathedral.Core.Api.SessionTurn as TurnApi
 import Cathedral.Core.Adapters.LifecycleHost as LifecycleHost
 import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
@@ -118,6 +119,7 @@ let main () =
   let _ = PluginGitService.keep_linked false
   let _ = PluginRpcLogic.keep_linked false
   let _ = PluginScopePolicy.keep_linked false
+  let _ = AcpDialectLogic.keep_linked false
   let _ = DupsBridge.keep_linked false
   let _ = LlmProtocol.keep_linked false
   let port =

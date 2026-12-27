@@ -6,11 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"flick.app/flickrt"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -65,81 +63,23 @@ func acpSubagentEnds(text string) []acpSubagentEnd {
 	return acpOpencodeDialect{}.subagentEnds(text)
 }
 
-var acpReceiptJSONPattern = regexp.MustCompile(`\{[^{}]*"sessionID"\s*:\s*"ses_[^"]+"[^{}]*\}`)
-
-var (
-	acpSessionIDPattern  = regexp.MustCompile(`"sessionID"\s*:\s*"(ses_[^"]+)"`)
-	acpBackgroundProse   = regexp.MustCompile(`working in the background\s*\(\s*sessionID:\s*(ses_[^\s)]+)`)
-	acpBackgroundLine    = regexp.MustCompile(`(?:^|\n)\s*sessionID:\s*(ses_\S+)`)
-	acpSubagentNotify    = regexp.MustCompile(`<subagent\b[^>]*\bsessionID="(ses_[^"]+)"[^>]*\bstate="(completed|failed|error|cancelled)"`)
-	acpSubagentFailed    = regexp.MustCompile(`Subagent failed \(sessionID:\s*(ses_[^)]+)\)`)
-	acpSubagentCancelled = regexp.MustCompile(`Subagent cancelled \(sessionID:\s*(ses_[^)]+)\)`)
-)
-
 // acpChildSessionID tells which child session an ACP update belongs to. OpenCode
 // tags child updates in _meta and names child tool calls "<session>:<call>".
 func (acpOpencodeDialect) childSessionID(params, upd map[string]any, root string) string {
-	if params != nil {
-		if sid, _ := params["sessionId"].(string); strings.TrimSpace(sid) != "" && strings.TrimSpace(sid) != root {
-			return strings.TrimSpace(sid)
-		}
-	}
-	if meta, ok := upd["_meta"].(map[string]any); ok {
-		switch child := meta["opencode/child-session"].(type) {
-		case map[string]any:
-			for _, key := range []string{"id", "sessionId", "session_id"} {
-				if id, _ := child[key].(string); strings.TrimSpace(id) != "" {
-					return strings.TrimSpace(id)
-				}
-			}
-		case string:
-			if strings.TrimSpace(child) != "" {
-				return strings.TrimSpace(child)
-			}
-		}
-	}
-	if sid, _ := upd["sessionId"].(string); strings.TrimSpace(sid) != "" && strings.TrimSpace(sid) != root {
-		return strings.TrimSpace(sid)
-	}
-	if callID, _ := upd["toolCallId"].(string); strings.HasPrefix(callID, "ses_") {
-		if i := strings.Index(callID, ":"); i > 0 {
-			return callID[:i]
-		}
-	}
-	return ""
+	return dialectChildSession("opencode", params, upd, root)
 }
 
 // acpBackgroundSession reads the receipt of a background subagent: a JSON
 // {"sessionID","status":"running"} or the prose "working in the background".
 func (acpOpencodeDialect) backgroundSession(output string) string {
-	if output == "" {
-		return ""
-	}
-	if m := acpSessionIDPattern.FindStringSubmatch(output); m != nil &&
-		strings.Contains(output, `"status"`) && strings.Contains(output, `"running"`) {
-		return m[1]
-	}
-	if m := acpBackgroundProse.FindStringSubmatch(output); m != nil {
-		return m[1]
-	}
-	if m := acpBackgroundLine.FindStringSubmatch(output); m != nil {
-		return m[1]
-	}
-	return ""
+	return F_Cathedral_Core_AcpDialectLogic__receipt(flickBridgeFiber(), output, true)
 }
 
 // acpBackgroundReceiptText reads a launch receipt from a parent text chunk.
 // Narrower than acpBackgroundSession (no bare sessionID line): normal answer
 // prose mentioning a session id must not be swallowed as protocol metadata.
 func (acpOpencodeDialect) backgroundReceiptText(text string) string {
-	if m := acpSessionIDPattern.FindStringSubmatch(text); m != nil &&
-		strings.Contains(text, `"status"`) && strings.Contains(text, `"running"`) {
-		return m[1]
-	}
-	if m := acpBackgroundProse.FindStringSubmatch(text); m != nil {
-		return m[1]
-	}
-	return ""
+	return F_Cathedral_Core_AcpDialectLogic__receipt(flickBridgeFiber(), text, false)
 }
 
 type acpSubagentEnd struct {
@@ -149,32 +89,12 @@ type acpSubagentEnd struct {
 
 // acpSubagentEnds reads the later notify that a subagent finished.
 func (acpOpencodeDialect) subagentEnds(text string) []acpSubagentEnd {
-	if !strings.Contains(text, "subagent") && !strings.Contains(text, "Subagent") {
+	raw := F_Cathedral_Core_AcpDialectLogic__subagent_ends(flickBridgeFiber(), text)
+	var ends []acpSubagentEnd
+	if json.Unmarshal([]byte(raw), &ends) != nil {
 		return nil
 	}
-	seen := map[string]bool{}
-	out := []acpSubagentEnd{}
-	push := func(session, status string) {
-		if seen[session] {
-			return
-		}
-		seen[session] = true
-		out = append(out, acpSubagentEnd{Session: session, Status: status})
-	}
-	for _, m := range acpSubagentNotify.FindAllStringSubmatch(text, -1) {
-		status := "ok"
-		if m[2] != "completed" {
-			status = "error"
-		}
-		push(m[1], status)
-	}
-	for _, m := range acpSubagentFailed.FindAllStringSubmatch(text, -1) {
-		push(m[1], "error")
-	}
-	for _, m := range acpSubagentCancelled.FindAllStringSubmatch(text, -1) {
-		push(m[1], "error")
-	}
-	return out
+	return ends
 }
 
 // acpOpenCodeIdleOutcomes is the side-channel poll behind the dialect's
@@ -186,10 +106,18 @@ func (acpOpencodeDialect) pollIdleOutcomes(ids []string) map[string]string {
 }
 
 type openCodeChildTrace struct {
-	Prompt string
-	Text   string
-	Tools  []acpChildToolSnapshot
-	Events []acpChildEvent
+	Prompt string                 `json:"prompt"`
+	Text   string                 `json:"text"`
+	Tools  []acpChildToolSnapshot `json:"tools"`
+	Events []flickChildEventWire  `json:"events"`
+}
+
+type openCodePart struct {
+	PartType    string `json:"part_type"`
+	CallID      string `json:"call_id"`
+	Payload     string `json:"payload"`
+	MessageType string `json:"message_type"`
+	At          string `json:"at"`
 }
 
 // acpOpenCodeChildTrace is the side-channel trace reader behind
@@ -204,65 +132,34 @@ func (acpOpencodeDialect) hydrateChild(child *acpChildRuntime) bool {
 	if trace == nil {
 		return false
 	}
-	changed := false
-	if strings.TrimSpace(child.Prompt) == "" && strings.TrimSpace(trace.Prompt) != "" {
-		child.Prompt = strings.TrimSpace(trace.Prompt)
-		changed = true
+	if trace.Tools == nil {
+		trace.Tools = []acpChildToolSnapshot{}
 	}
+	if trace.Events == nil {
+		trace.Events = []flickChildEventWire{}
+	}
+	raw := F_Cathedral_Core_AcpDialectLogic__merge_trace(flickBridgeFiber(), marshalBridgeValue(childWireOf(child)), marshalBridgeValue(trace))
+	var merged flickChildRuntimeWire
+	if raw == "" || json.Unmarshal([]byte(raw), &merged) != nil {
+		return false
+	}
+	child.Prompt, child.Text, child.ToolOrder = merged.Prompt, merged.Text, merged.ToolOrder
 	if child.Tools == nil {
 		child.Tools = map[string]*acpChildToolState{}
 	}
-	for _, tool := range trace.Tools {
-		callID := strings.TrimSpace(tool.CallID)
-		if callID == "" {
-			continue
+	for _, tool := range merged.Tools {
+		existing := child.Tools[tool.CallID]
+		if existing == nil {
+			existing = &acpChildToolState{CallID: tool.CallID}
+			child.Tools[tool.CallID] = existing
 		}
-		if existing, ok := child.Tools[callID]; ok {
-			if tool.Title != "" && existing.Title != tool.Title {
-				existing.Title = tool.Title
-				changed = true
-			}
-			if tool.Status != "" && existing.Status != tool.Status {
-				existing.Status = tool.Status
-				changed = true
-			}
-			continue
-		}
-		child.Tools[callID] = &acpChildToolState{
-			CallID: callID,
-			Title:  tool.Title,
-			Status: tool.Status,
-		}
-		child.ToolOrder = append(child.ToolOrder, callID)
-		changed = true
+		existing.Title, existing.Status = tool.Title, tool.Status
 	}
-	if len(trace.Events) > 0 && !childHasToolEvents(child) {
-		for _, ev := range trace.Events {
-			child.Events = append(child.Events, ev)
-		}
-		if len(child.Events) > acpChildEventCap {
-			excess := len(child.Events) - acpChildEventCap
-			copy(child.Events, child.Events[excess:])
-			child.Events = child.Events[:acpChildEventCap]
-		}
-		changed = true
+	child.Events = child.Events[:0]
+	for _, event := range merged.Events {
+		child.Events = append(child.Events, convertChildEvent(event))
 	}
-	if cleaned := strings.TrimSpace(trace.Text); cleaned != "" {
-		if len(cleaned) > len(strings.TrimSpace(child.Text)) {
-			child.Text = cleaned
-			changed = true
-		}
-	}
-	return changed
-}
-
-func childHasToolEvents(child *acpChildRuntime) bool {
-	for _, ev := range child.Events {
-		if ev.Kind == "tool" || ev.Kind == "error" {
-			return true
-		}
-	}
-	return false
+	return true
 }
 
 // openCodeChildTraceFromDB reads a child session's tool calls and assistant
@@ -323,111 +220,29 @@ func openCodeChildTraceFromDB(sessionID string) *openCodeChildTrace {
 	}
 	defer func() { _ = rows.Close() }()
 
-	trace := &openCodeChildTrace{}
-	var assistantTexts []string
-	toolIndex := 0
+	var parts []openCodePart
 	for rows.Next() {
-		var partType, callID, rawData, msgType string
-		var timeCreated int64
-		if err := rows.Scan(&partType, &callID, &timeCreated, &rawData, &msgType); err != nil {
+		var part openCodePart
+		var created int64
+		if err := rows.Scan(&part.PartType, &part.CallID, &created, &part.Payload, &part.MessageType); err != nil {
 			continue
 		}
-		if strings.TrimSpace(rawData) == "" {
-			continue
+		if created > 1e12 {
+			part.At = time.UnixMilli(created).UTC().Format(time.RFC3339)
+		} else if created > 0 {
+			part.At = time.Unix(created, 0).UTC().Format(time.RFC3339)
 		}
-		var payload map[string]any
-		if err := json.Unmarshal([]byte(rawData), &payload); err != nil {
-			continue
-		}
-		switch partType {
-		case "text":
-			text, _ := payload["text"].(string)
-			text = strings.TrimSpace(text)
-			if text == "" {
-				continue
-			}
-			if msgType == "user" {
-				if trace.Prompt == "" {
-					trace.Prompt = text
-				}
-				continue
-			}
-			assistantTexts = append(assistantTexts, text)
-		case "tool":
-			toolIndex++
-			id := strings.TrimSpace(callID)
-			if id == "" {
-				if pid, _ := payload["id"].(string); strings.TrimSpace(pid) != "" {
-					id = strings.TrimSpace(pid)
-				} else {
-					id = fmt.Sprintf("oc_tool_%d", toolIndex)
-				}
-			}
-			title, status := formatOpenCodeToolPart(payload)
-			trace.Tools = append(trace.Tools, acpChildToolSnapshot{
-				CallID: id,
-				Title:  title,
-				Status: status,
-			})
-			evAt := ""
-			if timeCreated > 0 {
-				if timeCreated > 1e12 {
-					evAt = time.UnixMilli(timeCreated).UTC().Format(time.RFC3339)
-				} else {
-					evAt = time.Unix(timeCreated, 0).UTC().Format(time.RFC3339)
-				}
-			}
-			trace.Events = append(trace.Events, acpChildEvent{
-				Kind:   acpChildEventKind(status),
-				Title:  title,
-				Status: status,
-				At:     evAt,
-			})
-		}
+		parts = append(parts, part)
 	}
-	if len(assistantTexts) > 0 {
-		trace.Text = strings.Join(assistantTexts, "\n\n")
+	if len(parts) == 0 {
+		return nil
 	}
-	if trace.Prompt == "" && trace.Text == "" && len(trace.Tools) == 0 {
+	raw := F_Cathedral_Core_AcpDialectLogic__child_trace(flickBridgeFiber(), marshalBridgeValue(parts))
+	var trace *openCodeChildTrace
+	if json.Unmarshal([]byte(raw), &trace) != nil {
 		return nil
 	}
 	return trace
-}
-
-func formatOpenCodeToolPart(payload map[string]any) (string, string) {
-	name, _ := payload["name"].(string)
-	name = strings.TrimSpace(name)
-	state, _ := payload["state"].(map[string]any)
-	rawStatus := ""
-	title := ""
-	var input map[string]any
-	if state != nil {
-		rawStatus, _ = state["status"].(string)
-		title, _ = state["title"].(string)
-		input, _ = state["input"].(map[string]any)
-	}
-	status, _ := normalizeACPToolStatus(rawStatus)
-	title = strings.TrimSpace(title)
-	if title == "" && input != nil {
-		for _, key := range []string{"command", "cmd", "filePath", "file_path", "path", "pattern", "query", "description", "url"} {
-			if v, ok := input[key].(string); ok && strings.TrimSpace(v) != "" {
-				val := strings.TrimSpace(strings.ReplaceAll(v, "\n", " "))
-				if len(val) > 100 {
-					val = val[:97] + "..."
-				}
-				if name != "" {
-					title = name + ": " + val
-				} else {
-					title = val
-				}
-				break
-			}
-		}
-	}
-	if title == "" {
-		title = firstNonEmpty(name, "tool")
-	}
-	return title, status
 }
 
 // openCodeDatabasePath is where OpenCode keeps its database under XDG
@@ -540,22 +355,10 @@ func openCodeIdleOutcomesFromDB(ids []string) map[string]string {
 		if id == "" {
 			continue
 		}
-		idx := 1
-		if hasIdle {
-			switch idleOutcomeText(vals[idx]) {
-			case "succeeded":
-				out[id] = "ok"
-			case "failed":
-				out[id] = "error"
-			case "interrupted", "cancelled":
-				out[id] = "stopped"
-			}
-			idx++
-		}
-		if hasSuspended && !hasIdle {
-			if n, ok := idleOutcomeNumber(vals[idx]); ok && n > 0 {
-				out[id] = "stopped"
-			}
+		suspended, _ := idleOutcomeNumber(vals[1])
+		status := F_Cathedral_Core_AcpDialectLogic__idle_status(flickBridgeFiber(), hasIdle, idleOutcomeText(vals[1]), suspended > 0)
+		if status != "" {
+			out[id] = status
 		}
 	}
 	return out

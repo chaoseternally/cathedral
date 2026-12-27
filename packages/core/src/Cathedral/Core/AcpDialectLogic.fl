@@ -1,0 +1,442 @@
+/// Pure ACP dialect rules shared by the Go session and tracker adapters.
+module Cathedral.Core.AcpDialectLogic exposing (..)
+
+import Bytes
+import Codec
+import Json
+import RegExp
+import Schema
+import Cathedral.Core.AcpTracker as Tracker
+import Cathedral.Core.AcpTrackerState as State
+import Cathedral.Core.Http as Http
+import Cathedral.Core.JsonObject as JsonObject
+
+field : String -> Unknown -> Unknown
+let field key obj = Option.with_default JsonObject.unknown_object (State.u_field key obj)
+
+read : Unknown -> String -> String
+let read obj key = String.trim (State.field_string key obj)
+
+first : Unknown -> List String -> String
+let first obj keys = State.first_non_empty (List.map (read obj) keys)
+
+is_object : Unknown -> Bool
+let is_object obj = Result.is_ok (Codec.decode_result (Codec.entries Json.json) obj)
+
+child_session : String -> String -> String -> String -> String
+let child_session dialect session update_json root =
+  let upd = State.unknown_of update_json
+  let meta = field "_meta" upd
+  let distinct = fun id -> if id == root then "" else id
+  let parent = distinct (String.trim session)
+  let direct = distinct (read upd "sessionId")
+  if parent != "" then
+    parent
+  else if dialect == "opencode" then
+    let child = field "opencode/child-session" meta
+    let tag =
+      match State.u_string child with
+      | Some id -> String.trim id
+      | None -> first child ["id", "sessionId", "session_id"]
+    let call = State.field_string "toolCallId" upd
+    let prefix =
+      match String.index_of ":" call with
+      | Some i -> if String.starts_with "ses_" call then String.slice 0 i call else ""
+      | None -> ""
+    State.first_non_empty [tag, direct, prefix]
+  else if dialect == "codex" && direct == "" then
+    let ids =
+      List.append
+        (List.map (read meta) ["agentThreadId", "agent_thread_id", "codex/child-session"])
+        (List.map (read upd) ["agentThreadId", "agent_thread_id"])
+    State.first_non_empty (List.map distinct ids)
+  else
+    direct
+
+type alias Detail = { agent : String; description : String; prompt : String; background : Bool }
+  deriving Schema
+
+empty_detail : Detail
+let empty_detail = { agent = ""; description = ""; prompt = ""; background = false }
+
+agy_input : Unknown -> Detail
+let agy_input obj =
+  let role = first obj ["Role", "role", "TypeName", "typeName", "type_name"]
+  if role != "" then {
+    agent = role
+    description = first obj ["Role", "description", "title"]
+    prompt = first obj ["Prompt", "prompt"]
+    background = true
+  } else
+    match List.head (State.field_list "Subagents" obj) with
+    | Some sub ->
+      if is_object sub then {
+        agent = State.first_non_empty [first sub ["Role", "TypeName"], "subagent"]
+        description = read sub "Role"
+        prompt = read sub "Prompt"
+        background = true
+      } else
+        empty_detail
+    | None -> empty_detail
+
+codex_input : Unknown -> String -> Detail
+let codex_input obj title =
+  let tid = first obj ["agentThreadId", "agent_thread_id"]
+  let role = first obj ["role", "agent_role", "agentName"]
+  if tid != "" || role != "" || String.contains "subagent" (String.to_lower title) then {
+    agent = State.first_non_empty [role, "subagent"]
+    description =
+      State.first_non_empty [first obj ["description", "title"], String.trim title, role]
+    prompt = first obj ["prompt", "message", "task"]
+    background = true
+  } else
+    empty_detail
+
+subagent_input : String -> String -> String -> String
+let subagent_input dialect raw_json title =
+  let raw = State.unknown_of raw_json
+  let obj =
+    match State.u_string raw with
+    | Some text -> State.unknown_of text
+    | None -> raw
+  let agent = first obj ["agent", "subagent_type"]
+  let detail =
+    if agent != "" then {
+      agent
+      description = read obj "description"
+      prompt = read obj "prompt"
+      background = State.field_bool "background" obj
+    } else if not (is_object raw) then
+      empty_detail
+    else if dialect == "agy" then
+      agy_input obj
+    else if dialect == "codex" then
+      codex_input obj title
+    else
+      empty_detail
+  Http.encode_json Detail.schema detail
+
+capture : String -> String -> String
+let capture pattern text =
+  match RegExp.make pattern "" with
+  | Err _ -> ""
+  | Ok re ->
+    match RegExp.match_first re text with
+    | None -> ""
+    | Some found -> State.first_non_empty (List.get_somes found.captures)
+
+// Bare sessionID lines are receipts only in tool output, never parent prose.
+receipt : String -> Bool -> String
+let receipt text tool_output =
+  if not (String.contains "sessionID" text) then
+    ""
+  else
+    let running =
+      if String.contains "\"status\"" text && String.contains "\"running\"" text then
+        capture "\"sessionID\"\\s*:\\s*\"(ses_[^\"]+)\"" text
+      else
+        ""
+    if running != "" then
+      running
+    else
+      let prose = capture "working in the background\\s*\\(\\s*sessionID:\\s*(ses_[^\\s)]+)" text
+      if prose != "" || not tool_output then
+        prose
+      else
+        capture "(?:^|\\n)\\s*sessionID:\\s*(ses_\\S+)" text
+
+notifications : String -> String -> List State.DialectEnd
+let notifications text pattern =
+  match RegExp.make pattern "g" with
+  | Err _ -> []
+  | Ok re ->
+    RegExp.match_all re text
+    |> List.filter_map (fun found ->
+      match List.get_somes found.captures with
+      | [session, ...rest] ->
+        Some { session; status = if List.head rest == Some "completed" then "ok" else "error" }
+      | [] -> None
+    )
+
+subagent_ends : String -> String
+let subagent_ends text =
+  if not (String.contains "subagent" text || String.contains "Subagent" text) then
+    "null"
+  else
+    let ends =
+      [
+        "<subagent\\b[^>]*\\bsessionID=\"(ses_[^\"]+)\"[^>]*\\bstate=\"(completed|failed|error|cancelled)\"",
+        "Subagent failed \\(sessionID:\\s*(ses_[^)]+)\\)",
+        "Subagent cancelled \\(sessionID:\\s*(ses_[^)]+)\\)",
+      ]
+      |> List.flat_map (notifications text)
+    let unique =
+      List.fold_left
+        (fun acc item ->
+          if List.any (_.session == item.session) acc then acc else List.append [item] acc
+        )
+        []
+        ends
+    Http.encode_json (Schema.list State.DialectEnd.schema) (List.reverse unique)
+
+idle_status : Bool -> String -> Bool -> String
+let idle_status has_idle outcome suspended =
+  if not has_idle then
+    (if suspended then "stopped" else "")
+  else
+    match outcome with
+    | "succeeded" -> "ok"
+    | "failed" -> "error"
+    | "interrupted" | "cancelled" -> "stopped"
+    | _ -> ""
+
+type alias Part = {
+  part_type : String
+  call_id : String
+  payload : String
+  message_type : String
+  at : String
+} deriving Schema
+
+type alias Trace = {
+  prompt : String
+  text : String
+  tools : List State.ChildToolSnapshot
+  events : List State.ChildEvent
+} deriving Schema
+
+byte_count : String -> Int
+let byte_count text = Bytes.length (Bytes.encode_utf8 text)
+
+tool_title : Unknown -> Unknown -> String
+let tool_title payload state =
+  let name = read payload "name"
+  let title = read state "title"
+  if title != "" then
+    title
+  else
+    let value =
+      first (field "input" state) [
+        "command",
+        "cmd",
+        "filePath",
+        "file_path",
+        "path",
+        "pattern",
+        "query",
+        "description",
+        "url",
+      ]
+      |> String.replace_all "\n" " "
+    let label =
+      if byte_count value > 100 then
+        let (prefix, _) = State.truncate_bytes_utf8_value value 97
+        prefix ++ "..."
+      else
+        value
+    if label == "" then
+      State.first_non_empty [name, "tool"]
+    else if name == "" then
+      label
+    else
+      name ++ ": " ++ label
+
+trace_part : Part -> Option (Part, Unknown)
+let trace_part part =
+  match Json.parse part.payload with
+  | Ok obj -> if is_object obj || State.u_is_null obj then Some (part, obj) else None
+  | Err _ -> None
+
+trace_tool : Int -> (Part, Unknown) -> (State.ChildToolSnapshot, State.ChildEvent)
+let trace_tool index (part, payload) =
+  let state = field "state" payload
+  let status = Tracker.normalize_tool_status (read state "status")
+  let title = tool_title payload state
+  let call_id =
+    State.first_non_empty [
+      String.trim part.call_id,
+      read payload "id",
+      "oc_tool_" ++ show (index + 1),
+    ]
+  (
+    { call_id; title; status },
+    { event_kind = Tracker.child_event_kind status; title; status; at = part.at },
+  )
+
+child_trace : String -> String
+let child_trace raw =
+  let parts =
+    Http.decode (Schema.list Part.schema) raw
+    |> Option.with_default []
+    |> List.filter_map trace_part
+  let texts =
+    parts
+    |> List.filter_map (fun (part, obj) ->
+      let text = read obj "text"
+      if part.part_type == "text" && text != "" then Some (part.message_type, text) else None
+    )
+  let (user, assistant) = List.partition (fun (role, _) -> role == "user") texts
+  let tools =
+    parts |> List.filter (fun (part, _) -> part.part_type == "tool") |> List.map_indexed trace_tool
+  if List.is_empty texts && List.is_empty tools then
+    "null"
+  else
+    Http.encode_json Trace.schema {
+      prompt = State.first_non_empty (List.map (fun (_, text) -> text) user)
+      text = String.join "\n\n" (List.map (fun (_, text) -> text) assistant)
+      tools = List.map (fun (tool, _) -> tool) tools
+      events = List.map (fun (_, event) -> event) tools
+    }
+
+merge_tool : State.ChildRuntime -> State.ChildToolSnapshot -> State.ChildRuntime
+let merge_tool child incoming =
+  let call_id = String.trim incoming.call_id
+  if call_id == "" then
+    child
+  else
+    match State.list_get_by (.call_id) call_id child.tools with
+    | Some old ->
+      let title = State.first_non_empty [incoming.title, old.title]
+      let status = State.first_non_empty [incoming.status, old.status]
+      { ...child; tools = State.list_put_by .call_id { call_id; title; status } child.tools }
+    | None -> {
+      ...child
+      tools = List.append child.tools [{ ...incoming; call_id }]
+      tool_order = List.append child.tool_order [call_id]
+    }
+
+merge_trace : String -> String -> String
+let merge_trace child_json trace_json =
+  match (Http.decode State.ChildRuntime.schema child_json, Http.decode Trace.schema trace_json) with
+  | (Some child, Some trace) ->
+    let merged = List.fold_left merge_tool child trace.tools
+    let has_tools =
+      List.any (fun ev -> ev.event_kind == "tool" || ev.event_kind == "error") child.events
+    let events =
+      if has_tools || List.is_empty trace.events then
+        child.events
+      else
+        State.capped_events (List.append child.events trace.events)
+    let prompt =
+      if String.trim child.prompt == "" && String.trim trace.prompt != "" then
+        String.trim trace.prompt
+      else
+        child.prompt
+    let text =
+      if byte_count (String.trim trace.text) > byte_count (String.trim child.text) then
+        String.trim trace.text
+      else
+        child.text
+    let next = { ...merged; events; prompt; text }
+    if next == child then "" else Http.encode_json State.ChildRuntime.schema next
+  | _ -> ""
+
+without_suffix : String -> String -> String
+let without_suffix suffix text =
+  if String.ends_with suffix text then
+    String.slice 0 (String.length text - String.length suffix) text
+  else
+    text
+
+launch_short : String -> String
+let launch_short provider =
+  let name = String.trim provider |> String.to_lower |> without_suffix "-acp"
+  if name == "antigravity" then "agy" else name
+
+provider_id : String -> String
+let provider_id provider =
+  let name = launch_short provider
+  match name with
+  | "agy" | "codex" | "opencode" -> name ++ "-acp"
+  | _ -> String.trim provider
+
+setting_keys : String -> String
+let setting_keys provider =
+  let prefix = "acp_launch_" ++ launch_short provider ++ "_"
+  Http.encode_json (Schema.list Schema.string) [
+    prefix ++ "command",
+    prefix ++ "args_text",
+    prefix ++ "env_text",
+  ]
+
+auth_hint : String -> String
+let auth_hint provider =
+  match launch_short provider with
+  | "agy" ->
+    "Войдите в Antigravity/agy в терминале (браузерный логин: agy acp) — через ACP вход не пройти"
+  | "codex" -> "Войдите в Codex в терминале (codex login) и повторите"
+  | "opencode" -> "Войдите в OpenCode в терминале (opencode auth login) и повторите"
+  | _ -> ""
+
+type alias EnvEntry = { key : String; value : String }
+  deriving Schema
+
+type alias Launch = { command : String; args : List String; env : List EnvEntry; problem : String }
+  deriving Schema
+
+// Persisted nonempty keys remain readable even if they fail validation on write.
+env_entry : String -> (Option EnvEntry, String)
+let env_entry line =
+  let raw = without_suffix "\r" line
+  let trimmed = String.trim raw
+  if trimmed == "" || String.starts_with "#" trimmed then
+    (None, "")
+  else
+    let invalid = "строка env должна быть KEY=VALUE: " ++ trimmed
+    match String.index_of "=" raw with
+    | None -> (None, invalid)
+    | Some i ->
+      let key = String.trim (String.slice 0 i raw)
+      let value = String.slice (i + 1) (String.length raw) raw
+      if key == "" then
+        (None, invalid)
+      else if String.contains " " key || String.contains "\t" key then
+        (Some { key; value }, invalid)
+      else
+        (Some { key; value }, "")
+
+valid_command : String -> Bool
+let valid_command command = not (List.any (String.contains _ command) [" ", "\t", "\r", "\n"])
+
+// Settings reads ignore malformed lines. Writes report the first validation error.
+launch_override : String -> String -> String -> String
+let launch_override cmd args_text env_text =
+  let command = String.trim cmd
+  let args = String.split "\n" args_text |> List.map String.trim |> List.filter (!= "")
+  let entries = String.split "\n" env_text |> List.map env_entry
+  let problem =
+    if valid_command command then
+      State.first_non_empty (List.map (fun (_, error_text) -> error_text) entries)
+    else
+      "команда запуска должна быть одним путём без пробелов"
+  Http.encode_json Launch.schema {
+    command
+    args
+    env = List.filter_map (fun (entry, _) -> entry) entries
+    problem
+  }
+
+capabilities : String -> String
+let capabilities _ =
+  "{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}}"
+
+keep_linked : Bool -> Int
+let keep_linked probe =
+  if probe then
+    let _ = child_session "" "" "" ""
+    let _ = subagent_input "" "" ""
+    let _ = receipt "" false
+    let _ = subagent_ends ""
+    let _ = idle_status false "" false
+    let _ = child_trace ""
+    let _ = merge_trace "" ""
+    let _ = launch_short ""
+    let _ = provider_id ""
+    let _ = setting_keys ""
+    let _ = auth_hint ""
+    let _ = valid_command ""
+    let _ = launch_override "" "" ""
+    let _ = capabilities ""
+    1
+  else
+    0
