@@ -16,6 +16,8 @@ import Cathedral.Core.AppLayer as AppLayer
 import Cathedral.Core.DupsBridge as DupsBridge
 import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.GoBridge as GoBridge
+import Cathedral.Core.PluginGitService as PluginGitService
+import Cathedral.Core.PluginRpcLogic as PluginRpcLogic
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.LlmProtocol as LlmProtocol
 import Cathedral.Core.HooksRuntime as HooksRuntime
@@ -110,6 +112,8 @@ let fatal = Effect.die
 main : Unit ->{IO, Host.Environment, Host.Console, Async} Unit
 let main () =
   let _ = GoBridge.keep_linked false
+  let _ = PluginGitService.keep_linked false
+  let _ = PluginRpcLogic.keep_linked false
   let _ = DupsBridge.keep_linked false
   let _ = LlmProtocol.keep_linked false
   let port =

@@ -392,8 +392,10 @@ let rec quoted_token_go acc chars =
       quoted_token_go (List.append [char] acc) rest
 
 diff_side_path : String -> String
-let diff_side_path side =
-  let unquoted = unquote_git_path side
+let diff_side_path side = strip_diff_side (unquote_git_path side)
+
+strip_diff_side : String -> String
+let strip_diff_side unquoted =
   if unquoted == "" || unquoted == "/dev/null" then
     ""
   else if String.starts_with "a/" unquoted || String.starts_with "b/" unquoted then
@@ -553,16 +555,19 @@ let diff_start_hunk state line =
       { ...flushed; hunk = Some hunk }
     | None -> flushed
 
-diff_step : String -> DiffState -> String ->{Crypto.Crypto, Async; Crypto.CryptoError} DiffState
-let diff_step mode state line =
+type alias DiffSyntax = {
+  header : String -> (String, String)
+  rename : String -> String
+  side : String -> String -> String
+}
+
+diff_step :
+  DiffSyntax -> String -> DiffState -> String ->{Crypto.Crypto, Async; Crypto.CryptoError} DiffState
+let diff_step syntax mode state line =
   if String.starts_with "diff --git " line then
     match diff_flush_file state with
     | flushed ->
-      let tokens = split_git_tokens (strip_prefix "diff --git " line)
-      let (old_side, new_side) =
-        match tokens with
-        | [first, second] -> (diff_side_path first, diff_side_path second)
-        | _ -> ("", "")
+      let (old_side, new_side) = syntax.header (strip_prefix "diff --git " line)
       let fresh = {
         path = ""
         old_path = ""
@@ -586,36 +591,51 @@ let diff_step mode state line =
           ...state
           hunk = Some ({ ...hunk; lines = List.append hunk.lines [line] })
         }
-        | None -> diff_preamble_line state cur line
+        | None -> diff_preamble_line syntax state cur line
 
-diff_preamble_line : DiffState -> DiffFile -> String -> DiffState
-let diff_preamble_line state cur line =
+diff_preamble_line : DiffSyntax -> DiffState -> DiffFile -> String -> DiffState
+let diff_preamble_line syntax state cur line =
   let with_preamble = { ...cur; preamble = List.append cur.preamble [line] }
   let updated =
     if String.starts_with "rename from " line then
-      ({ ...with_preamble; old_path = unquote_git_path (strip_prefix "rename from " line) })
+      ({ ...with_preamble; old_path = syntax.rename (strip_prefix "rename from " line) })
     else if String.starts_with "rename to " line then
-      ({ ...with_preamble; path = unquote_git_path (strip_prefix "rename to " line) })
+      ({ ...with_preamble; path = syntax.rename (strip_prefix "rename to " line) })
     else if String.starts_with "Binary files " line || String.starts_with "GIT binary patch" line then
       ({ ...with_preamble; is_binary = true })
     else
       with_preamble
   let next_state = { ...state; cur = Some updated }
   if String.starts_with "--- " line then
-    let side = diff_side_path (strip_prefix "--- " line)
-    if side == "" then next_state else ({ ...next_state; old_side = side })
+    { ...next_state; old_side = syntax.side state.old_side (strip_prefix "--- " line) }
   else if String.starts_with "+++ " line then
-    let side = diff_side_path (strip_prefix "+++ " line)
-    if side == "" then next_state else ({ ...next_state; new_side = side })
+    { ...next_state; new_side = syntax.side state.new_side (strip_prefix "+++ " line) }
   else
     next_state
+
+diff_header : String -> (String, String)
+let diff_header text =
+  match split_git_tokens text with
+  | [first, second] -> (diff_side_path first, diff_side_path second)
+  | _ -> ("", "")
+
+diff_side_or : String -> String -> String
+let diff_side_or fallback text =
+  let path = diff_side_path text
+  if path == "" then fallback else path
 
 /// Turns raw `git diff` output into per-file hunks with stable content
 /// hashes, line-based exactly as the old `parseUnifiedDiff` was.
 parse_unified_diff : String -> String ->{Crypto.Crypto, Async; Crypto.CryptoError} List DiffFile
 let parse_unified_diff raw mode =
+  let syntax = { header = diff_header; rename = unquote_git_path; side = diff_side_or }
+  parse_unified_diff_lines syntax (String.lines raw) mode
+
+parse_unified_diff_lines :
+  DiffSyntax -> List String -> String ->{Crypto.Crypto, Async; Crypto.CryptoError} List DiffFile
+let parse_unified_diff_lines syntax lines mode =
   let initial = { files = []; cur = None; old_side = ""; new_side = ""; hunk = None }
-  let folded = List.fold_effect (diff_step mode) initial (String.lines raw)
+  let folded = List.fold_effect (diff_step syntax mode) initial lines
   match diff_flush_file folded with
   | finished -> finished.files
 

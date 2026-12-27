@@ -1,0 +1,138 @@
+/// The plugin wire format includes the uncapped raw diff. Only Go resolves
+/// the caller's workspace, runs Git and reads file sizes.
+module Cathedral.Core.PluginGitService exposing (call, keep_linked)
+
+import Crypto
+import Schema
+import Cathedral.Contract as Contract
+import Cathedral.Core.Git as Git
+import Cathedral.Core.Http as Http
+import Cathedral.Core.JsonObject as J
+import Cathedral.Core.PluginRpcLogic as Rpc
+
+type alias Output = { raw : String; problem : String }
+
+run : String -> List String ->{IO} Output
+foreign effect run from "./ffi_plugin_rpc.go" "ffiPluginGitRaw"
+
+/// Decimal JSON number, so large files need not fit in a Flick Int.
+size : String -> String ->{IO} String
+foreign effect size from "./ffi_plugin_rpc.go" "ffiPluginGitSize"
+
+type alias Status = {
+  root : String
+  is_git : Bool
+  head : String
+  staged : List Git.GitFileChange
+  unstaged : List Git.GitFileChange
+} deriving Schema
+
+status : String -> Bool ->{IO} String
+let status root is_git =
+  let head = if is_git then (run root ["rev-parse", "--verify", "--short", "HEAD"]).raw else ""
+  let raw =
+    if is_git then
+      (run root ["status", "--porcelain=v1", "-z", "--untracked-files=all"]).raw
+    else
+      ""
+  let (staged, unstaged) = Git.parse_status_z raw
+  Http.encode_json Status.schema { root; is_git; head = String.trim head; staged; unstaged }
+
+branches : String ->{IO} String
+let branches root =
+  let refs = run root ["for-each-ref", "--format=%(refname:short)", "refs/heads"]
+  if refs.problem != "" then
+    refs.problem
+  else
+    let names = String.split "\n" refs.raw |> List.map String.trim |> List.filter (!= "")
+    let current = run root ["rev-parse", "--abbrev-ref", "HEAD"]
+    J.object_of_pairs [
+      ("branches", Http.encode_json (Schema.list Schema.string) names),
+      ("current", J.quote (String.trim current.raw)),
+    ]
+
+/// The plugin historically keeps Git's quotes and hashes the rename target
+/// verbatim. Ordinary paths are filled only after the last hunk is hashed.
+service_path : String -> String
+let service_path text = Git.strip_diff_side (String.trim text)
+
+syntax : Git.DiffSyntax
+let syntax = {
+  header = service_header
+  rename = String.trim
+  side = fun _ text -> service_path text
+}
+
+service_header : String -> (String, String)
+let service_header text =
+  match String.split " " text |> List.filter (!= "") with
+  | [a, b, ..._] -> (service_path a, service_path b)
+  | _ -> ("", "")
+
+file_json : String -> Git.DiffFile ->{IO} String
+let file_json root file =
+  let bytes = size root file.path
+  J.object_of_pairs [
+    ("path", J.quote file.path),
+    ("old_path", J.quote file.old_path),
+    ("diff_scope", J.quote file.diff_scope),
+    ("is_binary", Http.encode_json Schema.bool file.is_binary),
+    ("size", bytes),
+    ("truncated", "false"),
+    ("preamble", Http.encode_json (Schema.list Schema.string) file.preamble),
+    ("hunks", Http.encode_json (Schema.list Contract.DiffHunk.schema) file.hunks),
+  ]
+
+parse_part : (String, String) ->{Crypto.Crypto, Async; Crypto.CryptoError} List Git.DiffFile
+let parse_part (mode, raw) =
+  // Literal LF splitting retains CR bytes and the final empty hunk line.
+  Git.parse_unified_diff_lines syntax (String.split "\n" raw) mode
+
+diff : String -> Bool -> String -> String ->{IO, Async} String
+let diff root is_git mode_name path =
+  let modes =
+    if not is_git then [] else if mode_name == "all" then ["staged", "unstaged"] else [mode_name]
+  let part mode =
+    let cached = if mode == "staged" then ["--cached"] else []
+    let suffix = if path == "" then [] else ["--", path]
+    let output =
+      run root (List.append ["diff", "--no-color", "--no-ext-diff"] (List.append cached suffix))
+    if output.problem == "" then Some (mode, output.raw) else None
+  let parts = List.map_effect part modes |> List.filter_map identity
+  let parsed = provide Crypto.system {
+    Git.attempt_crypto (fun () -> List.map_effect parse_part parts)
+  }
+  match parsed with
+  | Err message -> message
+  | Ok groups ->
+    let files = List.flat_map identity groups |> List.map_effect (file_json root)
+    let raw = List.map (fun (_, text) -> text) parts |> String.join "\n"
+    J.object_of_pairs [
+      ("root", J.quote root),
+      ("is_git", Http.encode_json Schema.bool is_git),
+      ("diff_scope", J.quote mode_name),
+      ("truncated", "false"),
+      ("files", "[" ++ String.join "," files ++ "]"),
+      ("diff", J.quote raw),
+    ]
+
+/// Successful responses are JSON objects. Failures are plain messages.
+call : String -> String -> String ->{IO, Async} String
+let call root method params =
+  let Some fields = Rpc.params_fields ["scope", "path"] params else
+    "invalid service/call params for cathedral-git"
+  let requested = String.trim (Rpc.field "scope" fields)
+  let mode_name = if requested == "" then "unstaged" else requested
+  let repo () = (run root ["rev-parse", "--git-dir"]).problem == ""
+  match method with
+  | "status" -> status root (repo ())
+  | "branches" -> if repo () then branches root else "not a git repository"
+  | "diff" ->
+    if List.contains mode_name ["staged", "unstaged", "all"] then
+      diff root (repo ()) mode_name (String.trim (Rpc.field "path" fields))
+    else
+      "scope must be staged, unstaged or all"
+  | _ -> "unknown method for cathedral-git: \{method}"
+
+keep_linked : Bool ->{IO, Async} String
+let keep_linked probe = if probe then call "" "" "{}" else ""

@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flick.app/flickrt"
@@ -72,17 +70,8 @@ func samePluginLaunch(a, b pluginLaunchConfig) bool {
 }
 
 func normalizePluginRequires(requires []string) []string {
-	out := make([]string, 0, len(requires))
-	seen := map[string]bool{}
-	for _, r := range requires {
-		r = strings.TrimSpace(r)
-		if r == "" || seen[r] {
-			continue
-		}
-		seen[r] = true
-		out = append(out, r)
-	}
-	return out
+	raw := F_Cathedral_Core_PluginRpcLogic__normalize_requires(flickBridgeFiber(), encodeQueueStringList(requires))
+	return decodeQueueStringList(raw)
 }
 
 func hasCapability(caps []string, want string) bool {
@@ -689,18 +678,21 @@ func (p *pluginProcess) handlePluginFrame(env pluginRPCEnvelope) {
 }
 
 func (p *pluginProcess) handleCallback(method string, params json.RawMessage) (any, *pluginRPCError) {
-	badParams := func(message string) *pluginRPCError {
-		return &pluginRPCError{Code: -32602, Message: message}
+	var plan struct {
+		Route, Key, Value, Message string
+		Code                       int
 	}
-	switch method {
+	permissions, _ := json.Marshal(map[string][]string{"caps": p.cfg.Capabilities, "requires": p.cfg.Requires})
+	raw := F_Cathedral_Core_PluginRpcLogic__callback(flickBridgeFiber(), p.cfg.PluginID, method, string(params), string(permissions))
+	if err := json.Unmarshal([]byte(raw), &plan); err != nil {
+		return nil, &pluginRPCError{Code: -32603, Message: err.Error()}
+	}
+	if plan.Code != 0 {
+		return nil, &pluginRPCError{Code: plan.Code, Message: plan.Message}
+	}
+	switch plan.Route {
 	case "kv/get":
-		var in struct {
-			Key string `json:"key"`
-		}
-		if err := json.Unmarshal(params, &in); err != nil {
-			return nil, badParams("invalid kv/get params")
-		}
-		value, ok, err := p.daemon.store.pluginKVGet(p.cfg.PluginID, in.Key)
+		value, ok, err := p.daemon.store.pluginKVGet(p.cfg.PluginID, plan.Key)
 		if err != nil {
 			return nil, &pluginRPCError{Code: -32603, Message: err.Error()}
 		}
@@ -709,46 +701,25 @@ func (p *pluginProcess) handleCallback(method string, params json.RawMessage) (a
 		}
 		return map[string]any{"value": value}, nil
 	case "kv/set":
-		var in struct{ Key, Value string }
-		if err := json.Unmarshal(params, &in); err != nil {
-			return nil, badParams("invalid kv/set params")
-		}
-		if err := validatePluginKVScope(p.cfg.PluginID, in.Key); err != nil {
-			return nil, badParams(err.Error())
-		}
-		if err := p.daemon.store.pluginKVSetAt(p.cfg.PluginID, in.Key, in.Value, ""); err != nil {
+		if err := p.daemon.store.pluginKVSetAt(p.cfg.PluginID, plan.Key, plan.Value, ""); err != nil {
 			return nil, &pluginRPCError{Code: -32603, Message: err.Error()}
 		}
 		return map[string]any{"ok": true}, nil
 	case "kv/delete":
-		var in struct {
-			Key string `json:"key"`
-		}
-		if err := json.Unmarshal(params, &in); err != nil {
-			return nil, badParams("invalid kv/delete params")
-		}
-		if err := validatePluginKVScope(p.cfg.PluginID, in.Key); err != nil {
-			return nil, badParams(err.Error())
-		}
-		if err := p.daemon.store.pluginKVDelete(p.cfg.PluginID, in.Key); err != nil {
+		if err := p.daemon.store.pluginKVDelete(p.cfg.PluginID, plan.Key); err != nil {
 			return nil, &pluginRPCError{Code: -32603, Message: err.Error()}
 		}
 		return map[string]any{"ok": true}, nil
 	case "kv/list":
-		var in struct {
-			Prefix string `json:"prefix"`
-		}
-		if len(params) > 0 {
-			if err := json.Unmarshal(params, &in); err != nil {
-				return nil, badParams("invalid kv/list params")
-			}
-		}
-		keys, err := p.daemon.store.pluginKVKeys(p.cfg.PluginID, in.Prefix)
+		keys, err := p.daemon.store.pluginKVKeys(p.cfg.PluginID, plan.Key)
 		if err != nil {
 			return nil, &pluginRPCError{Code: -32603, Message: err.Error()}
 		}
 		return map[string]any{"keys": keys}, nil
 	case "ws/emit":
+		badParams := func(message string) *pluginRPCError {
+			return &pluginRPCError{Code: -32602, Message: message}
+		}
 		var in struct {
 			Event string          `json:"event"`
 			Data  json.RawMessage `json:"data"`
@@ -760,64 +731,42 @@ func (p *pluginProcess) handleCallback(method string, params json.RawMessage) (a
 			return nil, badParams(err.Error())
 		}
 		return map[string]any{"ok": true}, nil
-	case "agents/capabilities", "agents/run", "agents/cancel", "agents/poll", "agents/tool_result", "agents/session/close", "agents/session/rotate", "agents/session/status":
+	case "agents":
 		return p.handlePluginAgent(method, params)
-	case "scopes/create", "scopes/list", "scopes/get", "scopes/request_grant", "scopes/revoke_grant", "scopes/revoke":
+	case "scopes":
 		return p.handlePluginScopes(method, params)
 	case "llm/complete":
 		return p.handleLLMComplete(params)
-	case "jobs/start", "jobs/update", "jobs/finish", "jobs/list", "jobs/cancel":
-		// Background jobs need no extra capability beyond an enabled plugin:
-		// every record is scoped to cfg.PluginID inside the handler.
+	case "jobs":
 		return p.handlePluginJobs(method, params)
 	case "ui/ask":
-		if !hasCapability(p.cfg.Capabilities, pluginAskCapability) {
-			return nil, &pluginRPCError{Code: -32001, Message: "ui_ask capability required"}
-		}
 		return p.handlePluginAsk(params)
-	case "crons/list", "crons/create", "crons/update", "crons/pause", "crons/resume", "crons/delete", "crons/trigger", "crons/runs", "crons/cancel_run":
+	case "crons":
 		return p.handleCronsCallback(method, params)
 	case "service/call":
-		var in struct {
-			Target string          `json:"target"`
-			Method string          `json:"method"`
-			Params json.RawMessage `json:"params"`
-		}
-		if err := json.Unmarshal(params, &in); err != nil || strings.TrimSpace(in.Target) == "" || strings.TrimSpace(in.Method) == "" {
-			return nil, badParams("invalid service/call params")
-		}
-		target := strings.TrimSpace(in.Target)
-		if !hasCapability(p.cfg.Requires, target) {
-			return nil, &pluginRPCError{Code: -32001, Message: "service/call denied: target not in requires"}
-		}
+		target := plan.Key
 		if !p.daemon.serviceTargetAvailable(p.cfg.ProjectID, target) || !p.daemon.pluginEffectivelyEnabled(p.cfg.ProjectID, target) {
 			return nil, &pluginRPCError{Code: -32001, Message: "service/call denied: target plugin is disabled or unavailable"}
 		}
-		result, err := p.daemon.callPluginService(p.cfg.ProjectID, target, strings.TrimSpace(in.Method), in.Params)
+		// Preserve the nested payload verbatim, including large JSON numbers.
+		var in struct{ Params json.RawMessage }
+		if err := json.Unmarshal(params, &in); err != nil {
+			return nil, &pluginRPCError{Code: -32602, Message: "invalid service/call params"}
+		}
+		result, err := p.daemon.callPluginService(p.cfg.ProjectID, target, plan.Value, in.Params)
 		if err != nil {
 			return nil, &pluginRPCError{Code: -32603, Message: err.Error()}
 		}
 		return result, nil
-	case "sessions/list", "sessions/get", "sessions/messages":
-		if !hasCapability(p.cfg.Capabilities, "sessions_read") {
-			return nil, &pluginRPCError{Code: -32001, Message: "sessions_read capability required"}
-		}
+	case "sessions":
 		return p.handlePluginSessions(method, params)
-	case "sessions/create", "sessions/send":
-		if !hasCapability(p.cfg.Capabilities, "sessions_write") {
-			return nil, &pluginRPCError{Code: -32001, Message: "sessions_write capability required"}
-		}
-		return p.handlePluginSessions(method, params)
-	case "subagents/spawn", "subagents/cancel", "subagents/wait":
-		if !hasCapability(p.cfg.Capabilities, "subagent") {
-			return nil, &pluginRPCError{Code: -32001, Message: "subagent capability required"}
-		}
+	case "subagents":
 		if !p.daemon.subagentsPluginEnabled() {
 			return nil, &pluginRPCError{Code: -32001, Message: "subagents denied: cathedral-subagents plugin is disabled"}
 		}
 		return p.handlePluginSubagents(method, params)
 	default:
-		return nil, &pluginRPCError{Code: -32601, Message: "unknown plugin method: " + method}
+		return nil, &pluginRPCError{Code: -32603, Message: "invalid plugin callback route"}
 	}
 }
 
@@ -1229,25 +1178,20 @@ func validateLaunchConfig(projectID, pluginID, root string, command []string, ti
 		PluginID:  strings.TrimSpace(pluginID),
 		Root:      strings.TrimSpace(root),
 		Command:   command,
-		TimeoutMS: timeoutMS,
+		TimeoutMS: int(F_Cathedral_Core_PluginRpcLogic__timeout(flickBridgeFiber(), int32(timeoutMS))),
 	}
-	if !validPluginID(cfg.PluginID) {
-		return cfg, errors.New("invalid plugin id")
+	var executable string
+	if len(command) > 0 {
+		executable = command[0]
 	}
-	if cfg.Root == "" {
-		return cfg, errors.New("plugin root is required")
+	if msg := F_Cathedral_Core_PluginRpcLogic__launch_error(flickBridgeFiber(), cfg.PluginID, cfg.Root, executable); msg != "" {
+		return cfg, errors.New(msg)
 	}
 	abs, err := filepath.Abs(cfg.Root)
 	if err != nil {
 		return cfg, err
 	}
 	cfg.Root = abs
-	if len(cfg.Command) == 0 || strings.TrimSpace(cfg.Command[0]) == "" {
-		return cfg, errors.New("plugin command is required")
-	}
-	if cfg.TimeoutMS <= 0 {
-		cfg.TimeoutMS = pluginRPCDefaultTimeoutMS
-	}
 	return cfg, nil
 }
 
@@ -1340,14 +1284,11 @@ func (p *pluginProcess) callContext(ctx context.Context, method, paramsJSON stri
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(method) == "" {
-		return "", errors.New("plugin rpc method is required")
-	}
 	if strings.TrimSpace(paramsJSON) == "" {
 		paramsJSON = "{}"
 	}
-	if !json.Valid([]byte(paramsJSON)) {
-		return "", errors.New("plugin rpc params are not valid JSON")
+	if msg := F_Cathedral_Core_PluginRpcLogic__call_error(flickBridgeFiber(), method, paramsJSON); msg != "" {
+		return "", errors.New(msg)
 	}
 	cacheKey := method + "\x00" + paramsJSON
 	done, err := p.ensureStarted()
@@ -1463,61 +1404,27 @@ func (p *pluginProcess) removePending(id int64) {
 // (`cathedral-git`); configured external plugins are forwarded to their
 // process over the same JSON-RPC it already speaks.
 
-// builtinPluginRequires mirrors the `requires` edges of the built-in
-// registry (BuiltinPlugins.fl) for the Go-side effectiveness check.
-var builtinPluginRequires = map[string][]string{
-	"cathedral-prompts":    {},
-	"cathedral-skills":     {},
-	"cathedral-core-tools": {},
-	"cathedral-btw":        {},
-	"cathedral-hooks":      {},
-	"cathedral-git":        {},
-	"cathedral-worktree":   {"cathedral-git"},
-	"cathedral-terminal":   {},
-	"cathedral-subagents":  {},
-}
-
-func builtinPluginRequiresOf(pluginID string) ([]string, bool) {
-	requires, ok := builtinPluginRequires[pluginID]
-	return requires, ok
-}
-
-// pluginEffectivelyEnabled reports the tri-state own state plus every
-// transitive `requires` edge being effectively enabled (cycle-safe).
 func (d *cathedralDaemon) pluginEffectivelyEnabled(projectID, pluginID string) bool {
-	return d.pluginEffectivelyEnabledSeen(projectID, pluginID, map[string]bool{})
+	return d != nil && d.store != nil && F_Cathedral_Core_PluginRpcLogic__effective(flickBridgeFiber(), flickDaemonHandle(d), projectID, pluginID)
 }
 
-func (d *cathedralDaemon) pluginEffectivelyEnabledSeen(projectID, pluginID string, seen map[string]bool) bool {
-	if seen[pluginID] {
-		return false
+func ffiPluginOwnEnabled(_ *flickrt.Fiber, daemon, id, builtin flickrt.Value) flickrt.Value {
+	store := takeDaemon(daemon).store
+	read := store.pluginEnabled
+	if flickrt.AsBool(builtin) {
+		read = store.builtinPluginEnabled
 	}
-	seen[pluginID] = true
-	if d == nil || d.store == nil {
-		return false
+	enabled, err := read(flickrt.AsString(id))
+	return err == nil && enabled
+}
+
+func ffiPluginPoolRequires(_ *flickrt.Fiber, daemon, project, id flickrt.Value) flickrt.Value {
+	requires := takeDaemon(daemon).plugins.requiresOf(flickrt.AsString(project), flickrt.AsString(id))
+	out := make([]flickrt.Value, len(requires))
+	for i, dependency := range requires {
+		out[i] = dependency
 	}
-	if requires, builtin := builtinPluginRequiresOf(pluginID); builtin {
-		enabled, err := d.store.builtinPluginEnabled(pluginID)
-		if err != nil || !enabled {
-			return false
-		}
-		for _, req := range requires {
-			if !d.pluginEffectivelyEnabledSeen(projectID, req, seen) {
-				return false
-			}
-		}
-		return true
-	}
-	enabled, err := d.store.pluginEnabled(pluginID)
-	if err != nil || !enabled {
-		return false
-	}
-	for _, req := range d.plugins.requiresOf(projectID, pluginID) {
-		if !d.pluginEffectivelyEnabledSeen(projectID, req, seen) {
-			return false
-		}
-	}
-	return true
+	return out
 }
 
 func (p *pluginPool) requiresOf(projectID, pluginID string) []string {
@@ -1582,18 +1489,22 @@ func (d *cathedralDaemon) serviceTargetAvailable(projectID, target string) bool 
 // task store; an external target is admitted through the pool and called
 // over its stdio JSON-RPC.
 func (d *cathedralDaemon) callPluginService(projectID, target, method string, params json.RawMessage) (any, error) {
+	if len(params) == 0 {
+		params = json.RawMessage("{}")
+	}
 	if target == "cathedral-git" {
 		root, err := d.pluginWorkingDir(projectID)
 		if err != nil {
 			return nil, err
 		}
-		return gitServiceCall(root, method, params)
+		raw := F_Cathedral_Core_PluginGitService__call(flickBridgeFiber(), root, method, string(params))
+		if !strings.HasPrefix(raw, "{") {
+			return nil, errors.New(raw)
+		}
+		return json.RawMessage(raw), nil
 	}
 	if target == "cathedral-subagents" {
 		return d.subagentsServiceCall(method, params)
-	}
-	if len(params) == 0 {
-		params = json.RawMessage("{}")
 	}
 	if pool := d.wasmPool(); pool != nil && pool.hasConfig(projectID, target) && (d.plugins == nil || !d.plugins.hasConfig(projectID, target)) {
 		result, err := d.callWasmPlugin(projectID, target, method, params)
@@ -1609,9 +1520,6 @@ func (d *cathedralDaemon) callPluginService(projectID, target, method string, pa
 	if err != nil {
 		return nil, err
 	}
-	if len(params) == 0 {
-		params = json.RawMessage("{}")
-	}
 	result, err := proc.call(method, string(params), false)
 	if err != nil {
 		return nil, err
@@ -1619,238 +1527,49 @@ func (d *cathedralDaemon) callPluginService(projectID, target, method string, pa
 	return json.RawMessage(result), nil
 }
 
-// --- cathedral-git service -------------------------------------------------
-
-type gitServiceChange struct {
-	Status    string `json:"status"`
-	Path      string `json:"path"`
-	OldPath   string `json:"old_path"`
-	Untracked bool   `json:"untracked"`
-}
-
-type gitServiceHunk struct {
-	Index  int      `json:"index"`
-	Header string   `json:"header"`
-	Hash   string   `json:"hunk_hash"`
-	Lines  []string `json:"lines"`
-}
-
-type gitServiceFile struct {
-	Path      string           `json:"path"`
-	OldPath   string           `json:"old_path"`
-	Scope     string           `json:"diff_scope"`
-	IsBinary  bool             `json:"is_binary"`
-	Size      int              `json:"size"`
-	Truncated bool             `json:"truncated"`
-	Preamble  []string         `json:"preamble"`
-	Hunks     []gitServiceHunk `json:"hunks"`
-}
-
-func gitServiceCall(root, method string, params json.RawMessage) (any, error) {
-	var in struct {
-		Scope string `json:"scope"`
-		Path  string `json:"path"`
-	}
-	if len(params) > 0 {
-		if err := json.Unmarshal(params, &in); err != nil {
-			return nil, fmt.Errorf("invalid service/call params for cathedral-git: %w", err)
-		}
-	}
-	switch method {
-	case "status":
-		return gitServiceStatus(root), nil
-	case "branches":
-		branches, err := gitServiceBranches(root)
-		if err != nil {
-			return nil, err
-		}
-		if branches == nil {
-			branches = []string{}
-		}
-		return map[string]any{"branches": branches, "current": gitServiceCurrentBranch(root)}, nil
-	case "diff":
-		return gitServiceDiff(root, strings.TrimSpace(in.Scope), strings.TrimSpace(in.Path))
-	default:
-		return nil, fmt.Errorf("unknown method for cathedral-git: %s", method)
-	}
-}
-
-// --- cathedral-subagents service -------------------------------------------
-
-// subagentsServiceCall runs the exported `subagents` service in-process,
-// mirroring the Flick handler (SubagentsPlugin.rpc_handler): `list`
-// returns recent tasks of one session (or all when no session is given),
-// `status` returns one task by id. The host callback already enforced
-// that the caller declared `cathedral-subagents` in `requires` and that
-// the plugin is effectively enabled.
 func (d *cathedralDaemon) subagentsServiceCall(method string, params json.RawMessage) (any, error) {
-	var in struct {
-		SessionID string `json:"session_id"`
-		TaskID    string `json:"task_id"`
-		ID        string `json:"id"`
+	raw := F_Cathedral_Core_PluginRpcLogic__subagent(flickBridgeFiber(), method, string(params))
+	var id string
+	if err := json.Unmarshal([]byte(raw), &id); err != nil {
+		return nil, errors.New(raw)
 	}
-	if len(params) > 0 {
-		if err := json.Unmarshal(params, &in); err != nil {
-			return nil, fmt.Errorf("invalid service/call params for cathedral-subagents: %w", err)
-		}
-	}
-	switch method {
-	case "list":
-		var (
-			tasks []subagentTaskRecord
-			err   error
-		)
-		if strings.TrimSpace(in.SessionID) != "" {
-			tasks, err = d.store.listSubagentTasks(in.SessionID)
-		} else {
-			tasks, err = d.store.listAllSubagentTasks(200)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if tasks == nil {
-			tasks = []subagentTaskRecord{}
-		}
-		return map[string]any{"tasks": tasks}, nil
-	case "status":
-		taskID := strings.TrimSpace(in.TaskID)
-		if taskID == "" {
-			taskID = strings.TrimSpace(in.ID)
-		}
-		if taskID == "" {
-			return nil, fmt.Errorf("task_id is required")
-		}
-		task, err := d.store.getSubagentTask(taskID)
+	if method == "status" {
+		task, err := d.store.getSubagentTask(id)
 		if err != nil || task == nil {
-			return nil, fmt.Errorf("subagent task not found: %s", taskID)
+			return nil, fmt.Errorf("subagent task not found: %s", id)
 		}
 		return task, nil
-	default:
-		return nil, fmt.Errorf("unknown method for cathedral-subagents: %s", method)
 	}
-}
-
-func gitServiceStatus(root string) map[string]any {
-	if _, err := runGitRaw(root, "rev-parse", "--git-dir"); err != nil {
-		return map[string]any{
-			"root": root, "is_git": false, "head": "",
-			"staged": []gitServiceChange{}, "unstaged": []gitServiceChange{},
-		}
+	var tasks []subagentTaskRecord
+	var err error
+	if id == "" {
+		tasks, err = d.store.listAllSubagentTasks(200)
+	} else {
+		tasks, err = d.store.listSubagentTasks(id)
 	}
-	headRaw, _ := runGitRaw(root, "rev-parse", "--verify", "--short", "HEAD")
-	head := strings.TrimSpace(headRaw)
-	staged := []gitServiceChange{}
-	unstaged := []gitServiceChange{}
-	// Raw (untrimmed) output: a trimmed XY pair would lose its leading
-	// space and corrupt every unstaged entry.
-	if raw, err := runGitRaw(root, "status", "--porcelain=v1", "-z", "--untracked-files=all"); err == nil {
-		parts := strings.Split(raw, "\x00")
-		for i := 0; i < len(parts); i++ {
-			entry := parts[i]
-			if len(entry) < 3 {
-				continue
-			}
-			x, y := entry[0], entry[1]
-			path := entry[3:]
-			oldPath := ""
-			if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
-				if i+1 < len(parts) {
-					i++
-					oldPath = parts[i]
-				}
-			}
-			if x != ' ' && x != '?' && x != '!' {
-				staged = append(staged, gitServiceChange{Status: string(x), Path: path, OldPath: oldPath})
-			}
-			if x == '?' && y == '?' {
-				unstaged = append(unstaged, gitServiceChange{Status: "??", Path: path, Untracked: true})
-			} else if y != ' ' && y != '!' {
-				unstaged = append(unstaged, gitServiceChange{Status: string(y), Path: path, OldPath: oldPath})
-			}
-		}
-	}
-	return map[string]any{
-		"root": root, "is_git": true, "head": strings.TrimSpace(head),
-		"staged": staged, "unstaged": unstaged,
-	}
-}
-
-func gitServiceDiff(root, scope, rel string) (any, error) {
-	if scope == "" {
-		scope = "unstaged"
-	}
-	if scope != "staged" && scope != "unstaged" && scope != "all" {
-		return nil, fmt.Errorf("scope must be staged, unstaged or all")
-	}
-	if !gitServiceIsRepo(root) {
-		return map[string]any{
-			"root": root, "is_git": false, "diff_scope": scope, "truncated": false,
-			"files": []gitServiceFile{}, "diff": "",
-		}, nil
-	}
-	type part struct {
-		scope string
-		extra []string
-	}
-	parts := []part{}
-	if scope == "staged" || scope == "all" {
-		parts = append(parts, part{"staged", []string{"--cached"}})
-	}
-	if scope == "unstaged" || scope == "all" {
-		parts = append(parts, part{"unstaged", nil})
-	}
-	files := []gitServiceFile{}
-	raws := []string{}
-	for _, p := range parts {
-		args := append([]string{"diff", "--no-color", "--no-ext-diff"}, p.extra...)
-		if rel != "" {
-			args = append(args, "--", rel)
-		}
-		raw, err := runGitRaw(root, args...)
-		if err != nil {
-			continue
-		}
-		raws = append(raws, raw)
-		files = append(files, parseGitServiceDiff(raw, p.scope, root)...)
-	}
-	return map[string]any{
-		"root": root, "is_git": true, "diff_scope": scope, "truncated": false,
-		"files": files, "diff": strings.Join(raws, "\n"),
-	}, nil
-}
-
-func gitServiceIsRepo(root string) bool {
-	_, err := runGitRaw(root, "rev-parse", "--git-dir")
-	return err == nil
-}
-
-func gitServiceBranches(root string) ([]string, error) {
-	if !gitServiceIsRepo(root) {
-		return nil, fmt.Errorf("not a git repository")
-	}
-	out, err := runGitRaw(root, "for-each-ref", "--format=%(refname:short)", "refs/heads")
 	if err != nil {
 		return nil, err
 	}
-	branches := []string{}
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			branches = append(branches, line)
-		}
+	if tasks == nil {
+		tasks = []subagentTaskRecord{}
 	}
-	return branches, nil
+	return map[string]any{"tasks": tasks}, nil
 }
 
-func gitServiceCurrentBranch(root string) string {
-	out, err := runGitRaw(root, "rev-parse", "--abbrev-ref", "HEAD")
+func ffiPluginGitSize(_ *flickrt.Fiber, root, path flickrt.Value) flickrt.Value {
+	if info, err := os.Stat(filepath.Join(flickrt.AsString(root), flickrt.AsString(path))); err == nil {
+		return fmt.Sprint(info.Size())
+	}
+	return "0"
+}
+
+func ffiPluginGitRaw(_ *flickrt.Fiber, root, args flickrt.Value) flickrt.Value {
+	raw, err := runGitRaw(flickrt.AsString(root), stringsFromList(args)...)
+	message := ""
 	if err != nil {
-		return ""
+		message = err.Error()
 	}
-	branch := strings.TrimSpace(out)
-	if branch == "HEAD" {
-		return "HEAD"
-	}
-	return branch
+	return flatRecord([]string{"raw", "problem"}, []flickrt.Value{raw, message})
 }
 
 // runGitRaw runs git without trimming the unified diff (runWorktreeGit
@@ -1864,100 +1583,4 @@ func runGitRaw(dir string, args ...string) (string, error) {
 		return "", err
 	}
 	return string(out), nil
-}
-
-func parseGitServiceDiff(raw, scope, root string) []gitServiceFile {
-	files := []gitServiceFile{}
-	var cur *gitServiceFile
-	var hunk *gitServiceHunk
-	oldSide, newSide := "", ""
-	flushHunk := func() {
-		if cur == nil || hunk == nil {
-			return
-		}
-		hunk.Index = len(cur.Hunks)
-		payload := cur.Path + "\x00" + hunk.Header + "\x00" + strings.Join(hunk.Lines, "\n")
-		sum := sha256.Sum256([]byte(payload))
-		hunk.Hash = hex.EncodeToString(sum[:])
-		cur.Hunks = append(cur.Hunks, *hunk)
-		hunk = nil
-	}
-	flushFile := func() {
-		flushHunk()
-		if cur == nil {
-			return
-		}
-		if cur.Path == "" {
-			if newSide != "" {
-				cur.Path = newSide
-			} else {
-				cur.Path = oldSide
-			}
-		}
-		if cur.OldPath == "" && oldSide != "" && oldSide != cur.Path {
-			cur.OldPath = oldSide
-		}
-		if info, err := os.Stat(filepath.Join(root, cur.Path)); err == nil {
-			cur.Size = int(info.Size())
-		}
-		if cur.Preamble == nil {
-			cur.Preamble = []string{}
-		}
-		if cur.Hunks == nil {
-			cur.Hunks = []gitServiceHunk{}
-		}
-		files = append(files, *cur)
-		cur = nil
-	}
-	for _, line := range strings.Split(raw, "\n") {
-		if strings.HasPrefix(line, "diff --git ") {
-			flushFile()
-			tokens := strings.Fields(strings.TrimPrefix(line, "diff --git "))
-			oldSide, newSide = "", ""
-			if len(tokens) >= 2 {
-				oldSide = gitDiffSidePath(tokens[0])
-				newSide = gitDiffSidePath(tokens[1])
-			}
-			cur = &gitServiceFile{Scope: scope, Preamble: []string{}, Hunks: []gitServiceHunk{}}
-			continue
-		}
-		if cur == nil {
-			continue
-		}
-		if strings.HasPrefix(line, "@@") {
-			flushHunk()
-			hunk = &gitServiceHunk{Header: line, Lines: []string{}}
-			continue
-		}
-		if hunk != nil {
-			hunk.Lines = append(hunk.Lines, line)
-			continue
-		}
-		cur.Preamble = append(cur.Preamble, line)
-		switch {
-		case strings.HasPrefix(line, "rename from "):
-			cur.OldPath = strings.TrimSpace(strings.TrimPrefix(line, "rename from "))
-		case strings.HasPrefix(line, "rename to "):
-			cur.Path = strings.TrimSpace(strings.TrimPrefix(line, "rename to "))
-		case strings.HasPrefix(line, "Binary files ") || strings.HasPrefix(line, "GIT binary patch"):
-			cur.IsBinary = true
-		case strings.HasPrefix(line, "--- "):
-			oldSide = gitDiffSidePath(strings.TrimPrefix(line, "--- "))
-		case strings.HasPrefix(line, "+++ "):
-			newSide = gitDiffSidePath(strings.TrimPrefix(line, "+++ "))
-		}
-	}
-	flushFile()
-	return files
-}
-
-func gitDiffSidePath(side string) string {
-	side = strings.TrimSpace(side)
-	if side == "" || side == "/dev/null" {
-		return ""
-	}
-	if strings.HasPrefix(side, "a/") || strings.HasPrefix(side, "b/") {
-		return side[2:]
-	}
-	return side
 }

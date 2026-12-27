@@ -1,0 +1,225 @@
+module Cathedral.Core.PluginRpcLogic exposing (..)
+
+import EqHash
+import HashMap
+import HashSet
+import Json
+import Schema
+import Cathedral.Core.BuiltinPlugins as Builtins
+import Cathedral.Core.Http as Http
+import Cathedral.Core.JsonObject as J
+import Cathedral.Core.Plugins as Plugins
+import Cathedral.Core.Storage.Plugins as Store
+
+strings : String -> List String
+let strings raw = Http.decode (Schema.list Schema.string) raw |> Option.with_default []
+
+normalize_requires : String -> String
+let normalize_requires raw =
+  strings raw
+  |> Plugins.normalize_requires
+  |> List.filter (!= "")
+  |> Http.encode_json (Schema.list Schema.string)
+
+launch_error : String -> String -> String -> String
+let launch_error id root command =
+  if not (Store.valid_id id) then
+    "invalid plugin id"
+  else if root == "" then
+    "plugin root is required"
+  else if String.trim command == "" then
+    "plugin command is required"
+  else
+    ""
+
+timeout : Int -> Int
+let timeout ms = if ms <= 0 then Plugins.default_core_timeout else ms
+
+call_error : String -> String -> String
+let call_error method params =
+  if String.trim method == "" then
+    "plugin rpc method is required"
+  else
+    match Json.parse params with
+    | Err _ -> "plugin rpc params are not valid JSON"
+    | Ok _ -> ""
+
+/// Like decoding Go string fields, accept absent/null fields, ignore extra
+/// keys, and reject non-string values even for optional fields.
+type alias Fields = List (String, String)
+
+params_fields : List String -> String -> Option Fields
+let params_fields names raw =
+  let Ok fields = J.parse (if String.trim raw == "null" then "{}" else raw) else None
+  let selected =
+    fields
+    |> List.map (fun (k, v) -> (String.to_lower k, v))
+    |> List.filter (fun (k, _) -> List.contains k names)
+  if List.any
+    (fun (_, v) -> v != "null" && Option.is_none (J.decode_field Schema.string v))
+    selected then
+    None
+  else
+    Some (List.reverse (List.filter (fun (_, v) -> v != "null") selected))
+
+field : String -> Fields -> String
+let field name fields = J.string_field name fields |> Option.with_default ""
+
+type alias Route = { route : String; key : String; value : String; code : Int; message : String }
+  deriving Schema
+
+dispatch : String -> Route
+let dispatch route = { route; key = ""; value = ""; code = 0; message = "" }
+
+failure : Int -> String -> Route
+let failure code message = { ...dispatch ""; code; message }
+
+invalid : String -> Route
+let invalid method = failure (-32602) "invalid \{method} params"
+
+kv : String -> String -> String -> Route
+let kv id method raw =
+  let names =
+    match method with
+    | "kv/list" -> ["prefix"]
+    | "kv/set" -> ["key", "value"]
+    | _ -> ["key"]
+  let params = if raw == "" && method == "kv/list" then "{}" else raw
+  let Some fields = params_fields names params else invalid method
+  let key = field "key" fields
+  if method == "kv/list" then
+    { ...dispatch method; key = field "prefix" fields }
+  else if method == "kv/get" then
+    { ...dispatch method; key }
+  else
+    match Store.validate_scope id key with
+    | Err msg -> failure (-32602) msg
+    | Ok () -> { ...dispatch method; key; value = field "value" fields }
+
+service_route : List String -> String -> Route
+let service_route requires raw =
+  let Some fields = params_fields ["target", "method"] raw else invalid "service/call"
+  let target = String.trim (field "target" fields)
+  let method = String.trim (field "method" fields)
+  if target == "" || method == "" then
+    invalid "service/call"
+  else if List.contains target requires then
+    { ...dispatch "service/call"; key = target; value = method }
+  else
+    failure (-32001) "service/call denied: target not in requires"
+
+gated_callback : Fields -> String -> Route
+let gated_callback grants method =
+  let gated cap route =
+    if List.contains cap (J.string_list_field "caps" grants) then
+      dispatch route
+    else
+      failure (-32001) "\{cap} capability required"
+  match method with
+  | "ui/ask" -> gated "ui_ask" method
+  | "sessions/list" | "sessions/get" | "sessions/messages" -> gated "sessions_read" "sessions"
+  | "sessions/create" | "sessions/send" -> gated "sessions_write" "sessions"
+  | "subagents/spawn" | "subagents/cancel" | "subagents/wait" -> gated "subagent" "subagents"
+  | _ -> failure (-32601) "unknown plugin method: \{method}"
+
+callback : String -> String -> String -> String -> String
+let callback id method raw permissions =
+  let grants = J.fields permissions
+  let plan =
+    match method with
+    | "kv/get" | "kv/set" | "kv/delete" | "kv/list" -> kv id method raw
+    | "ws/emit" -> dispatch method
+    | "agents/capabilities"
+      | "agents/run"
+      | "agents/cancel"
+      | "agents/poll"
+      | "agents/tool_result"
+      | "agents/session/close"
+      | "agents/session/rotate"
+      | "agents/session/status" ->
+      dispatch "agents"
+    | "scopes/create"
+      | "scopes/list"
+      | "scopes/get"
+      | "scopes/request_grant"
+      | "scopes/revoke_grant"
+      | "scopes/revoke" ->
+      dispatch "scopes"
+    | "llm/complete" -> dispatch method
+    | "jobs/start" | "jobs/update" | "jobs/finish" | "jobs/list" | "jobs/cancel" -> dispatch "jobs"
+    | "crons/list"
+      | "crons/create"
+      | "crons/update"
+      | "crons/pause"
+      | "crons/resume"
+      | "crons/delete"
+      | "crons/trigger"
+      | "crons/runs"
+      | "crons/cancel_run" ->
+      dispatch "crons"
+    | "service/call" -> service_route (J.string_list_field "requires" grants) raw
+    | _ -> gated_callback grants method
+  Http.encode_json Route.schema plan
+
+subagent : String -> String -> String
+let subagent method raw =
+  let Some fields = params_fields ["session_id", "task_id", "id"] raw else
+    "invalid service/call params for cathedral-subagents"
+  match method with
+  | "list" ->
+    let session = field "session_id" fields
+    J.quote (if String.trim session == "" then "" else session)
+  | "status" ->
+    let task_id = String.trim (field "task_id" fields)
+    let id = if task_id == "" then String.trim (field "id" fields) else task_id
+    if id == "" then "task_id is required" else J.quote id
+  | _ -> "unknown method for cathedral-subagents: \{method}"
+
+own_enabled : String -> String -> Bool ->{IO} Bool
+foreign effect own_enabled from "./ffi_plugin_rpc.go" "ffiPluginOwnEnabled"
+
+pool_requires : String -> String -> String ->{IO} List String
+foreign effect pool_requires from "./ffi_plugin_rpc.go" "ffiPluginPoolRequires"
+
+effective : String -> String -> String ->{IO} Bool
+let effective daemon project id =
+  let lookup current =
+    // Preserve the RPC host's builtin set and its default-on semantics.
+    let builtin =
+      List.contains current [
+        "cathedral-prompts",
+        "cathedral-skills",
+        "cathedral-core-tools",
+        "cathedral-btw",
+        "cathedral-hooks",
+        "cathedral-git",
+        "cathedral-worktree",
+        "cathedral-terminal",
+        "cathedral-subagents",
+      ]
+    if not (own_enabled daemon current builtin) then
+      None
+    else if builtin then
+      Builtins.lookup_def current |> Option.map .requires
+    else
+      Some (pool_requires daemon project current)
+  let (enabled, _) =
+    Plugins.evaluate_dependencies
+      lookup
+      (HashMap.with EqHash.canonical)
+      (HashSet.with EqHash.canonical)
+      id
+  enabled
+
+keep_linked : Bool ->{IO} Bool
+let keep_linked probe =
+  if probe then
+    let _ = normalize_requires "[]"
+    let _ = launch_error "" "" ""
+    let _ = timeout 0
+    let _ = call_error "" ""
+    let _ = callback "" "" "" ""
+    let _ = subagent "" ""
+    effective "" "" ""
+  else
+    false

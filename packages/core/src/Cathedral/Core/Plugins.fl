@@ -887,28 +887,41 @@ effective_eval :
   HashSet.HashSet EqHash.Canonical String ->
   String ->
   (Bool, HashMap.HashMap EqHash.Canonical String Bool)
-let rec effective_eval by_id memo visiting current =
+let effective_eval by_id memo visiting current =
+  let lookup id =
+    match HashMap.get id by_id with
+    | Some record when record.info.enabled && Option.is_none record.info.error_text ->
+      Some record.info.requires
+    | _ -> None
+  evaluate_dependencies lookup memo visiting current
+
+/// A missing or disabled node has no dependency list. The RPC host reads
+/// these lazily from the live store and pool instead of discovery records.
+evaluate_dependencies :
+  (String ->{r} Option (List String)) ->
+  HashMap.HashMap EqHash.Canonical String Bool ->
+  HashSet.HashSet EqHash.Canonical String ->
+  String ->{r}
+  (Bool, HashMap.HashMap EqHash.Canonical String Bool)
+let rec evaluate_dependencies lookup memo visiting current =
   match HashMap.get current memo with
   | Some value -> (value, memo)
   | None ->
     if HashSet.member current visiting then
       (false, memo)
     else
-      match HashMap.get current by_id with
+      match lookup current with
       | None -> (false, HashMap.insert current false memo)
-      | Some record ->
-        if Option.is_some record.info.error_text || not record.info.enabled then
-          (false, HashMap.insert current false memo)
-        else
-          let next_visiting = HashSet.insert current visiting
-          let rec eval_deps deps cache =
-            match deps with
-            | [] -> (true, cache)
-            | [dependency, ...rest] ->
-              let (enabled, next_cache) = effective_eval by_id cache next_visiting dependency
-              if enabled then eval_deps rest next_cache else (false, next_cache)
-          let (enabled, final_cache) = eval_deps record.info.requires memo
-          (enabled, HashMap.insert current enabled final_cache)
+      | Some requires ->
+        let next_visiting = HashSet.insert current visiting
+        let rec eval_deps deps cache =
+          match deps with
+          | [] -> (true, cache)
+          | [dependency, ...rest] ->
+            let (enabled, next_cache) = evaluate_dependencies lookup cache next_visiting dependency
+            if enabled then eval_deps rest next_cache else (false, next_cache)
+        let (enabled, final_cache) = eval_deps requires memo
+        (enabled, HashMap.insert current enabled final_cache)
 
 enabled_on_path_map :
   HashMap.HashMap EqHash.Canonical String PluginRecord ->
