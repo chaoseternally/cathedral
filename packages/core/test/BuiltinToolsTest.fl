@@ -197,6 +197,20 @@ suite "Cathedral.Core.BuiltinTools execution" {
     | Err _ -> expect false |> to.be_true
   }
 
+  test "grep skips binary prefixes and searches text beyond the probe" {
+    let outcome =
+      with_ws (fun ws ->
+        let padding = String.repeat 8192 "x"
+        put ws "model.bin" ("\u{0000}" ++ padding ++ "\nmarker")
+        put ws "large.txt" (padding ++ "\nmarker")
+        let hits = Tools.run_tool ws "grep" [("query", "marker")]
+        let binary = Tools.run_tool ws "read" [("path", "model.bin")]
+        ({ hits; binary })
+      )
+    expect outcome.hits |> to.equal (Ok "large.txt:2:marker")
+    expect outcome.binary |> to.equal (Err "binary file (8200 bytes), cannot read as text")
+  }
+
   test "grep glob filter and ignored dirs" {
     let outcome =
       with_ws (fun ws ->

@@ -8,6 +8,7 @@
 /// go through the `SessionHost.SessionHost.execute_tool` dispatcher.
 module Cathedral.Core.BuiltinTools exposing (..)
 
+import BigInt
 import Bytes
 import Crypto
 import EqHash
@@ -244,10 +245,25 @@ let is_binary_bytes bytes =
           sample
       List.length sample < non_printable * 10
 
-read_bytes : String ->{FileSystem.FileSystem, Async} Result String (List Int)
-let read_bytes path =
-  Fs.attempt (fun () -> FileSystem.read_file path)
-  |> Result.map_err Fs.platform_error_text
+/// Probe before materializing a whole file as List Int. One extra byte
+/// distinguishes a complete small file from a prefix of a larger one.
+read_text_bytes : String -> String ->{FileSystem.FileSystem, Async} Result String (List Int)
+let read_text_bytes action path =
+  let result =
+    Fs.attempt (fun () -> scope {
+      let file = FileSystem.open { flag = None; mode = None; noFollow = false } path
+      let prefix = Option.with_default [] (FileSystem.read_alloc 8193 None file)
+      if is_binary_bytes prefix then
+        let info = FileSystem.file_stat file
+        Err "binary file (\{BigInt.to_string info.size} bytes), cannot \{action} as text"
+      else if List.length prefix <= 8192 then
+        Ok prefix
+      else
+        Ok (FileSystem.read_file path)
+    })
+  match result with
+  | Err failure -> Err (Fs.platform_error_text failure)
+  | Ok bytes -> bytes
 
 with_resolved :
   String ->
@@ -339,7 +355,7 @@ let read_stat args path =
 
 read_contents :
   List (String, String) -> String ->{FileSystem.FileSystem, Async} Result String String
-let read_contents args path = read_bytes path |> Http.bind_eff (read_decoded args)
+let read_contents args path = read_text_bytes "read" path |> Http.bind_eff (read_decoded args)
 
 read_decoded : List (String, String) -> List Int -> Result String String
 let read_decoded args bytes =
@@ -454,7 +470,8 @@ let edit_resolved request path =
     edit_read_file request path
 
 edit_read_file : EditRequest -> String ->{FileSystem.FileSystem, Async} Result String String
-let edit_read_file request path = read_bytes path |> Http.bind_eff (edit_decoded request path)
+let edit_read_file request path =
+  read_text_bytes "edit" path |> Http.bind_eff (edit_decoded request path)
 
 edit_decoded :
   EditRequest -> String -> List Int ->{FileSystem.FileSystem, Async} Result String String
@@ -647,7 +664,7 @@ let grep_line_step data =
 grep_file_hits :
   GrepFile -> (String -> Bool) -> List String ->{FileSystem.FileSystem, Async} List String
 let grep_file_hits file matcher accumulated =
-  match read_bytes file.full with
+  match read_text_bytes "read" file.full with
   | Err _ -> accumulated
   | Ok bytes ->
     if is_binary_bytes bytes then
@@ -722,8 +739,7 @@ let grep_files root prefix =
   if Fs.entry_kind root == "dir" then
     match Fs.attempt (fun () -> FileSystem.read_directory true root) with
     | Err _ -> []
-    | Ok rels ->
-      List.fold_effect (fun acc rel -> List.append acc [grep_file_of root prefix rel]) [] rels
+    | Ok rels -> List.map_effect (grep_file_of root prefix) rels
   else
     [({ full = root; rel = if prefix == "" then Path.basename root else prefix })]
 
