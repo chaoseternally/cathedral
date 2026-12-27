@@ -617,3 +617,24 @@ let parse_ask_fields fields =
           ("default_value", JsonObject.quote default_value),
           ("timeout_ms", show timeout_ms),
         ]
+
+/// Keeps every Go-callable entrypoint reachable from `Main` codegen.
+keep_linked : Bool -> Int
+let keep_linked probe =
+  if probe then
+    let _ = is_terminal_job_status ""
+    let _ = normalize_job_progress 0.0
+    clamp_ask_timeout_ms 0
+      + String.length (normalize_job_status "")
+      + String.length (job_view_json "" "")
+      + String.length (ensure_jobs_schema "")
+      + String.length (upsert_job_json "" "")
+      + String.length (load_jobs_json "" 0)
+      + String.length (prune_job_ids_json "" 0)
+      + String.length (update_job_json "" "" "")
+      + String.length (finish_job_json "" "")
+      + String.length (cancel_job_json "" "")
+      + String.length (prepare_job_rpc "" "")
+      + String.length (parse_ask_params "")
+  else
+    0

@@ -1073,3 +1073,20 @@ let cancel_run_check handle id run_id = provide (store_db handle) {
     else
       rpc_err (0 - 32001) "crons denied: run does not belong to this cron"
 }
+
+/// Keeps every Go-callable entrypoint reachable from `Main` codegen.
+keep_linked : Bool -> Int
+let keep_linked probe =
+  if probe then
+    String.length (cron_schedule_error "")
+      + String.length (list_plugin_crons_json "" "")
+      + String.length (prepare_cron_create_json "" "")
+      + String.length (upsert_cron_record_json "" "")
+      + String.length (update_plugin_cron_json "" "")
+      + String.length (set_plugin_cron_paused_json "" "")
+      + String.length (cron_runs_json "" "")
+      + String.length (prepare_cancel_cron_run_json "" "")
+      + String.length (owned_cron_json "" "")
+      + String.length (delete_cron_store_json "" "")
+  else
+    0

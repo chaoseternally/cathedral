@@ -1188,3 +1188,25 @@ let apply_mutation handle scope_id now items =
         Option.with_default "" (JsonObject.string_field "scope" (JsonObject.fields updated))
       let response = JsonObject.object_of_pairs [("scope", scope_json)]
       JsonObject.object_of_pairs [("ok", "true"), ("body", JsonObject.quote response)]
+
+/// Keeps every Go-callable entrypoint reachable from `Main` codegen.
+keep_linked : Bool -> Int
+let keep_linked probe =
+  if probe then
+    let _ = grant_allowed_by_manifest_json "" ""
+    let _ = bool_config_json "" ""
+    clamp_grant_timeout_ms 0
+      + String.length (ensure_scope_schema "")
+      + String.length (normalize_scope_grant_json "")
+      + String.length (as_string_slice_json "")
+      + String.length (create_scope_json "" "")
+      + String.length (get_scope_json "" "")
+      + String.length (list_scopes_json "" "")
+      + String.length (upsert_grants_json "" "")
+      + String.length (revoke_scope_json "" "")
+      + String.length (prepare_scope_create "" "")
+      + String.length (prepare_grant_request "" "")
+      + String.length (handle_scope_rpc "" "")
+      + String.length (mutate_scope_grant_json "" "")
+  else
+    0

@@ -249,8 +249,8 @@ let keep_linked probe =
       + String.length (format_edit_snippet "" "")
       + String.length (tool_schemas_json "core")
       + AcpTrackerState.keep_linked probe
-      + String.length (PluginScopesLogic.normalize_scope_grant_json "")
-      + String.length (PluginJobsLogic.job_view_json "" "")
-      + String.length (PluginCronsLogic.cron_schedule_error "")
+      + PluginScopesLogic.keep_linked probe
+      + PluginJobsLogic.keep_linked probe
+      + PluginCronsLogic.keep_linked probe
   else
     0
