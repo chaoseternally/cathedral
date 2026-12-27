@@ -110,6 +110,14 @@ func TestPluginScopes_CapabilityAndDefaultGrants(t *testing.T) {
 	if !strings.HasPrefix(scopeID, "scp_") {
 		t.Fatalf("unexpected scope id: %q", scopeID)
 	}
+	got, getErr := callScopesRPC(t, p, "scopes/get", map[string]any{"scope_id": scopeID})
+	if getErr != nil {
+		t.Fatalf("scopes/get: %v", getErr)
+	}
+	loaded, ok := got["scope"].(map[string]any)
+	if !ok || loaded["scope_id"] != scopeID || loaded["label"] != "Reed" {
+		t.Fatalf("scope did not round-trip through create/get: %+v", got)
+	}
 	grants := scope["grants"].([]any)
 	if len(grants) != 1 {
 		t.Fatalf("expected only default private_fs grant, got %d: %+v", len(grants), grants)

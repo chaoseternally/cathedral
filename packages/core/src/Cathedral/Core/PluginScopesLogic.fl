@@ -191,7 +191,7 @@ let norm_grant mode_for pairs =
 validate_target : GrantParts -> Result String GrantParts
 let validate_target parts =
   let target = String.trim parts.target
-  if String.contains target "\u{0000}" then
+  if String.contains "\u{0000}" target then
     Err "invalid grant target"
   else
     Ok { gkind = parts.gkind; target; mode = parts.mode; cfg = parts.cfg; revoke = parts.revoke }
@@ -859,6 +859,10 @@ let payload_string key raw =
   | Ok fields -> JsonObject.string_field key fields
   | Err _ -> None
 
+payload_params : String -> String
+let payload_params raw =
+  Option.with_default "{}" (JsonObject.raw_field "params" (JsonObject.fields raw))
+
 payload_caps : String -> List String
 let payload_caps raw =
   let fields = object_fields raw |> Result.with_default []
@@ -893,7 +897,7 @@ prepare_scope_create : String -> String -> String
 let prepare_scope_create handle payload =
   let plugin_id = Option.with_default "" (payload_string "plugin_id" payload)
   let caps = payload_caps payload
-  let params = Option.with_default "" (payload_string "params" payload)
+  let params = payload_params payload
   if has_cap caps scopes_capability |> not then
     rpc_err (0 - 32001) "scopes capability required"
   else
@@ -914,7 +918,7 @@ let prepare_scope_create handle payload =
           JsonObject.object_of_pairs [
             ("ok", "true"),
             ("code", "0"),
-            ("message", ""),
+            ("message", JsonObject.quote ""),
             ("plugin_id", JsonObject.quote plugin_id),
             ("label", JsonObject.quote label),
             ("handle", JsonObject.quote handle),
@@ -948,7 +952,7 @@ let build_grant_request handle request =
         JsonObject.object_of_pairs [
           ("ok", "true"),
           ("code", "0"),
-          ("message", ""),
+          ("message", JsonObject.quote ""),
           ("scope_id", JsonObject.quote request.scope_id),
           ("scope_label", JsonObject.quote request.scope_label),
           ("grants", "[" ++ String.join "," (List.map .grant_json normalized) ++ "]"),
@@ -961,7 +965,7 @@ prepare_grant_request : String -> String -> String
 let prepare_grant_request handle payload =
   let plugin_id = Option.with_default "" (payload_string "plugin_id" payload)
   let caps = payload_caps payload
-  let params = Option.with_default "" (payload_string "params" payload)
+  let params = payload_params payload
   if has_cap caps scopes_capability |> not then
     rpc_err (0 - 32001) "scopes capability required"
   else
@@ -1032,7 +1036,7 @@ let scope_get_rpc handle plugin_id params =
       owned
     else
       let scope_json =
-        Option.with_default "" (JsonObject.raw_field "scope" (JsonObject.fields owned))
+        Option.with_default "null" (JsonObject.raw_field "scope" (JsonObject.fields owned))
       rpc_ok (JsonObject.object_of_pairs [("scope", scope_json)])
 
 scope_revoke_grant_rpc : String -> String -> String -> String -> String
@@ -1070,7 +1074,7 @@ let scope_revoke_grant_rpc handle plugin_id now params =
             (Option.with_default "" (JsonObject.string_field "error" (JsonObject.fields updated)))
         else
           let scope_json =
-            Option.with_default "" (JsonObject.string_field "scope" (JsonObject.fields updated))
+            Option.with_default "null" (JsonObject.raw_field "scope" (JsonObject.fields updated))
           rpc_ok (JsonObject.object_of_pairs [("scope", scope_json)])
 
 scope_revoke_rpc : String -> String -> String -> String -> String
@@ -1084,7 +1088,7 @@ let scope_revoke_rpc handle plugin_id now params =
       owned
     else
       let scope_json =
-        Option.with_default "" (JsonObject.raw_field "scope" (JsonObject.fields owned))
+        Option.with_default "null" (JsonObject.raw_field "scope" (JsonObject.fields owned))
       let actual_id =
         Option.with_default
           scope_id
@@ -1102,7 +1106,7 @@ let scope_revoke_rpc handle plugin_id now params =
           (Option.with_default "" (JsonObject.string_field "error" (JsonObject.fields rev)))
       else
         let updated =
-          Option.with_default "" (JsonObject.string_field "scope" (JsonObject.fields rev))
+          Option.with_default "null" (JsonObject.raw_field "scope" (JsonObject.fields rev))
         rpc_ok
           (JsonObject.object_of_pairs [
             ("scope", updated),
@@ -1114,7 +1118,7 @@ let handle_scope_rpc handle payload =
   let plugin_id = Option.with_default "" (payload_string "plugin_id" payload)
   let caps = payload_caps payload
   let method = Option.with_default "" (payload_string "method" payload)
-  let params = Option.with_default "" (payload_string "params" payload)
+  let params = payload_params payload
   let now = Option.with_default "" (payload_string "now" payload)
   if has_cap caps scopes_capability |> not then
     rpc_err (0 - 32001) "scopes capability required"
@@ -1185,7 +1189,7 @@ let apply_mutation handle scope_id now items =
       JsonObject.object_of_pairs [("ok", "false"), ("error", JsonObject.quote message)]
     else
       let scope_json =
-        Option.with_default "" (JsonObject.string_field "scope" (JsonObject.fields updated))
+        Option.with_default "null" (JsonObject.raw_field "scope" (JsonObject.fields updated))
       let response = JsonObject.object_of_pairs [("scope", scope_json)]
       JsonObject.object_of_pairs [("ok", "true"), ("body", JsonObject.quote response)]
 
