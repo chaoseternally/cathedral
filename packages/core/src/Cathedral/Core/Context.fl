@@ -418,9 +418,25 @@ let model_message_limit = 16000
 model_tool_output_limit : Int
 let model_tool_output_limit = 4000
 
+/// Provider limits count bytes. Back up over a partial UTF-8 code point.
+decode_prefix : Bytes.Bytes -> String
+let rec decode_prefix bytes =
+  match Bytes.decode_utf8 bytes with
+  | Some text -> text
+  | None ->
+    match Bytes.slice 0 (Bytes.length bytes - 1) bytes with
+    | Some shorter -> decode_prefix shorter
+    | None -> ""
+
 truncate_for_model : Int -> String -> String
 let truncate_for_model limit text =
-  if String.length text <= limit then text else "\{String.slice 0 limit text}\n...[truncated]"
+  let bytes = Bytes.encode_utf8 text
+  if Bytes.length bytes <= limit then
+    text
+  else
+    match Bytes.slice 0 limit bytes with
+    | Some prefix -> decode_prefix prefix ++ "\n...[truncated]"
+    | None -> text
 
 tool_call_tokens : ContextToolCall -> Int
 let tool_call_tokens call =

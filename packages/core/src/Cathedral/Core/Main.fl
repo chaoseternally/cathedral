@@ -13,6 +13,7 @@ import Cathedral.Core.Adapters.RuntimeHost as RuntimeHost
 import Cathedral.Core.Adapters.SessionHost as SessionHost
 import Cathedral.Core.Adapters.WorkspaceHost as WorkspaceHost
 import Cathedral.Core.AppLayer as AppLayer
+import Cathedral.Core.CompactionLogic as CompactionLogic
 import Cathedral.Core.DupsBridge as DupsBridge
 import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.GoBridge as GoBridge
@@ -109,6 +110,7 @@ let fatal = Effect.die
 
 main : Unit ->{IO, Host.Environment, Host.Console, Async} Unit
 let main () =
+  let _ = CompactionLogic.keep_linked false
   let _ = GoBridge.keep_linked false
   let _ = DupsBridge.keep_linked false
   let _ = LlmProtocol.keep_linked false
