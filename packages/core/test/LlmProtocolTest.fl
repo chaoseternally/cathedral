@@ -1,0 +1,41 @@
+module LlmProtocolTest
+
+import Cathedral.Core.JsonObject as JsonObject
+import Cathedral.Core.LlmProtocol as Llm
+import Test exposing (expect, to)
+
+extract_state : String -> String
+let extract_state fold_json =
+  Option.with_default "" (JsonObject.raw_field "state" (JsonObject.fields fold_json))
+
+suite "LlmProtocol" {
+  test "folds thinking and tool calls across SSE chunks" {
+    let l1 = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking...\"}}]}"
+    let l2 =
+      "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"grep\",\"arguments\":\"\"}}]}}]}"
+    let l3 =
+      "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"pattern\\\":\\\"foo\\\"}\"}}]}}]}"
+    let l4 = "data: {\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":20}}"
+    let l5 = "data: [DONE]"
+    let s1 = extract_state (Llm.fold_chat_sse "" l1)
+    let s2 = extract_state (Llm.fold_chat_sse s1 "")
+    let s3 = extract_state (Llm.fold_chat_sse s2 l2)
+    let s4 = extract_state (Llm.fold_chat_sse s3 l3)
+    let s5 = extract_state (Llm.fold_chat_sse s4 l4)
+    let s6 = extract_state (Llm.fold_chat_sse s5 l5)
+    let final = Llm.finalize_stream_state_json s6
+    expect (String.contains "\"name\":\"grep\"" final) |> to.be_true
+    expect (String.contains "\"id\":\"call_1\"" final) |> to.be_true
+  }
+
+  test "inlines undeclared ACP tool calls into text while keeping declared native calls" {
+    let input =
+      "{\"provider\":\"opencode-go\",\"model\":\"deepseek-v4.1-flash\",\"thinking\":\"max\",\"default_thinking\":\"low\",\"reasoning_field\":\"reasoning_content\",\"include_tools\":true,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"shell\"}},{\"type\":\"function\",\"function\":{\"name\":\"read\"}}],\"messages\":[{\"role\":\"user\",\"content\":\"check\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"execute\",\"arguments\":\"{\\\"CommandLine\\\":\\\"ls\\\"}\"}},{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.go\\\"}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"name\":\"execute\",\"content\":\"file1\"},{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"name\":\"read\",\"content\":\"package main\"}]}"
+    let body = Llm.build_chat_request_json input
+    expect (String.contains "[previous tool: execute" body) |> to.be_true
+    expect (String.contains "file1" body) |> to.be_true
+    expect (String.contains "\"tool_call_id\":\"c1\"" body) |> to.equal false
+    expect (String.contains "\"tool_call_id\":\"c2\"" body) |> to.be_true
+    expect (String.contains "\"name\":\"read\"" body) |> to.be_true
+  }
+}

@@ -2155,6 +2155,7 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 		pluginGrantReqs:      map[string]*pendingPluginGrantRequest{},
 		preparedCompactions:  map[string]*preparedCompaction{},
 		preparingCompactions: map[string]bool{},
+		compacting:           map[string]bool{},
 		idleCompactStop:      make(chan struct{}),
 	}
 	d.plugins = newPluginPool(d)
@@ -2583,6 +2584,9 @@ func (d *cathedralDaemon) runIdleCompactionSweep() {
 			continue
 		}
 		d.compactMu.Lock()
+		if d.compacting == nil {
+			d.compacting = map[string]bool{}
+		}
 		if d.compacting[sess.ID] {
 			d.compactMu.Unlock()
 			continue

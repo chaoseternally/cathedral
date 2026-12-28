@@ -705,9 +705,96 @@ let request_chat_message fields context =
       pairs
   JsonObject.object_of_pairs pairs
 
-request_chat_messages : String -> String -> String -> String -> List String
-let request_chat_messages provider model reasoning_field msgs_json =
-  let raw_msgs = decode_json_list msgs_json
+tool_result_for : String -> List String -> String
+let rec tool_result_for call_id raw_msgs =
+  match raw_msgs with
+  | [] -> ""
+  | [raw, ...rest] ->
+    let fields = JsonObject.fields raw
+    if field_string "role" fields == "tool" && field_string "tool_call_id" fields == call_id then
+      field_string "content" fields
+    else
+      tool_result_for call_id rest
+
+format_foreign_tool_note : String -> List String -> String
+let format_foreign_tool_note raw_call raw_msgs =
+  let fields = JsonObject.fields raw_call
+  let call_id = field_string "id" fields
+  let fn = nested_fields "function" fields
+  let name = field_string "name" fn
+  let args = truncate_model_text (field_string "arguments" fn) 500
+  let output = truncate_model_text (tool_result_for call_id raw_msgs) 2000
+  if output == "" then
+    "[previous tool: \{name}(\{args})]"
+  else
+    "[previous tool: \{name}(\{args})]\n\{output}"
+
+append_text_content : List (String, String) -> String -> List (String, String)
+let append_text_content fields note =
+  if note == "" then
+    fields
+  else
+    let existing = field_string "content" fields
+    let combined = if String.trim existing == "" then note else existing ++ "\n\n" ++ note
+    set_pair fields "content" (JsonObject.quote combined)
+
+should_drop_tool_msg : List String -> List String -> List (String, String) -> Bool
+let should_drop_tool_msg declared_tools dropped_ids fields =
+  let call_id = field_string "tool_call_id" fields
+  let name = field_string "name" fields
+  (call_id != "" && List.contains call_id dropped_ids)
+    || (name != "" && not (List.contains name declared_tools))
+
+sanitize_assistant_msg :
+  List String -> String -> List (String, String) -> List String -> (String, List String)
+let sanitize_assistant_msg declared_tools raw fields rest =
+  let calls = decode_json_list (Option.with_default "[]" (JsonObject.raw_field "tool_calls" fields))
+  let undeclared =
+    List.filter (fun call -> not (List.contains (openai_tool_name call) declared_tools)) calls
+  if List.is_empty undeclared then
+    (raw, [])
+  else
+    let kept = List.filter (fun call -> List.contains (openai_tool_name call) declared_tools) calls
+    let new_dropped =
+      List.filter_map
+        (fun call ->
+          let id = field_string "id" (JsonObject.fields call)
+          if id == "" then None else Some id
+        )
+        undeclared
+    let notes = String.join "\n\n" (List.map (format_foreign_tool_note _ rest) undeclared)
+    let updated = append_text_content fields notes
+    let updated =
+      if List.is_empty kept then
+        List.filter (fun (k, _) -> k != "tool_calls") updated
+      else
+        set_pair updated "tool_calls" (json_array kept)
+    (JsonObject.object_of_pairs updated, new_dropped)
+
+sanitize_foreign_tools : List String -> List String -> List String
+let sanitize_foreign_tools declared_tools raw_msgs =
+  if List.is_empty declared_tools then
+    raw_msgs
+  else
+    let rec pass remaining dropped_ids output =
+      match remaining with
+      | [] -> output
+      | [raw, ...rest] ->
+        let fields = JsonObject.fields raw
+        match field_string "role" fields with
+        | "tool" ->
+          if should_drop_tool_msg declared_tools dropped_ids fields then
+            pass rest dropped_ids output
+          else
+            pass rest dropped_ids (List.append output [raw])
+        | "assistant" ->
+          let (next_raw, added) = sanitize_assistant_msg declared_tools raw fields rest
+          pass rest (List.append dropped_ids added) (List.append output [next_raw])
+        | _ -> pass rest dropped_ids (List.append output [raw])
+    pass raw_msgs [] []
+
+request_chat_messages : String -> String -> String -> List String -> List String
+let request_chat_messages provider model reasoning_field raw_msgs =
   let total = List.length raw_msgs
   let cache_ephemeral =
     provider == "opencode-go" && String.contains "claude" (String.to_lower model) && total > 0
@@ -732,6 +819,13 @@ let build_chat_request_json input_json =
   let reasoning_field = field_string "reasoning_field" fields
   let include_tools = field_bool "include_tools" fields
   let msgs_json = Option.with_default "[]" (JsonObject.raw_field "messages" fields)
+  let tools_raw = Option.with_default "null" (JsonObject.raw_field "tools" fields)
+  let declared_tools =
+    if include_tools then
+      List.filter (!= "") (List.map openai_tool_name (decode_json_list tools_raw))
+    else
+      []
+  let sanitized_msgs = sanitize_foreign_tools declared_tools (decode_json_list msgs_json)
   let level =
     resolve_thinking_level
       (JsonObject.object_of_pairs [
@@ -744,12 +838,15 @@ let build_chat_request_json input_json =
     ("model", JsonObject.quote model),
     ("stream", "true"),
     ("stream_options", "{\"include_usage\":true}"),
-    ("messages", json_array (request_chat_messages provider model reasoning_field msgs_json)),
+    (
+      "messages",
+      json_array (request_chat_messages provider model reasoning_field sanitized_msgs),
+    ),
   ]
   let pairs =
     if include_tools then
       List.append pairs [
-        ("tools", Option.with_default "null" (JsonObject.raw_field "tools" fields)),
+        ("tools", tools_raw),
         ("tool_choice", "\"auto\""),
       ]
     else
