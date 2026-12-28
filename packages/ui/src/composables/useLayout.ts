@@ -62,6 +62,13 @@ export function useLayout(deps: LayoutDeps) {
     deps.scheduleSave();
   }
 
+  function activatePane(paneId: string) {
+    const pane = findLeaf(layoutRoot.value, paneId);
+    if (!pane) return;
+    activePaneId.value = pane.id;
+    deps.scheduleSave();
+  }
+
   function openTab(spec: TabItem, opts?: { focusOrigin?: Element | null }) {
     const origin = opts && 'focusOrigin' in opts ? (opts.focusOrigin ?? null) : document.activeElement;
     const leaves = collectLeaves(layoutRoot.value);
@@ -213,6 +220,7 @@ export function useLayout(deps: LayoutDeps) {
     activePaneId,
     dragTab,
     selectTab,
+    activatePane,
     openTab,
     hasTab,
     closeTab,

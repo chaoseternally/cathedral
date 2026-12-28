@@ -1996,4 +1996,17 @@ function compact() {
     width: 132px;
   }
 }
+
+@media (max-width: 420px) {
+  .model-picker-panel {
+    flex-direction: column;
+  }
+
+  .model-picker-thinking {
+    width: 100%;
+    max-height: 45%;
+    border-left: 0;
+    border-top: 1px solid var(--ds-border);
+  }
+}
 </style>

@@ -2,14 +2,15 @@
 import { localizeSessionTitle, t } from './i18n/index.ts';
 import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef, watch } from 'vue';
 import { useWorkspace } from './context';
-import { activeTabOf, type LayoutNode, type TabItem } from './layout';
+import { activeTabOf, collectLeaves, type LayoutNode, type TabItem } from './layout';
+import { MIN_SPLIT_PANE_HEIGHT, MIN_SPLIT_PANE_WIDTH, pickCompactLeaf, shouldCompactSplit } from './responsive';
 import { CatIcon, type CatIconName } from './ui';
 import { terminalPluginEnabled } from './plugins/enabledFlags';
 import PaneView from './panes/PaneView.vue';
 
 const props = defineProps<{ node: LayoutNode }>();
 const workspace = useWorkspace();
-const { dragTab, selectTab, closeTab, onDropTab, onResizeSplit, streamingBySession, pendingApprovals, subagentTasks, createNewChat, openTermTab } = workspace;
+const { dragTab, selectTab, activatePane, closeTab, onDropTab, onResizeSplit, streamingBySession, pendingApprovals, subagentTasks, createNewChat, openTermTab, activePaneId } = workspace;
 
 const pendingSessionIds = computed(() => {
   const ids = new Set<string>();
@@ -49,6 +50,54 @@ type Zone = 'left' | 'right' | 'top' | 'bottom' | 'center';
 
 const dropZone = ref<Zone | null>(null);
 const splitEl = useTemplateRef<HTMLElement>('splitEl');
+const splitSize = ref({ width: 0, height: 0 });
+const compact = computed(
+  () =>
+    props.node.type === 'split' &&
+    shouldCompactSplit(props.node.dir, splitSize.value.width, splitSize.value.height),
+);
+const compactLeaves = computed(() => (props.node.type === 'split' ? collectLeaves(props.node) : []));
+const compactLeaf = computed(() =>
+  props.node.type === 'split' && compact.value ? pickCompactLeaf(props.node, activePaneId.value) : null,
+);
+
+function leafTab(leaf: LayoutNode): TabItem | null {
+  return activeTabOf(leaf);
+}
+
+function leafLabel(leaf: LayoutNode): string {
+  const tab = leafTab(leaf);
+  if (!tab) return t('emptyPane');
+  return tab.kind === 'chat' ? localizeSessionTitle(tab.title) : tab.title;
+}
+
+function leafIcon(leaf: LayoutNode): CatIconName {
+  const tab = leafTab(leaf);
+  return tab ? tabIcon(tab.kind) : 'layers';
+}
+
+let splitObserver: ResizeObserver | undefined;
+function measureSplit(el: HTMLElement) {
+  const rect = el.getBoundingClientRect();
+  splitSize.value = { width: rect.width, height: rect.height };
+}
+watch(
+  splitEl,
+  (el, prev) => {
+    if (prev) splitObserver?.unobserve(prev);
+    if (!el) return;
+    if (!splitObserver && typeof ResizeObserver !== 'undefined') {
+      splitObserver = new ResizeObserver((entries) => {
+        const rect = entries[0]?.contentRect;
+        if (!rect) return;
+        splitSize.value = { width: rect.width, height: rect.height };
+      });
+    }
+    splitObserver?.observe(el);
+    measureSplit(el);
+  },
+  { flush: 'post' },
+);
 const activeTab = computed(() => activeTabOf(props.node));
 const paneUid = useId();
 const activeTabIndex = computed(() => {
@@ -227,30 +276,60 @@ function onTabWheel(event: WheelEvent) {
 
 onBeforeUnmount(() => {
   finishResize?.();
+  splitObserver?.disconnect();
+  splitObserver = undefined;
   dropZone.value = null;
 });
 </script>
 
 <template>
-  <div v-if="node.type === 'split'" ref="splitEl" class="split-node" :class="'dir-' + node.dir">
-    <div class="split-child" :style="{ flex: `${(node.ratio * 100).toFixed(2)} 1 0` }">
-      <SplitPane :node="node.a" />
-    </div>
-    <div
-      :class="node.dir === 'row' ? 'pane-divider-x' : 'pane-divider-y'"
-      role="separator"
-      :aria-label="node.dir === 'row' ? t('resizePaneWidth') : t('resizePaneHeight')"
-      :aria-orientation="node.dir === 'row' ? 'vertical' : 'horizontal'"
-      :aria-valuemin="15"
-      :aria-valuemax="85"
-      :aria-valuenow="Math.round(node.ratio * 100)"
-      tabindex="0"
-      @pointerdown="(e) => startSplitResize(e, node)"
-      @keydown="(e) => resizeSplitByKey(e, node)"
-    />
-    <div class="split-child" :style="{ flex: `${((1 - node.ratio) * 100).toFixed(2)} 1 0` }">
-      <SplitPane :node="node.b" />
-    </div>
+  <div
+    v-if="node.type === 'split'"
+    ref="splitEl"
+    :style="{ '--pane-min': (node.dir === 'row' ? MIN_SPLIT_PANE_WIDTH : MIN_SPLIT_PANE_HEIGHT) + 'px' }"
+    class="split-node"
+    :class="['dir-' + node.dir, { 'split-node--compact': compact }]"
+  >
+    <template v-if="compact">
+      <div class="pane-switcher" role="group" :aria-label="t('paneTabs')">
+        <button
+          v-for="leaf in compactLeaves"
+          :key="leaf.id"
+          type="button"
+          class="pane-switcher-btn"
+          :class="{ active: compactLeaf?.id === leaf.id }"
+          :aria-pressed="compactLeaf?.id === leaf.id"
+          :title="leafLabel(leaf)"
+          @click="activatePane(leaf.id)"
+        >
+          <CatIcon :name="leafIcon(leaf)" :size="12" />
+          <span class="pane-switcher-label">{{ leafLabel(leaf) }}</span>
+        </button>
+      </div>
+      <div class="split-compact-body">
+        <SplitPane v-if="compactLeaf" :node="compactLeaf" />
+      </div>
+    </template>
+    <template v-else>
+      <div class="split-child" :style="{ flex: `${(node.ratio * 100).toFixed(2)} 1 0` }">
+        <SplitPane :node="node.a" />
+      </div>
+      <div
+        :class="node.dir === 'row' ? 'pane-divider-x' : 'pane-divider-y'"
+        role="separator"
+        :aria-label="node.dir === 'row' ? t('resizePaneWidth') : t('resizePaneHeight')"
+        :aria-orientation="node.dir === 'row' ? 'vertical' : 'horizontal'"
+        :aria-valuemin="15"
+        :aria-valuemax="85"
+        :aria-valuenow="Math.round(node.ratio * 100)"
+        tabindex="0"
+        @pointerdown="(e) => startSplitResize(e, node)"
+        @keydown="(e) => resizeSplitByKey(e, node)"
+      />
+      <div class="split-child" :style="{ flex: `${((1 - node.ratio) * 100).toFixed(2)} 1 0` }">
+        <SplitPane :node="node.b" />
+      </div>
+    </template>
   </div>
 
   <section

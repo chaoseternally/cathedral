@@ -13,6 +13,7 @@ const {
   renamingId,
   renameDraft,
   openChatTab,
+  closeLeftIfOverlay,
   removeSession,
   startRename,
   cancelRename,
@@ -72,6 +73,12 @@ function isStreaming(sessionId: string): boolean {
   return Boolean(streamingBySession.value[sessionId]?.active);
 }
 
+function selectChat(session: Session) {
+  void openChatTab(session);
+  // On narrow viewports the sidebar is an overlay; picking a chat reveals it.
+  closeLeftIfOverlay();
+}
+
 const renameInput = useTemplateRef<HTMLInputElement | HTMLInputElement[]>('renameInput');
 
 watch(
@@ -129,7 +136,7 @@ watch(
           />
         </template>
         <template v-else>
-          <button type="button" class="item-left" :title="localizeSessionTitle(session.title)" @click="openChatTab(session)">
+          <button type="button" class="item-left" :title="localizeSessionTitle(session.title)" @click="selectChat(session)">
             <span
               class="dot"
               :class="isStreaming(session.id) ? 'run chat-dot-live' : session.id === activeBranchSessionId ? 'accent' : 'idle'"

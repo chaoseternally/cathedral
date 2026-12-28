@@ -382,6 +382,11 @@ export function createWorkspace() {
       settings.closeSettings();
       return;
     }
+    if (e.key === 'Escape' && shell.leftOpen.value && shell.sidebarOverlay.value) {
+      e.preventDefault();
+      shell.closeLeftIfOverlay();
+      return;
+    }
     if (e.altKey && e.key.toLowerCase() === 'b') {
       e.preventDefault();
       if (sessions.branchesOpen.value) sessions.branchesOpen.value = false;

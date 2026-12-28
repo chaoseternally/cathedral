@@ -21,6 +21,7 @@ const {
   uiNotice,
   dismissNotice,
   leftOpen,
+  sidebarOverlay,
   gridCols,
   layoutRoot,
   openTerminalTabs,
@@ -44,15 +45,27 @@ const splitPaneComponent = computed(() => pluginHost.resolveComponent('builtin:s
     <ProjectPickerModal v-if="pickerOpen" />
     <component :is="topbarComponent" />
 
-    <div class="workspace" :style="{ gridTemplateColumns: gridCols }">
+    <div
+      class="workspace"
+      :class="{ 'workspace--overlay': sidebarOverlay }"
+      :style="{ gridTemplateColumns: gridCols }"
+    >
       <component :is="activityBarComponent" />
 
+      <button
+        v-if="sidebarOverlay && leftOpen"
+        type="button"
+        class="sidebar-backdrop"
+        tabindex="-1"
+        :aria-label="t('hideLeftSidebar')"
+        @click="leftOpen = false"
+      />
       <template v-if="leftOpen">
         <component :is="sidebarComponent" />
-        <div class="resizer-x" @pointerdown="startLeftResize" />
+        <div v-if="!sidebarOverlay" class="resizer-x" @pointerdown="startLeftResize" />
       </template>
 
-      <div class="main-col">
+      <div class="main-col" :inert="sidebarOverlay && leftOpen">
         <component :is="splitPaneComponent" :node="layoutRoot" />
         <div class="terminal-parking" aria-hidden="true">
           <template v-for="tab in openTerminalTabs" :key="tab.id">
