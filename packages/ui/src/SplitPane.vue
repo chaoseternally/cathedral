@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { localizeSessionTitle, t } from './i18n/index.ts';
-import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef, watch } from 'vue';
 import { useWorkspace } from './context';
 import { activeTabOf, type LayoutNode, type TabItem } from './layout';
 import { CatIcon, type CatIconName } from './ui';
@@ -91,7 +91,52 @@ function onDragStart(e: DragEvent, paneId: string, tabId: string) {
   dragTab.value = { fromPaneId: paneId, tabId };
 }
 
+const insertion = ref<{ index: number; left: number } | null>(null);
+watch(dragTab, () => {
+  insertion.value = null;
+  dropZone.value = null;
+});
+
+function tabSlot(e: DragEvent, list: HTMLElement) {
+  const strip = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  const bounds = list.getBoundingClientRect();
+  const pointer = Math.max(bounds.left, Math.min(bounds.right, e.clientX));
+  let index = 0;
+  let x = bounds.left;
+  for (const el of list.children) {
+    const rect = el.getBoundingClientRect();
+    if (pointer < rect.left + rect.width / 2) {
+      x = rect.left;
+      break;
+    }
+    x = rect.right;
+    index++;
+  }
+  x = Math.max(bounds.left, Math.min(bounds.right, x));
+  return { index, left: x - strip.left - 1 };
+}
+
+function onStripOver(e: DragEvent) {
+  const list = tabListEl.value;
+  if (!dragTab.value || !list) return;
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+  dropZone.value = null;
+  const rect = list.getBoundingClientRect();
+  if (e.clientX < rect.left + 24) list.scrollLeft -= 20;
+  else if (e.clientX > rect.right - 24) list.scrollLeft += 20;
+  insertion.value = tabSlot(e, list);
+}
+
+function onStripDrop(e: DragEvent) {
+  const list = tabListEl.value;
+  if (!dragTab.value || !list) return;
+  e.preventDefault();
+  onDropTab(props.node.id, 'center', tabSlot(e, list).index);
+}
+
 function onDragOver(e: DragEvent) {
+  insertion.value = null;
   if (!dragTab.value) return;
   e.preventDefault();
   if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
@@ -102,6 +147,7 @@ function onDragLeave(e: DragEvent) {
   const current = e.currentTarget as HTMLElement | null;
   const next = e.relatedTarget as Node | null;
   if (current && next && current.contains(next)) return;
+  insertion.value = null;
   dropZone.value = null;
 }
 
@@ -214,13 +260,19 @@ onBeforeUnmount(() => {
     @dragleave="onDragLeave"
     @drop="(e) => onDrop(e, node.id)"
   >
-    <div class="tab-strip">
+    <div
+      class="tab-strip"
+      @dragover.stop="onStripOver"
+      @dragleave="onDragLeave"
+      @drop.stop="onStripDrop"
+    >
+      <span v-if="insertion" class="tab-insertion" :style="{ left: insertion.left + 'px' }" aria-hidden="true" />
       <div ref="tabListEl" class="tab-strip-list" role="tablist" :aria-label="t('paneTabs')" @wheel.passive="onTabWheel">
         <div
           v-for="(tab, tabIndex) in node.tabs"
           :key="tab.id"
           class="ed-tab"
-          :class="{ active: node.activeTabId === tab.id }"
+          :class="{ active: node.activeTabId === tab.id, dragging: dragTab?.tabId === tab.id }"
           :title="tab.kind === 'chat' ? localizeSessionTitle(tab.title) : tab.title"
           draggable="true"
           @dragstart="(e) => onDragStart(e, node.id, tab.id)"

@@ -10,8 +10,8 @@ import {
   type LayoutNode,
   type LeafNode,
   type TabItem,
-} from '../layout';
-import { nextLayoutSeq } from '../projectLayout';
+} from '../layout.ts';
+import { nextLayoutSeq } from '../projectLayout.ts';
 import type { TerminalFocusRequest } from '../terminalFocus';
 
 export interface LayoutDeps {
@@ -146,7 +146,7 @@ export function useLayout(deps: LayoutDeps) {
     }
   }
 
-  function onDropTab(targetPaneId: string, zone: DropZone) {
+  function onDropTab(targetPaneId: string, zone: DropZone, insertAt?: number) {
     if (!dragTab.value) return;
     const { fromPaneId, tabId } = dragTab.value;
     dragTab.value = null;
@@ -156,12 +156,21 @@ export function useLayout(deps: LayoutDeps) {
     if (fromPaneId === targetPaneId && fromPane.tabs.length === 1) return;
     const idx = fromPane.tabs.findIndex((tab) => tab.id === tabId);
     if (idx === -1) return;
+    if (zone === 'center' && fromPane === targetPane && insertAt !== undefined) {
+      // The slot is measured before removing the source tab.
+      const dest = insertAt > idx ? insertAt - 1 : insertAt;
+      if (dest === idx) return;
+      const [moved] = fromPane.tabs.splice(idx, 1);
+      fromPane.tabs.splice(dest, 0, moved);
+      deps.scheduleSave();
+      return;
+    }
     const [tab] = fromPane.tabs.splice(idx, 1);
     if (fromPane.activeTabId === tab.id) {
       fromPane.activeTabId = fromPane.tabs[Math.max(0, idx - 1)]?.id || null;
     }
     if (zone === 'center') {
-      targetPane.tabs.push(tab);
+      targetPane.tabs.splice(insertAt ?? targetPane.tabs.length, 0, tab);
       targetPane.activeTabId = tab.id;
       activePaneId.value = targetPane.id;
     } else {
