@@ -192,14 +192,6 @@ button { cursor: pointer; }
   text-overflow: ellipsis;
 }
 
-.topbar-sep {
-  width: 1px;
-  height: 16px;
-  background: var(--border);
-  margin: 0 2px;
-  flex: none;
-}
-
 .icon-btn {
   display: inline-flex;
   align-items: center;
@@ -3877,7 +3869,6 @@ button.tree-row:hover {
 
 @media (max-width: 1040px) {
   .brand-mark { display: none; }
-  .topbar-sep { display: none; }
 }
 
 @media (max-width: 900px) {

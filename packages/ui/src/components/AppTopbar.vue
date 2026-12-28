@@ -4,11 +4,8 @@ import { computed } from 'vue';
 import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
 import { CatButton, CatIcon, CatKbd } from '../ui';
-import { terminalPluginEnabled, subagentsPluginEnabled } from '../plugins/enabledFlags';
 import ApprovalCenter from './ApprovalCenter.vue';
 import ProviderUsageBar from './ProviderUsageBar.vue';
-import SubagentMonitor from './SubagentMonitor.vue';
-
 const workspace = useWorkspace();
 const pluginHost = usePluginHost();
 const {
@@ -16,11 +13,7 @@ const {
   activeProject,
   gitHead,
   isGitRepo,
-  isDark,
-  toggleTheme,
   openProjectPicker,
-  openBranchesModal,
-  openTermTab,
   openCommandPalette,
 } = workspace;
 
@@ -78,39 +71,6 @@ const widgets = computed(() =>
     <div class="tb-right">
       <ProviderUsageBar />
       <ApprovalCenter />
-      <SubagentMonitor v-if="subagentsPluginEnabled" />
-      <span class="topbar-sep" aria-hidden="true" />
-      <CatButton
-        variant="secondary"
-        size="xs"
-        :title="t('conversationBranchesAltB')"
-        :aria-label="t('branches')"
-        @click="openBranchesModal"
-      >
-        <CatIcon name="branch" :size="13" />
-        <span class="tb-action-label">{{ t('branches') }}</span>
-      </CatButton>
-      <CatButton
-        v-if="terminalPluginEnabled"
-        variant="secondary"
-        size="xs"
-        :title="t('openTerminal')"
-        :aria-label="t('terminal')"
-        @click="openTermTab"
-      >
-        <CatIcon name="terminal" :size="13" />
-        <span class="tb-action-label">{{ t('terminal') }}</span>
-      </CatButton>
-      <CatButton
-        variant="ghost"
-        size="xs"
-        icon-only
-        :title="isDark ? t('lightTheme') : t('darkTheme')"
-        :aria-label="isDark ? t('useLightTheme') : t('useDarkTheme')"
-        @click="toggleTheme"
-      >
-        <CatIcon :name="isDark ? 'sun' : 'moon'" :size="14" />
-      </CatButton>
       <component v-for="widget in widgets" :key="widget.seq" :is="widget.value.component" />
     </div>
   </header>
@@ -158,12 +118,6 @@ const widgets = computed(() =>
     padding: 0 8px;
   }
   .cmd-trigger__text {
-    display: none;
-  }
-}
-
-@media (max-width: 1180px) {
-  .tb-action-label {
     display: none;
   }
 }

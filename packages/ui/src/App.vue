@@ -12,6 +12,8 @@ import { createPluginLoader } from './plugins/loader';
 import { providePluginHost, providePluginLoader } from './plugins/context';
 import CathedralShell from './components/CathedralShell.vue';
 import AppSidebar from './components/AppSidebar.vue';
+import { subagentsPluginEnabled } from './plugins/enabledFlags';
+import SubagentMonitor from './components/SubagentMonitor.vue';
 import AppTopbar from './components/AppTopbar.vue';
 import ActivityBar from './components/ActivityBar.vue';
 import SplitPane from './SplitPane.vue';
@@ -71,6 +73,7 @@ onBeforeUnmount(() => {
 
 <template>
   <component v-if="shellReady" :is="shellComponent" />
+  <SubagentMonitor v-if="subagentsPluginEnabled" />
   <PluginAskModal />
   <ScopeGrantModal />
 </template>
