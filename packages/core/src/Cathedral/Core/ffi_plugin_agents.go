@@ -58,9 +58,9 @@ type pluginAgentRun struct {
 	result          chan string
 }
 type pluginAgentRequest struct {
-	Provider     string
-	Model        string
-	Thinking     string
+	Provider   string
+	Model      string
+	Thinking   string
 	ContextRef   string   `json:"context_ref"`
 	ScopeID      string   `json:"scope_id"`
 	HostTools    []string `json:"host_tools"`
@@ -92,12 +92,10 @@ type pluginAgentRequest struct {
 		Persistence string `json:"provider_persistence"`
 	}
 	Limits struct {
-		Timeout       int  `json:"timeout_ms"`
-		IdleTimeout   int  `json:"idle_timeout_ms"`
-		Steps         int  `json:"max_steps"`
-		StrategySteps int  `json:"strategy_steps,omitempty"`
-		GuardTools    bool `json:"guard_tools"`
-		ToolTimeout   int  `json:"tool_timeout_ms"`
+		Timeout     int `json:"timeout_ms"`
+		IdleTimeout int `json:"idle_timeout_ms"`
+		Steps       int `json:"max_steps"`
+		ToolTimeout int `json:"tool_timeout_ms"`
 	}
 	Stream  struct{ Mode string }
 	RunID   string `json:"run_id"`
@@ -622,73 +620,6 @@ func (reg *pluginAgentRegistry) stop(plugin string) {
 	}
 }
 
-// Each attempted call costs one unit, including blocked calls and batches.
-// max_steps remains a hard ceiling with one reserved text-only request.
-type nativeToolGuard struct {
-	last                          string
-	repeats, calls, sinceProgress int
-	blockedUntil                  map[string]int
-	completed                     map[string]bool
-}
-
-func nativeCallKey(name, args string) string {
-	// Compare parsed objects so whitespace and key order cannot hide a repeat.
-	var value any
-	dec := json.NewDecoder(strings.NewReader(args))
-	dec.UseNumber()
-	if dec.Decode(&value) == nil {
-		if canonical, err := json.Marshal(value); err == nil {
-			args = string(canonical)
-		}
-	}
-	return name + "\x00" + args
-}
-
-func (g *nativeToolGuard) allow(name, key string) bool {
-	g.calls++
-	g.sinceProgress++
-	if key != g.last || name == "subagent_wait" {
-		g.repeats = 0
-	}
-	g.last = key
-	if g.calls <= g.blockedUntil[key] {
-		return false
-	}
-	g.repeats++
-	if g.repeats < 3 {
-		return true
-	}
-	if g.blockedUntil == nil {
-		g.blockedUntil = make(map[string]int)
-	}
-	g.blockedUntil[key] = g.calls + 4
-	g.repeats = 0
-	return false
-}
-
-// Only a distinct successful host mutation earns another strategy window.
-// Arbitrary shell exits and changing search terms cannot keep a run alive.
-func (g *nativeToolGuard) progress(name, key string) {
-	if (name != "write" && name != "edit") || g.completed[key] {
-		return
-	}
-	if g.completed == nil {
-		g.completed = make(map[string]bool)
-	}
-	g.completed[key] = true
-	g.sinceProgress = 0
-}
-
-func (g *nativeToolGuard) phase(limit, window int) (string, bool) {
-	if g.calls >= limit-1 || (window > 0 && window < limit && g.sinceProgress >= window+window/2) {
-		return "\nTools are now disabled. Answer the user from the results so far. State any gaps honestly. Do not request tools.", true
-	}
-	if window > 0 && g.sinceProgress >= window {
-		return fmt.Sprintf("\nReassess your strategy now. Summarize the evidence internally. Do not repeat previous searches. Try a materially different approach or answer now. At most %d more calls remain without progress.", min(limit-1-g.calls, window/2-(g.sinceProgress-window))), false
-	}
-	return "", false
-}
-
 func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in pluginAgentRequest, scopeRT pluginScopeRuntime) (string, error) {
 	if err := d.validateSessionModel(ctx, in.Provider, in.Model); err != nil {
 		return "", errors.New("MODEL_UNAVAILABLE")
@@ -737,18 +668,9 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 	}
 	noop := func(string) {}
 	seen := map[string]bool{}
-	var guard nativeToolGuard
-	guarded := in.Limits.GuardTools && in.Limits.Steps > 0 && len(tools) > 0
 	for step := 0; in.Limits.Steps < 0 || step < in.Limits.Steps; step++ {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
-		}
-		directive, final := "", false
-		if guarded {
-			directive, final = guard.phase(in.Limits.Steps, in.Limits.StrategySteps)
-			if final {
-				tools = nil
-			}
 		}
 		var thought, content string
 		var calls []openAIToolCall
@@ -757,7 +679,7 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 		if d.fakeLLM || in.Provider == "fake" {
 			thought, content, err = d.streamFake(ctx, in.Model, in.Thinking, history, noop, r.delta)
 		} else {
-			thought, content, calls, err = d.nativeStep(ctx, "", in.Provider, in.Model, in.Thinking, system+directive, history, tools, len(tools) > 0, func(u providerUsage) { usage = u }, noop, r.delta, noop)
+			thought, content, calls, err = d.nativeStep(ctx, "", in.Provider, in.Model, in.Thinking, system, history, tools, len(tools) > 0, func(u providerUsage) { usage = u }, noop, r.delta, noop)
 		}
 		if err != nil {
 			return "", errors.New("PROVIDER_ERROR")
@@ -768,21 +690,9 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 		if len(calls) == 0 {
 			return content, nil
 		}
-		if final {
-			if strings.TrimSpace(content) != "" {
-				return content, nil
-			}
-			return "", errors.New("PROVIDER_ERROR")
-		}
 		row := messageRecord{ID: newID("step"), Author: "assistant", Thinking: thought, Content: content}
 		var pendingImageMsgs []messageRecord
 		for _, call := range calls {
-			if guarded && len(row.ToolCalls) > 0 {
-				// Deliver the strategy prompt before spending the recovery budget.
-				if _, done := guard.phase(in.Limits.Steps, in.Limits.StrategySteps); done || (in.Limits.StrategySteps > 0 && guard.sinceProgress == in.Limits.StrategySteps) {
-					break
-				}
-			}
 			f := call.Function
 			if strings.TrimSpace(f.Arguments) == "" {
 				f.Arguments = "{}"
@@ -795,13 +705,8 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 				return "", errors.New("TOOL_NOT_ALLOWED")
 			}
 			seen[call.ID] = true
-			var result, key string
-			if guarded {
-				key = nativeCallKey(f.Name, f.Arguments)
-			}
-			if guarded && !guard.allow(f.Name, key) {
-				result = "Repeated call blocked temporarily. It was not executed. Use prior results, try a different strategy, or answer now."
-			} else if pluginAllowed[f.Name] {
+			var result string
+			if pluginAllowed[f.Name] {
 				result, err = r.tool(ctx, call, in.Limits.ToolTimeout)
 				if err != nil {
 					return "", err
@@ -816,9 +721,6 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 					result = "Tool error: " + hErr.Error()
 				} else {
 					result = out
-					if guarded {
-						guard.progress(f.Name, key)
-					}
 					if f.Name == "read_image" {
 						if imgPath, _ := rawArgs["path"].(string); strings.TrimSpace(imgPath) != "" {
 							if p, data, mime, nameOnly, lErr := d.loadScopedImage(scopeRT.ScopeID, imgPath, ""); lErr == nil {
@@ -841,9 +743,7 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 			}
 			row.ToolCalls = append(row.ToolCalls, toolCallLog{CallID: call.ID, Tool: f.Name, Arguments: f.Arguments, Output: result})
 		}
-		if len(row.ToolCalls) > 0 {
-			history = append(history, row)
-		}
+		history = append(history, row)
 		history = append(history, pendingImageMsgs...)
 	}
 	return "", errors.New("STEP_LIMIT")
