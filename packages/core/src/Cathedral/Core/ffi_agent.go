@@ -2,8 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"flick.app/flickrt"
+	"fmt"
+	"maps"
 	"os"
 	"strings"
 	"time"
@@ -403,7 +407,22 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 				}
 			}
 		}
+		var guard nativeLoop
+		if withTools {
+			guard = detectNativeLoop(history)
+			systemPrompt = guard.steer(systemPrompt)
+			if guard.final {
+				toolPayload = nil
+				withTools = false
+			}
+		}
 		out.Thinking, out.Content, out.Calls, err = d.nativeStep(ctx, sessionID, provider, model, thinking, systemPrompt, history, toolPayload, withTools, onUsage, onThinking, onDelta, onToolArgs)
+		if guard.final {
+			out.Calls = nil
+			if err == nil && strings.TrimSpace(out.Content) == "" {
+				err = errors.New("TOOL_LOOP_DETECTED")
+			}
+		}
 	}
 	if err != nil {
 		out.ErrorMessage = err.Error()
@@ -877,3 +896,123 @@ func ffiLLMStep(ctx context.Context, daemonVal, dataVal flickrt.Value) flickrt.V
 // ffiLLMStepSilent moved verbatim to ffi_plugin_llm.go (with the plugin
 // `llm/complete` host service built on the same silent-step machinery);
 // the `llm_step_silent` foreign declaration in Ffi.fl points there.
+
+// nativeLoop is derived only from the current transcript tail. No state is
+// shared between sessions, bots or runs. Never elevate tool output to a prompt.
+type nativeLoop struct {
+	period, rounds int
+	blocked        map[string]bool
+	final          bool
+}
+
+func loopCallKey(name, raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		raw = "{}"
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	var args any
+	if dec.Decode(&args) == nil {
+		if canonical, err := json.Marshal(args); err == nil {
+			raw = string(canonical)
+		}
+	}
+	return name + "\x00" + raw
+}
+
+type loopResult struct {
+	call, status string
+	output       [32]byte
+}
+
+func loopBatch(row messageRecord) map[loopResult]int {
+	if row.Author != "assistant" || len(row.ToolCalls) == 0 {
+		return nil
+	}
+	batch := make(map[loopResult]int, len(row.ToolCalls))
+	for _, tc := range row.ToolCalls {
+		switch tc.Tool {
+		case "subagent_wait", "subagent_status", "wait", "ask_choice":
+			return nil
+		}
+		key := loopResult{loopCallKey(tc.Tool, tc.Arguments), tc.Status, sha256.Sum256([]byte(tc.Output))}
+		batch[key]++
+	}
+	return batch
+}
+
+func (g nativeLoop) denies(name, args string) bool {
+	return g.blocked != nil && g.blocked[loopCallKey(name, args)]
+}
+
+func fullyLoopBlocked(row messageRecord) bool {
+	if row.Author != "assistant" || len(row.ToolCalls) == 0 {
+		return false
+	}
+	for _, tc := range row.ToolCalls {
+		if tc.Status != "loop_blocked" {
+			return false
+		}
+	}
+	return true
+}
+
+func detectNativeLoop(history []messageRecord) nativeLoop {
+	n := len(history)
+	if n == 0 {
+		return nativeLoop{}
+	}
+	// Plugin runs return a real tool result for a denied repeat. Give the
+	// model another chance to choose a different call after the denial.
+	if fullyLoopBlocked(history[n-1]) {
+		if n > 1 && fullyLoopBlocked(history[n-2]) {
+			return nativeLoop{final: true}
+		}
+		// Keep the entire pattern blocked even if the model retries only A of A/B.
+		n--
+	}
+	if n < 5 {
+		return nativeLoop{}
+	}
+	// Newest first. Compare multisets, preserving duplicate calls and the
+	// association between each call and its result. Bound work to 14 batches.
+	var tail []map[loopResult]int
+	for i := n - 1; i >= 0 && len(tail) < 14; i-- {
+		batch := loopBatch(history[i])
+		if batch == nil {
+			break
+		}
+		tail = append(tail, batch)
+	}
+	for period := 1; period <= 4; period++ {
+		threshold := 3 * period
+		if period == 1 {
+			threshold = 5
+		}
+		matched := period
+		for matched < len(tail) && maps.Equal(tail[matched], tail[matched-period]) {
+			matched++
+		}
+		if matched < threshold {
+			continue
+		}
+		g := nativeLoop{period: period, rounds: matched, blocked: map[string]bool{}, final: matched >= threshold+2}
+		for _, batch := range tail[:period] {
+			for key := range batch {
+				g.blocked[key.call] = true
+			}
+		}
+		return g
+	}
+	return nativeLoop{}
+}
+
+func (g nativeLoop) steer(prompt string) string {
+	if g.final {
+		return prompt + "\nRepeated actions continued after a loop warning. Answer now from the evidence, explain any gaps and do not request tools."
+	}
+	if g.period == 0 {
+		return prompt
+	}
+	return prompt + fmt.Sprintf("\nThe last %d tool batches repeated a %d-batch pattern with unchanged results. Review the arguments and results already in the transcript. Do not repeat that pattern. Choose a different approach or answer from the evidence.", g.rounds, g.period)
+}

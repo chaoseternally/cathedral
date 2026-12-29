@@ -58,9 +58,9 @@ type pluginAgentRun struct {
 	result          chan string
 }
 type pluginAgentRequest struct {
-	Provider   string
-	Model      string
-	Thinking   string
+	Provider     string
+	Model        string
+	Thinking     string
 	ContextRef   string   `json:"context_ref"`
 	ScopeID      string   `json:"scope_id"`
 	HostTools    []string `json:"host_tools"`
@@ -676,10 +676,18 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 		var calls []openAIToolCall
 		var err error
 		var usage providerUsage
+		guard := detectNativeLoop(history)
+		stepTools := tools
+		if guard.final {
+			stepTools = nil
+		}
+		if guard.period > 0 || guard.final {
+			r.emit("tool_loop_detected", map[string]any{"period": guard.period, "rounds": guard.rounds, "final": guard.final})
+		}
 		if d.fakeLLM || in.Provider == "fake" {
 			thought, content, err = d.streamFake(ctx, in.Model, in.Thinking, history, noop, r.delta)
 		} else {
-			thought, content, calls, err = d.nativeStep(ctx, "", in.Provider, in.Model, in.Thinking, system, history, tools, len(tools) > 0, func(u providerUsage) { usage = u }, noop, r.delta, noop)
+			thought, content, calls, err = d.nativeStep(ctx, "", in.Provider, in.Model, in.Thinking, guard.steer(system), history, stepTools, len(stepTools) > 0, func(u providerUsage) { usage = u }, noop, r.delta, noop)
 		}
 		if err != nil {
 			return "", errors.New("PROVIDER_ERROR")
@@ -687,7 +695,10 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 		if usage != (providerUsage{}) {
 			r.emit("usage", agentUsage(usage))
 		}
-		if len(calls) == 0 {
+		if guard.final && strings.TrimSpace(content) == "" {
+			return "", errors.New("TOOL_LOOP_DETECTED")
+		}
+		if guard.final || len(calls) == 0 {
 			return content, nil
 		}
 		row := messageRecord{ID: newID("step"), Author: "assistant", Thinking: thought, Content: content}
@@ -705,6 +716,13 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 				return "", errors.New("TOOL_NOT_ALLOWED")
 			}
 			seen[call.ID] = true
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			if guard.denies(f.Name, f.Arguments) {
+				row.ToolCalls = append(row.ToolCalls, toolCallLog{CallID: call.ID, Tool: f.Name, Arguments: f.Arguments, Status: "loop_blocked", Output: "Tool error: repeated call temporarily blocked. Use a different approach or answer using existing results."})
+				continue
+			}
 			var result string
 			if pluginAllowed[f.Name] {
 				result, err = r.tool(ctx, call, in.Limits.ToolTimeout)
