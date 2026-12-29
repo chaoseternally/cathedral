@@ -11,8 +11,6 @@ const pluginHost = usePluginHost();
 const {
   leftOpen,
   activeProject,
-  gitHead,
-  isGitRepo,
   openProjectPicker,
   openCommandPalette,
 } = workspace;
@@ -36,7 +34,6 @@ const widgets = computed(() =>
       >
         <CatIcon name="split" :size="15" />
       </CatButton>
-      <span class="brand-mark">cathedral</span>
       <button
         type="button"
         class="project-trigger"
@@ -48,10 +45,6 @@ const widgets = computed(() =>
         <span class="project-trigger__name">{{ activeProject ? activeProject.name : t('selectProject') }}</span>
         <CatIcon name="chevron-down" :size="11" />
       </button>
-      <span v-if="activeProject && isGitRepo && gitHead" class="topbar-branch mono" :title="'HEAD: ' + gitHead">
-        <CatIcon name="git" :size="11" />
-        <span class="topbar-branch__text">{{ gitHead }}</span>
-      </span>
     </div>
 
     <div class="tb-center">

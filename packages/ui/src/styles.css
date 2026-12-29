@@ -169,29 +169,6 @@ button { cursor: pointer; }
   flex: none;
 }
 
-.topbar-branch {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-  height: var(--ds-ctrl-xs);
-  padding: 0 6px;
-  border-radius: var(--ds-radius-sm);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-dim);
-  font-size: 11px;
-  max-width: 150px;
-  overflow: hidden;
-  white-space: nowrap;
-}
-
-.topbar-branch__text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .icon-btn {
   display: inline-flex;
   align-items: center;
@@ -4066,14 +4043,6 @@ button.tree-row:hover {
 .ctx-actions { margin-top: 16px; display: flex; gap: 8px; flex-wrap: wrap; }
 
 /* ---------- Narrow viewports: shell compresses, nothing clips ---------- */
-@media (max-width: 1360px) {
-  .topbar-branch { display: none; }
-}
-
-@media (max-width: 1040px) {
-  .brand-mark { display: none; }
-}
-
 @media (max-width: 900px) {
   .tb-notice { max-width: 220px; }
 }
