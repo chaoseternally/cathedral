@@ -25,6 +25,7 @@ import Cathedral.Core.LlmProtocol as LlmProtocol
 import Cathedral.Core.HooksRuntime as HooksRuntime
 import Cathedral.Core.HttpTransport as HttpTransport
 import Cathedral.Core.Policy as Policy
+import Cathedral.Core.PluginLifecycle as PluginLifecycle
 import Cathedral.Core.PluginProviders as PluginProviders
 import Cathedral.Core.PluginScopePolicy as PluginScopePolicy
 import Cathedral.Core.Roles as Roles
@@ -73,6 +74,7 @@ let serve daemon static_dir port =
     // before the store closes (the post-serve cancel in `main` is a
     // backstop for anything still registered by then).
     let _ = SessionHost.SessionHost.arm_turn_cancel_finalizer ()
+    let _ = SessionHost.register_agent_lifecycle daemon (PluginLifecycle.agent_event daemon)
     // The detached-turn supervisor runs this drain after every turn
     // settles: a pending steer launches first, then the persistent
     // queue head after a completed turn.

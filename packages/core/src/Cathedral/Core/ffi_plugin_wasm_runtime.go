@@ -469,6 +469,10 @@ func (w *wasmPlugin) call(method, paramsJSON string) (string, error) {
 // guest call instead of waiting out the per-plugin timeout.
 func (w *wasmPlugin) callContext(parentCtx context.Context, method, paramsJSON string) (string, error) {
 	parentCtx = ffiCallContext(parentCtx)
+	if method == "lifecycle/event" && w.proc != nil {
+		w.proc.lifecycleDepth.Add(1)
+		defer w.proc.lifecycleDepth.Add(-1)
+	}
 	if strings.TrimSpace(method) == "" {
 		return "", errors.New("plugin wasm method is required")
 	}

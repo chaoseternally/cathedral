@@ -11,6 +11,7 @@
 /// `HooksRuntime` call changes nothing else.
 module Cathedral.Core.PluginLifecycle exposing (
   HookEventData,
+  agent_event,
   LifecycleProbe,
   LifecycleRequest,
   changed_keys,
@@ -41,6 +42,7 @@ import Path
 import Cathedral.Contract as Contract
 import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Hooks as Hooks
+import Cathedral.Core.HooksPlugin as HooksPlugin
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Plugins as Plugins
 import Cathedral.Core.PluginPorts as PluginPorts
@@ -585,3 +587,58 @@ let notify_file_changed daemon project_id path =
     session_id = ""
     payload = file_changed_payload project_id path
   }
+
+/// A run has a project owner but no chat session. Resolve the chain in the
+/// owner's project and never infer authority from the plugin's agent label.
+agent_event :
+  Ffi.Daemon ->
+  String ->
+  String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
+  String
+let agent_event daemon project_id raw =
+  match Http.decode LifecycleRequest.schema raw with
+  | None -> "{}"
+  | Some request ->
+    let records = Plugins.discover_records daemon project_id
+    let wraps = PluginPorts.resolve_wrap_chain "lifecycle" records
+    let eligible = List.filter agent_subscriber wraps
+    let layer =
+      Layer.succeed LifecycleProbe {
+        call = fun plugin_id current ->
+          match List.find (_.info.id == plugin_id) eligible with
+          | None -> Err "unknown subscriber"
+          | Some record ->
+            let control = agent_controller record
+            let response =
+              raw_call_with daemon {
+                project_id
+                records = eligible
+                plugin_id
+                request = if control then agent_request request current else request
+              }
+            if control then response else Result.map ignore_verdict response
+      }
+    let result = provide layer { evaluate request (List.map .info.id eligible) }
+    HooksPlugin.lifecycle_result_json result
+
+agent_controller : Plugins.PluginRecord -> Bool
+let agent_controller record =
+  (record.info.source == "builtin" && record.info.id == "cathedral-hooks")
+    || List.contains "agent_control" record.info.capabilities
+
+agent_subscriber : Plugins.PluginRecord -> Bool
+let agent_subscriber record =
+  agent_controller record || List.contains "agent_observe" record.info.capabilities
+
+ignore_verdict : String -> String
+let ignore_verdict _ = "{}"
+
+/// Keep routing metadata immutable even when a controller replaces the payload.
+agent_request : LifecycleRequest -> LifecycleRequest -> LifecycleRequest
+let agent_request original current =
+  let fields =
+    entries_of current.payload
+    |> List.filter (fun (key, _) -> key == "steer" || key == "system_prompt")
+    |> List.map (fun (key, value) -> "\"\{key}\":\{value}")
+  let patch = "{" ++ String.join "," fields ++ "}"
+  { ...original; payload = Hooks.apply_patch original.payload patch }

@@ -27,6 +27,7 @@ import Cathedral.Core.HookEvaluate as HookEvaluate
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Db as Db
+import Cathedral.Core.Storage.Projects as ProjectStore
 
 /// The production shell-hook runner: the same `RuntimeHost.run_hook_command`
 /// adapter `AppLayer` installs, provided locally so the built-in handler
@@ -115,9 +116,10 @@ let default_event_params = {
 /// chain in the session workspace and answers with the chain verdict.
 handle_event :
   Ffi.Daemon ->
+  String ->
   String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
-let handle_event daemon params =
+let handle_event daemon project_id params =
   let decoded =
     Option.with_default default_event_params (Http.decode_codec event_params_json params)
   let event = Option.with_default "" decoded.event
@@ -127,21 +129,28 @@ let handle_event daemon params =
   let tool = Option.with_default "" decoded.tool
   let session_id = Option.with_default "" decoded.session_id
   let payload = Option.with_default "" decoded.payload
-  let workspace = HookEvaluate.session_workspace daemon session_id
-  let layers = Layer.merge (Layer.merge Crypto.system Host.clock) (hook_layer daemon)
-  let result = provide layers {
-    HookEvaluate.evaluate
-      daemon
-      ({
-        rules = []
-        workspace
-        event = legacy_event
-        tool
-        session_id
-        payload
-      })
-  }
-  Ok (lifecycle_result_json result)
+  let workspace =
+    if String.starts_with "plugin-run:" session_id then
+      ProjectStore.workspace_root daemon project_id |> Result.with_default ""
+    else
+      HookEvaluate.session_workspace daemon session_id
+  if String.trim workspace == "" then
+    Err "hook workspace unavailable"
+  else
+    let layers = Layer.merge (Layer.merge Crypto.system Host.clock) (hook_layer daemon)
+    let result = provide layers {
+      HookEvaluate.evaluate
+        daemon
+        ({
+          rules = []
+          workspace
+          event = legacy_event
+          tool
+          session_id
+          payload
+        })
+    }
+    Ok (lifecycle_result_json result)
 
 /// The in-process RPC handler for `BuiltinTransport "cathedral-hooks"`.
 rpc_handler :
@@ -150,9 +159,9 @@ rpc_handler :
   String ->
   String ->{IO, Host.Environment, Db.Db, FileSystem.FileSystem, Async, Path.Path}
   Result String String
-let rpc_handler daemon _project_id method params =
+let rpc_handler daemon project_id method params =
   match method with
-  | "lifecycle/event" -> handle_event daemon params
+  | "lifecycle/event" -> handle_event daemon project_id params
   | other -> Err "unknown method for cathedral-hooks: \{other}"
 
 /// The HTTP handler mounted at `/api/plugins/cathedral-hooks/api/...`:

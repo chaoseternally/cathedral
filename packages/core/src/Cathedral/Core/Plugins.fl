@@ -86,6 +86,8 @@ let known_capabilities = [
   "cron",
   "ui_ask",
   "agent_run",
+  "agent_observe",
+  "agent_control",
   "scopes",
 ]
 

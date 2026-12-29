@@ -88,6 +88,8 @@ Unknown capabilities fail manifest validation and keep the plugin disabled.
 | `core_override` | Required for `mode: "override"` on core ports (`priority > 0` to beat built-ins at `0`) |
 | `llm` | `llm/complete` host callback |
 | `agent_run` | Asynchronous model runs, plugin tools and scoped agent sessions. May incur charges and retain provider history. |
+| `agent_observe` | Receive project agent lifecycle metadata. Replies are ignored. |
+| `agent_control` | Observe runs, block turns and tools, and send system instructions. |
 | `sessions_read` | `sessions/list`, `sessions/get`, `sessions/messages` host callbacks |
 | `sessions_write` | `sessions/create`, `sessions/send` host callbacks |
 | `cron` | `crons/list`, `crons/create`, `crons/update`, `crons/pause`, `crons/resume`, `crons/delete`, `crons/trigger`, `crons/runs`, `crons/cancel_run` host callbacks |
@@ -244,3 +246,60 @@ Both `stdio-jsonrpc` and `wasm` plugins can call these host methods:
 - **Crons** (`cron` capability): `crons/list`, `crons/create`, `crons/update`, `crons/pause`, `crons/resume`, `crons/delete`, `crons/trigger`, `crons/runs`, `crons/cancel_run`. Supports recurring (`cron`) and one-shot (`once` + `run_at`) schedules, single restart catch-up, live scope/grant revocation checks, and `plugin:<id>:cron_completed` delivery.
 - **Background jobs** (no extra capability): `jobs/start`, `jobs/update`, `jobs/finish`, `jobs/list`, `jobs/cancel`. Persisted in SQLite (`plugin_jobs`, optionally tagged with `scope_id`) and shown in the UI Jobs panel without hitting `timeout_ms`.
 - **Interactive prompt** (`ui_ask` capability): `ui/ask` `{title, message?, kind: "confirm"|"text"|"select", options?, default_value?, timeout_ms?}` → `{answered, cancelled, value}`.
+
+### Lifecycle for plugin agents
+
+Enable a plugin with a lifecycle wrap binding and either `agent_observe` or
+`agent_control`. Both apply to `agents/run` in the owning project. They do
+not grant access to another plugin's poll, cancel, session or queue APIs.
+The built-in cathedral-hooks runs configured rules when enabled. Ordinary
+chat lifecycle subscriptions keep their existing behavior.
+
+A caller can pass an optional `agent_id` (up to 128 bytes) when
+`agents/capabilities` advertises `agent_lifecycle`. The label comes from
+the caller. Use the host's project and plugin IDs for authorization.
+
+The `lifecycle/event` request uses the existing envelope. Parse its
+`payload` JSON string to filter by `source === "plugin_agent"`,
+`project_id`, `plugin_id`, `agent_id`, `run_id`, `backend`, `model` and
+`provider`. The synthetic session ID is `plugin-run:<run_id>`. Requests
+exclude messages, memory, original system instructions, attachments,
+tool arguments, results and provider session cursors.
+
+| event | hook_event | additional metadata |
+| --- | --- | --- |
+| turn/before | before_agent_start, then context | one event per phase |
+| tool/before | tool_call | tool, call_id |
+| tool/after | tool_result | tool, call_id, ok, blocked |
+| tool_loop_detected | empty | period, rounds, final |
+| turn/after | turn_end | status, cancelled |
+
+An example controller for a specific bot follows.
+
+```js
+function onLifecycle({event, payload}) {
+  const p = JSON.parse(payload)
+  if (p.source !== "plugin_agent" || p.plugin_id !== "bots" ||
+      p.agent_id !== "my-bot") return {}
+  if (event === "tool/before" && p.tool === "shell")
+    return {blocked: true, reason: "Shell disabled for this bot"}
+  if (event === "tool_loop_detected")
+    return {patch: {steer: "Summarize the evidence already gathered."}}
+  return {}
+}
+```
+
+A block on either start phase fails the run with `LIFECYCLE_BLOCKED`.
+Blocking a tool returns a tool error to the model. A start-phase
+`patch.system_prompt` adds instructions without replacing the original.
+`patch.steer` uses system forceSend for the current run. At tool boundaries
+the instruction travels with the tool response. At loop detection it goes
+into the next native step or the MCP response. The combined instruction
+limit is 8192 bytes per event. Turn end is informational.
+
+Wraps run in priority order until a block. Each event has a ten-second
+budget. A failed subscriber or missing verdict is fail-open. Mandatory
+scope checks still apply. During a lifecycle RPC the receiving process
+cannot start another agent run (`LIFECYCLE_RECURSION`). Native host and
+plugin tools and Cathedral's ACP plugin bridge participate. Tools that
+an ACP provider executes outside that bridge are invisible to these hooks.

@@ -23,11 +23,12 @@ type pluginAgentScope struct {
 	key string
 }
 type pluginAgentRegistry struct {
-	workers  sync.WaitGroup
-	mu       sync.Mutex
-	runs     map[string]*pluginAgentRun
-	sessions map[pluginAgentScope]*pluginAgentSession
-	closed   bool
+	lifecycle agentLifecycleCall
+	workers   sync.WaitGroup
+	mu        sync.Mutex
+	runs      map[string]*pluginAgentRun
+	sessions  map[pluginAgentScope]*pluginAgentSession
+	closed    bool
 }
 type pluginAgentSession struct {
 	id, model     string
@@ -44,6 +45,7 @@ type pluginAgentSession struct {
 	dir    string
 }
 type pluginAgentRun struct {
+	dispatch        agentDispatch
 	mcpLoop         mcpLoopGuard
 	owner           pluginAgentOwner
 	id, ref, status string
@@ -59,6 +61,7 @@ type pluginAgentRun struct {
 	result          chan string
 }
 type pluginAgentRequest struct {
+	AgentID      string `json:"agent_id"`
 	Provider     string
 	Model        string
 	Thinking     string
@@ -164,6 +167,7 @@ func (p *pluginProcess) handlePluginAgent(method string, raw json.RawMessage) (a
 				"plugin_tools":         !acp || p.daemon.mcpPluginEnabled(),
 				"strict_isolation":     !acp,
 				"stream_modes":         []string{"pull"},
+				"agent_lifecycle":      true,
 				"scoped_host_tools":    true,
 				"strict_shell_sandbox": bwrapAvailable(),
 				"approvals":            true,
@@ -175,6 +179,12 @@ func (p *pluginProcess) handlePluginAgent(method string, raw json.RawMessage) (a
 	}
 	var scopeRT pluginScopeRuntime
 	if method == "agents/run" {
+		if p.lifecycleDepth.Load() > 0 {
+			return nil, agentError("LIFECYCLE_RECURSION")
+		}
+		if len(in.AgentID) > 128 || strings.ContainsAny(in.AgentID, "\r\n\x00") {
+			return nil, pluginRPCBadParams("invalid agent_id")
+		}
 		var scopeErr error
 		scopeRT, scopeErr = in.resolveScopeRuntime(p.daemon, owner.plugin, p.cfg.Capabilities)
 		if scopeErr != nil {
@@ -254,6 +264,7 @@ func (p *pluginProcess) handlePluginAgent(method string, raw json.RawMessage) (a
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		r := &pluginAgentRun{id: newID("run"), owner: owner, ref: in.ContextRef, status: "running", cancel: cancel, events: []map[string]any{}}
+		r.dispatch = agentDispatch{call: reg.lifecycle, agent: in.AgentID, backend: backend, provider: in.Provider, model: in.Model, store: &p.daemon.steerQueues}
 		r.startIdle(pluginAgentIdleTimeout(in.Limits.Timeout, in.Limits.IdleTimeout))
 		scopeRT.RunID = r.id
 		reg.runs[r.id] = r
@@ -528,9 +539,20 @@ func (r *pluginAgentRun) execute(ctx context.Context, d *cathedralDaemon, in plu
 	defer r.cancel()
 	var content string
 	var err error
-	if s != nil {
+	for _, hook := range []string{"before_agent_start", "context"} {
+		v, steer := r.lifecycle(ctx, "turn/before", hook, "", nil)
+		if v.Blocked {
+			err = errors.New("LIFECYCLE_BLOCKED")
+			break
+		}
+		in.Input.System += steer
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err == nil && s != nil {
 		content, err = r.runACP(ctx, d, in, s, scopeRT)
-	} else {
+	} else if err == nil {
 		content, err = r.runNative(ctx, d, in, scopeRT)
 	}
 	reg := &d.pluginAgents
@@ -590,6 +612,7 @@ func (r *pluginAgentRun) execute(ctx context.Context, d *cathedralDaemon, in plu
 	r.appendLocked("run_"+r.status, event)
 	r.mu.Unlock()
 	reg.mu.Unlock()
+	r.lifecycle(context.Background(), "turn/after", "turn_end", "", map[string]any{"status": r.status, "cancelled": r.status == "cancelled"})
 	time.AfterFunc(5*time.Minute, func() { reg.mu.Lock(); delete(reg.runs, r.id); reg.mu.Unlock() })
 }
 
@@ -685,13 +708,14 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 		if guard.final {
 			stepTools = nil
 		}
+		stepSystem := system
 		if guard.period > 0 || guard.final {
-			r.emit("tool_loop_detected", map[string]any{"period": guard.period, "rounds": guard.rounds, "final": guard.final})
+			stepSystem += r.loopEvent(ctx, guard)
 		}
 		if d.fakeLLM || in.Provider == "fake" {
 			thought, content, err = d.streamFake(ctx, in.Model, in.Thinking, history, noop, r.delta)
 		} else {
-			thought, content, calls, err = d.nativeStep(ctx, "", in.Provider, in.Model, in.Thinking, d.steerQueues.correct(r.steerKey(), guard, system), history, stepTools, len(stepTools) > 0, func(u providerUsage) { usage = u }, noop, r.delta, noop)
+			thought, content, calls, err = d.nativeStep(ctx, "", in.Provider, in.Model, in.Thinking, d.steerQueues.correct(r.steerKey(), guard, stepSystem), history, stepTools, len(stepTools) > 0, func(u providerUsage) { usage = u }, noop, r.delta, noop)
 		}
 		if err != nil {
 			return "", errors.New("PROVIDER_ERROR")
@@ -727,10 +751,18 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 				row.ToolCalls = append(row.ToolCalls, toolCallLog{CallID: call.ID, Tool: f.Name, Arguments: f.Arguments, Status: "loop_blocked", Output: "Tool error: repeated call temporarily blocked. Use a different approach or answer using existing results."})
 				continue
 			}
+			blocked, steer := r.beforeTool(ctx, f.Name, call.ID)
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
 			var result string
-			if pluginAllowed[f.Name] {
+			if blocked {
+				result = steer
+				steer = ""
+			} else if pluginAllowed[f.Name] {
 				result, err = r.tool(ctx, call, in.Limits.ToolTimeout)
 				if err != nil {
+					r.afterTool(ctx, f.Name, call.ID, false, false)
 					return "", err
 				}
 			} else {
@@ -763,6 +795,7 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 					}
 				}
 			}
+			result += steer + r.afterTool(ctx, f.Name, call.ID, !strings.HasPrefix(result, "Tool error:"), blocked)
 			row.ToolCalls = append(row.ToolCalls, toolCallLog{CallID: call.ID, Tool: f.Name, Arguments: f.Arguments, Output: result})
 		}
 		history = append(history, row)
@@ -1268,11 +1301,18 @@ func (b *pluginAgentBridge) call(name string, args map[string]any) (any, map[str
 	}
 	var out string
 	var imgBlock map[string]any
-	if isHost {
+	callID := newID("tc")
+	blocked, steer := r.beforeTool(ctx, name, callID)
+	if ctx.Err() != nil {
+		return nil, deny
+	}
+	if blocked {
+		out = steer
+		steer = ""
+	} else if isHost {
 		if b.daemon == nil {
 			return nil, deny
 		}
-		callID := newID("tc")
 		r.emit("tool_call_started", map[string]any{"call_id": callID, "name": name, "arguments": json.RawMessage(data)})
 		hOut, hErr := b.daemon.executeScopedHostTool(ctx, rt, name, args)
 		r.emit("tool_call_finished", map[string]any{"call_id": callID})
@@ -1293,15 +1333,17 @@ func (b *pluginAgentBridge) call(name string, args map[string]any) (any, map[str
 			}
 		}
 	} else {
-		out, err = r.tool(ctx, openAIToolCall{ID: newID("tc"), Function: openAIToolCallFn{Name: name, Arguments: string(data)}}, timeout)
+		out, err = r.tool(ctx, openAIToolCall{ID: callID, Function: openAIToolCallFn{Name: name, Arguments: string(data)}}, timeout)
 		if err != nil {
+			r.afterTool(ctx, name, callID, false, false)
 			return nil, deny
 		}
 	}
 	if ctx.Err() == nil {
+		steer += r.afterTool(ctx, name, callID, !strings.HasPrefix(out, "Tool error:"), blocked)
 		g := r.mcpLoop.after(name, string(data), out, imgBlock)
 		if g.period > 0 {
-			r.emit("tool_loop_detected", map[string]any{"period": g.period, "rounds": g.rounds, "final": g.final})
+			steer += r.loopEvent(ctx, g)
 			if b.daemon != nil {
 				out = b.daemon.steerQueues.correct(r.steerKey(), g, out)
 			} else {
@@ -1309,6 +1351,7 @@ func (b *pluginAgentBridge) call(name string, args map[string]any) (any, map[str
 			}
 		}
 	}
+	out += steer
 	content := []map[string]any{{"type": "text", "text": out}}
 	if imgBlock != nil {
 		content = append(content, imgBlock)
@@ -1377,4 +1420,126 @@ func (p *pluginProcess) pluginSteer(raw json.RawMessage) (any, *pluginRPCError) 
 		out["item"] = item
 	}
 	return out, nil
+}
+
+// The callback belongs to the server scope. Each event runs on its own
+// supervised fiber with the server's services and cancellation context.
+type agentLifecycleCall func(context.Context, string, string) string
+
+func ffiRegisterAgentLifecycle(fb *flickrt.Fiber, daemon, callback flickrt.Value) flickrt.Value {
+	d := takeDaemon(daemon)
+	owner := flickrt.ReadOwnerEvidence(fb)
+	parent := *fb
+	d.pluginAgents.mu.Lock()
+	defer d.pluginAgents.mu.Unlock()
+	d.pluginAgents.lifecycle = func(ctx context.Context, project, raw string) (answer string) {
+		defer func() {
+			if recover() != nil {
+				answer = ""
+			}
+		}()
+		done := make(chan string, 1)
+		task := flickrt.Eff(func(child *flickrt.Fiber) flickrt.Value {
+			v := flickrt.Run(child, flickrt.Apply2(child, callback, project, raw))
+			done <- flickrt.AsString(v)
+			return flickrt.Unit
+		})
+		supervisor := flickrt.Fn(func(_ *flickrt.Fiber, _ flickrt.Value) flickrt.Value {
+			select {
+			case done <- "":
+			default:
+			}
+			return flickrt.Unit
+		})
+		child := flickrt.FiberSpawn(&parent, owner, supervisor, task)
+		select {
+		case answer = <-done:
+		case <-ctx.Done():
+			flickrt.FiberInterrupt(flickBridgeFiber(), child)
+		}
+		return answer
+	}
+	return flickrt.Unit
+}
+
+type agentVerdict struct {
+	Blocked         bool
+	Reason, Payload string
+}
+
+type agentDispatch struct {
+	call                            agentLifecycleCall
+	agent, backend, provider, model string
+	store                           *steerStore
+}
+
+// Only host-built metadata crosses the plugin boundary. Never forward the
+// request, prompt, tool arguments, tool output or session cursor.
+func (r *pluginAgentRun) lifecycle(ctx context.Context, event, hook, tool string, fields map[string]any) (agentVerdict, string) {
+	var verdict agentVerdict
+	l := r.dispatch
+	if l.call == nil || ctx.Err() != nil {
+		return verdict, ""
+	}
+	if fields == nil {
+		fields = map[string]any{}
+	}
+	sid := "plugin-run:" + r.id
+	fields["source"] = "plugin_agent"
+	fields["plugin_id"] = r.owner.plugin
+	fields["project_id"] = r.owner.project
+	fields["agent_id"] = l.agent
+	fields["run_id"] = r.id
+	fields["session_id"] = sid
+	fields["provider"] = l.provider
+	fields["model"] = l.model
+	fields["backend"] = l.backend
+	fields["event"] = event
+	fields["tool"] = tool
+	payload, _ := json.Marshal(fields)
+	req, _ := json.Marshal(map[string]string{"event": event, "hook_event": hook, "tool": tool, "session_id": sid, "payload": string(payload)})
+	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	raw := l.call(wait, r.owner.project, string(req))
+	if json.Unmarshal([]byte(raw), &verdict) != nil {
+		return agentVerdict{}, ""
+	}
+	var patch struct {
+		Steer  string
+		System string `json:"system_prompt"`
+	}
+	if json.Unmarshal([]byte(verdict.Payload), &patch) != nil {
+		return verdict, ""
+	}
+	if event == "turn/before" && patch.System != "" {
+		patch.Steer = patch.System + "\n" + patch.Steer
+	}
+	if len(patch.Steer) > 8192 || strings.TrimSpace(patch.Steer) == "" || event == "turn/after" {
+		return verdict, ""
+	}
+	msg, _, _ := l.store.apply(r.steerKey(), "forceSend", "", sessionQueueRecord{Content: patch.Steer})
+	return verdict, "\n[System instruction]\n" + msg.Content + "\n"
+}
+
+func (r *pluginAgentRun) beforeTool(ctx context.Context, name, id string) (bool, string) {
+	v, steer := r.lifecycle(ctx, "tool/before", "tool_call", name, map[string]any{"call_id": id})
+	if v.Blocked {
+		if len(v.Reason) > 1024 {
+			v.Reason = ""
+		}
+		return true, "Tool error: blocked by lifecycle policy. " + v.Reason + steer
+	}
+	return false, steer
+}
+
+func (r *pluginAgentRun) afterTool(ctx context.Context, name, id string, ok, blocked bool) string {
+	_, s := r.lifecycle(ctx, "tool/after", "tool_result", name, map[string]any{"call_id": id, "ok": ok, "blocked": blocked})
+	return s
+}
+
+func (r *pluginAgentRun) loopEvent(ctx context.Context, g nativeLoop) string {
+	data := map[string]any{"period": g.period, "rounds": g.rounds, "final": g.final}
+	r.emit("tool_loop_detected", data)
+	_, s := r.lifecycle(ctx, "tool_loop_detected", "", "", map[string]any{"period": g.period, "rounds": g.rounds, "final": g.final})
+	return s
 }

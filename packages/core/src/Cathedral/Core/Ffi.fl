@@ -586,3 +586,7 @@ foreign effect stop_terminals from "./ffi_pty.go" "ffiStopTerminals"
 
 steer_store : Daemon -> String -> String -> String ->{IO} String
 foreign effect steer_store from "./ffi_queue.go" "ffiSteerStore"
+
+register_agent_lifecycle : (forall r. Daemon -> (String -> String ->{r} String) ->{r} Unit)
+foreign effect register_agent_lifecycle from "./ffi_plugin_agents.go" "ffiRegisterAgentLifecycle"
+  retention owner

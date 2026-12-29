@@ -135,6 +135,8 @@ test('capability consent details cover every known capability with labels and ri
     'cron',
     'ui_ask',
     'agent_run',
+    'agent_observe',
+    'agent_control',
     'scopes',
   ];
   for (const capability of known) {

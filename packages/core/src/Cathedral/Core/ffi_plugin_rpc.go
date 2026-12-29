@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -289,8 +290,9 @@ type pluginRPCReply struct {
 // config changes or after it stops; callbacks and pending calls never observe
 // a different generation's config, cache or channels.
 type pluginProcess struct {
-	daemon *cathedralDaemon
-	cfg    pluginLaunchConfig
+	lifecycleDepth atomic.Int32
+	daemon         *cathedralDaemon
+	cfg            pluginLaunchConfig
 
 	startMu  sync.Mutex
 	mu       sync.Mutex
@@ -1281,6 +1283,10 @@ func (p *pluginProcess) call(method, paramsJSON string, cached bool) (string, er
 // until the per-process timeout fires.
 func (p *pluginProcess) callContext(ctx context.Context, method, paramsJSON string, cached bool) (string, error) {
 	ctx = ffiCallContext(ctx)
+	if method == "lifecycle/event" {
+		p.lifecycleDepth.Add(1)
+		defer p.lifecycleDepth.Add(-1)
+	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}

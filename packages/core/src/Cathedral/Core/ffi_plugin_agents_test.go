@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"flick.app/flickrt"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -195,4 +197,92 @@ func TestPluginBridgeOnlyForwardsDeclaredTool(t *testing.T) {
 	if len(r.events) != 3 || r.events[0]["name"] != "recall" || r.events[1]["name"] != "recall" || r.events[2]["type"] != "tool_call_finished" {
 		t.Fatal(r.events)
 	}
+}
+
+func TestAgentLifecycleProjectAndBlock(t *testing.T) {
+	p := pluginLLMTestProc(t, []string{"agent_run"}, true, nil)
+	defer p.daemon.stopPlugins()
+	p.cfg.ProjectID = "proj"
+	events := make(chan string, 4)
+	p.daemon.pluginAgents.lifecycle = func(ctx context.Context, project, raw string) string {
+		var wire map[string]string
+		var body map[string]any
+		if project != "proj" || strings.Contains(raw, "PRIVATE") || json.Unmarshal([]byte(raw), &wire) != nil || json.Unmarshal([]byte(wire["payload"]), &body) != nil || body["agent_id"] != "ice" || body["plugin_id"] != p.cfg.PluginID || body["project_id"] != project || wire["session_id"] != "plugin-run:"+fmt.Sprint(body["run_id"]) {
+			t.Errorf("bad envelope %s", raw)
+		}
+		events <- wire["hook_event"]
+		if wire["hook_event"] == "context" {
+			return `{"blocked":true}`
+		}
+		return "{}"
+	}
+	req := json.RawMessage(`{"agent_id":"ice","provider":"fake","model":"fake-default","input":{"mode":"snapshot","system_prompt":"PRIVATE","messages":[{"role":"user","content":"PRIVATE"}]}}`)
+	p.lifecycleDepth.Add(1)
+	if _, e := p.handleCallback("agents/run", req); e == nil || e.Message != "LIFECYCLE_RECURSION" {
+		t.Fatal("recursive run allowed")
+	}
+	p.lifecycleDepth.Add(-1)
+	v, e := p.handleCallback("agents/run", req)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ev := waitPluginRun(t, p, v.(map[string]any)["run_id"].(string))
+	if ev["code"] != "LIFECYCLE_BLOCKED" {
+		t.Fatal(ev)
+	}
+	for _, want := range []string{"before_agent_start", "context", "turn_end"} {
+		select {
+		case got := <-events:
+			if got != want {
+				t.Fatalf("got %s want %s", got, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("missing " + want)
+		}
+	}
+}
+
+func TestAgentLifecycleMCP(t *testing.T) {
+	r := &pluginAgentRun{status: "running", id: "a", owner: pluginAgentOwner{"project", "bots"}}
+	events := []string{}
+	r.dispatch = agentDispatch{store: &steerStore{}, call: func(ctx context.Context, project, raw string) string {
+		var wire map[string]string
+		if strings.Contains(raw, "PRIVATE") || json.Unmarshal([]byte(raw), &wire) != nil {
+			t.Fatal(raw)
+		}
+		events = append(events, wire["event"])
+		if wire["event"] == "tool/before" {
+			return `{"blocked":true,"reason":"denied"}`
+		}
+		return `{"payload":"{\"steer\":\"change strategy\"}"}`
+	}}
+	b := &pluginAgentBridge{run: r, ctx: context.Background(), tools: []mcpToolSchema{{Name: "recall"}}, timeout: 10}
+	v, e := b.call("recall", map[string]any{"q": "PRIVATE"})
+	if e != nil || !strings.Contains(fmt.Sprint(v), "denied") || !strings.Contains(fmt.Sprint(v), "change strategy") || len(r.events) != 0 {
+		t.Fatal(v, e, r.events)
+	}
+	if !strings.Contains(r.loopEvent(context.Background(), nativeLoop{period: 1}), "change strategy") {
+		t.Fatal("lost loop steer")
+	}
+	if strings.Join(events, ",") != "tool/before,tool/after,tool_loop_detected" {
+		t.Fatal(events)
+	}
+}
+
+func TestAgentLifecycleRegisteredCallback(t *testing.T) {
+	d := &cathedralDaemon{}
+	handle := putHandle(d)
+	defer handleRegistry.Delete(handle)
+	flickrt.Scope(flickBridgeFiber(), func(fb *flickrt.Fiber, owner, outer flickrt.Value) flickrt.Value {
+		callback := flickrt.Fn2(func(child *flickrt.Fiber, a, b flickrt.Value) flickrt.Value {
+			return flickrt.Eff(func(_ *flickrt.Fiber) flickrt.Value { return flickrt.AsString(a) + ":" + flickrt.AsString(b) })
+		})
+		ffiRegisterAgentLifecycle(flickrt.WithOwnerEvidence(fb, owner), handle, callback)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if got := d.pluginAgents.lifecycle(ctx, "project", "event"); got != "project:event" {
+			t.Errorf("callback returned %q", got)
+		}
+		return flickrt.Unit
+	})
 }

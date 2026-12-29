@@ -187,6 +187,16 @@ const CAPABILITY_DETAILS: Record<string, { label: string; description: string; r
     get description() { return t('thePluginCanAddUIElements'); },
     risk: 'low',
   },
+  agent_observe: {
+    get label() { return t('agentObserve'); },
+    get description() { return t('agentObserveConsent'); },
+    risk: 'medium',
+  },
+  agent_control: {
+    get label() { return t('agentControl'); },
+    get description() { return t('agentControlConsent'); },
+    risk: 'high',
+  },
   agent_run: {
     get label() { return t('pluginAgentRuns'); },
     get description() { return t('pluginAgentRunsConsent'); },
@@ -267,6 +277,8 @@ const SENSITIVE_CAPABILITIES = [
   'mcp',
   'subagent',
   'core_override',
+  'agent_observe',
+  'agent_control',
   'llm',
   'sessions_write',
   'cron',
