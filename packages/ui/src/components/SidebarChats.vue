@@ -73,6 +73,13 @@ function isStreaming(sessionId: string): boolean {
   return Boolean(streamingBySession.value[sessionId]?.active);
 }
 
+function shortModelName(session: Session): string {
+  const raw = session.model || session.provider || '';
+  if (!raw) return t('noModelSelected');
+  const slash = raw.lastIndexOf('/');
+  return slash >= 0 && slash < raw.length - 1 ? raw.slice(slash + 1) : raw;
+}
+
 function selectChat(session: Session) {
   void openChatTab(session);
   // On narrow viewports the sidebar is an overlay; picking a chat reveals it.
@@ -138,13 +145,13 @@ watch(
         <template v-else>
           <button type="button" class="item-left" :title="localizeSessionTitle(session.title)" @click="selectChat(session)">
             <span
-              class="dot"
-              :class="isStreaming(session.id) ? 'run chat-dot-live' : session.id === activeBranchSessionId ? 'accent' : 'idle'"
+              v-if="isStreaming(session.id)"
+              class="dot run chat-dot-live"
             />
             <span class="item-main">
               <span class="item-title">{{ localizeSessionTitle(session.title) }}</span>
-              <span class="item-sub mono">
-                {{ session.model || session.provider || t('noModelSelected') }}
+              <span class="item-sub mono" :title="session.model || session.provider || ''">
+                {{ shortModelName(session) }}
                 <template v-if="session.created_at"> · {{ session.created_at.slice(11, 16) }}</template>
               </span>
             </span>
@@ -185,6 +192,16 @@ watch(
 <style scoped>
 .sidebar-search {
   padding: 0 2px 6px;
+}
+
+.sidebar-search :deep(.cat-input-shell) {
+  background: var(--bg-hover);
+  border-color: transparent;
+}
+
+.sidebar-search :deep(.cat-input-shell:focus-within) {
+  background: var(--bg);
+  border-color: var(--border);
 }
 
 .chat-dot-live {

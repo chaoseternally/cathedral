@@ -170,22 +170,33 @@ function onDragStart(event: DragEvent, node: TreeNode) {
   padding: 0 2px 6px;
 }
 
+.tree-filter :deep(.cat-input-shell) {
+  background: var(--bg-hover);
+  border-color: transparent;
+}
+
+.tree-filter :deep(.cat-input-shell:focus-within) {
+  background: var(--bg);
+  border-color: var(--border);
+}
+
 .tree-caret {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 12px;
-  height: 12px;
+  width: 11px;
+  height: 11px;
   flex: none;
   color: var(--ds-text-dim);
 }
 
 .tree-row .item-left {
+  gap: 5px;
   cursor: pointer;
 }
 
 .tree-mention-btn {
-  display: inline-flex;
+  display: none;
   align-items: center;
   justify-content: center;
   width: 20px;
@@ -196,13 +207,12 @@ function onDragStart(event: DragEvent, node: TreeNode) {
   border-radius: var(--ds-radius-xs);
   background: transparent;
   color: var(--ds-text-dim);
-  opacity: 0;
   cursor: pointer;
 }
 
 .tree-row:hover .tree-mention-btn,
 .tree-row:focus-within .tree-mention-btn {
-  opacity: 1;
+  display: inline-flex;
 }
 
 .tree-mention-btn:hover {

@@ -299,16 +299,21 @@ watch(
   </div>
   <div v-else-if="gitEnabled" ref="rootEl" class="git-sidebar-root">
     <!-- Top scrollable Changes & Commit section -->
-    <div class="git-changes-pane">
+    <div
+      class="git-changes-pane"
+      :class="{ 'is-compact': !branchesOpen && !commitsOpen && gitChangeCount === 0 && !gitCommitMessage.trim() && !gitError }"
+    >
       <div class="git-head-bar">
-        <span class="git-branch-pill mono" :title="gitBranch || gitHead">
+        <span class="git-branch-pill mono" :title="gitBranch ? `${gitBranch}${gitHead ? ` · ${gitHead}` : ''}` : gitHead">
           <CatIcon name="branch" :size="12" />
           <span class="git-branch-name">{{ gitBranch || (gitHead ? `HEAD · ${gitHead}` : 'HEAD') }}</span>
           <span v-if="gitAhead > 0" class="git-sync-badge" :title="t('commitsAhead')">↑{{ gitAhead }}</span>
           <span v-if="gitBehind > 0" class="git-sync-badge" :title="t('commitsBehind')">↓{{ gitBehind }}</span>
+          <span v-if="gitBranch && gitHead" class="git-head-sha">{{ gitHead }}</span>
         </span>
         <div class="git-head-actions">
           <button
+            v-if="gitChangeCount > 0"
             type="button"
             class="git-icon-btn"
             :class="{ active: fileViewMode === 'tree' }"
@@ -331,18 +336,22 @@ watch(
         </div>
       </div>
 
-      <div class="git-top-action">
-        <CatButton variant="secondary" size="sm" block :disabled="gitChangeCount === 0" @click="openFullDiffTab">
+      <div v-if="gitChangeCount > 0" class="git-top-action">
+        <CatButton variant="ghost" size="sm" block class="git-diff-btn" @click="openFullDiffTab">
           <CatIcon name="git" :size="13" />
           {{ t('fullDiff') }}{{ gitChangeCount }})
         </CatButton>
       </div>
 
-      <div class="git-group">
+      <div v-if="gitChangeCount === 0 && !gitCommitMessage.trim() && !gitError" class="git-clean-state">
+        <CatIcon name="check" :size="12" />
+        <span>{{ t('noWorkingTreeChanges') }}</span>
+      </div>
+
+      <div v-if="stagedFiles.length" class="git-group">
         <div class="git-group-head">
           <span>{{ t('stagedHeading') }} <span class="mono">{{ stagedFiles.length }}</span></span>
           <button
-            v-if="stagedFiles.length"
             type="button"
             class="git-group-btn"
             :disabled="gitBusy"
@@ -352,8 +361,7 @@ watch(
             {{ t('unstageAll') }}
           </button>
         </div>
-        <div v-if="!stagedFiles.length" class="git-empty-note">{{ t('emptyAddFilesFromTheList') }}</div>
-        <template v-else-if="fileViewMode === 'tree'">
+        <template v-if="fileViewMode === 'tree'">
           <template v-for="row in stagedTreeRows" :key="row.key">
             <div v-if="row.kind === 'dir'" class="git-tree-dir-row">
               <span v-if="row.depth > 0" class="git-tree-guides" aria-hidden="true">
@@ -439,11 +447,10 @@ watch(
         </template>
       </div>
 
-      <div class="git-group">
+      <div v-if="unstagedFiles.length" class="git-group">
         <div class="git-group-head">
           <span>{{ t('changesHeading') }} <span class="mono">{{ unstagedFiles.length }}</span></span>
           <button
-            v-if="unstagedFiles.length"
             type="button"
             class="git-group-btn"
             :disabled="gitBusy"
@@ -453,8 +460,7 @@ watch(
             {{ t('stageAll') }}
           </button>
         </div>
-        <div v-if="!unstagedFiles.length" class="git-empty-note">{{ t('noWorkingTreeChanges') }}</div>
-        <template v-else-if="fileViewMode === 'tree'">
+        <template v-if="fileViewMode === 'tree'">
           <template v-for="row in unstagedTreeRows" :key="row.key">
             <div v-if="row.kind === 'dir'" class="git-tree-dir-row">
               <span v-if="row.depth > 0" class="git-tree-guides" aria-hidden="true">
@@ -611,7 +617,7 @@ watch(
         </template>
       </div>
 
-      <div class="commit-box">
+      <div v-if="gitChangeCount > 0 || gitCommitMessage.trim() || gitError" class="commit-box">
         <CatTextarea
           v-model="gitCommitMessage"
           :rows="3"
@@ -631,7 +637,7 @@ watch(
             <CatIcon name="sparkles" :size="12" />
           </CatButton>
           <CatButton
-            variant="primary"
+            :variant="canCommit ? 'primary' : 'secondary'"
             size="sm"
             class="commit-submit-btn"
             :disabled="!canCommit || generatingCommitMessage"
@@ -642,7 +648,6 @@ watch(
           </CatButton>
         </div>
         <div v-if="gitError" class="git-error mono">{{ gitError }}</div>
-        <div v-if="gitHead" class="git-empty-note mono">HEAD · {{ gitHead }}</div>
       </div>
     </div>
 
@@ -851,6 +856,37 @@ watch(
   overflow-y: auto;
   padding: 8px 6px;
   overscroll-behavior: contain;
+}
+
+.git-changes-pane.is-compact {
+  flex: 0 0 auto;
+  min-height: 0;
+  padding-bottom: 10px;
+}
+
+.git-head-sha {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--text-dim);
+  opacity: 0.85;
+}
+
+.git-clean-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 4px 2px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.git-diff-btn {
+  background: var(--bg-hover);
+}
+
+.commit-box :deep(.cat-textarea) {
+  resize: none;
+  border-color: var(--border);
 }
 
 .git-head-bar {

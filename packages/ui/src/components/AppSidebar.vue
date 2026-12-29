@@ -36,13 +36,13 @@ const title = computed(
   <aside class="pane b-r">
     <div class="pane-head">
       <strong class="pane-title">{{ title }}</strong>
-      <CatButton v-if="leftTab === 'chats'" variant="secondary" size="xs" :title="t('newChat')" @click="onNewChat">
+      <CatButton v-if="leftTab === 'chats'" variant="ghost" size="xs" :title="t('newChat')" @click="onNewChat">
         <CatIcon name="plus" :size="12" />
         {{ t('new') }}
       </CatButton>
       <CatButton
         v-else-if="leftTab === 'crons'"
-        variant="secondary"
+        variant="ghost"
         size="xs"
         :title="t('newScheduledTask')"
         @click="openCronModal(null, 'settings')"
