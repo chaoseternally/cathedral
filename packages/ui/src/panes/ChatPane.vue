@@ -26,10 +26,9 @@ import AgentActivityDock from '../components/AgentActivityDock.vue';
 import AgentPlanStrip from '../components/AgentPlanStrip.vue';
 import AgentQuestions from '../components/AgentQuestions.vue';
 import ApprovalCard from '../components/ApprovalCard.vue';
-import { CatIcon, CatKbd } from '../ui';
+import { CatIcon } from '../ui';
 import ChatTimelineDots from './ChatTimelineDots.vue';
 import WorktreeBar from './WorktreeBar.vue';
-import WorktreeEnable from './WorktreeEnable.vue';
 import TurnParts from './execution/TurnParts.vue';
 import BtwOverlay from './BtwOverlay.vue';
 import { formatDuration } from './execution/toolMeta';
@@ -45,10 +44,6 @@ const { messagesBySession, streamingBySession, approvals, sessions, subagentTask
 const messages = computed(() => messagesBySession.value[props.sessionId] || []);
 /** The one-shot `/btw` overlay for this session, when one is showing. */
 const btwState = computed(() => workspace.btwBySession.value[props.sessionId] ?? null);
-/** The `/btw` hint is shown only while `cathedral-btw` contributes its slash command. */
-const btwEnabled = computed(() =>
-  pluginHost.slashCommands.value.some((entry) => entry.value.name === 'btw'),
-);
 const stream = computed(() => streamingBySession.value[props.sessionId]);
 const streamParts = computed<MessagePart[]>(() => stream.value?.parts || []);
 const acpChildren = computed(() => acpChildrenBySession.value[props.sessionId] || []);
@@ -477,9 +472,7 @@ function onFork(messageId: string) {
     </div>
 
     <div v-if="!messages.length && !stream?.active" class="chat-empty">
-      <span class="chat-empty__icon"><CatIcon name="sparkles" :size="22" /></span>
       <h2>{{ t('newSession') }}</h2>
-      <p>{{ t('describeATaskBelowTheAgent') }}</p>
       <div class="chat-empty__starters">
         <button
           v-for="starter in starters"
@@ -492,13 +485,6 @@ function onFork(messageId: string) {
           {{ starter.label }}
         </button>
       </div>
-      <div class="chat-empty__keys">
-        <span><CatKbd>@</CatKbd> {{ t('projectContext') }}</span>
-        <span><CatKbd>/</CatKbd> {{ t('skillsHint') }}</span>
-        <span v-if="btwEnabled"><CatKbd>/btw</CatKbd> {{ t('sideQuestionWithoutSavingToHistory') }}</span>
-        <span><CatKbd>Alt+B</CatKbd> {{ t('branchesHint') }}</span>
-      </div>
-      <WorktreeEnable :session-id="sessionId" />
     </div>
 
     <div

@@ -141,10 +141,10 @@ button { cursor: pointer; }
   flex: 0 1 auto;
   min-width: 0;
   max-width: 240px;
-  padding: 0 9px;
-  border-radius: var(--ds-radius-md);
-  border: 1px solid var(--border);
-  background: var(--bg-elev);
+  padding: 0 8px;
+  border-radius: var(--ds-radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--text);
   font-size: 12px;
   font-weight: 500;
@@ -155,7 +155,7 @@ button { cursor: pointer; }
 
 .project-trigger:hover {
   background: var(--bg-hover);
-  border-color: var(--border-strong);
+  border-color: transparent;
 }
 
 .project-trigger__name {
@@ -174,12 +174,12 @@ button { cursor: pointer; }
   align-items: center;
   gap: 4px;
   flex: none;
-  height: 22px;
-  padding: 0 7px;
+  height: var(--ds-ctrl-xs);
+  padding: 0 6px;
   border-radius: var(--ds-radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg);
-  color: var(--text-muted);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
   font-size: 11px;
   max-width: 150px;
   overflow: hidden;
@@ -352,18 +352,34 @@ button { cursor: pointer; }
   color: var(--text);
 }
 
+.act-btn.selected {
+  color: var(--text-muted);
+}
+
+.act-btn.selected::before {
+  content: "";
+  position: absolute;
+  left: -6px;
+  top: 12px;
+  bottom: 12px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--text-dim);
+  opacity: 0.65;
+}
+
 .act-btn.active {
   background: var(--accent-soft);
   color: var(--text);
-  border-color: var(--accent-border);
+  border-color: transparent;
 }
 
 .act-btn.active::before {
   content: "";
   position: absolute;
   left: -6px;
-  top: 9px;
-  bottom: 9px;
+  top: 8px;
+  bottom: 8px;
   width: 3px;
   border-radius: 2px;
   background: var(--accent);
@@ -1235,7 +1251,7 @@ button { cursor: pointer; }
 /* Composer: compact writing area + unified chip strip + one tight control strip. */
 .composer-wrap {
   flex: none;
-  padding: 4px 20px 8px;
+  padding: 6px 20px 18px;
   background: transparent;
   container-type: inline-size;
   container-name: composer;
@@ -1244,7 +1260,7 @@ button { cursor: pointer; }
 .composer-box {
   max-width: 72ch;
   margin: 0 auto;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border);
   border-radius: var(--ds-radius-lg);
   background: var(--bg-elev);
   box-shadow: var(--ds-shadow-raised);
@@ -1302,9 +1318,9 @@ button { cursor: pointer; }
   align-items: center;
   flex-wrap: nowrap;
   gap: 6px;
-  padding: 4px 6px;
+  padding: 6px 8px;
   border-top: 1px solid var(--border-subtle);
-  background: var(--bg-panel);
+  background: transparent;
 }
 
 .composer-submit {
@@ -1312,6 +1328,12 @@ button { cursor: pointer; }
   align-items: center;
   gap: 4px;
   flex: none;
+}
+
+.composer-submit .cat-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--ds-radius-sm);
 }
 
 .composer-controls {
@@ -1821,25 +1843,26 @@ button { cursor: pointer; }
 
 .tab-strip {
   position: relative;
+  height: 36px;
   min-height: 36px;
   width: 100%;
   max-width: 100vw;
   min-width: 0;
   flex: none;
   display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
+  align-items: stretch;
+  gap: 0;
+  padding: 0 8px 0 0;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
   overflow: hidden;
 }
 
 .tab-strip-list {
-  min-height: 28px;
+  height: 100%;
   display: flex;
-  align-items: center;
-  gap: 3px;
+  align-items: stretch;
+  gap: 0;
   flex: 1 1 0;
   min-width: 0;
   overflow-x: auto;
@@ -1858,16 +1881,18 @@ button { cursor: pointer; }
 }
 
 .ed-tab {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   flex: 0 1 auto;
-  min-width: 64px;
+  min-width: 68px;
   max-width: 210px;
-  height: 28px;
-  padding: 0 5px 0 9px;
-  border-radius: var(--ds-radius-sm);
-  border: 1px solid transparent;
+  height: 100%;
+  padding: 0 8px 0 12px;
+  border-radius: 0;
+  border: 0;
+  border-right: 1px solid var(--border-subtle);
   background: transparent;
   color: var(--text-muted);
   font-size: 12px;
@@ -1875,6 +1900,7 @@ button { cursor: pointer; }
   overflow: hidden;
   user-select: none;
   cursor: grab;
+  transition: background-color var(--ds-dur-fast) var(--ds-ease), color var(--ds-dur-fast) var(--ds-ease);
 }
 
 .ed-tab:hover {
@@ -1885,11 +1911,20 @@ button { cursor: pointer; }
 .ed-tab.active {
   flex-shrink: 0.35;
   min-width: 96px;
-  background: var(--bg-elev);
-  border-color: var(--border-strong);
+  background: var(--bg);
   color: var(--text);
   font-weight: 550;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  box-shadow: none;
+}
+
+.ed-tab.active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  background: var(--accent);
 }
 
 .ed-tab.dragging {
@@ -1947,9 +1982,9 @@ button { cursor: pointer; }
 .tab-strip-actions {
   display: inline-flex;
   align-items: center;
+  align-self: center;
   gap: 2px;
-  padding-left: 6px;
-  border-left: 1px solid var(--border-subtle);
+  padding-left: 8px;
   flex: none;
 }
 
@@ -3376,14 +3411,14 @@ button.tree-row:hover {
    The context window stays in the picker rows and the context pane. */
 .composer-model {
   min-width: 0;
-  max-width: 300px;
-  flex: 1 1 auto;
+  max-width: 420px;
+  flex: 0 1 auto;
 }
 
 @container composer (max-width: 560px) {
   .composer-bottom { gap: 6px; padding: 5px 6px; }
   .composer-top { padding: 10px 12px 4px; }
-  .composer-model { max-width: 210px; }
+  .composer-model { max-width: 240px; }
 }
 
 @container composer (max-width: 440px) {
@@ -3885,85 +3920,51 @@ button.tree-row:hover {
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 8px;
-  max-width: 480px;
+  gap: 14px;
+  max-width: 580px;
   width: 100%;
-  margin: 9vh auto 0;
+  margin: 22vh auto 0;
   padding: 0 16px;
-}
-
-.chat-empty__icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 48px;
-  height: 48px;
-  margin-bottom: 4px;
-  border-radius: var(--ds-radius-lg);
-  border: 1px solid var(--accent-border);
-  background: var(--accent-soft);
-  color: var(--accent);
 }
 
 .chat-empty h2 {
   margin: 0;
-  font-size: 20px;
-  font-weight: 650;
+  font-size: 18px;
+  font-weight: 550;
   letter-spacing: -0.02em;
   line-height: 1.25;
-  color: var(--text);
-  text-wrap: balance;
-}
-
-.chat-empty p {
-  margin: 0;
-  max-width: 52ch;
   color: var(--text-muted);
-  font-size: 13px;
-  line-height: 1.6;
+  text-wrap: balance;
 }
 
 .chat-empty__starters {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 8px;
-  margin-top: 14px;
+  gap: 6px;
 }
 
 .chat-empty__starter {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  min-height: 34px;
-  padding: 6px 13px;
+  gap: 6px;
+  min-height: 30px;
+  padding: 4px 12px;
   border-radius: var(--ds-radius-pill);
-  border: 1px solid var(--border-strong);
+  border: 1px solid transparent;
   background: var(--bg-elev);
-  color: var(--text);
+  color: var(--text-muted);
   font-size: 12.5px;
   cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background 120ms ease, color 120ms ease;
 }
 
-.chat-empty__starter:hover { background: var(--bg-hover); border-color: var(--accent-border); color: var(--accent); }
-
-.chat-empty__keys {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px 16px;
-  margin-top: 18px;
-  color: var(--text-dim);
-  font-size: 11px;
-}
+.chat-empty__starter:hover { background: var(--bg-hover); color: var(--text); }
 
 @container chat (max-width: 360px) {
   .chat-scroll { padding: 14px 12px; }
-  .chat-empty { margin-top: 2vh; padding: 0; gap: 6px; }
-  .chat-empty__icon { width: 36px; height: 36px; }
-  .chat-empty__starters { margin-top: 6px; gap: 5px; }
-  .chat-empty__keys { margin-top: 8px; }
+  .chat-empty { margin-top: 8vh; padding: 0; gap: 10px; }
+  .chat-empty__starters { gap: 5px; }
 }
 
 /* ---------- Empty pane / sidebar ---------- */

@@ -43,6 +43,7 @@ import {
 } from '../textAttachments';
 import type { ImageDraft, SkillMeta, TextDraft } from '../types';
 import type { ComposerResource, ExtractedMention, ResourceKind } from '../composerMentions';
+import WorktreeEnable from './WorktreeEnable.vue';
 import type { SelectOption } from '../SelectMenu.vue';
 import { filterSelectOptions } from '../selectMenu';
 import { CatButton, CatIcon, CatSelect, CatSwitch } from '../ui';
@@ -539,6 +540,12 @@ const contextCompactLabel = computed(() => {
   return contextLimit.value > 0 ? contextPercentLabel.value : `~${formatTokenCount(contextForecast.value)}`;
 });
 const contextNear = computed(() => !overLimit.value && contextPercent.value >= 90);
+const showContextMeter = computed(() => {
+  const agent = agentCtx.value;
+  if (agent && agent.used_tokens > 0) return true;
+  if (context.value && (contextForecast.value > 0 || overLimit.value)) return true;
+  return false;
+});
 const contextTitle = computed(() => {
   const agent = agentCtx.value;
   if (agent && agent.used_tokens > 0) {
@@ -1142,6 +1149,8 @@ function compact() {
 
     <div v-if="acpRetryLabel" class="composer-vision-warn mono">{{ acpRetryLabel }}</div>
 
+    <WorktreeEnable :session-id="sessionId" />
+
     <div
       class="composer-box"
       :class="{ 'drag-over': dropActive }"
@@ -1506,7 +1515,7 @@ function compact() {
             {{ t('compactAction') }}
           </CatButton>
           <button
-            v-if="context || agentCtx"
+            v-if="showContextMeter"
             type="button"
             class="composer-ctx-btn mono"
             :class="{ warn: contextNear, danger: overLimit }"
@@ -1659,14 +1668,14 @@ function compact() {
 
 <style scoped>
 .model-picker-trigger {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  width: 100%;
+  gap: 5px;
+  max-width: 100%;
   height: 28px;
   padding: 0 8px;
   border-radius: var(--ds-radius-sm);
-  border: 1px solid var(--ds-border-subtle);
+  border: 1px solid transparent;
   background: transparent;
   color: var(--ds-text-muted);
   font-size: var(--ds-text-sm);
@@ -1676,7 +1685,7 @@ function compact() {
 }
 
 .model-picker-trigger:hover:not(:disabled) {
-  border-color: var(--ds-border);
+  border-color: transparent;
   background: var(--ds-bg-hover);
   color: var(--ds-text);
 }

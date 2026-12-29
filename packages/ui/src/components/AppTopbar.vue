@@ -82,13 +82,13 @@ const widgets = computed(() =>
   align-items: center;
   gap: 8px;
   height: var(--ds-ctrl-xs);
-  flex: 0 1 340px;
+  flex: 0 1 320px;
   min-width: 140px;
-  max-width: 340px;
+  max-width: 320px;
   padding: 0 8px 0 10px;
-  border-radius: var(--ds-radius-md);
-  border: 1px solid var(--ds-border);
-  background: var(--ds-bg);
+  border-radius: var(--ds-radius-sm);
+  border: 1px solid var(--ds-border-subtle);
+  background: transparent;
   color: var(--ds-text-dim);
   font-size: 12px;
   cursor: pointer;
@@ -97,8 +97,8 @@ const widgets = computed(() =>
 }
 
 .cmd-trigger:hover {
-  border-color: var(--ds-border-strong);
-  background: var(--ds-bg-elev);
+  border-color: var(--ds-border);
+  background: var(--ds-bg-hover);
   color: var(--ds-text-muted);
 }
 

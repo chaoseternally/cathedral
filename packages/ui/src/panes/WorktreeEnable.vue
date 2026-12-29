@@ -74,22 +74,24 @@ async function apply() {
 </script>
 
 <template>
-  <div v-if="visible" class="worktree-enable">
-    <CatSwitch
-      v-model="enabledToggle"
-      :label="t('isolateInWorktree')"
-      :description="t('agentChangesStayOutsideTheMain')"
-      :disabled="busy"
-      @update:model-value="apply"
-    />
-    <div v-if="enabledToggle" class="worktree-enable__base">
-      <CatSelect
-        v-model="baseBranch"
-        :options="baseOptions"
-        :label="t('baseBranchLabel')"
-        size="sm"
+  <div v-if="visible" class="worktree-enable" :title="t('agentChangesStayOutsideTheMain')">
+    <div class="worktree-enable__row">
+      <CatSwitch
+        v-model="enabledToggle"
+        :label="t('isolateInWorktree')"
         :disabled="busy"
+        @update:model-value="apply"
       />
+      <div v-if="enabledToggle" class="worktree-enable__base">
+        <CatSelect
+          v-model="baseBranch"
+          :options="baseOptions"
+          :label="t('baseBranchLabel')"
+          size="sm"
+          compact
+          :disabled="busy"
+        />
+      </div>
     </div>
     <CatCallout v-if="error" tone="err">{{ error }}</CatCallout>
   </div>
@@ -99,12 +101,27 @@ async function apply() {
 .worktree-enable {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  width: 100%;
-  max-width: 440px;
-  margin-top: 14px;
+  gap: 6px;
+  max-width: 72ch;
+  margin: 0 auto 8px;
+}
+.worktree-enable__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.worktree-enable__row :deep(.cat-switch) {
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+}
+.worktree-enable__row :deep(.cat-switch-label) {
+  font-size: 12px;
+  color: var(--ds-text-muted);
 }
 .worktree-enable__base {
-  width: 100%;
+  min-width: 160px;
 }
 </style>

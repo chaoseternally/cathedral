@@ -14,11 +14,14 @@ const clamped = computed(() => Math.max(0, Math.min(100, Math.round(props.remain
 
 <template>
   <span class="usage-meter" :class="[tone ? `tone-${tone}` : 'tone-ok', { compact }]">
-    <span class="usage-meter-fill" :style="{ width: `${clamped}%` }" />
+    <span v-if="!compact" class="usage-meter-fill" :style="{ width: `${clamped}%` }" />
     <span class="usage-meter-text mono">
-      <span v-if="label">{{ label }} · </span>
-      <span>{{ clamped }}%</span>
+      <span v-if="label" class="usage-meter-label">{{ label }}</span>
+      <span class="usage-meter-pct">{{ clamped }}%</span>
       <span v-if="countdown" class="usage-meter-time">{{ countdown }}</span>
+    </span>
+    <span v-if="compact" class="usage-meter-track" aria-hidden="true">
+      <span class="usage-meter-bar" :style="{ width: `${clamped}%` }" />
     </span>
   </span>
 </template>
@@ -40,10 +43,18 @@ const clamped = computed(() => Math.max(0, Math.min(100, Math.round(props.remain
 }
 
 .usage-meter.compact {
-  min-width: 72px;
+  min-width: 0;
   height: var(--ds-ctrl-xs);
-  border-radius: var(--ds-radius-md);
+  padding: 0 7px 2px;
+  border-radius: var(--ds-radius-sm);
+  border-color: transparent;
+  background: transparent;
   font-size: 11px;
+  transition: background-color var(--ds-dur-fast) var(--ds-ease);
+}
+
+.usage-meter.compact:hover {
+  background: var(--bg-hover);
 }
 
 .usage-meter-fill {
@@ -62,19 +73,58 @@ const clamped = computed(() => Math.max(0, Math.min(100, Math.round(props.remain
   opacity: 0.3;
 }
 
+.usage-meter-track {
+  position: absolute;
+  left: 7px;
+  right: 7px;
+  bottom: 2px;
+  height: 2px;
+  border-radius: 99px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.usage-meter-bar {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--ok);
+  opacity: 0.8;
+  transition: width 200ms ease;
+}
+
+.usage-meter.tone-warn .usage-meter-bar {
+  background: var(--warn);
+  opacity: 0.9;
+}
+
+.usage-meter.tone-err .usage-meter-bar {
+  background: var(--err);
+  opacity: 0.95;
+}
+
 .usage-meter-text {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   width: 100%;
   justify-content: space-between;
   color: var(--text);
   white-space: nowrap;
 }
 
-.usage-meter-time {
+.usage-meter.compact .usage-meter-label {
   color: var(--text-muted);
+}
+
+.usage-meter.compact .usage-meter-pct {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.usage-meter-time {
+  color: var(--text-dim);
   font-size: 10px;
 }
 
